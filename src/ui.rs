@@ -18,7 +18,7 @@ pub(crate) use interaction::shortcut;
 pub use interaction::{actions, drag, keytips, region};
 pub use layout::{frame, navigation, page, sidebar, split, window};
 pub(crate) use primitives::metadata;
-pub use primitives::{capacity, icon, styles, surface, tooltip};
+pub use primitives::{capacity, icon, styles, surface, themed_icon, tooltip};
 pub use views::{about, file_inspection, help, logs, picker, task_manager, terminal, thumbnail};
 
 pub use actions::command_tooltip;
@@ -46,3 +46,4 @@ pub use sidebar::{
     SidebarPresentation, SidebarState, use_sidebar_presentation, use_sidebar_presentation_widths,
 };
 pub use surface::{CardSurface, CardSurfaceProps, GlassPanel, GlassPanelProps};
+pub use themed_icon::{IconCandidates, IconThemeRegistry, ThemedIcon, ThemedIconProps};

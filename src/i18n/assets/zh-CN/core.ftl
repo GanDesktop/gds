@@ -29,6 +29,16 @@ gds-thumbnail-loading = 正在加载预览…
 gds-thumbnail-too-large = 图片太大，无法预览
 gds-thumbnail-failed = 无法预览此项目
 
+icon-theme-source = 图标主题
+icon-theme-system = 跟随系统
+icon-theme-lucide = GDS Lucide（内置）
+icon-theme-custom = 自定义
+icon-theme-selection = 已安装图标主题
+icon-theme-search = 搜索图标主题…
+icon-theme-following = 当前跟随系统主题：{ $name }
+icon-theme-lucide-help = 使用 GDS 内置的 Lucide 单色矢量图标主题。
+icon-theme-none-installed = 未发现已安装的系统图标主题
+
 picker-name = 名称
 picker-back = 后退
 picker-forward = 前进

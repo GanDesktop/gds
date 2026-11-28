@@ -111,6 +111,8 @@ impl Gds {
         let tasks = Tasks::new(scope, owner.clone());
         #[cfg(feature = "appearance")]
         let appearance = Appearance::new(owner.clone(), tasks.clone());
+        #[cfg(feature = "ui")]
+        let ui = Ui::new(logs, owner.clone(), tasks.clone());
         let services = Self(Rc::new(Services {
             owner,
             tasks,
@@ -119,7 +121,7 @@ impl Gds {
             #[cfg(feature = "i18n")]
             i18n: I18n::new(),
             #[cfg(feature = "ui")]
-            ui: Ui::new(logs),
+            ui,
         }));
         CURRENT.with(|slot| {
             assert!(

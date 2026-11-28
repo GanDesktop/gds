@@ -19,11 +19,12 @@ use super::super::{
 use crate::appearance::portal::Snapshot as PortalSnapshot;
 
 #[cfg(not(any(target_os = "linux", target_os = "freebsd")))]
-#[derive(Clone, Copy, Debug, Default, PartialEq)]
+#[derive(Clone, Debug, Default, PartialEq)]
 struct PortalSnapshot {
     color_scheme: Option<Mode>,
     accent_color: Option<Color>,
     contrast: crate::appearance::theme::Contrast,
+    icon_theme: Option<String>,
     primed: bool,
 }
 

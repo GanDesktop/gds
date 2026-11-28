@@ -5,4 +5,5 @@ pub mod icon;
 pub(crate) mod metadata;
 pub mod styles;
 pub mod surface;
+pub mod themed_icon;
 pub mod tooltip;

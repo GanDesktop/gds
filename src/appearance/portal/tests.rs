@@ -13,34 +13,52 @@ struct Portal {
     color_scheme: Arc<AtomicU32>,
     accent_color: Arc<Mutex<(f64, f64, f64)>>,
     contrast: Arc<AtomicU32>,
+    icon_theme: Arc<Mutex<String>>,
 }
 
 #[zbus::interface(name = "org.freedesktop.portal.Settings")]
 impl Portal {
     fn read_all(&self, namespaces: Vec<String>) -> Settings {
-        assert_eq!(namespaces, [NAMESPACE]);
+        assert_eq!(
+            namespaces,
+            [NAMESPACE, GNOME_INTERFACE_NAMESPACE, KDE_ICONS_NAMESPACE]
+        );
         let accent = *self.accent_color.lock().expect("accent color test state");
         let accent_value = Value::from(accent)
             .try_to_owned()
             .expect("valid DBus struct accent color");
-        HashMap::from([(
-            NAMESPACE.into(),
-            HashMap::from([
-                (
-                    REDUCED_MOTION_KEY.into(),
-                    self.reduced_motion.load(Ordering::SeqCst).into(),
-                ),
-                (
-                    COLOR_SCHEME_KEY.into(),
-                    self.color_scheme.load(Ordering::SeqCst).into(),
-                ),
-                (ACCENT_COLOR_KEY.into(), accent_value),
-                (
-                    CONTRAST_KEY.into(),
-                    self.contrast.load(Ordering::SeqCst).into(),
-                ),
-            ]),
-        )])
+        let icon_theme = self
+            .icon_theme
+            .lock()
+            .expect("icon theme test state")
+            .clone();
+        let icon_theme_val = Value::from(icon_theme)
+            .try_to_owned()
+            .expect("valid DBus string icon theme");
+        HashMap::from([
+            (
+                NAMESPACE.into(),
+                HashMap::from([
+                    (
+                        REDUCED_MOTION_KEY.into(),
+                        self.reduced_motion.load(Ordering::SeqCst).into(),
+                    ),
+                    (
+                        COLOR_SCHEME_KEY.into(),
+                        self.color_scheme.load(Ordering::SeqCst).into(),
+                    ),
+                    (ACCENT_COLOR_KEY.into(), accent_value),
+                    (
+                        CONTRAST_KEY.into(),
+                        self.contrast.load(Ordering::SeqCst).into(),
+                    ),
+                ]),
+            ),
+            (
+                GNOME_INTERFACE_NAMESPACE.into(),
+                HashMap::from([(GNOME_ICON_THEME_KEY.into(), icon_theme_val)]),
+            ),
+        ])
     }
 
     #[zbus(signal)]
@@ -61,6 +79,7 @@ async fn portal_snapshot_and_live_changes_share_one_subscription() {
     let color_scheme = Arc::new(AtomicU32::new(1));
     let accent_color = Arc::new(Mutex::new((0.2, 0.5, 0.9)));
     let contrast = Arc::new(AtomicU32::new(0));
+    let icon_theme = Arc::new(Mutex::new("Papirus".to_owned()));
     let server = zbus::connection::Builder::unix_stream(server_socket)
         .server(zbus::Guid::generate())
         .expect("server guid")
@@ -72,6 +91,7 @@ async fn portal_snapshot_and_live_changes_share_one_subscription() {
                 color_scheme: color_scheme.clone(),
                 accent_color: accent_color.clone(),
                 contrast: contrast.clone(),
+                icon_theme: icon_theme.clone(),
             },
         )
         .expect("portal interface")
@@ -171,6 +191,26 @@ async fn portal_snapshot_and_live_changes_share_one_subscription() {
         assert_eq!(current.accent_color, expected_accent);
         assert_eq!(current.contrast, expected_contrast);
     }
+
+    assert_eq!(snapshot().icon_theme.as_deref(), Some("Papirus"));
+    *icon_theme.lock().expect("icon theme lock") = "Papirus-Dark".to_owned();
+    Portal::setting_changed(
+        interface.signal_emitter(),
+        GNOME_INTERFACE_NAMESPACE,
+        GNOME_ICON_THEME_KEY,
+        Value::from("Papirus-Dark")
+            .try_to_owned()
+            .expect("valid DBus icon theme signal value"),
+    )
+    .await
+    .expect("private portal icon theme signal");
+    tokio::time::timeout(Duration::from_secs(5), receiver.changed())
+        .await
+        .expect("portal icon theme update deadline")
+        .expect("reader alive");
+    let icon_update = receiver.borrow_and_update().expect("portal icon update");
+    assert!(icon_update.icon_theme_changed);
+    assert_eq!(snapshot().icon_theme.as_deref(), Some("Papirus-Dark"));
 
     task.abort();
     assert!(task.await.expect_err("listener cancelled").is_cancelled());

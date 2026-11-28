@@ -1,4 +1,5 @@
 //! Appearance preferences, reactive tokens, materials, and Stylo CSS custom properties.
+pub mod icon_theme;
 pub(crate) mod mode;
 pub mod motion;
 #[cfg(any(target_os = "linux", target_os = "freebsd"))]

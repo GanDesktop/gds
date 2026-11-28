@@ -9,8 +9,13 @@ fn adwaita_light_and_dark_defaults_resolve_without_python_or_files() {
     let dir = tempfile::tempdir().expect("isolated config directory");
     let portal = PortalSnapshot::default();
 
-    let light = resolve(ModePreference::System, Mode::Light, portal, dir.path())
-        .expect("default Adwaita light palette");
+    let light = resolve(
+        ModePreference::System,
+        Mode::Light,
+        portal.clone(),
+        dir.path(),
+    )
+    .expect("default Adwaita light palette");
     assert_eq!(light.mode, Mode::Light);
     assert_eq!(light.palette.content, hex(0xffffff));
     assert_eq!(light.palette.sidebar, hex(0xebebeb));
@@ -33,13 +38,14 @@ fn portal_color_scheme_and_accent_color_drive_primary_and_contrast() {
         color_scheme: Some(Mode::Dark),
         accent_color: Some(Color::srgb(0.95, 0.85, 0.25, 1.0)),
         contrast: crate::appearance::theme::Contrast::Normal,
+        icon_theme: None,
         primed: true,
     };
 
     let loaded = resolve(
         ModePreference::System,
         Mode::Light,
-        bright_accent,
+        bright_accent.clone(),
         dir.path(),
     )
     .expect("Portal dark + accent palette");

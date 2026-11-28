@@ -441,6 +441,12 @@ impl Motion {
                     if update.appearance_changed || update.contrast_changed {
                         theme.refresh_for_portal(update.contrast_changed);
                     }
+                    #[cfg(feature = "ui")]
+                    if update.icon_theme_changed
+                        && let Some(gds) = crate::app::Gds::try_current()
+                    {
+                        gds.ui().icon_theme().refresh();
+                    }
                 });
             });
         });

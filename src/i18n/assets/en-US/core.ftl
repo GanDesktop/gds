@@ -29,6 +29,16 @@ gds-thumbnail-loading = Loading preview…
 gds-thumbnail-too-large = This image is too large to preview
 gds-thumbnail-failed = Preview unavailable
 
+icon-theme-source = Icon theme
+icon-theme-system = Follow system
+icon-theme-lucide = GDS Lucide (Built-in)
+icon-theme-custom = Custom
+icon-theme-selection = Installed icon theme
+icon-theme-search = Search icon themes…
+icon-theme-following = Following system theme: { $name }
+icon-theme-lucide-help = Uses GDS’s built-in monochrome Lucide vector icon theme.
+icon-theme-none-installed = No system icon themes found
+
 picker-name = Name
 picker-back = Back
 picker-forward = Forward
