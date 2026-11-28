@@ -2,10 +2,108 @@
 
 use std::path::Path;
 
-use gds::ui::IconName;
+use gds::ui::{IconCandidates, IconName};
 
-use super::{Location, scheme::TagAddress};
+use super::{Location, scheme::TagAddress, volumes};
+use crate::entities::file::x::location::FileIcon;
 use crate::shared::i18n;
+
+/// Ordered FreeDesktop Icon Theme candidates for a storage volume, combining
+/// lock state, UDisks2 `HintIconName` / `HintSymbolicIconName`, and physical drive kind.
+pub(crate) fn volume_icon_candidates(
+    volume: &volumes::Volume,
+    snapshot: &volumes::Snapshot,
+) -> IconCandidates {
+    let mut list = IconCandidates::empty();
+    if volume.locked {
+        list.push("drive-harddisk-encrypted");
+        return list;
+    }
+    if let Some(hint) = volume.hint_icon_name.as_deref() {
+        list.push(hint.to_owned());
+    }
+    if let Some(hint) = volume.hint_symbolic_icon_name.as_deref() {
+        list.push(hint.to_owned());
+    }
+    match volume
+        .drive
+        .as_deref()
+        .and_then(|id| snapshot.drive(id))
+        .map(|drive| drive.kind)
+    {
+        Some(volumes::DeviceKind::Usb) => {
+            list.push("drive-removable-media-usb");
+            list.push("drive-removable-media");
+            list.push("media-removable");
+            list.push("drive-harddisk");
+        }
+        Some(volumes::DeviceKind::Optical) => {
+            list.push("drive-optical");
+            list.push("media-optical");
+        }
+        _ => {
+            list.push("drive-harddisk");
+        }
+    }
+    list
+}
+
+/// Resolves the UI icon for a storage volume, prioritizing lock state, then
+/// UDisks2 `HintSymbolicIconName` / `HintIconName`, then the physical drive kind.
+pub(crate) fn volume_icon(volume: &volumes::Volume, snapshot: &volumes::Snapshot) -> IconName {
+    if volume.locked {
+        return IconName::Lock;
+    }
+    if let Some(hint) = volume.preferred_icon_hint()
+        && let Some(mapped) = map_icon_hint(hint)
+    {
+        return mapped;
+    }
+    match volume
+        .drive
+        .as_deref()
+        .and_then(|id| snapshot.drive(id))
+        .map(|drive| drive.kind)
+    {
+        Some(volumes::DeviceKind::Usb) => IconName::Usb,
+        Some(volumes::DeviceKind::Optical) => IconName::Disc,
+        _ => IconName::HardDrive,
+    }
+}
+
+fn map_icon_hint(hint: &str) -> Option<IconName> {
+    let lower = hint.trim().to_ascii_lowercase();
+    let base = lower.strip_suffix("-symbolic").unwrap_or(&lower);
+    if base.is_empty() {
+        return None;
+    }
+    if base.contains("optical")
+        || base.contains("cdrom")
+        || base.contains("dvd")
+        || base.contains("disc")
+    {
+        return Some(IconName::Disc);
+    }
+    if base.contains("usb") {
+        return Some(IconName::Usb);
+    }
+    if base.contains("network") || base.contains("server") || base.contains("remote") {
+        return Some(IconName::Server);
+    }
+    if base.contains("encrypted") || base.contains("lock") {
+        return Some(IconName::Lock);
+    }
+    if base.contains("harddisk")
+        || base.contains("drive")
+        || base.contains("flash")
+        || base.contains("card")
+        || base.contains("media")
+        || base.contains("removable")
+    {
+        return Some(IconName::HardDrive);
+    }
+    None
+}
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub(crate) enum Collection {
@@ -50,6 +148,21 @@ impl Collection {
             Self::Trash => IconName::Trash,
         }
     }
+
+    pub fn icon_candidates(self) -> IconCandidates {
+        match self {
+            Self::Tags => IconCandidates::from(vec!["tag", "mail-label"]),
+            Self::Recent => IconCandidates::from(vec!["document-open-recent", "folder-recent"]),
+            Self::Favorites => {
+                IconCandidates::from(vec!["starred", "emblem-favorite", "folder-favorites"])
+            }
+            Self::Volumes => IconCandidates::from(vec!["drive-harddisk", "computer"]),
+            Self::Network => {
+                IconCandidates::from(vec!["network-workgroup", "folder-remote", "network-server"])
+            }
+            Self::Trash => IconCandidates::from("user-trash"),
+        }
+    }
 }
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
@@ -89,6 +202,13 @@ impl LocationTarget {
             Self::Collection(collection) => collection.icon(),
         }
     }
+
+    pub fn icon_candidates(self) -> IconCandidates {
+        match self {
+            Self::Home => IconCandidates::from(vec!["user-home", "folder-home"]),
+            Self::Collection(collection) => collection.icon_candidates(),
+        }
+    }
 }
 
 impl Location {
@@ -101,6 +221,20 @@ impl Location {
             Self::Recent => IconName::Clock,
             Self::Favorites => IconName::Star,
             Self::Trash => IconName::Trash,
+        }
+    }
+
+    pub(crate) fn icon_candidates(&self) -> IconCandidates {
+        match self {
+            Self::Directory(path) => FileIcon::directory_icon_candidates(Path::new(path)),
+            Self::Remote(_) => IconCandidates::from(vec!["folder-remote", "network-server"]),
+            Self::Volume { .. } => IconCandidates::from("drive-harddisk"),
+            Self::Volumes => Collection::Volumes.icon_candidates(),
+            Self::Network => Collection::Network.icon_candidates(),
+            Self::Tags(_) => Collection::Tags.icon_candidates(),
+            Self::Recent => Collection::Recent.icon_candidates(),
+            Self::Favorites => Collection::Favorites.icon_candidates(),
+            Self::Trash => Collection::Trash.icon_candidates(),
         }
     }
 

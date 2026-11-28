@@ -140,6 +140,73 @@ pub(super) fn mime_ancestors(mime: &str) -> Vec<Arc<str>> {
     ancestors
 }
 
+/// Ordered FreeDesktop Icon Naming Spec candidate names for `mime`, following
+/// Shared MIME-Info (`icons`, `type-subtype`, `subclasses`, `generic-icons`, `type-x-generic`).
+pub(crate) fn mime_icon_candidates(mime: &str) -> Vec<String> {
+    mime_icon_candidates_with_database(&MIME_DB, mime)
+}
+
+fn mime_icon_candidates_with_database(db: &MimeDatabase, mime: &str) -> Vec<String> {
+    fn push_unique(out: &mut Vec<String>, candidate: String) {
+        if !candidate.is_empty() && !out.iter().any(|existing| existing == &candidate) {
+            out.push(candidate);
+        }
+    }
+
+    let canonical = db.unalias(mime).into_owned();
+    let mut candidates = Vec::with_capacity(8);
+
+    // 1. Explicit `icons` entry declared for this MIME type (`mime.cache` IconsList / `icons`).
+    if let Some(icon) = db.explicit_icon(&canonical) {
+        push_unique(&mut candidates, icon);
+    }
+
+    // 2. Canonical MIME icon name (`type/subtype` -> `type-subtype`).
+    push_unique(&mut candidates, canonical.replace('/', "-"));
+
+    // 3. Breadth-first subclass icons (skipping generic `application/octet-stream` until tail).
+    let mut visited = std::collections::HashSet::new();
+    let mut queue = std::collections::VecDeque::new();
+    visited.insert(canonical.clone());
+    queue.push_back(canonical.clone());
+    let mut ancestor_count = 0usize;
+    while let Some(current) = queue.pop_front() {
+        for parent in db.direct_parents(&current) {
+            if !visited.insert(parent.clone()) {
+                continue;
+            }
+            if parent != "application/octet-stream" {
+                if let Some(icon) = db.explicit_icon(&parent) {
+                    push_unique(&mut candidates, icon);
+                }
+                push_unique(&mut candidates, parent.replace('/', "-"));
+            }
+            ancestor_count += 1;
+            if ancestor_count < 6 {
+                queue.push_back(parent);
+            }
+        }
+    }
+
+    // 4. Explicit and inherited `generic-icons` (`mime.cache` GenericIconsList / `generic-icons`).
+    if let Some(generic) = db.explicit_generic_icon(&canonical) {
+        push_unique(&mut candidates, generic);
+    }
+    if let Some(generic) = db.inherited_generic_icon(&canonical) {
+        push_unique(&mut candidates, generic);
+    }
+
+    // 5. Standard `<media-type>-x-generic` fallback (Icon Naming Spec §MIME Types).
+    if let Some((top, _)) = canonical.split_once('/')
+        && !top.is_empty()
+        && top != "inode"
+    {
+        push_unique(&mut candidates, format!("{top}-x-generic"));
+    }
+
+    candidates
+}
+
 /// Bounded 8 KiB content probe for ambiguous or unmatched regular files during
 /// background enrichment. Also preloads the resolved MIME's XML description.
 pub(super) fn probe_content(name: &OsStr, path: &Path) -> Option<ContentType> {
@@ -280,7 +347,10 @@ fn build_from_mime(
 ) -> ContentType {
     let category = category_for_mime(db, mime, name);
     let text_previewable = matches!(category, ContentCategory::Text | ContentCategory::Code)
-        || (category == ContentCategory::Document && db.is_subclass(mime, "text/plain"));
+        || (matches!(
+            category,
+            ContentCategory::Document | ContentCategory::Shortcut
+        ) && db.is_subclass(mime, "text/plain"));
     let interned = match mime {
         "text/plain" => TEXT_PLAIN_MIME.clone(),
         "application/octet-stream" => OCTET_STREAM_MIME.clone(),
@@ -294,6 +364,16 @@ fn build_from_mime(
 /// (`icons`, `generic-icons`, MIME prefix, `subclasses`), Linguist `Code` refinement,
 /// and the minimal last-resort patch table.
 fn category_for_mime(db: &MimeDatabase, mime: &str, name: Option<&OsStr>) -> ContentCategory {
+    // 0. Desktop launcher / link entry MIME types carry `generic-icon = text-x-generic`
+    // in `shared-mime-info` because they are INI text on disk, but semantically belong
+    // to the Shortcut/Launcher category (still retaining `text_previewable = true`).
+    if matches!(
+        mime,
+        "application/x-desktop" | "application/x-nautilus-link"
+    ) {
+        return ContentCategory::Shortcut;
+    }
+
     // 1. Own explicit icon / generic-icon hint in `shared-mime-info`.
     if let Some(category) = db
         .explicit_icon(mime)
@@ -414,10 +494,12 @@ fn map_generic_icon(icon: &str, mime: &str, name: Option<&OsStr>) -> Option<Cont
         "x-office-document" | "x-office-spreadsheet" | "x-office-presentation" => {
             Some(ContentCategory::Document)
         }
-        "package-x-generic" | "media-optical" => Some(ContentCategory::Archive),
+        "package-x-generic" => Some(ContentCategory::Archive),
+        "media-optical" | "media-floppy" => Some(ContentCategory::DiskImage),
         "application-x-executable" | "universal-application-bundle" => {
             Some(ContentCategory::Executable)
         }
+        "emblem-symbolic-link" => Some(ContentCategory::Shortcut),
         "text-html" | "text-x-script" => {
             if linguist::is_data_format(mime, name) {
                 Some(ContentCategory::Text)

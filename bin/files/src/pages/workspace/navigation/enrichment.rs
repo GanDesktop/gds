@@ -45,6 +45,7 @@ struct EnrichPlan {
     revision: u64,
     need: EnrichmentNeed,
     queue: Arc<Mutex<EnrichQueue>>,
+    preferred_locale: Option<&'static str>,
     max_concurrent_batches: usize,
     child_count_limit: u32,
     coalesce_ms: u64,
@@ -293,10 +294,13 @@ impl EnrichmentRunner<'_> {
             }
             let work = self.0.0.tasks.named_child("Enrich directory metadata");
             let queue = Arc::new(Mutex::new(queue));
+            let preferred_locale =
+                gds::app::Gds::try_current().map(|gds| gds.i18n().language().locale());
             let plan = EnrichPlan {
                 revision,
                 need,
                 queue: Arc::clone(&queue),
+                preferred_locale,
                 max_concurrent_batches: prefs.max_concurrent_batches,
                 child_count_limit: prefs.child_count_limit,
                 coalesce_ms: prefs.coalesce_ms,
@@ -362,6 +366,7 @@ impl EnrichmentRunner<'_> {
                     for batch in batches {
                         let batch_cancel = cancel.clone();
                         let need = plan.need;
+                        let preferred_locale = plan.preferred_locale;
                         let is_viewport = batch.is_viewport;
                         let task = worker_scope.spawn_blocking_named(
                             "Probe directory entry metadata",
@@ -370,6 +375,7 @@ impl EnrichmentRunner<'_> {
                                     &batch.entries,
                                     need,
                                     child_limit,
+                                    preferred_locale,
                                     &batch_cancel,
                                 )
                             },
@@ -408,12 +414,14 @@ impl EnrichmentRunner<'_> {
                             };
                             let batch_cancel = cancel.clone();
                             let need = plan.need;
+                            let preferred_locale = plan.preferred_locale;
                             let extra = worker_scope
                                 .spawn_blocking_named("Probe coalesced metadata batch", move || {
                                     directory::probe_batch_with_limit(
                                         &batch.entries,
                                         need,
                                         child_limit,
+                                        preferred_locale,
                                         &batch_cancel,
                                     )
                                 })
@@ -566,6 +574,7 @@ fn enrichment_need_of(
         children,
         content,
         symlinks,
+        desktop_entries: true,
         budget: if sort_depends_on_metadata || has_picker_filter {
             directory::ProbeBudget::Full
         } else {

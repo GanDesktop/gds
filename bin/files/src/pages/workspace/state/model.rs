@@ -98,7 +98,7 @@ impl Row {
 
     pub fn label(&self) -> String {
         match self {
-            Self::File(entry) => entry.display_name.clone(),
+            Self::File(entry) => entry.label().to_owned(),
             Self::Place(location) => location.label(),
             Self::Trash(entry) => entry.name.to_string_lossy().into_owned(),
             Self::Tag(tag) => tag.rsplit('/').next().unwrap_or(tag).to_owned(),
@@ -529,6 +529,14 @@ pub(in crate::pages::workspace) struct ConfirmOptions {
     pub overflow_count: usize,
 }
 
+/// Request payload for [`Prompt::UnlockVolume`].
+#[derive(Clone)]
+pub(in crate::pages::workspace) struct UnlockVolumeRequest {
+    pub volume: volumes::Volume,
+    pub initial_error: Option<String>,
+    pub submit: Rc<dyn Fn(String, bool)>,
+}
+
 #[derive(Clone)]
 pub(in crate::pages::workspace) enum Prompt {
     Closed,
@@ -537,6 +545,7 @@ pub(in crate::pages::workspace) enum Prompt {
         form: super::name_form::NameForm,
         submit: Rc<dyn Fn(std::ffi::OsString)>,
     },
+    UnlockVolume(UnlockVolumeRequest),
     Conflict {
         mode: transfer::Mode,
         conflict: paste::PasteConflict,

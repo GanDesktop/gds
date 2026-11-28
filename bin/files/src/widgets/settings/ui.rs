@@ -201,6 +201,7 @@ impl View {
             self.themes.clone(),
             self.page_focus,
         )
+        .with_icon_theme(self.binding(|p| p.icon_theme.clone(), |p, v| p.icon_theme = v))
         .view()
     }
 
@@ -634,7 +635,12 @@ mod tests {
                     )
                 })
                 .collect();
-            for expected_select in ["Theme source", "Built-in palette", "Color mode"] {
+            for expected_select in [
+                "Theme source",
+                "Built-in palette",
+                "Color mode",
+                "Icon theme",
+            ] {
                 let select_size = a11y_nodes
                     .iter()
                     .rev()

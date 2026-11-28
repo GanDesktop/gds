@@ -295,7 +295,7 @@ impl Service {
     pub fn operate(
         &self,
         action: DeviceAction,
-    ) -> Result<impl Future<Output = Result<(), Error>> + 'static, Error> {
+    ) -> Result<impl Future<Output = Result<OperateOutcome, Error>> + 'static, Error> {
         let expected = self.0.observation.borrow().discovery.snapshot().clone();
         if expected.volume(action.volume()).is_none() {
             return Err(Error::Disconnected);
@@ -338,10 +338,10 @@ impl Service {
                 .spawn("Change volume mount state", async move {
                     #[cfg(any(target_os = "linux", target_os = "freebsd"))]
                     {
-                        let mount_point = super::udisks::operate(expected, action).await;
+                        let outcome = super::udisks::operate(expected, action).await;
                         let started = Instant::now();
                         let result = super::udisks::refresh().await;
-                        (mount_point, Observation { started, result })
+                        (outcome, Observation { started, result })
                     }
                     #[cfg(not(any(target_os = "linux", target_os = "freebsd")))]
                     {
@@ -358,16 +358,16 @@ impl Service {
         });
         Ok(async move {
             let guard = guard;
-            let (mount_point, observation) = work
+            let (outcome, observation) = work
                 .await
                 .map_err(|error| Error::Operation(error.to_string()))?;
             drop(guard);
             let refresh_result = observation.result.clone();
             service.apply(observation);
             service.changed();
-            let _ = mount_point?;
+            let outcome = outcome?;
             refresh_result?;
-            Ok(())
+            Ok(outcome)
         })
     }
 }

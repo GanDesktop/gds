@@ -13,7 +13,7 @@ use gds::ui::feedback::tooltip::{HintTooltipProps, wrap_tokens};
 use gds::ui::menu::MenuFocusParkProps;
 use gds::ui::page::PageNoticeProps;
 use gds::ui::time::Timestamp;
-use gds::ui::{IconName, IconProps};
+use gds::ui::{IconName, IconProps, ThemedIconProps};
 use gds::{i18n, t};
 use zgui::prelude::*;
 use zgui::reactive::{LocalStorage, Signal};
@@ -593,6 +593,7 @@ fn location_table_columns(viewport: f32, compact: bool) -> Vec<(&'static str, f3
 
 fn collection_artwork(
     base: IconName,
+    candidates: gds::ui::IconCandidates,
     badge: Option<IconName>,
     is_directory: bool,
     selected: Signal<bool, LocalStorage>,
@@ -611,7 +612,12 @@ fn collection_artwork(
             attr:data-directory = is_directory.then(|| "true".to_owned()),
             attr:data-selected = move || selected.get().then(|| "true".to_owned()),
         ) {
-            Icon(name = base, size = 18.0) {}
+            ThemedIcon(
+                candidates = candidates,
+                fallback = base,
+                size = 18.0,
+                icon_style = gds::appearance::icon_theme::IconStyle::Color,
+            ) {}
             {badge_view}
         }
     })
@@ -731,7 +737,7 @@ fn remote_entry_type_label(entry: &remote::Entry) -> String {
         remote::EntryKind::Directory => i18n::text("kind-directory"),
         remote::EntryKind::File => content_type_from_filename(OsStr::new(&entry.name)).map_or_else(
             || i18n::text("kind-file"),
-            |ct| EntryPresentation::category_label(ct.category),
+            |ct| EntryPresentation::content_type_label(&ct),
         ),
         remote::EntryKind::SymbolicLink => i18n::text("kind-link"),
         remote::EntryKind::Other => i18n::text("kind-other"),
@@ -766,19 +772,7 @@ fn trash_entry_artwork(
 }
 
 fn volume_device_icon(volume: &volumes::Volume, snapshot: &volumes::Snapshot) -> IconName {
-    if volume.locked {
-        return IconName::Lock;
-    }
-    match volume
-        .drive
-        .as_deref()
-        .and_then(|id| snapshot.drive(id))
-        .map(|drive| drive.kind)
-    {
-        Some(volumes::DeviceKind::Usb) => IconName::Usb,
-        Some(volumes::DeviceKind::Optical) => IconName::Disc,
-        _ => IconName::HardDrive,
-    }
+    crate::entities::location::volume_icon(volume, snapshot)
 }
 
 fn active_mount_point(ctx: &Context, volume: &volumes::Volume) -> Option<PathBuf> {
@@ -811,7 +805,9 @@ fn volume_capacity_cell(
     let state = ctx.0.volumes.capacity(&volume.id);
     let (label, fraction, unavailable) = match state {
         None | Some(volumes::CapacityState::Loading) => {
-            if volume.mount_points.is_empty() {
+            if volume.locked {
+                (i18n::text("device-locked"), None, true)
+            } else if volume.mount_points.is_empty() {
                 (i18n::text("device-not-mounted"), None, true)
             } else {
                 (i18n::text("device-capacity-loading"), None, false)
@@ -1192,6 +1188,7 @@ fn collection_cells(ctx: &Context, row: &Row, selected: Binding<bool>) -> Option
             let icon = FileIcon::for_entry(entry);
             let artwork = collection_artwork(
                 icon.base(),
+                FileIcon::candidates_for_entry(entry),
                 icon.badge(),
                 FileIcon::is_directory(entry),
                 sel_bool,
@@ -1199,7 +1196,7 @@ fn collection_cells(ctx: &Context, row: &Row, selected: Binding<bool>) -> Option
             let address = entry.path.display().to_string();
             let name_cell = name_cell_view(
                 artwork,
-                entry.display_name.clone(),
+                entry.label().to_owned(),
                 Some(address.clone()),
                 entry.is_hidden,
                 sel_bool,
@@ -1228,10 +1225,11 @@ fn collection_cells(ctx: &Context, row: &Row, selected: Binding<bool>) -> Option
                     } else if entry.display_name.is_empty() {
                         location.label()
                     } else {
-                        entry.display_name.clone()
+                        entry.label().to_owned()
                     };
                     let art = collection_artwork(
                         icon.base(),
+                        FileIcon::candidates_for_entry(entry),
                         icon.badge(),
                         FileIcon::is_directory(entry),
                         sel_bool,
@@ -1248,7 +1246,13 @@ fn collection_cells(ctx: &Context, row: &Row, selected: Binding<bool>) -> Option
                 None => {
                     let is_dir =
                         matches!(location, Location::Directory(_) | Location::Volume { .. });
-                    let art = collection_artwork(location.icon(), None, is_dir, sel_bool);
+                    let art = collection_artwork(
+                        location.icon(),
+                        location.icon_candidates(),
+                        None,
+                        is_dir,
+                        sel_bool,
+                    );
                     let label = rows.location_title(location);
                     (
                         label,
@@ -1279,7 +1283,15 @@ fn collection_cells(ctx: &Context, row: &Row, selected: Binding<bool>) -> Option
         }
         Row::Trash(entry) => {
             let (base, badge, is_dir) = trash_entry_artwork(entry);
-            let artwork = collection_artwork(base, badge, is_dir, sel_bool);
+            let candidates = match entry.kind {
+                EntryKind::Directory => gds::ui::IconCandidates::from("folder"),
+                EntryKind::File => FileIcon::candidates_for_content(
+                    content_type_from_filename(&entry.name).as_ref(),
+                ),
+                EntryKind::SymbolicLink | EntryKind::Unknown => gds::ui::IconCandidates::empty(),
+                EntryKind::Other => gds::ui::IconCandidates::from("application-octet-stream"),
+            };
+            let artwork = collection_artwork(base, candidates, badge, is_dir, sel_bool);
             let name = entry.name.to_string_lossy().into_owned();
             let name_cell = name_cell_view(
                 artwork,
@@ -1307,7 +1319,13 @@ fn collection_cells(ctx: &Context, row: &Row, selected: Binding<bool>) -> Option
             ])
         }
         Row::Tag(tag) => {
-            let artwork = collection_artwork(IconName::Tag, None, false, sel_bool);
+            let artwork = collection_artwork(
+                IconName::Tag,
+                crate::entities::location::Collection::Tags.icon_candidates(),
+                None,
+                false,
+                sel_bool,
+            );
             let leaf = row.label();
             let tip = if tag.contains('/') {
                 tag.clone()
@@ -1341,7 +1359,20 @@ fn collection_cells(ctx: &Context, row: &Row, selected: Binding<bool>) -> Option
         }
         Row::Remote(entry) => {
             let (base, badge, is_dir) = remote_entry_artwork(entry);
-            let artwork = collection_artwork(base, badge, is_dir, sel_bool);
+            let candidates = match entry.kind {
+                remote::EntryKind::Directory => gds::ui::IconCandidates::from("folder"),
+                remote::EntryKind::File => FileIcon::candidates_for_content(
+                    content_type_from_filename(OsStr::new(&entry.name)).as_ref(),
+                ),
+                remote::EntryKind::SymbolicLink => {
+                    content_type_from_filename(OsStr::new(&entry.name))
+                        .map_or_else(gds::ui::IconCandidates::empty, |ct| {
+                            FileIcon::candidates_for_content(Some(&ct))
+                        })
+                }
+                remote::EntryKind::Other => gds::ui::IconCandidates::empty(),
+            };
+            let artwork = collection_artwork(base, candidates, badge, is_dir, sel_bool);
             let name_cell = name_cell_view(
                 artwork,
                 entry.name.clone(),
@@ -1369,7 +1400,8 @@ fn collection_cells(ctx: &Context, row: &Row, selected: Binding<bool>) -> Option
         Row::Volume(volume) => {
             let snapshot = ctx.0.volumes.snapshot_untracked();
             let base_icon = volume_device_icon(volume, &snapshot);
-            let artwork = collection_artwork(base_icon, None, false, sel_bool);
+            let candidates = crate::entities::location::volume_icon_candidates(volume, &snapshot);
+            let artwork = collection_artwork(base_icon, candidates, None, false, sel_bool);
             let name_label = collection_name_label(volume.name.clone(), sel_bool);
             let busy = DeviceOps(ctx).device_is_busy(&volume.id);
             let busy_spinner = busy.then(|| {

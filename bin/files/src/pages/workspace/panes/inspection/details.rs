@@ -25,7 +25,7 @@ use gds::ui::frame::FrameProps;
 use gds::ui::thumbnail::{ThumbnailProps, ViewFn};
 use gds::ui::time::Timestamp;
 use gds::ui::window::{TitleBarProps, workspace_options};
-use gds::ui::{IconName, IconProps, Shortcut};
+use gds::ui::{IconName, IconProps, Shortcut, ThemedIconProps};
 use gds::{i18n, t};
 use unicode_segmentation::UnicodeSegmentation as _;
 use unicode_width::UnicodeWidthStr as _;
@@ -45,7 +45,9 @@ use crate::entities::location::{Location, volumes};
 use crate::entities::preferences;
 
 use super::Inspection;
-use super::artwork::{badge_pill_view, file_artwork_view, install_artwork_stylesheet};
+use super::artwork::{
+    badge_pill_view, file_artwork_view, install_artwork_stylesheet, row_icon_candidates,
+};
 use super::info;
 use crate::pages::workspace::{
     projection::Geometry,
@@ -359,6 +361,7 @@ fn details_stage_media_view(
     cache: Cache,
     thumb_src: InspectionSource,
     icon: FileIcon,
+    candidates: gds::ui::IconCandidates,
     is_directory: bool,
 ) -> AnyView {
     let badge_overlay = icon
@@ -373,7 +376,9 @@ fn details_stage_media_view(
                 Thumbnail(
                     cache = cache,
                     source = thumb_src,
-                    fallback = ViewFn::new(move || file_artwork_view(icon, 64.0, is_directory)),
+                    fallback = ViewFn::new(move || {
+                        file_artwork_view(icon, candidates.clone(), 64.0, is_directory)
+                    }),
                     show_status = true,
                     class = "gds-files-details__thumb",
                 ) {}
@@ -383,7 +388,11 @@ fn details_stage_media_view(
     })
 }
 
-fn details_stage_icon_view(icon: FileIcon, is_directory: bool) -> AnyView {
+fn details_stage_icon_view(
+    icon: FileIcon,
+    candidates: gds::ui::IconCandidates,
+    is_directory: bool,
+) -> AnyView {
     let thumb_wrap_ref = NodeRef::new();
     let fallback_ref = NodeRef::new();
     #[cfg(test)]
@@ -402,7 +411,12 @@ fn details_stage_icon_view(icon: FileIcon, is_directory: bool) -> AnyView {
                     class = "gds-files-artwork-slot gds-files-details__fallback-slot",
                     attr:data-directory = move || is_directory.then(|| "true".to_owned()),
                 ) {
-                    Icon(name = icon.base(), size = 64.0) {}
+                    ThemedIcon(
+                        candidates = candidates,
+                        fallback = icon.base(),
+                        size = 64.0,
+                        icon_style = gds::appearance::icon_theme::IconStyle::Color,
+                    ) {}
                     {badge_overlay}
                 }
             })}
@@ -540,11 +554,13 @@ fn empty_details_state(icon: IconName, text: String) -> AnyView {
 }
 
 fn static_row_details(ctx: &Context, row: &Row) -> AnyView {
+    let candidates = row_icon_candidates(ctx, row);
     match row {
         Row::Place(location) => {
             let hero = details_hero_view(
                 details_stage_icon_view(
                     FileIcon::plain(location.icon()),
+                    candidates,
                     matches!(location, Location::Directory(_)),
                 ),
                 &location.label(),
@@ -570,7 +586,7 @@ fn static_row_details(ctx: &Context, row: &Row) -> AnyView {
             let is_dir = entry.kind == EntryKind::Directory;
             let title = row.label();
             let hero = details_hero_view(
-                details_stage_icon_view(FileIcon::plain(row.icon()), is_dir),
+                details_stage_icon_view(FileIcon::plain(row.icon()), candidates, is_dir),
                 &title,
                 true,
             );
@@ -590,7 +606,7 @@ fn static_row_details(ctx: &Context, row: &Row) -> AnyView {
         Row::Tag(tag) => {
             let title = row.label();
             let hero = details_hero_view(
-                details_stage_icon_view(FileIcon::plain(IconName::Tag), false),
+                details_stage_icon_view(FileIcon::plain(IconName::Tag), candidates, false),
                 &title,
                 true,
             );
@@ -612,7 +628,7 @@ fn static_row_details(ctx: &Context, row: &Row) -> AnyView {
                 .unwrap_or_else(|| UNKNOWN_VALUE.to_owned());
             let is_dir = entry.kind == gds::service::remote::EntryKind::Directory;
             let hero = details_hero_view(
-                details_stage_icon_view(FileIcon::plain(row.icon()), is_dir),
+                details_stage_icon_view(FileIcon::plain(row.icon()), candidates, is_dir),
                 &entry.name,
                 true,
             );
@@ -665,8 +681,10 @@ fn static_row_details(ctx: &Context, row: &Row) -> AnyView {
                     .collect::<Vec<_>>()
                     .join(", ")
             };
+            let snapshot = ctx.0.volumes.snapshot_untracked();
+            let vol_icon = crate::entities::location::volume_icon(volume, &snapshot);
             let hero = details_hero_view(
-                details_stage_icon_view(FileIcon::plain(IconName::HardDrive), false),
+                details_stage_icon_view(FileIcon::plain(vol_icon), candidates, false),
                 &volume.name,
                 true,
             );
@@ -890,7 +908,11 @@ impl Inspection<'_> {
 
                 let summary_title = t!("preview-multiple", count);
                 let hero = details_hero_view(
-                    details_stage_icon_view(FileIcon::multiple(), false),
+                    details_stage_icon_view(
+                        FileIcon::multiple(),
+                        gds::ui::IconCandidates::empty(),
+                        false,
+                    ),
                     &summary_title,
                     true,
                 );
@@ -1003,7 +1025,7 @@ struct PropertiesInner {
     cache: Cache,
     entry: RwSignal<EntryState, LocalStorage>,
     tags: RwSignal<Option<Result<Vec<String>, String>>, LocalStorage>,
-    origin_url: RwSignal<Option<String>, LocalStorage>,
+    extended_metadata: RwSignal<file_tags::ExtendedMetadata, LocalStorage>,
     comment: RwSignal<Option<Result<Option<String>, String>>, LocalStorage>,
     description_version: RwSignal<u64, LocalStorage>,
     tags_enabled: bool,
@@ -1026,7 +1048,7 @@ impl Properties {
             cache,
             entry: RwSignal::new_local(EntryState::Loading),
             tags: RwSignal::new_local(None),
-            origin_url: RwSignal::new_local(None),
+            extended_metadata: RwSignal::new_local(file_tags::ExtendedMetadata::default()),
             comment: RwSignal::new_local(None),
             description_version: RwSignal::new_local(0),
             tags_enabled,
@@ -1052,7 +1074,7 @@ impl Properties {
             cache,
             entry: RwSignal::new_local(EntryState::Ready(entry)),
             tags: RwSignal::new_local(None),
-            origin_url: RwSignal::new_local(None),
+            extended_metadata: RwSignal::new_local(file_tags::ExtendedMetadata::default()),
             comment: RwSignal::new_local(None),
             description_version: RwSignal::new_local(0),
             tags_enabled,
@@ -1062,7 +1084,7 @@ impl Properties {
             props.load_description(mime);
         }
         if is_file {
-            props.load_origin_url();
+            props.load_extended_metadata();
         }
         if cfg!(target_os = "linux") && !is_symlink {
             props.load_comment();
@@ -1176,11 +1198,12 @@ impl Properties {
         self.0.entry.set(EntryState::Loading);
         let weak = Rc::downgrade(&self.0);
         let path = self.0.path.clone();
+        let preferred_locale = Gds::try_current().map(|gds| gds.i18n().language().locale());
         let task = self
             .0
             .scope
             .spawn_blocking_named("Inspect item properties", move || {
-                Entry::inspect(&path).map_err(|err| err.to_string())
+                Entry::inspect_with_locale(&path, preferred_locale).map_err(|err| err.to_string())
             });
         drop(spawn_local(async move {
             let result = task
@@ -1197,7 +1220,7 @@ impl Properties {
                     let is_symlink = entry.kind == EntryKind::SymbolicLink;
                     target.0.entry.set(EntryState::Ready(entry));
                     if is_file {
-                        target.load_origin_url();
+                        target.load_extended_metadata();
                     }
                     if cfg!(target_os = "linux") && !is_symlink {
                         target.load_comment();
@@ -1213,23 +1236,23 @@ impl Properties {
         }));
     }
 
-    fn load_origin_url(&self) {
+    fn load_extended_metadata(&self) {
         let weak = Rc::downgrade(&self.0);
         let path = self.0.path.clone();
         let task = self
             .0
             .scope
-            .spawn_blocking_named("Read file origin URL", move || {
-                file_tags::read_origin_url(&path)
+            .spawn_blocking_named("Read file extended metadata", move || {
+                file_tags::read_extended_metadata(&path)
             });
         drop(spawn_local(async move {
-            let Ok(origin) = task.await else {
+            let Ok(metadata) = task.await else {
                 return;
             };
             let Some(inner) = weak.upgrade() else {
                 return;
             };
-            inner.origin_url.set(origin);
+            inner.extended_metadata.set(metadata);
         }));
     }
 
@@ -1303,6 +1326,32 @@ impl Properties {
 
     fn base_rows(&self, entry: &Entry) -> Vec<AnyView> {
         let mut rows = Vec::new();
+        if let Some(info) = entry.desktop_entry() {
+            if info.trust.is_trusted() && info.localized_name.as_ref() != entry.display_name {
+                rows.push(text_row("details-file-name", entry.display_name.clone()));
+            }
+            if let Some(comment) = info.comment.as_deref() {
+                rows.push(text_row("details-description", comment.to_owned()));
+            }
+            let target_label = match info.kind {
+                directory::DesktopLauncherKind::Application => "details-command",
+                directory::DesktopLauncherKind::Link => "details-target-url",
+            };
+            if !info.target_preview.is_empty() {
+                rows.push(text_row(target_label, info.target_preview.to_string()));
+            }
+            if let Some(dir) = info.working_dir.as_deref() {
+                rows.push(text_row("details-working-dir", dir.display().to_string()));
+            }
+            rows.push(text_row(
+                "details-desktop-trust",
+                i18n::text(if info.trust.is_trusted() {
+                    "details-desktop-trusted"
+                } else {
+                    "details-desktop-untrusted"
+                }),
+            ));
+        }
         rows.push(text_row("type", EntryPresentation::type_label(entry)));
         if let Some(format) = Self::format_label(entry) {
             rows.push(text_row("details-format", format));
@@ -1333,8 +1382,24 @@ impl Properties {
         if let Some(perms) = entry.details.permissions.as_ref() {
             rows.push(text_row("permissions", info::permissions(perms)));
         }
-        if let Some(origin) = self.0.origin_url.get() {
+        let extended = self.0.extended_metadata.get();
+        if let Some(origin) = extended.origin_url {
             rows.push(text_row("details-origin", origin));
+        }
+        if let Some(referrer) = extended.referrer_url {
+            rows.push(text_row("details-referrer", referrer));
+        }
+        if let Some(from) = extended.email_from {
+            rows.push(text_row("details-email-from", from));
+        }
+        if let Some(subject) = extended.email_subject {
+            rows.push(text_row("details-email-subject", subject));
+        }
+        if let Some(message_id) = extended.email_message_id {
+            rows.push(text_row("details-email-message-id", message_id));
+        }
+        if let Some(charset) = extended.charset {
+            rows.push(text_row("details-charset", charset));
         }
         rows
     }
@@ -1513,7 +1578,11 @@ impl Properties {
                 {move || match entry_sig.get() {
                     EntryState::Loading => {
                         let hero = details_hero_view(
-                            details_stage_icon_view(FileIcon::plain(IconName::Folder), true),
+                            details_stage_icon_view(
+                                FileIcon::plain(IconName::Folder),
+                                gds::ui::IconCandidates::empty(),
+                                true,
+                            ),
                             &fallback_name,
                             panel_chrome,
                         );
@@ -1528,7 +1597,11 @@ impl Properties {
                     EntryState::Failed(message) => {
                         let retry_props = props.clone();
                         let hero = details_hero_view(
-                            details_stage_icon_view(FileIcon::plain(IconName::CircleAlert), false),
+                            details_stage_icon_view(
+                                FileIcon::plain(IconName::CircleAlert),
+                                gds::ui::IconCandidates::empty(),
+                                false,
+                            ),
                             &fallback_name,
                             panel_chrome,
                         );
@@ -1552,14 +1625,24 @@ impl Properties {
                             _ => None,
                         };
                         let icon = FileIcon::for_entry(&entry);
+                        let candidates = FileIcon::candidates_for_entry(&entry);
                         let is_dir = FileIcon::is_directory(&entry);
-                        let stage = if let Some(thumb_src) = entry.thumbnail_source(&props.0.cache) {
+                        let stage = if let Some(thumb_src) = entry
+                            .desktop_icon_source(&props.0.cache)
+                            .or_else(|| entry.thumbnail_source(&props.0.cache))
+                        {
                             let _ = props.0.cache.request(&thumb_src, Request::Thumbnail);
-                            details_stage_media_view(props.0.cache.clone(), thumb_src, icon, is_dir)
+                            details_stage_media_view(
+                                props.0.cache.clone(),
+                                thumb_src,
+                                icon,
+                                candidates,
+                                is_dir,
+                            )
                         } else {
-                            details_stage_icon_view(icon, is_dir)
+                            details_stage_icon_view(icon, candidates, is_dir)
                         };
-                        let hero = details_hero_view(stage, &entry.display_name, panel_chrome);
+                        let hero = details_hero_view(stage, entry.label(), panel_chrome);
 
                         let mut all_rows = props.base_rows(&entry);
                         if let Some(meta) = metadata_ref {

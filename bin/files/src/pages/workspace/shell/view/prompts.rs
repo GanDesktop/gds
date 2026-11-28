@@ -19,8 +19,12 @@ use zgui::view::Scoped;
 use zgui_ui_primitives::Binding;
 
 use crate::pages::workspace::{
-    panes::{render_conflict_dialog, render_name_form},
-    state::{context::Context, model::Prompt, name_form::NameForm},
+    panes::{render_conflict_dialog, render_name_form, render_unlock_volume_dialog},
+    state::{
+        context::Context,
+        model::{Prompt, UnlockVolumeRequest},
+        name_form::NameForm,
+    },
 };
 
 const CONFIRM_PREVIEW_LIMIT: usize = 5;
@@ -139,7 +143,7 @@ pub(super) fn prompt_dialogs(ctx: &Context) -> AnyView {
         let conflict_open_cancel = ctx.clone();
         let conflict_decision_cancel = ctx.clone();
         let conflict_decisions = ctx.0.prompt_decisions.clone();
-        let conflict_body_ctx = ctx;
+        let conflict_body_ctx = ctx.clone();
         type RetainedConflict = (
             crate::features::file_operations::transfer::Mode,
             crate::features::file_operations::paste::PasteConflict,
@@ -147,6 +151,16 @@ pub(super) fn prompt_dialogs(ctx: &Context) -> AnyView {
             u64,
         );
         let retained_conflict: Rc<RefCell<Option<RetainedConflict>>> = Rc::new(RefCell::new(None));
+
+        // 5. `Prompt::UnlockVolume` -> `ModalDialog` (`DialogSize::Sm`)
+        let unlock_open =
+            Signal::derive_local(move || matches!(prompt_sig.get(), Prompt::UnlockVolume(_)));
+        let unlock_open_cancel = ctx.clone();
+        let unlock_decision_cancel = ctx.clone();
+        let unlock_decisions = ctx.0.prompt_decisions.clone();
+        let unlock_body_ctx = ctx;
+        let retained_unlock: Rc<RefCell<Option<(UnlockVolumeRequest, u64)>>> =
+            Rc::new(RefCell::new(None));
 
         view! {
             AboutDialog(
@@ -315,6 +329,65 @@ pub(super) fn prompt_dialogs(ctx: &Context) -> AnyView {
                                 mode,
                                 conflict,
                                 resolve,
+                                &pb.0.prompt_decisions,
+                            )
+                        } else {
+                            AnyView::new(())
+                        }
+                    }
+                }}
+            }
+            ModalDialog(
+                open = Binding::controlled(
+                    unlock_open,
+                    move |next: bool| {
+                        if !next
+                            && matches!(
+                                unlock_open_cancel.0.prompt.get_untracked(),
+                                Prompt::UnlockVolume(_)
+                            )
+                        {
+                            unlock_open_cancel.cancel_prompt();
+                        }
+                    },
+                ),
+                size = DialogSize::Sm,
+                close_on_confirm = false,
+                on_decision = UnsyncCallback::new(move |decision: DialogDecision| {
+                    match decision {
+                        DialogDecision::Confirm => {
+                            let _ = unlock_decisions.confirm();
+                        }
+                        DialogDecision::Cancel | DialogDecision::Dismiss => {
+                            if matches!(
+                                unlock_decision_cancel.0.prompt.get_untracked(),
+                                Prompt::UnlockVolume(_)
+                            ) {
+                                unlock_decision_cancel.cancel_prompt();
+                            }
+                        }
+                    }
+                }),
+            ) {
+                {{
+                    let pb = unlock_body_ctx.clone();
+                    let retained = Rc::clone(&retained_unlock);
+                    move || {
+                        let generation = gen_sig.get();
+                        let _z = enter_non_reactive_zone();
+                        if let Prompt::UnlockVolume(request) = pb.0.prompt.get_untracked() {
+                            *retained.borrow_mut() = Some((request.clone(), generation));
+                            render_unlock_volume_dialog(
+                                request,
+                                &pb,
+                                generation,
+                                &pb.0.prompt_decisions,
+                            )
+                        } else if let Some((request, retained_gen)) = retained.borrow().clone() {
+                            render_unlock_volume_dialog(
+                                request,
+                                &pb,
+                                retained_gen,
                                 &pb.0.prompt_decisions,
                             )
                         } else {

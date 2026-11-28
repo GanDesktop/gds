@@ -7,7 +7,12 @@ use std::{
     rc::Rc,
 };
 
-use gds::service::desktop::{Desktop, OpenMode, OpenOutcome};
+use gds::service::desktop::{
+    Desktop, DesktopEntryError, DesktopEntryFile, DesktopEntryKind, LaunchAuthorization,
+    OpenContext, OpenMode, OpenOutcome, entry as desktop_entry,
+};
+use gds::t;
+use gds::ui::IconName;
 use tokio_util::sync::CancellationToken;
 use zgui::reactive::{on_cleanup_local, spawn_local};
 
@@ -15,11 +20,14 @@ use super::super::{
     navigation::Navigator,
     state::{
         context::{Context, WeakContext},
-        model::{Contents, FILES_TASK_KEY},
+        model::{ConfirmOptions, Contents, FILES_TASK_KEY},
     },
 };
 use crate::{
-    entities::{file::directory, location::Location},
+    entities::{
+        file::directory,
+        location::{Location, scheme},
+    },
     features::file_operations::history,
     shared::{i18n, lib::clipboard::Clipboard},
 };
@@ -327,6 +335,246 @@ impl Lifecycle<'_> {
                 Ok(OpenOutcome::Opened) => Lifecycle(ctx).record_recent_file(record_path),
                 Ok(OpenOutcome::Cancelled) => {}
                 Err(error) => ctx.report_notice(error),
+            },
+        );
+    }
+
+    pub(in crate::pages::workspace) fn open_desktop_entry(&self, path: PathBuf, new_tab: bool) {
+        let preferred_locale =
+            gds::app::Gds::try_current().map(|gds| gds.i18n().language().locale());
+        let inspect_path = path.clone();
+        self.0.blocking(
+            "Inspect desktop entry",
+            move || Ok(DesktopEntryFile::from_path(&inspect_path, preferred_locale)),
+            move |ctx, result| {
+                let Ok(parsed) = result else {
+                    return;
+                };
+                match parsed {
+                    Ok(entry) if entry.trust.is_trusted() => {
+                        Lifecycle(ctx).execute_desktop_entry(
+                            entry,
+                            LaunchAuthorization::TrustedOnly,
+                            new_tab,
+                        );
+                    }
+                    Ok(entry) => {
+                        Lifecycle(ctx).confirm_untrusted_desktop_entry(entry, new_tab);
+                    }
+                    Err(
+                        DesktopEntryError::Hidden(_)
+                        | DesktopEntryError::UnsupportedType { .. }
+                        | DesktopEntryError::Parse { .. }
+                        | DesktopEntryError::MissingName(_)
+                        | DesktopEntryError::MissingExec(_)
+                        | DesktopEntryError::InvalidUrl(_),
+                    ) => {
+                        Lifecycle(ctx).open_file(path, OpenMode::ChooseApplication);
+                    }
+                    Err(error) => ctx.report_notice(error.to_string()),
+                }
+            },
+        );
+    }
+
+    pub(in crate::pages::workspace) fn set_desktop_entry_trusted(
+        &self,
+        path: PathBuf,
+        allow: bool,
+    ) {
+        let refresh_path = path.clone();
+        self.0.blocking(
+            if allow {
+                "Allow desktop entry launch"
+            } else {
+                "Disallow desktop entry launch"
+            },
+            move || {
+                let result = if allow {
+                    desktop_entry::make_executable(&path)
+                } else {
+                    desktop_entry::clear_executable(&path)
+                };
+                result.map_err(|error| error.to_string())
+            },
+            move |ctx, result| match result {
+                Ok(()) => Lifecycle(ctx).refresh_affected(&[refresh_path]),
+                Err(error) => ctx.report_notice(error),
+            },
+        );
+    }
+
+    fn confirm_untrusted_desktop_entry(&self, entry: DesktopEntryFile, new_tab: bool) {
+        let file_name = entry.path.file_name().map_or_else(
+            || entry.path.display().to_string(),
+            |name| sanitize_preview_name(&name.to_string_lossy()),
+        );
+        let mut items = vec![t!("desktop-entry-confirm-name", name = entry.name.clone())];
+        match &entry.kind {
+            DesktopEntryKind::Application(app) => {
+                items.push(t!(
+                    "desktop-entry-confirm-command",
+                    command = entry.target_preview()
+                ));
+                if let Some(dir) = app.working_dir.as_deref() {
+                    items.push(t!(
+                        "desktop-entry-confirm-workdir",
+                        dir = dir.display().to_string()
+                    ));
+                }
+            }
+            DesktopEntryKind::Link(_) => {
+                items.push(t!(
+                    "desktop-entry-confirm-url",
+                    url = entry.target_preview()
+                ));
+            }
+        }
+        let path = entry.path.clone();
+        let weak = self.0.downgrade();
+        self.0.confirm_with_options(
+            i18n::text_untracked("desktop-entry-untrusted-title"),
+            t!("desktop-entry-untrusted-message", file = file_name),
+            i18n::text_untracked("desktop-entry-untrusted-continue"),
+            ConfirmOptions {
+                icon: Some(IconName::TriangleAlert),
+                primary_icon: Some(IconName::Play),
+                destructive: false,
+                items,
+                overflow_count: 0,
+            },
+            move || {
+                let Some(ctx) = weak.upgrade() else {
+                    return;
+                };
+                let preferred_locale =
+                    gds::app::Gds::try_current().map(|gds| gds.i18n().language().locale());
+                let reload_path = path.clone();
+                ctx.blocking(
+                    "Verify desktop entry",
+                    move || {
+                        DesktopEntryFile::from_path(&reload_path, preferred_locale)
+                            .map_err(|error| error.to_string())
+                    },
+                    move |ctx, result| match result {
+                        Ok(fresh) => Lifecycle(ctx).execute_desktop_entry(
+                            fresh,
+                            LaunchAuthorization::UserConfirmed {
+                                mark_executable: true,
+                            },
+                            new_tab,
+                        ),
+                        Err(error) => ctx.report_notice(error),
+                    },
+                );
+            },
+        );
+    }
+
+    fn execute_desktop_entry(
+        &self,
+        entry: DesktopEntryFile,
+        authorization: LaunchAuthorization,
+        new_tab: bool,
+    ) {
+        enum LinkOutcome {
+            Navigate(Location),
+            OpenLocalFile(PathBuf),
+            Launched(OpenOutcome),
+        }
+
+        let cancel = self.0.0.tasks.token();
+        let refresh_path = entry.path.clone();
+        let refresh_on_finish = matches!(
+            authorization,
+            LaunchAuthorization::UserConfirmed {
+                mark_executable: true
+            }
+        );
+
+        self.0.work(
+            "Launch desktop entry",
+            async move {
+                let desktop = Desktop::default();
+                if let DesktopEntryKind::Link(link) = &entry.kind {
+                    let parsed_location = scheme::parse(&link.url).ok();
+                    let resolved_action = match parsed_location {
+                        Some(Location::Directory(raw_path)) => {
+                            let target_path = PathBuf::from(&raw_path);
+                            let probe = target_path.clone();
+                            let meta = tokio::task::spawn_blocking(move || std::fs::metadata(&probe))
+                                .await
+                                .ok()
+                                .and_then(Result::ok);
+                            match meta {
+                                Some(m) if m.is_dir() => {
+                                    Some(LinkOutcome::Navigate(Location::Directory(raw_path)))
+                                }
+                                Some(m)
+                                    if m.is_file()
+                                        && !desktop_entry::is_desktop_file(&target_path) =>
+                                {
+                                    Some(LinkOutcome::OpenLocalFile(target_path))
+                                }
+                                _ => None,
+                            }
+                        }
+                        Some(location) => Some(LinkOutcome::Navigate(location)),
+                        None => None,
+                    };
+                    if let Some(action) = resolved_action {
+                        if matches!(
+                            authorization,
+                            LaunchAuthorization::UserConfirmed {
+                                mark_executable: true
+                            }
+                        ) && !entry.trust.is_trusted()
+                        {
+                            let target = entry.resolved_path.clone();
+                            let _ = tokio::task::spawn_blocking(move || {
+                                if let Err(error) = desktop_entry::make_executable(&target) {
+                                    tracing::warn!(
+                                        path = %target.display(),
+                                        %error,
+                                        "could not add +x bit to link desktop entry"
+                                    );
+                                }
+                            })
+                            .await;
+                        }
+                        return Ok(action);
+                    }
+                }
+
+                tokio::select! {
+                    biased;
+                    () = cancel.cancelled() => Ok(LinkOutcome::Launched(OpenOutcome::Cancelled)),
+                    result = desktop.launch_desktop_entry(&entry, authorization, OpenContext::default()) => {
+                        result
+                            .map(LinkOutcome::Launched)
+                            .map_err(|error| error.to_string())
+                    }
+                }
+            },
+            move |ctx, result| {
+                if refresh_on_finish {
+                    Lifecycle(ctx).refresh_affected(&[refresh_path]);
+                }
+                match result {
+                    Ok(LinkOutcome::Navigate(location)) => {
+                        let navigator = Navigator(ctx);
+                        if new_tab {
+                            navigator.new_tab(Some(location));
+                        } else {
+                            navigator.open(location);
+                        }
+                    }
+                    Ok(LinkOutcome::OpenLocalFile(file_path)) => {
+                        Lifecycle(ctx).open_file(file_path, OpenMode::DefaultApplication);
+                    }
+                    Ok(LinkOutcome::Launched(OpenOutcome::Opened | OpenOutcome::Cancelled)) => {}
+                    Err(error) => ctx.report_notice(error),
+                }
             },
         );
     }

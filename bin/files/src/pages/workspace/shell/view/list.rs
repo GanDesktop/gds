@@ -1255,7 +1255,7 @@ fn cell(index: usize, row: &Row, column: Column) -> AnyView {
         (Row::Trash(entry), Column::Modified) => AnyView::new(view! {
             TimestampView(value = Signal::stored_local(entry.deleted_at))
         }),
-        (Row::File(entry), Column::Name) => text_cell(entry.display_name.clone()),
+        (Row::File(entry), Column::Name) => text_cell(entry.label().to_owned()),
         (Row::File(entry), Column::Type) => text_cell(EntryPresentation::type_label(entry)),
         (Row::File(entry), Column::DetailedType) => {
             text_cell(EntryPresentation::detailed_type(entry))

@@ -22,7 +22,7 @@ use crate::{
     },
     pages::workspace::{
         navigation::{Navigator, QuickAccess},
-        operations::{DeviceOps, Dispatch, LocalOps, RemoteOps, TagOps},
+        operations::{DeviceOps, Dispatch, Lifecycle, LocalOps, RemoteOps, TagOps},
         projection::Rows,
         state::{
             context::Context,
@@ -442,9 +442,19 @@ fn volume_entries(ctx: &Context, volume: &volumes::Volume) -> Vec<MenuEntry> {
             move |c| DeviceOps(c).rename_volume(rename.clone()),
         ));
     }
-    if volume.mount_points.is_empty() {
+    if volume.locked {
+        let unlock = volume.clone();
+        items.push(menu_item_entry(
+            ctx,
+            "device-unlock",
+            Some(IconName::Lock),
+            None,
+            busy,
+            move |c| DeviceOps(c).unlock_volume(unlock.clone(), true, false),
+        ));
+    } else if volume.mount_points.is_empty() {
         let id = volume.id.clone();
-        let enabled = volume.mountable && !volume.locked && !busy;
+        let enabled = volume.mountable && !busy;
         items.push(menu_item_entry(
             ctx,
             "device-mount",
@@ -462,6 +472,27 @@ fn volume_entries(ctx: &Context, volume: &volumes::Volume) -> Vec<MenuEntry> {
             Some(Command::UnmountVolume),
             busy,
             move |c| change_volume(c, volumes::DeviceAction::Unmount(id.clone())),
+        ));
+    }
+    if volume.can_lock() {
+        let id = volume.id.clone();
+        items.push(menu_item_entry(
+            ctx,
+            "device-lock",
+            Some(IconName::Lock),
+            None,
+            busy,
+            move |c| change_volume(c, volumes::DeviceAction::Lock(id.clone())),
+        ));
+    }
+    if let Some(uuid) = volume.crypto_uuid.clone() {
+        items.push(menu_item_entry(
+            ctx,
+            "device-forget-passphrase",
+            Some(IconName::Trash),
+            None,
+            busy,
+            move |c| DeviceOps(c).forget_volume_passphrase(uuid.clone()),
         ));
     }
     let snapshot = ctx.0.volumes.snapshot_untracked();
@@ -886,6 +917,31 @@ fn file_entries(ctx: &Context, entry: &Entry) -> Vec<MenuEntry> {
                 unavailable,
                 open_selected_with,
             ));
+            #[cfg(unix)]
+            if entry.is_desktop_file()
+                && entry.details.read_only != Some(true)
+                && let Some(allow_next) = desktop_trust_toggle_target(entry)
+            {
+                let toggle_path = entry.path.clone();
+                entries.push(menu_item_entry(
+                    ctx,
+                    if allow_next {
+                        "desktop-entry-allow-launching"
+                    } else {
+                        "desktop-entry-disallow-launching"
+                    },
+                    Some(if allow_next {
+                        IconName::ShieldCheck
+                    } else {
+                        IconName::Shield
+                    }),
+                    None,
+                    busy || unavailable,
+                    move |c| {
+                        Lifecycle(c).set_desktop_entry_trusted(toggle_path.clone(), allow_next)
+                    },
+                ));
+            }
         }
     }
     if directories {
@@ -1004,4 +1060,23 @@ fn file_entries(ctx: &Context, entry: &Entry) -> Vec<MenuEntry> {
         }
     }
     entries
+}
+
+#[cfg(unix)]
+fn desktop_trust_toggle_target(entry: &Entry) -> Option<bool> {
+    use gds::service::desktop::{TrustReason, TrustStatus};
+
+    if let Some(info) = entry.desktop_entry() {
+        return match info.trust {
+            TrustStatus::Untrusted => Some(true),
+            TrustStatus::Trusted(TrustReason::ExecutableBit) => Some(false),
+            TrustStatus::Trusted(TrustReason::StandardLocation) => None,
+        };
+    }
+    let has_exec_bit = entry
+        .details
+        .permissions
+        .as_ref()
+        .is_some_and(|perms| perms.mode & 0o111 != 0);
+    Some(!has_exec_bit)
 }

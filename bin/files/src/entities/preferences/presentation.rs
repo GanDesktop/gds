@@ -4,7 +4,7 @@ use super::Preferences;
 use crate::shared::i18n;
 use gds::{
     app::Gds,
-    appearance::{theme, typography},
+    appearance::{icon_theme, theme, typography},
 };
 
 #[derive(Debug, thiserror::Error)]
@@ -20,6 +20,7 @@ pub enum Error {
 pub(super) struct Prepared {
     theme: Option<theme::Prepared>,
     font: Option<typography::Preferences>,
+    icon_theme: Option<icon_theme::Source>,
     language: Option<gds::i18n::Catalog>,
     time_format: Option<gds::ui::time::Format>,
     animations_enabled: Option<bool>,
@@ -40,6 +41,8 @@ impl Prepared {
                 Ok::<_, typography::Error>(preferences.font.clone())
             })
             .transpose()?;
+        let icon_theme =
+            (preferences.icon_theme != previous.icon_theme).then(|| preferences.icon_theme.clone());
         let language = (preferences.language != previous.language)
             .then(|| i18n::prepare(preferences.language.unwrap_or_else(i18n::Language::detect)))
             .transpose()?;
@@ -50,6 +53,7 @@ impl Prepared {
         Ok(Self {
             theme,
             font,
+            icon_theme,
             language,
             time_format,
             animations_enabled,
@@ -73,6 +77,9 @@ impl Prepared {
                 .typography()
                 .apply(&font)
                 .expect("prepared font has valid size");
+        }
+        if let Some(icon_theme) = self.icon_theme {
+            gds.ui().icon_theme().apply_source(icon_theme);
         }
         if let Some(language) = self.language {
             gds.i18n().install_catalog(language);

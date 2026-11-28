@@ -9,7 +9,9 @@ pub(in crate::pages::workspace) mod picker;
 pub(in crate::pages::workspace) mod status;
 pub(in crate::pages::workspace) mod terminals;
 
-pub(in crate::pages::workspace) use dialogs::{render_conflict_dialog, render_name_form};
+pub(in crate::pages::workspace) use dialogs::{
+    render_conflict_dialog, render_name_form, render_unlock_volume_dialog,
+};
 pub(in crate::pages::workspace) use drag::DragHost;
 pub(in crate::pages::workspace) use inspection::Inspection;
 pub(in crate::pages::workspace) use marquee::Marquee;

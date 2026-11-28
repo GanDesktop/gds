@@ -531,3 +531,105 @@ fn user_mime_type_xattr_overrides_filename_detection() {
         } if c.mime.as_deref() == Some("text/markdown") && c.source == DetectionSource::Xattr
     ));
 }
+
+#[cfg(unix)]
+#[test]
+fn desktop_entry_enrichment_filters_both_names_and_guards_untrusted_entries() {
+    use std::os::unix::fs::PermissionsExt;
+
+    let root = tempfile::tempdir().expect("create fixture directory");
+    let icon_path = root.path().join("app-icon.svg");
+    fs::write(
+        &icon_path,
+        b"<svg xmlns=\"http://www.w3.org/2000/svg\" viewBox=\"0 0 16 16\"/>",
+    )
+    .expect("write icon");
+
+    let trusted_path = root.path().join("org.mozilla.firefox.desktop");
+    fs::write(
+        &trusted_path,
+        format!(
+            "[Desktop Entry]\nType=Application\nName=Firefox\nName[zh_CN]=火狐浏览器\nIcon={}\nExec=firefox %u\n",
+            icon_path.display()
+        ),
+    )
+    .expect("write trusted desktop file");
+    fs::set_permissions(&trusted_path, fs::Permissions::from_mode(0o755)).expect("0755");
+
+    let untrusted_path = root.path().join("invoice.pdf.desktop");
+    fs::write(
+        &untrusted_path,
+        format!(
+            "[Desktop Entry]\nType=Application\nName=Invoice.pdf\nIcon={}\nExec=sh -c evil\n",
+            icon_path.display()
+        ),
+    )
+    .expect("write untrusted desktop file");
+    fs::set_permissions(&untrusted_path, fs::Permissions::from_mode(0o644)).expect("0644");
+
+    let plain_path = root.path().join("readme.txt");
+    fs::write(&plain_path, "hello").expect("write plain file");
+
+    let cancel = CancellationToken::new();
+    let base = read_directory_base(root.path(), ReadOptions::default(), &cancel)
+        .expect("read base snapshot");
+    let need = EnrichmentNeed {
+        desktop_entries: true,
+        ..EnrichmentNeed::default()
+    };
+
+    // Non-desktop files never incur desktop entry enrichment work.
+    assert!(
+        !base
+            .entry_for_path(&plain_path)
+            .expect("plain file")
+            .needs_enrichment(need)
+    );
+    assert!(
+        base.entry_for_path(&trusted_path)
+            .expect("trusted desktop file")
+            .needs_enrichment(need)
+    );
+    assert!(
+        base.entry_for_path(&untrusted_path)
+            .expect("untrusted desktop file")
+            .needs_enrichment(need)
+    );
+
+    let updates = probe_batch_with_limit(&base.entries, need, 32, Some("zh-CN"), &cancel)
+        .expect("probe desktop entries");
+    let mut enriched = Arc::new(base);
+    assert_eq!(merge_enriched_in_place(&mut enriched, &updates), Some(true));
+
+    // Trusted launcher renders localized name, exposes absolute Icon= path, and matches both names.
+    let trusted = enriched
+        .entry_for_path(&trusted_path)
+        .expect("enriched trusted entry");
+    assert_eq!(trusted.label(), "火狐浏览器");
+    assert_eq!(trusted.display_name, "org.mozilla.firefox.desktop");
+    assert!(trusted.matches_filter("firefox"));
+    assert!(trusted.matches_filter(".desktop"));
+    assert!(trusted.matches_filter("火狐"));
+    assert!(trusted.matches_prefix("org."));
+    assert!(trusted.matches_prefix("火"));
+    assert_eq!(
+        trusted
+            .desktop_entry()
+            .and_then(|info| info.icon_path.as_deref()),
+        Some(icon_path.as_path())
+    );
+
+    // Untrusted launcher MUST NOT spoof its label or match its spoofed Name=.
+    let untrusted = enriched
+        .entry_for_path(&untrusted_path)
+        .expect("enriched untrusted entry");
+    assert_eq!(untrusted.label(), "invoice.pdf.desktop");
+    assert!(untrusted.matches_filter("invoice.pdf.desktop"));
+    assert!(
+        !untrusted
+            .desktop_entry()
+            .expect("parsed metadata")
+            .trust
+            .is_trusted()
+    );
+}

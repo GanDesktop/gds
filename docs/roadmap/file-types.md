@@ -81,11 +81,15 @@ flowchart TD
     In["Detection output"] --> HasType{"Has MIME or Linguist code match?"}
     HasType -->|"None"| CatNone["Category: None (Type: File, Icon: File)"]
     HasType -->|"Linguist code match only"| CatCode0["Category: Code (Icon: FileCode)"]
-    HasType -->|"Canonical MIME"| GI{"Own explicit generic-icon in shared-mime-info?"}
+    HasType -->|"Canonical MIME"| Desk{"application/x-desktop or x-nautilus-link?"}
+    Desk -->|"Yes"| CatShort0["Category: Shortcut (Type: Application / Shortcut / Desktop entry; text_previewable)"]
+    Desk -->|"No"| GI{"Own explicit generic-icon in shared-mime-info?"}
 
     GI -->|"x-office-document / spreadsheet / presentation"| CatDoc["Category: Document"]
-    GI -->|"package-x-generic / media-optical"| CatArch["Category: Archive"]
+    GI -->|"package-x-generic"| CatArch["Category: Archive"]
+    GI -->|"media-optical / media-floppy"| CatDisk["Category: DiskImage"]
     GI -->|"application-x-executable / bundle"| CatExec["Category: Executable"]
+    GI -->|"emblem-symbolic-link"| CatShort1["Category: Shortcut"]
     GI -->|"text-html / text-x-script (non-data)"| CatCode1["Category: Code"]
     GI -->|"text-x-generic / template, or Linguist data (e.g. JSON, XML)"| CatText0["Category: Text"]
     GI -->|"image / audio / video / font-x-generic"| CatMedia0["Matching media or font category"]

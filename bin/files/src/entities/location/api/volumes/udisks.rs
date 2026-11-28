@@ -3,7 +3,7 @@
 //! See https://storaged.org/doc/udisks2-api/.
 
 use std::{
-    collections::HashMap,
+    collections::{HashMap, HashSet},
     ffi::OsString,
     os::unix::{ffi::OsStringExt, fs::MetadataExt},
     path::PathBuf,
@@ -31,6 +31,9 @@ const PARTITION: &str = "org.freedesktop.UDisks2.Partition";
 const RETRY_DELAY: Duration = Duration::from_secs(3);
 const RESYNC_INTERVAL: Duration = Duration::from_secs(10);
 const OPERATION_TIMEOUT: Duration = Duration::from_secs(120);
+const UNLOCK_SETTLE_INTERVAL: Duration = Duration::from_millis(50);
+const UNLOCK_MOUNT_POLL_ATTEMPTS: usize = 60;
+const UNLOCK_SETTLE_POLL_ATTEMPTS: usize = 20;
 
 pub(super) type Properties = HashMap<String, OwnedValue>;
 pub(super) type Interfaces = HashMap<String, Properties>;
@@ -165,7 +168,17 @@ pub(super) async fn parse(objects: &Objects) -> Snapshot {
                     .as_deref()
                     == Some(path.as_str())
             });
-        let drive_id = object(block, "Drive");
+        let backing_encrypted = object(block, "CryptoBackingDevice");
+        let backing_block = backing_encrypted
+            .as_deref()
+            .and_then(|id| {
+                objects
+                    .iter()
+                    .find(|(object_path, _)| object_path.as_str() == id)
+            })
+            .and_then(|(_, backing_interfaces)| backing_interfaces.get(BLOCK));
+        let drive_id = object(block, "Drive")
+            .or_else(|| backing_block.and_then(|backing| object(backing, "Drive")));
         let drive_properties = drive_id
             .as_deref()
             .and_then(|id| objects.iter().find(|(path, _)| path.as_str() == id))
@@ -207,12 +220,24 @@ pub(super) async fn parse(objects: &Objects) -> Snapshot {
         let name = [
             text(block, "HintName"),
             text(block, "IdLabel"),
+            backing_block
+                .map(|backing| text(backing, "HintName"))
+                .unwrap_or_default(),
             drive.map(|drive| drive.name.clone()).unwrap_or_default(),
         ]
         .into_iter()
         .find(|name| !name.is_empty())
         .unwrap_or_else(|| format!("{:.1} GB", size as f64 / 1_000_000_000.));
         let uuid = nonempty(text(block, "IdUUID"));
+        let backing_uuid = backing_block.and_then(|backing| nonempty(text(backing, "IdUUID")));
+        let crypto_uuid = if locked { uuid.clone() } else { backing_uuid };
+        let hint_icon_name = nonempty(text(block, "HintIconName"))
+            .or_else(|| backing_block.and_then(|backing| nonempty(text(backing, "HintIconName"))));
+        let hint_symbolic_icon_name = nonempty(text(block, "HintSymbolicIconName")).or_else(|| {
+            backing_block.and_then(|backing| nonempty(text(backing, "HintSymbolicIconName")))
+        });
+        let hint_system = flag(block, "HintSystem")
+            && backing_block.is_none_or(|backing| flag(backing, "HintSystem"));
         let partition_uuid = interfaces
             .get(PARTITION)
             .and_then(|partition| nonempty(text(partition, "UUID")));
@@ -239,6 +264,8 @@ pub(super) async fn parse(objects: &Objects) -> Snapshot {
             id: VolumeId { stable, attachment },
             object: path.to_string(),
             drive: drive_id,
+            backing_encrypted,
+            crypto_uuid,
             name,
             size,
             label: text(block, "IdLabel"),
@@ -250,7 +277,9 @@ pub(super) async fn parse(objects: &Objects) -> Snapshot {
             mount_points,
             visible: !flag(block, "HintIgnore")
                 && !empty_optical
-                && (removable || !flag(block, "HintSystem") || already_mounted),
+                && (removable || !hint_system || already_mounted),
+            hint_icon_name,
+            hint_symbolic_icon_name,
         });
     }
     snapshot.drives.sort_by(|a, b| a.id.cmp(&b.id));
@@ -356,7 +385,7 @@ async fn watch_connection(sender: &Sender<Observation>) -> Result<(), Error> {
 pub(super) async fn operate(
     expected: Snapshot,
     action: DeviceAction,
-) -> Result<Option<PathBuf>, Error> {
+) -> Result<OperateOutcome, Error> {
     let connection = zbus::connection::Builder::system()
         .map_err(unavailable)?
         .method_timeout(OPERATION_TIMEOUT)
@@ -372,7 +401,7 @@ async fn operate_on(
     connection: &Connection,
     expected: Snapshot,
     action: DeviceAction,
-) -> Result<Option<PathBuf>, Error> {
+) -> Result<OperateOutcome, Error> {
     let current = read(connection).await?;
     let volume = current.volume(action.volume()).ok_or(Error::Disconnected)?;
     let old = expected
@@ -393,11 +422,42 @@ async fn operate_on(
             .call("SetLabel", &(label.as_str(), HashMap::<&str, Value>::new()))
             .await;
         result.map_err(operation_error)?;
-        return Ok(None);
+        return Ok(OperateOutcome::default());
+    }
+    if let DeviceAction::Unlock {
+        passphrase,
+        mount_after,
+        ..
+    } = &action
+    {
+        if !volume.can_unlock() {
+            return Err(Error::Unsupported);
+        }
+        // https://storaged.org/doc/udisks2-api/latest/gdbus-org.freedesktop.UDisks2.Encrypted.html#gdbus-method-org-freedesktop-UDisks2-Encrypted.Unlock
+        let proxy = Proxy::new(connection, DESTINATION, volume.object.as_str(), ENCRYPTED)
+            .await
+            .map_err(unavailable)?;
+        let cleartext: OwnedObjectPath = proxy
+            .call(
+                "Unlock",
+                &(passphrase.as_str(), HashMap::<&str, Value>::new()),
+            )
+            .await
+            .map_err(classify_unlock_error)?;
+        let cleartext_object = cleartext.to_string();
+        let mount_point =
+            settle_and_mount_cleartext(connection, &cleartext_object, *mount_after).await?;
+        return Ok(OperateOutcome {
+            mount_point,
+            unlocked_object: Some(cleartext_object),
+        });
     }
     if let DeviceAction::Mount(_) = action {
         if let Some(path) = volume.mount_points.first() {
-            return Ok(Some(path.clone()));
+            return Ok(OperateOutcome {
+                mount_point: Some(path.clone()),
+                unlocked_object: None,
+            });
         }
         if volume.locked {
             return Err(Error::Locked);
@@ -412,13 +472,20 @@ async fn operate_on(
             .call("Mount", &(HashMap::<&str, Value>::new(),))
             .await
             .map_err(operation_error)?;
-        return Ok(Some(PathBuf::from(path)));
+        return Ok(OperateOutcome {
+            mount_point: Some(PathBuf::from(path)),
+            unlocked_object: None,
+        });
     }
     if !current.supports_removal(&action) {
         return Err(Error::Unsupported);
     }
     let drive = volume.drive.as_deref().and_then(|id| current.drive(id));
-    let members = current.removal_volumes(&action);
+    let members: Vec<Volume> = current
+        .removal_volumes(&action)
+        .into_iter()
+        .cloned()
+        .collect();
     if members
         .iter()
         .any(|member| expected.volume(&member.id).is_none())
@@ -426,7 +493,7 @@ async fn operate_on(
         return Err(Error::Disconnected);
     }
     let mut unmounted = Vec::new();
-    for member in members {
+    for member in &members {
         if member.mount_points.is_empty() {
             continue;
         }
@@ -451,6 +518,32 @@ async fn operate_on(
         }
         unmounted.push(member.name.clone());
     }
+    let should_lock = matches!(
+        action,
+        DeviceAction::Lock(_) | DeviceAction::PowerOff(_) | DeviceAction::Eject(_)
+    );
+    let mut locked_backing = HashSet::new();
+    if should_lock {
+        for member in &members {
+            let Some(backing) = member.backing_encrypted.as_deref() else {
+                continue;
+            };
+            if !locked_backing.insert(backing.to_owned()) {
+                continue;
+            }
+            // https://storaged.org/doc/udisks2-api/latest/gdbus-org.freedesktop.UDisks2.Encrypted.html#gdbus-method-org-freedesktop-UDisks2-Encrypted.Lock
+            let proxy = Proxy::new(connection, DESTINATION, backing, ENCRYPTED)
+                .await
+                .map_err(unavailable)?;
+            let result: Result<(), _> = proxy.call("Lock", &(HashMap::<&str, Value>::new(),)).await;
+            if let Err(error) = result {
+                return Err(removal_error(
+                    &unmounted,
+                    format!("{}: {error}", member.name),
+                ));
+            }
+        }
+    }
     let method = match action {
         DeviceAction::PowerOff(_) => Some("PowerOff"),
         DeviceAction::Eject(_) => Some("Eject"),
@@ -458,22 +551,129 @@ async fn operate_on(
     };
     if let Some(method) = method {
         let latest = read(connection).await?;
-        if latest.volume(action.volume()).is_none()
-            || latest
-                .removal_volumes(&action)
-                .iter()
-                .any(|volume| expected.volume(&volume.id).is_none())
+        let drive = drive.ok_or(Error::Unsupported)?;
+        if !drive_scope_matches_before_removal(&latest, &expected, &action, drive, &locked_backing)
         {
             return Err(removal_error(&unmounted, Error::Disconnected.to_string()));
         }
-        let drive = drive.ok_or(Error::Unsupported)?;
         let proxy = Proxy::new(connection, DESTINATION, drive.id.as_str(), DRIVE)
             .await
             .map_err(unavailable)?;
         let result: Result<(), _> = proxy.call(method, &(HashMap::<&str, Value>::new(),)).await;
         result.map_err(|error| removal_error(&unmounted, error.to_string()))?;
     }
-    Ok(None)
+    Ok(OperateOutcome::default())
+}
+
+async fn settle_and_mount_cleartext(
+    connection: &Connection,
+    cleartext_object: &str,
+    mount_after: bool,
+) -> Result<Option<PathBuf>, Error> {
+    let attempts = if mount_after {
+        UNLOCK_MOUNT_POLL_ATTEMPTS
+    } else {
+        UNLOCK_SETTLE_POLL_ATTEMPTS
+    };
+    let mut settled_mountable = false;
+    for attempt in 0..attempts {
+        if attempt > 0 {
+            tokio::time::sleep(UNLOCK_SETTLE_INTERVAL).await;
+        }
+        let snapshot = read(connection).await?;
+        if let Some(cleartext) = snapshot
+            .volumes
+            .iter()
+            .find(|volume| volume.object == cleartext_object)
+        {
+            if !mount_after {
+                return Ok(cleartext.mount_points.first().cloned());
+            }
+            if let Some(path) = cleartext.mount_points.first() {
+                return Ok(Some(path.clone()));
+            }
+            if cleartext.mountable {
+                settled_mountable = true;
+                break;
+            }
+        }
+    }
+    if !mount_after || !settled_mountable {
+        return Ok(None);
+    }
+    let proxy = Proxy::new(connection, DESTINATION, cleartext_object, FILESYSTEM)
+        .await
+        .map_err(unavailable)?;
+    let path: String = proxy
+        .call("Mount", &(HashMap::<&str, Value>::new(),))
+        .await
+        .map_err(operation_error)?;
+    Ok(Some(PathBuf::from(path)))
+}
+
+fn drive_scope_matches_before_removal(
+    latest: &Snapshot,
+    expected: &Snapshot,
+    action: &DeviceAction,
+    drive: &Drive,
+    locked_backing: &HashSet<String>,
+) -> bool {
+    if locked_backing.is_empty() {
+        return latest.volume(action.volume()).is_some()
+            && latest
+                .removal_volumes(action)
+                .iter()
+                .all(|volume| expected.volume(&volume.id).is_some());
+    }
+    let Some(latest_drive) = latest.drive(&drive.id) else {
+        return false;
+    };
+    let include_siblings = matches!(action, DeviceAction::PowerOff(_));
+    latest
+        .volumes
+        .iter()
+        .filter(|volume| {
+            volume
+                .drive
+                .as_deref()
+                .and_then(|id| latest.drive(id))
+                .is_some_and(|candidate| {
+                    candidate.id == latest_drive.id
+                        || (include_siblings
+                            && latest_drive.sibling_id.is_some()
+                            && candidate.sibling_id == latest_drive.sibling_id)
+                })
+        })
+        .all(|volume| {
+            expected.volume(&volume.id).is_some()
+                || (volume.locked && locked_backing.contains(&volume.object))
+        })
+}
+
+pub(super) fn classify_unlock_error(error: zbus::Error) -> Error {
+    if let zbus::Error::MethodError(ref name, ref detail, _) = error
+        && is_incorrect_passphrase_dbus_error(name.as_str(), detail.as_deref().unwrap_or_default())
+    {
+        return Error::IncorrectPassphrase;
+    }
+    operation_error(error)
+}
+
+pub(super) fn is_incorrect_passphrase_dbus_error(name: &str, detail: &str) -> bool {
+    if name.contains("NotAuthorized") {
+        return false;
+    }
+    let detail_lower = detail.to_ascii_lowercase();
+    detail_lower.contains("no key available")
+        || detail_lower.contains("incorrect passphrase")
+        || detail_lower.contains("wrong passphrase")
+        || detail_lower.contains("bad passphrase")
+        || (name == "org.freedesktop.UDisks2.Error.Failed"
+            && detail_lower.contains("operation not permitted")
+            && (detail_lower.contains("activate device")
+                || detail_lower.contains("unlocking")
+                || detail_lower.contains("passphrase")
+                || detail_lower.contains("luks")))
 }
 
 fn operation_error(error: zbus::Error) -> Error {

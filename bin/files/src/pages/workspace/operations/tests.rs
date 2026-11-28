@@ -22,6 +22,8 @@ fn sample_volume(attachment: &str, drive: &str) -> Volume {
         },
         object: format!("/org/freedesktop/UDisks2/block_devices/{attachment}"),
         drive: Some(drive.to_owned()),
+        backing_encrypted: None,
+        crypto_uuid: None,
         name: attachment.to_owned(),
         size: 1024,
         label: attachment.to_owned(),
@@ -32,6 +34,8 @@ fn sample_volume(attachment: &str, drive: &str) -> Volume {
         system_mount: false,
         mount_points: vec![PathBuf::from(format!("/run/media/{attachment}"))],
         visible: true,
+        hint_icon_name: None,
+        hint_symbolic_icon_name: None,
     }
 }
 

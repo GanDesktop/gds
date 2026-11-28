@@ -3,7 +3,7 @@
 mod merge;
 
 use gds::{
-    appearance::{theme, typography},
+    appearance::{icon_theme, theme, typography},
     i18n::Language,
     ui::time,
 };
@@ -347,6 +347,9 @@ pub struct Preferences {
     /// Font family and base text size for this application.
     #[serde(skip_serializing_if = "typography::Preferences::is_default")]
     pub font: typography::Preferences,
+    /// Icon theme selection (`system`, built-in `lucide`, or installed custom theme ID).
+    #[serde(default, skip_serializing_if = "icon_theme::Source::is_default")]
+    pub icon_theme: icon_theme::Source,
     pub files: FilesPreferences,
     pub tags: crate::entities::tags::x::preferences::Preferences,
     pub thumbnailers: ThumbnailerPreferences,
@@ -471,5 +474,38 @@ locations_collapsed = true
         let decoded: Preferences =
             toml::from_str(&encoded).expect("deserialize thumbnailer preferences");
         assert_eq!(decoded.thumbnailers, prefs.thumbnailers);
+    }
+
+    #[test]
+    fn icon_theme_preferences_skip_default_and_roundtrip_system_and_custom() {
+        assert_eq!(
+            Preferences::default().icon_theme,
+            icon_theme::Source::Lucide
+        );
+        let default_toml =
+            toml::to_string_pretty(&Preferences::default()).expect("serialize default prefs");
+        assert!(!default_toml.contains("icon_theme"));
+
+        let system = Preferences {
+            icon_theme: icon_theme::Source::System,
+            ..Default::default()
+        };
+        let system_toml = toml::to_string_pretty(&system).expect("serialize system prefs");
+        assert!(system_toml.contains("icon_theme = \"system\""));
+        let decoded_system: Preferences =
+            toml::from_str(&system_toml).expect("deserialize system prefs");
+        assert_eq!(decoded_system.icon_theme, icon_theme::Source::System);
+
+        let custom = Preferences {
+            icon_theme: icon_theme::Source::Custom("breeze-dark".into()),
+            ..Default::default()
+        };
+        let custom_toml = toml::to_string_pretty(&custom).expect("serialize custom prefs");
+        let decoded_custom: Preferences =
+            toml::from_str(&custom_toml).expect("deserialize custom prefs");
+        assert_eq!(
+            decoded_custom.icon_theme,
+            icon_theme::Source::Custom("breeze-dark".into())
+        );
     }
 }

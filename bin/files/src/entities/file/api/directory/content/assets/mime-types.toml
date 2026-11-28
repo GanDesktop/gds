@@ -2,7 +2,7 @@
 # `generic-icon`, media/text top-level prefix, or parent `generic-icon` in
 # `shared-mime-info`.
 #
-# category: text, code, document, image, audio, video, archive, executable, font, binary.
+# category: text, code, document, image, audio, video, archive, disk_image, executable, shortcut, font, binary.
 
 [[patches]]
 category = "executable"
@@ -18,5 +18,15 @@ category = "text"
 mimes = ["application/x-zerosize"]
 
 [[patches]]
-category = "archive"
-mimes = ["application/x-apple-diskimage"]
+category = "disk_image"
+mimes = [
+    "application/x-apple-diskimage",
+    "application/vnd.efi.img",
+    "application/x-raw-disk-image",
+    "application/vnd.squashfs",
+    "application/x-qemu-disk",
+    "application/x-vdi-disk",
+    "application/x-vhd-disk",
+    "application/x-vhdx-disk",
+    "application/x-vmdk-disk",
+]

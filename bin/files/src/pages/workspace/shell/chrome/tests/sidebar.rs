@@ -68,6 +68,8 @@ fn mounted_device_below_the_fold_can_be_opened_from_the_keyboard() {
             },
             object: name.to_owned(),
             drive: None,
+            backing_encrypted: None,
+            crypto_uuid: None,
             name: name.to_owned(),
             size: 0,
             label: name.to_owned(),
@@ -78,6 +80,8 @@ fn mounted_device_below_the_fold_can_be_opened_from_the_keyboard() {
             system_mount: false,
             mount_points: vec![mount],
             visible: true,
+            hint_icon_name: None,
+            hint_symbolic_icon_name: None,
         }
     };
     let snapshot = volumes::Snapshot {

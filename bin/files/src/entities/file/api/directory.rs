@@ -12,6 +12,7 @@ pub use self::children::{ChildCount, DEFAULT_CHILD_COUNT_LIMIT};
 pub(crate) use self::content::descriptions as mime_descriptions;
 pub(crate) use self::content::detect_from_name as content_type_from_filename;
 pub(crate) use self::content::matches_mime_filter;
+pub(crate) use self::content::mime_icon_candidates;
 pub use self::details::*;
 pub use self::enrich::*;
 pub use self::permissions::Permissions;
@@ -103,6 +104,7 @@ pub struct EntryData {
     children_probed: bool,
     content_probed: bool,
     target_probed: bool,
+    desktop_probed: bool,
 }
 
 impl Deref for Entry {
@@ -383,6 +385,9 @@ impl Entry {
         let children_probed = details.children.is_some();
         let content_probed = details.content.is_some();
         let target_probed = details.target.is_some();
+        let desktop_probed = details.desktop_entry.is_some()
+            || !matches!(kind, EntryKind::File | EntryKind::SymbolicLink)
+            || (kind == EntryKind::File && !gds::service::desktop::entry::is_desktop_file(&path));
         Self::from_parts(
             path,
             name,
@@ -393,47 +398,100 @@ impl Entry {
             children_probed,
             content_probed,
             target_probed,
+            desktop_probed,
         )
     }
 
-    /// Match `display_name` against a pre-lowercased substring filter without
-    /// per-keystroke allocations.
+    /// User-visible label: localized `Name` for trusted `.desktop` launchers,
+    /// otherwise the raw filesystem `display_name`.
+    #[must_use]
+    pub fn label(&self) -> &str {
+        if let Some(info) = self.details.desktop_entry.as_ref()
+            && info.trust.is_trusted()
+        {
+            return &info.localized_name;
+        }
+        &self.display_name
+    }
+
+    /// Parsed `.desktop` metadata when this entry is a valid `.desktop` launcher.
+    #[must_use]
+    pub fn desktop_entry(&self) -> Option<&DesktopEntryInfo> {
+        self.details.desktop_entry.as_ref()
+    }
+
+    /// Whether this entry (or its symlink target) has a `.desktop` filename extension.
+    #[must_use]
+    pub fn is_desktop_file(&self) -> bool {
+        if self.details.desktop_entry.is_some() {
+            return true;
+        }
+        match self.kind {
+            EntryKind::File => gds::service::desktop::entry::is_desktop_file(&self.path),
+            EntryKind::SymbolicLink => {
+                gds::service::desktop::entry::is_desktop_file(&self.path)
+                    || matches!(
+                        self.details.target.as_ref(),
+                        Some(LinkTarget::Resolved {
+                            kind: EntryKind::File,
+                            content: Some(content),
+                        }) if content.mime.as_deref() == Some("application/x-desktop")
+                    )
+            }
+            _ => false,
+        }
+    }
+
+    /// Match `display_name` (and localized `Name` for trusted `.desktop` entries)
+    /// against a pre-lowercased substring filter without per-keystroke allocations.
     pub fn matches_filter(&self, lowercase_filter: &str) -> bool {
         if lowercase_filter.is_empty() {
             return true;
         }
-        if self.display_name.is_ascii() && lowercase_filter.is_ascii() {
-            self.display_name
-                .as_bytes()
-                .windows(lowercase_filter.len())
-                .any(|window| window.eq_ignore_ascii_case(lowercase_filter.as_bytes()))
-        } else {
-            self.search_name
-                .as_deref()
-                .unwrap_or(&self.display_name)
-                .contains(lowercase_filter)
+        if text_contains_lowercased(
+            &self.display_name,
+            self.search_name.as_deref(),
+            lowercase_filter,
+        ) {
+            return true;
         }
+        self.details
+            .desktop_entry
+            .as_ref()
+            .filter(|info| info.trust.is_trusted())
+            .is_some_and(|info| {
+                text_contains_lowercased(
+                    &info.localized_name,
+                    info.search_name.as_deref(),
+                    lowercase_filter,
+                )
+            })
     }
 
-    /// Match the start of `display_name` against a pre-lowercased prefix without
-    /// per-keystroke allocations.
+    /// Match the start of `display_name` (or localized `Name` for trusted `.desktop`
+    /// entries) against a pre-lowercased prefix without per-keystroke allocations.
     pub fn matches_prefix(&self, lowercase_prefix: &str) -> bool {
         if lowercase_prefix.is_empty() {
             return false;
         }
-        if self.display_name.is_ascii() {
-            lowercase_prefix.is_ascii()
-                && self
-                    .display_name
-                    .as_bytes()
-                    .get(..lowercase_prefix.len())
-                    .is_some_and(|prefix| prefix.eq_ignore_ascii_case(lowercase_prefix.as_bytes()))
-        } else {
-            self.search_name
-                .as_deref()
-                .unwrap_or(&self.display_name)
-                .starts_with(lowercase_prefix)
+        if text_starts_with_lowercased(
+            &self.display_name,
+            self.search_name.as_deref(),
+            lowercase_prefix,
+        ) {
+            return true;
         }
+        self.details
+            .desktop_entry
+            .as_ref()
+            .filter(|info| info.trust.is_trusted())
+            .is_some_and(|info| {
+                text_starts_with_lowercased(
+                    &info.localized_name,
+                    info.search_name.as_deref(),
+                    lowercase_prefix,
+                )
+            })
     }
 
     pub(super) fn canonical_order(left: &Self, right: &Self) -> std::cmp::Ordering {
@@ -454,6 +512,7 @@ impl Entry {
         children_probed: bool,
         content_probed: bool,
         target_probed: bool,
+        desktop_probed: bool,
     ) -> Self {
         let display_name = name.to_string_lossy().into_owned();
         let search_name =
@@ -472,6 +531,7 @@ impl Entry {
             children_probed,
             content_probed,
             target_probed,
+            desktop_probed,
         }))
     }
 
@@ -555,6 +615,7 @@ impl Entry {
                     true,
                     true,
                     true,
+                    true,
                 )
             }
         }
@@ -565,19 +626,21 @@ impl Entry {
     /// # Errors
     /// Reports metadata failures for the requested path.
     pub fn inspect(path: &Path) -> io::Result<Self> {
-        Self::inspect_with_identities(path, &mut IdentityCache::new())
+        Self::inspect_with_locale(path, None)
     }
 
-    pub(super) fn inspect_with_identities(
-        path: &Path,
-        identities: &mut IdentityCache,
-    ) -> io::Result<Self> {
+    /// Read one item's properties using an explicit preferred locale for `.desktop` metadata.
+    ///
+    /// # Errors
+    /// Reports metadata failures for the requested path.
+    pub fn inspect_with_locale(path: &Path, preferred_locale: Option<&str>) -> io::Result<Self> {
         let metadata = fs::symlink_metadata(path)?;
-        Ok(Self::from_metadata(
+        Ok(Self::from_metadata_with_locale(
             path,
             &metadata,
             metadata.modified().ok(),
-            identities,
+            &mut IdentityCache::new(),
+            preferred_locale,
         ))
     }
 
@@ -647,6 +710,8 @@ impl Entry {
             EntryKind::File => {
                 data.details.content = previous.details.content.clone();
                 data.content_probed = previous.content_probed;
+                data.details.desktop_entry = previous.details.desktop_entry.clone();
+                data.desktop_probed = previous.desktop_probed;
             }
             EntryKind::SymbolicLink | EntryKind::Other | EntryKind::Unknown => (),
         }
@@ -658,6 +723,16 @@ impl Entry {
         modified: Option<SystemTime>,
         identities: &mut IdentityCache,
     ) -> Self {
+        Self::from_metadata_with_locale(path, metadata, modified, identities, None)
+    }
+
+    fn from_metadata_with_locale(
+        path: &Path,
+        metadata: &fs::Metadata,
+        modified: Option<SystemTime>,
+        identities: &mut IdentityCache,
+        preferred_locale: Option<&str>,
+    ) -> Self {
         let name = path.file_name().unwrap_or(path.as_os_str()).to_owned();
         let kind = EntryKind::from(metadata.file_type());
         // Sample access time before any content probe. Unavailable metadata never
@@ -665,8 +740,29 @@ impl Entry {
         let mut details = EntryDetails::from_metadata(metadata, identities);
         match kind {
             EntryKind::Directory => details.children = ChildCount::from_path(path),
-            EntryKind::File => details.content = content::detect(&name, path),
-            EntryKind::SymbolicLink => details.target = Some(LinkTarget::from_path(path)),
+            EntryKind::File => {
+                details.content = content::detect(&name, path);
+                if gds::service::desktop::entry::is_desktop_file(path) {
+                    details.desktop_entry = probe_desktop_entry(path, preferred_locale);
+                }
+            }
+            EntryKind::SymbolicLink => {
+                let target = LinkTarget::from_path(path);
+                let is_desktop_target = matches!(
+                    &target,
+                    LinkTarget::Resolved {
+                        kind: EntryKind::File,
+                        ..
+                    }
+                ) && (gds::service::desktop::entry::is_desktop_file(path)
+                    || fs::canonicalize(path).is_ok_and(|resolved| {
+                        gds::service::desktop::entry::is_desktop_file(&resolved)
+                    }));
+                if is_desktop_target {
+                    details.desktop_entry = probe_desktop_entry(path, preferred_locale);
+                }
+                details.target = Some(target);
+            }
             _ => (),
         }
         Self::from_parts(
@@ -679,6 +775,7 @@ impl Entry {
             kind == EntryKind::Directory,
             matches!(kind, EntryKind::File | EntryKind::SymbolicLink),
             kind == EntryKind::SymbolicLink,
+            true,
         )
     }
 
@@ -698,6 +795,11 @@ impl Entry {
             (None, false)
         };
         details.content = content;
+        let desktop_probed = match kind {
+            EntryKind::File => !gds::service::desktop::entry::is_desktop_file(path),
+            EntryKind::SymbolicLink => !gds::service::desktop::entry::is_desktop_file(path),
+            _ => true,
+        };
         Self::from_parts(
             path.to_owned(),
             name,
@@ -708,7 +810,43 @@ impl Entry {
             false,
             content_probed,
             false,
+            desktop_probed,
         )
+    }
+}
+
+pub(super) fn probe_desktop_entry(
+    path: &Path,
+    preferred_locale: Option<&str>,
+) -> Option<DesktopEntryInfo> {
+    gds::service::desktop::DesktopEntryFile::from_path(path, preferred_locale)
+        .ok()
+        .map(|parsed| DesktopEntryInfo::from_parsed(&parsed))
+}
+
+fn text_contains_lowercased(raw: &str, lowercased: Option<&str>, lowercase_filter: &str) -> bool {
+    if raw.is_ascii() && lowercase_filter.is_ascii() {
+        raw.as_bytes()
+            .windows(lowercase_filter.len())
+            .any(|window| window.eq_ignore_ascii_case(lowercase_filter.as_bytes()))
+    } else {
+        lowercased.unwrap_or(raw).contains(lowercase_filter)
+    }
+}
+
+fn text_starts_with_lowercased(
+    raw: &str,
+    lowercased: Option<&str>,
+    lowercase_prefix: &str,
+) -> bool {
+    if raw.is_ascii() {
+        lowercase_prefix.is_ascii()
+            && raw
+                .as_bytes()
+                .get(..lowercase_prefix.len())
+                .is_some_and(|prefix| prefix.eq_ignore_ascii_case(lowercase_prefix.as_bytes()))
+    } else {
+        lowercased.unwrap_or(raw).starts_with(lowercase_prefix)
     }
 }
 

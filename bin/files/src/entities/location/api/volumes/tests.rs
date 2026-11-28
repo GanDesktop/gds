@@ -274,6 +274,232 @@ async fn udisks_parse_handles_bsdisks_drive_and_volume_properties() {
 
 #[cfg(any(target_os = "linux", target_os = "freebsd"))]
 #[tokio::test]
+async fn udisks_parse_handles_locked_and_unlocked_luks_volumes_and_icon_hints() {
+    use zbus::zvariant::{ObjectPath, OwnedObjectPath, OwnedValue, Str, Value};
+
+    use super::{
+        DeviceAction, DeviceKind,
+        udisks::{Interfaces, Objects, Properties, is_incorrect_passphrase_dbus_error, parse},
+    };
+
+    fn path(raw: &str) -> OwnedObjectPath {
+        ObjectPath::try_from(raw).expect("valid object path").into()
+    }
+
+    fn path_val(raw: &str) -> OwnedValue {
+        Value::from(ObjectPath::try_from(raw).expect("valid object path"))
+            .try_to_owned()
+            .expect("owned object path value")
+    }
+
+    fn str_val(raw: &str) -> OwnedValue {
+        OwnedValue::from(Str::from(raw))
+    }
+
+    let mut objects = Objects::new();
+
+    let mut usb_drive = Properties::new();
+    usb_drive.insert("Vendor".into(), str_val("SanDisk"));
+    usb_drive.insert("Model".into(), str_val("Vault"));
+    usb_drive.insert("ConnectionBus".into(), str_val("usb"));
+    usb_drive.insert("Removable".into(), OwnedValue::from(true));
+    usb_drive.insert("CanPowerOff".into(), OwnedValue::from(true));
+    objects.insert(
+        path("/org/freedesktop/UDisks2/drives/usb0"),
+        Interfaces::from([("org.freedesktop.UDisks2.Drive".into(), usb_drive)]),
+    );
+
+    // Locked LUKS partition with custom icon hint.
+    let mut luks_block = Properties::new();
+    luks_block.insert(
+        "Drive".into(),
+        path_val("/org/freedesktop/UDisks2/drives/usb0"),
+    );
+    luks_block.insert("IdUUID".into(), str_val("luks-uuid-1234"));
+    luks_block.insert("IdType".into(), str_val("crypto_LUKS"));
+    luks_block.insert("HintName".into(), str_val("Secret USB"));
+    luks_block.insert("HintIconName".into(), str_val("drive-removable-media-usb"));
+    luks_block.insert(
+        "HintSymbolicIconName".into(),
+        str_val("drive-removable-media-usb-symbolic"),
+    );
+    luks_block.insert("Size".into(), OwnedValue::from(64_000_000_000u64));
+    objects.insert(
+        path("/org/freedesktop/UDisks2/block_devices/sdb1"),
+        Interfaces::from([
+            ("org.freedesktop.UDisks2.Block".into(), luks_block),
+            (
+                "org.freedesktop.UDisks2.Encrypted".into(),
+                Properties::new(),
+            ),
+        ]),
+    );
+
+    let locked_snapshot = parse(&objects).await;
+    assert_eq!(locked_snapshot.volumes.len(), 1);
+    let locked_vol = &locked_snapshot.volumes[0];
+    assert!(locked_vol.locked);
+    assert!(locked_vol.can_unlock());
+    assert!(!locked_vol.can_lock());
+    assert_eq!(locked_vol.crypto_uuid.as_deref(), Some("luks-uuid-1234"));
+    assert_eq!(locked_vol.backing_encrypted, None);
+    assert_eq!(
+        locked_vol.hint_icon_name.as_deref(),
+        Some("drive-removable-media-usb")
+    );
+    assert_eq!(
+        locked_vol.preferred_icon_hint(),
+        Some("drive-removable-media-usb-symbolic")
+    );
+    assert!(locked_vol.visible);
+
+    // Now unlock: cleartext `dm-0` has `Drive: "/"` and `CryptoBackingDevice: sdb1`.
+    let mut dm_block = Properties::new();
+    dm_block.insert("Drive".into(), path_val("/"));
+    dm_block.insert(
+        "CryptoBackingDevice".into(),
+        path_val("/org/freedesktop/UDisks2/block_devices/sdb1"),
+    );
+    dm_block.insert("IdUUID".into(), str_val("fs-uuid-5678"));
+    dm_block.insert("IdLabel".into(), str_val("VAULT"));
+    dm_block.insert("IdType".into(), str_val("ext4"));
+    dm_block.insert("HintSystem".into(), OwnedValue::from(true));
+    dm_block.insert("Size".into(), OwnedValue::from(63_900_000_000u64));
+    let mut dm_fs = Properties::new();
+    dm_fs.insert(
+        "MountPoints".into(),
+        Value::from(vec![b"/run/media/user/VAULT\0".to_vec()])
+            .try_to_owned()
+            .expect("mount points value"),
+    );
+    objects.insert(
+        path("/org/freedesktop/UDisks2/block_devices/dm_2d0"),
+        Interfaces::from([
+            ("org.freedesktop.UDisks2.Block".into(), dm_block),
+            ("org.freedesktop.UDisks2.Filesystem".into(), dm_fs),
+        ]),
+    );
+
+    let unlocked_snapshot = parse(&objects).await;
+    assert_eq!(unlocked_snapshot.volumes.len(), 1);
+    let unlocked_vol = &unlocked_snapshot.volumes[0];
+    assert!(!unlocked_vol.locked);
+    assert!(!unlocked_vol.can_unlock());
+    assert!(unlocked_vol.can_lock());
+    assert_eq!(
+        unlocked_vol.backing_encrypted.as_deref(),
+        Some("/org/freedesktop/UDisks2/block_devices/sdb1")
+    );
+    assert_eq!(unlocked_vol.crypto_uuid.as_deref(), Some("luks-uuid-1234"));
+    assert_eq!(
+        unlocked_vol.drive.as_deref(),
+        Some("/org/freedesktop/UDisks2/drives/usb0")
+    );
+    assert_eq!(
+        unlocked_snapshot
+            .drive(unlocked_vol.drive.as_deref().expect("inherited drive"))
+            .map(|d| d.kind),
+        Some(DeviceKind::Usb)
+    );
+    assert!(unlocked_snapshot.supports_removal(&DeviceAction::Lock(unlocked_vol.id.clone())));
+    assert!(unlocked_snapshot.supports_removal(&DeviceAction::PowerOff(unlocked_vol.id.clone())));
+    assert_eq!(
+        unlocked_vol.preferred_icon_hint(),
+        Some("drive-removable-media-usb-symbolic")
+    );
+
+    // Ensure `DeviceAction::Unlock` Debug redacts passphrases.
+    let debug = format!(
+        "{:?}",
+        DeviceAction::Unlock {
+            volume: locked_vol.id.clone(),
+            passphrase: "super-secret-passphrase".into(),
+            mount_after: true,
+        }
+    );
+    assert!(!debug.contains("super-secret-passphrase"));
+    assert!(debug.contains("<redacted>"));
+
+    // Verify D-Bus error classification distinguishes wrong passphrase from polkit denials.
+    assert!(is_incorrect_passphrase_dbus_error(
+        "org.freedesktop.UDisks2.Error.Failed",
+        "Error unlocking /dev/sdb1: Failed to activate device: Operation not permitted"
+    ));
+    assert!(is_incorrect_passphrase_dbus_error(
+        "org.freedesktop.UDisks2.Error.Failed",
+        "No key available with this passphrase."
+    ));
+    assert!(!is_incorrect_passphrase_dbus_error(
+        "org.freedesktop.UDisks2.Error.NotAuthorizedDismissed",
+        "Authentication dismissed"
+    ));
+}
+
+#[test]
+fn volume_icon_respects_lock_state_hints_and_drive_fallback() {
+    use gds::ui::IconName;
+
+    use super::{DeviceKind, Drive, Snapshot, Volume, VolumeId};
+    use crate::entities::location::volume_icon;
+
+    let snapshot = Snapshot {
+        drives: vec![Drive {
+            id: "drive-usb".into(),
+            name: "USB Stick".into(),
+            kind: DeviceKind::Usb,
+            can_power_off: true,
+            can_eject: false,
+            sibling_id: None,
+        }],
+        volumes: Vec::new(),
+    };
+    let mut volume = Volume {
+        id: VolumeId {
+            stable: Some("uuid-1".into()),
+            attachment: "sdb1".into(),
+        },
+        object: "/org/freedesktop/UDisks2/block_devices/sdb1".into(),
+        drive: Some("drive-usb".into()),
+        backing_encrypted: None,
+        crypto_uuid: Some("uuid-1".into()),
+        name: "Vault".into(),
+        size: 1024,
+        label: "Vault".into(),
+        filesystem: "crypto_LUKS".into(),
+        read_only: false,
+        locked: true,
+        mountable: false,
+        system_mount: false,
+        mount_points: Vec::new(),
+        visible: true,
+        hint_icon_name: Some("drive-optical".into()),
+        hint_symbolic_icon_name: None,
+    };
+
+    // Locked volumes always display a lock icon even if HintIconName suggests another device.
+    assert_eq!(volume_icon(&volume, &snapshot), IconName::Lock);
+
+    // Unlocked volumes prioritize HintSymbolicIconName, then HintIconName.
+    volume.locked = false;
+    assert_eq!(volume_icon(&volume, &snapshot), IconName::Disc);
+
+    volume.hint_symbolic_icon_name = Some("network-server-symbolic".into());
+    assert_eq!(volume_icon(&volume, &snapshot), IconName::Server);
+
+    volume.hint_symbolic_icon_name = Some("drive-removable-media-usb-symbolic".into());
+    assert_eq!(volume_icon(&volume, &snapshot), IconName::Usb);
+
+    volume.hint_symbolic_icon_name = Some("drive-harddisk-solidstate".into());
+    assert_eq!(volume_icon(&volume, &snapshot), IconName::HardDrive);
+
+    // Unknown custom icon hints fall back to the underlying Drive kind.
+    volume.hint_symbolic_icon_name = Some("custom-theme-icon".into());
+    volume.hint_icon_name = None;
+    assert_eq!(volume_icon(&volume, &snapshot), IconName::Usb);
+}
+
+#[cfg(any(target_os = "linux", target_os = "freebsd"))]
+#[tokio::test]
 async fn live_udisks_refresh_and_capacity_probe_when_bus_available() {
     let Ok(snapshot) = super::udisks::refresh().await else {
         // Sandboxed CI environments without a system D-Bus or UDisks2 daemon skip live probing.

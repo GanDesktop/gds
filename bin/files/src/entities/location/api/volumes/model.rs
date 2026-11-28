@@ -1,4 +1,4 @@
-use std::path::PathBuf;
+use std::{fmt, path::PathBuf};
 
 /// Stable identity, when the medium supplies one, plus the observed attachment.
 /// The attachment prevents a newly inserted disk reusing a device node from
@@ -33,6 +33,12 @@ pub struct Volume {
     /// Backend routing only; never used as a persistent identity or row label.
     pub object: String,
     pub drive: Option<String>,
+    /// UDisks2 object path of the encrypted backing block when this volume is an
+    /// unlocked cleartext mapping (`Block.CryptoBackingDevice`).
+    pub backing_encrypted: Option<String>,
+    /// Stable encrypted-container UUID (`Block.IdUUID` of the LUKS device),
+    /// preserved across both locked and unlocked states for keyring lookup/forget.
+    pub crypto_uuid: Option<String>,
     pub name: String,
     pub size: u64,
     pub label: String,
@@ -44,6 +50,10 @@ pub struct Volume {
     pub system_mount: bool,
     pub mount_points: Vec<PathBuf>,
     pub visible: bool,
+    /// Optional FreeDesktop icon hint from `org.freedesktop.UDisks2.Block.HintIconName`.
+    pub hint_icon_name: Option<String>,
+    /// Optional symbolic FreeDesktop icon hint from `org.freedesktop.UDisks2.Block.HintSymbolicIconName`.
+    pub hint_symbolic_icon_name: Option<String>,
 }
 
 impl Volume {
@@ -53,6 +63,20 @@ impl Volume {
 
     pub fn can_unmount(&self) -> bool {
         !self.system_mount && !self.mount_points.is_empty()
+    }
+
+    pub fn can_unlock(&self) -> bool {
+        self.locked
+    }
+
+    pub fn can_lock(&self) -> bool {
+        !self.locked && !self.system_mount && self.backing_encrypted.is_some()
+    }
+
+    pub fn preferred_icon_hint(&self) -> Option<&str> {
+        self.hint_symbolic_icon_name
+            .as_deref()
+            .or(self.hint_icon_name.as_deref())
     }
 }
 
@@ -78,7 +102,11 @@ impl Snapshot {
         };
         if matches!(
             action,
-            DeviceAction::Mount(_) | DeviceAction::Unmount(_) | DeviceAction::SetLabel { .. }
+            DeviceAction::Mount(_)
+                | DeviceAction::Unmount(_)
+                | DeviceAction::Lock(_)
+                | DeviceAction::Unlock { .. }
+                | DeviceAction::SetLabel { .. }
         ) {
             return vec![volume];
         }
@@ -116,34 +144,86 @@ impl Snapshot {
         let drive = volume.drive.as_deref().and_then(|id| self.drive(id));
         match action {
             DeviceAction::Unmount(_) => volume.can_unmount(),
+            DeviceAction::Lock(_) => volume.can_lock(),
             DeviceAction::PowerOff(_) => {
                 drive.is_some_and(|drive| drive.kind == DeviceKind::Usb && drive.can_power_off)
             }
             DeviceAction::Eject(_) => drive.is_some_and(|drive| drive.can_eject),
-            DeviceAction::Mount(_) | DeviceAction::SetLabel { .. } => false,
+            DeviceAction::Mount(_)
+            | DeviceAction::SetLabel { .. }
+            | DeviceAction::Unlock { .. } => false,
         }
     }
 }
 
-#[derive(Clone, Debug, PartialEq, Eq)]
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct OperateOutcome {
+    pub mount_point: Option<PathBuf>,
+    pub unlocked_object: Option<String>,
+}
+
+#[derive(Clone, PartialEq, Eq)]
 pub enum DeviceAction {
     Mount(VolumeId),
-    SetLabel { volume: VolumeId, label: String },
+    SetLabel {
+        volume: VolumeId,
+        label: String,
+    },
+    Unlock {
+        volume: VolumeId,
+        passphrase: String,
+        mount_after: bool,
+    },
+    Lock(VolumeId),
     Unmount(VolumeId),
     PowerOff(VolumeId),
     Eject(VolumeId),
 }
 
+impl fmt::Debug for DeviceAction {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        match self {
+            Self::Mount(id) => f.debug_tuple("Mount").field(id).finish(),
+            Self::SetLabel { volume, label } => f
+                .debug_struct("SetLabel")
+                .field("volume", volume)
+                .field("label", label)
+                .finish(),
+            Self::Unlock {
+                volume,
+                passphrase: _,
+                mount_after,
+            } => f
+                .debug_struct("Unlock")
+                .field("volume", volume)
+                .field("passphrase", &"<redacted>")
+                .field("mount_after", mount_after)
+                .finish(),
+            Self::Lock(id) => f.debug_tuple("Lock").field(id).finish(),
+            Self::Unmount(id) => f.debug_tuple("Unmount").field(id).finish(),
+            Self::PowerOff(id) => f.debug_tuple("PowerOff").field(id).finish(),
+            Self::Eject(id) => f.debug_tuple("Eject").field(id).finish(),
+        }
+    }
+}
+
 impl DeviceAction {
     pub fn volume(&self) -> &VolumeId {
         match self {
-            Self::Mount(id) | Self::Unmount(id) | Self::PowerOff(id) | Self::Eject(id) => id,
-            Self::SetLabel { volume, .. } => volume,
+            Self::Mount(id)
+            | Self::Lock(id)
+            | Self::Unmount(id)
+            | Self::PowerOff(id)
+            | Self::Eject(id) => id,
+            Self::SetLabel { volume, .. } | Self::Unlock { volume, .. } => volume,
         }
     }
 
     pub fn removes(&self) -> bool {
-        matches!(self, Self::Unmount(_) | Self::PowerOff(_) | Self::Eject(_))
+        matches!(
+            self,
+            Self::Lock(_) | Self::Unmount(_) | Self::PowerOff(_) | Self::Eject(_)
+        )
     }
 }
 
@@ -168,6 +248,8 @@ pub enum Error {
     Unsupported,
     #[error("this encrypted volume must be unlocked before it can be mounted")]
     Locked,
+    #[error("incorrect passphrase for this encrypted volume")]
+    IncorrectPassphrase,
     #[error("a device operation is already in progress")]
     Busy,
     #[error("{0}")]

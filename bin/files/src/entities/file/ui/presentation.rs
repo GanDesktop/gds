@@ -9,7 +9,8 @@ use gds::{
 use zgui::prelude::{Get, GetUntracked};
 
 use crate::entities::file::directory::{
-    ChildCount, ContentCategory, DetectionSource, Entry, EntryKind, LinkTarget, mime_descriptions,
+    ChildCount, ContentCategory, ContentType, DesktopLauncherKind, DetectionSource, Entry,
+    EntryKind, LinkTarget, mime_descriptions,
 };
 
 /// Shown for a metadata value the platform did not provide.
@@ -55,32 +56,64 @@ impl EntryPresentation {
 
     /// Localized broad type, or the link relationship for a symbolic link.
     pub(crate) fn type_label(entry: &Entry) -> String {
+        let catalog = Gds::current().i18n().catalog().get();
+        Self::type_label_with_catalog(entry, &catalog)
+    }
+
+    pub(crate) fn type_label_with_catalog(entry: &Entry, catalog: &Catalog) -> String {
         if entry.kind == EntryKind::Directory {
-            return i18n::text("kind-directory");
+            return catalog.message("kind-directory", None);
         }
         if entry.kind != EntryKind::SymbolicLink {
-            return Self::kind_label(entry);
+            return Self::kind_label_with_catalog(entry, catalog);
         }
         let Some(target) = entry.details.target.as_ref() else {
-            return i18n::text("kind-link");
+            return catalog.message("kind-link", None);
         };
         match target {
-            LinkTarget::Broken => i18n::text("link-broken"),
-            LinkTarget::Unreachable => i18n::text("link-unreachable"),
+            LinkTarget::Broken => catalog.message("link-broken", None),
+            LinkTarget::Unreachable => catalog.message("link-unreachable", None),
             LinkTarget::Resolved { kind, .. } => {
                 let target_label = match kind {
-                    EntryKind::Directory => i18n::text("kind-directory"),
-                    EntryKind::File => entry.details.display_content().map_or_else(
-                        || i18n::text("kind-file"),
-                        |content| Self::category_label(content.category),
-                    ),
-                    EntryKind::Other => i18n::text("kind-other"),
-                    EntryKind::Unknown => i18n::text("kind-unknown"),
-                    EntryKind::SymbolicLink => i18n::text("kind-link"),
+                    EntryKind::Directory => catalog.message("kind-directory", None),
+                    EntryKind::File => Self::file_type_label_with_catalog(entry, catalog),
+                    EntryKind::Other => catalog.message("kind-other", None),
+                    EntryKind::Unknown => catalog.message("kind-unknown", None),
+                    EntryKind::SymbolicLink => catalog.message("kind-link", None),
                 };
-                t!("type-link", target = target_label)
+                let mut args = FluentArgs::new();
+                args.set("target", target_label);
+                catalog.message("type-link", Some(&args))
             }
         }
+    }
+
+    /// Localized broad type label for a standalone detected [`ContentType`] (e.g. remote rows).
+    pub(crate) fn content_type_label(content: &ContentType) -> String {
+        let catalog = Gds::current().i18n().catalog().get();
+        Self::content_type_label_with_catalog(content, &catalog)
+    }
+
+    fn content_type_label_with_catalog(content: &ContentType, catalog: &Catalog) -> String {
+        if content.mime.as_deref() == Some("application/x-desktop") {
+            return catalog.message("mime-fallback-application-x-desktop", None);
+        }
+        catalog.message(category_message_id(content.category), None)
+    }
+
+    fn file_type_label_with_catalog(entry: &Entry, catalog: &Catalog) -> String {
+        if let Some(info) = entry.desktop_entry()
+            && info.trust.is_trusted()
+        {
+            return match info.kind {
+                DesktopLauncherKind::Application => catalog.message("content-application", None),
+                DesktopLauncherKind::Link => catalog.message("content-shortcut", None),
+            };
+        }
+        entry.details.display_content().map_or_else(
+            || catalog.message("kind-file", None),
+            |content| Self::content_type_label_with_catalog(content, catalog),
+        )
     }
 
     /// Localized human-readable detailed type for the Detailed Type column and Properties.
@@ -216,21 +249,14 @@ impl EntryPresentation {
         }
     }
 
-    fn kind_label(entry: &Entry) -> String {
+    fn kind_label_with_catalog(entry: &Entry, catalog: &Catalog) -> String {
         match entry.kind {
-            EntryKind::Directory => i18n::text("kind-directory"),
-            EntryKind::File => entry.details.display_content().map_or_else(
-                || i18n::text("kind-file"),
-                |content| Self::category_label(content.category),
-            ),
-            EntryKind::SymbolicLink => i18n::text("kind-link"),
-            EntryKind::Other => i18n::text("kind-other"),
-            EntryKind::Unknown => i18n::text("kind-unknown"),
+            EntryKind::Directory => catalog.message("kind-directory", None),
+            EntryKind::File => Self::file_type_label_with_catalog(entry, catalog),
+            EntryKind::SymbolicLink => catalog.message("kind-link", None),
+            EntryKind::Other => catalog.message("kind-other", None),
+            EntryKind::Unknown => catalog.message("kind-unknown", None),
         }
-    }
-
-    pub(crate) fn category_label(category: ContentCategory) -> String {
-        i18n::text(category_message_id(category))
     }
 
     /// Size cell contents: bytes for a file, the direct child count for a
@@ -270,7 +296,9 @@ fn category_message_id(category: ContentCategory) -> &'static str {
         ContentCategory::Audio => "content-audio",
         ContentCategory::Video => "content-video",
         ContentCategory::Archive => "content-archive",
+        ContentCategory::DiskImage => "content-disk-image",
         ContentCategory::Executable => "content-executable",
+        ContentCategory::Shortcut => "content-shortcut",
         ContentCategory::Font => "content-font",
         ContentCategory::Binary => "content-binary",
     }

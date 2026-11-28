@@ -96,7 +96,11 @@ impl Sort {
             return directories_first;
         }
         let primary = match self.key {
-            Key::Name => self.direction.apply(left.name.cmp(&right.name)),
+            Key::Name => self.direction.apply(
+                left.label()
+                    .cmp(right.label())
+                    .then_with(|| left.name.cmp(&right.name)),
+            ),
             Key::Modified => self.optional(left.modified.as_ref(), right.modified.as_ref()),
             Key::Accessed => self.optional(
                 left.details.accessed.as_ref(),

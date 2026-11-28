@@ -69,12 +69,13 @@ pub struct EnrichmentNeed {
     pub children: bool,
     pub content: bool,
     pub symlinks: bool,
+    pub desktop_entries: bool,
     pub budget: ProbeBudget,
 }
 
 impl EnrichmentNeed {
     pub const fn is_empty(self) -> bool {
-        !self.children && !self.content && !self.symlinks
+        !self.children && !self.content && !self.symlinks && !self.desktop_entries
     }
 
     pub const fn is_full_budget(self) -> bool {
@@ -90,6 +91,7 @@ impl EnrichmentNeed {
         (!self.children || covered.children)
             && (!self.content || covered.content)
             && (!self.symlinks || covered.symlinks)
+            && (!self.desktop_entries || covered.desktop_entries)
             && self.budget.is_satisfied_by(covered.budget)
     }
 }
@@ -99,10 +101,14 @@ impl Entry {
     pub fn needs_enrichment(&self, need: EnrichmentNeed) -> bool {
         match self.kind {
             EntryKind::Directory => need.children && !self.children_probed,
-            EntryKind::File => need.content && !self.content_probed,
+            EntryKind::File => {
+                (need.content && !self.content_probed)
+                    || (need.desktop_entries && !self.desktop_probed)
+            }
             EntryKind::SymbolicLink => {
                 (!self.target_probed && (need.symlinks || need.content))
                     || (need.content && !self.content_probed)
+                    || (need.desktop_entries && !self.desktop_probed)
             }
             EntryKind::Other | EntryKind::Unknown => false,
         }
@@ -127,11 +133,13 @@ pub fn probe_batch(
         entries,
         need,
         super::children::DEFAULT_CHILD_COUNT_LIMIT,
+        None,
         cancel,
     )
 }
 
-/// Run secondary filesystem probes for a batch of entries with a configurable child count bound.
+/// Run secondary filesystem probes for a batch of entries with a configurable child count bound
+/// and optional preferred UI locale (used for localized `.desktop` launcher metadata).
 ///
 /// Probe completion flags are recorded even when a probe yields `None` so
 /// unreadable directories or files remain `None` without being re-probed on
@@ -143,6 +151,7 @@ pub fn probe_batch_with_limit(
     entries: &[Entry],
     need: EnrichmentNeed,
     child_count_limit: u32,
+    preferred_locale: Option<&str>,
     cancel: &CancellationToken,
 ) -> Result<Vec<Entry>, Error> {
     if cancel.is_cancelled() {
@@ -172,6 +181,13 @@ pub fn probe_batch_with_limit(
                         .or(data.details.content);
                     data.content_probed = true;
                 }
+                if need.desktop_entries && !data.desktop_probed {
+                    if gds::service::desktop::entry::is_desktop_file(&data.path) {
+                        data.details.desktop_entry =
+                            super::probe_desktop_entry(&data.path, preferred_locale);
+                    }
+                    data.desktop_probed = true;
+                }
             }
             EntryKind::SymbolicLink => {
                 if !data.target_probed && (need.symlinks || need.content) {
@@ -199,6 +215,13 @@ pub fn probe_batch_with_limit(
                             .or_else(|| content.take());
                     }
                     data.content_probed = true;
+                }
+                if need.desktop_entries && !data.desktop_probed {
+                    if gds::service::desktop::entry::is_desktop_file(&data.path) {
+                        data.details.desktop_entry =
+                            super::probe_desktop_entry(&data.path, preferred_locale);
+                    }
+                    data.desktop_probed = true;
                 }
             }
             EntryKind::Other | EntryKind::Unknown => (),

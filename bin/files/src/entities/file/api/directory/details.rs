@@ -4,9 +4,87 @@
 //! such a value as unknown instead of inventing one; in particular an entry whose
 //! metadata could not be read keeps its place in the listing with empty details.
 
-use std::{borrow::Cow, fs, sync::Arc, time::SystemTime};
+use std::{borrow::Cow, fs, path::PathBuf, sync::Arc, time::SystemTime};
+
+use gds::service::desktop::{DesktopEntryFile, DesktopEntryIcon, DesktopEntryKind, TrustStatus};
 
 use super::{ChildCount, EntryKind, identity::IdentityCache, permissions::Permissions};
+
+/// Supported FreeDesktop `.desktop` launcher kind for presentation and dispatch.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum DesktopLauncherKind {
+    Application,
+    Link,
+}
+
+/// Lightweight parsed summary of a `.desktop` file stored on [`EntryDetails`].
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct DesktopEntryInfo {
+    pub kind: DesktopLauncherKind,
+    /// Localized `Name` from `[Desktop Entry]`.
+    pub localized_name: Arc<str>,
+    /// Pre-lowercased `localized_name` when non-ASCII, mirroring `EntryData::search_name`.
+    pub(super) search_name: Option<Box<str>>,
+    pub comment: Option<Arc<str>>,
+    /// Existing local absolute path from `Icon=/abs/path/...` per Desktop Entry Spec 1.5.
+    pub icon_path: Option<PathBuf>,
+    pub icon_size: Option<u64>,
+    pub icon_modified: Option<SystemTime>,
+    /// Non-absolute Icon Theme name from `Icon=name` resolved via `gds::ui::ThemedIcon`.
+    pub icon_name: Option<Arc<str>>,
+    /// Trust state evaluated per Dolphin / `KDesktopFile::isAuthorizedDesktopFile`.
+    pub trust: TrustStatus,
+    /// Human-readable `Exec=` or `URL=` preview for dialogs and Properties.
+    pub target_preview: Arc<str>,
+    /// Optional `Path=` working directory (`Type=Application`).
+    pub working_dir: Option<PathBuf>,
+    /// Whether `Terminal=true` (`Type=Application`).
+    pub terminal: bool,
+}
+
+impl DesktopEntryInfo {
+    pub(super) fn from_parsed(parsed: &DesktopEntryFile) -> Self {
+        let (kind, working_dir, terminal) = match &parsed.kind {
+            DesktopEntryKind::Application(app) => (
+                DesktopLauncherKind::Application,
+                app.working_dir.clone(),
+                app.terminal,
+            ),
+            DesktopEntryKind::Link(_) => (DesktopLauncherKind::Link, None, false),
+        };
+        let (icon_path, icon_size, icon_modified, icon_name) = match &parsed.icon {
+            Some(DesktopEntryIcon::Path(path)) => match fs::metadata(path) {
+                Ok(meta) if meta.is_file() => (
+                    Some(path.clone()),
+                    Some(meta.len()),
+                    meta.modified().ok(),
+                    None,
+                ),
+                _ => (None, None, None, None),
+            },
+            Some(DesktopEntryIcon::Name(name)) => {
+                (None, None, None, Some(Arc::from(name.as_str())))
+            }
+            None => (None, None, None, None),
+        };
+        let search_name =
+            (!parsed.name.is_ascii()).then(|| parsed.name.to_lowercase().into_boxed_str());
+        Self {
+            kind,
+            localized_name: Arc::from(parsed.name.as_str()),
+            search_name,
+            comment: parsed.comment.as_deref().map(Arc::from),
+            icon_path,
+            icon_size,
+            icon_modified,
+            icon_name,
+            trust: parsed.trust,
+            target_preview: Arc::from(parsed.target_preview()),
+            working_dir,
+            terminal,
+        }
+    }
+}
 
 /// Everything the table and details panel need beyond the entry name and size.
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
@@ -30,6 +108,9 @@ pub struct EntryDetails {
     /// Direct child count, only for a directory that could be read. `None` for
     /// other entries and for unreadable directories, which must show as unknown.
     pub children: Option<ChildCount>,
+    /// Parsed FreeDesktop `.desktop` launcher metadata, populated lazily during
+    /// background enrichment or single-item inspection.
+    pub desktop_entry: Option<DesktopEntryInfo>,
 }
 
 impl EntryDetails {
@@ -132,7 +213,9 @@ pub enum ContentCategory {
     Audio,
     Video,
     Archive,
+    DiskImage,
     Executable,
+    Shortcut,
     Font,
     /// Recognised as non-text content, but no narrower category applies.
     Binary,

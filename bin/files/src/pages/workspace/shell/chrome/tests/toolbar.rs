@@ -796,6 +796,8 @@ fn volumes_page_removes_inline_unmount_buttons_aligns_mount_column_and_renders_s
                 },
                 object: "/org/freedesktop/UDisks2/block_devices/nvme0n1p2".into(),
                 drive: Some("drive-nvme".into()),
+                backing_encrypted: None,
+                crypto_uuid: None,
                 name: "root".into(),
                 size: 847_800_000_000,
                 label: "root".into(),
@@ -806,6 +808,8 @@ fn volumes_page_removes_inline_unmount_buttons_aligns_mount_column_and_renders_s
                 system_mount: true,
                 mount_points: vec![PathBuf::from("/"), PathBuf::from("/var")],
                 visible: true,
+                hint_icon_name: None,
+                hint_symbolic_icon_name: None,
             },
             volumes::Volume {
                 id: volumes::VolumeId {
@@ -814,6 +818,8 @@ fn volumes_page_removes_inline_unmount_buttons_aligns_mount_column_and_renders_s
                 },
                 object: "/org/freedesktop/UDisks2/block_devices/nvme1n1p1".into(),
                 drive: Some("drive-nvme".into()),
+                backing_encrypted: None,
+                crypto_uuid: None,
                 name: "KIOXIA-EXCERIA G2 SSD".into(),
                 size: 1_863_000_000_000,
                 label: "KIOXIA".into(),
@@ -827,6 +833,8 @@ fn volumes_page_removes_inline_unmount_buttons_aligns_mount_column_and_renders_s
                     PathBuf::from("/mnt/nvme-alt"),
                 ],
                 visible: true,
+                hint_icon_name: None,
+                hint_symbolic_icon_name: None,
             },
             volumes::Volume {
                 id: volumes::VolumeId {
@@ -835,6 +843,8 @@ fn volumes_page_removes_inline_unmount_buttons_aligns_mount_column_and_renders_s
                 },
                 object: "/org/freedesktop/UDisks2/block_devices/sda1".into(),
                 drive: Some("drive-usb".into()),
+                backing_encrypted: None,
+                crypto_uuid: None,
                 name: "N300-001".into(),
                 size: 7_452_000_000_000,
                 label: "N300-001".into(),
@@ -845,6 +855,8 @@ fn volumes_page_removes_inline_unmount_buttons_aligns_mount_column_and_renders_s
                 system_mount: false,
                 mount_points: vec![PathBuf::from("/mnt/n300")],
                 visible: true,
+                hint_icon_name: None,
+                hint_symbolic_icon_name: None,
             },
             volumes::Volume {
                 id: volumes::VolumeId {
@@ -853,6 +865,8 @@ fn volumes_page_removes_inline_unmount_buttons_aligns_mount_column_and_renders_s
                 },
                 object: "/org/freedesktop/UDisks2/block_devices/sdb1".into(),
                 drive: Some("drive-usb".into()),
+                backing_encrypted: None,
+                crypto_uuid: None,
                 name: "BACKUP-USB".into(),
                 size: 500_000_000_000,
                 label: "BACKUP-USB".into(),
@@ -863,6 +877,8 @@ fn volumes_page_removes_inline_unmount_buttons_aligns_mount_column_and_renders_s
                 system_mount: false,
                 mount_points: Vec::new(),
                 visible: true,
+                hint_icon_name: None,
+                hint_symbolic_icon_name: None,
             },
         ],
     };

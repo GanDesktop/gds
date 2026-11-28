@@ -107,7 +107,7 @@ fn detailed_type_follows_localized_comment_fluent_english_and_category_fallbacks
     let dmg = file_entry(
         "installer.dmg",
         Some(mime_content(
-            ContentCategory::Archive,
+            ContentCategory::DiskImage,
             "application/x-apple-diskimage",
             DetectionSource::Filename,
             false,
@@ -247,5 +247,122 @@ fn detailed_type_follows_localized_comment_fluent_english_and_category_fallbacks
     assert_eq!(
         EntryPresentation::detailed_type_with_catalog(&zig, &en, lookup),
         "Zig source code"
+    );
+}
+
+#[cfg(unix)]
+#[test]
+fn broad_type_label_distinguishes_desktop_entries_shortcuts_symlinks_and_disk_images() {
+    use std::os::unix::fs::{PermissionsExt, symlink};
+
+    let zh = i18n::prepare(Language::Chinese).expect("Chinese catalog");
+    let en = i18n::prepare(Language::English).expect("English catalog");
+
+    let temp = tempfile::tempdir().expect("tempdir");
+
+    // Trusted Application .desktop (+x)
+    let app_path = temp.path().join("zed.desktop");
+    std::fs::write(
+        &app_path,
+        "[Desktop Entry]\nType=Application\nName=Zed\nExec=zed\n",
+    )
+    .expect("write app desktop");
+    std::fs::set_permissions(&app_path, std::fs::Permissions::from_mode(0o755)).expect("chmod app");
+    let app_entry = Entry::inspect(&app_path).expect("inspect trusted app");
+    assert_eq!(
+        EntryPresentation::type_label_with_catalog(&app_entry, &zh),
+        "应用程序"
+    );
+    assert_eq!(
+        EntryPresentation::type_label_with_catalog(&app_entry, &en),
+        "Application"
+    );
+
+    // Symlink pointing to trusted Application .desktop
+    let app_link_path = temp.path().join("satty.desktop");
+    symlink(&app_path, &app_link_path).expect("symlink to app desktop");
+    let app_link_entry = Entry::inspect(&app_link_path).expect("inspect symlinked app");
+    assert_eq!(
+        EntryPresentation::type_label_with_catalog(&app_link_entry, &zh),
+        "到应用程序的链接"
+    );
+    assert_eq!(
+        EntryPresentation::type_label_with_catalog(&app_link_entry, &en),
+        "Link to Application"
+    );
+
+    // Trusted Link .desktop (+x)
+    let link_path = temp.path().join("docs.desktop");
+    std::fs::write(
+        &link_path,
+        "[Desktop Entry]\nType=Link\nName=Docs\nURL=https://example.com\n",
+    )
+    .expect("write link desktop");
+    std::fs::set_permissions(&link_path, std::fs::Permissions::from_mode(0o755))
+        .expect("chmod link");
+    let link_entry = Entry::inspect(&link_path).expect("inspect trusted link");
+    assert_eq!(
+        EntryPresentation::type_label_with_catalog(&link_entry, &zh),
+        "快捷方式"
+    );
+    assert_eq!(
+        EntryPresentation::type_label_with_catalog(&link_entry, &en),
+        "Shortcut"
+    );
+
+    // Untrusted .desktop (0644) -> Desktop entry (not Plain text)
+    let untrusted_path = temp.path().join("untrusted.desktop");
+    std::fs::write(
+        &untrusted_path,
+        "[Desktop Entry]\nType=Application\nName=Spoof\nExec=/bin/true\n",
+    )
+    .expect("write untrusted desktop");
+    std::fs::set_permissions(&untrusted_path, std::fs::Permissions::from_mode(0o644))
+        .expect("chmod untrusted");
+    let untrusted_entry = Entry::inspect(&untrusted_path).expect("inspect untrusted desktop");
+    assert_eq!(
+        EntryPresentation::type_label_with_catalog(&untrusted_entry, &zh),
+        "桌面入口"
+    );
+    assert_eq!(
+        EntryPresentation::type_label_with_catalog(&untrusted_entry, &en),
+        "Desktop entry"
+    );
+
+    // Disk image and generic shortcut
+    let iso = file_entry(
+        "arch.iso",
+        Some(mime_content(
+            ContentCategory::DiskImage,
+            "application/vnd.efi.iso",
+            DetectionSource::Filename,
+            false,
+        )),
+    );
+    assert_eq!(
+        EntryPresentation::type_label_with_catalog(&iso, &zh),
+        "磁盘映像"
+    );
+    assert_eq!(
+        EntryPresentation::type_label_with_catalog(&iso, &en),
+        "Disk image"
+    );
+
+    let lnk = file_entry(
+        "app.lnk",
+        Some(mime_content(
+            ContentCategory::Shortcut,
+            "application/x-ms-shortcut",
+            DetectionSource::Filename,
+            false,
+        )),
+    );
+    assert_eq!(
+        EntryPresentation::type_label_with_catalog(&lnk, &zh),
+        "快捷方式"
+    );
+    assert_eq!(
+        EntryPresentation::type_label_with_catalog(&lnk, &en),
+        "Shortcut"
     );
 }

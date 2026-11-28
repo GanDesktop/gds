@@ -320,6 +320,7 @@ impl Preferences {
                 language => field,
                 time_format => field,
                 font => typography,
+                icon_theme => field,
                 files => files,
                 tags => tags_prefs,
                 thumbnailers => thumbnailers,

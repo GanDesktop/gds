@@ -78,6 +78,9 @@ impl Dispatch<'_> {
                     let location = rows.local_location(&entry.path);
                     navigator.new_tab(Some(location));
                 }
+                Row::File(entry) if entry.is_desktop_file() => {
+                    lifecycle.open_desktop_entry(entry.path.clone(), false);
+                }
                 Row::File(entry) => {
                     lifecycle.open_file(entry.path.clone(), OpenMode::DefaultApplication);
                 }
@@ -105,6 +108,8 @@ impl Dispatch<'_> {
                     }
                 } else if in_picker {
                     PickerOps(self.0).activate_picker_path(entry.path.clone());
+                } else if entry.is_desktop_file() {
+                    Lifecycle(self.0).open_desktop_entry(entry.path.clone(), new_tab);
                 } else {
                     Lifecycle(self.0).open_file(entry.path.clone(), OpenMode::DefaultApplication);
                 }

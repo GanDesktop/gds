@@ -38,6 +38,10 @@ impl Initializer {
             .motion()
             .set_enabled(startup.preferences.animations_enabled.unwrap_or(true));
         self.app.appearance().motion().follow_system();
+        self.app
+            .ui()
+            .icon_theme()
+            .apply_source(startup.preferences.icon_theme.clone());
         gds::ui::logs::init(gds::ui::logs::Options {
             app_id: Some(APP_ID.into()),
             app_name: APP_NAME.into(),

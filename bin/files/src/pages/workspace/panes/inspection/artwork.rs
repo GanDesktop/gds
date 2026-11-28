@@ -1,18 +1,24 @@
 //! File list, grid tile, and fallback icon/thumbnail artwork rendering.
 
+use std::ffi::OsStr;
+
+use gds::appearance::icon_theme::IconStyle;
 use gds::service::file_inspection::Request;
 use gds::ui::thumbnail::{ThumbnailProps, ViewFn};
-use gds::ui::{IconName, IconProps};
+use gds::ui::{IconCandidates, IconName, IconProps, ThemedIconProps};
 use zgui::prelude::*;
 use zgui::reactive::{LocalStorage, Signal};
 use zgui::view::{Either, current_host, install_stylesheet};
 use zgui::{css, view};
 
-use crate::entities::file::{directory::EntryKind, ui::FileIcon};
-use crate::entities::location::Location;
+use crate::entities::file::{
+    directory::{EntryKind, content_type_from_filename},
+    ui::FileIcon,
+};
+use crate::entities::location::{Collection, Location, volume_icon_candidates};
 
 use super::Inspection;
-use crate::pages::workspace::state::model::Row;
+use crate::pages::workspace::state::{context::Context, model::Row};
 
 const ARTWORK_SHEET: &str = "gds-files-workspace-artwork";
 
@@ -113,7 +119,45 @@ pub(super) fn badge_pill_view(badge_icon: IconName, size: f32) -> AnyView {
     })
 }
 
-pub(super) fn file_artwork_view(icon: FileIcon, size: f32, is_directory: bool) -> AnyView {
+pub(super) fn row_icon_candidates(ctx: &Context, row: &Row) -> IconCandidates {
+    match row {
+        Row::File(entry) => FileIcon::candidates_for_entry(entry),
+        Row::Place(location) => location.icon_candidates(),
+        Row::Volume(volume) => {
+            let snapshot = ctx.0.volumes.snapshot_untracked();
+            volume_icon_candidates(volume, &snapshot)
+        }
+        Row::Trash(entry) => match entry.kind {
+            EntryKind::Directory => IconCandidates::from("folder"),
+            EntryKind::File => {
+                FileIcon::candidates_for_content(content_type_from_filename(&entry.name).as_ref())
+            }
+            EntryKind::SymbolicLink | EntryKind::Unknown => IconCandidates::empty(),
+            EntryKind::Other => IconCandidates::from("application-octet-stream"),
+        },
+        Row::Remote(entry) => match entry.kind {
+            gds::service::remote::EntryKind::Directory => IconCandidates::from("folder"),
+            gds::service::remote::EntryKind::File => FileIcon::candidates_for_content(
+                content_type_from_filename(OsStr::new(&entry.name)).as_ref(),
+            ),
+            gds::service::remote::EntryKind::SymbolicLink => {
+                content_type_from_filename(OsStr::new(&entry.name))
+                    .map_or_else(IconCandidates::empty, |content| {
+                        FileIcon::candidates_for_content(Some(&content))
+                    })
+            }
+            gds::service::remote::EntryKind::Other => IconCandidates::empty(),
+        },
+        Row::Tag(_) => Collection::Tags.icon_candidates(),
+    }
+}
+
+pub(super) fn file_artwork_view(
+    icon: FileIcon,
+    candidates: IconCandidates,
+    size: f32,
+    is_directory: bool,
+) -> AnyView {
     let badge_overlay = icon
         .badge()
         .map(|badge_icon| badge_pill_view(badge_icon, size));
@@ -124,7 +168,12 @@ pub(super) fn file_artwork_view(icon: FileIcon, size: f32, is_directory: bool) -
             style:height = format!("{size:.1}px"),
             attr:data-directory = is_directory.then(|| "true".to_owned()),
         ) {
-            Icon(name = icon.base(), size = size) {}
+            ThemedIcon(
+                candidates = candidates,
+                fallback = icon.base(),
+                size = size,
+                icon_style = IconStyle::Color,
+            ) {}
             {badge_overlay}
         }
     })
@@ -154,10 +203,14 @@ impl Inspection<'_> {
             Row::Place(Location::Directory(_)) => true,
             _ => false,
         };
+        let candidates = row_icon_candidates(self.0, row);
 
         if let Row::File(entry) = row {
             let cache = self.0.0.inspections.get_untracked();
-            if let Some(source) = entry.thumbnail_source(&cache) {
+            if let Some(source) = entry
+                .desktop_icon_source(&cache)
+                .or_else(|| entry.thumbnail_source(&cache))
+            {
                 let icon = FileIcon::for_entry(entry);
                 let _ = cache.request(&source, Request::Thumbnail);
                 let badge_overlay = icon
@@ -176,7 +229,9 @@ impl Inspection<'_> {
                         Thumbnail(
                             cache = cache,
                             source = source,
-                            fallback = ViewFn::new(move || file_artwork_view(icon, icon_size, is_directory)),
+                            fallback = ViewFn::new(move || {
+                                file_artwork_view(icon, candidates.clone(), icon_size, is_directory)
+                            }),
                             show_status = false,
                             class = "gds-files-tile-thumb",
                         ) {}
@@ -202,7 +257,7 @@ impl Inspection<'_> {
                 attr:data-directory = move || is_directory.then(|| "true".to_owned()),
                 attr:data-selected = move || (selected.get() > 0.5).then(|| "true".to_owned()),
             ) {
-                {file_artwork_view(icon, icon_size, is_directory)}
+                {file_artwork_view(icon, candidates, icon_size, is_directory)}
             }
         }))
     }
@@ -221,13 +276,16 @@ impl Inspection<'_> {
             Row::Place(Location::Directory(_)) => true,
             _ => false,
         };
+        let candidates = row_icon_candidates(self.0, row);
         let inner = match row {
             Row::File(entry) => {
                 let icon = FileIcon::for_entry(entry);
                 let cache = self.0.0.inspections.get_untracked();
-                if size >= 32.0
-                    && let Some(source) = entry.thumbnail_source(&cache)
-                {
+                if let Some(source) = entry.desktop_icon_source(&cache).or_else(|| {
+                    (size >= 32.0)
+                        .then(|| entry.thumbnail_source(&cache))
+                        .flatten()
+                }) {
                     let _ = cache.request(&source, Request::Thumbnail);
                     let badge_overlay = icon
                         .badge()
@@ -243,7 +301,14 @@ impl Inspection<'_> {
                                 Thumbnail(
                                     cache = cache,
                                     source = source,
-                                    fallback = ViewFn::new(move || file_artwork_view(icon, size, is_directory)),
+                                    fallback = ViewFn::new(move || {
+                                        file_artwork_view(
+                                            icon,
+                                            candidates.clone(),
+                                            size,
+                                            is_directory,
+                                        )
+                                    }),
                                     show_status = false,
                                 )
                             }
@@ -251,11 +316,13 @@ impl Inspection<'_> {
                         }
                     }))
                 } else {
-                    file_artwork_view(icon, size, is_directory)
+                    file_artwork_view(icon, candidates, size, is_directory)
                 }
             }
-            Row::Trash(_) => file_artwork_view(FileIcon::plain(row.icon()), size, is_directory),
-            _ => file_artwork_view(FileIcon::plain(row.icon()), size, is_directory),
+            Row::Trash(_) => {
+                file_artwork_view(FileIcon::plain(row.icon()), candidates, size, is_directory)
+            }
+            _ => file_artwork_view(FileIcon::plain(row.icon()), candidates, size, is_directory),
         };
 
         AnyView::new(view! {

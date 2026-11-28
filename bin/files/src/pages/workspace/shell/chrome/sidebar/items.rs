@@ -15,7 +15,7 @@ use gds::ui::navigation::{
     CornerActionProps, CornerButtonProps, NavItemContentProps, NavItemDetailsProps,
     NavItemHeaderProps, NavItemLabelProps, NavItemProps,
 };
-use gds::ui::{HeldModifier, IconName, IconProps, Shortcut};
+use gds::ui::{HeldModifier, IconName, Shortcut, ThemedIconProps};
 use zgui::prelude::*;
 use zgui::reactive::RwSignal;
 use zgui::view::{Scoped, events, install_stylesheet as install_sheet};
@@ -215,6 +215,7 @@ pub(in crate::pages::workspace::shell::chrome) fn compute_tab_cycle_targets(
 pub(super) fn sidebar_quick_access_item(ctx: &Context, path: PathBuf) -> AnyView {
     let label = quick_access_label(&path);
     let icon = FileIcon::directory_icon(&path);
+    let icon_candidates = FileIcon::directory_icon_candidates(&path);
     let cursor = ctx.0.sidebar_cursor;
     let region_sig = ctx.0.sidebar_region;
     let quick_access_node = ctx.0.quick_access_node;
@@ -257,7 +258,13 @@ pub(super) fn sidebar_quick_access_item(ctx: &Context, path: PathBuf) -> AnyView
                 }
             }
         ) {
-            Icon(name = icon, size = SIDEBAR_ICON_SIZE, class = "gds-files-nav-icon")
+            ThemedIcon(
+                candidates = icon_candidates,
+                fallback = icon,
+                size = SIDEBAR_ICON_SIZE,
+                icon_style = gds::appearance::icon_theme::IconStyle::Color,
+                class = "gds-files-nav-icon",
+            )
             NavItemLabel {{row_label}}
         }
     });
@@ -277,20 +284,8 @@ pub(super) fn sidebar_volume(
     active: Signal<Option<volumes::VolumeId>, LocalStorage>,
     compact_bar: Signal<bool, LocalStorage>,
 ) -> AnyView {
-    let icon = if volume.locked {
-        IconName::Lock
-    } else {
-        match volume
-            .drive
-            .as_deref()
-            .and_then(|id| snapshot.drive(id))
-            .map(|drive| drive.kind)
-        {
-            Some(volumes::DeviceKind::Usb) => IconName::Usb,
-            Some(volumes::DeviceKind::Optical) => IconName::Disc,
-            _ => IconName::HardDrive,
-        }
-    };
+    let icon = crate::entities::location::volume_icon(volume, snapshot);
+    let icon_candidates = crate::entities::location::volume_icon_candidates(volume, snapshot);
 
     let action = ctx.clone();
     let device = volume.id.clone();
@@ -326,7 +321,13 @@ pub(super) fn sidebar_volume(
         ));
     }
 
-    let details = if volume.mount_points.is_empty() {
+    let details = if volume.locked {
+        AnyView::new(view! {
+            box(class = "gds-files-volume-unmounted-slot") {
+                NavItemDetails {{i18n::text("device-locked")}}
+            }
+        })
+    } else if volume.mount_points.is_empty() {
         AnyView::new(view! {
             box(class = "gds-files-volume-unmounted-slot") {
                 NavItemDetails {{i18n::text("device-not-mounted")}}
@@ -379,10 +380,12 @@ pub(super) fn sidebar_volume(
         ) {
             column(class = "gds-files-volume-col") {
                 row(class = "gds-files-volume-row") {
-                    Icon(
-                        name = icon,
+                    ThemedIcon(
+                        candidates = icon_candidates,
+                        fallback = icon,
                         size = SIDEBAR_ICON_SIZE,
-                        class = "gds-files-nav-icon"
+                        icon_style = gds::appearance::icon_theme::IconStyle::Color,
+                        class = "gds-files-nav-icon",
                     )
                     NavItemLabel {{name}}
                     {volume_busy.then(|| AnyView::new(view! {
@@ -414,6 +417,7 @@ pub(super) fn sidebar_location(
 ) -> AnyView {
     let label = Signal::derive_local(move || i18n::text(target.label_id()));
     let icon = target.icon();
+    let icon_candidates = target.icon_candidates();
     let cursor = ctx.0.sidebar_cursor;
     let region_sig = ctx.0.sidebar_region;
     let locations_node = ctx.0.locations_node;
@@ -455,7 +459,13 @@ pub(super) fn sidebar_location(
                     }
                 }
             ) {
-                Icon(name = icon, size = SIDEBAR_ICON_SIZE, class = "gds-files-nav-icon")
+                ThemedIcon(
+                    candidates = icon_candidates,
+                    fallback = icon,
+                    size = SIDEBAR_ICON_SIZE,
+                    icon_style = gds::appearance::icon_theme::IconStyle::Color,
+                    class = "gds-files-nav-icon",
+                )
                 NavItemLabel {{move || label.get()}}
             }
         }
@@ -500,6 +510,8 @@ pub(super) fn sidebar_tab(
     });
 
     let icon_sig = Signal::derive_local(move || tab_meta.with(|(_, _, loc)| loc.icon()));
+    let icon_candidates_sig =
+        Signal::derive_local(move || tab_meta.with(|(_, _, loc)| loc.icon_candidates()));
     let title = Signal::derive_local({
         let ctx = ctx.clone();
         move || {
@@ -606,10 +618,12 @@ pub(super) fn sidebar_tab(
                 }
             }
         ) {
-            Icon(
-                name = icon_sig,
+            ThemedIcon(
+                candidates = icon_candidates_sig,
+                fallback = icon_sig,
                 size = SIDEBAR_ICON_SIZE,
-                class = "gds-files-nav-icon"
+                icon_style = gds::appearance::icon_theme::IconStyle::Color,
+                class = "gds-files-nav-icon",
             )
             NavItemContent {
                 NavItemHeader {

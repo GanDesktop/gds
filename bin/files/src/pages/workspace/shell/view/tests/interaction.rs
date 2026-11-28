@@ -876,3 +876,501 @@ fn typeahead_filename_matching_and_auto_focus_search_switch() {
         })
         .expect("typeahead and auto-focus search harness");
 }
+
+#[cfg(unix)]
+#[test]
+fn desktop_entry_launch_prompts_when_untrusted_and_navigates_trusted_link() {
+    use std::os::unix::fs::PermissionsExt;
+
+    use crate::pages::workspace::operations::Dispatch;
+
+    let temp = tempfile::tempdir().expect("tempdir");
+    let home = temp.path().join("home");
+    let docs_dir = home.join("docs");
+    std::fs::create_dir_all(&docs_dir).expect("create docs dir");
+
+    let marker = temp.path().join("ran.txt");
+    let script = temp.path().join("run.sh");
+    std::fs::write(
+        &script,
+        format!("#!/bin/sh\necho ok > \"{}\"\n", marker.display()),
+    )
+    .expect("write helper script");
+    std::fs::set_permissions(&script, std::fs::Permissions::from_mode(0o755))
+        .expect("chmod script");
+
+    // Untrusted desktop file (0644) claiming a spoofed Name=.
+    let untrusted = home.join("untrusted.desktop");
+    std::fs::write(
+        &untrusted,
+        format!(
+            "[Desktop Entry]\nType=Application\nName=Spoofed Name\nExec=\"{}\"\n",
+            script.display()
+        ),
+    )
+    .expect("write untrusted desktop entry");
+    std::fs::set_permissions(&untrusted, std::fs::Permissions::from_mode(0o644))
+        .expect("chmod untrusted");
+
+    // Trusted Link desktop file (0755) pointing to `docs/`.
+    let link_entry = home.join("shortcut.desktop");
+    let docs_uri = url::Url::from_directory_path(&docs_dir).expect("docs file URI");
+    std::fs::write(
+        &link_entry,
+        format!("[Desktop Entry]\nType=Link\nName=Docs Shortcut\nURL={docs_uri}\n"),
+    )
+    .expect("write trusted link desktop entry");
+    std::fs::set_permissions(&link_entry, std::fs::Permissions::from_mode(0o755))
+        .expect("chmod link");
+
+    let supervisor = Supervisor::new(false).expect("tokio supervisor");
+    let bg_scope = supervisor.scope();
+    let start = home;
+    let browser_slot: Rc<RefCell<Option<Browser>>> = Rc::new(RefCell::new(None));
+    let slot_for_view = Rc::clone(&browser_slot);
+    let slot_for_driver = Rc::clone(&browser_slot);
+    let untrusted_check = untrusted.clone();
+    let marker_check = marker.clone();
+    let docs_check = docs_dir.clone();
+
+    let driver = move |handler: Box<dyn AppHandler>| -> Result<(), PlatformError> {
+        let mut harness = Harness::new(handler);
+        harness.deliver_to_first(SurfaceEvent::Resized(Size::new(
+            DevicePx(1280.0),
+            DevicePx(800.0),
+        )));
+        harness.settle(16);
+        let browser = slot_for_driver
+            .borrow()
+            .as_ref()
+            .expect("browser mounted")
+            .clone();
+
+        // Wait for directory load and background desktop entry enrichment.
+        let deadline = Instant::now() + Duration::from_secs(5);
+        loop {
+            harness.advance(Duration::from_millis(25));
+            harness.pump();
+            zgui::reactive::flush();
+            let enriched = browser.read_untracked(|state| {
+                state.tab().rows.iter().any(|row| {
+                    matches!(row, Row::File(e) if e.path == link_entry && e.label() == "Docs Shortcut")
+                })
+            });
+            if enriched {
+                break;
+            }
+            assert!(
+                Instant::now() < deadline,
+                "timed out waiting for desktop entry enrichment"
+            );
+            std::thread::sleep(Duration::from_millis(15));
+        }
+        harness.settle(6);
+
+        // Untrusted desktop file keeps its real disk filename instead of the spoofed Name=.
+        let (untrusted_idx, untrusted_label) = browser.read_untracked(|state| {
+            let (idx, row) = state
+                .tab()
+                .rows
+                .iter()
+                .enumerate()
+                .find(|(_, row)| row.path() == Some(untrusted_check.as_path()))
+                .expect("untrusted row");
+            (idx, row.label())
+        });
+        assert_eq!(untrusted_label, "untrusted.desktop");
+
+        // Opening an untrusted desktop file opens a confirmation prompt without executing.
+        Dispatch(&browser).open_row(untrusted_idx, false);
+        let prompt_deadline = Instant::now() + Duration::from_secs(3);
+        loop {
+            harness.advance(Duration::from_millis(25));
+            harness.pump();
+            zgui::reactive::flush();
+            if matches!(browser.0.prompt.get_untracked(), Prompt::Confirm { .. }) {
+                break;
+            }
+            assert!(
+                Instant::now() < prompt_deadline,
+                "opening untrusted .desktop must display confirmation dialog"
+            );
+            std::thread::sleep(Duration::from_millis(15));
+        }
+        harness.settle(6);
+        assert!(
+            !marker_check.exists(),
+            "script must not execute before confirmation"
+        );
+        let confirm_items = browser.0.confirm_options.get_untracked().items;
+        assert!(
+            confirm_items
+                .iter()
+                .any(|line| line.contains(&script.display().to_string())),
+            "confirmation dialog must display the actual Exec= command, got {confirm_items:?}"
+        );
+
+        // Confirming with Alt+A marks the entry executable (+x) and runs it.
+        send_key_chord(&mut harness, KeyEvent::character("a"), Modifiers::ALT);
+        let run_deadline = Instant::now() + Duration::from_secs(5);
+        while !marker_check.exists() {
+            harness.advance(Duration::from_millis(25));
+            harness.pump();
+            zgui::reactive::flush();
+            assert!(
+                Instant::now() < run_deadline,
+                "confirmed desktop entry did not execute in time"
+            );
+            std::thread::sleep(Duration::from_millis(15));
+        }
+        let mode = std::fs::metadata(&untrusted_check)
+            .expect("metadata after confirm")
+            .permissions()
+            .mode();
+        assert_ne!(
+            mode & 0o100,
+            0,
+            "confirming untrusted desktop file must add user +x bit"
+        );
+
+        // Opening the trusted Type=Link desktop file navigates directly into `docs/`.
+        let link_idx = browser.read_untracked(|state| {
+            state
+                .tab()
+                .rows
+                .iter()
+                .position(|row| row.path() == Some(link_entry.as_path()))
+                .expect("trusted link row")
+        });
+        Dispatch(&browser).open_row(link_idx, false);
+        let nav_deadline = Instant::now() + Duration::from_secs(3);
+        loop {
+            harness.advance(Duration::from_millis(25));
+            harness.pump();
+            zgui::reactive::flush();
+            let current = browser.read_untracked(|state| {
+                state
+                    .tab()
+                    .navigation
+                    .path()
+                    .map(std::path::Path::to_path_buf)
+            });
+            if current.as_deref() == Some(docs_check.as_path()) {
+                break;
+            }
+            assert!(
+                Instant::now() < nav_deadline,
+                "trusted Type=Link to directory must navigate into target directory, got {current:?}"
+            );
+            std::thread::sleep(Duration::from_millis(15));
+        }
+
+        harness.shut_down();
+        Ok(())
+    };
+
+    zgui::app()
+        .with_fonts(Fonts::shipped_only())
+        .with_renderer(Box::new(noop_renderer))
+        .with_size(1280.0, 800.0)
+        .run_on(driver, move || {
+            let scope: Scope = bg_scope.clone();
+            let app = Gds::install(scope.clone());
+            app.appearance().motion().set_enabled(false);
+            let _ = app.appearance().install_window_sheet();
+            app.i18n()
+                .install_catalog(files_i18n::prepare(Language::English).expect("English catalog"));
+            let _prefs = preferences::Service::install(preferences::Preferences::default(), &scope)
+                .expect("preferences service");
+            let browser = Browser::new(
+                LaunchOptions {
+                    places: Ok(Places::default()),
+                    start: start.clone(),
+                    home: start.clone(),
+                    picker: None,
+                },
+                volumes::Service::new(scope),
+                Rc::new(|_| {}),
+            );
+            *slot_for_view.borrow_mut() = Some(browser.clone());
+            browser.view()
+        })
+        .expect("desktop entry GUI test harness");
+}
+
+#[test]
+fn opening_locked_volume_shows_unlock_prompt_validates_empty_and_cancels_on_escape() {
+    use crate::pages::workspace::operations::DeviceOps;
+
+    let temp = tempfile::tempdir().expect("tempdir");
+    let locked_id = volumes::VolumeId {
+        stable: Some("luks-test-uuid".into()),
+        attachment: "sdb1".into(),
+    };
+    let locked_volume = volumes::Volume {
+        id: locked_id.clone(),
+        object: "/org/freedesktop/UDisks2/block_devices/sdb1".into(),
+        drive: Some("/org/freedesktop/UDisks2/drives/usb0".into()),
+        backing_encrypted: None,
+        crypto_uuid: None,
+        name: "Encrypted Backup".into(),
+        size: 64_000_000_000,
+        label: String::new(),
+        filesystem: "crypto_LUKS".into(),
+        read_only: false,
+        locked: true,
+        mountable: false,
+        system_mount: false,
+        mount_points: Vec::new(),
+        visible: true,
+        hint_icon_name: Some("drive-removable-media-usb".into()),
+        hint_symbolic_icon_name: None,
+    };
+    let snapshot = volumes::Snapshot {
+        drives: vec![volumes::Drive {
+            id: "/org/freedesktop/UDisks2/drives/usb0".into(),
+            name: "SanDisk Vault".into(),
+            kind: volumes::DeviceKind::Usb,
+            can_power_off: true,
+            can_eject: false,
+            sibling_id: None,
+        }],
+        volumes: vec![locked_volume],
+    };
+
+    let supervisor = Supervisor::new(false).expect("tokio supervisor");
+    let bg_scope = supervisor.scope();
+    let start = temp.path().to_path_buf();
+    let browser_slot: Rc<RefCell<Option<Browser>>> = Rc::new(RefCell::new(None));
+    let slot_for_view = Rc::clone(&browser_slot);
+    let slot_for_driver = Rc::clone(&browser_slot);
+    let open_id = locked_id;
+
+    let driver = move |handler: Box<dyn AppHandler>| -> Result<(), PlatformError> {
+        let mut harness = Harness::new(handler);
+        harness.deliver_to_first(SurfaceEvent::Resized(Size::new(
+            DevicePx(1280.0),
+            DevicePx(800.0),
+        )));
+        harness.settle(16);
+        let browser = slot_for_driver
+            .borrow()
+            .as_ref()
+            .expect("browser mounted")
+            .clone();
+
+        // Opening the locked volume opens `Prompt::UnlockVolume`.
+        DeviceOps(&browser).open_volume(&open_id, false);
+        zgui::reactive::flush();
+        harness.settle(8);
+        assert!(
+            matches!(browser.0.prompt.get_untracked(), Prompt::UnlockVolume(_)),
+            "opening locked volume must present the unlock passphrase dialog"
+        );
+
+        // Pressing Enter with an empty passphrase keeps the dialog open with validation error.
+        send_key_chord(
+            &mut harness,
+            KeyEvent::named(NamedKey::Enter, PhysicalKey::Code(KeyCode::Enter)),
+            Modifiers::NONE,
+        );
+        zgui::reactive::flush();
+        harness.settle(6);
+        assert!(
+            matches!(browser.0.prompt.get_untracked(), Prompt::UnlockVolume(_)),
+            "empty passphrase must not dismiss the unlock dialog"
+        );
+
+        // Pressing Escape cancels the unlock prompt cleanly.
+        send_key_chord(
+            &mut harness,
+            KeyEvent::named(NamedKey::Escape, PhysicalKey::Code(KeyCode::Escape)),
+            Modifiers::NONE,
+        );
+        zgui::reactive::flush();
+        harness.settle(6);
+        assert!(
+            matches!(browser.0.prompt.get_untracked(), Prompt::Closed),
+            "Escape must close the unlock dialog"
+        );
+
+        harness.shut_down();
+        Ok(())
+    };
+
+    zgui::app()
+        .with_fonts(Fonts::shipped_only())
+        .with_renderer(Box::new(noop_renderer))
+        .with_size(1280.0, 800.0)
+        .run_on(driver, move || {
+            let scope: Scope = bg_scope.clone();
+            let app = Gds::install(scope.clone());
+            app.appearance().motion().set_enabled(false);
+            let _ = app.appearance().install_window_sheet();
+            app.i18n()
+                .install_catalog(files_i18n::prepare(Language::English).expect("English catalog"));
+            let _prefs = preferences::Service::install(preferences::Preferences::default(), &scope)
+                .expect("preferences service");
+            let browser = Browser::new(
+                LaunchOptions {
+                    places: Ok(Places::default()),
+                    start: start.clone(),
+                    home: start.clone(),
+                    picker: None,
+                },
+                volumes::Service::with_snapshot(scope, snapshot.clone()),
+                Rc::new(|_| {}),
+            );
+            *slot_for_view.borrow_mut() = Some(browser.clone());
+            browser.view()
+        })
+        .expect("locked volume unlock dialog GUI test harness");
+}
+
+#[test]
+fn system_icon_theme_renders_and_falls_back_cleanly_in_live_workspace() {
+    use std::sync::Arc;
+
+    use gds::appearance::icon_theme::IconThemeIndex;
+
+    let temp = tempfile::tempdir().expect("tempdir");
+    let home = temp.path().join("home");
+    let sub = home.join("Projects");
+    std::fs::create_dir_all(&sub).expect("create folder");
+    std::fs::write(home.join("report.pdf"), b"%PDF-1.7\n").expect("write pdf");
+
+    // Build an isolated synthetic icon theme with both color and symbolic SVG icons.
+    let icons_root = temp.path().join("icons");
+    let theme_root = icons_root.join("gds-test-theme");
+    std::fs::create_dir_all(theme_root.join("scalable/places")).expect("create places dir");
+    std::fs::create_dir_all(theme_root.join("scalable/mimetypes")).expect("create mimetypes dir");
+    std::fs::write(
+        theme_root.join("index.theme"),
+        "[Icon Theme]\nName=GDS Test Theme\nDirectories=scalable/places,scalable/mimetypes\n\n[scalable/places]\nSize=48\nMinSize=16\nMaxSize=256\nType=Scalable\n\n[scalable/mimetypes]\nSize=48\nMinSize=16\nMaxSize=256\nType=Scalable\n",
+    )
+    .expect("write index.theme");
+    std::fs::write(
+        theme_root.join("scalable/places/folder.svg"),
+        r##"<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 48 48"><rect width="48" height="48" rx="6" fill="#3584e4"/></svg>"##,
+    )
+    .expect("write folder svg");
+    std::fs::write(
+        theme_root.join("scalable/places/user-home-symbolic.svg"),
+        r##"<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 16 16"><path fill="#2e3436" d="M8 2L2 7v7h12V7z"/></svg>"##,
+    )
+    .expect("write symbolic home svg");
+    std::fs::write(
+        theme_root.join("scalable/mimetypes/application-pdf.svg"),
+        r##"<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 48 48"><rect width="48" height="48" fill="#cc241d"/></svg>"##,
+    )
+    .expect("write pdf svg");
+
+    let synthetic_index = Arc::new(IconThemeIndex::load_from_roots(
+        "gds-test-theme",
+        std::slice::from_ref(&icons_root),
+        &[],
+    ));
+
+    let supervisor = Supervisor::new(false).expect("tokio supervisor");
+    let bg_scope = supervisor.scope();
+    let start = home;
+    let browser_slot: Rc<RefCell<Option<Browser>>> = Rc::new(RefCell::new(None));
+    let slot_for_view = Rc::clone(&browser_slot);
+    let slot_for_driver = Rc::clone(&browser_slot);
+    let synthetic_for_driver = Arc::clone(&synthetic_index);
+
+    let driver = move |handler: Box<dyn AppHandler>| -> Result<(), PlatformError> {
+        let mut harness = Harness::new(handler);
+        harness.deliver_to_first(SurfaceEvent::Resized(Size::new(
+            DevicePx(1280.0),
+            DevicePx(800.0),
+        )));
+        harness.settle(16);
+        let browser = slot_for_driver
+            .borrow()
+            .as_ref()
+            .expect("browser mounted")
+            .clone();
+
+        // Wait for directory rows and background themed icon decodes to settle cleanly.
+        let deadline = Instant::now() + Duration::from_secs(4);
+        loop {
+            harness.advance(Duration::from_millis(25));
+            harness.pump();
+            zgui::reactive::flush();
+            let loaded = browser.read_untracked(|state| state.tab().rows.len() >= 2);
+            if loaded {
+                break;
+            }
+            assert!(
+                Instant::now() < deadline,
+                "timed out waiting for workspace rows under synthetic icon theme"
+            );
+            std::thread::sleep(Duration::from_millis(10));
+        }
+        for _ in 0..8 {
+            harness.advance(Duration::from_millis(20));
+            harness.pump();
+            zgui::reactive::flush();
+        }
+        harness.settle(6);
+
+        // Toggle between built-in GDS Lucide theme and external icon theme cleanly.
+        Gds::current()
+            .ui()
+            .icon_theme()
+            .apply_source(gds::appearance::icon_theme::Source::Lucide);
+        zgui::reactive::flush();
+        harness.settle(4);
+        assert_eq!(
+            Gds::current().ui().icon_theme().source(),
+            gds::appearance::icon_theme::Source::Lucide
+        );
+        Gds::current().ui().icon_theme().set_enabled(false);
+        zgui::reactive::flush();
+        harness.settle(4);
+        Gds::current().ui().icon_theme().set_enabled(true);
+        Gds::current()
+            .ui()
+            .icon_theme()
+            .install_index(Arc::clone(&synthetic_for_driver));
+        zgui::reactive::flush();
+        harness.settle(4);
+        assert_eq!(
+            Gds::current().ui().icon_theme().source(),
+            gds::appearance::icon_theme::Source::System
+        );
+
+        harness.shut_down();
+        Ok(())
+    };
+
+    zgui::app()
+        .with_fonts(Fonts::shipped_only())
+        .with_renderer(Box::new(noop_renderer))
+        .with_size(1280.0, 800.0)
+        .run_on(driver, move || {
+            let scope: Scope = bg_scope.clone();
+            let app = Gds::install(scope.clone());
+            app.appearance().motion().set_enabled(false);
+            let _ = app.appearance().install_window_sheet();
+            app.i18n()
+                .install_catalog(files_i18n::prepare(Language::English).expect("English catalog"));
+            app.ui().icon_theme().install_index(synthetic_index.clone());
+            let _prefs = preferences::Service::install(preferences::Preferences::default(), &scope)
+                .expect("preferences service");
+            let browser = Browser::new(
+                LaunchOptions {
+                    places: Ok(Places::default()),
+                    start: start.clone(),
+                    home: start.clone(),
+                    picker: None,
+                },
+                volumes::Service::with_snapshot(scope, volumes::Snapshot::default()),
+                Rc::new(|_| {}),
+            );
+            *slot_for_view.borrow_mut() = Some(browser.clone());
+            browser.view()
+        })
+        .expect("system icon theme live GUI test harness");
+}

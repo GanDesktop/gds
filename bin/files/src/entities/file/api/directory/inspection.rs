@@ -41,4 +41,27 @@ impl Entry {
         let source = self.inspection_source();
         cache.supports_thumbnail(&source).then_some(source)
     }
+
+    /// Image source for a trusted `.desktop` launcher specifying an absolute
+    /// `Icon=/path/to/icon` file per Desktop Entry Spec 1.5.
+    pub fn desktop_icon_source(&self, cache: &gds::ui::file_inspection::Cache) -> Option<Source> {
+        let info = self.details.desktop_entry.as_ref()?;
+        if !info.trust.is_trusted() {
+            return None;
+        }
+        let icon_path = info.icon_path.as_ref()?;
+        let mime = icon_path
+            .file_name()
+            .and_then(content::detect_from_name)
+            .and_then(|detected| detected.mime);
+        let source = Source {
+            path: icon_path.clone(),
+            kind: Kind::Image,
+            mime,
+            mime_ancestors: Vec::new(),
+            size: info.icon_size,
+            modified: info.icon_modified,
+        };
+        cache.supports_thumbnail(&source).then_some(source)
+    }
 }

@@ -1066,3 +1066,119 @@ fn noglobs_suppresses_lower_priority_globs_without_matching_literal_sentinel() {
         vec!["text/markdown".to_owned()]
     );
 }
+
+#[test]
+fn mime_icon_candidates_follow_explicit_icon_subclasses_generic_icon_and_media_fallback() {
+    let dir = tempfile::tempdir().expect("tempdir");
+    let mime_dir = dir.path().join("mime");
+    fs::create_dir_all(&mime_dir).expect("create mime dir");
+    fs::write(
+        mime_dir.join("icons"),
+        "application/vnd.custom-doc:custom-doc-icon\n",
+    )
+    .expect("write icons");
+    fs::write(
+        mime_dir.join("subclasses"),
+        "application/vnd.custom-doc text/xml\ntext/xml text/plain\n",
+    )
+    .expect("write subclasses");
+    fs::write(mime_dir.join("generic-icons"), "text/xml:text-x-script\n")
+        .expect("write generic-icons");
+
+    let db = MimeDatabase::from_directory(dir.path());
+    let candidates = super::mime_icon_candidates_with_database(&db, "application/vnd.custom-doc");
+    assert_eq!(
+        candidates,
+        vec![
+            "custom-doc-icon".to_owned(),
+            "application-vnd.custom-doc".to_owned(),
+            "text-xml".to_owned(),
+            "text-plain".to_owned(),
+            "text-x-script".to_owned(),
+            "application-x-generic".to_owned(),
+        ]
+    );
+}
+
+#[test]
+fn desktop_launchers_shortcuts_and_disk_images_receive_dedicated_categories() {
+    let dir = tempfile::tempdir().expect("tempdir");
+    let mime_dir = dir.path().join("mime");
+    fs::create_dir_all(&mime_dir).expect("create mime dir");
+    fs::write(
+        mime_dir.join("globs2"),
+        concat!(
+            "50:application/x-desktop:*.desktop\n",
+            "50:application/x-ms-shortcut:*.lnk\n",
+            "50:application/x-mswinurl:*.url\n",
+            "50:application/vnd.efi.iso:*.iso\n",
+            "50:application/vnd.efi.img:*.img\n",
+            "50:application/x-apple-diskimage:*.dmg\n",
+            "50:application/vnd.squashfs:*.squashfs\n",
+            "50:application/x-qemu-disk:*.qcow2\n",
+            "50:application/x-raw-floppy-disk-image:*.fd\n",
+        ),
+    )
+    .expect("write globs2");
+    fs::write(
+        mime_dir.join("subclasses"),
+        "application/x-desktop text/plain\napplication/x-mswinurl text/plain\n",
+    )
+    .expect("write subclasses");
+    fs::write(
+        mime_dir.join("generic-icons"),
+        concat!(
+            "application/x-desktop:text-x-generic\n",
+            "application/x-ms-shortcut:emblem-symbolic-link\n",
+            "application/x-mswinurl:emblem-symbolic-link\n",
+            "application/vnd.efi.iso:media-optical\n",
+            "application/x-raw-floppy-disk-image:media-floppy\n",
+        ),
+    )
+    .expect("write generic-icons");
+
+    let db = MimeDatabase::from_directory(dir.path());
+
+    let desktop = classify_filename_with_database(&db, OsStr::new("zed.desktop"))
+        .into_content()
+        .expect("desktop content");
+    assert_eq!(desktop.category, ContentCategory::Shortcut);
+    assert!(
+        desktop.text_previewable,
+        ".desktop entries must remain text-previewable for safe inspection"
+    );
+
+    let lnk = classify_filename_with_database(&db, OsStr::new("app.lnk"))
+        .into_content()
+        .expect("lnk content");
+    assert_eq!(lnk.category, ContentCategory::Shortcut);
+    assert!(!lnk.text_previewable);
+
+    let url = classify_filename_with_database(&db, OsStr::new("site.url"))
+        .into_content()
+        .expect("url content");
+    assert_eq!(url.category, ContentCategory::Shortcut);
+    assert!(url.text_previewable);
+
+    for name in [
+        "arch.iso",
+        "rootfs.img",
+        "installer.dmg",
+        "live.squashfs",
+        "vm.qcow2",
+        "boot.fd",
+    ] {
+        let img = classify_filename_with_database(&db, OsStr::new(name))
+            .into_content()
+            .unwrap_or_else(|| panic!("{name} must classify"));
+        assert_eq!(
+            img.category,
+            ContentCategory::DiskImage,
+            "{name} must classify as DiskImage"
+        );
+        assert!(
+            !img.text_previewable,
+            "{name} must not trigger plain-text preview"
+        );
+    }
+}

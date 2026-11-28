@@ -662,6 +662,19 @@ impl Context {
         });
     }
 
+    pub(in crate::pages::workspace) fn unlock_volume_prompt(
+        &self,
+        volume: volumes::Volume,
+        initial_error: Option<String>,
+        submit: impl Fn(String, bool) + 'static,
+    ) {
+        self.open_prompt(Prompt::UnlockVolume(super::model::UnlockVolumeRequest {
+            volume,
+            initial_error,
+            submit: Rc::new(submit),
+        }));
+    }
+
     pub(in crate::pages::workspace) fn conflict_prompt(
         &self,
         mode: crate::features::file_operations::transfer::Mode,

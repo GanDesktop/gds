@@ -2,7 +2,9 @@
 
 use std::{cell::RefCell, collections::HashSet, ffi::OsString, rc::Rc};
 
+use gds::app::Gds;
 use gds::i18n as gds_i18n;
+use gds::service::remote::keyring;
 use gds::ui::IconName;
 use zgui::prelude::*;
 use zgui::reactive::{RenderEffect, on_cleanup_local, spawn_local};
@@ -24,6 +26,8 @@ fn device_action_label(action: &DeviceAction) -> &'static str {
     match action {
         DeviceAction::Mount(_) => "device-mount",
         DeviceAction::SetLabel { .. } => "volume-rename",
+        DeviceAction::Unlock { .. } => "device-unlock",
+        DeviceAction::Lock(_) => "device-lock",
         DeviceAction::Unmount(_) => "device-unmount",
         DeviceAction::PowerOff(_) => "device-power-off",
         DeviceAction::Eject(_) => "device-eject",
@@ -34,6 +38,8 @@ fn device_action_success_label(action: &DeviceAction) -> &'static str {
     match action {
         DeviceAction::Mount(_) => "device-mounted",
         DeviceAction::SetLabel { .. } => "volume-renamed",
+        DeviceAction::Unlock { .. } => "device-unlocked",
+        DeviceAction::Lock(_) => "device-locked-success",
         DeviceAction::Unmount(_) => "device-unmounted",
         DeviceAction::PowerOff(_) => "device-powered-off",
         DeviceAction::Eject(_) => "device-ejected",
@@ -42,6 +48,7 @@ fn device_action_success_label(action: &DeviceAction) -> &'static str {
 
 thread_local! {
     static DEVICE_DRAIN_WINDOWS: RefCell<HashSet<usize>> = RefCell::new(HashSet::new());
+    static UNLOCK_LOOKUP_IN_FLIGHT: RefCell<HashSet<volumes::VolumeId>> = RefCell::new(HashSet::new());
 }
 
 fn ensure_device_drain_observer(ctx: &Context) {
@@ -83,6 +90,9 @@ pub(super) fn pending_removals_include(
     id: &volumes::VolumeId,
 ) -> bool {
     pending.iter().any(|action| {
+        if action.volume() == id {
+            return true;
+        }
         let scope = DeviceAction::PowerOff(action.volume().clone());
         snapshot
             .removal_volumes(&scope)
@@ -147,7 +157,9 @@ impl DeviceOps<'_> {
             .removal_volumes(&action)
             .len();
         let waiting = self.device_has_tasks_untracked(&action);
-        if !waiting && (matches!(action, DeviceAction::Unmount(_)) || count <= 1) {
+        if !waiting
+            && (matches!(action, DeviceAction::Unmount(_) | DeviceAction::Lock(_)) || count <= 1)
+        {
             self.start_device_operation(action);
             return;
         }
@@ -230,7 +242,7 @@ impl DeviceOps<'_> {
                     return;
                 };
                 match result {
-                    Ok(()) => {
+                    Ok(_) => {
                         if let Some(id) = &mounted_volume {
                             DeviceOps(&ctx).refresh_mounted_volume_tabs(id);
                         }
@@ -309,8 +321,7 @@ impl DeviceOps<'_> {
             return;
         }
         if volume.locked {
-            self.0
-                .report_notice(i18n::text_untracked("device-unlock-unavailable"));
+            self.unlock_volume(volume, true, new_tab);
             return;
         }
         if !volume.mountable {
@@ -374,5 +385,274 @@ impl DeviceOps<'_> {
             self.0
                 .report_notice(i18n::text_untracked("device-reconnect-missing"));
         }
+    }
+
+    pub(in crate::pages::workspace) fn unlock_volume(
+        &self,
+        volume: volumes::Volume,
+        mount_after: bool,
+        new_tab: bool,
+    ) {
+        if !volume.locked || self.device_is_busy_untracked(&volume.id) {
+            return;
+        }
+        let Some(crypto_uuid) = volume.crypto_uuid.clone() else {
+            self.show_unlock_prompt(volume, mount_after, new_tab, None);
+            return;
+        };
+        let inserted =
+            UNLOCK_LOOKUP_IN_FLIGHT.with(|slot| slot.borrow_mut().insert(volume.id.clone()));
+        if !inserted {
+            return;
+        }
+        let weak = self.0.downgrade();
+        let volume_id = volume.id.clone();
+        Gds::current().with(|| {
+            Gds::current().tasks().spawn_ui(
+                "Lookup encrypted volume passphrase",
+                async move {
+                    match keyring::has_saved_volume_passphrase(&crypto_uuid).await {
+                        Ok(true) => keyring::lookup_volume_passphrase(&crypto_uuid)
+                            .await
+                            .ok()
+                            .flatten(),
+                        _ => None,
+                    }
+                },
+                move |result| {
+                    UNLOCK_LOOKUP_IN_FLIGHT.with(|slot| {
+                        slot.borrow_mut().remove(&volume_id);
+                    });
+                    let Some(ctx) = weak.upgrade() else {
+                        return;
+                    };
+                    let current = ctx
+                        .0
+                        .volumes
+                        .snapshot_untracked()
+                        .find(&volume.id)
+                        .cloned()
+                        .unwrap_or(volume);
+                    if !current.locked {
+                        if mount_after {
+                            DeviceOps(&ctx).open_volume(&current.id, new_tab);
+                        }
+                        return;
+                    }
+                    if let Ok(Some(saved_passphrase)) = result {
+                        DeviceOps(&ctx).submit_volume_unlock(
+                            current,
+                            saved_passphrase,
+                            false,
+                            true,
+                            mount_after,
+                            new_tab,
+                        );
+                    } else {
+                        DeviceOps(&ctx).show_unlock_prompt(current, mount_after, new_tab, None);
+                    }
+                },
+            );
+        });
+    }
+
+    fn show_unlock_prompt(
+        &self,
+        volume: volumes::Volume,
+        mount_after: bool,
+        new_tab: bool,
+        initial_error: Option<String>,
+    ) {
+        let ctx = self.0.clone();
+        let target_volume = volume.clone();
+        self.0
+            .unlock_volume_prompt(volume, initial_error, move |passphrase, remember| {
+                DeviceOps(&ctx).submit_volume_unlock(
+                    target_volume.clone(),
+                    passphrase,
+                    remember,
+                    false,
+                    mount_after,
+                    new_tab,
+                );
+            });
+    }
+
+    fn submit_volume_unlock(
+        &self,
+        volume: volumes::Volume,
+        passphrase: String,
+        remember: bool,
+        from_keyring: bool,
+        mount_after: bool,
+        new_tab: bool,
+    ) {
+        let crypto_uuid = volume.crypto_uuid.clone();
+        let volume_name = volume.name.clone();
+        let volume_id = volume.id.clone();
+        let passphrase_to_save = remember.then(|| passphrase.clone());
+        let task = match self.0.0.volumes.operate(DeviceAction::Unlock {
+            volume: volume_id.clone(),
+            passphrase,
+            mount_after,
+        }) {
+            Ok(task) => task,
+            Err(error) => {
+                self.report_device_error(error);
+                return;
+            }
+        };
+        let weak = self.0.downgrade();
+        self.0.0.owner.with(|| {
+            drop(spawn_local(async move {
+                let result = task.await;
+                let Some(ctx) = weak.upgrade() else {
+                    return;
+                };
+                match result {
+                    Ok(outcome) => {
+                        if let (Some(uuid), Some(secret)) = (crypto_uuid, passphrase_to_save) {
+                            DeviceOps(&ctx).save_volume_passphrase(uuid, volume_name, secret);
+                        }
+                        if mount_after
+                            && let Some(unlocked) =
+                                outcome.unlocked_object.as_deref().and_then(|object| {
+                                    ctx.0
+                                        .volumes
+                                        .snapshot_untracked()
+                                        .volumes
+                                        .into_iter()
+                                        .find(|candidate| candidate.object == object)
+                                })
+                            && !unlocked.mount_points.is_empty()
+                        {
+                            let location = Location::Volume {
+                                identity: Rows::volume_identity(&unlocked),
+                                relative: OsString::new(),
+                            };
+                            let navigator = Navigator(&ctx);
+                            if new_tab {
+                                navigator.new_tab(Some(location));
+                            } else {
+                                navigator.open(location);
+                            }
+                            ctx.report_success(i18n::text_untracked("device-unlocked"));
+                            return;
+                        }
+                        ctx.report_success(i18n::text_untracked("device-unlocked"));
+                        Navigator(&ctx).refresh();
+                    }
+                    Err(volumes::Error::IncorrectPassphrase) => {
+                        if from_keyring && let Some(uuid) = crypto_uuid {
+                            Gds::current().with(|| {
+                                Gds::current().tasks().spawn_ui(
+                                    "Remove stale encrypted volume passphrase",
+                                    async move {
+                                        let _ = keyring::delete_volume_passphrase(&uuid).await;
+                                    },
+                                    |_| {},
+                                );
+                            });
+                        }
+                        let current = ctx
+                            .0
+                            .volumes
+                            .snapshot_untracked()
+                            .find(&volume_id)
+                            .cloned()
+                            .unwrap_or(volume);
+                        if current.locked {
+                            let error_key = if from_keyring {
+                                "device-unlock-saved-passphrase-failed"
+                            } else {
+                                "device-unlock-incorrect-passphrase"
+                            };
+                            DeviceOps(&ctx).show_unlock_prompt(
+                                current,
+                                mount_after,
+                                new_tab,
+                                Some(i18n::text_untracked(error_key)),
+                            );
+                        } else {
+                            DeviceOps(&ctx)
+                                .report_device_error(volumes::Error::IncorrectPassphrase);
+                        }
+                    }
+                    Err(error) => {
+                        DeviceOps(&ctx).report_device_error(error);
+                        Navigator(&ctx).refresh();
+                    }
+                }
+            }));
+        });
+    }
+
+    fn save_volume_passphrase(&self, uuid: String, volume_name: String, passphrase: String) {
+        let weak = self.0.downgrade();
+        Gds::current().with(|| {
+            Gds::current().tasks().spawn_ui(
+                "Save encrypted volume passphrase",
+                async move { keyring::store_volume_passphrase(&uuid, &volume_name, &passphrase).await },
+                move |result| {
+                    let Some(ctx) = weak.upgrade() else {
+                        return;
+                    };
+                    match result {
+                        Ok(Ok(())) | Ok(Err(keyring::Error::Dismissed)) => {}
+                        Ok(Err(error)) => {
+                            ctx.report_notice(format!(
+                                "{}: {error}",
+                                i18n::text_untracked("device-unlock-keyring-save-failed")
+                            ));
+                        }
+                        Err(error) => {
+                            ctx.report_notice(format!(
+                                "{}: {error}",
+                                i18n::text_untracked("device-unlock-keyring-save-failed")
+                            ));
+                        }
+                    }
+                },
+            );
+        });
+    }
+
+    pub(in crate::pages::workspace) fn forget_volume_passphrase(&self, uuid: String) {
+        let weak = self.0.downgrade();
+        Gds::current().with(|| {
+            Gds::current().tasks().spawn_ui(
+                "Forget encrypted volume passphrase",
+                async move { keyring::delete_volume_passphrase(&uuid).await },
+                move |result| {
+                    let Some(ctx) = weak.upgrade() else {
+                        return;
+                    };
+                    match result {
+                        Ok(Ok(true)) => {
+                            ctx.report_success(i18n::text_untracked("device-passphrase-forgotten"));
+                        }
+                        Ok(Ok(false)) => {
+                            ctx.report_notice(i18n::text_untracked("device-passphrase-none"));
+                        }
+                        Ok(Err(keyring::Error::Dismissed)) => {}
+                        Ok(Err(keyring::Error::Unavailable)) => {
+                            ctx.report_notice(i18n::text_untracked("device-keyring-unavailable"));
+                        }
+                        Ok(Err(error)) => {
+                            ctx.report_notice(format!(
+                                "{}: {error}",
+                                i18n::text_untracked("device-operation-failed")
+                            ));
+                        }
+                        Err(error) => {
+                            ctx.report_notice(format!(
+                                "{}: {error}",
+                                i18n::text_untracked("device-operation-failed")
+                            ));
+                        }
+                    }
+                },
+            );
+        });
     }
 }

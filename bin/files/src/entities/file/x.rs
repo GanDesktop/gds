@@ -4,6 +4,7 @@ pub(crate) mod location {
     pub(crate) use super::super::columns::Layout;
     pub(crate) use super::super::directory::{self, DirectorySnapshot, ReadOptions};
     pub(crate) use super::super::sorting::Sort;
+    pub(crate) use super::super::ui::FileIcon;
 }
 
 pub(crate) mod preferences {
