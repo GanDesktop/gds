@@ -14,6 +14,25 @@ pub enum Error {
     NotDirectory(PathBuf),
     #[error("an application must be selected to open this file: {0}")]
     RequiresApplication(PathBuf),
+    #[error(transparent)]
+    DesktopEntry(#[from] super::entry::Error),
+    #[error("cannot launch {program:?} in {directory}: {source}")]
+    ApplicationLaunch {
+        program: OsString,
+        directory: PathBuf,
+        #[source]
+        source: io::Error,
+    },
+    #[error(
+        "application {program:?} exited unsuccessfully ({status}) in {directory}\n{stderr}\n{stdout}"
+    )]
+    ApplicationExit {
+        program: OsString,
+        directory: PathBuf,
+        status: ExitStatus,
+        stderr: String,
+        stdout: String,
+    },
     #[cfg(any(target_os = "linux", target_os = "freebsd"))]
     #[error(transparent)]
     Portal(#[from] super::PortalError),
@@ -24,6 +43,13 @@ pub enum Error {
     #[error("cannot open file {path} with the default application: {source}")]
     OpenFile {
         path: PathBuf,
+        #[source]
+        source: io::Error,
+    },
+    #[cfg(not(any(target_os = "linux", target_os = "freebsd")))]
+    #[error("cannot open URI {uri}: {source}")]
+    OpenUri {
+        uri: String,
         #[source]
         source: io::Error,
     },

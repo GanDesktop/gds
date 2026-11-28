@@ -8,6 +8,8 @@ pub mod watch;
 #[cfg(feature = "desktop")]
 mod client;
 #[cfg(feature = "desktop")]
+pub mod entry;
+#[cfg(feature = "desktop")]
 mod error;
 #[cfg(all(feature = "desktop", unix))]
 mod executable;
@@ -21,6 +23,11 @@ mod session;
 pub use crate::service::ParentWindow;
 #[cfg(feature = "desktop")]
 pub use client::Desktop;
+#[cfg(feature = "desktop")]
+pub use entry::{
+    ApplicationEntry, DesktopEntryFile, EntryKind as DesktopEntryKind, Error as DesktopEntryError,
+    IconValue as DesktopEntryIcon, LaunchAuthorization, LinkEntry, TrustReason, TrustStatus,
+};
 #[cfg(feature = "desktop")]
 pub use error::Error;
 

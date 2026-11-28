@@ -688,6 +688,63 @@ mod dbus_integration {
                 );
                 assert!(has_saved(&smb_share).await.expect("smb still saved"));
 
+                // 8. Encrypted volume passphrases use an isolated schema and round-trip cleanly.
+                let luks_uuid = "1234-5678-luks-uuid";
+                assert!(
+                    !has_saved_volume_passphrase(luks_uuid)
+                        .await
+                        .expect("has_saved volume empty")
+                );
+                store_volume_passphrase(luks_uuid, "Backup Vault", "vault-passphrase")
+                    .await
+                    .expect("store volume passphrase");
+                assert!(
+                    has_saved_volume_passphrase(luks_uuid)
+                        .await
+                        .expect("has_saved volume")
+                );
+                assert_eq!(
+                    lookup_volume_passphrase(luks_uuid)
+                        .await
+                        .expect("lookup volume")
+                        .as_deref(),
+                    Some("vault-passphrase")
+                );
+                assert!(
+                    lookup_volume_passphrase("other-uuid")
+                        .await
+                        .expect("isolated uuid")
+                        .is_none()
+                );
+                // Replacing updates in place without touching remote credentials.
+                store_volume_passphrase(luks_uuid, "Backup Vault", "rotated-passphrase")
+                    .await
+                    .expect("replace volume passphrase");
+                assert_eq!(
+                    lookup_volume_passphrase(luks_uuid)
+                        .await
+                        .expect("lookup rotated volume")
+                        .as_deref(),
+                    Some("rotated-passphrase")
+                );
+                assert!(has_saved(&smb_share).await.expect("smb still intact"));
+                assert!(
+                    delete_volume_passphrase(luks_uuid)
+                        .await
+                        .expect("delete volume passphrase")
+                );
+                assert!(
+                    !delete_volume_passphrase(luks_uuid)
+                        .await
+                        .expect("delete volume passphrase again")
+                );
+                assert!(
+                    lookup_volume_passphrase(luks_uuid)
+                        .await
+                        .expect("lookup deleted volume")
+                        .is_none()
+                );
+
                 drop(server);
             });
     }

@@ -172,6 +172,14 @@ fn copy_from_preserves_portable_user_xattrs_and_reads_origin_and_mime() {
     );
 }
 
+#[cfg(target_os = "linux")]
+fn read_named_raw(path: &std::path::Path, name: &str) -> Option<Vec<u8>> {
+    let mut bytes = vec![0; 4096];
+    let count = rustix::fs::getxattr(path, name, bytes.as_mut_slice()).ok()?;
+    bytes.truncate(count);
+    Some(bytes)
+}
+
 #[test]
 #[cfg(target_os = "linux")]
 fn comment_round_trip_clears_validates_and_rejects_symlinks_and_fifos() {
@@ -215,4 +223,67 @@ fn comment_round_trip_clears_validates_and_rejects_symlinks_and_fifos() {
     .unwrap();
     let fifo_err = write_comment(&fifo, Some("on fifo")).unwrap_err();
     assert_eq!(fifo_err.kind(), io::ErrorKind::InvalidInput);
+}
+
+#[test]
+#[cfg(target_os = "linux")]
+fn extended_metadata_reads_referrer_email_and_charset_and_filters_invalid_values() {
+    let dir = tempfile::tempdir().unwrap();
+    let file = dir.path().join("attachment.txt");
+    std::fs::write(&file, b"hello").unwrap();
+
+    assert_eq!(read_extended_metadata(&file), ExtendedMetadata::default());
+    assert!(read_extended_metadata(&file).is_empty());
+
+    for (attr, value) in [
+        (
+            ORIGIN_URL_ATTRIBUTE,
+            "https://cdn.example.com/files/doc.txt",
+        ),
+        (REFERRER_URL_ATTRIBUTE, "https://example.com/downloads"),
+        (ORIGIN_EMAIL_FROM_ATTRIBUTE, "Alice <alice@example.com>"),
+        (ORIGIN_EMAIL_SUBJECT_ATTRIBUTE, "Q4 Architecture Review"),
+        (ORIGIN_EMAIL_MESSAGE_ID_ATTRIBUTE, "<msg-42@example.com>"),
+        (CHARSET_ATTRIBUTE, "UTF-8"),
+    ] {
+        rustix::fs::setxattr(
+            &file,
+            attr,
+            value.as_bytes(),
+            rustix::fs::XattrFlags::empty(),
+        )
+        .unwrap();
+    }
+
+    let meta = read_extended_metadata(&file);
+    assert_eq!(
+        meta,
+        ExtendedMetadata {
+            origin_url: Some("https://cdn.example.com/files/doc.txt".into()),
+            referrer_url: Some("https://example.com/downloads".into()),
+            email_from: Some("Alice <alice@example.com>".into()),
+            email_subject: Some("Q4 Architecture Review".into()),
+            email_message_id: Some("<msg-42@example.com>".into()),
+            charset: Some("UTF-8".into()),
+        }
+    );
+
+    // Control characters and invalid charset strings are ignored rather than surfaced.
+    rustix::fs::setxattr(
+        &file,
+        REFERRER_URL_ATTRIBUTE,
+        b"https://bad\nnewline",
+        rustix::fs::XattrFlags::empty(),
+    )
+    .unwrap();
+    rustix::fs::setxattr(
+        &file,
+        CHARSET_ATTRIBUTE,
+        b"utf 8 with spaces",
+        rustix::fs::XattrFlags::empty(),
+    )
+    .unwrap();
+    let filtered = read_extended_metadata(&file);
+    assert_eq!(filtered.referrer_url, None);
+    assert_eq!(filtered.charset, None);
 }

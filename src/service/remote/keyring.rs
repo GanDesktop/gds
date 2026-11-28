@@ -19,6 +19,9 @@ pub const APPLICATION_ID: &str = "io.github.GanDesktop.GdsFiles";
 /// `xdg:schema` value identifying remote filesystem credentials stored by GDS Files.
 pub const SCHEMA_NAME: &str = "io.github.GanDesktop.GdsFiles.RemoteCredentials";
 
+/// `xdg:schema` value identifying LUKS / encrypted volume passphrases stored by GDS Files.
+pub const VOLUME_SCHEMA_NAME: &str = "io.github.GanDesktop.GdsFiles.EncryptedVolume";
+
 const ATTR_SCHEMA: &str = "xdg:schema";
 const ATTR_APPLICATION: &str = "application";
 const ATTR_PROTOCOL: &str = "protocol";
@@ -27,6 +30,7 @@ const ATTR_PORT: &str = "port";
 const ATTR_USER: &str = "user";
 const ATTR_SECRET_KIND: &str = "secret_kind";
 const ATTR_PRIVATE_KEY_PATH: &str = "private_key_path";
+const ATTR_VOLUME_UUID: &str = "volume_uuid";
 
 const SECRET_KIND_PASSWORD: &str = "password";
 const SECRET_KIND_PRIVATE_KEY: &str = "private_key";
@@ -182,7 +186,8 @@ pub async fn is_available() -> bool {
 /// # Errors
 /// Returns an error if the Secret Service exists but fails while searching.
 pub async fn has_saved(address: &Address) -> Result<bool, Error> {
-    platform::has_saved(address).await
+    let attrs = lookup_attributes(address);
+    platform::has_saved_attrs(&attrs).await
 }
 
 /// Looks up stored credentials for `address` in the desktop Secret Service.
@@ -208,7 +213,8 @@ pub async fn lookup_with_window(
     address: &Address,
     parent_window: Option<&ParentWindow>,
 ) -> Result<Option<Credentials>, Error> {
-    platform::lookup(address, parent_window).await
+    let attrs = lookup_attributes(address);
+    platform::lookup_attrs(&attrs, parent_window, decode_credentials).await
 }
 
 /// Stores or replaces credentials for `address` in the desktop Secret Service.
@@ -241,7 +247,8 @@ pub async fn store_with_window(
     let Some(encoded) = encode_item(address, credentials)? else {
         return Ok(());
     };
-    platform::store(address, encoded, parent_window).await
+    let base_attrs = lookup_attributes(address);
+    platform::store_attrs(&base_attrs, encoded, parent_window).await
 }
 
 /// Deletes all stored credentials matching `address`.
@@ -267,18 +274,156 @@ pub async fn delete_with_window(
     address: &Address,
     parent_window: Option<&ParentWindow>,
 ) -> Result<bool, Error> {
-    platform::delete(address, parent_window).await
+    let attrs = lookup_attributes(address);
+    platform::delete_attrs(&attrs, parent_window).await
+}
+
+/// Builds the lookup attributes identifying the stored passphrase for an encrypted volume UUID.
+#[must_use]
+pub(crate) fn volume_lookup_attributes(volume_uuid: &str) -> BTreeMap<String, String> {
+    BTreeMap::from([
+        (ATTR_SCHEMA.to_owned(), VOLUME_SCHEMA_NAME.to_owned()),
+        (ATTR_APPLICATION.to_owned(), APPLICATION_ID.to_owned()),
+        (ATTR_VOLUME_UUID.to_owned(), volume_uuid.trim().to_owned()),
+    ])
+}
+
+/// Formats a human-readable Secret Service label for an encrypted volume without embedding any secret.
+#[must_use]
+pub(crate) fn volume_item_label(volume_uuid: &str, name: &str) -> String {
+    let trimmed = name.trim();
+    if trimmed.is_empty() {
+        format!("GDS Files (LUKS): {}", volume_uuid.trim())
+    } else {
+        format!("GDS Files (LUKS): {trimmed}")
+    }
+}
+
+/// Checks passively whether a saved passphrase exists for encrypted `volume_uuid`
+/// without unlocking collections or showing prompts.
+///
+/// # Errors
+/// Returns an error if the Secret Service exists but fails while searching.
+pub async fn has_saved_volume_passphrase(volume_uuid: &str) -> Result<bool, Error> {
+    let uuid = volume_uuid.trim();
+    if uuid.is_empty() {
+        return Ok(false);
+    }
+    let attrs = volume_lookup_attributes(uuid);
+    platform::has_saved_attrs(&attrs).await
+}
+
+/// Looks up a stored passphrase for encrypted `volume_uuid` in the desktop Secret Service.
+///
+/// # Errors
+/// Returns [`Error::Dismissed`] if the user cancels a keyring unlock prompt,
+/// or [`Error::Backend`] on other Secret Service failures.
+pub async fn lookup_volume_passphrase(volume_uuid: &str) -> Result<Option<String>, Error> {
+    lookup_volume_passphrase_with_window(volume_uuid, None).await
+}
+
+/// Looks up a stored passphrase for encrypted `volume_uuid`, parenting any keyring
+/// unlock prompt to `parent_window` when supplied.
+///
+/// # Errors
+/// Returns [`Error::Dismissed`] if the user cancels a keyring unlock prompt,
+/// or [`Error::Backend`] on other Secret Service failures.
+pub async fn lookup_volume_passphrase_with_window(
+    volume_uuid: &str,
+    parent_window: Option<&ParentWindow>,
+) -> Result<Option<String>, Error> {
+    let uuid = volume_uuid.trim();
+    if uuid.is_empty() {
+        return Ok(None);
+    }
+    let attrs = volume_lookup_attributes(uuid);
+    platform::lookup_attrs(&attrs, parent_window, |_attrs, secret_bytes| {
+        let secret = std::str::from_utf8(secret_bytes).ok()?;
+        (!secret.is_empty()).then(|| secret.to_owned())
+    })
+    .await
+}
+
+/// Stores or replaces a passphrase for encrypted `volume_uuid` in the desktop Secret Service.
+///
+/// Empty UUIDs or empty passphrases are a no-op returning `Ok(())`.
+///
+/// # Errors
+/// Returns [`Error::Unavailable`] when no Secret Service is available,
+/// [`Error::Dismissed`] when the user cancels a keyring prompt,
+/// or [`Error::Backend`] on backend failures.
+pub async fn store_volume_passphrase(
+    volume_uuid: &str,
+    name: &str,
+    passphrase: &str,
+) -> Result<(), Error> {
+    store_volume_passphrase_with_window(volume_uuid, name, passphrase, None).await
+}
+
+/// Stores or replaces a passphrase for encrypted `volume_uuid`, parenting any keyring
+/// prompt to `parent_window` when supplied.
+///
+/// # Errors
+/// Returns [`Error::Unavailable`] when no Secret Service is available,
+/// [`Error::Dismissed`] when the user cancels a keyring prompt,
+/// or [`Error::Backend`] on backend failures.
+pub async fn store_volume_passphrase_with_window(
+    volume_uuid: &str,
+    name: &str,
+    passphrase: &str,
+    parent_window: Option<&ParentWindow>,
+) -> Result<(), Error> {
+    let uuid = volume_uuid.trim();
+    if uuid.is_empty() || passphrase.is_empty() {
+        return Ok(());
+    }
+    let attrs = volume_lookup_attributes(uuid);
+    let encoded = EncodedItem {
+        label: volume_item_label(uuid, name),
+        attributes: attrs.clone(),
+        secret: passphrase.to_owned(),
+    };
+    platform::store_attrs(&attrs, encoded, parent_window).await
+}
+
+/// Deletes any stored passphrase matching encrypted `volume_uuid`.
+///
+/// # Errors
+/// Returns [`Error::Dismissed`] if the user cancels a keyring prompt, or
+/// [`Error::Backend`] on other Secret Service failures.
+pub async fn delete_volume_passphrase(volume_uuid: &str) -> Result<bool, Error> {
+    delete_volume_passphrase_with_window(volume_uuid, None).await
+}
+
+/// Deletes any stored passphrase matching encrypted `volume_uuid`, parenting any keyring
+/// prompt to `parent_window` when supplied.
+///
+/// # Errors
+/// Returns [`Error::Dismissed`] if the user cancels a keyring prompt, or
+/// [`Error::Backend`] on other Secret Service failures.
+pub async fn delete_volume_passphrase_with_window(
+    volume_uuid: &str,
+    parent_window: Option<&ParentWindow>,
+) -> Result<bool, Error> {
+    let uuid = volume_uuid.trim();
+    if uuid.is_empty() {
+        return Ok(false);
+    }
+    let attrs = volume_lookup_attributes(uuid);
+    platform::delete_attrs(&attrs, parent_window).await
 }
 
 #[cfg(any(target_os = "linux", target_os = "freebsd"))]
 mod platform {
-    use std::time::Duration;
+    use std::{
+        collections::{BTreeMap, HashMap},
+        time::Duration,
+    };
 
     use oo7::{Keyring, Secret, dbus};
     use zbus::names::BusName;
 
-    use super::{EncodedItem, Error, ParentWindow, decode_credentials, lookup_attributes};
-    use crate::service::remote::{Address, Credentials};
+    use super::{EncodedItem, Error, ParentWindow};
 
     const SECRET_SERVICE_BUS_NAME: &str = "org.freedesktop.secrets";
     const PORTAL_BUS_NAME: &str = "org.freedesktop.portal.Desktop";
@@ -348,8 +493,7 @@ mod platform {
         bus_name_available(SECRET_SERVICE_BUS_NAME).await
     }
 
-    pub(super) async fn has_saved(address: &Address) -> Result<bool, Error> {
-        let attrs = lookup_attributes(address);
+    pub(super) async fn has_saved_attrs(attrs: &BTreeMap<String, String>) -> Result<bool, Error> {
         if oo7::ashpd::is_sandboxed() {
             if !is_available().await {
                 return Ok(false);
@@ -365,7 +509,7 @@ mod platform {
                 return Ok(false);
             }
             let items = keyring
-                .search_items(&attrs)
+                .search_items(attrs)
                 .await
                 .map_err(map_keyring_error)?;
             return Ok(!items.is_empty());
@@ -389,17 +533,17 @@ mod platform {
             return Ok(false);
         };
         let items = collection
-            .search_items(&attrs)
+            .search_items(attrs)
             .await
             .map_err(map_dbus_error)?;
         Ok(!items.is_empty())
     }
 
-    pub(super) async fn lookup(
-        address: &Address,
+    pub(super) async fn lookup_attrs<T>(
+        attrs: &BTreeMap<String, String>,
         parent_window: Option<&ParentWindow>,
-    ) -> Result<Option<Credentials>, Error> {
-        let attrs = lookup_attributes(address);
+        decode: impl Fn(&HashMap<String, String>, &[u8]) -> Option<T>,
+    ) -> Result<Option<T>, Error> {
         if oo7::ashpd::is_sandboxed() {
             if !is_available().await {
                 return Ok(None);
@@ -415,7 +559,7 @@ mod platform {
                 keyring.unlock().await.map_err(map_keyring_error)?;
             }
             let items = keyring
-                .search_items(&attrs)
+                .search_items(attrs)
                 .await
                 .map_err(map_keyring_error)?;
             for item in items {
@@ -424,8 +568,8 @@ mod platform {
                 }
                 let item_attrs = item.attributes().await.map_err(map_keyring_error)?;
                 let secret = item.secret().await.map_err(map_keyring_error)?;
-                if let Some(credentials) = decode_credentials(&item_attrs, secret.as_bytes()) {
-                    return Ok(Some(credentials));
+                if let Some(decoded) = decode(&item_attrs, secret.as_bytes()) {
+                    return Ok(Some(decoded));
                 }
             }
             return Ok(None);
@@ -460,7 +604,7 @@ mod platform {
             }
         }
         let items = collection
-            .search_items(&attrs)
+            .search_items(attrs)
             .await
             .map_err(map_dbus_error)?;
         if items.is_empty() {
@@ -485,19 +629,18 @@ mod platform {
             }
             let item_attrs = item.attributes().await.map_err(map_dbus_error)?;
             let secret = item.secret().await.map_err(map_dbus_error)?;
-            if let Some(credentials) = decode_credentials(&item_attrs, secret.as_bytes()) {
-                return Ok(Some(credentials));
+            if let Some(decoded) = decode(&item_attrs, secret.as_bytes()) {
+                return Ok(Some(decoded));
             }
         }
         Ok(None)
     }
 
-    pub(super) async fn store(
-        address: &Address,
+    pub(super) async fn store_attrs(
+        base_attrs: &BTreeMap<String, String>,
         encoded: EncodedItem,
         parent_window: Option<&ParentWindow>,
     ) -> Result<(), Error> {
-        let base_attrs = lookup_attributes(address);
         if oo7::ashpd::is_sandboxed() {
             if !is_available().await {
                 return Err(Error::Unavailable);
@@ -507,7 +650,7 @@ mod platform {
                 keyring.unlock().await.map_err(map_keyring_error)?;
             }
             let existing = keyring
-                .search_items(&base_attrs)
+                .search_items(base_attrs)
                 .await
                 .map_err(map_keyring_error)?;
             keyring
@@ -554,7 +697,7 @@ mod platform {
             .await
             .map_err(map_dbus_error)?;
 
-        if let Ok(existing) = collection.search_items(&base_attrs).await {
+        if let Ok(existing) = collection.search_items(base_attrs).await {
             for item in existing {
                 if item.path() != created.path()
                     && let Err(err) = item.delete(parent_window.map(ParentWindow::to_oo7)).await
@@ -566,11 +709,10 @@ mod platform {
         Ok(())
     }
 
-    pub(super) async fn delete(
-        address: &Address,
+    pub(super) async fn delete_attrs(
+        base_attrs: &BTreeMap<String, String>,
         parent_window: Option<&ParentWindow>,
     ) -> Result<bool, Error> {
-        let base_attrs = lookup_attributes(address);
         if oo7::ashpd::is_sandboxed() {
             if !is_available().await {
                 return Ok(false);
@@ -586,7 +728,7 @@ mod platform {
                 keyring.unlock().await.map_err(map_keyring_error)?;
             }
             let items = keyring
-                .search_items(&base_attrs)
+                .search_items(base_attrs)
                 .await
                 .map_err(map_keyring_error)?;
             if items.is_empty() {
@@ -625,7 +767,7 @@ mod platform {
             }
         }
         let items = collection
-            .search_items(&base_attrs)
+            .search_items(base_attrs)
             .await
             .map_err(map_dbus_error)?;
         if items.is_empty() {
@@ -651,34 +793,36 @@ mod platform {
 
 #[cfg(not(any(target_os = "linux", target_os = "freebsd")))]
 mod platform {
+    use std::collections::{BTreeMap, HashMap};
+
     use super::{EncodedItem, Error, ParentWindow};
-    use crate::service::remote::{Address, Credentials};
 
     pub(super) async fn is_available() -> bool {
         false
     }
 
-    pub(super) async fn has_saved(_address: &Address) -> Result<bool, Error> {
+    pub(super) async fn has_saved_attrs(_attrs: &BTreeMap<String, String>) -> Result<bool, Error> {
         Ok(false)
     }
 
-    pub(super) async fn lookup(
-        _address: &Address,
+    pub(super) async fn lookup_attrs<T>(
+        _attrs: &BTreeMap<String, String>,
         _parent_window: Option<&ParentWindow>,
-    ) -> Result<Option<Credentials>, Error> {
+        _decode: impl Fn(&HashMap<String, String>, &[u8]) -> Option<T>,
+    ) -> Result<Option<T>, Error> {
         Ok(None)
     }
 
-    pub(super) async fn store(
-        _address: &Address,
+    pub(super) async fn store_attrs(
+        _base_attrs: &BTreeMap<String, String>,
         _encoded: EncodedItem,
         _parent_window: Option<&ParentWindow>,
     ) -> Result<(), Error> {
         Err(Error::Unavailable)
     }
 
-    pub(super) async fn delete(
-        _address: &Address,
+    pub(super) async fn delete_attrs(
+        _base_attrs: &BTreeMap<String, String>,
         _parent_window: Option<&ParentWindow>,
     ) -> Result<bool, Error> {
         Ok(false)

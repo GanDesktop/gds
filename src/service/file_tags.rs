@@ -5,6 +5,11 @@ use std::{io, path::Path};
 pub const ATTRIBUTE: &str = "user.xdg.tags";
 pub const COMMENT_ATTRIBUTE: &str = "user.xdg.comment";
 pub const ORIGIN_URL_ATTRIBUTE: &str = "user.xdg.origin.url";
+pub const REFERRER_URL_ATTRIBUTE: &str = "user.xdg.referrer.url";
+pub const ORIGIN_EMAIL_FROM_ATTRIBUTE: &str = "user.xdg.origin.email.from";
+pub const ORIGIN_EMAIL_SUBJECT_ATTRIBUTE: &str = "user.xdg.origin.email.subject";
+pub const ORIGIN_EMAIL_MESSAGE_ID_ATTRIBUTE: &str = "user.xdg.origin.email.message-id";
+pub const CHARSET_ATTRIBUTE: &str = "user.charset";
 pub const MIME_TYPE_ATTRIBUTE: &str = "user.mime_type";
 /// Maximum byte length allowed for `user.xdg.comment`.
 pub const MAX_COMMENT_BYTES: usize = 4096;
@@ -308,14 +313,112 @@ pub fn write_comment(path: &Path, comment: Option<&str>) -> io::Result<()> {
     }
 }
 
+/// Common FreeDesktop extended attributes (`user.xdg.*` and `user.charset`) displayed
+/// in file Properties and Details panels.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct ExtendedMetadata {
+    pub origin_url: Option<String>,
+    pub referrer_url: Option<String>,
+    pub email_from: Option<String>,
+    pub email_subject: Option<String>,
+    pub email_message_id: Option<String>,
+    pub charset: Option<String>,
+}
+
+impl ExtendedMetadata {
+    #[must_use]
+    pub fn is_empty(&self) -> bool {
+        self.origin_url.is_none()
+            && self.referrer_url.is_none()
+            && self.email_from.is_none()
+            && self.email_subject.is_none()
+            && self.email_message_id.is_none()
+            && self.charset.is_none()
+    }
+}
+
 /// Read a file's FreeDesktop download origin URL (`user.xdg.origin.url`), when present.
 pub fn read_origin_url(path: &Path) -> Option<String> {
-    let raw = read_named_raw(path, ORIGIN_URL_ATTRIBUTE)?;
-    let text = std::str::from_utf8(&raw).ok()?.trim();
-    if text.is_empty() || text.chars().any(char::is_control) {
-        return None;
+    match lookup_named_text(path, ORIGIN_URL_ATTRIBUTE) {
+        XattrLookup::Present(value) => Some(value),
+        XattrLookup::Absent | XattrLookup::Unsupported => None,
     }
-    Some(text.to_owned())
+}
+
+/// Read all portable Common Extended Attributes (`user.xdg.origin.url`,
+/// `user.xdg.referrer.url`, `user.xdg.origin.email.*`, and `user.charset`) in one pass,
+/// short-circuiting immediately when the filesystem does not support extended attributes.
+#[must_use]
+pub fn read_extended_metadata(path: &Path) -> ExtendedMetadata {
+    let origin_url = match lookup_named_text(path, ORIGIN_URL_ATTRIBUTE) {
+        XattrLookup::Unsupported => return ExtendedMetadata::default(),
+        XattrLookup::Present(value) => Some(value),
+        XattrLookup::Absent => None,
+    };
+    let referrer_url = match lookup_named_text(path, REFERRER_URL_ATTRIBUTE) {
+        XattrLookup::Present(value) => Some(value),
+        XattrLookup::Absent | XattrLookup::Unsupported => None,
+    };
+    let email_from = match lookup_named_text(path, ORIGIN_EMAIL_FROM_ATTRIBUTE) {
+        XattrLookup::Present(value) => Some(value),
+        XattrLookup::Absent | XattrLookup::Unsupported => None,
+    };
+    let email_subject = match lookup_named_text(path, ORIGIN_EMAIL_SUBJECT_ATTRIBUTE) {
+        XattrLookup::Present(value) => Some(value),
+        XattrLookup::Absent | XattrLookup::Unsupported => None,
+    };
+    let email_message_id = match lookup_named_text(path, ORIGIN_EMAIL_MESSAGE_ID_ATTRIBUTE) {
+        XattrLookup::Present(value) => Some(value),
+        XattrLookup::Absent | XattrLookup::Unsupported => None,
+    };
+    let charset = match lookup_named_text(path, CHARSET_ATTRIBUTE) {
+        XattrLookup::Present(value) if is_valid_charset(&value) => Some(value),
+        XattrLookup::Present(_) | XattrLookup::Absent | XattrLookup::Unsupported => None,
+    };
+    ExtendedMetadata {
+        origin_url,
+        referrer_url,
+        email_from,
+        email_subject,
+        email_message_id,
+        charset,
+    }
+}
+
+fn is_valid_charset(value: &str) -> bool {
+    !value.is_empty()
+        && value.len() <= 128
+        && value
+            .bytes()
+            .all(|b| b.is_ascii_graphic() && !matches!(b, b'/' | b'\\'))
+}
+
+fn lookup_named_text(path: &Path, name: &str) -> XattrLookup<String> {
+    #[cfg(target_os = "linux")]
+    {
+        let mut bytes = vec![0; 4096];
+        match rustix::fs::getxattr(path, name, bytes.as_mut_slice()) {
+            Ok(count) => {
+                let Ok(text) = std::str::from_utf8(&bytes[..count]) else {
+                    return XattrLookup::Absent;
+                };
+                let trimmed = text.trim();
+                if trimmed.is_empty() || trimmed.chars().any(char::is_control) {
+                    return XattrLookup::Absent;
+                }
+                XattrLookup::Present(trimmed.to_owned())
+            }
+            Err(rustix::io::Errno::OPNOTSUPP | rustix::io::Errno::NOSYS) => {
+                XattrLookup::Unsupported
+            }
+            Err(_) => XattrLookup::Absent,
+        }
+    }
+    #[cfg(not(target_os = "linux"))]
+    {
+        let _ = (path, name);
+        XattrLookup::Unsupported
+    }
 }
 
 /// Outcome of probing a filesystem extended attribute on one path.
@@ -379,23 +482,6 @@ fn parse_mime_type(raw: &[u8]) -> Option<String> {
         return None;
     }
     Some(text.to_ascii_lowercase())
-}
-
-#[cfg(target_os = "linux")]
-fn read_named_raw(path: &Path, name: &str) -> Option<Vec<u8>> {
-    let mut bytes = vec![0; 4096];
-    match rustix::fs::getxattr(path, name, bytes.as_mut_slice()) {
-        Ok(count) => {
-            bytes.truncate(count);
-            Some(bytes)
-        }
-        Err(_) => None,
-    }
-}
-
-#[cfg(not(target_os = "linux"))]
-fn read_named_raw(_: &Path, _: &str) -> Option<Vec<u8>> {
-    None
 }
 
 #[cfg(target_os = "linux")]

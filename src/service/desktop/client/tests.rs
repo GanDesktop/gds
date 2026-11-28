@@ -301,3 +301,107 @@ fn open_terminal_long_running_script_returns_promptly_without_hanging() {
         "open_terminal hung for {elapsed:?}"
     );
 }
+
+#[cfg(unix)]
+#[tokio::test]
+async fn launch_desktop_entry_enforces_trust_and_marks_executable_on_confirm() {
+    use std::os::unix::fs::PermissionsExt;
+
+    let directory = tempfile::tempdir().expect("temporary directory");
+    let marker = directory.path().join("launched.txt");
+    let workdir = directory.path().join("cwd");
+    fs::create_dir_all(&workdir).expect("create workdir");
+    let script = directory.path().join("emit.sh");
+    fs::write(
+        &script,
+        format!("#!/bin/sh\npwd > \"{}\"\n", marker.display()),
+    )
+    .expect("write helper script");
+    fs::set_permissions(&script, fs::Permissions::from_mode(0o755)).expect("chmod script");
+
+    let launcher = directory.path().join("demo.desktop");
+    fs::write(
+        &launcher,
+        format!(
+            "[Desktop Entry]\nType=Application\nName=Demo\nExec=\"{}\"\nPath={}\n",
+            script.display(),
+            workdir.display()
+        ),
+    )
+    .expect("write desktop entry");
+    fs::set_permissions(&launcher, fs::Permissions::from_mode(0o644)).expect("0644");
+
+    let entry = DesktopEntryFile::from_path_with_context(&launcher, &[], &[])
+        .expect("parse untrusted launcher");
+    assert!(!entry.trust.is_trusted());
+
+    let desktop = Desktop::default();
+    assert!(matches!(
+        desktop
+            .launch_desktop_entry(
+                &entry,
+                LaunchAuthorization::TrustedOnly,
+                OpenContext::default()
+            )
+            .await,
+        Err(Error::DesktopEntry(entry::Error::Untrusted(_)))
+    ));
+    assert!(!marker.exists(), "untrusted launcher must not execute");
+
+    let outcome = desktop
+        .launch_desktop_entry(
+            &entry,
+            LaunchAuthorization::UserConfirmed {
+                mark_executable: true,
+            },
+            OpenContext::default(),
+        )
+        .await
+        .expect("confirmed launcher should run");
+    assert_eq!(outcome, OpenOutcome::Opened);
+
+    let mode = fs::metadata(&launcher)
+        .expect("metadata after confirm")
+        .permissions()
+        .mode();
+    assert_ne!(
+        mode & 0o100,
+        0,
+        "confirmed launch must mark the desktop entry executable (+x)"
+    );
+
+    let recorded_cwd = fs::read_to_string(&marker).expect("marker written by launched command");
+    assert_eq!(
+        PathBuf::from(recorded_cwd.trim()),
+        fs::canonicalize(&workdir).expect("canonical workdir")
+    );
+}
+
+#[cfg(unix)]
+#[tokio::test]
+async fn launch_desktop_entry_checks_try_exec_before_running() {
+    use std::os::unix::fs::PermissionsExt;
+
+    let directory = tempfile::tempdir().expect("temporary directory");
+    let launcher = directory.path().join("missing-try-exec.desktop");
+    fs::write(
+        &launcher,
+        "[Desktop Entry]\nType=Application\nName=Broken\nTryExec=/nonexistent/gds-missing-bin\nExec=true\n",
+    )
+    .expect("write desktop entry");
+    fs::set_permissions(&launcher, fs::Permissions::from_mode(0o755)).expect("0755");
+
+    let entry =
+        DesktopEntryFile::from_path_with_context(&launcher, &[], &[]).expect("parse launcher");
+    let desktop = Desktop::default();
+    assert!(matches!(
+        desktop
+            .launch_desktop_entry(
+                &entry,
+                LaunchAuthorization::TrustedOnly,
+                OpenContext::default()
+            )
+            .await,
+        Err(Error::DesktopEntry(entry::Error::TryExecNotFound { .. }))
+    ));
+}

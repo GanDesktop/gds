@@ -5,7 +5,7 @@ use std::{
 };
 
 use ashpd::{
-    ActivationToken,
+    ActivationToken, Uri,
     desktop::{ResponseError, open_uri::OpenFileRequest},
 };
 
@@ -21,9 +21,17 @@ pub enum Error {
         #[source]
         source: std::io::Error,
     },
+    #[error("invalid URI {uri}: {detail}")]
+    InvalidUri { uri: String, detail: String },
     #[error("cannot open file {path} through the desktop portal: {source}")]
     Request {
         path: std::path::PathBuf,
+        #[source]
+        source: ashpd::Error,
+    },
+    #[error("cannot open URI {uri} through the desktop portal: {source}")]
+    UriRequest {
+        uri: String,
         #[source]
         source: ashpd::Error,
     },
@@ -71,6 +79,33 @@ impl Portal {
                 })
                 .await
             }
+        }
+    }
+
+    /// Open a URI (such as `https://` or `mailto:`) through the XDG `OpenURI` portal.
+    ///
+    /// # Errors
+    /// Reports invalid URIs, portal availability errors, or handler failures.
+    pub(super) async fn open_uri(
+        &self,
+        uri: &str,
+        context: &OpenContext,
+    ) -> Result<OpenOutcome, Error> {
+        let parsed = Uri::parse(uri).map_err(|error| Error::InvalidUri {
+            uri: uri.to_owned(),
+            detail: error.to_string(),
+        })?;
+        let response = Self::build_request(Some(self.connection.clone()), false, false, context)
+            .send_uri(&parsed)
+            .await
+            .and_then(|request| request.response());
+        match response {
+            Ok(()) => Ok(OpenOutcome::Opened),
+            Err(ashpd::Error::Response(ResponseError::Cancelled)) => Ok(OpenOutcome::Cancelled),
+            Err(source) => Err(Error::UriRequest {
+                uri: uri.to_owned(),
+                source,
+            }),
         }
     }
 

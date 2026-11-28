@@ -1,5 +1,6 @@
 //! Native desktop document and terminal operations.
 
+use super::entry::{self, DesktopEntryFile, EntryKind, LaunchAuthorization};
 #[cfg(unix)]
 use super::executable;
 #[cfg(any(target_os = "linux", target_os = "freebsd"))]
@@ -176,6 +177,148 @@ impl Desktop {
         }
     }
 
+    /// Open a URI (for example `https://` or `mailto:`) via the XDG `OpenURI`
+    /// portal on Linux/FreeBSD or the platform default opener elsewhere.
+    ///
+    /// # Errors
+    /// Reports invalid URIs, portal errors, or platform opener failures.
+    pub async fn open_uri_with_context(
+        &self,
+        uri: &str,
+        context: OpenContext,
+    ) -> Result<OpenOutcome, Error> {
+        #[cfg(any(target_os = "linux", target_os = "freebsd"))]
+        {
+            self.portal
+                .get_or_try_init(portal::Portal::connect)
+                .await?
+                .open_uri(uri, &context)
+                .await
+                .map_err(Error::from)
+        }
+        #[cfg(not(any(target_os = "linux", target_os = "freebsd")))]
+        {
+            let _ = context;
+            let uri_owned = uri.to_owned();
+            tokio::task::spawn_blocking(move || {
+                open::that_detached(&uri_owned).map_err(|source| Error::OpenUri {
+                    uri: uri_owned,
+                    source,
+                })?;
+                Ok(OpenOutcome::Opened)
+            })
+            .await
+            .map_err(|source| Error::Io {
+                path: PathBuf::from(uri),
+                source: std::io::Error::other(source),
+            })?
+        }
+    }
+
+    /// Launch a validated FreeDesktop `.desktop` entry (`Type=Application` or `Type=Link`).
+    ///
+    /// Untrusted entries are rejected when `authorization` is [`LaunchAuthorization::TrustedOnly`].
+    /// When `authorization` is [`LaunchAuthorization::UserConfirmed`] with `mark_executable: true`,
+    /// the entry is marked executable (`+x`) on best-effort basis before launch, matching
+    /// Dolphin/KIO's Continue flow.
+    ///
+    /// # Errors
+    /// Reports untrusted entries, missing `TryExec`, invalid `Exec=`, D-Bus activation
+    /// errors, URI opener errors, or immediate process launch failures.
+    pub async fn launch_desktop_entry(
+        &self,
+        entry: &DesktopEntryFile,
+        authorization: LaunchAuthorization,
+        context: OpenContext,
+    ) -> Result<OpenOutcome, Error> {
+        match authorization {
+            LaunchAuthorization::TrustedOnly => {
+                if !entry.trust.is_trusted() {
+                    return Err(entry::Error::Untrusted(entry.path.clone()).into());
+                }
+            }
+            LaunchAuthorization::UserConfirmed { mark_executable } => {
+                if mark_executable && !entry.trust.is_trusted() {
+                    let target = entry.resolved_path.clone();
+                    let chmod_result =
+                        tokio::task::spawn_blocking(move || entry::make_executable(&target)).await;
+                    match chmod_result {
+                        Ok(Ok(())) => {}
+                        Ok(Err(error)) => {
+                            tracing::warn!(
+                                path = %entry.resolved_path.display(),
+                                %error,
+                                "could not add +x bit to desktop entry; launching once"
+                            );
+                        }
+                        Err(error) => {
+                            tracing::warn!(%error, "desktop entry chmod task failed");
+                        }
+                    }
+                }
+            }
+        }
+
+        match &entry.kind {
+            EntryKind::Link(link) => self.open_uri_with_context(&link.url, context).await,
+            EntryKind::Application(app) => {
+                if let Some(try_exec) = app.try_exec.as_deref() {
+                    let program = try_exec.to_owned();
+                    let available =
+                        tokio::task::spawn_blocking(move || entry::try_exec_available(&program))
+                            .await
+                            .unwrap_or(false);
+                    if !available {
+                        return Err(entry::Error::TryExecNotFound {
+                            path: entry.path.clone(),
+                            program: try_exec.to_owned(),
+                        }
+                        .into());
+                    }
+                }
+
+                #[cfg(any(target_os = "linux", target_os = "freebsd"))]
+                if app.dbus_activatable
+                    && let Some(bus_name) = app.dbus_name.as_deref()
+                {
+                    match activate_dbus_application(bus_name, &entry.path, &context).await {
+                        Ok(()) => return Ok(OpenOutcome::Opened),
+                        Err(error) if app.exec.is_some() => {
+                            tracing::warn!(
+                                %error,
+                                bus_name,
+                                "D-Bus activation failed; falling back to Exec="
+                            );
+                        }
+                        Err(error) => return Err(error.into()),
+                    }
+                }
+
+                let argv = entry.expand_exec_args(&[])?;
+                let working_dir =
+                    resolve_working_directory(app.working_dir.as_deref(), &entry.resolved_path);
+                let terminal = app.terminal;
+                let activation_token = context.activation_token;
+                let desktop = self.clone();
+                let entry_path = entry.path.clone();
+                tokio::task::spawn_blocking(move || {
+                    desktop.spawn_application(
+                        &argv,
+                        &working_dir,
+                        terminal,
+                        activation_token.as_deref(),
+                    )
+                })
+                .await
+                .map_err(|source| Error::Io {
+                    path: entry_path,
+                    source: std::io::Error::other(source),
+                })??;
+                Ok(OpenOutcome::Opened)
+            }
+        }
+    }
+
     #[cfg(test)]
     fn document_path(path: &Path, mode: OpenMode) -> Result<PathBuf, Error> {
         Self::open_document(path, mode).map(|opened| opened.path)
@@ -349,18 +492,99 @@ impl Desktop {
                 command
             }
         };
-        let program = command.get_program().to_owned();
-        let launch_error = |source| Error::TerminalLaunch {
-            program: program.clone(),
-            directory: directory.clone(),
-            source,
+        Self::spawn_detached_probe(
+            &mut command,
+            &directory,
+            "gds-terminal-reap",
+            |program, dir, source| Error::TerminalLaunch {
+                program,
+                directory: dir,
+                source,
+            },
+            |program, dir, status, stderr, stdout| Error::TerminalExit {
+                program,
+                directory: dir,
+                status,
+                stderr,
+                stdout,
+            },
+        )
+    }
+
+    fn spawn_application(
+        &self,
+        argv: &[OsString],
+        directory: &Path,
+        terminal: bool,
+        activation_token: Option<&str>,
+    ) -> Result<(), Error> {
+        let Some((program, args)) = argv.split_first() else {
+            return Err(entry::Error::InvalidExec {
+                path: directory.to_owned(),
+                detail: "empty Exec command".to_owned(),
+            }
+            .into());
         };
+        let mut command = if terminal {
+            match env::var_os("GDS_TERMINAL") {
+                Some(term) if term.is_empty() => return Err(Error::EmptyTerminalCommand),
+                Some(term) => {
+                    let mut command = Command::new(term);
+                    command.arg("-e").arg(program).args(args);
+                    command
+                }
+                None => {
+                    let mut dir_arg = OsString::from("--dir=");
+                    dir_arg.push(directory.as_os_str());
+                    let mut command = Command::new("xdg-terminal-exec");
+                    command.arg(dir_arg).arg("--").arg(program).args(args);
+                    command
+                }
+            }
+        } else {
+            let mut command = Command::new(program);
+            command.args(args);
+            command
+        };
+        if let Some(token) = activation_token.filter(|token| !token.is_empty()) {
+            command
+                .env("XDG_ACTIVATION_TOKEN", token)
+                .env("DESKTOP_STARTUP_ID", token);
+        }
+        Self::spawn_detached_probe(
+            &mut command,
+            directory,
+            "gds-app-reap",
+            |program, dir, source| Error::ApplicationLaunch {
+                program,
+                directory: dir,
+                source,
+            },
+            |program, dir, status, stderr, stdout| Error::ApplicationExit {
+                program,
+                directory: dir,
+                status,
+                stderr,
+                stdout,
+            },
+        )
+    }
+
+    fn spawn_detached_probe(
+        command: &mut Command,
+        directory: &Path,
+        reaper_name: &str,
+        on_launch_err: impl Fn(OsString, PathBuf, std::io::Error) -> Error,
+        on_exit_err: impl Fn(OsString, PathBuf, std::process::ExitStatus, String, String) -> Error,
+    ) -> Result<(), Error> {
+        let program = command.get_program().to_owned();
+        let launch_error = |source| on_launch_err(program.clone(), directory.to_owned(), source);
         let mut stdout_capture = TempOutput::create("stdout").map_err(&launch_error)?;
         let mut stderr_capture = TempOutput::create("stderr").map_err(&launch_error)?;
         let stdout_stdio = stdout_capture.stdio().map_err(&launch_error)?;
         let stderr_stdio = stderr_capture.stdio().map_err(&launch_error)?;
         command
-            .current_dir(&directory)
+            .current_dir(directory)
             .stdin(Stdio::null())
             .stdout(stdout_stdio)
             .stderr(stderr_stdio);
@@ -377,13 +601,13 @@ impl Desktop {
                     if status.success() {
                         return Ok(());
                     }
-                    return Err(Error::TerminalExit {
+                    return Err(on_exit_err(
                         program,
-                        directory,
+                        directory.to_owned(),
                         status,
-                        stderr: stderr_capture.read_bounded(TERMINAL_OUTPUT_LIMIT),
-                        stdout: stdout_capture.read_bounded(TERMINAL_OUTPUT_LIMIT),
-                    });
+                        stderr_capture.read_bounded(TERMINAL_OUTPUT_LIMIT),
+                        stdout_capture.read_bounded(TERMINAL_OUTPUT_LIMIT),
+                    ));
                 }
                 None => {
                     let now = Instant::now();
@@ -397,22 +621,20 @@ impl Desktop {
         #[cfg(unix)]
         drop((stdout_capture, stderr_capture));
         if let Err(err) = std::thread::Builder::new()
-            .name("gds-terminal-reap".into())
+            .name(reaper_name.into())
             .spawn(move || {
                 let _ = child.wait();
                 #[cfg(not(unix))]
                 drop((stdout_capture, stderr_capture));
             })
         {
-            tracing::warn!(%err, "failed to spawn terminal reaper thread");
+            tracing::warn!(%err, "failed to spawn child reaper thread");
         }
         Ok(())
     }
 
     fn is_desktop_launcher(path: &Path) -> bool {
-        path.extension()
-            .and_then(|extension| extension.to_str())
-            .is_some_and(|extension| extension.eq_ignore_ascii_case("desktop"))
+        entry::is_desktop_file(path)
     }
 
     /// # Errors
@@ -423,6 +645,72 @@ impl Desktop {
             source,
         })
     }
+}
+
+fn resolve_working_directory(explicit: Option<&Path>, resolved_entry_path: &Path) -> PathBuf {
+    if let Some(dir) = explicit
+        && dir.is_dir()
+    {
+        return dir.to_path_buf();
+    }
+    if let Some(parent) = resolved_entry_path.parent()
+        && parent.is_dir()
+    {
+        return parent.to_path_buf();
+    }
+    directories::UserDirs::new()
+        .map(|dirs| dirs.home_dir().to_path_buf())
+        .or_else(|| env::current_dir().ok())
+        .unwrap_or_else(|| PathBuf::from("/"))
+}
+
+#[cfg(any(target_os = "linux", target_os = "freebsd"))]
+async fn activate_dbus_application(
+    bus_name: &str,
+    path: &Path,
+    context: &OpenContext,
+) -> Result<(), entry::Error> {
+    use std::collections::HashMap;
+    use zbus::{Connection, Proxy, zvariant::Value};
+
+    let connection = Connection::session()
+        .await
+        .map_err(|error| entry::Error::DbusActivation {
+            path: path.to_owned(),
+            bus_name: bus_name.to_owned(),
+            detail: error.to_string(),
+        })?;
+    let object_path = entry::dbus_object_path_for_bus_name(bus_name);
+    let proxy = Proxy::new(
+        &connection,
+        bus_name,
+        object_path.as_str(),
+        "org.freedesktop.Application",
+    )
+    .await
+    .map_err(|error| entry::Error::DbusActivation {
+        path: path.to_owned(),
+        bus_name: bus_name.to_owned(),
+        detail: error.to_string(),
+    })?;
+    let mut platform_data: HashMap<&str, Value<'_>> = HashMap::new();
+    if let Some(token) = context
+        .activation_token
+        .as_deref()
+        .filter(|token| !token.is_empty())
+    {
+        platform_data.insert("desktop-startup-id", Value::from(token));
+        platform_data.insert("activation-token", Value::from(token));
+    }
+    let (): () = proxy
+        .call("Activate", &(platform_data,))
+        .await
+        .map_err(|error| entry::Error::DbusActivation {
+            path: path.to_owned(),
+            bus_name: bus_name.to_owned(),
+            detail: error.to_string(),
+        })?;
+    Ok(())
 }
 
 #[cfg(test)]
