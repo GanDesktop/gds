@@ -534,9 +534,38 @@ async fn rejects_symlinked_leaf_directory_database_sidecars_and_lock() {
     assert!(nix::fcntl::FdFlag::from_bits_truncate(flags).contains(nix::fcntl::FdFlag::FD_CLOEXEC));
 }
 
+async fn wait_for_lock_task<T>(
+    scope: &gds::service::task_manager::Scope,
+    task: &tokio::task::JoinHandle<T>,
+) {
+    tokio::time::timeout(std::time::Duration::from_secs(5), async {
+        loop {
+            if scope
+                .snapshot()
+                .tasks
+                .iter()
+                .any(|entry| entry.name == "Lock database initialization")
+            {
+                return;
+            }
+            assert!(
+                !task.is_finished(),
+                "lock waiter exited before registering initialization lock task"
+            );
+            tokio::task::yield_now().await;
+        }
+    })
+    .await
+    .expect("waiter should register database initialization lock task promptly");
+}
+
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn lock_and_open_cancel_promptly_when_scope_is_cancelled() {
     use std::io::ErrorKind;
+    use std::sync::{
+        Arc,
+        atomic::{AtomicBool, Ordering},
+    };
     use std::time::{Duration, Instant};
 
     let root = tempfile::tempdir().expect("fixture");
@@ -551,11 +580,16 @@ async fn lock_and_open_cancel_promptly_when_scope_is_cancelled() {
         .expect("acquire holder lock");
 
     let lock_scope =
-        gds::service::task_manager::Scope::with_handle(tokio::runtime::Handle::current(), false);
+        gds::service::task_manager::Scope::with_handle(tokio::runtime::Handle::current(), true);
     let wait_scope = lock_scope.clone();
     let lock_path = db_path.clone();
-    let lock_task = tokio::spawn(async move { paths::lock(&wait_scope, &lock_path).await });
-    tokio::time::sleep(Duration::from_millis(50)).await;
+    let (lock_entered_tx, lock_entered_rx) = tokio::sync::oneshot::channel();
+    let lock_task = tokio::spawn(async move {
+        let _ = lock_entered_tx.send(());
+        paths::lock(&wait_scope, &lock_path).await
+    });
+    lock_entered_rx.await.expect("lock waiter started");
+    wait_for_lock_task(&lock_scope, &lock_task).await;
     let started = Instant::now();
     lock_scope.shutdown().await;
     let Err(lock_err) = lock_task.await.expect("join lock task") else {
@@ -568,12 +602,16 @@ async fn lock_and_open_cancel_promptly_when_scope_is_cancelled() {
     ));
 
     let open_scope =
-        gds::service::task_manager::Scope::with_handle(tokio::runtime::Handle::current(), false);
+        gds::service::task_manager::Scope::with_handle(tokio::runtime::Handle::current(), true);
     let open_wait_scope = open_scope.clone();
     let open_path = db_path.clone();
-    let open_task =
-        tokio::spawn(async move { options(INITIAL).open(&open_wait_scope, &open_path).await });
-    tokio::time::sleep(Duration::from_millis(50)).await;
+    let (open_entered_tx, open_entered_rx) = tokio::sync::oneshot::channel();
+    let open_task = tokio::spawn(async move {
+        let _ = open_entered_tx.send(());
+        options(INITIAL).open(&open_wait_scope, &open_path).await
+    });
+    open_entered_rx.await.expect("open waiter started");
+    wait_for_lock_task(&open_scope, &open_task).await;
     let started = Instant::now();
     open_scope.shutdown().await;
     let Err(open_err) = open_task.await.expect("join open task") else {
@@ -590,6 +628,38 @@ async fn lock_and_open_cancel_promptly_when_scope_is_cancelled() {
         name.push(".lock");
         std::path::PathBuf::from(name)
     };
+    let cancel_contender = std::fs::OpenOptions::new()
+        .read(true)
+        .write(true)
+        .open(&lock_file_path)
+        .expect("open cancellation contender");
+    let (contended_tx, contended_rx) = tokio::sync::oneshot::channel();
+    let cancelled = Arc::new(AtomicBool::new(false));
+    let cancel_check = Arc::clone(&cancelled);
+    let contended_tx = std::cell::Cell::new(Some(contended_tx));
+    let polls = std::cell::Cell::new(0_u32);
+    let acquire_task = tokio::task::spawn_blocking(move || {
+        paths::acquire_lock(cancel_contender, Duration::from_secs(5), move || {
+            let next_poll = polls.get() + 1;
+            polls.set(next_poll);
+            if next_poll == 2
+                && let Some(tx) = contended_tx.take()
+            {
+                let _ = tx.send(());
+            }
+            cancel_check.load(Ordering::Acquire)
+        })
+    });
+    contended_rx
+        .await
+        .expect("acquire_lock should enter lock-contention retry loop");
+    cancelled.store(true, Ordering::Release);
+    let interrupted_err = acquire_task
+        .await
+        .expect("join acquire_lock task")
+        .expect_err("cancelled acquire_lock must fail");
+    assert_eq!(interrupted_err.kind(), ErrorKind::Interrupted);
+
     let contender = std::fs::OpenOptions::new()
         .read(true)
         .write(true)

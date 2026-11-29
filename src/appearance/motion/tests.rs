@@ -1,3 +1,5 @@
+use std::cell::RefCell;
+use std::rc::Rc;
 use std::sync::Arc;
 use std::time::Duration;
 
@@ -162,9 +164,6 @@ fn reactive_motion_zeroes_durations_in_css_when_reduced() {
 
 #[test]
 fn use_transition_interpolates_retargets_snaps_when_reduced_and_idles_when_settled() {
-    use std::cell::RefCell;
-    use std::rc::Rc;
-
     let target_slot: Rc<RefCell<Option<RwSignal<f32, LocalStorage>>>> = Rc::new(RefCell::new(None));
     let value_slot: Rc<RefCell<Option<Signal<f32, LocalStorage>>>> = Rc::new(RefCell::new(None));
     let gds_slot: Rc<RefCell<Option<Gds>>> = Rc::new(RefCell::new(None));
@@ -275,4 +274,63 @@ fn use_transition_interpolates_retargets_snaps_when_reduced_and_idles_when_settl
             }
         })
         .expect("headless motion test ran");
+}
+
+#[test]
+fn first_frame_from_rest_advances_immediately_without_dead_stall() {
+    let target_slot: Rc<RefCell<Option<RwSignal<f32, LocalStorage>>>> = Rc::new(RefCell::new(None));
+    let value_slot: Rc<RefCell<Option<Signal<f32, LocalStorage>>>> = Rc::new(RefCell::new(None));
+
+    let target_driver = Rc::clone(&target_slot);
+    let value_driver = Rc::clone(&value_slot);
+
+    let driver = move |handler: Box<dyn AppHandler>| -> Result<(), PlatformError> {
+        let mut harness = Harness::new(handler);
+        harness.deliver_to_first(SurfaceEvent::Resized(Size::new(
+            DevicePx(400.0),
+            DevicePx(300.0),
+        )));
+        harness.settle(16);
+        harness.advance(Duration::from_millis(32));
+        harness.settle(8);
+
+        let target = target_driver.borrow().expect("target signal");
+        let animated = value_driver.borrow().expect("animated signal");
+        assert_eq!(animated.get_untracked(), 0.0);
+
+        // Trigger 160ms transition from rest and advance exactly ONE 16ms frame.
+        target.set(280.0);
+        flush();
+        harness.run_for(Duration::from_millis(16), Duration::from_millis(16));
+        let first_frame = animated.get_untracked();
+        assert!(
+            first_frame > 20.0 && first_frame < 120.0,
+            "first rendered frame after input must already advance smoothly (no 0.0 stall), got {first_frame}"
+        );
+
+        harness.run_for(Duration::from_millis(200), Duration::from_millis(16));
+        assert_eq!(animated.get_untracked(), 280.0);
+
+        harness.shut_down();
+        Ok(())
+    };
+
+    zgui::app()
+        .with_fonts(Fonts::shipped_only())
+        .with_renderer(Box::new(noop_renderer))
+        .with_size(400.0, 300.0)
+        .run_on(driver, move || {
+            let _gds = Gds::install(Scope::default());
+            let target = RwSignal::new_local(0.0_f32);
+            let animated = use_transition(target.into(), WORKSPACE_DURATION_MS);
+            *target_slot.borrow_mut() = Some(target);
+            *value_slot.borrow_mut() = Some(animated);
+            view! {
+                box(
+                    style:width = move || Some(format!("{:.2}px", animated.get())),
+                    style:height = "38px"
+                ) {}
+            }
+        })
+        .expect("first-frame motion test ran");
 }
