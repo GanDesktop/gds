@@ -10,7 +10,7 @@ Run from the GDS worktree with Nix available.
 examples/mail-reader/transport/local-demo.sh
 ```
 
-The launcher starts a private loopback GreenMail server, delivers five samples over SMTP and opens the inbox. Select **Compose**, send a message to **reader@localhost**, then select **Get mail**. The newsletter opens with its own styles. Click the preview or choose **Interactive original** to open a live Servo document with scrolling, resizing, selectable text and link activation. Selecting a link returns to the native window to inspect, copy or open its destination. **Simplified** gives a theme-aware native reading view. The **Text** view exposes the plain-text alternative or extracted text.
+The launcher starts a private loopback GreenMail server, delivers five samples over SMTP and opens the inbox. Select **Compose**, send a message to **reader@localhost**, then select **Get mail**. The newsletter opens with its own styles. Click a web link in the message to open it in the desktop’s default browser. A mail address opens the GDS composer. Click **Message links** to inspect or copy a destination. Choose **Interactive original** for a separate Servo window with the full scrollable, selectable document. Its links use the same desktop and composer actions. **Simplified** gives a theme-aware native reading view. The **Text** view exposes the plain-text alternative or extracted text.
 
 The local mailbox is temporary and closes with the application. On first use Nix obtains the pinned Servo distribution, the fixture obtains the verified GreenMail JAR, and Cargo builds the client. For a real password-enabled account, supply the IMAP and SMTP environment variables and launch `examples/mail-reader/run.sh`. Use the same launcher with one or more EML paths to read files. [Account configuration, limits and protocol tests](transport/README.md)
 
@@ -18,8 +18,8 @@ The local mailbox is temporary and closes with the application. On first use Nix
 
 1. The Rust host calls the IMAP/SMTP worker off the UI thread. IMAP reads the newest 20 messages with `BODY.PEEK[]`. SMTP submits a single-recipient `multipart/alternative` message. The native composer generates both bodies from its text input. The CLI also accepts an authored HTML alternative.
 2. The MIME decoder chooses the body in `multipart/alternative` and resolves the root of `multipart/related`. The document builder preserves HTML tables, author selectors, CSS declarations and media queries, and embeds validated message-local raster images referenced by CID.
-3. Servo runs in a dedicated process with a private temporary document and profile. The inbox shows a Servo-rendered preview of the first 620 CSS pixels, laid out for the available reading width. The interactive reader uses Servo's full document window. Preview generation has a 25-second deadline. The current integration uses Servo's release shell as the renderer host.
-4. Script, forms, embedded browsing contexts, automatic navigation, external CSS and downloadable fonts are disabled in the document. External image elements require an explicit action for each message. Author CSS cannot fetch external resources. A link activation in the live document can select only a known target for the native confirmation bar.
+3. Servo runs in a dedicated process with a private temporary document and profile. The inbox shows a Servo-rendered preview of up to 2,048 CSS pixels of the message, laid out for the available reading width. Servo reports the clickable regions from the same layout, including wrapped text and linked images. The interactive reader uses Servo's full document window. Preview generation has a 25-second deadline. The current integration uses Servo's release shell as the renderer host.
+4. Script, forms, embedded browsing contexts, automatic navigation, external CSS and downloadable fonts are disabled in the document. External image elements require an explicit action for each message. Author CSS cannot fetch external resources. The host resolves clicks against the allowed destinations from the message. The preview measures links from outside a script-disabled iframe.
 
 The application currently supports one password-authenticated account, explicit refresh and in-memory compose state. OAuth, background IMAP IDLE, persistent folders/drafts, general attachment management, signatures and encryption remain outside the verified workflow.
 
@@ -36,7 +36,7 @@ examples/mail-reader/transport/local-demo.sh --check -- examples/mail-reader/run
 nix develop --impure --expr 'import ./shell.nix' -c cargo test --locked --example mail-reader --features mail-reader-demo
 ```
 
-Export the same offline document used by the preview, or drive a configured account through the same transport as the GUI.
+Export an inert HTML copy of the message, or drive a configured account through the same transport as the GUI.
 
 ```sh
 examples/mail-reader/run.sh --export-html examples/mail-reader/parity/receipt.eml > receipt.html

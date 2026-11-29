@@ -45,3 +45,5 @@ mail-links = Message links
 mail-no-links = No external links in this message
 mail-folder = Inbox
 mail-from = From
+mail-invalid-mailto = Invalid email link
+mail-existing-draft = An existing draft is open. The email link was not applied.

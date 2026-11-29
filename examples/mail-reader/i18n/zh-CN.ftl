@@ -45,3 +45,5 @@ mail-links = 正文链接
 mail-no-links = 此信没有外部链接
 mail-folder = 收件箱
 mail-from = 发件人
+mail-invalid-mailto = 邮件地址链接无效
+mail-existing-draft = 已打开已有草稿，保留了原收件人和内容。

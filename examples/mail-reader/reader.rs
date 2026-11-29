@@ -1,4 +1,4 @@
-use std::{collections::HashMap, sync::Arc};
+use std::{collections::HashMap, rc::Rc, sync::Arc};
 
 use gds::{
     app::Gds,
@@ -11,6 +11,7 @@ use zgui_ui::TextareaProps;
 
 use crate::{
     html::{Align, Cell, Document, Group, Node},
+    mailbox::Mailbox,
     message::Message,
 };
 
@@ -51,7 +52,7 @@ impl Group {
 
 struct Renderer<'a> {
     images: &'a HashMap<String, ImageBytes>,
-    target: LinkTarget,
+    mail: Mailbox,
 }
 
 impl Renderer<'_> {
@@ -78,7 +79,7 @@ impl Renderer<'_> {
             Node::Link(url, nodes) => {
                 let href = url.to_string();
                 let keyboard_href = href.clone();
-                let target = self.target;
+                let mail = self.mail;
                 let children = if nodes.is_empty() {
                     let label = href.clone();
                     vec![AnyView::new(view! { text(class = "mail-run") {{label}} })]
@@ -88,11 +89,11 @@ impl Renderer<'_> {
                 AnyView::new(view! {
                     box(class = "mail-inline mail-link", tabindex = Focus::Sequential,
                         a11y:role = zgui::vocab::Role::Link, a11y:label = url.to_string(),
-                        on:click = move |_| target.set(Some(href.clone())),
+                        on:click = move |_| mail.open_link(&href),
                         on:key_down = move |event: &mut EventCx<'_, events::KeyDown>| {
                             if event.key == Key::Named(NamedKey::Enter) && event.modifiers.is_empty() {
                                 event.prevent_default();
-                                target.set(Some(keyboard_href.clone()));
+                                mail.open_link(&keyboard_href);
                             }
                         }) {{children}}
                 })
@@ -145,11 +146,11 @@ impl Renderer<'_> {
     }
 }
 
-pub(super) fn simplified(message: &Message, target: LinkTarget) -> AnyView {
+pub(super) fn simplified(message: &Message, mail: Mailbox) -> AnyView {
     if let Some(Document(nodes)) = &message.html {
         let children = Renderer {
             images: &message.images,
-            target,
+            mail,
         }
         .children(nodes);
         AnyView::new(view! { column(class = "mail-body") {{children}} })
@@ -174,17 +175,17 @@ pub(super) fn plain(message: &Message) -> AnyView {
     })
 }
 
-pub(super) fn link_bar(target: LinkTarget, status: RwSignal<String>, url: String) -> impl IntoView {
+pub(super) fn link_bar(mail: Mailbox, target: LinkTarget, url: String) -> impl IntoView {
     let opening = url.clone();
     let copying = url.clone();
     view! {
         row(class = "mail-target") {
             text(class = "mail-url") {{url}}
-            Button(size = ButtonSize::Sm, on:click = move |_| Gds::current().ui().open_url(opening.clone())) {
+            Button(size = ButtonSize::Sm, on:click = move |_| {target.set(None); mail.open_link(&opening)}) {
                 {text("mail-open")}
             }
             Button(size = ButtonSize::Sm, variant = ButtonVariant::Ghost,
-                on:click = move |_| copy(copying.clone(), status)) {{text("mail-copy-link")}}
+                on:click = move |_| copy(copying.clone(), mail.status)) {{text("mail-copy-link")}}
             Button(size = ButtonSize::Sm, variant = ButtonVariant::Ghost,
                 on:click = move |_| target.set(None)) {{text("mail-close")}}
         }
@@ -192,7 +193,12 @@ pub(super) fn link_bar(target: LinkTarget, status: RwSignal<String>, url: String
 }
 
 #[component]
-pub(super) fn ServoPreview(raw: Arc<[u8]>, remote: bool, width: u32) -> impl IntoView {
+pub(super) fn ServoPreview(
+    raw: Arc<[u8]>,
+    remote: bool,
+    width: u32,
+    mail: Mailbox,
+) -> impl IntoView {
     let container = NodeRef::new();
     let measured = container.observe_border_size();
     let sizes = Signal::derive_local(move || {
@@ -208,15 +214,15 @@ pub(super) fn ServoPreview(raw: Arc<[u8]>, remote: bool, width: u32) -> impl Int
     view! {
         box(node_ref = container, class = "mail-browser", style:max-width = max_width) {
             for measured_width in move || sizes.get(), key = |value: &u32| *value {
-                ServoFrame(raw = Arc::clone(&raw), remote = remote, width = measured_width)
+                ServoFrame(raw = Arc::clone(&raw), remote = remote, width = measured_width, mail = mail)
             }
         }
     }
 }
 
 #[component]
-fn ServoFrame(raw: Arc<[u8]>, remote: bool, width: u32) -> impl IntoView {
-    let rendered = RwSignal::new_local(None::<Result<ImageBytes, String>>);
+fn ServoFrame(raw: Arc<[u8]>, remote: bool, width: u32, mail: Mailbox) -> impl IntoView {
+    let rendered = RwSignal::new_local(None::<Result<Rc<FrameImage>, String>>);
     drop(Gds::current().tasks().spawn_ui(
         "Render mail with Servo",
         async move {
@@ -224,23 +230,69 @@ fn ServoFrame(raw: Arc<[u8]>, remote: bool, width: u32) -> impl IntoView {
             crate::engine::preview(&raw, remote, width).await
         },
         move |result| {
-            let result = result
-                .map_err(|e| e.to_string())
-                .and_then(|data| data.map(ImageBytes::new).map_err(|e| format!("{e:#}")));
+            let result = result.map_err(|e| e.to_string()).and_then(|data| {
+                data.map(|p| {
+                    Rc::new(FrameImage {
+                        image: ImageBytes::new(p.png),
+                        regions: p.regions,
+                        targets: p.targets,
+                        height: p.height,
+                    })
+                })
+                .map_err(|e| format!("{e:#}"))
+            });
             rendered.try_set(Some(result));
         },
     ));
-    let height = format!("{}px", crate::engine::PREVIEW_HEIGHT);
     view! {
-        box(class = "mail-browser-frame", style:min-height = height) {
+        box(class = "mail-browser-frame", style:min-height = "620px") {
             {move || match rendered.get() {
-                Some(Ok(bytes)) => {
-                    let src = bytes.url();
-                    AnyView::new(view! { image(class = "mail-original-image", src = Some(src), a11y:label = text("mail-original")) })
-                }
+                Some(Ok(frame)) => frame.view(mail, width),
                 Some(Err(error)) => AnyView::new(view! { text(class = "mail-error") {{error}} }),
                 None => AnyView::new(view! { text(class = "mail-status") {{text("mail-rendering")}} }),
             }}
         }
+    }
+}
+
+struct FrameImage {
+    image: ImageBytes,
+    targets: Vec<String>,
+    regions: Vec<crate::engine::Region>,
+    height: u32,
+}
+
+impl FrameImage {
+    fn view(&self, mail: Mailbox, width: u32) -> AnyView {
+        let src = self.image.url();
+        let percent = |value, total| format!("{}%", 100.0 * f64::from(value) / f64::from(total));
+        let mut previous = None;
+        let links: Vec<_> = self.regions.iter().filter_map(|r| {
+            let href = self.targets.get(r.target)?.clone();
+            let keyboard = href.clone();
+            let label = href.clone();
+            let focus = if previous == Some(r.anchor) { Focus::Programmatic } else { Focus::Sequential };
+            previous = Some(r.anchor);
+            let (left, top) = (percent(r.x, width), percent(r.y, self.height));
+            let (w, h) = (percent(r.width, width), percent(r.height, self.height));
+            Some(AnyView::new(view! {
+                box(class = "mail-original-link", style:left = left, style:top = top,
+                    style:width = w, style:height = h, tabindex = focus,
+                    a11y:role = zgui::vocab::Role::Link, a11y:label = label,
+                    on:click = move |_| mail.open_link(&href),
+                    on:key_down = move |event: &mut EventCx<'_, events::KeyDown>| {
+                        if event.key == Key::Named(NamedKey::Enter) && event.modifiers.is_empty() {
+                            event.prevent_default();
+                            mail.open_link(&keyboard);
+                        }
+                    })
+            }))
+        }).collect();
+        AnyView::new(view! {
+            box(class = "mail-original-page") {
+                image(class = "mail-original-image", src = Some(src), a11y:label = text("mail-original")) {}
+                {links}
+            }
+        })
     }
 }

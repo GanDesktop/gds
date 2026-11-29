@@ -9,6 +9,7 @@ use gds::{
     },
 };
 use std::{rc::Rc, sync::Arc};
+use url::Url;
 use zgui::prelude::*;
 
 use crate::{
@@ -160,6 +161,15 @@ impl Mailbox {
         }
     }
 
+    pub fn open_link(self, href: &str) {
+        let Ok(url) = Url::parse(href) else { return };
+        match url.scheme() {
+            "https" | "http" => Gds::current().ui().open_url(url),
+            "mailto" => self.draft.mailto(&url, self.status),
+            _ => {}
+        }
+    }
+
     fn open_original(self, raw: Arc<[u8]>, width: u32) {
         let remote = self.remote.get_untracked();
         Gds::current().with(|| {
@@ -172,7 +182,7 @@ impl Mailbox {
                         .and_then(|r| r.map_err(|e| format!("{e:#}")))
                     {
                         Ok(Some(url)) => {
-                            self.target.try_set(Some(url));
+                            self.open_link(&url);
                         }
                         Ok(None) => {}
                         Err(error) => {
@@ -242,15 +252,10 @@ impl Mailbox {
         let reply_subject = message.subject.clone();
         let width = if key.narrow { 360 } else { 720 };
         let body = match key.mode {
-            Mode::Original => {
-                let launch = Arc::clone(&raw);
-                AnyView::new(view! {
-                    box(class = "mail-preview-hit", on:click = move |_| self.open_original(Arc::clone(&launch), width)) {
-                        ServoPreview(raw = Arc::clone(&raw), remote = key.remote, width = width)
-                    }
-                })
-            }
-            Mode::Simple => reader::simplified(message, self.target),
+            Mode::Original => AnyView::new(view! {
+                ServoPreview(raw = Arc::clone(&raw), remote = key.remote, width = width, mail = self)
+            }),
+            Mode::Simple => reader::simplified(message, self),
             Mode::Text => reader::plain(message),
         };
         let modes = self.modes();
@@ -336,7 +341,7 @@ pub fn workspace(messages: Rc<Vec<Message>>, start_inbox: bool) -> AnyView {
                         }
                         text(class = "mail-status") {{move || mail.status.get()}}
                     }
-                    {move || mail.target.get().map(|url| AnyView::new(reader::link_bar(mail.target, mail.status, url)))}
+                    {move || mail.target.get().map(|url| AnyView::new(reader::link_bar(mail, mail.target, url)))}
                     row(class = "mail-workspace") {
                         column(class = "mail-nav", a11y:label = text("mail-inbox")) {
                             text(class = "mail-folder") {{text(if start_inbox { "mail-folder" } else { "mail-inbox" })}}

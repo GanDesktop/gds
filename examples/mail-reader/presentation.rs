@@ -23,7 +23,18 @@ pub fn document(bytes: &[u8], remote_images: bool) -> Result<String> {
     prepare(bytes, remote_images, None).map(|(html, _)| html)
 }
 
-/// Prepare a view with links routed to the host's loopback confirmation endpoint.
+/// Wrap the sanitized message in the trusted layout probe. Only the outer page
+/// can run script. The frame contains opaque link indices, never destinations.
+pub(super) fn preview_document(bytes: &[u8], remote: bool) -> Result<(String, Vec<String>)> {
+    let base = Url::parse("about:blank#")?;
+    let (message, targets) = prepare(bytes, remote, Some(&base))?;
+    let mut page = String::from(include_str!("presentation/preview.html").trim_end());
+    markup::escape(&mut page, &message);
+    page.push_str(r#""></iframe>"#);
+    Ok((page, targets))
+}
+
+/// Prepare a view with links routed to the host's loopback activation endpoint.
 /// The host supplies its own unguessable path, e.g. `http://127.0.0.1:PORT/TOKEN/`.
 /// The ordered destinations correspond to the zero-based index in each generated URL.
 ///

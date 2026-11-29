@@ -53,3 +53,33 @@ fn grid_skips_cells_occupied_by_previous_rowspans() {
     let last = cells(&d.0).unwrap().last().unwrap();
     assert_eq!((last.x, last.y, last.width), (1, 1, 2));
 }
+
+#[tokio::test]
+#[ignore = "requires packaged Servo (set GDS_MAIL_SERVO)"]
+async fn preview_clicks_only_visible_links_in_the_rendered_message() {
+    let raw = br##"Content-Type: text/html; charset=utf-8
+
+<body style="margin:0"><div style="width:100px;height:40px;position:relative">
+<a href="https://example.org/report" style="display:block;width:80px;height:40px;background:#f00">Link</a>
+<span style="position:absolute;top:0;left:30px;width:20px;height:40px;background:black"> </span></div>
+<div style="height:700px">Plain text</div>
+<a href="mailto:reader@example.org" style="display:block;width:40px;height:40px;background:#0f0">Mail</a>
+<a hidden href="https://example.org/hidden">Hidden</a></body>"##;
+    let frame = super::engine::preview(raw, false, 360).await.unwrap();
+    let at = |x, y| {
+        frame
+            .regions
+            .iter()
+            .find(|r| r.x <= x && x < r.x + r.width && r.y <= y && y < r.y + r.height)
+            .map(|r| frame.targets[r.target].as_str())
+    };
+    assert_eq!(at(10, 20), Some("https://example.org/report"));
+    assert_eq!(at(40, 20), None); // Covered by an unrelated element.
+    assert_eq!(at(100, 100), None); // Plain text and whitespace.
+    assert_eq!(at(20, 760), Some("mailto:reader@example.org"));
+    let png = image::load_from_memory(&frame.png).unwrap().to_rgb8();
+    assert_eq!(png.dimensions(), (360, frame.height));
+    assert_eq!(png.get_pixel(10, 35).0, [255, 0, 0]);
+    assert_eq!(png.get_pixel(40, 35).0, [0, 0, 0]);
+    assert_eq!(png.get_pixel(20, 775).0, [0, 255, 0]);
+}

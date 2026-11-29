@@ -13,6 +13,48 @@ use crate::{
     transport::{self, Outgoing},
 };
 
+#[derive(Default, Debug, PartialEq)]
+struct Mailto {
+    to: String,
+    subject: String,
+    body: String,
+}
+
+impl Mailto {
+    fn parse(url: &url::Url) -> Option<Self> {
+        fn decode(value: &str) -> Option<String> {
+            percent_encoding::percent_decode_str(value)
+                .decode_utf8()
+                .ok()
+                .map(|s| s.into_owned())
+        }
+        let mut fields = Self {
+            to: decode(url.path())?,
+            ..Self::default()
+        };
+        for pair in url.query().unwrap_or_default().split('&') {
+            let Some((key, value)) = pair.split_once('=') else {
+                continue;
+            };
+            match decode(key)?.to_ascii_lowercase().as_str() {
+                "to" if fields.to.is_empty() => fields.to = decode(value)?,
+                "subject" => fields.subject = decode(value)?,
+                "body" => fields.body = decode(value)?,
+                _ => {}
+            }
+        }
+        if fields
+            .to
+            .chars()
+            .chain(fields.subject.chars())
+            .any(char::is_control)
+        {
+            return None;
+        }
+        Some(fields)
+    }
+}
+
 #[derive(Clone, Copy)]
 pub(super) struct Draft {
     pub visible: RwSignal<bool>,
@@ -31,6 +73,26 @@ impl Draft {
             subject: RwSignal::new_local(String::new()),
             body: RwSignal::new_local(String::new()),
         }
+    }
+
+    pub fn mailto(self, url: &url::Url, status: RwSignal<String>) {
+        let Some(fields) = Mailto::parse(url) else {
+            status.set(text("mail-invalid-mailto"));
+            return;
+        };
+        if self.sending.get_untracked()
+            || !self.to.get_untracked().is_empty()
+            || !self.subject.get_untracked().is_empty()
+            || !self.body.get_untracked().is_empty()
+        {
+            status.set(text("mail-existing-draft"));
+        } else {
+            self.to.set(fields.to);
+            self.subject.set(fields.subject);
+            self.body.set(fields.body);
+            status.set(String::new());
+        }
+        self.visible.set(true);
     }
 
     pub fn reply(self, from: &str, subject: &str) {
@@ -119,5 +181,27 @@ impl Draft {
                 }
             }
         })
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::Mailto;
+    use url::Url;
+
+    #[test]
+    fn mailto_prefills_literal_plus_utf8_and_multiline_body() {
+        let link = Url::parse("mailto:reader+demo@example.org?subject=%E9%82%AE%E4%BB%B6+A&body=first%0D%0Asecond&bcc=ignored@example.org").unwrap();
+        assert_eq!(
+            Mailto::parse(&link),
+            Some(Mailto {
+                to: "reader+demo@example.org".into(),
+                subject: "邮件+A".into(),
+                body: "first\r\nsecond".into(),
+            })
+        );
+        assert!(
+            Mailto::parse(&Url::parse("mailto:x@example.org?subject=A%0AB").unwrap()).is_none()
+        );
     }
 }

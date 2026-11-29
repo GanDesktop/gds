@@ -1,6 +1,6 @@
 //! A private Servo document shared by the inline preview and the interactive reader.
 use std::{
-    ffi::OsString, fs, os::unix::fs::PermissionsExt, path::PathBuf, process::Stdio, time::Duration,
+    ffi::OsString, fs, io::Cursor, os::unix::fs::PermissionsExt, process::Stdio, time::Duration,
 };
 
 use anyhow::{Context, Result, anyhow, ensure};
@@ -8,7 +8,30 @@ use tempfile::{Builder, TempDir};
 use tokio::process::Command;
 use url::Url;
 
-pub const PREVIEW_HEIGHT: u32 = 620;
+const MAX_PREVIEW_HEIGHT: u32 = 2048;
+
+#[derive(Clone, serde::Deserialize)]
+pub(super) struct Region {
+    pub anchor: usize,
+    pub target: usize,
+    pub x: u32,
+    pub y: u32,
+    pub width: u32,
+    pub height: u32,
+}
+
+#[derive(serde::Deserialize)]
+struct Layout {
+    height: u32,
+    regions: Vec<Region>,
+}
+
+pub(super) struct Preview {
+    pub png: Vec<u8>,
+    pub targets: Vec<String>,
+    pub regions: Vec<Region>,
+    pub height: u32,
+}
 
 struct Page {
     directory: TempDir,
@@ -53,23 +76,52 @@ impl Page {
     }
 }
 
-pub async fn preview(message: &[u8], remote_images: bool, width: u32) -> Result<Vec<u8>> {
-    let page = Page::new(&crate::presentation::document(message, remote_images)?)?;
-    let output: PathBuf = page.directory.path().join("preview.png");
-    let mut cmd = page.command(width, PREVIEW_HEIGHT);
+pub(super) async fn preview(message: &[u8], remote_images: bool, width: u32) -> Result<Preview> {
+    let (document, targets) = crate::presentation::preview_document(message, remote_images)?;
+    let page = Page::new(&document)?;
+    let output = page.directory.path().join("preview.png");
+    let mut cmd = page.command(width, MAX_PREVIEW_HEIGHT);
     cmd.arg("--headless")
         .arg("--exit")
-        .arg(format!("--screen-size={width}x{PREVIEW_HEIGHT}"))
+        .arg(format!("--screen-size={width}x{MAX_PREVIEW_HEIGHT}"))
         .arg("--output")
         .arg(&output)
-        .arg(page.url.as_str());
-    // No WebDriver port or application listener is needed for preview generation.
-    let status = tokio::time::timeout(Duration::from_secs(25), cmd.status())
+        .arg(page.url.as_str())
+        .stdout(Stdio::piped());
+    let result = tokio::time::timeout(Duration::from_secs(25), cmd.output())
         .await
         .context("Servo preview timed out")?
         .context("Cannot start Servo. Use examples/mail-reader/run.sh or set GDS_MAIL_SERVO")?;
-    ensure!(status.success(), "Servo preview exited with {status}");
-    fs::read(output).context("Servo did not produce a preview")
+    ensure!(
+        result.status.success(),
+        "Servo preview exited with {}",
+        result.status
+    );
+    let log = std::str::from_utf8(&result.stdout)?;
+    let metadata = log
+        .lines()
+        .find_map(|line| line.strip_prefix("GDS_MAIL_LAYOUT "))
+        .context("Servo did not report the message layout")?;
+    let layout: Layout = serde_json::from_str(metadata)?;
+    ensure!(
+        (1..=MAX_PREVIEW_HEIGHT).contains(&layout.height),
+        "Invalid preview height"
+    );
+    let bitmap = image::open(output).context("Servo did not produce a preview")?;
+    ensure!(
+        bitmap.width() == width && bitmap.height() >= layout.height,
+        "Unexpected preview dimensions"
+    );
+    let mut png = Cursor::new(Vec::new());
+    bitmap
+        .crop_imm(0, 0, width, layout.height)
+        .write_to(&mut png, image::ImageFormat::Png)?;
+    Ok(Preview {
+        png: png.into_inner(),
+        regions: layout.regions,
+        targets,
+        height: layout.height,
+    })
 }
 
 pub async fn open(message: &[u8], remote_images: bool, width: u32) -> Result<Option<String>> {
@@ -98,7 +150,7 @@ pub async fn open(message: &[u8], remote_images: bool, width: u32) -> Result<Opt
     }
 }
 
-// A document click can only select a known target for GDS's native confirmation bar.
+// A document click can only select a known target for the native mail client.
 async fn selected_link(
     listener: tokio::net::TcpListener,
     prefix: &str,

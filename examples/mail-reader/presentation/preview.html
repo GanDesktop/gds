@@ -1,0 +1,65 @@
+<!doctype html><meta charset="utf-8">
+<style>html,body{margin:0;overflow:hidden;background:white}iframe{display:block;border:0;width:100%;height:620px}</style>
+<script>
+// This script belongs to the viewer. The message is a script-disabled srcdoc.
+function measure(frame) {
+    const doc = frame.contentDocument;
+    const height = Math.min(innerHeight, doc.documentElement.scrollHeight);
+    frame.style.height = height + "px";
+    const width = frame.clientWidth;
+    const anchors = Array.from(doc.querySelectorAll("a[href]"));
+    const indices = new Map(anchors.map((anchor, i) => [anchor, i]));
+
+    // Bound hit testing to link fragments (including linked images). Ask Servo
+    // who receives each pixel so clipping, overlapping elements and line breaks
+    // have the same behavior as the document that produced the bitmap.
+    const candidates = new Uint8Array(width * height);
+    for (const anchor of anchors) {
+        for (const element of [anchor, ...anchor.querySelectorAll("*")]) {
+            for (const rect of element.getClientRects()) {
+                const left = Math.max(0, Math.floor(rect.left));
+                const right = Math.min(width, Math.ceil(rect.right));
+                if (right <= left) continue;
+                for (let y = Math.max(0, Math.floor(rect.top)); y < Math.min(height, rect.bottom); y++) {
+                    candidates.fill(1, y * width + left, y * width + right);
+                }
+            }
+        }
+    }
+
+    // Coalesce identical horizontal runs on successive rows. Common text and
+    // image links need only one native hit area per visible line.
+    const regions = [];
+    let previous = new Map();
+    for (let y = 0; y < height; y++) {
+        const current = new Map();
+        let start = 0;
+        let last;
+        for (let x = 0; x <= width; x++) {
+            let id;
+            if (x < width && candidates[y * width + x]) {
+                const hit = doc.elementFromPoint(x + 0.5, y + 0.5);
+                id = indices.get(hit && hit.closest("a[href]"));
+            }
+            if (last === id) continue;
+            if (last !== undefined) {
+                const key = last + "/" + start + "/" + x;
+                let region = previous.get(key);
+                if (region) region.height++;
+                else {
+                    region = {anchor: last, target: Number(anchors[last].hash.slice(1)),
+                              x: start, y, width: x - start, height: 1};
+                    regions.push(region);
+                }
+                current.set(key, region);
+            }
+            start = x;
+            last = id;
+        }
+        previous = current;
+    }
+    regions.sort((a, b) => a.anchor - b.anchor);
+    console.log("GDS_MAIL_LAYOUT " + JSON.stringify({height, regions}));
+}
+</script>
+<iframe sandbox="allow-same-origin" onload="measure(this)" srcdoc="

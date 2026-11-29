@@ -32,7 +32,9 @@
 .mail-editor { width: 100%; height: 310px; }
 .mail-actions { gap: 4px; flex-wrap: wrap; padding: 4px 0; align-items: center; }
 .mail-actions .mail-current { background-color: var(--gds-selection); }
-.mail-preview-hit { width: 100%; min-width: 0; cursor: pointer; }
+.mail-original-page { position: relative; width: 100%; }
+.mail-original-link { position: absolute; cursor: pointer; }
+.mail-original-link:focus-visible { outline: 2px solid var(--gds-primary); }
 .mail-browser { max-width: 100%; margin-top: 8px; }
 .mail-original-image { width: 100%; height: auto; display: block; }
 .mail-error,.mail-empty { padding: 16px; overflow-wrap: anywhere; }
