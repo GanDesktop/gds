@@ -212,3 +212,9 @@ mail-find-next = 下一处匹配
 mail-find-none = 没有匹配
 mail-find-wait = 等待阅读引擎
 mail-find-legacy = 请切换到简版查找
+
+mail-on-device = 在此设备上
+mail-visible-count = { $count } 封
+mail-split-reader = 并排阅读
+mail-column-date = 日期
+mail-clear-page-filter = 清除筛选

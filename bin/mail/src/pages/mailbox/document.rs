@@ -11,7 +11,7 @@ use std::{rc::Rc, sync::Arc};
 use gds::{
     i18n::text_untracked as text,
     ui::{
-        IconButtonProps, IconName,
+        IconButtonProps, IconName, IconProps,
         button::{ButtonProps, ButtonSize, ButtonVariant},
         menu::{AnchoredMenuProps, MenuEntry, MenuModel, render_entries},
         page::PageTitleProps,
@@ -184,7 +184,22 @@ impl Mailbox {
                 false,
                 UnsyncCallback::new(move |()| {
                     self.mode.set(Mode::Original);
-                    self.remote.set(!key.remote);
+                    self.choose_images(key);
+                }),
+            );
+            menu.item(
+                text("mail-image-privacy"),
+                Some(IconName::Image),
+                None,
+                false,
+                false,
+                UnsyncCallback::new(move |_| {
+                    open.set(false);
+                    self.messages.with_untracked(|list| {
+                        if let Some(m) = list.get(self.selected.get_untracked()) {
+                            self.privacy.show_message(m)
+                        }
+                    });
                 }),
             );
             menu.checkbox(
@@ -244,10 +259,17 @@ impl Mailbox {
                 text(class = "mail-empty", class:mail-hidden = move || self.draft.visible.get()) {{text("mail-empty")}}
             });
         };
+        self.privacy.verify(self, message);
+        let identity_source = Rc::clone(&messages);
         let raw = Arc::clone(&message.raw);
         let links_source = Arc::clone(&raw);
         let title = subject(message);
-        let sender = message.sender_label.clone();
+        let sender = if message.sender_label.is_empty() {
+            text("mail-unknown-sender")
+        } else {
+            message.sender_label.clone()
+        };
+        let recipients = (!message.to.is_empty()).then(|| message.to.clone());
         let address = message.sender_address.clone();
         let reply_address = (!message.reply_to.is_empty() && message.from != message.reply_to)
             .then(|| {
@@ -356,36 +378,46 @@ impl Mailbox {
             }, class:mail-hidden = move || self.draft.visible.get()) {
                 column(class = "mail-document",
                     class:mail-original-page = move || self.mode.get() == Mode::Original || find.open.get()) {
+                    row(class = "mail-document-tools") {
+                        Button(class = "mail-reply", icon = IconName::Undo2, size = ButtonSize::Sm,
+                            variant = ButtonVariant::Ghost, on:click = move |_| self.respond_current(key, Response::Reply)) {{text("mail-reply")}}
+                        Button(icon = IconName::Redo2, size = ButtonSize::Sm, variant = ButtonVariant::Ghost,
+                            on:click = move |_| self.respond_current(key, Response::Forward)) {{text("mail-forward")}}
+                        box(class = "mail-reader-spacer") {}
+                        IconButton(icon = IconName::ChevronUp, size = ButtonSize::IconSm, label = text("mail-previous"),
+                            disabled = Signal::derive_local(move || previous.get().is_none()),
+                            on:click = move |_| { if let Some(i) = previous.get_untracked() { self.open_message(i); } })
+                        IconButton(icon = IconName::ChevronDown, size = ButtonSize::IconSm, label = text("mail-next"),
+                            disabled = Signal::derive_local(move || next.get().is_none()),
+                            on:click = move |_| { if let Some(i) = next.get_untracked() { self.open_message(i); } }) {}
+                        {(!only_files).then(|| AnyView::new(view! {
+                            IconButton(node_ref=find.launcher,icon=IconName::Search,size=ButtonSize::IconSm,label=text("mail-find-in-document"),on:click=move |_|find.show())
+                        }))}
+                        {self.message_actions(key, copy, source_handle)}
+                    }
                     column(class = "mail-document-header") {
                         PageTitle(class = "mail-subject") {{title}}
-                        row(class = "mail-document-meta") {
-                            column(class = "mail-author") {
+                        column(class = "mail-envelope") {
+                            row(class = "mail-envelope-row") {
+                                text(class = "mail-envelope-label") {{text("mail-from")}}
                                 row(class = "mail-author-line") {
                                     text(class = "mail-sender") {{sender}}
                                     {address.map(|value| view! { text(class = "mail-address") {{value}} })}
                                 }
-                                {reply_address.map(|value| view! { text(class = "mail-address") {{value}} })}
-                                {sent_at.map(|value| view! {
-                                    box(class = "mail-date") {{Timestamp::new(Some(value)).format(Format::Absolute)}}
-                                })}
                             }
+                            {recipients.map(|value| view! {row(class = "mail-envelope-row") {
+                                text(class = "mail-envelope-label") {{text("mail-to")}}
+                                text(class = "mail-envelope-value") {{value}}
+                            }})}
+                            {reply_address.map(|value| view! {text(class = "mail-address") {{value}}})}
+                            {sent_at.map(|value| view! {row(class = "mail-envelope-row") {
+                                text(class = "mail-envelope-label") {{text("mail-column-date")}}
+                                box(class = "mail-date") {{Timestamp::new(Some(value)).format(Format::Absolute)}}
+                            }})}
                         }
-                        row(class = "mail-document-tools") {
-                                Button(class = "mail-reply", icon = IconName::Undo2, size = ButtonSize::Sm,
-                                    variant = ButtonVariant::Outline, on:click = move |_| self.respond_current(key, Response::Reply)) {{text("mail-reply")}}
-                                Button(icon = IconName::Redo2, size = ButtonSize::Sm, variant = ButtonVariant::Ghost,
-                                    on:click = move |_| self.respond_current(key, Response::Forward)) {{text("mail-forward")}}
-                                box(class = "mail-reader-spacer") {}
-                                IconButton(icon = IconName::ChevronUp, size = ButtonSize::IconSm, label = text("mail-previous"),
-                                    disabled = Signal::derive_local(move || previous.get().is_none()),
-                                    on:click = move |_| { if let Some(i) = previous.get_untracked() { self.open_message(i); } })
-                                IconButton(icon = IconName::ChevronDown, size = ButtonSize::IconSm, label = text("mail-next"),
-                                    disabled = Signal::derive_local(move || next.get().is_none()),
-                                    on:click = move |_| { if let Some(i) = next.get_untracked() { self.open_message(i); } }) {}
-                                {(!only_files).then(|| AnyView::new(view! {
-                                    IconButton(node_ref=find.launcher,icon=IconName::Search,size=ButtonSize::IconSm,label=text("mail-find-in-document"),on:click=move |_|find.show())
-                                }))}
-                                {self.message_actions(key, copy, source_handle)}
+                        row(class = "mail-sender-proof") {
+                            Icon(name = IconName::Shield, size = 12.)
+                            text(class = "mail-status mail-identity-hint") {{move||self.privacy.summary(&identity_source[index])}}
                         }
                     }
                     for _searching in move || find.open.get().then_some(()), key = |_: &()| () {

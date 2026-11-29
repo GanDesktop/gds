@@ -12,7 +12,7 @@ use serde::Serialize;
 use uuid::Uuid;
 
 use crate::{
-    entities::accounts::Settings,
+    entities::accounts::{Security, Settings},
     features::{accounts, transport::Protocol},
 };
 
@@ -23,10 +23,28 @@ pub(crate) enum Probe {
     Both,
 }
 
+#[derive(Clone, Copy, ValueEnum)]
+pub(crate) enum Service {
+    Imap,
+    Smtp,
+}
+
 #[derive(Subcommand)]
 pub(crate) enum Action {
     /// List profiles and the selected profile, without reading the keyring.
     List,
+    /// Find provider-hosted HTTPS configuration or mail DNS SRV records without signing in.
+    Discover { address: String },
+    /// Verify and display a server's certificate without reading or sending login credentials.
+    Certificate {
+        #[arg(value_enum)]
+        protocol: Service,
+        host: String,
+        port: u16,
+        /// Require STARTTLS before inspecting the certificate. Default: implicit TLS.
+        #[arg(long)]
+        starttls: bool,
+    },
     /// Add a profile. Pipe a JSON object with imap and smtp passwords to stdin.
     Add {
         #[arg(long, value_name = "SETTINGS.json")]
@@ -92,6 +110,25 @@ fn supplied_passwords() -> Result<accounts::Passwords> {
 pub(crate) fn run(action: Action) -> Result<()> {
     let store = accounts::registry()?;
     match action {
+        Action::Discover { address } => display(accounts::discovery::discover(&address)?),
+        Action::Certificate {
+            protocol,
+            host,
+            port,
+            starttls,
+        } => display(accounts::discovery::inspect(
+            match protocol {
+                Service::Imap => Protocol::Imap,
+                Service::Smtp => Protocol::Smtp,
+            },
+            &host,
+            port,
+            if starttls {
+                Security::Starttls
+            } else {
+                Security::Tls
+            },
+        )?),
         Action::List => {
             display(serde_json::json!({"active":store.active()?, "accounts":store.list()?}))
         }

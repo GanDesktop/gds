@@ -13,7 +13,7 @@ mail-account-remove-info = 将移除连接配置和已保存的密码。草稿�
 mail-account-remove-cache = 同时删除已下载的邮件及其搜索索引
 mail-account-working = 正在处理…
 mail-account-name = 账户名称
-mail-account-from = 发件地址
+mail-account-from = 邮箱地址
 mail-account-server = 服务器
 mail-account-port = 端口
 mail-account-security = 连接安全
@@ -27,3 +27,27 @@ mail-account-smtp-ok = SMTP 身份验证成功。
 mail-account-invalid-port = 请输入 1 到 65535 之间的端口。
 mail-account-keep-secret = 密码留空可保留原密码。修改服务器或登录名后需重新输入。
 mail-account-save = 保存账户
+mail-account-discover = 查找此地址的服务器
+mail-account-enter-address = 请先填写邮箱地址。
+mail-account-discovery-empty = 未找到支持的配置，可手动填写收发服务器。
+mail-account-discovery-found = 已填入收发服务器。登录前可以核对、修改。
+mail-account-discovery-partial = 已填入部分配置，请手动填写另一台服务器。
+mail-account-candidates = 发现的服务器
+mail-account-source = 配置来源为 { $source }
+mail-account-inspect = 查看证书
+mail-account-no-certificate = 本机明文连接没有 TLS 证书。
+mail-account-certificate-details = { $host } · { $tls }
+    证书主体　{ $subject }
+    签发者　{ $issuer }
+    有效期至　{ $expires }
+    SHA-256　{ $fingerprint }
+mail-account-review = 核对服务器
+mail-account-review-hint = 继续后，GDS 邮件可以使用密码登录下列主机和账户。
+mail-account-confirm-test = 确认并测试登录
+mail-account-confirm-save = 确认并保存
+mail-account-empty = 尚未设置邮箱。添加账户后即可收信。
+mail-account-options-for = { $name } 的偏好设置
+mail-account-availability = 管理账户
+mail-account-incoming = 收信 · IMAP
+mail-account-outgoing = 发信 · SMTP
+mail-account-back = 返回

@@ -4,6 +4,7 @@ mod attachments;
 mod identities;
 mod outbox;
 mod preflight;
+mod recipients;
 mod response;
 mod view;
 

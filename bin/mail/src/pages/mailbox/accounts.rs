@@ -12,8 +12,10 @@ use anyhow::Result;
 use gds::{
     i18n::text_untracked as text,
     ui::{
-        button::{ButtonProps, ButtonSize, ButtonVariant},
-        page::PageTitleProps,
+        button::{ButtonProps, ButtonSize, ButtonVariant, IconButtonProps},
+        icon::IconName,
+        page::{ContentPageProps, PageActionsProps, PageHeaderProps, PageTitleProps},
+        settings::{SettingActionsProps, SettingLabelProps, SettingRowProps},
     },
 };
 use std::sync::Arc;
@@ -50,25 +52,14 @@ pub(super) fn view(mail: Mailbox) -> AnyView {
         notice: RwSignal::new(String::new()),
     };
     page.reload();
-    let busy = Signal::derive_local(move || page.busy.get());
     AnyView::new(view! {
-        column(class="mail-accounts-page") {
-            column(class="mail-accounts-sheet") {
-                row(class="mail-accounts-heading") {
-                    PageTitle {{text("mail-accounts-title")}}
-                    Button(size=ButtonSize::Sm,variant=ButtonVariant::Ghost,disabled=busy,
-                        on:click=move |_| page.mail.profiles.close()) {{text("mail-close")}}
-                }
-                {move || (!page.notice.get().is_empty()).then(|| view! {text(class="mail-accounts-notice") {{move || page.notice.get()}}})}
-                for panel in move || [page.panel.get()], key=|p:&Panel| *p {
-                    {{match panel {
-                        Panel::List => page.list(),
-                        Panel::New => form::view(page,None),
-                        Panel::Edit(id) => page.find(id).map(|p|form::view(page,Some(p))).unwrap_or_else(|| page.list()),
-                        Panel::Remove(id) => page.find(id).map(|p|page.removal(p)).unwrap_or_else(||page.list()),
-                    }}}
-                }
-            }
+        for panel in move || [page.panel.get()], key=|p:&Panel| *p {
+            {{match panel {
+                Panel::List => page.list(),
+                Panel::New => form::view(page,None),
+                Panel::Edit(id) => page.find(id).map(|p|form::view(page,Some(p))).unwrap_or_else(|| page.list()),
+                Panel::Remove(id) => page.find(id).map(|p|page.removal(p)).unwrap_or_else(||page.list()),
+            }}}
         }
     })
 }
@@ -153,9 +144,36 @@ impl Page {
                             *item = updated;
                         }
                     });
+                    self.go(Panel::List);
                 }
             },
         );
+    }
+    fn screen(
+        self,
+        title: String,
+        back: impl Fn() + 'static,
+        actions: AnyView,
+        body: AnyView,
+    ) -> AnyView {
+        let busy = Signal::derive_local(move || self.busy.get());
+        AnyView::new(view! {
+            ContentPage(class="mail-accounts-page"){
+                PageHeader(class="mail-accounts-heading"){
+                    IconButton(icon=IconName::ArrowLeft,label=text("mail-account-back"),disabled=busy,on:click=move |_|back())
+                    PageTitle(class="mail-accounts-title"){{title}}
+                    PageActions{{actions}}
+                }
+                text(class="mail-account-feedback",class:mail-hidden=move||self.notice.with(String::is_empty),a11y:role=Role::Status) {
+                    {move||self.notice.get()}
+                }
+                scroll(class="mail-accounts-scroll"){
+                    column(class="mail-accounts-sheet"){
+                        {body}
+                    }
+                }
+            }
+        })
     }
     fn list(self) -> AnyView {
         let busy = Signal::derive_local(move || self.busy.get());
@@ -164,63 +182,94 @@ impl Page {
             .mail
             .account
             .with_value(|a| matches!(a, Account::Environment));
-        AnyView::new(view! {
-            column(class="mail-accounts-body") {
-                {self.mail.account.with_value(|a|a.sender_address().is_some()).then(||AnyView::new(view!{
-                    Button(size=ButtonSize::Sm,class="mail-account-action",variant=ButtonVariant::Outline,on:click=move |_|{
-                        self.mail.profiles.close(); self.mail.draft.manage_identities();
-                    }) {{text("mail-identities")}}
-                }))}
-                {has_env.then(|| view! {
-                    row(class="mail-account-entry") {
-                        column(class="mail-account-identity") { text(class="mail-list-subject") {{text("mail-account-environment")}} }
-                        {if env_current { AnyView::new(view!{ text(class="mail-status") {{text("mail-account-current")}} }) } else {
-                            AnyView::new(view!{ Button(size=ButtonSize::Sm,variant=ButtonVariant::Outline,disabled=busy,on:click=move |_|self.mail.profiles.activate(Account::Environment)) {{text("mail-account-use")}} })
-                        }}
-                    }
-                })}
-                for p in move || self.items.get(), key=|p:&Profile| (p.id,p.revision) {
-                    {{self.row(p)}}
+        let env = Account::Environment;
+        let active_label = self
+            .mail
+            .account
+            .with_value(|a| a.identity())
+            .unwrap_or_default();
+        let add = AnyView::new(
+            view! {Button(size=ButtonSize::Sm,icon=IconName::Plus,disabled=busy,on:click=move |_|self.go(Panel::New)){{text("mail-account-add")}}},
+        );
+        let body = AnyView::new(view! {column(class="mail-accounts-body"){
+            {move||(!has_env && self.items.with(|p|p.is_empty()) && !self.busy.get()).then(||view!{
+                text(class="mail-accounts-notice"){{text("mail-account-empty")}}
+            })}
+            {has_env.then(||AnyView::new(view!{SettingRow(class="mail-account-entry"){
+                SettingLabel{
+                    text(class="mail-account-name"){{text("mail-account-environment")}}
+                    text(class="mail-account-secondary"){{env.sender_address().or_else(||env.identity()).unwrap_or_default()}}
                 }
-                Button(size=ButtonSize::Sm,class="mail-account-action",disabled=busy,on:click=move |_|self.go(Panel::New)) {{text("mail-account-add")}}
-            }
-        })
+                SettingActions{
+                    {if env_current{AnyView::new(view!{text(class="mail-account-current"){{text("mail-account-current")}}})}
+                    else{AnyView::new(view!{Button(size=ButtonSize::Sm,variant=ButtonVariant::Outline,disabled=busy,on:click=move |_|self.mail.profiles.activate(Account::Environment)){{text("mail-account-use")}}})}}
+                }
+            }}))}
+            for p in move||self.items.get(),key=|p:&Profile|(p.id,p.revision){{{self.row(p)}}}
+            {(!active_label.is_empty()).then(||AnyView::new(view!{column(class="mail-account-preferences"){
+                text(class="mail-account-group"){{gds::t_untracked!("mail-account-options-for",name=active_label)}}
+                {self.mail.account.with_value(|a|a.sender_address().is_some()).then(||AnyView::new(view!{
+                    Button(class="mail-account-option",variant=ButtonVariant::Ghost,icon=IconName::User,on:click=move |_|{
+                        self.mail.profiles.close();self.mail.draft.manage_identities();
+                    }){{text("mail-identities")}}
+                }))}
+                {self.mail.account.with_value(|a|a.has_incoming()).then(||AnyView::new(view!{
+                    Button(class="mail-account-option",variant=ButtonVariant::Ghost,icon=IconName::Image,on:click=move |_|self.mail.privacy.show_settings()){{text("mail-image-privacy")}}
+                }))}
+            }}))}
+        }});
+        self.screen(
+            text("mail-accounts-title"),
+            move || self.mail.profiles.close(),
+            add,
+            body,
+        )
     }
+
     fn row(self, p: Profile) -> AnyView {
         let id = p.id;
         let current = self.active(id);
         let enabled = p.enabled;
         let name = p.settings.name.clone();
-        let from = p.settings.from.clone();
-        let stored = StoredValue::new_local(p);
+        let address = p.settings.from.clone();
+        let account = StoredValue::new_local(p);
         let busy = Signal::derive_local(move || self.busy.get());
-        AnyView::new(view! {
-            column(class="mail-account-entry") {
-                column(class="mail-account-identity") {
-                    text(class="mail-list-subject") {{name}}
-                    text(class="mail-status") {{from}}
-                }
-                row(class="mail-accounts-actions") {
-                    {if current {AnyView::new(view!{text(class="mail-status") {{text("mail-account-current")}}})}
-                    else if enabled { AnyView::new(view!{
-                        Button(size=ButtonSize::Sm,variant=ButtonVariant::Outline,disabled=busy,on:click=move |_|self.select(stored.get_value())) {{text("mail-account-use")}}
-                    }) } else {AnyView::new(view!{text(class="mail-status") {{text("mail-account-disabled")}}})} }
-                    Button(size=ButtonSize::Sm,variant=ButtonVariant::Ghost,disabled=busy,on:click=move |_|self.go(Panel::Edit(id))) {{text("mail-account-edit")}}
-                    Button(size=ButtonSize::Sm,variant=ButtonVariant::Ghost,disabled=busy,on:click=move |_|self.enable(stored.get_value())) {{text(if enabled {"mail-account-disable"}else{"mail-account-enable"})}}
-                    Button(size=ButtonSize::Sm,variant=ButtonVariant::Ghost,disabled=busy,on:click=move |_|self.go(Panel::Remove(id))) {{text("mail-account-remove")}}
-                }
+        AnyView::new(view! {SettingRow(class="mail-account-entry"){
+            SettingLabel{
+                text(class="mail-account-name") {{name}}
+                text(class="mail-account-secondary") {{address}}
             }
-        })
+            SettingActions(class="mail-accounts-actions"){
+                {if current{AnyView::new(view!{text(class="mail-account-current"){{text("mail-account-current")}}})}
+                    else if enabled{AnyView::new(view!{Button(size=ButtonSize::Sm,variant=ButtonVariant::Outline,disabled=busy,on:click=move |_|self.select(account.get_value())){{text("mail-account-use")}}})}
+                    else{AnyView::new(view!{text(class="mail-account-secondary"){{text("mail-account-disabled")}}})}}
+                Button(size=ButtonSize::Sm,variant=ButtonVariant::Ghost,disabled=busy,on:click=move |_|self.go(Panel::Edit(id))){{text("mail-account-edit")}}
+            }
+        }})
+    }
+
+    fn management(self, p: Profile) -> AnyView {
+        let enabled = p.enabled;
+        let id = p.id;
+        let busy = Signal::derive_local(move || self.busy.get());
+        let account = StoredValue::new_local(p);
+        AnyView::new(view! {column(class="mail-account-preferences"){
+            text(class="mail-account-group"){{text("mail-account-availability")}}
+            row(class="mail-accounts-actions"){
+                Button(size=ButtonSize::Sm,variant=ButtonVariant::Outline,disabled=busy,on:click=move |_|self.enable(account.get_value())){{text(if enabled{"mail-account-disable"}else{"mail-account-enable"})}}
+                Button(size=ButtonSize::Sm,variant=ButtonVariant::Ghost,disabled=busy,on:click=move |_|self.go(Panel::Remove(id))){{text("mail-account-remove")}}
+            }
+        }})
     }
     fn removal(self, p: Profile) -> AnyView {
         let label = gds::t!("mail-account-remove-title", name = p.settings.name.clone());
         let current = self.active(p.id);
         let clear = RwSignal::new(false);
         let busy = Signal::derive_local(move || self.busy.get());
+        let id = p.id;
         let stored = StoredValue::new_local(p);
-        AnyView::new(view! {
+        let body = AnyView::new(view! {
             column(class="mail-accounts-body") {
-                text(class="mail-account-section") {{label}}
                 text {{text("mail-account-remove-info")}}
                 Button(size=ButtonSize::Sm,variant=ButtonVariant::Outline,toggled=Signal::derive_local(move ||clear.get()),disabled=busy,class="mail-account-action",
                     on:click=move |_|clear.update(|v| *v = !*v)) {{text("mail-account-remove-cache")}}
@@ -234,6 +283,12 @@ impl Page {
                     }) {{text("mail-account-remove")}}
                 }
             }
-        })
+        });
+        self.screen(
+            label,
+            move || self.go(Panel::Edit(id)),
+            AnyView::new(()),
+            body,
+        )
     }
 }

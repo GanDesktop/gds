@@ -123,6 +123,18 @@ impl Store {
         })
     }
 
+    /// Only confirmed delivery contributes a suggestion, including To, Cc and Bcc.
+    pub(crate) fn recent_recipients(&self) -> Result<Vec<String>> {
+        let mut query=self.db.prepare("SELECT r.address FROM recipients r JOIN messages m ON m.id=r.item
+            WHERE m.account=? AND r.state IN ('accepted','observed')
+            GROUP BY lower(r.address) ORDER BY max(coalesce((
+                SELECT max(t.started) FROM attempts t WHERE t.item=m.id AND t.result IN ('accepted','observed')
+            ),m.created)) DESC, lower(r.address) LIMIT 200")?;
+        Ok(query
+            .query_map([&self.account], |r| r.get(0))?
+            .collect::<rusqlite::Result<_>>()?)
+    }
+
     pub fn enqueue(
         &mut self,
         raw: Frozen,

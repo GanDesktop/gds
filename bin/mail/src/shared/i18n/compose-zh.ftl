@@ -48,3 +48,5 @@ mail-identity-envelope = SMTP 信封发件人（默认使用发件地址）
 mail-identity-save = 保存身份
 mail-identity-remove = 移除身份
 mail-identity-confirm-remove = 确认移除
+mail-compose-body-placeholder = 撰写邮件正文…
+mail-draft-no-address = 尚无收件人

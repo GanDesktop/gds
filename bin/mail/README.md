@@ -18,6 +18,16 @@ examples/mail-reader/transport/local-demo.sh -- bin/mail/run.sh
 
 连接自己的账户时，可以在账户设置中添加多个配置，分别填写 IMAP 和 SMTP 的主机、端口、TLS 模式、登录名和密码。各配置拥有独立的收信缓存、发件身份和草稿。密码交给桌面的 Secret Service，应用配置库只保存密钥环引用。已配置的环境变量仍可启动临时邮箱；显式传入 `--account <UUID>` 可选择某个已保存账户。[账户环境变量及本地协议验证](../../examples/mail-reader/transport/README.md)
 
+### 从邮箱地址查找服务器
+
+在添加账户页面填写发件地址，点击「查找此地址的服务器」。收信和发信各有候选列表，显示配置来源。选择候选会填入主机、端口、TLS 模式和登录名，各字段均可手动修改。某一侧没有候选时可直接手填。点击「查看证书」会校验证书链和主机名并显示主体、签发者、到期时间、TLS 版本和 SHA-256 指纹。独立测试或保存新的登录端点时，窗口会列出主机、端口、加密方式和登录名供确认。
+
+自动配置先用 HTTPS 请求域名的 `autoconfig` 子域和 `.well-known/autoconfig` 路径。支持 Thunderbird 1.1 XML 的 IMAP、SMTP、密码登录、隐式 TLS 和 STARTTLS，用户名支持邮箱全址、本地部分和域名占位符。请求只使用域名，完整邮箱地址在本机代入。此实现只读取域方直接提供的 HTTPS 文档，不跟随重定向，不查询第三方配置库。[Thunderbird 托管说明](https://github.com/thunderbird/autoconfig/wiki/The-autoconfig-file) · [XML 字段参考](https://github.com/thunderbird/autoconfig/wiki/Autoconfig-file-reference)
+
+缺少配置的一侧会继续查询 DNS SRV。收信用 `_imaps`、`_imap`，发信用 `_submissions`、`_submission`，均为 TCP。其中，`_imap` 和 `_submission` 强制升级至 TLS；登录名预填完整地址。DNS 来自 Linux 系统解析器，应用不自行验证 DNSSEC 签名。外部托管域的登录目标也需要确认。POP、OAuth2 专用服务以及 MX 推测未接入此流程。[RFC 6186](https://www.rfc-editor.org/rfc/rfc6186.html) · [RFC 8314 §5.1](https://www.rfc-editor.org/rfc/rfc8314.html#section-5.1)
+
+命令行可用 `gds-mail accounts discover reader@example.org` 查看候选，或用 `gds-mail accounts certificate smtp smtp.example.org 587 --starttls` 查看证书。两个命令均独立于账户凭据。
+
 ### 命令行管理账户
 
 `gds-mail accounts list` 以 JSON 显示账户及默认选择。添加时，`--settings` 指向下面结构的 JSON 文件。加密模式可以是 `tls` 或 `starttls`；本机测试服务器还可以选择 `plain-local`。
@@ -64,7 +74,7 @@ gds-mail actions apply trash --folder INBOX --epoch 42 --uid 11 --to Trash
 
 ## 已经接通的功能
 
-- **邮箱窗口**。窗口沿用 GDS 文件与 GDS 图片的侧栏和工具栏。侧栏顶部写信，中部切换收件箱、草稿、发件箱和服务器文件夹，底部切换与管理账户。宽窗并排显示列表和正文，窄窗点邮件进入正文，点顶部返回键回到列表。列表标题旁的筛选按钮只筛当前页。
+- **邮箱窗口**。顶部可搜索、收信、写信。侧栏按账户和本机资料分组，底部可打开通讯录和账户设置。文件夹标题右侧的筛选按钮只筛当前页。「并排阅读」打开时，选中邮件即可在右栏阅读；关闭后列表展开为主题、发件人和日期三列。窄窗自动改为单栏，点一封邮件阅读，再用顶部返回键回到列表。
 - **文件夹与离线阅读**。客户端从 IMAP 发现文件夹，保存服务器名称和层级分隔符。选择文件夹时先显示本地邮件，再读取最新 20 封。单封原文最多 8 MiB，每次同步最多预取 16 MiB 正文。列表底部可继续读取远端历史邮件头，点击其中一封即可单独下载正文。用相同的主机、端口和登录名加 `--offline` 启动可以浏览已保存的文件夹、邮件头和已下载的原文。点击「收信」恢复联网。
 - **订阅与缓存管理**。应用菜单的「文件夹订阅」列出服务器的订阅状态，可在联网时订阅或退订。退订后仍可进入原文件夹、阅读已保存的邮件。「清理已下载的正文」只清理当前账户选中文件夹的原文，保留头部和草稿。
 - **本地身份与删除**。SQLite 按账户、文件夹、UIDVALIDITY 和 UID 保存邮件头与原始 MIME。同一 Message-ID 的多次投递分别保留。刷新时核对已缓存 UID 的存在和标记。重连时按照持久化的 UID 游标分批补齐新增邮件头，即使两次收信之间的新增量超过一页也能续传。远端删除会移除对应旧邮件，UIDVALIDITY 改变会替换该文件夹的旧一代。成功同步空箱会清空该箱，连接失败时保留上次成功结果。
@@ -74,6 +84,7 @@ gds-mail actions apply trash --folder INBOX --epoch 42 --uid 11 --to Trash
 - **发件身份**。从「账户」或写信页的「发件身份」进入，为当前账户设置别名、回复地址、SMTP 信封发件人和签名。写信可切换身份并预览签名；回复依次匹配原始投递地址、投递邮箱及 To/Cc/Bcc 中的已登记身份。SMTP 保持使用本账户凭据，服务器拒绝代发时可继续编辑草稿。已进入发件箱的邮件使用入队时保存的身份和签名。
 - **发送**。桌面和命令行都默认从正文生成纯文本和 HTML 两种 MIME 表达。两种表达保留空行、缩进和逐层引用，HTML 中的 HTTP(S) 地址可点击。附件与双版本正文一同发送，命令行也接受单独提供的 HTML。SMTP 信封包含密送地址，邮件头只包含公开的收件人和抄送。服务器确认整封提交后清除该版本草稿，后续编辑保留。提交状态不明或部分收件人遭拒时，界面给出反馈，草稿可重新编辑。
 - **阅读**。原文使用应用生命周期内的 Servo，支持内嵌图片、文本选择与复制。辅助程序异常退出时自动切到简版，在邮件的「更多邮件操作」→「阅读模式」中选「原文」可重新启动阅读器。按 Ctrl+F 或点击阅读栏的放大镜在当前正文中查找；Enter 和 Shift+Enter 循环定位。点击无链接的内嵌图可查看大图，关闭后保留阅读位置。简版跟随桌面主题。文本视图标明发件人提供的纯文本备选或从 HTML 提取的正文。实际窗口宽度决定布局，原文聚焦时可按 Ctrl++、Ctrl+- 或 Ctrl+0 放大、缩小及恢复，也可使用阅读模式菜单。从简版或文本切回同封原文时保留滚动位置和选区。HTTP(S) 链接交给默认浏览器。若链接文字中的域名与目标主机不同，或目标含登录信息、国际化域名，会先显示真实地址供核对。mailto 链接打开撰写区。默认阻止远程图片，允许后仅在当前一封显示。CID 图片可离线阅读。[正式阅读窗复测](../../docs/apps/mail/reader-verification.md) · [渲染样本与竞品实测](../../examples/mail-reader/parity/README.md)
+- **发件人和图片隐私**。阅读菜单可核对 From、实际回复目标、接收端报告及正文直接引用的外部图片来源。单封手动许可或撤销在同一封邮件生效。已配置受信接收端的账户可为通过检查的发件地址或精确域名保存例外，从阅读菜单或账户设置撤销。首次使用前向收件管理员取得接收端签名标识、选择器和公钥。外部 EML 和缺少可信报告的邮件需要逐封授权。[接收端配置与本地复验](../../docs/apps/mail/sender-privacy.md)
 
 ### 统一收件箱和已保存搜索
 
@@ -133,6 +144,21 @@ bin/mail/run.sh outbox check <发件项UUID>
 
 后续功能与验收条件见[开发任务清单](../../docs/apps/mail/tasks.md)。
 
+## 本机存储、服务器配额与索引修复
+
+应用菜单「存储与修复」展示本机所有账户的数据库和文件大小，包括收信缓存、本地档案、草稿和待发件，并显示磁盘剩余空间。联网时同时读取当前文件夹的 IMAP 配额。一个文件夹可能归属多个配额组，每组各项资源分别显示。STORAGE 的单位为 KiB。[IMAP 配额定义](https://www.rfc-editor.org/rfc/rfc9208.html#section-5.1)
+
+```sh
+gds-mail storage usage
+gds-mail storage quota --folder INBOX
+gds-mail storage check
+gds-mail storage repair-index
+```
+
+「检查完整性」核对收信原文表、邮件头、成员引用和全文索引。「重建搜索索引」以本机原文和邮件头为来源，事务性替换搜索表，再分批填入可查询内容。草稿、待发附件及本地档案位于各自的数据库。源数据表损坏时会报错，可从已有备份恢复。磁盘已满时草稿窗口会显示保存失败，腾出空间后可点「重新保存」写入当前编辑。
+
+收件箱第 8 版数据库为每个已缓存的远端位置保存稳定的本地邮件 ID。`headers` 输出中的 `local_id` 与邮件头 Message-ID 独立。经服务器确认的复制、移动和改名会保留同一封信的本地身份。旧版升级在同一事务内填写成员关系，并沿用历史操作中已确认的来源与目的 UID。服务器换代或新出现的邮件分配新身份，旧的原始 MIME 字节继续按原位保存。
+
 ## 自动收取与同步恢复
 
 打开在线邮箱后，客户端会为每个已启用的 IMAP 账户检查收件箱。服务器支持 IDLE 时等待实时更新，每 25 分钟续订。其他服务器默认每 60 秒轮询。收到网络恢复或唤醒事件会提前补取。断线后重试间隔从 2 秒逐步增加，最长 5 分钟。首次建立收件箱基线和服务器更换 UIDVALIDITY 时，已有邮件只更新列表。普通未读到件按账户汇总，受关注会话沿用专门的提醒，静音对话不提醒。
@@ -179,6 +205,21 @@ gds-mail archive restore ./本地邮件.sqlite3
 
 EML 导入按原始字节的 SHA-256 在目的文件夹查重，同一 Message-ID 的不同内容会分别保留。导出 EML 使用稳定的邮件 UUID 命名，遇到已有同名文件会校验内容。结果列出重复来源和失败原因。取消后再次选择相同文件和目的地，已写出的 EML 可复用，mbox 导入和导出会从最近完整的一封继续。mbox 使用 mboxrd 行转义，保留 MIME 内的日期与附件。读取第三方标准分隔行，对声明 Content-Length 的变体会提示转为 mboxrd 或 EML。归档备份含所有本地文件夹、来源和完整 MIME。恢复先校验全部原件，再合并到当前档案。[mbox 格式说明](https://www.rfc-editor.org/rfc/rfc4155.html#section-2)
 
+## 通讯录和收件人补全
+
+在邮箱侧栏底部或写信页中打开「通讯录」，可创建联系人、为同一人保存多个邮箱，以及选择具体地址组成地址组。输入姓名、地址片段或组名时，收件人、抄送和密送栏都提供候选。方向键可选择，回车确认。选中地址组后仍可逐项取消成员，再加入当前字段。
+
+手工保存的联系人和地址组在本机各账户间共享。最近收件人来自当前发件账户已确认投递的记录。隐藏建议只影响该账户，可在「已隐藏的建议」中恢复。
+
+```sh
+gds-mail contacts person --name "陈明" --email work@example.org --email home@example.org
+gds-mail contacts list
+gds-mail contacts group --name "项目组" --member <地址UUID> --member <地址UUID>
+gds-mail contacts suggest "陈明"
+gds-mail contacts hide --email work@example.org
+gds-mail contacts unhide email:work@example.org
+```
+
 ## 开发入口
 
 Cargo 目标为 `gds-mail`，构建特性为 `mail`，Wayland 应用标识为 `io.github.GanDesktop.Mail`。Servo 辅助程序使用独立的 Cargo 工作区和锁文件。入口脚本从同一检出构建两端并配置路径。手动指定 `GDS_MAIL_SERVO_VIEW` 时，使用同一检出构建的辅助程序可启用完整缩放功能。旧的 `mail-reader` example 共享同一套实现，在没有账户时装入示例 EML。
@@ -203,6 +244,7 @@ examples/mail-reader/transport/local-demo.sh --check -- bin/mail/run.sh
 python3 bin/mail/tests/imap_folders.py target/debug/gds-mail
 python3 bin/mail/tests/imap_actions.py target/debug/gds-mail
 python3 bin/mail/tests/local_archive.py target/debug/gds-mail
+python3 bin/mail/tests/contacts.py target/debug/gds-mail
 # 验证跨页固定、时间窗、断线保留、预算和中断后的增量续传。
 python3 bin/mail/tests/download_policy.py target/debug/gds-mail
 python3 bin/mail/tests/outbox.py target/debug/gds-mail
@@ -211,4 +253,5 @@ python3 bin/mail/tests/sender_identities.py target/debug/gds-mail
 # 同时需要 dbus-run-session、gdbus 和 gnome-keyring-daemon。使用独立临时会话和密钥环。
 python3 bin/mail/tests/accounts.py target/debug/gds-mail
 python3 bin/mail/tests/automatic_sync.py target/debug/gds-mail
+python3 bin/mail/tests/storage.py target/debug/gds-mail
 ```

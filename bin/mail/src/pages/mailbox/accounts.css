@@ -1,15 +1,32 @@
-.mail-accounts-page { width: 100%; height: 100%; min-width: 0; min-height: 0; overflow-y: auto; }
-.mail-accounts-sheet { width: 100%; max-width: 880px; min-width: 0; align-self: center; padding: 18px 22px 28px; gap: 12px; }
-.mail-accounts-heading, .mail-accounts-actions, .mail-account-servers { align-items: center; flex-wrap: wrap; gap: 8px; }
-.mail-accounts-heading { justify-content: space-between; }
-.mail-accounts-body, .mail-account-section-box { min-width: 0; gap: 9px; }
-.mail-account-servers { width: 100%; align-items: flex-start; gap: 20px; }
-.mail-account-section-box { flex: 1 1 270px; padding: 10px 0; border-top: 1px solid var(--gds-border); }
-.mail-account-section { font-size: var(--gds-text-md); font-weight: 600; }
-.mail-account-entry { align-items: flex-start; gap: 7px; padding: 8px 0; border-bottom: 1px solid var(--gds-border); }
-.mail-account-identity { min-width: 0; gap: 1px; }
-.mail-account-field { min-width: 0; width: 100%; align-items: center; gap: 8px; }
-.mail-account-field-label { flex: 0 0 88px; font-size: var(--gds-text-sm); color: var(--gds-muted-foreground); }
-.mail-account-field .mail-account-input, .mail-account-select { min-width: 0; flex: 1 1 0px; width: auto; }
+.mail-accounts-stage { flex: 1 1 0; width: 100%; min-width: 0; min-height: 0; }
+.mail-account-feedback { flex: none; padding: 8px 18px; font-size: var(--gds-text-sm); color: var(--gds-foreground); background: var(--gds-surface-container-low); overflow-wrap: anywhere; }
+.gds-content-page.mail-accounts-page { width: 100%; height: 100%; min-width: 0; min-height: 0; background: var(--gds-content); color: var(--gds-foreground); }
+.gds-page-header.mail-accounts-heading { min-height: 52px; padding: 8px 22px; border-bottom: 1px solid var(--gds-border); }
+.mail-accounts-title { min-width: 0; flex-shrink: 1; }
+.mail-accounts-scroll { flex: 1 1 0; min-width: 0; min-height: 0; overflow-y: auto; }
+.mail-accounts-sheet { width: 100%; max-width: 760px; align-self: center; min-width: 0; padding: 18px 24px 30px; gap: 14px; }
+.mail-accounts-body, .mail-account-identity-fields, .mail-account-section-box { width: 100%; min-width: 0; gap: 12px; }
+.mail-account-identity-fields { gap: 10px; padding-bottom: 6px; }
+.mail-account-tabs, .mail-account-tab-panel { min-width: 0; width: 100%; }
+.mail-account-tab-list { flex: none; align-self: flex-start; max-width: 100%; }
+.mail-account-section-box { padding-top: 12px; }
+.mail-account-pair { width: 100%; align-items: flex-start; min-width: 0; gap: 12px; }
+.mail-account-host { flex: 1 1 0; min-width: 0; }
+.mail-account-port { flex: 0 1 100px; min-width: 65px; }
+.mail-account-field, .mail-discovery-choice { min-width: 0; width: 100%; gap: 4px; }
+.mail-account-field-label { color: var(--gds-muted-foreground); font-size: var(--gds-text-sm); }
+.mail-account-field .gds-input-field.mail-account-input, .mail-account-select { width: 100%; min-width: 0; }
+.mail-accounts-actions { align-items: center; flex-wrap: wrap; gap: 6px; }
 .mail-account-action { align-self: flex-start; }
-.mail-accounts-notice { color: var(--gds-foreground); font-size: var(--gds-text-sm); overflow-wrap: anywhere; }
+.mail-account-name, .mail-account-group { min-width: 0; font-weight: 600; font-size: var(--gds-text-md); overflow-wrap: anywhere; }
+.mail-account-secondary, .mail-account-current { min-width: 0; color: var(--gds-muted-foreground); font-size: var(--gds-text-sm); overflow-wrap: anywhere; }
+.mail-account-current { color: var(--gds-primary); }
+.mail-account-preferences { width: 100%; min-width: 0; padding-top: 12px; gap: 6px; align-items: flex-start; }
+.mail-account-option { align-self: flex-start; }
+.mail-accounts-notice, .mail-account-endpoint, .mail-certificate { font-size: var(--gds-text-sm); overflow-wrap: anywhere; }
+.mail-account-endpoint { padding: 10px 0; border-bottom: 1px solid var(--gds-border); }
+.mail-certificate { white-space: pre-wrap; }
+@media (max-width: 700px) {
+    .gds-page-header.mail-accounts-heading { padding: 7px 12px; }
+    .mail-accounts-sheet { padding: 12px 14px 24px; }
+}

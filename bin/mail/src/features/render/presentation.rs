@@ -80,11 +80,22 @@ fn prepare(bytes: &[u8], remote_images: bool, link_base: Option<&Url>) -> Result
 /// # Errors
 /// Returns an error when the MIME body cannot be decoded.
 pub fn links(bytes: &[u8]) -> Result<Vec<String>> {
+    document_items(bytes, markup::links)
+}
+
+pub fn external_origins(bytes: &[u8]) -> Result<Vec<String>> {
+    document_items(bytes, markup::hosts)
+}
+
+fn document_items(
+    bytes: &[u8],
+    collect: fn(&markup5ever_rcdom::Handle) -> Vec<String>,
+) -> Result<Vec<String>> {
     let mut parsed = mime::parse(bytes)?;
     let mail = &parsed.root;
     let Some((_, html)) = decoded_body(mail, "text/html", &mut parsed.issues) else {
         return Ok(Vec::new());
     };
     let dom = html5ever::parse_document(RcDom::default(), Default::default()).one(html);
-    Ok(markup::links(&dom.document))
+    Ok(collect(&dom.document))
 }

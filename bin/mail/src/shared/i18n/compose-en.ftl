@@ -48,3 +48,5 @@ mail-identity-envelope = SMTP envelope sender (defaults to From)
 mail-identity-save = Save identity
 mail-identity-remove = Remove identity
 mail-identity-confirm-remove = Confirm removal
+mail-compose-body-placeholder = Write your message…
+mail-draft-no-address = No recipient

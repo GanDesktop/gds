@@ -1,4 +1,6 @@
+mod discovery;
 use super::{Page, Panel};
+use crate::features::accounts::discovery::Candidates;
 use crate::{
     entities::accounts::{Endpoint, Profile, Security, Settings},
     features::{
@@ -7,15 +9,19 @@ use crate::{
     },
 };
 use anyhow::{Context, Result};
+use discovery::{Review, Use};
 use gds::{
     i18n::text_untracked as text,
-    ui::button::{ButtonProps, ButtonSize, ButtonVariant},
+    ui::{
+        button::{ButtonProps, ButtonSize, ButtonVariant},
+        field::{FieldLabelProps, InputFieldProps},
+    },
 };
 use std::sync::Arc;
 use zgui::prelude::*;
 use zgui_ui::{
-    InputProps, SelectContentProps, SelectItemProps, SelectProps, SelectTriggerProps,
-    SelectValueProps,
+    SelectContentProps, SelectItemProps, SelectProps, SelectTriggerProps, SelectValueProps,
+    TabsContentProps, TabsListProps, TabsListVariant, TabsProps, TabsTriggerProps,
 };
 use zgui_ui_primitives::Binding;
 
@@ -25,25 +31,34 @@ struct Server {
     port: RwSignal<String>,
     user: RwSignal<String>,
     password: RwSignal<String>,
+    choice: RwSignal<usize>,
+    certificate: RwSignal<Option<(String, u16, Security, String)>>,
     security: RwSignal<Security>,
 }
 #[derive(Clone, Copy)]
 struct Form {
     name: RwSignal<String>,
     from: RwSignal<String>,
+    tab: RwSignal<String>,
     imap: Server,
     smtp: Server,
+    review: RwSignal<Option<Review>>,
+    candidates: RwSignal<Candidates>,
+    found_for: RwSignal<String>,
     previous: StoredValue<Option<Profile>, LocalStorage>,
 }
 
 fn field(label: &'static str, value: RwSignal<String>, secure: bool) -> AnyView {
     let label = text(label);
+    let accessible = label.clone();
     let value = Binding::controlled(Signal::derive_local(move || value.get()), move |next| {
         value.set(next)
     });
-    AnyView::new(view! {row(class="mail-account-field") {
-        text(class="mail-account-field-label") {{label.clone()}}
-        Input(class="mail-account-input",label=label,value=value,secure=secure)
+    let input = NodeRef::new();
+    let label_ref = NodeRef::new();
+    AnyView::new(view! {column(class="mail-account-field") {
+        FieldLabel(node_ref=label_ref,class="mail-account-field-label",on:click=move |_|input.focus()) {{label.clone()}}
+        InputField(class="mail-account-input",compact=true,label=accessible,labelled_by=label_ref,node_ref=input,value=value,secure=Signal::stored_local(secure))
     }})
 }
 
@@ -54,6 +69,8 @@ impl Server {
             port: RwSignal::new(previous.map_or(default_port, |p| p.port).to_string()),
             user: RwSignal::new(previous.map(|p| p.user.clone()).unwrap_or_default()),
             password: RwSignal::new(String::new()),
+            choice: RwSignal::new(0),
+            certificate: RwSignal::new(None),
             security: RwSignal::new(previous.map_or(Security::Tls, |p| p.security)),
         }
     }
@@ -100,10 +117,12 @@ impl Server {
         let busy = Signal::derive_local(move || page.busy.get());
         AnyView::new(view! {
             column(class="mail-account-section-box") {
-                text(class="mail-account-section") {{if incoming {"IMAP"}else{"SMTP"}}}
-                {field("mail-account-server",self.host,false)}
-                {field("mail-account-port",self.port,false)}
-                row(class="mail-account-field") {
+                {self.choices(form,protocol)}
+                row(class="mail-account-pair") {
+                    column(class="mail-account-host") {{field("mail-account-server",self.host,false)}}
+                    column(class="mail-account-port") {{field("mail-account-port",self.port,false)}}
+                }
+                column(class="mail-account-field") {
                     text(class="mail-account-field-label") {{text("mail-account-security")}}
                     Select(value=selected) {
                         SelectTrigger(class="mail-account-select",label=text("mail-account-security")) {SelectValue()}
@@ -117,7 +136,14 @@ impl Server {
                 }
                 {field("mail-account-username",self.user,false)}
                 {field("mail-account-password",self.password,true)}
-                Button(size=ButtonSize::Sm,variant=ButtonVariant::Outline,class="mail-account-action",disabled=busy,on:click=move |_|form.test(page,protocol)) {{text(if incoming {"mail-account-test-imap"}else{"mail-account-test-smtp"})}}
+                {form.previous.with_value(|p|p.is_some()).then(||view!{text(class="mail-account-secondary"){{text("mail-account-keep-secret")}}})}
+                row(class="mail-accounts-actions") {
+                    Button(size=ButtonSize::Sm,variant=ButtonVariant::Outline,disabled=busy,on:click=move |_|form.request(page,Use::Test(protocol))) {{text(if incoming {"mail-account-test-imap"}else{"mail-account-test-smtp"})}}
+                    Button(size=ButtonSize::Sm,variant=ButtonVariant::Ghost,disabled=busy,on:click=move |_|self.inspect(page,protocol)) {{text("mail-account-inspect")}}
+                }
+                {move || self.certificate.get().filter(|(host,port,mode,_)|
+                    &self.host.get()==host && self.port.get()==port.to_string() && self.security.get()==*mode)
+                    .map(|(_,_,_,detail)|view!{text(class="mail-certificate") {{detail}}})}
             }
         })
     }
@@ -159,14 +185,7 @@ impl Form {
             sent_folder,
         })
     }
-    fn test(self, page: Page, protocol: Protocol) {
-        let settings = match self.settings(Some(protocol)) {
-            Ok(v) => v,
-            Err(e) => {
-                page.notice.set(e.to_string());
-                return;
-            }
-        };
+    fn test(self, page: Page, protocol: Protocol, settings: Settings) {
         let prior = self.previous.get_value();
         let password = self.passwords();
         page.task(
@@ -180,14 +199,7 @@ impl Form {
             },
         );
     }
-    fn save(self, page: Page) {
-        let settings = match self.settings(None) {
-            Ok(v) => v,
-            Err(e) => {
-                page.notice.set(e.to_string());
-                return;
-            }
-        };
+    fn save(self, page: Page, settings: Settings) {
         let prior = self.previous.get_value();
         let password = self.passwords();
         page.task(
@@ -218,25 +230,59 @@ pub(super) fn view(page: Page, previous: Option<Profile>) -> AnyView {
     let form = Form {
         name: RwSignal::new(prior.map(|p| p.name.clone()).unwrap_or_default()),
         from: RwSignal::new(prior.map(|p| p.from.clone()).unwrap_or_default()),
+        tab: RwSignal::new("imap".into()),
         imap: Server::new(prior.map(|p| &p.imap), 993),
         smtp: Server::new(prior.map(|p| &p.smtp), 465),
+        review: RwSignal::new(None),
+        candidates: RwSignal::new(Candidates::default()),
+        found_for: RwSignal::new(String::new()),
         previous: StoredValue::new_local(previous.clone()),
     };
-    let busy = Signal::derive_local(move || page.busy.get());
+    let editing = previous.is_some();
     AnyView::new(view! {
-        column(class="mail-accounts-body") {
-            text(class="mail-account-section") {{text(if previous.is_some() {"mail-account-edit"}else{"mail-account-add"})}}
-            {field("mail-account-name",form.name,false)}
-            {field("mail-account-from",form.from,false)}
-            row(class="mail-account-servers") {
-                {form.imap.section(form,page,Protocol::Imap)}
-                {form.smtp.section(form,page,Protocol::Smtp)}
+        column(class="mail-accounts-stage") {
+            column(class="mail-accounts-stage",class:mail-hidden=move||form.review.with(Option::is_some)) {
+                {fields(page,form,editing)}
             }
-            {previous.is_some().then(||view!{text(class="mail-status") {{text("mail-account-keep-secret")}}})}
-            row(class="mail-accounts-actions") {
-                Button(size=ButtonSize::Sm,variant=ButtonVariant::Outline,disabled=busy,on:click=move |_|page.go(Panel::List)) {{text("mail-file-cancel")}}
-                Button(size=ButtonSize::Sm,disabled=busy,on:click=move |_|form.save(page)) {{text("mail-account-save")}}
-            }
+            {move ||form.review.get().map(|r|form.confirmation(page,r))}
         }
     })
+}
+
+fn fields(page: Page, form: Form, editing: bool) -> AnyView {
+    let busy = Signal::derive_local(move || page.busy.get());
+    let tab = Binding::controlled(Signal::derive_local(move || form.tab.get()), move |next| {
+        form.tab.set(next)
+    });
+    let save = AnyView::new(
+        view! { Button(size=ButtonSize::Sm,disabled=busy,on:click=move |_|form.request(page,Use::Save)) {{text("mail-account-save")}} },
+    );
+    let body = AnyView::new(view! {
+        column(class="mail-accounts-body") {
+            column(class="mail-account-identity-fields") {
+                {field("mail-account-from",form.from,false)}
+                {field("mail-account-name",form.name,false)}
+                Button(size=ButtonSize::Sm,class="mail-account-action",variant=ButtonVariant::Outline,disabled=busy,on:click=move |_|form.discover(page)) {{text("mail-account-discover")}}
+            }
+            Tabs(value=tab,class="mail-account-tabs"){
+                TabsList(variant=TabsListVariant::Line,class="mail-account-tab-list"){
+                    TabsTrigger(value="imap"){{text("mail-account-incoming")}}
+                    TabsTrigger(value="smtp"){{text("mail-account-outgoing")}}
+                }
+                TabsContent(value="imap",class="mail-account-tab-panel"){{form.imap.section(form,page,Protocol::Imap)}}
+                TabsContent(value="smtp",class="mail-account-tab-panel"){{form.smtp.section(form,page,Protocol::Smtp)}}
+            }
+            {form.previous.get_value().map(|p|page.management(p))}
+        }
+    });
+    page.screen(
+        text(if editing {
+            "mail-account-edit"
+        } else {
+            "mail-account-add"
+        }),
+        move || page.go(Panel::List),
+        save,
+        body,
+    )
 }

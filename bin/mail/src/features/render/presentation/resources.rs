@@ -89,11 +89,21 @@ impl Images {
         Some(())
     }
 
+    pub(super) fn remote_url(raw: &str) -> Option<Url> {
+        let url = Url::parse(raw).ok()?;
+        (matches!(url.scheme(), "http" | "https")
+            && url.has_host()
+            && url.username().is_empty()
+            && url.password().is_none())
+        .then_some(url)
+    }
+
     pub fn img_src(&self, raw: &str) -> Option<String> {
         self.inline(raw).or_else(|| {
-            let url = Url::parse(raw).ok()?;
-            (self.remote && matches!(url.scheme(), "https" | "http") && url.has_host())
-                .then(|| url.into())
+            self.remote
+                .then(|| Self::remote_url(raw))
+                .flatten()
+                .map(Into::into)
         })
     }
 }

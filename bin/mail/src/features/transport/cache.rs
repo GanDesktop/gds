@@ -39,6 +39,7 @@ impl Page {
         {
             let mut original = Message::parse(raw)?;
             original.remote_id = item.remote_id;
+            original.local_id = item.local_id.take();
             original.flags = std::mem::take(&mut item.flags);
             original.body_cached = true;
             *item = original;
@@ -121,6 +122,7 @@ pub(crate) fn page(
         .filter_map(|item| match Message::parse(&item.raw) {
             Ok(mut message) => {
                 message.remote_id = Some((snapshot.epoch, item.uid));
+                message.local_id = Some(item.local_id);
                 message.body_cached = item.complete;
                 message.flags = item.flags;
                 Some(message)

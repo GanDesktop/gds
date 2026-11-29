@@ -61,6 +61,7 @@ impl Update {
 }
 
 pub(crate) struct CachedItem {
+    pub local_id: String,
     pub uid: u32,
     pub raw: Vec<u8>,
     pub complete: bool,
@@ -269,15 +270,17 @@ impl Store {
         let Some((epoch, count, earliest)) = meta else {
             return Ok(None);
         };
-        let items = tx.prepare("SELECT h.uid,COALESCE(m.raw,h.header), m.uid IS NOT NULL,h.flags FROM imap_effective_headers h
+        let items = tx.prepare("SELECT h.uid,COALESCE(m.raw,h.header), m.uid IS NOT NULL,h.flags,i.local_id FROM imap_effective_headers h
+            JOIN imap_memberships i USING(account,folder,uid_validity,uid)
             LEFT JOIN imap_messages m USING(account,folder,uid_validity,uid) WHERE h.account=? AND h.folder=?
             AND h.uid < ? ORDER BY h.uid DESC LIMIT ?")?.query_map(params![account,folder,upper,i64::try_from(limit)?.checked_add(1).context("Invalid page size")?], |r| {
-            Ok((r.get(0)?,r.get(1)?,r.get(2)?,r.get::<_,String>(3)?))
+            Ok((r.get(0)?,r.get(1)?,r.get(2)?,r.get::<_,String>(3)?,r.get::<_,String>(4)?))
         })?.collect::<rusqlite::Result<Vec<_>>>()?;
         let mut items = items
             .into_iter()
-            .map(|(uid, raw, complete, flags)| {
+            .map(|(uid, raw, complete, flags, local_id)| {
                 Ok(CachedItem {
+                    local_id,
                     uid,
                     raw,
                     complete,

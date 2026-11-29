@@ -6,20 +6,24 @@ pub(crate) fn catalog(language: Language) -> Result<Catalog, Error> {
         Language::English => [
             include_str!("i18n/en-US.ftl"),
             include_str!("i18n/compose-en.ftl"),
+            include_str!("i18n/contacts-en.ftl"),
             include_str!("i18n/accounts-en.ftl"),
             include_str!("i18n/organize-en.ftl"),
             include_str!("i18n/download-en.ftl"),
             include_str!("i18n/archive-en.ftl"),
             include_str!("i18n/sync-en.ftl"),
+            include_str!("i18n/privacy-en.ftl"),
         ],
         Language::Chinese => [
             include_str!("i18n/zh-CN.ftl"),
             include_str!("i18n/compose-zh.ftl"),
+            include_str!("i18n/contacts-zh.ftl"),
             include_str!("i18n/accounts-zh.ftl"),
             include_str!("i18n/organize-zh.ftl"),
             include_str!("i18n/download-zh.ftl"),
             include_str!("i18n/archive-zh.ftl"),
             include_str!("i18n/sync-zh.ftl"),
+            include_str!("i18n/privacy-zh.ftl"),
         ],
     };
     Catalog::new(language, &resources)

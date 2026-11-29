@@ -26,6 +26,7 @@ impl LocalFolders {
             mail.sync.shared(),
         );
         reader.find_shortcut = mail.find_shortcut;
+        reader.privacy = mail.privacy;
         reader.draft = mail.draft;
         reader.files = mail.files;
         reader.status = mail.status;

@@ -248,3 +248,105 @@ fn legacy_queue_source_and_saved_sender_identity_survive_reopen() {
     let (_, entries) = Store::open(dir.path(), Some("account"), None).unwrap();
     assert_eq!(entries[0].fields.identity, fields.identity);
 }
+
+#[test]
+#[ignore = "requires a dedicated disposable Linux tmpfs of at most 8 MiB"]
+fn a_full_filesystem_preserves_confirmed_draft_and_queued_attachment() -> Result<()> {
+    use crate::entities::{inbox, outbox};
+    use std::io::Write;
+    let location =
+        std::env::var_os("GDS_MAIL_TEST_TMPFS").context("mount a private small tmpfs")?;
+    let root = Path::new(&location);
+    let stat = nix::sys::statfs::statfs(root)?;
+    ensure!(
+        stat.filesystem_type() == nix::sys::statfs::TMPFS_MAGIC
+            && stat.blocks().saturating_mul(stat.block_size() as u64) <= 8 * 1024 * 1024,
+        "requires a private temporary filesystem no larger than 8 MiB"
+    );
+    let temp = tempfile::tempdir_in(root)?;
+    let root = temp.path();
+    let (drafts, _) = Store::open(root, Some("IMAP"), Some("SMTP"))?;
+    let mut original = entry(Uuid::new_v4(), 1, "confirmed");
+    original.fields.attachments.push(Attachment::from_bytes(
+        "draft.txt".into(),
+        std::sync::Arc::from(&b"draft payload"[..]),
+    ));
+    drafts.save(&original)?;
+    let mut inbox = inbox::Store::open(&root.join("inbox.sqlite3"))?;
+    let message = b"Subject: Retained\r\n\r\nsearchable original\r\n";
+    inbox.apply_page(
+        "a",
+        "INBOX",
+        1,
+        1,
+        &[inbox::RawMessage {
+            uid: 1,
+            raw: message.to_vec(),
+        }],
+    )?;
+    inbox.repair_search_storage()?;
+    let mime=b"Content-Type: application/octet-stream\r\nContent-Disposition: attachment; filename=queued.bin\r\n\r\nqueued attachment\xff";
+    let mut queue = outbox::Store::open(root, "SMTP")?;
+    let id = queue.enqueue(
+        outbox::Frozen {
+            subject: "Retain".into(),
+            sender: "a@test.invalid".into(),
+            recipients: vec!["b@test.invalid".into()],
+            message_id: "<queued@test.invalid>".into(),
+            mime: mime.to_vec(),
+        },
+        None,
+        None,
+        outbox::Policy::Unconfigured,
+        None,
+    )?;
+    let filler = root.join("fill");
+    let mut f = fs::File::create_new(&filler)?;
+    let block = [7; 4096];
+    loop {
+        match f.write_all(&block) {
+            Ok(()) => {}
+            Err(e) => {
+                assert_eq!(e.raw_os_error(), Some(nix::libc::ENOSPC));
+                break;
+            }
+        }
+    }
+    drop(f);
+    let mut updated = original.clone();
+    updated.revision = 2;
+    updated.fields.body = "latest ".repeat(16384);
+    assert!(drafts.queue(updated.clone()));
+    let failure = drafts
+        .drain()
+        .expect_err("writing a full filesystem must fail");
+    assert!(
+        failure
+            .downcast_ref::<rusqlite::Error>()
+            .and_then(|e| e.sqlite_error_code())
+            == Some(rusqlite::ErrorCode::DiskFull)
+    );
+    let failed_rebuild = inbox.repair_search_storage();
+    assert!(
+        failed_rebuild.is_err(),
+        "rebuilding under ENOSPC must fail visibly"
+    );
+    fs::remove_file(filler)?;
+    let (reopened, rows) = Store::open(root, Some("IMAP"), Some("SMTP"))?;
+    assert_eq!(rows[0].fields.body, "confirmed");
+    assert_eq!(
+        STANDARD.decode(&reopened.attachments(&rows[0])?[0].content)?,
+        b"draft payload"
+    );
+    assert_eq!(inbox.repair_search_storage()?.indexed, 1);
+    assert_eq!(queue.payload(id)?.mime, mime);
+    assert!(drafts.queue(updated));
+    drafts.drain()?;
+    assert_eq!(
+        Store::open(root, Some("IMAP"), Some("SMTP"))?.1[0]
+            .fields
+            .body,
+        "latest ".repeat(16384)
+    );
+    Ok(())
+}

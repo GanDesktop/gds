@@ -8,3 +8,6 @@ pub(crate) mod outbox;
 pub(crate) mod saved_search;
 
 pub(crate) mod archive;
+pub(crate) mod contacts;
+
+pub(crate) mod privacy;

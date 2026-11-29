@@ -220,3 +220,12 @@ mail-find-next = Next match
 mail-find-none = No matches
 mail-find-wait = Waiting for reader
 mail-find-legacy = Use Simplified mode to find
+
+mail-on-device = On this device
+mail-visible-count = { $count ->
+    [one] One message
+   *[other] { $count } messages
+    }
+mail-split-reader = Side-by-side reading
+mail-column-date = Date
+mail-clear-page-filter = Clear filter

@@ -6,8 +6,12 @@ pub(crate) mod identities;
 pub(crate) mod message_files;
 pub(crate) mod render;
 pub(crate) mod search;
+pub(crate) mod storage;
 pub(crate) mod transport;
 
 pub(crate) mod links;
 
 pub(crate) mod archive;
+pub(crate) mod contacts;
+
+pub(crate) mod privacy;

@@ -19,6 +19,9 @@ mod html;
 pub(crate) use html::{Align, Cell, Document, Group, Node};
 
 pub struct Message {
+    pub identity: super::privacy::Identity,
+    pub digest: [u8; 32],
+    pub has_receiver_signature: bool,
     pub body_cached: bool,
     pub flags: Vec<String>,
     pub issues: Vec<mime::Issue>,
@@ -28,7 +31,9 @@ pub struct Message {
     pub attachments: Vec<ReceivedAttachment>,
     /// IMAP generation and UID within the active account and folder.
     pub remote_id: Option<(u32, u32)>,
+    pub local_id: Option<String>,
     pub reply_to: String,
+    pub to: String,
     pub subject: String,
     pub from: String,
     pub sender_label: String,
@@ -206,7 +211,15 @@ impl Message {
                     UNIX_EPOCH.checked_add(offset)
                 }
             });
+        use sha2::Digest;
         Ok(Self {
+            identity: super::privacy::Identity::parse(&mail),
+            digest: sha2::Sha256::digest(bytes).into(),
+            has_receiver_signature: mail.headers.get_first_header("DKIM-Signature").is_some()
+                && mail
+                    .headers
+                    .get_first_header("Authentication-Results")
+                    .is_some(),
             body_cached: true,
             flags: vec![],
             raw: Arc::from(bytes),
@@ -215,6 +228,8 @@ impl Message {
             nesting: 0,
             attachments,
             remote_id: None,
+            local_id: None,
+            to: mail.headers.get_all_values("To").join(", "),
             reply_to: mail
                 .headers
                 .get_first_value("Reply-To")

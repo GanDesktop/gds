@@ -1,9 +1,11 @@
 mod accounts;
 mod actions;
 mod archive;
+mod contacts;
 mod download;
 mod identities;
 mod search;
+mod storage;
 mod sync;
 #[cfg(test)]
 mod tests;
@@ -46,6 +48,9 @@ struct Arguments {
 
 #[derive(Subcommand)]
 enum Operation {
+    /// Manage local contacts and account-scoped recipient suggestions.
+    #[command(subcommand)]
+    Contacts(contacts::Command),
     /// Manage long-term local mail folders, original files and archive snapshots.
     #[command(subcommand)]
     Archive(archive::Command),
@@ -64,6 +69,9 @@ enum Operation {
     /// Configure offline downloads, time windows and cache budgets.
     #[command(subcommand)]
     Download(download::Command),
+    /// Inspect local storage, repair search or read the server quota.
+    #[command(subcommand)]
+    Storage(storage::Command),
     /// Inspect, retry, or reconcile durable outgoing mail.
     Outbox {
         #[command(subcommand)]
@@ -167,10 +175,12 @@ enum Operation {
 
 fn operate(operation: Operation, account: &transport::Account) -> Result<()> {
     match operation {
+        Operation::Contacts(command) => contacts::run(account, command)?,
         Operation::Archive(command) => archive::run(command, || Ok(account.clone()))?,
         Operation::Identities(command) => identities::run(account, command)?,
         Operation::Accounts(action) => accounts::run(action)?,
         Operation::Sync(command) => sync::run(account, command)?,
+        Operation::Storage(command) => storage::run(account, command)?,
         Operation::Download(command) => download::run(account, command)?,
         Operation::Actions(command) => actions::run(account, command)?,
         Operation::Outbox { command } => outbox::run(account, command)?,
@@ -247,7 +257,7 @@ fn operate(operation: Operation, account: &transport::Account) -> Result<()> {
                 transport::refresh_folder(account, &folder, before)?
             };
             let messages:Vec<_>=page.messages.iter().map(|m| serde_json::json!({
-                "uid":m.remote_id.map(|(_,u)|u), "from":m.from,"subject":m.subject,"body_cached":m.body_cached,"flags":m.flags
+                "uid":m.remote_id.map(|(_,u)|u), "local_id":m.local_id, "from":m.from,"subject":m.subject,"body_cached":m.body_cached,"flags":m.flags
             })).collect();
             serde_json::to_writer_pretty(
                 std::io::stdout().lock(),
@@ -379,6 +389,8 @@ pub(crate) fn run(samples: &[&[u8]]) -> Result<()> {
     let title = catalog.text("mail-title").unwrap_or("GDS Mail").to_owned();
     let supervisor = Supervisor::new(false)?;
     let tasks = supervisor.scope();
+    let appearance = gds::appearance::theme::Appearance::default();
+    supervisor.block_on(appearance.prime_session())?;
     let renderer = Renderer::new(tasks.clone());
     if let Err(error) = supervisor.block_on_named("Start mail renderer", renderer.warm_up())? {
         eprintln!("{error:#}");
@@ -386,13 +398,8 @@ pub(crate) fn run(samples: &[&[u8]]) -> Result<()> {
     let local = Rc::new(local);
     let window_renderer = renderer.clone();
     let result = zgui::app()
+        .without_primary_window()
         .with_application_id("io.github.GanDesktop.Mail")
-        .with_title(title.as_str())
-        .with_size(
-            gds::ui::window::INITIAL_WIDTH,
-            gds::ui::window::INITIAL_HEIGHT,
-        )
-        // All three sheets are loaded together so hidden panes stay hidden during view switches.
         .with_stylesheet(concat!(
             include_str!("pages/mailbox/document.css"),
             "\n",
@@ -404,6 +411,8 @@ pub(crate) fn run(samples: &[&[u8]]) -> Result<()> {
             "\n",
             include_str!("pages/mailbox/accounts.css"),
             "\n",
+            include_str!("pages/mailbox/contacts.css"),
+            "\n",
             include_str!("pages/mailbox/archive.css"),
             "\n",
             include_str!("pages/mailbox/organize.css")
@@ -411,7 +420,6 @@ pub(crate) fn run(samples: &[&[u8]]) -> Result<()> {
         .with_context(move || {
             let gds = Gds::install_process(tasks);
             gds.i18n().install_catalog(catalog);
-            let appearance = gds::appearance::theme::Appearance::default();
             if let Err(error) = gds.appearance().theme().apply(&appearance).or_else(|_| {
                 gds.appearance()
                     .theme()
@@ -422,16 +430,20 @@ pub(crate) fn run(samples: &[&[u8]]) -> Result<()> {
             if let Err(error) = gds.appearance().typography().apply(&Default::default()) {
                 eprintln!("{error}");
             }
+            gds.appearance().motion().follow_system();
+            let options =
+                gds::ui::window::workspace_options(title, Some("io.github.GanDesktop.Mail"));
+            zgui::prelude::use_windows().open(options, move || {
+                mailbox::workspace(
+                    local.clone(),
+                    account_view,
+                    args.offline,
+                    window_renderer.clone(),
+                    account.clone(),
+                )
+            });
         })
-        .run(move || {
-            mailbox::workspace(
-                local.clone(),
-                account_view,
-                args.offline,
-                window_renderer.clone(),
-                account.clone(),
-            )
-        });
+        .run(|| ());
     drop(renderer);
     supervisor.shutdown();
     result.map_err(|error| anyhow::anyhow!(error.to_string()))

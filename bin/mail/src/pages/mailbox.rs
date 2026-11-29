@@ -12,6 +12,7 @@ mod accounts;
 mod archive;
 mod chrome;
 mod compose;
+mod contacts;
 mod conversations;
 mod document;
 mod download;
@@ -19,9 +20,11 @@ mod folders;
 mod manage;
 mod message_list;
 mod organize;
+mod privacy;
 mod profiles;
 mod reader;
 mod search;
+mod storage;
 mod sync;
 mod webview;
 use crate::{
@@ -41,6 +44,7 @@ enum Mode {
 struct PageKey {
     revision: u64,
     selected_key: Selection,
+    policy_generation: u64,
     remote: bool,
 }
 
@@ -49,6 +53,14 @@ struct PageKey {
 enum Selection {
     Local(usize),
     Imap(u32, u32),
+}
+
+#[derive(Clone)]
+struct ImageChoice {
+    digest: [u8; 32],
+    selection: Selection,
+    folder: String,
+    allowed: bool,
 }
 
 #[derive(Clone, Copy)]
@@ -63,7 +75,8 @@ pub(super) struct Mailbox {
     mode: RwSignal<Mode>,
     zoom: RwSignal<u16>,
     find_shortcut: RwSignal<u64>,
-    remote: RwSignal<bool>,
+    remote: RwSignal<Option<ImageChoice>>,
+    privacy: privacy::Privacy,
     showing_reader: RwSignal<bool>,
     single_pane: Signal<bool, LocalStorage>,
     filter: RwSignal<String, LocalStorage>,
@@ -71,10 +84,12 @@ pub(super) struct Mailbox {
     target: reader::LinkTarget,
     active_folder: RwSignal<String, LocalStorage>,
     archive: archive::LocalFolders,
+    contacts: contacts::Contacts,
     local_original: bool,
     folder_tools: manage::FolderTools,
     downloads: download::Downloads,
     sync: sync::Panel,
+    storage: storage::Storage,
     conversations: conversations::Conversations,
     organize: organize::Organize,
     folders: RwSignal<Vec<crate::entities::inbox::Folder>, LocalStorage>,
@@ -117,7 +132,8 @@ impl Mailbox {
             mode: RwSignal::new(Mode::Original),
             zoom: RwSignal::new(100),
             find_shortcut: RwSignal::new(0),
-            remote: RwSignal::new(false),
+            remote: RwSignal::new(None),
+            privacy: privacy::Privacy::new(&account),
             showing_reader: RwSignal::new(false),
             single_pane,
             filter: RwSignal::new_local(String::new()),
@@ -125,10 +141,12 @@ impl Mailbox {
             target: RwSignal::new(None),
             active_folder: RwSignal::new_local("INBOX".into()),
             archive: archive::LocalFolders::new(),
+            contacts: contacts::Contacts::new(),
             local_original: false,
             folder_tools: manage::FolderTools::new(),
             downloads: download::Downloads::new(),
             sync: sync::Panel::new(service),
+            storage: storage::Storage::new(),
             conversations: conversations::Conversations::new(),
             organize: organize::Organize::new(),
             folders: RwSignal::new_local(Vec::new()),
@@ -173,7 +191,7 @@ impl Mailbox {
 
     fn select(self, index: usize) {
         self.render_notice.set(None);
-        self.remote.set(false);
+        self.remote.set(None);
         self.links.set(false);
         self.target.set(None);
         self.selected.set(index);
@@ -304,6 +322,22 @@ impl Mailbox {
         self.revision.update(|n| *n += 1);
     }
 
+    fn choose_images(self, key: PageKey) {
+        if self.key() != key {
+            return;
+        }
+        self.messages.with_untracked(|v| {
+            if let Some(message) = v.get(self.selected.get_untracked()) {
+                self.remote.set(Some(ImageChoice {
+                    digest: message.digest,
+                    selection: key.selected_key,
+                    folder: self.active_folder.get_untracked(),
+                    allowed: !key.remote,
+                }));
+            }
+        });
+    }
+
     fn key(self) -> PageKey {
         let i = self.selected.get();
         let selected_key = self
@@ -314,7 +348,25 @@ impl Mailbox {
         PageKey {
             revision: self.revision.get(),
             selected_key,
-            remote: self.remote.get(),
+            policy_generation: self.privacy.generation(),
+            remote: self.messages.with(|messages| {
+                messages.get(i).is_some_and(|m| {
+                    self.remote
+                        .with(|choice| {
+                            choice
+                                .as_ref()
+                                .filter(|item| {
+                                    item.digest == m.digest
+                                        && item.selection == selected_key
+                                        && self
+                                            .active_folder
+                                            .with(|current| current == &item.folder)
+                                })
+                                .map(|item| item.allowed)
+                        })
+                        .unwrap_or_else(|| self.privacy.allows(m))
+                })
+            }),
         }
     }
 }
@@ -339,7 +391,9 @@ pub fn workspace(
     let width = Signal::derive_local(move || {
         screen.map_or(gds::ui::window::INITIAL_WIDTH, |size| size.get().width.0)
     });
-    let single_pane = Signal::derive_local(move || width.get() > 0. && width.get() < 760.);
+    let split = RwSignal::new(true);
+    let can_split = Signal::derive_local(move || width.get() >= 820.);
+    let single_pane = Signal::derive_local(move || !can_split.get() || !split.get());
     let profiles = profiles::Profiles::new(account);
     let service = sync::service();
     let initial_messages = StoredValue::new_local(messages);
@@ -363,7 +417,7 @@ pub fn workspace(
                         mail.load_cached(vec![None], false);
                     }
                 }
-                chrome::window(mail, local, width)
+                chrome::window(mail, local, width, split, can_split)
             })}
         }
     })

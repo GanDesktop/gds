@@ -48,7 +48,7 @@ impl Identity {
     }
 }
 
-fn mailbox(value: &str) -> Result<String> {
+pub(crate) fn mailbox(value: &str) -> Result<String> {
     ensure!(
         !value.chars().any(char::is_control),
         "Expected one email address on one line"

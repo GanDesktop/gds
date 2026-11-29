@@ -1,0 +1,74 @@
+//! Open drafts using the same title, table area and leading file icons as Files.
+use super::*;
+use gds::ui::{IconProps, page::PageTableAreaProps};
+
+impl Draft {
+    pub(super) fn folder_view(self) -> AnyView {
+        AnyView::new(view! {
+            ContentPage(class="mail-compose-page"){
+                PageHeader(class="mail-compose-header"){
+                    PageTitle {{text("mail-drafts")}}
+                    text(class="mail-compose-hint") {{move ||gds::t!("mail-visible-count",count=self.entries.with(Vec::len) as i64)}}
+                }
+                PageTableArea(class="mail-draft-table") {
+                    {move || {
+                        let items=self.entries.get();
+                        if items.is_empty() {
+                            return AnyView::new(view!{column(class="mail-drafts-empty"){
+                                Icon(name=IconName::FilePen,size=32.)
+                                text {{text("mail-compose-no-drafts")}}
+                            }});
+                        }
+                        AnyView::new(view!{column(class="mail-draft-list"){
+                            row(class="mail-draft-columns") {
+                                text(class="mail-draft-main") {{text("mail-subject")}}
+                                text(class="mail-draft-recipient") {{text("mail-to")}}
+                            }
+                            {items.into_iter().map(|entry| self.draft_row(entry)).collect::<Vec<_>>()}
+                        }})
+                    }}
+                }
+            }
+        })
+    }
+
+    fn draft_row(self, entry: Entry) -> AnyView {
+        let id = entry.id;
+        let fields = entry.fields;
+        let title = if fields.subject.trim().is_empty() {
+            text("mail-no-subject")
+        } else {
+            fields.subject
+        };
+        let snippet = fields
+            .body
+            .chars()
+            .take(180)
+            .collect::<String>()
+            .split_whitespace()
+            .collect::<Vec<_>>()
+            .join(" ");
+        let to = [&fields.to, &fields.cc, &fields.bcc]
+            .into_iter()
+            .find(|v| !v.trim().is_empty())
+            .cloned()
+            .unwrap_or_else(|| text("mail-draft-no-address"));
+        let attachments = fields.attachments.len();
+        AnyView::new(view! {
+            Button(variant=ButtonVariant::Ghost,class="mail-draft-item",on:click=move |_| {
+                if let Some(fields)=self.entries.with_untracked(|items|
+                    items.iter().find(|e|e.id==id).map(|e|e.fields.clone())) {self.activate(id,fields);}
+            }){
+                Icon(name=IconName::FilePen,size=19.,class="mail-draft-icon")
+                column(class="mail-draft-main"){
+                    text(class="mail-draft-title") {{title}}
+                    {(!snippet.is_empty()).then(||view!{text(class="mail-draft-preview") {{snippet}}})}
+                }
+                text(class="mail-draft-recipient") {{to}}
+                {(attachments>0).then(||view!{Icon(name=IconName::Files,size=15.,
+                    a11y:label=gds::t!("mail-attachments",count=attachments as i64))}.into_view())}
+                Icon(name=IconName::ChevronRight,size=15.,class="mail-draft-chevron")
+            }
+        })
+    }
+}

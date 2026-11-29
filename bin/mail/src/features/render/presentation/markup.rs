@@ -306,6 +306,39 @@ impl LinkTargets<'_> {
     }
 }
 
+pub(super) fn hosts(root: &Handle) -> Vec<String> {
+    let mut hosts = std::collections::BTreeSet::new();
+    let mut stack = vec![(root.clone(), 0)];
+    while let Some((node, depth)) = stack.pop() {
+        if depth > 256 {
+            continue;
+        }
+        if let NodeData::Element { name, attrs, .. } = &node.data {
+            if name.ns != ns!(html) || !keep_element(name.local.as_ref()) {
+                continue;
+            }
+            if name.local.as_ref() == "img" {
+                if let Some(url) = attrs
+                    .borrow()
+                    .iter()
+                    .find(|a| a.name.ns == ns!() && a.name.local.as_ref() == "src")
+                    .and_then(|a| Images::remote_url(&a.value))
+                {
+                    hosts.insert(url.origin().ascii_serialization());
+                }
+                continue;
+            }
+        }
+        stack.extend(
+            node.children
+                .borrow()
+                .iter()
+                .map(|n| (n.clone(), depth + 1)),
+        );
+    }
+    hosts.into_iter().collect()
+}
+
 pub(super) fn links(root: &Handle) -> Vec<String> {
     let mut targets = LinkTargets::default();
     let mut stack = vec![(root.clone(), 0)];

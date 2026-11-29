@@ -3,7 +3,6 @@
 .mail-org-dialog-content { gap: 8px; min-width: 0; min-height: 0; }
 .mail-org-log-entry { gap: 4px; padding: 8px 4px; border-bottom: 1px solid var(--gds-border); }
 .gds-button.mail-org-option { width:100%; min-width:0; justify-content:flex-start; }
-.mail-list-row.mail-org-unread .mail-list-from { font-weight: 700; }
 .mail-org-indicator { color: var(--gds-primary); }
 
 .mail-org-help { color: var(--gds-muted-foreground); font-size: var(--gds-text-xs); white-space: normal; overflow-wrap: anywhere; }

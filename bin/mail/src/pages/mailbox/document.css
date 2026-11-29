@@ -20,7 +20,7 @@
     width: 100%;
     min-width: 0;
     gap: 10px;
-    padding: 18px 22px 8px;
+    padding: 14px 20px;
     border-bottom: 1px solid var(--gds-border);
 }
 .mail-document-header .mail-subject {
@@ -29,28 +29,17 @@
     overflow: visible;
     width: 100%;
     min-width: 0;
-    font-size: var(--gds-text-xl, 22px);
+    font-size: var(--gds-text-lg);
     line-height: 1.25;
     color: var(--gds-foreground);
     overflow-wrap: anywhere;
 }
-.mail-document-meta {
-    width: 100%;
-    min-width: 0;
-    align-items: center;
-    flex-wrap: wrap;
-    gap: 8px 12px;
-}
-.mail-author {
-    flex: 1 1 142px;
-    min-width: 0;
-    gap: 2px;
-}
-.mail-author-line {
-    align-items: baseline;
-    flex-wrap: wrap;
-    gap: 2px 6px;
-}
+.mail-envelope { width: 100%; min-width: 0; gap: 3px; }
+.mail-envelope-row { width: 100%; min-width: 0; align-items: baseline; gap: 8px; }
+.mail-envelope-label { flex: none; width: 4.5em; color: var(--gds-muted-foreground); font-size: var(--gds-text-xs); }
+.mail-envelope-value { flex: 1; min-width: 0; font-size: var(--gds-text-sm); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.mail-author-line { flex: 1; min-width: 0; flex-wrap: wrap; align-items: baseline; gap: 2px 6px; }
+.mail-sender-proof { align-items: center; gap: 6px; min-width: 0; color: var(--gds-muted-foreground); }
 .mail-sender { font-size: var(--gds-text-sm); font-weight: 600; overflow-wrap: anywhere; }
 .mail-address, .mail-date, .mail-status, .mail-placeholder {
     font-size: var(--gds-text-xs, 12px);
@@ -61,8 +50,11 @@
     flex: none;
     width: 100%;
     min-width: 0;
-    gap: 3px;
+    gap: 2px;
+    min-height: 38px;
+    padding: 2px 10px;
     align-items: center;
+    border-bottom: 1px solid var(--gds-border);
 }
 .mail-document-notice, .mail-link-list {
     flex: none;
@@ -179,3 +171,6 @@
 .mail-picture-button:focus-visible { outline: 2px solid var(--gds-primary); }
 .mail-find-anchor { display: block; height: 1px; width: 1px; margin-bottom: -1px; pointer-events: none; }
 .mail-plain-section { display: block; white-space: pre-wrap; overflow-wrap: anywhere; }
+.mail-privacy-panel { width:100%; max-height:72vh; overflow-y:auto; gap:9px; }
+.mail-privacy-section { width:100%; gap:6px; }
+.mail-privacy-value { white-space:pre-wrap; overflow-wrap:anywhere; font-size:var(--gds-text-sm); }

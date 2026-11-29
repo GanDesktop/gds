@@ -1,0 +1,226 @@
+//! Public settings discovery and endpoint-specific consent in the account form.
+use super::*;
+use crate::features::accounts::discovery::{self, Candidate, Candidates};
+
+#[derive(Clone, Copy)]
+pub(super) enum Use {
+    Test(Protocol),
+    Save,
+}
+#[derive(Clone)]
+pub(super) struct Review {
+    action: Use,
+    settings: Settings,
+}
+
+impl Server {
+    fn apply(self, candidate: &Candidate) {
+        let e = &candidate.endpoint;
+        self.host.set(e.host.clone());
+        self.port.set(e.port.to_string());
+        self.user.set(e.user.clone());
+        self.security.set(e.security);
+        self.certificate.set(None);
+    }
+    pub(super) fn choices(self, form: Form, protocol: Protocol) -> AnyView {
+        let candidates = move || {
+            if form.from.get() != form.found_for.get() {
+                return Vec::new();
+            }
+            let all = form.candidates.get();
+            match protocol {
+                Protocol::Imap => all.imap,
+                Protocol::Smtp => all.smtp,
+            }
+        };
+        AnyView::new(view! {
+            {move || {
+                let rows = candidates();
+                (!rows.is_empty()).then(|| {
+                    let index = self.choice;
+                    let options = rows.clone();
+                    let sources = options.clone();
+                    let selected = Binding::controlled(
+                        Signal::derive_local(move || index.get().to_string()),
+                        move |key: String| {
+                            if let Ok(i) = key.parse::<usize>() && let Some(c) = rows.get(i) {
+                                self.apply(c); index.set(i);
+                            }
+                        }
+                    );
+                    view!{ column(class="mail-discovery-choice") {
+                        Select(value=selected) {
+                            SelectTrigger(label=text("mail-account-candidates"),class="mail-account-select"){SelectValue()}
+                            SelectContent {
+                                {options.iter().enumerate().map(|(i,c)| {
+                                    let e=&c.endpoint;
+                                    let title=format!("{}:{} · {}",e.host,e.port,e.security.wire().to_uppercase());
+                                    view!{SelectItem(value=i.to_string(),text=title.clone()) {{title}}}.into_view()
+                                }).collect::<Vec<_>>()}
+                            }
+                        }
+                        text(class="mail-accounts-notice") {{move ||sources.get(index.get()).map(|c|gds::t!("mail-account-source",source=c.source.clone())).unwrap_or_default()}}
+                    }}
+                })
+            }}
+        })
+    }
+    pub(super) fn inspect(self, page: Page, protocol: Protocol) {
+        let Ok(endpoint) = self.endpoint() else {
+            page.notice.set(text("mail-account-invalid-port"));
+            return;
+        };
+        if endpoint.security == Security::PlainLocal {
+            page.notice.set(text("mail-account-no-certificate"));
+            return;
+        }
+        let (host, port, mode) = (endpoint.host.clone(), endpoint.port, endpoint.security);
+        page.task(
+            "Inspect mail server certificate",
+            move || discovery::inspect(protocol, &host, port, mode),
+            move |cert| {
+                self.certificate.set(Some((
+                    endpoint.host,
+                    endpoint.port,
+                    endpoint.security,
+                    gds::t!(
+                        "mail-account-certificate-details",
+                        host = format!("{}:{}", cert.host, cert.port),
+                        tls = cert.tls,
+                        subject = cert.subject,
+                        issuer = cert.issuer,
+                        expires = cert.expires,
+                        fingerprint = cert.sha256
+                    ),
+                )));
+            },
+        );
+    }
+}
+
+impl Form {
+    pub(super) fn discover(self, page: Page) {
+        let addr = self.from.get_untracked();
+        if addr.trim().is_empty() {
+            page.notice.set(text("mail-account-enter-address"));
+            return;
+        }
+        let original = addr.clone();
+        let snapshot = |s: Server| {
+            (
+                s.host.get_untracked(),
+                s.port.get_untracked(),
+                s.user.get_untracked(),
+                s.security.get_untracked(),
+            )
+        };
+        let endpoints = [snapshot(self.imap), snapshot(self.smtp)];
+        page.task(
+            "Find mail servers for this domain",
+            move || discovery::discover(&addr),
+            move |found| {
+                if self.from.get_untracked() != original
+                    || endpoints != [snapshot(self.imap), snapshot(self.smtp)]
+                {
+                    return;
+                }
+                let Candidates { imap, smtp } = &found;
+                for (server, list) in [(self.imap, imap), (self.smtp, smtp)] {
+                    if let Some(candidate) = list.first() {
+                        server.apply(candidate);
+                        server.choice.set(0);
+                    }
+                }
+                let status = match (imap.is_empty(), smtp.is_empty()) {
+                    (true, true) => "mail-account-discovery-empty",
+                    (false, false) => "mail-account-discovery-found",
+                    _ => "mail-account-discovery-partial",
+                };
+                self.found_for.set(original);
+                self.candidates.set(found);
+                page.notice.set(text(status));
+            },
+        );
+    }
+    pub(super) fn request(self, page: Page, action: Use) {
+        let settings = (|| -> Result<Settings> {
+            let mut s = self.settings(match action {
+                Use::Test(p) => Some(p),
+                Use::Save => None,
+            })?;
+            match action {
+                Use::Test(Protocol::Imap) => s.imap.normalize()?,
+                Use::Test(Protocol::Smtp) => s.smtp.normalize()?,
+                Use::Save => s.normalize()?,
+            };
+            Ok(s)
+        })();
+        let settings = match settings {
+            Ok(v) => v,
+            Err(e) => {
+                page.notice.set(e.to_string());
+                return;
+            }
+        };
+        let known = self.previous.with_value(|old| {
+            old.as_ref().is_some_and(|p| match action {
+                Use::Save => p.settings.imap == settings.imap && p.settings.smtp == settings.smtp,
+                Use::Test(Protocol::Imap) => p.settings.imap == settings.imap,
+                Use::Test(Protocol::Smtp) => p.settings.smtp == settings.smtp,
+            })
+        });
+        page.notice.set(String::new());
+        let review = Review { action, settings };
+        if known {
+            self.execute(page, review);
+        } else {
+            self.review.set(Some(review));
+        }
+    }
+    fn execute(self, page: Page, review: Review) {
+        self.review.set(None);
+        match review.action {
+            Use::Save => self.save(page, review.settings),
+            Use::Test(p) => self.test(page, p, review.settings),
+        }
+    }
+    pub(super) fn confirmation(self, page: Page, review: Review) -> AnyView {
+        let endpoint = |protocol: &str, e: &Endpoint| {
+            format!(
+                "{protocol} · {}:{} · {} · {}",
+                e.host,
+                e.port,
+                if e.security == Security::PlainLocal {
+                    text("mail-account-local")
+                } else {
+                    e.security.wire().to_uppercase()
+                },
+                e.user
+            )
+        };
+        let inbound = !matches!(review.action, Use::Test(Protocol::Smtp));
+        let outbound = !matches!(review.action, Use::Test(Protocol::Imap));
+        let confirm = text(if matches!(review.action, Use::Save) {
+            "mail-account-confirm-save"
+        } else {
+            "mail-account-confirm-test"
+        });
+        let incoming = endpoint("IMAP", &review.settings.imap);
+        let outgoing = endpoint("SMTP", &review.settings.smtp);
+        let stored = StoredValue::new_local(review);
+        let action = AnyView::new(
+            view! {Button(size=ButtonSize::Sm,on:click=move |_|self.execute(page,stored.get_value())) {{confirm}}},
+        );
+        let body = AnyView::new(view! {column(class="mail-accounts-body"){
+            text(class="mail-accounts-notice") {{text("mail-account-review-hint")}}
+            {inbound.then(||view!{text(class="mail-account-endpoint") {{incoming}}})}
+            {outbound.then(||view!{text(class="mail-account-endpoint") {{outgoing}}})}
+        }});
+        page.screen(
+            text("mail-account-review"),
+            move || self.review.set(None),
+            action,
+            body,
+        )
+    }
+}

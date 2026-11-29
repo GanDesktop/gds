@@ -1,0 +1,10 @@
+.mail-contacts-manager { width:100%; min-width:0; padding:16px; gap:10px; }
+.mail-contacts-inner { min-width:0; gap:8px; }
+.mail-contacts-controls, .mail-recipient-row { flex-direction:row; align-items:center; flex-wrap:wrap; gap:6px; }
+.mail-contacts-scroll { width:100%; height:min(38vh, 320px); min-height:72px; overflow-y:auto; }
+.mail-contacts-emails { min-height:76px; }
+.mail-contacts-row, .mail-recipient-choice { justify-content:flex-start; min-width:0; }
+.mail-recipient-choice { flex:1; }
+.mail-recipient-choices { margin-left:64px; padding:4px; gap:2px; background:var(--gds-content); border:1px solid var(--gds-border); }
+.mail-recipient-current { background-color:var(--gds-hover); }
+.mail-group-preview { max-height:150px; overflow-y:auto; }

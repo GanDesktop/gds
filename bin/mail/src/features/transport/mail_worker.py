@@ -591,6 +591,40 @@ def timeout(_signal, _frame):
     raise TimeoutError
 
 
+def mailbox_quota(client, folder):
+    caps = set(checked(client.capability())[0].upper().split())
+    if b"QUOTA" not in caps and not any(c.startswith(b"QUOTA=RES-") for c in caps):
+        return {"supported": False, "resources": []}
+    _, lines = checked(client.getquotaroot(quoted_folder(folder)))
+    resources = []
+    it = iter(lines)
+    for line in it:
+        if line is None:
+            continue
+        if isinstance(line, tuple):
+            root = line[1]
+            body = next(it, b"")
+        else:
+            match = re.fullmatch(rb'("(?:[^"\\]|\\.)*"|[^\s()]+)\s+(\(.*\))', line)
+            if not match:
+                raise MailError("Invalid IMAP quota response.")
+            root, body = match.groups()
+            if root.startswith(b'"'):
+                root = re.sub(rb'\\(.)', rb'\1', root[1:-1])
+        body = body.strip()
+        if not body.startswith(b"(") or not body.endswith(b")"):
+            raise MailError("Invalid IMAP quota resources.")
+        fields = body[1:-1].split()
+        if len(fields) % 3:
+            raise MailError("Invalid IMAP quota resources.")
+        for name, used, limit in zip(fields[::3], fields[1::3], fields[2::3]):
+            if not used.isdigit() or not limit.isdigit():
+                raise MailError("Invalid IMAP quota values.")
+            resources.append(dict(root=root.decode("utf-8", "replace"), resource=name.decode("ascii").upper(),
+                                  used=int(used), limit=int(limit)))
+    return {"supported": True, "resources": resources}
+
+
 def run():
     if hasattr(signal, "SIGALRM"):
         signal.signal(signal.SIGALRM, timeout)
@@ -629,6 +663,9 @@ def run():
                     if request.get("download"):
                         value = dict(older=value["older"], blocked=value.pop("blocked"), deferred=value.pop("deferred"), update=value)
                 json.dump(value, sys.stdout, separators=(",", ":"))
+    elif operation == "quota":
+        with mailbox_connection() as client:
+            json.dump(mailbox_quota(client, json.load(sys.stdin.buffer)), sys.stdout)
     elif operation == "test-imap":
         with mailbox_connection() as client:
             checked(client.noop())

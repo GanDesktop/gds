@@ -12,8 +12,8 @@ mail-account-remove-title = Remove { $name }?
 mail-account-remove-info = This removes the saved connection and passwords. Drafts and queued messages stay on this device.
 mail-account-remove-cache = Also delete downloaded mail and its search index
 mail-account-working = Working…
-mail-account-name = Name
-mail-account-from = From address
+mail-account-name = Account name
+mail-account-from = Email address
 mail-account-server = Server
 mail-account-port = Port
 mail-account-security = Security
@@ -27,3 +27,27 @@ mail-account-smtp-ok = SMTP authentication succeeded.
 mail-account-invalid-port = Enter a port between 1 and 65535.
 mail-account-keep-secret = Leave a password blank to keep it. Re-enter it after changing its server or login.
 mail-account-save = Save account
+mail-account-discover = Find servers for this address
+mail-account-enter-address = Enter the email address first.
+mail-account-discovery-empty = No supported configuration was found. You can enter both servers manually.
+mail-account-discovery-found = Server settings filled in. Review or edit them before signing in.
+mail-account-discovery-partial = Some settings were found. Enter the missing server manually.
+mail-account-candidates = Discovered servers
+mail-account-source = Suggested by { $source }
+mail-account-inspect = View certificate
+mail-account-no-certificate = This local plaintext connection has no TLS certificate.
+mail-account-certificate-details = { $host } · { $tls }
+    Subject: { $subject }
+    Issuer: { $issuer }
+    Expires: { $expires }
+    SHA-256: { $fingerprint }
+mail-account-review = Review servers
+mail-account-review-hint = Continuing authorizes GDS Mail to use your password for the server and login shown below.
+mail-account-confirm-test = Confirm and test login
+mail-account-confirm-save = Confirm and save
+mail-account-empty = No email accounts yet. Add an account to start receiving mail.
+mail-account-options-for = Preferences for { $name }
+mail-account-availability = Manage account
+mail-account-incoming = Incoming · IMAP
+mail-account-outgoing = Outgoing · SMTP
+mail-account-back = Back
