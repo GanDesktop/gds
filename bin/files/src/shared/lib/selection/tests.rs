@@ -253,3 +253,55 @@ fn range_boundary_mutations_and_compact_preserve_order_without_set_clones() {
     assert!(weak_backing.upgrade().is_none());
     assert_eq!(selection.as_slice(), &["b", "c", "d"]);
 }
+
+#[test]
+fn fifty_thousand_row_range_selection_and_compaction_drop_backing() {
+    use std::sync::Arc;
+
+    const COUNT: usize = 50_000;
+    let backing = SelectionBacking::from_items(
+        (0..COUNT).map(|index| PathBuf::from(format!("/srv/large/item-{index:05}.dat"))),
+    );
+    let other_backing = SelectionBacking::from_items([PathBuf::from("/srv/other/item.dat")]);
+
+    let mut selection = Selection::new();
+    selection.set_range(&backing, 0, COUNT - 1);
+    assert!(selection.is_range());
+    assert_eq!(selection.len(), COUNT);
+    assert_eq!(selection.range_on(&backing), Some(0..=(COUNT - 1)));
+    assert_eq!(selection.range_on(&other_backing), None);
+
+    // Narrow to two adjacent rows, then compact: backing must be released immediately.
+    selection.set_range(&backing, 100, 101);
+    assert!(selection.is_range());
+    assert_eq!(selection.len(), 2);
+    assert_eq!(Arc::strong_count(&backing), 2);
+
+    let weak = Arc::downgrade(&backing);
+    selection.compact();
+    assert!(!selection.is_range());
+    assert_eq!(selection.len(), 2);
+    assert_eq!(
+        selection.as_slice(),
+        &[
+            PathBuf::from("/srv/large/item-00100.dat"),
+            PathBuf::from("/srv/large/item-00101.dat"),
+        ]
+    );
+    assert_eq!(Arc::strong_count(&backing), 1);
+
+    // Single-item range compacts to Repr::Single and also releases the backing.
+    selection.set_range(&backing, 42, 42);
+    assert!(selection.is_range());
+    assert_eq!(Arc::strong_count(&backing), 2);
+    selection.compact();
+    assert!(matches!(selection.repr, Repr::Single(_)));
+    assert_eq!(
+        selection.as_slice(),
+        &[PathBuf::from("/srv/large/item-00042.dat")]
+    );
+    assert_eq!(Arc::strong_count(&backing), 1);
+
+    drop(backing);
+    assert!(weak.upgrade().is_none());
+}

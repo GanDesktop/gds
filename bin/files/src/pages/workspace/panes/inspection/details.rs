@@ -54,10 +54,7 @@ use super::artwork::{
 use super::info;
 use crate::pages::workspace::{
     projection::Geometry,
-    state::{
-        context::Context,
-        model::{Contents, Row},
-    },
+    state::{context::Context, model::Row},
 };
 
 const DETAILS_SHEET: &str = "gds-files-workspace-details";
@@ -788,6 +785,125 @@ fn replace_cached_details(
     }
 }
 
+#[derive(Default)]
+struct MultiSelectionSummary {
+    count: usize,
+    file_bytes: u64,
+    folders: usize,
+    files: usize,
+    links: usize,
+    local_dirs: Vec<PathBuf>,
+    has_unsized_non_local: bool,
+}
+
+impl MultiSelectionSummary {
+    fn record(&mut self, item: &Row) {
+        self.count += 1;
+        match item {
+            Row::File(e) => match e.kind {
+                EntryKind::Directory => {
+                    self.folders += 1;
+                    self.local_dirs.push(e.path.clone());
+                }
+                EntryKind::SymbolicLink => {
+                    self.links += 1;
+                }
+                EntryKind::File | EntryKind::Other => {
+                    self.files += 1;
+                    if let Some(bytes) = e.size {
+                        self.file_bytes = self.file_bytes.saturating_add(bytes);
+                    } else {
+                        self.has_unsized_non_local = true;
+                    }
+                }
+                EntryKind::Unknown => {
+                    self.has_unsized_non_local = true;
+                }
+            },
+            Row::Trash(e) => match e.kind {
+                EntryKind::Directory => {
+                    self.folders += 1;
+                    self.has_unsized_non_local = true;
+                }
+                EntryKind::SymbolicLink => {
+                    self.links += 1;
+                }
+                EntryKind::File | EntryKind::Other => {
+                    self.files += 1;
+                    if let Some(bytes) = e.size {
+                        self.file_bytes = self.file_bytes.saturating_add(bytes);
+                    } else {
+                        self.has_unsized_non_local = true;
+                    }
+                }
+                EntryKind::Unknown => {
+                    self.has_unsized_non_local = true;
+                }
+            },
+            Row::Remote(e) => match e.kind {
+                gds::service::remote::EntryKind::Directory => {
+                    self.folders += 1;
+                    self.has_unsized_non_local = true;
+                }
+                gds::service::remote::EntryKind::SymbolicLink => {
+                    self.links += 1;
+                }
+                gds::service::remote::EntryKind::File | gds::service::remote::EntryKind::Other => {
+                    self.files += 1;
+                    if let Some(bytes) = e.size {
+                        self.file_bytes = self.file_bytes.saturating_add(bytes);
+                    } else {
+                        self.has_unsized_non_local = true;
+                    }
+                }
+            },
+            Row::Place(Location::Directory(path)) => {
+                self.folders += 1;
+                self.local_dirs.push(PathBuf::from(path));
+            }
+            Row::Place(_) | Row::Tag(_) | Row::Volume(_) => {
+                self.has_unsized_non_local = true;
+            }
+        }
+    }
+}
+
+enum DetailsSelection {
+    Hidden,
+    Empty,
+    Single(Box<Row>),
+    Multiple(MultiSelectionSummary),
+}
+
+fn summarize_details_selection(
+    tab: &crate::pages::workspace::state::model::Tab,
+) -> DetailsSelection {
+    if tab.is_pure_tag_catalogue() {
+        return DetailsSelection::Hidden;
+    }
+    let mut first: Option<Row> = None;
+    let mut multi: Option<MultiSelectionSummary> = None;
+    tab.visit_selected(|row| {
+        if let Some(summary) = multi.as_mut() {
+            summary.record(row);
+        } else if let Some(prev) = first.take() {
+            let mut summary = MultiSelectionSummary::default();
+            summary.record(&prev);
+            summary.record(row);
+            multi = Some(summary);
+        } else {
+            first = Some(row.clone());
+        }
+    });
+    if let Some(summary) = multi {
+        DetailsSelection::Multiple(summary)
+    } else if let Some(only) = first {
+        DetailsSelection::Single(Box::new(only))
+    } else {
+        DetailsSelection::Empty
+    }
+}
+
 impl Inspection<'_> {
     pub(in crate::pages::workspace) fn toggle_details(&self) {
         let ctx = self.0;
@@ -820,207 +936,140 @@ impl Inspection<'_> {
         });
 
         AnyView::new(move || {
-            let (pure_tags, selected) = ctx.read(|state| {
-                let tab = state.tab();
-                let pure_tags = matches!(tab.contents, Contents::Tags { .. })
-                    && !tab.rows.iter().any(|row| matches!(row, Row::File(_)));
-                (pure_tags, tab.selected())
-            });
+            let selection = ctx.read(|state| summarize_details_selection(state.tab()));
 
-            if pure_tags {
-                multi_dir_job.borrow_mut().cancel_active();
-                replace_cached_details(&cached_entry, None);
-                return AnyView::new(());
-            }
-
-            if selected.is_empty() {
-                multi_dir_job.borrow_mut().cancel_active();
-                replace_cached_details(&cached_entry, None);
-                return empty_details_state(IconName::Info, i18n::text("preview-empty"));
-            }
-
-            if selected.len() > 1 {
-                replace_cached_details(&cached_entry, None);
-                let count = selected.len();
-                let mut file_bytes = 0u64;
-                let mut folders = 0usize;
-                let mut files = 0usize;
-                let mut links = 0usize;
-                let mut local_dirs: Vec<PathBuf> = Vec::new();
-                let mut has_unsized_non_local = false;
-
-                for item in &selected {
-                    match item {
-                        Row::File(e) => match e.kind {
-                            EntryKind::Directory => {
-                                folders += 1;
-                                local_dirs.push(e.path.clone());
-                            }
-                            EntryKind::SymbolicLink => {
-                                links += 1;
-                            }
-                            EntryKind::File | EntryKind::Other => {
-                                files += 1;
-                                if let Some(bytes) = e.size {
-                                    file_bytes = file_bytes.saturating_add(bytes);
-                                } else {
-                                    has_unsized_non_local = true;
-                                }
-                            }
-                            EntryKind::Unknown => {
-                                has_unsized_non_local = true;
-                            }
-                        },
-                        Row::Trash(e) => match e.kind {
-                            EntryKind::Directory => {
-                                folders += 1;
-                                has_unsized_non_local = true;
-                            }
-                            EntryKind::SymbolicLink => {
-                                links += 1;
-                            }
-                            EntryKind::File | EntryKind::Other => {
-                                files += 1;
-                                if let Some(bytes) = e.size {
-                                    file_bytes = file_bytes.saturating_add(bytes);
-                                } else {
-                                    has_unsized_non_local = true;
-                                }
-                            }
-                            EntryKind::Unknown => {
-                                has_unsized_non_local = true;
-                            }
-                        },
-                        Row::Remote(e) => match e.kind {
-                            gds::service::remote::EntryKind::Directory => {
-                                folders += 1;
-                                has_unsized_non_local = true;
-                            }
-                            gds::service::remote::EntryKind::SymbolicLink => {
-                                links += 1;
-                            }
-                            gds::service::remote::EntryKind::File
-                            | gds::service::remote::EntryKind::Other => {
-                                files += 1;
-                                if let Some(bytes) = e.size {
-                                    file_bytes = file_bytes.saturating_add(bytes);
-                                } else {
-                                    has_unsized_non_local = true;
-                                }
-                            }
-                        },
-                        Row::Place(Location::Directory(path)) => {
-                            folders += 1;
-                            local_dirs.push(PathBuf::from(path));
-                        }
-                        Row::Place(_) | Row::Tag(_) | Row::Volume(_) => {
-                            has_unsized_non_local = true;
-                        }
-                    }
-                }
-
-                let size_row = if !local_dirs.is_empty() {
-                    let needs_spawn = multi_dir_job.borrow().dirs != local_dirs;
-                    if needs_spawn {
-                        let cancel = Arc::new(AtomicBool::new(false));
-                        let my_gen = {
-                            let mut job = multi_dir_job.borrow_mut();
-                            if let Some(prev) = job.cancel.take() {
-                                prev.store(true, Ordering::Relaxed);
-                            }
-                            job.generation = job.generation.wrapping_add(1);
-                            job.dirs.clone_from(&local_dirs);
-                            job.cancel = Some(Arc::clone(&cancel));
-                            job.generation
-                        };
-                        let _ = multi_dir_sig.try_set(MultiDirSizeState::Loading);
-                        let dirs_for_task = local_dirs;
-                        let cancel_for_task = Arc::clone(&cancel);
-                        let job_ref = Rc::clone(&multi_dir_job);
-                        let sig = multi_dir_sig;
-                        let task = ctx.scope().spawn_blocking_named(
-                            "Calculate selected directory sizes",
-                            move || measure_local_directories(&dirs_for_task, &cancel_for_task),
-                        );
-                        drop(spawn_local(async move {
-                            let outcome = task.await;
-                            if job_ref.borrow().generation != my_gen {
-                                return;
-                            }
-                            let next_state = match outcome {
-                                Ok(Some(measurement)) => MultiDirSizeState::Measured(measurement),
-                                Ok(None) | Err(_) => {
-                                    MultiDirSizeState::Measured(DirectoryMeasurement::Unavailable)
-                                }
-                            };
-                            let _ = sig.try_set(next_state);
-                        }));
-                    }
-                    metadata_row(
-                        "size",
-                        AnyView::new(view! {
-                            text(class = "gds-files-details__value") {
-                                {move || {
-                                    let state = multi_dir_sig.try_get().unwrap_or(
-                                        MultiDirSizeState::Measured(
-                                            DirectoryMeasurement::Unavailable,
-                                        ),
-                                    );
-                                    format_multi_dir_size(state, file_bytes, has_unsized_non_local)
-                                }}
-                            }
-                        }),
-                    )
-                } else {
+            let row = match selection {
+                DetailsSelection::Hidden => {
                     multi_dir_job.borrow_mut().cancel_active();
-                    let size_label = if files > 0 && !has_unsized_non_local {
-                        EntryPresentation::format_size(file_bytes)
-                    } else if file_bytes > 0 {
-                        format!("≥ {}", EntryPresentation::format_size(file_bytes))
-                    } else if files == 0 && links > 0 && !has_unsized_non_local {
-                        EntryPresentation::format_size(0)
+                    replace_cached_details(&cached_entry, None);
+                    return AnyView::new(());
+                }
+                DetailsSelection::Empty => {
+                    multi_dir_job.borrow_mut().cancel_active();
+                    replace_cached_details(&cached_entry, None);
+                    return empty_details_state(IconName::Info, i18n::text("preview-empty"));
+                }
+                DetailsSelection::Multiple(MultiSelectionSummary {
+                    count,
+                    file_bytes,
+                    folders,
+                    files,
+                    links,
+                    local_dirs,
+                    has_unsized_non_local,
+                }) => {
+                    replace_cached_details(&cached_entry, None);
+
+                    let size_row = if !local_dirs.is_empty() {
+                        let needs_spawn = multi_dir_job.borrow().dirs != local_dirs;
+                        if needs_spawn {
+                            let cancel = Arc::new(AtomicBool::new(false));
+                            let my_gen = {
+                                let mut job = multi_dir_job.borrow_mut();
+                                if let Some(prev) = job.cancel.take() {
+                                    prev.store(true, Ordering::Relaxed);
+                                }
+                                job.generation = job.generation.wrapping_add(1);
+                                job.dirs.clone_from(&local_dirs);
+                                job.cancel = Some(Arc::clone(&cancel));
+                                job.generation
+                            };
+                            let _ = multi_dir_sig.try_set(MultiDirSizeState::Loading);
+                            let dirs_for_task = local_dirs;
+                            let cancel_for_task = Arc::clone(&cancel);
+                            let job_ref = Rc::clone(&multi_dir_job);
+                            let sig = multi_dir_sig;
+                            let task = ctx.scope().spawn_blocking_named(
+                                "Calculate selected directory sizes",
+                                move || measure_local_directories(&dirs_for_task, &cancel_for_task),
+                            );
+                            drop(spawn_local(async move {
+                                let outcome = task.await;
+                                if job_ref.borrow().generation != my_gen {
+                                    return;
+                                }
+                                let next_state = match outcome {
+                                    Ok(Some(measurement)) => {
+                                        MultiDirSizeState::Measured(measurement)
+                                    }
+                                    Ok(None) | Err(_) => MultiDirSizeState::Measured(
+                                        DirectoryMeasurement::Unavailable,
+                                    ),
+                                };
+                                let _ = sig.try_set(next_state);
+                            }));
+                        }
+                        metadata_row(
+                            "size",
+                            AnyView::new(view! {
+                                text(class = "gds-files-details__value") {
+                                    {move || {
+                                        let state = multi_dir_sig.try_get().unwrap_or(
+                                            MultiDirSizeState::Measured(
+                                                DirectoryMeasurement::Unavailable,
+                                            ),
+                                        );
+                                        format_multi_dir_size(
+                                            state,
+                                            file_bytes,
+                                            has_unsized_non_local,
+                                        )
+                                    }}
+                                }
+                            }),
+                        )
                     } else {
-                        UNKNOWN_VALUE.to_owned()
+                        multi_dir_job.borrow_mut().cancel_active();
+                        let size_label = if files > 0 && !has_unsized_non_local {
+                            EntryPresentation::format_size(file_bytes)
+                        } else if file_bytes > 0 {
+                            format!("≥ {}", EntryPresentation::format_size(file_bytes))
+                        } else if files == 0 && links > 0 && !has_unsized_non_local {
+                            EntryPresentation::format_size(0)
+                        } else {
+                            UNKNOWN_VALUE.to_owned()
+                        };
+                        text_row("size", size_label)
                     };
-                    text_row("size", size_label)
-                };
 
-                let mut rows = vec![text_row("details-items", count.to_string()), size_row];
-                if folders > 0 {
-                    rows.push(text_row("details-folders", folders.to_string()));
-                }
-                if files > 0 {
-                    rows.push(text_row("details-files", files.to_string()));
-                }
-                if links > 0 {
-                    rows.push(text_row("details-links", links.to_string()));
-                }
+                    let mut rows = vec![text_row("details-items", count.to_string()), size_row];
+                    if folders > 0 {
+                        rows.push(text_row("details-folders", folders.to_string()));
+                    }
+                    if files > 0 {
+                        rows.push(text_row("details-files", files.to_string()));
+                    }
+                    if links > 0 {
+                        rows.push(text_row("details-links", links.to_string()));
+                    }
 
-                let summary_title = t!("preview-multiple", count);
-                let hero = details_hero_view(
-                    details_stage_icon_view(
-                        FileIcon::multiple(),
-                        gds::ui::IconCandidates::empty(),
-                        false,
-                    ),
-                    &summary_title,
-                    true,
-                );
-                let body = AnyView::new(view! {
-                    column(class = "gds-files-details__rows") {
-                        {rows}
-                    }
-                });
-                return AnyView::new(view! {
-                    column(class = "gds-files-details") {
-                        {details_content_view(hero, body)}
-                    }
-                });
-            }
+                    let summary_title = t!("preview-multiple", count);
+                    let hero = details_hero_view(
+                        details_stage_icon_view(
+                            FileIcon::multiple(),
+                            gds::ui::IconCandidates::empty(),
+                            false,
+                        ),
+                        &summary_title,
+                        true,
+                    );
+                    let body = AnyView::new(view! {
+                        column(class = "gds-files-details__rows") {
+                            {rows}
+                        }
+                    });
+                    return AnyView::new(view! {
+                        column(class = "gds-files-details") {
+                            {details_content_view(hero, body)}
+                        }
+                    });
+                }
+                DetailsSelection::Single(row) => row,
+            };
 
             multi_dir_job.borrow_mut().cancel_active();
 
-            let row = &selected[0];
+            let row = row.as_ref();
             let tags_enabled = ctx.tags_enabled();
             let rev = details_rev.get();
             let local_entry_or_place: Option<Entry> = match row {

@@ -1,18 +1,18 @@
 //! Blank-space rectangle selection uses native pointer capture and tab-owned identities.
 
-use std::{cell::RefCell, collections::HashSet, rc::Rc};
+use std::{cell::RefCell, collections::HashSet, ops::Range, rc::Rc, sync::Arc};
 
 use zgui::prelude::*;
 use zgui::reactive::{LocalStorage, RwSignal, on_cleanup_local};
 use zgui::view::{ListenerGuard, ListenerOptions, events, install_stylesheet};
-use zgui::vocab::{Key, NamedKey, PointerButton};
+use zgui::vocab::{Key, Modifiers, NamedKey, PointerButton};
 use zgui::{css, view};
 
 use super::super::{
-    projection::geometry::{Geometry, virtual_row_height},
+    projection::geometry::{Geometry, Grid, virtual_row_height},
     state::{
         context::Context,
-        model::{Row, RowKey},
+        model::{Row, RowKey, Tab, Visit},
     },
 };
 use super::drag::take_row_pointer_down;
@@ -71,6 +71,33 @@ struct Snapshot {
     anchor: Option<RowKey>,
 }
 
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum MarqueeMode {
+    Replace,
+    Additive,
+    Toggle,
+}
+
+impl MarqueeMode {
+    fn from_modifiers(modifiers: Modifiers) -> Self {
+        if modifiers.primary() {
+            Self::Toggle
+        } else if modifiers.shift() {
+            Self::Additive
+        } else {
+            Self::Replace
+        }
+    }
+}
+
+#[derive(Clone, Copy, Debug)]
+struct ContentRect {
+    x0: f32,
+    y0: f32,
+    x1: f32,
+    y1: f32,
+}
+
 #[derive(Clone)]
 struct MarqueeDrag {
     origin: Origin,
@@ -79,8 +106,7 @@ struct MarqueeDrag {
     active: bool,
     prior: Snapshot,
     baseline: Selection<RowKey>,
-    additive: bool,
-    toggle: bool,
+    mode: MarqueeMode,
 }
 
 pub(in crate::pages::workspace) struct Marquee<'a>(pub &'a Context);
@@ -158,10 +184,10 @@ impl Marquee<'_> {
                             },
                         )
                     });
-                    let baseline = if ev.modifiers.shift() || ev.modifiers.primary() {
-                        prior.selection.clone()
-                    } else {
-                        Selection::new()
+                    let mode = MarqueeMode::from_modifiers(ev.modifiers);
+                    let baseline = match mode {
+                        MarqueeMode::Replace => Selection::new(),
+                        MarqueeMode::Additive | MarqueeMode::Toggle => prior.selection.clone(),
                     };
                     *down_state.borrow_mut() = Some(MarqueeDrag {
                         origin,
@@ -170,8 +196,7 @@ impl Marquee<'_> {
                         active: false,
                         prior,
                         baseline,
-                        additive: ev.modifiers.shift(),
-                        toggle: ev.modifiers.primary(),
+                        mode,
                     });
                 },
                 on:pointer_move = move |ev| {
@@ -210,10 +235,12 @@ impl Marquee<'_> {
                     };
                     let cur_content = to_content_coords(&move_ctx, layout, surface_node, win_pos);
                     let overlay = compute_overlay_rect(surface_node, drag.start_win, win_pos);
-                    let x0 = drag.start_content.0.min(cur_content.0);
-                    let y0 = drag.start_content.1.min(cur_content.1);
-                    let x1 = drag.start_content.0.max(cur_content.0);
-                    let y1 = drag.start_content.1.max(cur_content.1);
+                    let rect = ContentRect {
+                        x0: drag.start_content.0.min(cur_content.0),
+                        y0: drag.start_content.1.min(cur_content.1),
+                        x1: drag.start_content.0.max(cur_content.0),
+                        y1: drag.start_content.1.max(cur_content.1),
+                    };
                     let drag_copy = drag.clone();
                     drop(state_ref);
 
@@ -244,7 +271,7 @@ impl Marquee<'_> {
                     }
 
                     rect_signal.set(overlay);
-                    apply_marquee_selection(&move_ctx, layout, (x0, y0, x1, y1), &drag_copy);
+                    apply_marquee_selection(&move_ctx, layout, rect, &drag_copy);
                 },
                 on:pointer_up = move |ev| {
                     if ev.button != Some(PointerButton::Primary) {
@@ -389,89 +416,231 @@ fn compute_overlay_rect(
     })
 }
 
-fn apply_marquee_selection(
-    ctx: &Context,
-    layout: Layout,
-    rect: (f32, f32, f32, f32),
-    drag: &MarqueeDrag,
-) {
-    if !origin_matches(ctx, &drag.origin) {
-        return;
+fn list_hit_range(rect: ContentRect, row_h: f32, count: usize) -> Range<usize> {
+    if count == 0 || rect.y1 < 0.0 || rect.x1 < 0.0 {
+        return 0..0;
     }
-    let (x0, y0, x1, y1) = rect;
-    let geometry = Geometry(ctx);
-    let row_h = geometry.row_height_untracked().max(1.0);
-    let grid = geometry.grid_geometry_untracked();
-    let scale = ctx.0.list.scale().max(1.0);
+    let row_h = row_h.max(1.0);
+    let first = (rect.y0.max(0.0) / row_h).floor() as usize;
+    let last = ((rect.y1.max(0.0) / row_h).ceil() as usize).min(count);
+    first.min(last)..last
+}
 
-    ctx.update_selection(|state| {
-        let tab = state.tab_mut();
-        let count = tab.rows.len();
-        if count == 0 {
-            return;
-        }
-        let hit_indices: Vec<usize> = match layout {
-            Layout::List { .. } => {
-                if y1 < 0.0 || x1 < 0.0 {
-                    Vec::new()
-                } else {
-                    let first = (y0.max(0.0) / row_h).floor() as usize;
-                    let last = ((y1.max(0.0) / row_h).ceil() as usize).min(count);
-                    (first.min(last)..last).collect()
-                }
-            }
-            Layout::Grid => {
-                let step_h = virtual_row_height(grid.row_height, scale).max(1.0);
-                let first = (y0.max(0.0) / step_h).floor() as usize * grid.columns;
-                let end = ((y1.max(0.0) / step_h).ceil() as usize * grid.columns).min(count);
-                (first.min(end)..end)
-                    .filter(|&index| {
-                        let tile = grid.tile(index, scale);
-                        tile.x < x1
-                            && tile.x + tile.width > x0
-                            && tile.y < y1
-                            && tile.y + tile.height > y0
-                    })
-                    .collect()
-            }
-        };
-
-        let hit_keys: Vec<RowKey> = hit_indices
-            .iter()
-            .filter_map(|&idx| tab.rows.get(idx).map(Row::key))
-            .collect();
-
-        let view = tab.navigation.view_mut();
-        if drag.toggle {
-            let hit_set: HashSet<RowKey> = hit_keys.iter().cloned().collect();
-            let mut merged: Vec<RowKey> = drag
-                .baseline
+fn apply_key_hits(
+    view: &mut Visit,
+    hit_keys: &[RowKey],
+    baseline: &Selection<RowKey>,
+    mode: MarqueeMode,
+) {
+    match mode {
+        MarqueeMode::Toggle => {
+            let hit_set: HashSet<&RowKey> = hit_keys.iter().collect();
+            let mut merged: Vec<RowKey> = baseline
                 .iter()
-                .filter(|key| !hit_set.contains(*key))
+                .filter(|key| !hit_set.contains(key))
                 .cloned()
                 .collect();
-            for key in &hit_keys {
-                if !drag.baseline.contains(key) {
+            for key in hit_keys {
+                if !baseline.contains(key) {
                     merged.push(key.clone());
                 }
             }
             view.selection.replace(merged);
-        } else if drag.additive {
-            let mut merged = drag.baseline.to_vec();
-            for key in &hit_keys {
-                if !drag.baseline.contains(key) {
-                    merged.push(key.clone());
-                }
-            }
-            view.selection.replace(merged);
-        } else {
-            view.selection.replace(hit_keys.clone());
         }
-        if let Some(last) = hit_keys.last() {
+        MarqueeMode::Additive => {
+            let mut merged = baseline.to_vec();
+            for key in hit_keys {
+                if !baseline.contains(key) {
+                    merged.push(key.clone());
+                }
+            }
+            view.selection.replace(merged);
+        }
+        MarqueeMode::Replace => {
+            view.selection.replace(hit_keys.iter().cloned());
+        }
+    }
+    if let Some(last) = hit_keys.last() {
+        view.cursor = Some(last.clone());
+    }
+    if view.anchor.is_none() {
+        view.anchor = hit_keys.first().cloned();
+    }
+}
+
+fn apply_list_marquee_to_tab(
+    tab: &mut Tab,
+    rect: ContentRect,
+    row_h: f32,
+    baseline: &Selection<RowKey>,
+    mode: MarqueeMode,
+) {
+    let count = tab.rows.len();
+    if count == 0 {
+        return;
+    }
+    let hit_range = list_hit_range(rect, row_h, count);
+    if tab.backing.len() == count {
+        let backing = Arc::clone(&tab.backing);
+        let hit_slice = &backing.items()[hit_range.clone()];
+        let view = tab.navigation.view_mut();
+        match mode {
+            MarqueeMode::Replace => {
+                if hit_range.is_empty() {
+                    view.selection.clear();
+                } else {
+                    view.selection
+                        .set_range(&backing, hit_range.start, hit_range.end - 1);
+                }
+            }
+            MarqueeMode::Additive if baseline.is_empty() => {
+                if hit_range.is_empty() {
+                    view.selection.clear();
+                } else {
+                    view.selection
+                        .set_range(&backing, hit_range.start, hit_range.end - 1);
+                }
+            }
+            MarqueeMode::Toggle if baseline.is_empty() => {
+                if hit_range.is_empty() {
+                    view.selection.clear();
+                } else {
+                    view.selection
+                        .set_range(&backing, hit_range.start, hit_range.end - 1);
+                }
+            }
+            MarqueeMode::Toggle => {
+                let mut merged: Vec<RowKey> = baseline
+                    .iter()
+                    .filter(|key| {
+                        !backing
+                            .position(*key)
+                            .is_some_and(|idx| hit_range.contains(&idx))
+                    })
+                    .cloned()
+                    .collect();
+                for key in hit_slice {
+                    if !baseline.contains(key) {
+                        merged.push(key.clone());
+                    }
+                }
+                view.selection.replace(merged);
+            }
+            MarqueeMode::Additive => {
+                let mut merged = baseline.to_vec();
+                for key in hit_slice {
+                    if !baseline.contains(key) {
+                        merged.push(key.clone());
+                    }
+                }
+                view.selection.replace(merged);
+            }
+        }
+        if let Some(last) = hit_slice.last() {
             view.cursor = Some(last.clone());
         }
         if view.anchor.is_none() {
-            view.anchor = hit_keys.first().cloned();
+            view.anchor = hit_slice.first().cloned();
         }
-    });
+        return;
+    }
+
+    let hit_keys: Vec<RowKey> = tab.rows[hit_range].iter().map(Row::key).collect();
+    apply_key_hits(tab.navigation.view_mut(), &hit_keys, baseline, mode);
 }
+
+fn apply_grid_marquee_to_tab(
+    tab: &mut Tab,
+    rect: ContentRect,
+    grid: Grid,
+    scale: f32,
+    baseline: &Selection<RowKey>,
+    mode: MarqueeMode,
+) {
+    let count = tab.rows.len();
+    if count == 0 {
+        return;
+    }
+    let step_h = virtual_row_height(grid.row_height, scale).max(1.0);
+    let first = (rect.y0.max(0.0) / step_h).floor() as usize * grid.columns;
+    let end = ((rect.y1.max(0.0) / step_h).ceil() as usize * grid.columns).min(count);
+    let hit_indices: Vec<usize> = (first.min(end)..end)
+        .filter(|&index| {
+            let tile = grid.tile(index, scale);
+            tile.x < rect.x1
+                && tile.x + tile.width > rect.x0
+                && tile.y < rect.y1
+                && tile.y + tile.height > rect.y0
+        })
+        .collect();
+
+    if tab.backing.len() == count {
+        let backing = Arc::clone(&tab.backing);
+        let items = backing.items();
+        let contiguous = match (hit_indices.first(), hit_indices.last()) {
+            (Some(&start), Some(&last)) if last - start + 1 == hit_indices.len() => {
+                Some((start, last))
+            }
+            _ => None,
+        };
+        if matches!(mode, MarqueeMode::Replace) || baseline.is_empty() {
+            let view = tab.navigation.view_mut();
+            if let Some((start, last)) = contiguous {
+                view.selection.set_range(&backing, start, last);
+                view.cursor = Some(items[last].clone());
+                if view.anchor.is_none() {
+                    view.anchor = Some(items[start].clone());
+                }
+                return;
+            }
+            if hit_indices.is_empty() {
+                view.selection.clear();
+                return;
+            }
+        }
+        let hit_keys: Vec<RowKey> = hit_indices
+            .iter()
+            .filter_map(|&idx| items.get(idx).cloned())
+            .collect();
+        apply_key_hits(tab.navigation.view_mut(), &hit_keys, baseline, mode);
+        return;
+    }
+
+    let hit_keys: Vec<RowKey> = hit_indices
+        .iter()
+        .filter_map(|&idx| tab.rows.get(idx).map(Row::key))
+        .collect();
+    apply_key_hits(tab.navigation.view_mut(), &hit_keys, baseline, mode);
+}
+
+fn apply_marquee_selection(ctx: &Context, layout: Layout, rect: ContentRect, drag: &MarqueeDrag) {
+    if !origin_matches(ctx, &drag.origin) {
+        return;
+    }
+    let geometry = Geometry(ctx);
+    match layout {
+        Layout::List { .. } => {
+            let row_h = geometry.row_height_untracked().max(1.0);
+            ctx.update_selection(|state| {
+                apply_list_marquee_to_tab(state.tab_mut(), rect, row_h, &drag.baseline, drag.mode);
+            });
+        }
+        Layout::Grid => {
+            let grid = geometry.grid_geometry_untracked();
+            let scale = ctx.0.list.scale().max(1.0);
+            ctx.update_selection(|state| {
+                apply_grid_marquee_to_tab(
+                    state.tab_mut(),
+                    rect,
+                    grid,
+                    scale,
+                    &drag.baseline,
+                    drag.mode,
+                );
+            });
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests;

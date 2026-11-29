@@ -507,3 +507,290 @@ fn activate_command_preserves_tabs_and_returns_to_files_view() {
         );
     });
 }
+
+fn with_inspected_headless_browser(
+    start: PathBuf,
+    picker: Option<crate::features::pick_files::Options>,
+    body: impl FnOnce(
+        &Browser,
+        &Scope,
+        &mut zgui_platform_headless::Harness<Box<dyn zgui::platform::AppHandler>>,
+    ) + 'static,
+) {
+    use std::sync::Arc;
+
+    use gds::service::task_manager::Supervisor;
+    use zgui::{
+        app::Fonts,
+        atlas::{MemorySink, TextureSink},
+        bits::DamageSet,
+        geom::{DevicePx, Size},
+        platform::{AppHandler, PlatformError, Surface, SurfaceEvent},
+        render::{
+            ExternalTexture, FrameOutcome, FrameStats, MemoryReport, RenderCapabilities,
+            RenderTarget, Renderer, TextureHandle,
+        },
+        runtime::AppError,
+        scene::Scene,
+    };
+    use zgui_platform_headless::Harness;
+
+    #[derive(Default)]
+    struct NoopRenderer {
+        atlas: MemorySink,
+        target: Option<RenderTarget>,
+    }
+
+    impl Renderer for NoopRenderer {
+        fn capabilities(&self) -> RenderCapabilities {
+            RenderCapabilities::MINIMAL
+        }
+
+        fn configure(&mut self, target: RenderTarget) {
+            self.target = Some(target);
+        }
+
+        fn target(&self) -> Option<RenderTarget> {
+            self.target
+        }
+
+        fn register_external(&mut self, _: ExternalTexture) -> TextureHandle {
+            TextureHandle(0)
+        }
+
+        fn release_external(&mut self, _: TextureHandle) {}
+
+        fn memory(&self) -> MemoryReport {
+            MemoryReport::default()
+        }
+
+        fn draw(&mut self, _: &Scene, _: &DamageSet) -> FrameOutcome {
+            FrameOutcome::Presented(FrameStats::default())
+        }
+
+        fn texture_sink(&mut self) -> &mut dyn TextureSink {
+            &mut self.atlas
+        }
+    }
+
+    fn noop_renderer(
+        _: &Arc<dyn Surface>,
+        target: RenderTarget,
+    ) -> Result<Box<dyn Renderer>, AppError> {
+        let mut renderer = NoopRenderer::default();
+        renderer.configure(target);
+        Ok(Box::new(renderer))
+    }
+
+    let supervisor = Supervisor::new(true).expect("inspected tokio supervisor");
+    let bg_scope = supervisor.scope();
+    let driver_scope = bg_scope.clone();
+    let browser_slot: Rc<RefCell<Option<Browser>>> = Rc::new(RefCell::new(None));
+    let slot_for_view = Rc::clone(&browser_slot);
+    let body_slot = RefCell::new(Some(body));
+    let picker_slot = RefCell::new(picker);
+
+    let driver = move |handler: Box<dyn AppHandler>| -> Result<(), PlatformError> {
+        let mut harness = Harness::new(handler);
+        harness.deliver_to_first(SurfaceEvent::Resized(Size::new(
+            DevicePx(1280.0),
+            DevicePx(800.0),
+        )));
+        harness.settle(8);
+
+        let browser = browser_slot.borrow().clone().expect("browser constructed");
+        if let Some(body) = body_slot.borrow_mut().take() {
+            body(&browser, &driver_scope, &mut harness);
+        }
+        harness.settle(4);
+        harness.shut_down();
+        Ok(())
+    };
+
+    zgui::app()
+        .with_fonts(Fonts::shipped_only())
+        .with_renderer(Box::new(noop_renderer))
+        .with_size(1280.0, 800.0)
+        .run_on(driver, move || {
+            let scope = bg_scope.clone();
+            let app = Gds::install(scope.clone());
+            app.appearance().motion().set_enabled(false);
+            let _ = app.appearance().install_window_sheet();
+            app.i18n()
+                .install_catalog(i18n::prepare(Language::English).expect("English catalog"));
+            let _prefs =
+                preferences::Service::install(Preferences::default(), &scope).expect("preferences");
+            let picker = picker_slot.borrow_mut().take();
+            let launch = LaunchOptions {
+                places: Ok(Places::default()),
+                start: start.clone(),
+                home: start.clone(),
+                picker: picker.clone(),
+            };
+            let browser = if picker.is_some() {
+                Browser::new_with_picker_result(
+                    launch,
+                    volumes::Service::new(scope),
+                    Rc::new(|_| {}),
+                    Rc::new(|_| {}),
+                )
+            } else {
+                Browser::new(launch, volumes::Service::new(scope), Rc::new(|_| {}))
+            };
+            *slot_for_view.borrow_mut() = Some(browser.clone());
+            browser.view()
+        })
+        .expect("inspected headless browser harness");
+    supervisor.shutdown();
+}
+
+#[test]
+fn select_all_on_50k_rows_keeps_o1_range_with_zero_row_key_calls() {
+    use crate::{
+        entities::file::directory::{Entry, EntryDetails, EntryKind},
+        pages::workspace::{
+            shell::keyboard::Keyboard,
+            state::model::{Row, take_row_key_calls},
+        },
+        shared::lib::selection::SelectionBacking,
+    };
+
+    const COUNT: usize = 50_000;
+    let dir = tempfile::tempdir().expect("tempdir");
+    let dir_path = dir.path().to_path_buf();
+
+    with_headless_browser(dir_path.clone(), move |browser| {
+        browser.update(|state| {
+            let tab = state.tab_mut();
+            tab.rows = (0..COUNT)
+                .map(|index| {
+                    let name = format!("item-{index:05}.txt");
+                    Row::File(Entry::new(
+                        dir_path.join(&name),
+                        name.into(),
+                        EntryKind::File,
+                        Some(index as u64),
+                        None,
+                        EntryDetails::default(),
+                    ))
+                })
+                .collect();
+            tab.backing = SelectionBacking::from_items(tab.rows.iter().map(Row::key));
+        });
+
+        let _ = take_row_key_calls();
+        Keyboard(browser.context()).select_all();
+        assert_eq!(
+            take_row_key_calls(),
+            0,
+            "Ctrl+A select_all must use O(1) range selection with zero Row::key calls"
+        );
+
+        browser.read_untracked(|state| {
+            let tab = state.tab();
+            let view = tab.navigation.view();
+            assert!(
+                view.selection.is_range(),
+                "Ctrl+A must keep Repr::Range instead of materializing 50,000 keys"
+            );
+            assert_eq!(view.selection.len(), COUNT);
+            assert_eq!(view.anchor.as_ref(), tab.backing.items().first());
+            assert_eq!(view.cursor.as_ref(), tab.backing.items().last());
+        });
+    });
+}
+
+#[test]
+fn opening_browser_and_picker_windows_defers_settings_probes_until_settings_opens() {
+    let dir = tempfile::tempdir().expect("tempdir");
+
+    // 1. Standard browser window: zero Settings probes on startup or when opening Help;
+    //    both probes start only once Pane::Settings is actually opened.
+    with_inspected_headless_browser(dir.path().to_path_buf(), None, |browser, scope, harness| {
+        let has_settings_diagnostics = || {
+            let snap = scope.snapshot();
+            let scope_hit = snap.scopes.iter().any(|s| {
+                matches!(
+                    s.name.as_str(),
+                    "Settings tags"
+                        | "Check tag backend"
+                        | "Settings external thumbnailers"
+                        | "Check external thumbnailers"
+                        | "Available themes"
+                )
+            });
+            let task_hit = snap.tasks.iter().any(|t| {
+                matches!(
+                    t.name.as_str(),
+                    "Check tag backend" | "Check external thumbnailers" | "Discover themes"
+                )
+            });
+            scope_hit || task_hit
+        };
+
+        assert!(
+            !browser.0.settings.is_initialized(),
+            "Settings view must remain uninitialized on browser window startup"
+        );
+        assert!(
+            !has_settings_diagnostics(),
+            "browser window startup must not start Baloo or external-thumbnailer Settings probes"
+        );
+
+        // Opening Help must not eagerly initialize Settings or start Settings probes.
+        browser.0.owner.with(|| {
+            browser.0.pages.update(|pages| pages.open(Pane::Help));
+        });
+        harness.settle(8);
+        assert!(
+            !browser.0.settings.is_initialized(),
+            "opening Help must not initialize Settings"
+        );
+        assert!(
+            !has_settings_diagnostics(),
+            "opening Help must not start Settings diagnostic probes"
+        );
+
+        // Opening Settings lazily constructs the view under the window owner and starts probes.
+        browser.0.owner.with(|| {
+            browser.0.pages.update(|pages| pages.open(Pane::Settings));
+        });
+        harness.settle(8);
+        assert!(
+            browser.0.settings.is_initialized(),
+            "opening Pane::Settings must initialize Settings lazily"
+        );
+        let snap = scope.snapshot();
+        assert!(
+            snap.scopes.iter().any(|s| s.name == "Settings tags"),
+            "opening Settings must initialize the tag backend probe scope"
+        );
+        assert!(
+            snap.scopes
+                .iter()
+                .any(|s| s.name == "Settings external thumbnailers"),
+            "opening Settings must initialize the external thumbnailers probe scope"
+        );
+    });
+
+    // 2. File-picker window: zero Settings probes on startup.
+    let picker_opts = crate::features::pick_files::Options::new(Vec::new(), false);
+    with_inspected_headless_browser(
+        dir.path().to_path_buf(),
+        Some(picker_opts),
+        |browser, scope, _harness| {
+            assert!(
+                !browser.0.settings.is_initialized(),
+                "file-picker window startup must not construct Settings view"
+            );
+            let snap = scope.snapshot();
+            assert!(
+                !snap.scopes.iter().any(|s| matches!(
+                    s.name.as_str(),
+                    "Settings tags" | "Settings external thumbnailers"
+                )),
+                "file-picker window startup must not start Settings diagnostic probes"
+            );
+        },
+    );
+}

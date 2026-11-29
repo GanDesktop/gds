@@ -286,3 +286,103 @@ fn progressive_partial_loads_commit_route_once_and_keep_loading_until_finish() {
         Some(partials[0].entries.len())
     );
 }
+
+#[test]
+fn history_transitions_compact_outgoing_visit_and_release_50k_backing() {
+    use crate::shared::lib::selection::{Selection, SelectionBacking};
+
+    #[derive(Default)]
+    struct TestView {
+        selection: Selection<PathBuf>,
+    }
+
+    impl HistoryView for TestView {
+        fn compact_for_history(&mut self) {
+            self.selection.compact();
+        }
+    }
+
+    const COUNT: usize = 50_000;
+    let dir_a = PathBuf::from("/tmp/nav-compact-a");
+    let dir_b = PathBuf::from("/tmp/nav-compact-b");
+    let loc_a = Location::from(dir_a.as_path());
+    let loc_b = Location::from(dir_b.as_path());
+
+    let mut navigation = Navigation::<TestView>::new(loc_a.clone(), Some(dir_a.clone()));
+    let backing_a = SelectionBacking::from_items(
+        (0..COUNT).map(|idx| dir_a.join(format!("file-{idx:05}.txt"))),
+    );
+    let weak_a = Arc::downgrade(&backing_a);
+
+    navigation
+        .view_mut()
+        .selection
+        .set_range(&backing_a, 10, 11);
+    assert!(navigation.view().selection.is_range());
+    assert_eq!(Arc::strong_count(&backing_a), 2);
+
+    // Refreshing the same visit preserves the O(1) range without compacting.
+    let refresh = navigation.prepare_refresh(None, ReadOptions::default());
+    assert_eq!(
+        navigation
+            .finish_load(&refresh, Ok(None))
+            .expect("refresh commit"),
+        LoadOutcome::Applied
+    );
+    assert!(navigation.view().selection.is_range());
+    assert_eq!(Arc::strong_count(&backing_a), 2);
+
+    // Navigating into a new location compacts visit 0 before advancing history_index.
+    let open_b = navigation.prepare_open(loc_b, None, ReadOptions::default());
+    assert_eq!(
+        navigation
+            .finish_load(&open_b, Ok(None))
+            .expect("open dir_b"),
+        LoadOutcome::Applied
+    );
+    let visit_a = navigation.history_view(0).expect("visit 0 retained");
+    assert!(!visit_a.selection.is_range());
+    assert_eq!(
+        visit_a.selection.as_slice(),
+        &[dir_a.join("file-00010.txt"), dir_a.join("file-00011.txt")]
+    );
+    assert_eq!(Arc::strong_count(&backing_a), 1);
+    drop(backing_a);
+    assert!(
+        weak_a.upgrade().is_none(),
+        "outgoing history visit must release the 50,000-key SelectionBacking"
+    );
+
+    // Navigating back via history also compacts the outgoing visit 1.
+    let backing_b = SelectionBacking::from_items(
+        (0..COUNT).map(|idx| dir_b.join(format!("item-{idx:05}.txt"))),
+    );
+    let weak_b = Arc::downgrade(&backing_b);
+    navigation
+        .view_mut()
+        .selection
+        .set_range(&backing_b, 200, 201);
+    assert_eq!(Arc::strong_count(&backing_b), 2);
+
+    let back = navigation
+        .prepare_history(0, None, ReadOptions::default())
+        .expect("prepare back");
+    assert_eq!(
+        navigation
+            .finish_load(&back, Ok(None))
+            .expect("back commit"),
+        LoadOutcome::Applied
+    );
+    let visit_b = navigation.history_view(1).expect("visit 1 retained");
+    assert!(!visit_b.selection.is_range());
+    assert_eq!(
+        visit_b.selection.as_slice(),
+        &[dir_b.join("item-00200.txt"), dir_b.join("item-00201.txt")]
+    );
+    assert_eq!(Arc::strong_count(&backing_b), 1);
+    drop(backing_b);
+    assert!(
+        weak_b.upgrade().is_none(),
+        "back navigation must release the departed visit's SelectionBacking"
+    );
+}

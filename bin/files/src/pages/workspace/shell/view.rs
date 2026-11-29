@@ -675,8 +675,8 @@ impl WorkspaceView<'_> {
         let toolbar_controls = chrome.toolbar_controls();
         let sidebar_scope = AnyView::new(view! { box(class = "gds-files-footer-scope") });
         let footer_status = AnyView::new(view! {
-            {{move || {
-                if pane_memo.get() == Pane::Files {
+            {{move || match pane_memo.get() {
+                Pane::Files => {
                     let sb = status_ctx.clone();
                     if let Some(picker_name) = PickerView(&sb).render_picker_name() {
                         picker_name
@@ -700,9 +700,9 @@ impl WorkspaceView<'_> {
                             }
                         })
                     }
-                } else {
-                    status_ctx.0.settings.footer_text()
                 }
+                Pane::Settings => status_ctx.settings_view().footer_text(),
+                Pane::Help => AnyView::new(()),
             }}}
         });
         let footer_controls = AnyView::new(view! {
@@ -727,14 +727,15 @@ impl WorkspaceView<'_> {
                         let sb = sidebar_ctx.clone();
                         let cb = content_ctx.clone();
                         let pres_initial = sidebar_pres.get_untracked();
-                        let settings_sidebar = sb.0.settings.sidebar(pres_initial);
+                        let settings = sb.settings_view();
+                        let settings_sidebar = settings.sidebar(pres_initial);
                         let settings_content = AnyView::new(view! {
                             box(
                                 node_ref = cb.0.settings_node,
                                 tabindex = Focus::Sequential,
                                 class = "gds-files-settings-host"
                             ) {
-                                {{cb.0.settings.content()}}
+                                {{settings.content()}}
                             }
                         });
                         AnyView::new(view! {

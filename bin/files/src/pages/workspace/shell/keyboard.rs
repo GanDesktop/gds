@@ -510,7 +510,7 @@ impl Keyboard<'_> {
         let changed = self.0.update(|state| {
             let allows_multiple = state.allows_multiple();
             let tab = state.tab_mut();
-            let Some(target_key) = tab.rows.get(index).map(Row::key) else {
+            let Some(target_key) = tab.key_at(index) else {
                 return false;
             };
             let backing = Arc::clone(&tab.backing);
@@ -555,6 +555,18 @@ impl Keyboard<'_> {
             let tab = state.tab_mut();
             if tab.rows.is_empty() {
                 return false;
+            }
+            if tab.backing.len() == tab.rows.len() {
+                let backing = Arc::clone(&tab.backing);
+                let first = backing.items().first().cloned();
+                let last = backing.items().last().cloned();
+                let view = tab.navigation.view_mut();
+                view.selection.set_range(&backing, 0, backing.len() - 1);
+                if view.anchor.is_none() {
+                    view.anchor = first;
+                }
+                view.cursor = last;
+                return true;
             }
             let first = tab.rows.first().map(Row::key);
             let last = tab.rows.last().map(Row::key);
@@ -1050,7 +1062,7 @@ impl Keyboard<'_> {
             ctx.reset_typeahead();
             let moved = ctx.update(|state| {
                 let tab = state.tab_mut();
-                let Some(key) = tab.rows.get(target).map(Row::key) else {
+                let Some(key) = tab.key_at(target) else {
                     return false;
                 };
                 tab.navigation.view_mut().cursor = Some(key);

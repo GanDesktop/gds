@@ -144,6 +144,20 @@ impl<T> Selection<T> {
         matches!(self.repr, Repr::Range { .. })
     }
 
+    pub(crate) fn range_on(
+        &self,
+        target: &Arc<SelectionBacking<T>>,
+    ) -> Option<std::ops::RangeInclusive<usize>> {
+        match &self.repr {
+            Repr::Range {
+                backing,
+                start,
+                end,
+            } if Arc::ptr_eq(backing, target) => Some(*start..=*end),
+            _ => None,
+        }
+    }
+
     pub(crate) fn as_slice(&self) -> &[T] {
         match &self.repr {
             Repr::Empty => &[],
@@ -228,13 +242,6 @@ impl<T> Selection<T> {
 
     /// Detach any shared [`SelectionBacking`] by materializing a range selection into its own
     /// compact representation (`Empty`, `Single`, or `Set`).
-    #[cfg_attr(
-        not(test),
-        expect(
-            dead_code,
-            reason = "Compaction semantics are retained and covered by the selection tests"
-        )
-    )]
     pub(crate) fn compact(&mut self)
     where
         T: Clone + Eq + Hash,
@@ -250,13 +257,6 @@ impl<T> Selection<T> {
         self.repr = Self::repr_from_unique_slice(&backing.items[*start..=*end]);
     }
 
-    #[cfg_attr(
-        not(test),
-        expect(
-            dead_code,
-            reason = "Compaction semantics are retained and covered by the selection tests"
-        )
-    )]
     fn repr_from_unique_slice(slice: &[T]) -> Repr<T>
     where
         T: Clone + Eq + Hash,

@@ -21,7 +21,7 @@ use gds::{
 };
 use tokio_util::sync::CancellationToken;
 use zgui::prelude::*;
-use zgui::reactive::{RenderEffect, on_cleanup_local};
+use zgui::reactive::{RenderEffect, enter_non_reactive_zone, on_cleanup_local};
 
 pub(in crate::pages::workspace) use super::ui_flags::FilterFocusMode;
 pub(crate) use super::ui_flags::LaunchOptions;
@@ -185,6 +185,61 @@ impl DragSources {
     }
 }
 
+/// Lazily constructs `widgets::settings::View` under the window's stable reactive `Owner`
+/// so browser and file-picker windows avoid spawning Settings diagnostics until opened.
+pub(in crate::pages::workspace) struct LazySettings {
+    view: RefCell<Option<crate::widgets::settings::View>>,
+    owner: Owner,
+    preferences: preferences::Service,
+    notice: RwSignal<Option<String>, LocalStorage>,
+}
+
+impl LazySettings {
+    pub fn new(
+        owner: Owner,
+        preferences: preferences::Service,
+        notice: RwSignal<Option<String>, LocalStorage>,
+    ) -> Self {
+        Self {
+            view: RefCell::new(None),
+            owner,
+            preferences,
+            notice,
+        }
+    }
+
+    pub fn get(&self) -> crate::widgets::settings::View {
+        if let Some(view) = self.view.borrow().clone() {
+            return view;
+        }
+        let apply = self.preferences.clone();
+        let notice = self.notice;
+        let created = self.owner.with(|| {
+            let _non_reactive = enter_non_reactive_zone();
+            crate::widgets::settings::View::new(self.preferences.state(), move |preferences| {
+                if let Err(error) = apply.update(preferences) {
+                    notice.set(Some(error.to_string()));
+                }
+            })
+        });
+        let mut slot = self.view.borrow_mut();
+        if let Some(existing) = slot.as_ref() {
+            return existing.clone();
+        }
+        *slot = Some(created.clone());
+        created
+    }
+
+    pub fn cycle_page(&self, backwards: bool) {
+        self.get().cycle_page(backwards);
+    }
+
+    #[cfg(test)]
+    pub fn is_initialized(&self) -> bool {
+        self.view.borrow().is_some()
+    }
+}
+
 pub(in crate::pages::workspace) struct Workspace {
     pub alive: Cell<bool>,
     pub state: RefCell<State>,
@@ -200,7 +255,7 @@ pub(in crate::pages::workspace) struct Workspace {
     pub sidebar_in_accordion: RwSignal<bool, LocalStorage>,
     pub sidebar_accordion: RwSignal<AccordionSelection, LocalStorage>,
     pub address_presentation: RwSignal<AddressPresentation, LocalStorage>,
-    pub settings: crate::widgets::settings::View,
+    pub settings: LazySettings,
     pub sidebar: RwSignal<bool, LocalStorage>,
     pub sidebar_presentation: Signal<SidebarPresentation, LocalStorage>,
     pub sidebar_width: Signal<f32, LocalStorage>,
@@ -370,6 +425,10 @@ fn cancel_prompt_settlement(prompt: Prompt) {
 impl Context {
     pub(in crate::pages::workspace) fn downgrade(&self) -> WeakContext {
         WeakContext(Rc::downgrade(&self.0))
+    }
+
+    pub(in crate::pages::workspace) fn settings_view(&self) -> crate::widgets::settings::View {
+        self.0.settings.get()
     }
 
     pub(in crate::pages::workspace) fn focus_content_after_mount(&self) {

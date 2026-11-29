@@ -24,8 +24,9 @@ use super::super::{
     projection::Rows,
     state::{
         context::{
-            Context, DragSources, LaunchOptions, WeakContext, Workspace, observe_window_title,
-            resolve_initial_height, resolve_initial_widths, sample_workspace_sidebar,
+            Context, DragSources, LaunchOptions, LazySettings, WeakContext, Workspace,
+            observe_window_title, resolve_initial_height, resolve_initial_widths,
+            sample_workspace_sidebar,
         },
         dock::Dock,
         menus::Menus,
@@ -169,13 +170,7 @@ impl Browser {
         ));
         let terminals = Dock::new();
         let notice = RwSignal::new_local(notice);
-        let apply = preference_service.clone();
-        let settings =
-            crate::widgets::settings::View::new(preference_service.state(), move |preferences| {
-                if let Err(error) = apply.update(preferences) {
-                    notice.set(Some(error.to_string()));
-                }
-            });
+        let settings = LazySettings::new(owner.clone(), preference_service.clone(), notice);
         let window = try_use_window();
         let (initial_width, initial_content_width) = resolve_initial_widths(
             window

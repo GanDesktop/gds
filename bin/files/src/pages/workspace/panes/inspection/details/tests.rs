@@ -369,3 +369,77 @@ fn format_multi_dir_size_distinguishes_exact_partial_and_unavailable() {
         format!("≥ {}", EntryPresentation::format_size(50))
     );
 }
+
+#[test]
+fn summarize_details_selection_resolves_single_and_50k_range_without_row_key_calls() {
+    use std::path::PathBuf;
+
+    use super::{DetailsSelection, summarize_details_selection};
+    use crate::{
+        entities::{
+            file::directory::{Entry, EntryDetails, EntryKind},
+            location::{Location, places::Places},
+        },
+        pages::workspace::state::model::{Row, Tab, take_row_key_calls},
+        shared::lib::selection::SelectionBacking,
+    };
+
+    const COUNT: usize = 50_000;
+    let dir = PathBuf::from("/tmp/files-details-50k");
+    let places = Places::default();
+    let mut tab = Tab::new(1, Location::from(dir.as_path()), &places, false);
+    tab.rows = (0..COUNT)
+        .map(|index| {
+            let name = format!("doc-{index:05}.bin");
+            Row::File(Entry::new(
+                dir.join(&name),
+                name.into(),
+                EntryKind::File,
+                Some(index as u64),
+                None,
+                EntryDetails::default(),
+            ))
+        })
+        .collect();
+    tab.backing = SelectionBacking::from_items(tab.rows.iter().map(Row::key));
+
+    let _ = take_row_key_calls();
+
+    // Single-item details resolves in O(1) with zero Row::key calls.
+    let target = tab.backing.items()[41_234].clone();
+    tab.navigation.view_mut().selection.set_single(target);
+    match summarize_details_selection(&tab) {
+        DetailsSelection::Single(row) => {
+            assert_eq!(row.path(), Some(dir.join("doc-41234.bin").as_path()));
+        }
+        _ => panic!("expected single-item details selection"),
+    }
+    assert_eq!(
+        take_row_key_calls(),
+        0,
+        "single-item details lookup must not scan rows or call Row::key"
+    );
+
+    // 50,000-row range summarizes counts and sizes with zero Row::key calls.
+    let backing = Arc::clone(&tab.backing);
+    tab.navigation
+        .view_mut()
+        .selection
+        .set_range(&backing, 0, COUNT - 1);
+    let _ = take_row_key_calls();
+    match summarize_details_selection(&tab) {
+        DetailsSelection::Multiple(summary) => {
+            assert_eq!(summary.count, COUNT);
+            assert_eq!(summary.files, COUNT);
+            assert_eq!(summary.folders, 0);
+            assert_eq!(summary.links, 0);
+            assert_eq!(
+                summary.file_bytes,
+                (COUNT as u64) * ((COUNT as u64) - 1) / 2
+            );
+            assert!(!summary.has_unsized_non_local);
+        }
+        _ => panic!("expected multi-item details summary"),
+    }
+    assert_eq!(take_row_key_calls(), 0);
+}

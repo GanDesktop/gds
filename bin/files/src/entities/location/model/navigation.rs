@@ -12,6 +12,14 @@ use tokio_util::sync::CancellationToken;
 
 static NEXT_REQUEST_ID: AtomicU64 = AtomicU64::new(1);
 
+/// Per-visit view state stored in [`Navigation`] history entries.
+pub trait HistoryView: Default {
+    /// Detach transient backing references before this visit becomes an inactive history entry.
+    fn compact_for_history(&mut self) {}
+}
+
+impl HistoryView for () {}
+
 #[derive(Debug, Clone)]
 struct Visit<V> {
     location: Location,
@@ -240,7 +248,7 @@ fn require_absolute(path: &Path) -> Result<(), Error> {
     }
 }
 
-impl<V: Default> Navigation<V> {
+impl<V: HistoryView> Navigation<V> {
     pub fn new(location: Location, path: Option<PathBuf>) -> Self {
         Self {
             directory: None,
@@ -350,6 +358,10 @@ impl<V: Default> Navigation<V> {
     #[cfg(test)]
     pub fn history_len(&self) -> usize {
         self.history.len()
+    }
+    #[cfg(test)]
+    pub fn history_view(&self, index: usize) -> Option<&V> {
+        self.history.get(index).map(|visit| &visit.view)
     }
     pub fn load_phase(&self) -> LoadPhase {
         match &self.pending {
@@ -495,6 +507,7 @@ impl<V: Default> Navigation<V> {
     fn commit_destination(&mut self, request: &LoadRequest) {
         match request.destination {
             Destination::Open if self.location() != &request.location => {
+                self.history[self.history_index].view.compact_for_history();
                 self.history.truncate(self.history_index + 1);
                 self.history.push(Visit {
                     location: request.location.clone(),
@@ -503,6 +516,9 @@ impl<V: Default> Navigation<V> {
                 self.history_index += 1;
             }
             Destination::History { index } => {
+                if index != self.history_index {
+                    self.history[self.history_index].view.compact_for_history();
+                }
                 self.history_index = index;
                 self.history[index].location = request.location.clone();
             }

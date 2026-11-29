@@ -16,7 +16,12 @@ pub(in crate::pages::workspace) use super::tasks_and_prompts::*;
 use crate::{
     entities::{
         file::{ViewMode, columns, directory, sorting},
-        location::{Location, navigation::Navigation, places::Places, volumes},
+        location::{
+            Location,
+            navigation::{HistoryView, Navigation},
+            places::Places,
+            volumes,
+        },
     },
     features::{
         file_operations::{history, recycle},
@@ -25,6 +30,16 @@ use crate::{
     shared::lib::selection::{Selection, SelectionBacking},
 };
 
+#[cfg(test)]
+thread_local! {
+    static ROW_KEY_CALLS: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
+}
+
+#[cfg(test)]
+pub(in crate::pages::workspace) fn take_row_key_calls() -> usize {
+    ROW_KEY_CALLS.with(|calls| calls.replace(0))
+}
+
 #[derive(Default)]
 pub(in crate::pages::workspace) struct Visit {
     pub selection: Selection<RowKey>,
@@ -32,6 +47,12 @@ pub(in crate::pages::workspace) struct Visit {
     pub cursor: Option<RowKey>,
     pub scroll: f32,
     pub filter: String,
+}
+
+impl HistoryView for Visit {
+    fn compact_for_history(&mut self) {
+        self.selection.compact();
+    }
 }
 
 pub(in crate::pages::workspace) enum Contents {
@@ -85,6 +106,8 @@ pub(in crate::pages::workspace) enum Row {
 
 impl Row {
     pub fn key(&self) -> RowKey {
+        #[cfg(test)]
+        ROW_KEY_CALLS.with(|calls| calls.set(calls.get() + 1));
         match self {
             Self::File(entry) => RowKey::Local(entry.path.clone()),
             Self::Place(location) => RowKey::Place(location.clone()),
@@ -407,12 +430,67 @@ impl Tab {
         self.cancel_work();
     }
 
+    pub fn key_at(&self, index: usize) -> Option<RowKey> {
+        if self.backing.len() == self.rows.len() {
+            self.backing.items().get(index).cloned()
+        } else {
+            self.rows.get(index).map(Row::key)
+        }
+    }
+
+    /// Visit currently selected rows in projected display order without scanning `self.rows`
+    /// when `self.backing` is synchronized 1-to-1 with `self.rows`.
+    pub fn visit_selected(&self, mut visit: impl FnMut(&Row)) {
+        let selection = &self.navigation.view().selection;
+        if selection.is_empty() || self.rows.is_empty() {
+            return;
+        }
+        if self.backing.len() == self.rows.len() {
+            if let Some(range) = selection.range_on(&self.backing) {
+                if let Some(slice) = self.rows.get(*range.start()..=*range.end()) {
+                    for row in slice {
+                        visit(row);
+                    }
+                }
+                return;
+            }
+            if let [only] = selection.as_slice() {
+                if let Some(row) = self
+                    .backing
+                    .position(only)
+                    .and_then(|index| self.rows.get(index))
+                {
+                    visit(row);
+                }
+                return;
+            }
+            let mut indices: Vec<usize> = selection
+                .iter()
+                .filter_map(|key| self.backing.position(key))
+                .collect();
+            indices.sort_unstable();
+            for index in indices {
+                if let Some(row) = self.rows.get(index) {
+                    visit(row);
+                }
+            }
+            return;
+        }
+        for row in &self.rows {
+            if selection.contains(&row.key()) {
+                visit(row);
+            }
+        }
+    }
+
     pub fn selected(&self) -> Vec<Row> {
-        self.rows
-            .iter()
-            .filter(|row| self.navigation.view().selection.contains(&row.key()))
-            .cloned()
-            .collect()
+        let selection_len = self.navigation.view().selection.len();
+        if selection_len == 0 || self.rows.is_empty() {
+            return Vec::new();
+        }
+        let mut out = Vec::with_capacity(selection_len.min(self.rows.len()));
+        self.visit_selected(|row| out.push(row.clone()));
+        out
     }
 
     pub fn is_pure_tag_catalogue(&self) -> bool {
