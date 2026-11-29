@@ -278,3 +278,14 @@ mail-start-account-hint = Connect an account to receive and send mail.
 mail-start-file-hint = Open an .eml file from your computer in the reader.
 mail-start-import-hint = Import mail and contacts from another client.
 mail-start-import = Import
+
+mail-keys-title = Keyboard shortcuts
+mail-keys-workspace = Workspace
+mail-keys-inbox = Message list and reader
+mail-keys-focus = Focus the selected message in the folder
+mail-keys-search = Focus mail search
+mail-keys-up = Select the previous row
+mail-keys-down = Select the next row
+mail-keys-open = Open the focused message
+mail-keys-back = Return to the message list
+mail-keys-reader = Message reader

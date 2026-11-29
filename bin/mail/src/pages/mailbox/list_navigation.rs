@@ -18,6 +18,7 @@ pub(super) struct Bookmark {
 pub(super) enum AfterPage {
     Keep,
     OpenEdge(bool),
+    FocusEdge(bool),
     Restore(Bookmark),
 }
 
@@ -29,6 +30,7 @@ pub(super) struct Navigation {
     saved: StoredValue<Option<ScrollTarget>, LocalStorage>,
     restore: RwSignal<Option<ScrollTarget>, LocalStorage>,
     reveal: RwSignal<Option<usize>>,
+    focus: RwSignal<Option<usize>>,
     bookmarks: StoredValue<HashMap<String, Bookmark>, LocalStorage>,
 }
 
@@ -41,6 +43,7 @@ impl Navigation {
             saved: StoredValue::new_local(None),
             restore: RwSignal::new_local(None),
             reveal: RwSignal::new(None),
+            focus: RwSignal::new(None),
             bookmarks: StoredValue::new_local(HashMap::new()),
         }
     }
@@ -52,6 +55,7 @@ impl Navigation {
 
     pub(super) fn reset_scroll(self) {
         self.saved.set_value(None);
+        self.focus.set(None);
         self.reveal.set(None);
         self.restore
             .set(Some(ScrollTarget::Offset(Default::default())));
@@ -76,10 +80,19 @@ impl Navigation {
         on_cleanup_local(move || drop(effect));
     }
 
+    pub(super) fn focus_row(self, index: usize) {
+        self.focus.set(Some(index));
+    }
+
     pub(super) fn row_ref(self, index: usize) -> NodeRef {
         let row = NodeRef::new();
         let size = row.observe_border_size();
         let effect = RenderEffect::new(move |_| {
+            if self.focus.get() == Some(index) && size.get().is_some_and(|s| s.height.0 > 0.) {
+                row.focus();
+                row.scroll_to(ScrollTarget::IntoView, ScrollBehavior::Instant);
+                self.focus.set(None);
+            }
             if self.reveal.get() == Some(index) && size.get().is_some_and(|s| s.height.0 > 0.) {
                 row.scroll_to(ScrollTarget::IntoView, ScrollBehavior::Instant);
                 self.reveal.set(None);
@@ -167,6 +180,7 @@ impl Mailbox {
         self.listing
             .order
             .update(|order| *order = order.choose(column));
+        self.save_order();
         if local {
             self.listing.reveal_row(self.selected.get_untracked());
         } else {
@@ -174,7 +188,20 @@ impl Mailbox {
         }
     }
 
+    pub(super) fn focus_adjacent_page(self, next: bool) {
+        self.turn_page(next, AfterPage::FocusEdge(next));
+    }
     pub(super) fn step_page(self, next: bool, open_edge: bool) {
+        self.turn_page(
+            next,
+            if open_edge {
+                AfterPage::OpenEdge(next)
+            } else {
+                AfterPage::Keep
+            },
+        );
+    }
+    fn turn_page(self, next: bool, after: AfterPage) {
         let range = self.listing.range.get_untracked();
         if (next && range.start + PAGE_SIZE >= range.total) || (!next && range.start == 0) {
             return;
@@ -193,11 +220,7 @@ impl Mailbox {
             },
             false,
             None,
-            if open_edge {
-                AfterPage::OpenEdge(next)
-            } else {
-                AfterPage::Keep
-            },
+            after,
         );
     }
 }

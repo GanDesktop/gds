@@ -2,7 +2,7 @@ let
   lock = (builtins.fromJSON (builtins.readFile ../../../flake.lock)).nodes.nixpkgs.locked;
   pkgs = import (builtins.fetchTree { inherit (lock) type owner repo rev narHash; }).outPath {};
   base = import ../../../shell.nix;
-  fixturePython = pkgs.python3.withPackages (p: [ p.aiosmtpd ]);
+  fixturePython = pkgs.python3.withPackages (p: [ p.aiosmtpd p.jeepney ]);
   authPython = pkgs.python3.withPackages (p: [ p.dkimpy p.authres ]);
   mailRuntime = pkgs.writeShellScript "gds-mail-development-runtime" ''
     export PATH="${pkgs.lib.makeBinPath [ pkgs.python3 pkgs.poppler-utils pkgs.bubblewrap pkgs.util-linux pkgs.enchant ]}''${PATH:+:$PATH}"

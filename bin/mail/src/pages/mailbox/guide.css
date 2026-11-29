@@ -1,0 +1,6 @@
+.mail-guide-index, .mail-guide-article { width: 100%; min-width: 0; align-items: flex-start; gap: 14px; }
+.mail-guide-group { width: 100%; align-items: flex-start; gap: 6px; }
+.mail-guide-options { width: 100%; min-width: 0; flex-wrap: wrap; gap: 6px; align-items: center; }
+.mail-guide-paragraph { width: 100%; white-space: pre-wrap; color: var(--gds-foreground); }
+.mail-guide-dialog { height: 490px; max-height: calc(100vh - 32px); overflow: hidden; }
+.gds-help-page.mail-guide-page { padding: 0px; height: auto; flex: 1 1 0%; background: transparent; }

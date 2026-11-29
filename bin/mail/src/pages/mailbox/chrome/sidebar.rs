@@ -14,7 +14,7 @@ use gds::{
 use zgui::{prelude::*, reactive::UnsyncCallback};
 
 impl Mailbox {
-    pub(super) fn is_mail_folder(self) -> bool {
+    pub(in crate::pages::mailbox) fn is_mail_folder(self) -> bool {
         !self.archive.active(self)
             && !self.conversations.is_open()
             && !self.profiles.open.get()

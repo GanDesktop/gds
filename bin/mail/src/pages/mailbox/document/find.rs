@@ -107,7 +107,7 @@ impl Find {
             self.counts.set((current, total));
         }
     }
-    pub(super) fn bar(self, mode: RwSignal<Mode>) -> AnyView {
+    pub(super) fn bar(self, mode: RwSignal<Mode>, composing: RwSignal<bool>) -> AnyView {
         let value = Binding::controlled(Signal::derive_local(move || self.query.get()), move |v| {
             self.change(v)
         });
@@ -133,8 +133,9 @@ impl Find {
         AnyView::new(view! {
             row(class="mail-find-bar",
                 on:key_down=move|ev:&mut EventCx<'_,events::KeyDown>|{
-                    if ev.key==Key::Named(NamedKey::Escape) {ev.prevent_default();ev.stop_propagation();self.close();}
-                    else if ev.key==Key::Named(NamedKey::Enter) && self.field.contains(ev.target) {
+                    if composing.get_untracked() { return; }
+                    if ev.modifiers.held().is_empty() && ev.key==Key::Named(NamedKey::Escape) {ev.prevent_default();ev.stop_propagation();self.close();}
+                    else if (ev.modifiers.held().is_empty() || ev.modifiers.held() == Modifiers::SHIFT) && ev.key==Key::Named(NamedKey::Enter) && self.field.contains(ev.target) {
                         ev.prevent_default();ev.stop_propagation();self.step(!ev.modifiers.shift());
                     }
                 }) {

@@ -38,7 +38,7 @@ impl Mailbox {
         })
     }
 
-    fn show_inbox(self) {
+    pub(super) fn show_inbox(self) {
         self.archive.close();
         self.profiles.close();
         self.search.leave();
@@ -86,6 +86,17 @@ impl Mailbox {
                     self.sync.show();
                 }),
             );
+            model.item(
+                text("mail-workspace-title"),
+                Some(IconName::Settings),
+                None,
+                false,
+                false,
+                UnsyncCallback::new(move |_| {
+                    open.set(false);
+                    self.workspace.show(self);
+                }),
+            );
             self.organize.app_entries(self, &mut model, open);
             model.separator();
             model.item(
@@ -97,6 +108,17 @@ impl Mailbox {
                 UnsyncCallback::new(move |_| {
                     open.set(false);
                     self.folder_tools.show();
+                }),
+            );
+            model.item(
+                text("mail-diag-title"),
+                None,
+                None,
+                false,
+                false,
+                UnsyncCallback::new(move |_| {
+                    open.set(false);
+                    self.diagnostics.show(self);
                 }),
             );
             model.item(
@@ -134,6 +156,28 @@ impl Mailbox {
                 }),
             );
             model.separator();
+            model.item(
+                text("mail-guide-title"),
+                Some(IconName::BookOpen),
+                None,
+                false,
+                false,
+                UnsyncCallback::new(move |_| {
+                    open.set(false);
+                    self.guide.show(None);
+                }),
+            );
+            model.item(
+                text("mail-keys-title"),
+                Some(IconName::BookOpen),
+                gds::ui::Shortcut::parse("F1"),
+                false,
+                false,
+                UnsyncCallback::new(move |_| {
+                    open.set(false);
+                    self.keys.help.set(true);
+                }),
+            );
             let dark = Gds::current().appearance().theme().mode() == Mode::Dark;
             model.item(
                 text(if dark { "mail-light" } else { "mail-dark" }),
@@ -178,7 +222,7 @@ impl Mailbox {
         self.target.set(None);
     }
 
-    fn compose_new(self) {
+    pub(super) fn compose_new(self) {
         self.prepare_compose();
         self.draft.new_message();
     }
@@ -189,7 +233,7 @@ impl Mailbox {
         collapsed: Signal<bool, LocalStorage>,
         choice: RwSignal<Option<bool>>,
         rail_only: Signal<bool, LocalStorage>,
-        split: RwSignal<bool>,
+        split: Signal<bool, LocalStorage>,
         can_split: Signal<bool, LocalStorage>,
     ) -> AnyView {
         let incoming = self.account.with_value(|a| a.has_incoming());
@@ -232,8 +276,7 @@ impl Mailbox {
                     IconButton(icon = IconName::PanelRight, label = text("mail-split-reader"),
                         toggled = Signal::derive_local(move || split.get()),
                         on:click = move |_| {
-                            split.update(|value| *value = !*value);
-                            if !split.get_untracked() { self.showing_reader.set(false); self.restore_list(); }
+                            self.workspace.change(self, crate::features::workspace::Change::Split(!split.get_untracked()));
                         })
                 }.into_view())}
             }
@@ -245,7 +288,7 @@ pub(super) fn window(
     mail: Mailbox,
     local: bool,
     width: Signal<f32, LocalStorage>,
-    split: RwSignal<bool>,
+    split: Signal<bool, LocalStorage>,
     can_split: Signal<bool, LocalStorage>,
 ) -> AnyView {
     let choice = RwSignal::new(None::<bool>);
@@ -277,6 +320,7 @@ pub(super) fn window(
             .or_else(|| shortcut_node.window_shortcut())
     });
     zgui::reactive::on_cleanup_local(move || drop(shortcuts));
+    mail.keys.install_reader(mail);
     let folder_dialogs = mail.folder_tools.view(mail);
     let status = AnyView::new(view! {
         text(class = "mail-footer-status", a11y:role = zgui::vocab::Role::Status) {{move || {
@@ -300,16 +344,12 @@ pub(super) fn window(
     AnyView::new(view! {
         NotificationHost {
             Frame(sidebar_width = side_width) {
-                column(class = "mail-window", node_ref=shortcut_node, on:key_down = move |ev: &mut EventCx<'_, events::KeyDown>| {
-                    if ev.modifiers.control() && ev.key.as_str().is_some_and(|k| k.eq_ignore_ascii_case("k")) {
-                        ev.prevent_default(); mail.search.focus();
-                    } else if (ev.modifiers.control() || ev.modifiers.meta()) && ev.key.as_str().is_some_and(|k|k.eq_ignore_ascii_case("f"))
-                        && !mail.draft.visible.get_untracked() && !mail.search.is_open_untracked() && !mail.profiles.open.get_untracked()
-                        && !mail.conversations.is_open_untracked() && (mail.archive.open.get_untracked() || !mail.single_pane.get_untracked() || mail.showing_reader.get_untracked())
-                    {
-                        ev.prevent_default(); mail.find_shortcut.update(|n|*n=n.wrapping_add(1));
-                    }
-                }) {
+                column(class = "mail-window", node_ref=shortcut_node, on:ime_preedit:capture=move |event:&mut EventCx<'_,events::ImePreedit>|{
+                    if let zgui::vocab::ImeEvent::Preedit{text,..}=&**event { mail.keys.composing.set(!text.is_empty()); }
+                }, on:ime_commit:capture=move |_|mail.keys.composing.set(false),
+                on:ime_end:capture=move |_|mail.keys.composing.set(false),
+                on:focus_out=move |_|mail.keys.composing.set(false),
+                on:key_down=move |ev|mail.keys.key(mail,shortcut_node,ev)) {
                     FrameToolbar(left = AnyView::new(view! {
                         row(class = "mail-app-heading") {
                             {application}
@@ -326,18 +366,25 @@ pub(super) fn window(
                         column(class = "mail-center", class:mail-hidden = move || mail.archive.active(mail) || mail.search.is_open() || mail.profiles.open.get() || mail.conversations.is_open()) {
                             {move || mail.target.get().filter(|_| !mail.draft.visible.get()).map(|url| AnyView::new(super::reader::link_bar(mail, mail.target, url)))}
                             {move || (welcome && !mail.draft.visible.get()).then(|| welcome::page(mail))}
-                            ResizablePanelGroup(class = "mail-panes",
+                            ResizablePanelGroup(on_change=UnsyncCallback::new(move |sizes:Vec<f64>|{
+                                    if let Some(first)=sizes.first() && can_split.get_untracked() && split.get_untracked(){
+                                        mail.workspace.panel_size(mail,*first);
+                                    }
+                                }),class = "mail-panes",
                                 attr:data-single = move || standalone_list.get().then(|| String::from("true")),
                                 class:mail-hidden = move || welcome || mail.draft.visible.get()) {
-                                ResizablePanel(default_size = 36., min_size = 32., max_size = 56., class = "mail-list-slot",
-                                    class:mail-list-table = move || mail.single_pane.get() && can_split.get(),
+                                ResizablePanel(default_size = f64::from(mail.workspace.layout.get_untracked().pane), min_size = 32., max_size = 56., class = "mail-list-slot",
                                     class:mail-hidden = move || reading_alone.get()) {
-                                    {mail.folder_header(local)}
-                                    {mail.list(local)}
+                                    for table in move || [mail.single_pane.get() && can_split.get()], key = |table: &bool| *table {
+                                        column(class = if table {"mail-list-surface mail-list-table"} else {"mail-list-surface"}) {
+                                            {mail.folder_header(local)}
+                                            {mail.list(local)}
+                                        }
+                                    }
                                 }
                                 ResizableHandle(label = text("mail-resize-panes"), class = "mail-pane-divider",
                                     class:mail-hidden = move || standalone_list.get())
-                                ResizablePanel(default_size = 64., class = "mail-reading-slot",
+                                ResizablePanel(default_size = f64::from(100-mail.workspace.layout.get_untracked().pane), class = "mail-reading-slot",
                                     class:mail-hidden = move || !mail.has_matches() || (mail.single_pane.get() && !mail.showing_reader.get())) {
                                     for key in move || mail.has_matches().then(|| active.get()), key = |key: &super::PageKey| *key {
                                         {mail.page(key, active)}
@@ -351,11 +398,15 @@ pub(super) fn window(
                     FrameFooter(status = status, controls = AnyView::new(activity))
                 }
             }
+            {mail.keys.reference()}
             AboutDialog(open = about, application = Application::cargo("gds-mail")) {}
             {mail.search.library.dialog(mail)}
             {mail.privacy.dialog(mail)}
+            {mail.diagnostics.dialog(mail)}
+            {mail.guide.dialog(mail)}
             {mail.files.confirmation()}
             {mail.contacts.view(mail)}
+            {mail.workspace.dialog(mail)}
             {mail.migration.dialog(mail)}
             {folder_dialogs}
             {mail.reminders.dialog(mail)}

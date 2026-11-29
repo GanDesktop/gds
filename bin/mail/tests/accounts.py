@@ -59,6 +59,7 @@ def keyring(password):
     control.mkdir(exist_ok=True, mode=0o700)
     daemon = subprocess.Popen(["gnome-keyring-daemon", "--foreground", "--unlock",
                                "--components=secrets", f"--control-directory={control}"],
+                              env={k: v for k, v in os.environ.items() if k != "LD_LIBRARY_PATH"},
                               stdin=subprocess.PIPE, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
     try:
         daemon.stdin.write(password.encode())
@@ -77,6 +78,24 @@ def keyring(password):
     finally:
         daemon.terminate()
         daemon.wait(timeout=6)
+
+
+def unlock_fixture_collection(password):
+    """Supply the disposable collection password to GNOME Keyring on the private test bus."""
+    from jeepney import DBusAddress, new_method_call
+    from jeepney.io.blocking import open_dbus_connection
+    from jeepney.low_level import MessageType
+
+    assert str(Path(os.environ["HOME"]).parent) in os.environ["DBUS_SESSION_BUS_ADDRESS"]
+    with open_dbus_connection(bus="SESSION") as bus:
+        def call(interface, method, signature, body):
+            address = DBusAddress(SERVICE, bus_name="org.freedesktop.secrets", interface=interface)
+            reply = bus.send_and_get_reply(new_method_call(address, method, signature, body), timeout=5)
+            assert reply.header.message_type == MessageType.method_return, method
+            return reply.body
+        _, session = call("org.freedesktop.Secret.Service", "OpenSession", "sv", ("plain", ("s", "")))
+        call("org.gnome.keyring.InternalUnsupportedGuiltRiddenInterface", "UnlockWithMasterPassword",
+             "o(oayays)", (LOGIN, (session, b"", password.encode(), "text/plain")))
 
 
 def stored(profile_id):
@@ -136,6 +155,9 @@ def exercise(binary):
             assert stored(first).isdisjoint(old_item) and len(stored(first)) == 1
             account("test", first, "imap")
             account("test", first, "smtp", ok=False)
+            report = json.loads(cli("--account", first, "diagnostics", "preview", "--check"))
+            assert {"check": "smtp", "outcome": "authentication"} in report["connection_checks"]
+            assert first not in json.dumps(report) and "reader@localhost" not in json.dumps(report)
             account("edit", first, "--passwords-stdin", input_data={"smtp": password})
             account("test", first, "smtp")
             assert len(stored(first)) == 1
@@ -153,7 +175,10 @@ def exercise(binary):
             account("enable", first)
             cli("--account", first, "headers", "--cached", ok=False)
             cli("--account", first, "headers")
-            assert cached_senders(first) == cached_senders(second)
+            first_rows, second_rows = cached_senders(first), cached_senders(second)
+            assert len(first_rows) == len(second_rows) == 1
+            assert first_rows[0].pop("local_id") != second_rows[0].pop("local_id")
+            assert first_rows == second_rows
             epoch = json.loads(cli("--account", first, "headers", "--cached"))["uid_validity"]
             pending = json.loads(cli("--account", first, "actions", "apply", "star", "--folder", "INBOX",
                                      "--epoch", str(epoch), "--uid", "1", "--queue"))
@@ -197,6 +222,16 @@ def exercise(binary):
             assert len(json.loads(account("list"))["accounts"]) == 2
             assert len(cached_senders(second)) == 2
 
+            if os.environ.get("GDS_TEST_ACCOUNTS_LIVE_UNLOCK") == "1":
+                owner = ["gdbus", "call", "--session", "--dest", "org.freedesktop.DBus",
+                         "--object-path", "/org/freedesktop/DBus", "--method",
+                         "org.freedesktop.DBus.GetNameOwner", "org.freedesktop.secrets"]
+                before = subprocess.check_output(owner)
+                unlock_fixture_collection(ring_password)
+                assert not is_locked() and subprocess.check_output(owner) == before
+                assert account("test", second) == "IMAP authenticated\nSMTP authenticated\n"
+                print("PASS: locked and unlocked the same running Secret Service; both protocols authenticated again")
+
         # Restart a private login session with its keyring password, like a fresh PAM unlock.
         with keyring(ring_password):
             assert account("test", second, "imap") == "IMAP authenticated\n"
@@ -234,4 +269,6 @@ if __name__ == "__main__":
     if sys.argv[2:] == ["--private-session"]:
         exercise(binary)
     else:
+        if sys.argv[2:] == ["--live-unlock"]:
+            os.environ["GDS_TEST_ACCOUNTS_LIVE_UNLOCK"] = "1"
         isolated(binary)

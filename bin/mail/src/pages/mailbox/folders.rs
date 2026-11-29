@@ -80,6 +80,7 @@ impl Mailbox {
 
     fn reset_folder(self, folder: String) {
         self.organize.reset();
+        self.restore_order(&folder);
         self.active_folder.set(folder);
         self.request.update(|r| *r += 1);
         self.epoch.set(None);
@@ -167,14 +168,19 @@ impl Mailbox {
                         if let AfterPage::Restore(bookmark) = after {
                             self.restore_bookmark(bookmark);
                         }
-                        if let AfterPage::OpenEdge(next) = after
+                        if let AfterPage::OpenEdge(next) | AfterPage::FocusEdge(next) = after
                             && self.selection_intent.get_untracked() == intent
                         {
                             let len = self.messages.with_untracked(|m| m.len());
                             if len > 0 {
                                 let i = if next { 0 } else { len - 1 };
-                                self.open_message(i);
-                                self.listing.reveal_row(i);
+                                if matches!(after, AfterPage::OpenEdge(_)) {
+                                    self.open_message(i);
+                                    self.listing.reveal_row(i);
+                                } else if self.is_mail_folder() {
+                                    self.select(i);
+                                    self.listing.focus_row(i);
+                                }
                             }
                         }
                     }
@@ -190,6 +196,9 @@ impl Mailbox {
         );
     }
     pub(super) fn download_selected(self) {
+        self.download_then(|| {});
+    }
+    pub(super) fn download_then(self, done: impl FnOnce() + 'static) {
         let Some((epoch, uid)) = self.messages.with_untracked(|ms| {
             ms.get(self.selected.get_untracked())
                 .filter(|m| !m.body_cached)
@@ -231,6 +240,7 @@ impl Mailbox {
                 match result {
                     Some((page, range)) => {
                         self.apply_page(page, range, true);
+                        done();
                     }
                     None => self.status.set(text("mail-no-cache")),
                 }

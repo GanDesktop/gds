@@ -1,0 +1,248 @@
+//! Display and account notification preferences for the native mail workspace.
+mod seen;
+use super::{Mailbox, text};
+use crate::features::workspace::{self as prefs, Change, Layout, Mode, Notice, Notices, Timing};
+use gds::ui::{
+    button::{ButtonProps, ButtonSize, ButtonVariant},
+    dialog::{DialogSize, DialogTitleProps, ModalDialogProps},
+    field::InputFieldProps,
+};
+pub(super) use seen::Seen;
+use zgui::prelude::*;
+use zgui_ui_primitives::Binding;
+
+#[derive(Clone, Copy)]
+pub(super) struct Panel {
+    pub(super) layout: RwSignal<Layout>,
+    wide: Signal<bool, LocalStorage>,
+    open: RwSignal<bool, LocalStorage>,
+    notices: RwSignal<Notices>,
+    error: RwSignal<String>,
+    seconds: RwSignal<String, LocalStorage>,
+}
+impl Panel {
+    pub(super) fn new(width: Signal<f32, LocalStorage>) -> Self {
+        let saved = prefs::layout();
+        let error = saved
+            .as_ref()
+            .err()
+            .map(ToString::to_string)
+            .unwrap_or_default();
+        let layout = saved.unwrap_or_default();
+        Self {
+            layout: RwSignal::new(layout),
+            wide: Signal::derive_local(move || width.get() >= 820.),
+            open: RwSignal::new_local(false),
+            notices: RwSignal::new(Default::default()),
+            error: RwSignal::new(error),
+            seconds: RwSignal::new_local(layout.seconds.to_string()),
+        }
+    }
+    pub(super) fn flex(self, subject: bool) -> Option<String> {
+        let p = self.layout.get();
+        (self.wide.get() && !p.split)
+            .then(|| format!("{} 1 0%", if subject { p.subject } else { 100 - p.subject }))
+    }
+    pub(super) fn date_width(self) -> Option<String> {
+        let p = self.layout.get();
+        (self.wide.get() && !p.split).then(|| format!("{}px", p.date))
+    }
+    pub(super) fn panel_size(self, mail: Mailbox, first: f64) {
+        let n = first.round() as u16;
+        if (32..=56).contains(&n) && n != self.layout.get_untracked().pane {
+            self.change(mail, Change::Pane(n));
+        }
+    }
+    pub(super) fn change(self, mail: Mailbox, c: Change) {
+        match prefs::update(c) {
+            Ok(p) => {
+                self.layout.set(p);
+                self.error.set(String::new());
+                if matches!(c, Change::Mode(_)) {
+                    mail.mode.set(p.mode);
+                    mail.render_notice.set(None);
+                }
+                if matches!(c, Change::Zoom(_)) {
+                    mail.zoom.set(p.zoom);
+                }
+                if matches!(c, Change::Split(false)) {
+                    mail.showing_reader.set(false);
+                    mail.restore_list();
+                }
+            }
+            Err(e) => {
+                self.error.set(e.to_string());
+                mail.status.set(e.to_string());
+            }
+        }
+    }
+    pub(super) fn show(self, mail: Mailbox) {
+        self.error.set(String::new());
+        match prefs::layout() {
+            Ok(l) => {
+                self.layout.set(l);
+                self.seconds.set(l.seconds.to_string());
+            }
+            Err(e) => self.error.set(e.to_string()),
+        }
+        if let Ok(k) = mail.account.with_value(|a| a.incoming_key()) {
+            match prefs::notices(&k) {
+                Ok(n) => self.notices.set(n),
+                Err(e) => self.error.set(e.to_string()),
+            }
+        }
+        self.open.set(true);
+    }
+    fn notice(self, mail: Mailbox, kind: Notice) {
+        let Ok(id) = mail.account.with_value(|a| a.incoming_key()) else {
+            return;
+        };
+        match prefs::set_notice(&id, kind, !self.notices.get_untracked().allows(kind)) {
+            Ok(n) => {
+                self.notices.set(n);
+                self.error.set(String::new());
+            }
+            Err(e) => self.error.set(e.to_string()),
+        }
+    }
+    pub(super) fn is_open(self) -> bool {
+        self.open.get()
+    }
+    pub(super) fn dialog(self, mail: Mailbox) -> AnyView {
+        let layouts = move || {
+            [(false, "mail-work-list"), (true, "mail-work-split")]
+                .map(|(v, k)| {
+                    option(
+                        k,
+                        move || self.layout.get().split == v,
+                        move || self.change(mail, Change::Split(v)),
+                    )
+                })
+                .into_iter()
+                .collect::<Vec<_>>()
+        };
+        let modes = move || {
+            [
+                (Mode::Original, "mail-original"),
+                (Mode::Simple, "mail-simple"),
+                (Mode::Text, "mail-text"),
+            ]
+            .map(|(v, k)| {
+                option(
+                    k,
+                    move || self.layout.get().mode == v,
+                    move || self.change(mail, Change::Mode(v)),
+                )
+            })
+            .into_iter()
+            .collect::<Vec<_>>()
+        };
+        let times = move || {
+            [
+                (Timing::Manual, "mail-work-manual"),
+                (Timing::Immediate, "mail-work-immediate"),
+                (Timing::Delayed, "mail-work-delayed"),
+            ]
+            .map(|(v, k)| {
+                option(
+                    k,
+                    move || self.layout.get().timing == v,
+                    move || self.change(mail, Change::Timing(v)),
+                )
+            })
+            .into_iter()
+            .collect::<Vec<_>>()
+        };
+        let account = mail
+            .account
+            .with_value(|a| a.incoming_key().ok().and_then(|_| a.identity()));
+        let notices = move || {
+            [
+                (Notice::Arrivals, "mail-work-arrivals"),
+                (Notice::Watched, "mail-work-watched"),
+                (Notice::Reminders, "mail-reminder-title"),
+            ]
+            .map(|(v, k)| {
+                option(
+                    k,
+                    move || self.notices.get().allows(v),
+                    move || self.notice(mail, v),
+                )
+            })
+            .into_iter()
+            .collect::<Vec<_>>()
+        };
+        AnyView::new(
+            view! {ModalDialog(open=self.open,size=DialogSize::Md){column(class="mail-folder-dialog"){
+                DialogTitle{{text("mail-workspace-title")}}
+                scroll(class="mail-workspace-scroll"){column(class="mail-org-dialog-content"){
+                    text{{text("mail-work-layout")}}row(class="mail-org-controls"){{layouts()}}
+                    {adjust("mail-work-subject",move||self.layout.get().subject,30,85,5,"%",move|v|self.change(mail,Change::Subject(v)))}
+                    {adjust("mail-work-date",move||self.layout.get().date,80,200,10," px",move|v|self.change(mail,Change::Date(v)))}
+                    text{{text("mail-work-mode")}}row(class="mail-org-controls"){{modes()}}
+                    {adjust("mail-work-zoom",move||self.layout.get().zoom,50,300,25,"%",move|v|self.change(mail,Change::Zoom(v)))}
+                    text{{text("mail-work-timing")}}row(class="mail-org-controls"){{times()}}
+                    {move||(self.layout.get().timing==Timing::Delayed).then(||view!{row(class="mail-org-controls"){
+                        text{{text("mail-work-seconds")}}
+                        InputField(class="mail-work-number",label=text("mail-work-seconds"),value=Binding::controlled(Signal::derive_local(move||self.seconds.get()),move|v|self.seconds.set(v))) {}
+                        Button(size=ButtonSize::Sm,variant=ButtonVariant::Outline,on:click=move |_|{
+                            if let Ok(v)=self.seconds.get_untracked().trim().parse::<u16>() && (1..=300).contains(&v){self.change(mail,Change::Seconds(v))}else{self.error.set(text("mail-work-delay-range"));}
+                        }){{text("mail-work-apply")}}
+                    }})}
+                    {account.clone().map(|who|view!{column(class="mail-org-dialog-content"){text{{format!("{} · {who}",text("mail-work-notices"))}}row(class="mail-org-controls"){{notices()}}}})}
+                }}
+                {move||(!self.error.get().is_empty()).then(||view!{text(a11y:role=Role::Status){{move||self.error.get()}}})}
+                Button(size=ButtonSize::Sm,variant=ButtonVariant::Ghost,on:click=move |_|self.open.set(false)){{text("mail-folder-done")}}
+            }}},
+        )
+    }
+}
+fn option(
+    key: &'static str,
+    selected: impl Fn() -> bool + 'static,
+    c: impl Fn() + 'static,
+) -> AnyView {
+    AnyView::new(
+        view! {Button(size=ButtonSize::Sm,variant=ButtonVariant::Outline,toggled=Signal::derive_local(selected),on:click=move |_|c()){{text(key)}}},
+    )
+}
+fn adjust(
+    key: &'static str,
+    value: impl Fn() -> u16 + Copy + 'static,
+    low: u16,
+    high: u16,
+    step: u16,
+    unit: &'static str,
+    change: impl Fn(u16) + Copy + 'static,
+) -> AnyView {
+    let title = text(key);
+    let less = format!("{} · {title}", text("mail-work-less"));
+    let more = format!("{} · {title}", text("mail-work-more"));
+    AnyView::new(view! {row(class="mail-org-controls"){text{{title}}
+       Button(size=ButtonSize::Sm,variant=ButtonVariant::Outline,a11y:label=less,disabled=Signal::derive_local(move||value()<=low),on:click=move |_|change(value().saturating_sub(step).max(low))){"−"}
+       text{{move||format!("{}{unit}",value())}}
+       Button(size=ButtonSize::Sm,variant=ButtonVariant::Outline,a11y:label=more,disabled=Signal::derive_local(move||value()>=high),on:click=move |_|change((value()+step).min(high))){"+"}
+    }})
+}
+impl Mailbox {
+    fn settings_key(self) -> String {
+        self.account
+            .with_value(|a| a.incoming_key())
+            .unwrap_or_else(|_| "local-files".into())
+    }
+    pub(super) fn restore_order(self, folder: &str) {
+        match prefs::order(&self.settings_key(), folder) {
+            Ok(v) => self.listing.order.set(v),
+            Err(e) => self.status.set(e.to_string()),
+        }
+    }
+    pub(super) fn save_order(self) {
+        if let Err(e) = prefs::set_order(
+            &self.settings_key(),
+            &self.active_folder.get_untracked(),
+            self.listing.order.get_untracked(),
+        ) {
+            self.status.set(e.to_string());
+        }
+    }
+}

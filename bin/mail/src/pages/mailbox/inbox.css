@@ -48,3 +48,5 @@
 .mail-folder-header.mail-inbox-tight .mail-folder-total,
 .mail-folder-header.mail-inbox-tight .mail-filter-trigger { display:none; }
 .mail-list-table .mail-folder-header.mail-inbox-tight .mail-filter-trigger { display:flex; }
+
+.mail-list-surface { display:flex; flex-direction:column; flex:1 1 0%; min-width:0; min-height:0; width:100%; }

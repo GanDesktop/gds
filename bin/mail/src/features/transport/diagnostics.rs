@@ -1,0 +1,36 @@
+use super::{Account, Protocol, monitor, quota, worker};
+use crate::entities::diagnostics::{Check, Outcome};
+use anyhow::Error;
+
+pub(super) fn outcome(error: &Error) -> Outcome {
+    match monitor::worker_code(error) {
+        Some(75) => Outcome::Connection,
+        Some(76) => Outcome::Authentication,
+        Some(77) => Outcome::Tls,
+        Some(78) => Outcome::Quota,
+        _ => Outcome::Server,
+    }
+}
+
+pub(crate) fn diagnostic_probe(account: &Account, check: Check) -> Outcome {
+    if (check == Check::Smtp && !account.has_outgoing())
+        || (check != Check::Smtp && !account.has_incoming())
+    {
+        return Outcome::NotConfigured;
+    }
+    let result = match check {
+        Check::Imap => worker(account, Protocol::Imap, "test-imap", b"").map(|_| Outcome::Ok),
+        Check::Smtp => worker(account, Protocol::Smtp, "test-smtp", b"").map(|_| Outcome::Ok),
+        Check::ImapQuota => quota::read(account, "INBOX").map(|q| q.outcome()),
+    };
+    result.unwrap_or_else(|e| outcome(&e))
+}
+
+pub(super) fn log(operation: &str, error: Option<&Error>) {
+    let check = if matches!(operation, "test-smtp" | "send") {
+        Check::Smtp
+    } else {
+        Check::Imap
+    };
+    crate::features::diagnostics::record(check, error.map_or(Outcome::Ok, outcome));
+}

@@ -9,6 +9,7 @@ mod tests;
 
 #[derive(Clone, Debug)]
 pub struct ReceivedAttachment {
+    pub(crate) tnef: Option<Arc<super::tnef::Envelope>>,
     pub(crate) invitation: Option<Arc<crate::entities::calendar::Invitation>>,
     pub part: String,
     pub name: String,
@@ -34,6 +35,7 @@ pub(super) fn collect<'a>(
                 "image/gif" => "gif",
                 "image/webp" => "webp",
                 "application/pdf" => "pdf",
+                "application/ms-tnef" | "application/vnd.ms-tnef" => "dat",
                 "message/rfc822" | "message/global" => "eml",
                 "text/calendar" => "ics",
                 "text/plain" => "txt",
@@ -45,21 +47,31 @@ pub(super) fn collect<'a>(
             let bytes = super::mime::attachment_bytes(part)
                 .map(Arc::<[u8]>::from)
                 .map_err(|e| e.to_string());
+            let original = || match &bytes {
+                Ok(data) => (Arc::clone(data), false),
+                Err(_) => {
+                    use mailparse::body::Body;
+                    let raw = match part.get_body_encoded() {
+                        Body::Base64(b) | Body::QuotedPrintable(b) => b.get_raw(),
+                        Body::SevenBit(b) | Body::EightBit(b) => b.get_raw(),
+                        Body::Binary(b) => b.get_raw(),
+                    };
+                    (Arc::from(raw), true)
+                }
+            };
+            let tnef = super::tnef::matches(
+                &part.ctype.mimetype,
+                filename.as_deref(),
+                bytes.as_ref().ok().map(AsRef::as_ref),
+            )
+            .then(|| {
+                let (payload, encoded) = original();
+                Arc::new(super::tnef::Envelope::new(payload, encoded))
+            });
             let invitation =
                 crate::entities::calendar::matches(&part.ctype.mimetype, filename.as_deref()).then(
                     || {
-                        let (payload, encoded) = match &bytes {
-                            Ok(data) => (Arc::clone(data), false),
-                            Err(_) => {
-                                use mailparse::body::Body;
-                                let raw = match part.get_body_encoded() {
-                                    Body::Base64(b) | Body::QuotedPrintable(b) => b.get_raw(),
-                                    Body::SevenBit(b) | Body::EightBit(b) => b.get_raw(),
-                                    Body::Binary(b) => b.get_raw(),
-                                };
-                                (Arc::from(raw), true)
-                            }
-                        };
+                        let (payload, encoded) = original();
                         Arc::new(crate::entities::calendar::Invitation::new(
                             payload,
                             encoded,
@@ -68,6 +80,7 @@ pub(super) fn collect<'a>(
                     },
                 );
             result.push(ReceivedAttachment {
+                tnef,
                 invitation,
                 part: id.to_owned(),
                 name,

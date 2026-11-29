@@ -1,0 +1,253 @@
+//! Folder, reader and editor commands run in the window that owns their focus.
+mod commands;
+use super::{Mailbox, compose::Response, message_list::Neighbor};
+use commands::{Command, SECTIONS};
+use gds::{
+    i18n::text_untracked as text,
+    ui::{
+        actions::ActionDispatcher,
+        help::{HelpDialogProps, ShortcutHeadingProps, ShortcutRowProps, ShortcutSectionProps},
+        keytips::has_active_modal_scope,
+    },
+};
+use zgui::{
+    prelude::*,
+    reactive::{RenderEffect, StoredValue, on_cleanup_local},
+    view::{focus_is_text_entry, focused_node},
+};
+
+#[derive(Clone, Copy)]
+enum EditorFocus {
+    Recipient,
+    Body,
+}
+
+#[derive(Clone, Copy)]
+pub(super) struct Keyboard {
+    dispatch: StoredValue<ActionDispatcher<Command>, LocalStorage>,
+    pub reader: NodeRef,
+    pub recipient: NodeRef,
+    reader_focus: RwSignal<bool>,
+    editor_focus: RwSignal<Option<EditorFocus>>,
+    pub composing: RwSignal<bool>,
+    pub help: RwSignal<bool, LocalStorage>,
+}
+
+impl Keyboard {
+    pub(super) fn new() -> Self {
+        let mut dispatch = ActionDispatcher::new();
+        for (_, bindings) in SECTIONS {
+            for binding in *bindings {
+                dispatch.push(binding.shortcut(), binding.command);
+            }
+        }
+        dispatch.push(
+            gds::ui::Shortcut::new(Key::character("f"), Modifiers::META),
+            Command::Find,
+        );
+        Self {
+            dispatch: StoredValue::new_local(dispatch),
+            reader: NodeRef::new(),
+            recipient: NodeRef::new(),
+            reader_focus: RwSignal::new(false),
+            editor_focus: RwSignal::new(None),
+            composing: RwSignal::new(false),
+            help: RwSignal::new_local(false),
+        }
+    }
+    pub(super) fn install_reader(self, mail: Mailbox) {
+        let size = self.reader.observe_border_size();
+        let effect = RenderEffect::new(move |_| {
+            if self.reader_focus.get()
+                && mail.showing_reader.get()
+                && size.get().is_some_and(|s| s.height.0 > 0.)
+            {
+                self.reader.focus();
+                self.reader_focus.set(false);
+            }
+        });
+        on_cleanup_local(move || drop(effect));
+    }
+    pub(super) fn install_editor(self, body: NodeRef, loading: RwSignal<bool>) {
+        let effect = RenderEffect::new(move |_| {
+            if let Some(target) = self.editor_focus.get()
+                && !loading.get()
+            {
+                let node = match target {
+                    EditorFocus::Body => body,
+                    EditorFocus::Recipient => self.recipient,
+                };
+                if node.get().is_some() {
+                    node.focus();
+                    self.editor_focus.set(None);
+                }
+            }
+        });
+        on_cleanup_local(move || drop(effect));
+    }
+    pub(super) fn reference(self) -> AnyView {
+        AnyView::new(view! {
+            HelpDialog(open=self.help,title=text("mail-keys-title")) {
+                {SECTIONS.iter().map(|(section,bindings)| AnyView::new(view! {
+                    ShortcutSection {
+                        ShortcutHeading {{text(section)}}
+                        {bindings.iter().map(|b|AnyView::new(view! { ShortcutRow(label=text(b.label),shortcut=b.shortcut()) })).collect::<Vec<_>>()}
+                    }
+                })).collect::<Vec<_>>()}
+            }
+        })
+    }
+    pub(super) fn open_row(self, mail: Mailbox, index: usize, modifiers: Modifiers) {
+        let _event = zgui::reactive::enter_non_reactive_zone();
+        mail.organize.click(mail, index, modifiers);
+        if mail.showing_reader.get_untracked() && !mail.organize.in_selection() {
+            self.reader_focus.set(true);
+        }
+    }
+    fn back(self, mail: Mailbox) {
+        self.reader_focus.set(false);
+        self.editor_focus.set(None);
+        mail.selection_intent.update(|i| *i = i.wrapping_add(1));
+        mail.show_inbox();
+        if mail.has_matches() {
+            mail.listing.focus_row(mail.selected.get_untracked());
+        }
+    }
+    fn reply(self, mail: Mailbox, reply: Response) {
+        let compose = move || {
+            let messages = mail.messages.get_untracked();
+            if let Some(message) = messages.get(mail.selected.get_untracked())
+                && message.body_cached
+            {
+                self.editor_focus.set(Some(EditorFocus::Body));
+                mail.draft.respond(message, reply);
+            }
+        };
+        if mail.messages.with_untracked(|ms| {
+            ms.get(mail.selected.get_untracked())
+                .is_some_and(|m| m.body_cached)
+        }) {
+            compose();
+        } else {
+            let intent = mail.selection_intent.get_untracked();
+            mail.download_then(move || {
+                if mail.selection_intent.get_untracked() == intent && mail.is_mail_folder() {
+                    compose();
+                }
+            });
+        }
+    }
+    pub(super) fn key(
+        self,
+        mail: Mailbox,
+        root: NodeRef,
+        event: &mut EventCx<'_, events::KeyDown>,
+    ) {
+        if self.composing.get_untracked() || has_active_modal_scope() || self.help.get_untracked() {
+            return;
+        }
+        let _event = zgui::reactive::enter_non_reactive_zone();
+        let focus = focused_node().get_untracked();
+        if focus.is_some_and(|id| !root.contains(id)) {
+            return;
+        }
+        let text_entry = focus_is_text_entry();
+        let Some(command) = self
+            .dispatch
+            .with_value(|d| d.match_event_with_guard(event, event.modifiers, false))
+        else {
+            return;
+        };
+        let folder = mail.is_mail_folder();
+        let editor = mail.draft.is_editor()
+            && !mail.profiles.open.get_untracked()
+            && !mail.archive.active(mail)
+            && !mail.search.is_open()
+            && !mail.conversations.is_open();
+        let in_list = folder && focus.is_some_and(|id| mail.listing.viewport.contains(id));
+        let in_reader = folder && focus.is_some_and(|id| self.reader.contains(id));
+        let mail_focus = folder && !text_entry && (in_list || in_reader || focus.is_none());
+        match command {
+            Command::Help => self.help.set(true),
+            Command::Search if mail.search.can_focus() => mail.search.focus(),
+            Command::Find if mail.reader_present() && !text_entry => {
+                mail.find_shortcut.update(|n| *n = n.wrapping_add(1))
+            }
+            Command::New if !mail.profiles.open.get_untracked() => {
+                self.editor_focus.set(Some(EditorFocus::Recipient));
+                mail.compose_new();
+            }
+            Command::Send if editor && mail.draft.editor_commands_enabled() => {
+                mail.draft.send(mail, false)
+            }
+            Command::FocusList if mail.search.is_open_untracked() => mail.search.focus_first(),
+            Command::FocusList if (folder || mail.draft.in_folder()) && mail.has_matches() => {
+                self.back(mail)
+            }
+            Command::Back if editor && mail.draft.editor_commands_enabled() => self.back(mail),
+            Command::Back
+                if folder
+                    && !text_entry
+                    && (mail.showing_reader.get_untracked() || mail.organize.in_selection()) =>
+            {
+                mail.organize.reset();
+                if mail.showing_reader.get_untracked()
+                    && let Some(state) = mail.profiles.previous_search.get_untracked()
+                {
+                    self.reader_focus.set(false);
+                    mail.search.restore(mail, state);
+                } else {
+                    self.back(mail);
+                }
+            }
+            Command::PreviousRow | Command::NextRow if in_list && !text_entry => {
+                let next = command == Command::NextRow;
+                match mail.adjacent(next) {
+                    Some(Neighbor::Row(i)) => {
+                        mail.selection_intent.update(|n| *n = n.wrapping_add(1));
+                        mail.select(i);
+                        mail.listing.focus_row(i);
+                    }
+                    Some(Neighbor::Page(_)) => mail.focus_adjacent_page(next),
+                    None => return,
+                }
+            }
+            Command::PreviousMessage | Command::NextMessage if mail_focus => {
+                if let Some(next) = mail.adjacent(command == Command::NextMessage) {
+                    mail.open_neighbor(next);
+                    self.reader_focus.set(true);
+                }
+            }
+            Command::Reply | Command::ReplyAll if mail_focus && !mail.organize.in_selection() => {
+                self.reply(
+                    mail,
+                    if command == Command::Reply {
+                        Response::Reply
+                    } else {
+                        Response::ReplyAll
+                    },
+                );
+            }
+            Command::Archive | Command::Trash
+                if mail_focus
+                    && mail
+                        .organize
+                        .file_from_keyboard(mail, command == Command::Trash) => {}
+            // Row Enter/Space also work with Ctrl/Shift selection. The row owns activation.
+            _ => return,
+        }
+        event.prevent_default();
+        event.stop_propagation();
+    }
+}
+impl Mailbox {
+    fn reader_present(self) -> bool {
+        !self.draft.visible.get_untracked()
+            && !self.search.is_open_untracked()
+            && !self.profiles.open.get_untracked()
+            && !self.conversations.is_open_untracked()
+            && (self.archive.open.get_untracked()
+                || (!self.single_pane.get_untracked() || self.showing_reader.get_untracked())
+                    && self.has_matches())
+    }
+}

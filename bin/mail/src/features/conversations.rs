@@ -43,5 +43,17 @@ pub(crate) fn setting(
 }
 
 pub(crate) fn notices(account: &str) -> Result<Vec<String>> {
-    Store::open(&database_path()?)?.conversation_notices(account)
+    let notices = Store::open(&database_path()?)?.conversation_notices(account)?;
+    Ok(
+        if notices.is_empty()
+            || crate::features::workspace::allows(
+                account,
+                crate::features::workspace::Notice::Watched,
+            )
+        {
+            notices
+        } else {
+            Vec::new()
+        },
+    )
 }

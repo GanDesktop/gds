@@ -42,9 +42,16 @@ pub(crate) fn tick(accounts: impl IntoIterator<Item = String>) -> Result<Deliver
     for key in accounts {
         match db.service_reminders(&key, now) {
             Ok((items, wake)) => {
-                result
-                    .notices
-                    .extend(items.into_iter().map(|r| (key.clone(), r)));
+                if !items.is_empty()
+                    && crate::features::workspace::allows(
+                        &key,
+                        crate::features::workspace::Notice::Reminders,
+                    )
+                {
+                    result
+                        .notices
+                        .extend(items.into_iter().map(|r| (key.clone(), r)));
+                }
                 result.next = wake.into_iter().chain(result.next).min();
             }
             Err(error) => result.errors.push(error.to_string()),

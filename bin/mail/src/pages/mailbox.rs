@@ -15,9 +15,12 @@ mod compose;
 mod contacts;
 mod conversations;
 pub(crate) mod desktop;
+mod diagnostics;
 mod document;
 mod download;
 mod folders;
+mod guide;
+mod keyboard;
 mod list_navigation;
 mod manage;
 mod message_list;
@@ -31,18 +34,14 @@ mod search;
 mod storage;
 mod sync;
 mod webview;
+mod workspace;
 use crate::{
     entities::message::Message,
     features::{render::Renderer, transport},
 };
 use compose::Draft;
 
-#[derive(Clone, Copy, Hash, Eq, PartialEq)]
-enum Mode {
-    Original,
-    Simple,
-    Text,
-}
+use crate::features::workspace::Mode;
 
 #[derive(Clone, Copy, Hash, Eq, PartialEq)]
 struct PageKey {
@@ -76,11 +75,15 @@ pub(super) struct Mailbox {
     messages: RwSignal<Rc<Vec<Message>>, LocalStorage>,
     revision: RwSignal<u64>,
     selected: RwSignal<usize>,
+    workspace: workspace::Panel,
+    seen: workspace::Seen,
     mode: RwSignal<Mode>,
     zoom: RwSignal<u16>,
     find_shortcut: RwSignal<u64>,
     remote: RwSignal<Option<ImageChoice>>,
     privacy: privacy::Privacy,
+    diagnostics: diagnostics::Diagnostics,
+    guide: guide::Guide,
     reminders: reminders::Panel,
     showing_reader: RwSignal<bool>,
     single_pane: Signal<bool, LocalStorage>,
@@ -104,6 +107,7 @@ pub(super) struct Mailbox {
     selection_intent: RwSignal<u64>,
     offline: RwSignal<bool>,
     fetching: RwSignal<bool>,
+    keys: keyboard::Keyboard,
     listing: list_navigation::Navigation,
     epoch: RwSignal<Option<u32>>,
     pub status: RwSignal<String>,
@@ -118,6 +122,7 @@ impl Mailbox {
         messages: Rc<Vec<Message>>,
         renderer: Renderer,
         single_pane: Signal<bool, LocalStorage>,
+        workspace: workspace::Panel,
         offline: bool,
         profiles: profiles::Profiles,
         service: sync::Shared,
@@ -134,11 +139,15 @@ impl Mailbox {
             messages: RwSignal::new_local(messages),
             revision: RwSignal::new(0),
             selected: RwSignal::new(0),
-            mode: RwSignal::new(Mode::Original),
-            zoom: RwSignal::new(100),
+            workspace,
+            seen: workspace::Seen::new(),
+            mode: RwSignal::new(workspace.layout.get_untracked().mode),
+            zoom: RwSignal::new(workspace.layout.get_untracked().zoom),
             find_shortcut: RwSignal::new(0),
             remote: RwSignal::new(None),
             privacy: privacy::Privacy::new(&account),
+            diagnostics: diagnostics::Diagnostics::new(),
+            guide: guide::Guide::new(),
             reminders: reminders::Panel::new(),
             showing_reader: RwSignal::new(false),
             single_pane,
@@ -162,6 +171,7 @@ impl Mailbox {
             selection_intent: RwSignal::new(0),
             offline: RwSignal::new(offline),
             fetching: RwSignal::new(false),
+            keys: keyboard::Keyboard::new(),
             listing: list_navigation::Navigation::new(),
             epoch: RwSignal::new(None),
             status,
@@ -212,7 +222,11 @@ impl Mailbox {
         cached: bool,
     ) {
         let old = self.messages.get_untracked();
-        let current = old.get(self.selected.get_untracked());
+        let previous = self.selected.get_untracked();
+        let list_focused = zgui::view::focused_node()
+            .get_untracked()
+            .is_some_and(|id| self.listing.viewport.contains(id));
+        let current = old.get(previous);
         let keep = current
             .and_then(|m| m.remote_id)
             .and_then(|id| page.messages.iter().position(|m| m.remote_id == Some(id)));
@@ -220,10 +234,11 @@ impl Mailbox {
             .zip(current)
             .is_some_and(|(i, m)| page.messages[i].raw == m.raw);
         // zgui flushes these signal writes together on its next frame.
+        let selected = keep.unwrap_or_else(|| previous.min(page.messages.len().saturating_sub(1)));
         if same_body {
-            self.selected.set(keep.unwrap_or(0));
+            self.selected.set(selected);
         } else {
-            self.select(keep.unwrap_or(0));
+            self.select(selected);
             self.revision.update(|generation| *generation += 1);
         }
         if self.epoch.get_untracked() != Some(page.uid_validity) {
@@ -233,7 +248,9 @@ impl Mailbox {
         self.organize.constrain(self.organize.visible(self));
         self.listing.range.set(range);
         self.epoch.set(Some(page.uid_validity));
-        self.reconcile_filter();
+        if self.reconcile_filter() && list_focused {
+            self.listing.focus_row(self.selected.get_untracked());
+        }
         let count = i64::from(page.mailbox_count);
         let mut label = if cached {
             gds::t_untracked!("mail-sync-cached", count)
@@ -397,7 +414,8 @@ fn workspace_with_desktop(
     let width = Signal::derive_local(move || {
         screen.map_or(gds::ui::window::INITIAL_WIDTH, |size| size.get().width.0)
     });
-    let split = RwSignal::new(false);
+    let workspace = workspace::Panel::new(width);
+    let split = Signal::derive_local(move || workspace.layout.get().split);
     let can_split = Signal::derive_local(move || width.get() >= 820.);
     let single_pane = Signal::derive_local(move || !can_split.get() || !split.get());
     let profiles = profiles::Profiles::new(account);
@@ -409,7 +427,9 @@ fn workspace_with_desktop(
             {Scoped::new(move || {
                 let local = version == 0 && local_files;
                 let initial = if local { initial_messages.get_value() } else { Rc::default() };
-                let mail = Mailbox::new(initial.clone(), renderer.get_value(), single_pane, offline, profiles, service);
+                let mail = Mailbox::new(initial.clone(), renderer.get_value(), single_pane, workspace, offline, profiles, service);
+                mail.restore_order("INBOX");
+                mail.seen.observe(mail);
                 mail.showing_reader.set(local && initial.len() == 1);
                 if offline { mail.draft.queue.restore_offline(mail); } else { mail.draft.queue.reconnect(mail); }
                 if !local {mail.sync.start(mail);mail.draft.queue.start_clock(mail);mail.reminders.start(mail);}

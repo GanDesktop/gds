@@ -373,7 +373,22 @@ impl Draft {
         let hints = preflight::warnings(&self.fields());
         (!hints.is_empty()).then(|| hints.into_iter().map(text).collect::<Vec<_>>().join(" "))
     }
-    fn send(self, mail: Mailbox, confirmed: bool) {
+    pub(super) fn is_editor(self) -> bool {
+        self.visible.get_untracked()
+            && !self.managing_identities.get_untracked()
+            && !self.queue.open.get_untracked()
+            && !self.folder.get_untracked()
+    }
+
+    pub(super) fn editor_commands_enabled(self) -> bool {
+        self.confirm.with_untracked(Option::is_none)
+            && !self.scheduling.get_untracked()
+            && !self.sending.get_untracked()
+            && !self.loading.get_untracked()
+            && self.importing.with_untracked(Option::is_none)
+    }
+
+    pub(super) fn send(self, mail: Mailbox, confirmed: bool) {
         if !confirmed {
             self.delivery_choice
                 .set_value(crate::entities::outbox::schedule::Choice::Now);

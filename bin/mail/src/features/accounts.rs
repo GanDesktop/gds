@@ -222,6 +222,7 @@ fn clear_removed(store: &Profiles, id: Uuid) -> Result<()> {
     );
     for (incoming, _) in store.storage(id)? {
         transport::purge_received(&incoming)?;
+        crate::features::workspace::clear_account(&incoming)?;
     }
     store.forget_storage(id)
 }

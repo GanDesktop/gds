@@ -213,3 +213,4 @@
 }
 .mail-transfer-progress { flex: 1; min-width: 0; }
 .mail-transfer-list { max-height: 240px; }
+.mail-tnef-contents, .mail-tnef-entries { width: 100%; align-items: stretch; gap: 3px; }

@@ -8,6 +8,34 @@ GDS Mail 是 Linux 上的原生 Rust/zgui 邮件客户端。收件箱、写信�
 
 打开邮箱先看到当前文件夹的邮件列表。宽窗按主题、发件人和日期分列，窄窗将发件人和摘要排在主题下方。点击邮件在当前窗口阅读全文，点顶栏返回箭头回到原列表。宽窗右上角的「并排阅读」可同时显示列表和正文。拖动分隔线，或聚焦后按左右方向键，即可调整栏宽。顶栏可写信和搜索，Ctrl+K 聚焦搜索框，Ctrl+F 查找正在阅读的邮件。
 
+### 用键盘收发邮件
+
+按 **F6** 将焦点移到当前邮件行，上下键只移动选择，**Enter** 在当前窗口打开，**Esc** 回到刚读的那一行。用 **Alt+↑ / Alt+↓** 直接读上一封或下一封。**Ctrl+K** 聚焦邮箱搜索，按 Enter 搜索，再按 F6 聚焦首条结果。从结果阅读后按 Esc 可回到同一条结果。**Ctrl+F** 查找当前正文。
+
+按 **Ctrl+N** 写新邮件，**Ctrl+R** 回复，**Ctrl+Shift+R** 全部回复。**Ctrl+Enter** 会走与「立即发送」相同的检查和投递流程。列表或阅读区有焦点时，**A** 归档，**Delete** 移入映射的废纸篓。在编辑框中，Delete 编辑文字。可以在应用菜单打开「键盘快捷键」，也可以按 **F1** 查看。
+
+可复跑的桌面测试使用独立 Wayland 窗口、临时邮箱和 IMAP 检查实际移动及投递结果。
+
+```sh
+nix develop --impure --expr 'import ./bin/mail/tests/desktop-shell.nix' -c \
+  bash -c '"$GDS_MAIL_FIXTURE_PYTHON" -B bin/mail/tests/desktop_open.py target/debug/gds-mail --keyboard'
+```
+
+### 工作区设置
+
+左上角邮件菜单中的「工作区设置」可选择全宽列表或列表与正文并排。全宽表格可以调整主题与发件人占用的比例和日期列宽，列头可选择排序字段、再点可反转顺序。排序按账号和文件夹保存。并排模式可以拖动列表与正文之间的分隔线，重启后恢复比例。窗口不足 820 像素时使用单栏，放宽后恢复所选布局。
+
+默认阅读模式可选原文、简版或文本，原文缩放沿用阅读器的 50% 至 300% 范围。默认手动标记已读。也可以在明确打开正文时立即标记，或连续停留 1 至 300 秒后标记。自动同步、预取正文、只让列表行获得焦点和启动时自动选中的邮件均不会触发自动已读。打开另一封信或返回列表会取消上一封的等待。到期时若有应用内模态对话框覆盖正文，该信会保持未读，可关闭弹窗后重新打开邮件。只切换桌面工作区且邮件仍打开时，计时会继续。离线阅读已缓存的正文时，已读操作先进入当前账号的持久队列，重连后以文件夹代际和 UID 核对并同步。
+
+「本账户的通知」可分别开关新邮件、关注会话回复和邮件提醒的应用内通知。关闭通知仍会收信和更新提醒列表，再开启后从后续事件开始提示。工作区布局、列宽和阅读偏好在同一设备上的各账号共用。
+
+用私有 Sway 桌面与回环 GreenMail 复验布局重启和 IMAP 已读状态，将末尾参数换成已构建的客户端路径。
+
+```sh
+nix develop --impure --expr 'import ./bin/mail/tests/desktop-shell.nix' -c \
+  bash -c '"$GDS_MAIL_FIXTURE_PYTHON" -B bin/mail/tests/workspace_settings.py target/debug/gds-mail'
+```
+
 ## 运行
 
 在仓库根目录执行，也可用 `just dev mail`。首次启动会构建原生客户端及独立的 Servo 辅助程序。
@@ -39,6 +67,35 @@ gds-mail -- ./archive.eml 'mailto:reader@example.org?subject=%E8%AF%84%E5%AE%A1&
 ```sh
 nix develop --impure --expr 'import ./bin/mail/tests/desktop-shell.nix' -c \
   bash -c '"$GDS_MAIL_FIXTURE_PYTHON" -B bin/mail/tests/desktop_open.py target/debug/gds-mail'
+```
+
+### 离线帮助与故障自助
+
+首次启动页或应用菜单中的「邮件使用帮助」提供中英文离线说明。遇到连接错误时，也可从「隐私与诊断」点「连接故障帮助」。分别核对收信与发信测试结果，可以区分凭据或密钥环问题、只影响 SMTP 的失败，以及证书名称、有效期或信任链错误。帮助页可直接进入当前账户设置、连接诊断、图片隐私、离线下载或本地文件夹。
+
+本地文件夹支持备份和恢复完整邮件档案；整套账户配置、草稿、发件箱、规则和密钥环的备份恢复尚未提供。服务商页说明 QQ 和网易授权码、Google 应用专用密码的资格与撤销条件，以及 Outlook.com 的 OAuth2 要求和 Exchange Online 的 SMTP AUTH 策略。外部资料只在点击后交给浏览器。[QQ 邮箱官方帮助](https://service.mail.qq.com/detail/0/75) · [网易客户端授权说明](https://help.mail.126.com/faqDetail.do?code=d7a5dc8471cd0c0e8b4b8f4f8e49998b374173cfe9171305fa1ce630d7f67ac217accc876718fdc1) · [Google 应用专用密码](https://support.google.com/accounts/answer/185833) · [Outlook.com 协议设置](https://support.microsoft.com/en-us/outlook/pop-imap-and-smtp-settings-for-outlook-com) · [Exchange Online 发信策略](https://learn.microsoft.com/en-us/exchange/clients-and-mobile-in-exchange-online/authenticated-client-smtp-submission)
+
+在仓库根目录的邮件开发环境运行 `cargo test --locked --features mail --bin gds-mail mailbox::guide` 可复验错误分类和两种语言的帮助内容。
+
+### 隐私与诊断
+
+从应用菜单选择「隐私与诊断」。本机默认保存最近 48 条以内的 IMAP、SMTP 错误分类。选择「连接活动」也保留成功结果。切回「仅错误」将移除成功记录，关闭记录会清除历史。可在同一窗口进入当前账户的远程图片隐私设置。
+
+「测试连接」使用当前账户登录 IMAP 和 SMTP，并检查收件箱配额，不读取或发送邮件。结果可区分认证或密钥环错误、网络不可达、TLS 失败、配额已满、服务器错误及不支持配额。离线时仍能预览和保存已有记录。「预览报告」显示将保存的完整 JSON。点「保存报告」后才会打开文件选择器。报告仅含固定的协议和结果类别、应用版本及日志档位，排除地址、主题、正文、服务器名称、回复原文、附件路径和凭据。历史涵盖本机各账户，文件不含账户标识。
+
+```sh
+gds-mail diagnostics level
+gds-mail diagnostics level errors
+gds-mail diagnostics preview
+gds-mail --account "$PROFILE_ID" diagnostics preview --check
+gds-mail diagnostics clear
+```
+
+在邮件 Nix 开发环境中运行 `python3 -B bin/mail/tests/diagnostics.py target/debug/gds-mail` 可在一次性的 GreenMail 检查带标记的邮件、待发附件及凭据。要复验同一个 GNOME Keyring 服务进程的锁定、解锁与恢复认证，可执行：
+
+```sh
+nix develop --impure --expr 'import ./bin/mail/tests/desktop-shell.nix' -c \
+  bash -c '"$GDS_MAIL_FIXTURE_PYTHON" -B bin/mail/tests/accounts.py target/debug/gds-mail --live-unlock'
 ```
 
 ### 从邮箱地址查找服务器
@@ -122,6 +179,8 @@ gds-mail actions apply trash --folder INBOX --epoch 42 --uid 11 --to Trash
 **邮件列表。** 阅读窗显示邮件提供的 List-ID。「订阅选项」列出 List-Subscribe 和 List-Unsubscribe 中可用的网页和邮件地址。确认网页方式会打开系统浏览器，确认邮件方式会生成可编辑的指令草稿。选择「一键退订」需要单一 HTTPS 退订入口和通过验证、同时覆盖两个退订头的 DKIM 签名。确认后只向显示的地址提交一次，界面分别显示服务器接受、其他 HTTP 状态或结果不明。这里操作的是邮件发行方的成员订阅，侧栏中的「文件夹订阅」管理 IMAP 文件夹。[邮件列表命令](https://www.rfc-editor.org/rfc/rfc2369.html) · [一键退订](https://www.rfc-editor.org/rfc/rfc8058.html)
 
 **会议邀请。** 阅读窗识别 `text/calendar` 及 `.ics` 附件，显示活动时间、地点和组织者。带时区的邀请并列显示本地时间和发送方的时间，起止时刻分别使用当时的偏移量。全天活动显示实际占用的日历日期，浮动时间保留原钟点。多项活动可翻页。「保存文件」保留整份原始 ICS，「用日历打开」将其交给默认日历。损坏的 ICS 仍可另存或交给系统应用。如果连 MIME 传输编码也无法解码，可保存原始编码数据。可在接手的日历应用中继续导入活动。[iCalendar 时间与时区](https://www.rfc-editor.org/rfc/rfc5545.html#section-3.3.5)
+
+**Outlook 的 winmail.dat。** 阅读窗中点「Outlook 封装」解包。邮件自身的 MIME 纯文本直接可读；展开后分别列出普通附件、RTF 正文和会议元数据。可预览 PDF、另存普通附件或将完整的 `message.rtf` 交给系统应用打开。会议显示类名、主题、UTC 起止和地点。点「另存原始封装」可以保留整个文件，包括 OLE、嵌套 MAPI 对象和未解释的 Outlook 属性。封装截断或校验失败时仍可另存；若 MIME 传输编码损坏，则可保存带 `.encoded` 后缀的原始编码数据。仅缓存邮件头时先下载正文，再展开封装。[微软 TNEF 规范](https://learn.microsoft.com/en-us/openspecs/exchange_server_protocols/ms-oxtnef/c27c89ec-7f8b-48d3-9e27-dc7600d23854) · [RTF 压缩规范](https://learn.microsoft.com/en-us/openspecs/exchange_server_protocols/ms-oxrtfcp/)
 
 ### 统一收件箱和已保存搜索
 
@@ -453,6 +512,14 @@ print(next(r["executable"] for r in rows if r.get("executable") and r["target"][
 calendar_fixture=$(mktemp -d)
 python3 bin/mail/tests/calendar_invitation.py generate "$calendar_fixture"
 bin/mail/run.sh "$calendar_fixture/planning.eml"
+```
+
+Outlook 封装夹具从 Apache POI 的固定版本取回公开样本及六份参考文件，下载时逐个校验 SHA-256。以下命令在仓库根目录的邮件开发环境中运行。用正式窗口打开生成的 `package.eml`、`meeting.eml` 和 `damaged.eml` 可复验阅读与导出。依次将 PDF、RTF、原始封装和截断封装存为夹具的 `exports/quick.pdf`、`exports/message.rtf`、`exports/original.dat` 和 `exports/damaged.dat` 后，运行 `python3 bin/mail/tests/tnef.py verify "$tnef_fixture"` 核对导出字节。另可用安装了 tnefparse 1.4.0 的 Python 运行 `tnef.py oracle "$tnef_fixture"`，独立读取生成的会议命名属性。[Apache POI 样本](https://github.com/apache/poi/tree/52401ba0d834014c098a60873f24022ee401df3f/test-data/hmef) · [上游许可证](https://github.com/apache/poi/blob/52401ba0d834014c098a60873f24022ee401df3f/legal/LICENSE)
+
+```sh
+tnef_fixture=$(mktemp -d)
+python3 bin/mail/tests/tnef.py generate "$tnef_fixture"
+GDS_MAIL_TNEF_SAMPLE="$tnef_fixture" cargo test --locked --features mail --bin gds-mail entities::message::tnef
 ```
 
 满盘回归需要 Linux 用户命名空间和独立的小型 tmpfs。以下命令只在 Bubblewrap 的挂载命名空间内将临时目录挂成 6 MiB 的内存文件系统，触发真实 ENOSPC，检查已保存的草稿、附件、发件箱原文和搜索索引的恢复。

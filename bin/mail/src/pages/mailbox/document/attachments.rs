@@ -1,4 +1,5 @@
 pub(super) mod remote;
+mod tnef;
 use super::{files::FileActions, preview::Preview};
 use crate::features::attachment_preview;
 use crate::{entities::message::ReceivedAttachment, features::message_files::Export};
@@ -12,19 +13,45 @@ use gds::{
 use zgui::prelude::*;
 
 pub(super) fn list(
-    attachments: &[ReceivedAttachment],
+    message: &crate::entities::message::Message,
     files: FileActions,
     preview: Preview,
-    nesting: u8,
 ) -> AnyView {
-    if attachments.is_empty() {
+    let nesting = message.nesting;
+    let packages = message
+        .attachments
+        .iter()
+        .filter_map(|item| {
+            item.tnef.as_ref().map(|envelope| {
+                tnef::view(
+                    item,
+                    envelope.clone(),
+                    files,
+                    preview,
+                    nesting,
+                    message.has_plain_part,
+                )
+            })
+        })
+        .collect::<Vec<_>>();
+    let attachments = message
+        .attachments
+        .iter()
+        .filter(|item| item.tnef.is_none())
+        .cloned()
+        .collect::<Vec<_>>();
+    if attachments.is_empty() && packages.is_empty() {
         return AnyView::new(());
     }
+    if attachments.is_empty() {
+        return AnyView::new(view! {column {{packages}}});
+    }
     let expanded = RwSignal::new(false);
-    let entries = StoredValue::new_local(attachments.to_vec());
     let label = gds::t!("mail-attachments", count = attachments.len() as i64);
+    let entries = StoredValue::new_local(attachments);
     AnyView::new(view! {
         column(class = "mail-attachments") {
+            {packages}
             Button(size = ButtonSize::Sm, variant = ButtonVariant::Ghost, icon = IconName::FileText,
                 class = "mail-attachment-toggle", a11y:expanded = move || expanded.get(),
                 on:click = move |_| expanded.update(|v| *v = !*v)) {{label}}

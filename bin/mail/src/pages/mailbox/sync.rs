@@ -105,7 +105,12 @@ impl Panel {
                     let selected = Some(&row.key) == key.as_ref() && active == row.folder;
                     if row.completed > last {
                         mail.reminders.changed();
-                        if row.arrivals > arrivals {
+                        if row.arrivals > arrivals
+                            && crate::features::workspace::allows(
+                                &row.key,
+                                crate::features::workspace::Notice::Arrivals,
+                            )
+                        {
                             let label = gds::t_untracked!(
                                 "mail-sync-new",
                                 account = row.account.clone(),

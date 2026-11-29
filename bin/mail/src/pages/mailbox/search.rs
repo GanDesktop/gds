@@ -32,6 +32,8 @@ use zgui_ui_primitives::Binding;
 use super::Mailbox;
 use crate::features::search::{self, Coverage, Criteria, Hit, Progress};
 
+use results::ResultKey;
+
 const PAGE_SIZE: usize = 20;
 
 #[derive(Clone, Copy, Default, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
@@ -44,6 +46,7 @@ pub(super) enum Range {
 
 #[derive(Clone)]
 pub(super) struct Bookmark {
+    focused: Option<ResultKey>,
     origin: Option<Origin>,
     saved: Option<Saved>,
     query: String,
@@ -59,6 +62,7 @@ pub(super) struct Search {
     pub(super) library: Library,
     origin: RwSignal<Option<Origin>, LocalStorage>,
     field: NodeRef,
+    focus_result: RwSignal<Option<ResultKey>, LocalStorage>,
     open: RwSignal<bool>,
     query: RwSignal<String>,
     range: RwSignal<Range>,
@@ -85,6 +89,7 @@ impl Search {
             library: Library::new(),
             origin: RwSignal::new_local(None),
             field: NodeRef::new(),
+            focus_result: RwSignal::new_local(None),
             open: RwSignal::new(false),
             query: RwSignal::new(String::new()),
             range: RwSignal::new(Range::Account),
@@ -118,6 +123,10 @@ impl Search {
         self.query.set(String::new());
     }
 
+    pub(super) fn can_focus(self) -> bool {
+        self.field.get_untracked().is_some()
+    }
+
     pub(super) fn focus(self) {
         self.field.focus();
         self.field.select_all();
@@ -128,6 +137,7 @@ impl Search {
 
     fn bookmark(self) -> Bookmark {
         Bookmark {
+            focused: None,
             origin: self.origin.get_untracked(),
             saved: self.library.active.get_untracked(),
             query: self.query.get_untracked(),
@@ -140,6 +150,7 @@ impl Search {
     }
     pub(super) fn restore(self, mail: Mailbox, state: Bookmark) {
         mail.archive.close();
+        self.focus_result.set(state.focused);
         self.origin.set(state.origin);
         self.library.active.set(state.saved);
         self.query.set(state.query);
@@ -193,6 +204,7 @@ impl Search {
         self.restore(
             mail,
             Bookmark {
+                focused: None,
                 origin: None,
                 saved: None,
                 query: String::new(),
@@ -281,11 +293,11 @@ impl Search {
         }));
         AnyView::new(view! {
             row(class = "mail-toolbar-search", on:key_down = move |ev: &mut EventCx<'_, events::KeyDown>| {
-                if ev.modifiers.is_empty() {
+                if !mail.keys.composing.get_untracked() && ev.modifiers.held().is_empty() {
                     if ev.key == Key::Named(NamedKey::Enter) && !local {
-                        ev.prevent_default(); self.submit(mail);
+                        ev.prevent_default(); ev.stop_propagation(); self.submit(mail);
                     } else if ev.key == Key::Named(NamedKey::Escape) && self.is_open_untracked() {
-                        ev.prevent_default(); self.close();
+                        ev.prevent_default(); ev.stop_propagation(); self.close();
                     }
                 }
             }) {
@@ -313,6 +325,7 @@ impl Search {
     pub(super) fn close(self) {
         self.invalidate();
         self.open.set(false);
+        self.focus_result.set(None);
     }
 
     fn reset(self) {
@@ -479,8 +492,8 @@ impl Search {
         AnyView::new(view! {
             for _search in move || self.open.get().then_some(()), key = |_: &()| () {
                 column(class = "mail-search-content", on:key_down = move |ev: &mut EventCx<'_, events::KeyDown>| {
-                    if ev.modifiers.is_empty() && ev.key == Key::Named(NamedKey::Escape) {
-                        ev.prevent_default(); self.close();
+                    if !mail.keys.composing.get_untracked() && ev.modifiers.held().is_empty() && ev.key == Key::Named(NamedKey::Escape) {
+                        ev.prevent_default(); ev.stop_propagation(); self.close();
                     }
                 }) {
                     PageHeader {

@@ -45,13 +45,14 @@ impl Mode {
 
 impl Mailbox {
     pub(super) fn adjust_zoom(self, direction: i8) {
-        self.zoom.update(|value| {
-            *value = match direction {
-                -1 => value.saturating_sub(25).max(50),
-                1 => value.saturating_add(25).min(300),
-                _ => 100,
-            };
-        });
+        let value = self.zoom.get_untracked();
+        let next = match direction {
+            -1 => value.saturating_sub(25).max(50),
+            1 => value.saturating_add(25).min(300),
+            _ => 100,
+        };
+        self.workspace
+            .change(self, crate::features::workspace::Change::Zoom(next));
     }
 
     fn respond_current(self, key: PageKey, response: Response) {
@@ -338,8 +339,7 @@ impl Mailbox {
         let invitation = calendar::view(self, message);
         let receipt = receipts::view(self, message);
         let list_controls = mailing_list::view(self, message);
-        let attachment_list =
-            attachments::list(&message.attachments, self.files, preview, message.nesting);
+        let attachment_list = attachments::list(message, self.files, preview);
         let notices = message
             .issues
             .iter()
@@ -407,7 +407,7 @@ impl Mailbox {
         });
         AnyView::new(view! {
             column(class = "mail-document-scroll",on:key_down=move|ev:&mut EventCx<'_,events::KeyDown>| {
-                if (ev.modifiers.control() || ev.modifiers.meta()) && ev.key.as_str().is_some_and(|key|key.eq_ignore_ascii_case("f")) && !only_files {
+                if !self.keys.composing.get_untracked() && (ev.modifiers.held() == Modifiers::CONTROL || ev.modifiers.held() == Modifiers::META) && ev.key.as_str().is_some_and(|key|key.eq_ignore_ascii_case("f")) && !only_files {
                     ev.prevent_default();ev.stop_propagation();find.show();
                 }
             }, class:mail-hidden = move || self.draft.visible.get()) {
@@ -438,7 +438,7 @@ impl Mailbox {
                         {self.message_actions(key, copy, source_handle)}
                     }
                     for _searching in move || find.open.get().then_some(()), key = |_: &()| () {
-                        {find.bar(self.mode)}
+                        {find.bar(self.mode, self.keys.composing)}
                     }
                     {invitation}
                     {receipt}

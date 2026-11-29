@@ -88,39 +88,44 @@ impl Mailbox {
             .with(|messages| messages.iter().any(|m| matches(m, &query)))
     }
 
-    pub(super) fn reconcile_filter(self) {
+    pub(super) fn reconcile_filter(self) -> bool {
         let messages = self.messages.get_untracked();
         let query = self.filter.get_untracked().trim().to_lowercase();
         let selected = self.selected.get_untracked();
-        if !messages.get(selected).is_some_and(|m| matches(m, &query))
-            && let Some(first) = messages.iter().position(|m| matches(m, &query))
-        {
-            self.select(first);
+        if messages.get(selected).is_some_and(|m| matches(m, &query)) {
+            return true;
         }
+        let Some(first) = messages.iter().position(|m| matches(m, &query)) else {
+            return false;
+        };
+        self.select(first);
+        true
     }
 
     pub(super) fn neighbor(self, next: bool) -> Signal<Option<Neighbor>, LocalStorage> {
-        Signal::derive_local(move || {
-            let filter = self.filter.get();
-            let ids = self.matching_indices(&self.messages.get(), &filter);
-            let selected = self.selected.get();
-            let position = ids.iter().position(|&i| i == selected)?;
-            let adjacent = if next {
-                ids.get(position + 1)
-            } else {
-                position.checked_sub(1).and_then(|i| ids.get(i))
-            };
-            adjacent.copied().map(Neighbor::Row).or_else(|| {
-                let range = self.listing.range.get();
-                (filter.trim().is_empty()
-                    && !self.fetching.get()
-                    && if next {
-                        range.start + PAGE_SIZE < range.total
-                    } else {
-                        range.start > 0
-                    })
-                .then_some(Neighbor::Page(next))
-            })
+        Signal::derive_local(move || self.adjacent(next))
+    }
+
+    pub(super) fn adjacent(self, next: bool) -> Option<Neighbor> {
+        let filter = self.filter.get();
+        let ids = self.matching_indices(&self.messages.get(), &filter);
+        let selected = self.selected.get();
+        let position = ids.iter().position(|&i| i == selected)?;
+        let adjacent = if next {
+            ids.get(position + 1)
+        } else {
+            position.checked_sub(1).and_then(|i| ids.get(i))
+        };
+        adjacent.copied().map(Neighbor::Row).or_else(|| {
+            let range = self.listing.range.get();
+            (filter.trim().is_empty()
+                && !self.fetching.get()
+                && if next {
+                    range.start + PAGE_SIZE < range.total
+                } else {
+                    range.start > 0
+                })
+            .then_some(Neighbor::Page(next))
         })
     }
 
@@ -139,11 +144,15 @@ impl Mailbox {
             self.listing.capture();
         }
         self.selection_intent.update(|version| *version += 1);
+        if self.selected.get_untracked() != index || !self.showing_reader.get_untracked() {
+            self.mode.set(self.workspace.layout.get_untracked().mode);
+        }
         if self.selected.get_untracked() != index {
             self.select(index);
         }
         self.showing_reader.set(true);
         self.draft.visible.set(false);
+        self.seen.opened(self, index);
         // Leave mixed messages at their attachment controls. Older headers and normal text,
         // HTML, alternate or related bodies retain automatic, cancellable reading.
         let mixed = self.messages.with_untracked(|ms| {
@@ -216,21 +225,22 @@ impl Mailbox {
             .map(|date| Timestamp::new(Some(date)).into_view());
         AnyView::new(view! {
             ListRow(node_ref=row_ref, index=index, selected=picked, class = "mail-list-row mail-inbox-row", class:mail-org-unread = unread,
-                attr:tabindex = "0", a11y:role = zgui::vocab::Role::ListBoxOption,
+                attr:tabindex = move || Some(if self.selected.get()==index {"0"} else {"-1"}.to_owned()), a11y:role = zgui::vocab::Role::ListBoxOption,
                 a11y:label = accessible,
                 on:click = move |ev: &mut EventCx<'_, events::Click>| self.organize.click(self,index,ev.modifiers),
                 on:key_down = move |ev: &mut EventCx<'_, events::KeyDown>| {
-                    if remote.is_some() && ev.modifiers.control() && ev.key.as_str().is_some_and(|k|k.eq_ignore_ascii_case("a")) {
-                        ev.prevent_default();self.organize.select_page(self);
-                    }else if ev.key == Key::Named(NamedKey::Enter) || ev.key.as_str() == Some(" ") {
-                        ev.prevent_default(); self.organize.click(self,index,ev.modifiers);
+                    if self.keys.composing.get_untracked(){return;}
+                    if remote.is_some() && ev.modifiers.held()==Modifiers::CONTROL && ev.key.as_str().is_some_and(|k|k.eq_ignore_ascii_case("a")) {
+                        ev.prevent_default();ev.stop_propagation();self.organize.select_page(self);
+                    }else if !(ev.modifiers.alt() || ev.modifiers.meta()) && (ev.key == Key::Named(NamedKey::Enter) || ev.key.as_str() == Some(" ")) {
+                        ev.prevent_default(); ev.stop_propagation(); self.keys.open_row(self,index,ev.modifiers);
                     }
                 }) {
                 box(class = "mail-row-state") {
                     {unread.then(||view!{box(class="mail-unread-dot",a11y:hidden=true){}})}
                 }
                 column(class = "mail-row-fields mail-inbox-fields") {
-                    column(class = "mail-row-topic") {
+                    column(class = "mail-row-topic",style:flex=move||self.workspace.flex(true)) {
                         row(class = "mail-list-subject-line") {
                             text(class = "mail-list-subject") {{title}}
                             {starred.then(||view!{Icon(name=IconName::Star,class="mail-org-indicator",size=12.,label=text("mail-org-starred-label"))}.into_view())}
@@ -238,10 +248,10 @@ impl Mailbox {
                         }
                         {tags}
                     }
-                    text(class = "mail-list-from") {{sender}}
+                    text(class = "mail-list-from",style:flex=move||self.workspace.flex(false)) {{sender}}
                     {preview}
                 }
-                box(class = "mail-row-date") {{sent}}
+                box(class = "mail-row-date",style:width=move||self.workspace.date_width()) {{sent}}
             }
         })
     }
@@ -327,10 +337,10 @@ impl Mailbox {
             PageTableArea(class = "mail-list-pane mail-inbox-table-area", a11y:label=move||self.folder_name(local)) {
                 row(class = "mail-column-head") {
                     row(class="mail-sort-names") {
-                        box(class="mail-sort-subject") {{self.sort_column(Column::Subject,"mail-subject",local)}}
-                        box(class="mail-sort-sender") {{self.sort_column(Column::Sender,"mail-from",local)}}
+                        box(class="mail-sort-subject",style:flex=move||self.workspace.flex(true)) {{self.sort_column(Column::Subject,"mail-subject",local)}}
+                        box(class="mail-sort-sender",style:flex=move||self.workspace.flex(false)) {{self.sort_column(Column::Sender,"mail-from",local)}}
                     }
-                    box(class="mail-sort-date") {{self.sort_column(Column::Date,"mail-column-date",local)}}
+                    box(class="mail-sort-date",style:width=move||self.workspace.date_width()) {{self.sort_column(Column::Date,"mail-column-date",local)}}
                 }
                 scroll(class = "mail-list-scroll",node_ref=self.listing.viewport) {
                     column(class = "mail-list-items", a11y:role=zgui::vocab::Role::ListBox, a11y:label=move||self.folder_name(local)) {

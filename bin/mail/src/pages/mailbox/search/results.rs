@@ -2,7 +2,32 @@
 use super::*;
 use gds::ui::{IconProps, time::Timestamp};
 
+#[derive(Clone, PartialEq, Eq)]
+pub(super) struct ResultKey {
+    account: String,
+    folder: String,
+    epoch: u32,
+    uid: u32,
+}
+impl From<&Hit> for ResultKey {
+    fn from(hit: &Hit) -> Self {
+        Self {
+            account: hit.account.clone(),
+            folder: hit.folder.clone(),
+            epoch: hit.uid_validity,
+            uid: hit.uid,
+        }
+    }
+}
+
 impl Search {
+    pub(in crate::pages::mailbox) fn focus_first(self) {
+        self.focus_result.set(
+            self.found
+                .with_untracked(|hits| hits.first().map(ResultKey::from)),
+        );
+    }
+
     pub(super) fn results(self, mail: Mailbox) -> AnyView {
         let window = try_use_window().map(|window| window.size());
         AnyView::new(view! {
@@ -59,19 +84,37 @@ impl Search {
             .and_then(|s| chrono::DateTime::from_timestamp(s, 0))
             .map(|t| Timestamp::new(Some(t.into())).into_view());
         let accessible = [heading.as_str(), hit.sender.as_str(), &source].join(" · ");
+        let key = ResultKey::from(hit);
+        let target = key.clone();
+        let row = NodeRef::new();
+        let size = row.observe_border_size();
+        let effect = RenderEffect::new(move |_| {
+            if self
+                .focus_result
+                .with(|wanted| wanted.as_ref() == Some(&target))
+                && size.get().is_some_and(|size| size.height.0 > 0.)
+            {
+                row.focus();
+                row.scroll_to(ScrollTarget::IntoView, ScrollBehavior::Instant);
+                self.focus_result.set(None);
+            }
+        });
+        on_cleanup_local(move || drop(effect));
         let open = move || {
-            mail.profiles.previous_search.set(Some(self.bookmark()));
+            let mut bookmark = self.bookmark();
+            bookmark.focused = Some(key.clone());
+            mail.profiles.previous_search.set(Some(bookmark));
             self.close();
             mail.locate_message(account.clone(), folder.clone(), epoch, uid);
         };
         let click = open.clone();
         AnyView::new(view! {
-            row(class = "mail-result", class:mail-result-unread = unread, tabindex = Focus::Sequential,
+            row(node_ref = row, class = "mail-result", class:mail-result-unread = unread, tabindex = Focus::Sequential,
                 a11y:role = zgui::vocab::Role::Button, a11y:label = accessible,
                 on:click = move |_| click(),
                 on:key_down = move |ev: &mut EventCx<'_, events::KeyDown>| {
-                    if ev.key == Key::Named(NamedKey::Enter) || ev.key.as_str() == Some(" ") {
-                        ev.prevent_default(); open();
+                    if !mail.keys.composing.get_untracked() && ev.modifiers.held().is_empty() && (ev.key == Key::Named(NamedKey::Enter) || ev.key.as_str() == Some(" ")) {
+                        ev.prevent_default(); ev.stop_propagation(); open();
                     }
                 }) {
                 box(class = "mail-result-state") {

@@ -29,7 +29,7 @@ pub(super) enum Failure {
     Server,
 }
 #[derive(Debug)]
-struct WorkerFailure(Failure, String);
+struct WorkerFailure(Option<i32>, String);
 impl fmt::Display for WorkerFailure {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         f.write_str(&self.1)
@@ -37,20 +37,17 @@ impl fmt::Display for WorkerFailure {
 }
 impl std::error::Error for WorkerFailure {}
 pub(super) fn failure(code: Option<i32>, message: &str) -> anyhow::Error {
-    WorkerFailure(
-        match code {
-            Some(75) => Failure::Offline,
-            Some(76) => Failure::Authentication,
-            _ => Failure::Server,
-        },
-        message.to_owned(),
-    )
-    .into()
+    WorkerFailure(code, message.to_owned()).into()
+}
+pub(super) fn worker_code(err: &anyhow::Error) -> Option<i32> {
+    err.downcast_ref::<WorkerFailure>().and_then(|e| e.0)
 }
 fn cause(err: &anyhow::Error) -> Failure {
-    err.downcast_ref::<WorkerFailure>()
-        .map(|e| e.0)
-        .unwrap_or(Failure::Server)
+    match worker_code(err) {
+        Some(75) => Failure::Offline,
+        Some(76) => Failure::Authentication,
+        _ => Failure::Server,
+    }
 }
 
 type Lanes = BTreeMap<(String, String), Arc<Lane>>;

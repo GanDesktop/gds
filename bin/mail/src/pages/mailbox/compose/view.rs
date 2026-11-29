@@ -40,6 +40,7 @@ impl Draft {
 
         let body = self.binding(self.body);
         let editor = super::editor::Editor::new(self);
+        mail.keys.install_editor(editor.node, self.loading);
         let snippets = super::snippets::Picker::new(self, mail, editor);
         let spelling = super::spelling::Checker::new(mail, editor);
         AnyView::new(view! {

@@ -9,14 +9,15 @@ use anyhow::{Context, Result, ensure};
 use mailparse::{MailAddr, MailHeaderMap};
 use rusqlite::{OptionalExtension, TransactionBehavior, params};
 
-#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+#[serde(rename_all = "lowercase")]
 pub(crate) enum Column {
     #[default]
     Date,
     Subject,
     Sender,
 }
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 pub(crate) struct Order {
     pub column: Column,
     pub descending: bool,

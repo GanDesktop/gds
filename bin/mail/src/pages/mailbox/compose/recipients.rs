@@ -166,7 +166,11 @@ impl Completion {
         toggle: Option<RwSignal<bool>>,
     ) -> AnyView {
         let label = NodeRef::new();
-        let input = NodeRef::new();
+        let input = if key == "mail-to" {
+            mail.keys.recipient
+        } else {
+            NodeRef::new()
+        };
         let draft = mail.draft;
         let base = draft.binding(field);
         let value = Binding::controlled(
@@ -180,8 +184,9 @@ impl Completion {
         );
         AnyView::new(view! {column{
             row(class="mail-compose-row",on:key_down=move |event:&mut EventCx<'_,events::KeyDown>|{
+                if !event.modifiers.held().is_empty() || mail.keys.composing.get_untracked(){return;}
                 if !self.query.with_untracked(|q|q.as_ref().is_some_and(|q|q.field==key)){return;}
-                if event.key.as_str()==Some("Escape"){event.prevent_default();self.close();return;}
+                if event.key.as_str()==Some("Escape"){event.prevent_default();event.stop_propagation();self.close();return;}
                 if self.group.with_untracked(Option::is_some){return;}
                 let rows=Self::items(self.query.get_untracked().as_ref(),&mail.contacts.directory.get_untracked(),key);if rows.is_empty(){return;}
                 let i=self.cursor.get_untracked().min(rows.len()-1);

@@ -28,6 +28,35 @@ pub(crate) fn queue_actions(
     Store::open(&path)?.enqueue(&key, folder, epoch, uids, action)
 }
 
+/// Keep an automatic read on the same account lock as synchronization and examine
+/// its own result without loading the account's full action history into the reader.
+pub(crate) fn mark_opened(
+    account: &Account,
+    folder: &str,
+    epoch: u32,
+    uid: u32,
+    online: bool,
+) -> Result<()> {
+    let key = account.incoming_key()?;
+    let path = database_path()?;
+    let _guard = account_lock(&path, &key)?;
+    let mut store = Store::open(&path)?;
+    let queued = store
+        .enqueue(&key, folder, epoch, &[uid], &Action::Seen(true))?
+        .pop()
+        .context("Missing read action")?;
+    if online && queued.state == State::Pending {
+        flush_locked(account, &key, &mut store, None)?;
+    }
+    let current = store.action(&key, queued.id)?;
+    ensure!(
+        matches!(current.state, State::Applied | State::Pending),
+        "Could not mark this letter as read: {}",
+        current.detail
+    );
+    Ok(())
+}
+
 pub(crate) fn labels(
     account: &Account,
     folder: &str,

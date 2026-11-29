@@ -19,3 +19,7 @@ pub(crate) mod mailto;
 pub(crate) mod pop3;
 pub(crate) mod privacy;
 pub(crate) mod receipts;
+
+pub(crate) mod diagnostics;
+
+pub(crate) mod workspace;

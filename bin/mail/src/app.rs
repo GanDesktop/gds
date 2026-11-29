@@ -3,6 +3,7 @@ mod actions;
 mod archive;
 mod contacts;
 mod desktop;
+mod diagnostics;
 mod download;
 mod identities;
 mod migrate;
@@ -53,6 +54,9 @@ struct Arguments {
 
 #[derive(Subcommand)]
 enum Operation {
+    /// Set local connection logging or preview a privacy-preserving diagnostic report.
+    #[command(subcommand)]
+    Diagnostics(diagnostics::Command),
     /// Preview or import mail folders, Thunderbird profiles and local contacts.
     #[command(subcommand)]
     Migrate(migrate::Command),
@@ -207,6 +211,7 @@ enum Operation {
 
 fn operate(operation: Operation, account: &transport::Account) -> Result<()> {
     match operation {
+        Operation::Diagnostics(command) => diagnostics::run(command, || Ok(account.clone()))?,
         Operation::Contacts(command) => contacts::run(account, command)?,
         Operation::Migrate(command) => migrate::run(command)?,
         Operation::Archive(command) => archive::run(command, || Ok(account.clone()))?,
@@ -455,6 +460,9 @@ pub(crate) fn run(samples: &[&[u8]]) -> Result<()> {
         let doc = render::document(&message.raw, false)?;
         std::io::stdout().lock().write_all(doc.as_bytes())?;
         return Ok(());
+    }
+    if let Some(Operation::Diagnostics(command)) = args.operation {
+        return diagnostics::run(command, || transport::Account::start(args.account));
     }
     if let Some(Operation::Pop3(command)) = args.operation {
         anyhow::ensure!(

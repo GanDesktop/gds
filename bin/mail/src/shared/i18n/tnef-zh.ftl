@@ -1,0 +1,14 @@
+mail-tnef-show = Outlook 封装 · { $name }
+mail-tnef-original = 另存原始封装
+mail-tnef-encoded = 另存原始编码数据
+mail-tnef-plain = 邮件正文中可阅读纯文本备选。
+mail-tnef-loading = 正在解包 Outlook 邮件…
+mail-tnef-invalid = 无法读取封装。可以另存原始字节。
+mail-tnef-partial = 部分 Outlook 属性或嵌入对象未能解包。
+mail-tnef-files = 封装内的附件
+mail-tnef-rich = 富文本正文（RTF）
+mail-tnef-text = 封装内的纯文本
+mail-tnef-meeting = 会议详情 · { $class }
+mail-tnef-start = 开始 · { $when }
+mail-tnef-end = 结束 · { $when }
+mail-tnef-empty = 封装中没有可显示的附件、正文或会议详情。

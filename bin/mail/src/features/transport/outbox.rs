@@ -188,6 +188,30 @@ fn submit(
         crossed = *will_send;
         Ok(())
     });
+    use crate::entities::diagnostics::{Check, Outcome};
+    let diagnostic = match &result {
+        Ok(Event::Result {
+            state,
+            code,
+            detail,
+        }) => match (*code, state.as_str()) {
+            (530 | 534 | 535 | 538, _) => Outcome::Authentication,
+            (_, _)
+                if detail
+                    .split_whitespace()
+                    .nth(1)
+                    .is_some_and(|v| matches!(v, "4.2.2" | "5.2.2" | "4.3.1" | "5.3.1")) =>
+            {
+                Outcome::Quota
+            }
+            (_, "accepted") => Outcome::Ok,
+            (_, "postponed" | "unknown") => Outcome::Connection,
+            _ => Outcome::Server,
+        },
+        Err(e) => super::diagnostics::outcome(e),
+        _ => Outcome::Server,
+    };
+    crate::features::diagnostics::record(Check::Smtp, diagnostic);
     match result {
         Ok(Event::Result {
             state,

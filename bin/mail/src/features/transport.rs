@@ -11,6 +11,8 @@ use anyhow::{Context, Result, bail, ensure};
 use serde::Serialize;
 
 mod account;
+mod diagnostics;
+pub(crate) use diagnostics::diagnostic_probe;
 pub(crate) mod actions;
 pub(crate) mod archive_body;
 pub(crate) mod attachments;
@@ -133,15 +135,24 @@ pub fn configured_sender_key() -> Result<String> {
 fn worker(account: &Account, protocol: Protocol, operation: &str, input: &[u8]) -> Result<Vec<u8>> {
     let mut command =
         Command::new(env::var_os("GDS_MAIL_PYTHON").unwrap_or_else(|| "python3".into()));
-    account.configure_worker(&mut command, protocol)?;
+    if let Err(error) = account.configure_worker(&mut command, protocol) {
+        if operation != "quota" {
+            diagnostics::log(operation, Some(&error));
+        }
+        return Err(error);
+    }
     worker_command(command, operation, input)
 }
 
-pub(super) fn worker_command(
-    mut command: Command,
-    operation: &str,
-    input: &[u8],
-) -> Result<Vec<u8>> {
+pub(super) fn worker_command(command: Command, operation: &str, input: &[u8]) -> Result<Vec<u8>> {
+    let result = run_worker(command, operation, input);
+    if operation != "quota" && monitor::control::check().is_ok() {
+        diagnostics::log(operation, result.as_ref().err());
+    }
+    result
+}
+
+fn run_worker(mut command: Command, operation: &str, input: &[u8]) -> Result<Vec<u8>> {
     let script = if operation == "server-search" {
         concat!(
             "__name__='gds_server_search'\n",

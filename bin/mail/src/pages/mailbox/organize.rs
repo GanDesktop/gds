@@ -162,6 +162,21 @@ impl Organize {
     pub(super) fn resolve(self, folders: &[Folder], role: Role) -> Option<String> {
         self.mapped.with(|m| roles::resolve(m, folders, role))
     }
+    pub(super) fn file_from_keyboard(self, mail: Mailbox, trash: bool) -> bool {
+        if self.busy.get_untracked() || !self.mappings_loaded.get_untracked() {
+            return false;
+        }
+        let Some(targets) = self.targets(mail, false) else {
+            return false;
+        };
+        let role = if trash { Role::Trash } else { Role::Archive };
+        if self.resolve(&mail.folders.get_untracked(), role).as_deref() == Some(&targets.folder) {
+            return false;
+        }
+        self.special(mail, role, targets);
+        true
+    }
+
     fn special(self, mail: Mailbox, role: Role, targets: Targets) {
         let folders = mail.folders.get_untracked();
         if let Some(folder) = self

@@ -57,6 +57,7 @@ impl Library {
         mail.search.restore(
             mail,
             Bookmark {
+                focused: None,
                 origin: Some(query.origin),
                 saved: Some(item),
                 query: query.phrase,

@@ -39,3 +39,6 @@
 .mail-rule-field { gap: 8px; align-items: center; width: 100%; }
 .mail-rule-field-label { width: 112px; flex-shrink: 0; white-space: normal; }
 .mail-rule-field-input { flex: 1; min-width: 0; }
+
+.mail-workspace-scroll { width:100%; max-height:420px; }
+.mail-work-number { max-width:90px; }

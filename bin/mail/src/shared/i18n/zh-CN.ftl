@@ -264,3 +264,14 @@ mail-start-account-hint = 连接邮箱以收信和发信。
 mail-start-file-hint = 在阅读器中打开电脑上的 .eml 邮件。
 mail-start-import-hint = 从其他客户端导入邮件和联系人。
 mail-start-import = 导入
+
+mail-keys-title = 键盘快捷键
+mail-keys-workspace = 邮件工作区
+mail-keys-inbox = 邮件列表与阅读器
+mail-keys-focus = 聚焦文件夹中选中的邮件
+mail-keys-search = 聚焦邮件搜索框
+mail-keys-up = 选中上一行
+mail-keys-down = 选中下一行
+mail-keys-open = 打开焦点所在的邮件
+mail-keys-back = 返回邮件列表
+mail-keys-reader = 邮件阅读器

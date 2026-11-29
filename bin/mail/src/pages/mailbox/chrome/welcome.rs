@@ -39,6 +39,8 @@ pub(super) fn page(mail: Mailbox) -> AnyView {
                         IconName::FolderOpen,ButtonVariant::Outline,Mailbox::open_eml)}
                     {row("mail-migration-title","mail-start-import-hint","mail-start-import",
                         IconName::FolderInput,ButtonVariant::Outline,|mail| mail.migration.show(mail))}
+                    {row("mail-guide-title","mail-guide-welcome-hint","mail-guide-open",
+                        IconName::BookOpen,ButtonVariant::Ghost,|mail|mail.guide.show(None))}
                 }
             }
         }

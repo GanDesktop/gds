@@ -87,7 +87,7 @@ impl FileActions {
         });
     }
 
-    pub(super) fn save(self, file: Export) {
+    pub(in crate::pages::mailbox) fn save(self, file: Export) {
         self.save_source(Source::Cached(file));
     }
 

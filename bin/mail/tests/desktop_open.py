@@ -61,7 +61,7 @@ def drafts(data):
     return rows
 
 
-def session(root, binary):
+def session(root, binary, keyboard=False):
     env = os.environ.copy()
     runtime, data = root / "runtime", root / "data"
     assert env["XDG_RUNTIME_DIR"] == str(runtime) and str(runtime) in env["DBUS_SESSION_BUS_ADDRESS"]
@@ -73,6 +73,10 @@ def session(root, binary):
         env["WAYLAND_DISPLAY"] = wait(lambda: next((p.name for p in runtime.glob("wayland-*") if p.is_socket()), None), "no private Wayland display")
         env["SWAYSOCK"] = str(wait(lambda: next(runtime.glob("sway-ipc*.sock"), None), "no private Sway IPC"))
         pointer = subprocess.Popen([env["GDS_MAIL_TEST_POINTER"]], env=env, stdin=subprocess.PIPE, text=True)
+        if keyboard:
+            from keyboard_flow import exercise
+            exercise(binary, env)
+            return
         def click(x, y):
             pointer.stdin.write(f"{x} {y} 1\n{x} {y} 0\n")
             pointer.stdin.flush()
@@ -165,17 +169,19 @@ def session(root, binary):
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("binary", type=Path)
+    parser.add_argument("--keyboard", action="store_true", help="exercise keyboard reading, filing and sending")
     parser.add_argument("--private-session", type=Path, help=argparse.SUPPRESS)
     args = parser.parse_args()
     binary = args.binary.resolve()
     if not binary.is_file() or (binary.parent.name, binary.name) != ("debug", "gds-mail"):
         parser.error("pass the built debug/gds-mail binary to test with the development launcher")
     if args.private_session is not None:
-        session(args.private_session, binary)
+        session(args.private_session, binary, args.keyboard)
         return
     with tempfile.TemporaryDirectory(prefix="gds-desktop-open-") as temp:
         root = Path(temp)
         env = os.environ.copy()
+        env["GDS_MAIL_TEST_APP_LIBS"] = env.get("LD_LIBRARY_PATH", "")
         for key in ("LD_LIBRARY_PATH", "DISPLAY", "WAYLAND_DISPLAY", "SWAYSOCK", "AT_SPI_BUS_ADDRESS", "DBUS_SESSION_BUS_ADDRESS"):
             env.pop(key, None)
         for name, subdir in {"HOME":"home","XDG_DATA_HOME":"data","XDG_CONFIG_HOME":"config","XDG_CACHE_HOME":"cache",
@@ -191,7 +197,7 @@ def main():
                        '<auth>EXTERNAL</auth><policy context="default"><allow own="*"/>'
                        '<allow send_destination="*"/><allow receive_sender="*"/></policy></busconfig>')
         subprocess.run(["dbus-run-session", "--config-file="+str(bus), "--", sys.executable, "-B", __file__,
-                        str(binary), "--private-session", str(root)], env=env, check=True)
+                        str(binary), *(["--keyboard"] if args.keyboard else []), "--private-session", str(root)], env=env, check=True)
 
 
 if __name__ == "__main__":

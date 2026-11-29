@@ -11,11 +11,13 @@ impl LocalFolders {
             items,
             mail.renderer.get_value(),
             mail.single_pane,
+            mail.workspace,
             true,
             mail.profiles,
             mail.sync.shared(),
         );
         reader.find_shortcut = mail.find_shortcut;
+        reader.keys.composing = mail.keys.composing;
         reader.privacy = mail.privacy;
         reader.draft = mail.draft;
         reader.files = mail.files;

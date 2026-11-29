@@ -189,7 +189,7 @@ pub(super) fn MailWebView(
                         }
                         _ => return
                     }
-                } else if key == "Tab" {
+                } else if ev.modifiers.alt() { return; } else if key == "Tab" {
                     let (next, previous) = tab_links.get_untracked();
                     if !(if shift { previous } else { next }) { return; }
                     Input::Key {key, shift}

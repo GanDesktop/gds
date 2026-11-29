@@ -30,6 +30,10 @@ class MailError(Exception):
     """Only application-defined messages may leave the worker."""
 
 
+class QuotaFailure(MailError):
+    pass
+
+
 class AuthenticationFailure(MailError):
     pass
 
@@ -86,6 +90,8 @@ class Imaps(BoundedReads, imaplib.IMAP4_SSL):
 def checked(response):
     status, data = response
     if status != "OK":
+        if any(isinstance(value,bytes) and value.upper().startswith(b"[OVERQUOTA]") for value in data or []):
+            raise QuotaFailure("The server quota was exceeded.")
         raise MailError("IMAP rejected the mailbox operation.")
     return data
 
@@ -762,15 +768,20 @@ if __name__ == "__main__":
     except AuthenticationFailure as error:
         print(str(error),file=sys.stderr)
         sys.exit(76)
+    except QuotaFailure as error:
+        print(str(error),file=sys.stderr)
+        sys.exit(78)
     except MailError as error:
         sys.exit(str(error))
     except ssl.SSLError:
-        sys.exit("TLS verification or negotiation failed.")
+        print("TLS verification or negotiation failed.",file=sys.stderr)
+        sys.exit(77)
     except (TimeoutError,imaplib.IMAP4.abort):
         print("Mailbox connection interrupted or timed out.",file=sys.stderr)
         sys.exit(75)
     except smtplib.SMTPAuthenticationError:
-        sys.exit("SMTP sign-in failed. Check the mailbox credentials.")
+        print("SMTP sign-in failed. Check the mailbox credentials.",file=sys.stderr)
+        sys.exit(76)
     except smtplib.SMTPRecipientsRefused:
         sys.exit("The SMTP server rejected the recipient.")
     except smtplib.SMTPNotSupportedError:
