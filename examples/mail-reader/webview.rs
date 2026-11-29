@@ -1,12 +1,12 @@
 use std::sync::Arc;
 
 use gds::{app::Gds, i18n::text_untracked as text};
-use tokio::sync::mpsc;
+use tokio::sync::{mpsc, watch};
 use zgui::{
     prelude::*,
     reactive::{RenderEffect, StoredValue, on_cleanup_local},
+    surface::{GpuShare, SurfaceConfig, SurfaceEvent, wgpu},
 };
-use zgui_image::ImageBytes;
 
 use crate::{
     engine::{self, Update},
@@ -18,7 +18,25 @@ use crate::{
 #[component]
 pub(super) fn MailWebView(raw: Arc<[u8]>, remote: bool, mail: Mailbox) -> impl IntoView {
     let surface = NodeRef::new();
-    let frame = RwSignal::new_local(None::<ImageBytes>);
+    let ready = RwSignal::new(false);
+    let display = SurfaceHandle::new(SurfaceConfig {
+        premultiplied: false,
+        ..Default::default()
+    });
+    let (set_device, mut devices) = watch::channel(None);
+    display.set_events(move |event| match event {
+        SurfaceEvent::Attached { gpu, .. } | SurfaceEvent::DeviceLost { gpu } => {
+            set_device.send_replace(Some(gpu));
+        }
+        SurfaceEvent::Detached => {
+            set_device.send_replace(None);
+        }
+        _ => {}
+    });
+    let pixels = zgui::elements::surface()
+        .class("mail-webview-pixels")
+        .source(&display)
+        .into_view();
     let error = RwSignal::new_local(None::<String>);
     let cursor = RwSignal::new((false, false));
     let tab_links = RwSignal::new((false, false));
@@ -58,13 +76,31 @@ pub(super) fn MailWebView(raw: Arc<[u8]>, remote: bool, mail: Mailbox) -> impl I
         },
     ));
     drop(zgui::task::spawn_local(async move {
-        while let Some(event) = events.recv().await {
-            match event {
-                Update::Frame(png) => frame.set(Some(ImageBytes::new(png))),
-                Update::Link(url) => mail.open_link(&url),
-                Update::Selection(value) => reader::copy(value, mail.status),
-                Update::Cursor { pointer, text } => cursor.set((pointer, text)),
-                Update::TabLinks { next, previous } => tab_links.set((next, previous)),
+        // Retain the last complete frame for an attach or a replacement GPU device.
+        let mut frame = None;
+        let mut device = None;
+        let mut texture = None;
+        loop {
+            tokio::select! {
+                changed = devices.changed() => {
+                    if changed.is_err() { break; }
+                    device = devices.borrow_and_update().clone();
+                    texture = None;
+                }
+                event = events.recv() => match event {
+                    Some(Update::Frame(image)) => frame = Some(image),
+                    Some(Update::Link(url)) => { mail.open_link(&url); continue; }
+                    Some(Update::Selection(value)) => { reader::copy(value, mail.status); continue; }
+                    Some(Update::Cursor {pointer, text}) => { cursor.set((pointer, text)); continue; }
+                    Some(Update::TabLinks {next, previous}) => { tab_links.set((next, previous)); continue; }
+                    None => break,
+                }
+            }
+            if let (Some(gpu), Some(image)) = (&device, &frame) {
+                upload(&display, gpu, &mut texture, image);
+                if !ready.get_untracked() {
+                    ready.set(true);
+                }
             }
         }
     }));
@@ -126,9 +162,48 @@ pub(super) fn MailWebView(raw: Arc<[u8]>, remote: bool, mail: Mailbox) -> impl I
                 } else { return };
                 ev.prevent_default(); ev.stop_propagation(); send(cmd);
             }) {
-            image(class = "mail-webview-image", src = move || frame.get().map(|f| f.url()), a11y:label = text("mail-original")) {}
+            {pixels}
             {move || error.get().map(|reason| AnyView::new(view! { text(class = "mail-error") {{reason}} }))
-                .or_else(|| frame.get().is_none().then(|| AnyView::new(view! { text(class = "mail-status") {{text("mail-rendering")}} })))}
+                .or_else(|| (!ready.get()).then(|| AnyView::new(view! { text(class = "mail-status") {{text("mail-rendering")}} })))}
         }
     }
+}
+
+/// Update the texture on the compositor's queue, then damage the surface. The last
+/// complete texture stays attached while Servo renders and the next PNG decodes.
+fn upload(
+    display: &SurfaceHandle,
+    gpu: &GpuShare,
+    slot: &mut Option<Arc<wgpu::Texture>>,
+    image: &image::RgbaImage,
+) {
+    let size = wgpu::Extent3d {
+        width: image.width(),
+        height: image.height(),
+        depth_or_array_layers: 1,
+    };
+    slot.take_if(|texture| texture.size() != size);
+    let texture = slot.get_or_insert_with(|| {
+        Arc::new(gpu.device().create_texture(&wgpu::TextureDescriptor {
+            label: Some("Mail document"),
+            size,
+            mip_level_count: 1,
+            sample_count: 1,
+            dimension: wgpu::TextureDimension::D2,
+            format: wgpu::TextureFormat::Rgba8Unorm,
+            usage: wgpu::TextureUsages::TEXTURE_BINDING | wgpu::TextureUsages::COPY_DST,
+            view_formats: &[],
+        }))
+    });
+    gpu.queue().write_texture(
+        texture.as_image_copy(),
+        image.as_raw(),
+        wgpu::TexelCopyBufferLayout {
+            offset: 0,
+            bytes_per_row: Some(size.width * 4),
+            rows_per_image: None,
+        },
+        size,
+    );
+    display.present(Arc::clone(texture));
 }

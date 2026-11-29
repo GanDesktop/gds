@@ -86,10 +86,9 @@ async fn read_scroll_and_follow_links_in_one_servo_view() {
     };
     tokio::time::timeout(std::time::Duration::from_secs(15), async {
         while let Some(update) = updates.recv().await {
-            if let Update::Frame(bytes) = update {
-                let img = image::load_from_memory(&bytes).unwrap().to_rgb8();
-                if img.get_pixel(10, 35).0 == [255, 0, 0] {
-                    assert_eq!(img.get_pixel(40, 35).0, [0, 0, 0]);
+            if let Update::Frame(img) = update {
+                if img.get_pixel(10, 35).0 == [255, 0, 0, 255] {
+                    assert_eq!(img.get_pixel(40, 35).0, [0, 0, 0, 255]);
                     break;
                 }
             }
@@ -110,16 +109,7 @@ async fn read_scroll_and_follow_links_in_one_servo_view() {
             .unwrap();
         loop {
             match updates.recv().await.unwrap() {
-                Update::Frame(bytes)
-                    if image::load_from_memory(&bytes)
-                        .unwrap()
-                        .to_rgb8()
-                        .get_pixel(20, 295)
-                        .0
-                        == [0, 255, 0] =>
-                {
-                    break;
-                }
+                Update::Frame(image) if image.get_pixel(20, 295).0 == [0, 255, 0, 255] => break,
                 Update::Link(_) => panic!("unexpected second navigation"),
                 _ => (),
             }

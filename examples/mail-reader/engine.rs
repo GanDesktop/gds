@@ -12,7 +12,7 @@ use tokio::{
 use crate::view_protocol::{Input, Output};
 
 pub(super) enum Update {
-    Frame(Vec<u8>),
+    Frame(image::RgbaImage),
     Link(String),
     Selection(String),
     TabLinks { next: bool, previous: bool },
@@ -82,7 +82,13 @@ pub(super) async fn read(
                     ensure!(length <= 128 * 1024 * 1024, "Invalid Servo frame length");
                     let mut bytes = vec![0; length];
                     stdout.read_exact(&mut bytes).await?;
-                    Update::Frame(bytes)
+                    let image = tokio::task::spawn_blocking(move || {
+                        image::load_from_memory_with_format(&bytes, image::ImageFormat::Png)
+                            .map(image::DynamicImage::into_rgba8)
+                    })
+                    .await?
+                    .context("Invalid Servo frame")?;
+                    Update::Frame(image)
                 }
                 Output::Link { index } => {
                     let Some(url) = targets.get(index) else {
