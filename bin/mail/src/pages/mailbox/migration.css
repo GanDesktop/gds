@@ -1,0 +1,30 @@
+.mail-migration-sheet { min-width: 0; width: 100%; max-height: 76vh; gap: 12px; }
+.mail-migration-body { min-width: 0; min-height: 0; width: 100%; gap: 10px; }
+.mail-migration-sheet > .mail-migration-body { overflow-y: auto; }
+.mail-migration-sheet .mail-migration-body > * { flex-shrink: 0; }
+.mail-migration-field { width: 100%; min-width: 0; gap: 4px; }
+.mail-migration-label, .mail-migration-hint, .mail-migration-state { color: var(--gds-muted-foreground); font-size: var(--gds-text-sm); }
+.mail-migration-input, .mail-migration-textarea { width: 100%; min-width: 0; }
+.mail-migration-textarea { min-height: 52px; }
+.mail-migration-path { width: 100%; min-width: 0; align-items: flex-end; gap: 8px; }
+.mail-migration-path > .mail-migration-field { flex: 1 1 0; }
+.mail-migration-lead, .mail-migration-item { color: var(--gds-foreground); font-weight: 600; }
+.mail-migration-value, .mail-migration-hint, .mail-migration-notice, .mail-migration-item { min-width: 0; overflow-wrap: anywhere; }
+.mail-migration-notice { color: var(--gds-foreground); font-size: var(--gds-text-sm); }
+.mail-migration-list { min-width: 0; width: 100%; }
+.mail-migration-row { gap: 3px; padding: 7px 0; border-bottom: 1px solid var(--gds-border); }
+.mail-migration-rowhead { width: 100%; min-width: 0; align-items: baseline; gap: 8px; justify-content: space-between; }
+.mail-migration-state { flex-shrink: 0; }
+.mail-migration-row .mail-migration-value { font-size: var(--gds-text-sm); }
+.mail-migration-filter { align-self: flex-start; }
+.mail-migration-actions, .mail-migration-pager { width: 100%; gap: 8px; align-items: center; flex-wrap: wrap; }
+.mail-migration-actions { margin-top: 4px; }
+.mail-migration-pager { justify-content: space-between; }
+@media (max-width: 490px) {
+    .mail-migration-path { flex-direction: column; align-items: stretch; }
+    .mail-migration-path > .mail-migration-field { flex: none; }
+}
+.mail-migration-sheet > .mail-migration-review { overflow: hidden; }
+.mail-migration-sheet > .mail-migration-review > .mail-migration-list { flex: 0 1 auto; min-height: 0; overflow-y: auto; }
+.mail-migration-list > .mail-migration-row { flex: none; }
+.mail-migration-rowhead > .mail-migration-item { flex: 1 1 0; }

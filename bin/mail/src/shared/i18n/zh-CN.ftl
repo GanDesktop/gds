@@ -145,8 +145,8 @@ mail-mime-image = 内嵌图片无效或超过显示上限。
 
 mail-sidebar-mailboxes = 邮箱
 mail-account-settings = 账户设置
-mail-welcome-title = 连接你的邮箱
-mail-welcome-hint = 添加账户以收发邮件，也可以打开本机保存的邮件文件。
+mail-welcome-title = 开始使用 GDS 邮件
+mail-welcome-hint = 连接账户收发邮件，也可从本机导入邮件和联系人。
 mail-welcome-account = 添加账户
 mail-detected-type = 声明为 { $declared }，内容为 { $actual }
 mail-preview-previous = 上一页

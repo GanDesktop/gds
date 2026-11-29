@@ -22,3 +22,7 @@ mail-local-store = Save in a local folder…
 mail-local-stats = Messages in folder: { $count } · Local bytes: { $bytes }
 mail-local-from-imap = Copied from IMAP
 mail-local-from-file = Imported from file
+mail-local-file-actions = Folder actions
+mail-local-choose-folder = Choose local folder
+mail-local-no-folders = Create a folder or import a mail archive.
+mail-local-no-messages = This local folder is empty.

@@ -48,10 +48,10 @@ fn from_line(line: &[u8]) -> bool {
     let start = line.iter().position(|b| *b != b'>').unwrap_or(line.len());
     line[start..].starts_with(b"From ")
 }
-pub(super) fn looks_like(line: &[u8]) -> bool {
+pub(crate) fn looks_like(line: &[u8]) -> bool {
     envelope(line)
 }
-pub(super) fn write_record(
+pub(crate) fn write_record(
     raw: impl Read,
     len: usize,
     hash: &str,
@@ -90,13 +90,21 @@ pub(super) fn write_record(
     out.write_all(b"\n")?;
     Ok(())
 }
-pub(super) struct Records {
+pub(crate) struct Records {
     reader: BufReader<File>,
+    mboxrd: bool,
     offset: u64,
     envelope: Vec<u8>,
 }
 impl Records {
-    pub(super) fn new(mut file: File, start: u64) -> Result<Self> {
+    pub(crate) fn new(file: File, start: u64) -> Result<Self> {
+        Self::open(file, start, false)
+    }
+    /// Thunderbird's known mboxrd writer quotes body separators even when the original email has Content-Length.
+    pub(crate) fn thunderbird(file: File, start: u64) -> Result<Self> {
+        Self::open(file, start, true)
+    }
+    fn open(mut file: File, start: u64, mboxrd: bool) -> Result<Self> {
         file.seek(SeekFrom::Start(start))?;
         let mut reader = BufReader::new(file);
         let mut header = Vec::new();
@@ -107,11 +115,12 @@ impl Records {
         );
         Ok(Self {
             reader,
+            mboxrd,
             offset: start + header.len() as u64,
             envelope: header,
         })
     }
-    pub(super) fn next(
+    pub(crate) fn next(
         &mut self,
         running: &impl Fn() -> bool,
     ) -> Result<Option<(NamedTempFile, u64)>> {
@@ -141,7 +150,8 @@ impl Records {
             if headers {
                 if matches!(line.as_slice(), b"\n" | b"\r\n") {
                     headers = false;
-                } else if !our_envelope
+                } else if !self.mboxrd
+                    && !our_envelope
                     && line
                         .get(..15)
                         .is_some_and(|name| name.eq_ignore_ascii_case(b"Content-Length:"))

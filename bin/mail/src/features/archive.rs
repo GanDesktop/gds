@@ -12,7 +12,7 @@ use anyhow::{Context, Result, ensure};
 use serde::Serialize;
 use std::{io::Read, path::Path};
 mod exchange;
-mod mbox;
+use crate::entities::archive::mbox;
 mod staged;
 pub(crate) use exchange::{Report, export, import};
 pub(crate) fn open() -> Result<Archive> {

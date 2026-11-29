@@ -3,11 +3,12 @@
 use super::{Account, Protocol, cache::account_lock, worker, worker_command};
 pub(crate) use crate::entities::inbox::actions::{Action, Entry, State};
 use crate::{
+    entities::folder_roles::{self, Mappings},
     entities::inbox::{
         Folder, Store,
         actions::{Outcome, Renamed},
     },
-    shared::data::database_path,
+    shared::data::{data_dir, database_path},
 };
 use anyhow::{Context, Result, ensure};
 use serde::Deserialize;
@@ -113,20 +114,18 @@ pub(super) fn flush_locked(
     Ok(())
 }
 
-pub(crate) fn special_folder(folders: &[Folder], flag: &str) -> Option<String> {
-    let mut matching = folders
-        .iter()
-        .filter(|item| item.selectable && item.flags.iter().any(|f| f.eq_ignore_ascii_case(flag)));
-    let first = matching.next()?;
-    matching.next().is_none().then(|| first.name.clone())
-}
-
 #[derive(Deserialize)]
 struct FolderResult {
     folders: Vec<Folder>,
     renamed: Vec<Renamed>,
+    delimiter: Option<String>,
 }
-fn change_folder(account: &Account, request: &mut Value) -> Result<Vec<Folder>> {
+
+pub(crate) struct FolderEdit {
+    pub folders: Vec<Folder>,
+    pub mappings: Result<Mappings>,
+}
+fn change_folder(account: &Account, request: &mut Value) -> Result<FolderEdit> {
     let key = account.incoming_key()?;
     let path = database_path()?;
     let _lock = account_lock(&path, &key)?;
@@ -143,13 +142,25 @@ fn change_folder(account: &Account, request: &mut Value) -> Result<Vec<Folder>> 
     let result: FolderResult = serde_json::from_slice(&bytes)?;
     store.record_renames(&key, &result.renamed)?;
     store.replace_catalog(&key, &result.folders)?;
-    Ok(result.folders)
+    let mappings = (|| {
+        let roles = folder_roles::Store::open(&data_dir()?)?;
+        if let (Some(old), Some(new)) = (request["name"].as_str(), request["new"].as_str()) {
+            roles.renamed(&key, old, new, result.delimiter.as_deref())
+        } else {
+            roles.load(&key)
+        }
+    })()
+    .context("The server folder change succeeded. Check the local special-folder settings.");
+    Ok(FolderEdit {
+        folders: result.folders,
+        mappings,
+    })
 }
 
-pub(crate) fn create_folder(account: &Account, name: &str) -> Result<Vec<Folder>> {
+pub(crate) fn create_folder(account: &Account, name: &str) -> Result<FolderEdit> {
     change_folder(account, &mut json!({"operation":"create","name":name}))
 }
-pub(crate) fn rename_folder(account: &Account, old: &str, new: &str) -> Result<Vec<Folder>> {
+pub(crate) fn rename_folder(account: &Account, old: &str, new: &str) -> Result<FolderEdit> {
     change_folder(
         account,
         &mut json!({"operation":"rename","name":old,"new":new}),

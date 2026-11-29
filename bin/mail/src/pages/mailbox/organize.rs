@@ -5,12 +5,11 @@ mod selection;
 
 use super::{Mailbox, text};
 use crate::{
-    entities::{
-        folder_roles::{self, Mappings, Role},
-        inbox::Folder,
+    entities::inbox::Folder,
+    features::transport::{
+        actions::{self, Action, Entry, State},
+        roles::{self, Mappings, Role},
     },
-    features::transport::actions::{self, Action, Entry, State},
-    shared::data::data_dir,
 };
 use selection::Selection;
 use zgui::prelude::*;
@@ -71,7 +70,7 @@ impl Organize {
         let account = mail.account.get_value();
         mail.run_blocking(
             "Load special mailbox settings",
-            move || folder_roles::Store::open(&data_dir()?)?.load(&account.incoming_key()?),
+            move || roles::load(&account),
             move |result| match result {
                 Ok(roles) => {
                     self.mapped.set(roles);
@@ -156,22 +155,13 @@ impl Organize {
         })
     }
     pub(super) fn resolve(self, folders: &[Folder], role: Role) -> Option<String> {
-        self.mapped.with(|m| Self::destination(m, folders, role))
-    }
-    fn destination(mapped: &Mappings, folders: &[Folder], role: Role) -> Option<String> {
-        if let Some(configured) = mapped.get(&role).cloned() {
-            return folders
-                .iter()
-                .any(|f| f.selectable && f.name == configured)
-                .then_some(configured);
-        }
-        actions::special_folder(folders, role.flag())
+        self.mapped.with(|m| roles::resolve(m, folders, role))
     }
     fn special(self, mail: Mailbox, role: Role, targets: Targets) {
         let folders = mail.folders.get_untracked();
         if let Some(folder) = self
             .mapped
-            .with_untracked(|m| Self::destination(m, &folders, role))
+            .with_untracked(|m| roles::resolve(m, &folders, role))
         {
             self.apply_role(mail, role, folder, targets);
         } else {
@@ -340,13 +330,7 @@ impl Organize {
         let value = folder.clone();
         mail.run_blocking(
             "Save special mailbox mapping",
-            move || {
-                folder_roles::Store::open(&data_dir()?)?.set(
-                    &account.incoming_key()?,
-                    role,
-                    value.as_deref(),
-                )
-            },
+            move || roles::set(&account, role, value.as_deref()),
             move |result| {
                 self.busy.set(false);
                 match result {
@@ -406,31 +390,20 @@ impl Organize {
                 .find(|f| Some(&f.name) == old.as_ref())
                 .and_then(|f| f.delimiter.clone())
         });
-        let hierarchy = delimiter.clone();
         mail.run_blocking(
             "Edit server mailbox",
             move || {
-                let folders = if let Some(old) = old_name {
-                    actions::rename_folder(&account, &old, &new_name)?
+                if let Some(old) = old_name {
+                    actions::rename_folder(&account, &old, &new_name)
                 } else {
-                    actions::create_folder(&account, &new_name)?
-                };
-                let mapped = (|| {
-                    let store = folder_roles::Store::open(&data_dir()?)?;
-                    let key = account.incoming_key()?;
-                    if let Some(old) = old.as_deref() {
-                        store.renamed(&key, old, &new_name, hierarchy.as_deref())
-                    } else {
-                        store.load(&key)
-                    }
-                })();
-                Ok((folders, mapped, old))
+                    actions::create_folder(&account, &new_name)
+                }
             },
             move |result| {
                 self.busy.set(false);
                 match result {
-                    Ok((folders, mapped, old)) => {
-                        mail.folders.set(folders);
+                    Ok(edit) => {
+                        mail.folders.set(edit.folders);
                         let active = mail.active_folder.get_untracked();
                         if let Some(old) = old
                             && (active == old
@@ -440,7 +413,7 @@ impl Organize {
                             mail.switch_folder(format!("{new}{}", &active[old.len()..]));
                         }
                         self.show(after.map_or(Dialog::Manage, Dialog::Pick));
-                        match mapped {
+                        match edit.mappings {
                             Ok(mapped) => self.mapped.set(mapped),
                             Err(e) => self.error(mail, e),
                         }

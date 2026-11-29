@@ -117,7 +117,7 @@ def folder_request(req):
                 if target in listed:
                     epoch, _ = status_identity(client, target)
                     renamed.append(dict(old=old, new=target, epoch=epoch))
-        return dict(folders=catalog, renamed=renamed)
+        return dict(folders=catalog, renamed=renamed, delimiter=separator)
 
 
 def action_main():

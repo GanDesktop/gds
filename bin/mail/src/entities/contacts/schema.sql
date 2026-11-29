@@ -9,3 +9,5 @@ CREATE TABLE IF NOT EXISTS members(
  address TEXT NOT NULL REFERENCES addresses(id) ON DELETE CASCADE,
  ordinal INTEGER NOT NULL, PRIMARY KEY(team,address));
 CREATE TABLE IF NOT EXISTS hidden(owner TEXT NOT NULL, key TEXT NOT NULL, PRIMARY KEY(owner,key));
+CREATE INDEX IF NOT EXISTS addresses_by_email ON addresses(normalized);
+CREATE TABLE IF NOT EXISTS migration_uids(uid TEXT PRIMARY KEY, person TEXT NOT NULL REFERENCES people(id) ON DELETE CASCADE);

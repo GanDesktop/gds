@@ -11,6 +11,8 @@ use std::{
 };
 use uuid::Uuid;
 
+pub(crate) mod mbox;
+mod migration;
 mod snapshot;
 pub(crate) mod transfer;
 
@@ -155,21 +157,28 @@ impl Archive {
         remote: Option<&str>,
         running: &impl Fn() -> bool,
     ) -> Result<Stored> {
+        self.put_expected(folder, raw, source, remote, None, running)
+    }
+
+    pub(crate) fn put_expected(
+        &mut self,
+        folder: &str,
+        raw: &mut (impl Read + Seek),
+        source: &str,
+        remote: Option<&str>,
+        expected_hash: Option<&str>,
+        running: &impl Fn() -> bool,
+    ) -> Result<Stored> {
         raw.rewind()?;
         let mut prefix = Vec::new();
         raw.take(128 * 1024).read_to_end(&mut prefix)?;
-        let first = prefix.split(|&b| b == b'\n').next().unwrap_or_default();
-        ensure!(
-            first
-                .iter()
-                .position(|&b| b == b':')
-                .is_some_and(|n| n > 0 && first[..n].iter().all(|&b| (33..=126).contains(&b))),
-            "Message has no valid MIME header"
-        );
-        let (headers, _) = mailparse::parse_headers(&prefix).context("Invalid EML headers")?;
-        ensure!(!headers.is_empty(), "Message has no EML headers");
+        let headers = eml_headers(&prefix)?;
         raw.rewind()?;
         let (size, hash) = stream(&mut *raw, &mut std::io::sink(), running)?;
+        ensure!(
+            expected_hash.is_none_or(|h| h == hash),
+            "Message changed since preview"
+        );
         let size = i32::try_from(size).context("Message exceeds SQLite's single object limit")?;
         let tx = self
             .0
@@ -241,6 +250,19 @@ impl Archive {
     }
 }
 
+pub(crate) fn eml_headers(prefix: &[u8]) -> Result<Vec<mailparse::MailHeader<'_>>> {
+    let first = prefix.split(|&b| b == b'\n').next().unwrap_or_default();
+    ensure!(
+        first
+            .iter()
+            .position(|&b| b == b':')
+            .is_some_and(|n| n > 0 && first[..n].iter().all(|&b| (33..=126).contains(&b))),
+        "Message has no valid MIME header"
+    );
+    let (headers, _) = mailparse::parse_headers(prefix).context("Invalid EML headers")?;
+    ensure!(!headers.is_empty(), "Message has no EML headers");
+    Ok(headers)
+}
 pub(crate) fn stream(
     mut input: impl Read,
     mut output: impl Write,

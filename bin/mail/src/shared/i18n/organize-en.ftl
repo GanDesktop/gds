@@ -14,6 +14,7 @@ mail-org-archive = Archive
 mail-org-junk = Mark as junk
 mail-org-trash = Move to Trash
 mail-org-inbox = Move back to Inbox
+mail-org-not-junk = Not junk · Move to Inbox
 mail-org-restore = Restore original folder
 mail-org-purge = Permanently delete selected messages
 mail-org-empty = Empty Trash…

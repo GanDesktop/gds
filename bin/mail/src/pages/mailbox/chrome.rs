@@ -65,6 +65,17 @@ impl Mailbox {
                 }),
             );
             model.item(
+                text("mail-migration-title"),
+                Some(IconName::FolderInput),
+                None,
+                false,
+                false,
+                UnsyncCallback::new(move |_| {
+                    open.set(false);
+                    self.migration.show(self);
+                }),
+            );
+            model.item(
                 text("mail-open-eml"),
                 Some(IconName::FolderOpen),
                 None,
@@ -436,6 +447,8 @@ pub(super) fn window(
                                         Button(icon = IconName::User, on:click = move |_| mail.profiles.show(true)) {{text("mail-welcome-account")}}
                                         Button(icon = IconName::FolderOpen, variant = gds::ui::button::ButtonVariant::Outline,
                                             on:click = move |_| mail.open_eml()) {{text("mail-open-eml")}}
+                                        Button(icon = IconName::FolderInput, variant = gds::ui::button::ButtonVariant::Outline,
+                                            on:click = move |_| mail.migration.show(mail)) {{text("mail-migration-title")}}
                                     }
                                 }
                             })}
@@ -464,6 +477,7 @@ pub(super) fn window(
             {mail.privacy.dialog(mail)}
             {mail.files.confirmation()}
             {mail.contacts.view(mail)}
+            {mail.migration.dialog(mail)}
             {folder_dialogs}
             {mail.downloads.dialog(mail)}
             {mail.storage.dialog(mail)}

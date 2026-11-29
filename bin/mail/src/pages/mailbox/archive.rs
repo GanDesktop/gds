@@ -1,5 +1,6 @@
 //! Browse private local folders independently of the live account and its IMAP pagination.
 mod commands;
+mod header;
 mod view;
 use super::{Mailbox, text};
 use crate::{
@@ -39,7 +40,7 @@ pub(super) struct LocalFolders {
     document: RwSignal<Option<Rc<Vec<Message>>>, LocalStorage>,
     request: RwSignal<u64>,
     source: RwSignal<Option<Source>, LocalStorage>,
-    name: RwSignal<String>,
+    name: RwSignal<String, LocalStorage>,
     notice: RwSignal<String>,
     busy: RwSignal<bool>,
     loading: RwSignal<bool>,
@@ -61,7 +62,7 @@ impl LocalFolders {
             document: RwSignal::new_local(None),
             request: RwSignal::new(0),
             source: RwSignal::new_local(None),
-            name: RwSignal::new(String::new()),
+            name: RwSignal::new_local(String::new()),
             notice: RwSignal::new(String::new()),
             busy: RwSignal::new(false),
             loading: RwSignal::new(false),
@@ -93,6 +94,15 @@ impl LocalFolders {
         self.document.set(None);
         self.source.set(None);
         self.reload(mail, self.selected.get_untracked(), 0);
+    }
+    pub(super) fn refresh_current(self, mail: Mailbox) {
+        if self.open.get_untracked() {
+            self.reload(
+                mail,
+                self.selected.get_untracked(),
+                self.offset.get_untracked(),
+            );
+        }
     }
     pub(super) fn capture(self, mail: Mailbox) {
         let source = mail.messages.with_untracked(|all| {

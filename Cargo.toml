@@ -107,6 +107,7 @@ default = []
 mail-reader-demo = ["mail"]
 mail = [
     "dep:oo7",
+    "dep:csv",
     "dep:uuid", "ashpd/file_chooser",
     "dep:rusqlite", "rusqlite/blob", "dep:encoding_rs",
     "ui", "desktop", "dep:html5ever", "dep:markup5ever_rcdom", "dep:cssparser", "dep:mailparse",
@@ -201,6 +202,7 @@ files-e2e = [
 
 [dependencies]
 encoding_rs = { version = "0.8", optional = true }
+csv = { version = "1.4", optional = true }
 # Async runtime, errors and serialization shared by several capabilities.
 tokio = { version = "1", optional = true, features = [
     "fs",

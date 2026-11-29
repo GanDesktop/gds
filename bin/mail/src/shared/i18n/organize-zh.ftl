@@ -14,6 +14,7 @@ mail-org-archive = 归档
 mail-org-junk = 标为垃圾邮件
 mail-org-trash = 移至回收站
 mail-org-inbox = 移回收件箱
+mail-org-not-junk = 不是垃圾邮件，移回收件箱
 mail-org-restore = 恢复到原文件夹
 mail-org-purge = 永久删除选中邮件
 mail-org-empty = 清空回收站…

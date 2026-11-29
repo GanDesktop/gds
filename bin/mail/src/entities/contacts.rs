@@ -1,4 +1,5 @@
 //! User-maintained local contacts and groups; membership names a specific address.
+pub(crate) mod import;
 use anyhow::{Context, Result, ensure};
 use rusqlite::{Connection, OptionalExtension, Transaction, TransactionBehavior, params};
 use serde::Serialize;

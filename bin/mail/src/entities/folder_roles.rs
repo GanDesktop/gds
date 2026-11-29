@@ -3,7 +3,8 @@ use anyhow::Result;
 use rusqlite::{Connection, params};
 use std::{collections::BTreeMap, path::Path, time::Duration};
 
-#[derive(Clone, Copy, Debug, Eq, PartialEq, Ord, PartialOrd)]
+#[derive(Clone, Copy, Debug, Eq, PartialEq, Ord, PartialOrd, serde::Serialize)]
+#[serde(rename_all = "lowercase")]
 pub(crate) enum Role {
     Archive,
     Junk,

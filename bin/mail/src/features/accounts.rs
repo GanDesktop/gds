@@ -140,7 +140,10 @@ pub(crate) fn save(
                 "Enter the password again for the changed server or login"
             );
         }
-        if needs_new && (replacement.imap.is_empty() || replacement.smtp.is_empty()) {
+        if needs_new
+            && !old.credential.is_nil()
+            && (replacement.imap.is_empty() || replacement.smtp.is_empty())
+        {
             let saved = passwords(old)?;
             if replacement.imap.is_empty() {
                 replacement.imap = saved.imap;

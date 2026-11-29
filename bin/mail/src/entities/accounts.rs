@@ -206,6 +206,10 @@ impl Profiles {
     /// Optimistic updates ensure a stale preferences window cannot overwrite a password
     /// replacement made by another window or process.
     pub fn save(&mut self, profile: &Profile) -> Result<()> {
+        ensure!(
+            !profile.enabled || !profile.credential.is_nil(),
+            "Edit the imported account and enter both server passwords before enabling it"
+        );
         let mut settings = profile.settings.clone();
         settings.normalize()?;
         let encoded = serde_json::to_string(&settings)?;
@@ -213,7 +217,7 @@ impl Profiles {
             .0
             .transaction_with_behavior(TransactionBehavior::Immediate)?;
         tx.execute("INSERT OR IGNORE INTO retired_credentials(id,profile) SELECT credential,id FROM profiles
-            WHERE id=?1 AND credential<>?2", params![profile.id.to_string(),profile.credential.to_string()])?;
+            WHERE id=?1 AND credential<>?2 AND credential<>?3", params![profile.id.to_string(),profile.credential.to_string(),Uuid::nil().to_string()])?;
         let args = params![
             profile.id.to_string(),
             profile.enabled,
@@ -264,7 +268,7 @@ impl Profiles {
         let tx = self
             .0
             .transaction_with_behavior(TransactionBehavior::Immediate)?;
-        tx.execute("INSERT OR IGNORE INTO retired_credentials(id,profile) SELECT credential,id FROM profiles WHERE id=?1", [id.to_string()])?;
+        tx.execute("INSERT OR IGNORE INTO retired_credentials(id,profile) SELECT credential,id FROM profiles WHERE id=?1 AND credential<>?2", params![id.to_string(),Uuid::nil().to_string()])?;
         ensure!(
             tx.execute(
                 "DELETE FROM profiles WHERE id=? AND revision=?",
@@ -313,6 +317,69 @@ impl Profiles {
             .prepare("SELECT incoming,sender FROM account_storage WHERE profile=?1")?
             .query_map([profile.to_string()], |r| Ok((r.get(0)?, r.get(1)?)))?
             .collect::<rusqlite::Result<_>>()?)
+    }
+}
+
+impl Profiles {
+    pub(crate) fn inspect(dir: &Path) -> Result<Vec<Profile>> {
+        let path = dir.join("accounts.sqlite3");
+        if !path.try_exists()? {
+            return Ok(Vec::new());
+        }
+        let db = Connection::open_with_flags(path, rusqlite::OpenFlags::SQLITE_OPEN_READ_ONLY)?;
+        db.busy_timeout(Duration::from_secs(5))?;
+        ensure!(
+            db.pragma_query_value(None, "user_version", |r| r.get::<_, i64>(0))? == 1,
+            "Unsupported account database"
+        );
+        Self(db).list()
+    }
+
+    /// A restored profile is disabled until the user supplies both passwords and enables it.
+    /// Recheck the ID and display name inside the transaction without touching keyring or selection.
+    pub(crate) fn import_disabled(&mut self, profile: &Profile) -> Result<bool> {
+        let mut settings = profile.settings.clone();
+        settings.normalize()?;
+        let tx = self
+            .0
+            .transaction_with_behavior(TransactionBehavior::Immediate)?;
+        {
+            let mut q = tx.prepare("SELECT id,settings FROM profiles")?;
+            let mut rows = q.query([])?;
+            while let Some(row) = rows.next()? {
+                let id: String = row.get(0)?;
+                let stored: Settings = serde_json::from_str(&row.get::<_, String>(1)?)?;
+                if id == profile.id.to_string() || stored.name == settings.name {
+                    ensure!(
+                        stored == settings,
+                        "Existing account ID or display name has different settings"
+                    );
+                    return Ok(false);
+                }
+            }
+        }
+        tx.execute(
+            "INSERT INTO profiles(id,revision,enabled,settings,credential) VALUES(?,1,0,?,?)",
+            params![
+                profile.id.to_string(),
+                serde_json::to_string(&settings)?,
+                Uuid::nil().to_string()
+            ],
+        )?;
+        let normalized = Profile {
+            settings,
+            ..profile.clone()
+        };
+        tx.execute(
+            "INSERT INTO account_storage(profile,incoming,sender) VALUES(?,?,?)",
+            params![
+                profile.id.to_string(),
+                normalized.storage_key(true),
+                normalized.storage_key(false)
+            ],
+        )?;
+        tx.commit()?;
+        Ok(true)
     }
 }
 

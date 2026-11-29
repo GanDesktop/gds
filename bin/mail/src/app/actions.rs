@@ -1,9 +1,11 @@
 use crate::features::transport::{
     Account,
     actions::{self, Action},
+    folders,
+    roles::{self, Role},
 };
-use anyhow::{Result, ensure};
-use clap::{Subcommand, ValueEnum};
+use anyhow::{Context, Result, ensure};
+use clap::{Subcommand, ValueEnum, builder::PossibleValue};
 use serde::Serialize;
 use std::io::{self, Write};
 
@@ -15,14 +17,41 @@ pub(crate) enum Kind {
     Unstar,
     Move,
     Copy,
+    Archive,
+    Junk,
+    Inbox,
     Trash,
     Restore,
     Purge,
     EmptyTrash,
 }
 
+impl ValueEnum for Role {
+    fn value_variants<'a>() -> &'a [Self] {
+        &Self::ALL
+    }
+    fn to_possible_value(&self) -> Option<PossibleValue> {
+        Some(PossibleValue::new(match self {
+            Self::Archive => "archive",
+            Self::Junk => "junk",
+            Self::Trash => "trash",
+        }))
+    }
+}
+
 #[derive(Subcommand)]
 pub(crate) enum Command {
+    /// Show configured and effective folders from the account's saved IMAP catalog.
+    Roles,
+    /// Route a role to a selectable folder or restore automatic SPECIAL-USE discovery.
+    Map {
+        #[arg(value_enum)]
+        role: Role,
+        #[arg(required_unless_present = "automatic", conflicts_with = "automatic")]
+        folder: Option<String>,
+        #[arg(long)]
+        automatic: bool,
+    },
     /// Persist changes to exact UIDs. Without --queue, replay them now.
     Apply {
         #[arg(value_enum)]
@@ -68,14 +97,27 @@ fn show(value: impl Serialize) -> Result<()> {
     writeln!(out)?;
     Ok(())
 }
+fn show_edit(edit: actions::FolderEdit) -> Result<()> {
+    edit.mappings?;
+    show(edit.folders)
+}
+
 pub(crate) fn run(account: &Account, command: Command) -> Result<()> {
     match command {
+        Command::Roles => {
+            let mapped = roles::load(account)?;
+            let catalog = folders(account, false)?;
+            show(Role::ALL.map(|role| serde_json::json!({
+                "role":role, "configured":mapped.get(&role), "effective":roles::resolve(&mapped,&catalog,role)
+            })))
+        }
+        Command::Map { role, folder, .. } => show(roles::set(account, role, folder.as_deref())?),
         Command::List => show(actions::action_list(account)?),
         Command::Flush => show(actions::flush_actions(account)?),
         Command::Acknowledge { id } => show(actions::acknowledge_action(account, id)?),
         Command::Retry { id } => show(actions::retry_action(account, id)?),
-        Command::Create { name } => show(actions::create_folder(account, &name)?),
-        Command::Rename { old, new } => show(actions::rename_folder(account, &old, &new)?),
+        Command::Create { name } => show_edit(actions::create_folder(account, &name)?),
+        Command::Rename { old, new } => show_edit(actions::rename_folder(account, &old, &new)?),
         Command::Snapshot { folder } => {
             let (epoch, uids) = actions::trash_contents(account, &folder)?;
             show(serde_json::json!({"epoch":epoch,"uids":uids}))
@@ -93,6 +135,14 @@ pub(crate) fn run(account: &Account, command: Command) -> Result<()> {
                 to.clone()
                     .ok_or_else(|| anyhow::anyhow!("Specify a destination folder with --to"))
             };
+            ensure!(
+                to.is_none() || matches!(kind, Kind::Move | Kind::Copy | Kind::Trash),
+                "--to is used with move, copy or trash"
+            );
+            let special = |role: Role| -> Result<String> {
+                roles::resolve(&roles::load(account)?, &folders(account, false)?, role)
+                    .with_context(|| format!("No unique selectable destination for {}. Refresh folders and use actions map.", role.flag()))
+            };
             let action = match kind {
                 Kind::Read => Action::Seen(true),
                 Kind::Unread => Action::Seen(false),
@@ -100,7 +150,13 @@ pub(crate) fn run(account: &Account, command: Command) -> Result<()> {
                 Kind::Unstar => Action::Star(false),
                 Kind::Move => Action::Move(target()?),
                 Kind::Copy => Action::Copy(target()?),
-                Kind::Trash => Action::Trash(target()?),
+                Kind::Archive => Action::Move(special(Role::Archive)?),
+                Kind::Junk => Action::Move(special(Role::Junk)?),
+                Kind::Inbox => Action::Move("INBOX".into()),
+                Kind::Trash => Action::Trash(match to {
+                    Some(folder) => folder,
+                    None => special(Role::Trash)?,
+                }),
                 Kind::Restore => Action::Restore,
                 Kind::EmptyTrash => {
                     ensure!(

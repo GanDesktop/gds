@@ -22,3 +22,7 @@ mail-local-store = 存入本地文件夹…
 mail-local-stats = 本地文件夹共 { $count } 封 · 原件共 { $bytes } 字节
 mail-local-from-imap = 来自 IMAP
 mail-local-from-file = 从文件导入
+mail-local-file-actions = 文件夹操作
+mail-local-choose-folder = 选择本地文件夹
+mail-local-no-folders = 新建文件夹，或导入已有邮件。
+mail-local-no-messages = 此本地文件夹暂无邮件。

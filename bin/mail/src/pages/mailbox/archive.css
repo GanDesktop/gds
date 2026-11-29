@@ -1,5 +1,14 @@
-.mail-local-tools { flex-direction: row; align-items: center; flex-wrap: wrap; gap: 8px; padding: 4px; }
-.mail-local-name { width: 180px; }
-.mail-local-selected { border-color: var(--gds-primary); }
-.mail-local-letter { align-items: flex-start; padding: 4px 8px; border-bottom: 1px solid var(--gds-border); }
+.mail-local-location, .mail-local-tools, .mail-local-form-actions {
+    flex-direction: row; align-items: center; flex-wrap: wrap; gap: 8px;
+}
+.mail-local-location { padding: 0 18px 10px; }
+.mail-local-picker { min-width: 0; max-width: 100%; }
+.mail-local-tools { padding: 4px; }
+.mail-local-create-form { gap: 12px; width: 100%; }
+.mail-local-form-actions { justify-content: flex-end; }
+.mail-local-letter { min-height: 52px; }
+.mail-local-letter .mail-list-subject { font-weight: 600; }
+.mail-local-letter-date { max-width: 30%; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; color: var(--gds-muted-foreground); font-size: var(--gds-text-xs); }
+.mail-local-empty { align-items: center; gap: 12px; }
 .mail-local-report { white-space: pre-wrap; overflow-wrap: anywhere; padding: 8px; }
+.mail-local-back { flex: none; align-items: center; padding: 3px 12px; }

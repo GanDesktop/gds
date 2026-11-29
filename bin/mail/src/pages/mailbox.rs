@@ -19,6 +19,7 @@ mod download;
 mod folders;
 mod manage;
 mod message_list;
+mod migration;
 mod organize;
 mod privacy;
 mod profiles;
@@ -85,6 +86,7 @@ pub(super) struct Mailbox {
     active_folder: RwSignal<String, LocalStorage>,
     archive: archive::LocalFolders,
     contacts: contacts::Contacts,
+    migration: migration::Migration,
     local_original: bool,
     folder_tools: manage::FolderTools,
     downloads: download::Downloads,
@@ -142,6 +144,7 @@ impl Mailbox {
             active_folder: RwSignal::new_local("INBOX".into()),
             archive: archive::LocalFolders::new(),
             contacts: contacts::Contacts::new(),
+            migration: migration::Migration::new(),
             local_original: false,
             folder_tools: manage::FolderTools::new(),
             downloads: download::Downloads::new(),

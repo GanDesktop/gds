@@ -149,8 +149,8 @@ mail-mime-image = An embedded image is invalid or exceeds the display limit.
 
 mail-sidebar-mailboxes = Mailboxes
 mail-account-settings = Accounts
-mail-welcome-title = Connect your mailbox
-mail-welcome-hint = Add an account to read and send mail, or open a message saved on this device.
+mail-welcome-title = Get started with GDS Mail
+mail-welcome-hint = Connect an account to send and receive mail, or use mail and contacts already on this device.
 mail-welcome-account = Add an account
 mail-detected-type = Declared { $declared }, detected { $actual }
 mail-preview-previous = Previous page

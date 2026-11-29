@@ -134,10 +134,14 @@ impl Organize {
                 );
             }
         }
-        if targets.folder != "INBOX" {
+        if !targets.folder.eq_ignore_ascii_case("INBOX") {
             let t = targets.clone();
             item(
-                "mail-org-inbox",
+                if self.resolve(&folders, Role::Junk).as_deref() == Some(&t.folder) {
+                    "mail-org-not-junk"
+                } else {
+                    "mail-org-inbox"
+                },
                 IconName::FolderInput,
                 false,
                 false,

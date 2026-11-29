@@ -4,6 +4,7 @@ mod archive;
 mod contacts;
 mod download;
 mod identities;
+mod migrate;
 mod search;
 mod storage;
 mod sync;
@@ -48,6 +49,9 @@ struct Arguments {
 
 #[derive(Subcommand)]
 enum Operation {
+    /// Preview or import mail folders, Thunderbird profiles and local contacts.
+    #[command(subcommand)]
+    Migrate(migrate::Command),
     /// Manage local contacts and account-scoped recipient suggestions.
     #[command(subcommand)]
     Contacts(contacts::Command),
@@ -176,6 +180,7 @@ enum Operation {
 fn operate(operation: Operation, account: &transport::Account) -> Result<()> {
     match operation {
         Operation::Contacts(command) => contacts::run(account, command)?,
+        Operation::Migrate(command) => migrate::run(command)?,
         Operation::Archive(command) => archive::run(command, || Ok(account.clone()))?,
         Operation::Identities(command) => identities::run(account, command)?,
         Operation::Accounts(action) => accounts::run(action)?,
@@ -361,6 +366,9 @@ pub(crate) fn run(samples: &[&[u8]]) -> Result<()> {
         std::io::stdout().lock().write_all(doc.as_bytes())?;
         return Ok(());
     }
+    if let Some(Operation::Migrate(command)) = args.operation {
+        return migrate::run(command);
+    }
     if let Some(Operation::Archive(command)) = args.operation {
         return archive::run(command, || transport::Account::start(args.account));
     }
@@ -412,6 +420,8 @@ pub(crate) fn run(samples: &[&[u8]]) -> Result<()> {
             include_str!("pages/mailbox/accounts.css"),
             "\n",
             include_str!("pages/mailbox/contacts.css"),
+            "\n",
+            include_str!("pages/mailbox/migration.css"),
             "\n",
             include_str!("pages/mailbox/archive.css"),
             "\n",
