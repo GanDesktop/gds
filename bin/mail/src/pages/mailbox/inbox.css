@@ -12,6 +12,7 @@
 .mail-inbox-table-area .mail-list-items { padding:4px 7px; gap:0; }
 .mail-inbox-row.mail-list-row {
     min-height:58px; padding:8px 9px 8px 4px; gap:6px;
+    transition:none;
     border-radius:var(--gds-radius-control,6px);
 }
 .mail-inbox-row .mail-inbox-fields { flex-direction:column; align-items:stretch; gap:2px; }
@@ -23,8 +24,8 @@
 .mail-inbox-row .mail-row-date { margin-top:1px; max-width:30%; }
 .mail-inbox-row .mail-row-state { align-self:flex-start; margin-top:6px; }
 .mail-inbox-row .mail-unread-dot { width:5px; height:5px; }
-.mail-inbox-row.mail-picked .mail-list-from,
-.mail-inbox-row.mail-picked .mail-list-excerpt { color:var(--gds-selection-foreground); }
+.mail-inbox-row[data-selected="true"] .mail-list-from,
+.mail-inbox-row[data-selected="true"] .mail-list-excerpt { color:var(--gds-selection-foreground); }
 .mail-list-table .mail-inbox-sort { display:none; }
 .mail-list-table .mail-inbox-table-area .mail-column-head {
     display:flex; min-height:var(--gds-list-header-height,30px); padding:0 16px 0 27px;

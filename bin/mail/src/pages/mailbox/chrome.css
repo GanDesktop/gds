@@ -10,13 +10,13 @@
 .mail-window, .mail-center, .mail-list-pane, .mail-reading-slot { flex-direction: column; }
 .mail-panes, .mail-toolbar, .mail-list-subject-line, .mail-pagination { display: flex; flex-direction: row; }
 .mail-toolbar { align-items: center; flex: 1; min-width: 0; height: 100%; gap: 6px; }
-.mail-toolbar-search { flex: 1 1 400px; max-width: 640px; min-width: 0; align-items: center; gap: 2px; }
-.mail-toolbar-space { flex: 1 1 0%; }
-.mail-app-heading { align-items: center; gap: 9px; min-width: 0; }
-.mail-app-name { font-size: var(--gds-text-sm); font-weight: 600; white-space: nowrap; }
-.mail-compose-slot { padding: 8px var(--gds-sidebar-padding, 10px) 10px; }
-.mail-compose-action.gds-button { width: 100%; min-width: 0; }
-.mail-welcome-icon { width: 48px; height: 48px; color: var(--gds-muted-foreground); }
+.mail-toolbar-search { flex: 1 1 auto; max-width: 760px; min-width: 0; align-items: center; gap: 2px; }
+.mail-toolbar .mail-toolbar-space { flex: 1 1 0%; min-width: 0; }
+.mail-toolbar-has-search .mail-toolbar-space { flex:1 1 12px; }
+.mail-toolbar-has-search .mail-toolbar-search { flex:1 1 640px; }
+.mail-toolbar-compose.gds-button { flex: none; }
+.mail-app-heading { flex: 1; height: 100%; min-width: 0; align-items: center; }
+.mail-app-heading .gds-window-drag-area { flex: 1; height: 100%; }
 .mail-sidebar-footer { padding: 8px var(--gds-sidebar-padding, 10px) 0; border-top: 1px solid var(--gds-border); }
 .mail-panes .mail-list-slot, .mail-panes .mail-reading-slot { min-width: 0; min-height: 0; width: auto; }
 .mail-panes .mail-reading-slot { flex-grow: 1; flex-shrink: 1; }
@@ -54,9 +54,6 @@
 .mail-list-table .mail-sort-sender { flex: 1 1 0%; }
 .mail-page-range { flex: none; white-space: nowrap; font-variant-numeric: tabular-nums; }
 .mail-list-row { width: 100%; flex: none; padding: 9px 8px; border-radius: var(--gds-radius-control); cursor: pointer; }
-.mail-list-row:hover { background-color: var(--gds-hover); }
-.mail-list-row.mail-picked, .mail-list-row.mail-picked:hover { background-color: var(--gds-selection); color: var(--gds-selection-foreground); }
-.mail-list-row:focus-visible { outline: 1px solid var(--gds-primary); outline-offset: -1px; }
 .mail-row-state { width: 6px; flex: none; display: flex; align-items: center; justify-content: center; }
 .mail-unread-dot { width: 6px; height: 6px; border-radius: 4px; background-color: var(--gds-primary); }
 .mail-row-fields { flex-direction: column-reverse; gap: 3px; }
@@ -71,7 +68,7 @@
 .mail-row-topic .mail-list-excerpt { display: block; }
 .mail-row-date { max-width: 34%; min-width: 0; flex: none; align-self: flex-start; font-size: var(--gds-text-xs); color: var(--gds-muted-foreground); }
 .mail-column-head .mail-row-date { align-self: center; }
-.mail-list-row.mail-picked .mail-list-subject, .mail-list-row.mail-picked .mail-list-from, .mail-list-row.mail-picked .mail-row-date, .mail-list-row.mail-picked .mail-list-excerpt { color: var(--gds-selection-foreground); }
+.mail-list-row[data-selected="true"] .mail-list-subject, .mail-list-row[data-selected="true"] .mail-list-from, .mail-list-row[data-selected="true"] .mail-row-date, .mail-list-row[data-selected="true"] .mail-list-excerpt { color: var(--gds-selection-foreground); }
 .mail-list-table .mail-column-from { display: flex; }
 .mail-list-table .mail-row-fields, .mail-list-table .mail-column-names { flex-direction: row; align-items: center; gap: 12px; }
 .mail-list-table .mail-row-topic, .mail-list-table .mail-column-subject { flex: 2 1 0%; min-width: 0; }
@@ -85,7 +82,7 @@
 .mail-hidden { display: none; }
 .mail-target { display: flex; flex-direction: row; flex: none; align-items: center; flex-wrap: wrap; gap: 6px; padding: 6px 12px; border-bottom: 1px solid var(--gds-border); }
 .mail-url { flex: 1 1 170px; min-width: 0; overflow-wrap: anywhere; font-size: var(--gds-text-sm); }
-.mail-folders .gds-sidebar__section { padding: 6px var(--gds-sidebar-padding, 10px) 0; }
+.mail-folders .gds-sidebar__section { padding: 8px var(--gds-sidebar-padding, 10px) 0; }
 .mail-search-content, .mail-search-results { display: flex; flex-direction: column; min-width: 0; }
 .mail-search-content { gap: 10px; padding: 10px 18px; width: 100%; height: 100%; min-height: 0; flex: 1; }
 .mail-search-scopes, .mail-search-pagination { display: flex; flex-direction: row; align-items: center; gap: 6px; }
@@ -97,10 +94,11 @@
 .mail-folder-scroll { max-height: 330px; width: 100%; }
 .mail-folder-setting { width: 100%; align-items: center; gap: 10px; padding: 6px 0; border-bottom: 1px solid var(--gds-border); }
 .mail-folder-label { flex: 1 1 0%; min-width: 0; gap: 3px; }
-.mail-welcome { width: 100%; flex: 1; min-width: 0; justify-content: center; align-items: center; padding: 16px; gap: 12px; }
-.mail-welcome-title { font-size: var(--gds-text-lg); font-weight: 600; }
-.mail-welcome-hint { max-width: 420px; color: var(--gds-muted-foreground); font-size: var(--gds-text-sm); text-align: center; }
-.mail-welcome-actions { flex-wrap: wrap; justify-content: center; gap: 8px; }
+.mail-start-content { width:100%; flex:1; min-width:0; min-height:0; overflow-y:auto; }
+.mail-start-rows { width:100%; max-width:840px; padding:8px 20px; min-width:0; align-self:center; }
+.mail-start-rows .gds-setting-row { gap:12px; padding:14px 0; border-bottom:1px solid var(--gds-border); }
+.mail-start-rows .gds-setting-label { min-width:0; }
+.mail-start-rows .gds-setting-actions { flex:none; }
 
 .mail-search-scopes,.mail-search-filter-line { flex-wrap: wrap; }
 .mail-search-filter-line { display:flex; flex-direction:row; min-width:0; align-items:center; gap:7px; }
@@ -127,7 +125,6 @@
 .mail-result-source, .mail-result-preview, .mail-result-date { color: var(--gds-muted-foreground); font-size: var(--gds-text-xs); }
 .mail-result-date { max-width: 20%; white-space: nowrap; }
 .mail-search-pagination { width: 100%; min-height: 28px; border-top: 1px solid var(--gds-border); }
-.mail-sidebar-footer .gds-nav-item__details { padding-left: 26px; }
 .mail-results-narrow .mail-result { flex-wrap: wrap; gap: 4px 7px; padding: 9px 6px; }
 .mail-results-narrow .mail-result-origin { width: 92%; max-width: none; flex-direction: row; align-items: center; gap: 8px; }
 .mail-results-narrow .mail-result-letter { flex: 1 1 65%; margin-left: 13px; }

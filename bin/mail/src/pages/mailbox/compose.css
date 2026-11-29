@@ -1,5 +1,5 @@
 /* The editor uses a single writing surface with envelope rows, like the flat
-   controls on a GDS settings subpage. Actions stay visible below its scrollport. */
+   controls on a GDS settings subpage. Writing tools sit between the subject and the message body. */
 .gds-content-page.mail-compose-page { background: var(--gds-content); color: var(--gds-foreground); }
 .gds-page-header.mail-compose-header { min-height: 52px; padding: 8px 22px; border-bottom: 1px solid var(--gds-border); }
 .mail-editor-heading .gds-page-actions { gap: 8px; }
@@ -35,7 +35,7 @@
 }
 .mail-compose-body .gds-textarea-field.mail-compose-editor:focus-visible { border-color: var(--gds-primary); }
 .mail-compose-body-label { font-size: var(--gds-text-sm); font-weight: 500; }
-.mail-compose-footer { flex: none; align-items: center; gap: 6px; padding: 7px 22px; border-top: 1px solid var(--gds-border); background: var(--gds-surface-container-low); flex-wrap: wrap; }
+.mail-compose-writing-tools { align-self:center; flex:none; width:100%; max-width:824px; min-width:0; align-items:center; gap:6px; padding:5px 0; border-bottom:1px solid var(--gds-border); flex-wrap:wrap; }
 .mail-editor-tool-list { align-items: center; gap: 4px; }
 .mail-compose-divider { flex: none; width: 1px; height: 18px; background: var(--gds-border); margin-inline: 3px; }
 .mail-draft-table.gds-page-table-area { flex: 1; min-height: 0; min-width: 0; padding: 0; overflow-y: auto; }
@@ -55,7 +55,7 @@
 @media (max-width: 700px) {
     .gds-page-header.mail-compose-header { padding: 7px 12px; }
     .mail-compose-sheet { padding-inline: 12px; }
-    .mail-compose-footer { gap: 4px; padding: 6px 10px; }
+    .mail-compose-writing-tools { gap: 4px; padding: 6px 10px; }
     .mail-compose-label { flex-basis: 48px; }
     .mail-compose-row { gap: 4px; }
     .gds-button.mail-draft-item { gap: 8px; padding-inline: 12px; }

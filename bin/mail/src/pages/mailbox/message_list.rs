@@ -10,6 +10,7 @@ use gds::{
         IconButtonProps, IconName, IconProps,
         button::{ButtonProps, ButtonSize, ButtonVariant},
         field::InputFieldProps,
+        list::ListRowProps,
         page::{PageHeaderProps, PageTableAreaProps, PageTitleProps},
         time::Timestamp,
     },
@@ -214,9 +215,9 @@ impl Mailbox {
             .sent_at
             .map(|date| Timestamp::new(Some(date)).into_view());
         AnyView::new(view! {
-            row(node_ref=row_ref, class = "mail-list-row mail-inbox-row", class:mail-picked = move || picked.get(), class:mail-org-unread = unread,
-                tabindex = Focus::Sequential, a11y:role = zgui::vocab::Role::ListBoxOption,
-                a11y:label = accessible, a11y:selected = move || picked.get(),
+            ListRow(node_ref=row_ref, index=index, selected=picked, class = "mail-list-row mail-inbox-row", class:mail-org-unread = unread,
+                attr:tabindex = "0", a11y:role = zgui::vocab::Role::ListBoxOption,
+                a11y:label = accessible,
                 on:click = move |ev: &mut EventCx<'_, events::Click>| self.organize.click(self,index,ev.modifiers),
                 on:key_down = move |ev: &mut EventCx<'_, events::KeyDown>| {
                     if remote.is_some() && ev.modifiers.control() && ev.key.as_str().is_some_and(|k|k.eq_ignore_ascii_case("a")) {

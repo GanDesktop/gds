@@ -128,6 +128,12 @@ pub(super) struct Draft {
 }
 
 impl Draft {
+    pub(super) fn in_folder(self) -> bool {
+        self.visible.get()
+            && (self.folder.get() || self.queue.open.get())
+            && !self.managing_identities.get()
+    }
+
     pub fn new(status: RwSignal<String>, account: transport::Account) -> Self {
         let draft = Self {
             owner: zgui::reactive::StoredValue::new_local(

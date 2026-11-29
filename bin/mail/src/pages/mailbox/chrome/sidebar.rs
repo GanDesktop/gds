@@ -4,18 +4,17 @@ use gds::{
     i18n::text_untracked as text,
     ui::{
         IconName, IconProps, NavItemProps,
-        button::ButtonProps,
         sidebar::{
-            SideBarContentProps, SideBarFooterProps, SideBarHeaderProps, SideBarProps,
-            SideBarSectionContentProps, SideBarSectionHeaderProps, SideBarSectionProps,
-            SideBarSectionTitleProps, SidebarPresentation,
+            SideBarContentProps, SideBarFooterProps, SideBarProps, SideBarSectionContentProps,
+            SideBarSectionHeaderProps, SideBarSectionProps, SideBarSectionTitleProps,
+            SidebarPresentation,
         },
     },
 };
 use zgui::{prelude::*, reactive::UnsyncCallback};
 
 impl Mailbox {
-    fn is_mail_folder(self) -> bool {
+    pub(super) fn is_mail_folder(self) -> bool {
         !self.archive.active(self)
             && !self.conversations.is_open()
             && !self.profiles.open.get()
@@ -103,16 +102,9 @@ impl Mailbox {
         };
         AnyView::new(view! {
             SideBar(presentation = presentation, label = text("mail-sidebar-mailboxes")) {
-                SideBarHeader(class = "mail-compose-slot") {
-                    Button(class = "mail-compose-action", icon = IconName::Pencil,
-                        tooltip = text("mail-compose"), a11y:label = text("mail-compose"),
-                        on:click = move |_| self.compose_new()) {
-                        {move || presentation.get().actions_visible().then(|| text("mail-compose"))}
-                    }
-                }
                 SideBarContent(class = "mail-folders") {
                     SideBarSection {
-                        SideBarSectionHeader { SideBarSectionTitle {{text("mail-sidebar-mailboxes")}} }
+                        SideBarSectionHeader { SideBarSectionTitle {{identity}} }
                         SideBarSectionContent {
                             NavItem(selected = Signal::derive_local(move || self.is_mail_folder() && self.active_folder.with(|f| f == "INBOX")),
                                 tooltip = inbox_name, a11y:label = move || inbox_name.get(),
@@ -145,8 +137,7 @@ impl Mailbox {
                     NavItem(selected = Signal::derive_local(move || self.profiles.open.get()),
                         tooltip = text("mail-account-settings"), a11y:label = account_settings,
                         icon = AnyView::new(view! { Icon(name = IconName::Settings, size = 18.) }),
-                        label = AnyView::new(identity),
-                        details = AnyView::new(text("mail-account-settings")),
+                        label = AnyView::new(text("mail-account-settings")),
                         on_click = UnsyncCallback::new(move |_| { close_locations(); self.profiles.show(false); })) {}
                 }
             }

@@ -382,7 +382,7 @@ pub fn workspace(
     let width = Signal::derive_local(move || {
         screen.map_or(gds::ui::window::INITIAL_WIDTH, |size| size.get().width.0)
     });
-    let split = RwSignal::new(true);
+    let split = RwSignal::new(false);
     let can_split = Signal::derive_local(move || width.get() >= 820.);
     let single_pane = Signal::derive_local(move || !can_split.get() || !split.get());
     let profiles = profiles::Profiles::new(account);

@@ -145,8 +145,6 @@ mail-mime-image = 内嵌图片无效或超过显示上限。
 
 mail-sidebar-mailboxes = 邮箱
 mail-account-settings = 账户设置
-mail-welcome-title = 开始使用 GDS 邮件
-mail-welcome-hint = 连接账户收发邮件，也可从本机导入邮件和联系人。
 mail-welcome-account = 添加账户
 mail-detected-type = 声明为 { $declared }，内容为 { $actual }
 mail-preview-previous = 上一页
@@ -246,3 +244,9 @@ mail-inbox-sort = 排序邮件
 mail-inbox-sort-filter = 排序与筛选邮件
 mail-reader-recipient = 收件人　{ $recipient }
 mail-work-offline = 离线模式
+
+mail-start-account = 邮件账户
+mail-start-account-hint = 连接邮箱以收信和发信。
+mail-start-file-hint = 在阅读器中打开电脑上的 .eml 邮件。
+mail-start-import-hint = 从其他客户端导入邮件和联系人。
+mail-start-import = 导入

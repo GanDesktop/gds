@@ -106,6 +106,13 @@ impl Draft {
                             placeholder=text("mail-subject"), on:focus_in=move |_|completion.close(),
                             on:change=move |ev|subject.write(ev.value.to_string()), disabled=disabled)
                     }
+                    row(class="mail-compose-writing-tools",a11y:label=text("mail-compose-tools")) {
+                        Button(icon=IconName::Files, size=ButtonSize::Sm, variant=ButtonVariant::Ghost,
+                            disabled=Signal::derive_local(move ||self.loading.get() || self.importing.get().is_some() || self.sending.get()),
+                            on:click=move |_|self.choose_files()) {{text("mail-compose-attach")}}
+                        box(class="mail-compose-divider") {}
+                        {tools::writing_tools(snippets,spelling)}
+                    }
                     {self.attachment_list()}
                     column(class = "mail-compose-body") {
                         TextareaField(node_ref=editor.node,class="mail-compose-editor",value=body,label=text("mail-message"),
@@ -119,13 +126,6 @@ impl Draft {
                             }
                         })}
                     }
-                }
-                row(class="mail-compose-footer",a11y:label=text("mail-compose-tools")) {
-                    Button(icon=IconName::Files, size=ButtonSize::Sm, variant=ButtonVariant::Ghost,
-                        disabled=Signal::derive_local(move ||self.loading.get() || self.importing.get().is_some() || self.sending.get()),
-                        on:click=move |_|self.choose_files()) {{text("mail-compose-attach")}}
-                    box(class="mail-compose-divider") {}
-                    {tools::writing_tools(snippets,spelling)}
                 }
                 {snippets.dialog()}
                 {spelling.dialog()}

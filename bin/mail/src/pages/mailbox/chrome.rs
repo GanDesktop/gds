@@ -1,5 +1,6 @@
 //! Suite window frame, folder navigation and active mailbox workspace.
 mod sidebar;
+mod welcome;
 use super::Mailbox;
 use gds::{
     app::Gds,
@@ -10,6 +11,7 @@ use gds::{
         IconName,
         about::{AboutDialogProps, Application},
         button::{ApplicationMenuButtonProps, ButtonProps, ButtonSize, ButtonVariant},
+        frame::WindowDragAreaProps,
         menu::{AnchoredMenuProps, MenuModel, render_entries},
         notifications::NotificationHostProps,
         sidebar::{SidebarState, use_sidebar_presentation},
@@ -188,20 +190,21 @@ impl Mailbox {
     ) -> AnyView {
         let incoming = self.account.with_value(|a| a.has_incoming());
         let search = (local || incoming).then(|| self.search.bar(self, local));
-        let receive = (incoming && !local).then(|| AnyView::new(view! {
+        let receive = move || {
+            (incoming && !local && (self.is_mail_folder() || self.search.is_open())).then(|| AnyView::new(view! {
             IconButton(icon = IconName::RefreshCw, label = text("mail-receive"),
                 loading = Signal::derive_local(move || self.fetching.get()), on:click = move |_| self.receive())
-        }));
+        }))
+        };
         AnyView::new(view! {
-            row(class = "mail-toolbar") {
+            row(class = "mail-toolbar",class:mail-toolbar-has-search=local || incoming) {
                 box(class:mail-hidden = move || rail_only.get()) {
                     IconButton(icon = IconName::PanelLeft, label = text("mail-sidebar-toggle"),
                         toggled = Signal::derive_local(move || !collapsed.get()),
                         on:click = move |_| choice.set(Some(!collapsed.get_untracked())))
                 }
-                for _back in move || self.single_pane.get().then_some(()), key = |_: &()| () {
+                for _back in move || (self.single_pane.get() && self.showing_reader.get() && self.is_mail_folder()).then_some(()), key = |_: &()| () {
                     IconButton(icon = IconName::ArrowLeft, label = text("mail-back-list"),
-                        disabled = Signal::derive_local(move || !self.showing_reader.get() || self.draft.visible.get() || self.profiles.open.get() || self.archive.active(self) || self.search.is_open() || self.conversations.is_open()),
                         on:click = move |_| self.show_inbox())
                 }
                 {move || (self.profiles.previous_search.with(Option::is_some) && !self.search.is_open() && self.showing_reader.get() && !self.profiles.open.get() && !self.draft.visible.get()).then(|| AnyView::new(view! {
@@ -210,7 +213,15 @@ impl Mailbox {
                     })
                 }))}
                 {search}
-                box(class = "mail-toolbar-space") {}
+                WindowDragArea(class = "mail-toolbar-space") {}
+                {move || (!self.profiles.open.get() && (!self.draft.visible.get() || self.archive.active(self)
+                    || self.search.is_open() || self.conversations.is_open() || self.draft.in_folder())).then(|| view! {
+                    Button(class="mail-toolbar-compose", icon=IconName::Pencil, size=ButtonSize::Sm,
+                        tooltip=text("mail-compose"), a11y:label=text("mail-compose"),
+                        on:click=move |_| self.compose_new()) {
+                        {move || can_split.get().then(||text("mail-compose"))}
+                    }
+                }.into_view())}
                 {receive}
                 {move || (can_split.get() && (local || incoming) && !self.profiles.open.get()
                     && !self.archive.active(self) && !self.search.is_open() && !self.draft.visible.get() && !self.conversations.is_open()).then(|| view! {
@@ -298,9 +309,7 @@ pub(super) fn window(
                     FrameToolbar(left = AnyView::new(view! {
                         row(class = "mail-app-heading") {
                             {application}
-                            {move || presentation.get().actions_visible().then(|| view! {
-                                text(class = "mail-app-name") {{text("mail-title")}}
-                            })}
+                            WindowDragArea {}
                         }
                     }), controls = tools)
                     FrameWorkspace(sidebar = sidebar) {
@@ -312,22 +321,7 @@ pub(super) fn window(
                         {mail.conversations.view(mail)}
                         column(class = "mail-center", class:mail-hidden = move || mail.archive.active(mail) || mail.search.is_open() || mail.profiles.open.get() || mail.conversations.is_open()) {
                             {move || mail.target.get().filter(|_| !mail.draft.visible.get()).map(|url| AnyView::new(super::reader::link_bar(mail, mail.target, url)))}
-                            {move || (welcome && !mail.draft.visible.get()).then(|| view! {
-                                column(class = "mail-welcome") {
-                                    {Application::cargo("gds-mail").artwork_svg().map(|svg| view! {
-                                        vector(class = "mail-welcome-icon", a11y:hidden = true, prop:svg = zgui::vocab::PropValue::from(svg))
-                                    })}
-                                    text(class = "mail-welcome-title") {{text("mail-welcome-title")}}
-                                    text(class = "mail-welcome-hint") {{text("mail-welcome-hint")}}
-                                    row(class = "mail-welcome-actions") {
-                                        Button(icon = IconName::User, on:click = move |_| mail.profiles.show(true)) {{text("mail-welcome-account")}}
-                                        Button(icon = IconName::FolderOpen, variant = gds::ui::button::ButtonVariant::Outline,
-                                            on:click = move |_| mail.open_eml()) {{text("mail-open-eml")}}
-                                        Button(icon = IconName::FolderInput, variant = gds::ui::button::ButtonVariant::Outline,
-                                            on:click = move |_| mail.migration.show(mail)) {{text("mail-migration-title")}}
-                                    }
-                                }
-                            })}
+                            {move || (welcome && !mail.draft.visible.get()).then(|| welcome::page(mail))}
                             ResizablePanelGroup(class = "mail-panes",
                                 attr:data-single = move || standalone_list.get().then(|| String::from("true")),
                                 class:mail-hidden = move || welcome || mail.draft.visible.get()) {

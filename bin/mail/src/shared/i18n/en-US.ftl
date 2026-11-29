@@ -149,8 +149,6 @@ mail-mime-image = An embedded image is invalid or exceeds the display limit.
 
 mail-sidebar-mailboxes = Mailboxes
 mail-account-settings = Accounts
-mail-welcome-title = Get started with GDS Mail
-mail-welcome-hint = Connect an account to send and receive mail, or use mail and contacts already on this device.
 mail-welcome-account = Add an account
 mail-detected-type = Declared { $declared }, detected { $actual }
 mail-preview-previous = Previous page
@@ -260,3 +258,9 @@ mail-inbox-sort = Sort messages
 mail-inbox-sort-filter = Sort or filter messages
 mail-reader-recipient = To { $recipient }
 mail-work-offline = Working offline
+
+mail-start-account = Mail accounts
+mail-start-account-hint = Connect an account to receive and send mail.
+mail-start-file-hint = Open an .eml file from your computer in the reader.
+mail-start-import-hint = Import mail and contacts from another client.
+mail-start-import = Import
