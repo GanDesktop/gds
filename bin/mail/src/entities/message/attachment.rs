@@ -66,6 +66,18 @@ pub(crate) fn has_file(root: &ParsedMail<'_>) -> bool {
     })
 }
 
+/// Encoded MIME bytes occupied by complete attachment parts, including inline resources.
+pub(crate) fn wire_bytes(root: &ParsedMail<'_>) -> usize {
+    let bodies = ["text/html", "text/plain"]
+        .map(|mime| super::body_matching(root, mime, None, &mut |_| true).map(|body| body.part));
+    let mut bytes = 0;
+    visit(root, "1", false, bodies, &mut |part, _, _, _| {
+        bytes += part.raw_bytes.len();
+        false
+    });
+    bytes.min(root.raw_bytes.len())
+}
+
 fn visit<'a>(
     part: &'a ParsedMail<'a>,
     id: &str,

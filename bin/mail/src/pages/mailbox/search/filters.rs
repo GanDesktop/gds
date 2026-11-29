@@ -34,12 +34,8 @@ impl Search {
                 Select(value=scope) {
                     SelectTrigger(label=text("mail-search-scope")) { SelectValue() }
                     SelectContent {
-                        {choices.map(|(range,key,label)| {
-                            let folder=match self.origin.get_untracked() {
-                                Some(Origin::Account {folder:Some(folder),..})=>folder,
-                                _=>mail.active_folder.get_untracked(),
-                            };
-                            let title=if range==Range::Folder { gds::t_untracked!("mail-search-folder",folder=folder) } else { text(label) };
+                        {choices.map(|(_,key,label)| {
+                            let title=text(label);
                             view!{SelectItem(value=key,text=title.clone()) {{title}}}.into_view()
                         }).into_iter().collect::<Vec<_>>()}
                     }

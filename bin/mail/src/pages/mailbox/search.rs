@@ -28,7 +28,7 @@ use zgui::{
 use zgui_ui_primitives::Binding;
 
 use super::Mailbox;
-use crate::features::search::{self, Criteria, Hit, Progress};
+use crate::features::search::{self, Coverage, Criteria, Hit, Progress};
 
 const PAGE_SIZE: usize = 20;
 
@@ -64,6 +64,8 @@ pub(super) struct Search {
     criteria: RwSignal<Criteria, LocalStorage>,
     names: RwSignal<HashMap<String, String>, LocalStorage>,
     unread: RwSignal<u64>,
+    scoped_account: RwSignal<Option<String>>,
+    coverage: RwSignal<Coverage>,
     found: RwSignal<Rc<Vec<Hit>>, LocalStorage>,
     offset: RwSignal<usize>,
     more: RwSignal<bool>,
@@ -86,6 +88,8 @@ impl Search {
             criteria: RwSignal::new_local(Criteria::default()),
             names: RwSignal::new_local(HashMap::new()),
             unread: RwSignal::new(0),
+            scoped_account: RwSignal::new(None),
+            coverage: RwSignal::new(Coverage::default()),
             found: RwSignal::new_local(Rc::default()),
             offset: RwSignal::new(0),
             more: RwSignal::new(false),
@@ -266,7 +270,7 @@ impl Search {
                 if ev.modifiers.is_empty() {
                     if ev.key == Key::Named(NamedKey::Enter) && !local {
                         ev.prevent_default(); self.submit(mail);
-                    } else if ev.key == Key::Named(NamedKey::Escape) && self.is_open() {
+                    } else if ev.key == Key::Named(NamedKey::Escape) && self.is_open_untracked() {
                         ev.prevent_default(); self.close();
                     }
                 }
@@ -285,6 +289,9 @@ impl Search {
         self.busy.set(false);
     }
 
+    pub(super) fn is_open_untracked(self) -> bool {
+        self.open.get_untracked()
+    }
     pub(super) fn is_open(self) -> bool {
         self.open.get()
     }
@@ -296,6 +303,8 @@ impl Search {
 
     fn reset(self) {
         self.invalidate();
+        self.coverage.set(Coverage::default());
+        self.scoped_account.set(None);
         self.found.set(Rc::default());
         self.offset.set(0);
         self.more.set(false);
@@ -353,20 +362,17 @@ impl Search {
         mail.run_blocking(
             "Search saved mail",
             move || {
-                let available = search::sources()?;
-                let names = search::labels(&available);
-                let scope = search::scope(&definition, &available, unified)?;
-                let total = if unified {
-                    search::unread_total(scope.accounts.as_deref().unwrap_or_default())?
-                } else {
-                    0
-                };
-                let hits =
-                    search::find(&query, &scope, PAGE_SIZE + 1, offset, rebuild, |progress| {
+                search::page(
+                    &definition,
+                    unified,
+                    PAGE_SIZE + 1,
+                    offset,
+                    rebuild,
+                    |progress| {
                         tx.send_replace(Some(progress));
                         current.load(Ordering::Relaxed) == generation
-                    })?;
-                Ok((hits, names, total))
+                    },
+                )
             },
             move |result| {
                 if self.request.with_value(|r| r.load(Ordering::Relaxed)) != generation {
@@ -377,7 +383,16 @@ impl Search {
                     Err(error) => self
                         .notice
                         .set(format!("{} · {error:#}", text("mail-search-error"))),
-                    Ok((mut hits, names, total)) => {
+                    Ok(page) => {
+                        let search::Results {
+                            mut hits,
+                            names,
+                            unread: total,
+                            coverage,
+                            scoped_account,
+                        } = page;
+                        self.scoped_account.set(scoped_account);
+                        self.coverage.set(coverage);
                         self.names.set(names);
                         self.unread.set(total);
                         self.offset.set(offset);
@@ -438,8 +453,34 @@ impl Search {
                             disabled = Signal::derive_local(move || self.query.with(|q| q.trim().is_empty()) || self.busy.get()),
                             on:click = move |_| self.run(mail, 0, true))
                     }
+                    {move || (self.range.get()!=Range::All).then(|| {
+                        let origin=self.origin.get();
+                        let account=self.scoped_account.get().unwrap_or_else(|| {
+                            if let Some(Origin::Account{profile,..})=&origin
+                                && !mail.account.with_value(|a|a.profile_key().is_ok_and(|id| &id==profile)) {
+                                return "…".into();
+                            }
+                            mail.account.with_value(|a|a.identity()).unwrap_or_default()
+                        });
+                        let label=if account.is_empty() {text("mail-search-source-unavailable")} else {
+                            match origin {
+                                Some(Origin::Account{folder:Some(folder),..}) => format!("{account} · {folder}"),
+                                _ if self.range.get()==Range::Folder => format!("{account} · {}",mail.active_folder.get()),
+                                _ => account,
+                            }
+                        };
+                        view!{text(class="mail-search-status") {{label}}}
+                    })}
                     {move || self.advanced.get().then(|| self.filter_panel(mail))}
                     text(class = "mail-search-status", a11y:role = zgui::vocab::Role::Status) {{move || self.notice.get()}}
+                    {move || {
+                        let coverage=self.coverage.get();
+                        let mut details=Vec::new();
+                        if coverage.headers_only>0 {details.push(gds::t!("mail-search-missing-bodies",count=coverage.headers_only));}
+                        if coverage.missing_headers>0 {details.push(gds::t!("mail-search-missing-headers",count=coverage.missing_headers));}
+                        if coverage.unvisited_folders>0 {details.push(gds::t!("mail-search-unvisited",count=coverage.unvisited_folders));}
+                        (!details.is_empty()).then(||view!{text(class="mail-search-status") {{details.join(" · ")}}})
+                    }}
                     scroll(class = "mail-search-scroll") {
                         column(class = "mail-search-results") {
                             {move || self.found.with(|hits| hits.iter().map(|hit| {

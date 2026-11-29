@@ -1,7 +1,5 @@
 mail-title = GDS 邮件
 mail-inbox = 邮件列表
-mail-narrow = 窄栏
-mail-wide = 宽栏
 mail-dark = 深色
 mail-light = 浅色
 mail-text = 文本
@@ -78,8 +76,7 @@ mail-sync-cached = 离线缓存 · 上次同步时有 { $count } 封邮件
 mail-search-title = 搜索离线邮件
 mail-search-phrase = 输入发件人、主题或正文
 mail-search-action = 搜索
-mail-search-all-folders = 范围：此账户的全部文件夹
-mail-search-folder = 范围：{ $folder }
+mail-search-all-folders = 单一账户的全部文件夹
 mail-search-rebuild = 从缓存重建搜索索引
 mail-search-progress = 正在索引邮件 · { $done } / { $total }
 mail-search-working = 正在搜索已下载的邮件…
@@ -159,7 +156,7 @@ mail-unified = 统一收件箱
 mail-unified-unread = 已缓存收件箱中有 { $count } 封未读
 mail-results-back = 返回结果列表
 mail-search-scope = 搜索范围
-mail-search-current-folder = 当前文件夹
+mail-search-current-folder = 单个文件夹
 mail-search-all-accounts = 全部已启用账户
 mail-search-filters = 筛选条件
 mail-search-unread = 未读
@@ -196,3 +193,16 @@ mail-thread-notification = { $count } 个关注的会话收到新回复
 
 mail-unified-updated = 已刷新此范围内的邮件。
 mail-thread-show-more = 显示更多邮件
+
+mail-zoom-in = 放大正文
+mail-zoom-out = 缩小正文
+mail-zoom-reset = 恢复 100%
+
+mail-search-missing-bodies = { $count } 封仅能搜索邮件头
+mail-search-missing-headers = 上次同步时另有 { $count } 封尚未缓存邮件头
+mail-search-unvisited = { $count } 个文件夹尚未同步
+
+mail-link-different-host = 链接文字显示 { $shown }，实际将打开 { $host }。
+mail-link-user-info = 地址包含登录信息，实际主机是 { $host }。
+mail-link-idn = 这是国际化域名，实际主机的 ASCII 写法为 { $host }。
+mail-search-source-unavailable = 此搜索所属的账户已停用或移除。

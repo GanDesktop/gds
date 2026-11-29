@@ -1,7 +1,5 @@
 mail-title = GDS Mail
 mail-inbox = Messages
-mail-narrow = Narrow
-mail-wide = Wide
 mail-dark = Dark
 mail-light = Light
 mail-text = Text
@@ -78,8 +76,7 @@ mail-sync-cached = Saved folder · Server total at last sync: { $count }
 mail-search-title = Search offline mail
 mail-search-phrase = Search sender, subject or body
 mail-search-action = Search
-mail-search-all-folders = Scope · All folders in this account
-mail-search-folder = Scope · { $folder }
+mail-search-all-folders = All folders in one account
 mail-search-rebuild = Rebuild search index from cached mail
 mail-search-progress = Indexing mail · { $done } / { $total }
 mail-search-working = Searching downloaded mail…
@@ -163,7 +160,7 @@ mail-unified = Unified inbox
 mail-unified-unread = { $count } unread in cached inboxes
 mail-results-back = Back to results
 mail-search-scope = Search scope
-mail-search-current-folder = Current folder
+mail-search-current-folder = One folder
 mail-search-all-accounts = All enabled accounts
 mail-search-filters = Filters
 mail-search-unread = Unread
@@ -204,3 +201,16 @@ mail-thread-notification =
 mail-thread-show-more = Show more messages
 
 mail-unified-updated = Mail in this scope is up to date.
+
+mail-zoom-in = Zoom in
+mail-zoom-out = Zoom out
+mail-zoom-reset = Reset zoom to 100%
+
+mail-search-missing-bodies = Only headers are searchable for { $count } messages
+mail-search-missing-headers = { $count } message headers were still missing at the last sync
+mail-search-unvisited = { $count } folders have not been synced
+
+mail-link-different-host = The link text shows { $shown }. It opens { $host }.
+mail-link-user-info = This address contains login information. Its destination host is { $host }.
+mail-link-idn = This internationalized domain is written as { $host } in ASCII.
+mail-search-source-unavailable = The account for this search is disabled or has been removed.

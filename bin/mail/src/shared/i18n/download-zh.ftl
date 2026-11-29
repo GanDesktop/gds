@@ -1,0 +1,17 @@
+mail-download-title = 离线下载
+mail-download-account = 账户默认设置
+mail-download-inherited = 当前文件夹使用账户默认设置。
+mail-download-prefetch = 自动下载原始邮件
+mail-download-pin = 固定此文件夹以供离线阅读
+mail-download-days = 下载最近多少天
+mail-download-days-hint = 留空下载最新一页，填 0 下载全部日期
+mail-download-body-budget = 正文缓存预算
+mail-download-files = 附件缓存预算
+mail-download-size-hint = 例如 100 MiB，留空表示不限
+mail-download-description = 固定文件夹会下载所有日期的邮件并保留缓存。原始邮件与其附件一同保存或清理。单封邮件自动下载上限为 8 MiB。
+mail-download-usage = 已保存 { $count } 封 · 正文 { $body } · 附件 { $files }
+mail-download-invalid = 天数须为整数，大小须为非负整数，可用 B、KiB、MiB 或 GiB。
+mail-download-result = 已下载 { $fetched } 封 · 超出单封上限 { $large } 封 · 已清理 { $cleared } 封 · 待服务器核实 { $retained } 封
+mail-download-reset = 恢复默认
+mail-download-saved = 设置已保存，下次联网刷新将继续下载。
+mail-download-unavailable = 固定文件夹等待重新同步 · { $folders }

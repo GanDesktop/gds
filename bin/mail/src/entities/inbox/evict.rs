@@ -3,7 +3,7 @@ use super::{Store, normalized_folder};
 use anyhow::{Context, Result};
 use rusqlite::{TransactionBehavior, params};
 
-fn retained_headers(raw: &[u8], previous: &[u8]) -> Result<Vec<u8>> {
+pub(super) fn retained_headers(raw: &[u8], previous: &[u8]) -> Result<Vec<u8>> {
     let source = match mailparse::parse_headers(raw) {
         Ok((headers, _)) => headers,
         Err(_) if !previous.is_empty() => return Ok(previous.to_vec()),
@@ -58,6 +58,10 @@ impl Store {
             .db
             .transaction_with_behavior(TransactionBehavior::Immediate)?;
         super::conversation::purge(&tx, account)?;
+        tx.execute(
+            "DELETE FROM imap_download_policy WHERE account=?1",
+            [account],
+        )?;
         tx.execute("DELETE FROM imap_actions WHERE account=?1", [account])?;
         tx.execute("DELETE FROM imap_folders WHERE account=?1", [account])?;
         tx.execute("DELETE FROM imap_mailboxes WHERE account=?1", [account])?;
@@ -67,6 +71,10 @@ impl Store {
 
     pub(crate) fn evict_bodies(&mut self, account: &str, folder: &str) -> Result<usize> {
         let folder = normalized_folder(account, folder)?;
+        anyhow::ensure!(
+            !self.download_settings(account, folder)?.effective.pin,
+            "Unpin this folder before clearing downloaded mail"
+        );
         let tx = self
             .db
             .transaction_with_behavior(TransactionBehavior::Immediate)?;
@@ -101,6 +109,10 @@ impl Store {
                 params![envelope, account, folder, uid],
             )?;
         }
+        tx.execute(
+            "DELETE FROM imap_download_scans WHERE account=? AND folder=?",
+            params![account, folder],
+        )?;
         let removed = tx.execute(
             "DELETE FROM imap_messages WHERE account=? AND folder=?",
             params![account, folder],

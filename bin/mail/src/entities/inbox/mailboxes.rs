@@ -51,6 +51,15 @@ pub(crate) struct Update {
     bodies: Vec<Body>,
 }
 
+impl Update {
+    pub(crate) fn preserve_history_cursor(&mut self) {
+        self.older = true;
+    }
+    pub(crate) fn body_count(&self) -> usize {
+        self.bodies.len()
+    }
+}
+
 pub(crate) struct CachedItem {
     pub uid: u32,
     pub raw: Vec<u8>,

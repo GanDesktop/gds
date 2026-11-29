@@ -15,7 +15,6 @@
     align-items: stretch;
 }
 .mail-document.mail-original-page { height: 100%; min-height: 300px; }
-.mail-document.mail-narrow { max-width: 398px; }
 .mail-document-header {
     flex: none;
     width: 100%;

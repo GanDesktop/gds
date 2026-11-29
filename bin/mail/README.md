@@ -71,14 +71,14 @@ gds-mail actions apply trash --folder INBOX --epoch 42 --uid 11 --to Trash
 - **撰写**。点击「写信」建立新草稿，在「草稿」中切换或恢复已保存的邮件。每份草稿分别保存收件人、抄送、密送、主题、正文和附件快照。填写多个地址用英文逗号。回复优先使用 Reply-To，「回复全部」去重己方和重复地址，「转发」会引用原信内容。
 - **离线搜索**。在顶部搜索框输入发件人、主题或正文关键词，按回车搜索已下载邮件，支持中文短词。Ctrl+K 可直接聚焦搜索框。默认搜索当前账户的全部文件夹，点范围按钮可切到当前文件夹。结果标明文件夹和命中片段，点击跳转到原信。仅下载邮件头的结果会单独标识。
 - **邮件头与附件**。阅读区可列出附件，另存文件或用系统应用打开。通过更多菜单查看完整邮件头、原始 MIME，或按原始字节另存 EML。通过应用菜单可直接打开本地 EML。
-- **发送**。桌面正文会生成纯文本和 HTML 两种 MIME 表达；命令行也接受单独提供的 HTML。SMTP 信封包含密送地址，邮件头只包含公开的收件人和抄送。服务器确认整封提交后清除该版本草稿，后续编辑保留。提交状态不明或部分收件人遭拒时，界面给出反馈，草稿可重新编辑。
-- **阅读**。原文使用应用生命周期内的 Servo，支持内嵌图片、文本选择与复制。辅助程序异常退出时自动切到简版，在邮件的「更多邮件操作」→「阅读模式」中选「原文」可重新启动阅读器。这里也可切换简版和文本。HTTP(S) 链接交给默认浏览器，mailto 链接打开撰写区。远程图片按封授权。[渲染样本与竞品实测](../../examples/mail-reader/parity/README.md)
+- **发送**。桌面和命令行都默认从正文生成纯文本和 HTML 两种 MIME 表达。两种表达保留空行、缩进和逐层引用，HTML 中的 HTTP(S) 地址可点击。附件与双版本正文一同发送，命令行也接受单独提供的 HTML。SMTP 信封包含密送地址，邮件头只包含公开的收件人和抄送。服务器确认整封提交后清除该版本草稿，后续编辑保留。提交状态不明或部分收件人遭拒时，界面给出反馈，草稿可重新编辑。
+- **阅读**。原文使用应用生命周期内的 Servo，支持内嵌图片、文本选择与复制。辅助程序异常退出时自动切到简版，在邮件的「更多邮件操作」→「阅读模式」中选「原文」可重新启动阅读器。简版跟随桌面主题。文本视图标明发件人提供的纯文本备选或从 HTML 提取的正文。实际窗口宽度决定布局，原文聚焦时可按 Ctrl++、Ctrl+- 或 Ctrl+0 放大、缩小及恢复，也可使用阅读模式菜单。从简版或文本切回同封原文时保留滚动位置和选区。HTTP(S) 链接交给默认浏览器。若链接文字中的域名与目标主机不同，或目标含登录信息、国际化域名，会先显示真实地址供核对。mailto 链接打开撰写区。默认阻止远程图片，允许后仅在当前一封显示。CID 图片可离线阅读。[正式阅读窗复测](../../docs/apps/mail/reader-verification.md) · [渲染样本与竞品实测](../../examples/mail-reader/parity/README.md)
 
 ### 统一收件箱和已保存搜索
 
 侧栏的「统一收件箱」按日期合并所有已启用账户的已缓存收件箱。每行显示账户、真实文件夹和发件人。点击后可在所属账户回复、移动或归档，顶部的「返回结果列表」会恢复原来的范围和页码。点击右上角的收信按钮会刷新当前范围。
 
-在顶部输入关键词并按回车，或留空后按回车设置字段筛选。范围可以选当前文件夹、当前账户或全部已启用账户。发件人、收件人、主题、日期、未读和附件条件可以叠加。开始时间包含端点，截止时间排除端点；日期用 UTC 零点，带时间可指定时区。附件筛选只计普通 MIME 附件，只有头部且尚未确定附件状态的邮件会留待正文下载后再判定。书签按钮把条件和账户范围保存到侧栏。重新打开会按当前缓存重新计算结果，修改后可再次保存，也可以用旁边的移除按钮删除该查询。
+在顶部输入关键词并按回车，或留空后按回车设置字段筛选。范围可以选当前文件夹、当前账户或全部已启用账户。发件人、收件人、主题、日期、未读和附件条件可以叠加。开始时间包含端点，截止时间排除端点；日期用 UTC 零点，带时间可指定时区。附件筛选只计普通 MIME 附件，只有头部且尚未确定附件状态的邮件会留待正文下载后再判定。书签按钮把条件和账户范围保存到侧栏。结果页会显示当前范围内只有邮件头的数量及上次同步时的缓存缺口。重新打开会按当前缓存重新计算结果，修改后可再次保存，也可以用旁边的移除按钮删除该查询。
 
 数据默认保存在 `$XDG_DATA_HOME/gds-mail/`，典型路径是 `~/.local/share/gds-mail/`。收件缓存位于 `inbox.sqlite3`，草稿在独立的 `drafts/` 下。账户密码不参与缓存或草稿的标识。
 
@@ -132,9 +132,24 @@ bin/mail/run.sh outbox check <发件项UUID>
 
 后续功能与验收条件见[开发任务清单](../../docs/apps/mail/tasks.md)。
 
+## 离线下载与缓存预算
+
+打开应用菜单「离线下载」可设置当前文件夹或账户默认值。自动下载可只保留邮件头，也可按服务器收信日期预取最近若干天、最新一页或全部邮件。固定文件夹会跨过时间窗及预算，在刷新账户中的其他文件夹时一并更新。单封原始邮件有 8 MiB 下载上限。每个文件夹按服务器 UIDVALIDITY 保存已扫描范围。中断后再次同步会复用已写入的原始邮件，完成余下的下载。
+
+正文与附件分开计量，完整 MIME 是清理单位。固定邮件优先保留；其余邮件先满足文件夹预算，再满足账户总预算。自动清理先核对远端文件夹代号和 UID，确认仍可重新下载后才删除本机原始邮件。邮件头、草稿与发件箱附件继续保留。查看设置可见当前用量，保存时可见超限与待核实的数量。
+
+```sh
+bin/mail/run.sh download set --days 30 --body-bytes 104857600 --attachment-bytes 268435456
+bin/mail/run.sh download set --folder Archive --pin
+bin/mail/run.sh download sync --folder Archive
+bin/mail/run.sh download show --folder Archive
+bin/mail/run.sh download clean
+bin/mail/run.sh download inherit --folder Archive
+```
+
 ## 开发入口
 
-Cargo 目标为 `gds-mail`，构建特性为 `mail`，Wayland 应用标识为 `io.github.GanDesktop.Mail`。Servo 辅助程序有独立的 Cargo 工作区和锁文件；入口脚本会配置其路径。旧的 `mail-reader` example 共享同一套实现，在没有账户时装入示例 EML。
+Cargo 目标为 `gds-mail`，构建特性为 `mail`，Wayland 应用标识为 `io.github.GanDesktop.Mail`。Servo 辅助程序使用独立的 Cargo 工作区和锁文件。入口脚本从同一检出构建两端并配置路径。手动指定 `GDS_MAIL_SERVO_VIEW` 时，使用同一检出构建的辅助程序可启用完整缩放功能。旧的 `mail-reader` example 共享同一套实现，在没有账户时装入示例 EML。
 
 | FSD 层 | 职责 |
 | --- | --- |
@@ -155,7 +170,10 @@ examples/mail-reader/transport/local-demo.sh --check -- bin/mail/run.sh
 # 与上面的回环验证一样，需要 Java 运行本机临时 GreenMail。
 python3 bin/mail/tests/imap_folders.py target/debug/gds-mail
 python3 bin/mail/tests/imap_actions.py target/debug/gds-mail
+# 验证跨页固定、时间窗、断线保留、预算和中断后的增量续传。
+python3 bin/mail/tests/download_policy.py target/debug/gds-mail
 python3 bin/mail/tests/outbox.py target/debug/gds-mail
+python3 bin/mail/tests/plain_composition.py target/debug/gds-mail
 # 同时需要 dbus-run-session、gdbus 和 gnome-keyring-daemon。使用独立临时会话和密钥环。
 python3 bin/mail/tests/accounts.py target/debug/gds-mail
 ```

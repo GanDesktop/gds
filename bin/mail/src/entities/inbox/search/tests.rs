@@ -255,3 +255,43 @@ fn upgrading_a_populated_search_index_backfills_properties_without_redownloading
     assert_eq!(rows.len(), 1);
     assert_eq!(rows[0].has_attachment, Some(false));
 }
+
+#[test]
+fn cache_coverage_counts_only_the_selected_accounts_and_folders() -> anyhow::Result<()> {
+    let data = tempfile::tempdir()?;
+    let mut store = Store::open(&data.path().join("mail.sqlite3"))?;
+    store.apply_page(
+        "work",
+        "INBOX",
+        1,
+        4,
+        &[mail(3, "Budget", "draft"), mail(4, "Done", "receipt")],
+    )?;
+    store.apply_page("other", "INBOX", 1, 32, &[mail(1, "Other", "result")])?;
+    store.db.execute(
+        "DELETE FROM imap_messages WHERE account='work' AND uid=3",
+        [],
+    )?;
+    store.db.execute(
+        "INSERT INTO imap_mailboxes(account,folder,selectable,flags) VALUES ('work','Sent',1,'[]')",
+        [],
+    )?;
+    let mut scope = Scope {
+        accounts: Some(vec!["work".into()]),
+        ..Default::default()
+    };
+    let summary = store.search_coverage(&scope)?;
+    assert_eq!(
+        (
+            summary.headers_only,
+            summary.missing_headers,
+            summary.unvisited_folders
+        ),
+        (1, 2, 1)
+    );
+    scope.folder = Some("INBOX".into());
+    assert_eq!(store.search_coverage(&scope)?.unvisited_folders, 0);
+    scope.accounts = Some(vec![]);
+    assert_eq!(store.search_coverage(&scope)?, super::Coverage::default());
+    Ok(())
+}

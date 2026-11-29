@@ -289,12 +289,27 @@ def header_page(client, request):
             else:
                 checkpoint, catch_up = high, newest
         older = end > WINDOW
-    prefetch = before is None and after is None
+    policy_scan = request.get("download", False)
+    prefetch = policy_scan or (request.get("prefetch", True) and before is None and after is None)
+    through = request.get("through",0) if same_epoch else 0
+    eligible = {uid for uid in uids if uid > through}
+    if policy_scan and request.get("days") and eligible:
+        import datetime
+        today = datetime.datetime.now(datetime.timezone.utc).date()
+        cutoff = today - datetime.timedelta(days=request["days"] - 1)
+        # IMAP SINCE evaluates the server's INTERNALDATE, independent of sender headers.
+        english_month = "Jan Feb Mar Apr May Jun Jul Aug Sep Oct Nov Dec".split()[cutoff.month - 1]
+        date = f"{cutoff.day:02d}-{english_month}-{cutoff.year:04d}"
+        eligible = set(uid_list(client, "UID", ",".join(map(str,eligible)), "SINCE", date))
+    blocked = []
+    deferred = False
     headers = []
     bodies = []
     remaining = MAX_BATCH
     have_body = set(request.get("bodies", [])) if same_epoch else set()
     for uid in uids:
+        if policy_scan and uid not in eligible:
+            continue
         if uid in skip_headers or (uid in flags and (not prefetch or uid in have_body)):
             continue
         query = "(UID FLAGS RFC822.SIZE BODY.PEEK[HEADER.FIELDS (DATE FROM TO CC SUBJECT REPLY-TO MESSAGE-ID REFERENCES IN-REPLY-TO)])"
@@ -314,7 +329,12 @@ def header_page(client, request):
             size = int(size[1])
             headers.append(dict(uid=uid, header=base64.b64encode(literal).decode("ascii"), size=size,
                                 flags=fl[1].decode("ascii").split()))
-            if prefetch and uid not in have_body and 0 < size <= min(remaining, MAX_MESSAGE):
+            if policy_scan and uid in eligible and uid not in have_body:
+                if size > MAX_MESSAGE or size <= 0:
+                    blocked.append(uid)
+                elif size > remaining:
+                    deferred = True
+            if prefetch and uid in eligible and uid not in have_body and 0 < size <= min(remaining, MAX_MESSAGE):
                 raw = fetch_literal(checked(client.uid("FETCH", str(uid), "(UID BODY.PEEK[])")), uid)
                 if raw and len(raw) <= min(remaining, MAX_MESSAGE):
                     bodies.append(dict(uid=uid, raw=base64.b64encode(raw).decode("ascii")))
@@ -326,7 +346,7 @@ def header_page(client, request):
             if uid in uid_list(client, "UID", str(uid)):
                 raise MailError("Missing headers for an existing IMAP message. Refresh the folder.")
     return dict(epoch=epoch, count=count, older=older, page_uids=uids, flags=flags,
-                checkpoint=checkpoint, catch_up=catch_up,
+                checkpoint=checkpoint, catch_up=catch_up, blocked=blocked, deferred=deferred,
                 deleted=sorted(set(known) - set(flags)), headers=headers, bodies=bodies)
 
 
@@ -558,7 +578,7 @@ def run():
         for uid, message in messages:
             stdout.write(struct.pack(">II", uid, len(message)))
             stdout.write(message)
-    elif operation in ("folders", "sync", "body", "subscription"):
+    elif operation in ("folders", "sync", "body", "subscription", "download-verify"):
         encoded = sys.stdin.buffer.read(MAX_MESSAGE + 1)
         if len(encoded) > MAX_MESSAGE:
             raise MailError("The mailbox request is too large.")
@@ -567,12 +587,18 @@ def run():
             if operation == "body":
                 sys.stdout.buffer.write(fetch_one(client, request))
             else:
-                if operation == "folders":
+                if operation == "download-verify":
+                    epoch, count = select_mailbox(client, request["folder"])
+                    uids = request["uids"]
+                    value = uid_list(client, "UID", ",".join(map(str, uids))) if epoch == request["epoch"] and count and uids else []
+                elif operation == "folders":
                     value = folder_catalog(client)
                 elif operation == "subscription":
                     value = set_subscription(client, request)
                 else:
                     value = header_page(client, request)
+                    if request.get("download"):
+                        value = dict(older=value["older"], blocked=value.pop("blocked"), deferred=value.pop("deferred"), update=value)
                 json.dump(value, sys.stdout, separators=(",", ":"))
     elif operation == "test-imap":
         with mailbox_connection() as client:

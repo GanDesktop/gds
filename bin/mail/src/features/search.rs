@@ -4,7 +4,7 @@ use std::collections::HashMap;
 use super::transport::Account;
 use crate::entities::saved_search::{Definition, Origin};
 
-pub(crate) use crate::entities::inbox::search::{Criteria, Hit, Progress, Scope};
+pub(crate) use crate::entities::inbox::search::{Coverage, Criteria, Hit, Progress, Scope};
 use crate::{entities::inbox::Store, shared::data::database_path};
 
 pub(crate) fn find(
@@ -15,11 +15,7 @@ pub(crate) fn find(
     rebuild: bool,
     progress: impl FnMut(Progress) -> bool,
 ) -> Result<Vec<Hit>> {
-    let mut store = Store::open(&database_path()?)?;
-    if !store.index_search(scope, rebuild, progress)? {
-        return Ok(Vec::new());
-    }
-    store.search(scope, query, limit, offset)
+    Store::open(&database_path()?)?.find(query, scope, limit, offset, rebuild, progress)
 }
 
 /// Maps current incoming endpoints to their profile without accessing the keyring.
@@ -39,7 +35,7 @@ pub(crate) fn sources() -> Result<HashMap<String, Account>> {
         .collect()
 }
 
-pub(crate) fn labels(accounts: &HashMap<String, Account>) -> HashMap<String, String> {
+fn labels(accounts: &HashMap<String, Account>) -> HashMap<String, String> {
     let mut counts = HashMap::<String, usize>::new();
     for name in accounts.values().filter_map(Account::identity) {
         *counts.entry(name).or_default() += 1;
@@ -61,8 +57,50 @@ pub(crate) fn labels(accounts: &HashMap<String, Account>) -> HashMap<String, Str
         .collect()
 }
 
-pub(crate) fn unread_total(accounts: &[String]) -> Result<u64> {
-    Store::open(&database_path()?)?.inbox_unread(accounts)
+pub(crate) struct Results {
+    pub hits: Vec<Hit>,
+    pub names: HashMap<String, String>,
+    pub scoped_account: Option<String>,
+    pub unread: u64,
+    pub coverage: Coverage,
+}
+
+pub(crate) fn page(
+    definition: &Definition,
+    unified: bool,
+    limit: usize,
+    offset: usize,
+    rebuild: bool,
+    progress: impl FnMut(Progress) -> bool,
+) -> Result<Results> {
+    let available = sources()?;
+    let names = labels(&available);
+    let scope = scope(definition, &available, unified)?;
+    let accounts = scope.accounts.as_deref().unwrap_or_default();
+    let scoped_account = match definition.origin {
+        Origin::All { .. } => None,
+        Origin::Account { .. } => Some(
+            accounts
+                .first()
+                .and_then(|key| names.get(key))
+                .cloned()
+                .unwrap_or_default(),
+        ),
+    };
+    let mut store = Store::open(&database_path()?)?;
+    let hits = store.find(&definition.phrase, &scope, limit, offset, rebuild, progress)?;
+    let unread = if unified {
+        store.inbox_unread(accounts)?
+    } else {
+        0
+    };
+    Ok(Results {
+        hits,
+        names,
+        scoped_account,
+        unread,
+        coverage: store.search_coverage(&scope)?,
+    })
 }
 
 pub(crate) fn library() -> Result<crate::entities::saved_search::Library> {
@@ -71,11 +109,7 @@ pub(crate) fn library() -> Result<crate::entities::saved_search::Library> {
     )
 }
 
-pub(crate) fn scope(
-    query: &Definition,
-    available: &HashMap<String, Account>,
-    list: bool,
-) -> Result<Scope> {
+fn scope(query: &Definition, available: &HashMap<String, Account>, list: bool) -> Result<Scope> {
     let (accounts, folder) = match &query.origin {
         Origin::All { folder } => (available.keys().cloned().collect(), folder.clone()),
         Origin::Account { profile, folder } => {

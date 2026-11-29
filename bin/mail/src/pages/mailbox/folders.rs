@@ -85,7 +85,7 @@ impl Mailbox {
             return;
         }
         self.offline.set(false);
-        if self.search.is_open() {
+        if self.search.is_open_untracked() {
             self.search.refresh_scope(self);
             return;
         }
@@ -196,8 +196,12 @@ impl Mailbox {
         self.run_blocking(
             "Download original message",
             move || {
-                transport::body(&account, &folder, epoch, uid, true)?;
-                transport::page(&account, &folder, before, true)
+                let raw = transport::body(&account, &folder, epoch, uid, true)?;
+                let mut page = transport::page(&account, &folder, before, true)?;
+                if let Some(current) = &mut page {
+                    current.display_original(epoch, uid, &raw)?;
+                }
+                Ok(page)
             },
             move |result| {
                 if matches!(&result, Ok(Some(_))) {
@@ -225,13 +229,9 @@ impl Mailbox {
     }
 
     pub(super) fn locate_message(self, key: String, folder: String, epoch: u32, uid: u32) {
-        if self
+        let same_account = self
             .account
-            .with_value(|account| account.incoming_key().is_ok_and(|k| k == key))
-        {
-            self.open_cached_hit(folder, epoch, uid);
-            return;
-        }
+            .with_value(|account| account.incoming_key().is_ok_and(|source| source == key));
         let request = self.request_id();
         let intent = self.selection_intent.get_untracked();
         let composing = self.draft.visible.get_untracked();
@@ -253,8 +253,14 @@ impl Mailbox {
                     return;
                 }
                 match result {
+                    Ok(_) if same_account => self.open_cached_hit(folder, epoch, uid),
                     Ok(account) => self.profiles.navigate(account, folder, epoch, uid),
-                    Err(e) => self.status.set(e.to_string()),
+                    Err(error) => {
+                        if let Some(state) = self.profiles.previous_search.get_untracked() {
+                            self.search.restore(self, state);
+                        }
+                        self.status.set(error.to_string());
+                    }
                 }
             },
         );

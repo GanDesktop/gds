@@ -1,0 +1,34 @@
+//! Register the application's language resources together with the suite's common controls.
+use gds::i18n::{Catalog, Error, Language};
+
+pub(crate) fn catalog(language: Language) -> Result<Catalog, Error> {
+    let resources = match language {
+        Language::English => [
+            include_str!("i18n/en-US.ftl"),
+            include_str!("i18n/compose-en.ftl"),
+            include_str!("i18n/accounts-en.ftl"),
+            include_str!("i18n/organize-en.ftl"),
+            include_str!("i18n/download-en.ftl"),
+        ],
+        Language::Chinese => [
+            include_str!("i18n/zh-CN.ftl"),
+            include_str!("i18n/compose-zh.ftl"),
+            include_str!("i18n/accounts-zh.ftl"),
+            include_str!("i18n/organize-zh.ftl"),
+            include_str!("i18n/download-zh.ftl"),
+        ],
+    };
+    Catalog::new(language, &resources)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    #[test]
+    fn both_locales_register_on_startup() -> Result<(), Error> {
+        for locale in [Language::English, Language::Chinese] {
+            catalog(locale)?;
+        }
+        Ok(())
+    }
+}

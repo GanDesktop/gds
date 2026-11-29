@@ -91,6 +91,8 @@ impl Store {
                 AND target_epoch IS NULL AND state IN ('pending','failed')",
                 args,
             )?;
+            tx.execute("UPDATE OR REPLACE imap_download_policy SET folder=?3 WHERE account=?1 AND folder=?2",
+                params![account,name.old,name.new])?;
             if !known {
                 continue;
             }
@@ -108,6 +110,8 @@ impl Store {
                 FROM imap_messages WHERE account=?1 AND folder=?2 AND uid_validity=?4",
                 args,
             )?;
+            tx.execute("INSERT OR REPLACE INTO imap_download_cost SELECT account,?3,uid_validity,uid,body,attachment,evicted
+                FROM imap_download_cost WHERE account=?1 AND folder=?2 AND uid_validity=?4",args)?;
             tx.execute(
                 "UPDATE imap_actions SET folder=?3 WHERE account=?1 AND folder=?2 AND epoch=?4",
                 args,

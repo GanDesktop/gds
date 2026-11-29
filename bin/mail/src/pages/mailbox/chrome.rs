@@ -87,6 +87,17 @@ impl Mailbox {
                 }),
             );
             model.item(
+                text("mail-download-title"),
+                None,
+                None,
+                !self.account.with_value(|a| a.has_incoming()),
+                false,
+                UnsyncCallback::new(move |_| {
+                    open.set(false);
+                    self.downloads.show(self);
+                }),
+            );
+            model.item(
                 text("mail-evict-title"),
                 None,
                 None,
@@ -388,6 +399,7 @@ pub(super) fn window(mail: Mailbox, local: bool, width: Signal<f32, LocalStorage
             {mail.search.library.dialog(mail)}
             {mail.files.confirmation()}
             {folder_dialogs}
+            {mail.downloads.dialog(mail)}
             {mail.organize.dialogs(mail)}
         }
     })

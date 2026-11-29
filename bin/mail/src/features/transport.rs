@@ -20,6 +20,7 @@ pub(crate) use outbox::{
 };
 
 mod cache;
+pub(crate) mod download;
 pub(crate) use cache::{
     Page, body, clear_bodies, containing_page, folders, page, purge_received, refresh_folder,
     set_subscription,

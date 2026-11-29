@@ -159,13 +159,22 @@ fn tab_links(page: u64, view: &WebView, step: i8) {
     });
 }
 
+fn set_zoom(view: &WebView, percent: u16) {
+    let factor = f32::from(percent.clamp(50, 300)) / 100.;
+    if (factor - view.page_zoom()).abs() > f32::EPSILON {
+        view.set_page_zoom(factor);
+    }
+}
+
 fn input(page: u64, view: &WebView, input: Input) {
     match input {
         Input::Resize {
             width,
             height,
             scale,
+            zoom,
         } => {
+            set_zoom(view, zoom);
             view.set_hidpi_scale_factor(Scale::new(scale));
             view.resize(PhysicalSize::new(width, height));
         }
@@ -267,6 +276,7 @@ fn main() -> Result<()> {
                             width,
                             height,
                             scale,
+                            zoom,
                         },
                         Some(path),
                     ) => {
@@ -277,6 +287,7 @@ fn main() -> Result<()> {
                             width,
                             height,
                             scale,
+                            zoom,
                         }
                     }
                     (_, Some(_)) => continue,
@@ -331,6 +342,7 @@ fn main() -> Result<()> {
                     width,
                     height,
                     scale,
+                    zoom,
                 } => {
                     let document =
                         Url::from_file_path(path).map_err(|()| "document path must be absolute")?;
@@ -352,6 +364,7 @@ fn main() -> Result<()> {
                         .hidpi_scale_factor(Scale::new(scale))
                         .delegate(delegate.clone())
                         .build();
+                    set_zoom(&view, zoom);
                     view.show();
                     view.set_focused(true);
                     documents.insert(

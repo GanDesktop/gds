@@ -40,6 +40,16 @@ impl Mode {
 }
 
 impl Mailbox {
+    pub(super) fn adjust_zoom(self, direction: i8) {
+        self.zoom.update(|value| {
+            *value = match direction {
+                -1 => value.saturating_sub(25).max(50),
+                1 => value.saturating_add(25).min(300),
+                _ => 100,
+            };
+        });
+    }
+
     fn respond_current(self, key: PageKey, response: Response) {
         if self.key() == key {
             self.messages.with_untracked(|messages| {
@@ -59,11 +69,6 @@ impl Mailbox {
         let anchor = NodeRef::new();
         let open = RwSignal::new_local(false);
         let model = move || {
-            let (width_label, width_icon) = if self.narrow.get() {
-                ("mail-wide", IconName::Maximize2)
-            } else {
-                ("mail-narrow", IconName::Minimize2)
-            };
             let (image_label, image_icon) = if key.remote {
                 ("mail-block-remote", IconName::ImageOff)
             } else {
@@ -127,19 +132,36 @@ impl Mailbox {
                     }),
                 );
             }
+            reading.separator();
+            for (label, step) in [
+                ("mail-zoom-in", 1),
+                ("mail-zoom-out", -1),
+                ("mail-zoom-reset", 0),
+            ] {
+                let value = self.zoom.get();
+                let disabled = self.mode.get() != Mode::Original
+                    || match step {
+                        -1 => value == 50,
+                        1 => value == 300,
+                        _ => value == 100,
+                    };
+                reading.item(
+                    text(label),
+                    None,
+                    None,
+                    disabled,
+                    false,
+                    UnsyncCallback::new(move |_| {
+                        open.set(false);
+                        self.adjust_zoom(step);
+                    }),
+                );
+            }
             menu.push(MenuEntry::Submenu {
                 label: text("mail-reading-mode"),
                 icon: Some(IconName::BookOpen),
                 entries: reading.entries,
             });
-            menu.item(
-                text(width_label),
-                Some(width_icon),
-                None,
-                false,
-                false,
-                UnsyncCallback::new(move |()| self.narrow.update(|narrow| *narrow = !*narrow)),
-            );
             menu.item(
                 text(image_label),
                 Some(image_icon),
@@ -287,7 +309,7 @@ impl Mailbox {
         });
         AnyView::new(view! {
             column(class = "mail-document-scroll", class:mail-hidden = move || self.draft.visible.get()) {
-                column(class = "mail-document", class:mail-narrow = move || self.narrow.get(),
+                column(class = "mail-document",
                     class:mail-original-page = move || self.mode.get() == Mode::Original) {
                     column(class = "mail-document-header") {
                         PageTitle(class = "mail-subject") {{title}}

@@ -114,6 +114,7 @@ async fn read_scroll_and_follow_links_in_one_servo_view() {
             width: 360,
             height: 300,
             scale: 1.,
+            zoom: 100,
         })
         .unwrap();
     let click = |x, y| {
@@ -128,6 +129,24 @@ async fn read_scroll_and_follow_links_in_one_servo_view() {
             {
                 assert_eq!(img.get_pixel(40, 35).0, [0, 0, 0, 255]);
                 break;
+            }
+        }
+        // The 80 CSS px red header reaches screen x=90 only at 125% zoom.
+        for (zoom, expanded) in [(125, true), (100, false)] {
+            input
+                .send(Input::Resize {
+                    width: 360,
+                    height: 300,
+                    scale: 1.,
+                    zoom,
+                })
+                .unwrap();
+            loop {
+                if let Update::Frame(image) = updates.recv().await.unwrap()
+                    && (image.get_pixel(90, 35).0 == [255, 0, 0, 255]) == expanded
+                {
+                    break;
+                }
             }
         }
         click(40., 20.); // Occluding span must not activate the underlying link.
@@ -195,7 +214,7 @@ async fn replacing_a_message_reuses_servo_and_routes_only_the_current_document()
             let (tx, mut updates) = mpsc::channel(1);
             let engine = renderer.clone();
             let task = tokio::spawn(async move { engine.read(raw.as_bytes(), false, rx, tx).await });
-            input.send(Input::Resize {width: 320, height: 200, scale: 1.}).unwrap();
+            input.send(Input::Resize {width: 320, height: 200, scale: 1., zoom: 100}).unwrap();
             loop {
                 match updates.recv().await.unwrap() {
                     Update::Frame(image) => {
@@ -258,6 +277,7 @@ async fn application_owns_servo_before_during_and_after_overlapping_readers() {
                 width,
                 height: 160,
                 scale: 1.,
+                zoom: 100,
             })
             .unwrap();
         (input, updates, task)

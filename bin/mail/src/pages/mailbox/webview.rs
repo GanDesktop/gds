@@ -62,6 +62,7 @@ pub(super) fn MailWebView(
                 width: size.width.0.round() as u32,
                 height: size.height.0.round() as u32,
                 scale: surface.scale().max(1.),
+                zoom: mail.zoom.get(),
             });
         }
     });
@@ -94,8 +95,8 @@ pub(super) fn MailWebView(
                 }
                 event = events.recv() => match event {
                     Some(Update::Frame(image)) => frame = Some(image),
-                    Some(Update::Link(url)) => { if mail.original_visible() { mail.open_link(&url); } continue; }
-                    Some(Update::Selection(value)) => { if mail.original_visible() { reader::copy(value, mail.status); } continue; }
+                    Some(Update::Link(url)) => { if active_page.get_untracked()==page && mail.original_visible() { mail.open_link(&url); } continue; }
+                    Some(Update::Selection(value)) => { if active_page.get_untracked()==page && mail.original_visible() { reader::copy(value, mail.status); } continue; }
                     Some(Update::Cursor {pointer, text}) => { cursor.set((pointer, text)); continue; }
                     Some(Update::TabLinks {next, previous}) => { tab_links.set((next, previous)); continue; }
                     None => break,
@@ -156,7 +157,12 @@ pub(super) fn MailWebView(
                 let shift = ev.modifiers.shift();
                 let cmd = if ev.modifiers.control() || ev.modifiers.meta() {
                     match key.to_ascii_lowercase().as_str() {
-                        "c" => Input::Copy, "a" => Input::SelectAll, _ => return
+                        "c" => Input::Copy, "a" => Input::SelectAll,
+                        "+" | "=" | "-" | "0" => {
+                            mail.adjust_zoom(match key.as_str() {"-" => -1, "0" => 0, _ => 1});
+                            ev.prevent_default(); ev.stop_propagation(); return;
+                        }
+                        _ => return
                     }
                 } else if key == "Tab" {
                     let (next, previous) = tab_links.get_untracked();

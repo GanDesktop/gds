@@ -12,7 +12,9 @@ pub(super) fn sync_pages(
     fetch: impl Fn(&[u8]) -> Result<Vec<u8>>,
 ) -> Result<Option<u32>> {
     let known = store.known(account, folder)?;
-    let request = json!({"folder":folder,"before":before,"epoch":known.epoch,"high":known.checkpoint,
+    let settings = store.download_settings(account, folder)?;
+    let prefetch = !settings.overridden && settings.account == Default::default();
+    let request = json!({"prefetch":prefetch,"folder":folder,"before":before,"epoch":known.epoch,"high":known.checkpoint,
         "known":known.known,"bodies":known.bodies});
     let mut update: Update = serde_json::from_slice(&fetch(&serde_json::to_vec(&request)?)?)?;
     let recent = update.page_uids.clone();

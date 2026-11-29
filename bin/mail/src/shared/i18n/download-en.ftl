@@ -1,0 +1,17 @@
+mail-download-title = Offline downloads
+mail-download-account = Account defaults
+mail-download-inherited = This folder uses the account defaults.
+mail-download-prefetch = Download originals automatically
+mail-download-pin = Keep this folder available offline
+mail-download-days = Days to download
+mail-download-days-hint = Blank for the latest page, 0 for all dates
+mail-download-body-budget = Body cache budget
+mail-download-files = Attachment cache budget
+mail-download-size-hint = e.g. 100 MiB, blank for unlimited
+mail-download-description = Pinned folders include all dates and stay in the cache. An original and its attachments are kept together. Automatic downloads are limited to 8 MiB per message.
+mail-download-usage = { $count } originals · Bodies { $body } · Attachments { $files }
+mail-download-invalid = Enter a whole number of days or a non-negative size in B, KiB, MiB or GiB.
+mail-download-result = Downloaded { $fetched } · Over the message limit { $large } · Cleared { $cleared } · Kept pending server verification { $retained }
+mail-download-reset = Restore defaults
+mail-download-saved = Preferences saved. Downloads resume on the next online refresh.
+mail-download-unavailable = Pinned folders waiting to sync · { $folders }

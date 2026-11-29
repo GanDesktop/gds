@@ -267,13 +267,14 @@ impl Renderer {
         mut inputs: mpsc::UnboundedReceiver<Input>,
         updates: mpsc::Sender<Update>,
     ) -> Result<()> {
-        let (width, height, scale) = loop {
+        let (width, height, scale, zoom) = loop {
             match inputs.recv().await {
                 Some(Input::Resize {
                     width,
                     height,
                     scale,
-                }) => break (width, height, scale),
+                    zoom,
+                }) => break (width, height, scale, zoom),
                 Some(_) => continue,
                 None => return Ok(()),
             }
@@ -288,6 +289,7 @@ impl Renderer {
             width,
             height,
             scale,
+            zoom,
         })?;
         loop {
             let update = tokio::select! {

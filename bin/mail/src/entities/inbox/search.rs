@@ -8,7 +8,9 @@ use serde::{Deserialize, Serialize};
 use super::Store;
 use crate::entities::message::{Document, decoded_body, mime};
 
+mod coverage;
 mod criteria;
+pub(crate) use coverage::Coverage;
 pub(crate) use criteria::Criteria;
 
 const INDEX_BATCH: usize = 12;
@@ -130,6 +132,21 @@ fn excerpt(body: &str, query: &str) -> String {
 }
 
 impl Store {
+    pub(crate) fn find(
+        &mut self,
+        query: &str,
+        scope: &Scope,
+        limit: usize,
+        offset: usize,
+        rebuild: bool,
+        progress: impl FnMut(Progress) -> bool,
+    ) -> Result<Vec<Hit>> {
+        if !self.index_search(scope, rebuild, progress)? {
+            return Ok(Vec::new());
+        }
+        self.search(scope, query, limit, offset)
+    }
+
     fn prepare_search(&mut self) -> Result<()> {
         if self.db.table_exists(None, "mail_search_properties")? {
             return Ok(());

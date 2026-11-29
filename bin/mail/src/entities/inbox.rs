@@ -9,11 +9,12 @@ pub(crate) mod conversation;
 pub(crate) mod search;
 
 pub(crate) mod actions;
+pub(crate) mod download;
 mod evict;
 mod mailboxes;
 pub(crate) use mailboxes::{Folder, Update};
 
-const SCHEMA_VERSION: i32 = 5;
+const SCHEMA_VERSION: i32 = 6;
 
 #[cfg(test)]
 pub(crate) use mailboxes::test_support::{RawMessage, Snapshot};
@@ -49,8 +50,11 @@ impl Store {
             }
             if version < 5 {
                 tx.execute_batch(include_str!("inbox/v5.sql"))?;
-                tx.pragma_update(None, "user_version", SCHEMA_VERSION)?;
             }
+            if version < 6 {
+                tx.execute_batch(include_str!("inbox/v6.sql"))?;
+            }
+            tx.pragma_update(None, "user_version", SCHEMA_VERSION)?;
             tx.commit()?;
         }
         Ok(Self { db })
@@ -66,7 +70,7 @@ fn schema_version(db: &Connection) -> Result<i32> {
     Ok(version)
 }
 
-fn normalized_folder<'a>(account: &str, folder: &'a str) -> Result<&'a str> {
+pub(crate) fn normalized_folder<'a>(account: &str, folder: &'a str) -> Result<&'a str> {
     ensure!(
         !account.is_empty() && !folder.is_empty(),
         "empty IMAP account or folder"

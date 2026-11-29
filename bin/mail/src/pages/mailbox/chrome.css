@@ -75,3 +75,6 @@
 .mail-search-field .gds-input-field { width:100%; }
 .mail-hit-unread { flex:none; font-size:var(--gds-text-xs); color: var(--gds-primary); }
 .mail-hit-heading .mail-list-subject { flex:0 1 auto; }
+
+.mail-link-review { width: 100%; flex: none; min-width: 0; }
+.mail-link-reason { padding: 8px 12px 0; color: var(--gds-foreground); font-weight: 600; overflow-wrap: anywhere; }

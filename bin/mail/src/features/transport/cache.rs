@@ -26,6 +26,25 @@ pub(crate) struct Page {
     pub uid_validity: u32,
     pub mailbox_count: u32,
     pub skipped: usize,
+    pub unavailable_pins: Vec<String>,
+}
+
+impl Page {
+    /// The requested original can be displayed from memory even with a zero disk budget.
+    pub(crate) fn display_original(&mut self, epoch: u32, uid: u32, raw: &[u8]) -> Result<()> {
+        if let Some(item) = self
+            .messages
+            .iter_mut()
+            .find(|m| m.remote_id == Some((epoch, uid)) && !m.body_cached)
+        {
+            let mut original = Message::parse(raw)?;
+            original.remote_id = item.remote_id;
+            original.flags = std::mem::take(&mut item.flags);
+            original.body_cached = true;
+            *item = original;
+        }
+        Ok(())
+    }
 }
 
 pub(super) fn account_lock(path: &Path, account: &str) -> Result<File> {
@@ -105,6 +124,7 @@ pub(crate) fn page(
         uid_validity: snapshot.epoch,
         mailbox_count: snapshot.count,
         skipped,
+        unavailable_pins: Vec::new(),
     }))
 }
 
@@ -118,10 +138,28 @@ pub(crate) fn refresh_folder(
     let _guard = account_lock(&path, &account)?;
     let mut store = Store::open(&path)?;
     super::actions::flush_locked(connection, &account, &mut store, None)?;
-    let cursor = sync::sync_pages(&mut store, &account, folder, before, |request| {
+    let cursor = refresh_headers(connection, &account, folder, before, &mut store)?;
+    let unavailable = if before.is_none() {
+        super::download::refresh_locked(connection, &account, folder, &mut store)?
+    } else {
+        Vec::new()
+    };
+    let mut current =
+        page(connection, folder, cursor, true)?.context("Mailbox missing after synchronization")?;
+    current.unavailable_pins = unavailable;
+    Ok(current)
+}
+
+pub(super) fn refresh_headers(
+    connection: &Account,
+    account: &str,
+    folder: &str,
+    before: Option<u32>,
+    store: &mut Store,
+) -> Result<Option<u32>> {
+    sync::sync_pages(store, account, folder, before, |request| {
         worker(connection, Protocol::Imap, "sync", request)
-    })?;
-    page(connection, folder, cursor, true)?.context("Mailbox missing after synchronization")
+    })
 }
 
 pub(crate) fn body(
@@ -149,6 +187,7 @@ pub(crate) fn body(
         &serde_json::to_vec(&json!({"folder":folder,"epoch":epoch,"uid":uid}))?,
     )?;
     store.save_body(&account, folder, epoch, uid, &raw)?;
+    super::download::clean_locked(connection, &account, &mut store)?;
     Ok(raw)
 }
 

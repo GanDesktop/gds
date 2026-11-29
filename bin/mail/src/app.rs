@@ -1,5 +1,6 @@
 mod accounts;
 mod actions;
+mod download;
 mod search;
 #[cfg(test)]
 mod tests;
@@ -15,11 +16,7 @@ use crate::{
 };
 use anyhow::{Context, Result};
 use clap::{Parser, Subcommand};
-use gds::{
-    app::Gds,
-    i18n::{Catalog, Language},
-    service::task_manager::Supervisor,
-};
+use gds::{app::Gds, i18n::Language, service::task_manager::Supervisor};
 use std::{io::Write, path::PathBuf, rc::Rc};
 
 #[derive(Parser)]
@@ -52,6 +49,9 @@ enum Operation {
     /// Queue and replay mailbox actions, or manage server folders.
     #[command(subcommand)]
     Actions(actions::Command),
+    /// Configure offline downloads, time windows and cache budgets.
+    #[command(subcommand)]
+    Download(download::Command),
     /// Inspect, retry, or reconcile durable outgoing mail.
     Outbox {
         #[command(subcommand)]
@@ -153,25 +153,24 @@ enum Operation {
 fn operate(operation: Operation, account: &transport::Account) -> Result<()> {
     match operation {
         Operation::Accounts(action) => accounts::run(action)?,
+        Operation::Download(command) => download::run(account, command)?,
         Operation::Actions(command) => actions::run(account, command)?,
         Operation::Outbox { command } => outbox::run(account, command)?,
         Operation::Unified { limit, offset } => {
+            use crate::entities::saved_search::{Definition, Origin};
             use crate::features::search;
-            let sources = search::sources()?;
-            let labels = search::labels(&sources);
-            let keys: Vec<_> = sources.into_keys().collect();
-            let unread = search::unread_total(&keys)?;
-            let scope = search::Scope {
-                accounts: Some(keys),
-                folder: Some("INBOX".into()),
-                list: true,
-                ..Default::default()
+            let query = Definition {
+                phrase: String::new(),
+                criteria: Default::default(),
+                origin: Origin::All {
+                    folder: Some("INBOX".into()),
+                },
             };
-            let hits = search::find("", &scope, limit.into(), offset, false, |_| true)?;
+            let page = search::page(&query, true, limit.into(), offset, false, |_| true)?;
             let mut out = std::io::stdout().lock();
             serde_json::to_writer(
                 &mut out,
-                &serde_json::json!({"unread":unread,"sources":labels,"messages":hits}),
+                &serde_json::json!({"unread":page.unread,"sources":page.names,"messages":page.hits}),
             )?;
             writeln!(out)?;
         }
@@ -236,7 +235,7 @@ fn operate(operation: Operation, account: &transport::Account) -> Result<()> {
                 std::io::stdout().lock(),
                 &serde_json::json!({
                     "folder":folder,"uid_validity":page.uid_validity,"total":page.mailbox_count,
-                    "before":page.next_before,"messages":messages
+                    "before":page.next_before,"messages":messages,"unavailable_pins":page.unavailable_pins
                 }),
             )?;
         }
@@ -347,27 +346,7 @@ pub(crate) fn run(samples: &[&[u8]]) -> Result<()> {
             .collect::<Result<_>>()?
     };
     let language = Language::detect();
-    let resource = match language {
-        Language::English => concat!(
-            include_str!("shared/i18n/en-US.ftl"),
-            "\n",
-            include_str!("shared/i18n/compose-en.ftl"),
-            "\n",
-            include_str!("shared/i18n/accounts-en.ftl"),
-            "\n",
-            include_str!("shared/i18n/organize-en.ftl")
-        ),
-        Language::Chinese => concat!(
-            include_str!("shared/i18n/zh-CN.ftl"),
-            "\n",
-            include_str!("shared/i18n/compose-zh.ftl"),
-            "\n",
-            include_str!("shared/i18n/accounts-zh.ftl"),
-            "\n",
-            include_str!("shared/i18n/organize-zh.ftl")
-        ),
-    };
-    let catalog = Catalog::new(language, &[resource])?;
+    let catalog = crate::shared::i18n::catalog(language)?;
     let title = catalog.text("mail-title").unwrap_or("GDS Mail").to_owned();
     let supervisor = Supervisor::new(false)?;
     let tasks = supervisor.scope();

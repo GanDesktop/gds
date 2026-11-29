@@ -13,6 +13,7 @@ mod chrome;
 mod compose;
 mod conversations;
 mod document;
+mod download;
 mod folders;
 mod manage;
 mod message_list;
@@ -58,7 +59,7 @@ pub(super) struct Mailbox {
     revision: RwSignal<u64>,
     selected: RwSignal<usize>,
     mode: RwSignal<Mode>,
-    narrow: RwSignal<bool>,
+    zoom: RwSignal<u16>,
     remote: RwSignal<bool>,
     showing_reader: RwSignal<bool>,
     single_pane: Signal<bool, LocalStorage>,
@@ -67,6 +68,7 @@ pub(super) struct Mailbox {
     target: reader::LinkTarget,
     active_folder: RwSignal<String, LocalStorage>,
     folder_tools: manage::FolderTools,
+    downloads: download::Downloads,
     conversations: conversations::Conversations,
     organize: organize::Organize,
     folders: RwSignal<Vec<crate::entities::inbox::Folder>, LocalStorage>,
@@ -106,7 +108,7 @@ impl Mailbox {
             revision: RwSignal::new(0),
             selected: RwSignal::new(0),
             mode: RwSignal::new(Mode::Original),
-            narrow: RwSignal::new(false),
+            zoom: RwSignal::new(100),
             remote: RwSignal::new(false),
             showing_reader: RwSignal::new(false),
             single_pane,
@@ -115,6 +117,7 @@ impl Mailbox {
             target: RwSignal::new(None),
             active_folder: RwSignal::new_local("INBOX".into()),
             folder_tools: manage::FolderTools::new(),
+            downloads: download::Downloads::new(),
             conversations: conversations::Conversations::new(),
             organize: organize::Organize::new(),
             folders: RwSignal::new_local(Vec::new()),
@@ -200,6 +203,15 @@ impl Mailbox {
         if page.skipped > 0 {
             label.push_str(&format!(" · {} {}", text("mail-skipped"), page.skipped));
         }
+        if !page.unavailable_pins.is_empty() {
+            label.push_str(&format!(
+                " · {}",
+                gds::t_untracked!(
+                    "mail-download-unavailable",
+                    folders = page.unavailable_pins.join(", ")
+                )
+            ));
+        }
         self.status.set(label);
     }
 
@@ -233,8 +245,25 @@ impl Mailbox {
         }
     }
 
+    fn link_notice(self, url: &Url) -> Option<crate::features::links::Notice> {
+        self.messages.with_untracked(|messages| {
+            let document = messages
+                .get(self.selected.get_untracked())
+                .and_then(|m| m.html.as_ref());
+            crate::features::links::inspect(url, document)
+        })
+    }
+
     pub fn open_link(self, href: &str) {
         let Ok(url) = Url::parse(href) else { return };
+        if self.link_notice(&url).is_some() {
+            self.target.set(Some(url.into()));
+        } else {
+            self.follow_link(url);
+        }
+    }
+
+    fn follow_link(self, url: Url) {
         match url.scheme() {
             "https" | "http" => Gds::current().ui().open_url(url),
             "mailto" => self.draft.mailto(&url, self.status),
