@@ -351,3 +351,88 @@ fn account_selection_before_and_after_headers_chooses_the_same_cli_operation() {
         assert!(parsed.files.is_empty());
     }
 }
+
+#[tokio::test]
+#[ignore = "requires the offscreen renderer (set GDS_MAIL_SERVO_VIEW)"]
+async fn find_selects_visible_dom_ranges_and_opens_only_the_embedded_picture() {
+    use crate::{features::render::Update, shared::view_protocol::Input};
+    use tokio::sync::mpsc;
+    let message = include_bytes!("../../tests/reader-find.eml");
+    let (input, rx) = mpsc::unbounded_channel();
+    let (tx, mut updates) = mpsc::channel(8);
+    let renderer = tokio::spawn(async move { test_renderer().read(message, false, rx, tx).await });
+    input
+        .send(Input::Resize {
+            width: 360,
+            height: 300,
+            scale: 1.,
+            zoom: 100,
+        })
+        .unwrap();
+    tokio::time::timeout(std::time::Duration::from_secs(30), async {
+        loop {
+            if matches!(updates.recv().await.unwrap(), Update::ToolsReady) {
+                break;
+            }
+        }
+        for (revision, needle, ordinal, expected) in [
+            (1, "预约", 0, (1, 3)),
+            (2, "预约", 1, (2, 3)),
+            (3, "预约", 3, (1, 3)),
+            (4, "预约", -1, (3, 3)),
+            (5, "[*.]", 0, (1, 1)),
+            (6, "absent", 0, (0, 0)),
+        ] {
+            input
+                .send(Input::Find {
+                    revision,
+                    query: needle.into(),
+                    ordinal,
+                })
+                .unwrap();
+            loop {
+                if let Update::Found {
+                    revision: id,
+                    current,
+                    total,
+                } = updates.recv().await.unwrap()
+                {
+                    assert_eq!((id, current, total), (revision, expected.0, expected.1));
+                    break;
+                }
+            }
+            if expected.1 > 0 {
+                input.send(Input::Copy).unwrap();
+                loop {
+                    if let Update::Selection(value) = updates.recv().await.unwrap() {
+                        assert_eq!(value, needle);
+                        break;
+                    }
+                }
+            }
+        }
+        input
+            .send(Input::Key {
+                key: "Tab".into(),
+                shift: false,
+            })
+            .unwrap();
+        input
+            .send(Input::Key {
+                key: "Enter".into(),
+                shift: false,
+            })
+            .unwrap();
+        loop {
+            if let Update::Picture(file) = updates.recv().await.unwrap() {
+                assert_eq!(file.name, "Library stamp");
+                assert_eq!(&file.bytes[..8], b"\x89PNG\r\n\x1a\n");
+                break;
+            }
+        }
+    })
+    .await
+    .expect("viewer did not locate the range or open the embedded image");
+    drop(input);
+    renderer.await.unwrap().unwrap();
+}

@@ -42,7 +42,7 @@ impl FileActions {
         }
     }
 
-    fn run<T: Send + 'static>(
+    pub(crate) fn run<T: Send + 'static>(
         self,
         name: &'static str,
         operation: impl Future<Output = Result<T>> + Send + 'static,

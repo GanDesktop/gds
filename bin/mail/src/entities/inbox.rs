@@ -7,6 +7,7 @@ use rusqlite::{Connection, TransactionBehavior};
 
 pub(crate) mod conversation;
 pub(crate) mod search;
+pub(crate) mod sync;
 
 pub(crate) mod actions;
 pub(crate) mod download;
@@ -14,7 +15,7 @@ mod evict;
 mod mailboxes;
 pub(crate) use mailboxes::{Folder, Update};
 
-const SCHEMA_VERSION: i32 = 6;
+const SCHEMA_VERSION: i32 = 7;
 
 #[cfg(test)]
 pub(crate) use mailboxes::test_support::{RawMessage, Snapshot};
@@ -53,6 +54,9 @@ impl Store {
             }
             if version < 6 {
                 tx.execute_batch(include_str!("inbox/v6.sql"))?;
+            }
+            if version < 7 {
+                tx.execute_batch(include_str!("inbox/v7.sql"))?;
             }
             tx.pragma_update(None, "user_version", SCHEMA_VERSION)?;
             tx.commit()?;

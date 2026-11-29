@@ -1,7 +1,8 @@
 //! Reading pane and message-scoped commands.
 mod attachments;
 mod files;
-mod preview;
+pub(super) mod find;
+pub(super) mod preview;
 mod source;
 pub(super) use files::FileActions;
 
@@ -93,6 +94,19 @@ impl Mailbox {
                 );
             }
 
+            if !self.local_original {
+                menu.item(
+                    text("mail-local-store"),
+                    Some(IconName::Archive),
+                    None,
+                    false,
+                    false,
+                    UnsyncCallback::new(move |_| {
+                        open.set(false);
+                        self.archive.capture(self);
+                    }),
+                );
+            }
             self.organize.reader_menu(self, &mut menu, open);
             for (label, icon, response) in [
                 (
@@ -253,6 +267,7 @@ impl Mailbox {
                         text(class = "mail-status") {{text("mail-body-uncached")}}
                         Button(size = ButtonSize::Sm, icon = IconName::Download,
                             on:click = move |_| self.download_selected()) {{text("mail-download-body")}}
+                        Button(size=ButtonSize::Sm,variant=ButtonVariant::Outline,icon=IconName::Archive,on:click=move |_|self.archive.capture(self)) {{text("mail-local-store")}}
                         Button(size=ButtonSize::Sm,variant=ButtonVariant::Ghost,on:click=move |_|self.conversations.show_current(self)) {{text("mail-view-conversation")}}
                     }
                 }
@@ -261,6 +276,11 @@ impl Mailbox {
         let source = source::Source::new(Arc::clone(&raw), message.headers().len(), &title);
         let source_handle = StoredValue::new_local(source.clone());
         let preview = preview::Preview::new(self);
+        let only_files = !message.has_plain_part && message.html.is_none();
+        let find = find::Find::new(self, !only_files);
+        let picture = UnsyncCallback::new(move |(name, bytes)| {
+            preview.picture(crate::features::message_files::Export { name, bytes });
+        });
         let attachment_list =
             attachments::list(&message.attachments, self.files, preview, message.nesting);
         let notices = message
@@ -281,18 +301,39 @@ impl Mailbox {
             .join(" ");
         let inspected = (!notices.is_empty()).then_some(notices);
 
-        let only_files = !message.has_plain_part && message.html.is_none();
         // Mount lazily, then keep the same Servo session alive across mode changes and replies.
         let opened = Memo::new(move |previous: Option<&bool>| {
             previous == Some(&true) || (!only_files && self.original_visible())
         });
         let native_messages = Rc::clone(&messages);
-        let body = move || match self.mode.get() {
-            Mode::Original => None,
-            Mode::Simple => Some(reader::simplified(&native_messages[index], move |link| {
-                self.open_link(link)
-            })),
-            Mode::Text => Some(reader::plain(&native_messages[index])),
+        let body = move || {
+            let mode = self.mode.get();
+            if mode == Mode::Original || only_files {
+                return None;
+            }
+            let (revision, query, ordinal) = find.request();
+            let marks = crate::widgets::message_body::Marks::new(&query, ordinal);
+            let content = match mode {
+                Mode::Simple => {
+                    reader::simplified(&native_messages[index], &marks, picture, move |link| {
+                        self.open_link(link)
+                    })
+                }
+                _ => reader::plain(&native_messages[index], &marks),
+            };
+            let total = marks.total();
+            find.result(
+                revision,
+                if total > 0 {
+                    ordinal.min(total - 1) + 1
+                } else {
+                    0
+                },
+                total,
+            );
+            Some(AnyView::new(
+                view! {box(class="mail-native-content", class:mail-native-finding=move||find.open.get()) {{content}}},
+            ))
         };
         let copy = UnsyncCallback::new(move |()| {
             let message = &messages[index];
@@ -308,9 +349,13 @@ impl Mailbox {
             reader::copy(value, self.status);
         });
         AnyView::new(view! {
-            column(class = "mail-document-scroll", class:mail-hidden = move || self.draft.visible.get()) {
+            column(class = "mail-document-scroll",on:key_down=move|ev:&mut EventCx<'_,events::KeyDown>| {
+                if (ev.modifiers.control() || ev.modifiers.meta()) && ev.key.as_str().is_some_and(|key|key.eq_ignore_ascii_case("f")) && !only_files {
+                    ev.prevent_default();ev.stop_propagation();find.show();
+                }
+            }, class:mail-hidden = move || self.draft.visible.get()) {
                 column(class = "mail-document",
-                    class:mail-original-page = move || self.mode.get() == Mode::Original) {
+                    class:mail-original-page = move || self.mode.get() == Mode::Original || find.open.get()) {
                     column(class = "mail-document-header") {
                         PageTitle(class = "mail-subject") {{title}}
                         row(class = "mail-document-meta") {
@@ -337,8 +382,14 @@ impl Mailbox {
                                 IconButton(icon = IconName::ChevronDown, size = ButtonSize::IconSm, label = text("mail-next"),
                                     disabled = Signal::derive_local(move || next.get().is_none()),
                                     on:click = move |_| { if let Some(i) = next.get_untracked() { self.open_message(i); } }) {}
+                                {(!only_files).then(|| AnyView::new(view! {
+                                    IconButton(node_ref=find.launcher,icon=IconName::Search,size=ButtonSize::IconSm,label=text("mail-find-in-document"),on:click=move |_|find.show())
+                                }))}
                                 {self.message_actions(key, copy, source_handle)}
                         }
+                    }
+                    for _searching in move || find.open.get().then_some(()), key = |_: &()| () {
+                        {find.bar(self.mode)}
                     }
                     {attachment_list}
                     {inspected.map(|notice| view! {text(class="mail-status mail-document-notice") {{notice}}})}
@@ -347,7 +398,7 @@ impl Mailbox {
                     })}
                     {move || self.links.get().then(|| self.link_list(&links_source))}
                     for _original in move || opened.get().then_some(()), key = |_: &()| () {
-                        MailWebView(raw = Arc::clone(&raw), page = key, active_page = active_page, mail = self)
+                        MailWebView(raw = Arc::clone(&raw), page = key, active_page = active_page, mail = self, find=find, preview=preview)
                     }
                     {body}
                     {source.view(self.files, self.status)}

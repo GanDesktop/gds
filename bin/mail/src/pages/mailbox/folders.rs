@@ -45,6 +45,7 @@ impl Mailbox {
     }
 
     pub(super) fn switch_folder(self, folder: String) {
+        self.archive.close();
         self.conversations.close();
         self.profiles.previous_search.set(None);
         self.profiles.close();
@@ -94,51 +95,23 @@ impl Mailbox {
     }
 
     fn sync_page(self, history: Vec<Option<u32>>) {
-        let id = self.request_id();
-        let before = history.last().copied().flatten();
-        let folder = self.active_folder.get_untracked();
-        let check_watched = before.is_none() && folder.eq_ignore_ascii_case("INBOX");
-        self.status.set(text("mail-receiving"));
-        let account = self.account.get_value();
-        self.run_blocking(
-            "Synchronize IMAP folder",
-            move || transport::refresh_folder(&account, &folder, before),
-            move |result| {
-                if result.is_ok() {
-                    if check_watched {
-                        self.conversations.notify_new(self);
-                    }
-                    self.sync_revision.update(|v| *v += 1);
-                }
-                if self.request.get_untracked() != id {
-                    return;
-                }
-                self.fetching.set(false);
-                match result {
-                    Ok(page) => {
-                        if before.is_some() && page.messages.is_empty() && page.mailbox_count > 0 {
-                            let mut previous = history;
-                            previous.pop();
-                            self.load_cached(previous, false);
-                        } else {
-                            let restart = page.mailbox_count == 0
-                                || self.epoch.get_untracked() != Some(page.uid_validity);
-                            self.apply_page(
-                                page,
-                                if restart { vec![None] } else { history },
-                                false,
-                            );
-                        }
-                    }
-                    Err(error) => self
-                        .status
-                        .set(format!("{} · {error:#}", text("mail-refresh-failed"))),
-                }
-            },
-        );
+        self.sync.request(self, history);
     }
 
     pub(super) fn load_cached(self, history: Vec<Option<u32>>, sync_after: bool) {
+        self.read_page(history, sync_after, None);
+    }
+
+    pub(super) fn refreshed_page(self, unavailable_pins: Vec<String>) {
+        self.read_page(self.history.get_untracked(), false, Some(unavailable_pins));
+    }
+
+    fn read_page(
+        self,
+        history: Vec<Option<u32>>,
+        sync_after: bool,
+        refreshed: Option<Vec<String>>,
+    ) {
         let id = self.request_id();
         let folder = self.active_folder.get_untracked();
         let before = history.last().copied().flatten();
@@ -160,8 +133,16 @@ impl Mailbox {
                         self.load_cached(vec![None], sync_after);
                         return;
                     }
-                    Ok(Some(page)) if !page.messages.is_empty() || before.is_none() => {
-                        self.apply_page(page, history.clone(), true)
+                    Ok(Some(mut page)) if !page.messages.is_empty() || before.is_none() => {
+                        let cached = refreshed.is_none();
+                        page.unavailable_pins = refreshed.unwrap_or_default();
+                        self.apply_page(page, history.clone(), cached);
+                    }
+                    Ok(Some(_)) if before.is_some() && refreshed.is_some() => {
+                        let mut previous = history;
+                        previous.pop();
+                        self.read_page(previous, false, refreshed);
+                        return;
                     }
                     Ok(_) => self.status.set(text("mail-no-cache")),
                     Err(error) => self
@@ -267,6 +248,7 @@ impl Mailbox {
     }
 
     pub(super) fn open_cached_hit(self, folder: String, epoch: u32, uid: u32) {
+        self.archive.close();
         let id = self.request_id();
         let target = folder.clone();
         let selection_intent = self.selection_intent.get_untracked();

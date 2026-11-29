@@ -71,8 +71,9 @@ gds-mail actions apply trash --folder INBOX --epoch 42 --uid 11 --to Trash
 - **撰写**。点击「写信」建立新草稿，在「草稿」中切换或恢复已保存的邮件。每份草稿分别保存收件人、抄送、密送、主题、正文和附件快照。填写多个地址用英文逗号。回复优先使用 Reply-To，「回复全部」去重己方和重复地址，「转发」会引用原信内容。
 - **离线搜索**。在顶部搜索框输入发件人、主题或正文关键词，按回车搜索已下载邮件，支持中文短词。Ctrl+K 可直接聚焦搜索框。默认搜索当前账户的全部文件夹，点范围按钮可切到当前文件夹。结果标明文件夹和命中片段，点击跳转到原信。仅下载邮件头的结果会单独标识。
 - **邮件头与附件**。阅读区可列出附件，另存文件或用系统应用打开。通过更多菜单查看完整邮件头、原始 MIME，或按原始字节另存 EML。通过应用菜单可直接打开本地 EML。
+- **发件身份**。从「账户」或写信页的「发件身份」进入，为当前账户设置别名、回复地址、SMTP 信封发件人和签名。写信可切换身份并预览签名；回复依次匹配原始投递地址、投递邮箱及 To/Cc/Bcc 中的已登记身份。SMTP 保持使用本账户凭据，服务器拒绝代发时可继续编辑草稿。已进入发件箱的邮件使用入队时保存的身份和签名。
 - **发送**。桌面和命令行都默认从正文生成纯文本和 HTML 两种 MIME 表达。两种表达保留空行、缩进和逐层引用，HTML 中的 HTTP(S) 地址可点击。附件与双版本正文一同发送，命令行也接受单独提供的 HTML。SMTP 信封包含密送地址，邮件头只包含公开的收件人和抄送。服务器确认整封提交后清除该版本草稿，后续编辑保留。提交状态不明或部分收件人遭拒时，界面给出反馈，草稿可重新编辑。
-- **阅读**。原文使用应用生命周期内的 Servo，支持内嵌图片、文本选择与复制。辅助程序异常退出时自动切到简版，在邮件的「更多邮件操作」→「阅读模式」中选「原文」可重新启动阅读器。简版跟随桌面主题。文本视图标明发件人提供的纯文本备选或从 HTML 提取的正文。实际窗口宽度决定布局，原文聚焦时可按 Ctrl++、Ctrl+- 或 Ctrl+0 放大、缩小及恢复，也可使用阅读模式菜单。从简版或文本切回同封原文时保留滚动位置和选区。HTTP(S) 链接交给默认浏览器。若链接文字中的域名与目标主机不同，或目标含登录信息、国际化域名，会先显示真实地址供核对。mailto 链接打开撰写区。默认阻止远程图片，允许后仅在当前一封显示。CID 图片可离线阅读。[正式阅读窗复测](../../docs/apps/mail/reader-verification.md) · [渲染样本与竞品实测](../../examples/mail-reader/parity/README.md)
+- **阅读**。原文使用应用生命周期内的 Servo，支持内嵌图片、文本选择与复制。辅助程序异常退出时自动切到简版，在邮件的「更多邮件操作」→「阅读模式」中选「原文」可重新启动阅读器。按 Ctrl+F 或点击阅读栏的放大镜在当前正文中查找；Enter 和 Shift+Enter 循环定位。点击无链接的内嵌图可查看大图，关闭后保留阅读位置。简版跟随桌面主题。文本视图标明发件人提供的纯文本备选或从 HTML 提取的正文。实际窗口宽度决定布局，原文聚焦时可按 Ctrl++、Ctrl+- 或 Ctrl+0 放大、缩小及恢复，也可使用阅读模式菜单。从简版或文本切回同封原文时保留滚动位置和选区。HTTP(S) 链接交给默认浏览器。若链接文字中的域名与目标主机不同，或目标含登录信息、国际化域名，会先显示真实地址供核对。mailto 链接打开撰写区。默认阻止远程图片，允许后仅在当前一封显示。CID 图片可离线阅读。[正式阅读窗复测](../../docs/apps/mail/reader-verification.md) · [渲染样本与竞品实测](../../examples/mail-reader/parity/README.md)
 
 ### 统一收件箱和已保存搜索
 
@@ -132,6 +133,19 @@ bin/mail/run.sh outbox check <发件项UUID>
 
 后续功能与验收条件见[开发任务清单](../../docs/apps/mail/tasks.md)。
 
+## 自动收取与同步恢复
+
+打开在线邮箱后，客户端会为每个已启用的 IMAP 账户检查收件箱。服务器支持 IDLE 时等待实时更新，每 25 分钟续订。其他服务器默认每 60 秒轮询。收到网络恢复或唤醒事件会提前补取。断线后重试间隔从 2 秒逐步增加，最长 5 分钟。首次建立收件箱基线和服务器更换 UIDVALIDITY 时，已有邮件只更新列表。普通未读到件按账户汇总，受关注会话沿用专门的提醒，静音对话不提醒。
+
+在应用菜单打开「同步活动」可查看账户和文件夹的最近成功时间、当前进度以及下次重试时间。「暂停」只取消这一行的任务。修改失效凭据后，启用的任务从已提交的文件夹游标继续。也可选「立即重试」手工恢复指定目录。收件箱行可在服务器推送和定时检查之间切换。
+
+```sh
+gds-mail --account <账户UUID> sync preferences --push true --poll-seconds 120
+gds-mail --account <账户UUID> sync watch --all
+```
+
+`sync watch` 每次状态变化输出一行 JSON。把状态中的 `key` 原样作为 `account`，可向标准输入逐行写入命令，例如 `{"command":"cancel","account":"<key>","folder":"Projects"}`。同样的地址可以执行 `retry` 或 `refresh`。`{"command":"reload"}` 重新读取账户资料与密钥环版本，`{"command":"wake"}` 立即检查在线任务，`{"command":"stop"}` 结束监听。
+
 ## 离线下载与缓存预算
 
 打开应用菜单「离线下载」可设置当前文件夹或账户默认值。自动下载可只保留邮件头，也可按服务器收信日期预取最近若干天、最新一页或全部邮件。固定文件夹会跨过时间窗及预算，在刷新账户中的其他文件夹时一并更新。单封原始邮件有 8 MiB 下载上限。每个文件夹按服务器 UIDVALIDITY 保存已扫描范围。中断后再次同步会复用已写入的原始邮件，完成余下的下载。
@@ -146,6 +160,24 @@ bin/mail/run.sh download show --folder Archive
 bin/mail/run.sh download clean
 bin/mail/run.sh download inherit --folder Archive
 ```
+
+## 本地文件夹和邮件迁移
+
+在侧栏打开「本地文件夹」可创建文件夹、导入多份 EML 或 mbox、打开邮件和导出原件。阅读服务器邮件时，在邮件操作菜单中选择「存入本地文件夹…」，再选目的文件夹。只有明确选择「将服务器原件移至回收站」才会移动远端邮件。客户端先提交本地原件，再执行或排队远端操作。清理下载缓存、远端删除和退出账号均不影响本地原件。
+
+```sh
+gds-mail archive create "项目档案"
+gds-mail archive import <本地文件夹UUID> ./旧邮件/ ./合作项目.mbox
+gds-mail archive list <本地文件夹UUID>
+gds-mail archive export <本地文件夹UUID> ./项目原件/
+gds-mail archive export <本地文件夹UUID> ./项目.mbox --mbox
+gds-mail archive read <本地邮件UUID> > 原件.eml
+gds-mail archive save <本地文件夹UUID> --folder INBOX --uid-validity <代次> --uid <UID>
+gds-mail archive backup ./本地邮件.sqlite3
+gds-mail archive restore ./本地邮件.sqlite3
+```
+
+EML 导入按原始字节的 SHA-256 在目的文件夹查重，同一 Message-ID 的不同内容会分别保留。导出 EML 使用稳定的邮件 UUID 命名，遇到已有同名文件会校验内容。结果列出重复来源和失败原因。取消后再次选择相同文件和目的地，已写出的 EML 可复用，mbox 导入和导出会从最近完整的一封继续。mbox 使用 mboxrd 行转义，保留 MIME 内的日期与附件。读取第三方标准分隔行，对声明 Content-Length 的变体会提示转为 mboxrd 或 EML。归档备份含所有本地文件夹、来源和完整 MIME。恢复先校验全部原件，再合并到当前档案。[mbox 格式说明](https://www.rfc-editor.org/rfc/rfc4155.html#section-2)
 
 ## 开发入口
 
@@ -170,10 +202,13 @@ examples/mail-reader/transport/local-demo.sh --check -- bin/mail/run.sh
 # 与上面的回环验证一样，需要 Java 运行本机临时 GreenMail。
 python3 bin/mail/tests/imap_folders.py target/debug/gds-mail
 python3 bin/mail/tests/imap_actions.py target/debug/gds-mail
+python3 bin/mail/tests/local_archive.py target/debug/gds-mail
 # 验证跨页固定、时间窗、断线保留、预算和中断后的增量续传。
 python3 bin/mail/tests/download_policy.py target/debug/gds-mail
 python3 bin/mail/tests/outbox.py target/debug/gds-mail
 python3 bin/mail/tests/plain_composition.py target/debug/gds-mail
+python3 bin/mail/tests/sender_identities.py target/debug/gds-mail
 # 同时需要 dbus-run-session、gdbus 和 gnome-keyring-daemon。使用独立临时会话和密钥环。
 python3 bin/mail/tests/accounts.py target/debug/gds-mail
+python3 bin/mail/tests/automatic_sync.py target/debug/gds-mail
 ```

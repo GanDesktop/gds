@@ -2,9 +2,12 @@ pub(crate) mod accounts;
 pub(crate) mod attachment_preview;
 pub(crate) mod conversations;
 pub(crate) mod draft;
+pub(crate) mod identities;
 pub(crate) mod message_files;
 pub(crate) mod render;
 pub(crate) mod search;
 pub(crate) mod transport;
 
 pub(crate) mod links;
+
+pub(crate) mod archive;

@@ -215,3 +215,36 @@ fn attachment_rejects_non_regular_files_and_reports_actual_progress() {
     .unwrap();
     assert_eq!(last, attachment.size);
 }
+
+#[test]
+fn legacy_queue_source_and_saved_sender_identity_survive_reopen() {
+    let old = r#"{"to":"a@example.test","cc":"","bcc":"","subject":"historical","body":"text","attachments":[],"thread":{"in_reply_to":null,"references":[]}}"#;
+    let mut fields: Fields = serde_json::from_str(old).unwrap();
+    assert!(fields.identity.is_none());
+    assert_eq!(serde_json::to_string(&fields).unwrap(), old);
+    let id = Uuid::new_v4();
+    assert_eq!(
+        Store::source(id, &fields).unwrap(),
+        format!("{id}:{:x}", Sha256::digest(old.as_bytes()))
+    );
+    fields.identity = Some(crate::entities::identity::Identity {
+        id: Uuid::new_v4(),
+        revision: 3,
+        from: "Editor <alias@localhost>".into(),
+        reply_to: "reply@localhost".into(),
+        envelope: "bounce@localhost".into(),
+        signature: "Alias signature".into(),
+    });
+    let dir = tempfile::tempdir().unwrap();
+    let (store, _) = Store::open(dir.path(), Some("account"), None).unwrap();
+    store
+        .save(&Entry {
+            id,
+            revision: 1,
+            fields: fields.clone(),
+        })
+        .unwrap();
+    drop(store);
+    let (_, entries) = Store::open(dir.path(), Some("account"), None).unwrap();
+    assert_eq!(entries[0].fields.identity, fields.identity);
+}

@@ -12,6 +12,7 @@ use serde::Serialize;
 
 mod account;
 pub(crate) mod actions;
+pub(crate) mod archive_body;
 pub(crate) use account::Account;
 mod outbox;
 pub(crate) use outbox::{
@@ -21,6 +22,7 @@ pub(crate) use outbox::{
 
 mod cache;
 pub(crate) mod download;
+pub(crate) mod monitor;
 pub(crate) use cache::{
     Page, body, clear_bodies, containing_page, folders, page, purge_received, refresh_folder,
     set_subscription,
@@ -30,6 +32,7 @@ mod tests;
 
 #[derive(Serialize)]
 pub struct Outgoing {
+    pub identity: Option<crate::entities::identity::Identity>,
     pub attachments: Vec<crate::entities::attachment::OutgoingAttachment>,
     pub thread: crate::entities::attachment::ThreadHeaders,
     pub to: String,
@@ -137,6 +140,13 @@ pub(super) fn worker_command(
             "\n",
             include_str!("transport/actions_worker.py")
         )
+    } else if operation == "observe" {
+        concat!(
+            "__name__='gds_mail_observe'\n",
+            include_str!("transport/mail_worker.py"),
+            "\n",
+            include_str!("transport/monitor/idle.py")
+        )
     } else {
         include_str!("transport/mail_worker.py")
     };
@@ -147,24 +157,36 @@ pub(super) fn worker_command(
         .stderr(Stdio::piped())
         .spawn()
         .context("Could not start Python 3 for the mailbox connection")?;
-    let input_result = child
-        .stdin
-        .take()
-        .context("Missing mailbox pipe")?
-        .write_all(input);
-    let output = child.wait_with_output().context("Mailbox worker stopped")?;
+    let cancellable = monitor::control::managed()
+        && matches!(
+            operation,
+            "sync" | "folders" | "body" | "download-verify" | "observe"
+        );
+    let output = if cancellable {
+        monitor::control::output(child, input)?
+    } else {
+        let input_result = child
+            .stdin
+            .take()
+            .context("Missing mailbox pipe")?
+            .write_all(input);
+        let output = child.wait_with_output().context("Mailbox worker stopped")?;
+        if output.status.success() {
+            input_result.context("Could not pass the request to the mailbox worker")?;
+        }
+        output
+    };
     if !output.status.success() {
         let message = String::from_utf8_lossy(&output.stderr);
-        bail!(
-            "{}",
+        return Err(monitor::failure(
+            output.status.code(),
             if message.trim().is_empty() {
                 "Mailbox worker failed"
             } else {
                 message.trim()
-            }
-        );
+            },
+        ));
     }
-    input_result.context("Could not pass the request to the mailbox worker")?;
     Ok(output.stdout)
 }
 

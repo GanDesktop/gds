@@ -11,8 +11,33 @@ use html5ever::tendril::TendrilSink;
 use markup5ever_rcdom::RcDom;
 use url::Url;
 
+use super::super::message_files::Export;
 use crate::entities::message::{decoded_body, mime};
+use base64::{Engine as _, engine::general_purpose::STANDARD};
 use resources::Images;
+
+#[derive(Default)]
+pub(super) struct Prepared {
+    pub html: String,
+    pub links: Vec<String>,
+    pub pictures: Vec<Picture>,
+}
+
+pub(super) struct Picture {
+    src: String,
+    label: String,
+}
+
+impl Picture {
+    // src was decoded, dimension-checked and authorized by Images::img_src.
+    pub(super) fn export(&self) -> Option<Export> {
+        let (_, data) = self.src.split_once(',')?;
+        Some(Export {
+            name: self.label.clone(),
+            bytes: STANDARD.decode(data).ok()?.into(),
+        })
+    }
+}
 
 /// Decode the chosen MIME body and prepare its document for the isolated viewer.
 /// Remote image permission applies to explicit HTTP(S) image elements only.
@@ -20,12 +45,12 @@ use resources::Images;
 /// # Errors
 /// Returns an error for malformed MIME or a message with no displayable body.
 pub fn document(bytes: &[u8], remote_images: bool) -> Result<String> {
-    prepare(bytes, remote_images, None).map(|(html, _)| html)
+    prepare(bytes, remote_images, None).map(|doc| doc.html)
 }
 
 /// Give anchors opaque indices. The WebView delegate intercepts each navigation
 /// before loading it, and the host dispatches the corresponding destination.
-pub(super) fn reader_document(bytes: &[u8], remote: bool) -> Result<(String, Vec<String>)> {
+pub(super) fn reader_document(bytes: &[u8], remote: bool) -> Result<Prepared> {
     prepare(
         bytes,
         remote,
@@ -33,11 +58,7 @@ pub(super) fn reader_document(bytes: &[u8], remote: bool) -> Result<(String, Vec
     )
 }
 
-fn prepare(
-    bytes: &[u8],
-    remote_images: bool,
-    link_base: Option<&Url>,
-) -> Result<(String, Vec<String>)> {
+fn prepare(bytes: &[u8], remote_images: bool, link_base: Option<&Url>) -> Result<Prepared> {
     let mut parsed = mime::parse(bytes)?;
     let mail = &parsed.root;
     if let Some((selected, html)) = decoded_body(mail, "text/html", &mut parsed.issues) {
@@ -48,7 +69,10 @@ fn prepare(
     let text = decoded_body(mail, "text/plain", &mut parsed.issues)
         .map(|(_, s)| s)
         .context("EML has no displayable text/html or text/plain MIME body")?;
-    Ok((markup::plain(&text), Vec::new()))
+    Ok(Prepared {
+        html: markup::plain(&text),
+        ..Default::default()
+    })
 }
 
 /// List the distinct, absolute links in message order for explicit host actions.

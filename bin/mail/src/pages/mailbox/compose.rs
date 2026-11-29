@@ -1,6 +1,7 @@
 use std::sync::Arc;
 use uuid::Uuid;
 mod attachments;
+mod identities;
 mod outbox;
 mod preflight;
 mod response;
@@ -15,6 +16,7 @@ use super::Mailbox;
 use crate::{
     entities::{
         attachment::{Attachment, ThreadHeaders},
+        identity::Identity,
         message::Message,
     },
     features::{
@@ -79,6 +81,13 @@ enum Confirm {
     Discard,
 }
 
+#[derive(Clone)]
+enum Pending {
+    Prefill(Fields),
+    Response(Arc<[u8]>, Response),
+    New,
+}
+
 #[derive(Clone, Copy)]
 pub(super) struct Draft {
     owner: zgui::reactive::StoredValue<zgui::reactive::Owner, LocalStorage>,
@@ -93,7 +102,10 @@ pub(super) struct Draft {
     body: RwSignal<String, LocalStorage>,
     loading: RwSignal<bool>,
     store: RwSignal<Option<Arc<Store>>, LocalStorage>,
-    pending_prefill: RwSignal<Vec<Fields>, LocalStorage>,
+    pending_prefill: RwSignal<Vec<Pending>, LocalStorage>,
+    identities: RwSignal<Vec<Identity>, LocalStorage>,
+    selected_identity: RwSignal<Option<Identity>, LocalStorage>,
+    managing_identities: RwSignal<bool>,
     entries: RwSignal<Vec<Entry>, LocalStorage>,
     active: RwSignal<Uuid>,
     folder: RwSignal<bool>,
@@ -125,6 +137,9 @@ impl Draft {
             loading: RwSignal::new(true),
             store: RwSignal::new_local(None),
             pending_prefill: RwSignal::new_local(Vec::new()),
+            identities: RwSignal::new_local(Vec::new()),
+            selected_identity: RwSignal::new_local(None),
+            managing_identities: RwSignal::new(false),
             entries: RwSignal::new_local(Vec::new()),
             active: RwSignal::new(Uuid::new_v4()),
             folder: RwSignal::new(false),
@@ -148,7 +163,14 @@ impl Draft {
                     .has_outgoing()
                     .then(|| account.sender_key())
                     .transpose()?;
-                Store::open(&data_dir()?, imap.as_deref(), smtp.as_deref())
+                let (store, entries) = Store::open(&data_dir()?, imap.as_deref(), smtp.as_deref())?;
+                let identities =
+                    if account.sender_address().is_some() && (imap.is_some() || smtp.is_some()) {
+                        crate::features::identities::book(&account).and_then(|book| book.list())
+                    } else {
+                        Ok(Vec::new())
+                    };
+                Ok((store, entries, identities))
             },
         );
         draft.with_owner(|| {
@@ -158,7 +180,11 @@ impl Draft {
                     .map_err(anyhow::Error::from)
                     .and_then(|result| result)
                 {
-                    Ok((store, entries)) => {
+                    Ok((store, entries, identities)) => {
+                        match identities {
+                            Ok(items) => draft.identities.set(items),
+                            Err(error) => draft.disk_error(&error),
+                        }
                         draft.store.set(Some(Arc::new(store)));
                         draft.entries.set(entries);
                         draft.remove_sources(&draft.queue.accepted_sources());
@@ -167,8 +193,15 @@ impl Draft {
                 }
                 draft.loading.set(false);
                 let queued = std::mem::take(&mut *draft.pending_prefill.write_untracked());
-                for fields in queued {
-                    draft.prefill(fields);
+                for pending in queued {
+                    match pending {
+                        Pending::New => draft.new_message(),
+                        Pending::Prefill(fields) => draft.prefill(fields),
+                        Pending::Response(raw, mode) => match Message::parse(&raw) {
+                            Ok(message) => draft.respond(&message, mode),
+                            Err(error) => draft.status.set(error.to_string()),
+                        },
+                    }
                 }
             }));
         });
@@ -195,10 +228,12 @@ impl Draft {
             body: self.body.get_untracked(),
             attachments: self.attachments.get_untracked(),
             thread: self.thread.get_untracked(),
+            identity: self.selected_identity.get_untracked(),
         }
     }
 
     fn install(self, fields: Fields) {
+        self.selected_identity.set(fields.identity);
         self.to.set(fields.to);
         self.cc.set(fields.cc);
         self.bcc.set(fields.bcc);
@@ -269,6 +304,7 @@ impl Draft {
 
     fn activate(self, id: Uuid, fields: Fields) {
         self.queue.open.set(false);
+        self.managing_identities.set(false);
         self.active.set(id);
         self.confirm.set(None);
         self.install(fields);
@@ -276,17 +312,32 @@ impl Draft {
         self.visible.set(true);
     }
     pub fn new_message(self) {
-        self.activate(Uuid::new_v4(), Fields::default());
+        if self.loading.get_untracked() {
+            self.pending_prefill.update(|q| q.push(Pending::New));
+            return;
+        }
+        self.activate(
+            Uuid::new_v4(),
+            Fields {
+                identity: self.identities.with_untracked(|i| i.first().cloned()),
+                ..Default::default()
+            },
+        );
     }
     pub fn open_folder(self) {
+        self.managing_identities.set(false);
         self.queue.open.set(false);
         self.folder.set(true);
         self.visible.set(true);
     }
-    fn prefill(self, fields: Fields) {
+    fn prefill(self, mut fields: Fields) {
         if self.loading.get_untracked() {
-            self.pending_prefill.update(|q| q.push(fields));
+            self.pending_prefill
+                .update(|q| q.push(Pending::Prefill(fields)));
             return;
+        }
+        if fields.identity.is_none() {
+            fields.identity = self.identities.with_untracked(|i| i.first().cloned());
         }
         self.activate(Uuid::new_v4(), fields);
         self.edited();
@@ -304,7 +355,14 @@ impl Draft {
         });
     }
     pub fn respond(self, message: &Message, response: Response) {
-        let own = self.account.with_value(|account| account.addresses());
+        if self.loading.get_untracked() {
+            self.pending_prefill
+                .update(|q| q.push(Pending::Response(message.raw.clone(), response)));
+            return;
+        }
+        let mut own = self.account.with_value(|account| account.addresses());
+        let identities = self.identities.get_untracked();
+        own.extend(identities.iter().map(|i| i.from.clone()));
         match response::create(
             message,
             response,
@@ -312,7 +370,13 @@ impl Draft {
             &text("mail-compose-wrote"),
             &text("mail-compose-forwarded"),
         ) {
-            Ok(fields) => self.prefill(fields),
+            Ok(mut fields) => {
+                if matches!(response, Response::Reply | Response::ReplyAll) {
+                    fields.identity =
+                        crate::entities::identity::for_reply(&message.raw, &identities);
+                }
+                self.prefill(fields);
+            }
             Err(error) => self.status.set(error.to_string()),
         }
     }
@@ -371,6 +435,7 @@ impl Draft {
                 let source = Store::source(id, &entry.fields)?;
                 let fields = entry.fields;
                 let message = Outgoing {
+                    identity: fields.identity,
                     to: fields.to,
                     cc: fields.cc,
                     bcc: fields.bcc,

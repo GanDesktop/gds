@@ -20,6 +20,8 @@ pub(super) fn sync_pages(
     let recent = update.page_uids.clone();
     loop {
         store.apply_update(account, folder, &update)?;
+        super::super::monitor::control::page(folder, update.page_uids.len() as u32);
+        super::super::monitor::control::check()?;
         let Some(target) = update.catch_up else {
             break;
         };

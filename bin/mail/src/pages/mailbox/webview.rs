@@ -8,7 +8,11 @@ use zgui::{
     surface::{GpuShare, SurfaceConfig, SurfaceEvent, wgpu},
 };
 
-use super::{Mailbox, PageKey, reader};
+use super::{
+    Mailbox, Mode, PageKey,
+    document::{find::Find, preview::Preview},
+    reader,
+};
 use crate::{
     features::render::Update,
     shared::view_protocol::{Input, Pointer},
@@ -20,6 +24,8 @@ pub(super) fn MailWebView(
     page: PageKey,
     active_page: Memo<PageKey>,
     mail: Mailbox,
+    find: Find,
+    preview: Preview,
 ) -> impl IntoView {
     let surface = NodeRef::new();
     let ready = RwSignal::new(false);
@@ -52,6 +58,22 @@ pub(super) fn MailWebView(
         });
     };
 
+    let finding = RenderEffect::new(move |previous: Option<bool>| {
+        if !find.ready.get() || mail.mode.get() != Mode::Original {
+            return previous.unwrap_or(false);
+        }
+        let (revision, query, ordinal) = find.request();
+        let active = !query.is_empty();
+        if active || previous == Some(true) {
+            send(Input::Find {
+                revision,
+                query,
+                ordinal: ordinal as i64,
+            });
+        }
+        active
+    });
+    on_cleanup_local(move || drop(finding));
     let size = surface.observe_border_size();
     let sizing = RenderEffect::new(move |_| {
         if let Some(size) = size.get()
@@ -97,8 +119,11 @@ pub(super) fn MailWebView(
                     Some(Update::Frame(image)) => frame = Some(image),
                     Some(Update::Link(url)) => { if active_page.get_untracked()==page && mail.original_visible() { mail.open_link(&url); } continue; }
                     Some(Update::Selection(value)) => { if active_page.get_untracked()==page && mail.original_visible() { reader::copy(value, mail.status); } continue; }
+                    Some(Update::ToolsReady) => { find.ready.set(true); continue; }
+                    Some(Update::Found{revision,current,total}) => { if active_page.get_untracked()==page && mail.mode.get_untracked()==Mode::Original {find.result(revision,current,total);} continue; }
+                    Some(Update::Picture(file)) => { if active_page.get_untracked()==page && mail.original_visible() { preview.picture(file); } continue; }
                     Some(Update::Cursor {pointer, text}) => { cursor.set((pointer, text)); continue; }
-                    Some(Update::TabLinks {next, previous}) => { tab_links.set((next, previous)); continue; }
+                    Some(Update::TabLinks {next, previous}) => { find.loaded.set(true); tab_links.set((next, previous)); continue; }
                     None => break,
                 }
             }

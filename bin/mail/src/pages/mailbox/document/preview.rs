@@ -21,7 +21,7 @@ struct Request {
 }
 
 #[derive(Clone, Copy)]
-pub(super) struct Preview {
+pub(in crate::pages::mailbox) struct Preview {
     mail: Mailbox,
     request: RwSignal<Option<Request>, LocalStorage>,
     open: RwSignal<bool, LocalStorage>,
@@ -44,6 +44,13 @@ impl Preview {
             pixels: RwSignal::new_local(None),
             notice: RwSignal::new(String::new()),
         }
+    }
+
+    pub(in crate::pages::mailbox) fn picture(self, mut file: Export) {
+        if file.name.trim().is_empty() {
+            file.name = text("mail-image");
+        }
+        self.show(file, Kind::Image, 0);
     }
 
     pub(super) fn show(self, file: Export, kind: Kind, nesting: u8) {

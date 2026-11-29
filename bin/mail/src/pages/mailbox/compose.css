@@ -101,3 +101,13 @@
 .mail-compose-copies { min-width: 0; gap: 6px; }
 
 .mail-queue-actions { align-items: center; gap: 8px; flex-wrap: wrap; }
+
+.mail-identity-trigger { min-width: 0; flex: 1 1 0; }
+.mail-compose-signature { gap: 4px; color: var(--gds-muted-foreground); }
+.mail-identity-page { flex: 1 1 0; min-height: 0; padding: 16px 24px; gap: 12px; overflow-y: auto; }
+.mail-identity-list, .mail-identity-form { align-self: center; width: 100%; max-width: 640px; gap: 12px; }
+.mail-identity-entry { justify-content: flex-start; }
+.mail-identity-field { gap: 4px; }
+.mail-identity-field .mail-compose-label { flex: none; }
+.mail-identity-signature { min-height: 84px; }
+.mail-identity-actions { align-items: center; flex-wrap: wrap; gap: 8px; }

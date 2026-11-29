@@ -1,3 +1,4 @@
+mod document_tools;
 #[path = "../../src/shared/view_protocol.rs"]
 mod view_protocol;
 
@@ -50,6 +51,7 @@ struct Delegate {
     page: u64,
     document: Url,
     dirty: Cell<bool>,
+    tools: bool,
 }
 
 impl WebViewDelegate for Delegate {
@@ -70,6 +72,9 @@ impl WebViewDelegate for Delegate {
 
     fn notify_load_status_changed(&self, view: WebView, status: servo::LoadStatus) {
         if status == servo::LoadStatus::Complete {
+            if self.tools {
+                document_tools::install(self.page, &view);
+            }
             tab_links(self.page, &view, 0);
         }
     }
@@ -79,12 +84,23 @@ impl WebViewDelegate for Delegate {
             request.allow();
             return;
         }
+        let picture = request
+            .url
+            .as_str()
+            .strip_prefix(LINK_BASE)
+            .and_then(|p| p.strip_prefix("picture/"))
+            .and_then(|p| p.parse().ok());
         let link = request
             .url
             .as_str()
             .strip_prefix(LINK_BASE)
             .and_then(|s| s.parse().ok());
         request.deny();
+        if self.tools
+            && let Some(index) = picture
+        {
+            let _ = emit(self.page, &Output::Picture { index }, &[]);
+        }
         if let Some(index) = link {
             let _ = emit(self.page, &Output::Link { index }, &[]);
         }
@@ -132,7 +148,7 @@ fn paint(page: u64, view: &WebView, context: &SoftwareRenderingContext) -> Resul
 fn tab_links(page: u64, view: &WebView, step: i8) {
     let script = format!(
         r#"(() => {{
-        const links = Array.from(document.querySelectorAll('a[href]')).filter(a =>
+        const links = Array.from(document.querySelectorAll('a[href],img[data-gds-picture][tabindex]')).filter(a =>
             a.getClientRects().length && getComputedStyle(a).visibility === 'visible');
         let index = links.indexOf(document.activeElement);
         const step = {step};
@@ -231,6 +247,11 @@ fn input(page: u64, view: &WebView, input: Input) {
                 }
             }
         }
+        Input::Find {
+            revision,
+            query,
+            ordinal,
+        } => document_tools::find(page, view, revision, query, ordinal),
         Input::Copy => {
             view.evaluate_javascript("window.getSelection().toString()", move |result| {
                 if let Ok(JSValue::String(text)) = result
@@ -288,6 +309,7 @@ fn main() -> Result<()> {
                             height,
                             scale,
                             zoom,
+                            document_tools: false,
                         }
                     }
                     (_, Some(_)) => continue,
@@ -343,6 +365,7 @@ fn main() -> Result<()> {
                     height,
                     scale,
                     zoom,
+                    document_tools,
                 } => {
                     let document =
                         Url::from_file_path(path).map_err(|()| "document path must be absolute")?;
@@ -350,6 +373,7 @@ fn main() -> Result<()> {
                         page: command.page,
                         document: document.clone(),
                         dirty: Cell::new(false),
+                        tools: document_tools,
                     });
                     let size = PhysicalSize::new(width, height);
                     let context = match spare_context.take() {

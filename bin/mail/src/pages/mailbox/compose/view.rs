@@ -9,7 +9,9 @@ use gds::ui::{
 impl Draft {
     pub(in crate::pages::mailbox) fn view(self, mail: Mailbox) -> AnyView {
         AnyView::new(move || {
-            if self.queue.open.get() {
+            if self.managing_identities.get() {
+                self.identity_manager(mail)
+            } else if self.queue.open.get() {
                 self.queue.view(mail)
             } else if self.folder.get() {
                 self.folder_view()
@@ -44,7 +46,7 @@ impl Draft {
     }
     fn editor_view(self, mail: Mailbox) -> AnyView {
         let disabled = Signal::derive_local(move || self.loading.get());
-        let from = self.account.with_value(|account| account.sender_address());
+
         let expanded = RwSignal::new(
             self.cc.with_untracked(|v| !v.is_empty()) || self.bcc.with_untracked(|v| !v.is_empty()),
         );
@@ -118,12 +120,7 @@ impl Draft {
                         }
                     }) {
                     column(class = "mail-compose-fields") {
-                        {from.map(|address| view! {
-                            row(class = "mail-compose-row mail-compose-identity") {
-                                text(class = "mail-compose-label") {{text("mail-from")}}
-                                text(class = "mail-compose-address") {{address}}
-                            }
-                        })}
+                        {self.identity_selector()}
                         {header_field("mail-to",self.to,true)}
                         {move||expanded.get().then(||view!{column(class="mail-compose-copies"){
                             {header_field("mail-cc",self.cc,false)}
@@ -137,7 +134,13 @@ impl Draft {
                             on:click = move |_| body_input.focus()) {{text("mail-message")}}
                         TextareaField(class = "mail-compose-editor", value = body,
                             on:change = move |event| body.write(event.value.to_string()),
-                            labelled_by = body_label, node_ref = body_input, disabled = disabled)
+                            labelled_by = body_label, node_ref = body_input, disabled = disabled) {}
+                        {move || self.selected_identity.get().filter(|item| !item.signature.is_empty()).map(|item| view! {
+                            column(class="mail-compose-signature") {
+                                text(class="mail-compose-body-label") {{text("mail-identity-signature")}}
+                                text {{item.signature}}
+                            }
+                        })}
                     }
                 }
             }

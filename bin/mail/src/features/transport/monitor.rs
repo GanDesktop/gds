@@ -1,0 +1,250 @@
+//! Independent IMAP folder tasks share the transport's durable UID checkpoints.
+pub(super) mod control;
+mod lane;
+pub(crate) mod system;
+use super::Account;
+pub(crate) use crate::entities::inbox::sync::Preferences;
+use crate::{
+    entities::inbox::{Store, normalized_folder},
+    shared::data::database_path,
+};
+use anyhow::{Context, Result};
+use lane::Lane;
+pub(crate) use lane::{Phase, Snapshot};
+use std::{
+    collections::{BTreeMap, HashMap},
+    fmt,
+    sync::{
+        Arc, Mutex,
+        atomic::{AtomicBool, Ordering},
+    },
+    time::Duration,
+};
+use tokio::sync::watch;
+
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub(super) enum Failure {
+    Offline,
+    Authentication,
+    Server,
+}
+#[derive(Debug)]
+struct WorkerFailure(Failure, String);
+impl fmt::Display for WorkerFailure {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.write_str(&self.1)
+    }
+}
+impl std::error::Error for WorkerFailure {}
+pub(super) fn failure(code: Option<i32>, message: &str) -> anyhow::Error {
+    WorkerFailure(
+        match code {
+            Some(75) => Failure::Offline,
+            Some(76) => Failure::Authentication,
+            _ => Failure::Server,
+        },
+        message.to_owned(),
+    )
+    .into()
+}
+fn cause(err: &anyhow::Error) -> Failure {
+    err.downcast_ref::<WorkerFailure>()
+        .map(|e| e.0)
+        .unwrap_or(Failure::Server)
+}
+
+type Lanes = BTreeMap<(String, String), Arc<Lane>>;
+pub(crate) struct Hub {
+    closed: AtomicBool,
+    retired: Mutex<Vec<Arc<Lane>>>,
+    lanes: Mutex<Lanes>,
+    changed: watch::Sender<u64>,
+}
+impl Hub {
+    pub(crate) fn new() -> Self {
+        Self {
+            closed: AtomicBool::new(false),
+            retired: Mutex::default(),
+            lanes: Mutex::default(),
+            changed: watch::channel(0).0,
+        }
+    }
+    pub(crate) fn subscribe(&self) -> watch::Receiver<u64> {
+        self.changed.subscribe()
+    }
+    pub(crate) fn list(&self) -> Vec<Snapshot> {
+        self.lanes
+            .lock()
+            .expect("sync tasks")
+            .values()
+            .map(|l| l.snapshot())
+            .collect()
+    }
+    pub(crate) fn reconcile(
+        &self,
+        accounts: &HashMap<String, Account>,
+        online: bool,
+    ) -> Result<()> {
+        let mut lanes = self.lanes.lock().expect("sync tasks");
+        if self.closed.load(Ordering::Acquire) {
+            return Ok(());
+        }
+        let mut retired = self.retired.lock().expect("retired sync workers");
+        retired.retain(|lane| !lane.finished());
+        let mut resume = Vec::new();
+        lanes.retain(|(key, folder), lane| {
+            let keep = accounts
+                .get(key)
+                .is_some_and(|a| lane.revision == revision(a));
+            if !keep {
+                let snapshot = lane.snapshot();
+                lane.stop();
+                retired.push(lane.clone());
+                if let Some(current) = accounts.get(key) {
+                    resume.push((
+                        key.clone(),
+                        folder.clone(),
+                        current.clone(),
+                        online && snapshot.phase != Phase::Cancelled,
+                    ));
+                }
+            }
+            keep
+        });
+        for (key, folder, account, online) in resume {
+            lanes.insert(
+                (key.clone(), folder.clone()),
+                Lane::start(account, key, folder, online, self.changed.clone())?,
+            );
+        }
+        for (key, account) in accounts {
+            let id = (key.clone(), "INBOX".to_owned());
+            if let std::collections::btree_map::Entry::Vacant(slot) = lanes.entry(id) {
+                slot.insert(Lane::start(
+                    account.clone(),
+                    key.clone(),
+                    "INBOX".into(),
+                    online,
+                    self.changed.clone(),
+                )?);
+            }
+        }
+        self.changed.send_modify(|n| *n = n.wrapping_add(1));
+        Ok(())
+    }
+    fn lane(&self, key: &str, folder: &str) -> Result<Arc<Lane>> {
+        self.lanes
+            .lock()
+            .expect("sync tasks")
+            .get(&(key.to_owned(), normalized_folder(key, folder)?.to_owned()))
+            .cloned()
+            .context("The folder synchronization task is unavailable")
+    }
+    pub(crate) fn request(
+        &self,
+        account: &Account,
+        folder: &str,
+        before: Option<u32>,
+    ) -> Result<()> {
+        let key = account.incoming_key()?;
+        let folder = normalized_folder(&key, folder)?.to_owned();
+        let mut lanes = self.lanes.lock().expect("sync tasks");
+        anyhow::ensure!(
+            !self.closed.load(Ordering::Acquire),
+            "The synchronization service has closed"
+        );
+        let id = (key.clone(), folder.clone());
+        if let Some(lane) = lanes.get(&id) {
+            lane.request(before);
+            return Ok(());
+        }
+        let lane = Lane::start(account.clone(), key, folder, false, self.changed.clone())?;
+        lane.request(before);
+        lanes.insert(id, lane);
+        Ok(())
+    }
+    pub(crate) fn cancel(&self, key: &str, folder: &str) -> Result<()> {
+        self.lane(key, folder)?.pause();
+        Ok(())
+    }
+    pub(crate) fn retry(&self, key: &str, folder: &str) -> Result<()> {
+        self.lane(key, folder)?.retry();
+        Ok(())
+    }
+    pub(crate) fn wake(&self) {
+        for lane in self.lanes.lock().expect("sync tasks").values() {
+            lane.wake();
+        }
+    }
+    pub(crate) fn stop(&self) {
+        self.closed.store(true, Ordering::Release);
+        for lane in self.lanes.lock().expect("sync tasks").values() {
+            lane.stop();
+        }
+        self.changed.send_modify(|n| *n = n.wrapping_add(1));
+    }
+    pub(crate) fn join(&self) {
+        let mut lanes = self
+            .lanes
+            .lock()
+            .expect("sync tasks")
+            .values()
+            .cloned()
+            .collect::<Vec<_>>();
+        lanes.extend(
+            self.retired
+                .lock()
+                .expect("retired sync workers")
+                .iter()
+                .cloned(),
+        );
+        for lane in lanes {
+            lane.join();
+        }
+    }
+    pub(crate) fn configure(&self, key: &str, preferences: Preferences) -> Result<()> {
+        Store::open(&database_path()?)?.save_monitor_preferences(key, preferences)?;
+        for ((account, _), lane) in self.lanes.lock().expect("sync tasks").iter() {
+            if account == key {
+                lane.configure(preferences);
+            }
+        }
+        Ok(())
+    }
+}
+impl Drop for Hub {
+    fn drop(&mut self) {
+        self.stop();
+        self.join();
+    }
+}
+fn revision(account: &Account) -> i64 {
+    match account {
+        Account::Saved(p) => p.revision,
+        Account::Environment => 0,
+    }
+}
+pub(crate) fn preferences(account: &Account) -> Result<Preferences> {
+    Store::open(&database_path()?)?.monitor_preferences(&account.incoming_key()?)
+}
+pub(crate) fn save_preferences(account: &Account, p: Preferences) -> Result<()> {
+    Store::open(&database_path()?)?.save_monitor_preferences(&account.incoming_key()?, p)
+}
+
+pub(super) fn backoff(attempt: u32) -> Duration {
+    Duration::from_secs((2u64 << attempt.saturating_sub(1).min(8)).min(300))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn connectivity_retry_doubles_until_the_five_minute_limit() {
+        assert_eq!(backoff(1), Duration::from_secs(2));
+        assert_eq!(backoff(4), Duration::from_secs(16));
+        assert_eq!(backoff(8), Duration::from_secs(256));
+        assert_eq!(backoff(9), Duration::from_secs(300));
+        assert_eq!(backoff(u32::MAX), Duration::from_secs(300));
+    }
+}

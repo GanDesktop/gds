@@ -1,7 +1,10 @@
 mod accounts;
 mod actions;
+mod archive;
 mod download;
+mod identities;
 mod search;
+mod sync;
 #[cfg(test)]
 mod tests;
 
@@ -43,12 +46,21 @@ struct Arguments {
 
 #[derive(Subcommand)]
 enum Operation {
+    /// Manage long-term local mail folders, original files and archive snapshots.
+    #[command(subcommand)]
+    Archive(archive::Command),
     /// Manage saved mail accounts and their desktop keyring credentials.
     #[command(subcommand)]
     Accounts(accounts::Action),
+    /// Manage sender addresses, signatures, reply destinations and SMTP envelope senders.
+    #[command(subcommand)]
+    Identities(identities::Command),
     /// Queue and replay mailbox actions, or manage server folders.
     #[command(subcommand)]
     Actions(actions::Command),
+    /// Monitor incoming mail, inspect per-folder activity, and change push or polling.
+    #[command(subcommand)]
+    Sync(sync::Command),
     /// Configure offline downloads, time windows and cache budgets.
     #[command(subcommand)]
     Download(download::Command),
@@ -129,6 +141,9 @@ enum Operation {
     },
     /// Submit a message through the configured SMTP account.
     Send {
+        /// Send with this configured identity (defaults to the account’s primary address).
+        #[arg(long)]
+        identity: Option<uuid::Uuid>,
         /// Persist an immutable snapshot without contacting the server.
         #[arg(long)]
         queue: bool,
@@ -152,7 +167,10 @@ enum Operation {
 
 fn operate(operation: Operation, account: &transport::Account) -> Result<()> {
     match operation {
+        Operation::Archive(command) => archive::run(command, || Ok(account.clone()))?,
+        Operation::Identities(command) => identities::run(account, command)?,
         Operation::Accounts(action) => accounts::run(action)?,
+        Operation::Sync(command) => sync::run(account, command)?,
         Operation::Download(command) => download::run(account, command)?,
         Operation::Actions(command) => actions::run(account, command)?,
         Operation::Outbox { command } => outbox::run(account, command)?,
@@ -265,6 +283,7 @@ fn operate(operation: Operation, account: &transport::Account) -> Result<()> {
             std::io::stdout().lock().write_all(&raw)?;
         }
         Operation::Send {
+            identity,
             queue,
             attachments,
             to,
@@ -289,7 +308,14 @@ fn operate(operation: Operation, account: &transport::Account) -> Result<()> {
                     })
                 })
                 .collect::<Result<Vec<_>>>()?;
+            let book = crate::features::identities::book(account)?;
+            let identity = book
+                .list()?
+                .into_iter()
+                .find(|i| i.id == identity.unwrap_or_default())
+                .context("Unknown sender identity")?;
             let message = transport::Outgoing {
+                identity: Some(identity),
                 to,
                 cc,
                 bcc,
@@ -324,6 +350,9 @@ pub(crate) fn run(samples: &[&[u8]]) -> Result<()> {
         let doc = render::document(&message.raw, false)?;
         std::io::stdout().lock().write_all(doc.as_bytes())?;
         return Ok(());
+    }
+    if let Some(Operation::Archive(command)) = args.operation {
+        return archive::run(command, || transport::Account::start(args.account));
     }
     if let Some(Operation::Accounts(action)) = args.operation {
         return accounts::run(action);
@@ -374,6 +403,8 @@ pub(crate) fn run(samples: &[&[u8]]) -> Result<()> {
             include_str!("pages/mailbox/conversations.css"),
             "\n",
             include_str!("pages/mailbox/accounts.css"),
+            "\n",
+            include_str!("pages/mailbox/archive.css"),
             "\n",
             include_str!("pages/mailbox/organize.css")
         ))

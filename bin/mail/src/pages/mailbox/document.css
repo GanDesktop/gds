@@ -167,3 +167,15 @@
 .mail-source-text { width: 100%; height: min(46vh, 360px); font-family: var(--gds-font-mono); color: var(--gds-foreground); }
 
 .mail-preview-image { width: 100%; height: min(50vh, 480px); object-fit: contain; }
+
+.mail-find-bar { flex: none; width: 100%; padding: 4px 12px; align-items: center; gap: 4px; border-bottom: 1px solid var(--gds-border); }
+.mail-find-field { flex: 1; min-width: 60px; }
+.mail-find-count { flex: none; }
+.mail-native-content { width: 100%; min-width: 0; }
+.mail-native-finding { flex: 1; min-height: 70px; overflow-y: auto; }
+.mail-find-mark { background-color: var(--gds-primary); color: var(--gds-primary-foreground); }
+.mail-plain-find-text { display: block; white-space: pre-wrap; overflow-wrap: anywhere; }
+.mail-picture-button { width: fit-content; cursor: zoom-in; }
+.mail-picture-button:focus-visible { outline: 2px solid var(--gds-primary); }
+.mail-find-anchor { display: block; height: 1px; width: 1px; margin-bottom: -1px; pointer-events: none; }
+.mail-plain-section { display: block; white-space: pre-wrap; overflow-wrap: anywhere; }

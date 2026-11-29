@@ -9,6 +9,7 @@ use zgui::{
 };
 
 mod accounts;
+mod archive;
 mod chrome;
 mod compose;
 mod conversations;
@@ -21,6 +22,7 @@ mod organize;
 mod profiles;
 mod reader;
 mod search;
+mod sync;
 mod webview;
 use crate::{
     entities::message::Message,
@@ -60,6 +62,7 @@ pub(super) struct Mailbox {
     selected: RwSignal<usize>,
     mode: RwSignal<Mode>,
     zoom: RwSignal<u16>,
+    find_shortcut: RwSignal<u64>,
     remote: RwSignal<bool>,
     showing_reader: RwSignal<bool>,
     single_pane: Signal<bool, LocalStorage>,
@@ -67,8 +70,11 @@ pub(super) struct Mailbox {
     links: RwSignal<bool>,
     target: reader::LinkTarget,
     active_folder: RwSignal<String, LocalStorage>,
+    archive: archive::LocalFolders,
+    local_original: bool,
     folder_tools: manage::FolderTools,
     downloads: download::Downloads,
+    sync: sync::Panel,
     conversations: conversations::Conversations,
     organize: organize::Organize,
     folders: RwSignal<Vec<crate::entities::inbox::Folder>, LocalStorage>,
@@ -94,6 +100,7 @@ impl Mailbox {
         single_pane: Signal<bool, LocalStorage>,
         offline: bool,
         profiles: profiles::Profiles,
+        service: sync::Shared,
     ) -> Self {
         let account = profiles.current();
         let status = RwSignal::new(String::new());
@@ -109,6 +116,7 @@ impl Mailbox {
             selected: RwSignal::new(0),
             mode: RwSignal::new(Mode::Original),
             zoom: RwSignal::new(100),
+            find_shortcut: RwSignal::new(0),
             remote: RwSignal::new(false),
             showing_reader: RwSignal::new(false),
             single_pane,
@@ -116,8 +124,11 @@ impl Mailbox {
             links: RwSignal::new(false),
             target: RwSignal::new(None),
             active_folder: RwSignal::new_local("INBOX".into()),
+            archive: archive::LocalFolders::new(),
+            local_original: false,
             folder_tools: manage::FolderTools::new(),
             downloads: download::Downloads::new(),
+            sync: sync::Panel::new(service),
             conversations: conversations::Conversations::new(),
             organize: organize::Organize::new(),
             folders: RwSignal::new_local(Vec::new()),
@@ -273,6 +284,7 @@ impl Mailbox {
 
     pub fn original_visible(self) -> bool {
         self.mode.get() == Mode::Original
+            && !self.archive.open.get()
             && !self.profiles.open.get()
             && !self.conversations.is_open()
             && !self.search.is_open()
@@ -329,6 +341,7 @@ pub fn workspace(
     });
     let single_pane = Signal::derive_local(move || width.get() > 0. && width.get() < 760.);
     let profiles = profiles::Profiles::new(account);
+    let service = sync::service();
     let initial_messages = StoredValue::new_local(messages);
     let renderer = StoredValue::new_local(renderer);
     AnyView::new(view! {
@@ -336,9 +349,10 @@ pub fn workspace(
             {Scoped::new(move || {
                 let local = version == 0 && local_files;
                 let initial = if local { initial_messages.get_value() } else { Rc::default() };
-                let mail = Mailbox::new(initial.clone(), renderer.get_value(), single_pane, offline, profiles);
+                let mail = Mailbox::new(initial.clone(), renderer.get_value(), single_pane, offline, profiles, service);
                 mail.showing_reader.set(local && initial.len() == 1);
                 if offline { mail.draft.queue.restore_offline(mail); } else { mail.draft.queue.reconnect(mail); }
+                if !local {mail.sync.start(mail);}
                 if !local && profiles.current().has_incoming() {
                     mail.organize.initialize(mail);
                     mail.search.library.reload(mail);
@@ -346,7 +360,7 @@ pub fn workspace(
                     if let Some((folder,epoch,uid)) = profiles.take_target() {
                         mail.open_cached_hit(folder,epoch,uid);
                     } else {
-                        mail.load_cached(vec![None], !offline);
+                        mail.load_cached(vec![None], false);
                     }
                 }
                 chrome::window(mail, local, width)

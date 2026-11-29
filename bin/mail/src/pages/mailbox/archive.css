@@ -1,0 +1,5 @@
+.mail-local-tools { flex-direction: row; align-items: center; flex-wrap: wrap; gap: 8px; padding: 4px; }
+.mail-local-name { width: 180px; }
+.mail-local-selected { border-color: var(--gds-primary); }
+.mail-local-letter { align-items: flex-start; padding: 4px 8px; border-bottom: 1px solid var(--gds-border); }
+.mail-local-report { white-space: pre-wrap; overflow-wrap: anywhere; padding: 8px; }

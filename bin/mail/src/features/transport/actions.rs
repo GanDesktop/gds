@@ -74,6 +74,7 @@ pub(super) fn flush_locked(
 ) -> Result<()> {
     store.recover_actions(key)?;
     for entry in store.pending_actions(key)? {
+        super::monitor::control::check()?;
         if only.is_some_and(|id| id != entry.id) {
             continue;
         }
@@ -175,4 +176,34 @@ pub(crate) fn trash_contents(account: &Account, folder: &str) -> Result<(u32, Ve
         "Invalid mailbox identities"
     );
     Ok((snapshot.epoch, snapshot.uids))
+}
+
+/// A local original has already been committed. Repeating the cross-store operation must reuse its remote intent.
+pub(crate) fn archive_removal(
+    account: &Account,
+    folder: &str,
+    epoch: u32,
+    uid: u32,
+    target: &str,
+    online: bool,
+) -> Result<Entry> {
+    let key = account.incoming_key()?;
+    let path = database_path()?;
+    let _lock = account_lock(&path, &key)?;
+    let mut store = Store::open(&path)?;
+    store.recover_actions(&key)?;
+    let action = Action::Trash(target.into());
+    let previous = store.last_trash(&key, folder, epoch, uid, target)?;
+    let entry = match previous {
+        Some(entry) => entry,
+        None => store
+            .enqueue(&key, folder, epoch, &[uid], &action)?
+            .pop()
+            .context("Missing trash journal entry")?,
+    };
+    if online && entry.state == State::Pending {
+        flush_locked(account, &key, &mut store, Some(entry.id))?;
+        return store.action(&key, entry.id);
+    }
+    Ok(entry)
 }

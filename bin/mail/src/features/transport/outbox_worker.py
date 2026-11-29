@@ -15,7 +15,9 @@ def gate(event, **fields):
 
 def freeze_outgoing(request):
     message, sender, recipients = compose(request["draft"], request["sender"])
-    utf8 = any(not value.isascii() for value in [sender, *recipients])
+    authors = [address.addr_spec for key in ("From", "Reply-To") if key in message
+               for address in message[key].addresses]
+    utf8 = any(not value.isascii() for value in [sender, *recipients, *authors])
     wire = message.as_bytes(policy=SMTP.clone(utf8=utf8, cte_type="7bit"))
     emit("frozen", sender=sender, recipients=recipients, message_id=str(message["Message-ID"]),
          mime=base64.b64encode(wire).decode("ascii"))
@@ -42,7 +44,7 @@ def smtp_snapshot(request):
         wire = base64.b64decode(request["mime"], validate=True)
         addresses = request["recipients"]
         options = [f"SIZE={len(wire)}"] if connection.has_extn("size") else []
-        if any(not value.isascii() for value in [request["sender"], *addresses]):
+        if not wire.partition(b"\r\n\r\n")[0].isascii() or any(not value.isascii() for value in [request["sender"], *addresses]):
             if not connection.has_extn("smtputf8"):
                 emit("result", state="rejected", code=553, detail="The server does not support SMTPUTF8")
                 return

@@ -18,7 +18,7 @@ sys.path.insert(0, str(ROOT / "examples/mail-reader/transport"))
 import local_demo
 
 
-def isolated(binary):
+def isolated(binary, script=__file__):
     with tempfile.TemporaryDirectory(prefix="gds-mail-accounts-") as tmp:
         root = Path(tmp)
         env = {k: v for k, v in os.environ.items()
@@ -35,7 +35,7 @@ def isolated(binary):
                        '<policy context="default"><allow own="*"/><allow send_destination="*"/>'
                        '<allow receive_sender="*"/></policy></busconfig>')
         subprocess.run(["dbus-run-session", f"--config-file={bus}", "--", sys.executable, "-B",
-                        __file__, binary, "--private-session"], env=env, check=True, timeout=240)
+                        script, binary, "--private-session"], env=env, check=True, timeout=240)
 
 
 def bus_call(path, method, *args):

@@ -124,7 +124,12 @@ impl Account {
             current.enabled && current.revision == profile.revision,
             "Account settings changed. Reopen this account before connecting"
         );
-        let password = accounts::passwords(&current)?;
+        let password = accounts::passwords(&current).map_err(|e| {
+            super::monitor::failure(
+                Some(76),
+                &format!("Cannot use the saved account credentials: {e}"),
+            )
+        })?;
         let (endpoint, secret) = match protocol {
             Protocol::Imap => (&current.settings.imap, password.imap),
             Protocol::Smtp => (&current.settings.smtp, password.smtp),

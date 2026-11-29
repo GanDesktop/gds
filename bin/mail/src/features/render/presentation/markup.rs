@@ -25,14 +25,18 @@ pub(super) fn plain(text: &str) -> String {
     out
 }
 
-pub(super) fn render(root: &Handle, images: &Images, base: Option<&Url>) -> (String, Vec<String>) {
+pub(super) fn render(root: &Handle, images: &Images, base: Option<&Url>) -> super::Prepared {
     let mut out = String::from("<!doctype html>");
     let mut links = LinkTargets {
         base,
         ..Default::default()
     };
     write(root, &mut out, images, &mut links, 0);
-    (out, links.destinations)
+    super::Prepared {
+        html: out,
+        links: links.destinations,
+        pictures: links.pictures,
+    }
 }
 
 fn escape(out: &mut String, text: &str) {
@@ -166,7 +170,7 @@ fn attributes(out: &mut String, tag: &str, attrs: &[Attribute], images: &Images)
     }
 }
 
-fn write_image(out: &mut String, attrs: &[Attribute], images: &Images) {
+fn write_image(out: &mut String, attrs: &[Attribute], images: &Images, targets: &mut LinkTargets) {
     let attribute = |key: &str| {
         attrs
             .iter()
@@ -190,6 +194,14 @@ fn write_image(out: &mut String, attrs: &[Attribute], images: &Images) {
         out.push_str(" src=\"");
         escape(out, &src);
         out.push('"');
+        if targets.base.is_some() && src.starts_with("data:") {
+            let index = targets.pictures.len();
+            targets.pictures.push(super::Picture {
+                src,
+                label: attribute("alt").unwrap_or_default().to_owned(),
+            });
+            out.push_str(&format!(r#" data-gds-picture="{index}""#));
+        }
     }
     attributes(out, "img", attrs, images);
     out.push('>');
@@ -217,7 +229,7 @@ fn write(
                 return;
             }
             if tag == "img" {
-                write_image(out, &attrs.borrow(), images);
+                write_image(out, &attrs.borrow(), images, links);
                 return;
             }
             out.push('<');
@@ -270,6 +282,7 @@ struct LinkTargets<'a> {
     base: Option<&'a Url>,
     destinations: Vec<String>,
     indices: HashMap<String, usize>,
+    pictures: Vec<super::Picture>,
 }
 
 impl LinkTargets<'_> {

@@ -108,7 +108,7 @@ mail-reader-demo = ["mail"]
 mail = [
     "dep:oo7",
     "dep:uuid", "ashpd/file_chooser",
-    "dep:rusqlite", "dep:encoding_rs",
+    "dep:rusqlite", "rusqlite/blob", "dep:encoding_rs",
     "ui", "desktop", "dep:html5ever", "dep:markup5ever_rcdom", "dep:cssparser", "dep:mailparse",
     "dep:clap", "dep:base64", "dep:image", "dep:url", "dep:tempfile", "dep:serde", "dep:serde_json",
 ]

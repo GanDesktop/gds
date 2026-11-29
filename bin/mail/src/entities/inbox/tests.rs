@@ -57,14 +57,14 @@ fn unsupported_database_version_reports_an_error_and_leaves_the_file_untouched()
         .execute_batch(
             "CREATE TABLE future_mail (body TEXT);
                           INSERT INTO future_mail VALUES ('preserve this');
-                          PRAGMA user_version = 7;",
+                          PRAGMA user_version = 99;",
         )
         .unwrap();
     drop(future);
     let before = std::fs::read(&path).unwrap();
     let error = Store::open(&path).err().unwrap().to_string();
     assert!(
-        error.contains("Unsupported mailbox database version 7"),
+        error.contains("Unsupported mailbox database version 99"),
         "{error}"
     );
     assert_eq!(std::fs::read(&path).unwrap(), before);

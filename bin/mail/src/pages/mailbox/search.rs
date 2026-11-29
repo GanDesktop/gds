@@ -130,6 +130,7 @@ impl Search {
         }
     }
     pub(super) fn restore(self, mail: Mailbox, state: Bookmark) {
+        mail.archive.close();
         self.origin.set(state.origin);
         self.library.active.set(state.saved);
         self.query.set(state.query);
@@ -178,6 +179,7 @@ impl Search {
     }
 
     pub(super) fn unified(self, mail: Mailbox) {
+        mail.archive.close();
         self.restore(
             mail,
             Bookmark {
@@ -215,6 +217,7 @@ impl Search {
     }
 
     fn submit(self, mail: Mailbox) {
+        mail.archive.close();
         mail.conversations.close();
         mail.profiles.close();
         if !self.open.get_untracked() {

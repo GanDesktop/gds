@@ -30,6 +30,10 @@ class MailError(Exception):
     """Only application-defined messages may leave the worker."""
 
 
+class AuthenticationFailure(MailError):
+    pass
+
+
 def settings(protocol):
     prefix = f"GDS_MAIL_{protocol}_"
     host = os.environ.get(prefix + "HOST", "").strip()
@@ -58,7 +62,7 @@ def settings(protocol):
     user = os.environ.get(prefix + "USER", os.environ.get("GDS_MAIL_USER", ""))
     password = os.environ.get(prefix + "PASSWORD", os.environ.get("GDS_MAIL_PASSWORD", ""))
     if not user or not password:
-        raise MailError(f"Set the {protocol} mailbox username and password.")
+        raise AuthenticationFailure(f"Set the {protocol} mailbox username and password.")
     if any(char in user + password for char in "\r\n\x00"):
         raise MailError("Invalid mailbox credentials.")
     return host, port, mode, user, password
@@ -112,7 +116,7 @@ def fetch_literal(parts, requested_uid, section=rb"BODY\[\]"):
         if not isinstance(part, tuple):
             continue
         prefix, payload = part
-        if not re.search(rb"\b" + section + rb"(?:<0>)?\s+\{\d+\}$", prefix, re.I):
+        if not re.search(rb"\b" + section + rb"(?:<0>)?\s*\{\d+\}$", prefix, re.I):
             continue
         suffix = parts[index + 1] if index + 1 < len(parts) else None
         attributes = prefix
@@ -144,8 +148,10 @@ def mailbox_connection():
         quoted_user = '"' + user.replace("\\", "\\\\").replace('"', '\\"') + '"'
         try:
             client.login(quoted_user, password)
+        except imaplib.IMAP4.abort:
+            raise
         except imaplib.IMAP4.error:
-            raise MailError("IMAP sign-in failed. Check the mailbox credentials.") from None
+            raise AuthenticationFailure("IMAP sign-in failed. Check the mailbox credentials.") from None
         yield client
 
 
@@ -350,7 +356,7 @@ def header_page(client, request):
                 deleted=sorted(set(known) - set(flags)), headers=headers, bodies=bodies)
 
 
-def fetch_one(client, request):
+def message_size(client, request):
     epoch, _ = select_mailbox(client, request["folder"])
     if epoch != request["epoch"]:
         raise MailError("Mailbox UIDVALIDITY changed. Refresh the mailbox.")
@@ -361,6 +367,11 @@ def fetch_one(client, request):
                  and (match := re.search(rb"\bRFC822\.SIZE (\d+)", row, re.I))), None)
     if size is None:
         raise MailError("The message is no longer on the server.")
+    return uid, size
+
+
+def fetch_one(client, request):
+    uid, size = message_size(client, request)
     if not 0 < size <= MAX_MESSAGE:
         raise MailError("This message exceeds the 8 MiB download limit.")
     raw = fetch_literal(checked(client.uid("FETCH", str(uid), "(UID BODY.PEEK[])")), uid)
@@ -450,6 +461,13 @@ def plain_alternative(text):
     return "".join(parts)
 
 
+def one_address(value, name):
+    choices = addresses(value, name)
+    if len(choices) != 1:
+        raise MailError(f"Enter one {name} address including its domain.")
+    return choices[0]
+
+
 def compose(draft, sender):
     to = addresses(draft.get("to", ""), "To")
     cc = addresses(draft.get("cc", ""), "Cc")
@@ -458,10 +476,10 @@ def compose(draft, sender):
     envelope = list(dict.fromkeys(mailbox.addr_spec for mailbox in (*to, *cc, *bcc)))
     if not envelope:
         raise MailError("Enter at least one recipient in To, Cc or Bcc.")
-    senders = addresses(sender, "sender")
-    if len(senders) != 1:
-        raise MailError("Enter one sender address including its domain.")
-    sender = senders[0]
+    identity = draft.get("identity") or {}
+    sender = one_address(identity.get("from", sender), "sender")
+    return_path = one_address(identity["envelope"], "envelope sender") if identity.get("envelope") else sender
+    reply_to = one_address(identity["reply_to"], "Reply-To") if identity.get("reply_to") else None
     subject, plain, alternative = draft["subject"], draft["plain"], draft["html"]
     if any(ord(char) < 32 or ord(char) == 127 for char in subject):
         raise MailError("The subject must fit on one line.")
@@ -470,10 +488,21 @@ def compose(draft, sender):
     # The email package folds Unicode line separators when encoding text/plain.
     # Normalize both parts together so they retain identical logical lines.
     plain = re.sub(r"\r\n|[\r\v\f\x1c-\x1e\x85\u2028\u2029]", "\n", plain)
+    signature = identity.get("signature", "")
+    if signature:
+        signed = "-- \n" + signature
+        plain += ("\n\n" if plain else "") + signed
+        if alternative is not None:
+            footer = plain_alternative("\n" + signed)
+            closing = re.search(r"</body\s*>", alternative, re.I)
+            pos = closing.start() if closing else len(alternative)
+            alternative = alternative[:pos] + footer + alternative[pos:]
     if alternative is None:
         alternative = plain_alternative(plain)
     msg = EmailMessage(policy=SMTP)
     msg["From"], msg["Subject"] = sender, subject
+    if reply_to:
+        msg["Reply-To"] = reply_to
     if to:
         msg["To"] = to
     if cc:
@@ -510,7 +539,7 @@ def compose(draft, sender):
                                cte="7bit" if canonical else "base64", filename=name)
         else:
             msg.add_attachment(payload, maintype=main, subtype=sub, filename=name)
-    return msg, sender.addr_spec, envelope
+    return msg, return_path.addr_spec, envelope
 
 
 @contextlib.contextmanager
@@ -616,12 +645,16 @@ def run():
 if __name__ == "__main__":
     try:
         run()
+    except AuthenticationFailure as error:
+        print(str(error),file=sys.stderr)
+        sys.exit(76)
     except MailError as error:
         sys.exit(str(error))
     except ssl.SSLError:
         sys.exit("TLS verification or negotiation failed.")
-    except TimeoutError:
-        sys.exit("Mailbox connection timed out.")
+    except (TimeoutError,imaplib.IMAP4.abort):
+        print("Mailbox connection interrupted or timed out.",file=sys.stderr)
+        sys.exit(75)
     except smtplib.SMTPAuthenticationError:
         sys.exit("SMTP sign-in failed. Check the mailbox credentials.")
     except smtplib.SMTPRecipientsRefused:
@@ -631,7 +664,8 @@ if __name__ == "__main__":
     except (smtplib.SMTPException, imaplib.IMAP4.error):
         sys.exit("The mail server rejected the operation. Check its security mode and settings.")
     except OSError:
-        sys.exit("Could not reach the configured mail server.")
+        print("Could not reach the configured mail server.",file=sys.stderr)
+        sys.exit(75)
     except Exception:
         # Server replies and parser exceptions can embed raw messages or credentials.
         sys.exit("Invalid mail data or mailbox response.")

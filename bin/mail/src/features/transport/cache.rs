@@ -56,8 +56,21 @@ pub(super) fn account_lock(path: &Path, account: &str) -> Result<File> {
         .create(true)
         .truncate(false)
         .open(path.with_file_name(name))?;
-    lock.lock()
-        .context("Could not lock this mailbox for refresh")?;
+    if super::monitor::control::managed() {
+        loop {
+            super::monitor::control::check()?;
+            match lock.try_lock() {
+                Ok(()) => break,
+                Err(std::fs::TryLockError::WouldBlock) => {
+                    std::thread::sleep(std::time::Duration::from_millis(50))
+                }
+                Err(std::fs::TryLockError::Error(error)) => return Err(error.into()),
+            }
+        }
+    } else {
+        lock.lock()
+            .context("Could not lock this mailbox for refresh")?;
+    }
     Ok(lock)
 }
 

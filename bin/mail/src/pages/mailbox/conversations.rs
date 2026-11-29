@@ -52,6 +52,9 @@ impl Conversations {
     pub(super) fn is_open(self) -> bool {
         self.open.get()
     }
+    pub(super) fn is_open_untracked(self) -> bool {
+        self.open.get_untracked()
+    }
     pub(super) fn close(self) {
         self.request.update(|v| *v += 1);
         self.open.set(false);
@@ -60,6 +63,7 @@ impl Conversations {
         self.busy.set(false);
     }
     fn begin(self, mail: Mailbox) -> bool {
+        mail.archive.close();
         let account = match mail.account.with_value(|a| a.incoming_key()) {
             Ok(a) => a,
             Err(e) => {
@@ -80,6 +84,9 @@ impl Conversations {
         let Ok(account) = mail.account.with_value(|a| a.incoming_key()) else {
             return;
         };
+        self.notify_account(mail, account);
+    }
+    pub(super) fn notify_account(self, mail: Mailbox, account: String) {
         mail.run_blocking(
             "Check new replies to watched conversations",
             move || conversations::notices(&account),

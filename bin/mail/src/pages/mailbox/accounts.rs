@@ -109,7 +109,10 @@ impl Page {
         self.task(
             "Read account profiles",
             || accounts::registry()?.list(),
-            move |list| self.items.set(list),
+            move |list| {
+                self.items.set(list);
+                self.mail.sync.accounts(self.mail);
+            },
         );
     }
     fn active(self, id: Uuid) -> bool {
@@ -141,6 +144,7 @@ impl Page {
                 Ok((updated, fallback))
             },
             move |(updated, fallback)| {
+                self.mail.sync.accounts(self.mail);
                 if let Some(a) = fallback {
                     self.mail.profiles.activate(a);
                 } else {
@@ -162,6 +166,11 @@ impl Page {
             .with_value(|a| matches!(a, Account::Environment));
         AnyView::new(view! {
             column(class="mail-accounts-body") {
+                {self.mail.account.with_value(|a|a.sender_address().is_some()).then(||AnyView::new(view!{
+                    Button(size=ButtonSize::Sm,class="mail-account-action",variant=ButtonVariant::Outline,on:click=move |_|{
+                        self.mail.profiles.close(); self.mail.draft.manage_identities();
+                    }) {{text("mail-identities")}}
+                }))}
                 {has_env.then(|| view! {
                     row(class="mail-account-entry") {
                         column(class="mail-account-identity") { text(class="mail-list-subject") {{text("mail-account-environment")}} }

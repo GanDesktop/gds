@@ -22,6 +22,8 @@ pub enum Command {
         scale: f32,
         #[serde(default = "default_zoom")]
         zoom: u16,
+        #[serde(default)]
+        document_tools: bool,
     },
     Input(Input),
     Close,
@@ -51,6 +53,11 @@ pub enum Input {
         key: String,
         shift: bool,
     },
+    Find {
+        revision: u64,
+        query: String,
+        ordinal: i64,
+    },
     Copy,
     SelectAll,
 }
@@ -67,6 +74,15 @@ pub enum Output {
     /// Exactly this many PNG bytes follow the newline.
     Frame {
         length: usize,
+    },
+    DocumentTools,
+    Found {
+        revision: u64,
+        current: usize,
+        total: usize,
+    },
+    Picture {
+        index: usize,
     },
     Link {
         index: usize,
@@ -95,6 +111,22 @@ mod tests {
     #[derive(Deserialize)]
     enum LegacyInput {
         Resize { width: u32 },
+    }
+
+    #[test]
+    fn document_tools_require_the_host_to_opt_in() {
+        let open = r#"{"Open":{"path":"/message","width":360,"height":300,"scale":1}}"#;
+        let mut command: Command = serde_json::from_str(open).unwrap();
+        let Command::Open { document_tools, .. } = &mut command else {
+            panic!("expected open")
+        };
+        assert!(!*document_tools);
+        *document_tools = true;
+        let json = serde_json::to_string(&command).unwrap();
+        assert!(matches!(
+            serde_json::from_str::<LegacyCommand>(&json).unwrap(),
+            LegacyCommand::Open { width: 360 }
+        ));
     }
 
     #[test]

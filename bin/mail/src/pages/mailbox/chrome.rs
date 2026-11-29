@@ -40,6 +40,7 @@ impl Mailbox {
     }
 
     fn show_inbox(self) {
+        self.archive.close();
         self.profiles.close();
         self.search.leave();
         self.draft.visible.set(false);
@@ -72,6 +73,17 @@ impl Mailbox {
                 UnsyncCallback::new(move |_| {
                     open.set(false);
                     self.conversations.show_watched(self);
+                }),
+            );
+            model.item(
+                text("mail-sync-tasks"),
+                Some(IconName::RefreshCw),
+                None,
+                false,
+                false,
+                UnsyncCallback::new(move |_| {
+                    open.set(false);
+                    self.sync.show();
                 }),
             );
             self.organize.app_entries(self, &mut model, open);
@@ -164,6 +176,7 @@ impl Mailbox {
             .with_value(|a| a.identity())
             .unwrap_or_else(|| text("mail-local-account"));
         let compose = move || {
+            self.archive.close();
             self.conversations.close();
             self.profiles.close();
             self.target.set(None);
@@ -198,6 +211,7 @@ impl Mailbox {
                 self.conversations.close();
                 self.profiles.close();
                 self.search.leave();
+                self.archive.close();
                 self.draft.open_folder();
             }),
         );
@@ -214,6 +228,7 @@ impl Mailbox {
                 self.conversations.close();
                 self.profiles.close();
                 self.search.leave();
+                self.archive.close();
                 self.draft.queue.show(self);
             }),
         );
@@ -233,13 +248,14 @@ impl Mailbox {
                         SideBarSectionHeader { SideBarSectionTitle {{text("mail-sidebar-mailboxes")}} }
                         SideBarSectionContent {
                             {unified}
-                            NavItem(selected = Signal::derive_local(move || !self.conversations.is_open() && !self.profiles.open.get() && !self.search.is_open() && !self.draft.visible.get() && self.active_folder.with(|f| f == "INBOX")),
+                            NavItem(selected = Signal::derive_local(move || !self.archive.active(self) && !self.conversations.is_open() && !self.profiles.open.get() && !self.search.is_open() && !self.draft.visible.get() && self.active_folder.with(|f| f == "INBOX")),
                                 tooltip = inbox_name, a11y:label = move || inbox_name.get(),
                                 icon = AnyView::new(view! { Icon(name = IconName::FolderDown, size = 18.) }),
                                 label = AnyView::new(view! { NavItemLabel {{move || inbox_name.get()}} }),
                                 on_click = UnsyncCallback::new(move |_| self.switch_folder("INBOX".into()))) {}
                             {drafts}
                             {outbox}
+                            {nav("mail-local-title",IconName::Archive,Signal::derive_local(move || self.archive.active(self)),UnsyncCallback::new(move |_|self.archive.show(self)))}
                         }
                     }
                     {move || {
@@ -259,7 +275,7 @@ impl Mailbox {
                                             _ => None,
                                         }).unwrap_or(IconName::Folder);
                                         AnyView::new(view! {
-                                            NavItem(selected = Signal::derive_local(move || !self.conversations.is_open() && !self.profiles.open.get() && !self.search.is_open() && !self.draft.visible.get() && self.active_folder.with(|f| f == &selected_name)),
+                                            NavItem(selected = Signal::derive_local(move || !self.archive.active(self) && !self.conversations.is_open() && !self.profiles.open.get() && !self.search.is_open() && !self.draft.visible.get() && self.active_folder.with(|f| f == &selected_name)),
                                                 disabled = !folder.selectable, tooltip = name.clone(),
                                                 icon = AnyView::new(view! { Icon(name = icon, size = 18.) }),
                                                 label = AnyView::new(view! { NavItemLabel {{name}} }),
@@ -277,7 +293,7 @@ impl Mailbox {
                         tooltip = text("mail-account-settings"), a11y:label = text("mail-account-settings"),
                         icon = AnyView::new(view! { Icon(name = IconName::User, size = 18.) }),
                         label = AnyView::new(view! { NavItemLabel {{identity}} }),
-                        on_click = UnsyncCallback::new(move |_| { self.conversations.close(); self.search.leave(); self.profiles.show(false); })) {}
+                        on_click = UnsyncCallback::new(move |_| { self.conversations.close(); self.search.leave(); self.archive.close(); self.profiles.show(false); })) {}
                 }
             }
         })
@@ -340,19 +356,33 @@ pub(super) fn window(mail: Mailbox, local: bool, width: Signal<f32, LocalStorage
         }
     });
     let welcome = !local && !mail.account.with_value(|a| a.has_incoming());
+    let shortcut_node = NodeRef::new();
+    // A newly opened window or a removed list row can leave the window without a focused node.
+    let shortcuts = zgui::reactive::RenderEffect::new(move |previous: Option<Option<_>>| {
+        shortcut_node.get()?;
+        previous
+            .flatten()
+            .or_else(|| shortcut_node.window_shortcut())
+    });
+    zgui::reactive::on_cleanup_local(move || drop(shortcuts));
     let folder_dialogs = mail.folder_tools.view(mail);
     let status = AnyView::new(view! {
         text(class = "mail-footer-status", a11y:role = zgui::vocab::Role::Status) {{move || {
             let status = mail.status.get();
-            if status.is_empty() { gds::t!("mail-page-total", count = mail.messages.with(|m| m.len() as i64)) } else { status }
+            if mail.archive.active(mail){mail.archive.footer()} else if status.is_empty() { gds::t!("mail-page-total", count = mail.messages.with(|m| m.len() as i64)) } else { status }
         }}}
     });
     AnyView::new(view! {
         NotificationHost {
             Frame(sidebar_width = side_width) {
-                column(class = "mail-window", on:key_down = move |ev: &mut EventCx<'_, events::KeyDown>| {
+                column(class = "mail-window", node_ref=shortcut_node, on:key_down = move |ev: &mut EventCx<'_, events::KeyDown>| {
                     if ev.modifiers.control() && ev.key.as_str().is_some_and(|k| k.eq_ignore_ascii_case("k")) {
                         ev.prevent_default(); mail.search.focus();
+                    } else if (ev.modifiers.control() || ev.modifiers.meta()) && ev.key.as_str().is_some_and(|k|k.eq_ignore_ascii_case("f"))
+                        && !mail.draft.visible.get_untracked() && !mail.search.is_open_untracked() && !mail.profiles.open.get_untracked()
+                        && !mail.conversations.is_open_untracked() && (mail.archive.open.get_untracked() || !mail.single_pane.get_untracked() || mail.showing_reader.get_untracked())
+                    {
+                        ev.prevent_default(); mail.find_shortcut.update(|n|*n=n.wrapping_add(1));
                     }
                 }) {
                     FrameToolbar(menu = application, controls = tools)
@@ -360,9 +390,10 @@ pub(super) fn window(mail: Mailbox, local: bool, width: Signal<f32, LocalStorage
                         for _settings in move || mail.profiles.open.get().then_some(()), key = |_: &()| () {
                             {Scoped::new(move || super::accounts::view(mail))}
                         }
+                        {mail.archive.view(mail)}
                         {mail.search.view(mail)}
                         {mail.conversations.view(mail)}
-                        column(class = "mail-center", class:mail-hidden = move || mail.search.is_open() || mail.profiles.open.get() || mail.conversations.is_open()) {
+                        column(class = "mail-center", class:mail-hidden = move || mail.archive.active(mail) || mail.search.is_open() || mail.profiles.open.get() || mail.conversations.is_open()) {
                             {move || mail.target.get().filter(|_| !mail.draft.visible.get()).map(|url| AnyView::new(super::reader::link_bar(mail, mail.target, url)))}
                             {move || (welcome && !mail.draft.visible.get()).then(|| view! {
                                 column(class = "mail-welcome") {
@@ -400,6 +431,7 @@ pub(super) fn window(mail: Mailbox, local: bool, width: Signal<f32, LocalStorage
             {mail.files.confirmation()}
             {folder_dialogs}
             {mail.downloads.dialog(mail)}
+            {mail.sync.dialog(mail)}
             {mail.organize.dialogs(mail)}
         }
     })

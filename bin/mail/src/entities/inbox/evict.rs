@@ -58,6 +58,11 @@ impl Store {
             .db
             .transaction_with_behavior(TransactionBehavior::Immediate)?;
         super::conversation::purge(&tx, account)?;
+        tx.execute("DELETE FROM imap_sync_receipts WHERE account=?1", [account])?;
+        tx.execute(
+            "DELETE FROM imap_sync_preferences WHERE account=?1",
+            [account],
+        )?;
         tx.execute(
             "DELETE FROM imap_download_policy WHERE account=?1",
             [account],

@@ -1,4 +1,4 @@
-use super::{document, links, reader_document};
+use super::{Prepared, document, links, reader_document};
 use crate::shared::view_protocol::LINK_BASE;
 
 fn email(html: &str) -> Vec<u8> {
@@ -129,7 +129,11 @@ fn interactive_anchors_use_stable_host_indices_and_export_stays_inert() {
         <a href="/path">Relative</a><span href="https://unlisted.example">Span</span>
         <form><a href="https://hidden.example">Discard</a></form>"#,
     );
-    let (html, destinations) = reader_document(&bytes, false).unwrap();
+    let Prepared {
+        html,
+        links: destinations,
+        ..
+    } = reader_document(&bytes, false).unwrap();
     assert_eq!(
         destinations,
         ["https://example.org/a", "mailto:desk@example.org"]
@@ -146,7 +150,11 @@ fn interactive_anchors_use_stable_host_indices_and_export_stays_inert() {
 #[test]
 fn plain_mail_has_no_routes() {
     let mail = b"Content-Type: text/plain\r\n\r\nplain";
-    let (html, destinations) = reader_document(mail, false).unwrap();
+    let Prepared {
+        html,
+        links: destinations,
+        ..
+    } = reader_document(mail, false).unwrap();
     assert!(destinations.is_empty());
     assert_eq!(html, document(mail, false).unwrap());
 }
@@ -157,4 +165,33 @@ fn plain_only_messages_are_escaped_and_preserve_newlines() {
     let html = document(mail, false).unwrap();
     assert!(html.contains("first &lt;tag&gt;\nsecond &amp; last"));
     assert!(links(mail).unwrap().is_empty());
+}
+
+#[test]
+fn picture_indices_only_refer_to_authorized_inline_bytes() {
+    use base64::{Engine as _, engine::general_purpose::STANDARD};
+    let mail = include_bytes!("../../../../tests/reader-find.eml");
+    let receipt = reader_document(mail, false).unwrap();
+    assert_eq!(receipt.pictures.len(), 1);
+    let embedded = receipt.pictures[0].export().unwrap();
+    assert_eq!(embedded.name, "Library stamp");
+    let data = STANDARD.encode(&embedded.bytes);
+    let bytes = email(&format!(
+        r#"<img src="https://example.org/remote.png" data-gds-picture="99">
+        <img alt="Local &amp; decoded" src="data:image/png;base64,{data}" data-gds-picture="98">
+        <img src="data:image/png;base64,bm90IHBpeGVscw==">"#
+    ));
+    for remote in [false, true] {
+        let prepared = reader_document(&bytes, remote).unwrap();
+        assert_eq!(prepared.html.matches(" data-gds-picture=").count(), 1);
+        assert!(prepared.html.contains(r#"data-gds-picture="0""#));
+        let image = prepared.pictures[0].export().unwrap();
+        assert_eq!(image.name, "Local & decoded");
+        assert_eq!(image.bytes, embedded.bytes);
+    }
+    assert!(
+        !document(&bytes, false)
+            .unwrap()
+            .contains("data-gds-picture")
+    );
 }

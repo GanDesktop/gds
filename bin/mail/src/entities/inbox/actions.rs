@@ -141,6 +141,22 @@ impl Store {
         Ok(q.query_map([account], |r| r.get(0))?
             .collect::<rusqlite::Result<_>>()?)
     }
+    pub(crate) fn last_trash(
+        &self,
+        account: &str,
+        folder: &str,
+        epoch: u32,
+        uid: u32,
+        target: &str,
+    ) -> Result<Option<Entry>> {
+        let sql = format!(
+            "{COLUMNS} WHERE account=? AND folder=? AND epoch=? AND uid=? AND kind='trash' AND target=? ORDER BY id DESC LIMIT 1"
+        );
+        Ok(self
+            .db
+            .query_row(&sql, params![account, folder, epoch, uid, target], decode)
+            .optional()?)
+    }
     pub(crate) fn actions(&self, account: &str) -> Result<Vec<Entry>> {
         let mut q = self
             .db

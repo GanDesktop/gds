@@ -155,7 +155,7 @@ impl Organize {
             uids,
         })
     }
-    fn resolve(self, folders: &[Folder], role: Role) -> Option<String> {
+    pub(super) fn resolve(self, folders: &[Folder], role: Role) -> Option<String> {
         self.mapped.with(|m| Self::destination(m, folders, role))
     }
     fn destination(mapped: &Mappings, folders: &[Folder], role: Role) -> Option<String> {

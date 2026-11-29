@@ -26,6 +26,8 @@ pub(crate) struct Fields {
     pub body: String,
     pub attachments: Vec<Attachment>,
     pub thread: ThreadHeaders,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub identity: Option<crate::entities::identity::Identity>,
 }
 impl Fields {
     pub fn is_empty(&self) -> bool {

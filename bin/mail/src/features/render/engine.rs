@@ -21,10 +21,23 @@ use crate::shared::view_protocol::{Command, Input, Output, PageEvent};
 
 pub(crate) enum Update {
     Frame(image::RgbaImage),
+    ToolsReady,
+    Found {
+        revision: u64,
+        current: usize,
+        total: usize,
+    },
+    Picture(crate::features::message_files::Export),
     Link(String),
     Selection(String),
-    TabLinks { next: bool, previous: bool },
-    Cursor { pointer: bool, text: bool },
+    TabLinks {
+        next: bool,
+        previous: bool,
+    },
+    Cursor {
+        pointer: bool,
+        text: bool,
+    },
 }
 
 fn program() -> OsString {
@@ -279,10 +292,10 @@ impl Renderer {
                 None => return Ok(()),
             }
         };
-        let (document, targets) = super::presentation::reader_document(message, remote)?;
+        let document = super::presentation::reader_document(message, remote)?;
         let directory = private_dir()?;
         let path = directory.path().join("message.html");
-        fs::write(&path, document)?;
+        fs::write(&path, document.html)?;
         let mut page = Page::new(self.worker(&mut *self.worker.lock().await)?);
         page.send(Command::Open {
             path,
@@ -290,6 +303,7 @@ impl Renderer {
             height,
             scale,
             zoom,
+            document_tools: true,
         })?;
         loop {
             let update = tokio::select! {
@@ -310,8 +324,14 @@ impl Renderer {
                 }
                 event = page.events.recv() => match event.context("Servo viewer closed")?? {
                     Output::Frame { .. } => bail!("Unexpected frame on Servo event queue"),
+                    Output::DocumentTools => Update::ToolsReady,
+                    Output::Found {revision,current,total} => Update::Found {revision,current,total},
+                    Output::Picture {index} => {
+                        let Some(file) = document.pictures.get(index).and_then(super::presentation::Picture::export) else { continue; };
+                        Update::Picture(file)
+                    }
                     Output::Link { index } => {
-                        let Some(url) = targets.get(index) else {
+                        let Some(url) = document.links.get(index) else {
                             continue;
                         };
                         Update::Link(url.clone())
