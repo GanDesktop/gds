@@ -16,7 +16,10 @@ use std::{
 };
 
 use freedesktop_desktop_entry::DesktopEntry;
+use sha2::{Digest, Sha256};
 use url::Url;
+
+use crate::persistence::regular_file::{self, SymlinkPolicy};
 
 /// Upper bound on bytes read from a `.desktop` file so oversized or non-launcher
 /// files cannot stall directory enrichment or launch checks.
@@ -141,15 +144,91 @@ impl TrustStatus {
     }
 }
 
-/// Authorization policy required by [`super::Desktop::launch_desktop_entry`].
+/// Cryptographic and filesystem identity captured when a `.desktop` file is read from disk.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub enum LaunchAuthorization {
-    /// Only launch entries that are already trusted.
-    TrustedOnly,
-    /// User explicitly confirmed launching an untrusted entry; when
-    /// `mark_executable` is `true`, attempts `chmod +x` (user execute bit)
-    /// before launching, matching Dolphin/KIO's Continue action.
-    UserConfirmed { mark_executable: bool },
+pub struct EntryFingerprint {
+    #[cfg(unix)]
+    device: u64,
+    #[cfg(unix)]
+    inode: u64,
+    len: u64,
+    sha256: [u8; 32],
+}
+
+impl EntryFingerprint {
+    fn from_metadata_and_bytes(metadata: &fs::Metadata, bytes: &[u8]) -> Self {
+        let digest = Sha256::digest(bytes);
+        let mut sha256 = [0u8; 32];
+        sha256.copy_from_slice(&digest);
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::MetadataExt;
+            Self {
+                device: metadata.dev(),
+                inode: metadata.ino(),
+                len: metadata.len(),
+                sha256,
+            }
+        }
+        #[cfg(not(unix))]
+        {
+            Self {
+                len: metadata.len(),
+                sha256,
+            }
+        }
+    }
+}
+
+/// Permission mutation requested when a user confirms launching an untrusted desktop entry.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum TrustMutation {
+    /// Launch once without modifying file permissions.
+    None,
+    /// Add the POSIX owner execute bit (`+x`) directly via `fchmod` on the verified
+    /// open descriptor before launching, matching Dolphin/KIO's Continue action.
+    MarkExecutable,
+}
+
+/// Unforgeable proof token authorizing [`super::Desktop::launch_desktop_entry`] to
+/// execute a reviewed and verified `.desktop` entry.
+///
+/// Producible only through [`DesktopEntryFile::authorize_trusted`] (when the entry is
+/// already trusted) or [`DesktopEntryFile::reverify_approved`] (after verifying the
+/// on-disk file identity and SHA-256 content digest still match the reviewed entry).
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct AuthorizedDesktopEntry {
+    entry: DesktopEntryFile,
+    marked_executable: bool,
+}
+
+impl AuthorizedDesktopEntry {
+    /// The verified desktop entry authorized for execution.
+    #[must_use]
+    pub fn entry(&self) -> &DesktopEntryFile {
+        &self.entry
+    }
+
+    /// Whether approval added the POSIX execute bit (`+x`) on the verified descriptor.
+    #[must_use]
+    pub const fn marked_executable(&self) -> bool {
+        self.marked_executable
+    }
+
+    /// Consume this proof token and yield the underlying entry metadata.
+    #[must_use]
+    pub fn into_entry(self) -> DesktopEntryFile {
+        self.entry
+    }
+}
+
+/// Result of reverifying a user-approved `.desktop` entry against disk before launch.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum ApprovalOutcome {
+    /// On-disk file identity and SHA-256 content still match the reviewed entry.
+    Authorized(AuthorizedDesktopEntry),
+    /// The file or symlink target changed while approval was pending; re-prompt with this fresh parse.
+    Changed(Box<DesktopEntryFile>),
 }
 
 /// Parsed and validated FreeDesktop `.desktop` launcher file.
@@ -162,9 +241,16 @@ pub struct DesktopEntryFile {
     pub icon: Option<IconValue>,
     pub trust: TrustStatus,
     pub kind: EntryKind,
+    fingerprint: Option<EntryFingerprint>,
 }
 
 impl DesktopEntryFile {
+    /// Filesystem and SHA-256 content identity captured when loaded from disk (`None` for string parses).
+    #[must_use]
+    pub const fn fingerprint(&self) -> Option<EntryFingerprint> {
+        self.fingerprint
+    }
+
     /// Read, parse, and evaluate trust for a `.desktop` file on disk using the
     /// active process locale environment (with an optional highest-priority
     /// application locale such as `"zh_CN"` or `"en-US"`).
@@ -187,44 +273,145 @@ impl DesktopEntryFile {
         locales: &[String],
         trusted_dirs: &[PathBuf],
     ) -> Result<Self, Error> {
+        let (text, metadata) = regular_file::read_to_string_bounded(
+            path,
+            MAX_DESKTOP_ENTRY_BYTES,
+            SymlinkPolicy::Follow,
+        )
+        .map_err(|source| map_regular_file_read_error(path, source))?;
         let resolved_path = fs::canonicalize(path).map_err(|source| Error::Io {
             path: path.to_owned(),
             source,
         })?;
-        let mut file = fs::File::open(&resolved_path).map_err(|source| Error::Io {
-            path: resolved_path.clone(),
-            source,
-        })?;
-        let metadata = file.metadata().map_err(|source| Error::Io {
-            path: resolved_path.clone(),
-            source,
-        })?;
-        if !metadata.is_file() {
-            return Err(Error::NotFile(path.to_owned()));
+        let fingerprint = EntryFingerprint::from_metadata_and_bytes(&metadata, text.as_bytes());
+        let trust = evaluate_trust(path, &resolved_path, &metadata, trusted_dirs);
+        Self::parse_str_with_fingerprint(
+            path,
+            &resolved_path,
+            &text,
+            locales,
+            trust,
+            Some(fingerprint),
+        )
+    }
+
+    /// Issue an execution proof token directly when this entry is already trusted.
+    ///
+    /// # Errors
+    /// Returns `Err(self)` when the entry is untrusted and requires explicit user approval.
+    pub fn authorize_trusted(self) -> Result<AuthorizedDesktopEntry, Self> {
+        if self.trust.is_trusted() {
+            Ok(AuthorizedDesktopEntry {
+                entry: self,
+                marked_executable: false,
+            })
+        } else {
+            Err(self)
         }
-        if metadata.len() > MAX_DESKTOP_ENTRY_BYTES {
+    }
+
+    /// Re-open `&self.path` once without blocking, verify its `(dev, ino)` and SHA-256
+    /// digest still match the reviewed entry, optionally apply `fchmod +x` directly to
+    /// that verified descriptor, and mint an [`AuthorizedDesktopEntry`] proof token.
+    ///
+    /// If the target file or symlink changed while the confirmation prompt was open,
+    /// no permission mutation occurs and [`ApprovalOutcome::Changed`] returns a fresh
+    /// parse from that same descriptor so the caller can re-prompt the user.
+    ///
+    /// # Errors
+    /// Reports I/O, non-regular-file, size-limit, UTF-8, or parse failures on the current target.
+    pub fn reverify_approved(
+        &self,
+        trust: TrustMutation,
+        preferred_locale: Option<&str>,
+    ) -> Result<ApprovalOutcome, Error> {
+        let locales = preferred_locales(preferred_locale);
+        let trusted_dirs = standard_trusted_dirs();
+        self.reverify_approved_with_context(trust, &locales, &trusted_dirs)
+    }
+
+    /// Reverify user approval against explicit locale preferences and trusted directories.
+    ///
+    /// # Errors
+    /// Reports I/O, non-regular-file, size-limit, UTF-8, or parse failures on the current target.
+    pub fn reverify_approved_with_context(
+        &self,
+        trust: TrustMutation,
+        locales: &[String],
+        trusted_dirs: &[PathBuf],
+    ) -> Result<ApprovalOutcome, Error> {
+        let mut opened = regular_file::open(&self.path, SymlinkPolicy::Follow)
+            .map_err(|source| map_regular_file_open_error(&self.path, source))?;
+        if opened.metadata.len() > MAX_DESKTOP_ENTRY_BYTES {
             return Err(Error::TooLarge {
-                path: path.to_owned(),
+                path: self.path.clone(),
                 limit: MAX_DESKTOP_ENTRY_BYTES,
             });
         }
-        let mut bytes = Vec::with_capacity(metadata.len().min(MAX_DESKTOP_ENTRY_BYTES) as usize);
-        file.by_ref()
+        let capacity =
+            usize::try_from(opened.metadata.len().min(MAX_DESKTOP_ENTRY_BYTES)).unwrap_or(0);
+        let mut bytes = Vec::with_capacity(capacity);
+        opened
+            .file
+            .by_ref()
             .take(MAX_DESKTOP_ENTRY_BYTES + 1)
             .read_to_end(&mut bytes)
             .map_err(|source| Error::Io {
-                path: resolved_path.clone(),
+                path: self.path.clone(),
                 source,
             })?;
         if bytes.len() as u64 > MAX_DESKTOP_ENTRY_BYTES {
             return Err(Error::TooLarge {
-                path: path.to_owned(),
+                path: self.path.clone(),
                 limit: MAX_DESKTOP_ENTRY_BYTES,
             });
         }
-        let text = String::from_utf8(bytes).map_err(|_| Error::InvalidUtf8(path.to_owned()))?;
-        let trust = evaluate_trust(path, &resolved_path, &metadata, trusted_dirs);
-        Self::parse_str(path, &resolved_path, &text, locales, trust)
+
+        let current_fp = EntryFingerprint::from_metadata_and_bytes(&opened.metadata, &bytes);
+        if self.fingerprint == Some(current_fp) {
+            let mut authorized_entry = self.clone();
+            let mut marked_executable = false;
+            if trust == TrustMutation::MarkExecutable && !authorized_entry.trust.is_trusted() {
+                match set_fd_executable(&opened.file, &opened.metadata, true) {
+                    Ok(changed) => {
+                        marked_executable = changed;
+                        if changed && let Ok(updated_meta) = opened.file.metadata() {
+                            authorized_entry.trust = evaluate_trust(
+                                &authorized_entry.path,
+                                &authorized_entry.resolved_path,
+                                &updated_meta,
+                                trusted_dirs,
+                            );
+                        }
+                    }
+                    Err(error) => {
+                        tracing::warn!(
+                            path = %authorized_entry.resolved_path.display(),
+                            %error,
+                            "could not add +x bit to verified desktop entry; launching once"
+                        );
+                    }
+                }
+            }
+            return Ok(ApprovalOutcome::Authorized(AuthorizedDesktopEntry {
+                entry: authorized_entry,
+                marked_executable,
+            }));
+        }
+
+        let text = String::from_utf8(bytes).map_err(|_| Error::InvalidUtf8(self.path.clone()))?;
+        let resolved_path = fs::canonicalize(&self.path).unwrap_or_else(|_| self.path.clone());
+        let fresh_trust =
+            evaluate_trust(&self.path, &resolved_path, &opened.metadata, trusted_dirs);
+        let fresh = Self::parse_str_with_fingerprint(
+            &self.path,
+            &resolved_path,
+            &text,
+            locales,
+            fresh_trust,
+            Some(current_fp),
+        )?;
+        Ok(ApprovalOutcome::Changed(Box::new(fresh)))
     }
 
     /// Parse a `.desktop` document string into a validated [`DesktopEntryFile`].
@@ -237,6 +424,17 @@ impl DesktopEntryFile {
         content: &str,
         locales: &[String],
         trust: TrustStatus,
+    ) -> Result<Self, Error> {
+        Self::parse_str_with_fingerprint(path, resolved_path, content, locales, trust, None)
+    }
+
+    fn parse_str_with_fingerprint(
+        path: &Path,
+        resolved_path: &Path,
+        content: &str,
+        locales: &[String],
+        trust: TrustStatus,
+        fingerprint: Option<EntryFingerprint>,
     ) -> Result<Self, Error> {
         let content = content.strip_prefix('\u{FEFF}').unwrap_or(content);
         let parse_path = safe_parse_path(resolved_path);
@@ -336,6 +534,7 @@ impl DesktopEntryFile {
             icon,
             trust,
             kind,
+            fingerprint,
         })
     }
 
@@ -389,69 +588,96 @@ pub fn is_desktop_file(path: &Path) -> bool {
         .is_some_and(|ext| ext.eq_ignore_ascii_case("desktop"))
 }
 
-/// Add the POSIX owner execute bit (`0o100`, plus matching group/other execute
-/// bits where read permission is already present, capped to existing read bits)
-/// so an untrusted `.desktop` file becomes trusted on subsequent launches
+/// Add the POSIX owner execute bit (`0o100`) on a verified open regular-file
+/// descriptor so an untrusted `.desktop` file becomes trusted on subsequent launches
 /// (matching Dolphin / KIO `makeServiceFileExecutable`).
 ///
 /// # Errors
-/// Reports metadata or permission-update failures (for example on read-only filesystems).
+/// Reports open, regular-file validation, or `fchmod` failures (for example on read-only filesystems).
 pub fn make_executable(path: &Path) -> io::Result<()> {
+    set_path_executable(path, true)
+}
+
+/// Clear POSIX execute permission bits (`0o111`) on a verified open regular-file
+/// descriptor to revoke executable trust outside standard XDG application directories.
+///
+/// # Errors
+/// Reports open, regular-file validation, or `fchmod` failures.
+pub fn clear_executable(path: &Path) -> io::Result<()> {
+    set_path_executable(path, false)
+}
+
+fn set_path_executable(path: &Path, executable: bool) -> io::Result<()> {
+    let opened = regular_file::open(path, SymlinkPolicy::Follow)?;
+    let _ = set_fd_executable(&opened.file, &opened.metadata, executable)?;
+    Ok(())
+}
+
+fn set_fd_executable(
+    file: &fs::File,
+    metadata: &fs::Metadata,
+    executable: bool,
+) -> io::Result<bool> {
     #[cfg(unix)]
     {
         use std::os::unix::fs::PermissionsExt;
 
-        let resolved = fs::canonicalize(path)?;
-        let metadata = fs::metadata(&resolved)?;
-        if !metadata.is_file() {
-            return Err(io::Error::new(
-                io::ErrorKind::InvalidInput,
-                "not a regular file",
-            ));
-        }
         let mode = metadata.permissions().mode();
-        let next_mode = mode | 0o100;
-        if next_mode != mode {
-            fs::set_permissions(&resolved, fs::Permissions::from_mode(next_mode))?;
+        let next_mode = if executable {
+            mode | 0o100
+        } else {
+            mode & !0o111
+        };
+        if next_mode == mode {
+            return Ok(false);
         }
-        Ok(())
+        let bits = (next_mode & 0o7777) as nix::libc::mode_t;
+        nix::sys::stat::fchmod(file, nix::sys::stat::Mode::from_bits_truncate(bits))
+            .map_err(io::Error::from)?;
+        Ok(true)
     }
     #[cfg(not(unix))]
     {
-        let _ = path;
-        Ok(())
+        let _ = (file, metadata, executable);
+        Ok(false)
     }
 }
 
-/// Clear POSIX execute permission bits (`0o111`) on a `.desktop` file to revoke
-/// executable trust outside standard XDG application directories.
-///
-/// # Errors
-/// Reports metadata or permission-update failures.
-pub fn clear_executable(path: &Path) -> io::Result<()> {
-    #[cfg(unix)]
-    {
-        use std::os::unix::fs::PermissionsExt;
-
-        let resolved = fs::canonicalize(path)?;
-        let metadata = fs::metadata(&resolved)?;
-        if !metadata.is_file() {
-            return Err(io::Error::new(
-                io::ErrorKind::InvalidInput,
-                "not a regular file",
-            ));
+fn map_regular_file_open_error(path: &Path, source: io::Error) -> Error {
+    match source.kind() {
+        io::ErrorKind::IsADirectory | io::ErrorKind::InvalidInput => {
+            Error::NotFile(path.to_owned())
         }
-        let mode = metadata.permissions().mode();
-        let next_mode = mode & !0o111;
-        if next_mode != mode {
-            fs::set_permissions(&resolved, fs::Permissions::from_mode(next_mode))?;
-        }
-        Ok(())
+        _ => Error::Io {
+            path: path.to_owned(),
+            source,
+        },
     }
-    #[cfg(not(unix))]
-    {
-        let _ = path;
-        Ok(())
+}
+
+fn map_regular_file_read_error(path: &Path, source: io::Error) -> Error {
+    match source.kind() {
+        io::ErrorKind::IsADirectory | io::ErrorKind::InvalidInput => {
+            Error::NotFile(path.to_owned())
+        }
+        io::ErrorKind::InvalidData => {
+            if source
+                .get_ref()
+                .and_then(|inner| inner.downcast_ref::<std::string::FromUtf8Error>())
+                .is_some()
+            {
+                Error::InvalidUtf8(path.to_owned())
+            } else {
+                Error::TooLarge {
+                    path: path.to_owned(),
+                    limit: MAX_DESKTOP_ENTRY_BYTES,
+                }
+            }
+        }
+        _ => Error::Io {
+            path: path.to_owned(),
+            source,
+        },
     }
 }
 

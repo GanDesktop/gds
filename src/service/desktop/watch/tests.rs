@@ -170,3 +170,60 @@ async fn skips_inaccessible_higher_ancestors_but_errors_on_inaccessible_leaf_par
         "inaccessible essential leaf parent must return an error"
     );
 }
+
+#[tokio::test]
+async fn refresh_reattempts_previously_inaccessible_ancestor_once_accessible() {
+    use std::os::unix::fs::PermissionsExt as _;
+
+    struct RestorePermissions(PathBuf, fs::Permissions);
+    impl Drop for RestorePermissions {
+        fn drop(&mut self) {
+            let _ = fs::set_permissions(&self.0, self.1.clone());
+        }
+    }
+
+    let directory = tempfile::tempdir().unwrap();
+    let locked = directory.path().join("locked");
+    let sub = locked.join("sub");
+    let replacement = locked.join("replacement");
+    let retired = locked.join("retired");
+    fs::create_dir_all(&sub).unwrap();
+    fs::create_dir_all(&replacement).unwrap();
+    let target = sub.join("palette.json");
+    fs::write(&target, "initial").unwrap();
+    fs::write(replacement.join("palette.json"), "second").unwrap();
+
+    let original = fs::metadata(&locked).unwrap().permissions();
+    let _restore = RestorePermissions(locked.clone(), original.clone());
+    fs::set_permissions(&locked, fs::Permissions::from_mode(0o111)).unwrap();
+
+    let mut probe = notify::recommended_watcher(|_| {}).unwrap();
+    if probe.watch(&locked, RecursiveMode::NonRecursive).is_ok() {
+        return;
+    }
+
+    let (sender, mut receiver) = tokio::sync::mpsc::channel(1);
+    let mut sources = Sources::new(sender);
+    sources
+        .set_paths(vec![target.clone()])
+        .expect("inaccessible higher ancestor should be skipped");
+    assert!(
+        !sources.directories.contains_key(&locked),
+        "failed ancestor watch must not be recorded as active"
+    );
+
+    // Restoring permissions and refreshing must re-attempt and establish the ancestor watch.
+    fs::set_permissions(&locked, original).unwrap();
+    sources
+        .refresh()
+        .expect("refresh re-watches now-accessible ancestor");
+    assert!(
+        sources.directories.contains_key(&locked),
+        "accessible ancestor should be tracked after refresh"
+    );
+    drain_until_quiet(&mut receiver).await;
+
+    fs::rename(&sub, &retired).unwrap();
+    fs::rename(&replacement, &sub).unwrap();
+    changed(&mut receiver).await;
+}

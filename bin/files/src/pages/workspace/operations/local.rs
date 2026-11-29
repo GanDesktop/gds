@@ -69,33 +69,33 @@ impl LocalOps<'_> {
         let ctx = self.0.clone();
         self.0
             .confirm_with_options(title, message, primary, options, move || {
-                let recent_tabs: Vec<u64> = ctx.update(|state| {
-                    state.places.clear_recent();
-                    state
-                        .tabs
-                        .iter()
-                        .filter(|tab| matches!(tab.navigation.location(), Location::Recent))
-                        .map(|tab| tab.id)
-                        .collect()
-                });
-                ctx.save_places();
                 ctx.blocking(
                     "Clear recent files",
                     || {
                         gds::service::desktop::recent_files::clear_default()
                             .map_err(|error| error.to_string())
                     },
-                    move |ctx, result| {
-                        let navigator = Navigator(ctx);
-                        for id in &recent_tabs {
-                            navigator.refresh_tab(*id);
-                        }
-                        match result {
-                            Ok(()) => {
-                                ctx.report_success(i18n::text_untracked("clear-recent-done"));
+                    |ctx, result| match result {
+                        Ok(()) => {
+                            let recent_tabs: Vec<u64> = ctx.update(|state| {
+                                state.places.clear_recent();
+                                state
+                                    .tabs
+                                    .iter()
+                                    .filter(|tab| {
+                                        matches!(tab.navigation.location(), Location::Recent)
+                                    })
+                                    .map(|tab| tab.id)
+                                    .collect()
+                            });
+                            ctx.save_places();
+                            let navigator = Navigator(ctx);
+                            for id in &recent_tabs {
+                                navigator.refresh_tab(*id);
                             }
-                            Err(error) => ctx.report_notice(error),
+                            ctx.report_success(i18n::text_untracked("clear-recent-done"));
                         }
+                        Err(error) => ctx.report_notice(error),
                     },
                 );
             });

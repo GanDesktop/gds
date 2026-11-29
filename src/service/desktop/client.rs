@@ -1,103 +1,34 @@
 //! Native desktop document and terminal operations.
 
-use super::entry::{self, DesktopEntryFile, EntryKind, LaunchAuthorization};
+use super::entry::{self, AuthorizedDesktopEntry, EntryKind};
 #[cfg(unix)]
 use super::executable;
 #[cfg(any(target_os = "linux", target_os = "freebsd"))]
 use super::portal;
 use super::{Error, OpenContext, OpenMode, OpenOutcome};
+use crate::service::task_manager::{self, Scope};
 
 use std::{
     env,
     ffi::OsString,
     fs,
     path::{Path, PathBuf},
-    process::{Command, Stdio},
-    sync::atomic::{AtomicU64, Ordering},
-    time::{Duration, Instant},
+    process::{ExitStatus, Stdio},
+    time::Duration,
+};
+use tokio::{
+    io::{AsyncRead, AsyncReadExt},
+    process::Command,
 };
 
 const TERMINAL_PROBE_WINDOW: Duration = Duration::from_millis(200);
-const TERMINAL_PROBE_POLL: Duration = Duration::from_millis(10);
-const TERMINAL_OUTPUT_LIMIT: u64 = 8 * 1024;
+const POST_EXIT_DRAIN_WINDOW: Duration = Duration::from_millis(50);
+const TERMINAL_OUTPUT_LIMIT: usize = 8 * 1024;
+const PIPE_CHUNK_BYTES: usize = 2048;
 
-struct TempOutput {
-    file: fs::File,
-    #[cfg(not(unix))]
-    path: Option<PathBuf>,
-}
-
-impl TempOutput {
-    fn create(label: &str) -> std::io::Result<Self> {
-        static NEXT_ID: AtomicU64 = AtomicU64::new(0);
-
-        let temp_dir = env::temp_dir();
-        let pid = std::process::id();
-        for _ in 0..64 {
-            let seq = NEXT_ID.fetch_add(1, Ordering::Relaxed);
-            let path = temp_dir.join(format!("gds-terminal-{pid}-{seq}-{label}.log"));
-            let mut options = fs::OpenOptions::new();
-            options.read(true).write(true).create_new(true);
-            #[cfg(unix)]
-            {
-                use std::os::unix::fs::OpenOptionsExt;
-                options.mode(0o600);
-            }
-            match options.open(&path) {
-                Ok(file) => {
-                    #[cfg(unix)]
-                    let _ = fs::remove_file(&path);
-                    return Ok(Self {
-                        file,
-                        #[cfg(not(unix))]
-                        path: Some(path),
-                    });
-                }
-                Err(error) if error.kind() == std::io::ErrorKind::AlreadyExists => continue,
-                Err(error) => return Err(error),
-            }
-        }
-        Err(std::io::Error::new(
-            std::io::ErrorKind::AlreadyExists,
-            "unable to allocate temporary terminal output file",
-        ))
-    }
-
-    fn stdio(&self) -> std::io::Result<Stdio> {
-        self.file.try_clone().map(Stdio::from)
-    }
-
-    fn read_bounded(&mut self, limit: u64) -> String {
-        use std::io::{Read, Seek, SeekFrom};
-
-        if self.file.seek(SeekFrom::Start(0)).is_err() {
-            return String::new();
-        }
-        let mut bytes = Vec::new();
-        if self
-            .file
-            .by_ref()
-            .take(limit)
-            .read_to_end(&mut bytes)
-            .is_err()
-        {
-            return String::new();
-        }
-        String::from_utf8_lossy(&bytes).trim().to_owned()
-    }
-}
-
-#[cfg(not(unix))]
-impl Drop for TempOutput {
-    fn drop(&mut self) {
-        if let Some(path) = self.path.take() {
-            let _ = fs::remove_file(path);
-        }
-    }
-}
-
-#[derive(Clone, Default)]
+#[derive(Clone)]
 pub struct Desktop {
+    scope: Scope,
     #[cfg(any(target_os = "linux", target_os = "freebsd"))]
     portal: std::sync::Arc<tokio::sync::OnceCell<portal::Portal>>,
 }
@@ -109,6 +40,17 @@ struct OpenedDocument {
 }
 
 impl Desktop {
+    /// Construct a desktop service backed by `scope` for all supervised blocking
+    /// filesystem work and detached child reaping.
+    #[must_use]
+    pub fn new(scope: Scope) -> Self {
+        Self {
+            scope,
+            #[cfg(any(target_os = "linux", target_os = "freebsd"))]
+            portal: std::sync::Arc::new(tokio::sync::OnceCell::new()),
+        }
+    }
+
     /// Open a regular document, optionally asking the desktop to choose an application.
     ///
     /// Executable permissions on non-executable documents (for example on FAT/NTFS/SMB
@@ -137,16 +79,31 @@ impl Desktop {
         mode: OpenMode,
         context: OpenContext,
     ) -> Result<OpenOutcome, Error> {
+        if self.scope.token().is_cancelled() {
+            return Ok(OpenOutcome::Cancelled);
+        }
         let path_owned = path.to_owned();
         #[cfg(any(target_os = "linux", target_os = "freebsd"))]
         {
-            let opened =
-                tokio::task::spawn_blocking(move || Self::open_document(&path_owned, mode))
-                    .await
-                    .map_err(|source| Error::Io {
+            let opened = match self
+                .scope
+                .spawn_blocking_named("Open desktop document", move || {
+                    Self::open_document(&path_owned, mode)
+                })
+                .await
+            {
+                Ok(result) => result?,
+                Err(task_manager::Error::Closed(_)) => return Ok(OpenOutcome::Cancelled),
+                Err(source) => {
+                    return Err(Error::Io {
                         path: path.to_owned(),
                         source: std::io::Error::other(source),
-                    })??;
+                    });
+                }
+            };
+            if self.scope.token().is_cancelled() {
+                return Ok(OpenOutcome::Cancelled);
+            }
             self.portal
                 .get_or_try_init(portal::Portal::connect)
                 .await?
@@ -157,23 +114,36 @@ impl Desktop {
         #[cfg(not(any(target_os = "linux", target_os = "freebsd")))]
         {
             let _ = context;
-            tokio::task::spawn_blocking(move || {
-                let opened = Self::open_document(&path_owned, mode)?;
-                drop(opened.file);
-                if mode == OpenMode::ChooseApplication {
-                    return Err(Error::UnsupportedChooser);
-                }
-                open::that_detached(&opened.path).map_err(|source| Error::OpenFile {
-                    path: opened.path,
-                    source,
-                })?;
-                Ok(OpenOutcome::Opened)
-            })
-            .await
-            .map_err(|source| Error::Io {
-                path: path.to_owned(),
-                source: std::io::Error::other(source),
-            })?
+            let cancel = self.scope.token();
+            match self
+                .scope
+                .spawn_blocking_named("Open desktop document", move || {
+                    if cancel.is_cancelled() {
+                        return Ok(OpenOutcome::Cancelled);
+                    }
+                    let opened = Self::open_document(&path_owned, mode)?;
+                    drop(opened.file);
+                    if mode == OpenMode::ChooseApplication {
+                        return Err(Error::UnsupportedChooser);
+                    }
+                    if cancel.is_cancelled() {
+                        return Ok(OpenOutcome::Cancelled);
+                    }
+                    open::that_detached(&opened.path).map_err(|source| Error::OpenFile {
+                        path: opened.path,
+                        source,
+                    })?;
+                    Ok(OpenOutcome::Opened)
+                })
+                .await
+            {
+                Ok(result) => result,
+                Err(task_manager::Error::Closed(_)) => Ok(OpenOutcome::Cancelled),
+                Err(source) => Err(Error::Io {
+                    path: path.to_owned(),
+                    source: std::io::Error::other(source),
+                }),
+            }
         }
     }
 
@@ -187,6 +157,9 @@ impl Desktop {
         uri: &str,
         context: OpenContext,
     ) -> Result<OpenOutcome, Error> {
+        if self.scope.token().is_cancelled() {
+            return Ok(OpenOutcome::Cancelled);
+        }
         #[cfg(any(target_os = "linux", target_os = "freebsd"))]
         {
             self.portal
@@ -200,74 +173,70 @@ impl Desktop {
         {
             let _ = context;
             let uri_owned = uri.to_owned();
-            tokio::task::spawn_blocking(move || {
-                open::that_detached(&uri_owned).map_err(|source| Error::OpenUri {
-                    uri: uri_owned,
-                    source,
-                })?;
-                Ok(OpenOutcome::Opened)
-            })
-            .await
-            .map_err(|source| Error::Io {
-                path: PathBuf::from(uri),
-                source: std::io::Error::other(source),
-            })?
+            let cancel = self.scope.token();
+            match self
+                .scope
+                .spawn_blocking_named("Open desktop URI", move || {
+                    if cancel.is_cancelled() {
+                        return Ok(OpenOutcome::Cancelled);
+                    }
+                    open::that_detached(&uri_owned).map_err(|source| Error::OpenUri {
+                        uri: uri_owned,
+                        source,
+                    })?;
+                    Ok(OpenOutcome::Opened)
+                })
+                .await
+            {
+                Ok(result) => result,
+                Err(task_manager::Error::Closed(_)) => Ok(OpenOutcome::Cancelled),
+                Err(source) => Err(Error::Io {
+                    path: PathBuf::from(uri),
+                    source: std::io::Error::other(source),
+                }),
+            }
         }
     }
 
-    /// Launch a validated FreeDesktop `.desktop` entry (`Type=Application` or `Type=Link`).
+    /// Launch a verified FreeDesktop `.desktop` entry (`Type=Application` or `Type=Link`).
     ///
-    /// Untrusted entries are rejected when `authorization` is [`LaunchAuthorization::TrustedOnly`].
-    /// When `authorization` is [`LaunchAuthorization::UserConfirmed`] with `mark_executable: true`,
-    /// the entry is marked executable (`+x`) on best-effort basis before launch, matching
-    /// Dolphin/KIO's Continue flow.
+    /// Callers must present an unforgeable [`AuthorizedDesktopEntry`] proof token
+    /// obtained from [`entry::DesktopEntryFile::authorize_trusted`] or
+    /// [`entry::DesktopEntryFile::reverify_approved`].
     ///
     /// # Errors
-    /// Reports untrusted entries, missing `TryExec`, invalid `Exec=`, D-Bus activation
-    /// errors, URI opener errors, or immediate process launch failures.
+    /// Reports missing `TryExec`, invalid `Exec=`, D-Bus activation errors, URI
+    /// opener errors, or immediate process launch failures.
     pub async fn launch_desktop_entry(
         &self,
-        entry: &DesktopEntryFile,
-        authorization: LaunchAuthorization,
+        authorized: &AuthorizedDesktopEntry,
         context: OpenContext,
     ) -> Result<OpenOutcome, Error> {
-        match authorization {
-            LaunchAuthorization::TrustedOnly => {
-                if !entry.trust.is_trusted() {
-                    return Err(entry::Error::Untrusted(entry.path.clone()).into());
-                }
-            }
-            LaunchAuthorization::UserConfirmed { mark_executable } => {
-                if mark_executable && !entry.trust.is_trusted() {
-                    let target = entry.resolved_path.clone();
-                    let chmod_result =
-                        tokio::task::spawn_blocking(move || entry::make_executable(&target)).await;
-                    match chmod_result {
-                        Ok(Ok(())) => {}
-                        Ok(Err(error)) => {
-                            tracing::warn!(
-                                path = %entry.resolved_path.display(),
-                                %error,
-                                "could not add +x bit to desktop entry; launching once"
-                            );
-                        }
-                        Err(error) => {
-                            tracing::warn!(%error, "desktop entry chmod task failed");
-                        }
-                    }
-                }
-            }
+        if self.scope.token().is_cancelled() {
+            return Ok(OpenOutcome::Cancelled);
         }
-
+        let entry = authorized.entry();
         match &entry.kind {
             EntryKind::Link(link) => self.open_uri_with_context(&link.url, context).await,
             EntryKind::Application(app) => {
                 if let Some(try_exec) = app.try_exec.as_deref() {
                     let program = try_exec.to_owned();
-                    let available =
-                        tokio::task::spawn_blocking(move || entry::try_exec_available(&program))
-                            .await
-                            .unwrap_or(false);
+                    let available = match self
+                        .scope
+                        .spawn_blocking_named("Check desktop TryExec", move || {
+                            entry::try_exec_available(&program)
+                        })
+                        .await
+                    {
+                        Ok(available) => available,
+                        Err(task_manager::Error::Closed(_)) => return Ok(OpenOutcome::Cancelled),
+                        Err(source) => {
+                            return Err(Error::Io {
+                                path: entry.path.clone(),
+                                source: std::io::Error::other(source),
+                            });
+                        }
+                    };
                     if !available {
                         return Err(entry::Error::TryExecNotFound {
                             path: entry.path.clone(),
@@ -275,6 +244,10 @@ impl Desktop {
                         }
                         .into());
                     }
+                }
+
+                if self.scope.token().is_cancelled() {
+                    return Ok(OpenOutcome::Cancelled);
                 }
 
                 #[cfg(any(target_os = "linux", target_os = "freebsd"))]
@@ -295,25 +268,34 @@ impl Desktop {
                 }
 
                 let argv = entry.expand_exec_args(&[])?;
-                let working_dir =
-                    resolve_working_directory(app.working_dir.as_deref(), &entry.resolved_path);
-                let terminal = app.terminal;
-                let activation_token = context.activation_token;
-                let desktop = self.clone();
-                let entry_path = entry.path.clone();
-                tokio::task::spawn_blocking(move || {
-                    desktop.spawn_application(
-                        &argv,
-                        &working_dir,
-                        terminal,
-                        activation_token.as_deref(),
-                    )
-                })
-                .await
-                .map_err(|source| Error::Io {
-                    path: entry_path,
-                    source: std::io::Error::other(source),
-                })??;
+                let explicit_dir = app.working_dir.clone();
+                let resolved_entry_path = entry.resolved_path.clone();
+                let working_dir = match self
+                    .scope
+                    .spawn_blocking_named("Resolve desktop launcher working directory", move || {
+                        resolve_working_directory(explicit_dir.as_deref(), &resolved_entry_path)
+                    })
+                    .await
+                {
+                    Ok(dir) => dir,
+                    Err(task_manager::Error::Closed(_)) => return Ok(OpenOutcome::Cancelled),
+                    Err(source) => {
+                        return Err(Error::Io {
+                            path: entry.path.clone(),
+                            source: std::io::Error::other(source),
+                        });
+                    }
+                };
+                if self.scope.token().is_cancelled() {
+                    return Ok(OpenOutcome::Cancelled);
+                }
+                self.spawn_application(
+                    &argv,
+                    &working_dir,
+                    app.terminal,
+                    context.activation_token.as_deref(),
+                )
+                .await?;
                 Ok(OpenOutcome::Opened)
             }
         }
@@ -464,23 +446,52 @@ impl Desktop {
     /// Returns an error for an inaccessible/non-directory target, an empty override,
     /// a missing terminal launcher, or a launcher failing to start or exiting quickly
     /// with a non-success status. External stderr/stdout are included in failure context.
-    pub fn open_terminal(&self, directory: &Path) -> Result<(), Error> {
+    pub async fn open_terminal(&self, directory: &Path) -> Result<(), Error> {
         self.open_terminal_with_override(directory, env::var_os("GDS_TERMINAL"))
+            .await
     }
 
-    fn open_terminal_with_override(
+    async fn open_terminal_with_override(
         &self,
         directory: &Path,
         terminal_override: Option<OsString>,
     ) -> Result<(), Error> {
-        let directory = Self::resolve(directory)?;
-        let metadata = fs::metadata(&directory).map_err(|source| Error::Io {
-            path: directory.clone(),
-            source,
-        })?;
-        if !metadata.is_dir() {
-            return Err(Error::NotDirectory(directory));
+        if self.scope.token().is_cancelled() {
+            return Err(Error::Io {
+                path: directory.to_owned(),
+                source: std::io::ErrorKind::Interrupted.into(),
+            });
         }
+        let dir_owned = directory.to_owned();
+        let directory = match self
+            .scope
+            .spawn_blocking_named("Validate terminal directory", move || {
+                let resolved = Self::resolve(&dir_owned)?;
+                let metadata = fs::metadata(&resolved).map_err(|source| Error::Io {
+                    path: resolved.clone(),
+                    source,
+                })?;
+                if !metadata.is_dir() {
+                    return Err(Error::NotDirectory(resolved));
+                }
+                Ok(resolved)
+            })
+            .await
+        {
+            Ok(result) => result?,
+            Err(task_manager::Error::Closed(_)) => {
+                return Err(Error::Io {
+                    path: directory.to_owned(),
+                    source: std::io::ErrorKind::Interrupted.into(),
+                });
+            }
+            Err(source) => {
+                return Err(Error::Io {
+                    path: directory.to_owned(),
+                    source: std::io::Error::other(source),
+                });
+            }
+        };
         let mut command = match terminal_override {
             Some(program) if program.is_empty() => return Err(Error::EmptyTerminalCommand),
             Some(program) => Command::new(program),
@@ -492,10 +503,10 @@ impl Desktop {
                 command
             }
         };
-        Self::spawn_detached_probe(
+        self.spawn_detached_probe(
             &mut command,
             &directory,
-            "gds-terminal-reap",
+            "Reap detached external terminal",
             |program, dir, source| Error::TerminalLaunch {
                 program,
                 directory: dir,
@@ -509,9 +520,10 @@ impl Desktop {
                 stdout,
             },
         )
+        .await
     }
 
-    fn spawn_application(
+    async fn spawn_application(
         &self,
         argv: &[OsString],
         directory: &Path,
@@ -551,10 +563,10 @@ impl Desktop {
                 .env("XDG_ACTIVATION_TOKEN", token)
                 .env("DESKTOP_STARTUP_ID", token);
         }
-        Self::spawn_detached_probe(
+        self.spawn_detached_probe(
             &mut command,
             directory,
-            "gds-app-reap",
+            "Reap detached desktop application",
             |program, dir, source| Error::ApplicationLaunch {
                 program,
                 directory: dir,
@@ -568,68 +580,111 @@ impl Desktop {
                 stdout,
             },
         )
+        .await
     }
 
-    fn spawn_detached_probe(
+    async fn spawn_detached_probe(
+        &self,
         command: &mut Command,
         directory: &Path,
-        reaper_name: &str,
+        reaper_name: &'static str,
         on_launch_err: impl Fn(OsString, PathBuf, std::io::Error) -> Error,
-        on_exit_err: impl Fn(OsString, PathBuf, std::process::ExitStatus, String, String) -> Error,
+        on_exit_err: impl Fn(OsString, PathBuf, ExitStatus, String, String) -> Error,
     ) -> Result<(), Error> {
-        let program = command.get_program().to_owned();
+        enum ProbeEvent {
+            Exited(std::io::Result<ExitStatus>),
+            Stdout(std::io::Result<usize>),
+            Stderr(std::io::Result<usize>),
+            Detach,
+        }
+
+        let program = command.as_std().get_program().to_owned();
         let launch_error = |source| on_launch_err(program.clone(), directory.to_owned(), source);
-        let mut stdout_capture = TempOutput::create("stdout").map_err(&launch_error)?;
-        let mut stderr_capture = TempOutput::create("stderr").map_err(&launch_error)?;
-        let stdout_stdio = stdout_capture.stdio().map_err(&launch_error)?;
-        let stderr_stdio = stderr_capture.stdio().map_err(&launch_error)?;
+        if self.scope.token().is_cancelled() {
+            return Err(launch_error(std::io::ErrorKind::Interrupted.into()));
+        }
         command
             .current_dir(directory)
             .stdin(Stdio::null())
-            .stdout(stdout_stdio)
-            .stderr(stderr_stdio);
+            .stdout(Stdio::piped())
+            .stderr(Stdio::piped())
+            .kill_on_drop(false);
         #[cfg(unix)]
-        {
-            use std::os::unix::process::CommandExt;
-            command.process_group(0);
-        }
+        command.process_group(0);
+
         let mut child = command.spawn().map_err(&launch_error)?;
-        let deadline = Instant::now() + TERMINAL_PROBE_WINDOW;
-        loop {
-            match child.try_wait().map_err(&launch_error)? {
-                Some(status) => {
-                    if status.success() {
-                        return Ok(());
-                    }
-                    return Err(on_exit_err(
-                        program,
-                        directory.to_owned(),
-                        status,
-                        stderr_capture.read_bounded(TERMINAL_OUTPUT_LIMIT),
-                        stdout_capture.read_bounded(TERMINAL_OUTPUT_LIMIT),
-                    ));
+        let mut stdout = child.stdout.take();
+        let mut stderr = child.stderr.take();
+        let mut stdout_buf = Vec::new();
+        let mut stderr_buf = Vec::new();
+        let mut out_chunk = [0u8; PIPE_CHUNK_BYTES];
+        let mut err_chunk = [0u8; PIPE_CHUNK_BYTES];
+        let mut exit_status: Option<ExitStatus> = None;
+
+        let cancel = self.scope.token();
+        let deadline = tokio::time::sleep(TERMINAL_PROBE_WINDOW);
+        tokio::pin!(deadline);
+
+        while exit_status.is_none() {
+            let event = tokio::select! {
+                res = child.wait() => ProbeEvent::Exited(res),
+                res = read_optional(&mut stdout, &mut out_chunk), if stdout.is_some() => {
+                    ProbeEvent::Stdout(res)
                 }
-                None => {
-                    let now = Instant::now();
-                    if now >= deadline {
-                        break;
-                    }
-                    std::thread::sleep(TERMINAL_PROBE_POLL.min(deadline - now));
+                res = read_optional(&mut stderr, &mut err_chunk), if stderr.is_some() => {
+                    ProbeEvent::Stderr(res)
                 }
+                () = &mut deadline => ProbeEvent::Detach,
+                () = cancel.cancelled() => ProbeEvent::Detach,
+            };
+            match event {
+                ProbeEvent::Exited(res) => exit_status = Some(res.map_err(&launch_error)?),
+                ProbeEvent::Stdout(Ok(0) | Err(_)) => stdout = None,
+                ProbeEvent::Stdout(Ok(n)) => {
+                    append_bounded(&mut stdout_buf, &out_chunk[..n], TERMINAL_OUTPUT_LIMIT);
+                }
+                ProbeEvent::Stderr(Ok(0) | Err(_)) => stderr = None,
+                ProbeEvent::Stderr(Ok(n)) => {
+                    append_bounded(&mut stderr_buf, &err_chunk[..n], TERMINAL_OUTPUT_LIMIT);
+                }
+                ProbeEvent::Detach => break,
             }
         }
-        #[cfg(unix)]
-        drop((stdout_capture, stderr_capture));
-        if let Err(err) = std::thread::Builder::new()
-            .name(reaper_name.into())
-            .spawn(move || {
-                let _ = child.wait();
-                #[cfg(not(unix))]
-                drop((stdout_capture, stderr_capture));
+
+        if let Some(status) = exit_status {
+            if status.success() {
+                if stdout.is_some() || stderr.is_some() {
+                    drop(self.scope.spawn_cancellable_named(reaper_name, async move {
+                        let (_, _) =
+                            tokio::join!(drain_to_discard(stdout), drain_to_discard(stderr));
+                    }));
+                }
+                return Ok(());
+            }
+            let _ = tokio::time::timeout(POST_EXIT_DRAIN_WINDOW, async {
+                let (_, _) = tokio::join!(
+                    drain_remaining_bounded(stdout, &mut stdout_buf, TERMINAL_OUTPUT_LIMIT),
+                    drain_remaining_bounded(stderr, &mut stderr_buf, TERMINAL_OUTPUT_LIMIT),
+                );
             })
-        {
-            tracing::warn!(%err, "failed to spawn child reaper thread");
+            .await;
+            return Err(on_exit_err(
+                program,
+                directory.to_owned(),
+                status,
+                trim_lossy(&stderr_buf),
+                trim_lossy(&stdout_buf),
+            ));
         }
+
+        drop((stdout_buf, stderr_buf));
+        drop(self.scope.spawn_cancellable_named(reaper_name, async move {
+            let (_, _, _) = tokio::join!(
+                drain_to_discard(stdout),
+                drain_to_discard(stderr),
+                child.wait(),
+            );
+        }));
         Ok(())
     }
 
@@ -645,6 +700,53 @@ impl Desktop {
             source,
         })
     }
+}
+
+async fn read_optional<R: AsyncRead + Unpin>(
+    reader: &mut Option<R>,
+    buf: &mut [u8],
+) -> std::io::Result<usize> {
+    reader
+        .as_mut()
+        .expect("select guard ensures pipe reader is Some")
+        .read(buf)
+        .await
+}
+
+fn append_bounded(dest: &mut Vec<u8>, chunk: &[u8], limit: usize) {
+    let remaining = limit.saturating_sub(dest.len());
+    if remaining > 0 {
+        dest.extend_from_slice(&chunk[..chunk.len().min(remaining)]);
+    }
+}
+
+async fn drain_remaining_bounded<R: AsyncRead + Unpin>(
+    reader: Option<R>,
+    dest: &mut Vec<u8>,
+    limit: usize,
+) {
+    let Some(mut reader) = reader else {
+        return;
+    };
+    let mut chunk = [0u8; PIPE_CHUNK_BYTES];
+    loop {
+        match reader.read(&mut chunk).await {
+            Ok(0) | Err(_) => break,
+            Ok(n) => append_bounded(dest, &chunk[..n], limit),
+        }
+    }
+}
+
+async fn drain_to_discard<R: AsyncRead + Unpin>(reader: Option<R>) {
+    let Some(mut reader) = reader else {
+        return;
+    };
+    let mut chunk = [0u8; PIPE_CHUNK_BYTES];
+    while matches!(reader.read(&mut chunk).await, Ok(n) if n > 0) {}
+}
+
+fn trim_lossy(bytes: &[u8]) -> String {
+    String::from_utf8_lossy(bytes).trim().to_owned()
 }
 
 fn resolve_working_directory(explicit: Option<&Path>, resolved_entry_path: &Path) -> PathBuf {

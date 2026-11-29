@@ -125,19 +125,22 @@ impl Sources {
                 Err(error) => tracing::warn!(%error, "desktop file watcher error"),
                 _ => {}
             })?;
-        let mut active_directories = directories.clone();
-        for directory in directories.keys() {
-            if let Err(error) = watcher.watch(directory, RecursiveMode::NonRecursive) {
-                if matches!(error.kind, notify::ErrorKind::PathNotFound) {
-                    tracing::debug!(?directory, %error, "skipping vanished watch directory");
-                    active_directories.remove(directory);
-                } else if !essential.contains(directory)
-                    && !matches!(error.kind, notify::ErrorKind::MaxFilesWatch)
-                {
-                    tracing::debug!(?directory, %error, "skipping inaccessible watch ancestor");
-                } else {
-                    return Err(error);
+        let mut active_directories = BTreeMap::new();
+        for (directory, identity) in directories {
+            match watcher.watch(&directory, RecursiveMode::NonRecursive) {
+                Ok(()) => {
+                    active_directories.insert(directory, identity);
                 }
+                Err(error) if matches!(error.kind, notify::ErrorKind::PathNotFound) => {
+                    tracing::debug!(?directory, %error, "skipping vanished watch directory");
+                }
+                Err(error)
+                    if !essential.contains(&directory)
+                        && !matches!(error.kind, notify::ErrorKind::MaxFilesWatch) =>
+                {
+                    tracing::warn!(?directory, %error, "skipping unwatched ancestor directory");
+                }
+                Err(error) => return Err(error),
             }
         }
         self.targets = targets;

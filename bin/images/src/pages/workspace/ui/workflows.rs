@@ -601,16 +601,15 @@ impl Page {
 
     pub(super) fn open_with_chooser(self) {
         let Some(path) = self.path() else { return };
-        let job = self
-            .window()
-            .scope
-            .spawn_named("Open image with chooser", async move {
-                use gds::service::desktop::{Desktop, OpenMode};
-                Desktop::default()
-                    .open_file(&path, OpenMode::ChooseApplication)
-                    .await?;
-                anyhow::Ok(())
-            });
+        let scope = self.window().scope.clone();
+        let desktop_scope = scope.clone();
+        let job = scope.spawn_named("Open image with chooser", async move {
+            use gds::service::desktop::{Desktop, OpenMode};
+            Desktop::new(desktop_scope)
+                .open_file(&path, OpenMode::ChooseApplication)
+                .await?;
+            anyhow::Ok(())
+        });
         self.local(async move {
             if let Err(e) = job
                 .await

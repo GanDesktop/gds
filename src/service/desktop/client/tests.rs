@@ -1,4 +1,10 @@
 use super::*;
+use crate::service::desktop::entry::{ApprovalOutcome, DesktopEntryFile, TrustMutation};
+use std::time::Instant;
+
+fn test_scope() -> Scope {
+    Scope::with_handle(tokio::runtime::Handle::current(), false)
+}
 
 #[cfg(unix)]
 #[test]
@@ -81,7 +87,7 @@ async fn open_file_rejects_non_files_and_launchers_off_async_worker() {
     let launcher = directory.path().join("example.desktop");
     fs::write(&launcher, "[Desktop Entry]\nType=Application\nExec=false\n")
         .expect("desktop launcher");
-    let desktop = Desktop::default();
+    let desktop = Desktop::new(test_scope());
 
     assert!(matches!(
         desktop
@@ -119,6 +125,44 @@ async fn open_file_rejects_non_files_and_launchers_off_async_worker() {
             Err(Error::RequiresApplication(_))
         ));
     }
+}
+
+#[tokio::test]
+async fn cancelled_scope_short_circuits_open_file_and_launch() {
+    let directory = tempfile::tempdir().expect("temporary directory");
+    let launcher = directory.path().join("trusted.desktop");
+    fs::write(
+        &launcher,
+        "[Desktop Entry]\nType=Application\nName=Trusted\nExec=true\n",
+    )
+    .expect("write launcher");
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        fs::set_permissions(&launcher, fs::Permissions::from_mode(0o755)).expect("0755");
+    }
+    let authorized = DesktopEntryFile::from_path_with_context(&launcher, &[], &[])
+        .expect("parse launcher")
+        .authorize_trusted()
+        .expect("trusted");
+
+    let scope = test_scope();
+    scope.cancel();
+    let desktop = Desktop::new(scope);
+    assert_eq!(
+        desktop
+            .open_file(&launcher, OpenMode::ChooseApplication)
+            .await
+            .expect("cancelled open_file"),
+        OpenOutcome::Cancelled
+    );
+    assert_eq!(
+        desktop
+            .launch_desktop_entry(&authorized, OpenContext::default())
+            .await
+            .expect("cancelled launch"),
+        OpenOutcome::Cancelled
+    );
 }
 
 #[cfg(any(target_os = "linux", target_os = "freebsd"))]
@@ -206,15 +250,16 @@ fn non_executable_documents_with_execute_bits_open_while_elf_and_scripts_are_gat
     }
 }
 
-#[test]
-fn open_terminal_missing_launcher_returns_terminal_launch_error() {
+#[tokio::test]
+async fn open_terminal_missing_launcher_returns_terminal_launch_error() {
     let directory = tempfile::tempdir().expect("temporary directory");
-    let desktop = Desktop::default();
+    let desktop = Desktop::new(test_scope());
     let missing = directory.path().join("missing-terminal-launcher");
     let expected_dir = fs::canonicalize(directory.path()).expect("canonical directory");
 
     let err = desktop
         .open_terminal_with_override(directory.path(), Some(missing.clone().into_os_string()))
+        .await
         .expect_err("missing launcher must fail");
     assert!(matches!(
         err,
@@ -228,21 +273,25 @@ fn open_terminal_missing_launcher_returns_terminal_launch_error() {
     ));
 
     assert!(matches!(
-        desktop.open_terminal_with_override(directory.path(), Some(OsString::new())),
+        desktop
+            .open_terminal_with_override(directory.path(), Some(OsString::new()))
+            .await,
         Err(Error::EmptyTerminalCommand)
     ));
 
     let file_path = directory.path().join("not-a-dir");
     fs::write(&file_path, b"hi").expect("write file");
     assert!(matches!(
-        desktop.open_terminal_with_override(&file_path, Some(OsString::from("sh"))),
+        desktop
+            .open_terminal_with_override(&file_path, Some(OsString::from("sh")))
+            .await,
         Err(Error::NotDirectory(_))
     ));
 }
 
 #[cfg(unix)]
-#[test]
-fn open_terminal_fast_failing_script_returns_terminal_exit_with_stderr() {
+#[tokio::test]
+async fn open_terminal_fast_failing_script_returns_terminal_exit_with_stderr() {
     use std::os::unix::fs::PermissionsExt;
 
     let directory = tempfile::tempdir().expect("temporary directory");
@@ -254,9 +303,10 @@ fn open_terminal_fast_failing_script_returns_terminal_exit_with_stderr() {
     .expect("write failing script");
     fs::set_permissions(&script, fs::Permissions::from_mode(0o755)).expect("chmod script");
 
-    let desktop = Desktop::default();
+    let desktop = Desktop::new(test_scope());
     let err = desktop
         .open_terminal_with_override(directory.path(), Some(script.into_os_string()))
+        .await
         .expect_err("failing launcher should report TerminalExit");
     assert!(matches!(
         err,
@@ -272,26 +322,39 @@ fn open_terminal_fast_failing_script_returns_terminal_exit_with_stderr() {
 }
 
 #[cfg(unix)]
-#[test]
-fn open_terminal_long_running_script_returns_promptly_without_hanging() {
+#[tokio::test]
+async fn open_terminal_long_running_script_returns_promptly_and_drains_without_temp_files() {
     use std::os::unix::fs::PermissionsExt;
 
     let directory = tempfile::tempdir().expect("temporary directory");
     let script = directory.path().join("terminal.sh");
-    fs::write(&script, b"#!/bin/sh\necho $$ > pid\nexec sleep 30\n")
-        .expect("write long-running script");
+    // Emit >128 KiB to stdout/stderr while staying alive so bounded pipe draining is exercised.
+    fs::write(
+        &script,
+        b"#!/bin/sh\necho $$ > pid\ndd if=/dev/zero bs=1024 count=160 2>/dev/null | tr '\\0' 'a'\nexec sleep 30\n",
+    )
+    .expect("write long-running script");
     fs::set_permissions(&script, fs::Permissions::from_mode(0o755)).expect("chmod script");
 
-    let desktop = Desktop::default();
+    let scope = test_scope();
+    let desktop = Desktop::new(scope.clone());
     let started = Instant::now();
-    let result =
-        desktop.open_terminal_with_override(directory.path(), Some(script.into_os_string()));
+    let result = desktop
+        .open_terminal_with_override(directory.path(), Some(script.into_os_string()))
+        .await;
     let elapsed = started.elapsed();
+
+    // Shutdown must not hang waiting for the detached external process.
+    tokio::time::timeout(Duration::from_secs(2), scope.shutdown())
+        .await
+        .expect("scope shutdown must not hang on detached child");
 
     if let Ok(pid) = fs::read_to_string(directory.path().join("pid")) {
         let pid = pid.trim();
         if !pid.is_empty() {
-            let _ = Command::new("kill").args(["-9", pid]).status();
+            let _ = std::process::Command::new("kill")
+                .args(["-9", pid])
+                .status();
         }
     }
 
@@ -304,7 +367,7 @@ fn open_terminal_long_running_script_returns_promptly_without_hanging() {
 
 #[cfg(unix)]
 #[tokio::test]
-async fn launch_desktop_entry_enforces_trust_and_marks_executable_on_confirm() {
+async fn launch_desktop_entry_requires_proof_token_and_marks_executable_on_confirm() {
     use std::os::unix::fs::PermissionsExt;
 
     let directory = tempfile::tempdir().expect("temporary directory");
@@ -334,28 +397,22 @@ async fn launch_desktop_entry_enforces_trust_and_marks_executable_on_confirm() {
     let entry = DesktopEntryFile::from_path_with_context(&launcher, &[], &[])
         .expect("parse untrusted launcher");
     assert!(!entry.trust.is_trusted());
-
-    let desktop = Desktop::default();
-    assert!(matches!(
-        desktop
-            .launch_desktop_entry(
-                &entry,
-                LaunchAuthorization::TrustedOnly,
-                OpenContext::default()
-            )
-            .await,
-        Err(Error::DesktopEntry(entry::Error::Untrusted(_)))
-    ));
+    let untrusted = entry
+        .authorize_trusted()
+        .expect_err("untrusted launcher must not mint a trusted proof token");
     assert!(!marker.exists(), "untrusted launcher must not execute");
 
+    let ApprovalOutcome::Authorized(authorized) = untrusted
+        .reverify_approved_with_context(TrustMutation::MarkExecutable, &[], &[])
+        .expect("reverify unchanged launcher")
+    else {
+        panic!("expected unchanged launcher to authorize");
+    };
+    assert!(authorized.marked_executable());
+
+    let desktop = Desktop::new(test_scope());
     let outcome = desktop
-        .launch_desktop_entry(
-            &entry,
-            LaunchAuthorization::UserConfirmed {
-                mark_executable: true,
-            },
-            OpenContext::default(),
-        )
+        .launch_desktop_entry(&authorized, OpenContext::default())
         .await
         .expect("confirmed launcher should run");
     assert_eq!(outcome, OpenOutcome::Opened);
@@ -391,16 +448,14 @@ async fn launch_desktop_entry_checks_try_exec_before_running() {
     .expect("write desktop entry");
     fs::set_permissions(&launcher, fs::Permissions::from_mode(0o755)).expect("0755");
 
-    let entry =
-        DesktopEntryFile::from_path_with_context(&launcher, &[], &[]).expect("parse launcher");
-    let desktop = Desktop::default();
+    let authorized = DesktopEntryFile::from_path_with_context(&launcher, &[], &[])
+        .expect("parse launcher")
+        .authorize_trusted()
+        .expect("executable launcher is trusted");
+    let desktop = Desktop::new(test_scope());
     assert!(matches!(
         desktop
-            .launch_desktop_entry(
-                &entry,
-                LaunchAuthorization::TrustedOnly,
-                OpenContext::default()
-            )
+            .launch_desktop_entry(&authorized, OpenContext::default())
             .await,
         Err(Error::DesktopEntry(entry::Error::TryExecNotFound { .. }))
     ));

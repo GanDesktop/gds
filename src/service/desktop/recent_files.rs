@@ -146,31 +146,42 @@ pub fn read_from(xbel_path: &Path) -> io::Result<Vec<RecentEntry>> {
 }
 
 fn read_xbel_string(xbel_path: &Path) -> io::Result<Option<String>> {
-    let meta = match fs::metadata(xbel_path) {
-        Ok(meta) => meta,
-        Err(error) if error.kind() == io::ErrorKind::NotFound => return Ok(None),
-        Err(error) => return Err(error),
-    };
-    if meta.len() > MAX_XBEL_BYTES {
-        return Err(io::Error::new(
-            io::ErrorKind::InvalidData,
-            "recently-used.xbel exceeds size limit",
-        ));
+    match crate::persistence::regular_file::read_to_string_bounded(
+        xbel_path,
+        MAX_XBEL_BYTES,
+        crate::persistence::regular_file::SymlinkPolicy::Follow,
+    ) {
+        Ok((content, _)) => Ok(Some(content)),
+        Err(error) if error.kind() == io::ErrorKind::NotFound => Ok(None),
+        Err(error) => Err(error),
     }
-    let content = fs::read_to_string(xbel_path)?;
-    Ok(Some(content))
+}
+
+struct ParsedXbel<'a> {
+    doc: Document<'a>,
+}
+
+impl<'a> ParsedXbel<'a> {
+    fn parse(xml: &'a str) -> io::Result<Self> {
+        let doc = Document::parse(xml)
+            .map_err(|error| io::Error::new(io::ErrorKind::InvalidData, error))?;
+        if doc.root_element().tag_name().name() != "xbel" {
+            return Err(io::Error::new(
+                io::ErrorKind::InvalidData,
+                "expected <xbel> root element",
+            ));
+        }
+        Ok(Self { doc })
+    }
+
+    fn root(&self) -> Node<'_, 'a> {
+        self.doc.root_element()
+    }
 }
 
 fn parse_entries(xml: &str) -> io::Result<Vec<RecentEntry>> {
-    let doc =
-        Document::parse(xml).map_err(|error| io::Error::new(io::ErrorKind::InvalidData, error))?;
-    let root = doc.root_element();
-    if root.tag_name().name() != "xbel" {
-        return Err(io::Error::new(
-            io::ErrorKind::InvalidData,
-            "expected <xbel> root element",
-        ));
-    }
+    let parsed = ParsedXbel::parse(xml)?;
+    let root = parsed.root();
 
     let mut entries = Vec::new();
     for node in root
@@ -250,11 +261,9 @@ fn record_at_timestamp(
     let mut bookmarks: Vec<(Option<SystemTime>, String)> = Vec::new();
     let mut updated_existing = None;
 
-    if let Some(ref xml) = existing_xml
-        && let Ok(doc) = Document::parse(xml)
-        && doc.root_element().tag_name().name() == "xbel"
-    {
-        let root = doc.root_element();
+    if let Some(ref xml) = existing_xml {
+        let parsed = ParsedXbel::parse(xml)?;
+        let root = parsed.root();
         envelope = DocumentEnvelope::from_root(xml, root);
         for node in root
             .children()
@@ -321,15 +330,8 @@ pub fn remove_at(xbel_path: &Path, file_path: &Path) -> io::Result<()> {
     let Some(xml) = read_xbel_string(xbel_path)? else {
         return Ok(());
     };
-    let doc =
-        Document::parse(&xml).map_err(|error| io::Error::new(io::ErrorKind::InvalidData, error))?;
-    let root = doc.root_element();
-    if root.tag_name().name() != "xbel" {
-        return Err(io::Error::new(
-            io::ErrorKind::InvalidData,
-            "expected <xbel> root element",
-        ));
-    }
+    let parsed = ParsedXbel::parse(&xml)?;
+    let root = parsed.root();
 
     let envelope = DocumentEnvelope::from_root(&xml, root);
     let mut kept = Vec::new();
@@ -372,15 +374,8 @@ pub fn clear_at(xbel_path: &Path) -> io::Result<()> {
     let Some(xml) = read_xbel_string(xbel_path)? else {
         return Ok(());
     };
-    let Ok(doc) = Document::parse(&xml) else {
-        let out = render_xbel(&DocumentEnvelope::default(), &[]);
-        return atomic_write_xbel(xbel_path, out.as_bytes());
-    };
-    let root = doc.root_element();
-    if root.tag_name().name() != "xbel" {
-        let out = render_xbel(&DocumentEnvelope::default(), &[]);
-        return atomic_write_xbel(xbel_path, out.as_bytes());
-    }
+    let parsed = ParsedXbel::parse(&xml)?;
+    let root = parsed.root();
 
     let envelope = DocumentEnvelope::from_root(&xml, root);
     let mut kept = Vec::new();
@@ -529,15 +524,27 @@ impl DocumentEnvelope {
             .unwrap_or("<xbel version=\"1.0\"");
 
         let mut opening_tag = head.to_owned();
+        let mut used_prefixes: HashSet<String> = root
+            .descendants()
+            .flat_map(|node| node.namespaces())
+            .filter_map(|ns| ns.name().map(str::to_owned))
+            .collect();
         let bookmark_prefix = ensure_namespace_prefix(
             &mut opening_tag,
             root,
+            &mut used_prefixes,
             BOOKMARK_NS,
             "bookmark",
             "gdsbookmark",
         );
-        let mime_prefix =
-            ensure_namespace_prefix(&mut opening_tag, root, MIME_NS, "mime", "gdsmime");
+        let mime_prefix = ensure_namespace_prefix(
+            &mut opening_tag,
+            root,
+            &mut used_prefixes,
+            MIME_NS,
+            "mime",
+            "gdsmime",
+        );
         opening_tag.push('>');
 
         let preserved_children = root
@@ -555,31 +562,51 @@ impl DocumentEnvelope {
     }
 }
 
+fn allocate_unused_prefix(used: &HashSet<String>, preferred: &str, fallback: &str) -> String {
+    if !used.contains(preferred) {
+        return preferred.to_owned();
+    }
+    if !used.contains(fallback) {
+        return fallback.to_owned();
+    }
+    let mut suffix = 2usize;
+    loop {
+        let candidate = format!("{fallback}{suffix}");
+        if !used.contains(&candidate) {
+            return candidate;
+        }
+        suffix += 1;
+    }
+}
+
 fn ensure_namespace_prefix(
     opening_tag: &mut String,
     root: Node<'_, '_>,
+    used_prefixes: &mut HashSet<String>,
     target_uri: &str,
     preferred: &str,
     fallback: &str,
 ) -> String {
     if let Some(existing) = root
         .namespaces()
-        .find(|ns| ns.uri() == target_uri && ns.name().is_some_and(|name| !name.is_empty()))
+        .find(|ns| {
+            ns.uri() == target_uri
+                && ns.name().is_some_and(|name| {
+                    !name.is_empty() && root.lookup_namespace_uri(Some(name)) == Some(target_uri)
+                })
+        })
         .and_then(|ns| ns.name())
     {
         return existing.to_owned();
     }
-    let prefix = if root.namespaces().any(|ns| ns.name() == Some(preferred)) {
-        fallback
-    } else {
-        preferred
-    };
+    let prefix = allocate_unused_prefix(used_prefixes, preferred, fallback);
+    used_prefixes.insert(prefix.clone());
     opening_tag.push_str("\n      xmlns:");
-    opening_tag.push_str(prefix);
+    opening_tag.push_str(&prefix);
     opening_tag.push_str("=\"");
     opening_tag.push_str(target_uri);
     opening_tag.push('"');
-    prefix.to_owned()
+    prefix
 }
 
 fn render_xbel(envelope: &DocumentEnvelope, bookmarks: &[String]) -> String {
@@ -619,65 +646,73 @@ fn atomic_write_xbel(xbel_path: &Path, content: &[u8]) -> io::Result<()> {
     Ok(())
 }
 
+struct ScopedNamespaces<'a> {
+    bookmark_prefix: &'a str,
+    bookmark_decl: &'a str,
+    mime_prefix: &'a str,
+    mime_decl: &'a str,
+}
+
+struct ApplicationRecord<'a> {
+    app_name: &'a str,
+    exec: &'a str,
+    timestamp: &'a str,
+}
+
 fn format_application_tag(
     bookmark_prefix: &str,
-    app_name: &str,
-    exec: &str,
-    timestamp: &str,
+    xmlns_decl: &str,
+    record: &ApplicationRecord<'_>,
     count: u64,
 ) -> String {
     format!(
-        "<{bm}:application name=\"{app}\" exec=\"{exec}\" modified=\"{ts}\" count=\"{count}\"/>",
+        "<{bm}:application{xmlns_decl} name=\"{app}\" exec=\"{exec}\" modified=\"{ts}\" count=\"{count}\"/>",
         bm = bookmark_prefix,
-        app = escape_xml_attr(app_name),
-        exec = escape_xml_attr(exec),
-        ts = escape_xml_attr(timestamp),
+        app = escape_xml_attr(record.app_name),
+        exec = escape_xml_attr(record.exec),
+        ts = escape_xml_attr(record.timestamp),
     )
 }
 
 fn format_applications_block(
     bookmark_prefix: &str,
-    app_name: &str,
-    exec: &str,
-    timestamp: &str,
+    xmlns_decl: &str,
+    record: &ApplicationRecord<'_>,
 ) -> String {
-    let app = format_application_tag(bookmark_prefix, app_name, exec, timestamp, 1);
+    let app = format_application_tag(bookmark_prefix, "", record, 1);
     format!(
-        "<{bm}:applications>\n          {app}\n        </{bm}:applications>",
+        "<{bm}:applications{xmlns_decl}>\n          {app}\n        </{bm}:applications>",
         bm = bookmark_prefix
     )
 }
 
 fn format_metadata_block(
-    envelope: &DocumentEnvelope,
+    ns: &ScopedNamespaces<'_>,
     mime: &str,
-    app_name: &str,
-    exec: &str,
-    timestamp: &str,
+    record: &ApplicationRecord<'_>,
 ) -> String {
-    let apps = format_applications_block(&envelope.bookmark_prefix, app_name, exec, timestamp);
+    let apps = format_applications_block(ns.bookmark_prefix, ns.bookmark_decl, record);
     format!(
         concat!(
             "<metadata owner=\"{owner}\">\n",
-            "        <{mime_pfx}:mime-type type=\"{mime}\"/>\n",
+            "        <{mime_pfx}:mime-type{mime_decl} type=\"{mime}\"/>\n",
             "        {apps}\n",
             "      </metadata>",
         ),
         owner = FREEDESKTOP_OWNER,
-        mime_pfx = envelope.mime_prefix,
+        mime_pfx = ns.mime_prefix,
+        mime_decl = ns.mime_decl,
         mime = escape_xml_attr(mime),
         apps = apps,
     )
 }
 
 fn format_info_block(
-    envelope: &DocumentEnvelope,
+    ns: &ScopedNamespaces<'_>,
     mime: &str,
-    app_name: &str,
-    exec: &str,
-    timestamp: &str,
+    record: &ApplicationRecord<'_>,
 ) -> String {
-    let metadata = format_metadata_block(envelope, mime, app_name, exec, timestamp);
+    let metadata = format_metadata_block(ns, mime, record);
     format!("<info>\n      {metadata}\n    </info>")
 }
 
@@ -689,12 +724,88 @@ fn format_new_bookmark(
     exec: &str,
     timestamp: &str,
 ) -> String {
-    let info = format_info_block(envelope, mime, app_name, exec, timestamp);
+    let ns = ScopedNamespaces {
+        bookmark_prefix: &envelope.bookmark_prefix,
+        bookmark_decl: "",
+        mime_prefix: &envelope.mime_prefix,
+        mime_decl: "",
+    };
+    let record = ApplicationRecord {
+        app_name,
+        exec,
+        timestamp,
+    };
+    let info = format_info_block(&ns, mime, &record);
     format!(
         "<bookmark href=\"{uri}\" added=\"{ts}\" modified=\"{ts}\" visited=\"{ts}\">\n    {info}\n  </bookmark>",
         uri = escape_xml_attr(uri),
         ts = escape_xml_attr(timestamp),
     )
+}
+
+fn append_local_namespace_decls(out: &mut String, node: Node<'_, '_>) {
+    let parent = node.parent();
+    let node_default = node.lookup_namespace_uri(None);
+    let parent_default = parent.and_then(|p| p.lookup_namespace_uri(None));
+    if node_default != parent_default {
+        out.push_str(" xmlns=\"");
+        if let Some(uri) = node_default {
+            out.push_str(&escape_xml_attr(uri));
+        }
+        out.push('"');
+    }
+
+    let mut seen_prefixes = HashSet::new();
+    for ns in node.namespaces() {
+        let Some(prefix) = ns.name() else {
+            continue;
+        };
+        if prefix.is_empty() || prefix == "xml" || !seen_prefixes.insert(prefix) {
+            continue;
+        }
+        let node_uri = node.lookup_namespace_uri(Some(prefix));
+        let parent_uri = parent.and_then(|p| p.lookup_namespace_uri(Some(prefix)));
+        if node_uri != parent_uri
+            && let Some(uri) = node_uri
+        {
+            out.push_str(" xmlns:");
+            out.push_str(prefix);
+            out.push_str("=\"");
+            out.push_str(&escape_xml_attr(uri));
+            out.push('"');
+        }
+    }
+}
+
+fn resolve_scoped_prefix(
+    node: Node<'_, '_>,
+    target_uri: &str,
+    envelope_prefix: &str,
+    fallback_base: &str,
+) -> (String, String) {
+    if let Some(existing) = node
+        .namespaces()
+        .filter_map(|ns| {
+            ns.name()
+                .filter(|name| !name.is_empty() && ns.uri() == target_uri)
+        })
+        .find(|&prefix| node.lookup_namespace_uri(Some(prefix)) == Some(target_uri))
+    {
+        return (existing.to_owned(), String::new());
+    }
+    if node
+        .lookup_namespace_uri(Some(envelope_prefix))
+        .is_none_or(|uri| uri == target_uri)
+    {
+        return (envelope_prefix.to_owned(), String::new());
+    }
+    let used: HashSet<String> = node
+        .namespaces()
+        .filter_map(|ns| ns.name().map(str::to_owned))
+        .collect();
+    let prefix = allocate_unused_prefix(&used, fallback_base, fallback_base);
+    let decl = format!(" xmlns:{prefix}=\"{target_uri}\"");
+    (prefix, decl)
 }
 
 fn update_existing_bookmark(
@@ -713,9 +824,10 @@ fn update_existing_bookmark(
         return format_new_bookmark(envelope, href, mime, app_name, exec, timestamp);
     };
 
-    // Rebuild the opening <bookmark ...> tag keeping all existing attributes while updating
-    // `modified` and `visited`.
+    // Rebuild the opening <bookmark ...> tag keeping scoped xmlns declarations and all
+    // existing attributes while updating `modified` and `visited`.
     let mut opening = String::from("<bookmark");
+    append_local_namespace_decls(&mut opening, bookmark);
     let mut saw_added = false;
     for attr in bookmark.attributes() {
         let name = attr.name();
@@ -748,18 +860,43 @@ fn update_existing_bookmark(
     opening.push_str(&escape_xml_attr(timestamp));
     opening.push_str("\">");
 
+    let record = ApplicationRecord {
+        app_name,
+        exec,
+        timestamp,
+    };
+
     if is_self_closing_tag(&raw[..=open_end_rel]) {
-        let info = format_info_block(envelope, mime, app_name, exec, timestamp);
+        let (bm, bm_decl) = resolve_scoped_prefix(
+            bookmark,
+            BOOKMARK_NS,
+            &envelope.bookmark_prefix,
+            "gdsbookmark",
+        );
+        let (mime_pfx, mime_decl) =
+            resolve_scoped_prefix(bookmark, MIME_NS, &envelope.mime_prefix, "gdsmime");
+        let ns = ScopedNamespaces {
+            bookmark_prefix: &bm,
+            bookmark_decl: &bm_decl,
+            mime_prefix: &mime_pfx,
+            mime_decl: &mime_decl,
+        };
+        let info = format_info_block(&ns, mime, &record);
         return format!("{opening}\n    {info}\n  </bookmark>");
     }
 
     let mut inner = raw[open_end_rel + 1..].to_owned();
     let base_offset = range.start + open_end_rel + 1;
-    let bm = &envelope.bookmark_prefix;
 
     // Update or insert our `<bookmark:application>` entry while preserving all other
     // applications, groups, icons, and foreign metadata verbatim.
     if let Some(apps_node) = find_bookmark_applications(bookmark) {
+        let (bm, bm_decl) = resolve_scoped_prefix(
+            apps_node,
+            BOOKMARK_NS,
+            &envelope.bookmark_prefix,
+            "gdsbookmark",
+        );
         let existing_app = apps_node.children().find(|child| {
             child.is_element()
                 && child.tag_name().name() == "application"
@@ -772,14 +909,14 @@ fn update_existing_bookmark(
                 .and_then(|c| c.parse::<u64>().ok())
                 .unwrap_or(0)
                 .saturating_add(1);
-            let replacement = format_application_tag(bm, app_name, exec, timestamp, count);
+            let replacement = format_application_tag(&bm, &bm_decl, &record, count);
             let rel_start = app_node.range().start.saturating_sub(base_offset);
             let rel_end = app_node.range().end.saturating_sub(base_offset);
             if rel_start <= rel_end && rel_end <= inner.len() {
                 inner.replace_range(rel_start..rel_end, &replacement);
             }
         } else {
-            let app_tag = format_application_tag(bm, app_name, exec, timestamp, 1);
+            let app_tag = format_application_tag(&bm, &bm_decl, &record, 1);
             insert_child_xml(
                 &mut inner,
                 base_offset,
@@ -788,21 +925,42 @@ fn update_existing_bookmark(
             );
         }
     } else if let Some(meta_node) = find_freedesktop_metadata(bookmark) {
+        let (bm, bm_decl) = resolve_scoped_prefix(
+            meta_node,
+            BOOKMARK_NS,
+            &envelope.bookmark_prefix,
+            "gdsbookmark",
+        );
         let mut snippet = String::new();
         if bookmark_mime_type(bookmark).is_none() {
+            let (mime_pfx, mime_decl) =
+                resolve_scoped_prefix(meta_node, MIME_NS, &envelope.mime_prefix, "gdsmime");
             snippet.push_str(&format!(
-                "  <{}:mime-type type=\"{}\"/>\n      ",
-                envelope.mime_prefix,
+                "  <{mime_pfx}:mime-type{mime_decl} type=\"{}\"/>\n      ",
                 escape_xml_attr(mime)
             ));
         }
         snippet.push_str(&format!(
             "  {}\n      ",
-            format_applications_block(bm, app_name, exec, timestamp)
+            format_applications_block(&bm, &bm_decl, &record)
         ));
         insert_child_xml(&mut inner, base_offset, meta_node, &snippet);
     } else if let Some(info_node) = find_info(bookmark) {
-        let metadata = format_metadata_block(envelope, mime, app_name, exec, timestamp);
+        let (bm, bm_decl) = resolve_scoped_prefix(
+            info_node,
+            BOOKMARK_NS,
+            &envelope.bookmark_prefix,
+            "gdsbookmark",
+        );
+        let (mime_pfx, mime_decl) =
+            resolve_scoped_prefix(info_node, MIME_NS, &envelope.mime_prefix, "gdsmime");
+        let ns = ScopedNamespaces {
+            bookmark_prefix: &bm,
+            bookmark_decl: &bm_decl,
+            mime_prefix: &mime_pfx,
+            mime_decl: &mime_decl,
+        };
+        let metadata = format_metadata_block(&ns, mime, &record);
         insert_child_xml(
             &mut inner,
             base_offset,
@@ -810,7 +968,21 @@ fn update_existing_bookmark(
             &format!("  {metadata}\n    "),
         );
     } else if let Some(close_pos) = inner.rfind("</") {
-        let info = format_info_block(envelope, mime, app_name, exec, timestamp);
+        let (bm, bm_decl) = resolve_scoped_prefix(
+            bookmark,
+            BOOKMARK_NS,
+            &envelope.bookmark_prefix,
+            "gdsbookmark",
+        );
+        let (mime_pfx, mime_decl) =
+            resolve_scoped_prefix(bookmark, MIME_NS, &envelope.mime_prefix, "gdsmime");
+        let ns = ScopedNamespaces {
+            bookmark_prefix: &bm,
+            bookmark_decl: &bm_decl,
+            mime_prefix: &mime_pfx,
+            mime_decl: &mime_decl,
+        };
+        let info = format_info_block(&ns, mime, &record);
         inner.insert_str(close_pos, &format!("  {info}\n  "));
     }
 
@@ -1096,376 +1268,4 @@ pub fn parse_local_file_uri_with_host(uri: &str, local_hostname: Option<&str>) -
 }
 
 #[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn parses_sorts_filters_private_and_preserves_raw_unix_bytes() {
-        let dir = tempfile::tempdir().expect("tempdir");
-        let xbel = dir.path().join("recently-used.xbel");
-        let sample = r#"<?xml version="1.0" encoding="UTF-8"?>
-<xbel version="1.0"
-      xmlns:bookmark="http://www.freedesktop.org/standards/desktop-bookmarks"
-      xmlns:mime="http://www.freedesktop.org/standards/shared-mime-info">
-  <bookmark href="file:///tmp/older.txt" added="2026-11-20T10:00:00Z" modified="2026-11-20T10:00:00Z" visited="2026-11-20T10:00:00Z">
-    <info>
-      <metadata owner="http://freedesktop.org">
-        <mime:mime-type type="text/plain"/>
-      </metadata>
-    </info>
-  </bookmark>
-  <bookmark href="file:///tmp/secret.txt" added="2026-11-24T12:00:00Z" modified="2026-11-24T12:00:00Z" visited="2026-11-24T12:00:00Z">
-    <info>
-      <metadata owner="http://freedesktop.org">
-        <mime:mime-type type="text/plain"/>
-        <bookmark:private/>
-      </metadata>
-    </info>
-  </bookmark>
-  <bookmark href="https://example.org/ignored" added="2026-11-24T13:00:00Z" modified="2026-11-24T13:00:00Z" visited="2026-11-24T13:00:00Z"/>
-  <bookmark href="file:///tmp/report%20%231.pdf" added="2026-11-24T10:00:00Z" modified="2026-11-24T11:00:00Z" visited="2026-11-24T11:30:00Z">
-    <info>
-      <metadata owner="http://freedesktop.org">
-        <mime:mime-type type="application/pdf"/>
-      </metadata>
-    </info>
-  </bookmark>
-</xbel>
-"#;
-        fs::write(&xbel, sample).expect("write sample xbel");
-
-        let entries = read_from(&xbel).expect("read entries");
-        assert_eq!(entries.len(), 2);
-        assert_eq!(entries[0].path, PathBuf::from("/tmp/report #1.pdf"));
-        assert_eq!(entries[0].mime_type.as_deref(), Some("application/pdf"));
-        assert_eq!(entries[1].path, PathBuf::from("/tmp/older.txt"));
-    }
-
-    #[test]
-    fn record_updates_entry_losslessly_preserving_foreign_apps_groups_and_private_items() {
-        let dir = tempfile::tempdir().expect("tempdir");
-        let xbel = dir.path().join("recently-used.xbel");
-        let sample = r#"<?xml version="1.0" encoding="UTF-8"?>
-<xbel version="1.0"
-      xmlns:bookmark="http://www.freedesktop.org/standards/desktop-bookmarks"
-      xmlns:mime="http://www.freedesktop.org/standards/shared-mime-info">
-  <bookmark href="file:///tmp/doc.md" added="2026-11-20T09:00:00Z" modified="2026-11-20T09:00:00Z" visited="2026-11-20T09:00:00Z">
-    <info>
-      <metadata owner="http://freedesktop.org">
-        <mime:mime-type type="text/markdown"/>
-        <bookmark:groups>
-          <bookmark:group>Editors</bookmark:group>
-        </bookmark:groups>
-        <bookmark:applications>
-          <bookmark:application name="Firefox" exec="&apos;firefox&apos; %u" modified="2026-11-20T09:00:00Z" count="3"/>
-        </bookmark:applications>
-      </metadata>
-    </info>
-  </bookmark>
-  <bookmark href="file:///tmp/private.key" added="2026-11-21T09:00:00Z" modified="2026-11-21T09:00:00Z" visited="2026-11-21T09:00:00Z">
-    <info>
-      <metadata owner="http://freedesktop.org">
-        <bookmark:private/>
-      </metadata>
-    </info>
-  </bookmark>
-</xbel>
-"#;
-        fs::write(&xbel, sample).expect("write initial xbel");
-
-        record_at_timestamp(
-            &xbel,
-            Path::new("/tmp/doc.md"),
-            Some("text/markdown"),
-            "GDS Files",
-            "'gds-files' %u",
-            "2026-11-24T12:00:00Z",
-        )
-        .expect("record existing doc");
-        record_at_timestamp(
-            &xbel,
-            Path::new("/tmp/doc.md"),
-            Some("text/markdown"),
-            "GDS Files",
-            "'gds-files' %u",
-            "2026-11-24T12:05:00Z",
-        )
-        .expect("increment count");
-        record_at_timestamp(
-            &xbel,
-            Path::new("/tmp/brand new.png"),
-            Some("image/png"),
-            "GDS Files",
-            "'gds-files' %u",
-            "2026-11-24T12:10:00Z",
-        )
-        .expect("record new file");
-
-        let raw = fs::read_to_string(&xbel).expect("read updated xbel");
-        assert!(raw.contains("<bookmark:group>Editors</bookmark:group>"));
-        assert!(raw.contains("name=\"Firefox\""));
-        assert!(raw.contains("count=\"2\""));
-        assert!(raw.contains("file:///tmp/private.key"));
-        assert!(raw.contains("added=\"2026-11-20T09:00:00Z\""));
-
-        #[cfg(unix)]
-        {
-            use std::os::unix::fs::PermissionsExt as _;
-            let mode = fs::metadata(&xbel).expect("xbel meta").permissions().mode() & 0o777;
-            assert_eq!(mode, 0o600);
-        }
-
-        let entries = read_from(&xbel).expect("read back");
-        assert_eq!(entries.len(), 2);
-        assert_eq!(entries[0].path, PathBuf::from("/tmp/brand new.png"));
-        assert_eq!(entries[1].path, PathBuf::from("/tmp/doc.md"));
-
-        remove_at(&xbel, Path::new("/tmp/doc.md")).expect("remove doc.md");
-        let after_remove = read_from(&xbel).expect("read after remove");
-        assert_eq!(after_remove.len(), 1);
-        assert_eq!(after_remove[0].path, PathBuf::from("/tmp/brand new.png"));
-
-        clear_at(&xbel).expect("clear xbel");
-        assert!(read_from(&xbel).expect("empty after clear").is_empty());
-        let after_clear = fs::read_to_string(&xbel).expect("read after clear");
-        assert!(
-            after_clear.contains("file:///tmp/private.key"),
-            "clear_at must preserve private bookmarks"
-        );
-    }
-
-    #[test]
-    fn updates_self_closing_and_incomplete_bookmarks_preserving_foreign_namespaces_and_nodes() {
-        let dir = tempfile::tempdir().expect("tempdir");
-        let xbel = dir.path().join("recently-used.xbel");
-        let sample = r#"<?xml version="1.0" encoding="UTF-8"?>
-<xbel version="1.0"
-      xmlns:bookmark="http://www.freedesktop.org/standards/desktop-bookmarks"
-      xmlns:mime="http://www.freedesktop.org/standards/shared-mime-info"
-      xmlns:custom="https://example.org/custom">
-  <title>Desktop Recent Files</title>
-  <bookmark href="file:///tmp/self-closing.txt" added="2026-11-20T09:00:00Z" modified="2026-11-20T09:00:00Z" visited="2026-11-20T09:00:00Z"/>
-  <bookmark href="file:///tmp/no-apps.txt" added="2026-11-20T10:00:00Z" modified="2026-11-20T10:00:00Z" visited="2026-11-20T10:00:00Z">
-    <info>
-      <metadata owner="http://freedesktop.org">
-        <mime:mime-type type="text/plain"/>
-      </metadata>
-    </info>
-  </bookmark>
-  <bookmark href="file:///tmp/empty-apps.txt" added="2026-11-20T11:00:00Z" modified="2026-11-20T11:00:00Z" visited="2026-11-20T11:00:00Z">
-    <info>
-      <metadata owner="http://freedesktop.org">
-        <bookmark:groups><bookmark:group>Work</bookmark:group></bookmark:groups>
-        <bookmark:applications/>
-      </metadata>
-    </info>
-  </bookmark>
-  <bookmark href="https://example.org/remote" added="2026-11-20T12:00:00Z" modified="2026-11-20T12:00:00Z" visited="2026-11-20T12:00:00Z">
-    <info>
-      <metadata owner="https://example.org/custom">
-        <custom:tag>keep</custom:tag>
-      </metadata>
-    </info>
-  </bookmark>
-  <bookmark href="file:///tmp/secret.key" added="2026-11-20T13:00:00Z" modified="2026-11-20T13:00:00Z" visited="2026-11-20T13:00:00Z">
-    <info>
-      <metadata owner="http://freedesktop.org">
-        <bookmark:private/>
-      </metadata>
-    </info>
-  </bookmark>
-</xbel>
-"#;
-        fs::write(&xbel, sample).expect("write fixture");
-
-        for (file, mime, ts) in [
-            (
-                "/tmp/self-closing.txt",
-                "text/plain",
-                "2026-11-24T12:00:00Z",
-            ),
-            ("/tmp/no-apps.txt", "text/plain", "2026-11-24T12:01:00Z"),
-            ("/tmp/empty-apps.txt", "text/plain", "2026-11-24T12:02:00Z"),
-        ] {
-            record_at_timestamp(
-                &xbel,
-                Path::new(file),
-                Some(mime),
-                "GDS Files",
-                "'gds-files' %u",
-                ts,
-            )
-            .expect("record bookmark");
-        }
-
-        let raw = fs::read_to_string(&xbel).expect("read updated xbel");
-        let doc = Document::parse(&raw).expect("updated XML must remain well-formed");
-        assert!(raw.contains("xmlns:custom=\"https://example.org/custom\""));
-        assert!(raw.contains("<title>Desktop Recent Files</title>"));
-        assert!(raw.contains("<custom:tag>keep</custom:tag>"));
-        assert!(raw.contains("<bookmark:group>Work</bookmark:group>"));
-
-        let entries = read_from(&xbel).expect("parse visible entries");
-        assert_eq!(entries.len(), 3);
-        let app_nodes = doc
-            .descendants()
-            .filter(|node| {
-                node.is_element()
-                    && node.tag_name().name() == "application"
-                    && node.tag_name().namespace() == Some(BOOKMARK_NS)
-                    && node.attribute("name") == Some("GDS Files")
-            })
-            .count();
-        assert_eq!(app_nodes, 3);
-
-        clear_at(&xbel).expect("clear visible local entries");
-        assert!(
-            read_from(&xbel)
-                .expect("no visible local entries")
-                .is_empty()
-        );
-        let cleared = fs::read_to_string(&xbel).expect("read cleared xbel");
-        Document::parse(&cleared).expect("cleared XML must remain well-formed");
-        assert!(cleared.contains("https://example.org/remote"));
-        assert!(cleared.contains("file:///tmp/secret.key"));
-        assert!(cleared.contains("<title>Desktop Recent Files</title>"));
-        assert!(cleared.contains("xmlns:custom=\"https://example.org/custom\""));
-    }
-
-    #[test]
-    fn write_lock_blocks_when_external_holder_locks_file() {
-        let dir = tempfile::tempdir().expect("tempdir");
-        let xbel = dir.path().join("recently-used.xbel");
-        let lock_file = open_lock_file(&lock_file_path(&xbel)).expect("open lock file");
-        lock_file.try_lock().expect("acquire external lock");
-
-        let blocked = acquire_write_lock_with_budget(&xbel, Duration::ZERO);
-        assert!(
-            matches!(blocked, Err(ref err) if err.kind() == io::ErrorKind::WouldBlock),
-            "write lock must fail with WouldBlock while another holder owns the flock"
-        );
-
-        drop(lock_file);
-        record_at_timestamp(
-            &xbel,
-            Path::new("/tmp/locked.txt"),
-            Some("text/plain"),
-            "GDS Files",
-            "'gds-files' %u",
-            "2026-11-24T12:00:00Z",
-        )
-        .expect("writer completes once lock releases");
-
-        let entries = read_from(&xbel).expect("read written entry");
-        assert_eq!(entries.len(), 1);
-        assert_eq!(entries[0].path, PathBuf::from("/tmp/locked.txt"));
-    }
-
-    #[cfg(unix)]
-    #[test]
-    fn non_utf8_unix_path_round_trips_through_file_uri() {
-        use std::os::unix::ffi::OsStringExt as _;
-
-        let raw = PathBuf::from(OsString::from_vec(b"/tmp/raw-\xff-name.bin".to_vec()));
-        let uri = encode_local_file_uri(&raw);
-        assert_eq!(uri, "file:///tmp/raw-%FF-name.bin");
-        assert_eq!(parse_local_file_uri(&uri), Some(raw.clone()));
-        assert_eq!(
-            parse_local_file_uri_with_host(
-                "file://workstation/tmp/raw-%FF-name.bin",
-                Some("Workstation"),
-            ),
-            Some(raw),
-        );
-    }
-
-    #[test]
-    fn parse_local_file_uri_matches_rfc8089_local_hosts_only() {
-        assert_eq!(
-            parse_local_file_uri_with_host("file:///tmp/doc.txt", Some("workstation")),
-            Some(PathBuf::from("/tmp/doc.txt"))
-        );
-        assert_eq!(
-            parse_local_file_uri_with_host("file://localhost/tmp/doc.txt", Some("workstation")),
-            Some(PathBuf::from("/tmp/doc.txt"))
-        );
-        assert_eq!(
-            parse_local_file_uri_with_host("file://LOCALHOST/tmp/doc.txt", None),
-            Some(PathBuf::from("/tmp/doc.txt"))
-        );
-        assert_eq!(
-            parse_local_file_uri_with_host("file://workstation/tmp/doc.txt", Some("workstation")),
-            Some(PathBuf::from("/tmp/doc.txt"))
-        );
-        assert_eq!(
-            parse_local_file_uri_with_host("file://WORKSTATION/tmp/doc.txt", Some("workstation")),
-            Some(PathBuf::from("/tmp/doc.txt"))
-        );
-        assert_eq!(
-            parse_local_file_uri_with_host("file://other-host/tmp/doc.txt", Some("workstation")),
-            None
-        );
-        assert_eq!(
-            parse_local_file_uri_with_host(
-                "file://user@workstation/tmp/doc.txt",
-                Some("workstation")
-            ),
-            None
-        );
-        assert_eq!(
-            parse_local_file_uri_with_host(
-                "file://workstation:8080/tmp/doc.txt",
-                Some("workstation")
-            ),
-            None
-        );
-        assert_eq!(
-            parse_local_file_uri_with_host(
-                "file://workstation/tmp/bad%00name",
-                Some("workstation")
-            ),
-            None
-        );
-        assert_eq!(
-            parse_local_file_uri_with_host("smb://workstation/share", Some("workstation")),
-            None
-        );
-        assert!(is_local_file_host_with("", Some("workstation")));
-        assert!(is_local_file_host_with("LocalHost", None));
-        assert!(is_local_file_host_with("WorkStation", Some("workstation")));
-        assert!(!is_local_file_host_with("other-host", Some("workstation")));
-
-        assert_eq!(
-            parse_strict_local_file_url_with_host(
-                "file://WORKSTATION/tmp/doc.txt",
-                Some("workstation")
-            ),
-            Some(PathBuf::from("/tmp/doc.txt"))
-        );
-        assert_eq!(
-            parse_strict_local_file_url_with_host(
-                "file://other-host/tmp/doc.txt",
-                Some("workstation")
-            ),
-            None
-        );
-        assert_eq!(
-            parse_strict_local_file_url_with_host(
-                "file://workstation/tmp/doc.txt?q=1",
-                Some("workstation")
-            ),
-            None
-        );
-        assert_eq!(
-            parse_strict_local_file_url_with_host(
-                "file://workstation/tmp/doc.txt#frag",
-                Some("workstation")
-            ),
-            None
-        );
-        assert_eq!(
-            parse_strict_local_file_url_with_host("file:relative/doc.txt", Some("workstation")),
-            None
-        );
-    }
-}
+mod tests;

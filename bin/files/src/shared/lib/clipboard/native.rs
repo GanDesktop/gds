@@ -2,7 +2,10 @@
 
 use std::{future::Future, path::PathBuf, sync::Arc};
 
-use gds::{app::Gds, service::desktop::file_transfer};
+use gds::{
+    app::Gds,
+    service::{desktop::file_transfer, task_manager::Scope},
+};
 use zgui::platform::{ClipboardError, ClipboardMime, ClipboardMimeOffer, LazyMimeProvider};
 use zgui::prelude::{ClipboardKind, Clipboards};
 
@@ -53,18 +56,21 @@ impl NativeClipboard {
     }
 
     pub(super) fn portal_lazy_providers(paths: Vec<PathBuf>) -> Vec<(String, LazyMimeProvider)> {
-        let Some(runtime) =
-            Gds::try_current().and_then(|gds| gds.tasks().scope().runtime_handle().cloned())
-        else {
+        let Some(scope) = Gds::try_current().and_then(|gds| {
+            gds.tasks()
+                .scope()
+                .has_runtime()
+                .then(|| gds.tasks().scope())
+        }) else {
             return Vec::new();
         };
-        Self::portal_lazy_provider(runtime, paths)
+        Self::portal_lazy_provider(scope, paths)
             .into_iter()
             .collect()
     }
 
     pub(super) fn portal_lazy_provider(
-        runtime: tokio::runtime::Handle,
+        scope: Scope,
         paths: Vec<PathBuf>,
     ) -> Option<(String, LazyMimeProvider)> {
         if paths.is_empty() {
@@ -72,7 +78,7 @@ impl NativeClipboard {
         }
         let provider: LazyMimeProvider = Arc::new(move |_| {
             file_transfer::export_files_blocking(
-                &runtime,
+                &scope,
                 &paths,
                 true,
                 file_transfer::DEFAULT_EXPORT_TIMEOUT,

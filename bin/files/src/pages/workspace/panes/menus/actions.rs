@@ -210,11 +210,13 @@ pub(super) fn show_about(ctx: &Context) {
 }
 
 pub(super) fn open_external_terminal(ctx: &Context, path: PathBuf) {
-    ctx.blocking(
+    let scope = ctx.scope();
+    ctx.work(
         "Open external terminal",
-        move || {
-            gds::service::desktop::Desktop::default()
+        async move {
+            gds::service::desktop::Desktop::new(scope)
                 .open_terminal(&path)
+                .await
                 .map_err(|error| error.to_string())
         },
         |ctx, result| {

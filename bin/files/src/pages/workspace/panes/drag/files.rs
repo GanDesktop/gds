@@ -667,12 +667,13 @@ fn try_start_native_file_drag(
         ],
         DragActions::COPY | DragActions::MOVE,
     );
-    if let Some(runtime) = ctx.scope().runtime_handle().cloned() {
+    let scope = ctx.scope();
+    if scope.has_runtime() {
         let export_paths = paths.to_vec();
         request =
             request.with_lazy_mime(gds::service::desktop::file_transfer::MIME_TYPE, move |_| {
                 gds::service::desktop::file_transfer::export_files_blocking(
-                    &runtime,
+                    &scope,
                     &export_paths,
                     true,
                     gds::service::desktop::file_transfer::DEFAULT_EXPORT_TIMEOUT,

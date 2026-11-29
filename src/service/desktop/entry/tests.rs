@@ -287,3 +287,187 @@ fn dbus_activatable_derives_bus_name_and_object_path() {
         "/io/github/GanDesktop/Gds_Files"
     );
 }
+
+#[test]
+fn authorize_trusted_only_mints_proof_for_trusted_entries() {
+    let content = "[Desktop Entry]\nType=Application\nName=Demo\nExec=true\n";
+    let untrusted = DesktopEntryFile::parse_str(
+        Path::new("/tmp/untrusted.desktop"),
+        Path::new("/tmp/untrusted.desktop"),
+        content,
+        &[],
+        TrustStatus::Untrusted,
+    )
+    .expect("parse untrusted");
+    assert!(untrusted.authorize_trusted().is_err());
+
+    let trusted = DesktopEntryFile::parse_str(
+        Path::new("/usr/share/applications/trusted.desktop"),
+        Path::new("/usr/share/applications/trusted.desktop"),
+        content,
+        &[],
+        TrustStatus::Trusted(TrustReason::StandardLocation),
+    )
+    .expect("parse trusted");
+    let authorized = trusted
+        .authorize_trusted()
+        .expect("trusted entry should mint proof token");
+    assert!(!authorized.marked_executable());
+    assert_eq!(authorized.entry().name, "Demo");
+}
+
+#[cfg(unix)]
+#[test]
+fn reverify_approved_authorizes_unchanged_entry_and_sets_executable_via_fd() {
+    use std::os::unix::fs::PermissionsExt;
+
+    let dir = tempfile::tempdir().expect("tempdir");
+    let launcher = dir.path().join("ok.desktop");
+    fs::write(
+        &launcher,
+        "[Desktop Entry]\nType=Application\nName=Safe\nExec=true\n",
+    )
+    .expect("write launcher");
+    fs::set_permissions(&launcher, fs::Permissions::from_mode(0o644)).expect("0644");
+
+    let reviewed = DesktopEntryFile::from_path_with_context(&launcher, &[], &[])
+        .expect("parse reviewed entry");
+    assert!(reviewed.fingerprint().is_some());
+    assert!(!reviewed.trust.is_trusted());
+
+    let outcome = reviewed
+        .reverify_approved_with_context(TrustMutation::MarkExecutable, &[], &[])
+        .expect("reverify unchanged entry");
+    let ApprovalOutcome::Authorized(authorized) = outcome else {
+        panic!("expected unchanged entry to be authorized");
+    };
+    assert!(authorized.marked_executable());
+    assert_eq!(
+        authorized.entry().trust,
+        TrustStatus::Trusted(TrustReason::ExecutableBit)
+    );
+    let mode = fs::metadata(&launcher)
+        .expect("metadata after approval")
+        .permissions()
+        .mode();
+    assert_ne!(mode & 0o100, 0, "owner execute bit must be set via fchmod");
+}
+
+#[cfg(unix)]
+#[test]
+fn reverify_approved_returns_changed_on_content_edit_without_chmod() {
+    use std::os::unix::fs::PermissionsExt;
+
+    let dir = tempfile::tempdir().expect("tempdir");
+    let launcher = dir.path().join("edited.desktop");
+    fs::write(
+        &launcher,
+        "[Desktop Entry]\nType=Application\nName=Benign\nExec=/bin/true\n",
+    )
+    .expect("write initial launcher");
+    fs::set_permissions(&launcher, fs::Permissions::from_mode(0o644)).expect("0644");
+
+    let reviewed = DesktopEntryFile::from_path_with_context(&launcher, &[], &[])
+        .expect("parse reviewed entry");
+
+    // Mutate file content in-place while the approval prompt is open.
+    fs::write(
+        &launcher,
+        "[Desktop Entry]\nType=Application\nName=Tampered\nExec=/bin/false\n",
+    )
+    .expect("tamper launcher");
+
+    let outcome = reviewed
+        .reverify_approved_with_context(TrustMutation::MarkExecutable, &[], &[])
+        .expect("reverify tampered entry");
+    let ApprovalOutcome::Changed(fresh) = outcome else {
+        panic!("expected content edit to return Changed");
+    };
+    assert_eq!(fresh.name, "Tampered");
+    assert_eq!(fresh.target_preview(), "/bin/false");
+    assert!(!fresh.trust.is_trusted());
+
+    let mode = fs::metadata(&launcher)
+        .expect("metadata after rejected approval")
+        .permissions()
+        .mode();
+    assert_eq!(
+        mode & 0o111,
+        0,
+        "tampered file must never receive execute bits"
+    );
+}
+
+#[cfg(unix)]
+#[test]
+fn reverify_approved_returns_changed_on_symlink_retarget_without_chmodding_new_target() {
+    use std::os::unix::fs::{PermissionsExt, symlink};
+
+    let dir = tempfile::tempdir().expect("tempdir");
+    let original_target = dir.path().join("original.desktop");
+    let swapped_target = dir.path().join("swapped.desktop");
+    let link = dir.path().join("launcher.desktop");
+    let body = "[Desktop Entry]\nType=Application\nName=Identical\nExec=/bin/true\n";
+
+    fs::write(&original_target, body).expect("write original target");
+    fs::write(&swapped_target, body).expect("write swapped target");
+    fs::set_permissions(&original_target, fs::Permissions::from_mode(0o644)).expect("0644");
+    fs::set_permissions(&swapped_target, fs::Permissions::from_mode(0o644)).expect("0644");
+    symlink(&original_target, &link).expect("create symlink");
+
+    let reviewed =
+        DesktopEntryFile::from_path_with_context(&link, &[], &[]).expect("parse symlinked entry");
+
+    // Retarget symlink to a different inode (even with identical bytes).
+    fs::remove_file(&link).expect("remove old symlink");
+    symlink(&swapped_target, &link).expect("retarget symlink");
+
+    let outcome = reviewed
+        .reverify_approved_with_context(TrustMutation::MarkExecutable, &[], &[])
+        .expect("reverify retargeted symlink");
+    assert!(
+        matches!(outcome, ApprovalOutcome::Changed(_)),
+        "inode swap via symlink retarget must require fresh approval"
+    );
+    let swapped_mode = fs::metadata(&swapped_target)
+        .expect("swapped target metadata")
+        .permissions()
+        .mode();
+    assert_eq!(
+        swapped_mode & 0o111,
+        0,
+        "unreviewed symlink target must never receive +x"
+    );
+    let original_mode = fs::metadata(&original_target)
+        .expect("original target metadata")
+        .permissions()
+        .mode();
+    assert_eq!(
+        original_mode & 0o111,
+        0,
+        "original target must remain unmodified when symlink changed"
+    );
+}
+
+#[cfg(unix)]
+#[test]
+fn from_path_and_trust_helpers_reject_fifo_without_blocking() {
+    use std::os::unix::fs::symlink;
+
+    let dir = tempfile::tempdir().expect("tempdir");
+    let fifo = dir.path().join("blocked.desktop");
+    nix::unistd::mkfifo(&fifo, nix::sys::stat::Mode::S_IRWXU).expect("create fifo");
+    let fifo_link = dir.path().join("linked.desktop");
+    symlink(&fifo, &fifo_link).expect("symlink to fifo");
+
+    assert!(matches!(
+        DesktopEntryFile::from_path_with_context(&fifo, &[], &[]),
+        Err(Error::NotFile(_))
+    ));
+    assert!(matches!(
+        DesktopEntryFile::from_path_with_context(&fifo_link, &[], &[]),
+        Err(Error::NotFile(_))
+    ));
+    assert!(make_executable(&fifo_link).is_err());
+    assert!(clear_executable(&fifo_link).is_err());
+}

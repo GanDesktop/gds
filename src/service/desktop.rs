@@ -25,8 +25,9 @@ pub use crate::service::ParentWindow;
 pub use client::Desktop;
 #[cfg(feature = "desktop")]
 pub use entry::{
-    ApplicationEntry, DesktopEntryFile, EntryKind as DesktopEntryKind, Error as DesktopEntryError,
-    IconValue as DesktopEntryIcon, LaunchAuthorization, LinkEntry, TrustReason, TrustStatus,
+    ApplicationEntry, ApprovalOutcome, AuthorizedDesktopEntry, DesktopEntryFile, EntryFingerprint,
+    EntryKind as DesktopEntryKind, Error as DesktopEntryError, IconValue as DesktopEntryIcon,
+    LinkEntry, TrustMutation, TrustReason, TrustStatus,
 };
 #[cfg(feature = "desktop")]
 pub use error::Error;

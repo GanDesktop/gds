@@ -8,8 +8,8 @@ use std::{
 };
 
 use gds::service::desktop::{
-    Desktop, DesktopEntryError, DesktopEntryFile, DesktopEntryKind, LaunchAuthorization,
-    OpenContext, OpenMode, OpenOutcome, entry as desktop_entry,
+    ApprovalOutcome, AuthorizedDesktopEntry, Desktop, DesktopEntryError, DesktopEntryFile,
+    DesktopEntryKind, OpenContext, OpenMode, OpenOutcome, TrustMutation, entry as desktop_entry,
 };
 use gds::t;
 use gds::ui::IconName;
@@ -317,12 +317,13 @@ impl Lifecycle<'_> {
     }
 
     pub(in crate::pages::workspace) fn open_file(&self, path: PathBuf, mode: OpenMode) {
-        let cancel = self.0.0.tasks.token();
+        let scope = self.0.scope();
+        let cancel = scope.token();
         let record_path = path.clone();
         self.0.work(
             "Open file",
             async move {
-                let desktop = Desktop::default();
+                let desktop = Desktop::new(scope);
                 tokio::select! {
                     biased;
                     () = cancel.cancelled() => Ok(OpenOutcome::Cancelled),
@@ -351,16 +352,14 @@ impl Lifecycle<'_> {
                     return;
                 };
                 match parsed {
-                    Ok(entry) if entry.trust.is_trusted() => {
-                        Lifecycle(ctx).execute_desktop_entry(
-                            entry,
-                            LaunchAuthorization::TrustedOnly,
-                            new_tab,
-                        );
-                    }
-                    Ok(entry) => {
-                        Lifecycle(ctx).confirm_untrusted_desktop_entry(entry, new_tab);
-                    }
+                    Ok(entry) => match entry.authorize_trusted() {
+                        Ok(authorized) => {
+                            Lifecycle(ctx).execute_desktop_entry(authorized, new_tab);
+                        }
+                        Err(untrusted) => {
+                            Lifecycle(ctx).confirm_untrusted_desktop_entry(untrusted, new_tab);
+                        }
+                    },
                     Err(
                         DesktopEntryError::Hidden(_)
                         | DesktopEntryError::UnsupportedType { .. }
@@ -430,7 +429,7 @@ impl Lifecycle<'_> {
                 ));
             }
         }
-        let path = entry.path.clone();
+        let reviewed = entry;
         let weak = self.0.downgrade();
         self.0.confirm_with_options(
             i18n::text_untracked("desktop-entry-untrusted-title"),
@@ -449,21 +448,21 @@ impl Lifecycle<'_> {
                 };
                 let preferred_locale =
                     gds::app::Gds::try_current().map(|gds| gds.i18n().language().locale());
-                let reload_path = path.clone();
+                let entry_to_verify = reviewed.clone();
                 ctx.blocking(
                     "Verify desktop entry",
                     move || {
-                        DesktopEntryFile::from_path(&reload_path, preferred_locale)
+                        entry_to_verify
+                            .reverify_approved(TrustMutation::MarkExecutable, preferred_locale)
                             .map_err(|error| error.to_string())
                     },
                     move |ctx, result| match result {
-                        Ok(fresh) => Lifecycle(ctx).execute_desktop_entry(
-                            fresh,
-                            LaunchAuthorization::UserConfirmed {
-                                mark_executable: true,
-                            },
-                            new_tab,
-                        ),
+                        Ok(ApprovalOutcome::Authorized(authorized)) => {
+                            Lifecycle(ctx).execute_desktop_entry(authorized, new_tab);
+                        }
+                        Ok(ApprovalOutcome::Changed(fresh)) => {
+                            Lifecycle(ctx).confirm_untrusted_desktop_entry(*fresh, new_tab);
+                        }
                         Err(error) => ctx.report_notice(error),
                     },
                 );
@@ -471,38 +470,32 @@ impl Lifecycle<'_> {
         );
     }
 
-    fn execute_desktop_entry(
-        &self,
-        entry: DesktopEntryFile,
-        authorization: LaunchAuthorization,
-        new_tab: bool,
-    ) {
+    fn execute_desktop_entry(&self, authorized: AuthorizedDesktopEntry, new_tab: bool) {
         enum LinkOutcome {
             Navigate(Location),
             OpenLocalFile(PathBuf),
             Launched(OpenOutcome),
         }
 
-        let cancel = self.0.0.tasks.token();
-        let refresh_path = entry.path.clone();
-        let refresh_on_finish = matches!(
-            authorization,
-            LaunchAuthorization::UserConfirmed {
-                mark_executable: true
-            }
-        );
+        let scope = self.0.scope();
+        let cancel = scope.token();
+        let refresh_path = authorized.entry().path.clone();
+        let refresh_on_finish = authorized.marked_executable();
 
         self.0.work(
             "Launch desktop entry",
             async move {
-                let desktop = Desktop::default();
-                if let DesktopEntryKind::Link(link) = &entry.kind {
+                let desktop = Desktop::new(scope.clone());
+                if let DesktopEntryKind::Link(link) = &authorized.entry().kind {
                     let parsed_location = scheme::parse(&link.url).ok();
                     let resolved_action = match parsed_location {
                         Some(Location::Directory(raw_path)) => {
                             let target_path = PathBuf::from(&raw_path);
                             let probe = target_path.clone();
-                            let meta = tokio::task::spawn_blocking(move || std::fs::metadata(&probe))
+                            let meta = scope
+                                .spawn_blocking_named("Inspect desktop link target", move || {
+                                    std::fs::metadata(&probe)
+                                })
                                 .await
                                 .ok()
                                 .and_then(Result::ok);
@@ -523,25 +516,6 @@ impl Lifecycle<'_> {
                         None => None,
                     };
                     if let Some(action) = resolved_action {
-                        if matches!(
-                            authorization,
-                            LaunchAuthorization::UserConfirmed {
-                                mark_executable: true
-                            }
-                        ) && !entry.trust.is_trusted()
-                        {
-                            let target = entry.resolved_path.clone();
-                            let _ = tokio::task::spawn_blocking(move || {
-                                if let Err(error) = desktop_entry::make_executable(&target) {
-                                    tracing::warn!(
-                                        path = %target.display(),
-                                        %error,
-                                        "could not add +x bit to link desktop entry"
-                                    );
-                                }
-                            })
-                            .await;
-                        }
                         return Ok(action);
                     }
                 }
@@ -549,7 +523,7 @@ impl Lifecycle<'_> {
                 tokio::select! {
                     biased;
                     () = cancel.cancelled() => Ok(LinkOutcome::Launched(OpenOutcome::Cancelled)),
-                    result = desktop.launch_desktop_entry(&entry, authorization, OpenContext::default()) => {
+                    result = desktop.launch_desktop_entry(&authorized, OpenContext::default()) => {
                         result
                             .map(LinkOutcome::Launched)
                             .map_err(|error| error.to_string())
