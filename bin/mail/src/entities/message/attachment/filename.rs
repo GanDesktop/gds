@@ -4,7 +4,7 @@ use encoding_rs::{Encoding, UTF_8};
 use mailparse::{MailHeaderMap, ParsedMail};
 use percent_encoding::percent_decode_str;
 
-pub(super) fn declared(part: &ParsedMail<'_>) -> Option<String> {
+pub(in crate::entities::message) fn declared(part: &ParsedMail<'_>) -> Option<String> {
     [
         ("Content-Disposition", "filename"),
         ("Content-Type", "name"),

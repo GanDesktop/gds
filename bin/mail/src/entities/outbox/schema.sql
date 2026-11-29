@@ -48,3 +48,9 @@ CREATE TABLE IF NOT EXISTS envelope_replies (
     code INTEGER NOT NULL,
     PRIMARY KEY(attempt,address)
 );
+
+-- Decisions and their immutable SMTP snapshot are committed together.
+CREATE TABLE IF NOT EXISTS receipt_decisions (
+    fingerprint TEXT PRIMARY KEY,
+    item TEXT REFERENCES messages(id)
+);

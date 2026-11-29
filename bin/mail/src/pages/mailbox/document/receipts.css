@@ -1,0 +1,15 @@
+.mail-receipt {
+    flex-shrink: 0;
+    align-items: flex-start;
+    gap: 5px;
+    padding: 9px 12px;
+    border-left: 3px solid var(--gds-border);
+    background: var(--gds-surface-container-low);
+}
+.mail-receipt-head, .mail-receipt-address { font-weight: 600; }
+.mail-receipt-head { font-size: var(--gds-text-md); }
+.mail-receipt-row { align-items: flex-start; gap: 2px; }
+.mail-receipt-detail { color: var(--gds-muted-foreground); white-space: pre-wrap; }
+.mail-receipt-tools { align-items: center; gap: 6px; flex-wrap: wrap; }
+.mail-receipt { max-height: 46%; overflow-y: auto; min-width: 0; }
+.mail-receipt-row, .mail-receipt-address, .mail-receipt-detail { max-width: 100%; overflow-wrap: anywhere; }

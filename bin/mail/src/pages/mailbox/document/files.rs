@@ -140,6 +140,14 @@ impl FileActions {
     }
 
     pub(super) fn open_attachment(self, file: Export) {
+        self.open_with(file, OpenMode::ChooseApplication);
+    }
+
+    pub(super) fn open_calendar(self, file: Export) {
+        self.open_with(file, OpenMode::DefaultApplication);
+    }
+
+    fn open_with(self, file: Export, mode: OpenMode) {
         let scope = Gds::current().tasks().scope();
         self.run(
             "Open attachment with a desktop application",
@@ -149,9 +157,7 @@ impl FileActions {
                         file.external_path()
                     })
                     .await??;
-                Ok(Desktop::new(scope)
-                    .open_file(&path, OpenMode::ChooseApplication)
-                    .await?)
+                Ok(Desktop::new(scope).open_file(&path, mode).await?)
             },
             move |result| {
                 self.status.set(text(match result {

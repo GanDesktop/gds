@@ -13,9 +13,9 @@ use gds::{
         navigation::NavItemLabelProps,
         notifications::NotificationHostProps,
         sidebar::{
-            SideBarContentProps, SideBarFooterProps, SideBarProps, SideBarSectionContentProps,
-            SideBarSectionHeaderProps, SideBarSectionProps, SideBarSectionTitleProps,
-            SidebarPresentation, SidebarState, use_sidebar_presentation,
+            SideBarContentProps, SideBarFooterProps, SideBarHeaderProps, SideBarProps,
+            SideBarSectionContentProps, SideBarSectionHeaderProps, SideBarSectionProps,
+            SideBarSectionTitleProps, SidebarPresentation, SidebarState, use_sidebar_presentation,
         },
     },
 };
@@ -192,6 +192,15 @@ impl Mailbox {
         })
     }
 
+    fn compose_new(self) {
+        self.archive.close();
+        self.conversations.close();
+        self.profiles.close();
+        self.search.leave();
+        self.target.set(None);
+        self.draft.new_message();
+    }
+
     fn folders(
         self,
         presentation: Signal<SidebarPresentation, LocalStorage>,
@@ -260,6 +269,13 @@ impl Mailbox {
         );
         AnyView::new(view! {
             SideBar(presentation = presentation, label = text("mail-folders")) {
+                SideBarHeader(class = "mail-compose-slot") {
+                    Button(class = "mail-compose-action", icon = IconName::FilePen,
+                        tooltip = text("mail-compose"), a11y:label = text("mail-compose"),
+                        on:click = move |_| self.compose_new()) {
+                        {move || presentation.get().actions_visible().then(|| text("mail-compose"))}
+                    }
+                }
                 SideBarContent(class = "mail-folders") {
                     SideBarSection {
                         SideBarSectionHeader { SideBarSectionTitle {{identity}} }
@@ -329,6 +345,8 @@ impl Mailbox {
         collapsed: Signal<bool, LocalStorage>,
         choice: RwSignal<Option<bool>>,
         rail_only: Signal<bool, LocalStorage>,
+        split: RwSignal<bool>,
+        can_split: Signal<bool, LocalStorage>,
     ) -> AnyView {
         let incoming = self.account.with_value(|a| a.has_incoming());
         let search = (local || incoming).then(|| self.search.bar(self, local));
@@ -356,14 +374,15 @@ impl Mailbox {
                 {search}
                 box(class = "mail-toolbar-space") {}
                 {receive}
-                Button(icon = IconName::FilePen, size = gds::ui::button::ButtonSize::Sm, on:click = move |_| {
-                    self.archive.close();
-                    self.conversations.close();
-                    self.profiles.close();
-                    self.search.leave();
-                    self.target.set(None);
-                    self.draft.new_message();
-                }) {{text("mail-compose")}}
+                {move || (can_split.get() && (local || incoming) && !self.profiles.open.get()
+                    && !self.archive.active(self) && !self.search.is_open() && !self.draft.visible.get() && !self.conversations.is_open()).then(|| view! {
+                    IconButton(icon = IconName::PanelRight, label = text("mail-split-reader"),
+                        toggled = Signal::derive_local(move || split.get()),
+                        on:click = move |_| {
+                            split.update(|value| *value = !*value);
+                            if !split.get_untracked() { self.showing_reader.set(false); self.restore_list(); }
+                        })
+                }.into_view())}
             }
         })
     }
@@ -391,7 +410,7 @@ pub(super) fn window(
     let about = RwSignal::new_local(false);
     let active = Memo::new(move |_| mail.key());
     let sidebar = mail.folders(presentation, local);
-    let tools = mail.toolbar(local, collapsed, choice, rail_only);
+    let tools = mail.toolbar(local, collapsed, choice, rail_only, split, can_split);
     let application = mail.app_menu(about);
     let welcome = !local && !mail.account.with_value(|a| a.has_incoming());
     let shortcut_node = NodeRef::new();
@@ -430,7 +449,14 @@ pub(super) fn window(
                         ev.prevent_default(); mail.find_shortcut.update(|n|*n=n.wrapping_add(1));
                     }
                 }) {
-                    FrameToolbar(menu = application, controls = tools)
+                    FrameToolbar(left = AnyView::new(view! {
+                        row(class = "mail-app-heading") {
+                            {application}
+                            {move || presentation.get().actions_visible().then(|| view! {
+                                text(class = "mail-app-name") {{text("mail-title")}}
+                            })}
+                        }
+                    }), controls = tools)
                     FrameWorkspace(sidebar = sidebar) {
                         for _settings in move || mail.profiles.open.get().then_some(()), key = |_: &()| () {
                             {Scoped::new(move || super::accounts::view(mail))}
@@ -442,6 +468,9 @@ pub(super) fn window(
                             {move || mail.target.get().filter(|_| !mail.draft.visible.get()).map(|url| AnyView::new(super::reader::link_bar(mail, mail.target, url)))}
                             {move || (welcome && !mail.draft.visible.get()).then(|| view! {
                                 column(class = "mail-welcome") {
+                                    {Application::cargo("gds-mail").artwork_svg().map(|svg| view! {
+                                        vector(class = "mail-welcome-icon", a11y:hidden = true, prop:svg = zgui::vocab::PropValue::from(svg))
+                                    })}
                                     text(class = "mail-welcome-title") {{text("mail-welcome-title")}}
                                     text(class = "mail-welcome-hint") {{text("mail-welcome-hint")}}
                                     row(class = "mail-welcome-actions") {
@@ -453,12 +482,10 @@ pub(super) fn window(
                                     }
                                 }
                             })}
-                            column(class:mail-hidden = move || welcome || mail.draft.visible.get() || reading_alone.get()) {
-                                {mail.folder_header(local, split, can_split)}
-                            }
                             row(class = "mail-panes", class:mail-hidden = move || welcome && !mail.draft.visible.get()) {
                                 column(class = "mail-list-slot", class:mail-list-full = move || mail.single_pane.get() || !mail.has_matches(), class:mail-list-table = move || mail.single_pane.get() && can_split.get(),
                                     class:mail-hidden = move || mail.draft.visible.get() || reading_alone.get()) {
+                                    {mail.folder_header(local)}
                                     {mail.list(local)}
                                 }
                                 column(class = "mail-reading-slot", class:mail-hidden = move || mail.draft.visible.get() || !mail.has_matches() || (mail.single_pane.get() && !mail.showing_reader.get())) {

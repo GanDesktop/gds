@@ -1,8 +1,10 @@
 pub(crate) mod accounts;
 pub(crate) mod attachment;
+pub(crate) mod calendar;
 pub(crate) mod folder_roles;
 pub(crate) mod identity;
 pub(crate) mod inbox;
+pub(crate) mod mailing_list;
 pub(crate) mod message;
 pub(crate) mod outbox;
 pub(crate) mod saved_search;
@@ -11,3 +13,4 @@ pub(crate) mod archive;
 pub(crate) mod contacts;
 
 pub(crate) mod privacy;
+pub(crate) mod receipts;

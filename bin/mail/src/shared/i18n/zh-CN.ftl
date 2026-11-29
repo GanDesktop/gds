@@ -116,6 +116,7 @@ mail-replace = 替换
 mail-body-uncached = 这封邮件目前只保存了邮件头。
 mail-download-body = 下载邮件
 mail-search-header-only = 仅已下载邮件头 · 正文待下载
+mail-envelope-details = 邮件详情
 mail-header-reply-to = 回复至 { $address }
 mail-subscriptions = 文件夹订阅
 mail-subscribed = 已订阅

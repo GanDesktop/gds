@@ -107,7 +107,7 @@ default = []
 mail-reader-demo = ["mail"]
 mail = [
     "dep:oo7",
-    "dep:csv",
+    "dep:csv", "dep:icalendar", "dep:chrono-tz", "dep:rrule", "dep:jiff",
     "dep:uuid", "ashpd/file_chooser",
     "dep:rusqlite", "rusqlite/blob", "dep:encoding_rs",
     "ui", "desktop", "dep:html5ever", "dep:markup5ever_rcdom", "dep:cssparser", "dep:mailparse",
@@ -240,6 +240,9 @@ strum = { version = "0.28", features = ["derive"], optional = true }
 similar = { version = "2", optional = true }
 time = { version = "0.3", features = ["parsing"], optional = true }
 chrono = { version = "0.4", optional = true }
+chrono-tz = { version = "0.10.4", optional = true }
+icalendar = { version = "0.17.17", optional = true }
+rrule = { version = "0.14", optional = true }
 jiff = { version = "0.2", optional = true }
 markdown = { version = "=1.0.0", optional = true }
 html5ever = { version = "=0.27.0", optional = true }

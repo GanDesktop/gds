@@ -9,6 +9,7 @@ mod tests;
 
 #[derive(Clone, Debug)]
 pub struct ReceivedAttachment {
+    pub(crate) invitation: Option<Arc<crate::entities::calendar::Invitation>>,
     pub part: String,
     pub name: String,
     pub mime: String,
@@ -34,20 +35,45 @@ pub(super) fn collect<'a>(
                 "image/webp" => "webp",
                 "application/pdf" => "pdf",
                 "message/rfc822" | "message/global" => "eml",
+                "text/calendar" => "ics",
                 "text/plain" => "txt",
                 "text/html" => "html",
                 _ => "bin",
             };
             let fallback = format!("part-{id}.{extension}");
             let name = filename::safe_name(filename.as_deref().unwrap_or(""), &fallback);
+            let bytes = super::mime::attachment_bytes(part)
+                .map(Arc::<[u8]>::from)
+                .map_err(|e| e.to_string());
+            let invitation =
+                crate::entities::calendar::matches(&part.ctype.mimetype, filename.as_deref()).then(
+                    || {
+                        let (payload, encoded) = match &bytes {
+                            Ok(data) => (Arc::clone(data), false),
+                            Err(_) => {
+                                use mailparse::body::Body;
+                                let raw = match part.get_body_encoded() {
+                                    Body::Base64(b) | Body::QuotedPrintable(b) => b.get_raw(),
+                                    Body::SevenBit(b) | Body::EightBit(b) => b.get_raw(),
+                                    Body::Binary(b) => b.get_raw(),
+                                };
+                                (Arc::from(raw), true)
+                            }
+                        };
+                        Arc::new(crate::entities::calendar::Invitation::new(
+                            payload,
+                            encoded,
+                            part.ctype.params.get("charset").cloned(),
+                        ))
+                    },
+                );
             result.push(ReceivedAttachment {
+                invitation,
                 part: id.to_owned(),
                 name,
                 mime: part.ctype.mimetype.clone(),
                 inline,
-                bytes: super::mime::attachment_bytes(part)
-                    .map(Arc::from)
-                    .map_err(|e| e.to_string()),
+                bytes,
             });
             false
         },
@@ -111,6 +137,9 @@ fn visit<'a>(
             .get("start")
             .map(|start| start.trim_matches(['<', '>']));
         for (i, child) in part.subparts.iter().enumerate() {
+            if crate::entities::receipts::is_machine_part(part, i, child) {
+                continue;
+            }
             let related = mime == "multipart/related"
                 && match related_root {
                     Some(root) => super::content_id(child).as_deref() != Some(root),

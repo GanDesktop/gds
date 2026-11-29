@@ -1,0 +1,13 @@
+.mail-calendar {
+    flex-shrink: 0;
+    align-items: flex-start;
+    gap: 3px;
+    padding: 6px 12px;
+    border-left: 3px solid var(--gds-border);
+    background: var(--gds-window-bg);
+}
+.mail-calendar-caption { color: var(--gds-muted-fg); font-size: var(--gds-text-sm); }
+.mail-calendar-title { font-weight: 600; font-size: var(--gds-text-md); }
+.mail-calendar-event { gap: 1px; align-items: flex-start; }
+.mail-calendar-line { font-size: var(--gds-text-sm); white-space: pre-wrap; }
+.mail-calendar-tools { align-items: center; gap: 5px; flex-wrap: wrap; }

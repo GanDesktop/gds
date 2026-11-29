@@ -411,6 +411,10 @@ pub(crate) fn run(samples: &[&[u8]]) -> Result<()> {
         .with_stylesheet(concat!(
             include_str!("pages/mailbox/document.css"),
             "\n",
+            include_str!("pages/mailbox/document/receipts.css"),
+            "\n",
+            include_str!("pages/mailbox/document/calendar.css"),
+            "\n",
             include_str!("pages/mailbox/compose.css"),
             "\n",
             include_str!("pages/mailbox/chrome.css"),

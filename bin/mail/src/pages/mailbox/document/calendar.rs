@@ -1,0 +1,181 @@
+use std::sync::Arc;
+
+use super::{Mailbox, files::FileActions, text};
+use crate::{
+    entities::{
+        calendar::{Event, Invitation, Issue},
+        message::Message,
+    },
+    features::{
+        calendar::{Dates, dates_in},
+        message_files::Export,
+    },
+};
+use gds::ui::button::{ButtonProps, ButtonSize, ButtonVariant};
+use zgui::prelude::*;
+
+fn issue(error: &Issue) -> String {
+    match error {
+        Issue::UnknownZone(name) => {
+            gds::t_untracked!("mail-calendar-unknown", zone = name.as_str())
+        }
+        Issue::Invalid => text("mail-calendar-invalid"),
+        Issue::Limit => text("mail-calendar-limit"),
+        Issue::Transfer => text("mail-calendar-transfer"),
+    }
+}
+fn line(value: String) -> AnyView {
+    AnyView::new(view! { text(class="mail-calendar-line") {{value}} })
+}
+fn event(event: &Event) -> AnyView {
+    let title = if event.summary.is_empty() {
+        text("mail-calendar-untitled")
+    } else {
+        event.summary.clone()
+    };
+    let mut lines = match &event.times {
+        Ok(p) => match dates_in(p, &chrono::Local) {
+            Dates::AllDay(d) => vec![line(gds::t_untracked!("mail-calendar-day", dates = d))],
+            Dates::Floating(d) => {
+                vec![line(gds::t_untracked!("mail-calendar-floating", dates = d))]
+            }
+            Dates::Zoned { local, source } => vec![
+                line(gds::t_untracked!("mail-calendar-local", dates = local)),
+                line(gds::t_untracked!("mail-calendar-source", dates = source)),
+            ],
+        },
+        Err(e) => vec![line(issue(e))],
+    };
+    if !event.location.is_empty() {
+        lines.push(line(gds::t_untracked!(
+            "mail-calendar-place",
+            value = event.location.as_str()
+        )));
+    }
+    if !event.organizer.is_empty() {
+        lines.push(line(gds::t_untracked!(
+            "mail-calendar-organizer",
+            value = event.organizer.as_str()
+        )));
+    }
+    if event.repeats {
+        lines.push(line(text("mail-calendar-repeats")));
+    }
+    AnyView::new(
+        view! {column(class="mail-calendar-event"){text(class="mail-calendar-title") {{title}} {lines}}},
+    )
+}
+struct File {
+    name: String,
+    calendar: Arc<Invitation>,
+}
+
+impl File {
+    fn export(&self) -> Export {
+        let name = if self.calendar.encoded {
+            format!("{}.encoded", self.name)
+        } else if self.name.to_ascii_lowercase().ends_with(".ics") {
+            self.name.clone()
+        } else {
+            format!("{}.ics", self.name)
+        };
+        Export {
+            name,
+            bytes: Arc::clone(&self.calendar.bytes),
+        }
+    }
+
+    fn card(
+        &self,
+        index: usize,
+        page: RwSignal<usize>,
+        total: usize,
+        files: FileActions,
+    ) -> AnyView {
+        let contents = match self.calendar.events() {
+            Ok(events) => event(&events[index]),
+            Err(error) => line(issue(error)),
+        };
+        let saving = self.export();
+        let opening = saving.clone();
+        let open = (!self.calendar.encoded).then(|| {
+            view! {
+                Button(size=ButtonSize::Sm, variant=ButtonVariant::Outline,
+                    on:click=move |_|files.open_calendar(opening.clone())) {{text("mail-calendar-open")}}
+            }.into_view()
+        });
+        AnyView::new(view! {
+            column(class="mail-calendar") {
+                text(class="mail-calendar-caption") {{text("mail-calendar-title")}}
+                {contents}
+                row(class="mail-calendar-tools") {
+                    {open}
+                    Button(size=ButtonSize::Sm, variant=ButtonVariant::Ghost,
+                        on:click=move |_|files.save(saving.clone())) {{text("mail-calendar-save")}}
+                    {(total>1).then(||navigation(page,total))}
+                }
+            }
+        })
+    }
+}
+
+fn navigation(page: RwSignal<usize>, total: usize) -> AnyView {
+    AnyView::new(view! {
+        row(class="mail-calendar-tools") {
+            Button(size=ButtonSize::Sm, variant=ButtonVariant::Ghost,
+                disabled=Signal::derive_local(move ||page.get()==0),
+                on:click=move |_|page.update(|p|*p=p.saturating_sub(1))) {{text("mail-calendar-previous")}}
+            text {{format!("{} / {total}",page.get_untracked()+1)}}
+            Button(size=ButtonSize::Sm, variant=ButtonVariant::Ghost,
+                disabled=Signal::derive_local(move ||page.get()+1>=total),
+                on:click=move |_|page.update(|p|*p=(*p+1).min(total-1))) {{text("mail-calendar-next")}}
+        }
+    })
+}
+
+pub(super) fn view(mail: Mailbox, message: &Message) -> AnyView {
+    let files: Vec<File> = message
+        .attachments
+        .iter()
+        .filter_map(|attachment| {
+            attachment.invitation.as_ref().map(|calendar| File {
+                name: attachment.name.clone(),
+                calendar: Arc::clone(calendar),
+            })
+        })
+        .collect();
+    if files.is_empty() {
+        return AnyView::new(());
+    }
+    let slots = RwSignal::new_local(None);
+    let worker = files
+        .iter()
+        .map(|f| Arc::clone(&f.calendar))
+        .collect::<Vec<_>>();
+    mail.run_blocking(
+        "Read meeting invitations",
+        move || {
+            let mut slots = Vec::new();
+            for (file, invitation) in worker.iter().enumerate() {
+                let count = invitation.events().as_ref().map_or(1, Vec::len);
+                slots.extend((0..count).map(|event| (file, event)));
+            }
+            Ok(slots)
+        },
+        move |result| {
+            slots.try_update(|s| *s = Some(result));
+        },
+    );
+    // A single event stays visible at a time; a long calendar leaves room for the message body.
+    let page = RwSignal::new(0usize);
+    AnyView::new(move || {
+        slots.with(|slots| match slots {
+            None => line(text("mail-calendar-loading")),
+            Some(Err(_)) => line(text("mail-calendar-invalid")),
+            Some(Ok(slots)) => {
+                let (file, event) = slots[page.get()];
+                files[file].card(event, page, slots.len(), mail.files)
+            }
+        })
+    })
+}

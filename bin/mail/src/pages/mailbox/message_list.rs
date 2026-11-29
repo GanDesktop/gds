@@ -220,12 +220,7 @@ impl Mailbox {
         })
     }
 
-    pub(super) fn folder_header(
-        self,
-        local: bool,
-        split: RwSignal<bool>,
-        can_split: Signal<bool, LocalStorage>,
-    ) -> AnyView {
+    pub(super) fn folder_header(self, local: bool) -> AnyView {
         let filtering = RwSignal::new(false);
         let account_search = !local && self.account.with_value(|a| a.has_incoming());
         let input = NodeRef::new();
@@ -260,14 +255,6 @@ impl Mailbox {
                                     self.filter.set(String::new());
                                     self.organize.constrain(self.organize.visible(self));
                                 }
-                            })
-                    }.into_view())}
-                    {move || can_split.get().then(|| view! {
-                        IconButton(icon = IconName::PanelRight, label = text("mail-split-reader"),
-                            toggled = Signal::derive_local(move || split.get()),
-                            on:click = move |_| {
-                                split.update(|value| *value = !*value);
-                                if !split.get_untracked() { self.showing_reader.set(false); }
                             })
                     }.into_view())}
                 }
@@ -308,7 +295,7 @@ impl Mailbox {
                         box(class="mail-sort-subject") {{self.sort_column(Column::Subject,"mail-subject",local)}}
                         box(class="mail-sort-sender") {{self.sort_column(Column::Sender,"mail-from",local)}}
                     }
-                    {self.sort_column(Column::Date,"mail-column-date",local)}
+                    box(class="mail-sort-date") {{self.sort_column(Column::Date,"mail-column-date",local)}}
                 }
                 scroll(class = "mail-list-scroll",node_ref=self.listing.viewport) {
                     column(class = "mail-list-items", a11y:role=zgui::vocab::Role::ListBox, a11y:label=move||self.folder_name(local)) {

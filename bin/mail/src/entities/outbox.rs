@@ -35,6 +35,8 @@ impl Policy {
         }
     }
 }
+mod receipts;
+pub(crate) use receipts::Decision;
 pub struct Frozen {
     pub subject: String,
     pub sender: String,
@@ -143,21 +145,42 @@ impl Store {
         policy: Policy,
         folder: Option<&str>,
     ) -> Result<Uuid> {
+        let tx = self.db.transaction()?;
+        let id = Self::insert(
+            &tx,
+            &self.account,
+            raw,
+            source,
+            archive_account,
+            policy,
+            folder,
+        )?;
+        tx.commit()?;
+        Ok(id)
+    }
+
+    fn insert(
+        tx: &Transaction<'_>,
+        account: &str,
+        raw: Frozen,
+        source: Option<&str>,
+        archive_account: Option<&str>,
+        policy: Policy,
+        folder: Option<&str>,
+    ) -> Result<Uuid> {
         ensure!(
             !raw.recipients.is_empty() && !raw.mime.is_empty(),
             "Empty outgoing snapshot"
         );
         let id = Uuid::new_v4();
-        let tx = self.db.transaction()?;
         let inserted=tx.execute("INSERT INTO messages(id,account,archive_account,source,subject,message_id,sender,mime,policy,folder) VALUES(?,?,?,?,?,?,?,?,?,?) ON CONFLICT(account,source) DO NOTHING",
-            params![id.to_string(),self.account,archive_account,source,raw.subject,raw.message_id,raw.sender,raw.mime,policy.name(),folder])?;
+            params![id.to_string(),account,archive_account,source,raw.subject,raw.message_id,raw.sender,raw.mime,policy.name(),folder])?;
         if inserted == 0 {
             let found = tx.query_row(
                 "SELECT id FROM messages WHERE account=? AND source=?",
-                params![self.account, source],
+                params![account, source],
                 |r| r.get::<_, String>(0),
             )?;
-            tx.commit()?;
             return Ok(Uuid::parse_str(&found)?);
         }
         for (index, addr) in raw.recipients.into_iter().enumerate() {
@@ -166,7 +189,6 @@ impl Store {
                 params![id.to_string(), i64::try_from(index)?, addr],
             )?;
         }
-        tx.commit()?;
         Ok(id)
     }
     pub fn ids(&self) -> Result<Vec<Uuid>> {

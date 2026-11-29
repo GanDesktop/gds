@@ -116,6 +116,7 @@ mail-replace = Replace
 mail-body-uncached = Only the headers are available for this message.
 mail-download-body = Download message
 mail-search-header-only = Headers only · Body pending download
+mail-envelope-details = Message details
 mail-header-reply-to = Reply to { $address }
 mail-subscriptions = Folder subscriptions
 mail-subscribed = Subscribed

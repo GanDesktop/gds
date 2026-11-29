@@ -3,6 +3,7 @@ pub(crate) mod attachment_preview;
 pub(crate) mod conversations;
 pub(crate) mod draft;
 pub(crate) mod identities;
+pub(crate) mod mailing_list;
 pub(crate) mod message_files;
 pub(crate) mod migration;
 pub(crate) mod render;
@@ -16,3 +17,6 @@ pub(crate) mod archive;
 pub(crate) mod contacts;
 
 pub(crate) mod privacy;
+pub(crate) mod receipts;
+
+pub(crate) mod calendar;

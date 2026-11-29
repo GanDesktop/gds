@@ -19,6 +19,8 @@ mod html;
 pub(crate) use html::{Align, Cell, Document, Group, Node};
 
 pub struct Message {
+    pub(crate) receipt: Option<super::receipts::Receipt>,
+    pub mailing_list: Option<super::mailing_list::List>,
     pub identity: super::privacy::Identity,
     pub digest: [u8; 32],
     pub has_receiver_signature: bool,
@@ -62,7 +64,10 @@ fn body_matching<'a, 'm>(
     group: Option<&'a ParsedMail<'m>>,
     accepts: &mut impl FnMut(&ParsedMail<'m>) -> bool,
 ) -> Option<Body<'a, 'm>> {
-    if part.get_content_disposition().disposition == DispositionType::Attachment {
+    if part.get_content_disposition().disposition == DispositionType::Attachment
+        || part.ctype.mimetype == mime
+            && super::calendar::matches(mime, attachment::filename::declared(part).as_deref())
+    {
         return None;
     }
     match part.ctype.mimetype.as_str() {
@@ -85,6 +90,10 @@ fn body_matching<'a, 'm>(
             }?;
             body_matching(root, mime, Some(part), accepts)
         }
+        "multipart/report" => part
+            .subparts
+            .first()
+            .and_then(|p| body_matching(p, mime, group, accepts)),
         "multipart/mixed" | "multipart/signed" => part
             .subparts
             .iter()
@@ -213,6 +222,8 @@ impl Message {
             });
         use sha2::Digest;
         Ok(Self {
+            mailing_list: super::mailing_list::List::read(&mail.headers),
+            receipt: super::receipts::parse(&mail),
             identity: super::privacy::Identity::parse(&mail),
             digest: sha2::Sha256::digest(bytes).into(),
             has_receiver_signature: mail.headers.get_first_header("DKIM-Signature").is_some()

@@ -1,8 +1,12 @@
 //! Reading pane and message-scoped commands.
 mod attachments;
+mod calendar;
+mod envelope;
 mod files;
 pub(super) mod find;
+mod mailing_list;
 pub(super) mod preview;
+mod receipts;
 mod source;
 pub(super) use files::FileActions;
 
@@ -15,7 +19,6 @@ use gds::{
         button::{ButtonProps, ButtonSize, ButtonVariant},
         menu::{AnchoredMenuProps, MenuEntry, MenuModel, render_entries},
         page::PageTitleProps,
-        time::{Format, Timestamp},
     },
 };
 use zgui::{
@@ -264,34 +267,22 @@ impl Mailbox {
         let raw = Arc::clone(&message.raw);
         let links_source = Arc::clone(&raw);
         let title = subject(message);
-        let sender = if message.sender_label.is_empty() {
-            text("mail-unknown-sender")
-        } else {
-            message.sender_label.clone()
-        };
-        let recipients = (!message.to.is_empty()).then(|| message.to.clone());
-        let address = message.sender_address.clone();
-        let reply_address = (!message.reply_to.is_empty() && message.from != message.reply_to)
-            .then(|| {
-                gds::t_untracked!("mail-header-reply-to", address = message.reply_to.as_str())
-            });
-        let sent_at = message.sent_at;
+        let envelope = envelope::view(message);
         let previous = self.neighbor(false);
         let next = self.neighbor(true);
         if !message.body_cached {
             return AnyView::new(view! {
                 column(class = "mail-document") {
+                    row(class = "mail-document-tools") {
+                        box(class = "mail-reader-spacer") {}
+                        IconButton(icon=IconName::ChevronUp,size=ButtonSize::IconSm,label=text("mail-previous"),disabled=Signal::derive_local(move || previous.get().is_none()),
+                            on:click=move |_| { if let Some(i)=previous.get_untracked(){self.open_neighbor(i);} })
+                        IconButton(icon=IconName::ChevronDown,size=ButtonSize::IconSm,label=text("mail-next"),disabled=Signal::derive_local(move || next.get().is_none()),
+                            on:click=move |_| { if let Some(i)=next.get_untracked(){self.open_neighbor(i);} })
+                    }
                     column(class = "mail-document-header") {
                         PageTitle(class = "mail-subject") {{title}}
-                        text(class = "mail-sender") {{sender}}
-                        {address.clone().map(|value|view!{text(class="mail-address") {{value}}})}
-                        {sent_at.map(|date|Timestamp::new(Some(date)).format(Format::Absolute).into_view())}
-                        row(class="mail-document-tools") {
-                            IconButton(icon=IconName::ChevronUp,size=ButtonSize::IconSm,label=text("mail-previous"),disabled=Signal::derive_local(move || previous.get().is_none()),
-                                on:click=move |_| { if let Some(i)=previous.get_untracked(){self.open_neighbor(i);} })
-                            IconButton(icon=IconName::ChevronDown,size=ButtonSize::IconSm,label=text("mail-next"),disabled=Signal::derive_local(move || next.get().is_none()),
-                                on:click=move |_| { if let Some(i)=next.get_untracked(){self.open_neighbor(i);} })
-                        }
+                        {envelope}
                     }
                     column(class = "mail-download-body") {
                         text(class = "mail-status") {{text("mail-body-uncached")}}
@@ -311,6 +302,9 @@ impl Mailbox {
         let picture = UnsyncCallback::new(move |(name, bytes)| {
             preview.picture(crate::features::message_files::Export { name, bytes });
         });
+        let invitation = calendar::view(self, message);
+        let receipt = receipts::view(self, message);
+        let list_controls = mailing_list::view(self, message);
         let attachment_list =
             attachments::list(&message.attachments, self.files, preview, message.nesting);
         let notices = message
@@ -405,24 +399,8 @@ impl Mailbox {
                     }
                     column(class = "mail-document-header") {
                         PageTitle(class = "mail-subject") {{title}}
-                        column(class = "mail-envelope") {
-                            row(class = "mail-envelope-row") {
-                                text(class = "mail-envelope-label") {{text("mail-from")}}
-                                row(class = "mail-author-line") {
-                                    text(class = "mail-sender") {{sender}}
-                                    {address.map(|value| view! { text(class = "mail-address") {{value}} })}
-                                }
-                            }
-                            {recipients.map(|value| view! {row(class = "mail-envelope-row") {
-                                text(class = "mail-envelope-label") {{text("mail-to")}}
-                                text(class = "mail-envelope-value") {{value}}
-                            }})}
-                            {reply_address.map(|value| view! {text(class = "mail-address") {{value}}})}
-                            {sent_at.map(|value| view! {row(class = "mail-envelope-row") {
-                                text(class = "mail-envelope-label") {{text("mail-column-date")}}
-                                box(class = "mail-date") {{Timestamp::new(Some(value)).format(Format::Absolute)}}
-                            }})}
-                        }
+                        {envelope}
+                        {list_controls}
                         row(class = "mail-sender-proof") {
                             Icon(name = IconName::Shield, size = 12.)
                             text(class = "mail-status mail-identity-hint") {{move||self.privacy.summary(&identity_source[index])}}
@@ -431,6 +409,8 @@ impl Mailbox {
                     for _searching in move || find.open.get().then_some(()), key = |_: &()| () {
                         {find.bar(self.mode)}
                     }
+                    {invitation}
+                    {receipt}
                     {attachment_list}
                     {inspected.map(|notice| view! {text(class="mail-status mail-document-notice") {{notice}}})}
                     {move || (self.mode.get() == Mode::Simple).then(|| self.render_notice.get()).flatten().map(|notice| view! {

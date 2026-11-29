@@ -77,7 +77,7 @@ gds-mail actions apply trash --folder INBOX --epoch 42 --uid 11 --to Trash
 
 ## 已经接通的功能
 
-- **邮箱窗口**。顶部可搜索、收信、写信。侧栏按账户和本机资料分组，底部可打开通讯录和账户设置。文件夹标题右侧的筛选按钮只筛当前页。「并排阅读」打开时，选中邮件即可在右栏阅读；关闭后列表展开为主题、发件人和日期三列。窄窗自动改为单栏，点一封邮件阅读，再用顶部返回键回到列表。
+- **邮箱窗口**。顶栏提供搜索、收信和并排阅读切换。左侧写信按钮下方按账户和本机资料分组，底部可打开通讯录和账户设置。文件夹标题右侧的筛选按钮只筛当前页。「并排阅读」打开时，列表展示发件人、主题和可用的正文摘要。点一封邮件即可在右栏阅读，标题下的「邮件详情」可展开收件人、回复地址和完整时间。关闭并排阅读后列表展开为主题、发件人和日期三列。窄窗自动改为单栏，点一封邮件阅读，再用顶部返回键回到列表。
 - **收件列表排序**。点击 IMAP 文件夹的日期、主题或发件人列头，可在升序和降序之间切换。排序和分页覆盖该文件夹全部已缓存的邮件头。「下载更早邮件头」会把更多服务器历史加入列表。切换排序会定位到当前邮件，窄窗从阅读返回时保留原页和滚动位置。
 - **文件夹与离线阅读**。客户端从 IMAP 发现文件夹，保存服务器名称和层级分隔符。选择文件夹时先显示本地邮件，再读取最新 20 封。单封原文最多 8 MiB，每次同步最多预取 16 MiB 正文。列表底部可继续读取远端历史邮件头，点击其中一封即可单独下载正文。用相同的主机、端口和登录名加 `--offline` 启动可以浏览已保存的文件夹、邮件头和已下载的原文。点击「收信」恢复联网。
 - **订阅与缓存管理**。应用菜单的「文件夹订阅」列出服务器的订阅状态，可在联网时订阅或退订。退订后仍可进入原文件夹、阅读已保存的邮件。「清理已下载的正文」只清理当前账户选中文件夹的原文，保留头部和草稿。
@@ -91,6 +91,14 @@ gds-mail actions apply trash --folder INBOX --epoch 42 --uid 11 --to Trash
 - **发件人和图片隐私**。阅读菜单可核对 From、实际回复目标、接收端报告及正文直接引用的外部图片来源。单封手动许可或撤销在同一封邮件生效。已配置受信接收端的账户可为通过检查的发件地址或精确域名保存例外，从阅读菜单或账户设置撤销。首次使用前向收件管理员取得接收端签名标识、选择器和公钥。外部 EML 和缺少可信报告的邮件需要逐封授权。[接收端配置与本地复验](../../docs/apps/mail/sender-privacy.md)
 
 首次启动可从「迁移邮件与联系人」导入以前的邮件和通讯录。已经配置账户时，从窗口左上角的应用菜单进入同一界面。
+
+### 在阅读窗处理报告、订阅和邀请
+
+**送达报告与已读回执。** 打开部分退信后，可按收件人查看失败、延迟或已送达状态及 SMTP 诊断。点「报告原始字段」可核对服务器提供的内容。收到对方发来的阅读回执时，阅读窗会显示其报告的处置状态。原信若请求阅读回执，在接收账户打开后会显示回执目的地址和拟使用的发件身份。只有点「同意并发送回执」才会进入发件箱，离线可先排队。拒绝决定按接收账户、发件身份和请求保存，重开同一封可见原决定。单独打开外部 EML 可阅读请求提示。[送达报告格式](https://www.rfc-editor.org/rfc/rfc3464.html) · [阅读回执格式](https://www.rfc-editor.org/rfc/rfc8098.html)
+
+**邮件列表。** 阅读窗显示邮件提供的 List-ID。「订阅选项」列出 List-Subscribe 和 List-Unsubscribe 中可用的网页和邮件地址。确认网页方式会打开系统浏览器，确认邮件方式会生成可编辑的指令草稿。选择「一键退订」需要单一 HTTPS 退订入口和通过验证、同时覆盖两个退订头的 DKIM 签名。确认后只向显示的地址提交一次，界面分别显示服务器接受、其他 HTTP 状态或结果不明。这里操作的是邮件发行方的成员订阅，侧栏中的「文件夹订阅」管理 IMAP 文件夹。[邮件列表命令](https://www.rfc-editor.org/rfc/rfc2369.html) · [一键退订](https://www.rfc-editor.org/rfc/rfc8058.html)
+
+**会议邀请。** 阅读窗识别 `text/calendar` 及 `.ics` 附件，显示活动时间、地点和组织者。带时区的邀请并列显示本地时间和发送方的时间，起止时刻分别使用当时的偏移量。全天活动显示实际占用的日历日期，浮动时间保留原钟点。多项活动可翻页。「保存文件」保留整份原始 ICS，「用日历打开」将其交给默认日历。损坏的 ICS 仍可另存或交给系统应用。如果连 MIME 传输编码也无法解码，可保存原始编码数据。可在接手的日历应用中继续导入活动。[iCalendar 时间与时区](https://www.rfc-editor.org/rfc/rfc5545.html#section-3.3.5)
 
 ### 统一收件箱和已保存搜索
 
@@ -267,7 +275,9 @@ Cargo 目标为 `gds-mail`，构建特性为 `mail`，Wayland 应用标识为 `i
 ```sh
 nix develop --impure --expr 'import ./bin/mail/servo-view/shell.nix' -c bash -c '
   CARGO_TARGET_DIR="$PWD/target/servo-view" cargo build --locked --manifest-path bin/mail/servo-view/Cargo.toml &&
-  GDS_MAIL_SERVO_VIEW="$PWD/target/servo-view/debug/gds-mail-servo-view" cargo test --locked --bin gds-mail --features mail -- --include-ignored'
+  GDS_MAIL_SERVO_VIEW="$PWD/target/servo-view/debug/gds-mail-servo-view" cargo test --locked --bin gds-mail --features mail -- --include-ignored \
+    --skip greenmail_receipt_driver \
+    --skip a_full_filesystem_preserves_confirmed_draft_and_queued_attachment'
 examples/mail-reader/transport/local-demo.sh --check -- bin/mail/run.sh
 # 与上面的回环验证一样，需要 Java 运行本机临时 GreenMail。
 python3 bin/mail/tests/imap_folders.py target/debug/gds-mail
@@ -283,4 +293,43 @@ python3 bin/mail/tests/sender_identities.py target/debug/gds-mail
 python3 bin/mail/tests/accounts.py target/debug/gds-mail
 python3 bin/mail/tests/automatic_sync.py target/debug/gds-mail
 python3 bin/mail/tests/storage.py target/debug/gds-mail
+```
+
+### 回执、邮件列表和满盘专用夹具
+
+从仓库根目录进入邮件开发环境。以下命令在同一个 shell 中运行。`mail_test` 是 Cargo 生成的 Rust 测试程序，普通的 `target/debug/gds-mail` 用于启动客户端。
+
+```sh
+nix develop --impure --expr 'import ./bin/mail/servo-view/shell.nix'
+mail_test=$(cargo test --locked --features mail --bin gds-mail --no-run --message-format=json |
+  "$GDS_MAIL_FIXTURE_PYTHON" -c '
+import json, sys
+rows = [json.loads(line) for line in sys.stdin]
+print(next(r["executable"] for r in rows if r.get("executable") and r["target"]["name"] == "gds-mail" and r["profile"]["test"]))')
+```
+
+回执夹具使用开发环境提供的 Java、含 aiosmtpd 的 Python 和 GreenMail 2.1.15。打开或拒绝时统计 SMTP 连接，同意后从两个收件箱取回回执并校验 MIME。此版本 GreenMail 在空退信地址后的 RCPT 阶段返回 503，成功路径由本机 aiosmtpd 接受空信封并把相同 MIME 通过 IMAP 存入 GreenMail。
+
+```sh
+"$GDS_MAIL_FIXTURE_PYTHON" bin/mail/tests/receipts.py "$mail_test"
+```
+
+邮件列表夹具使用含 dkimpy 的 Python、OpenSSL 和 Bubblewrap。在隔离网络中提供 DNS 和 HTTPS，核对有效及被篡改的签名、是否收到请求、提交目标、表单内容及重定向处理。会议夹具生成一封含跨夏令时、全天、浮动时间和损坏附件的 EML，可在客户端打开后逐项核对。
+
+```sh
+"$GDS_MAIL_AUTH_PYTHON" bin/mail/tests/mailing_lists.py
+calendar_fixture=$(mktemp -d)
+python3 bin/mail/tests/calendar_invitation.py generate "$calendar_fixture"
+bin/mail/run.sh "$calendar_fixture/planning.eml"
+```
+
+满盘回归需要 Linux 用户命名空间和独立的小型 tmpfs。以下命令只在 Bubblewrap 的挂载命名空间内将临时目录挂成 6 MiB 的内存文件系统，触发真实 ENOSPC，检查已保存的草稿、附件、发件箱原文和搜索索引的恢复。
+
+```sh
+full_disk=$(mktemp -d)
+bwrap --unshare-user --die-with-parent --ro-bind / / --dev /dev --proc /proc \
+  --size 6291456 --tmpfs "$full_disk" --setenv GDS_MAIL_TEST_TMPFS "$full_disk" \
+  --setenv TMPDIR "$full_disk" --setenv SQLITE_TMPDIR "$full_disk" \
+  "$mail_test" --ignored --exact features::draft::tests::a_full_filesystem_preserves_confirmed_draft_and_queued_attachment
+rmdir "$full_disk"
 ```
