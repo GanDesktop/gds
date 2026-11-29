@@ -4,8 +4,10 @@ use unicode_segmentation::UnicodeSegmentation;
 use zgui::prelude::*;
 use zgui::reactive::LocalStorage;
 use zgui::{component, css, view};
+use zgui_ui::overlay::OverlayState;
 use zgui_ui::{TooltipContentProps, TooltipProps, TooltipProviderProps, TooltipTriggerProps};
 
+use crate::app::ui::register_transient_overlay;
 pub use crate::appearance::tokens::TOOLTIP_DELAY;
 
 const WORD_SEGMENT: usize = 16;
@@ -30,7 +32,7 @@ const SHEET: &str = css!(
         font-size: var(--gds-text-sm, 14px);
         font-weight: 400;
         line-height: 1.35;
-        box-shadow: 0 4px 12px rgba(0, 0, 0, 0.18);
+        box-shadow: var(--gds-elevation-tooltip);
     }
 
     .zui-tooltip .zui-tooltip__arrow {
@@ -104,7 +106,15 @@ pub fn wrap_tokens(text: &str) -> String {
 
 pub(crate) fn install_tooltip_stylesheet() {
     if zgui::view::current_host().is_some() {
+        crate::ui::styles::install_ui_stylesheets();
         zgui::view::install_stylesheet("gds-ui-tooltip", SHEET);
+    }
+}
+
+#[component]
+pub(crate) fn TooltipTransientGuard() -> impl IntoView {
+    if let Some(overlay) = OverlayState::current() {
+        register_transient_overlay(overlay);
     }
 }
 
@@ -140,6 +150,7 @@ pub fn HintTooltip(
     install_tooltip_stylesheet();
     view! {
         Tooltip(delay = TOOLTIP_DELAY) {
+            TooltipTransientGuard()
             TooltipTrigger(class = trigger_class) {{children.into_view_once()}}
             TooltipContent(class = "gds-tooltip-content", arrow = false) {
                 TooltipText(text = text)
@@ -158,6 +169,7 @@ pub fn DetailsTooltip(
     install_tooltip_stylesheet();
     view! {
         Tooltip(delay = TOOLTIP_DELAY) {
+            TooltipTransientGuard()
             TooltipTrigger {{children.into_view_once()}}
             TooltipContent(class = "gds-tooltip-content", arrow = false) {
                 column(class = "gds-tooltip-details") {

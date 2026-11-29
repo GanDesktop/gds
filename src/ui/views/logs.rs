@@ -300,9 +300,7 @@ pub(crate) fn toggle_selected_id(current: Option<u64>, clicked: u64) -> Option<u
 }
 
 fn active_store() -> Option<Store> {
-    Gds::try_current()
-        .and_then(|gds| gds.ui().logs().store())
-        .or_else(store)
+    Gds::try_current().and_then(|gds| gds.ui().logs().store())
 }
 
 #[cfg(test)]

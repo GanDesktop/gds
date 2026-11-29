@@ -286,7 +286,7 @@ pub fn TerminalView(
     let canvas_ref = NodeRef::new();
     #[cfg(test)]
     TEST_CANVAS_HOST_REF.with(|slot| *slot.borrow_mut() = Some(canvas_ref));
-    terminal.register_focus_target(Some(root_ref));
+    let focus_guard = terminal.register_focus_target(root_ref);
     let term_for_focus = terminal.clone();
     let focus_effect = RenderEffect::new(move |_| {
         if root_ref.get().is_some() {
@@ -345,7 +345,6 @@ pub fn TerminalView(
         }
     });
 
-    let term_for_cleanup = terminal.clone();
     let blink_for_cleanup = Rc::clone(&blink_handle);
     on_cleanup_local(move || {
         #[cfg(test)]
@@ -354,7 +353,7 @@ pub fn TerminalView(
                 *slot.borrow_mut() = None;
             }
         });
-        term_for_cleanup.register_focus_target(None);
+        drop(focus_guard);
         *blink_for_cleanup.borrow_mut() = None;
     });
 

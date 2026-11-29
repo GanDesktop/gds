@@ -59,7 +59,7 @@ const SHEET: &str = css!(
         background: var(--gds-panel);
         color: var(--gds-panel-foreground);
         font-family: var(--gds-font-sans);
-        box-shadow: 0 8px 24px rgba(0, 0, 0, 0.24);
+        box-shadow: var(--gds-elevation-floating);
         user-select: none;
     }
 

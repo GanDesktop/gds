@@ -114,7 +114,7 @@ const DRAG_PREVIEW_CSS: &str = css!(
         --gds-nav-label-ink: var(--gds-sidebar-foreground);
         outline: 1px solid var(--gds-border);
         outline-offset: -1px;
-        box-shadow: 0 8px 24px rgba(0, 0, 0, 0.24);
+        box-shadow: var(--gds-elevation-floating);
         overflow: hidden;
         user-select: none;
     }

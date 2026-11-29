@@ -17,6 +17,12 @@ use zgui_ui::{
 const BASE_SHEET: &str = "gds-ui-base";
 
 const STATIC_BASE_CSS: &str = r#"
+:root {
+    --gds-elevation-tooltip: 0 4px 12px color-mix(in srgb, var(--gds-shadow, #000000) 18%, transparent);
+    --gds-elevation-toast: 0 6px 20px color-mix(in srgb, var(--gds-shadow, #000000) 24%, transparent);
+    --gds-elevation-floating: 0 8px 24px color-mix(in srgb, var(--gds-shadow, #000000) 24%, transparent);
+}
+
 .gds-icon {
     display: inline-block;
     flex-shrink: 0;

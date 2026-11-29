@@ -1,10 +1,13 @@
 //! Declarative and model-driven popup / context menus wrapping `zgui-ui` (`shortcuts.md` §3).
 
+#[cfg(test)]
+mod tests;
+
 use std::cell::Cell;
 
 use zgui::geom::{Css, CssPx, Point};
 use zgui::prelude::*;
-use zgui::reactive::{LocalStorage, RenderEffect, StoredValue, UnsyncCallback};
+use zgui::reactive::{LocalStorage, RenderEffect, Signal, StoredValue, UnsyncCallback};
 use zgui::view::current_host;
 use zgui::vocab::{Key, NamedKey};
 use zgui::{component, css, view};
@@ -16,8 +19,9 @@ use zgui_ui::{
     MenuItemProps, MenuLabelProps, MenuSeparatorProps, MenuSubContentProps, MenuSubProps,
     MenuSubTriggerProps,
 };
-use zgui_ui_primitives::{Binding, Placement, RovingContext};
+use zgui_ui_primitives::{Align, Binding, Placement, RovingContext, Side};
 
+use crate::app::ui::register_transient_overlay;
 use crate::ui::icon::{IconName, IconProps};
 use crate::ui::{Shortcut, ShortcutBadgeProps};
 
@@ -90,6 +94,19 @@ const SHEET: &str = css!(
 
     .gds-menu-host {
         display: contents;
+    }
+
+    .gds-point-menu-anchor {
+        position: fixed;
+        inset: 0px;
+        pointer-events: none;
+    }
+
+    .gds-point-menu-point {
+        position: fixed;
+        width: 1px;
+        height: 1px;
+        pointer-events: none;
     }
 
     .gds-menu-item-body {
@@ -438,6 +455,13 @@ pub(crate) fn install_menu_stylesheet() {
     }
 }
 
+#[component]
+fn TransientMenuGuard() -> impl IntoView {
+    if let Some(overlay) = OverlayState::current() {
+        register_transient_overlay(overlay);
+    }
+}
+
 /// Anchored dropdown popup driven by a reactive [`MenuModel`].
 #[component]
 pub fn PopupMenu(
@@ -449,6 +473,7 @@ pub fn PopupMenu(
     install_menu_stylesheet();
     view! {
         DropdownMenu(open = open) {
+            TransientMenuGuard()
             DropdownMenuTrigger {{trigger.into_view_once()}}
             DropdownMenuContent(class = "gds-menu-content", placement = placement) {
                 {render_entries(model.get().entries)}
@@ -471,9 +496,91 @@ pub fn AnchoredMenu(
         .anchored_to(anchor)
         .provide();
     MenuContext::new(overlay).provide();
+    register_transient_overlay(overlay);
     view! {MenuContent(state=overlay, placement=placement, class="gds-menu-content", class=class) {
         {children.view()}
     }}
+}
+
+#[allow(clippy::too_many_arguments)]
+#[component]
+fn PointMenuSurface(
+    anchor: NodeRef,
+    open: Binding<bool>,
+    placement: Placement,
+    offset: f32,
+    surface_class: &'static str,
+    class: Classes,
+    children: ChildrenFn,
+) -> impl IntoView {
+    let overlay = OverlayState::new(open, false, None)
+        .anchored_to(anchor)
+        .provide();
+    MenuContext::new(overlay).provide();
+    register_transient_overlay(overlay);
+
+    view! {
+        MenuContent(
+            state = overlay,
+            placement = placement,
+            offset = offset,
+            class = surface_class,
+            class = class,
+        ) {
+            {children.view()}
+        }
+    }
+}
+
+/// Point-anchored popup/context menu surface positioned at window CSS coordinate `position`.
+///
+/// Incrementing `generation` while `open` remains `true` replaces the active menu surface in place
+/// so switching directly from one context target to another rebuilds the menu entries cleanly.
+#[allow(clippy::too_many_arguments)]
+#[component]
+pub fn PointMenu(
+    #[prop(into)] position: Signal<Point<CssPx, Css>, LocalStorage>,
+    #[prop(into)] open: Binding<bool>,
+    #[prop(default = Placement::new(Side::Bottom, Align::Start))] placement: Placement,
+    #[prop(default = 0.0)] offset: f32,
+    #[prop(default = true)] context: bool,
+    #[prop(into, default = Signal::stored_local(0_u64))] generation: Signal<u64, LocalStorage>,
+    #[prop(into, optional)] class: Classes,
+    children: ChildrenFn,
+) -> impl IntoView {
+    install_menu_stylesheet();
+    let anchor = NodeRef::new();
+    let surface_class = if context {
+        "gds-menu-content gds-menu-content--context"
+    } else {
+        "gds-menu-content"
+    };
+    let class = StoredValue::new_local(class);
+    let children = StoredValue::new_local(children);
+
+    view! {
+        box(class = "gds-point-menu-anchor") {
+            box(
+                node_ref = anchor,
+                class = "gds-point-menu-point",
+                style:left = move || Some(format!("{:.1}px", position.get().x.0)),
+                style:top = move || Some(format!("{:.1}px", position.get().y.0)),
+                a11y:hidden = true,
+            )
+            for _gen in move || [generation.get()], key = |g: &u64| *g {
+                PointMenuSurface(
+                    anchor = anchor,
+                    open = open,
+                    placement = placement,
+                    offset = offset,
+                    surface_class = surface_class,
+                    class = class.get_value(),
+                ) {
+                    {children.with_value(|c| c.view())}
+                }
+            }
+        }
+    }
 }
 
 fn keyboard_context_anchor(host_ref: &NodeRef) -> Point<CssPx, Css> {
@@ -503,6 +610,9 @@ fn keyboard_context_anchor(host_ref: &NodeRef) -> Point<CssPx, Css> {
 fn KeyboardContextOpener(children: Children) -> impl IntoView {
     let host_ref = NodeRef::new();
     let place = ContextMenuPlace::current();
+    if let Some(overlay) = OverlayState::current() {
+        register_transient_overlay(overlay);
+    }
 
     view! {
         box(
@@ -551,585 +661,5 @@ pub fn ContextMenuHost(
                 {render_entries(build().entries)}
             }
         }
-    }
-}
-
-#[cfg(test)]
-mod tests {
-    use std::cell::{Cell, RefCell};
-    use std::collections::{HashMap, HashSet};
-    use std::rc::Rc;
-    use std::sync::Arc;
-
-    use zgui::app::Fonts;
-    use zgui::atlas::{MemorySink, TextureSink};
-    use zgui::bits::DamageSet;
-    use zgui::geom::{CssPx, DevicePx, Point, Size};
-    use zgui::platform::{AppHandler, PlatformError, Surface, SurfaceEvent};
-    use zgui::prelude::*;
-    use zgui::reactive::{Mounted, RwSignal, UnsyncCallback, flush, install};
-    use zgui::render::{
-        ExternalTexture, FrameOutcome, FrameStats, MemoryReport, RenderCapabilities, RenderTarget,
-        Renderer, TextureHandle,
-    };
-    use zgui::runtime::AppError;
-    use zgui::scene::Scene;
-    use zgui::view;
-    use zgui::view::current_host;
-    use zgui::vocab::{
-        KeyCode, KeyEvent, KeyState, Modifiers, NamedKey, PhysicalKey, PointerAction,
-        PointerButton, PointerEvent, Role, Timestamp,
-    };
-    use zgui_platform_headless::{Harness, OffscreenSurface};
-
-    use super::{
-        ContextMenuHostProps, MenuEntry, MenuModel, PopupMenuProps, has_leading_column, popup_in,
-        render_entries,
-    };
-    use crate::app::Gds;
-    use crate::service::task_manager::Scope;
-    use crate::ui::Shortcut;
-    use crate::ui::icon::IconName;
-
-    #[derive(Default)]
-    struct NoopRenderer {
-        atlas: MemorySink,
-        target: Option<RenderTarget>,
-    }
-
-    impl Renderer for NoopRenderer {
-        fn capabilities(&self) -> RenderCapabilities {
-            RenderCapabilities::MINIMAL
-        }
-
-        fn configure(&mut self, target: RenderTarget) {
-            self.target = Some(target);
-        }
-
-        fn target(&self) -> Option<RenderTarget> {
-            self.target
-        }
-
-        fn register_external(&mut self, _: ExternalTexture) -> TextureHandle {
-            TextureHandle(0)
-        }
-
-        fn release_external(&mut self, _: TextureHandle) {}
-
-        fn memory(&self) -> MemoryReport {
-            MemoryReport::default()
-        }
-
-        fn draw(&mut self, _: &Scene, _: &DamageSet) -> FrameOutcome {
-            FrameOutcome::Presented(FrameStats::default())
-        }
-
-        fn texture_sink(&mut self) -> &mut dyn TextureSink {
-            &mut self.atlas
-        }
-    }
-
-    fn noop_renderer(
-        _: &Arc<dyn Surface>,
-        target: RenderTarget,
-    ) -> Result<Box<dyn Renderer>, AppError> {
-        let mut renderer = NoopRenderer::default();
-        renderer.configure(target);
-        Ok(Box::new(renderer))
-    }
-
-    fn live_menu_heights(surface: &OffscreenSurface) -> Vec<f64> {
-        let mut nodes = HashMap::new();
-        let mut root = None;
-        for update in surface.a11y_log() {
-            if let Some(tree) = update.tree {
-                root = Some(tree.root);
-            }
-            for (id, node) in update.nodes {
-                nodes.insert(id, node);
-            }
-        }
-        let Some(root_id) = root else {
-            return Vec::new();
-        };
-        let mut stack = vec![root_id];
-        let mut seen = HashSet::new();
-        let mut out = Vec::new();
-        while let Some(id) = stack.pop() {
-            if !seen.insert(id) {
-                continue;
-            }
-            let Some(node) = nodes.get(&id) else {
-                continue;
-            };
-            if node.role() == Role::Menu
-                && let Some(rect) = node.bounds()
-            {
-                out.push(rect.y1 - rect.y0);
-            }
-            for &child in node.children().iter().rev() {
-                stack.push(child);
-            }
-        }
-        out
-    }
-
-    #[test]
-    fn menu_entries_reserve_a_leading_column_for_icons() {
-        install().ok();
-        let scope = Mounted::new();
-        scope.with(|| {
-            let mut plain = MenuModel::new();
-            plain.item(
-                "Rename",
-                None,
-                Shortcut::parse("F2"),
-                false,
-                false,
-                UnsyncCallback::new(|()| {}),
-            );
-            assert!(!has_leading_column(&plain.entries));
-
-            let mut mixed = popup_in(MenuModel::new());
-            mixed.item(
-                "New tab",
-                Some(IconName::Plus),
-                Shortcut::parse("Ctrl+N"),
-                false,
-                false,
-                UnsyncCallback::new(|()| {}),
-            );
-            mixed.push(MenuEntry::Separator);
-            mixed.item(
-                "Paste",
-                None,
-                Shortcut::parse("Ctrl+V"),
-                false,
-                false,
-                UnsyncCallback::new(|()| {}),
-            );
-            assert!(has_leading_column(&mixed.entries));
-            let rendered = render_entries(mixed.entries);
-            assert_eq!(rendered.len(), 4);
-        });
-        scope.unmount();
-    }
-
-    #[test]
-    fn context_menu_expands_beyond_compact_dropdown_cap_at_large_font_sizes() {
-        let popup_open_slot: Rc<RefCell<Option<RwSignal<bool, LocalStorage>>>> =
-            Rc::new(RefCell::new(None));
-        let slot_view = Rc::clone(&popup_open_slot);
-
-        let driver = move |handler: Box<dyn AppHandler>| -> Result<(), PlatformError> {
-            let mut harness = Harness::new(handler);
-            let offscreen = harness
-                .platform()
-                .offscreens()
-                .first()
-                .cloned()
-                .expect("offscreen surface");
-            offscreen.set_a11y_listener(true);
-            harness.deliver_to_first(SurfaceEvent::Resized(Size::new(
-                DevicePx(1024.0),
-                DevicePx(800.0),
-            )));
-            harness.settle(12);
-
-            // 1. Right-click at (120, 48) to open a 30-item ContextMenuHost (~920px uncapped at 16px font):
-            // must expand well past 360px/440px AND cap cleanly to Popper/window available height (<= 782px).
-            let pos = Point::new(CssPx(120.0), CssPx(48.0));
-            harness.deliver_to_first(SurfaceEvent::Pointer {
-                action: PointerAction::Pressed,
-                event: PointerEvent::mouse(pos).with_button(PointerButton::Secondary),
-                modifiers: Modifiers::NONE,
-                timestamp: Timestamp::ORIGIN,
-            });
-            harness.deliver_to_first(SurfaceEvent::Pointer {
-                action: PointerAction::Released,
-                event: PointerEvent::mouse(pos).with_button(PointerButton::Secondary),
-                modifiers: Modifiers::NONE,
-                timestamp: Timestamp::ORIGIN,
-            });
-            harness.settle(16);
-
-            let ctx_heights = live_menu_heights(&offscreen);
-            assert!(
-                ctx_heights
-                    .iter()
-                    .any(|h| *h > 700.0 && *h <= 800.0 - 18.0 + 0.5),
-                "expected 30-item ContextMenuHost bounded by available height (> 700px and <= 782px), got {ctx_heights:?}"
-            );
-
-            // Dismiss context menu and open 20-item compact PopupMenu: must stay capped at <= 360px.
-            let dismiss_pos = Point::new(CssPx(900.0), CssPx(700.0));
-            harness.deliver_to_first(SurfaceEvent::Pointer {
-                action: PointerAction::Pressed,
-                event: PointerEvent::mouse(dismiss_pos).with_button(PointerButton::Primary),
-                modifiers: Modifiers::NONE,
-                timestamp: Timestamp::ORIGIN,
-            });
-            harness.deliver_to_first(SurfaceEvent::Pointer {
-                action: PointerAction::Released,
-                event: PointerEvent::mouse(dismiss_pos).with_button(PointerButton::Primary),
-                modifiers: Modifiers::NONE,
-                timestamp: Timestamp::ORIGIN,
-            });
-            harness.settle(12);
-
-            let popup_open = popup_open_slot.borrow().expect("popup signal");
-            popup_open.set(true);
-            flush();
-            harness.settle(16);
-
-            let popup_heights = live_menu_heights(&offscreen);
-            assert!(
-                popup_heights.iter().any(|h| (*h - 360.0).abs() <= 1.5),
-                "expected 20-item compact PopupMenu capped at 360px, got {popup_heights:?}"
-            );
-
-            harness.shut_down();
-            Ok(())
-        };
-
-        zgui::app()
-            .with_fonts(Fonts::shipped_only())
-            .with_renderer(Box::new(noop_renderer))
-            .with_size(1024.0, 800.0)
-            .run_on(driver, move || {
-                let app = Gds::install(Scope::default());
-                app.appearance().motion().set_enabled(false);
-                let typo = crate::appearance::typography::Preferences {
-                    size: 16.0,
-                    ..Default::default()
-                };
-                app.appearance()
-                    .typography()
-                    .apply(&typo)
-                    .expect("16px typography");
-                let _ = app.appearance().install_window_sheet();
-
-                let popup_open = RwSignal::new_local(false);
-                *slot_view.borrow_mut() = Some(popup_open);
-
-                let build_ctx = Rc::new(|| {
-                    let mut m = MenuModel::new();
-                    for idx in 1..=30 {
-                        m.item(
-                            format!("Context action {idx}"),
-                            Some(IconName::Folder),
-                            Shortcut::parse("Ctrl+N"),
-                            false,
-                            false,
-                            UnsyncCallback::new(|()| {}),
-                        );
-                        if idx == 5 || idx == 11 {
-                            m.separator();
-                        }
-                    }
-                    m
-                });
-
-                let mut popup_model = MenuModel::new();
-                for idx in 1..=20 {
-                    popup_model.item(
-                        format!("Dropdown option {idx}"),
-                        Some(IconName::Folder),
-                        Shortcut::parse("Ctrl+N"),
-                        false,
-                        false,
-                        UnsyncCallback::new(|()| {}),
-                    );
-                }
-                let popup_sig = Signal::stored_local(popup_model);
-
-                view! {
-                    column(style:width = "100%", style:height = "100%") {
-                        row(style:height = "40px") {
-                            PopupMenu(
-                                open = popup_open,
-                                model = popup_sig,
-                                trigger = || AnyView::new(view! { text { "Open dropdown" } })
-                            )
-                        }
-                        ContextMenuHost(model = build_ctx) {
-                            box(style:width = "600px", style:height = "500px") {
-                                text { "Target area" }
-                            }
-                        }
-                    }
-                }
-            })
-            .expect("menu height harness");
-    }
-
-    fn live_menu_item_rects(surface: &OffscreenSurface) -> Vec<(f64, f64, f64, f64)> {
-        let mut nodes = HashMap::new();
-        let mut root = None;
-        for update in surface.a11y_log() {
-            if let Some(tree) = update.tree {
-                root = Some(tree.root);
-            }
-            for (id, node) in update.nodes {
-                nodes.insert(id, node);
-            }
-        }
-        let Some(root_id) = root else {
-            return Vec::new();
-        };
-        let mut stack = vec![root_id];
-        let mut seen = HashSet::new();
-        let mut out = Vec::new();
-        while let Some(id) = stack.pop() {
-            if !seen.insert(id) {
-                continue;
-            }
-            let Some(node) = nodes.get(&id) else {
-                continue;
-            };
-            if node.role() == Role::MenuItem
-                && let Some(rect) = node.bounds()
-            {
-                out.push((rect.x0, rect.y0, rect.x1, rect.y1));
-            }
-            for &child in node.children().iter().rev() {
-                stack.push(child);
-            }
-        }
-        out
-    }
-
-    fn send_named_key(harness: &mut Harness<Box<dyn AppHandler>>, key: NamedKey, code: KeyCode) {
-        let event = KeyEvent::named(key, PhysicalKey::Code(code));
-        harness.deliver_to_first(SurfaceEvent::Key {
-            state: KeyState::Pressed,
-            event: event.clone(),
-            modifiers: Modifiers::NONE,
-            timestamp: Timestamp::ORIGIN,
-        });
-        harness.deliver_to_first(SurfaceEvent::Key {
-            state: KeyState::Released,
-            event,
-            modifiers: Modifiers::NONE,
-            timestamp: Timestamp::ORIGIN,
-        });
-        harness.settle(8);
-    }
-
-    #[test]
-    fn menu_opens_without_highlighting_first_item_until_keyboard_or_hover() {
-        let selected: Rc<Cell<Option<usize>>> = Rc::new(Cell::new(None));
-        let selected_view = Rc::clone(&selected);
-        let focus_slot: Rc<RefCell<Option<Signal<Option<NodeId>, LocalStorage>>>> =
-            Rc::new(RefCell::new(None));
-        let focus_slot_view = Rc::clone(&focus_slot);
-
-        let driver = move |handler: Box<dyn AppHandler>| -> Result<(), PlatformError> {
-            let mut harness = Harness::new(handler);
-            let offscreen = harness
-                .platform()
-                .offscreens()
-                .first()
-                .cloned()
-                .expect("offscreen surface");
-            offscreen.set_a11y_listener(true);
-            harness.deliver_to_first(SurfaceEvent::Resized(Size::new(
-                DevicePx(800.0),
-                DevicePx(600.0),
-            )));
-            harness.settle(12);
-
-            let host_focus = focus_slot.borrow().expect("host focus signal");
-
-            // 1. Right-click near bottom of window (menu flips upward above pointer, just like
-            // right-clicking a bottom row in Files). Focus must enter `MenuFocusPark` — NOT item 0!
-            let open_pos = Point::new(CssPx(160.0), CssPx(540.0));
-            harness.deliver_to_first(SurfaceEvent::Pointer {
-                action: PointerAction::Pressed,
-                event: PointerEvent::mouse(open_pos).with_button(PointerButton::Secondary),
-                modifiers: Modifiers::NONE,
-                timestamp: Timestamp::ORIGIN,
-            });
-            harness.deliver_to_first(SurfaceEvent::Pointer {
-                action: PointerAction::Released,
-                event: PointerEvent::mouse(open_pos).with_button(PointerButton::Secondary),
-                modifiers: Modifiers::NONE,
-                timestamp: Timestamp::ORIGIN,
-            });
-            harness.settle(16);
-
-            let items = live_menu_item_rects(&offscreen);
-            assert_eq!(items.len(), 3, "expected 3 menu items");
-            let initial_focus = host_focus.get_untracked().expect("menu park focused");
-
-            // Pressing Enter while no item is highlighted must NOT activate item 0 ("Open").
-            send_named_key(&mut harness, NamedKey::Enter, KeyCode::Enter);
-            assert_eq!(
-                selected.get(),
-                None,
-                "opening context menu must not pre-highlight/focus item 0"
-            );
-
-            // 2. First ArrowDown highlights item 0 ("Open"); second ArrowDown moves to item 1.
-            send_named_key(&mut harness, NamedKey::ArrowDown, KeyCode::ArrowDown);
-            let item0_focus = host_focus.get_untracked().expect("item 0 focused");
-            assert_ne!(
-                item0_focus, initial_focus,
-                "ArrowDown must move focus from neutral park onto item 0"
-            );
-            send_named_key(&mut harness, NamedKey::ArrowDown, KeyCode::ArrowDown);
-            let item1_focus = host_focus.get_untracked().expect("item 1 focused");
-            assert_ne!(
-                item1_focus, item0_focus,
-                "second ArrowDown must advance from item 0 to item 1"
-            );
-
-            // 3. Close with Escape, reopen near top (160, 80) so menu opens downward from (160, 80),
-            // hover item 2 ("Copy"), then slide pointer onto separator between item 1 and item 2:
-            // highlight clears back to `MenuFocusPark`, AND ArrowDown from there still works!
-            send_named_key(&mut harness, NamedKey::Escape, KeyCode::Escape);
-            let top_pos = Point::new(CssPx(160.0), CssPx(80.0));
-            harness.deliver_to_first(SurfaceEvent::Pointer {
-                action: PointerAction::Pressed,
-                event: PointerEvent::mouse(top_pos).with_button(PointerButton::Secondary),
-                modifiers: Modifiers::NONE,
-                timestamp: Timestamp::ORIGIN,
-            });
-            harness.deliver_to_first(SurfaceEvent::Pointer {
-                action: PointerAction::Released,
-                event: PointerEvent::mouse(top_pos).with_button(PointerButton::Secondary),
-                modifiers: Modifiers::NONE,
-                timestamp: Timestamp::ORIGIN,
-            });
-            harness.settle(16);
-
-            let items = live_menu_item_rects(&offscreen);
-            assert_eq!(items.len(), 3);
-            let park_top = host_focus.get_untracked().expect("menu park focused");
-            let h0 = (items[0].3 - items[0].1) as f32;
-            let h1 = (items[1].3 - items[1].1) as f32;
-            let h2 = (items[2].3 - items[2].1) as f32;
-            let item2_center = Point::new(
-                CssPx(160.0 + 60.0),
-                CssPx(80.0 + 5.0 + h0 + h1 + 9.0 + h2 * 0.5),
-            );
-            harness.deliver_to_first(SurfaceEvent::Pointer {
-                action: PointerAction::Moved,
-                event: PointerEvent::mouse(item2_center),
-                modifiers: Modifiers::NONE,
-                timestamp: Timestamp::ORIGIN,
-            });
-            harness.settle(8);
-            let item2_focus = host_focus.get_untracked().expect("item 2 focused");
-            assert_ne!(item2_focus, park_top, "hovering item 2 must focus item 2");
-
-            let separator_pos = Point::new(CssPx(160.0 + 60.0), CssPx(80.0 + 5.0 + h0 + h1 + 4.5));
-            harness.deliver_to_first(SurfaceEvent::Pointer {
-                action: PointerAction::Moved,
-                event: PointerEvent::mouse(separator_pos),
-                modifiers: Modifiers::NONE,
-                timestamp: Timestamp::ORIGIN,
-            });
-            harness.settle(8);
-            assert_eq!(
-                host_focus.get_untracked(),
-                Some(park_top),
-                "leaving item onto separator must return focus to MenuFocusPark"
-            );
-
-            // ArrowDown after defocusing onto separator highlights item 0, and Enter selects it!
-            send_named_key(&mut harness, NamedKey::ArrowDown, KeyCode::ArrowDown);
-            let reopened_item0 = host_focus.get_untracked().expect("item 0 focused");
-            assert_ne!(reopened_item0, park_top);
-            assert_ne!(reopened_item0, item2_focus);
-            send_named_key(&mut harness, NamedKey::Enter, KeyCode::Enter);
-            assert_eq!(
-                selected.get(),
-                Some(0),
-                "Enter after ArrowDown must select item 0 ('Open')"
-            );
-
-            // 4. Reopen menu and press ArrowUp: must highlight last item (item 2).
-            selected.set(None);
-            harness.deliver_to_first(SurfaceEvent::Pointer {
-                action: PointerAction::Pressed,
-                event: PointerEvent::mouse(open_pos).with_button(PointerButton::Secondary),
-                modifiers: Modifiers::NONE,
-                timestamp: Timestamp::ORIGIN,
-            });
-            harness.deliver_to_first(SurfaceEvent::Pointer {
-                action: PointerAction::Released,
-                event: PointerEvent::mouse(open_pos).with_button(PointerButton::Secondary),
-                modifiers: Modifiers::NONE,
-                timestamp: Timestamp::ORIGIN,
-            });
-            harness.settle(16);
-            send_named_key(&mut harness, NamedKey::ArrowUp, KeyCode::ArrowUp);
-            send_named_key(&mut harness, NamedKey::Enter, KeyCode::Enter);
-            assert_eq!(
-                selected.get(),
-                Some(2),
-                "ArrowUp from neutral open state must highlight the last item"
-            );
-
-            harness.shut_down();
-            Ok(())
-        };
-
-        zgui::app()
-            .with_fonts(Fonts::shipped_only())
-            .with_renderer(Box::new(noop_renderer))
-            .with_size(800.0, 600.0)
-            .run_on(driver, move || {
-                let app = Gds::install(Scope::default());
-                app.appearance().motion().set_enabled(false);
-                let _ = app.appearance().install_window_sheet();
-                *focus_slot_view.borrow_mut() = current_host().map(|h| h.focused());
-
-                let selected_ctx = Rc::clone(&selected_view);
-                let build_ctx = Rc::new(move || {
-                    let mut m = MenuModel::new();
-                    let s0 = Rc::clone(&selected_ctx);
-                    m.item(
-                        "Open",
-                        Some(IconName::Folder),
-                        Shortcut::parse("Enter"),
-                        false,
-                        false,
-                        UnsyncCallback::new(move |()| s0.set(Some(0))),
-                    );
-                    let s1 = Rc::clone(&selected_ctx);
-                    m.item(
-                        "Open with...",
-                        Some(IconName::Folder),
-                        None,
-                        false,
-                        false,
-                        UnsyncCallback::new(move |()| s1.set(Some(1))),
-                    );
-                    m.separator();
-                    let s2 = Rc::clone(&selected_ctx);
-                    m.item(
-                        "Copy",
-                        Some(IconName::Copy),
-                        Shortcut::parse("Ctrl+C"),
-                        false,
-                        false,
-                        UnsyncCallback::new(move |()| s2.set(Some(2))),
-                    );
-                    m
-                });
-
-                view! {
-                    column(style:width = "100%", style:height = "100%") {
-                        ContextMenuHost(model = build_ctx) {
-                            box(style:width = "800px", style:height = "600px") {
-                                text { "Target area" }
-                            }
-                        }
-                    }
-                }
-            })
-            .expect("menu initial focus harness");
     }
 }

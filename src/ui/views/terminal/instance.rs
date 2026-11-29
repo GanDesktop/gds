@@ -3,7 +3,7 @@
 use std::cell::{Cell, RefCell};
 use std::future::Future;
 use std::path::{Path, PathBuf};
-use std::rc::Rc;
+use std::rc::{Rc, Weak};
 use std::time::Duration;
 
 use tokio::sync::watch;
@@ -35,7 +35,8 @@ struct TerminalInner {
     error: RwSignal<Option<String>, LocalStorage>,
     redraw: RwSignal<u64, LocalStorage>,
     focused: RwSignal<bool, LocalStorage>,
-    focus_target: RefCell<Option<NodeRef>>,
+    next_focus_registration: Cell<u64>,
+    focus_target: RefCell<Option<(u64, NodeRef)>>,
     focus_requested: Cell<bool>,
     next_callback_id: Cell<u64>,
     callbacks: RefCell<Vec<(u64, UnsyncCallback<Event>)>>,
@@ -154,6 +155,7 @@ impl Terminal {
                 error: error_signal,
                 redraw: redraw_signal,
                 focused: focused_signal,
+                next_focus_registration: Cell::new(0),
                 focus_target: RefCell::new(None),
                 focus_requested: Cell::new(false),
                 next_callback_id: Cell::new(0),
@@ -363,18 +365,29 @@ impl Terminal {
         self.0.focused
     }
 
-    pub(super) fn register_focus_target(&self, node: Option<NodeRef>) {
-        *self.0.focus_target.borrow_mut() = node;
+    pub(super) fn register_focus_target(&self, node: NodeRef) -> FocusRegistrationGuard {
+        let id = self.0.next_focus_registration.get().saturating_add(1);
+        self.0.next_focus_registration.set(id);
+        *self.0.focus_target.borrow_mut() = Some((id, node));
         self.apply_pending_focus();
+        FocusRegistrationGuard {
+            terminal: Rc::downgrade(&self.0),
+            id,
+        }
     }
 
     pub(super) fn apply_pending_focus(&self) {
-        if let Some(target) = *self.0.focus_target.borrow()
+        if let Some((_, target)) = *self.0.focus_target.borrow()
             && target.get_untracked().is_some()
             && self.0.focus_requested.replace(false)
         {
             target.focus();
         }
+    }
+
+    #[cfg(test)]
+    pub(super) fn focus_target_node(&self) -> Option<NodeRef> {
+        self.0.focus_target.borrow().map(|(_, node)| node)
     }
 
     pub(super) fn set_error(&self, message: Option<String>) {
@@ -484,142 +497,22 @@ fn emit_event(inner: &TerminalInner, event: &Event) {
     }
 }
 
-#[cfg(all(test, unix))]
-mod teardown_tests {
-    use std::cell::{Cell, RefCell};
-    use std::path::PathBuf;
-    use std::rc::Rc;
+/// Token-guarded registration for the mounted [`TerminalView`](super::TerminalView) focus target.
+///
+/// Keyed by monotonic registration ID so remounting a view with the same [`NodeRef`] never clears
+/// the incoming view's registration when the outgoing view cleans up.
+pub(super) struct FocusRegistrationGuard {
+    terminal: Weak<TerminalInner>,
+    id: u64,
+}
 
-    use zgui::reactive::{Owner, UnsyncCallback};
-
-    use super::{Event, Preferences, Terminal, sync_from_service};
-    use crate::service::task_manager::Supervisor;
-    use crate::service::terminal::SpawnOptions;
-
-    fn posix_shell() -> PathBuf {
-        std::env::split_paths(&std::env::var_os("PATH").unwrap_or_default())
-            .map(|path| path.join("sh"))
-            .chain([PathBuf::from("/bin/sh")])
-            .find(|path| path.is_absolute() && path.is_file())
-            .expect("POSIX shell")
-    }
-
-    #[test]
-    fn shutdown_skips_disposed_child_owner_callbacks_without_panicking() {
-        zgui::reactive::install().expect("install zgui reactive runtime");
-        let supervisor = Supervisor::new(false).expect("test Tokio supervisor");
-        let directory = tempfile::tempdir().expect("tempdir");
-        let runtime = supervisor
-            .scope()
-            .runtime_handle()
-            .expect("supervisor runtime handle")
-            .clone();
-        let root_owner = Owner::new();
-
-        root_owner.with(|| {
-            let terminal = Terminal::spawn(
-                SpawnOptions {
-                    cwd: directory.path().to_owned(),
-                    ..SpawnOptions::default()
-                },
-                Preferences {
-                    shell: Some(posix_shell()),
-                    shell_args: vec!["-c".into(), "read go; exit 7".into()],
-                    ..Default::default()
-                },
-                &supervisor.scope(),
-            )
-            .expect("spawn terminal");
-
-            let session = runtime
-                .block_on(terminal.ready())
-                .expect("terminal session ready");
-            sync_from_service(&terminal.0);
-
-            let disposed_calls = Rc::new(Cell::new(0_usize));
-            let child_owner = root_owner.child();
-            child_owner.with(|| {
-                let counter = Rc::clone(&disposed_calls);
-                terminal.on_event(UnsyncCallback::new(move |_| {
-                    counter.set(counter.get() + 1);
-                }));
-            });
-
-            let live_events = Rc::new(RefCell::new(Vec::new()));
-            let events_sink = Rc::clone(&live_events);
-            terminal.on_event(UnsyncCallback::new(move |event| {
-                events_sink.borrow_mut().push(event);
-            }));
-
-            // Dispose the child scope before the status transition is observed by Terminal.
-            child_owner.cleanup();
-
-            // Trigger an Exited status transition without flushing the UI reactive executor,
-            // so `Terminal::shutdown` observes `Running -> Exited` synchronously.
-            session.write(b"go\n").expect("trigger shell exit");
-            runtime.block_on(session.wait_stopped());
-
-            runtime.block_on(terminal.shutdown());
-
-            assert_eq!(
-                disposed_calls.get(),
-                0,
-                "disposed child Owner callback must be skipped cleanly"
-            );
-            let observed_events = live_events.borrow();
-            assert!(
-                matches!(
-                    observed_events.as_slice(),
-                    [Event::Closed(Some(7) | None), Event::Changed]
-                ),
-                "live Owner callback must still observe final shutdown transition: {observed_events:?}"
-            );
-        });
-        root_owner.cleanup();
-    }
-
-    #[test]
-    fn shutdown_after_root_owner_cleanup_completes_without_panicking() {
-        zgui::reactive::install().expect("install zgui reactive runtime");
-        let supervisor = Supervisor::new(false).expect("test Tokio supervisor");
-        let directory = tempfile::tempdir().expect("tempdir");
-        let runtime = supervisor
-            .scope()
-            .runtime_handle()
-            .expect("supervisor runtime handle")
-            .clone();
-        let root_owner = Owner::new();
-
-        let terminal = root_owner.with(|| {
-            let terminal = Terminal::spawn(
-                SpawnOptions {
-                    cwd: directory.path().to_owned(),
-                    ..SpawnOptions::default()
-                },
-                Preferences {
-                    shell: Some(posix_shell()),
-                    shell_args: vec!["-c".into(), "read go; exit 0".into()],
-                    ..Default::default()
-                },
-                &supervisor.scope(),
-            )
-            .expect("spawn terminal");
-
-            terminal.on_event(UnsyncCallback::new(|_| {}));
-            terminal
-        });
-
-        let session = runtime
-            .block_on(terminal.ready())
-            .expect("terminal session ready");
-        sync_from_service(&terminal.0);
-
-        session.write(b"go\n").expect("trigger shell exit");
-        runtime.block_on(session.wait_stopped());
-
-        // Cleaning up the root owner disposes both `TerminalInner.owner` and the registered
-        // `UnsyncCallback` before `Terminal::shutdown` runs (mirroring window teardown order).
-        root_owner.cleanup();
-        runtime.block_on(terminal.shutdown());
+impl Drop for FocusRegistrationGuard {
+    fn drop(&mut self) {
+        if let Some(inner) = self.terminal.upgrade() {
+            let mut slot = inner.focus_target.borrow_mut();
+            if slot.is_some_and(|(current_id, _)| current_id == self.id) {
+                *slot = None;
+            }
+        }
     }
 }

@@ -54,15 +54,13 @@ pub fn IconButton(
         anchor_when(resolved_ref, key.clone(), can_advertise);
     }
 
-    let advertised_a11y = effective_shortcut
-        .as_ref()
-        .filter(|_| shortcut_enabled.get_untracked());
     let own = super::button_attrs(
         Attrs::new().a11y_from(A11yBinding::unspecified().label(move || label.get())),
         toggled,
         loading,
         active,
-        advertised_a11y,
+        effective_shortcut.as_ref(),
+        can_advertise,
     );
     let glyph_size = icon_size.unwrap_or_else(|| icon_px_for_size(size));
 

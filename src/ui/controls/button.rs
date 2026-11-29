@@ -26,7 +26,7 @@ use crate::ui::actions::Command;
 use crate::ui::icon::{IconName, IconProps};
 use crate::ui::keytips::KeytipSuffixProps;
 use crate::ui::shortcut::install_shortcut_hint_stylesheet;
-use crate::ui::tooltip::{TOOLTIP_DELAY, TooltipTextProps};
+use crate::ui::tooltip::{TOOLTIP_DELAY, TooltipTextProps, TooltipTransientGuardProps};
 use crate::ui::{Shortcut, ShortcutBadgeProps};
 
 const SHEET: &str = css!(
@@ -208,6 +208,7 @@ pub(super) fn button_attrs(
     loading: Signal<bool, LocalStorage>,
     active: Signal<bool, LocalStorage>,
     shortcut: Option<&Shortcut>,
+    shortcut_enabled: Signal<bool, LocalStorage>,
 ) -> Attrs {
     let mut attrs = apply_toggled(base, toggled)
         .attribute(AttrName::new("data-loading"), move || {
@@ -219,7 +220,13 @@ pub(super) fn button_attrs(
         .a11y_from(A11yBinding::unspecified().busy(move || loading.get()));
     if let Some(key) = shortcut {
         let hint = zgui::vocab::SharedString::from(key.display_tokens().join("+"));
-        attrs = attrs.a11y_from(A11yBinding::unspecified().keyboard_shortcut(hint));
+        attrs = attrs.a11y_from(A11yBinding::unspecified().step(move |a11y| {
+            if shortcut_enabled.get() {
+                a11y.keyboard_shortcut(hint.clone())
+            } else {
+                a11y
+            }
+        }));
     }
     attrs
 }
@@ -236,6 +243,7 @@ pub(super) fn wrap_tooltip(
     install_shortcut_hint_stylesheet();
     AnyView::new(view! {
         Tooltip(delay = TOOLTIP_DELAY) {
+            TooltipTransientGuard()
             TooltipTrigger {{core}}
             TooltipContent(class = "gds-tooltip-content", arrow = false) {
                 row(class = "gds-shortcut-hint") {
@@ -300,10 +308,14 @@ pub fn Button(
     let can_advertise =
         Signal::derive_local(move || shortcut_enabled.get() && !effective_disabled.get());
 
-    let advertised_a11y = effective_shortcut
-        .as_ref()
-        .filter(|_| shortcut_enabled.get_untracked());
-    let own = button_attrs(Attrs::new(), toggled, loading, active, advertised_a11y);
+    let own = button_attrs(
+        Attrs::new(),
+        toggled,
+        loading,
+        active,
+        effective_shortcut.as_ref(),
+        can_advertise,
+    );
     let tip_signal = tooltip.or_else(|| command.map(command_fallback_label));
     let inline_shortcut = effective_shortcut.clone();
 

@@ -450,3 +450,144 @@ fn directory_picker_dialog_handles_alt_a_confirm_and_alt_c_cancel() {
         })
         .expect("drive headless directory picker dialog test");
 }
+
+#[test]
+fn load_more_failure_preserves_loaded_rows_and_retries_cursor_on_refresh() {
+    install().ok();
+    let scope = Mounted::new();
+    scope.with(|| {
+        let (loader, pending) = controlled_loader();
+        let picker = DirectoryPicker::with_path(loader, "/large");
+        flush();
+
+        // Populate enough rows (>= MIN_SCROLLABLE_ROWS) so initial load does not auto-prefetch.
+        let initial_names: Vec<(String, bool)> = (0..MIN_SCROLLABLE_ROWS)
+            .map(|i| (format!("dir-{i:02}"), false))
+            .collect();
+        let initial_refs: Vec<(&str, bool)> = initial_names
+            .iter()
+            .map(|(name, hidden)| (name.as_str(), *hidden))
+            .collect();
+        let (_, mut page1_reply) = pending.borrow_mut().remove(0);
+        page1_reply
+            .send
+            .take()
+            .expect("page 1 sender")
+            .send(Ok(make_page(
+                "/large",
+                Some("/"),
+                &initial_refs,
+                Some("cursor-2"),
+            )))
+            .ok();
+        flush();
+
+        assert_eq!(picker.rows().get_untracked().len(), MIN_SCROLLABLE_ROWS);
+        assert!(picker.can_accept().get_untracked());
+
+        // Trigger load_more and fail it.
+        picker.load_more();
+        flush();
+        assert!(picker.is_loading_more().get_untracked());
+        assert!(!picker.is_loading().get_untracked());
+        let (more_req, mut more_reply) = pending.borrow_mut().remove(0);
+        assert_eq!(more_req.cursor.as_deref(), Some("cursor-2"));
+        more_reply
+            .send
+            .take()
+            .expect("page 2 sender")
+            .send(Err("timeout fetching page 2".to_owned()))
+            .ok();
+        flush();
+
+        // Loaded rows remain intact and usable despite pagination failure!
+        assert!(!picker.is_loading_more().get_untracked());
+        assert_eq!(picker.rows().get_untracked().len(), MIN_SCROLLABLE_ROWS);
+        assert_eq!(
+            picker.error().get_untracked().as_deref(),
+            Some("timeout fetching page 2")
+        );
+        assert!(picker.can_accept().get_untracked());
+        picker.select_row(0);
+        assert_eq!(picker.selected_path().as_deref(), Some("/large/dir-00"));
+
+        // Refresh retries the failed pagination cursor cleanly and appends page 2.
+        picker.refresh();
+        flush();
+        let (retry_req, mut retry_reply) = pending.borrow_mut().remove(0);
+        assert_eq!(retry_req.path.as_deref(), Some("/large"));
+        assert_eq!(retry_req.cursor.as_deref(), Some("cursor-2"));
+        retry_reply
+            .send
+            .take()
+            .expect("retry sender")
+            .send(Ok(make_page(
+                "/large",
+                Some("/"),
+                &[("extra", false)],
+                None,
+            )))
+            .ok();
+        flush();
+
+        assert_eq!(picker.error().get_untracked(), None);
+        assert_eq!(picker.rows().get_untracked().len(), MIN_SCROLLABLE_ROWS + 1);
+    });
+    scope.unmount();
+}
+
+#[test]
+fn cancel_loading_restores_previous_page_or_returns_coherently_to_idle() {
+    use super::LoadPhase;
+
+    install().ok();
+    let scope = Mounted::new();
+    scope.with(|| {
+        let (loader, pending) = controlled_loader();
+        let picker = DirectoryPicker::with_path(loader, "/initial");
+        flush();
+
+        // Cancelling initial load with no previous page transitions coherently to Idle.
+        assert!(picker.is_loading().get_untracked());
+        picker.cancel_loading();
+        flush();
+        assert!(!picker.is_loading().get_untracked());
+        assert_eq!(picker.error().get_untracked(), None);
+        assert_eq!(picker.current_path(), None);
+        assert!(matches!(picker.phase().get_untracked(), LoadPhase::Idle));
+        assert!(!picker.can_accept().get_untracked());
+
+        // Load `/first`, then start navigating to `/second` and cancel it -> restores `/first`.
+        picker.navigate("/first");
+        flush();
+        let (_, mut first_reply) = pending.borrow_mut().remove(1);
+        first_reply
+            .send
+            .take()
+            .expect("first sender")
+            .send(Ok(make_page(
+                "/first",
+                Some("/"),
+                &[("Alpha", false)],
+                None,
+            )))
+            .ok();
+        flush();
+        assert_eq!(picker.current_path().as_deref(), Some("/first"));
+        assert_eq!(picker.rows().get_untracked().len(), 1);
+
+        picker.navigate("/second");
+        flush();
+        assert!(picker.is_loading().get_untracked());
+        assert!(!picker.can_accept().get_untracked());
+
+        picker.cancel_loading();
+        flush();
+        assert!(!picker.is_loading().get_untracked());
+        assert_eq!(picker.current_path().as_deref(), Some("/first"));
+        assert_eq!(picker.address_text().get_untracked(), "/first");
+        assert!(picker.can_accept().get_untracked());
+        assert_eq!(picker.rows().get_untracked().len(), 1);
+    });
+    scope.unmount();
+}

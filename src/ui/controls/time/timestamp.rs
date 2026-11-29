@@ -8,7 +8,7 @@ use zgui_ui::{TooltipContentProps, TooltipProps, TooltipTriggerProps};
 use super::{Format, Presentation, format, now, precise, tick_signal};
 use crate::app::Gds;
 use crate::i18n::FluentArgs;
-use crate::ui::tooltip::{TOOLTIP_DELAY, TooltipTextProps};
+use crate::ui::tooltip::{TOOLTIP_DELAY, TooltipTextProps, TooltipTransientGuardProps};
 
 const TIME_SHEET: &str = "gds-ui-time";
 
@@ -108,6 +108,7 @@ pub fn TimestampView(
         if has_value.get() {
             AnyView::new(view! {
                 Tooltip(delay = TOOLTIP_DELAY) {
+                    TooltipTransientGuard()
                     TooltipTrigger {{label}}
                     TooltipContent {
                         TooltipText(text = tooltip_text)

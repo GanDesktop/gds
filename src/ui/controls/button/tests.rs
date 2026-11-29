@@ -52,6 +52,7 @@ fn button_attrs_expose_loading_busy_and_keyboard_shortcut() {
     scope.with(|| {
         let loading = RwSignal::new_local(false);
         let active = RwSignal::new_local(true);
+        let shortcut_enabled = RwSignal::new_local(true);
         let shortcut = Shortcut::parse("Ctrl+S").expect("valid Ctrl+S shortcut");
 
         let attrs = button_attrs(
@@ -60,6 +61,7 @@ fn button_attrs_expose_loading_busy_and_keyboard_shortcut() {
             loading.into(),
             active.into(),
             Some(&shortcut),
+            shortcut_enabled.into(),
         );
 
         let initial = attrs
@@ -72,11 +74,20 @@ fn button_attrs_expose_loading_busy_and_keyboard_shortcut() {
         assert_eq!(initial.keyboard_shortcut.as_deref(), Some("Ctrl+S"));
 
         loading.set(true);
+        shortcut_enabled.set(false);
         let busy = attrs
             .a11y()
             .expect("button_attrs updates accessibility binding")
             .lower();
         assert!(busy.flags.contains(SemanticFlags::BUSY));
+        assert_eq!(busy.keyboard_shortcut, None);
+
+        shortcut_enabled.set(true);
+        let restored = attrs
+            .a11y()
+            .expect("button_attrs restores keyboard shortcut")
+            .lower();
+        assert_eq!(restored.keyboard_shortcut.as_deref(), Some("Ctrl+S"));
     });
     scope.unmount();
 }
@@ -361,4 +372,184 @@ fn headless_buttons_verify_36px_32px_inline_keytip_and_push_vs_toggle_roles() {
             }
         })
         .expect("headless button harness ran");
+}
+
+#[test]
+fn headless_button_a11y_keyboard_shortcuts_react_to_disabled_loading_and_enabled_signals() {
+    use std::cell::RefCell;
+    use std::collections::HashMap;
+    use std::rc::Rc;
+    use std::sync::Arc;
+
+    use zgui::platform::{AppHandler, PlatformError, Surface};
+    use zgui::reactive::flush;
+    use zgui::runtime::AppError;
+    use zgui_platform_headless::{Harness, OffscreenSurface};
+
+    #[derive(Debug, Default)]
+    struct HeadlessSink {
+        atlas: zgui::atlas::MemorySink,
+        target: Option<zgui::render::RenderTarget>,
+    }
+
+    impl zgui::render::Renderer for HeadlessSink {
+        fn capabilities(&self) -> zgui::render::RenderCapabilities {
+            zgui::render::RenderCapabilities::MINIMAL
+        }
+        fn configure(&mut self, target: zgui::render::RenderTarget) {
+            self.target = Some(target);
+        }
+        fn target(&self) -> Option<zgui::render::RenderTarget> {
+            self.target
+        }
+        fn register_external(
+            &mut self,
+            _texture: zgui::render::ExternalTexture,
+        ) -> zgui::render::TextureHandle {
+            zgui::render::TextureHandle(0)
+        }
+        fn release_external(&mut self, _handle: zgui::render::TextureHandle) {}
+        fn memory(&self) -> zgui::render::MemoryReport {
+            zgui::render::MemoryReport::default()
+        }
+        fn draw(
+            &mut self,
+            _scene: &zgui::scene::Scene,
+            _damage: &zgui::bits::DamageSet,
+        ) -> zgui::render::FrameOutcome {
+            zgui::render::FrameOutcome::Presented(zgui::render::FrameStats::default())
+        }
+        fn texture_sink(&mut self) -> &mut dyn zgui::atlas::TextureSink {
+            &mut self.atlas
+        }
+    }
+
+    fn shortcut_for_label(surface: &OffscreenSurface, label: &str) -> Option<String> {
+        let mut nodes = HashMap::new();
+        for update in surface.a11y_log() {
+            for (id, node) in update.nodes {
+                nodes.insert(id, node);
+            }
+        }
+        nodes.values().find_map(|node| {
+            (node.role() == Role::Button && node.label() == Some(label))
+                .then(|| node.keyboard_shortcut().map(str::to_owned))
+                .flatten()
+        })
+    }
+
+    let btn_loading_slot: Rc<RefCell<Option<RwSignal<bool, LocalStorage>>>> =
+        Rc::new(RefCell::new(None));
+    let icon_disabled_slot: Rc<RefCell<Option<RwSignal<bool, LocalStorage>>>> =
+        Rc::new(RefCell::new(None));
+    let menu_enabled_slot: Rc<RefCell<Option<RwSignal<bool, LocalStorage>>>> =
+        Rc::new(RefCell::new(None));
+
+    let btn_loading_view = Rc::clone(&btn_loading_slot);
+    let icon_disabled_view = Rc::clone(&icon_disabled_slot);
+    let menu_enabled_view = Rc::clone(&menu_enabled_slot);
+
+    let driver = move |handler: Box<dyn AppHandler>| -> Result<(), PlatformError> {
+        let mut harness = Harness::new(handler);
+        harness.pump();
+        let offscreen = harness.platform().offscreens()[0].clone();
+        offscreen.set_a11y_listener(true);
+        harness.settle(4);
+
+        let btn_loading = btn_loading_slot.borrow().expect("btn loading signal");
+        let icon_disabled = icon_disabled_slot.borrow().expect("icon disabled signal");
+        let menu_enabled = menu_enabled_slot.borrow().expect("menu enabled signal");
+
+        // Initial state: Button and IconButton advertise shortcuts; ApplicationMenuButton starts disabled.
+        assert_eq!(
+            shortcut_for_label(&offscreen, "Save").as_deref(),
+            Some("Ctrl+S")
+        );
+        assert_eq!(
+            shortcut_for_label(&offscreen, "Reload").as_deref(),
+            Some("Ctrl+R")
+        );
+        assert_eq!(shortcut_for_label(&offscreen, "Main menu"), None);
+
+        // Flip loading/disabled/shortcut_enabled dynamically.
+        btn_loading.set(true);
+        icon_disabled.set(true);
+        menu_enabled.set(true);
+        flush();
+        harness.settle(4);
+
+        assert_eq!(
+            shortcut_for_label(&offscreen, "Save"),
+            None,
+            "loading Button must clear accessible keyboard shortcut"
+        );
+        assert_eq!(
+            shortcut_for_label(&offscreen, "Reload"),
+            None,
+            "disabled IconButton must clear accessible keyboard shortcut"
+        );
+        assert_eq!(
+            shortcut_for_label(&offscreen, "Main menu").as_deref(),
+            Some("Alt+M"),
+            "ApplicationMenuButton must advertise shortcut once shortcut_enabled becomes true"
+        );
+
+        // Restore Button and IconButton, disable ApplicationMenuButton shortcut again.
+        btn_loading.set(false);
+        icon_disabled.set(false);
+        menu_enabled.set(false);
+        flush();
+        harness.settle(4);
+
+        assert_eq!(
+            shortcut_for_label(&offscreen, "Save").as_deref(),
+            Some("Ctrl+S")
+        );
+        assert_eq!(
+            shortcut_for_label(&offscreen, "Reload").as_deref(),
+            Some("Ctrl+R")
+        );
+        assert_eq!(shortcut_for_label(&offscreen, "Main menu"), None);
+
+        harness.shut_down();
+        Ok(())
+    };
+
+    zgui::app()
+        .with_title("ui-controls-button-a11y-shortcuts")
+        .with_size(400.0, 240.0)
+        .with_renderer(Box::new(|_surface: &Arc<dyn Surface>, target| {
+            let mut renderer = HeadlessSink::default();
+            zgui::render::Renderer::configure(&mut renderer, target);
+            Ok::<_, AppError>(Box::new(renderer) as Box<dyn zgui::render::Renderer>)
+        }))
+        .run_on(driver, move || {
+            let btn_loading = RwSignal::new_local(false);
+            let icon_disabled = RwSignal::new_local(false);
+            let menu_enabled = RwSignal::new_local(false);
+            *btn_loading_view.borrow_mut() = Some(btn_loading);
+            *icon_disabled_view.borrow_mut() = Some(icon_disabled);
+            *menu_enabled_view.borrow_mut() = Some(menu_enabled);
+
+            view! {
+                column {
+                    Button(
+                        loading = btn_loading,
+                        shortcut = Shortcut::parse("Ctrl+S").expect("Ctrl+S"),
+                    ) { "Save" }
+                    IconButton(
+                        icon = IconName::RefreshCw,
+                        label = "Reload",
+                        disabled = icon_disabled,
+                        shortcut = Shortcut::parse("Ctrl+R").expect("Ctrl+R"),
+                    )
+                    ApplicationMenuButton(
+                        label = "Main menu",
+                        shortcut = Shortcut::parse("Alt+M").expect("Alt+M"),
+                        shortcut_enabled = menu_enabled,
+                    )
+                }
+            }
+        })
+        .expect("headless button reactive a11y shortcut test ran");
 }

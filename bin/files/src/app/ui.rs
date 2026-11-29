@@ -42,11 +42,13 @@ impl Initializer {
             .ui()
             .icon_theme()
             .apply_source(startup.preferences.icon_theme.clone());
-        gds::ui::logs::init(gds::ui::logs::Options {
-            app_id: Some(APP_ID.into()),
-            app_name: APP_NAME.into(),
-            ignored_contexts: &["GdsTerminal", "Input", "textarea", "input"],
-        });
+        if self.app.ui().logs().is_enabled() {
+            gds::ui::logs::init(gds::ui::logs::Options {
+                app_id: Some(APP_ID.into()),
+                app_name: APP_NAME.into(),
+                ignored_contexts: &["GdsTerminal", "Input", "textarea", "input"],
+            });
+        }
 
         self.install_i18n(startup.preferences.language)?;
         gds::ui::time::apply(startup.preferences.time_format);

@@ -1,20 +1,20 @@
 //! Anchored menus, context menu triggers, keyboard Escape handling, and the menu overlay host.
 
+use std::path::PathBuf;
 use std::rc::Rc;
 
 use gds::app::Gds;
 use gds::i18n;
 use gds::ui::button::{ApplicationMenuButtonProps, IconButtonProps};
 use gds::ui::feedback::dialog::{DialogDecision, DialogSize, ModalDialogProps};
-use gds::ui::menu::{AnchoredMenuProps, MenuEntry, render_entries};
+use gds::ui::menu::{AnchoredMenuProps, MenuEntry, PointMenuProps, render_entries};
 use gds::ui::{IconName, Shortcut};
+use zgui::geom::{Css, CssPx, Point};
 use zgui::prelude::*;
 use zgui::reactive::{RenderEffect, UnsyncCallback, enter_non_reactive_zone, on_cleanup_local};
 use zgui::view;
-use zgui::view::{EventCx, Scoped, events};
+use zgui::view::{EventCx, events};
 use zgui::vocab::{Key, KeyEvent, Modifiers, NamedKey, PointerButton};
-use zgui_ui::menu::{MenuContentProps, MenuContext};
-use zgui_ui::overlay::OverlayState;
 use zgui_ui_primitives::{Align, Binding, Placement, Side};
 
 use super::super::inspection::Inspection;
@@ -174,52 +174,125 @@ fn columns_modal_dialog(ctx: &Context) -> AnyView {
     })
 }
 
-fn context_popup(ctx: &Context) -> AnyView {
-    let surface = ctx.0.menus.surface.get();
-    let Some((x, y, entries)) = ({
+#[derive(Clone, PartialEq, Eq)]
+enum ContextPopupKey {
+    Selection(SelectionTarget),
+    Directory(DirectoryTarget),
+    Trash(u64),
+    Tab(u64),
+    Volume(String),
+    QuickAccessSection,
+    QuickAccessItem(PathBuf),
+    History(u64, Vec<(usize, Location)>),
+}
+
+#[derive(Clone, PartialEq, Eq)]
+struct ContextPopupDescriptor {
+    key: ContextPopupKey,
+    x_bits: u32,
+    y_bits: u32,
+}
+
+impl ContextPopupDescriptor {
+    fn from_surface(ctx: &Context, surface: &Surface) -> Option<Self> {
+        let (key, x, y) = match surface {
+            Surface::Selection { target, x, y } => ctx
+                .read_untracked(|state| target.resolve_row(state).is_some())
+                .then(|| (ContextPopupKey::Selection(target.clone()), *x, *y))?,
+            Surface::Directory { target, x, y } => {
+                (ContextPopupKey::Directory(target.clone()), *x, *y)
+            }
+            Surface::Trash { tab, x, y } => (ContextPopupKey::Trash(*tab), *x, *y),
+            Surface::Tab { id, x, y } => ctx
+                .read_untracked(|state| state.tabs.iter().any(|tab| tab.id == *id))
+                .then_some((ContextPopupKey::Tab(*id), *x, *y))?,
+            Surface::Volume { volume, x, y } => {
+                (ContextPopupKey::Volume(volume.object.clone()), *x, *y)
+            }
+            Surface::QuickAccessSection { x, y } => (ContextPopupKey::QuickAccessSection, *x, *y),
+            Surface::QuickAccessItem { path, x, y } => {
+                (ContextPopupKey::QuickAccessItem(path.clone()), *x, *y)
+            }
+            Surface::History { tab, visits, x, y } => {
+                (ContextPopupKey::History(*tab, visits.clone()), *x, *y)
+            }
+            Surface::Closed
+            | Surface::Application
+            | Surface::Page
+            | Surface::Sort
+            | Surface::Status(_)
+            | Surface::Columns { .. } => return None,
+        };
+        Some(Self {
+            key,
+            x_bits: x.to_bits(),
+            y_bits: y.to_bits(),
+        })
+    }
+
+    fn position(&self) -> Point<CssPx, Css> {
+        Point::new(
+            CssPx(f32::from_bits(self.x_bits)),
+            CssPx(f32::from_bits(self.y_bits)),
+        )
+    }
+}
+
+fn render_context_popup_entries(ctx: &Context) -> Vec<AnyView> {
+    let surface = ctx.0.menus.surface.get_untracked();
+    let entries = {
         let _z = enter_non_reactive_zone();
         context_popup_entries(ctx, surface)
-    }) else {
-        return AnyView::new(view! { box(class = "gds-files-hidden") });
+            .map(|(_, _, entries)| entries)
+            .unwrap_or_default()
     };
+    render_entries(entries)
+}
 
+fn context_popup(ctx: &Context) -> AnyView {
+    let descriptor = Signal::derive_local({
+        let ctx = ctx.clone();
+        move || {
+            let surface = ctx.0.menus.surface.get();
+            let _z = enter_non_reactive_zone();
+            ContextPopupDescriptor::from_surface(&ctx, &surface)
+        }
+    });
+    let generation = RwSignal::new_local(0_u64);
+    let gen_fx = RenderEffect::new(move |prev: Option<Option<ContextPopupDescriptor>>| {
+        let current = descriptor.get();
+        if let (Some(Some(prior)), Some(cur)) = (&prev, &current)
+            && prior != cur
+        {
+            generation.update(|g| *g = g.saturating_add(1));
+        }
+        current
+    });
+    on_cleanup_local(move || drop(gen_fx));
+
+    let open = Signal::derive_local(move || descriptor.get().is_some());
+    let position = Signal::derive_local(move || {
+        descriptor.get().map_or_else(
+            || Point::new(CssPx(0.0), CssPx(0.0)),
+            |desc| desc.position(),
+        )
+    });
     let close = ctx.clone();
-    AnyView::new(Scoped::new(move || {
-        let anchor = NodeRef::new();
-        let close = close.clone();
-        let overlay = OverlayState::new(
-            Binding::controlled(Signal::stored_local(true), move |next: bool| {
+    let entries_ctx = ctx.clone();
+    AnyView::new(view! {
+        PointMenu(
+            position = position,
+            open = Binding::controlled(open, move |next: bool| {
                 if !next {
                     close.0.menus.close();
                 }
             }),
-            true,
-            None,
-        )
-        .anchored_to(anchor)
-        .provide();
-        MenuContext::new(overlay).provide();
-
-        view! {
-            box(class = "gds-files-context-portal-anchor") {
-                box(
-                    node_ref = anchor,
-                    class = "gds-files-context-point",
-                    style:left = format!("{x:.1}px"),
-                    style:top = format!("{y:.1}px"),
-                    a11y:hidden = true
-                )
-                MenuContent(
-                    state = overlay,
-                    placement = Placement::new(Side::Bottom, Align::Start),
-                    offset = 0.0,
-                    class = "gds-menu-content gds-files-menu-content"
-                ) {
-                    {render_entries(entries.clone())}
-                }
-            }
+            generation = generation,
+            class = "gds-files-menu-content",
+        ) {
+            {render_context_popup_entries(&entries_ctx)}
         }
-    }))
+    })
 }
 
 pub(super) fn menu_key(ctx: &Context, event: &KeyEvent) -> bool {
@@ -614,13 +687,13 @@ pub(super) fn tab_menu(ctx: &Context, target_view: AnyView, id: u64) -> AnyView 
 
 pub(super) fn menu_overlay(ctx: &Context) -> AnyView {
     install_menu_validity_effect(ctx);
-    let popup_ctx = ctx.clone();
+    let popup_view = context_popup(ctx);
     let columns_dialog_view = columns_modal_dialog(ctx);
     let item_editor_view = Inspection(ctx).item_editor_dialog();
 
     AnyView::new(view! {
         box(class = "gds-files-menu-overlay") {
-            {move || context_popup(&popup_ctx)}
+            {popup_view}
             {columns_dialog_view}
             {item_editor_view}
         }

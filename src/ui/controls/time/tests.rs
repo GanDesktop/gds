@@ -492,3 +492,159 @@ fn headless_timestamp_view_reacts_to_none_some_transitions_and_tooltip() {
         })
         .expect("headless timestamp transition test ran");
 }
+
+#[test]
+fn multi_window_relative_clock_keeps_ticking_after_first_window_closes() {
+    use std::cell::RefCell;
+    use std::rc::Rc;
+    use std::sync::Arc;
+    use std::sync::atomic::Ordering;
+    use std::time::Instant;
+
+    use zgui::platform::{AppHandler, PlatformError, Surface};
+    use zgui::prelude::*;
+    use zgui::reactive::RwSignal;
+    use zgui::runtime::{AppError, ExitPolicy, WindowHandle, WindowOptions, try_use_windows};
+    use zgui::view;
+    use zgui_platform_headless::Harness;
+
+    use super::{TEST_TICK_INTERVAL_MS, TimestampViewProps, tick_signal};
+    use crate::app::Gds;
+    use crate::i18n::Language;
+    use crate::service::task_manager::Supervisor;
+
+    struct TickOverrideGuard;
+    impl Drop for TickOverrideGuard {
+        fn drop(&mut self) {
+            TEST_TICK_INTERVAL_MS.store(0, Ordering::Relaxed);
+        }
+    }
+
+    #[derive(Debug, Default)]
+    struct HeadlessSink {
+        atlas: zgui::atlas::MemorySink,
+        target: Option<zgui::render::RenderTarget>,
+    }
+
+    impl zgui::render::Renderer for HeadlessSink {
+        fn capabilities(&self) -> zgui::render::RenderCapabilities {
+            zgui::render::RenderCapabilities::MINIMAL
+        }
+        fn configure(&mut self, target: zgui::render::RenderTarget) {
+            self.target = Some(target);
+        }
+        fn target(&self) -> Option<zgui::render::RenderTarget> {
+            self.target
+        }
+        fn register_external(
+            &mut self,
+            _texture: zgui::render::ExternalTexture,
+        ) -> zgui::render::TextureHandle {
+            zgui::render::TextureHandle(0)
+        }
+        fn release_external(&mut self, _handle: zgui::render::TextureHandle) {}
+        fn memory(&self) -> zgui::render::MemoryReport {
+            zgui::render::MemoryReport::default()
+        }
+        fn draw(
+            &mut self,
+            _scene: &zgui::scene::Scene,
+            _damage: &zgui::bits::DamageSet,
+        ) -> zgui::render::FrameOutcome {
+            zgui::render::FrameOutcome::Presented(zgui::render::FrameStats::default())
+        }
+        fn texture_sink(&mut self) -> &mut dyn zgui::atlas::TextureSink {
+            &mut self.atlas
+        }
+    }
+
+    TEST_TICK_INTERVAL_MS.store(15, Ordering::Relaxed);
+    let _guard = TickOverrideGuard;
+
+    let supervisor = Supervisor::new(false).expect("test Tokio supervisor");
+    let scope = supervisor.scope();
+    let win1_slot: Rc<RefCell<Option<WindowHandle>>> = Rc::new(RefCell::new(None));
+    let ticks_slot: Rc<RefCell<Option<RwSignal<u64, LocalStorage>>>> = Rc::new(RefCell::new(None));
+    let win1_for_ctx = Rc::clone(&win1_slot);
+    let ticks_for_win2 = Rc::clone(&ticks_slot);
+
+    let driver = move |handler: Box<dyn AppHandler>| -> Result<(), PlatformError> {
+        let mut harness = Harness::new(handler);
+        harness.settle(6);
+
+        let ticks = ticks_slot.borrow().expect("shared clock ticks signal");
+        let wait_for_tick = |harness: &mut Harness<Box<dyn AppHandler>>, after: u64| {
+            let deadline = Instant::now() + Duration::from_secs(3);
+            while ticks.get_untracked() <= after {
+                assert!(
+                    Instant::now() < deadline,
+                    "clock ticks stalled at {} (expected > {after})",
+                    ticks.get_untracked()
+                );
+                harness.pump();
+                std::thread::sleep(Duration::from_millis(5));
+            }
+            ticks.get_untracked()
+        };
+
+        let first_tick = wait_for_tick(&mut harness, 0);
+        assert!(first_tick >= 1);
+
+        // Close Window 1 while Window 2 remains open.
+        let win1 = win1_slot.borrow_mut().take().expect("first window handle");
+        win1.close();
+        harness.settle(8);
+        assert_eq!(
+            harness.platform().offscreens().len(),
+            1,
+            "only Window 2 should remain open after closing Window 1"
+        );
+
+        let baseline = ticks.get_untracked();
+        let after_close_tick = wait_for_tick(&mut harness, baseline);
+        assert!(
+            after_close_tick > baseline,
+            "relative clock ticks must continue advancing in Window 2 after Window 1 closes"
+        );
+
+        harness.shut_down();
+        Ok(())
+    };
+
+    zgui::app()
+        .without_primary_window()
+        .with_exit_policy(ExitPolicy::Explicit)
+        .with_renderer(Box::new(|_surface: &Arc<dyn Surface>, target| {
+            let mut renderer = HeadlessSink::default();
+            zgui::render::Renderer::configure(&mut renderer, target);
+            Ok::<_, AppError>(Box::new(renderer) as Box<dyn zgui::render::Renderer>)
+        }))
+        .with_context(move || {
+            let gds = Gds::install(scope.clone());
+            gds.i18n().install(Language::English).expect("en-US");
+            let windows = try_use_windows().expect("windows handle");
+            let ts = Some(at(2026, 3, 10, 12, 0));
+            let win1 = windows.open(
+                WindowOptions::default()
+                    .with_title("clock-win-1")
+                    .with_size(240.0, 120.0),
+                move || view! { TimestampView(value = ts) },
+            );
+            *win1_for_ctx.borrow_mut() = Some(win1);
+
+            let ticks_for_win2 = Rc::clone(&ticks_for_win2);
+            let _win2 = windows.open(
+                WindowOptions::default()
+                    .with_title("clock-win-2")
+                    .with_size(240.0, 120.0),
+                move || {
+                    *ticks_for_win2.borrow_mut() = Some(tick_signal());
+                    view! { TimestampView(value = ts) }
+                },
+            );
+        })
+        .run_on(driver, || ())
+        .expect("multi-window relative clock test ran");
+
+    supervisor.shutdown();
+}

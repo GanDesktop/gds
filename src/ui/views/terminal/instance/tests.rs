@@ -1,13 +1,24 @@
+use std::cell::{Cell, RefCell};
 use std::path::{Path, PathBuf};
+use std::rc::Rc;
 use std::time::{Duration, Instant};
 
-use zgui::reactive::Owner;
+use zgui::prelude::NodeRef;
+use zgui::reactive::{Owner, UnsyncCallback};
 
-use super::{Preferences, Terminal};
+use super::{Event, Preferences, Terminal, sync_from_service};
 use crate::app::Gds;
 use crate::appearance::theme;
 use crate::service::task_manager::Supervisor;
 use crate::service::terminal::SpawnOptions;
+
+fn posix_shell() -> PathBuf {
+    std::env::split_paths(&std::env::var_os("PATH").unwrap_or_default())
+        .map(|path| path.join("sh"))
+        .chain([PathBuf::from("/bin/sh")])
+        .find(|path| path.is_absolute() && path.is_file())
+        .expect("POSIX shell")
+}
 
 #[test]
 fn installed_themes_reach_starting_and_hidden_terminals_without_paint() {
@@ -110,4 +121,175 @@ fn assert_reply(directory: &Path, name: &str, expected: &str) {
     let reply = std::fs::read_to_string(directory.join(format!("{name}.reply")))
         .expect("PTY color response");
     assert_eq!(reply, expected);
+}
+
+#[test]
+fn shutdown_skips_disposed_child_owner_callbacks_without_panicking() {
+    zgui::reactive::install().expect("install zgui reactive runtime");
+    let supervisor = Supervisor::new(false).expect("test Tokio supervisor");
+    let directory = tempfile::tempdir().expect("tempdir");
+    let runtime = supervisor
+        .scope()
+        .runtime_handle()
+        .expect("supervisor runtime handle")
+        .clone();
+    let root_owner = Owner::new();
+
+    root_owner.with(|| {
+        let terminal = Terminal::spawn(
+            SpawnOptions {
+                cwd: directory.path().to_owned(),
+                ..SpawnOptions::default()
+            },
+            Preferences {
+                shell: Some(posix_shell()),
+                shell_args: vec!["-c".into(), "read go; exit 7".into()],
+                ..Default::default()
+            },
+            &supervisor.scope(),
+        )
+        .expect("spawn terminal");
+
+        let session = runtime
+            .block_on(terminal.ready())
+            .expect("terminal session ready");
+        sync_from_service(&terminal.0);
+
+        let disposed_calls = Rc::new(Cell::new(0_usize));
+        let child_owner = root_owner.child();
+        child_owner.with(|| {
+            let counter = Rc::clone(&disposed_calls);
+            terminal.on_event(UnsyncCallback::new(move |_| {
+                counter.set(counter.get() + 1);
+            }));
+        });
+
+        let live_events = Rc::new(RefCell::new(Vec::new()));
+        let events_sink = Rc::clone(&live_events);
+        terminal.on_event(UnsyncCallback::new(move |event| {
+            events_sink.borrow_mut().push(event);
+        }));
+
+        // Dispose the child scope before the status transition is observed by Terminal.
+        child_owner.cleanup();
+
+        // Trigger an Exited status transition without flushing the UI reactive executor,
+        // so `Terminal::shutdown` observes `Running -> Exited` synchronously.
+        session.write(b"go\n").expect("trigger shell exit");
+        runtime.block_on(session.wait_stopped());
+
+        runtime.block_on(terminal.shutdown());
+
+        assert_eq!(
+            disposed_calls.get(),
+            0,
+            "disposed child Owner callback must be skipped cleanly"
+        );
+        let observed_events = live_events.borrow();
+        assert!(
+            matches!(
+                observed_events.as_slice(),
+                [Event::Closed(Some(7) | None), Event::Changed]
+            ),
+            "live Owner callback must still observe final shutdown transition: {observed_events:?}"
+        );
+    });
+    root_owner.cleanup();
+}
+
+#[test]
+fn shutdown_after_root_owner_cleanup_completes_without_panicking() {
+    zgui::reactive::install().expect("install zgui reactive runtime");
+    let supervisor = Supervisor::new(false).expect("test Tokio supervisor");
+    let directory = tempfile::tempdir().expect("tempdir");
+    let runtime = supervisor
+        .scope()
+        .runtime_handle()
+        .expect("supervisor runtime handle")
+        .clone();
+    let root_owner = Owner::new();
+
+    let terminal = root_owner.with(|| {
+        let terminal = Terminal::spawn(
+            SpawnOptions {
+                cwd: directory.path().to_owned(),
+                ..SpawnOptions::default()
+            },
+            Preferences {
+                shell: Some(posix_shell()),
+                shell_args: vec!["-c".into(), "read go; exit 0".into()],
+                ..Default::default()
+            },
+            &supervisor.scope(),
+        )
+        .expect("spawn terminal");
+
+        terminal.on_event(UnsyncCallback::new(|_| {}));
+        terminal
+    });
+
+    let session = runtime
+        .block_on(terminal.ready())
+        .expect("terminal session ready");
+    sync_from_service(&terminal.0);
+
+    session.write(b"go\n").expect("trigger shell exit");
+    runtime.block_on(session.wait_stopped());
+
+    // Cleaning up the root owner disposes both `TerminalInner.owner` and the registered
+    // `UnsyncCallback` before `Terminal::shutdown` runs (mirroring window teardown order).
+    root_owner.cleanup();
+    runtime.block_on(terminal.shutdown());
+}
+
+#[test]
+fn remounting_with_same_node_ref_preserves_incoming_focus_registration() {
+    zgui::reactive::install().expect("install zgui reactive runtime");
+    let supervisor = Supervisor::new(false).expect("test Tokio supervisor");
+    let directory = tempfile::tempdir().expect("tempdir");
+    let runtime = supervisor
+        .scope()
+        .runtime_handle()
+        .expect("supervisor runtime handle")
+        .clone();
+    let root_owner = Owner::new();
+
+    root_owner.with(|| {
+        let terminal = Terminal::spawn(
+            SpawnOptions {
+                cwd: directory.path().to_owned(),
+                ..SpawnOptions::default()
+            },
+            Preferences {
+                shell: Some(posix_shell()),
+                shell_args: vec!["-c".into(), "read go".into()],
+                ..Default::default()
+            },
+            &supervisor.scope(),
+        )
+        .expect("spawn terminal");
+
+        let shared_ref = NodeRef::new();
+        let outgoing_guard = terminal.register_focus_target(shared_ref);
+        assert!(terminal.focus_target_node() == Some(shared_ref));
+
+        // Incoming TerminalView mounts with the exact same `NodeRef` before outgoing cleanup runs.
+        let incoming_guard = terminal.register_focus_target(shared_ref);
+        assert!(terminal.focus_target_node() == Some(shared_ref));
+
+        // Outgoing view cleans up: must NOT clear the incoming registration even though the
+        // `NodeRef` is identical.
+        drop(outgoing_guard);
+        assert!(
+            terminal.focus_target_node() == Some(shared_ref),
+            "outgoing cleanup must not clear an incoming registration sharing the same NodeRef"
+        );
+
+        // Once the incoming view unmounts, its matching token clears the focus target cleanly.
+        drop(incoming_guard);
+        assert!(terminal.focus_target_node().is_none());
+
+        runtime.block_on(terminal.shutdown());
+    });
+    root_owner.cleanup();
 }

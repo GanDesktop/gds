@@ -6,7 +6,6 @@ mod tests;
 pub use crate::ui::metadata::{APPLICATIONS, Application, Credit};
 
 use std::cell::Cell;
-use std::process::{Command, Stdio};
 use std::rc::Rc;
 use std::time::Duration;
 
@@ -578,50 +577,25 @@ fn is_activate_key(ev: &EventCx<'_, events::KeyDown>) -> bool {
         && (ev.key == Key::Named(NamedKey::Enter) || ev.key == Key::Character(" ".into()))
 }
 
-fn spawn_url_command(url: &str) {
-    #[cfg(any(target_os = "linux", target_os = "freebsd"))]
-    let result = Command::new("xdg-open")
-        .arg(url)
-        .stdin(Stdio::null())
-        .stdout(Stdio::null())
-        .stderr(Stdio::null())
-        .spawn();
-    #[cfg(target_os = "macos")]
-    let result = Command::new("open")
-        .arg(url)
-        .stdin(Stdio::null())
-        .stdout(Stdio::null())
-        .stderr(Stdio::null())
-        .spawn();
-    #[cfg(target_os = "windows")]
-    let result = Command::new("cmd")
-        .args(["/C", "start", "", url])
-        .stdin(Stdio::null())
-        .stdout(Stdio::null())
-        .stderr(Stdio::null())
-        .spawn();
-
-    if let Err(err) = result {
-        tracing::warn!(%err, url, "failed to launch external URL from About view");
-    }
-}
-
 fn open_external_url(url: &str) {
     let trimmed = url.trim();
     if !is_http_url(trimmed) {
         return;
     }
-    let url_owned = trimmed.to_owned();
-    if let Some(gds) = Gds::try_current()
-        && gds.tasks().scope().has_runtime()
-    {
-        gds.tasks().spawn_ui(
-            "about.open_url",
-            async move { spawn_url_command(&url_owned) },
-            |_| {},
-        );
+    if let Some(gds) = Gds::try_current() {
+        gds.ui().open_url(trimmed);
     } else {
-        spawn_url_command(&url_owned);
+        tracing::warn!(
+            url = trimmed,
+            "cannot launch external URL from About view without installed GDS services"
+        );
+        crate::ui::notifications::report(
+            crate::ui::notifications::Report::new(
+                crate::ui::notifications::Level::Error,
+                format!("Cannot open {trimmed}"),
+            )
+            .detail("application services are unavailable"),
+        );
     }
 }
 

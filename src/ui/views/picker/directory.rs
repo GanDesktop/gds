@@ -7,7 +7,7 @@ mod table;
 mod tests;
 mod view;
 
-use std::cell::RefCell;
+use std::cell::{Cell, RefCell};
 use std::collections::HashSet;
 use std::future::Future;
 use std::pin::Pin;
@@ -42,9 +42,146 @@ pub const TABLE_LOAD_MORE_THRESHOLD: usize = 5;
 /// Asynchronous directory page loader; dropping the future cancels in-flight work.
 pub type Loader = Rc<dyn Fn(Request) -> Pin<Box<dyn Future<Output = Result<Page, String>>>>>;
 
+/// Pagination lifecycle attached to an already-loaded directory page.
+#[derive(Clone, PartialEq, Eq)]
+enum PaginationPhase {
+    /// No pagination request is running; more rows may be fetched if `page.next_cursor.is_some()`.
+    Idle,
+    /// Appending the next page for the loaded directory.
+    LoadingMore { request: Request },
+    /// Appending the next page failed while preserving the already-loaded rows.
+    Failed { request: Request, error: String },
+}
+
+/// Exclusive lifecycle phase of the directory picker's active location load.
+#[derive(Clone, Default, PartialEq, Eq)]
+enum LoadPhase {
+    /// No directory has been loaded or requested yet, or an initial load was cancelled.
+    #[default]
+    Idle,
+    /// Navigating to or refreshing a directory; retains `previous` so cancellation restores it.
+    Loading {
+        request: Request,
+        previous: Option<Page>,
+    },
+    /// A directory page is loaded, together with its pagination status.
+    Loaded {
+        page: Page,
+        pagination: PaginationPhase,
+    },
+    /// A navigation or refresh failed; retains retry metadata and any previous loaded page.
+    Failed {
+        request: Request,
+        kind: Navigation,
+        error: String,
+        previous: Option<Page>,
+    },
+}
+
+impl LoadPhase {
+    fn active_page(&self) -> Option<&Page> {
+        match self {
+            Self::Idle => None,
+            Self::Loading { previous, .. } => previous.as_ref(),
+            Self::Loaded { page, .. } => Some(page),
+            Self::Failed { previous, .. } => previous.as_ref(),
+        }
+    }
+
+    fn into_active_page(self) -> Option<Page> {
+        match self {
+            Self::Idle => None,
+            Self::Loading { previous, .. } => previous,
+            Self::Loaded { page, .. } => Some(page),
+            Self::Failed { previous, .. } => previous,
+        }
+    }
+
+    fn is_loading(&self) -> bool {
+        match self {
+            Self::Loading { .. } => true,
+            Self::Idle | Self::Loaded { .. } | Self::Failed { .. } => false,
+        }
+    }
+
+    fn is_loading_more(&self) -> bool {
+        match self {
+            Self::Loaded {
+                pagination: PaginationPhase::LoadingMore { .. },
+                ..
+            } => true,
+            Self::Idle
+            | Self::Loading { .. }
+            | Self::Loaded {
+                pagination: PaginationPhase::Idle | PaginationPhase::Failed { .. },
+                ..
+            }
+            | Self::Failed { .. } => false,
+        }
+    }
+
+    fn pending_request(&self) -> Option<Request> {
+        match self {
+            Self::Loading { request, .. } => Some(request.clone()),
+            Self::Idle | Self::Loaded { .. } | Self::Failed { .. } => None,
+        }
+    }
+
+    fn error(&self) -> Option<String> {
+        match self {
+            Self::Failed { error, .. } => Some(error.clone()),
+            Self::Loaded {
+                pagination: PaginationPhase::Failed { error, .. },
+                ..
+            } => Some(error.clone()),
+            Self::Idle
+            | Self::Loading { .. }
+            | Self::Loaded {
+                pagination: PaginationPhase::Idle | PaginationPhase::LoadingMore { .. },
+                ..
+            } => None,
+        }
+    }
+
+    fn can_accept(&self) -> bool {
+        match self {
+            Self::Loaded {
+                pagination: PaginationPhase::Idle | PaginationPhase::Failed { .. },
+                ..
+            } => true,
+            Self::Idle
+            | Self::Loading { .. }
+            | Self::Loaded {
+                pagination: PaginationPhase::LoadingMore { .. },
+                ..
+            }
+            | Self::Failed { .. } => false,
+        }
+    }
+
+    fn next_page_request(&self) -> Option<(String, String)> {
+        match self {
+            Self::Loaded {
+                page,
+                pagination: PaginationPhase::Idle,
+            } => page
+                .next_cursor
+                .clone()
+                .map(|cursor| (page.location.path.clone(), cursor)),
+            Self::Idle
+            | Self::Loading { .. }
+            | Self::Loaded {
+                pagination: PaginationPhase::LoadingMore { .. } | PaginationPhase::Failed { .. },
+                ..
+            }
+            | Self::Failed { .. } => None,
+        }
+    }
+}
+
 #[derive(Clone, Copy)]
 struct PickerSignals {
-    page: RwSignal<Option<Page>, LocalStorage>,
+    phase: RwSignal<LoadPhase, LocalStorage>,
     rows: RwSignal<DirectoryRows, LocalStorage>,
     selected_index: RwSignal<Option<usize>, LocalStorage>,
     selected_path: RwSignal<Option<String>, LocalStorage>,
@@ -52,10 +189,6 @@ struct PickerSignals {
     address: RwSignal<String, LocalStorage>,
     filter: RwSignal<String, LocalStorage>,
     show_hidden: RwSignal<bool, LocalStorage>,
-    pending: RwSignal<bool, LocalStorage>,
-    pending_request: RwSignal<Option<Request>, LocalStorage>,
-    loading_more: RwSignal<bool, LocalStorage>,
-    failed: RwSignal<Option<String>, LocalStorage>,
     can_back: RwSignal<bool, LocalStorage>,
     can_forward: RwSignal<bool, LocalStorage>,
     can_parent: RwSignal<bool, LocalStorage>,
@@ -64,7 +197,7 @@ struct PickerSignals {
 impl PickerSignals {
     fn new() -> Self {
         Self {
-            page: RwSignal::new_local(None),
+            phase: RwSignal::new_local(LoadPhase::Idle),
             rows: RwSignal::new_local(DirectoryRows::default()),
             selected_index: RwSignal::new_local(None),
             selected_path: RwSignal::new_local(None),
@@ -72,10 +205,6 @@ impl PickerSignals {
             address: RwSignal::new_local(String::new()),
             filter: RwSignal::new_local(String::new()),
             show_hidden: RwSignal::new_local(false),
-            pending: RwSignal::new_local(false),
-            pending_request: RwSignal::new_local(None),
-            loading_more: RwSignal::new_local(false),
-            failed: RwSignal::new_local(None),
             can_back: RwSignal::new_local(false),
             can_forward: RwSignal::new_local(false),
             can_parent: RwSignal::new_local(false),
@@ -83,11 +212,15 @@ impl PickerSignals {
     }
 }
 
+struct InFlight {
+    generation: u64,
+    task: Task,
+}
+
 struct PickerRuntime {
     history: History,
-    generation: u64,
-    in_flight: Option<Task>,
-    failed_request: Option<(Request, Navigation)>,
+    active_generation: u64,
+    in_flight: Option<InFlight>,
 }
 
 /// Reactive state controller backing [`DirectoryPickerView`].
@@ -104,9 +237,8 @@ impl DirectoryPicker {
     pub fn new(loader: Loader) -> Self {
         let runtime = PickerRuntime {
             history: History::default(),
-            generation: 0,
+            active_generation: 0,
             in_flight: None,
-            failed_request: None,
         };
         Self {
             loader,
@@ -125,13 +257,9 @@ impl DirectoryPicker {
 
     /// Starts the initial directory load when no page, error, or active request is present.
     pub fn start(&self) {
-        if self.signals.page.with_untracked(Option::is_some)
-            || self.signals.pending.get_untracked()
-            || self.signals.failed.with_untracked(Option::is_some)
-        {
-            return;
+        if matches!(self.signals.phase.get_untracked(), LoadPhase::Idle) {
+            self.load(Navigation::Visit, None, None);
         }
-        self.load(Navigation::Visit, None, None);
     }
 
     /// Navigates to `path`, clearing any active filter or inline location editor.
@@ -169,8 +297,8 @@ impl DirectoryPicker {
     pub fn parent(&self) {
         let parent = self
             .signals
-            .page
-            .with_untracked(|page| page.as_ref().and_then(|p| p.parent.clone()));
+            .phase
+            .with_untracked(|phase| phase.active_page().and_then(|p| p.parent.clone()));
         if let Some(path) = parent {
             self.navigate(path);
         }
@@ -178,52 +306,97 @@ impl DirectoryPicker {
 
     /// Retries a failed request or reloads the current location.
     pub fn refresh(&self) {
-        let retry = self.runtime.borrow_mut().failed_request.take();
-        if let Some((request, kind)) = retry {
-            self.load(kind, request.path, request.cursor);
-        } else {
-            let current = self.current_path();
-            self.load(Navigation::Refresh, current, None);
-        }
+        let target = self.signals.phase.with_untracked(|phase| match phase {
+            LoadPhase::Failed { request, kind, .. } => {
+                (*kind, request.path.clone(), request.cursor.clone())
+            }
+            LoadPhase::Loaded {
+                pagination: PaginationPhase::Failed { request, .. },
+                ..
+            } => (
+                Navigation::More,
+                request.path.clone(),
+                request.cursor.clone(),
+            ),
+            LoadPhase::Loaded {
+                page,
+                pagination: PaginationPhase::Idle | PaginationPhase::LoadingMore { .. },
+            } => (Navigation::Refresh, Some(page.location.path.clone()), None),
+            LoadPhase::Loading { previous, .. } => (
+                Navigation::Refresh,
+                previous.as_ref().map(|p| p.location.path.clone()),
+                None,
+            ),
+            LoadPhase::Idle => (Navigation::Refresh, None, None),
+        });
+        self.load(target.0, target.1, target.2);
     }
 
     /// Fetches the next page of directory entries if a continuation cursor is present and no
     /// request or error is currently active.
     pub fn load_more(&self) {
-        if self.signals.pending.get_untracked()
-            || self.signals.loading_more.get_untracked()
-            || self.signals.failed.with_untracked(Option::is_some)
-        {
-            return;
-        }
-        let next = self.signals.page.with_untracked(|page| {
-            page.as_ref()
-                .and_then(|p| p.next_cursor.clone().map(|c| (p.location.path.clone(), c)))
-        });
+        let next = self
+            .signals
+            .phase
+            .with_untracked(LoadPhase::next_page_request);
         if let Some((path, cursor)) = next {
             self.load(Navigation::More, Some(path), Some(cursor));
         }
     }
 
-    /// Cancels any active directory fetch, dropping the in-flight future cleanly.
+    /// Cancels any active directory fetch, dropping the in-flight future cleanly and restoring
+    /// the previously loaded page when available (or returning coherently to `Idle`).
     pub fn cancel_loading(&self) {
         let cancelled = {
             let mut rt = self.runtime.borrow_mut();
-            rt.generation = rt.generation.saturating_add(1);
-            rt.failed_request = None;
+            rt.active_generation = rt.active_generation.saturating_add(1);
             rt.in_flight.take()
         };
-        if let Some(task) = cancelled {
-            task.cancel();
+        if let Some(in_flight) = cancelled {
+            in_flight.task.cancel();
         }
-        self.signals.pending.set(false);
-        self.signals.pending_request.set(None);
-        self.signals.loading_more.set(false);
-        self.signals.failed.set(None);
+        self.signals.phase.update(|phase| {
+            let current = std::mem::take(phase);
+            *phase = match current {
+                LoadPhase::Idle => LoadPhase::Idle,
+                LoadPhase::Loading {
+                    previous: Some(page),
+                    ..
+                }
+                | LoadPhase::Failed {
+                    previous: Some(page),
+                    ..
+                } => LoadPhase::Loaded {
+                    page,
+                    pagination: PaginationPhase::Idle,
+                },
+                LoadPhase::Loading { previous: None, .. }
+                | LoadPhase::Failed { previous: None, .. } => LoadPhase::Idle,
+                LoadPhase::Loaded {
+                    page,
+                    pagination: PaginationPhase::LoadingMore { .. },
+                } => LoadPhase::Loaded {
+                    page,
+                    pagination: PaginationPhase::Idle,
+                },
+                LoadPhase::Loaded {
+                    page,
+                    pagination:
+                        pagination @ (PaginationPhase::Idle | PaginationPhase::Failed { .. }),
+                } => LoadPhase::Loaded { page, pagination },
+            };
+        });
+        let (has_parent, current_path) = self.signals.phase.with_untracked(|phase| {
+            let active = phase.active_page();
+            (
+                active.is_some_and(|p| p.parent.is_some()),
+                active.map(|p| p.location.path.clone()),
+            )
+        });
+        self.signals.can_parent.set(has_parent);
         self.signals.editing_location.set(false);
-        if let Some(current) = self.current_path() {
-            self.signals.address.set(current);
-        }
+        self.signals.address.set(current_path.unwrap_or_default());
+        self.recompute_rows();
     }
 
     /// Toggles visibility of hidden (`dot`) directories and prefetches more pages if needed.
@@ -335,8 +508,8 @@ impl DirectoryPicker {
     #[must_use]
     pub fn current_path(&self) -> Option<String> {
         self.signals
-            .page
-            .with_untracked(|page| page.as_ref().map(|p| p.location.path.clone()))
+            .phase
+            .with_untracked(|phase| phase.active_page().map(|p| p.location.path.clone()))
     }
 
     /// Selected child directory path if a row is highlighted, otherwise the currently open
@@ -352,10 +525,8 @@ impl DirectoryPicker {
     /// `None`.
     #[must_use]
     pub fn selected_location(&self) -> Option<Location> {
-        if self.signals.pending.get_untracked()
-            || self.signals.loading_more.get_untracked()
-            || self.signals.failed.with_untracked(Option::is_some)
-            || self.signals.editing_location.get_untracked()
+        if self.signals.editing_location.get_untracked()
+            || !self.signals.phase.with_untracked(LoadPhase::can_accept)
         {
             return None;
         }
@@ -370,8 +541,8 @@ impl DirectoryPicker {
             return Some(loc);
         }
         self.signals
-            .page
-            .with_untracked(|page| page.as_ref().map(|p| p.location.clone()))
+            .phase
+            .with_untracked(|phase| phase.active_page().map(|p| p.location.clone()))
     }
 
     /// Reactive signal indicating whether the current choice can be accepted (`selected_path().is_some()`).
@@ -379,11 +550,7 @@ impl DirectoryPicker {
     pub fn can_accept(&self) -> Signal<bool, LocalStorage> {
         let sigs = self.signals;
         Signal::derive_local(move || {
-            !sigs.pending.get()
-                && !sigs.loading_more.get()
-                && sigs.failed.with(Option::is_none)
-                && !sigs.editing_location.get()
-                && sigs.page.with(Option::is_some)
+            !sigs.editing_location.get() && sigs.phase.with(LoadPhase::can_accept)
         })
     }
 
@@ -402,22 +569,28 @@ impl DirectoryPicker {
             {
                 return selected;
             }
-            sigs.page
-                .with(|page| page.as_ref().map(|p| p.location.path.clone()))
+            sigs.phase
+                .with(|phase| phase.active_page().map(|p| p.location.path.clone()))
                 .unwrap_or_default()
         })
+    }
+
+    fn phase(&self) -> Signal<LoadPhase, LocalStorage> {
+        self.signals.phase.into()
     }
 
     /// Signal carrying the active in-flight navigation [`Request`], if any.
     #[must_use]
     pub fn pending_request(&self) -> Signal<Option<Request>, LocalStorage> {
-        self.signals.pending_request.into()
+        let phase = self.signals.phase;
+        Signal::derive_local(move || phase.with(LoadPhase::pending_request))
     }
 
     /// Signal carrying the active directory [`Page`].
     #[must_use]
     pub fn page(&self) -> Signal<Option<Page>, LocalStorage> {
-        self.signals.page.into()
+        let phase = self.signals.phase;
+        Signal::derive_local(move || phase.with(|p| p.active_page().cloned()))
     }
 
     /// Signal carrying the filtered visible rows.
@@ -435,19 +608,22 @@ impl DirectoryPicker {
     /// Signal indicating whether an initial/navigation directory load is in progress.
     #[must_use]
     pub fn is_loading(&self) -> Signal<bool, LocalStorage> {
-        self.signals.pending.into()
+        let phase = self.signals.phase;
+        Signal::derive_local(move || phase.with(LoadPhase::is_loading))
     }
 
     /// Signal indicating whether pagination append (`load_more`) is currently running.
     #[must_use]
     pub fn is_loading_more(&self) -> Signal<bool, LocalStorage> {
-        self.signals.loading_more.into()
+        let phase = self.signals.phase;
+        Signal::derive_local(move || phase.with(LoadPhase::is_loading_more))
     }
 
     /// Signal carrying the latest load error message, if any.
     #[must_use]
     pub fn error(&self) -> Signal<Option<String>, LocalStorage> {
-        self.signals.failed.into()
+        let phase = self.signals.phase;
+        Signal::derive_local(move || phase.with(LoadPhase::error))
     }
 
     /// Signal indicating whether hidden (`dot`) folders are currently shown.
@@ -494,52 +670,74 @@ impl DirectoryPicker {
 
     fn load(&self, kind: Navigation, path: Option<String>, cursor: Option<String>) {
         let is_more = kind == Navigation::More;
+        let request = Request { path, cursor };
+
+        let previous_path = self.current_path();
+        let mut can_start = true;
+        self.signals.phase.update(|phase| {
+            let current = std::mem::take(phase);
+            *phase = if is_more {
+                match current {
+                    LoadPhase::Loaded { page, .. } => LoadPhase::Loaded {
+                        page,
+                        pagination: PaginationPhase::LoadingMore {
+                            request: request.clone(),
+                        },
+                    },
+                    other => {
+                        can_start = false;
+                        other
+                    }
+                }
+            } else {
+                let previous = current.into_active_page();
+                LoadPhase::Loading {
+                    request: request.clone(),
+                    previous,
+                }
+            };
+        });
+        if !can_start {
+            return;
+        }
+
         let loader = Rc::clone(&self.loader);
         let (previous_task, load_gen) = {
             let mut rt = self.runtime.borrow_mut();
-            rt.generation = rt.generation.saturating_add(1);
-            rt.failed_request = None;
-            let load_gen = rt.generation;
+            rt.active_generation = rt.active_generation.saturating_add(1);
+            let load_gen = rt.active_generation;
             let prev = rt.in_flight.take();
             (prev, load_gen)
         };
         if let Some(prev) = previous_task {
-            prev.cancel();
+            prev.task.cancel();
         }
-
-        let request = Request {
-            path,
-            cursor: cursor.clone(),
-        };
-
-        let previous_path = self.current_path();
-        if is_more {
-            self.signals.loading_more.set(true);
-            self.signals.pending_request.set(None);
-        } else {
-            self.signals.pending.set(true);
-            self.signals.pending_request.set(Some(request.clone()));
-            self.signals.loading_more.set(false);
-        }
-        self.signals.failed.set(None);
 
         let future = loader(request.clone());
-
+        let completed = Rc::new(Cell::new(false));
+        let completed_task = Rc::clone(&completed);
         let weak_rt: Weak<RefCell<PickerRuntime>> = Rc::downgrade(&self.runtime);
         let picker_clone = self.clone();
 
         let task = spawn_local(async move {
             let result = future.await;
+            completed_task.set(true);
             let Some(rt) = weak_rt.upgrade() else {
                 return;
             };
             let is_current = {
                 let mut guard = rt.borrow_mut();
-                if guard.generation != load_gen {
+                if guard.active_generation != load_gen {
                     false
                 } else {
-                    let cleared = guard.in_flight.take();
-                    drop(cleared);
+                    if guard
+                        .in_flight
+                        .as_ref()
+                        .is_some_and(|active| active.generation == load_gen)
+                    {
+                        let cleared = guard.in_flight.take();
+                        drop(cleared);
+                    }
                     true
                 }
             };
@@ -551,14 +749,20 @@ impl DirectoryPicker {
 
         let stale_task = {
             let mut rt = self.runtime.borrow_mut();
-            if rt.generation == load_gen {
-                rt.in_flight.replace(task)
+            if !completed.get() && rt.active_generation == load_gen {
+                rt.in_flight.replace(InFlight {
+                    generation: load_gen,
+                    task,
+                })
             } else {
-                Some(task)
+                Some(InFlight {
+                    generation: load_gen,
+                    task,
+                })
             }
         };
         if let Some(stale) = stale_task {
-            stale.cancel();
+            stale.task.cancel();
         }
     }
 
@@ -569,33 +773,29 @@ impl DirectoryPicker {
         request: Request,
         result: Result<Page, String>,
     ) {
-        self.signals.pending.set(false);
-        self.signals.pending_request.set(None);
-        self.signals.loading_more.set(false);
-
         let mut cursor_progressed = false;
         match result {
             Ok(loaded) => {
-                self.signals.failed.set(None);
                 if kind == Navigation::More {
                     let mut accepted = false;
-                    self.signals.page.update(|slot| {
-                        if let Some(existing) = slot
-                            && existing.location.path == loaded.location.path
+                    self.signals.phase.update(|phase| {
+                        if let LoadPhase::Loaded { page, pagination } = phase
+                            && page.location.path == loaded.location.path
                         {
                             accepted = true;
-                            let mut seen: HashSet<String> = existing
+                            let mut seen: HashSet<String> = page
                                 .entries
                                 .iter()
                                 .map(|entry| entry.location.path.clone())
                                 .collect();
                             for entry in loaded.entries {
                                 if seen.insert(entry.location.path.clone()) {
-                                    existing.entries.push(entry);
+                                    page.entries.push(entry);
                                 }
                             }
                             cursor_progressed = loaded.next_cursor != request.cursor;
-                            existing.next_cursor = loaded.next_cursor;
+                            page.next_cursor = loaded.next_cursor;
+                            *pagination = PaginationPhase::Idle;
                         }
                     });
                     if !accepted {
@@ -614,14 +814,38 @@ impl DirectoryPicker {
                     self.signals.can_parent.set(loaded.parent.is_some());
                     self.signals.address.set(loaded.location.path.clone());
                     self.signals.editing_location.set(false);
-                    self.signals.page.set(Some(loaded));
+                    self.signals.phase.set(LoadPhase::Loaded {
+                        page: loaded,
+                        pagination: PaginationPhase::Idle,
+                    });
                 }
                 self.recompute_rows();
                 self.maybe_prefetch_more(cursor_progressed);
             }
             Err(message) => {
-                self.runtime.borrow_mut().failed_request = Some((request, kind));
-                self.signals.failed.set(Some(message));
+                self.signals.phase.update(|phase| {
+                    let current = std::mem::take(phase);
+                    *phase = if kind == Navigation::More {
+                        match current {
+                            LoadPhase::Loaded { page, .. } => LoadPhase::Loaded {
+                                page,
+                                pagination: PaginationPhase::Failed {
+                                    request,
+                                    error: message,
+                                },
+                            },
+                            other => other,
+                        }
+                    } else {
+                        let previous = current.into_active_page();
+                        LoadPhase::Failed {
+                            request,
+                            kind,
+                            error: message,
+                            previous,
+                        }
+                    };
+                });
             }
         }
     }
@@ -629,10 +853,9 @@ impl DirectoryPicker {
     fn recompute_rows(&self) {
         let show_hidden = self.signals.show_hidden.get_untracked();
         let query = self.signals.filter.get_untracked();
-        let next_rows = self
-            .signals
-            .page
-            .with_untracked(|page| DirectoryRows::from_page(page.as_ref(), show_hidden, &query));
+        let next_rows = self.signals.phase.with_untracked(|phase| {
+            DirectoryRows::from_page(phase.active_page(), show_hidden, &query)
+        });
         let selected_idx = self
             .signals
             .selected_path
@@ -650,11 +873,11 @@ impl DirectoryPicker {
             return;
         }
         let visible_count = self.signals.rows.with_untracked(DirectoryRows::len);
-        let has_cursor = self
+        let has_more = self
             .signals
-            .page
-            .with_untracked(|page| page.as_ref().and_then(|p| p.next_cursor.as_ref()).is_some());
-        if visible_count < MIN_SCROLLABLE_ROWS && has_cursor {
+            .phase
+            .with_untracked(|phase| phase.next_page_request().is_some());
+        if visible_count < MIN_SCROLLABLE_ROWS && has_more {
             self.load_more();
         }
     }

@@ -38,15 +38,13 @@ pub fn ApplicationMenuButton(
         anchor_when(resolved_ref, key.clone(), shortcut_enabled);
     }
 
-    let advertised_a11y = effective_shortcut
-        .as_ref()
-        .filter(|_| shortcut_enabled.get_untracked());
     let own = super::button_attrs(
         Attrs::new().a11y_from(A11yBinding::unspecified().label(move || label.get())),
         None,
         Signal::stored_local(false),
         active,
-        advertised_a11y,
+        effective_shortcut.as_ref(),
+        shortcut_enabled,
     );
 
     let brand_svg = application.and_then(Application::artwork_svg);

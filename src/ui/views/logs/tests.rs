@@ -144,10 +144,30 @@ pub(super) fn run_headless_logs(
 
 #[test]
 fn disabled_logging_has_no_store_window_or_shortcut() {
-    run_headless_logs(false, None, |_, gds| {
+    run_headless_logs(false, None, |harness, gds| {
         assert!(!gds.ui().logs().is_enabled());
         assert!(gds.ui().logs().store().is_none());
+        assert!(!is_enabled());
+        assert!(store().is_none());
         assert!(gds.tasks().inspector().is_none());
+
+        // Calling `logs::init` without an enabled store must only record options and must never
+        // fabricate a store, flip `is_enabled()` to `true`, or open a viewer window.
+        init(Options {
+            app_id: Some("dev.gds.DisabledLogsTest".to_owned()),
+            app_name: "Disabled Host".to_owned(),
+            ignored_contexts: &[],
+        });
+        assert!(!gds.ui().logs().is_enabled());
+        assert!(!is_enabled());
+        assert!(store().is_none());
+        open();
+        pump_frames(harness);
+        assert_eq!(
+            harness.platform().offscreens().len(),
+            1,
+            "logs::open() must be inert when logging is disabled"
+        );
     });
 
     assert!(window::is_open_shortcut(
@@ -320,9 +340,7 @@ fn secondary_log_window_opens_focuses_singleton_and_closes_cleanly() {
     assert_eq!(toggle_selected_id(Some(42), 42), None);
     assert_eq!(toggle_selected_id(Some(42), 99), Some(99));
 
-    init(Options::default());
-    assert!(is_enabled());
-    let shared_store = store().expect("global logs store enabled");
+    let shared_store = Store::new();
     shared_store.record(Level::Info, "window-test", "boot log");
 
     let opened_count = Rc::new(std::cell::Cell::new(0usize));
@@ -344,6 +362,9 @@ fn secondary_log_window_opens_focuses_singleton_and_closes_cleanly() {
         ))
         .with_context(move || {
             let _ = Gds::install_with_logs(scope.clone(), Some(shared_store.clone()));
+            init(Options::default());
+            assert!(is_enabled());
+            assert!(store().is_some());
         })
         .into_handler(move || {
             open();
@@ -358,6 +379,11 @@ fn secondary_log_window_opens_focuses_singleton_and_closes_cleanly() {
             let mut harness = Harness::new(app);
             pump_frames(&mut harness);
             assert_eq!(opened_count.get(), 1);
+            assert_eq!(
+                harness.platform().offscreens().len(),
+                2,
+                "open() called twice must open one singleton diagnostic window"
+            );
             window::close_active();
             pump_frames(&mut harness);
             harness.shut_down();
