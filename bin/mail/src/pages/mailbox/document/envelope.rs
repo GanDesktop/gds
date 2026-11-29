@@ -24,7 +24,7 @@ pub(super) fn view(message: &Message) -> AnyView {
     let reply_to = (!message.reply_to.is_empty() && message.from != message.reply_to)
         .then(|| gds::t_untracked!("mail-header-reply-to", address = message.reply_to.as_str()));
     let date = message.sent_at;
-    let has_details = recipients.is_some() || reply_to.is_some() || date.is_some();
+    let has_details = recipients.is_some() || date.is_some();
     let expanded = RwSignal::new(false);
     AnyView::new(view! {
         column(class = "mail-envelope") {
@@ -43,12 +43,12 @@ pub(super) fn view(message: &Message) -> AnyView {
                     }
                 }.into_view())}
             }
+            {reply_to.map(|value| view! {text(class = "mail-address") {{value}}})}
             column(class = "mail-envelope-details", class:mail-hidden = move || !expanded.get()) {
                 {recipients.map(|value| view! {row(class = "mail-envelope-row") {
                     text(class = "mail-envelope-label") {{text("mail-to")}}
                     text(class = "mail-envelope-value") {{value}}
                 }})}
-                {reply_to.map(|value| view! {text(class = "mail-address") {{value}}})}
                 {date.map(|value| view! {row(class = "mail-envelope-row") {
                     text(class = "mail-envelope-label") {{text("mail-column-date")}}
                     box(class = "mail-date") {{Timestamp::new(Some(value)).format(Format::Absolute)}}
