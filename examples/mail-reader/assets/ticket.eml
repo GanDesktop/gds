@@ -1,0 +1,31 @@
+From: 河岸剧场 <tickets@riverside.example>
+Subject: 河岸剧场 · 入场电子票
+MIME-Version: 1.0
+Content-Type: multipart/related; boundary="ticket"; start="<pass@mail.demo>"
+
+--ticket
+Content-Type: image/png
+Content-ID: <gate@mail.demo>
+Content-Transfer-Encoding: base64
+
+iVBORw0KGgoAAAANSUhEUgAAAKUAAAClCAAAAAAYQGIGAAABj0lEQVR4nO3QQW7DMAxEUd3/0u2y
+sMCZjBACDZU/K9uiyEevnwlZ/w2IgrIvKPuCsi8o+4KyLyj7grIvKPuCsi+lcr3OX111bTvdnoLO
+KFGOVlYHga2qk3ulc1GiHKhczwSTUuVRZ5Qor1NWp1uXo7soUX6ZcquTryhRfpky2MGz5I2juShR
+zlL6eG+wje+MEuVUZRrfP5geD3rrMspHq7cuo3y0ktPlt1WkKgmubYPkNihRDlRWvc4PPN/3Q4ly
+ltKP85OqYl8XBCXKMcrNIcf5lapWsqmXo0Q5RikHB99SVtVA/wSUKKcoZS9f4heW3movlCinKitM
+NSlYKdgm2BUlyqnKAHP0rVrTe1GiHKNcz3ivP/CRcpQopyrTyG3ka/onUKKcqlyvU3X1ouBJ/w6U
+KEcp9RV1KoGpHCXKm5TrGX+6jfN1gQ0lyouVaXGg9HKUKO9UeoxsmgJRopyqDE6D6dXWKFFerPSR
+Djn9qBglyqnKjwvKvqDsC8q+oOwLyr6g7AvKvqDsC8q+zFD+AvhXCwaIJDITAAAAAElFTkSuQmCC
+--ticket
+Content-Type: text/html; charset=UTF-8
+Content-ID: <pass@mail.demo>
+Content-Transfer-Encoding: 8bit
+
+<html><body><h2>城市之声 · 室内乐之夜</h2>
+<p>周六 19:30 开场，18:45 开放入场。请在入口出示此码。</p>
+<img src="cid:gate@mail.demo" alt="入场二维码 0719" width="150" height="150">
+<p><strong>票号 0719</strong> · 二层 A 排 12 座</p>
+<p>二维码随本邮件保存，可离线出示。</p>
+<img src="https://assets.example.invalid/sponsor.png" alt="主办方横幅">
+</body></html>
+--ticket--

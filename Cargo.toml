@@ -85,11 +85,17 @@ name = "xdg-desktop-portal-gds"
 path = "bin/portal/src/main.rs"
 required-features = ["portal"]
 
+[[example]]
+name = "mail-reader"
+path = "examples/mail-reader/main.rs"
+required-features = ["mail-reader-demo"]
+
 [features]
 # Capability features. Dependencies are declared once in the group of the
 # capability that owns them; every feature enables the packages its own code
 # uses directly.
 default = []
+mail-reader-demo = ["ui", "desktop", "dep:html5ever", "dep:markup5ever_rcdom", "dep:mailparse", "dep:clap"]
 app = ["task-manager", "dep:zgui", "dep:zgui-ui-tokens", "dep:tracing"]
 task-manager = ["dep:tokio", "dep:tokio-util", "dep:thiserror", "dep:nix"]
 desktop-protocol = ["dep:serde"]
@@ -218,6 +224,7 @@ chrono = { version = "0.4", optional = true }
 jiff = { version = "0.2", optional = true }
 markdown = { version = "=1.0.0", optional = true }
 html5ever = { version = "=0.27.0", optional = true }
+mailparse = { version = "0.16", optional = true }
 markup5ever_rcdom = { version = "=0.3.0", optional = true }
 
 # Desktop integration and filesystem watching.

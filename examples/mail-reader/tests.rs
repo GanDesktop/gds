@@ -1,0 +1,55 @@
+use super::{
+    html::{self, Document, Node},
+    message::Message,
+};
+
+#[test]
+fn invoice_preserves_totals_and_selects_the_real_plain_alternative() {
+    let m = Message::parse(include_bytes!("assets/invoice.eml")).unwrap();
+    let html = m.html.unwrap().plain();
+    assert!(html.contains("订单合计\t¥178.00"));
+    assert!(!html.contains("订单摘要预览"));
+    assert!(m.text.contains("2 × ¥68.00"));
+}
+
+#[test]
+fn ticket_resolves_related_start_and_only_registers_its_embedded_png() {
+    let m = Message::parse(include_bytes!("assets/ticket.eml")).unwrap();
+    assert!(m.html.is_some());
+    assert_eq!(m.images.len(), 1);
+    assert!(m.images.contains_key("gate@mail.demo"));
+    assert!(!m.has_plain_part);
+}
+
+#[test]
+fn html_only_keeps_code_newlines_and_nested_quotes_in_text_mode() {
+    let m = Message::parse(include_bytes!("assets/review.eml")).unwrap();
+    assert!(m.text.contains("SELECT subject\nFROM messages"));
+    assert!(m.text.contains("\n  AND archived = 0"));
+    assert!(m.text.contains("\n> > 最初的样本"));
+    assert!(!m.has_plain_part);
+}
+
+#[test]
+fn display_tree_drops_active_content_and_keeps_labels_for_disallowed_links() {
+    let d = Document::parse(
+        r#"<div><script>discard()</script><iframe>discarded</iframe><p hidden>hidden</p><a href="file:///tmp/test">visible</a> <a href="https://example.org/">safe</a></div>"#,
+    );
+    assert_eq!(d.plain(), "visible safe <https://example.org/>");
+}
+
+#[test]
+fn grid_skips_cells_occupied_by_previous_rowspans() {
+    let d = Document::parse(
+        "<table><tr><th rowspan=2>A</th><td>B</td></tr><tr><td colspan=2>C</td></tr></table>",
+    );
+    fn cells(nodes: &[Node]) -> Option<&[html::Cell]> {
+        nodes.iter().find_map(|n| match n {
+            Node::Table { cells, .. } => Some(cells.as_slice()),
+            Node::Group(_, _, ns) => cells(ns),
+            _ => None,
+        })
+    }
+    let last = cells(&d.0).unwrap().last().unwrap();
+    assert_eq!((last.x, last.y, last.width), (1, 1, 2));
+}
