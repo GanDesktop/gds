@@ -111,7 +111,7 @@ def local_server(check):
                 else:
                     raise RuntimeError("GreenMail exited before opening its mail ports")
             env = dict(os.environ, GDS_MAIL_USER=MAILBOX, GDS_MAIL_PASSWORD=password, GDS_MAIL_FROM=MAILBOX,
-                       GDS_MAIL_PYTHON=sys.executable)
+                       GDS_MAIL_PYTHON=sys.executable, XDG_DATA_HOME=str(directory / "client-data"))
             for protocol in ["IMAP", "SMTP"]:
                 prefix = f"GDS_MAIL_{protocol}_"
                 env.update({prefix + "HOST": "127.0.0.1", prefix + "PORT": str(ports[protocol.lower()]),

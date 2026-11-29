@@ -6,7 +6,7 @@ From the worktree root, launch a private mailbox and the desktop reader with one
 examples/mail-reader/transport/local-demo.sh
 ```
 
-The launcher starts GreenMail on two dynamically selected loopback ports and submits five sample messages over SMTP. The latest is the rich HTML newsletter **河岸周报 · 入冬前的迁飞记录** from **河岸观测站**. Send a message to **reader@localhost** and refresh the inbox to see it return. Each launch creates a fresh account and random password. Closing the application stops the fixture and discards its mail.
+The launcher starts GreenMail on two dynamically selected loopback ports and submits five sample messages over SMTP. The latest is the rich HTML newsletter **河岸周报 · 入冬前的迁飞记录** from **河岸观测站**. Send a message to **reader@localhost** and refresh the inbox to see it return. Each launch creates a fresh account and random password. Closing the application stops the fixture and discards its temporary server and client data.
 
 The script uses Python 3 and Java 11 or newer. When either executable is missing, the script obtains Python and a Java runtime from the project's locked Nix packages. The first launch downloads GreenMail 2.1.15 from Maven Central, verifies its pinned SHA-256 and caches the JAR under `$XDG_CACHE_HOME/gds-mail-demo/` (default `~/.cache/gds-mail-demo/`). An existing copy can be supplied with `GDS_MAIL_GREENMAIL_JAR`. [GreenMail standalone](https://greenmail-mail-test.github.io/greenmail/#deploy_standalone) · [Maven artifact](https://repo.maven.apache.org/maven2/com/icegreen/greenmail-standalone/2.1.15/)
 
@@ -26,7 +26,7 @@ The launcher supplies maddy and OpenSSL from the locked Nix packages if missing 
 
 ## Connect an account
 
-The reader detects incoming and outgoing settings independently. Set the appropriate environment variables before running the desktop example or its `send`/`receive` commands. Use credentials issued for a mail client by the provider, supplied in the process environment.
+The reader detects incoming and outgoing settings independently. Set the appropriate environment variables before running the desktop client or its `send`/`receive` commands. Use credentials issued for a mail client by the provider, supplied in the process environment.
 
 | Variable | Meaning |
 | --- | --- |
@@ -37,4 +37,4 @@ The reader detects incoming and outgoing settings independently. Set the appropr
 | `GDS_MAIL_FROM` | Sender address. Defaults to the SMTP username. |
 | `GDS_MAIL_PYTHON` | Optional path to a Python 3 interpreter. |
 
-The prototype uses password authentication and explicit refresh. INBOX is opened read-only. Fetching resolves the newest 20 sequence positions to message UIDs, then retrieves bodies with `BODY.PEEK[]`. Results are capped at 8 MiB per message and 16 MiB per refresh. Oversized messages and messages removed during this window are skipped. Compose accepts one recipient, a subject, a plain body and an optional HTML alternative. Plain-authored drafts receive an escaped HTML alternative. A successful submission means the SMTP server accepted the message.
+The client uses password authentication and explicit refresh. INBOX is opened read-only. Fetching resolves the newest 20 sequence positions to message UIDs, then retrieves bodies with `BODY.PEEK[]`. Results are capped at 8 MiB per message and 16 MiB per refresh. Oversized messages and messages removed during this window are skipped. Compose accepts comma-separated To, Cc and Bcc addresses, a subject, a plain body and an optional HTML alternative. Plain-authored drafts receive an escaped HTML alternative. A successful submission means the SMTP server accepted the message.

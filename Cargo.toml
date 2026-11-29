@@ -85,9 +85,14 @@ name = "xdg-desktop-portal-gds"
 path = "bin/portal/src/main.rs"
 required-features = ["portal"]
 
+[[bin]]
+name = "gds-mail"
+path = "bin/mail/src/main.rs"
+required-features = ["mail"]
+
 [[example]]
 name = "mail-reader"
-path = "examples/mail-reader/main.rs"
+path = "bin/mail/src/demo.rs"
 required-features = ["mail-reader-demo"]
 
 [features]
@@ -95,7 +100,9 @@ required-features = ["mail-reader-demo"]
 # capability that owns them; every feature enables the packages its own code
 # uses directly.
 default = []
-mail-reader-demo = [
+mail-reader-demo = ["mail"]
+mail = [
+    "dep:rusqlite",
     "ui", "desktop", "dep:html5ever", "dep:markup5ever_rcdom", "dep:cssparser", "dep:mailparse",
     "dep:clap", "dep:base64", "dep:image", "dep:url", "dep:tempfile", "dep:serde", "dep:serde_json",
 ]
@@ -238,6 +245,7 @@ infer = { version = "0.19", default-features = false, optional = true }
 freedesktop-desktop-entry = { version = "0.8", default-features = false, optional = true }
 
 # Persistence and SQLite storage.
+rusqlite = { version = "=0.40.2", features = ["bundled"], optional = true }
 toasty = { version = "=0.11.0", features = ["sqlite", "migration", "serde"], optional = true }
 toasty-driver-sqlite = { version = "=0.11.0", optional = true }
 toasty-core = { version = "=0.11.0", optional = true }

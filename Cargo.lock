@@ -3030,6 +3030,7 @@ dependencies = [
  "resvg",
  "rodio",
  "roxmltree 0.21.1",
+ "rusqlite",
  "russh",
  "russh-sftp",
  "rust-embed",

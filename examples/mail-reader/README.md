@@ -1,6 +1,6 @@
 # GDS Mail
 
-A Linux desktop mail prototype with a native Rust/zgui inbox and composer, real IMAP and SMTP, and Servo 0.8.0 for HTML messages. The example has its own Cargo feature and runtime. The embedded viewer has been tested on x86-64 Linux.
+The sample launcher for [GDS Mail](../../bin/mail/README.md), a Linux desktop client with a native Rust/zgui inbox and composer, real IMAP and SMTP, and Servo 0.8.0 for HTML messages. The example and the formal binary share the application and the renderer. The embedded viewer has been tested on x86-64 Linux.
 
 [中文技术验证总结](technical-findings.zh-CN.md)
 
@@ -18,12 +18,12 @@ The local mailbox is temporary and closes with the application. On first use Nix
 
 ## How a message reaches the screen
 
-1. The Rust host calls the IMAP/SMTP worker off the UI thread. IMAP reads the newest 20 messages with `BODY.PEEK[]`. SMTP submits a single-recipient `multipart/alternative` message. The native composer generates both bodies from its text input. The CLI also accepts an authored HTML alternative.
+1. The Rust host calls the IMAP/SMTP worker off the UI thread. IMAP reads the newest 20 messages with `BODY.PEEK[]`. SMTP submits a `multipart/alternative` message to its To, Cc and Bcc envelope recipients. The native composer generates both bodies from its text input. The CLI also accepts an authored HTML alternative.
 2. The MIME decoder chooses the body in `multipart/alternative` and resolves the root of `multipart/related`. The document builder preserves HTML tables, author selectors, CSS declarations and media queries, and embeds validated message-local raster images referenced by CID.
 3. One helper runs Servo for the GUI application. Each mounted original has its own WebView and software rendering surface. The native reading pane sends its size, pointer and keyboard input over a private pipe. On repaint the helper returns a PNG of the current viewport. The inbox decodes it off the UI thread and updates a persistent GPU texture once the frame is ready. The GUI starts the helper during application startup, alongside the initial window and inbox load. Switching display modes or composing a reply keeps that document, its selection and its scroll position. Switching messages or changing the remote-image policy creates a fresh WebView on the same engine. The host routes frames and interactions to their owning documents. Closing a reader releases its WebView. Exiting the application releases the helper.
 4. The mail document disables scripts, forms, embedded browsing contexts, automatic navigation, external CSS and downloadable fonts. External images require an explicit action for each message. The WebView intercepts anchor navigation and sends an index to the host, which resolves the original destination and opens the browser or composer.
 
-The application currently supports one password-authenticated account, explicit refresh and in-memory compose state. OAuth, background IMAP IDLE, persistent folders/drafts, general attachment management, signatures and encryption remain outside the verified workflow.
+The application currently supports one password-authenticated account, manual refresh, a saved inbox and one persistent draft per configured account profile. OAuth, background IMAP IDLE, general attachment management, signatures and encryption remain outside the verified workflow.
 
 ## Rendering comparison
 

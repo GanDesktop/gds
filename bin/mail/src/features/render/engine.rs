@@ -1,0 +1,311 @@
+//! One Servo engine per GUI application. Each mounted document has its own
+//! WebView and event generation, even when the user switches during a frame.
+use std::{
+    collections::HashMap,
+    ffi::OsString,
+    fs,
+    os::unix::fs::PermissionsExt,
+    process::Stdio,
+    sync::{Arc, Mutex as StdMutex, PoisonError},
+};
+
+use anyhow::{Context, Result, bail, ensure};
+use gds::service::task_manager::Scope;
+use tokio::{
+    io::{AsyncBufReadExt, AsyncReadExt, AsyncWriteExt, BufReader},
+    process::{Child, ChildStdout},
+    sync::{Mutex, mpsc, watch},
+};
+
+use crate::shared::view_protocol::{Command, Input, Output, PageEvent};
+
+pub(crate) enum Update {
+    Frame(image::RgbaImage),
+    Link(String),
+    Selection(String),
+    TabLinks { next: bool, previous: bool },
+    Cursor { pointer: bool, text: bool },
+}
+
+fn program() -> OsString {
+    std::env::var_os("GDS_MAIL_SERVO_VIEW")
+        .or_else(|| {
+            let path = std::env::current_exe()
+                .ok()?
+                .parent()?
+                .join("gds-mail-servo-view");
+            path.is_file().then(|| path.into_os_string())
+        })
+        .unwrap_or_else(|| "gds-mail-servo-view".into())
+}
+
+fn private_dir() -> Result<tempfile::TempDir> {
+    Ok(tempfile::Builder::new()
+        .prefix("gds-mail-")
+        .permissions(fs::Permissions::from_mode(0o700))
+        .tempdir()?)
+}
+
+#[derive(Clone)]
+pub(crate) struct Renderer {
+    tasks: Scope,
+    worker: Arc<Mutex<Option<Worker>>>,
+}
+
+// Each reader consumes its own events. A slow reader may skip intermediate
+// frames, but cannot block another reader or lose a link/selection event.
+struct Destination {
+    frames: watch::Sender<Arc<Vec<u8>>>,
+    events: mpsc::UnboundedSender<Result<Output>>,
+}
+type Destinations = Arc<StdMutex<HashMap<u64, Destination>>>;
+
+struct Worker {
+    child: Child,
+    _profile: tempfile::TempDir,
+    commands: mpsc::UnboundedSender<PageEvent<Command>>,
+    destinations: Destinations,
+    next_page: u64,
+}
+
+impl Worker {
+    fn start(tasks: &Scope) -> Result<Self> {
+        let profile = private_dir()?;
+        let mut cmd = tokio::process::Command::new(program());
+        for (key, _) in std::env::vars_os() {
+            if key.as_encoded_bytes().starts_with(b"GDS_MAIL_") {
+                cmd.env_remove(key);
+            }
+        }
+        let mut child = cmd
+            .env("XDG_CACHE_HOME", profile.path())
+            .env("XDG_CONFIG_HOME", profile.path())
+            .env("XDG_DATA_HOME", profile.path())
+            .stdin(Stdio::piped())
+            .stdout(Stdio::piped())
+            .kill_on_drop(true)
+            .spawn()
+            .context("Cannot start the Servo mail viewer. Launch via bin/mail/run.sh")?;
+        let mut stdin = child.stdin.take().context("missing renderer input")?;
+        let stdout = child.stdout.take().context("missing renderer output")?;
+        let (commands, mut input) = mpsc::unbounded_channel::<PageEvent<Command>>();
+        let destinations = Destinations::default();
+        let outputs = destinations.clone();
+        // Pipe I/O belongs to the process. A document can be dropped halfway through a PNG.
+        drop(
+            tasks.spawn_cancellable_named("Route Servo page events", async move {
+                let write = async {
+                    while let Some(event) = input.recv().await {
+                        let mut line = serde_json::to_vec(&event)?;
+                        line.push(b'\n');
+                        stdin.write_all(&line).await?;
+                    }
+                    Ok::<_, anyhow::Error>(())
+                };
+                let result = tokio::select! {
+                    result = write => result,
+                    result = read_packets(stdout, &outputs) => result,
+                };
+                drop(input);
+                if let Err(error) = result {
+                    for (_, destination) in outputs
+                        .lock()
+                        .unwrap_or_else(PoisonError::into_inner)
+                        .drain()
+                    {
+                        let _ = destination.events.send(Err(anyhow::anyhow!("{error:#}")));
+                    }
+                }
+            }),
+        );
+        Ok(Self {
+            child,
+            _profile: profile,
+            commands,
+            destinations,
+            next_page: 1,
+        })
+    }
+}
+
+async fn read_packets(stdout: ChildStdout, outputs: &Destinations) -> Result<()> {
+    let mut stdout = BufReader::new(stdout);
+    let mut line = String::new();
+    loop {
+        line.clear();
+        ensure!(
+            stdout.read_line(&mut line).await? != 0,
+            "Servo viewer closed"
+        );
+        let PageEvent { page, event } = serde_json::from_str(&line)?;
+        if let Output::Frame { length } = event {
+            ensure!(length <= 128 * 1024 * 1024, "Invalid Servo frame length");
+            let mut bytes = vec![0; length];
+            stdout.read_exact(&mut bytes).await?;
+            if let Some(destination) = outputs
+                .lock()
+                .unwrap_or_else(PoisonError::into_inner)
+                .get(&page)
+            {
+                destination.frames.send_replace(Arc::new(bytes));
+            }
+        } else if let Some(destination) = outputs
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .get(&page)
+        {
+            let _ = destination.events.send(Ok(event));
+        }
+    }
+}
+
+struct Page {
+    id: u64,
+    commands: mpsc::UnboundedSender<PageEvent<Command>>,
+    destinations: Destinations,
+    frames: watch::Receiver<Arc<Vec<u8>>>,
+    events: mpsc::UnboundedReceiver<Result<Output>>,
+}
+
+impl Page {
+    fn new(worker: &mut Worker) -> Self {
+        let id = worker.next_page;
+        worker.next_page += 1;
+        let (frames_tx, frames) = watch::channel(Arc::default());
+        let (events_tx, events) = mpsc::unbounded_channel();
+        worker
+            .destinations
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .insert(
+                id,
+                Destination {
+                    frames: frames_tx,
+                    events: events_tx,
+                },
+            );
+        Self {
+            id,
+            frames,
+            events,
+            commands: worker.commands.clone(),
+            destinations: worker.destinations.clone(),
+        }
+    }
+
+    fn send(&self, event: Command) -> Result<()> {
+        self.commands
+            .send(PageEvent {
+                page: self.id,
+                event,
+            })
+            .context("Servo viewer closed")
+    }
+}
+
+impl Drop for Page {
+    fn drop(&mut self) {
+        self.destinations
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .remove(&self.id);
+        let _ = self.send(Command::Close);
+    }
+}
+
+impl Renderer {
+    pub(crate) fn new(tasks: Scope) -> Self {
+        Self {
+            tasks,
+            worker: Arc::default(),
+        }
+    }
+
+    fn worker<'a>(&self, slot: &'a mut Option<Worker>) -> Result<&'a mut Worker> {
+        if let Some(worker) = slot
+            && (worker.commands.is_closed() || worker.child.try_wait()?.is_some())
+        {
+            *slot = None;
+        }
+        match slot {
+            Some(worker) => Ok(worker),
+            None => Ok(slot.insert(Worker::start(&self.tasks)?)),
+        }
+    }
+
+    pub(crate) async fn warm_up(&self) -> Result<()> {
+        self.worker(&mut *self.worker.lock().await)?;
+        Ok(())
+    }
+
+    pub(crate) async fn read(
+        &self,
+        message: &[u8],
+        remote: bool,
+        mut inputs: mpsc::UnboundedReceiver<Input>,
+        updates: mpsc::Sender<Update>,
+    ) -> Result<()> {
+        let (width, height, scale) = loop {
+            match inputs.recv().await {
+                Some(Input::Resize {
+                    width,
+                    height,
+                    scale,
+                }) => break (width, height, scale),
+                Some(_) => continue,
+                None => return Ok(()),
+            }
+        };
+        let (document, targets) = super::presentation::reader_document(message, remote)?;
+        let directory = private_dir()?;
+        let path = directory.path().join("message.html");
+        fs::write(&path, document)?;
+        let mut page = Page::new(self.worker(&mut *self.worker.lock().await)?);
+        page.send(Command::Open {
+            path,
+            width,
+            height,
+            scale,
+        })?;
+        loop {
+            let update = tokio::select! {
+                _ = updates.closed() => break,
+                input = inputs.recv() => {
+                    let Some(event) = input else { break };
+                    page.send(Command::Input(event))?;
+                    continue;
+                }
+                changed = page.frames.changed() => {
+                    changed.context("Servo viewer closed")?;
+                    let bytes = Arc::clone(&page.frames.borrow_and_update());
+                    let image = self.tasks.spawn_blocking_named("Decode Servo frame", move || {
+                        image::load_from_memory_with_format(&bytes, image::ImageFormat::Png)
+                            .map(image::DynamicImage::into_rgba8)
+                    }).await?.context("Invalid Servo frame")?;
+                    Update::Frame(image)
+                }
+                event = page.events.recv() => match event.context("Servo viewer closed")?? {
+                    Output::Frame { .. } => bail!("Unexpected frame on Servo event queue"),
+                    Output::Link { index } => {
+                        let Some(url) = targets.get(index) else {
+                            continue;
+                        };
+                        Update::Link(url.clone())
+                    }
+                    Output::Selection { text } => Update::Selection(text),
+                    Output::TabLinks { next, previous } => Update::TabLinks { next, previous },
+                    Output::Cursor { pointer, text } => Update::Cursor { pointer, text },
+                },
+            };
+            if updates.send(update).await.is_err() {
+                break;
+            }
+        }
+        Ok(())
+    }
+
+    #[cfg(test)]
+    pub(crate) async fn pid(&self) -> Option<u32> {
+        self.worker.lock().await.as_ref()?.child.id()
+    }
+}

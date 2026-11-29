@@ -13,7 +13,13 @@ vm machine="all" *args:
 
 # 编译并启动指定目标，可继续传应用参数。
 dev app *args:
-    @just _cargo run "$@"
+    #!/usr/bin/env bash
+    set -euo pipefail
+    if [[ "$1" == mail ]]; then
+        shift
+        exec bin/mail/run.sh "$@"
+    fi
+    exec just _cargo run "$@"
 
 # 进入完整的 Nix 开发环境。
 shell:
@@ -98,19 +104,19 @@ uninstall-dev app="all":
 
 # 检查全部 Rust 目标。
 check:
-    {{ develop }} --command cargo check --workspace --features files,images,portal --all-targets
+    {{ develop }} --command cargo check --workspace --features files,images,portal,mail --all-targets
 
 # 检查代码格式与全部 Clippy 规范门禁。
 lint:
     #!/usr/bin/env bash
     set -euo pipefail
     {{ develop }} --command cargo fmt --all --check
-    {{ develop }} --command cargo clippy --workspace --features gui-tests,files-e2e,images,portal --lib --bins -- -D clippy::disallowed_methods -D warnings
-    {{ develop }} --command cargo clippy --workspace --features gui-tests,files-e2e,images,portal --all-targets -- -D warnings
+    {{ develop }} --command cargo clippy --workspace --features gui-tests,files-e2e,images,portal,mail --lib --bins -- -D clippy::disallowed_methods -D warnings
+    {{ develop }} --command cargo clippy --workspace --features gui-tests,files-e2e,images,portal,mail --all-targets -- -D warnings
 
 # 运行测试，可传测试名称等 Cargo 参数。
 test *args:
-    {{ develop }} --command cargo test --workspace --features files,images,portal "$@"
+    {{ develop }} --command cargo test --workspace --features files,images,portal,mail "$@"
 
 # 为真实桌面 VM 构建 Files 和 Images 普通版本，并打包精确源码和运行依赖。
 e2e-build:

@@ -10,7 +10,7 @@ import tempfile
 from email.policy import default
 
 
-WORKER = Path(__file__).with_name("mail_worker.py")
+WORKER = Path(__file__).resolve().parents[3] / "bin/mail/src/features/transport/mail_worker.py"
 
 
 def invoke(env, operation, draft=None, failure=None):
@@ -27,12 +27,16 @@ def invoke(env, operation, draft=None, failure=None):
 
 def fetch(env):
     data = invoke(env, "fetch")
-    skipped, = struct.unpack(">I", data[:4])
+    validity, count, skipped = struct.unpack_from(">III", data)
+    assert validity > 0 and skipped <= count
     messages = []
-    offset = 4
+    offset = 12
+    previous = 2**32
     while offset < len(data):
-        size, = struct.unpack_from(">I", data, offset)
-        offset += 4
+        uid, size = struct.unpack_from(">II", data, offset)
+        assert 0 < uid < previous
+        previous = uid
+        offset += 8
         message = data[offset:offset + size]
         assert len(message) == size and size
         messages.append(email.message_from_bytes(message, policy=default))
@@ -111,8 +115,15 @@ def verify_client(env, command, server_name="GreenMail"):
         subprocess.run([*command, "send", "--to", env["GDS_MAIL_FROM"], "--subject", subject,
                         "--body-file", plain, "--html-file", rich], env=env, check=True)
         raw = subprocess.check_output([*command, "receive"], env=env)
+        # Reopen through the public client with network access deliberately disabled.
+        offline = {k: v for k, v in env.items() if not k.endswith("_PASSWORD")}
+        offline["GDS_MAIL_PYTHON"] = "/no-network-worker"
+        assert subprocess.check_output([*command, "receive", "--cached"], env=offline) == raw
+        failed = subprocess.run([*command, "receive"], env=offline, capture_output=True)
+        assert failed.returncode != 0
+        assert subprocess.check_output([*command, "receive", "--cached"], env=offline) == raw
         received = email.message_from_bytes(raw, policy=default)
         assert str(received["Subject"]) == subject
         assert received.get_body(("plain",)).get_content().strip() == plain.read_text(encoding="utf-8")
         assert received.get_body(("html",)).get_content().strip() == rich.read_text(encoding="utf-8")
-    print(f"Rust CLI send → SMTP → {server_name} → IMAP → receive passed.")
+    print(f"Rust CLI send → SMTP → {server_name} → IMAP → receive passed; reopened exact MIME offline after failed refresh.")
