@@ -1,4 +1,5 @@
 //! Combine the local address book with this sender's acknowledged deliveries.
+pub(crate) mod carddav;
 use crate::{
     entities::{
         contacts::{Book, Catalogue, email_key, group_key},
@@ -34,6 +35,10 @@ pub(crate) enum Candidate {
     Contact {
         mailbox: Mailbox,
     },
+    Directory {
+        mailbox: Mailbox,
+        source: String,
+    },
     Recent {
         mailbox: Mailbox,
     },
@@ -46,15 +51,17 @@ pub(crate) enum Candidate {
 impl Candidate {
     pub(crate) fn key(&self) -> String {
         match self {
-            Self::Contact { mailbox } | Self::Recent { mailbox } => email_key(&mailbox.email),
+            Self::Contact { mailbox }
+            | Self::Recent { mailbox }
+            | Self::Directory { mailbox, .. } => email_key(&mailbox.email),
             Self::Group { id, .. } => group_key(id),
         }
     }
     fn matches(&self, query: &str) -> Option<u8> {
         let (name, address) = match self {
-            Self::Contact { mailbox } | Self::Recent { mailbox } => {
-                (mailbox.name.as_str(), mailbox.email.as_str())
-            }
+            Self::Contact { mailbox }
+            | Self::Recent { mailbox }
+            | Self::Directory { mailbox, .. } => (mailbox.name.as_str(), mailbox.email.as_str()),
             Self::Group { name, .. } => (name.as_str(), ""),
         };
         let (name, address) = (name.to_lowercase(), address.to_lowercase());
@@ -70,6 +77,10 @@ impl Candidate {
 #[derive(Clone, Default)]
 pub(crate) struct Directory {
     pub catalogue: Catalogue,
+    pub remote: Vec<(
+        crate::entities::contacts::dav::Source,
+        Vec<crate::entities::contacts::dav::Card>,
+    )>,
     pub recent: Vec<String>,
     pub hidden: HashSet<String>,
 }
@@ -120,6 +131,23 @@ impl Directory {
                 });
             }
         }
+        for (book, cards) in &self.remote {
+            for card in cards {
+                if let Some(fields) = card.fields() {
+                    for email in &fields.emails {
+                        if let Ok(email) = crate::entities::identity::mailbox(email) {
+                            add(Candidate::Directory {
+                                mailbox: Mailbox {
+                                    name: fields.name.clone(),
+                                    email,
+                                },
+                                source: book.label.clone(),
+                            });
+                        }
+                    }
+                }
+            }
+        }
         for g in &self.catalogue.groups {
             if !g.members.is_empty() && g.name.to_lowercase().contains(&q) {
                 add(Candidate::Group {
@@ -164,6 +192,14 @@ pub(crate) fn load(account: &Account) -> Result<Directory> {
     };
     Ok(Directory {
         catalogue: db.catalogue()?,
+        remote: db
+            .dav_sources(&scope(account))?
+            .into_iter()
+            .map(|source| {
+                let cards = db.dav_cards(&source.id)?;
+                Ok((source, cards))
+            })
+            .collect::<Result<_>>()?,
         hidden: db.hidden(&scope(account))?,
         recent,
     })

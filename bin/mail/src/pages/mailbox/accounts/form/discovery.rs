@@ -65,7 +65,7 @@ impl Server {
             }}
         })
     }
-    pub(super) fn inspect(self, page: Page, protocol: Protocol) {
+    pub(super) fn inspect(self, page: Page, protocol: Protocol, form: Form) {
         let Ok(endpoint) = self.endpoint() else {
             page.notice.set(text("mail-account-invalid-port"));
             return;
@@ -75,9 +75,10 @@ impl Server {
             return;
         }
         let (host, port, mode) = (endpoint.host.clone(), endpoint.port, endpoint.security);
+        let route = form.connection();
         page.task(
             "Inspect mail server certificate",
-            move || discovery::inspect(protocol, &host, port, mode),
+            move || discovery::inspect(protocol, &host, port, mode, &route()?),
             move |cert| {
                 self.certificate.set(Some((
                     endpoint.host,
@@ -115,9 +116,10 @@ impl Form {
             )
         };
         let endpoints = [snapshot(self.imap), snapshot(self.smtp)];
+        let route = self.connection();
         page.task(
             "Find mail servers for this domain",
-            move || discovery::discover(&addr),
+            move || discovery::discover(&addr, &route()?),
             move |found| {
                 if self.from.get_untracked() != original
                     || endpoints != [snapshot(self.imap), snapshot(self.smtp)]

@@ -1,10 +1,29 @@
-.mail-contacts-manager { width:100%; min-width:0; padding:16px; gap:10px; }
+.mail-contacts-manager { width:100%; height:min(72vh, 520px); min-width:0; min-height:0; padding:16px; gap:10px; }
 .mail-contacts-inner { min-width:0; gap:8px; }
 .mail-contacts-controls, .mail-recipient-row { flex-direction:row; align-items:center; flex-wrap:wrap; gap:6px; }
 .mail-contacts-scroll { width:100%; height:min(38vh, 320px); min-height:72px; overflow-y:auto; }
 .mail-contacts-emails { min-height:76px; }
-.mail-contacts-row, .mail-recipient-choice { justify-content:flex-start; min-width:0; }
+.mail-contacts-row.gds-button, .mail-recipient-choice.gds-button { justify-content:flex-start; min-width:0; }
 .mail-recipient-choice { flex:1; }
 .mail-recipient-choices { margin-left:64px; padding:4px; gap:2px; background:var(--gds-content); border:1px solid var(--gds-border); }
 .mail-recipient-current { background-color:var(--gds-hover); }
 .mail-group-preview { max-height:150px; overflow-y:auto; }
+
+.mail-contacts-tabs, .mail-contacts-panel { flex: 1 1 auto; width: 100%; min-width: 0; min-height: 0; }
+.mail-contacts-tab-list { align-self: flex-start; max-width: 100%; height: auto; flex-wrap: wrap; }
+.mail-contacts-panel { padding-top: 8px; overflow-y: auto; }
+.mail-contacts-manager > .mail-contacts-inner { min-height: 0; overflow-y: auto; }
+.mail-contacts-manager > .mail-contacts-inner > * { flex-shrink: 0; }
+.mail-contacts-section-title { font-weight: 600; }
+.mail-contacts-comparison { width: 100%; min-width: 0; }
+.mail-contacts-version { align-items: flex-start; min-width: 0; gap: 14px; padding: 8px 0; border-top: 1px solid var(--gds-border); }
+.mail-contacts-version-label { width: 92px; flex-shrink: 0; color: var(--gds-muted-foreground); }
+.mail-contacts-version-value { flex: 1; min-width: 0; gap: 2px; }
+.mail-contacts-version-address { font-size: var(--gds-text-xs); color: var(--gds-muted-foreground); }
+.mail-contacts-compact { display: none; }
+.mail-contacts-wide-nav { min-width: 0; }
+.mail-contacts-select { width: 100%; }
+@media (max-width: 580px) {
+    .mail-contacts-wide-nav { display: none; }
+    .mail-contacts-compact { display: flex; }
+}

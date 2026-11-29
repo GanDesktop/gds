@@ -17,7 +17,7 @@ def main():
     body = inputs.get("form")
     data = None if body is None else urllib.parse.urlencode(body).encode("ascii")
     request = urllib.request.Request(inputs["url"], data, {"Accept": "application/json"})
-    opener = urllib.request.build_opener(NoRedirect())
+    opener = urllib.request.build_opener(urllib.request.ProxyHandler({}), NoRedirect())
     try:
         with opener.open(request, timeout=8) as response:
             if inputs.get("revoke"):

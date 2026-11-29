@@ -6,6 +6,7 @@ mod junk;
 mod menu;
 mod rules;
 mod selection;
+mod sieve;
 
 use super::{Mailbox, text};
 use crate::{
@@ -29,6 +30,7 @@ enum Dialog {
     Junk(crate::features::transport::junk::Status),
     JunkLoading(uuid::Uuid),
     Rules(rules::Panel),
+    Sieve(sieve::Panel),
     Manage,
     Labels(Targets, crate::entities::inbox::labels::Choices),
     Pick(Purpose),

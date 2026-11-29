@@ -60,10 +60,15 @@ fn conversation(
 ) -> Result<Event> {
     let python = std::env::var_os("GDS_MAIL_PYTHON").unwrap_or_else(|| "python3".into());
     let mut cmd = Command::new(python);
-    cmd.args(["-I", "-c", SCRIPT, operation])
-        .stdin(Stdio::piped())
-        .stdout(Stdio::piped())
-        .stderr(Stdio::piped());
+    cmd.args([
+        "-I",
+        "-c",
+        &crate::shared::network::python(SCRIPT),
+        operation,
+    ])
+    .stdin(Stdio::piped())
+    .stdout(Stdio::piped())
+    .stderr(Stdio::piped());
     if let Some(proto) = proto {
         account.configure_worker(&mut cmd, proto)?;
     }

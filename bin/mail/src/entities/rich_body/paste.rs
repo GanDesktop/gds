@@ -3,14 +3,24 @@ use super::{Format, Fragment, Span, Style, link};
 use anyhow::{Result, ensure};
 use html5ever::tendril::TendrilSink;
 use markup5ever_rcdom::{Handle, NodeData, RcDom};
+use std::collections::BTreeMap;
+use uuid::Uuid;
 
 pub(crate) const MAX_BYTES: usize = 256 * 1024;
 
 pub(crate) fn html(markup: &str) -> Result<Fragment> {
+    mail_html(markup, &BTreeMap::new())
+}
+
+/// Only the caller's verified, locally decoded MIME parts can become image markers.
+pub(crate) fn mail_html(
+    markup: &str,
+    images: &BTreeMap<String, (Uuid, String)>,
+) -> Result<Fragment> {
     ensure!(markup.len() <= MAX_BYTES, "Pasted HTML is too large");
     let dom = html5ever::parse_document(RcDom::default(), Default::default()).one(markup);
     let mut result = Fragment::default();
-    visit(&dom.document, &mut result, 0, None, &mut 0)?;
+    visit(&dom.document, &mut result, 0, None, &mut 0, images)?;
     while result.body.ends_with([' ', '\n']) {
         result.body.pop();
     }
@@ -31,6 +41,7 @@ fn visit(
     depth: usize,
     list: Option<bool>,
     seen: &mut usize,
+    images: &BTreeMap<String, (Uuid, String)>,
 ) -> Result<()> {
     *seen += 1;
     ensure!(depth <= 64 && *seen <= 8192, "Pasted HTML is too complex");
@@ -80,6 +91,23 @@ fn visit(
         })
     };
     if name == "img" {
+        if let Some(src) = attribute("src")
+            && let Some((scheme, key)) = src.split_once(':')
+            && scheme.eq_ignore_ascii_case("cid")
+            && let Some((id, name)) = images.get(key)
+            && !out.format.uses(*id)
+        {
+            let start = out.body.len();
+            let alt = attribute("alt")
+                .filter(|s| !s.trim().is_empty())
+                .unwrap_or_else(|| format!("[{name}]"));
+            out.body.push_str(&alt);
+            out.format.0.push(Span {
+                range: start..out.body.len(),
+                style: Style::Image(*id),
+            });
+            return Ok(());
+        }
         if let Some(alt) = attribute("alt") {
             out.body.push_str(&alt);
         }
@@ -114,7 +142,7 @@ fn visit(
         _ => list,
     };
     for child in node.children.borrow().iter() {
-        visit(child, out, depth + 1, nested, seen)?;
+        visit(child, out, depth + 1, nested, seen, images)?;
     }
     let mut emphasis = Vec::new();
     if let Some(style) = style {

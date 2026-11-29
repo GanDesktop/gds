@@ -1,3 +1,4 @@
+mod dav;
 use crate::{
     entities::contacts::{Kind, email_key, group_key},
     features::{contacts, transport::Account},
@@ -8,6 +9,9 @@ use uuid::Uuid;
 
 #[derive(Subcommand)]
 pub(super) enum Command {
+    /// Manage a remote CardDAV address book or its offline contacts.
+    #[command(subcommand)]
+    Carddav(dav::Action),
     List,
     /// Without an id a new contact is created. Supply all of its email addresses.
     Person {
@@ -58,6 +62,7 @@ pub(super) enum Command {
 pub(super) fn run(account: &Account, command: Command) -> Result<()> {
     let mut db = contacts::book()?;
     let value = match command {
+        Command::Carddav(action) => return dav::run(account, action),
         Command::List => serde_json::to_value(db.catalogue()?)?,
         Command::Person {
             id,

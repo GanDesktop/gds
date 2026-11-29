@@ -18,6 +18,7 @@ pub(crate) mod archive_body;
 pub(crate) mod attachments;
 pub(crate) mod junk;
 pub(crate) mod rules;
+pub(crate) mod sieve;
 pub(crate) use account::Account;
 mod outbox;
 pub(crate) mod pop3;
@@ -31,6 +32,7 @@ pub(crate) use outbox::{
 
 mod cache;
 pub(crate) mod download;
+pub(crate) mod draft_replica;
 pub(crate) mod monitor;
 pub(crate) mod quota;
 pub(crate) mod roles;
@@ -138,6 +140,7 @@ pub fn configured_sender_key() -> Result<String> {
 pub(crate) fn verify_delegated_mailbox(
     settings: &crate::entities::accounts::Settings,
     token: &str,
+    route: &crate::shared::network::Route,
 ) -> Result<()> {
     let mut command =
         Command::new(env::var_os("GDS_MAIL_PYTHON").unwrap_or_else(|| "python3".into()));
@@ -149,6 +152,7 @@ pub(crate) fn verify_delegated_mailbox(
         &settings.from,
     );
     command.env("GDS_MAIL_IMAP_AUTH", "xoauth2");
+    route.configure(&mut command)?;
     worker_command(command, "test-imap", b"")?;
     Ok(())
 }
@@ -157,7 +161,7 @@ fn worker(account: &Account, protocol: Protocol, operation: &str, input: &[u8]) 
     let mut command =
         Command::new(env::var_os("GDS_MAIL_PYTHON").unwrap_or_else(|| "python3".into()));
     if let Err(error) = account.configure_worker(&mut command, protocol) {
-        if operation != "quota" {
+        if !matches!(operation, "quota" | "sieve") {
             diagnostics::log(operation, Some(&error));
         }
         return Err(error);
@@ -167,14 +171,30 @@ fn worker(account: &Account, protocol: Protocol, operation: &str, input: &[u8]) 
 
 pub(super) fn worker_command(command: Command, operation: &str, input: &[u8]) -> Result<Vec<u8>> {
     let result = run_worker(command, operation, input);
-    if operation != "quota" && monitor::control::check().is_ok() {
+    if !matches!(operation, "quota" | "sieve") && monitor::control::check().is_ok() {
         diagnostics::log(operation, result.as_ref().err());
     }
     result
 }
 
 fn run_worker(mut command: Command, operation: &str, input: &[u8]) -> Result<Vec<u8>> {
-    let script = if operation == "server-search" {
+    let script = if operation == "sieve" {
+        concat!(
+            "__name__='gds_sieve'\n",
+            include_str!("transport/mail_worker.py"),
+            "\n",
+            include_str!("transport/sieve_worker.py")
+        )
+    } else if operation == "draft-replica" {
+        concat!(
+            "__name__='gds_drafts'\n",
+            include_str!("transport/mail_worker.py"),
+            "\n",
+            include_str!("transport/draft_replica/codec.py"),
+            "\n",
+            include_str!("transport/draft_replica/imap.py")
+        )
+    } else if operation == "server-search" {
         concat!(
             "__name__='gds_server_search'\n",
             include_str!("transport/mail_worker.py"),
@@ -199,7 +219,12 @@ fn run_worker(mut command: Command, operation: &str, input: &[u8]) -> Result<Vec
         include_str!("transport/mail_worker.py")
     };
     let mut child = command
-        .args(["-I", "-c", script, operation])
+        .args([
+            "-I",
+            "-c",
+            &crate::shared::network::python(script),
+            operation,
+        ])
         .stdin(Stdio::piped())
         .stdout(Stdio::piped())
         .stderr(Stdio::piped())

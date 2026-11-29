@@ -1,4 +1,5 @@
 //! User-maintained local contacts and groups; membership names a specific address.
+pub(crate) mod dav;
 pub(crate) mod import;
 use anyhow::{Context, Result, ensure};
 use rusqlite::{Connection, OptionalExtension, Transaction, TransactionBehavior, params};
@@ -42,6 +43,7 @@ impl Book {
         cx.busy_timeout(Duration::from_secs(5))?;
         cx.execute_batch("PRAGMA foreign_keys=ON;")?;
         cx.execute_batch(include_str!("contacts/schema.sql"))?;
+        cx.execute_batch(include_str!("contacts/dav.sql"))?;
         Ok(Self(cx))
     }
     pub(crate) fn catalogue(&self) -> Result<Catalogue> {

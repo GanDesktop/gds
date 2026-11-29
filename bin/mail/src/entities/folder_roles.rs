@@ -6,15 +6,17 @@ use std::{collections::BTreeMap, path::Path, time::Duration};
 #[derive(Clone, Copy, Debug, Eq, PartialEq, Ord, PartialOrd, serde::Serialize)]
 #[serde(rename_all = "lowercase")]
 pub(crate) enum Role {
+    Drafts,
     Archive,
     Junk,
     Trash,
 }
 
 impl Role {
-    pub const ALL: [Self; 3] = [Self::Archive, Self::Junk, Self::Trash];
+    pub const ALL: [Self; 4] = [Self::Archive, Self::Junk, Self::Trash, Self::Drafts];
     pub const fn flag(self) -> &'static str {
         match self {
+            Self::Drafts => r"\Drafts",
             Self::Archive => r"\Archive",
             Self::Junk => r"\Junk",
             Self::Trash => r"\Trash",

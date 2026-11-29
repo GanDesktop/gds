@@ -6,9 +6,33 @@ use gds::ui::{
     dialog::{DialogSize, DialogTitleProps, ModalDialogProps},
     field::{InputFieldProps, TextareaFieldProps},
 };
+use zgui_ui::{
+    SelectContentProps, SelectItemProps, SelectProps, SelectTriggerProps, SelectValueProps,
+    TabsContentProps, TabsListProps, TabsListVariant, TabsProps, TabsTriggerProps,
+};
 use zgui_ui_primitives::Binding;
 
-fn binding(s: RwSignal<String>) -> Binding<String> {
+impl Tab {
+    const ALL: [Self; 5] = [
+        Self::People,
+        Self::Groups,
+        Self::Recent,
+        Self::Hidden,
+        Self::Remote,
+    ];
+
+    fn key(self) -> &'static str {
+        match self {
+            Self::People => "mail-contacts-people",
+            Self::Groups => "mail-contacts-groups",
+            Self::Recent => "mail-contacts-recent",
+            Self::Hidden => "mail-contacts-hidden",
+            Self::Remote => "mail-dav-sources",
+        }
+    }
+}
+
+pub(super) fn binding(s: RwSignal<String>) -> Binding<String> {
     Binding::controlled(Signal::derive_local(move || s.get()), move |v| s.set(v))
 }
 impl Contacts {
@@ -18,19 +42,63 @@ impl Contacts {
                 DialogTitle {{text("mail-contacts")}}
                 {move||self.notice.with(|s|!s.is_empty()).then(||view!{text(a11y:role=Role::Alert) {{move||self.notice.get()}}})}
                 {move||match self.editing.get(){Some(e)=>self.form(mail,e),None=>self.overview(mail)}}
-                Button(size=ButtonSize::Sm,variant=ButtonVariant::Ghost,on:click=move |_|self.open.set(false)) {{text("mail-close")}}
             }
         }})
     }
     fn overview(self, mail: Mailbox) -> AnyView {
+        let selected = Binding::controlled(
+            Signal::derive_local(move || self.tab.get().key().to_owned()),
+            move |next: String| {
+                if let Some(tab) = Tab::ALL.into_iter().find(|tab| tab.key() == next) {
+                    self.switch(tab);
+                }
+            },
+        );
+        let compact = AnyView::new(view! {
+            column(class="mail-contacts-compact"){
+                Select(value=selected){
+                    SelectTrigger(class="mail-contacts-select",label=text("mail-contacts")){SelectValue()}
+                    SelectContent {
+                        {Tab::ALL.into_iter().map(|tab|{
+                            let key=tab.key();
+                            let title=text(key);
+                            AnyView::new(view!{SelectItem(value=key,text=title.clone()){{title}}})
+                        }).collect::<Vec<_>>()}
+                    }
+                }
+            }
+        });
+        let triggers = Tab::ALL
+            .into_iter()
+            .map(|tab| {
+                let key = tab.key();
+                AnyView::new(view! {
+                    TabsTrigger(value=key,a11y:label=text(key)){{text(key)}}
+                })
+            })
+            .collect::<Vec<_>>();
+        let panels = Tab::ALL.into_iter().map(|tab| {
+            let key = tab.key();
+            AnyView::new(view! {TabsContent(value=key,class="mail-contacts-panel"){
+                {move || if tab == Tab::Remote { self.remote.view(self,mail) } else { self.local_catalogue(mail,tab) }}
+            }})
+        }).collect::<Vec<_>>();
+        AnyView::new(view! {
+            Tabs(value=selected,class="mail-contacts-tabs"){
+                column(class="mail-contacts-wide-nav"){
+                    TabsList(variant=TabsListVariant::Line,class="mail-contacts-tab-list"){{triggers}}
+                }
+                {compact}
+                {panels}
+            }
+        })
+    }
+
+    fn local_catalogue(self, mail: Mailbox, tab: Tab) -> AnyView {
         AnyView::new(view! {column(class="mail-contacts-inner"){
             row(class="mail-contacts-controls"){
-                {[(Tab::People,"mail-contacts-people"),(Tab::Groups,"mail-contacts-groups"),(Tab::Recent,"mail-contacts-recent"),(Tab::Hidden,"mail-contacts-hidden")].into_iter().map(|(tab,key)|
-                    AnyView::new(view!{Button(size=ButtonSize::Sm,variant=ButtonVariant::Outline,disabled=Signal::derive_local(move||self.tab.get()==tab),on:click=move |_|self.switch(tab)) {{text(key)}}})).collect::<Vec<_>>()}
-            }
-            row(class="mail-contacts-controls"){
                 InputField(label=text("mail-contacts-search"),placeholder=text("mail-contacts-search"),compact=true,value=binding(self.filter)) {}
-                {move||match self.tab.get(){
+                {match tab {
                     Tab::People=>Some(AnyView::new(view!{Button(size=ButtonSize::Sm,icon=IconName::Plus,on:click=move |_| self.edit(Edit::Person(None),String::new(),String::new(),vec![])) {{text("mail-contacts-new-person")}}})),
                     Tab::Groups=>Some(AnyView::new(view!{Button(size=ButtonSize::Sm,icon=IconName::Plus,on:click=move |_| self.edit(Edit::Group(None),String::new(),String::new(),vec![])) {{text("mail-contacts-new-group")}}})),
                     _=>None
@@ -50,6 +118,7 @@ impl Contacts {
             }
         };
         match self.tab.get() {
+            Tab::Remote => {}
             Tab::People => {
                 for p in &dir.catalogue.people {
                     let emails = p
@@ -138,7 +207,7 @@ impl Contacts {
         }
         rows
     }
-    fn more(self) -> AnyView {
+    pub(super) fn more(self) -> AnyView {
         AnyView::new(
             view! {Button(size=ButtonSize::Sm,variant=ButtonVariant::Ghost,on:click=move |_|self.limit.update(|n|*n+=50)) {{text("mail-contacts-more")}}},
         )

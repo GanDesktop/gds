@@ -5,11 +5,11 @@ pub(crate) mod oauth;
 pub(crate) mod pop3;
 use std::{
     fs::{File, OpenOptions},
-    future::Future,
     os::unix::fs::OpenOptionsExt,
     process::Command,
 };
 
+use crate::shared::keyring::{keyring, keyring_operation};
 use anyhow::{Context, Result, ensure};
 use serde::{Deserialize, Serialize};
 use uuid::Uuid;
@@ -25,6 +25,48 @@ use crate::{
 pub(crate) struct Passwords {
     pub imap: String,
     pub smtp: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub proxy: Option<ProxyLogin>,
+}
+
+use crate::shared::network::{Network, ProxyLogin, Route};
+
+#[derive(Deserialize)]
+struct ProxyCredential {
+    #[serde(default)]
+    proxy: Option<ProxyLogin>,
+}
+
+pub(crate) fn route(
+    previous: Option<&Profile>,
+    network: &Network,
+    supplied: Option<ProxyLogin>,
+) -> Result<Route> {
+    network.validate()?;
+    let login = if network.authenticated {
+        let login = if let Some(given) = supplied {
+            given
+        } else {
+            let p = previous
+                .filter(|p| !p.credential.is_nil() && network.same_proxy(&p.settings.network))
+                .context("Enter the proxy credentials for this server")?;
+            stored::<ProxyCredential>(p)?
+                .proxy
+                .context("Proxy credentials are missing from the desktop keyring")?
+        };
+        login.validate()?;
+        Some(login)
+    } else {
+        ensure!(
+            supplied.is_none(),
+            "Choose an authenticated manual proxy before entering proxy credentials"
+        );
+        None
+    };
+    Ok(Route {
+        network: network.clone(),
+        login,
+    })
 }
 
 const SCHEMA: &str = "io.github.GanDesktop.Mail.Account";
@@ -34,28 +76,6 @@ fn attributes<'a>(profile: &'a str, credential: &'a str) -> [(&'static str, &'a 
         ("profile", profile),
         ("credential", credential),
     ]
-}
-
-// All callers are either a blocking application task or a synchronous CLI command.
-fn keyring_operation<T>(action: impl Future<Output = Result<T>>) -> Result<T> {
-    if let Ok(handle) = tokio::runtime::Handle::try_current() {
-        return handle.block_on(action);
-    }
-    tokio::runtime::Builder::new_current_thread()
-        .enable_all()
-        .build()?
-        .block_on(action)
-}
-
-async fn keyring() -> Result<oo7::Keyring> {
-    let keyring = oo7::Keyring::new()
-        .await
-        .context("Open the desktop Secret Service keyring")?;
-    keyring
-        .unlock()
-        .await
-        .context("Unlock the desktop keyring to use this account")?;
-    Ok(keyring)
 }
 
 fn stored<T: serde::de::DeserializeOwned>(profile: &Profile) -> Result<T> {
@@ -150,8 +170,16 @@ pub(crate) fn save(
             "Use browser sign-in to authorize changed OAuth settings"
         );
     }
-    let needs_new =
-        previous.is_none() || !replacement.imap.is_empty() || !replacement.smtp.is_empty();
+    let _lock = mutation_lock()?;
+    let network_changed = previous.is_some_and(|old| {
+        old.settings.network.authenticated && !settings.network.same_proxy(&old.settings.network)
+    }) || settings.network.authenticated
+        && previous.is_none_or(|p| !settings.network.same_proxy(&p.settings.network));
+    let needs_new = previous.is_none()
+        || !replacement.imap.is_empty()
+        || !replacement.smtp.is_empty()
+        || replacement.proxy.is_some()
+        || network_changed;
     if let Some(old) = previous {
         for (old_endpoint, new_endpoint, given) in [
             (&old.settings.imap, &settings.imap, &replacement.imap),
@@ -162,19 +190,44 @@ pub(crate) fn save(
                 "Enter the password again for the changed server or login"
             );
         }
-        if needs_new
-            && !old.credential.is_nil()
-            && (replacement.imap.is_empty() || replacement.smtp.is_empty())
-        {
-            let saved = passwords(old)?;
-            if replacement.imap.is_empty() {
-                replacement.imap = saved.imap;
-            }
-            if replacement.smtp.is_empty() {
-                replacement.smtp = saved.smtp;
-            }
-        }
     }
+    let secret = if needs_new {
+        let proxy = route(previous, &settings.network, replacement.proxy.take())?.login;
+        if settings.oauth.is_some() {
+            let mut value: serde_json::Value =
+                stored(previous.context("Use browser sign-in for this account")?)?;
+            value["proxy"] = serde_json::to_value(proxy)?;
+            Some(value)
+        } else {
+            if let Some(old) = previous.filter(|p| !p.credential.is_nil())
+                && (replacement.imap.is_empty() || replacement.smtp.is_empty())
+            {
+                let saved = passwords(old)?;
+                if replacement.imap.is_empty() {
+                    replacement.imap = saved.imap
+                }
+                if replacement.smtp.is_empty() {
+                    replacement.smtp = saved.smtp
+                }
+            }
+            ensure!(
+                !replacement.imap.is_empty() && !replacement.smtp.is_empty(),
+                "Enter both IMAP and SMTP passwords"
+            );
+            ensure!(
+                !replacement
+                    .imap
+                    .chars()
+                    .chain(replacement.smtp.chars())
+                    .any(|c| matches!(c, '\0' | '\r' | '\n')),
+                "Passwords may not contain control characters"
+            );
+            replacement.proxy = proxy;
+            Some(serde_json::to_value(replacement)?)
+        }
+    } else {
+        None
+    };
     let mut profile = Profile {
         id: previous.map_or_else(Uuid::new_v4, |p| p.id),
         revision: previous.map_or(0, |p| p.revision),
@@ -184,26 +237,11 @@ pub(crate) fn save(
             .map_or_else(Uuid::new_v4, |p| p.credential),
         settings,
     };
-    if needs_new {
-        ensure!(
-            !replacement.imap.is_empty() && !replacement.smtp.is_empty(),
-            "Enter both IMAP and SMTP passwords"
-        );
-        ensure!(
-            !replacement
-                .imap
-                .chars()
-                .chain(replacement.smtp.chars())
-                .any(|c| matches!(c, '\0' | '\r' | '\n')),
-            "Passwords may not contain control characters"
-        );
-    }
-    let _lock = mutation_lock()?;
     let mut store = registry()?;
     clean_retired(&store)?;
-    if needs_new {
+    if let Some(secret) = secret {
         store.stage_credential(&profile)?;
-        put(&profile, &replacement, false)?;
+        put(&profile, &secret, false)?;
     }
     if let Err(error) = store.save(&profile) {
         if needs_new {
@@ -310,6 +348,7 @@ pub(crate) fn test_connection(
     if oauth {
         cmd.env(format!("GDS_MAIL_{}_AUTH", protocol.name()), "xoauth2");
     }
+    route(previous, &settings.network, replacement.proxy.clone())?.configure(&mut cmd)?;
     transport::worker_command(cmd, operation, b"")?;
     Ok(())
 }

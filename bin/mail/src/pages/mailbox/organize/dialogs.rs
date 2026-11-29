@@ -9,6 +9,7 @@ use zgui_ui_primitives::Binding;
 
 fn role_name(role: Role) -> String {
     text(match role {
+        Role::Drafts => "mail-drafts",
         Role::Archive => "mail-org-role-archive",
         Role::Junk => "mail-org-role-junk",
         Role::Trash => "mail-org-role-trash",
@@ -52,6 +53,7 @@ impl Organize {
             ModalDialog(open=shown,size=DialogSize::Md){
                 column(class="mail-folder-dialog"){
                     {move||self.dialog.get().map(|dialog|match dialog{
+                        Dialog::Sieve(panel)=>self.sieve_view(mail,panel),
                         Dialog::Rules(panel)=>self.rule_view(mail,panel),
                         Dialog::Junk(status)=>self.junk_view(mail,status),
                         Dialog::JunkLoading(_)=>AnyView::new(view!{text{{text("mail-rules-loading")}}}),

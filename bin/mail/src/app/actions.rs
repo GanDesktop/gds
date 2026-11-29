@@ -33,6 +33,7 @@ impl ValueEnum for Role {
     fn to_possible_value(&self) -> Option<PossibleValue> {
         Some(PossibleValue::new(match self {
             Self::Archive => "archive",
+            Self::Drafts => "drafts",
             Self::Junk => "junk",
             Self::Trash => "trash",
         }))

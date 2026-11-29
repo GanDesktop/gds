@@ -86,12 +86,17 @@ impl Browser {
         let cancel = self.cancel.get_value();
         cancel.store(false, Ordering::Release);
         let secret = self.secret.get_untracked();
+        let supplied = form.passwords().proxy;
+        let previous = form.previous.get_value();
         page.busy.set(true);
         self.waiting.set(true);
         page.notice.set(text("mail-oauth-prepare"));
         page.mail.run_blocking(
             "Prepare browser authorization",
-            move || Flow::begin(settings, client, secret),
+            move || {
+                let route = accounts::route(previous.as_ref(), &settings.network, supplied)?;
+                Flow::begin(settings, client, secret, route)
+            },
             move |result| {
                 if self.waiting.try_get_untracked() != Some(true) {
                     return;

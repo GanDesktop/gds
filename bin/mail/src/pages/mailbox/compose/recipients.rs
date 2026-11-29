@@ -81,9 +81,9 @@ impl Completion {
         item: Candidate,
     ) {
         match item {
-            Candidate::Recent { mailbox } | Candidate::Contact { mailbox } => {
-                self.insert(draft, field, input, &[mailbox])
-            }
+            Candidate::Recent { mailbox }
+            | Candidate::Contact { mailbox }
+            | Candidate::Directory { mailbox, .. } => self.insert(draft, field, input, &[mailbox]),
             Candidate::Group { name, members, .. } => {
                 self.exclude.set(vec![]);
                 self.group.set(Some((name, members)));
@@ -120,7 +120,7 @@ impl Completion {
                 view! {column(class="mail-recipient-choices",a11y:label=text("mail-contacts-suggestions")){
                     {choices.into_iter().enumerate().map(|(i,item)|{
                         let label=match &item{Candidate::Group{name,members,..}=>format!("{} · {} ({})",name,text("mail-contacts-group"),members.len()),
-                            Candidate::Contact{mailbox}=>mailbox.display(),Candidate::Recent{mailbox}=>format!("{} · {}",mailbox.email,text("mail-contacts-recent"))};
+                            Candidate::Directory{mailbox,source}=>format!("{} · {}",mailbox.display(),source),Candidate::Contact{mailbox}=>mailbox.display(),Candidate::Recent{mailbox}=>format!("{} · {}",mailbox.email,text("mail-contacts-recent"))};
                         let suggestion=item.key();
                         AnyView::new(view!{row(class="mail-recipient-row"){
                             Button(class="mail-recipient-choice",class:mail-recipient-current=move||self.cursor.get()==i,size=ButtonSize::Sm,variant=ButtonVariant::Ghost,

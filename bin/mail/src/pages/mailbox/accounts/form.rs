@@ -1,4 +1,5 @@
 mod discovery;
+mod network;
 mod oauth;
 use super::{Page, Panel};
 use crate::features::accounts::discovery::Candidates;
@@ -39,6 +40,7 @@ struct Server {
 #[derive(Clone, Copy)]
 struct Form {
     browser: oauth::Browser,
+    network: network::Fields,
     name: RwSignal<String>,
     from: RwSignal<String>,
     tab: RwSignal<String>,
@@ -141,7 +143,7 @@ impl Server {
                 {form.previous.with_value(|p|p.as_ref().is_some_and(|p|p.settings.oauth.is_none())).then(||view!{text(class="mail-account-secondary"){{text("mail-account-keep-secret")}}})}
                 row(class="mail-accounts-actions") {
                     Button(size=ButtonSize::Sm,variant=ButtonVariant::Outline,disabled=busy,on:click=move |_|form.request(page,Use::Test(protocol))) {{text(if incoming {"mail-account-test-imap"}else{"mail-account-test-smtp"})}}
-                    Button(size=ButtonSize::Sm,variant=ButtonVariant::Ghost,disabled=busy,on:click=move |_|self.inspect(page,protocol)) {{text("mail-account-inspect")}}
+                    Button(size=ButtonSize::Sm,variant=ButtonVariant::Ghost,disabled=busy,on:click=move |_|self.inspect(page,protocol,form)) {{text("mail-account-inspect")}}
                 }
                 {move || self.certificate.get().filter(|(host,port,mode,_)|
                     &self.host.get()==host && self.port.get()==port.to_string() && self.security.get()==*mode)
@@ -152,10 +154,17 @@ impl Server {
 }
 
 impl Form {
+    fn connection(self) -> impl FnOnce() -> Result<crate::shared::network::Route> + Send {
+        let prior = self.previous.get_value();
+        let network = self.network.settings();
+        let supplied = self.network.login();
+        move || accounts::route(prior.as_ref(), &network?, supplied)
+    }
     fn passwords(self) -> Passwords {
         Passwords {
             imap: self.imap.password.get_untracked(),
             smtp: self.smtp.password.get_untracked(),
+            proxy: self.network.login(),
         }
     }
     fn settings(self, testing: Option<Protocol>) -> Result<Settings> {
@@ -185,6 +194,7 @@ impl Form {
             },
             sent_mode,
             sent_folder,
+            network: self.network.settings()?,
             oauth: self
                 .previous
                 .with_value(|p| p.as_ref().and_then(|p| p.settings.oauth.clone())),
@@ -233,6 +243,7 @@ impl Form {
 pub(super) fn view(page: Page, previous: Option<Profile>) -> AnyView {
     let prior = previous.as_ref().map(|p| &p.settings);
     let form = Form {
+        network: network::Fields::new(prior.map(|s| s.network.clone()).unwrap_or_default()),
         browser: oauth::Browser::new(prior.and_then(|p| p.oauth.as_ref())),
         name: RwSignal::new(prior.map(|p| p.name.clone()).unwrap_or_default()),
         from: RwSignal::new(prior.map(|p| p.from.clone()).unwrap_or_default()),
@@ -286,9 +297,11 @@ fn fields(page: Page, form: Form, editing: bool) -> AnyView {
                     TabsTrigger(value="oauth"){{text("mail-oauth-tab")}}
                     TabsTrigger(value="imap"){{text("mail-account-incoming")}}
                     TabsTrigger(value="smtp"){{text("mail-account-outgoing")}}
+                    TabsTrigger(value="network"){{text("mail-network-tab")}}
                 }
                 TabsContent(value="oauth",class="mail-account-tab-panel"){{form.browser.view(page,form)}}
                 TabsContent(value="imap",class="mail-account-tab-panel"){{form.imap.section(form,page,Protocol::Imap)}}
+                TabsContent(value="network",class="mail-account-tab-panel"){{form.network.view(page)}}
                 TabsContent(value="smtp",class="mail-account-tab-panel"){{form.smtp.section(form,page,Protocol::Smtp)}}
             }
             {form.previous.get_value().map(|p|page.management(p))}

@@ -18,6 +18,7 @@ fn settings() -> Settings {
         sent_mode: None,
         sent_folder: None,
         oauth: None,
+        network: Default::default(),
     }
 }
 

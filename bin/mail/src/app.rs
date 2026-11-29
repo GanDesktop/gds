@@ -10,6 +10,8 @@ mod junk;
 mod migrate;
 mod rules;
 mod search;
+mod server_drafts;
+mod sieve;
 mod storage;
 mod sync;
 #[cfg(test)]
@@ -58,6 +60,9 @@ struct Arguments {
 
 #[derive(Subcommand)]
 enum Operation {
+    /// Manage local editable drafts and reconcile them with the mapped IMAP drafts folder.
+    #[command(subcommand)]
+    ServerDrafts(server_drafts::Command),
     /// Set local connection logging or preview a privacy-preserving diagnostic report.
     #[command(subcommand)]
     Diagnostics(diagnostics::Command),
@@ -88,6 +93,9 @@ enum Operation {
     /// Manage local incoming rules, preview matching messages and confirm a saved run.
     #[command(subcommand)]
     Rules(rules::Command),
+    /// Edit, validate, activate and roll back server-side Sieve filters.
+    #[command(subcommand)]
+    Sieve(sieve::Command),
     /// Train the account's local junk filter and recover quarantine originals.
     #[command(subcommand)]
     Junk(junk::Command),
@@ -229,8 +237,10 @@ fn operate(operation: Operation, account: &transport::Account) -> Result<()> {
         Operation::Storage(command) => storage::run(account, command)?,
         Operation::Download(command) => download::run(account, command)?,
         Operation::Rules(command) => rules::run(account, command)?,
+        Operation::Sieve(command) => sieve::run(account, command)?,
         Operation::Junk(command) => junk::run(account, command)?,
         Operation::Reminders(command) => reminders::run(account, command)?,
+        Operation::ServerDrafts(command) => server_drafts::run(account, command)?,
         Operation::Actions(command) => actions::run(account, command)?,
         Operation::Outbox { command } => outbox::run(account, command)?,
         Operation::Unified { limit, offset } => {

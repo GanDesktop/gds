@@ -1,5 +1,6 @@
 //! The address book is shared across windows on disk. Suggestions carry the active account scope.
 mod manager;
+mod remote;
 use super::{Mailbox, text};
 use crate::{
     entities::contacts::Kind,
@@ -14,6 +15,7 @@ enum Tab {
     Groups,
     Recent,
     Hidden,
+    Remote,
 }
 #[derive(Clone)]
 enum Edit {
@@ -23,6 +25,7 @@ enum Edit {
 #[derive(Clone, Copy)]
 pub(super) struct Contacts {
     open: RwSignal<bool, LocalStorage>,
+    remote: remote::Panel,
     pub(super) directory: RwSignal<Rc<Directory>, LocalStorage>,
     tab: RwSignal<Tab>,
     editing: RwSignal<Option<Edit>, LocalStorage>,
@@ -40,6 +43,7 @@ impl Contacts {
     pub(super) fn new() -> Self {
         Self {
             open: RwSignal::new_local(false),
+            remote: remote::Panel::new(),
             directory: RwSignal::new_local(Rc::default()),
             tab: RwSignal::new(Tab::People),
             editing: RwSignal::new_local(None),
@@ -72,6 +76,59 @@ impl Contacts {
             },
         );
     }
+    pub(super) fn start_directories(self, mail: Mailbox) {
+        let running = RwSignal::new(false);
+        let tick = move || {
+            if mail.offline.get_untracked() || running.get_untracked() {
+                return;
+            }
+            let account = mail.account.get_value();
+            running.set(true);
+            mail.run_blocking(
+                "Synchronize CardDAV directories",
+                move || {
+                    let owner = contacts::scope(&account);
+                    let sources = contacts::book()?.dav_sources(&owner)?;
+                    let mut errors = Vec::new();
+                    for source in &sources {
+                        if !source.blocked
+                            && let Err(error) =
+                                contacts::carddav::synchronize(&owner, &source.id, &|cmd| {
+                                    account.configure_network(cmd)
+                                })
+                        {
+                            errors.push(format!("{} · {error:#}", source.label));
+                        }
+                    }
+                    Ok((!sources.is_empty(), errors))
+                },
+                move |result| {
+                    if running.try_get_untracked().is_none() {
+                        return;
+                    }
+                    running.set(false);
+                    if let Ok((true, errors)) = result {
+                        self.refresh(mail);
+                        if self.open.get_untracked() && !errors.is_empty() {
+                            self.notice.set(errors.join("\n"));
+                        }
+                    }
+                },
+            );
+        };
+        let online = zgui::reactive::RenderEffect::new(move |_: Option<bool>| {
+            let active = !mail.offline.get();
+            if active {
+                tick();
+            }
+            active
+        });
+        let timer = zgui::view::time::set_interval(std::time::Duration::from_secs(300), tick);
+        zgui::reactive::on_cleanup_local(move || {
+            drop(online);
+            drop(timer);
+        });
+    }
     pub(super) fn show(self, mail: Mailbox) {
         self.switch(Tab::People);
         self.notice.set(String::new());
@@ -79,6 +136,7 @@ impl Contacts {
         self.refresh(mail);
     }
     fn switch(self, tab: Tab) {
+        self.remote.reset();
         self.tab.set(tab);
         self.editing.set(None);
         self.filter.set(String::new());

@@ -21,19 +21,21 @@ pub(crate) struct Flow {
     url: Url,
     settings: Settings,
     client_secret: String,
+    route: crate::shared::network::Route,
 }
 impl Flow {
     pub fn begin(
         mut settings: Settings,
         client: Registration,
         client_secret: String,
+        route: crate::shared::network::Route,
     ) -> Result<Self> {
         client.mailbox(&mut settings)?;
         if settings.name.trim().is_empty() {
             settings.name = settings.from.clone();
         }
         settings.normalize()?;
-        let (endpoints, scope) = Endpoints::load(&client)?;
+        let (endpoints, scope) = Endpoints::load(&client, &route)?;
         let callback = Callback::bind(&client.service.callback_path())?;
         let mut url = endpoints.authorization_endpoint.clone();
         {
@@ -60,6 +62,7 @@ impl Flow {
             url,
             settings,
             client_secret,
+            route,
         })
     }
     pub fn url(&self) -> &Url {
@@ -69,7 +72,7 @@ impl Flow {
         self,
         previous: Option<&Profile>,
         cancel: &AtomicBool,
-        verify_mailbox: impl FnOnce(&Settings, &str) -> Result<()>,
+        verify_mailbox: impl FnOnce(&Settings, &str, &crate::shared::network::Route) -> Result<()>,
     ) -> Result<Profile> {
         let code = self.callback.wait(
             &self.endpoints.issuer,
@@ -101,11 +104,12 @@ impl Flow {
             json!({"grant_type":"authorization_code","code":code,
             "redirect_uri":self.callback.redirect,"code_verifier":self.callback.verifier}),
             None,
+            &self.route,
         )?;
         ensure!(!cancel.load(Ordering::Acquire), "Authorization cancelled");
         // The provider's login_hint is advisory. Bind the grant to the mailbox
         // through actual IMAP authentication before replacing the old credentials.
-        verify_mailbox(&self.settings, &grant.access_token)
+        verify_mailbox(&self.settings, &grant.access_token, &self.route)
             .context("The authorized account could not sign in to the specified IMAP mailbox")?;
         let _lock = mutation_lock()?;
         ensure!(!cancel.load(Ordering::Acquire), "Authorization cancelled");
@@ -147,7 +151,11 @@ pub(crate) fn token(profile: &Profile) -> Result<String> {
     if !grant.stale() {
         return Ok(grant.access_token);
     }
-    let next = match grant.refresh(client) {
+    let route = crate::shared::network::Route {
+        network: current.settings.network.clone(),
+        login: grant.proxy.clone(),
+    };
+    let next = match grant.refresh(client, &route) {
         Err(error) if error.is::<provider::InvalidGrant>() => {
             current.enabled = false;
             current.credential = Uuid::nil();
@@ -189,7 +197,11 @@ pub(crate) fn disconnect(profile: &Profile) -> Result<(Profile, Revoked)> {
     current.credential = Uuid::nil();
     store.save(&current)?;
     current.revision += 1;
-    let result = match grant.revoke(&client) {
+    let route = crate::shared::network::Route {
+        network: current.settings.network.clone(),
+        login: grant.proxy.clone(),
+    };
+    let result = match grant.revoke(&client, &route) {
         Ok(true) => Revoked::Provider,
         Ok(false) => Revoked::Local,
         Err(_) => Revoked::Unavailable,

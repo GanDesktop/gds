@@ -13,7 +13,7 @@ let
   '';
 in mail.overrideAttrs (old: {
   nativeBuildInputs = old.nativeBuildInputs ++ [
-    pkgs.sway-unwrapped pkgs.thunar pkgs.gnome-keyring pkgs.glib pkgs.dbus pkgs.grim pkgs.wtype
+    pkgs.radicale pkgs.sway-unwrapped pkgs.thunar pkgs.gnome-keyring pkgs.glib pkgs.dbus pkgs.grim pkgs.wtype
   ];
   GDS_MAIL_TEST_POINTER = pointer;
 })

@@ -1,4 +1,5 @@
 use crate::entities::accounts::oauth::{Provider, Registration};
+use crate::shared::network::{ProxyLogin, Route};
 use anyhow::{Context, Result, ensure};
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
@@ -29,28 +30,20 @@ impl std::fmt::Display for InvalidGrant {
 }
 impl std::error::Error for InvalidGrant {}
 
-fn request(url: &Url, form: Option<&Value>, revoke: bool) -> Result<Value> {
+fn request(url: &Url, form: Option<&Value>, revoke: bool, route: &Route) -> Result<Value> {
     let executable = std::env::var_os("GDS_MAIL_PYTHON").unwrap_or_else(|| "python3".into());
     let mut command = Command::new(executable);
     command.env_clear();
-    for key in [
-        "PATH",
-        "SSL_CERT_DIR",
-        "SSL_CERT_FILE",
-        "HTTPS_PROXY",
-        "NO_PROXY",
-        "https_proxy",
-        "no_proxy",
-    ] {
-        if let Some(value) = std::env::var_os(key) {
-            command.env(key, value);
-        }
+    if let Some(path) = std::env::var_os("PATH") {
+        command.env("PATH", path);
     }
-    if url.scheme() == "http" {
-        command.env("no_proxy", "*");
-    }
+    route.configure(&mut command)?;
     let mut child = command
-        .args(["-I", "-c", include_str!("http.py")])
+        .args([
+            "-I",
+            "-c",
+            &crate::shared::network::python(include_str!("http.py")),
+        ])
         .stdin(Stdio::piped())
         .stdout(Stdio::piped())
         .stderr(Stdio::null())
@@ -85,7 +78,7 @@ fn request(url: &Url, form: Option<&Value>, revoke: bool) -> Result<Value> {
 }
 
 impl Endpoints {
-    pub fn load(client: &Registration) -> Result<(Self, String)> {
+    pub fn load(client: &Registration, route: &Route) -> Result<(Self, String)> {
         client.validate()?;
         let (endpoints, scope) = match &client.service {
             Provider::Google => (
@@ -111,7 +104,7 @@ impl Endpoints {
                     "{}/.well-known/openid-configuration",
                     issuer.trim_end_matches('/')
                 ))?;
-                let value = request(&metadata, None, false)?;
+                let value = request(&metadata, None, false, route)?;
                 let endpoints: Self = serde_json::from_value(value)
                     .context("Issuer metadata is missing required endpoints")?;
                 ensure!(
@@ -147,6 +140,8 @@ pub(super) struct Grant {
     pub refresh_token: String,
     pub expires_at: u64,
     pub client_secret: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub proxy: Option<ProxyLogin>,
 }
 
 fn now() -> u64 {
@@ -163,12 +158,13 @@ impl Grant {
         secret: String,
         mut form: Value,
         previous: Option<&str>,
+        route: &Route,
     ) -> Result<Self> {
         form["client_id"] = json!(client.client_id);
         if !secret.is_empty() {
             form["client_secret"] = json!(secret);
         }
-        let tokens = request(&endpoints.token_endpoint, Some(&form), false)?;
+        let tokens = request(&endpoints.token_endpoint, Some(&form), false, route)?;
         ensure!(
             tokens["token_type"]
                 .as_str()
@@ -194,21 +190,23 @@ impl Grant {
             refresh_token: refresh.into(),
             expires_at,
             client_secret: secret,
+            proxy: route.login.clone(),
         })
     }
     pub fn stale(&self) -> bool {
         self.expires_at <= now()
     }
-    pub fn refresh(&self, client: &Registration) -> Result<Self> {
+    pub fn refresh(&self, client: &Registration, route: &Route) -> Result<Self> {
         Self::exchange(
             self.endpoints.clone(),
             client,
             self.client_secret.clone(),
             json!({"grant_type":"refresh_token","refresh_token":self.refresh_token}),
             Some(&self.refresh_token),
+            route,
         )
     }
-    pub fn revoke(&self, client: &Registration) -> Result<bool> {
+    pub fn revoke(&self, client: &Registration, route: &Route) -> Result<bool> {
         let Some(endpoint) = self.endpoints.revocation_endpoint.as_ref() else {
             return Ok(false);
         };
@@ -216,7 +214,7 @@ impl Grant {
         if !self.client_secret.is_empty() {
             form["client_secret"] = json!(self.client_secret);
         }
-        request(endpoint, Some(&form), true)?;
+        request(endpoint, Some(&form), true, route)?;
         Ok(true)
     }
 }

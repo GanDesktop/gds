@@ -30,8 +30,14 @@ impl Session {
                 cmd.env(key, val);
             }
         }
+        crate::shared::network::Route::default().configure(&mut cmd)?;
         let mut child = cmd
-            .args(["-I", "-B", "-c", include_str!("worker.py")])
+            .args([
+                "-I",
+                "-B",
+                "-c",
+                &crate::shared::network::python(include_str!("worker.py")),
+            ])
             .stdin(Stdio::piped())
             .stdout(Stdio::piped())
             .stderr(Stdio::null())

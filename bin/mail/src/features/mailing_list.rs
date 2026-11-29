@@ -11,14 +11,14 @@ use url::Url;
 #[derive(Clone, Debug)]
 pub(crate) struct VerifiedEndpoint(Url);
 
-fn worker(operation: &str, input: &[u8]) -> Result<Vec<u8>> {
+fn worker(operation: &str, input: &[u8], route: &crate::shared::network::Route) -> Result<Vec<u8>> {
     let mut cmd =
         Command::new(env::var_os("GDS_MAIL_AUTH_PYTHON").unwrap_or_else(|| "python3".into()));
     cmd.env_clear().args([
         "-I",
         "-B",
         "-c",
-        include_str!("mailing_list/worker.py"),
+        &crate::shared::network::python(include_str!("mailing_list/worker.py")),
         operation,
     ]);
     for name in ["SSL_CERT_FILE", "SSL_CERT_DIR"] {
@@ -26,6 +26,7 @@ fn worker(operation: &str, input: &[u8]) -> Result<Vec<u8>> {
             cmd.env(name, value);
         }
     }
+    route.configure(&mut cmd)?;
     let mut child = cmd
         .stdin(Stdio::piped())
         .stdout(Stdio::piped())
@@ -54,7 +55,7 @@ pub(crate) fn verify(raw: &[u8]) -> Result<Option<VerifiedEndpoint>> {
     let Some(url) = list.one_click_candidate() else {
         return Ok(None);
     };
-    let valid: bool = serde_json::from_slice(&worker("verify", raw)?)?;
+    let valid: bool = serde_json::from_slice(&worker("verify", raw, &Default::default())?)?;
     Ok(valid.then(|| VerifiedEndpoint(url.clone())))
 }
 
@@ -64,10 +65,11 @@ impl VerifiedEndpoint {
     }
 
     /// Submit once after explicit approval; callers must not replay an uncertain response.
-    pub(crate) fn submit(&self) -> Result<u16> {
+    pub(crate) fn submit(&self, route: &crate::shared::network::Route) -> Result<u16> {
         Ok(serde_json::from_slice(&worker(
             "submit",
             self.0.as_str().as_bytes(),
+            route,
         )?)?)
     }
 }

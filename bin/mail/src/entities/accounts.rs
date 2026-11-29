@@ -79,10 +79,16 @@ pub(crate) struct Settings {
     pub sent_folder: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub oauth: Option<oauth::Registration>,
+    #[serde(
+        default,
+        skip_serializing_if = "crate::shared::network::Network::is_default"
+    )]
+    pub network: crate::shared::network::Network,
 }
 
 impl Settings {
     pub fn normalize(&mut self) -> Result<()> {
+        self.network.validate()?;
         self.name = self.name.trim().to_string();
         self.from = self.from.trim().to_string();
         ensure!(

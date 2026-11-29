@@ -55,7 +55,13 @@ impl Letter {
             include_str!("attachments_worker.py")
         );
         let mut child = command
-            .args(["-I", "-B", "-c", script, operation])
+            .args([
+                "-I",
+                "-B",
+                "-c",
+                &crate::shared::network::python(script),
+                operation,
+            ])
             .stdin(Stdio::piped())
             .stdout(Stdio::piped())
             .stderr(Stdio::null())

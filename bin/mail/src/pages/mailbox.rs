@@ -128,6 +128,7 @@ impl Mailbox {
         service: sync::Shared,
     ) -> Self {
         let account = profiles.current();
+        let offline = RwSignal::new(offline);
         let status = RwSignal::new(String::new());
         Self {
             profiles,
@@ -169,14 +170,14 @@ impl Mailbox {
             sync_revision: RwSignal::new(0),
             request: RwSignal::new(0),
             selection_intent: RwSignal::new(0),
-            offline: RwSignal::new(offline),
+            offline,
             fetching: RwSignal::new(false),
             keys: keyboard::Keyboard::new(),
             listing: list_navigation::Navigation::new(),
             epoch: RwSignal::new(None),
             status,
             render_notice: RwSignal::new(None),
-            draft: Draft::new(status, account),
+            draft: Draft::new(status, account, offline),
             files: document::FileActions::new(status),
             search: search::Search::new(),
         }
@@ -432,7 +433,7 @@ fn workspace_with_desktop(
                 mail.seen.observe(mail);
                 mail.showing_reader.set(local && initial.len() == 1);
                 if offline { mail.draft.queue.restore_offline(mail); } else { mail.draft.queue.reconnect(mail); }
-                if !local {mail.sync.start(mail);mail.draft.queue.start_clock(mail);mail.reminders.start(mail);}
+                if !local {mail.sync.start(mail);mail.draft.queue.start_clock(mail);mail.reminders.start(mail);mail.contacts.start_directories(mail);}
                 if !local && profiles.current().has_incoming() {
                     mail.organize.initialize(mail);
                     mail.search.library.reload(mail);

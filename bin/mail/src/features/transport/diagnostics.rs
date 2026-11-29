@@ -7,6 +7,9 @@ pub(super) fn outcome(error: &Error) -> Outcome {
         Some(75) => Outcome::Connection,
         Some(76) => Outcome::Authentication,
         Some(77) => Outcome::Tls,
+        Some(79) => Outcome::Dns,
+        Some(80) => Outcome::ProxyAuthentication,
+        Some(81) => Outcome::Proxy,
         Some(78) => Outcome::Quota,
         _ => Outcome::Server,
     }

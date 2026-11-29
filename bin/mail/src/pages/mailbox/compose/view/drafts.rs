@@ -8,8 +8,11 @@ impl Draft {
             ContentPage(class="mail-compose-page"){
                 PageHeader(class="mail-compose-header"){
                     PageTitle {{text("mail-drafts")}}
+                    {self.server_button()}
                     text(class="mail-compose-hint") {{move ||gds::t!("mail-visible-count",count=self.entries.with(Vec::len) as i64)}}
                 }
+                {self.server_notices()}
+                {self.compare_dialog()}
                 PageTableArea(class="mail-draft-table") {
                     {move || {
                         let items=self.entries.get();

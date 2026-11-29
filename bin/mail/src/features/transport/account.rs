@@ -111,9 +111,25 @@ impl Account {
         }
     }
 
+    pub(crate) fn network_route(&self) -> Result<crate::shared::network::Route> {
+        match self {
+            Self::Environment => Ok(Default::default()),
+            Self::Saved(p) => {
+                let live = accounts::registry()?.get(p.id)?;
+                ensure!(
+                    live.enabled && live.revision == p.revision,
+                    "Account settings changed before connecting"
+                );
+                accounts::route(Some(&live), &live.settings.network, None)
+            }
+        }
+    }
+    pub(crate) fn configure_network(&self, command: &mut Command) -> Result<()> {
+        self.network_route()?.configure(command)
+    }
     pub(crate) fn configure_worker(&self, cmd: &mut Command, protocol: Protocol) -> Result<()> {
         let Self::Saved(profile) = self else {
-            return Ok(());
+            return self.configure_network(cmd);
         };
         let current = accounts::registry()?
             .list()?
@@ -144,6 +160,7 @@ impl Account {
             )
         })?;
         Self::set_worker(cmd, protocol, endpoint, secret, &current.settings.from);
+        accounts::route(Some(&current), &current.settings.network, None)?.configure(cmd)?;
         if oauth {
             cmd.env(format!("GDS_MAIL_{}_AUTH", protocol.name()), "xoauth2");
         }

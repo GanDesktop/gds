@@ -80,6 +80,27 @@ nix develop --impure --expr 'import ./bin/mail/tests/desktop-shell.nix' -c \
   bash -c '"$GDS_MAIL_FIXTURE_PYTHON" -B bin/mail/tests/oauth.py target/native-mail/debug/gds-mail'
 ```
 
+### 企业代理与受信任的证书
+
+打开「账户 → 编辑账户 → 网络」。新账户和此前保存的账户默认使用「系统代理设置」。可以只为一个账户选择直接连接、HTTP CONNECT、HTTPS CONNECT 或 SOCKS5。手动代理填写主机和端口，由代理连接目标邮件服务。选择 HTTPS CONNECT 时会分别验证代理和目标服务的 TLS 证书。「附加信任的 CA 证书文件」可选择组织提供的 PEM 证书包，系统根证书和主机名验证仍然有效。保存后，从收信、发信标签分别测试连接。
+
+| 连接 | 适用设置 |
+| --- | --- |
+| IMAP、SMTP、ManageSieve | 随邮件账户，包括后台收信、发送队列、服务器搜索和同步。临时环境账户使用系统设置。 |
+| CardDAV、OAuth 后台请求、账户配置发现和证书检查、经确认的邮件列表一键退订 | 使用对应账户的线路。独立运行的配置发现、证书检查命令及 POP3 本地导入使用系统设置。 |
+| 系统服务及邮件正文 | 配置发现所用的 DNS SRV 和签名验证所用的 DNS TXT 交给系统解析器。浏览器登录页、用户交由浏览器打开的链接使用浏览器的网络设置。Servo 正文默认拦截远图，用户授权后由独立阅读进程载入；它不继承邮箱代理和附加 CA。 |
+
+系统模式依次查找会话中的 `HTTPS_PROXY`、`ALL_PROXY`、`HTTP_PROXY`（兼容小写变量），其后查询桌面 GIO 代理解析器。回环地址和 `NO_PROXY` 匹配的目标直接连接。显式账户代理优先于会话环境。HTTP CONNECT 的代理认证使用 Basic；SOCKS5 支持用户名和密码。需要保护到代理的认证链路时可选择 HTTPS CONNECT。[GIO 代理解析](https://docs.gtk.org/gio/iface.ProxyResolver.html) · [HTTP CONNECT](https://www.rfc-editor.org/rfc/rfc9110.html#name-connect) · [SOCKS5](https://www.rfc-editor.org/rfc/rfc1928.html)
+
+手动代理的用户名和密码一同保存到桌面 Secret Service。编辑同一代理时两项留空沿用已有凭据，变更代理类型、主机或端口后须为新端点填写。命令行账户 JSON 的公开字段支持 `"network": {"mode":"https","host":"proxy.example.org","port":8443,"authenticated":true,"ca_file":"/etc/company/roots.pem"}`。用 `accounts add` 的标准输入或 `accounts edit <UUID> --passwords-stdin` 的 `proxy` 对象提供 `user` 和 `password`。代理密码、代理用户名均不进入账户列表或诊断导出。
+
+在「隐私与诊断」执行连接检查，可区分 DNS 名称解析失败、网络连接失败、代理拒绝连接、代理拒绝认证、TLS 验证失败以及邮箱登录被拒。先核对相应的代理口令、目标主机名或组织 CA，再重新收信。回归夹具用私有 Secret Service、三种可控代理和真实 GreenMail 逐一送达、读取邮件，并验证代理切换、GNOME 系统代理、绕过规则、恢复及脱敏。
+
+```sh
+nix develop --impure --expr 'import ./bin/mail/tests/desktop-shell.nix' -c \
+  bash -c '"$GDS_MAIL_FIXTURE_PYTHON" -B bin/mail/tests/network_routes.py target/native-mail/debug/gds-mail'
+```
+
 ### 从桌面打开邮件
 
 运行 `just install-dev mail` 会安装「GDS 邮件」开发版桌面入口。可在桌面的「默认应用」中选择邮件客户端，也可在文件管理器里将 GDS 邮件选为 EML 文件的默认打开方式。这两个关联分别对应 `x-scheme-handler/mailto` 和 `message/rfc822`。开发版可用 `just uninstall-dev mail` 移除。发行包构建可用 `packaging/linux/install.py ROOT BINARIES --component mail` 安装客户端、Servo 辅助程序、图标和桌面入口。
@@ -340,6 +361,31 @@ gds-mail rules history
 
 本机标签立即生效。离线确认的移动进入账号的持久 IMAP 队列，下次连接时发送。执行记录区分新邮件和手动运行，并显示排队、成功、失败或确认状态未知。接收检查点、动作和执行记录在同一数据库事务中保存。相同规则对同一本地邮件身份执行过的同一动作会被跳过，服务器确认的移动和副本沿用稳定身份。服务器未确认的移动可在操作记录中核查。此入口面向 IMAP 文件夹。POP3 导入及独立本地归档未接入规则。
 
+### 服务器收信规则（Sieve）
+
+从左上角邮件图标打开「服务器收信规则（Sieve）」。默认建议使用当前 IMAP 主机的 4190 端口。核对服务器、端口和连接方式后，点「使用本账户登录并连接」。客户端复用当前收信账户的登录方式和网络设置。密码账户需要服务器声明 SASL PLAIN，委托登录需要 XOAUTH2 和服务商接受该令牌。支持强制 STARTTLS 与直接 TLS，均校验证书及主机名。明文连接仅允许回环地址。打开连接设置和 CLI 的 `sieve configure` 只读取或记录地址。
+
+连上后可查看活动脚本、服务器实现、协议版本及 Sieve 扩展。选择已有脚本或「新建脚本」可打开编辑器，支持 UTF-8 文本，容量上限为 1 MiB。「检查语法」使用服务器的 CHECKSCRIPT，编辑与启用需要服务器声明 ManageSieve 1.x。服务器会指出错误行，原文可继续修改。「检查并启用」先校验，再将改过的内容存为新版本并启用。服务器按活动脚本处理之后投递的新邮件，邮件应用可关闭。[ManageSieve RFC 5804](https://www.rfc-editor.org/rfc/rfc5804.html) · [Sieve RFC 5228](https://www.rfc-editor.org/rfc/rfc5228.html)
+
+每次切换前，客户端会给旧活动源保存一份本机回退副本，按收信账户与 ManageSieve 端点分别记录。「回退到前一规则」会恢复上一个活动脚本或最初的无活动状态。如果旧脚本被其他编辑器改写或移除，客户端会以上一份源新建恢复版本。遇到其他编辑器修改了活动版本，会要求重载。协议没有跨客户端的比较并交换操作，客户端会在切换前复核名称与 SHA-256，切换后再次核对结果。服务器保留的非活动版本仍可从清单打开。
+
+```sh
+gds-mail sieve configure sieve.example.org --port 4190 --security starttls
+gds-mail sieve list
+gds-mail sieve check ./orders.sieve
+expected=$(gds-mail sieve list | jq -r .token)
+gds-mail sieve publish ./orders.sieve --name '订单' --expected "$expected"
+expected=$(gds-mail sieve list | jq -r .token)
+gds-mail sieve rollback --expected "$expected"
+```
+
+在仓库根目录运行以下回归会启动临时的非特权 Dovecot 2.3 与 Pigeonhole。它用独立 IMAP 核对经 LMTP 投递的邮件、错误脚本后的继续分拣及版本回退。程序路径可换成自己的构建产物。
+
+```sh
+nix develop --impure --expr 'import ./bin/mail/tests/sieve-shell.nix' -c \
+  python3 -B bin/mail/tests/sieve_rules.py target/native-mail/debug/gds-mail
+```
+
 ### 稍后阅读与跟进提醒
 
 在阅读窗的更多操作中选择「设置邮件提醒」，填写唤回时间。「稍后阅读」会暂时在文件夹列表与统一收件箱中收起邮件，到期后重新显示。期间仍可通过搜索或侧栏「邮件提醒」打开原信。「跟进」会保留邮件的正常显示，收件箱同步到引用这封邮件的新回复时自动结束。没有可用 Message-ID 的跟进可以手工完成。设置前已有的回复和后来翻出的旧邮件不会提前结束跟进。
@@ -354,6 +400,26 @@ gds-mail reminders list
 gds-mail reminders set follow-up --folder INBOX --epoch 7 --uid 42 --at '2027-01-09T09:30:00+08:00' --if-revision REVISION
 gds-mail reminders dismiss REVISION
 ```
+
+## 用服务器草稿在两台设备间继续写信
+
+打开侧栏「草稿」。客户端先保存在本机，停止输入约三秒、返回草稿列表或恢复联网时同步。也可以点「同步服务器草稿」读取另一设备刚保存的版本。应用识别唯一的 IMAP `\Drafts` 特殊文件夹。如果服务器没有标明、存在多个候选，或你想使用其他文件夹，请在「管理文件夹」中指定该账户的「草稿」目的地。离线时仍可编辑正文、富文本、抄送、密送以及附件。
+
+列表里的「比较版本」可查看本机和服务器内容。两台设备各自改动时，可以保留本机、选择一份服务器版本，或将各版本分别存成独立草稿。服务器已删除而另一台设备上仍有未同步更改时，可保留本机稿或接受删除。关闭比较框或从编辑器返回列表会保留草稿。只有确认「丢弃草稿」或 SMTP 接受对应的待发快照后，才会清理对应服务器副本。确认状态不明期间可以重新同步。
+
+GDS 草稿使用标准 MIME 正文、CID 图片和附件，另附编辑器元数据，供另一台设备恢复精确格式。第三方草稿可导入普通正文、可识别的 HTML 样式和 MIME 附件。导入的发件地址只有匹配本账户已配置的发件身份才可直接发送。其他客户端若在另一个文件夹或没有稳定标识的消息上重新建稿，可能出现独立草稿。服务器版本按文件夹、UIDVALIDITY 和 UID 核对，支持 UIDPLUS 时仅定向清除确认过的 UID，其他服务器只设置删除标记。实际投递的邮件保留收件人正文和附件，草稿专用数据仅用于服务器草稿夹。[特殊文件夹](https://www.rfc-editor.org/rfc/rfc6154.html) · [按 UID 清除](https://www.rfc-editor.org/rfc/rfc4315.html)
+
+```sh
+gds-mail folders
+gds-mail actions map drafts 'Working Drafts'
+gds-mail server-drafts sync
+gds-mail server-drafts list
+gds-mail server-drafts show "$draft_id"
+gds-mail server-drafts resolve "$draft_id" both --if-match "$comparison_tag"
+gds-mail server-drafts sync
+```
+
+`show` 在存在冲突时输出 `comparison_tag`。`--if-match` 会在内容或服务器版本发生变化时保留现状。普通草稿的本地保存、发送及确认丢弃命令见 `gds-mail server-drafts --help`。
 
 ## 撰写富文本和插图
 
@@ -481,6 +547,8 @@ EML 导入按原始字节的 SHA-256 在目的文件夹查重，同一 Message-I
 
 在侧栏「资料库」或写信页中打开「通讯录」，可创建联系人、为同一人保存多个邮箱，以及选择具体地址组成地址组。输入姓名、地址片段或组名时，收件人、抄送和密送栏都提供候选。方向键可选择，回车确认。选中地址组后仍可逐项取消成员，再加入当前字段。
 
+通讯录宽窗口使用与 GDS Files 一致的页签。窄窗口可从标题下的下拉菜单切换，联系人列表、地址组和远程目录共用同一个窗口。
+
 手工保存的联系人和地址组在本机各账户间共享。最近收件人来自当前发件账户已确认投递的记录。隐藏建议只影响该账户，可在「已隐藏的建议」中恢复。
 
 ```sh
@@ -490,6 +558,29 @@ gds-mail contacts group --name "项目组" --member <地址UUID> --member <地�
 gds-mail contacts suggest "陈明"
 gds-mail contacts hide --email work@example.org
 gds-mail contacts unhide email:work@example.org
+```
+
+### 连接组织的 CardDAV 通讯录
+
+在「通讯录 → 远程目录 → 连接 CardDAV 通讯录」填写目录名称、通讯录集合的 HTTPS 地址和登录凭据。公开目录可以留空用户名和密码。每个目录归当前邮件账户使用，密码由桌面密钥环保存。收件人、抄送和密送候选都显示来源名称。
+
+可以离线编辑姓名、添加地址或删除联系人。联网启动、恢复在线以及在线期间每五分钟会同步一次，也可在目录内点「同步」。提交前校验服务器版本。两端编辑同一人，或对方删除本机正在编辑的联系人时，点开标有「两端都有改动」的记录可查看本机和服务器两个版本。保留本机姓名和地址时，会保留服务器上的电话及其他未编辑属性。若同一地址已被另一位联系人占用，原联系人的本机改动会另存一份。
+
+如果服务器撤销写权限，仍会接收更改，待写内容保留在本机。如果撤销读权限，目录会暂停同步，已缓存地址仍可补全。恢复权限后点「重新验证权限」。移除目录前，需先同步或舍弃待写内容。
+
+命令行使用同一目录缓存和冲突处理。添加目录时有用户名就从标准输入读取密码。可以用 `gds-mail contacts carddav --help` 查看编辑和冲突处理命令。
+
+```sh
+gds-mail contacts carddav list
+gds-mail contacts carddav cards <目录ID>
+gds-mail contacts carddav sync <目录ID>
+```
+
+协议互操作测试通过独立 HTTP 客户端与实际 Radicale 服务修改同一通讯录，可用仓库的桌面测试环境复现。[CardDAV 规范](https://www.rfc-editor.org/rfc/rfc6352.html) · [互操作测试](./tests/carddav.py)
+
+```sh
+nix develop --impure --expr 'import ./bin/mail/tests/desktop-shell.nix' -c \
+  bash -c '"$GDS_MAIL_FIXTURE_PYTHON" -B bin/mail/tests/carddav.py target/native-mail/debug/gds-mail'
 ```
 
 ## 开发入口
@@ -525,6 +616,7 @@ python3 bin/mail/tests/contacts.py target/debug/gds-mail
 # 验证跨页固定、时间窗、断线保留、预算和中断后的增量续传。
 python3 bin/mail/tests/download_policy.py target/debug/gds-mail
 python3 bin/mail/tests/outbox.py target/debug/gds-mail
+python3 bin/mail/tests/server_drafts.py target/debug/gds-mail
 python3 bin/mail/tests/scheduled_send.py target/debug/gds-mail
 python3 bin/mail/tests/plain_composition.py target/debug/gds-mail
 python3 bin/mail/tests/sender_identities.py target/debug/gds-mail

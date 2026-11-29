@@ -1,4 +1,5 @@
 //! Account-scoped draft records and their immutable attachment bytes.
+pub(crate) mod replica;
 pub(crate) mod text;
 
 use crate::entities::attachment::{Attachment, OutgoingAttachment, ThreadHeaders};
@@ -21,6 +22,8 @@ use uuid::Uuid;
 #[derive(Clone, Debug, Default, Serialize, Deserialize)]
 #[serde(default)]
 pub(crate) struct Fields {
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub sender_hint: Option<String>,
     pub to: String,
     pub cc: String,
     pub bcc: String,
@@ -37,6 +40,27 @@ pub(crate) struct Fields {
     pub identity: Option<crate::entities::identity::Identity>,
 }
 impl Fields {
+    pub fn delivery_identity(
+        &self,
+        identities: &[crate::entities::identity::Identity],
+        default: Option<&str>,
+    ) -> Result<Option<crate::entities::identity::Identity>> {
+        if self.identity.is_some() || self.sender_hint.is_none() {
+            return Ok(self.identity.clone());
+        }
+        let address = self.sender_hint.as_deref().unwrap_or_default();
+        let matches = |from: &str| {
+            crate::entities::identity::mailbox(from).is_ok_and(|v| v.eq_ignore_ascii_case(address))
+        };
+        if let Some(item) = identities.iter().find(|i| matches(&i.from)) {
+            return Ok(Some(item.clone()));
+        }
+        ensure!(
+            default.is_some_and(matches),
+            "Choose a configured sender identity before sending this server draft"
+        );
+        Ok(None)
+    }
     pub fn alternatives(&self) -> (String, Option<String>) {
         if self.format.is_empty() {
             (self.body.clone(), None)
@@ -78,6 +102,8 @@ struct Pending {
 }
 
 pub(crate) struct Store {
+    editing: Mutex<Option<Uuid>>,
+    lock_path: std::path::PathBuf,
     disk: Mutex<Disk>,
     pending: Mutex<Pending>,
 }
@@ -102,13 +128,14 @@ impl Store {
             .truncate(false)
             .mode(0o600)
             .open(&path)?;
-        let mut db = Connection::open(path)?;
+        let mut db = Connection::open(&path)?;
         db.busy_timeout(Duration::from_secs(5))?;
         db.pragma_update(None, "foreign_keys", true)?;
         db.execute_batch("CREATE TABLE IF NOT EXISTS drafts(id TEXT PRIMARY KEY, version INTEGER NOT NULL, fields TEXT NOT NULL);
             CREATE TABLE IF NOT EXISTS snapshots(draft TEXT NOT NULL REFERENCES drafts(id) ON DELETE CASCADE, id TEXT NOT NULL, bytes BLOB NOT NULL, PRIMARY KEY(draft,id));
             CREATE TEMP TABLE IF NOT EXISTS acknowledged(draft TEXT NOT NULL, id TEXT NOT NULL, bytes BLOB NOT NULL, PRIMARY KEY(draft,id));
             CREATE TABLE IF NOT EXISTS legacy_imports(digest TEXT PRIMARY KEY);")?;
+        replica::migrate(&mut db)?;
         let old = File::new(dir.join(format!("{key}.json")));
         let legacy = old.read()?;
         let tx = db.transaction_with_behavior(TransactionBehavior::Immediate)?;
@@ -153,6 +180,8 @@ impl Store {
         }
         Ok((
             Self {
+                editing: Mutex::default(),
+                lock_path: path.with_extension("sync-lock"),
                 disk: Mutex::new(Disk { db, versions }),
                 pending: Mutex::default(),
             },

@@ -123,7 +123,10 @@ fn supplied_passwords() -> Result<accounts::Passwords> {
 pub(crate) fn run(action: Action) -> Result<()> {
     let store = accounts::registry()?;
     match action {
-        Action::Discover { address } => display(accounts::discovery::discover(&address)?),
+        Action::Discover { address } => display(accounts::discovery::discover(
+            &address,
+            &Default::default(),
+        )?),
         Action::Certificate {
             protocol,
             host,
@@ -141,6 +144,7 @@ pub(crate) fn run(action: Action) -> Result<()> {
             } else {
                 Security::Tls
             },
+            &Default::default(),
         )?),
         Action::List => {
             display(serde_json::json!({"active":store.active()?, "accounts":store.list()?}))
@@ -165,7 +169,8 @@ pub(crate) fn run(action: Action) -> Result<()> {
             } else {
                 String::new()
             };
-            let flow = accounts::oauth::Flow::begin(settings, client, secret)?;
+            let route = accounts::route(prior.as_ref(), &settings.network, None)?;
+            let flow = accounts::oauth::Flow::begin(settings, client, secret, route)?;
             let mut browser = std::process::Command::new("gio");
             for (key, _) in std::env::vars_os() {
                 if key.as_encoded_bytes().starts_with(b"GDS_MAIL_") {

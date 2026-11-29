@@ -30,7 +30,10 @@ pub(crate) struct Certificate {
     pub sha256: String,
 }
 
-fn request<T: DeserializeOwned>(input: serde_json::Value) -> Result<T> {
+fn request<T: DeserializeOwned>(
+    input: serde_json::Value,
+    route: &crate::shared::network::Route,
+) -> Result<T> {
     let executable = std::env::var_os("GDS_MAIL_PYTHON").unwrap_or_else(|| "python3".into());
     let mut command = Command::new(executable);
     command.env_clear();
@@ -39,9 +42,14 @@ fn request<T: DeserializeOwned>(input: serde_json::Value) -> Result<T> {
             command.env(key, value);
         }
     }
+    route.configure(&mut command)?;
     let mut child = command
         .env("RES_OPTIONS", "attempts:1 timeout:2")
-        .args(["-I", "-c", include_str!("discovery_worker.py")])
+        .args([
+            "-I",
+            "-c",
+            &crate::shared::network::python(include_str!("discovery_worker.py")),
+        ])
         .stdin(Stdio::piped())
         .stdout(Stdio::piped())
         .stderr(Stdio::piped())
@@ -64,8 +72,8 @@ fn request<T: DeserializeOwned>(input: serde_json::Value) -> Result<T> {
     Ok(serde_json::from_slice(&output.stdout)?)
 }
 
-pub(crate) fn discover(address: &str) -> Result<Candidates> {
-    request(serde_json::json!({"address": address}))
+pub(crate) fn discover(address: &str, route: &crate::shared::network::Route) -> Result<Candidates> {
+    request(serde_json::json!({"address": address}), route)
 }
 
 pub(crate) fn inspect(
@@ -73,9 +81,11 @@ pub(crate) fn inspect(
     host: &str,
     port: u16,
     security: Security,
+    route: &crate::shared::network::Route,
 ) -> Result<Certificate> {
     request(
         serde_json::json!({"proto": match protocol {Protocol::Imap=>"imap", Protocol::Smtp=>"smtp"},
         "host":host.trim(), "port":port,"mode":security.wire()}),
+        route,
     )
 }

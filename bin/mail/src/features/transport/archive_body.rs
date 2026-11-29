@@ -38,7 +38,7 @@ pub(crate) fn spool(
         include_str!("archive_body.py")
     );
     let mut child = command
-        .args(["-I", "-c", script])
+        .args(["-I", "-c", &crate::shared::network::python(script)])
         .stdin(Stdio::piped())
         .stdout(file.as_file().try_clone()?)
         .stderr(Stdio::piped())

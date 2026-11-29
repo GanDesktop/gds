@@ -221,6 +221,17 @@ impl Organize {
             }),
         );
         model.item(
+            text("mail-sieve-title"),
+            Some(IconName::ListTodo),
+            None,
+            false,
+            false,
+            UnsyncCallback::new(move |_| {
+                open.set(false);
+                self.open_sieve(mail);
+            }),
+        );
+        model.item(
             text("mail-junk-title"),
             Some(IconName::CircleAlert),
             None,

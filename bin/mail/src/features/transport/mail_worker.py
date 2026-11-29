@@ -10,6 +10,7 @@ import os
 import re
 import signal
 import smtplib
+import socket
 import ssl
 import struct
 import sys
@@ -819,9 +820,15 @@ if __name__ == "__main__":
         sys.exit("The SMTP server does not support the requested security or authentication mode.")
     except (smtplib.SMTPException, imaplib.IMAP4.error):
         sys.exit("The mail server rejected the operation. Check its security mode and settings.")
-    except OSError:
-        print("Could not reach the configured mail server.",file=sys.stderr)
-        sys.exit(75)
+    except socket.gaierror:
+        print("The network name could not be resolved.", file=sys.stderr)
+        sys.exit(79)
+    except OSError as error:
+        code = getattr(error, "mail_exit_code", 75)
+        message = {75: "Could not reach the configured mail server.", 80: "The proxy rejected authentication.",
+                   81: "The proxy could not establish the connection."}[code]
+        print(message, file=sys.stderr)
+        sys.exit(code)
     except Exception:
         # Server replies and parser exceptions can embed raw messages or credentials.
         sys.exit("Invalid mail data or mailbox response.")

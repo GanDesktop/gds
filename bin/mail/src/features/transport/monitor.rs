@@ -44,8 +44,8 @@ pub(super) fn worker_code(err: &anyhow::Error) -> Option<i32> {
 }
 fn cause(err: &anyhow::Error) -> Failure {
     match worker_code(err) {
-        Some(75) => Failure::Offline,
-        Some(76) => Failure::Authentication,
+        Some(75 | 79 | 81) => Failure::Offline,
+        Some(76 | 80) => Failure::Authentication,
         _ => Failure::Server,
     }
 }

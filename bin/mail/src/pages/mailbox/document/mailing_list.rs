@@ -221,9 +221,10 @@ impl Sheet {
                 }
                 self.proof.set(Proof::Submitted);
                 self.stage.set(Stage::Posting);
+                let account = mail.account.get_value();
                 mail.run_blocking(
                     "Submit confirmed list unsubscribe",
-                    move || endpoint.submit(),
+                    move || endpoint.submit(&account.network_route()?),
                     move |result| {
                         let summary = match result {
                             Ok(code) if (200..300).contains(&code) => {

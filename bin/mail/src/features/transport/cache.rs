@@ -82,6 +82,7 @@ pub(super) fn account_lock(path: &Path, account: &str) -> Result<File> {
 pub(crate) fn purge_received(account: &str) -> Result<()> {
     let path = database_path()?;
     let _guard = account_lock(&path, account)?;
+    super::sieve::clear(account)?;
     if path.exists() {
         Store::open(&path)?.purge_received(account)?;
     }

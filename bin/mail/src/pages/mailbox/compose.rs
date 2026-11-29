@@ -6,6 +6,7 @@ mod identities;
 mod outbox;
 mod preflight;
 mod recipients;
+mod replica;
 mod response;
 mod rich;
 mod schedule;
@@ -56,6 +57,7 @@ enum Pending {
 
 #[derive(Clone, Copy)]
 pub(super) struct Draft {
+    server: replica::Panel,
     owner: zgui::reactive::StoredValue<zgui::reactive::Owner, LocalStorage>,
     account: zgui::reactive::StoredValue<transport::Account, LocalStorage>,
     pub visible: RwSignal<bool>,
@@ -74,6 +76,7 @@ pub(super) struct Draft {
     store: RwSignal<Option<Arc<Store>>, LocalStorage>,
     pending_prefill: RwSignal<Vec<Pending>, LocalStorage>,
     identities: RwSignal<Vec<Identity>, LocalStorage>,
+    sender_hint: RwSignal<Option<String>, LocalStorage>,
     selected_identity: RwSignal<Option<Identity>, LocalStorage>,
     managing_identities: RwSignal<bool>,
     entries: RwSignal<Vec<Entry>, LocalStorage>,
@@ -96,8 +99,13 @@ impl Draft {
             && !self.managing_identities.get()
     }
 
-    pub fn new(status: RwSignal<String>, account: transport::Account) -> Self {
+    pub fn new(
+        status: RwSignal<String>,
+        account: transport::Account,
+        offline: RwSignal<bool>,
+    ) -> Self {
         let draft = Self {
+            server: replica::Panel::new(offline),
             owner: zgui::reactive::StoredValue::new_local(
                 zgui::reactive::Owner::current().expect("compose requires a workspace owner"),
             ),
@@ -119,6 +127,7 @@ impl Draft {
             store: RwSignal::new_local(None),
             pending_prefill: RwSignal::new_local(Vec::new()),
             identities: RwSignal::new_local(Vec::new()),
+            sender_hint: RwSignal::new_local(None),
             selected_identity: RwSignal::new_local(None),
             managing_identities: RwSignal::new(false),
             entries: RwSignal::new_local(Vec::new()),
@@ -151,7 +160,9 @@ impl Draft {
                     } else {
                         Ok(Vec::new())
                     };
-                Ok((store, entries, identities))
+                let (_, conflicts) = store.server_entries()?;
+                let managed = store.has_server_state()?;
+                Ok((store, entries, identities, conflicts, managed))
             },
         );
         draft.with_owner(|| {
@@ -161,13 +172,15 @@ impl Draft {
                     .map_err(anyhow::Error::from)
                     .and_then(|result| result)
                 {
-                    Ok((store, entries, identities)) => {
+                    Ok((store, entries, identities, conflicts, managed)) => {
                         match identities {
                             Ok(items) => draft.identities.set(items),
                             Err(error) => draft.disk_error(&error),
                         }
                         draft.store.set(Some(Arc::new(store)));
                         draft.entries.set(entries);
+                        draft.server.conflicts.set(conflicts);
+                        draft.server.managed.set(managed);
                         draft.remove_sources(&draft.queue.accepted_sources());
                     }
                     Err(error) => draft.disk_error(&error),
@@ -186,6 +199,7 @@ impl Draft {
                 }
             }));
         });
+        draft.watch_server();
         draft
     }
 
@@ -202,6 +216,7 @@ impl Draft {
 
     fn fields(self) -> Fields {
         Fields {
+            sender_hint: self.sender_hint.get_untracked(),
             to: self.to.get_untracked(),
             cc: self.cc.get_untracked(),
             bcc: self.bcc.get_untracked(),
@@ -215,6 +230,7 @@ impl Draft {
     }
 
     fn install(self, fields: Fields) {
+        self.sender_hint.set(fields.sender_hint);
         self.selected_identity.set(fields.identity);
         self.to.set(fields.to);
         self.cc.set(fields.cc);
@@ -236,6 +252,7 @@ impl Draft {
         };
         self.remember(&entry);
         self.persist(entry);
+        self.defer_server_sync();
     }
 
     fn remember(self, entry: &Entry) {
@@ -294,6 +311,9 @@ impl Draft {
     }
 
     fn activate(self, id: Uuid, fields: Fields) {
+        if let Some(store) = self.store.get_untracked() {
+            store.protect_server_editor(Some(id));
+        }
         self.queue.open.set(false);
         self.managing_identities.set(false);
         self.active.set(id);
@@ -317,10 +337,15 @@ impl Draft {
         );
     }
     pub fn open_folder(self) {
+        if let Some(store) = self.store.get_untracked() {
+            store.protect_server_editor(None);
+        }
+        self.server.managed.set(true);
         self.managing_identities.set(false);
         self.queue.open.set(false);
         self.folder.set(true);
         self.visible.set(true);
+        self.server_sync();
     }
     fn prefill(self, mut fields: Fields) {
         if self.loading.get_untracked() {
@@ -422,6 +447,13 @@ impl Draft {
             return;
         }
         let fields = self.fields();
+        let Ok(sender) = fields.delivery_identity(
+            &self.identities.get_untracked(),
+            account.sender_address().as_deref(),
+        ) else {
+            mail.status.set(text("mail-server-draft-sender"));
+            return;
+        };
         if let Some(key) = preflight::missing_required(&fields) {
             mail.status.set(text(key));
             return;
@@ -457,7 +489,7 @@ impl Draft {
                 let fields = entry.fields;
                 let (plain, html) = fields.alternatives();
                 let message = Outgoing {
-                    identity: fields.identity,
+                    identity: sender,
                     to: fields.to,
                     cc: fields.cc,
                     bcc: fields.bcc,
@@ -532,6 +564,7 @@ impl Draft {
                                 }
                             }
                         }
+                        self.defer_server_sync();
                         match cleanup {
                             Err(error) => mail
                                 .status
@@ -550,6 +583,7 @@ impl Draft {
         if sources.is_empty() {
             return;
         }
+        self.defer_server_sync();
         let removed_current = self.entries.with_untracked(|entries| {
             entries
                 .iter()

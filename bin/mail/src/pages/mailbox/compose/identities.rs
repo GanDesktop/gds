@@ -22,14 +22,29 @@ impl Draft {
         }
         let selected = Binding::controlled(
             Signal::derive_local(move || {
-                self.selected_identity
-                    .with(|i| i.as_ref().map(|i| i.id).unwrap_or_default().to_string())
+                if let Some(item) = self.selected_identity.get() {
+                    return item.id.to_string();
+                }
+                if let Some(address) = self.sender_hint.get() {
+                    return self.identities.with(|items| {
+                        items
+                            .iter()
+                            .find(|i| {
+                                crate::entities::identity::mailbox(&i.from)
+                                    .is_ok_and(|v| v.eq_ignore_ascii_case(&address))
+                            })
+                            .map(|i| i.id.to_string())
+                            .unwrap_or_default()
+                    });
+                }
+                Uuid::nil().to_string()
             }),
             move |value| {
                 if let Some(item) = self
                     .identities
                     .with_untracked(|v| v.iter().find(|i| i.id.to_string() == value).cloned())
                 {
+                    self.sender_hint.set(None);
                     self.selected_identity.set(Some(item));
                     self.edited();
                 }

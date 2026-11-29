@@ -156,6 +156,9 @@ fn describe(e: Event) -> String {
     let key = match e.outcome {
         Outcome::Ok => "mail-diag-ok",
         Outcome::Authentication => "mail-diag-auth",
+        Outcome::Dns => "mail-network-dns",
+        Outcome::ProxyAuthentication => "mail-network-proxy-auth",
+        Outcome::Proxy => "mail-network-proxy-failed",
         Outcome::Connection => "mail-diag-network",
         Outcome::Tls => "mail-diag-tls",
         Outcome::Quota => "mail-diag-quota",
