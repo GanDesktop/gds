@@ -1,4 +1,4 @@
-use std::{collections::HashMap, fs::File, io::Read, path::Path};
+use std::{collections::HashMap, fs::File, io::Read, path::Path, sync::Arc};
 
 use anyhow::{Context, Result, bail};
 use mailparse::{DispositionType, MailHeaderMap, ParsedMail};
@@ -7,6 +7,7 @@ use zgui_image::ImageBytes;
 use crate::html::Document;
 
 pub struct Message {
+    pub raw: Arc<[u8]>,
     pub subject: String,
     pub from: String,
     pub html: Option<Document>,
@@ -15,18 +16,18 @@ pub struct Message {
     pub images: HashMap<String, ImageBytes>,
 }
 
-struct Body<'a, 'm> {
-    part: &'a ParsedMail<'m>,
-    related: Option<&'a ParsedMail<'m>>,
+pub(super) struct Body<'a, 'm> {
+    pub(super) part: &'a ParsedMail<'m>,
+    pub(super) related: Option<&'a ParsedMail<'m>>,
 }
 
-fn content_id(part: &ParsedMail<'_>) -> Option<String> {
+pub(super) fn content_id(part: &ParsedMail<'_>) -> Option<String> {
     part.headers
         .get_first_value("Content-ID")
         .map(|id| id.trim().trim_matches(['<', '>']).to_owned())
 }
 
-fn body<'a, 'm>(
+pub(super) fn body<'a, 'm>(
     part: &'a ParsedMail<'m>,
     mime: &str,
     group: Option<&'a ParsedMail<'m>>,
@@ -100,6 +101,7 @@ impl Message {
             .or_else(|| html.as_ref().map(Document::plain))
             .context("EML has no displayable text/html or text/plain MIME body")?;
         Ok(Self {
+            raw: Arc::from(bytes),
             subject: mail.headers.get_first_value("Subject").unwrap_or_default(),
             from: mail.headers.get_first_value("From").unwrap_or_default(),
             html,

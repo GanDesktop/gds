@@ -1,0 +1,320 @@
+use std::collections::{HashMap, hash_map::Entry};
+
+use html5ever::{Attribute, namespace_url, ns};
+use markup5ever_rcdom::{Handle, NodeData};
+use url::Url;
+
+use super::{css, resources::Images};
+
+fn head(output: &mut String, remote: bool) {
+    output.push_str(r#"<meta charset="utf-8"><meta http-equiv="Content-Security-Policy" content="default-src 'none'; script-src 'none'; img-src data:"#);
+    if remote {
+        output.push_str(" https: http:");
+    }
+    output.push_str(r#"; style-src 'unsafe-inline'; object-src 'none'; base-uri 'none'; form-action 'none'; frame-src 'none'; connect-src 'none'; font-src 'none'; media-src 'none'"><meta name="referrer" content="no-referrer"><meta name="viewport" content="width=device-width, initial-scale=1"><style>html{color-scheme:light;color:#202124}body{overflow-wrap:break-word}a{color:#1454a2;text-decoration:underline}img{max-width:100%}</style>"#);
+    // Use the desktop sans fallback for unstyled international mail. Author rules take precedence.
+    output.push_str("<style>:where(html){font-family:sans-serif}</style>");
+}
+
+pub(super) fn plain(text: &str) -> String {
+    let mut out = String::from("<!doctype html><html><head>");
+    head(&mut out, false);
+    out.push_str("</head><body><pre style=\"white-space:pre-wrap\">");
+    escape(&mut out, text);
+    out.push_str("</pre></body></html>");
+    out
+}
+
+pub(super) fn render(root: &Handle, images: &Images, base: Option<&Url>) -> (String, Vec<String>) {
+    let mut out = String::from("<!doctype html>");
+    let mut links = LinkTargets {
+        base,
+        ..Default::default()
+    };
+    write(root, &mut out, images, &mut links, 0);
+    (out, links.destinations)
+}
+
+fn escape(out: &mut String, text: &str) {
+    for c in text.chars() {
+        match c {
+            '<' => out.push_str("&lt;"),
+            '>' => out.push_str("&gt;"),
+            '&' => out.push_str("&amp;"),
+            '"' => out.push_str("&quot;"),
+            _ => out.push(c),
+        }
+    }
+}
+
+fn keep_element(tag: &str) -> bool {
+    matches!(
+        tag,
+        "html"
+            | "head"
+            | "body"
+            | "style"
+            | "title"
+            | "a"
+            | "abbr"
+            | "address"
+            | "article"
+            | "aside"
+            | "b"
+            | "bdi"
+            | "bdo"
+            | "big"
+            | "blockquote"
+            | "br"
+            | "caption"
+            | "center"
+            | "cite"
+            | "code"
+            | "col"
+            | "colgroup"
+            | "dd"
+            | "del"
+            | "dfn"
+            | "div"
+            | "dl"
+            | "dt"
+            | "em"
+            | "figcaption"
+            | "figure"
+            | "font"
+            | "footer"
+            | "h1"
+            | "h2"
+            | "h3"
+            | "h4"
+            | "h5"
+            | "h6"
+            | "header"
+            | "hr"
+            | "i"
+            | "img"
+            | "ins"
+            | "kbd"
+            | "label"
+            | "li"
+            | "main"
+            | "mark"
+            | "nav"
+            | "ol"
+            | "p"
+            | "picture"
+            | "pre"
+            | "q"
+            | "rp"
+            | "rt"
+            | "ruby"
+            | "s"
+            | "samp"
+            | "section"
+            | "small"
+            | "span"
+            | "strike"
+            | "strong"
+            | "sub"
+            | "sup"
+            | "table"
+            | "tbody"
+            | "td"
+            | "tfoot"
+            | "th"
+            | "thead"
+            | "time"
+            | "tr"
+            | "tt"
+            | "u"
+            | "ul"
+            | "var"
+            | "wbr"
+    )
+}
+
+fn attributes(out: &mut String, tag: &str, attrs: &[Attribute], images: &Images) {
+    for attr in attrs {
+        if attr.name.ns != ns!() {
+            continue;
+        }
+        let key = attr.name.local.as_ref();
+        let raw = attr.value.as_ref();
+        let value = match key {
+            "style" => css::declarations(raw, images),
+            "media" if tag == "style" => raw.to_owned(),
+            "alt" if tag == "img" => raw.to_owned(),
+            "background" if matches!(tag, "td" | "th" | "table" | "body" | "tr") => {
+                let Some(src) = images.inline(raw) else {
+                    continue;
+                };
+                src
+            }
+            "class" | "id" | "dir" | "lang" | "title" | "role" | "hidden" | "align" | "valign"
+            | "width" | "height" | "bgcolor" | "border" | "cellspacing" | "cellpadding"
+            | "rowspan" | "colspan" | "span" | "scope" | "headers" | "summary" | "frame"
+            | "rules" | "nowrap" | "face" | "size" | "color" | "start" | "reversed" | "type"
+            | "value" | "compact" | "hspace" | "vspace" | "clear" | "noshade" => raw.to_owned(),
+            key if key.starts_with("aria-") => raw.to_owned(),
+            _ => continue,
+        };
+        out.push(' ');
+        out.push_str(key);
+        out.push_str("=\"");
+        escape(out, &value);
+        out.push('"');
+    }
+}
+
+fn write_image(out: &mut String, attrs: &[Attribute], images: &Images) {
+    let attribute = |key: &str| {
+        attrs
+            .iter()
+            .find(|a| a.name.ns == ns!() && a.name.local.as_ref() == key)
+            .map(|a| a.value.as_ref())
+    };
+    let src = attribute("src").and_then(|raw| images.img_src(raw));
+    if src.is_none()
+        && let Some(alt) = attribute("alt").filter(|alt| !alt.trim().is_empty())
+    {
+        // Servo does not draw the alt text of an img whose src was removed.
+        out.push_str("<span");
+        attributes(out, "span", attrs, images);
+        out.push('>');
+        escape(out, alt);
+        out.push_str("</span>");
+        return;
+    }
+    out.push_str("<img");
+    if let Some(src) = src {
+        out.push_str(" src=\"");
+        escape(out, &src);
+        out.push('"');
+    }
+    attributes(out, "img", attrs, images);
+    out.push('>');
+}
+
+fn write(
+    node: &Handle,
+    out: &mut String,
+    images: &Images,
+    links: &mut LinkTargets<'_>,
+    depth: usize,
+) {
+    if depth > 256 {
+        return;
+    }
+    match &node.data {
+        NodeData::Document => {}
+        NodeData::Text { contents } => {
+            escape(out, &contents.borrow());
+            return;
+        }
+        NodeData::Element { name, attrs, .. } if name.ns == ns!(html) => {
+            let tag = name.local.as_ref();
+            if !keep_element(tag) {
+                return;
+            }
+            if tag == "img" {
+                write_image(out, &attrs.borrow(), images);
+                return;
+            }
+            out.push('<');
+            out.push_str(tag);
+            if tag == "a"
+                && let Some(base) = links.base
+                && let Some(index) = links.register(&attrs.borrow())
+            {
+                out.push_str(" href=\"");
+                escape(out, base.as_str());
+                out.push_str(&index.to_string());
+                out.push('"');
+            }
+            attributes(out, tag, &attrs.borrow(), images);
+            out.push('>');
+            if tag == "head" {
+                head(out, images.remote);
+            }
+            if tag == "style" {
+                let mut raw = String::new();
+                for child in node.children.borrow().iter() {
+                    if let NodeData::Text { contents } = &child.data {
+                        raw.push_str(&contents.borrow());
+                    }
+                }
+                out.push_str(&css::stylesheet(&raw, images).replace("</", "\\3c /"));
+                out.push_str("</style>");
+                return;
+            }
+            if matches!(tag, "br" | "col" | "hr" | "wbr") {
+                return;
+            }
+            for child in node.children.borrow().iter() {
+                write(child, out, images, links, depth + 1);
+            }
+            out.push_str("</");
+            out.push_str(tag);
+            out.push('>');
+            return;
+        }
+        _ => return,
+    }
+    for child in node.children.borrow().iter() {
+        write(child, out, images, links, depth + 1);
+    }
+}
+
+#[derive(Default)]
+struct LinkTargets<'a> {
+    base: Option<&'a Url>,
+    destinations: Vec<String>,
+    indices: HashMap<String, usize>,
+}
+
+impl LinkTargets<'_> {
+    fn register(&mut self, attrs: &[Attribute]) -> Option<usize> {
+        let href = attrs
+            .iter()
+            .find(|a| a.name.ns == ns!() && a.name.local.as_ref() == "href")?;
+        let url = Url::parse(&href.value).ok()?;
+        if !matches!(url.scheme(), "http" | "https" | "mailto") {
+            return None;
+        }
+        match self.indices.entry(url.into()) {
+            Entry::Occupied(entry) => Some(*entry.get()),
+            Entry::Vacant(entry) => {
+                let index = self.destinations.len();
+                self.destinations.push(entry.key().clone());
+                entry.insert(index);
+                Some(index)
+            }
+        }
+    }
+}
+
+pub(super) fn links(root: &Handle) -> Vec<String> {
+    let mut targets = LinkTargets::default();
+    let mut stack = vec![(root.clone(), 0)];
+    while let Some((node, depth)) = stack.pop() {
+        if depth > 256 {
+            continue;
+        }
+        if let NodeData::Element { name, attrs, .. } = &node.data {
+            if name.ns != ns!(html) || !keep_element(name.local.as_ref()) {
+                continue;
+            }
+            if name.local.as_ref() == "a" {
+                targets.register(&attrs.borrow());
+            }
+        }
+        stack.extend(
+            node.children
+                .borrow()
+                .iter()
+                .rev()
+                .map(|child| (child.clone(), depth + 1)),
+        );
+    }
+    targets.destinations
+}

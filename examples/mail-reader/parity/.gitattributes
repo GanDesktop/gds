@@ -1,0 +1,2 @@
+# Preserve the canonical CRLF wire representation used by the reference clients.
+receipt.eml -text whitespace=cr-at-eol

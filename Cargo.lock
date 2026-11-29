@@ -2993,6 +2993,7 @@ dependencies = [
  "clap",
  "color",
  "crc32fast",
+ "cssparser",
  "directories",
  "dirs",
  "flate2",

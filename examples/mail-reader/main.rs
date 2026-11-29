@@ -1,11 +1,16 @@
+mod compose;
+mod engine;
 mod html;
+mod mailbox;
 mod message;
+mod presentation;
 mod reader;
 #[cfg(test)]
 mod tests;
+mod transport;
 
 use anyhow::Context;
-use clap::Parser;
+use clap::{Parser, Subcommand};
 use gds::{
     app::Gds,
     appearance::theme::{Appearance, ModePreference, Source},
@@ -13,14 +18,69 @@ use gds::{
     service::task_manager::Supervisor,
 };
 use message::Message;
-use std::{path::PathBuf, rc::Rc};
+use std::{io::Write, path::PathBuf, rc::Rc};
 
 #[derive(Parser)]
-#[command(about = "Read local EML files or the bundled HTML mail samples")]
+#[command(
+    about = "GDS mail with IMAP, SMTP and Servo document rendering",
+    args_conflicts_with_subcommands = true
+)]
 struct Arguments {
-    /// Open local messages instead of the three included examples.
+    /// Print the same offline HTML document that is handed to Servo.
+    #[arg(long, value_name = "FILE.eml", conflicts_with = "files")]
+    export_html: Option<PathBuf>,
+    /// Open local messages instead of starting in the configured inbox.
     #[arg(value_name = "FILE.eml")]
     files: Vec<PathBuf>,
+    #[command(subcommand)]
+    operation: Option<Operation>,
+}
+
+#[derive(Subcommand)]
+enum Operation {
+    /// Write the newest displayable INBOX message to standard output as original MIME.
+    Receive,
+    /// Submit one message through the configured SMTP account.
+    Send {
+        #[arg(long)]
+        to: String,
+        #[arg(long)]
+        subject: String,
+        #[arg(long)]
+        body_file: PathBuf,
+        #[arg(long)]
+        html_file: Option<PathBuf>,
+    },
+}
+
+fn operate(operation: Operation) -> anyhow::Result<()> {
+    match operation {
+        Operation::Receive => {
+            let inbox = transport::fetch_inbox()?;
+            let message = inbox
+                .messages
+                .into_iter()
+                .find(|m| Message::parse(m).is_ok())
+                .context("INBOX contains no displayable message within the fetch limit")?;
+            std::io::stdout().lock().write_all(&message)?;
+            Ok(())
+        }
+        Operation::Send {
+            to,
+            subject,
+            body_file,
+            html_file,
+        } => {
+            let plain = std::fs::read_to_string(body_file)?;
+            let html = html_file.map(std::fs::read_to_string).transpose()?;
+            transport::send_message(&transport::Outgoing {
+                to,
+                subject,
+                plain,
+                html,
+            })
+        }
+    }
 }
 
 fn theme(dark: bool) -> Appearance {
@@ -37,8 +97,21 @@ fn theme(dark: bool) -> Appearance {
 
 fn main() -> anyhow::Result<()> {
     let args = Arguments::parse();
-    let messages: Vec<_> = if args.files.is_empty() {
+    if let Some(path) = args.export_html {
+        let message = Message::load(&path)?;
+        let doc = presentation::document(&message.raw, false)?;
+        std::io::stdout().lock().write_all(doc.as_bytes())?;
+        return Ok(());
+    }
+    if let Some(operation) = args.operation {
+        return operate(operation);
+    }
+    let start_inbox = args.files.is_empty() && transport::incoming_configured();
+    let messages: Vec<_> = if start_inbox {
+        Vec::new()
+    } else if args.files.is_empty() {
         [
+            include_bytes!("presentation/newsletter.eml").as_slice(),
             include_bytes!("assets/invoice.eml").as_slice(),
             include_bytes!("assets/ticket.eml").as_slice(),
             include_bytes!("assets/review.eml").as_slice(),
@@ -77,7 +150,7 @@ fn main() -> anyhow::Result<()> {
                 eprintln!("{error}");
             }
         })
-        .run(move || reader::workspace(messages.clone()));
+        .run(move || mailbox::workspace(messages.clone(), start_inbox));
     supervisor.shutdown();
     result.map_err(|error| anyhow::anyhow!(error.to_string()))
 }

@@ -1,0 +1,67 @@
+From: Receipt <receipts@example.invalid>
+To: Reader <reader@example.invalid>
+Subject: Reader parity receipt
+Date: Sun, 29 Nov 2026 10:00:00 +0000
+Message-ID: <parity-receipt@example.invalid>
+MIME-Version: 1.0
+Content-Type: multipart/alternative; boundary="alternative-parity-receipt"
+
+--alternative-parity-receipt
+Content-Type: text/plain; charset="utf-8"
+Content-Transfer-Encoding: 7bit
+
+Reader parity receipt
+Workshop 24.00 + 12.00 = EUR 36.00.
+Plain alternative.
+
+--alternative-parity-receipt
+MIME-Version: 1.0
+Content-Type: multipart/related; boundary="related-parity-mark"
+
+--related-parity-mark
+Content-Type: text/html; charset="utf-8"
+Content-Transfer-Encoding: quoted-printable
+
+<!doctype html>
+<html lang=3D"en"><head><meta charset=3D"utf-8"><meta name=3D"viewport" conte=
+nt=3D"width=3Ddevice-width, initial-scale=3D1">
+<style>
+.sheet { width:100%; max-width:620px; border-collapse:collapse; font:16px/1.5=
+ sans-serif; color:#172431; background:#f7fafc }
+.sheet td { padding:10px; border:1px solid #536474 }
+.title { font: bold 26px/1.25 sans-serif; color:#184857 }
+.wide { display:block; background:#ee9922; height:12px }
+.narrow { display:none; background:#9955dd; height:12px }
+.number { text-align:right; font-weight:bold }
+pre { white-space:pre; font-family:monospace }
+@media (max-width:480px) { .wide { display:none } .narrow { display:block } .=
+title { font-size:20px } }
+</style></head><body>
+<table class=3D"sheet"><tbody>
+<tr><td colspan=3D"2"><div class=3D"title">Reader parity receipt</div><div cl=
+ass=3D"wide"></div><div class=3D"narrow"></div></td></tr>
+<tr><td rowspan=3D"2">Workshop</td><td class=3D"number">EUR 24.00</td></tr><t=
+r><td class=3D"number">EUR 12.00</td></tr>
+<tr><td>Subtotal</td><td class=3D"number">EUR 36.00</td></tr>
+</tbody></table>
+<blockquote><strong>Previous reply</strong><pre>if ready:
+    print("offline")</pre></blockquote>
+<p><img src=3D"cid:mark@reader.example" width=3D"24" height=3D"24" alt=3D"Loc=
+al status mark">
+<img src=3D"http://127.0.0.1:18763/parity-tracker.png" alt=3D"Remote banner">=
+</p>
+</body></html>
+
+--related-parity-mark
+Content-Type: image/png
+Content-Transfer-Encoding: base64
+Content-Disposition: inline
+Content-ID: <mark@reader.example>
+MIME-Version: 1.0
+
+iVBORw0KGgoAAAANSUhEUgAAABgAAAAYCAIAAABvFaqvAAAAKElEQVR4nGMQ8ragCmIYNYhkg0S2
+lBOJRg0aNWjUoOFlENlo1CDCCABvzNF49m8zMQAAAABJRU5ErkJggg==
+
+--related-parity-mark--
+
+--alternative-parity-receipt--

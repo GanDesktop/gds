@@ -1,0 +1,64 @@
+From: 河岸观测站 <weekly@riverside.example>
+To: 订阅读者 <reader@example.org>
+Subject: 河岸周报 · 入冬前的迁飞记录
+MIME-Version: 1.0
+Content-Type: multipart/alternative; boundary="weekly-observatory"
+
+--weekly-observatory
+Content-Type: text/plain; charset=utf-8
+Content-Transfer-Encoding: 8bit
+
+河岸周报 · 11 月 23 日至 29 日
+入冬前的迁飞记录
+
+本周记录到 38 种鸟类，共 246 次目击。东滩清晨的雁群最为活跃。
+东滩 112 次，芦苇荡 81 次，旧渡口 53 次。
+下一次观测：12 月 5 日 07:30，东滩入口集合。
+https://riverside.example/reports/november
+--weekly-observatory
+Content-Type: text/html; charset=utf-8
+Content-Transfer-Encoding: 8bit
+
+<!doctype html>
+<html lang="zh-CN"><head><style>
+* { box-sizing:border-box }
+body { margin:0; background:#e8ece4; color:#152e30; font:16px/1.65 system-ui,sans-serif }
+.sheet { width:100%; max-width:680px; margin:26px auto; border-collapse:collapse; background:#fffcf5 }
+.hero { padding:34px 44px 38px; color:#fcf7e8; background-color:#183d40;
+        background-image:linear-gradient(120deg,#143539 0%,#275858 70%,#407369 100%) }
+.mast { margin:0 0 28px; padding-bottom:11px; border-bottom:1px solid #87a499; font-size:15px; letter-spacing:.13em }
+h1 { margin:0; font-family:serif; font-weight:700; font-size:clamp(30px,6vw,47px); line-height:1.25 }
+.range { margin:8px 0 0; color:#d7e5d6 }
+.copy { padding:24px 44px 32px }
+.copy h2 { margin:25px 0 8px; font-size:22px; line-height:1.3 }
+.copy p { margin:8px 0 14px }
+.counts { width:100%; border-collapse:collapse }
+.counts td { width:50%; padding:8px 22px; background:#e7eee2; vertical-align:top }
+.counts td+td { border-left:6px solid #fffcf5 }
+.count { display:block; font:700 36px/1.25 Georgia,serif; color:#22574e }
+.stations { width:100%; border-collapse:collapse }
+.stations th,.stations td { padding:7px 0; text-align:left; vertical-align:middle }
+.stations th { width:5em; font-weight:500 }
+.stations td:last-child { width:4em; text-align:right; font-variant-numeric:tabular-nums }
+.track { height:10px; background:#e0e7d8; border-radius:5px }
+.bar { height:10px; background:#bf623b; border-radius:5px }
+.copy a { display:inline-block; margin-top:6px; color:#13554a; font-weight:700 }
+@media (max-width:500px) {
+  .sheet { margin:0 auto } .hero { padding:22px 20px 26px } .copy { padding:16px 20px 24px }
+  .counts td { padding:8px 12px } .count { font-size:30px }
+}
+</style></head><body>
+<table class="sheet" role="presentation" cellspacing="0" cellpadding="0"><tr><td class="hero">
+<p class="mast">河岸观测站 · 田野周报</p><h1>入冬前的迁飞记录</h1>
+<p class="range">11 月 23 日至 29 日</p></td></tr>
+<tr><td class="copy"><p>降温后的第一个晴天，雁群沿着东滩向南飞过。志愿者在三个站点完成了本周的记录。</p>
+<table class="counts" role="presentation"><tr><td><span class="count">38</span>种鸟类</td><td><span class="count">246</span>次目击</td></tr></table>
+<h2>三个站点的目击次数</h2>
+<table class="stations" aria-label="本周各站点记录">
+<tr><th scope="row">东滩</th><td><div class="track"><div class="bar" style="width:100%"></div></div></td><td>112 次</td></tr>
+<tr><th scope="row">芦苇荡</th><td><div class="track"><div class="bar" style="width:72%"></div></div></td><td>81 次</td></tr>
+<tr><th scope="row">旧渡口</th><td><div class="track"><div class="bar" style="width:47%"></div></div></td><td>53 次</td></tr>
+</table><h2>下一次观测</h2><p>12 月 5 日 07:30，东滩入口集合。请带望远镜和保暖衣物。</p>
+<a href="https://riverside.example/reports/november">阅读完整观测记录</a></td></tr></table>
+</body></html>
+--weekly-observatory--

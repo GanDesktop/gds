@@ -1,13 +1,9 @@
-use std::{collections::HashMap, rc::Rc};
+use std::{collections::HashMap, sync::Arc};
 
 use gds::{
     app::Gds,
     i18n::text_untracked as text,
-    ui::{
-        FrameProps,
-        button::{ButtonProps, ButtonSize, ButtonVariant},
-        notifications::NotificationHostProps,
-    },
+    ui::button::{ButtonProps, ButtonSize, ButtonVariant},
 };
 use zgui::prelude::*;
 use zgui_image::ImageBytes;
@@ -18,9 +14,9 @@ use crate::{
     message::Message,
 };
 
-type LinkTarget = RwSignal<Option<String>>;
+pub(super) type LinkTarget = RwSignal<Option<String>>;
 
-fn copy(value: String, status: RwSignal<String>) {
+pub(super) fn copy(value: String, status: RwSignal<String>) {
     if let Some(clipboard) = try_use_clipboard() {
         clipboard.set_text(ClipboardKind::Standard, value);
         status.set(text("mail-copied"));
@@ -149,164 +145,102 @@ impl Renderer<'_> {
     }
 }
 
-#[derive(Clone, Copy)]
-struct Controls {
-    selected: RwSignal<usize>,
-    narrow: RwSignal<bool>,
-    dark: RwSignal<bool>,
-    plain: RwSignal<bool>,
-    status: RwSignal<String>,
-    target: LinkTarget,
-}
-
-impl Controls {
-    fn select(self, index: usize) {
-        self.selected.set(index);
-        self.target.set(None);
-        self.status.set(String::new());
-    }
-
-    fn toggle_theme(self) {
-        let next = !self.dark.get_untracked();
-        match Gds::current()
-            .appearance()
-            .theme()
-            .apply(&crate::theme(next))
-        {
-            Ok(_) => self.dark.set(next),
-            Err(error) => self.status.set(error.to_string()),
-        }
-    }
-
-    fn toolbar(self, messages: Rc<Vec<Message>>) -> impl IntoView {
-        view! {
-            row(class = "mail-toolbar") {
-                Button(size = ButtonSize::Sm, variant = ButtonVariant::Outline,
-                    on:click = move |_| self.narrow.update(|n| *n = !*n)) {
-                    {move || text(if self.narrow.get() { "mail-wide" } else { "mail-narrow" })}
-                }
-                Button(size = ButtonSize::Sm, variant = ButtonVariant::Outline,
-                    on:click = move |_| self.toggle_theme()) {
-                    {move || text(if self.dark.get() { "mail-light" } else { "mail-dark" })}
-                }
-                Button(size = ButtonSize::Sm, variant = ButtonVariant::Outline, on:click = move |_| {
-                    self.plain.update(|p| *p = !*p);
-                    self.target.set(None);
-                }) {{move || text(if self.plain.get() { "mail-html" } else { "mail-text" })}}
-                Button(size = ButtonSize::Sm, variant = ButtonVariant::Ghost, on:click = move |_| {
-                    let msg = &messages[self.selected.get_untracked()];
-                    let content = match (&msg.html, self.plain.get_untracked()) {
-                        (Some(html), false) => html.plain(),
-                        _ => msg.text.clone(),
-                    };
-                    copy(content, self.status);
-                }) {{text("mail-copy")}}
-                text(class = "mail-status") {{move || self.status.get()}}
-            }
-        }
-    }
-
-    fn link_bar(self, url: String) -> impl IntoView {
-        let opening = url.clone();
-        let copying = url.clone();
-        view! {
-            row(class = "mail-target") {
-                text(class = "mail-url") {{url}}
-                Button(size = ButtonSize::Sm, on:click = move |_| Gds::current().ui().open_url(opening.clone())) {
-                    {text("mail-open")}
-                }
-                Button(size = ButtonSize::Sm, variant = ButtonVariant::Ghost,
-                    on:click = move |_| copy(copying.clone(), self.status)) {{text("mail-copy-link")}}
-                Button(size = ButtonSize::Sm, variant = ButtonVariant::Ghost,
-                    on:click = move |_| self.target.set(None)) {{text("mail-close")}}
-            }
-        }
-    }
-}
-
-pub fn workspace(messages: Rc<Vec<Message>>) -> AnyView {
-    let ui = Controls {
-        selected: RwSignal::new(0),
-        narrow: RwSignal::new(false),
-        dark: RwSignal::new(false),
-        plain: RwSignal::new(false),
-        status: RwSignal::new(String::new()),
-        target: RwSignal::new(None),
-    };
-    let nav: Vec<_> = messages
-        .iter()
-        .enumerate()
-        .map(|(index, msg)| {
-            let name = subject(msg);
-            AnyView::new(view! {
-                Button(class = "mail-tab", class:mail-current = move || ui.selected.get() == index,
-                    size = ButtonSize::Sm, variant = ButtonVariant::Ghost,
-                    on:click = move |_| ui.select(index)) {{name}}
-            })
-        })
-        .collect();
-    let toolbar = ui.toolbar(Rc::clone(&messages));
-    AnyView::new(view! {
-        Frame(without_sidebar = true) {
-            NotificationHost {
-                column(class = "mail-app") {
-                    column(class = "mail-top") {
-                        text(class = "mail-brand") {{text("mail-title")}}
-                        row(class = "mail-nav", a11y:label = text("mail-inbox")) {{nav}}
-                    }
-                    {toolbar}
-                    {move || ui.target.get().map(|url| AnyView::new(ui.link_bar(url)))}
-                    for key in move || [(ui.selected.get(), ui.plain.get())], key = |k: &(usize, bool)| *k {
-                        {message_page(&messages[key.0], key.1, ui)}
-                    }
-                }
-            }
-        }
-    })
-}
-
-fn subject(message: &Message) -> String {
-    if message.subject.is_empty() {
-        text("mail-no-subject")
-    } else {
-        message.subject.clone()
-    }
-}
-
-fn message_page(message: &Message, plain: bool, ui: Controls) -> AnyView {
-    let subject = subject(message);
-    let sender = message.from.clone();
-    let body = if let Some(Document(nodes)) = &message.html
-        && !plain
-    {
-        let renderer = Renderer {
+pub(super) fn simplified(message: &Message, target: LinkTarget) -> AnyView {
+    if let Some(Document(nodes)) = &message.html {
+        let children = Renderer {
             images: &message.images,
-            target: ui.target,
-        };
-        let children = renderer.children(nodes);
+            target,
+        }
+        .children(nodes);
         AnyView::new(view! { column(class = "mail-body") {{children}} })
     } else {
-        let value = message.text.clone();
-        let label = text(if message.has_plain_part {
-            "mail-plain-part"
-        } else {
-            "mail-extracted"
-        });
-        AnyView::new(view! {
-            column(class = "mail-plain") {
-                text(class = "mail-status") {{label}}
-                Textarea(class = "mail-editor", default_value = Some(value), read_only = true,
-                    label = text("mail-text-label"))
-            }
-        })
-    };
+        plain(message)
+    }
+}
+
+pub(super) fn plain(message: &Message) -> AnyView {
+    let value = message.text.clone();
+    let label = text(if message.has_plain_part {
+        "mail-plain-part"
+    } else {
+        "mail-extracted"
+    });
     AnyView::new(view! {
-        column(class = "mail-scroll") {
-            column(class = "mail-page", class:mail-narrow = move || ui.narrow.get()) {
-                text(class = "mail-subject") {{subject}}
-                text(class = "mail-sender") {{sender}}
-                {body}
-            }
+        column(class = "mail-plain") {
+            text(class = "mail-status") {{label}}
+            Textarea(class = "mail-editor", default_value = Some(value), read_only = true,
+                label = text("mail-text-label"))
         }
     })
+}
+
+pub(super) fn link_bar(target: LinkTarget, status: RwSignal<String>, url: String) -> impl IntoView {
+    let opening = url.clone();
+    let copying = url.clone();
+    view! {
+        row(class = "mail-target") {
+            text(class = "mail-url") {{url}}
+            Button(size = ButtonSize::Sm, on:click = move |_| Gds::current().ui().open_url(opening.clone())) {
+                {text("mail-open")}
+            }
+            Button(size = ButtonSize::Sm, variant = ButtonVariant::Ghost,
+                on:click = move |_| copy(copying.clone(), status)) {{text("mail-copy-link")}}
+            Button(size = ButtonSize::Sm, variant = ButtonVariant::Ghost,
+                on:click = move |_| target.set(None)) {{text("mail-close")}}
+        }
+    }
+}
+
+#[component]
+pub(super) fn ServoPreview(raw: Arc<[u8]>, remote: bool, width: u32) -> impl IntoView {
+    let container = NodeRef::new();
+    let measured = container.observe_border_size();
+    let sizes = Signal::derive_local(move || {
+        measured
+            .get()
+            .map(|size| (size.width.0 / container.scale().max(1.0)).round() as u32)
+            .filter(|value| *value > 0)
+            .map(|value| value.min(width))
+            .into_iter()
+            .collect::<Vec<_>>()
+    });
+    let max_width = format!("{width}px");
+    view! {
+        box(node_ref = container, class = "mail-browser", style:max-width = max_width) {
+            for measured_width in move || sizes.get(), key = |value: &u32| *value {
+                ServoFrame(raw = Arc::clone(&raw), remote = remote, width = measured_width)
+            }
+        }
+    }
+}
+
+#[component]
+fn ServoFrame(raw: Arc<[u8]>, remote: bool, width: u32) -> impl IntoView {
+    let rendered = RwSignal::new_local(None::<Result<ImageBytes, String>>);
+    drop(Gds::current().tasks().spawn_ui(
+        "Render mail with Servo",
+        async move {
+            tokio::time::sleep(std::time::Duration::from_millis(100)).await;
+            crate::engine::preview(&raw, remote, width).await
+        },
+        move |result| {
+            let result = result
+                .map_err(|e| e.to_string())
+                .and_then(|data| data.map(ImageBytes::new).map_err(|e| format!("{e:#}")));
+            rendered.try_set(Some(result));
+        },
+    ));
+    let height = format!("{}px", crate::engine::PREVIEW_HEIGHT);
+    view! {
+        box(class = "mail-browser-frame", style:min-height = height) {
+            {move || match rendered.get() {
+                Some(Ok(bytes)) => {
+                    let src = bytes.url();
+                    AnyView::new(view! { image(class = "mail-original-image", src = Some(src), a11y:label = text("mail-original")) })
+                }
+                Some(Err(error)) => AnyView::new(view! { text(class = "mail-error") {{error}} }),
+                None => AnyView::new(view! { text(class = "mail-status") {{text("mail-rendering")}} }),
+            }}
+        }
+    }
 }
