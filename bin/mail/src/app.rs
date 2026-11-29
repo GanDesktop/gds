@@ -262,7 +262,7 @@ fn operate(operation: Operation, account: &transport::Account) -> Result<()> {
                 transport::refresh_folder(account, &folder, before)?
             };
             let messages:Vec<_>=page.messages.iter().map(|m| serde_json::json!({
-                "uid":m.remote_id.map(|(_,u)|u), "local_id":m.local_id, "from":m.from,"subject":m.subject,"body_cached":m.body_cached,"flags":m.flags
+                "uid":m.remote_id.map(|(_,u)|u), "local_id":m.local_id, "from":m.from,"subject":m.subject,"body_cached":m.body_cached,"flags":m.flags,"labels":m.labels
             })).collect();
             serde_json::to_writer_pretty(
                 std::io::stdout().lock(),

@@ -40,6 +40,10 @@ fn bytes<'de, D: Deserializer<'de>>(deserializer: D) -> Result<Vec<u8>, D::Error
 #[derive(Deserialize)]
 pub(crate) struct Update {
     pub epoch: u32,
+    #[serde(default)]
+    pub label_policy: Option<super::labels::Policy>,
+    #[serde(default)]
+    pub gmail: std::collections::BTreeMap<u32, super::labels::Gmail>,
     pub count: u32,
     older: bool,
     pub page_uids: Vec<u32>,
@@ -231,6 +235,14 @@ impl Store {
                 DO UPDATE SET header=excluded.header, size=excluded.size, flags=excluded.flags",
                 params![account, folder, epoch, header.uid, header.header, header.size, serde_json::to_string(&header.flags)?])?;
         }
+        super::labels::ingest(
+            &tx,
+            account,
+            folder,
+            epoch,
+            update.label_policy.as_ref(),
+            &update.gmail,
+        )?;
         for body in &update.bodies {
             tx.execute("INSERT INTO imap_messages VALUES(?,?,?,?,?) ON CONFLICT(account,folder,uid_validity,uid)
                 DO UPDATE SET raw=excluded.raw WHERE imap_messages.raw<>excluded.raw", params![account,folder,epoch,body.uid,body.raw])?;

@@ -70,6 +70,34 @@ pub(crate) enum Command {
         #[arg(long)]
         confirm: bool,
     },
+    /// List tags, colors and the last advertised write capabilities for the selected messages.
+    Labels {
+        #[arg(long)]
+        folder: String,
+        #[arg(long)]
+        epoch: u32,
+        #[arg(long, value_delimiter = ',')]
+        uid: Vec<u32>,
+    },
+    /// Apply or remove a tag. Colors belong to this device in all three scopes.
+    Label {
+        #[arg(long, value_enum)]
+        scope: crate::entities::inbox::labels::Scope,
+        #[arg(long)]
+        name: String,
+        #[arg(long)]
+        color: Option<String>,
+        #[arg(long)]
+        remove: bool,
+        #[arg(long)]
+        folder: String,
+        #[arg(long)]
+        epoch: u32,
+        #[arg(long, required = true, value_delimiter = ',')]
+        uid: Vec<u32>,
+        #[arg(long)]
+        queue: bool,
+    },
     List,
     Flush,
     /// Acknowledge an uncertain result after checking both folders. Never resends it.
@@ -112,6 +140,40 @@ pub(crate) fn run(account: &Account, command: Command) -> Result<()> {
             })))
         }
         Command::Map { role, folder, .. } => show(roles::set(account, role, folder.as_deref())?),
+        Command::Labels { folder, epoch, uid } => {
+            show(actions::labels(account, &folder, epoch, &uid)?)
+        }
+        Command::Label {
+            scope,
+            name,
+            color,
+            remove,
+            folder,
+            epoch,
+            uid,
+            queue,
+        } => {
+            let action = crate::entities::inbox::labels::change(scope, &name, !remove)?;
+            if let Some(color) = color {
+                actions::label_color(account, scope, &name, &color)?;
+            }
+            let batch = actions::queue_actions(account, &folder, epoch, &uid, &action)?;
+            if queue
+                || batch
+                    .iter()
+                    .all(|e| matches!(e.state, actions::State::Applied | actions::State::Conflict))
+            {
+                show(batch)
+            } else {
+                let ids: std::collections::HashSet<_> = batch.iter().map(|e| e.id).collect();
+                show(
+                    actions::flush_actions(account)?
+                        .into_iter()
+                        .filter(|e| ids.contains(&e.id))
+                        .collect::<Vec<_>>(),
+                )
+            }
+        }
         Command::List => show(actions::action_list(account)?),
         Command::Flush => show(actions::flush_actions(account)?),
         Command::Acknowledge { id } => show(actions::acknowledge_action(account, id)?),

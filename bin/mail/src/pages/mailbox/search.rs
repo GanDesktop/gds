@@ -494,6 +494,7 @@ impl Search {
                                 let name = self.names.with(|labels|labels.get(&hit.account).cloned()).unwrap_or_default();
                                 let address = format!("{name} · {} · {}",hit.folder,hit.sender);
                                 let account = hit.account.clone();
+                                let tags=super::organize::chips(&hit.labels,false);
                                 let unread = hit.unread;
                                 let flag = unread.then(|| view! { text(class="mail-hit-unread") {{text("mail-search-unread")}} });
 
@@ -517,6 +518,7 @@ impl Search {
                                             text(class = "mail-list-subject") {{heading}}
                                         }
                                         text(class = "mail-list-from") {{address}}
+                                        {tags}
                                         text(class = "mail-list-excerpt") {{snippet}}
                                     }
                                 }.into_view()

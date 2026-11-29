@@ -48,6 +48,8 @@ impl Store {
             account,
             folder,
             &Update {
+                label_policy: None,
+                gmail: Default::default(),
                 epoch,
                 count,
                 older: true,

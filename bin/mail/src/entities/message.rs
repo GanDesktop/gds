@@ -26,6 +26,7 @@ pub struct Message {
     pub has_receiver_signature: bool,
     pub body_cached: bool,
     pub flags: Vec<String>,
+    pub labels: Vec<super::inbox::labels::Tag>,
     pub issues: Vec<mime::Issue>,
     pub nesting: u8,
     pub raw: Arc<[u8]>,
@@ -232,6 +233,7 @@ impl Message {
                     .get_first_header("Authentication-Results")
                     .is_some(),
             body_cached: true,
+            labels: vec![],
             flags: vec![],
             raw: Arc::from(bytes),
             header_bytes: header_len,

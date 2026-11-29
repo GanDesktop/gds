@@ -155,14 +155,90 @@ def mailbox_connection():
         yield client
 
 
+def wire_name(token):
+    def decode(match):
+        value = match[1].replace(",", "/").encode("ascii")
+        return base64.b64decode(value + b"=" * (-len(value) % 4), validate=True).decode("utf-16-be") if value else "&"
+    return re.sub(r"&([A-Za-z0-9+,]*)-", decode, token.decode("ascii"))
+
+
+def label_mailbox(client, folder):
+    """Read the write policy (RFC 9051 §§6.3.2, 7.1). EXAMINE alone can hide writability."""
+
+    capabilities = set(checked(client.capability())[0].upper().split())
+    writable = True
+    try:
+        count = int(checked(client.select(quoted_folder(folder), readonly=False))[0])
+    except imaplib.IMAP4.readonly:
+        writable = False
+        count = int(checked(client.select(quoted_folder(folder), readonly=True))[0])
+    epoch = uid_number(client.response("UIDVALIDITY")[1][0])
+    permanent = client.response("PERMANENTFLAGS")[1][0]
+    if permanent is None:
+        # RFC 3501 SELECT: absent PERMANENTFLAGS implies the announced FLAGS.
+        permanent = client.response("FLAGS")[1][0] or b"()"
+    permanent = permanent.strip().removeprefix(b"(").removesuffix(b")").decode("ascii").split()
+    return epoch, count, dict(gmail=b"X-GM-EXT-1" in capabilities, writable=writable, permanent=permanent)
+
+
+def gmail_attributes(rows):
+    """Parse Google's X-GM-MSGID and X-GM-LABELS, including quoted and literal astrings.
+    https://developers.google.com/workspace/gmail/imap/imap-extensions
+    """
+    result = {}
+    prefix = b""
+    for row in rows:
+        if isinstance(row, tuple):
+            head, literal = row
+            head = re.sub(rb"\{[0-9]+\}$", b"", head)
+            prefix += head + b'"' + literal.replace(b"\\", b"\\\\").replace(b'"', b'\\"') + b'"'
+            continue
+        if not isinstance(row, bytes):
+            continue
+        response, prefix = prefix + row, b""
+        tokens = re.findall(rb'"(?:\\.|[^"\\])*"|[()]|[^\s()"]+', response)
+        if len(tokens) < 4 or tokens[1] != b"(" or tokens[-1] != b")":
+            continue
+        i = 2
+        fields = {}
+        while i + 1 < len(tokens):
+            key, value = tokens[i].upper(), tokens[i + 1]
+            i += 2
+            if value == b"(":
+                end = tokens.index(b")", i)
+                value = tokens[i:end]
+                i = end + 1
+            fields[key] = value
+        if not {b"UID", b"X-GM-MSGID", b"X-GM-LABELS"} <= fields.keys():
+            continue # unsolicited flags from another session
+        uid = uid_number(fields[b"UID"])
+        ident = fields[b"X-GM-MSGID"]
+        if not ident.isdigit() or not 0 < int(ident) < (1 << 64):
+            raise MailError("Invalid Gmail message ID.")
+        values = fields[b"X-GM-LABELS"]
+        if not isinstance(values, list):
+            raise MailError("Invalid Gmail label list.")
+        labels = [wire_name(re.sub(rb'\\(.)', rb'\1', t[1:-1]) if t.startswith(b'"') else t) for t in values]
+        result[uid] = dict(msgid=ident.decode("ascii"), labels=labels)
+    if prefix:
+        raise MailError("Incomplete Gmail label response.")
+    return result
+
+
+def gmail_metadata(client, uids):
+    result = {}
+    for start in range(0, len(uids), 200):
+        chunk = uids[start:start+200]
+        rows = checked(client.uid("FETCH", ",".join(map(str,chunk)), "(UID X-GM-MSGID X-GM-LABELS)"))
+        result.update({uid:value for uid,value in gmail_attributes(rows).items() if uid in chunk})
+    return result
+
+
 def list_entries(rows):
     names = {}
     pattern = rb'^\(([^)]*)\)\s+(NIL|"(?:[^"\\]|\\.)*")\s+(.+)$'
     def unquote(token):
         return re.sub(rb'\\(.)', rb'\1', token[1:-1]) if token.startswith(b'"') else token
-    def decode(match):
-        value = match[1].replace(",", "/").encode("ascii")
-        return base64.b64decode(value + b"=" * (-len(value) % 4), validate=True).decode("utf-16-be") if value else "&"
     for entry in rows:
         if entry is None:
             continue
@@ -173,7 +249,7 @@ def list_entries(rows):
         if not match:
             raise MailError("Invalid IMAP LIST response.")
         wire = literal if literal is not None else unquote(match[3])
-        name = re.sub(r"&([A-Za-z0-9+,]*)-", decode, wire.decode("ascii"))
+        name = wire_name(wire)
         if name.upper() == "INBOX":
             name = "INBOX"
         flags = match[1].decode("ascii").split()
@@ -250,7 +326,7 @@ def sequence_window(client, first, last):
 
 
 def header_page(client, request):
-    epoch, count = select_mailbox(client, request["folder"])
+    epoch, count, label_policy = label_mailbox(client, request["folder"])
     same_epoch = request.get("epoch") == epoch
     known = request.get("known", []) if same_epoch else []
     before = request.get("before") if same_epoch or request.get("epoch") is None else None
@@ -351,7 +427,8 @@ def header_page(client, request):
             # past an omitted header once the UID is confirmed to have disappeared.
             if uid in uid_list(client, "UID", str(uid)):
                 raise MailError("Missing headers for an existing IMAP message. Refresh the folder.")
-    return dict(epoch=epoch, count=count, older=older, page_uids=uids, flags=flags,
+    gmail = gmail_metadata(client, sorted(set(flags) | {h["uid"] for h in headers})) if label_policy["gmail"] else {}
+    return dict(epoch=epoch, count=count, label_policy=label_policy, gmail=gmail, older=older, page_uids=uids, flags=flags,
                 checkpoint=checkpoint, catch_up=catch_up, blocked=blocked, deferred=deferred,
                 deleted=sorted(set(known) - set(flags)), headers=headers, bodies=bodies)
 

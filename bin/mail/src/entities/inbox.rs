@@ -16,9 +16,10 @@ mod evict;
 mod mailboxes;
 pub(crate) use mailboxes::{CachedPage, Folder, Update};
 
+pub(crate) mod labels;
 pub(crate) mod listing;
 
-const SCHEMA_VERSION: i32 = 9;
+const SCHEMA_VERSION: i32 = 10;
 
 #[cfg(test)]
 pub(crate) use mailboxes::test_support::{RawMessage, Snapshot};
@@ -66,6 +67,9 @@ impl Store {
             }
             if version < 9 {
                 tx.execute_batch(include_str!("inbox/v9.sql"))?;
+            }
+            if version < 10 {
+                tx.execute_batch(include_str!("inbox/v10.sql"))?;
             }
             tx.pragma_update(None, "user_version", SCHEMA_VERSION)?;
             tx.commit()?;

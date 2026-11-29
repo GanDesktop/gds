@@ -138,6 +138,30 @@ bin/mail/run.sh send --to 'first@example.org, second@example.org' \
 
 回收站内可以永久删除选中邮件，也可在「管理文件夹」选择清空。清空需要联网读取当前回收站的全部 UID；确认框会列出账户、文件夹和固定的邮件数量，之后到达的邮件会保留。回收站保留期限由服务器决定。逐封永久删除需要服务器支持 UIDPLUS 或 IMAP4rev2 的按 UID 清除。
 
+### 为邮件添加标签或更改颜色
+
+在 IMAP 文件夹中，打开单封邮件的更多菜单，选择「整理邮件」中的「标签」。批量操作时，先在列表标题处点「选择邮件」，选好邮件后打开「整理邮件」。标签窗口列出每个已有标签在选中邮件中的数量。点已有标签可带入它的名称、范围和颜色，也可以输入新名称。选好后点「应用标签」或「移除标签」。一封邮件可带多个标签，列表、阅读窗及统一收件箱会在同一行或同一封原信中显示它们。
+
+| 保存范围 | 行为与适用条件 |
+| --- | --- |
+| 仅此设备 | 标签与本机缓存中的邮件关联，可以离线添加或移除。 |
+| IMAP 关键字 | 作用于当前文件夹中的这封邮件。可写文件夹声明 `PERMANENTFLAGS` 的 `\*` 时可创建新关键字，声明固定名单时可写入其中列出的关键字。名称须为单个 IMAP ASCII 原子，匹配时忽略大小写。 |
+| Gmail 标签 | 服务器声明 `X-GM-EXT-1` 且文件夹可写时，可同步多个用户标签，支持中文和空格。客户端用 `X-GM-MSGID` 关联同账户中同一封信的不同文件夹记录，用 `X-GM-LABELS` 读写标签。这里编辑的是用户标签，Gmail 系统标签由服务商管理。 |
+
+「本机颜色」有灰、红、橙、黄、绿、蓝、紫七种。要改已有标签的颜色，选中一封已带该标签的邮件，点已有标签，选新颜色并点「应用标签」。同一收信账户中、同一保存范围和名称的标签都会采用新颜色。颜色只存在这台设备，其他客户端可以看到服务器标签的名称。
+
+选择服务器范围后，若文件夹只读或不支持该标签，客户端会在本机保留，并在阅读窗标明「仅此设备」。离线时可先按该文件夹上次同步的能力编辑，等待同步的远端变更以省略号标出。重连后重新核对文件夹代次和服务器能力。名称、颜色和待同步操作按收信账户隔离。写入服务器沿用该账户的 IMAP 连接与凭据，本地标签和颜色操作可离线完成。Gmail 扩展也使用上述 IMAP 凭据。[IMAP 文件夹状态](https://www.rfc-editor.org/rfc/rfc9051.html#section-6.3.2) · [Gmail IMAP 扩展](https://developers.google.com/workspace/gmail/imap/imap-extensions)
+
+下面的 `42` 和 `7,11` 分别替换为 `gds-mail headers --folder INBOX` 返回的 `uid_validity` 和实际 UID。多账户时可在各命令的 `actions` 前加 `--account <UUID>`。用 `--queue` 先记录远端操作，随后在同一账户运行 `actions flush`。
+
+```sh
+gds-mail actions labels --folder INBOX --epoch 42 --uid 7,11
+gds-mail actions label --folder INBOX --epoch 42 --uid 7,11 --scope local --name 回访 --color purple
+gds-mail actions label --folder INBOX --epoch 42 --uid 7 --scope keyword --name Project --color green --queue
+gds-mail actions flush
+gds-mail actions label --folder INBOX --epoch 42 --uid 7 --scope keyword --name Project --remove
+```
+
 ## 发件箱与已发送副本
 
 点击「发送」时会先在 `outbox/queue.sqlite3` 保存 MIME 原文、发件人及含密送的收件人信封。离线时可退出应用，联网打开账户或点击「收信」后继续处理。发件箱显示每个收件人的状态、回复码和各次提交或归档的记录。某些地址被永久拒绝时可以手动重试这些地址。重新连接会自动处理临时拒绝的地址。已被服务器接受的收件人不会收到重投。
@@ -282,6 +306,7 @@ examples/mail-reader/transport/local-demo.sh --check -- bin/mail/run.sh
 # 与上面的回环验证一样，需要 Java 运行本机临时 GreenMail。
 python3 bin/mail/tests/imap_folders.py target/debug/gds-mail
 python3 bin/mail/tests/imap_actions.py target/debug/gds-mail
+python3 bin/mail/tests/labels.py target/debug/gds-mail
 python3 bin/mail/tests/local_archive.py target/debug/gds-mail
 python3 bin/mail/tests/contacts.py target/debug/gds-mail
 # 验证跨页固定、时间窗、断线保留、预算和中断后的增量续传。
@@ -294,6 +319,8 @@ python3 bin/mail/tests/accounts.py target/debug/gds-mail
 python3 bin/mail/tests/automatic_sync.py target/debug/gds-mail
 python3 bin/mail/tests/storage.py target/debug/gds-mail
 ```
+
+标签夹具先在真实 GreenMail 收件箱中写入 IMAP 关键字，用独立 IMAP 客户端读取和修改旗标，并核对待同步状态、颜色和统一列表的行数。随后用本机 IMAP 扩展模拟器覆盖受限关键字回落、Gmail 能力开关、中文多标签及远端移除。Gmail 分支尚未使用真实 Google 账户验收。[标签回归夹具](tests/labels.py)
 
 ### 回执、邮件列表和满盘专用夹具
 

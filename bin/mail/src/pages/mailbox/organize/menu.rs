@@ -89,6 +89,14 @@ impl Organize {
                 }),
             );
         };
+        let label_target = targets.clone();
+        item(
+            "mail-label-title",
+            IconName::Tag,
+            false,
+            false,
+            Box::new(move || self.show_labels(mail, label_target.clone())),
+        );
         for (key, icon, action) in [
             ("mail-org-seen", IconName::Eye, Action::Seen(true)),
             ("mail-org-unseen", IconName::Circle, Action::Seen(false)),

@@ -1,5 +1,7 @@
 //! Mailbox-scoped presentation for UID-based message and folder operations.
 mod dialogs;
+mod labels;
+pub(super) use labels::chips;
 mod menu;
 mod selection;
 
@@ -23,6 +25,7 @@ pub(super) struct Targets {
 #[derive(Clone)]
 enum Dialog {
     Manage,
+    Labels(Targets, crate::entities::inbox::labels::Choices),
     Pick(Purpose),
     Name(Option<String>, Option<Purpose>),
     History,
@@ -239,7 +242,7 @@ impl Organize {
                     &target.uids,
                     &action,
                 )?;
-                let flush = if online {
+                let flush = if online && batch.iter().any(|row| row.state == State::Pending) {
                     actions::flush_actions(&account).map(|_| ())
                 } else {
                     Ok(())

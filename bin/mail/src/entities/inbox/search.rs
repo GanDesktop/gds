@@ -45,6 +45,7 @@ pub(crate) struct Hit {
     pub sender: String,
     pub subject: String,
     pub excerpt: String,
+    pub labels: Vec<super::labels::Tag>,
     pub body_cached: bool,
     pub unread: bool,
     pub sent_at: Option<i64>,
@@ -322,15 +323,18 @@ impl Store {
                AND (NOT :unread OR is_unread) AND (NOT :attached OR props.attachment=1)
              ORDER BY k.sent_at DESC, k.account, k.folder, k.uid DESC LIMIT :limit OFFSET :offset"
         ))?;
-        let rows = stmt.query_map(named_params! {
+        let mut rows:Vec<Hit> = stmt.query_map(named_params! {
             ":accounts": accounts, ":folder": scope.folder, ":pattern": pattern,
             ":sender":f.sender.trim().to_lowercase(), ":recipient":f.recipient.trim().to_lowercase(), ":subject":f.subject.trim().to_lowercase(),
             ":since":f.since, ":before":f.before, ":unread":f.unread, ":attached":f.attachments,
             ":phrase": query, ":limit": i64::try_from(limit)?, ":offset": i64::try_from(offset)?
         }, |r| Ok(Hit {
-            account: r.get(0)?, folder: r.get(1)?, uid_validity: r.get(2)?, uid: r.get(3)?,
+            labels:vec![],account: r.get(0)?, folder: r.get(1)?, uid_validity: r.get(2)?, uid: r.get(3)?,
             sender: r.get(4)?, subject: r.get(5)?, excerpt: r.get(6)?, body_cached: r.get(7)?, unread:r.get(8)?, sent_at:r.get(9)?, has_attachment:r.get(10)?,
         }))?.collect::<rusqlite::Result<_>>()?;
+        for row in &mut rows {
+            row.labels = self.tags(&row.account, &row.folder, row.uid_validity, row.uid)?;
+        }
         Ok(rows)
     }
 }

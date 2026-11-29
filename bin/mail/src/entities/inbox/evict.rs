@@ -58,6 +58,9 @@ impl Store {
             .db
             .transaction_with_behavior(TransactionBehavior::Immediate)?;
         super::conversation::purge(&tx, account)?;
+        for table in ["mail_local_labels", "mail_label_colors", "gmail_letters"] {
+            tx.execute(&format!("DELETE FROM {table} WHERE account=?"), [account])?;
+        }
         tx.execute("DELETE FROM imap_sync_receipts WHERE account=?1", [account])?;
         tx.execute(
             "DELETE FROM imap_sync_preferences WHERE account=?1",

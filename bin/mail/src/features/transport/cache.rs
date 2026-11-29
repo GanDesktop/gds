@@ -44,6 +44,7 @@ impl Page {
             original.remote_id = item.remote_id;
             original.local_id = item.local_id.take();
             original.flags = std::mem::take(&mut item.flags);
+            original.labels = std::mem::take(&mut item.labels);
             original.body_cached = true;
             *item = original;
         }
@@ -118,7 +119,13 @@ pub(crate) fn page(
         .last()
         .filter(|_| can_continue)
         .map(|m| m.uid);
-    Ok(Some(decode_page(snapshot, next_before)))
+    Ok(Some(decode_page(
+        &store,
+        &account,
+        folder,
+        snapshot,
+        next_before,
+    )?))
 }
 
 pub(crate) fn ordered_page(
@@ -128,38 +135,43 @@ pub(crate) fn ordered_page(
     position: Position,
 ) -> Result<Option<(Page, Range)>> {
     let account = connection.incoming_key()?;
-    Ok(Store::open(&database_path()?)?
+    let mut store = Store::open(&database_path()?)?;
+    store
         .ordered_page(&account, folder, order, position, PAGE_SIZE)?
-        .map(|(page, range)| (decode_page(page, None), range)))
+        .map(|(page, range)| Ok((decode_page(&store, &account, folder, page, None)?, range)))
+        .transpose()
 }
 
-fn decode_page(snapshot: CachedPage, next_before: Option<u32>) -> Page {
+fn decode_page(
+    store: &Store,
+    account: &str,
+    folder: &str,
+    snapshot: CachedPage,
+    next_before: Option<u32>,
+) -> Result<Page> {
+    let folder = crate::entities::inbox::normalized_folder(account, folder)?;
+    let mut messages = Vec::with_capacity(snapshot.items.len());
     let mut skipped = 0;
-    let messages = snapshot
-        .items
-        .into_iter()
-        .filter_map(|item| match Message::parse(&item.raw) {
-            Ok(mut message) => {
-                message.remote_id = Some((snapshot.epoch, item.uid));
-                message.local_id = Some(item.local_id);
-                message.body_cached = item.complete;
-                message.flags = item.flags;
-                Some(message)
-            }
-            Err(_) => {
-                skipped += 1;
-                None
-            }
-        })
-        .collect();
-    Page {
+    for item in snapshot.items {
+        let Ok(mut message) = Message::parse(&item.raw) else {
+            skipped += 1;
+            continue;
+        };
+        message.remote_id = Some((snapshot.epoch, item.uid));
+        message.local_id = Some(item.local_id);
+        message.body_cached = item.complete;
+        message.flags = item.flags;
+        message.labels = store.tags(account, folder, snapshot.epoch, item.uid)?;
+        messages.push(message);
+    }
+    Ok(Page {
         messages,
         next_before,
         uid_validity: snapshot.epoch,
         mailbox_count: snapshot.count,
         skipped,
         unavailable_pins: Vec::new(),
-    }
+    })
 }
 
 pub(crate) fn refresh_folder(

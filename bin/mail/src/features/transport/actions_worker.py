@@ -20,17 +20,50 @@ def status_identity(client, name, missing="conflict"):
 
 def action_request(req):
     intent, uid = req["kind"], uid_number(str(req["uid"]))
-    changes_flags = intent in ("seen", "star")
+    changes_flags = intent in ("seen", "star", "keyword", "gmail-label")
     dispatched = False
     try:
         with mailbox_connection() as client:
             capabilities = set(checked(client.capability())[0].upper().split())
-            opened, _ = client.select(quoted_folder(req["folder"]), readonly=False)
-            if opened != "OK" or uid_number(client.response("UIDVALIDITY")[1][0]) != req["epoch"]:
+            label_change = intent in ("keyword", "gmail-label")
+            if label_change:
+                epoch, _, policy = label_mailbox(client, req["folder"])
+            else:
+                checked(client.select(quoted_folder(req["folder"]), readonly=False))
+                epoch = uid_number(client.response("UIDVALIDITY")[1][0])
+            if epoch != req["epoch"]:
                 raise Refusal("conflict", "The source mailbox disappeared or its generation changed.")
             original_flags = cached_flags(client, [uid]).get(uid)
             if original_flags is None:
                 raise Refusal("conflict", "Another client removed this UID.")
+            if label_change:
+                name = req["target"]
+                if intent == "keyword":
+                    safe = re.fullmatch(r'[^\x00-\x20\x7f-\xff(){"\\%*\]]+', name, re.ASCII)
+                    if not name.isascii() or not safe:
+                        raise Refusal("failed", "Invalid IMAP keyword.")
+                    supported = any(f == r"\*" or f.lower() == name.lower() for f in policy["permanent"])
+                else:
+                    supported = policy["gmail"]
+                if not supported or not policy["writable"]:
+                    return dict(state="applied", local_only=True, detail="Saved on this device. The server does not offer this label change.")
+                argument = name if intent == "keyword" else quoted_folder(name)
+                field = "FLAGS.SILENT" if intent == "keyword" else "X-GM-LABELS"
+                dispatched = True
+                status, _ = client.uid("STORE", str(uid), ("+" if req["desired"] else "-")+field, "("+argument+")")
+                if status != "OK":
+                    raise Refusal("failed", "The server declined the label change.")
+                if intent == "keyword":
+                    after = cached_flags(client,[uid]).get(uid)
+                    if after is None:
+                        raise Refusal("conflict", "The selected UID disappeared.")
+                    if (name.lower() in {v.lower() for v in after}) == req["desired"]:
+                        return dict(state="applied", flags=after)
+                else:
+                    after = gmail_metadata(client,[uid]).get(uid)
+                    if after is not None and (name in after["labels"]) == req["desired"]:
+                        return dict(state="applied", gmail=after)
+                raise Refusal("conflict", "The server did not confirm the requested label.")
             if changes_flags:
                 flag = "\\Seen" if intent == "seen" else "\\Flagged"
                 dispatched = True

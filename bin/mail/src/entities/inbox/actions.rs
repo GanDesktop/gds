@@ -1,5 +1,9 @@
 //! Offline intents retain their exact source identity even after its cached header expires.
-use super::{Store, normalized_folder};
+use super::{
+    Store,
+    labels::{self, Scope},
+    normalized_folder,
+};
 use anyhow::{Context, Result, ensure};
 use rusqlite::{OptionalExtension, Row, TransactionBehavior, params};
 use serde::{Deserialize, Serialize};
@@ -19,10 +23,20 @@ pub(crate) enum Action {
     Restore,
     Purge,
     EmptyTrash,
+    Label(Scope, String, bool),
 }
 impl Action {
     fn columns(&self) -> (&'static str, Option<bool>, Option<&str>) {
         match self {
+            Self::Label(scope, name, apply) => (
+                match scope {
+                    Scope::Local => "local-label",
+                    Scope::Keyword => "keyword",
+                    Scope::Gmail => "gmail-label",
+                },
+                Some(*apply),
+                Some(name),
+            ),
             Self::Seen(v) => ("seen", Some(*v), None),
             Self::Star(v) => ("star", Some(*v), None),
             Self::Move(s) => ("move", None, Some(s)),
@@ -83,6 +97,9 @@ pub(crate) struct Outcome {
     pub target_epoch: Option<u32>,
     pub target_uid: Option<u32>,
     pub target_count: Option<u32>,
+    #[serde(default)]
+    pub local_only: bool,
+    pub gmail: Option<labels::Gmail>,
 }
 
 const COLUMNS: &str = "SELECT id,folder,epoch,uid,kind,desired,target,target_epoch,target_uid,state,detail FROM imap_actions";
@@ -91,6 +108,9 @@ fn decode(row: &Row<'_>) -> rusqlite::Result<Entry> {
     let kind: String = row.get(4)?;
     let target: Option<String> = row.get(6)?;
     let action = match kind.as_str() {
+        "local-label" => Action::Label(Scope::Local, row.get(6)?, row.get(5)?),
+        "keyword" => Action::Label(Scope::Keyword, row.get(6)?, row.get(5)?),
+        "gmail-label" => Action::Label(Scope::Gmail, row.get(6)?, row.get(5)?),
         "seen" => Action::Seen(row.get(5)?),
         "star" => Action::Star(row.get(5)?),
         "move" => Action::Move(row.get(6)?),
@@ -137,7 +157,7 @@ impl Store {
         let mut q = self
             .db
             .prepare("SELECT folder FROM imap_folders WHERE account=?1
-            UNION SELECT target FROM imap_actions WHERE account=?1 AND target IS NOT NULL AND state IN ('pending','failed')")?;
+            UNION SELECT target FROM imap_actions WHERE account=?1 AND kind IN ('copy','move','trash','restore') AND target IS NOT NULL AND state IN ('pending','failed')")?;
         Ok(q.query_map([account], |r| r.get(0))?
             .collect::<rusqlite::Result<_>>()?)
     }
@@ -185,7 +205,9 @@ impl Store {
             "Select messages with stable UIDs"
         );
         let (kind, desired, explicit) = action.columns();
-        if let Some(name) = explicit {
+        if let Action::Label(scope, name, _) = action {
+            ensure!(scope.name(name)? == *name, "Invalid label name");
+        } else if let Some(name) = explicit {
             ensure!(
                 !name.trim().is_empty()
                     && !name.chars().any(char::is_control)
@@ -205,9 +227,13 @@ impl Store {
             if !known && !matches!(action, Action::Purge | Action::EmptyTrash) {
                 problem = Some("The selected message or folder generation has changed");
             }
-            let mut target = explicit
-                .map(|name| normalized_folder(account, name).map(str::to_owned))
-                .transpose()?;
+            let mut target = if matches!(action, Action::Label(..)) {
+                explicit.map(str::to_owned)
+            } else {
+                explicit
+                    .map(|name| normalized_folder(account, name).map(str::to_owned))
+                    .transpose()?
+            };
             let mut target_epoch: Option<u32> = None;
             if matches!(action, Action::Restore) {
                 let origin=tx.query_row("SELECT folder,epoch FROM imap_actions WHERE kind='trash' AND state='applied'
@@ -219,7 +245,9 @@ impl Store {
                 } else {
                     problem = Some("There is no confirmed original folder for this message");
                 }
-            } else if let Some(name) = &target {
+            } else if !matches!(action, Action::Label(..))
+                && let Some(name) = &target
+            {
                 target_epoch = tx
                     .query_row(
                         "SELECT uid_validity FROM imap_folders WHERE account=? AND folder=?",
@@ -237,7 +265,19 @@ impl Store {
                 ids.push(id);
                 continue;
             }
-            let state = if problem.is_some() {
+            let local_only=if let Action::Label(scope,name,apply)=action && problem.is_none() && labels::local_only(&tx,account,folder,epoch,*scope,name)?
+                && !tx.query_row("SELECT EXISTS(SELECT 1 FROM imap_actions WHERE account=? AND folder=? AND epoch=? AND uid=?
+                    AND kind=? AND target=? AND state IN ('pending','dispatching'))",params![account,folder,epoch,uid,kind,name],|r|r.get::<_,bool>(0))? {
+                labels::local(&tx,account,folder,epoch,uid,name,*apply)?;
+                if *scope!=Scope::Local {
+                    labels::fallback_color(&tx,account,*scope,name)?;
+                    problem=Some("Saved on this device. This mailbox does not support the requested label.");
+                }
+                true
+            } else {false};
+            let state = if local_only {
+                "applied"
+            } else if problem.is_some() {
                 "conflict"
             } else {
                 "pending"
@@ -253,7 +293,7 @@ impl Store {
     /// The account-wide file lock guarantees that a dispatch left behind here belongs
     /// to a dead process. Only setting an individual persistent flag is safely repeatable.
     pub(crate) fn recover_actions(&self, account: &str) -> Result<()> {
-        self.db.execute("UPDATE imap_actions SET state=CASE WHEN kind IN ('seen','star') THEN 'pending' ELSE 'uncertain' END,
+        self.db.execute("UPDATE imap_actions SET state=CASE WHEN kind IN ('seen','star','keyword','gmail-label') THEN 'pending' ELSE 'uncertain' END,
             detail='Connection ended before the server acknowledgement was saved' WHERE account=? AND state='dispatching'",[account])?;
         Ok(())
     }

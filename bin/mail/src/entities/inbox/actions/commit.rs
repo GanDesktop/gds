@@ -12,6 +12,40 @@ impl Store {
             .transaction_with_behavior(TransactionBehavior::Immediate)?;
         if result.state == State::Applied {
             match &entry.action {
+                Action::Label(scope, name, apply) => {
+                    if result.local_only {
+                        labels::local(
+                            &tx,
+                            account,
+                            &entry.folder,
+                            entry.epoch,
+                            entry.uid,
+                            name,
+                            *apply,
+                        )?;
+                        labels::fallback_color(&tx, account, *scope, name)?;
+                    } else if *scope == Scope::Keyword {
+                        let flags = result
+                            .flags
+                            .as_ref()
+                            .context("Missing acknowledged keywords")?;
+                        tx.execute("UPDATE imap_headers SET flags=? WHERE account=? AND folder=? AND uid_validity=? AND uid=?",
+                            params![serde_json::to_string(flags)?,account,entry.folder,entry.epoch,entry.uid])?;
+                    } else if *scope == Scope::Gmail {
+                        let data = result
+                            .gmail
+                            .clone()
+                            .context("Missing acknowledged Gmail labels")?;
+                        labels::ingest(
+                            &tx,
+                            account,
+                            &entry.folder,
+                            entry.epoch,
+                            None,
+                            &[(entry.uid, data)].into_iter().collect(),
+                        )?;
+                    }
+                }
                 Action::Seen(_) | Action::Star(_) => {
                     let flags = result
                         .flags
@@ -93,7 +127,7 @@ impl Store {
             // A confirmed rename supplies its generation as well as its current path.
             tx.execute(
                 "UPDATE imap_actions SET target=?3,target_epoch=?4 WHERE account=?1 AND target=?2
-                AND target_epoch IS NULL AND state IN ('pending','failed')",
+                AND kind IN ('copy','move','trash','restore') AND target_epoch IS NULL AND state IN ('pending','failed')",
                 args,
             )?;
             tx.execute("UPDATE OR REPLACE imap_download_policy SET folder=?3 WHERE account=?1 AND folder=?2",
@@ -108,6 +142,7 @@ impl Store {
             tx.execute("INSERT OR IGNORE INTO imap_folders(account,folder,uid_validity,server_count,earliest_uid,synced_through_uid)
                 SELECT account,?3,uid_validity,server_count,earliest_uid,synced_through_uid FROM imap_folders
                 WHERE account=?1 AND folder=?2 AND uid_validity=?4",args)?;
+            tx.execute("INSERT OR REPLACE INTO imap_label_policy SELECT account,?3,epoch,gmail,writable,permanent FROM imap_label_policy WHERE account=?1 AND folder=?2 AND epoch=?4",args)?;
             tx.execute("INSERT OR IGNORE INTO imap_headers SELECT account,?3,uid_validity,uid,header,size,flags
                 FROM imap_headers WHERE account=?1 AND folder=?2 AND uid_validity=?4",args)?;
             tx.execute(

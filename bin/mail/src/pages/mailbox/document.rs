@@ -267,6 +267,13 @@ impl Mailbox {
         let raw = Arc::clone(&message.raw);
         let links_source = Arc::clone(&raw);
         let title = subject(message);
+        let tags = move || {
+            self.messages.with(|messages| {
+                messages
+                    .get(self.selected.get())
+                    .and_then(|message| super::organize::chips(&message.labels, true))
+            })
+        };
         let envelope = envelope::view(message);
         let previous = self.neighbor(false);
         let next = self.neighbor(true);
@@ -282,6 +289,7 @@ impl Mailbox {
                     }
                     column(class = "mail-document-header") {
                         PageTitle(class = "mail-subject") {{title}}
+                        {tags}
                         {envelope}
                     }
                     column(class = "mail-download-body") {
@@ -399,6 +407,7 @@ impl Mailbox {
                     }
                     column(class = "mail-document-header") {
                         PageTitle(class = "mail-subject") {{title}}
+                        {tags}
                         {envelope}
                         {list_controls}
                         row(class = "mail-sender-proof") {

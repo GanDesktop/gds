@@ -18,6 +18,7 @@ pub(crate) fn catalog(language: Language) -> Result<Catalog, Error> {
             include_str!("i18n/receipts-en.ftl"),
             include_str!("i18n/calendar-en.ftl"),
             include_str!("i18n/list-en.ftl"),
+            include_str!("i18n/labels-en.ftl"),
         ],
         Language::Chinese => [
             include_str!("i18n/zh-CN.ftl"),
@@ -34,6 +35,7 @@ pub(crate) fn catalog(language: Language) -> Result<Catalog, Error> {
             include_str!("i18n/receipts-zh.ftl"),
             include_str!("i18n/calendar-zh.ftl"),
             include_str!("i18n/list-zh.ftl"),
+            include_str!("i18n/labels-zh.ftl"),
         ],
     };
     Catalog::new(language, &resources)

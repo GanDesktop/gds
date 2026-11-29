@@ -6,3 +6,32 @@
 .mail-org-indicator { color: var(--gds-primary); }
 
 .mail-org-help { color: var(--gds-muted-foreground); font-size: var(--gds-text-xs); white-space: normal; overflow-wrap: anywhere; }
+
+.mail-label-chips, .mail-label-chip, .mail-label-choice, .mail-label-buttons {
+    display: flex;
+    flex-direction: row;
+    align-items: center;
+    gap: 6px;
+}
+.mail-label-chips { flex-wrap: wrap; min-width: 0; }
+.mail-document-header .mail-label-chips { max-height: 84px; overflow-y: auto; }
+.mail-label-chip {
+    min-width: 0;
+    max-width: min(240px, 100%);
+    border: 1px solid var(--gds-border);
+    border-radius: 4px;
+    background: var(--gds-surface);
+    color: var(--gds-foreground);
+    padding: 1px 5px;
+    font-size: var(--gds-text-xs);
+}
+.mail-label-name { min-width: 0; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.mail-label-dot { width: 8px; height: 8px; flex: none; border-radius: 4px; }
+.mail-label-gray { background-color: #939b9a; }
+.mail-label-red { background-color: #e06866; }
+.mail-label-orange { background-color: #e28c4e; }
+.mail-label-yellow { background-color: #d2b941; }
+.mail-label-green { background-color: #63b983; }
+.mail-label-blue { background-color: #609ee4; }
+.mail-label-purple { background-color: #b68ad8; }
+.mail-label-saved { max-height: 120px; overflow-y: auto; }

@@ -28,6 +28,23 @@ pub(crate) fn queue_actions(
     Store::open(&path)?.enqueue(&key, folder, epoch, uids, action)
 }
 
+pub(crate) fn labels(
+    account: &Account,
+    folder: &str,
+    epoch: u32,
+    uids: &[u32],
+) -> Result<crate::entities::inbox::labels::Choices> {
+    Store::open(&database_path()?)?.label_choices(&account.incoming_key()?, folder, epoch, uids)
+}
+pub(crate) fn label_color(
+    account: &Account,
+    scope: crate::entities::inbox::labels::Scope,
+    name: &str,
+    color: &str,
+) -> Result<()> {
+    Store::open(&database_path()?)?.label_color(&account.incoming_key()?, scope, name, color)
+}
+
 pub(crate) fn action_list(account: &Account) -> Result<Vec<Entry>> {
     let key = account.incoming_key()?;
     let path = database_path()?;
@@ -87,7 +104,7 @@ pub(super) fn flush_locked(
             continue;
         }
         let desired = match entry.action {
-            Action::Seen(v) | Action::Star(v) => Some(v),
+            Action::Seen(v) | Action::Star(v) | Action::Label(_, _, v) => Some(v),
             _ => None,
         };
         let request = json!({"kind":entry.action.kind(),"desired":desired,"folder":entry.folder,"epoch":entry.epoch,"uid":entry.uid,
@@ -105,6 +122,8 @@ pub(super) fn flush_locked(
             target_epoch: None,
             target_uid: None,
             target_count: None,
+            local_only: false,
+            gmail: None,
         });
         store.finish_action(key, &entry, &result)?;
         if result.state == State::Pending {

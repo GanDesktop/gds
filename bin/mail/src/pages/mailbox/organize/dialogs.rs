@@ -36,6 +36,7 @@ impl Organize {
             ModalDialog(open=shown,size=DialogSize::Md){
                 column(class="mail-folder-dialog"){
                     {move||self.dialog.get().map(|dialog|match dialog{
+                        Dialog::Labels(target,choices)=>self.label_view(mail,target,choices),
                         Dialog::Manage=>self.manage_view(mail),Dialog::Pick(p)=>self.pick_view(mail,p),
                         Dialog::Name(old,after)=>self.name_view(mail,old,after),Dialog::History=>self.history_view(mail),
                     })}
@@ -150,6 +151,15 @@ impl Organize {
                 Action::Restore => text("mail-org-restore"),
                 Action::Purge => text("mail-org-purge"),
                 Action::EmptyTrash => text("mail-org-empty"),
+                Action::Label(scope, name, apply) => format!(
+                    "{} · {} · {name}",
+                    text(if *apply {
+                        "mail-label-add"
+                    } else {
+                        "mail-label-remove"
+                    }),
+                    super::labels::scope_name(*scope)
+                ),
             };
             let label = format!("{} · UID {} · {action} · {state}", entry.folder, entry.uid);
             let detail = (!entry.detail.is_empty())

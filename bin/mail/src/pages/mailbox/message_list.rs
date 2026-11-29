@@ -146,6 +146,7 @@ impl Mailbox {
 
     fn entry(self, index: usize, message: &Message) -> AnyView {
         let row_ref = self.listing.row_ref(index);
+        let tags = super::organize::chips(&message.labels, false);
         let title = subject(message);
         let sender = if message.sender_label.is_empty() {
             text("mail-unknown-sender")
@@ -212,6 +213,7 @@ impl Mailbox {
                             {has_files.then(|| view! { Icon(name = IconName::Files, size = 12., label = text("mail-attached-file")) }.into_view())}
                         }
                         {preview}
+                        {tags}
                     }
                     text(class = "mail-list-from") {{sender}}
                 }
