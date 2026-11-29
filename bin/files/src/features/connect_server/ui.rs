@@ -408,9 +408,10 @@ impl Connector {
     ) {
         let finished = RefCell::new(Some(finished));
         self.0.owner.with(|| {
+            let keyring = Gds::current().keyring();
             Gds::current().tasks().spawn_ui(
                 "Forget remote credentials",
-                async move { keyring::delete(&address).await },
+                async move { keyring.delete(&address).await },
                 move |result| {
                     let outcome = result
                         .map_err(|error| error.to_string())
@@ -774,6 +775,7 @@ impl Connector {
             credentials,
             remember,
         } = request;
+        let keyring = Gds::current().keyring();
         let credentials_to_save = remember
             .then(|| credentials.clone())
             .filter(Credentials::has_secret);
@@ -806,7 +808,7 @@ impl Connector {
                                 session.list(&destination).await?;
                             }
                             if let Some(to_save) = credentials_to_save
-                                && let Err(err) = keyring::store(&destination, &to_save).await
+                                && let Err(err) = keyring.store(&destination, &to_save).await
                             {
                                 tracing::warn!(
                                     "failed to store remote credentials in system keyring: {err}"

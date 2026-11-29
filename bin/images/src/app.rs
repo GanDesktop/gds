@@ -2,17 +2,14 @@
 mod cli;
 mod config;
 
-use std::process::ExitCode;
+use std::{process::ExitCode, rc::Rc};
 
 use clap::Parser;
 use gds::{
-    app::Gds,
+    app::{Gds, ProcessResources},
     appearance::{theme, typography},
     i18n::{Catalog, Language},
-    service::{
-        logs,
-        task_manager::{Scope, Supervisor},
-    },
+    service::{logs, task_manager::Scope},
 };
 #[cfg(unix)]
 use tokio::sync::mpsc;
@@ -36,11 +33,13 @@ fn launch() -> anyhow::Result<()> {
         return Ok(());
     };
     let logs = logs::init_tracing("warn,gds=debug,gds_images=debug", config.enable_logs)?;
-    let supervisor = Supervisor::new(config.enable_logs)?;
-    let tasks = supervisor.scope();
+    let process = Rc::new(ProcessResources::new(config.enable_logs, logs)?);
+    let tasks = process.supervisor.scope();
     let mut startup = preferences::read_startup()?;
     preferences::normalize(&mut startup.preferences);
-    supervisor.block_on(startup.preferences.appearance.prime_session())?;
+    process
+        .supervisor
+        .block_on(process.desktop_appearance.prime())?;
     let language = Language::detect();
     let catalog = Catalog::new(language, &[i18n::resource_for(language)])?;
     let title = if config.is_capture {
@@ -49,11 +48,12 @@ fn launch() -> anyhow::Result<()> {
         "app-title"
     };
     let app_id = config.app_id;
+    let ui_process = process.clone();
     let outcome = zgui::app()
         .without_primary_window()
         .with_application_id(app_id)
         .with_context(move || {
-            let gds = Gds::install_process_with_logs(tasks.clone(), logs);
+            let gds = ui_process.install_gds();
             bind_signals(&tasks);
             gds.i18n().install_catalog(catalog);
             if config.enable_logs {
@@ -98,7 +98,7 @@ fn launch() -> anyhow::Result<()> {
             });
         })
         .run(|| ());
-    supervisor.shutdown();
+    process.supervisor.shutdown();
     outcome.map_err(|err| anyhow::anyhow!(err.to_string()))
 }
 

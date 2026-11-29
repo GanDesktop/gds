@@ -37,7 +37,18 @@ impl Source {
     /// Offer desktop following only when its palette can actually be loaded.
     /// Call when opening or refreshing settings, not on each render or slider update.
     pub fn system_available(platform: Mode) -> bool {
-        system::load(ModePreference::System, platform).is_ok()
+        Self::system_available_with_snapshot(
+            platform,
+            &crate::appearance::DesktopSnapshot::current(),
+        )
+    }
+
+    /// Discover the system provider using the same captured desktop settings as a theme worker.
+    pub fn system_available_with_snapshot(
+        platform: Mode,
+        desktop: &crate::appearance::DesktopSnapshot,
+    ) -> bool {
+        system::load_cancellable(ModePreference::System, platform, desktop, None).is_ok()
     }
 
     pub(super) fn source_paths(&self) -> Vec<PathBuf> {
@@ -60,13 +71,14 @@ impl Source {
         &self,
         preference: ModePreference,
         platform: Mode,
+        desktop: &crate::appearance::DesktopSnapshot,
         builtin: builtin::Theme,
         cancel: Option<&tokio_util::sync::CancellationToken>,
     ) -> Result<Loaded, Error> {
         match self {
             Self::Builtin => Ok(builtin::load(builtin, preference, platform)),
             Self::Custom(path) => custom::load(path, preference.resolve(platform)),
-            Self::System => system::load_cancellable(preference, platform, cancel),
+            Self::System => system::load_cancellable(preference, platform, desktop, cancel),
         }
     }
 }

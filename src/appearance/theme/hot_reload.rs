@@ -14,10 +14,23 @@ use tokio::sync::mpsc;
 /// Which XDG Settings Portal appearance property triggered a live theme refresh.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum PortalRefresh {
-    /// Color scheme or accent changed; only reloads when the active theme follows system mode.
+    /// Color scheme or accent changed. GNOME uses the portal accent even with a fixed mode.
     ColorScheme,
     /// High-contrast preference changed; always reloads regardless of source or mode override.
     Contrast,
+}
+
+impl PortalRefresh {
+    pub(crate) fn affects(self, appearance: &Appearance) -> bool {
+        match self {
+            Self::Contrast => true,
+            Self::ColorScheme => {
+                appearance.source.uses_platform_mode()
+                    && (appearance.mode == super::ModePreference::System
+                        || appearance.source == super::Source::System)
+            }
+        }
+    }
 }
 
 enum ReloadEvent {
@@ -31,6 +44,7 @@ enum ReloadEvent {
 pub struct HotReload(Rc<State>);
 
 struct State {
+    desktop: crate::appearance::DesktopAppearance,
     appearance: RefCell<Appearance>,
     sources: RefCell<Sources>,
     scope: Owner,
@@ -43,21 +57,24 @@ struct State {
 impl HotReload {
     pub(crate) fn new(
         appearance: Appearance,
+        desktop: crate::appearance::DesktopAppearance,
         scope: Owner,
         install: impl Fn(Prepared) -> Result<(), Error> + 'static,
     ) -> Self {
         let initial_paths = appearance.source_paths();
-        Self::new_with_paths(appearance, initial_paths, scope, install)
+        Self::new_with_paths(appearance, initial_paths, desktop, scope, install)
     }
 
     pub(crate) fn new_adopted(
         prepared: &Prepared,
+        desktop: crate::appearance::DesktopAppearance,
         scope: Owner,
         install: impl Fn(Prepared) -> Result<(), Error> + 'static,
     ) -> Self {
         Self::new_with_paths(
             prepared.appearance().clone(),
             prepared.source_paths(),
+            desktop,
             scope,
             install,
         )
@@ -66,12 +83,14 @@ impl HotReload {
     fn new_with_paths(
         appearance: Appearance,
         initial_paths: Vec<PathBuf>,
+        desktop: crate::appearance::DesktopAppearance,
         scope: Owner,
         install: impl Fn(Prepared) -> Result<(), Error> + 'static,
     ) -> Self {
         let (notify, mut changes) = mpsc::channel(1);
         let (events_tx, events_rx) = mpsc::channel(16);
         let state = Rc::new(State {
+            desktop,
             appearance: RefCell::new(appearance),
             sources: RefCell::new(Sources::new(notify)),
             scope,
@@ -173,15 +192,7 @@ impl HotReload {
     }
 
     pub fn refresh_for_portal(&self, trigger: PortalRefresh) {
-        let should_reload = match trigger {
-            PortalRefresh::Contrast => true,
-            PortalRefresh::ColorScheme => {
-                let appearance = self.0.appearance.borrow();
-                appearance.mode == super::ModePreference::System
-                    && appearance.source.uses_platform_mode()
-            }
-        };
-        if should_reload {
+        if trigger.affects(&self.0.appearance.borrow()) {
             self.0.request();
         }
     }
@@ -198,11 +209,11 @@ impl State {
         let generation = self.generation.get().wrapping_add(1);
         self.generation.set(generation);
         let appearance = self.appearance.borrow().clone();
-        let mode = Appearance::platform_mode();
+        let desktop = self.desktop.snapshot();
         let child = self.scope.named_child("Prepare appearance reload");
         let cancel = child.token();
         let task = child.spawn_blocking_named("Read appearance palette", move || {
-            appearance.prepare_cancellable(mode, &cancel)
+            appearance.prepare_for_desktop(&desktop, Some(&cancel))
         });
         let events = self.events.clone();
         drop(child.spawn_named("Deliver appearance reload", async move {

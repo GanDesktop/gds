@@ -274,9 +274,10 @@ fn default_true() -> bool {
     true
 }
 
-#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
 #[serde(default)]
 pub struct SidebarPreferences {
+    // Older sidebar tables predate this switch and always displayed Quick Access.
     #[serde(default = "default_true")]
     pub show_quick_access: bool,
     pub show_volumes: bool,
@@ -289,21 +290,6 @@ pub struct SidebarPreferences {
     pub quick_access_collapsed: bool,
     pub volumes_collapsed: bool,
     pub locations_collapsed: bool,
-}
-
-impl Default for SidebarPreferences {
-    fn default() -> Self {
-        Self {
-            show_quick_access: true,
-            show_volumes: false,
-            tabs_height: None,
-            quick_access_height: None,
-            volumes_height: None,
-            quick_access_collapsed: false,
-            volumes_collapsed: false,
-            locations_collapsed: false,
-        }
-    }
 }
 
 const fn default_thumbnailer_sandbox() -> bool {

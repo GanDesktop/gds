@@ -5,15 +5,75 @@
 //! target category with a small link badge. Only a missing target uses the
 //! broken-chain icon; an uninspectable target keeps a link badge of its own.
 
-use std::{path::Path, sync::OnceLock};
+use std::{
+    collections::HashMap,
+    path::{Path, PathBuf},
+    sync::Arc,
+};
 
-use directories::{BaseDirs, UserDirs};
+use crate::shared::lib::ApplicationService;
+use gds::app::Gds;
 use gds::ui::{IconCandidates, IconName};
+use tokio::sync::watch;
+use zgui::reactive::{ReadSignal, prelude::With};
 
 use crate::entities::file::directory::{
     ContentCategory, ContentType, DesktopEntryIconInfo, DesktopEntryInfo, DesktopLauncherKind,
-    Entry, EntryKind, LinkTarget, mime_icon_candidates,
+    Entry, EntryKind, LinkTarget, MimeGeneration,
 };
+
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+struct DirectoryIcon {
+    base: IconName,
+    candidates: &'static [&'static str],
+}
+
+impl Default for DirectoryIcon {
+    fn default() -> Self {
+        Self {
+            base: IconName::Folder,
+            candidates: &["folder"],
+        }
+    }
+}
+
+/// Built once per XDG configuration change and shared across Files windows.
+#[derive(Debug, Default, Eq, PartialEq)]
+pub(crate) struct DirectoryIcons(HashMap<PathBuf, DirectoryIcon>);
+
+impl DirectoryIcons {
+    pub(crate) fn insert(
+        &mut self,
+        path: &Path,
+        base: IconName,
+        candidates: &'static [&'static str],
+    ) {
+        self.0
+            .entry(path.to_owned())
+            .or_insert(DirectoryIcon { base, candidates });
+    }
+
+    pub(crate) fn is_empty(&self) -> bool {
+        self.0.is_empty()
+    }
+
+    fn lookup(&self, path: &Path) -> DirectoryIcon {
+        self.0.get(path).copied().unwrap_or_default()
+    }
+
+    pub(crate) fn install(updates: watch::Receiver<Arc<Self>>) {
+        Gds::current().with(|| ApplicationService::install(zgui::tokio::watch_signal(updates)));
+    }
+
+    fn current_icon(path: &Path) -> DirectoryIcon {
+        let Some(signal) = Gds::try_current()
+            .and_then(|gds| gds.with(ApplicationService::<ReadSignal<Arc<Self>>>::get))
+        else {
+            return DirectoryIcon::default();
+        };
+        signal.with(|icons| icons.lookup(path))
+    }
+}
 
 /// Icon for one entry: a base icon plus an optional corner badge.
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
@@ -90,11 +150,7 @@ impl FileIcon {
     }
 
     pub(crate) fn directory_icon(path: &Path) -> IconName {
-        static DIRECTORIES: OnceLock<Option<UserDirs>> = OnceLock::new();
-        let Some(dirs) = DIRECTORIES.get_or_init(UserDirs::new) else {
-            return IconName::Folder;
-        };
-        Self::user_directory_icon(path, dirs)
+        DirectoryIcons::current_icon(path).base
     }
 
     /// Ordered FreeDesktop Icon Theme candidates for `entry` (MIME, XDG user dirs, `.desktop`).
@@ -110,7 +166,10 @@ impl FileIcon {
         }
         match entry.kind {
             EntryKind::Directory => Self::directory_icon_candidates(&entry.path),
-            EntryKind::File => Self::candidates_for_content(entry.details.content.as_ref()),
+            EntryKind::File => Self::candidates_for_content_in(
+                &entry.mime_generation,
+                entry.details.content.as_ref(),
+            ),
             EntryKind::SymbolicLink => Self::candidates_for_link(entry),
             EntryKind::Other => IconCandidates::from("application-octet-stream"),
             EntryKind::Unknown => IconCandidates::empty(),
@@ -119,77 +178,25 @@ impl FileIcon {
 
     /// Ordered FreeDesktop Icon Theme candidates for a directory path (including XDG user dirs).
     pub(crate) fn directory_icon_candidates(path: &Path) -> IconCandidates {
-        static DIRECTORIES: OnceLock<Option<UserDirs>> = OnceLock::new();
-        let Some(dirs) = DIRECTORIES.get_or_init(UserDirs::new) else {
-            return IconCandidates::from("folder");
-        };
-        Self::user_directory_icon_candidates(path, dirs)
-    }
-
-    fn user_directory_icon_candidates(path: &Path, dirs: &UserDirs) -> IconCandidates {
-        if path == dirs.home_dir() {
-            return IconCandidates::from(vec!["user-home", "folder-home", "folder"]);
+        let mut icons = IconCandidates::empty();
+        for &name in DirectoryIcons::current_icon(path).candidates {
+            icons.push(name);
         }
-        let use_default_names = Self::uses_default_user_dir_names();
-        let relative = path.strip_prefix(dirs.home_dir()).ok();
-        let special: Option<&[&str]> = [
-            (
-                dirs.desktop_dir(),
-                "Desktop",
-                &["user-desktop", "folder-desktop", "folder"][..],
-            ),
-            (
-                dirs.document_dir(),
-                "Documents",
-                &["folder-documents", "folder"][..],
-            ),
-            (
-                dirs.download_dir(),
-                "Downloads",
-                &["folder-download", "folder-downloads", "folder"][..],
-            ),
-            (
-                dirs.picture_dir(),
-                "Pictures",
-                &["folder-pictures", "folder-images", "folder"][..],
-            ),
-            (
-                dirs.audio_dir(),
-                "Music",
-                &["folder-music", "folder-sound", "folder"][..],
-            ),
-            (dirs.video_dir(), "Videos", &["folder-videos", "folder"][..]),
-            (
-                dirs.public_dir(),
-                "Public",
-                &["folder-publicshare", "folder"][..],
-            ),
-            (
-                dirs.template_dir(),
-                "Templates",
-                &["folder-templates", "folder"][..],
-            ),
-        ]
-        .into_iter()
-        .find_map(|(directory, default_name, icons)| {
-            let matches = directory.map_or_else(
-                || use_default_names && relative == Some(Path::new(default_name)),
-                |directory| path == directory,
-            );
-            matches.then_some(icons)
-        });
-        match special {
-            Some(icons) => IconCandidates::from(icons.to_vec()),
-            None => IconCandidates::from("folder"),
-        }
+        icons
     }
 
     /// Ordered FreeDesktop Icon Theme candidates derived from a detected [`ContentType`].
     pub(crate) fn candidates_for_content(content: Option<&ContentType>) -> IconCandidates {
+        Self::candidates_for_content_in(&MimeGeneration::current(), content)
+    }
+    fn candidates_for_content_in(
+        generation: &MimeGeneration,
+        content: Option<&ContentType>,
+    ) -> IconCandidates {
         let mut list = IconCandidates::empty();
         if let Some(content) = content {
             if let Some(mime) = content.mime.as_deref() {
-                for name in mime_icon_candidates(mime) {
+                for name in generation.mime_icon_candidates(mime) {
                     list.push(name);
                 }
             }
@@ -212,7 +219,9 @@ impl FileIcon {
             LinkTarget::Broken | LinkTarget::Unreachable => IconCandidates::empty(),
             LinkTarget::Resolved { kind, content } => match kind {
                 EntryKind::Directory => Self::directory_icon_candidates(&entry.path),
-                EntryKind::File => Self::candidates_for_content(content.as_ref()),
+                EntryKind::File => {
+                    Self::candidates_for_content_in(&entry.mime_generation, content.as_ref())
+                }
                 EntryKind::Other => IconCandidates::from("application-octet-stream"),
                 EntryKind::Unknown | EntryKind::SymbolicLink => IconCandidates::empty(),
             },
@@ -234,45 +243,6 @@ impl FileIcon {
             Some(ContentCategory::Font) => &["font-x-generic"],
             Some(ContentCategory::Binary) | None => &["application-octet-stream"],
         }
-    }
-
-    fn uses_default_user_dir_names() -> bool {
-        static USE_DEFAULT_NAMES: OnceLock<bool> = OnceLock::new();
-        *USE_DEFAULT_NAMES.get_or_init(|| {
-            BaseDirs::new().is_some_and(|base| {
-                base.config_dir()
-                    .join("user-dirs.dirs")
-                    .try_exists()
-                    .is_ok_and(|exists| !exists)
-            })
-        })
-    }
-
-    fn user_directory_icon(path: &Path, dirs: &UserDirs) -> IconName {
-        if path == dirs.home_dir() {
-            return IconName::House;
-        }
-        let use_default_names = Self::uses_default_user_dir_names();
-        let relative = path.strip_prefix(dirs.home_dir()).ok();
-        [
-            (dirs.desktop_dir(), "Desktop", IconName::Monitor),
-            (dirs.document_dir(), "Documents", IconName::FileText),
-            (dirs.download_dir(), "Downloads", IconName::FolderDown),
-            (dirs.picture_dir(), "Pictures", IconName::Images),
-            (dirs.audio_dir(), "Music", IconName::Music),
-            (dirs.video_dir(), "Videos", IconName::Video),
-            (dirs.public_dir(), "Public", IconName::Users),
-            (dirs.template_dir(), "Templates", IconName::LayoutTemplate),
-        ]
-        .into_iter()
-        .find_map(|(directory, default_name, icon)| {
-            let matches = directory.map_or_else(
-                || use_default_names && relative == Some(Path::new(default_name)),
-                |directory| path == directory,
-            );
-            matches.then_some(icon)
-        })
-        .unwrap_or(IconName::Folder)
     }
 
     fn for_content(content: Option<&ContentType>) -> Self {
@@ -329,7 +299,7 @@ impl FileIcon {
         Self { base, badge: None }
     }
 
-    fn badged(base: IconName, badge: IconName) -> Self {
+    pub(crate) fn badged(base: IconName, badge: IconName) -> Self {
         Self {
             base,
             badge: Some(badge),

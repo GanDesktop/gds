@@ -304,12 +304,7 @@ pub(super) struct ConflictTestHooks {
     pub(super) rename_mode: RwSignal<bool, LocalStorage>,
     pub(super) rename_value: RwSignal<String, LocalStorage>,
     pub(super) rename_invalid: Signal<bool, LocalStorage>,
-    #[cfg(feature = "files-e2e")]
-    pub(super) body_node: NodeRef,
-    #[cfg(feature = "files-e2e")]
     pub(super) batch_node: NodeRef,
-    #[cfg(feature = "files-e2e")]
-    pub(super) footer_row_node: NodeRef,
     pub(super) enter_or_auto_rename: Rc<dyn Fn()>,
     pub(super) exit_rename: Option<Rc<dyn Fn()>>,
     pub(super) confirm_rename: Rc<dyn Fn()>,
@@ -356,7 +351,6 @@ pub(in crate::pages::workspace) fn render_conflict_dialog(
     let body_node = NodeRef::new();
     let input_node = NodeRef::new();
     let batch_node = NodeRef::new();
-    let footer_row_node = NodeRef::new();
 
     // Live validation checks both name syntax and whether the candidate already exists in this
     // destination folder, preventing dialog bounce-back.
@@ -588,12 +582,7 @@ pub(in crate::pages::workspace) fn render_conflict_dialog(
                 rename_mode,
                 rename_value,
                 rename_invalid,
-                #[cfg(feature = "files-e2e")]
-                body_node,
-                #[cfg(feature = "files-e2e")]
                 batch_node,
-                #[cfg(feature = "files-e2e")]
-                footer_row_node,
                 enter_or_auto_rename: Rc::clone(&enter_or_auto_rename_action),
                 exit_rename: exit_rename_action.clone(),
                 confirm_rename: Rc::clone(&confirm_rename_action),
@@ -838,7 +827,7 @@ pub(in crate::pages::workspace) fn render_conflict_dialog(
             let abort = Rc::clone(&footer_abort);
             let confirm = Rc::clone(&footer_confirm_rename);
             AnyView::new(view! {
-                row(node_ref = footer_row_node, class = "gds-files-conflict__actions") {
+                row(class = "gds-files-conflict__actions") {
                     {back_btn}
                     Button(
                         variant = ButtonVariant::Outline,
@@ -916,7 +905,7 @@ pub(in crate::pages::workspace) fn render_conflict_dialog(
                 })
             });
             AnyView::new(view! {
-                row(node_ref = footer_row_node, class = "gds-files-conflict__actions") {
+                row(class = "gds-files-conflict__actions") {
                     Button(
                         variant = ButtonVariant::Outline,
                         icon = IconName::X,

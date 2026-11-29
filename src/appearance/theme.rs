@@ -27,7 +27,7 @@ use thiserror::Error;
 use tokio_util::sync::CancellationToken;
 use zgui_ui_tokens::{Theme as TokensTheme, theme_sheet};
 
-use super::{motion, tokens, typography};
+use super::{DesktopAppearance, DesktopSnapshot, motion, tokens, typography};
 use provider::Loaded;
 
 /// Source category shown separately from the selected palette.
@@ -313,35 +313,23 @@ pub(crate) fn validate_opacity(name: &'static str, value: f32) -> Result<(), Err
 }
 
 impl Appearance {
-    /// Prime asynchronous desktop session state (XDG Settings Portal color scheme, accent, and
-    /// high-contrast preference) before resolving the initial theme synchronously on the UI thread.
-    pub async fn prime_session(&self) {
-        #[cfg(any(target_os = "linux", target_os = "freebsd"))]
-        super::portal::prime().await;
+    /// Prime the active application's desktop session, or return a new session for a standalone
+    /// caller. Pass its snapshot to `prepare_for_desktop` when working outside the UI root.
+    pub fn prime_session(
+        &self,
+    ) -> impl Future<Output = DesktopAppearance> + Send + 'static + use<> {
+        let desktop = crate::app::Gds::try_current()
+            .map(|gds| gds.appearance().desktop().clone())
+            .unwrap_or_default();
+        async move {
+            desktop.prime().await;
+            desktop
+        }
     }
 
     /// Provider inputs; a prepared palette adds its resolved palette file.
     pub fn source_paths(&self) -> Vec<PathBuf> {
         self.source.source_paths()
-    }
-
-    pub(crate) fn platform_mode() -> Mode {
-        #[cfg(any(target_os = "linux", target_os = "freebsd"))]
-        if let Some(mode) = super::portal::snapshot().color_scheme {
-            return mode;
-        }
-        Mode::Dark
-    }
-
-    pub(crate) fn platform_contrast() -> Contrast {
-        #[cfg(any(target_os = "linux", target_os = "freebsd"))]
-        {
-            super::portal::snapshot().contrast
-        }
-        #[cfg(not(any(target_os = "linux", target_os = "freebsd")))]
-        {
-            Contrast::Normal
-        }
     }
 
     /// Validate cheap pure-in-memory appearance constraints (opacity bounds and custom theme
@@ -358,12 +346,13 @@ impl Appearance {
         Ok(())
     }
 
-    /// Read and validate one complete palette for a known platform appearance.
+    /// Read and validate a palette for a known window mode. Uses the current GDS root's
+    /// desktop settings when available. Workers can pass them to [`Self::prepare_with_snapshot`].
     ///
     /// # Errors
     /// Reports invalid opacity, unavailable source files or malformed palette data.
     pub fn prepare(&self, window_appearance: Mode) -> Result<Prepared, Error> {
-        self.prepare_with_contrast_inner(window_appearance, Self::platform_contrast(), None)
+        self.prepare_with_snapshot(window_appearance, &DesktopSnapshot::current(), None)
     }
 
     /// Read and validate one complete palette for a known platform appearance, honoring
@@ -376,7 +365,7 @@ impl Appearance {
         window_appearance: Mode,
         cancel: &CancellationToken,
     ) -> Result<Prepared, Error> {
-        self.prepare_with_contrast_inner(window_appearance, Self::platform_contrast(), Some(cancel))
+        self.prepare_with_snapshot(window_appearance, &DesktopSnapshot::current(), Some(cancel))
     }
 
     /// Read and validate one complete palette using an explicit contrast preference.
@@ -388,20 +377,47 @@ impl Appearance {
         window_appearance: Mode,
         contrast: Contrast,
     ) -> Result<Prepared, Error> {
-        self.prepare_with_contrast_inner(window_appearance, contrast, None)
+        let desktop = DesktopSnapshot {
+            contrast,
+            ..DesktopSnapshot::current()
+        };
+        self.prepare_with_snapshot(window_appearance, &desktop, None)
     }
 
-    fn prepare_with_contrast_inner(
+    /// Resolve against a captured desktop session, including its mode, accent and contrast.
+    ///
+    /// # Errors
+    /// Reports cancellation, invalid preferences, or theme provider failures.
+    pub fn prepare_for_desktop(
         &self,
-        window_appearance: Mode,
-        contrast: Contrast,
+        desktop: &DesktopSnapshot,
         cancel: Option<&CancellationToken>,
     ) -> Result<Prepared, Error> {
+        self.prepare_with_snapshot(desktop.mode(), desktop, cancel)
+    }
+
+    /// Resolve a palette for an explicit window mode using desktop settings captured by the caller.
+    ///
+    /// # Errors
+    /// Reports cancellation, invalid preferences, or theme provider failures.
+    pub fn prepare_with_snapshot(
+        &self,
+        window_appearance: Mode,
+        desktop: &DesktopSnapshot,
+        cancel: Option<&CancellationToken>,
+    ) -> Result<Prepared, Error> {
+        let contrast = desktop.contrast();
         self.validate_fast()?;
         if cancel.is_some_and(CancellationToken::is_cancelled) {
             return Err(Error::Cancelled);
         }
-        let mut loaded = self.load_for(window_appearance, cancel)?;
+        let mut loaded = self.source.load_cancellable(
+            self.mode,
+            window_appearance,
+            desktop,
+            self.builtin,
+            cancel,
+        )?;
         if contrast.is_more() {
             loaded.palette.enhance_contrast(loaded.mode);
         }
@@ -430,18 +446,5 @@ impl Appearance {
             },
             ..self.clone()
         }
-    }
-
-    /// Resolve the selected source against a known platform appearance.
-    ///
-    /// # Errors
-    /// Propagates cancellation, source discovery, file access and palette decoding failures.
-    fn load_for(
-        &self,
-        window_appearance: Mode,
-        cancel: Option<&CancellationToken>,
-    ) -> Result<Loaded, Error> {
-        self.source
-            .load_cancellable(self.mode, window_appearance, self.builtin, cancel)
     }
 }

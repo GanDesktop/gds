@@ -1,6 +1,6 @@
 [package]
 name = "gds"
-version = "0.0.5"
+version = "0.0.6"
 edition = "2024"
 rust-version = "1.100"
 autobins = false
@@ -90,6 +90,7 @@ required-features = ["portal"]
 # capability that owns them; every feature enables the packages its own code
 # uses directly.
 default = []
+system-fonts = ["dep:scoped-tls"]
 app = ["task-manager", "dep:zgui", "dep:zgui-ui-tokens", "dep:tracing"]
 task-manager = ["dep:tokio", "dep:tokio-util", "dep:thiserror", "dep:nix"]
 desktop-protocol = ["dep:serde"]
@@ -100,6 +101,7 @@ desktop = [
     "dep:open", "dep:thiserror", "dep:url", "dep:ashpd", "dep:zbus",
     "dep:rustix", "dep:chrono", "dep:directories", "dep:percent-encoding",
     "dep:roxmltree", "dep:sha2", "dep:tempfile", "dep:freedesktop-desktop-entry",
+    "dep:globset", "dep:xdg-mime", "nix/hostname",
 ]
 file-tags = ["desktop", "dep:rustix"]
 storage = [
@@ -114,6 +116,7 @@ terminal = [
     "dep:thiserror", "dep:nix",
 ]
 file-inspection = [
+    "system-fonts", "dep:fontconfig-parser",
     "persistence", "task-manager",
     "dep:lofty", "dep:mp4-atom",
     "dep:tracing", "dep:directories", "dep:image", "dep:png", "dep:resvg",
@@ -125,6 +128,7 @@ remote = [
     "dep:percent-encoding", "dep:oo7", "dep:zbus", "dep:tracing",
 ]
 appearance = [
+    "system-fonts",
     "app", "persistence", "task-manager",
     "watch", "dep:zgui", "dep:zgui-ui-tokens", "dep:color", "dep:fontconfig-sys", "dep:directories", "dep:tracing",
     "dep:serde", "dep:serde_json", "dep:thiserror", "dep:toml", "dep:rust-ini",
@@ -142,7 +146,7 @@ ui = [
 ]
 files = [
     "ui", "desktop", "file-tags", "storage", "remote", "dep:clap", "dep:globset",
-    "dep:mime_guess", "dep:nix", "dep:roxmltree", "dep:xdg-mime", "dep:trash",
+    "dep:mime_guess", "dep:nix", "dep:roxmltree", "dep:trash",
     "dep:tokio-util", "dep:walkdir", "dep:which",
 ]
 images = [
@@ -150,6 +154,7 @@ images = [
     "dep:strum", "dep:toml", "dep:trash", "dep:url", "ashpd/file_chooser",
 ]
 image-engine = [
+    "system-fonts", "dep:fontconfig-parser",
     "file-tags",
     "dep:crc32fast",
     "dep:flate2",
@@ -178,6 +183,8 @@ files-e2e = [
 ]
 
 [dependencies]
+scoped-tls = { version = "1", optional = true }
+fontconfig-parser = { version = "0.5", optional = true }
 # Async runtime, errors and serialization shared by several capabilities.
 tokio = { version = "1", optional = true, features = [
     "fs",

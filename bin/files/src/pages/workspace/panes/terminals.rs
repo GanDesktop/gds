@@ -937,7 +937,7 @@ impl TerminalDock<'_> {
                             return;
                         }
                         let pos = (ev.position.x.0, ev.position.y.0);
-                        let Some(shared_sources) = c.drag_sources().try_get_untracked() else {
+                        let Some(shared_sources) = c.0.drag_sources.local_paths() else {
                             return;
                         };
                         let active = {
@@ -998,11 +998,11 @@ impl TerminalDock<'_> {
                             let _ = c.0.terminals.inner.internal_drop_hover.try_set(false);
                         }
                         let tracked = c.0.terminals.inner.internal_drag.borrow_mut().take();
-                        let shared: Vec<PathBuf> = c
-                            .drag_sources()
-                            .try_get_untracked()
-                            .map(|s| s.into_iter().collect())
-                            .unwrap_or_default();
+                        let shared: Vec<PathBuf> =
+                            c.0.drag_sources
+                                .local_paths()
+                                .map(|s| s.into_iter().collect())
+                                .unwrap_or_default();
                         let dropped_paths = if !shared.is_empty() {
                             Some(shared)
                         } else {

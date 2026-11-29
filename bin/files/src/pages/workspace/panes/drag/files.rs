@@ -250,9 +250,9 @@ pub(super) fn render_file_drag_card(
     })
 }
 
-pub(super) fn can_drop_directories_on_gap(ev: &zgui::vocab::DropEvent) -> bool {
-    if FileDrag::has_active_sources() {
-        return FileDrag::all_sources_are_directories();
+pub(super) fn can_drop_directories_on_gap(ctx: &Context, ev: &zgui::vocab::DropEvent) -> bool {
+    if ctx.0.drag_sources.has_active_sources() {
+        return ctx.0.drag_sources.all_sources_are_directories();
     }
     !ev.paths.is_empty() || ev.offers_mime("text/uri-list")
 }
@@ -280,8 +280,8 @@ fn folder_drop_target_attrs(
     let evaluate = Rc::new(move |ev: &zgui::vocab::DropEvent| {
         if let Some(section) = gap_section {
             let pos = (ev.position.x.0, ev.position.y.0);
-            let edge_eligible =
-                can_drop_directories_on_gap(ev) || gate_coord.is_sidebar_gap_active(section);
+            let edge_eligible = can_drop_directories_on_gap(&gate_ctx, ev)
+                || gate_coord.is_sidebar_gap_active(section);
             if edge_eligible
                 && gate_coord
                     .resolve_sidebar_gap(&gate_ctx, section, pos, true)
@@ -291,12 +291,16 @@ fn folder_drop_target_attrs(
             }
         }
         gate_coord.clear_sidebar_gap();
-        if FileDrag::is_strict_descendant_of_source(&gate_dest) {
+        if gate_ctx
+            .0
+            .drag_sources
+            .is_strict_descendant_of_source(&gate_dest)
+        {
             record_pending_drag_rejection(&gate_ctx, DragRejectReason::IntoSelf);
             FileDropBehavior::Reject
-        } else if FileDrag::is_source(&gate_dest) {
+        } else if gate_ctx.0.drag_sources.is_source(&gate_dest) {
             FileDropBehavior::Reject
-        } else if FileDrag::all_sources_have_parent(&gate_dest)
+        } else if gate_ctx.0.drag_sources.all_sources_have_parent(&gate_dest)
             && ev.action != Some(DragAction::Copy)
         {
             FileDropBehavior::AcceptQuiet
@@ -324,7 +328,7 @@ fn folder_drop_target_attrs(
     let on_external_drop = UnsyncCallback::new(move |drop: ExternalFileDrop| {
         drop_coord.clear_external_spring();
         drop_coord.clear_sidebar_gap();
-        clear_pending_drag_rejection();
+        clear_pending_drag_rejection(&drop_ctx);
         PasteOps(&drop_ctx).handle_external_file_drop(drop_dest.clone(), drop);
     });
     let reject_ctx = ctx.clone();
@@ -332,10 +336,13 @@ fn folder_drop_target_attrs(
     let on_reject = UnsyncCallback::new(move |rejection: FileDropRejection| {
         reject_coord.clear_external_spring();
         reject_coord.clear_sidebar_gap();
-        clear_pending_drag_rejection();
+        clear_pending_drag_rejection(&reject_ctx);
         if matches!(rejection, FileDropRejection::Disallowed)
-            && !FileDrag::is_strict_descendant_of_source(&destination)
-            && FileDrag::is_source(&destination)
+            && !reject_ctx
+                .0
+                .drag_sources
+                .is_strict_descendant_of_source(&destination)
+            && reject_ctx.0.drag_sources.is_source(&destination)
         {
             return;
         }
@@ -373,7 +380,7 @@ pub(super) fn background_drop_target(ctx: &Context, view: AnyView) -> AnyView {
     let on_external_drop = UnsyncCallback::new(move |drop: ExternalFileDrop| {
         drop_coord.clear_external_spring();
         drop_coord.clear_sidebar_gap();
-        clear_pending_drag_rejection();
+        clear_pending_drag_rejection(&drop_ctx);
         let destination = drop_ctx.read_untracked(|state| {
             let tab = state.tab();
             matches!(tab.contents, Contents::Directory)
@@ -394,7 +401,7 @@ pub(super) fn background_drop_target(ctx: &Context, view: AnyView) -> AnyView {
     let on_reject = UnsyncCallback::new(move |rejection: FileDropRejection| {
         reject_coord.clear_external_spring();
         reject_coord.clear_sidebar_gap();
-        clear_pending_drag_rejection();
+        clear_pending_drag_rejection(&reject_ctx);
         let reason = if matches!(rejection, FileDropRejection::Disallowed) {
             match evaluate_background(&reject_ctx, None) {
                 BackgroundEvaluation::RejectSilent => return,
@@ -480,8 +487,8 @@ pub(super) fn unsupported_file_drop_target(
     let evaluate = Rc::new(move |ev: &zgui::vocab::DropEvent| {
         if let Some(section) = gap_section {
             let pos = (ev.position.x.0, ev.position.y.0);
-            let edge_eligible =
-                can_drop_directories_on_gap(ev) || gate_coord.is_sidebar_gap_active(section);
+            let edge_eligible = can_drop_directories_on_gap(&gate_ctx, ev)
+                || gate_coord.is_sidebar_gap_active(section);
             if edge_eligible
                 && gate_coord
                     .resolve_sidebar_gap(&gate_ctx, section, pos, true)
@@ -499,7 +506,7 @@ pub(super) fn unsupported_file_drop_target(
     let on_reject = UnsyncCallback::new(move |rejection: FileDropRejection| {
         reject_coord.clear_external_spring();
         reject_coord.clear_sidebar_gap();
-        clear_pending_drag_rejection();
+        clear_pending_drag_rejection(&reject_ctx);
         report_drop_rejection(
             &reject_ctx,
             DragRejectReason::UnsupportedDestination,
@@ -623,12 +630,13 @@ fn evaluate_background(ctx: &Context, action: Option<DragAction>) -> BackgroundE
             return BackgroundEvaluation::RejectWith(DragRejectReason::UnsupportedDestination);
         }
         match tab.navigation.path() {
-            Some(dest) if FileDrag::is_strict_descendant_of_source(dest) => {
+            Some(dest) if ctx.0.drag_sources.is_strict_descendant_of_source(dest) => {
                 BackgroundEvaluation::RejectWith(DragRejectReason::IntoSelf)
             }
-            Some(dest) if FileDrag::is_source(dest) => BackgroundEvaluation::RejectSilent,
+            Some(dest) if ctx.0.drag_sources.is_source(dest) => BackgroundEvaluation::RejectSilent,
             Some(dest)
-                if FileDrag::all_sources_have_parent(dest) && action != Some(DragAction::Copy) =>
+                if ctx.0.drag_sources.all_sources_have_parent(dest)
+                    && action != Some(DragAction::Copy) =>
             {
                 BackgroundEvaluation::AcceptQuiet
             }
@@ -689,7 +697,6 @@ fn try_start_native_file_drag(
     }
     match window.start_drag(request) {
         Ok(session) => {
-            clear_pending_drag_rejection();
             let _ = ctx.0.terminals.cancel_drag_hover();
             coord.begin_native_drag(ctx, session, paths.to_vec(), drag.all_directories());
             true

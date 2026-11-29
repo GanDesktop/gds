@@ -20,7 +20,7 @@ use gds::ui::feedback::notifications::{NotificationHostProps, error as notify_er
 use gds::ui::frame::{FooterProps, FrameProps, ToolbarProps, WorkspaceFrameProps};
 use gds::ui::interaction::{
     keytips::KeytipHostProps,
-    region::{is_focus_visible, surface_with_shortcut, use_keyboard_modality},
+    region::{surface_with_shortcut, use_focus_visible, use_keyboard_modality},
 };
 use gds::ui::page::{
     ContentPageProps, PageActionsProps, PageContentProps, PageHeaderProps, PageNoticeProps,
@@ -891,15 +891,17 @@ impl WorkspaceView<'_> {
         let region_attrs =
             surface_with_shortcut(content_ref, Some(Command::FocusContent.shortcut()));
         let keyboard_modality = use_keyboard_modality(content_ref);
+        let direct_focus_visible = use_focus_visible(content_ref);
         let visible_sig = ctx.0.list_focus_visible;
         {
             let sync_ctx = ctx.clone();
             let list_ref = ctx.0.list;
+            let host_focus = current_host().map(|host| host.focused());
             let focus_sync_fx = RenderEffect::new(move |_| {
-                let direct_ring = is_focus_visible(content_ref);
+                let direct_ring = direct_focus_visible.get();
                 let is_kbd = keyboard_modality.get();
-                if let Some(host) = current_host() {
-                    let active = host.focused().get();
+                if let Some(focus) = host_focus {
+                    let active = focus.get();
                     let self_id = content_ref.get();
                     let direct = self_id.is_some() && active == self_id;
                     let inside =
@@ -1313,7 +1315,7 @@ impl WorkspaceView<'_> {
                         {{view_host.control(
                             IconName::RefreshCw,
                             "refresh",
-                            |c| Navigator(c).refresh(),
+                            |c| Navigator(c).refresh_mime_and_files(),
                             Some(Command::Refresh),
                             None,
                         )}}

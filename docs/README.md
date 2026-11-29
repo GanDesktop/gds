@@ -10,6 +10,7 @@ Documentation is organized into **Current State**, **Technical Decisions & Compr
 | --- | --- | --- | --- |
 | **GDS Files** | Native local & SFTP/SMB file manager and picker (`zgui`) | [User Guide](../bin/files/README.md) · [简体中文](../bin/files/docs/i18n/zh-CN/README.md) | [Files Overview](apps/files/README.md) |
 | **GDS Portal** | `org.freedesktop.impl.portal.FileChooser` backend | [Portal README](../bin/portal/README.md) · [NixOS Portal Setup](apps/files/nixos.md#file-chooser-portal) | [File Picker & Protocol](apps/files/picker.md) |
+| **GDS Images** *(source build)* | Image viewer and annotation editor | `just dev images /path/to/photo.png` | Deferred from the 0.0.6 release |
 | **GDS Agents** *(unmigrated source)* | Native session workspace for an external BAS daemon | [Agents README](../bin/agents/README.md) · [简体中文](../bin/agents/docs/i18n/zh-CN/README.md) | [Agents Overview](apps/agents/README.md) |
 | **GDS Nixes** *(unmigrated source)* | Flake-based Home Manager configuration browser | [Nixes README](../bin/nixes/README.md) | [Nixes Overview](apps/nixes/README.md) |
 
@@ -34,6 +35,7 @@ Documentation is organized into **Current State**, **Technical Decisions & Compr
 
 - **[Developer Guide](development.md)** — repository layout, `just` commands, FSD slices, crate features, `view!` / Stylo / i18n conventions, and CI release pipeline
   - [Task Ownership & Shutdown](development/task-manager.md) — `Supervisor`, `Scope` cancellation vs completion, and `Gds` / `zgui` lifecycle
+  - [Process, Application and Window Lifetimes](development/files-and-shared-resource-lifetimes.md) · [简体中文](development/i18n/zh-CN/files-and-shared-resource-lifetimes.md)
   - [Storage & Persistence](development/storage.md) — atomic config files (`persistence`) and Toasty SQLite (`service::storage`)
   - [Agents & BAS Protocol](development/agents-protocol.md) — dual ACP/management streams, frontend multiplexing, and workspace provider forms
   - [Desktop Test Virtual Machines](development/virtual-machines.md) — local libvirt guests (`just vm`) and `clean-base` package verification
@@ -52,5 +54,6 @@ Documentation is organized into **Current State**, **Technical Decisions & Compr
 ## Decisions & Roadmap
 
 - **[Technical Decisions & Compromises](decisions/README.md)** — why active upstream forks, runtime boundaries, PTY workers, and external CLI integrations work the way they do, and when to retire them
+- **Completed reviews** — [shared library and Files test cleanup](reviews/files-and-shared-test-cleanup.md) and [static-state audit](reviews/statics-and-constants.md)
 - **[Roadmap](roadmap/README.md)** — planned milestones across Files, distribution channels, and companion app migrations
 - **[Changelog](../CHANGELOG.md)** — release history by version

@@ -260,3 +260,26 @@ fn format_summaries_hide_raw_mime_soup_and_bound_tooltips() {
     });
     root.unmount();
 }
+
+impl super::View {
+    pub(crate) fn extensions_with_thumbnailer(
+        mut self,
+        entry: gds::service::file_inspection::ThumbnailerInfo,
+    ) -> AnyView {
+        let commands = self
+            .preferences
+            .with_untracked(|p| p.thumbnailers.commands.clone());
+        self.thumbnailers = Probe {
+            state: RwSignal::new_local(State::Done {
+                commands,
+                sandbox: Ok(PathBuf::from("/test/bwrap")),
+                mime_count: entry.mime_types.len(),
+                discovered: vec![entry],
+            }),
+            refresh: RwSignal::new_local(0),
+            discovered_open: RwSignal::new_local(false),
+        };
+        self.page.set(super::super::Page::Extensions);
+        self.content()
+    }
+}

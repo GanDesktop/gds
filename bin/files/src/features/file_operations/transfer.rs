@@ -4,7 +4,7 @@ use std::{
     collections::HashSet,
     io,
     path::{Component, Path, PathBuf},
-    sync::{LazyLock, Mutex},
+    sync::{Arc, Mutex},
 };
 
 use super::{
@@ -1389,20 +1389,22 @@ impl Staging {
     }
 }
 
-/// Process-tracked remote-preview directories created during this session for clean exit removal.
-static SESSION_PREVIEW_DIRS: LazyLock<Mutex<Vec<PathBuf>>> =
-    LazyLock::new(|| Mutex::new(Vec::new()));
+/// Directories retained for external viewers until Files drains its process tasks.
+#[derive(Clone, Debug, Default)]
+pub(crate) struct PreviewSession(Arc<Mutex<Vec<PathBuf>>>);
 
 /// Managed, private (`0o700`), read-only (`0o400`) cache for remote files opened via desktop
 /// handlers under `$XDG_CACHE_HOME/gds/files/remote-preview/<random-id>/<filename>`.
 #[derive(Clone, Debug)]
 pub(crate) struct RemotePreviewStore {
+    session: PreviewSession,
     root: PathBuf,
 }
 
 /// Owned per-open preview directory. Dropping before [`Self::seal_and_register`] removes the
 /// directory automatically so failed or cancelled downloads never leave stale copies behind.
 pub(crate) struct PreviewDir {
+    session: PreviewSession,
     dir: PathBuf,
     retained: bool,
 }
@@ -1444,7 +1446,9 @@ impl PreviewDir {
         }
         self.retained = true;
         {
-            let mut tracked = SESSION_PREVIEW_DIRS
+            let mut tracked = self
+                .session
+                .0
                 .lock()
                 .unwrap_or_else(std::sync::PoisonError::into_inner);
             tracked.push(self.dir.clone());
@@ -1470,19 +1474,19 @@ impl Drop for PreviewDir {
     }
 }
 
-impl RemotePreviewStore {
+impl PreviewSession {
     /// Resolve the default `$XDG_CACHE_HOME/gds/files/remote-preview` store location.
     ///
     /// # Errors
     /// Returns [`io::ErrorKind::NotFound`] when the user cache directory cannot be determined.
-    pub(crate) fn default_store() -> io::Result<Self> {
+    pub(crate) fn store(&self) -> io::Result<RemotePreviewStore> {
         let base = directories::BaseDirs::new().ok_or_else(|| {
             io::Error::new(
                 io::ErrorKind::NotFound,
                 "cannot resolve XDG cache directory for remote previews",
             )
         })?;
-        Ok(Self::with_root(
+        Ok(self.with_root(
             base.cache_dir()
                 .join("gds")
                 .join("files")
@@ -1490,10 +1494,15 @@ impl RemotePreviewStore {
         ))
     }
 
-    pub(crate) fn with_root(root: PathBuf) -> Self {
-        Self { root }
+    pub(crate) fn with_root(&self, root: PathBuf) -> RemotePreviewStore {
+        RemotePreviewStore {
+            root,
+            session: self.clone(),
+        }
     }
+}
 
+impl RemotePreviewStore {
     /// Ensure the private root directory exists with `0o700` permissions, verified ownership, and
     /// no symlink components at the root, then allocate a randomized `0o700` per-open subdirectory.
     ///
@@ -1515,28 +1524,10 @@ impl RemotePreviewStore {
             std::fs::set_permissions(&dir, std::fs::Permissions::from_mode(0o700))?;
         }
         Ok(PreviewDir {
+            session: self.session.clone(),
             dir,
             retained: false,
         })
-    }
-
-    /// Spawn a background startup sweep that cleans up stale preview subdirectories left behind
-    /// by prior crashed sessions without disturbing live sibling processes.
-    pub(crate) fn spawn_startup_sweep(tasks: &gds::service::task_manager::Scope) {
-        drop(
-            tasks.spawn_blocking_named("Sweep stale remote previews", || {
-                let store = match Self::default_store() {
-                    Ok(store) => store,
-                    Err(error) => {
-                        tracing::debug!(%error, "skipping remote preview startup sweep");
-                        return;
-                    }
-                };
-                if let Err(error) = store.sweep_stale() {
-                    tracing::warn!(%error, "failed to sweep stale remote preview cache");
-                }
-            }),
-        );
     }
 
     /// Remove stale subdirectories left in this store by dead/crashed processes.
@@ -1552,7 +1543,8 @@ impl RemotePreviewStore {
             Err(error) => return Err(error),
         }
         let tracked: HashSet<PathBuf> = {
-            SESSION_PREVIEW_DIRS
+            self.session
+                .0
                 .lock()
                 .unwrap_or_else(std::sync::PoisonError::into_inner)
                 .iter()
@@ -1581,11 +1573,34 @@ impl RemotePreviewStore {
         }
         Ok(removed)
     }
+}
+
+impl PreviewSession {
+    /// Spawn a background startup sweep that cleans up stale preview subdirectories left behind
+    /// by prior crashed sessions without disturbing live sibling processes.
+    pub(crate) fn spawn_startup_sweep(&self, tasks: &gds::service::task_manager::Scope) {
+        let session = self.clone();
+        drop(
+            tasks.spawn_blocking_named("Sweep stale remote previews", move || {
+                let store = match session.store() {
+                    Ok(store) => store,
+                    Err(error) => {
+                        tracing::debug!(%error, "skipping remote preview startup sweep");
+                        return;
+                    }
+                };
+                if let Err(error) = store.sweep_stale() {
+                    tracing::warn!(%error, "failed to sweep stale remote preview cache");
+                }
+            }),
+        );
+    }
 
     /// Remove all preview directories created during this process session (called on normal exit).
-    pub(crate) fn cleanup_session() {
+    pub(crate) fn cleanup(&self) {
         let dirs: Vec<PathBuf> = {
-            let mut tracked = SESSION_PREVIEW_DIRS
+            let mut tracked = self
+                .0
                 .lock()
                 .unwrap_or_else(std::sync::PoisonError::into_inner);
             std::mem::take(&mut *tracked)

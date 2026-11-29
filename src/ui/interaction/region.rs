@@ -1,8 +1,8 @@
 //! Keyboard focus regions and shared `1px` inset focus-contour helpers (`focus.md`).
 
-use std::cell::{Cell, RefCell};
+use std::cell::Cell;
 use std::collections::HashMap;
-use std::rc::{Rc, Weak};
+use std::rc::Rc;
 
 use zgui::prelude::*;
 use zgui::reactive::{LocalStorage, RenderEffect, RwSignal, Signal, on_cleanup_local};
@@ -14,59 +14,67 @@ use super::actions::Command;
 use super::keytips;
 use super::shortcut::Shortcut;
 
-struct WindowModality {
-    root_id: NodeId,
-    is_keyboard: Cell<bool>,
-    next_sub_id: Cell<u64>,
-    subscribers: RefCell<Vec<(u64, RwSignal<bool, LocalStorage>)>>,
-    guards: RefCell<Vec<ListenerGuard>>,
+#[derive(Clone, Copy, Default)]
+struct WindowFocus {
+    keyboard: RwSignal<bool, LocalStorage>,
+    listeners: StoredValue<Vec<ListenerGuard>, LocalStorage>,
+    contours: StoredValue<HashMap<NodeId, RwSignal<bool, LocalStorage>>, LocalStorage>,
 }
 
-impl WindowModality {
-    fn set_keyboard(&self, next: bool) {
-        if self.is_keyboard.replace(next) == next {
-            return;
-        }
-        let signals: Vec<_> = self
-            .subscribers
-            .borrow()
-            .iter()
-            .map(|&(_, sig)| sig)
-            .collect();
-        for sig in signals {
-            let _ = sig.try_set(next);
-        }
+impl WindowFocus {
+    fn current() -> Option<Self> {
+        crate::app::ui::host::state()
     }
 
-    fn subscribe(&self, signal: RwSignal<bool, LocalStorage>) -> u64 {
-        let id = self.next_sub_id.get().wrapping_add(1);
-        self.next_sub_id.set(id);
-        let _ = signal.try_set(self.is_keyboard.get());
-        self.subscribers.borrow_mut().push((id, signal));
-        id
+    fn track_modality(self, node: NodeRef) -> Signal<bool, LocalStorage> {
+        let effect = RenderEffect::new(move |_| {
+            if self.listeners.with_value(|guards| !guards.is_empty()) || node.get().is_none() {
+                return;
+            }
+            let Some(root) = node.window_root() else {
+                return;
+            };
+            let keyboard = self.keyboard;
+            let key = root.listen(events::KEY_DOWN, ListenerOptions::CAPTURE, move |_| {
+                if !keyboard.get_untracked() {
+                    keyboard.set(true);
+                }
+            });
+            let pointer = root.listen(events::POINTER_DOWN, ListenerOptions::CAPTURE, move |_| {
+                if keyboard.get_untracked() {
+                    keyboard.set(false);
+                }
+            });
+            self.listeners.update_value(|guards| {
+                guards.extend(key);
+                guards.extend(pointer);
+            });
+        });
+        on_cleanup_local(move || drop(effect));
+        self.keyboard.into()
     }
 
-    fn unsubscribe(&self, sub_id: u64) {
-        self.subscribers
-            .borrow_mut()
-            .retain(|&(id, _)| id != sub_id);
-    }
-}
-
-impl Drop for WindowModality {
-    fn drop(&mut self) {
-        self.guards.borrow_mut().clear();
-        WINDOW_MODALITIES.with(|map| {
-            map.borrow_mut().remove(&self.root_id);
+    fn unregister(self, id: NodeId, contour: RwSignal<bool, LocalStorage>) {
+        self.contours.try_update_value(|entries| {
+            if entries.get(&id) == Some(&contour) {
+                entries.remove(&id);
+            }
         });
     }
-}
 
-thread_local! {
-    static REGION_FOCUS_VISIBLE: RefCell<HashMap<NodeId, RwSignal<bool, LocalStorage>>> =
-        RefCell::new(HashMap::new());
-    static WINDOW_MODALITIES: RefCell<HashMap<NodeId, Weak<WindowModality>>> =
-        RefCell::new(HashMap::new());
+    fn visible(self, node: NodeRef, focused: Signal<Option<NodeId>, LocalStorage>) -> bool {
+        let Some(id) = node.get() else { return false };
+        if let Some(contour) = self
+            .contours
+            .try_with_value(|entries| entries.get(&id).copied())
+            .flatten()
+        {
+            return contour.try_get().unwrap_or(false);
+        }
+        focused.try_get().flatten() == Some(id)
+            && (self.listeners.try_with_value(Vec::is_empty).unwrap_or(true)
+                || self.keyboard.try_get().unwrap_or(false))
+    }
 }
 
 const SHEET: &str = css!(
@@ -95,76 +103,6 @@ const SHEET: &str = css!(
     "#
 );
 
-fn acquire_window_modality(root: NodeRef, root_id: NodeId) -> Rc<WindowModality> {
-    if let Some(existing) =
-        WINDOW_MODALITIES.with(|map| map.borrow().get(&root_id).and_then(Weak::upgrade))
-    {
-        return existing;
-    }
-
-    let modality = Rc::new(WindowModality {
-        root_id,
-        is_keyboard: Cell::new(false),
-        next_sub_id: Cell::new(0),
-        subscribers: RefCell::new(Vec::new()),
-        guards: RefCell::new(Vec::new()),
-    });
-
-    let mut installed = Vec::new();
-    let weak_key = Rc::downgrade(&modality);
-    if let Some(g) = root.listen(events::KEY_DOWN, ListenerOptions::CAPTURE, move |_| {
-        if let Some(m) = weak_key.upgrade() {
-            m.set_keyboard(true);
-        }
-    }) {
-        installed.push(g);
-    }
-    let weak_ptr = Rc::downgrade(&modality);
-    if let Some(g) = root.listen(events::POINTER_DOWN, ListenerOptions::CAPTURE, move |_| {
-        if let Some(m) = weak_ptr.upgrade() {
-            m.set_keyboard(false);
-        }
-    }) {
-        installed.push(g);
-    }
-    *modality.guards.borrow_mut() = installed;
-
-    WINDOW_MODALITIES.with(|map| {
-        map.borrow_mut().insert(root_id, Rc::downgrade(&modality));
-    });
-
-    modality
-}
-
-fn ensure_modality_tracker(node_ref: NodeRef) -> Signal<bool, LocalStorage> {
-    let keyboard = RwSignal::new_local(false);
-    let subscription: Rc<RefCell<Option<(Rc<WindowModality>, u64)>>> = Rc::new(RefCell::new(None));
-    let sub_watch = Rc::clone(&subscription);
-    let effect = RenderEffect::new(move |_| {
-        if node_ref.get().is_none() || sub_watch.borrow().is_some() {
-            return;
-        }
-        let Some(root) = node_ref.window_root() else {
-            return;
-        };
-        let Some(root_id) = root.get_untracked() else {
-            return;
-        };
-        let modality = acquire_window_modality(root, root_id);
-        let sub_id = modality.subscribe(keyboard);
-        *sub_watch.borrow_mut() = Some((modality, sub_id));
-    });
-
-    on_cleanup_local(move || {
-        drop(effect);
-        if let Some((modality, sub_id)) = subscription.borrow_mut().take() {
-            modality.unsubscribe(sub_id);
-        }
-    });
-
-    keyboard.into()
-}
-
 #[derive(Clone, Copy)]
 struct RegionFocusState {
     focused: RwSignal<bool, LocalStorage>,
@@ -175,33 +113,29 @@ struct RegionFocusState {
 fn attach_region_tracking(node_ref: NodeRef) -> RegionFocusState {
     let focused = RwSignal::new_local(false);
     let focus_visible = RwSignal::new_local(false);
-    let keyboard_modality = ensure_modality_tracker(node_ref);
+    let window = WindowFocus::current().expect("mount focus regions under a window owner");
+    let keyboard_modality = window.track_modality(node_ref);
 
-    let registered_id: Rc<RefCell<Option<NodeId>>> = Rc::new(RefCell::new(None));
-    let reg_watch = Rc::clone(&registered_id);
-    let reg_fx = RenderEffect::new(move |_| {
-        let next_id = node_ref.get();
-        let prev_id = *reg_watch.borrow();
-        if prev_id != next_id {
-            REGION_FOCUS_VISIBLE.with(|map| {
-                let mut map = map.borrow_mut();
-                if let Some(old) = prev_id {
-                    map.remove(&old);
-                }
-                if let Some(id) = next_id {
-                    map.insert(id, focus_visible);
-                }
-            });
-            *reg_watch.borrow_mut() = next_id;
+    let registered = Rc::new(Cell::new(None));
+    let registration = Rc::clone(&registered);
+    let effect = RenderEffect::new(move |_| {
+        let next = node_ref.get();
+        let previous = registration.replace(next);
+        if previous != next {
+            if let Some(old) = previous {
+                window.unregister(old, focus_visible);
+            }
+            if let Some(id) = next {
+                window.contours.update_value(|entries| {
+                    entries.insert(id, focus_visible);
+                });
+            }
         }
     });
-    let reg_cleanup = Rc::clone(&registered_id);
     on_cleanup_local(move || {
-        drop(reg_fx);
-        if let Some(old) = reg_cleanup.borrow_mut().take() {
-            REGION_FOCUS_VISIBLE.with(|map| {
-                map.borrow_mut().remove(&old);
-            });
+        drop(effect);
+        if let Some(id) = registered.take() {
+            window.unregister(id, focus_visible);
         }
     });
 
@@ -237,38 +171,28 @@ fn attach_region_tracking(node_ref: NodeRef) -> RegionFocusState {
 /// keyboard modality (`true` after `KEY_DOWN`, `false` after `POINTER_DOWN`).
 #[must_use]
 pub fn use_keyboard_modality(node_ref: NodeRef) -> Signal<bool, LocalStorage> {
-    ensure_modality_tracker(node_ref)
+    WindowFocus::current()
+        .expect("track keyboard focus under a window owner")
+        .track_modality(node_ref)
 }
 
-/// Returns `true` when `node_ref` itself (never a descendant!) owns keyboard focus.
+/// Read direct keyboard focus in the current window.
 #[must_use]
 pub fn is_focus_visible(node_ref: NodeRef) -> bool {
-    let Some(self_id) = node_ref.get() else {
+    let (Some(host), Some(window)) = (current_host(), WindowFocus::current()) else {
         return false;
     };
-    if let Some(tracked) = zgui::reactive::is_ui_thread()
-        .then(|| REGION_FOCUS_VISIBLE.with(|map| map.borrow().get(&self_id).copied()))
-        .flatten()
-    {
-        return tracked.try_get().unwrap_or(false);
-    }
-    let Some(host) = current_host() else {
-        return false;
+    window.visible(node_ref, host.focused())
+}
+
+/// Observe a region from another scope while retaining its window's focus semantics.
+#[must_use]
+pub fn use_focus_visible(node_ref: NodeRef) -> Signal<bool, LocalStorage> {
+    let (Some(host), Some(window)) = (current_host(), WindowFocus::current()) else {
+        return Signal::stored_local(false);
     };
-    let active = host.focused().get();
-    let modality = zgui::reactive::is_ui_thread()
-        .then(|| {
-            node_ref
-                .window_root()
-                .and_then(|root| root.get_untracked())
-                .and_then(|root_id| {
-                    WINDOW_MODALITIES.with(|map| map.borrow().get(&root_id).and_then(Weak::upgrade))
-                })
-                .map(|wm| wm.is_keyboard.get())
-        })
-        .flatten()
-        .unwrap_or(true);
-    active == Some(self_id) && modality
+    let focused = host.focused();
+    Signal::derive_local(move || window.visible(node_ref, focused))
 }
 
 /// Marks a region container with GDS `1px` inset keyboard focus contour (`data-focus-visible` ONLY

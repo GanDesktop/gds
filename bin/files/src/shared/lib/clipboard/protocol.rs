@@ -141,10 +141,11 @@ impl Formats {
         let text = std::str::from_utf8(bytes).map_err(|_| {
             Error::InvalidPayload("URI list must be UTF-8 with percent-encoded path bytes".into())
         })?;
+        let hostname = gds::service::desktop::recent_files::local_hostname();
         let paths = text
             .lines()
             .filter(|line| !line.is_empty() && !line.starts_with('#'))
-            .map(Self::local_file_uri)
+            .map(|uri| Self::local_file_uri_with_host(uri, hostname.as_deref()))
             .collect::<Result<Vec<_>, _>>()?;
         Ok(Snapshot {
             mode,
@@ -218,7 +219,10 @@ impl Formats {
     }
 
     pub fn copyable_uris(uris: &[String]) -> bool {
-        Self::copyable_uris_with_host(uris, gds::service::desktop::recent_files::local_hostname())
+        Self::copyable_uris_with_host(
+            uris,
+            gds::service::desktop::recent_files::local_hostname().as_deref(),
+        )
     }
 
     fn copyable_uris_with_host(uris: &[String], local_hostname: Option<&str>) -> bool {
@@ -227,12 +231,6 @@ impl Formats {
                 gds::service::remote::Address::parse(uri).is_ok()
                     || Self::local_file_uri_with_host(uri, local_hostname).is_ok()
             })
-    }
-
-    /// # Errors
-    /// Rejects non-local, relative or parameterized file URLs.
-    fn local_file_uri(text: &str) -> Result<PathBuf, Error> {
-        Self::local_file_uri_with_host(text, gds::service::desktop::recent_files::local_hostname())
     }
 
     fn local_file_uri_with_host(

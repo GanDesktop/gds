@@ -1,4 +1,5 @@
 # The host-side build script supplies the source, cache and package metadata.
+%bcond images 0
 %global debug_package %{nil}
 %if "%{gds_profile}" == "dev"
 %global _binary_payload w3.zstdio
@@ -30,6 +31,7 @@ Suggests:       xdg-desktop-portal-gds
 GDS Files browses local folders, mounted volumes and SFTP/SMB locations,
 with file operations, previews and embedded terminals.
 
+%if %{with images}
 %package -n gds-images
 Summary:        Native image viewer and annotation editor
 Requires:       libwayland-client
@@ -41,6 +43,8 @@ Requires:       xdg-desktop-portal
 
 %description -n gds-images
 Browse, crop and annotate images and export screenshot captures to disk or clipboard.
+
+%endif
 
 %package -n xdg-desktop-portal-gds
 Summary:        GDS desktop portal backend
@@ -61,18 +65,24 @@ if [ "%{gds_profile}" = dev ]; then
     unset RUSTFLAGS
 fi
 cargo build --locked --profile %{gds_profile} \
-    --bin gds-files --bin gds-images --features files,images
+    --bin gds-files --features files
+%if %{with images}
+cargo build --locked --profile %{gds_profile} --bin gds-images --features images
+%endif
 cargo build --locked --profile %{gds_profile} \
     --bin xdg-desktop-portal-gds --features portal
 
 %install
-python3 %{gds_source}/packaging/fedora/install.py \
-    %{buildroot} %{gds_target}/%{gds_binary_profile}
+for component in files portal %{?with_images:images}; do
+    python3 %{gds_source}/packaging/fedora/install.py %{buildroot} %{gds_target}/%{gds_binary_profile} --component "$component"
+done
 
 %check
 desktop-file-validate %{buildroot}%{_datadir}/applications/io.github.GanDesktop.GdsFiles.desktop
+%if %{with images}
 desktop-file-validate %{buildroot}%{_datadir}/applications/io.github.GanDesktop.GdsImages.desktop
 %{buildroot}%{_bindir}/gds-images --help
+%endif
 %{buildroot}%{_bindir}/gds-files --help
 %{buildroot}%{_libexecdir}/xdg-desktop-portal-gds --help
 
@@ -94,12 +104,15 @@ desktop-file-validate %{buildroot}%{_datadir}/applications/io.github.GanDesktop.
 %{_datadir}/icons/hicolor/scalable/apps/io.github.GanDesktop.GdsFiles.svg
 %{_datadir}/metainfo/io.github.GanDesktop.GdsFiles.metainfo.xml
 
+%if %{with images}
 %files -n gds-images
 %license %{_datadir}/licenses/gds-images/LICENSE
 %{_bindir}/gds-images
 %{_datadir}/applications/io.github.GanDesktop.GdsImages.desktop
 %{_datadir}/gds-images/noctalia/gds.json
 %{_datadir}/icons/hicolor/scalable/apps/io.github.GanDesktop.GdsImages.svg
+
+%endif
 
 %files -n xdg-desktop-portal-gds
 %license %{_datadir}/licenses/xdg-desktop-portal-gds/LICENSE

@@ -1,7 +1,5 @@
 # GDS Files Roadmap
 
-See [File Type Detection and Display](file-types.md) for localized MIME descriptions, category icons, and ambiguous filename matches.
-
 ## 1. Built-In Archive Browsing & Extraction
 
 GDS Files currently delegates `.zip`, `.7z`, `.tar`, and `.tar.gz` files to external desktop archive managers. Planned built-in support splits into two phases:
@@ -29,10 +27,15 @@ Building on the shipped `russh-sftp` and `smb` browse/copy foundation ([Network 
 
 - Remote cut/move, drag-and-drop transfers, and paste conflict-rename dialogs.
 - SMB server-root share enumeration (`smb://server/`) and broader Samba / Windows / NAS domain signing & encryption interoperability.
-- Optional secret-service credential persistence, `~/.ssh/config` (`ProxyJump`) support, network service discovery, and remote media previews.
+- `~/.ssh/config` (`ProxyJump`) support, network service discovery, and remote media previews.
 
 ## 3. Local Workflow & Interoperability Milestones
 
 - **Recursive directory search** and **multi-file batch renaming** (`F2` currently enforces single-item rename).
-- [Cross-window file drag and drop on Wayland](wayland-file-drag-and-drop.md) covers native drag initiation, copy and move handling, and acceptance tests with Nautilus and Dolphin.
+- [Cross-window file drag and drop on Wayland](wayland-file-drag-and-drop.md) tracks the remaining desktop acceptance tests and action negotiation.
 - **Cross-desktop interoperability verification**: Ongoing test matrix with Nautilus and Dolphin across Wayland, XWayland, and X11 for bidirectional copy/cut/paste, URI drag-and-drop with special/non-UTF-8 filenames, cross-manager Trash restoration, and `FileManager1` / `GDS Portal` modal parenting.
+
+## Shared data integrity
+
+- Preserve other applications’ bookmarks when Files updates the shared XBEL recent-file history. [Reproduction](../reviews/statics-and-constants.md#high--the-bookmark-limit-trims-other-applications-history)
+- Preserve EXIF fields when a metadata edit reaches the parser’s limits. [Reproduction](../reviews/statics-and-constants.md#high--exif-preservation-writes-back-a-partial-parse)

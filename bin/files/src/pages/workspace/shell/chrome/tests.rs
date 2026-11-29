@@ -13,7 +13,7 @@ use gds::{
 use zgui::{
     app::Fonts,
     atlas::{SinkError, TextureFormat, TextureId, TextureSink},
-    geom::{CssPx, Device, DevicePx, Matrix4, Point, Rect, Size, transformed_bounds},
+    geom::{CssPx, Device, DevicePx, Point, Rect, Size},
     platform::{AppHandler, PlatformError, Surface, SurfaceEvent},
     prelude::*,
     render::{
@@ -65,14 +65,13 @@ impl TextureSink for NoopSink {
 }
 
 thread_local! {
-    static TAB_NODES: RefCell<HashMap<u64, (NodeRef, NodeRef)>> = RefCell::new(HashMap::new());
+    static TAB_NODES: RefCell<HashMap<u64, NodeRef>> = RefCell::new(HashMap::new());
     static HEADING_NODES: RefCell<HashMap<&'static str, NodeRef>> = RefCell::new(HashMap::new());
-    static LAST_VECTOR_INKS: RefCell<Vec<Rect<DevicePx, Device>>> = const { RefCell::new(Vec::new()) };
 }
 
-pub(super) fn record_tab_nodes(id: u64, tab: NodeRef, corner: NodeRef) {
+pub(super) fn record_tab_node(id: u64, tab: NodeRef) {
     TAB_NODES.with(|slot| {
-        slot.borrow_mut().insert(id, (tab, corner));
+        slot.borrow_mut().insert(id, tab);
     });
 }
 
@@ -87,21 +86,12 @@ pub(in crate::pages::workspace) fn heading_node(label: &'static str) -> Option<N
 }
 
 pub(in crate::pages::workspace) fn recorded_tab_node(id: u64) -> Option<NodeRef> {
-    TAB_NODES.with(|slot| slot.borrow().get(&id).map(|(tab, _)| *tab))
+    TAB_NODES.with(|slot| slot.borrow().get(&id).copied())
 }
 
 pub(in crate::pages::workspace) fn clear_recorded_tab_nodes() {
     TAB_NODES.with(|slot| slot.borrow_mut().clear());
     HEADING_NODES.with(|slot| slot.borrow_mut().clear());
-    LAST_VECTOR_INKS.with(|slot| slot.borrow_mut().clear());
-}
-
-fn recorded_tab_nodes(id: u64) -> Option<(NodeRef, NodeRef)> {
-    TAB_NODES.with(|slot| slot.borrow().get(&id).copied())
-}
-
-fn last_vector_inks() -> Vec<Rect<DevicePx, Device>> {
-    LAST_VECTOR_INKS.with(|slot| slot.borrow().clone())
 }
 
 struct NoopRenderer {
@@ -122,30 +112,7 @@ impl Renderer for NoopRenderer {
         self.target
     }
 
-    fn draw(&mut self, scene: &zgui::scene::Scene, _: &zgui::bits::DamageSet) -> FrameOutcome {
-        if !scene.primitives.mono_sprites.is_empty() {
-            let placements = scene.placements();
-            let matrices: Vec<Matrix4> = placements.matrices().collect();
-            LAST_VECTOR_INKS.with(|slot| {
-                let mut inks = slot.borrow_mut();
-                inks.clear();
-                for sprite in &scene.primitives.mono_sprites {
-                    let [x, y, w, h] = sprite.bounds;
-                    if w <= 0.0 || h <= 0.0 {
-                        continue;
-                    }
-                    let local = Rect::new(
-                        Point::new(DevicePx(x), DevicePx(y)),
-                        Size::new(DevicePx(w), DevicePx(h)),
-                    );
-                    let placed = match matrices.get(sprite.transform as usize) {
-                        Some(matrix) => transformed_bounds(matrix, local),
-                        None => local,
-                    };
-                    inks.push(placed);
-                }
-            });
-        }
+    fn draw(&mut self, _: &zgui::scene::Scene, _: &zgui::bits::DamageSet) -> FrameOutcome {
         FrameOutcome::Presented(FrameStats::default())
     }
 
@@ -177,6 +144,7 @@ fn noop_renderer(
 #[derive(Clone, Debug)]
 struct LiveButton {
     label: String,
+    expanded: Option<bool>,
     x0: f64,
     y0: f64,
     x1: f64,
@@ -221,7 +189,7 @@ fn transform_rect(m: [f64; 6], r: (f64, f64, f64, f64)) -> (f64, f64, f64, f64) 
     (min_x, min_y, max_x, max_y)
 }
 
-fn collect_live_role(surface: &OffscreenSurface, role: Role) -> Vec<(LiveButton, bool)> {
+fn collect_live_nodes(surface: &OffscreenSurface, role: Option<Role>) -> Vec<(LiveButton, bool)> {
     let mut nodes = HashMap::new();
     let mut root = None;
     for update in surface.a11y_log() {
@@ -252,13 +220,33 @@ fn collect_live_role(surface: &OffscreenSurface, role: Role) -> Vec<(LiveButton,
             Some(t) => compose_affine(world, t.as_coeffs()),
             None => world,
         };
-        if node.role() == role
+        if role.is_none_or(|expected| node.role() == expected)
             && let Some(rect) = node.bounds()
         {
             let (x0, y0, x1, y1) = transform_rect(next_world, (rect.x0, rect.y0, rect.x1, rect.y1));
+            let label = node.label().or_else(|| node.value()).map_or_else(
+                || {
+                    let mut text = Vec::new();
+                    let mut children = node.children().iter().rev().copied().collect::<Vec<_>>();
+                    while let Some(key) = children.pop() {
+                        if let Some(child) = nodes.get(&key)
+                            && !child.is_hidden()
+                        {
+                            if let Some(word) = child.value().or_else(|| child.label()) {
+                                text.push(word);
+                            } else {
+                                children.extend(child.children().iter().rev().copied());
+                            }
+                        }
+                    }
+                    text.join(" ")
+                },
+                str::to_owned,
+            );
             out.push((
                 LiveButton {
-                    label: node.label().unwrap_or_default().to_owned(),
+                    label,
+                    expanded: node.is_expanded(),
                     x0,
                     y0,
                     x1,
@@ -272,6 +260,10 @@ fn collect_live_role(surface: &OffscreenSurface, role: Role) -> Vec<(LiveButton,
         }
     }
     out
+}
+
+fn collect_live_role(surface: &OffscreenSurface, role: Role) -> Vec<(LiveButton, bool)> {
+    collect_live_nodes(surface, Some(role))
 }
 
 fn collect_live_buttons(surface: &OffscreenSurface) -> Vec<LiveButton> {
@@ -402,7 +394,7 @@ pub(in crate::pages::workspace) fn run_browser_harness(
         .with_size(size.0, size.1)
         .run_on(driver, move || {
             let scope = scope.clone();
-            let app = Gds::install(scope.clone());
+            let app = crate::app::with_test_mime(Gds::install(scope.clone()));
             app.appearance().motion().set_enabled(false);
             let _ = app.appearance().install_window_sheet();
             app.i18n()
@@ -411,6 +403,7 @@ pub(in crate::pages::workspace) fn run_browser_harness(
             prefs.files.sidebar.show_volumes = !snapshot.volumes.is_empty();
             let _prefs = preferences::Service::install(prefs, &scope).expect("preferences service");
             let browser = Browser::new(
+                Default::default(),
                 LaunchOptions {
                     places: Ok(Places::default()),
                     start: start.clone(),

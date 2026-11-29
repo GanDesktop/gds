@@ -49,100 +49,6 @@ const EDITOR_CSS: &str = css!(
         width: 100%;
     }
 
-    .gds-files-item-editor__tabs
-        .gds-files-item-editor__tabs-list.zui-tabs__list[data-variant="line"] {
-        display: inline-flex;
-        flex-direction: row;
-        align-items: center;
-        height: auto;
-        gap: 4px;
-        padding: 0;
-        border-radius: 0;
-        background-color: transparent;
-    }
-
-    .gds-files-item-editor__tabs
-        .gds-files-item-editor__tabs-list.zui-tabs__list[data-variant="line"]
-        .gds-files-item-editor__tabs-trigger.zui-tabs__trigger {
-        display: inline-flex;
-        flex: 0 0 auto;
-        align-items: center;
-        justify-content: center;
-        gap: 6px;
-        height: 32px;
-        padding: 0 12px;
-        border: none;
-        border-radius: var(--gds-radius-control, 6px);
-        background-color: transparent;
-        color: var(--gds-muted-foreground);
-        font-size: var(--gds-text-sm, 14px);
-        font-weight: 500;
-        box-shadow: none;
-        cursor: pointer;
-        user-select: none;
-        transition:
-            background-color var(--gds-motion-fast, 100ms) var(--gds-motion-ease-out, cubic-bezier(0, 0, 0.2, 1)),
-            color var(--gds-motion-fast, 100ms) var(--gds-motion-ease-out, cubic-bezier(0, 0, 0.2, 1));
-    }
-
-    .gds-files-item-editor__tabs
-        .gds-files-item-editor__tabs-list.zui-tabs__list[data-variant="line"]
-        .gds-files-item-editor__tabs-trigger.zui-tabs__trigger:hover {
-        background-color: var(--gds-hover);
-        color: var(--gds-foreground);
-    }
-
-    .gds-files-item-editor__tabs
-        .gds-files-item-editor__tabs-list.zui-tabs__list[data-variant="line"]
-        .gds-files-item-editor__tabs-trigger.zui-tabs__trigger:active {
-        background-color: var(--gds-pressed);
-    }
-
-    .gds-files-item-editor__tabs
-        .gds-files-item-editor__tabs-list.zui-tabs__list[data-variant="line"]
-        .gds-files-item-editor__tabs-trigger.zui-tabs__trigger[data-state="active"],
-    .gds-files-item-editor__tabs
-        .gds-files-item-editor__tabs-list.zui-tabs__list[data-variant="line"]
-        .gds-files-item-editor__tabs-trigger.zui-tabs__trigger[data-state="active"]:hover,
-    .gds-files-item-editor__tabs
-        .gds-files-item-editor__tabs-list.zui-tabs__list[data-variant="line"]
-        .gds-files-item-editor__tabs-trigger.zui-tabs__trigger[data-state="active"]:active {
-        background-color: var(--gds-selection);
-        color: var(--gds-selection-foreground);
-        border-color: transparent;
-        box-shadow: none;
-    }
-
-    .gds-files-item-editor__tabs
-        .gds-files-item-editor__tabs-list.zui-tabs__list[data-variant="line"]
-        .gds-files-item-editor__tabs-trigger.zui-tabs__trigger:focus:not(:focus-visible) {
-        outline: none;
-        box-shadow: none;
-    }
-
-    .gds-files-item-editor__tabs
-        .gds-files-item-editor__tabs-list.zui-tabs__list[data-variant="line"]
-        .gds-files-item-editor__tabs-trigger.zui-tabs__trigger:focus-visible {
-        outline: 1px solid var(--gds-primary);
-        outline-offset: -1px;
-        border-color: transparent;
-        box-shadow: none;
-    }
-
-    .gds-files-item-editor__tabs
-        .gds-files-item-editor__tabs-list.zui-tabs__list[data-variant="line"]
-        .gds-files-item-editor__tabs-trigger.zui-tabs__trigger::after,
-    .gds-files-item-editor__tabs
-        .gds-files-item-editor__tabs-list.zui-tabs__list[data-variant="line"]
-        .gds-files-item-editor__tabs-trigger.zui-tabs__trigger[data-state="active"]::after {
-        display: none;
-        opacity: 0;
-    }
-
-    .gds-files-item-editor__tab-icon {
-        flex: none;
-    }
-
     .gds-files-item-editor__stage {
         display: flex;
         flex-direction: column;
@@ -168,6 +74,7 @@ const EDITOR_CSS: &str = css!(
 
 fn install_editor_stylesheet() {
     if current_host().is_some() {
+        gds::ui::styles::install_ui_stylesheets();
         install_stylesheet(EDITOR_SHEET, EDITOR_CSS);
     }
 }
@@ -305,6 +212,8 @@ pub(super) fn has_editable_tabs(_ctx: &Context) -> bool {
     true
 }
 
+type OnSaved = Box<dyn FnOnce(&ItemEditor)>;
+
 struct SaveBatch {
     pending: VecDeque<EditTab>,
     #[cfg(unix)]
@@ -312,7 +221,7 @@ struct SaveBatch {
     first_problem: Option<EditTab>,
     any_committed: bool,
     tags_saved: bool,
-    close: Option<Box<dyn FnOnce()>>,
+    close: Option<OnSaved>,
 }
 
 enum SavePhase {
@@ -432,6 +341,10 @@ impl ItemEditor {
 
         editor.focus_tab(selected.id());
         Some(editor)
+    }
+
+    pub(super) fn same_session(&self, other: &Self) -> bool {
+        Rc::ptr_eq(&self.0, &other.0)
     }
 
     pub(super) fn dispose(&self) {
@@ -596,7 +509,7 @@ impl ItemEditor {
         }
     }
 
-    pub(super) fn save(&self, close: impl FnOnce() + 'static) {
+    pub(super) fn save(&self, close: impl FnOnce(&ItemEditor) + 'static) {
         if self.is_saving_untracked() {
             return;
         }
@@ -646,7 +559,7 @@ impl ItemEditor {
         }
 
         if pending.is_empty() {
-            close();
+            close(self);
             return;
         }
 
@@ -873,7 +786,7 @@ impl ItemEditor {
             let _ = self.0.active_tab.try_set(id.to_owned());
             self.focus_tab(id);
         } else if let Some(callback) = batch.close.take() {
-            callback();
+            callback(self);
         }
     }
 
@@ -934,13 +847,11 @@ impl ItemEditor {
                 AnyView::new(view! {
                     TabsTrigger(
                         value = id,
-                        class = "gds-files-item-editor__tabs-trigger",
                         a11y:label = move || SharedString::from(i18n::text(label_key)),
                     ) {
                         Icon(
                             name = icon,
                             size = 14.0,
-                            class = "gds-files-item-editor__tab-icon",
                             a11y:hidden = true,
                         )
                         text {{move || i18n::text(label_key)}}
@@ -1024,7 +935,7 @@ impl ItemEditor {
                 box(class = "gds-files-item-editor__tabs-header") {
                     TabsList(
                         variant = TabsListVariant::Line,
-                        class = "gds-files-item-editor__tabs-list",
+                        class = "gds-tab-bar",
                     ) {
                         {triggers}
                     }

@@ -17,7 +17,11 @@ use std::{
     time::SystemTime,
 };
 
-use gds::{app::Gds, service::desktop::file_transfer};
+use super::ApplicationService;
+use gds::{
+    app::Gds,
+    service::{desktop::file_transfer, task_manager::Scope},
+};
 use native::{DecodedUris, EncodedSnapshot, EncodedUris, NativeClipboard};
 use protocol::Formats;
 use serde::{Deserialize, Serialize};
@@ -152,6 +156,8 @@ impl Snapshot {
 
 #[derive(Debug, thiserror::Error)]
 pub enum Error {
+    #[error("the Files clipboard is closed")]
+    Closed,
     #[error("no files are selected")]
     EmptySelection,
     #[error("clipboard path is not an absolute named filesystem entry: {0}")]
@@ -172,10 +178,6 @@ pub enum Error {
     Platform(#[from] ClipboardError),
 }
 
-thread_local! {
-    static INSTALLED: RefCell<Option<Clipboard>> = const { RefCell::new(None) };
-}
-
 pub(crate) enum Payload {
     Empty,
     Local(Snapshot),
@@ -192,6 +194,7 @@ enum RemovalScope {
 pub(crate) struct Clipboard(Rc<ClipboardState>);
 
 struct ClipboardState {
+    app: Gds,
     cache: RefCell<Cache>,
     write_seq: Cell<u64>,
     revision: RwSignal<u64, LocalStorage>,
@@ -237,13 +240,8 @@ fn select_remaining(
     }
 }
 
-async fn check_paths_accessible(paths: Vec<PathBuf>) -> bool {
-    if let Some(scope) = Gds::try_current().and_then(|gds| {
-        gds.tasks()
-            .scope()
-            .has_runtime()
-            .then(|| gds.tasks().scope())
-    }) {
+async fn check_paths_accessible(scope: Scope, paths: Vec<PathBuf>) -> bool {
+    if scope.has_runtime() {
         scope
             .spawn_blocking_named("Check clipboard path accessibility", move || {
                 file_transfer::all_paths_accessible(&paths)
@@ -256,32 +254,38 @@ async fn check_paths_accessible(paths: Vec<PathBuf>) -> bool {
 }
 
 impl Clipboard {
-    pub fn current() -> Self {
-        if let Some(clipboard) = INSTALLED.with(|slot| slot.borrow().clone()) {
-            return clipboard;
-        }
-        let install = || {
+    pub fn for_application(app: &Gds) -> Self {
+        app.with(|| {
+            if let Some(clipboard) = ApplicationService::get() {
+                return clipboard;
+            }
             let clipboard = Self(Rc::new(ClipboardState {
+                app: app.clone(),
                 cache: RefCell::new(Cache::default()),
                 write_seq: Cell::new(0),
                 revision: RwSignal::new_local(0),
             }));
-            INSTALLED.with(|slot| *slot.borrow_mut() = Some(clipboard.clone()));
-            on_cleanup_local(|| {
-                INSTALLED.with(|slot| slot.borrow_mut().take());
+            ApplicationService::install(clipboard.clone());
+            let closing = clipboard.clone();
+            on_cleanup_local(move || {
+                closing.next_write_seq();
+                closing.0.cache.borrow_mut().clear();
             });
             clipboard
-        };
-        match Gds::try_current() {
-            Some(gds) => gds.with(install),
-            None => install(),
-        }
+        })
     }
 
     fn changed(&self) {
         self.0
             .revision
-            .update(|revision| *revision = revision.wrapping_add(1));
+            .try_update(|revision| *revision = revision.wrapping_add(1));
+    }
+
+    fn ensure_open(&self) -> Result<(), Error> {
+        if self.0.app.tasks().is_shutting_down() {
+            return Err(Error::Closed);
+        }
+        Ok(())
     }
 
     fn next_write_seq(&self) -> u64 {
@@ -291,7 +295,7 @@ impl Clipboard {
     }
 
     pub fn snapshot(&self) -> Option<Arc<Snapshot>> {
-        self.0.revision.get();
+        self.0.revision.try_get()?;
         self.0.cache.borrow().current()
     }
 
@@ -300,8 +304,7 @@ impl Clipboard {
     }
 
     pub fn is_cut(&self, path: &Path) -> bool {
-        self.0.revision.get();
-        self.0.cache.borrow().is_cut(path)
+        self.0.revision.try_get().is_some() && self.0.cache.borrow().is_cut(path)
     }
 
     pub fn can_paste_untracked(&self) -> bool {
@@ -309,6 +312,9 @@ impl Clipboard {
     }
 
     pub fn refresh(&self) {
+        if self.ensure_open().is_err() {
+            return;
+        }
         let Some(clip) = try_use_clipboard() else {
             return;
         };
@@ -316,7 +322,7 @@ impl Clipboard {
             return;
         };
         let weak = Rc::downgrade(&self.0);
-        let cancel = Gds::try_current().map(|gds| gds.tasks().scope().token());
+        let cancel = self.0.app.tasks().scope().token();
         let task_body = async move {
             let mut guard = RefreshGuard {
                 weak: weak.clone(),
@@ -328,7 +334,7 @@ impl Clipboard {
                 guard.completed = true;
                 return;
             };
-            if cancel.as_ref().is_some_and(|token| token.is_cancelled()) {
+            if cancel.is_cancelled() {
                 return;
             }
             let clipboard = Clipboard(state);
@@ -380,10 +386,7 @@ impl Clipboard {
                 clipboard.changed();
             }
         };
-        let _task = match Gds::try_current() {
-            Some(gds) => gds.with(|| spawn_local(task_body)),
-            None => spawn_local(task_body),
-        };
+        self.0.app.with(|| drop(spawn_local(task_body)));
     }
 
     fn interpret_offer(offer: &ClipboardMimeOffer) -> Result<ProbedOffer, Error> {
@@ -421,12 +424,16 @@ impl Clipboard {
     /// # Errors
     /// Reports invalid selections, encoding limits, or platform clipboard errors.
     pub async fn write(&self, mode: Mode, paths: Vec<PathBuf>) -> Result<Snapshot, Error> {
+        self.ensure_open()?;
         let snapshot = Snapshot::new(mode, paths)?;
         let EncodedSnapshot {
             snapshot: written,
             entries,
         } = NativeClipboard::encode_snapshot(&snapshot)?;
-        let lazy = NativeClipboard::portal_lazy_providers(written.paths.clone());
+        let lazy = NativeClipboard::portal_lazy_providers(
+            self.0.app.tasks().scope(),
+            written.paths.clone(),
+        );
         let seq = self.next_write_seq();
         if let Some(clip) = try_use_clipboard() {
             match clip
@@ -462,25 +469,18 @@ impl Clipboard {
         Ok(written)
     }
 
-    async fn retrieve_portal_snapshot(key: String) -> Result<Snapshot, Error> {
-        let retrieved = if let Some(gds) = Gds::try_current() {
-            let task = gds
-                .tasks()
-                .scope()
-                .spawn_named("Retrieve portal clipboard files", async move {
-                    file_transfer::retrieve_files(&key).await
-                });
-            match task.await {
-                Ok(result) => result?,
-                Err(error) => {
-                    return Err(Error::InvalidPayload(format!(
-                        "portal file transfer task failed: {error}"
-                    )));
-                }
-            }
-        } else {
-            file_transfer::retrieve_files(&key).await?
-        };
+    async fn retrieve_portal_snapshot(&self, key: String) -> Result<Snapshot, Error> {
+        let task = self
+            .0
+            .app
+            .tasks()
+            .scope()
+            .spawn_named("Retrieve portal clipboard files", async move {
+                file_transfer::retrieve_files(&key).await
+            });
+        let retrieved = task.await.map_err(|error| {
+            Error::InvalidPayload(format!("portal file transfer task failed: {error}"))
+        })??;
         Ok(Snapshot {
             mode: Mode::Copy,
             paths: Snapshot::validate_paths(retrieved)?,
@@ -491,8 +491,11 @@ impl Clipboard {
     /// # Errors
     /// Reports invalid file or remote URI payloads.
     pub async fn read_payload(&self) -> Result<Payload, Error> {
+        self.ensure_open()?;
         if let Some(clip) = try_use_clipboard() {
-            match NativeClipboard::read_offer(&clip).await {
+            let offer = NativeClipboard::read_offer(&clip).await;
+            self.ensure_open()?;
+            match offer {
                 Ok(Some(offer)) => {
                     let offers_portal = NativeClipboard::offers_portal_transfer(&offer);
                     let mut deferred_error: Option<Error> = None;
@@ -504,7 +507,11 @@ impl Clipboard {
                             } else if file_transfer::is_sandboxed() {
                                 false
                             } else {
-                                check_paths_accessible(snapshot.paths.clone()).await
+                                check_paths_accessible(
+                                    self.0.app.tasks().scope(),
+                                    snapshot.paths.clone(),
+                                )
+                                .await
                             };
                             if directly_usable {
                                 return Ok(Payload::Local(snapshot));
@@ -526,7 +533,7 @@ impl Clipboard {
                     }
                     if offers_portal {
                         if let Some(key) = NativeClipboard::read_portal_transfer_key(&clip).await? {
-                            let snapshot = Self::retrieve_portal_snapshot(key).await?;
+                            let snapshot = self.retrieve_portal_snapshot(key).await?;
                             return Ok(Payload::Local(snapshot));
                         }
                         if let Some(error) = deferred_error {
@@ -573,6 +580,7 @@ impl Clipboard {
     /// # Errors
     /// Reports invalid URI lists or clipboard publication failures.
     pub async fn write_uris(&self, uris: Vec<String>) -> Result<(), Error> {
+        self.ensure_open()?;
         let EncodedUris {
             uris: checked,
             copyable,
@@ -642,6 +650,7 @@ impl Clipboard {
         removed: Vec<PathBuf>,
         scope: RemovalScope,
     ) -> Result<(), Error> {
+        self.ensure_open()?;
         if scope == RemovalScope::CompletedCut && (!expected.can_cancel() || removed.is_empty()) {
             return Ok(());
         }
@@ -651,6 +660,7 @@ impl Clipboard {
         };
         match NativeClipboard::read_offer(&clip).await {
             Ok(Some(offer)) => {
+                self.ensure_open()?;
                 if let Some(current) = NativeClipboard::decode_snapshot(&offer)? {
                     let Some(remaining) = select_remaining(&expected, &current, &removed, scope)
                     else {
@@ -664,7 +674,10 @@ impl Clipboard {
                             snapshot: written,
                             entries,
                         } = NativeClipboard::encode_snapshot(&next)?;
-                        let lazy = NativeClipboard::portal_lazy_providers(written.paths.clone());
+                        let lazy = NativeClipboard::portal_lazy_providers(
+                            self.0.app.tasks().scope(),
+                            written.paths.clone(),
+                        );
                         (Some(written), entries, lazy)
                     };
                     let seq = self.next_write_seq();

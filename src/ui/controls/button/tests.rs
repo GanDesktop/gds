@@ -1,49 +1,12 @@
 use zgui::prelude::*;
 use zgui::reactive::{Mounted, RwSignal, install};
 use zgui::view;
-use zgui::vocab::{Role, SemanticFlags, Toggled};
+use zgui::vocab::{Role, SemanticFlags};
 
-use super::{
-    ApplicationMenuButtonProps, ButtonProps, IconButtonProps, apply_toggled, button_attrs,
-};
+use super::{ApplicationMenuButtonProps, ButtonProps, IconButtonProps, button_attrs};
 use crate::ui::Shortcut;
 use crate::ui::icon::IconName;
 use crate::ui::keytips::KeytipHostProps;
-
-#[test]
-fn untoggled_buttons_omit_a11y_toggled_while_toggled_buttons_set_it() {
-    install().ok();
-    let scope = Mounted::new();
-    scope.with(|| {
-        let push = apply_toggled(Attrs::new().a11y_from(A11yBinding::new(Role::Button)), None);
-        assert_eq!(
-            push.a11y().map(|a| {
-                let lowered = a.lower();
-                (lowered.role, lowered.toggled)
-            }),
-            Some((Role::Button, None))
-        );
-
-        let toggled_on = apply_toggled(
-            Attrs::new().a11y_from(A11yBinding::new(Role::Button)),
-            Some(Signal::stored_local(true)),
-        );
-        assert_eq!(
-            toggled_on.a11y().map(|a| {
-                let lowered = a.lower();
-                (lowered.role, lowered.toggled)
-            }),
-            Some((Role::Button, Some(Toggled::True)))
-        );
-
-        let _push_view = view! { Button { "Cancel" } };
-        let _toggle_view = view! { Button(toggled = true) { "Mute" } };
-        let _icon_push = view! { IconButton(icon = IconName::Menu, label = "Menu") };
-        let _icon_toggle =
-            view! { IconButton(icon = IconName::Pin, label = "Pin", toggled = false) };
-    });
-    scope.unmount();
-}
 
 #[test]
 fn button_attrs_expose_loading_busy_and_keyboard_shortcut() {

@@ -2,6 +2,18 @@
 
 All notable changes to officially released GDS packages (**GDS Files** and **GDS Portal**) are documented in this file. The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
+## [0.0.6] - 2026-11-30
+
+### Added
+
+- Files supports native Wayland drag and drop, external thumbnailers, desktop icon themes, and a Quick access sidebar. Enable Quick access in Settings → File browsing or reveal it in the current window with Alt+Q.
+- Files can unlock encrypted volumes, remember remote credentials in the desktop keyring, and edit tags, permissions, and comments from the properties window.
+
+### Changed
+
+- Large folders load and update incrementally. Refreshing reloads MIME rules for open Files windows, including pickers and properties.
+- The diagnostics window shows tasks by ownership. Desktop appearance recovers after Portal reconnection, and Files previews follow the system font selection.
+
 ## [0.0.5] - 2026-11-17
 
 ### Changed
@@ -81,6 +93,7 @@ All notable changes to officially released GDS packages (**GDS Files** and **GDS
   - Shared visual language supporting System (DMS, KDE Plasma, GNOME) and 6 built-in light/dark palettes, configurable surface opacity, rounded corners, interface motion controls, and English / Simplified Chinese localization.
   - Native packaging for Nix / NixOS, Fedora RPM, Debian / Ubuntu DEB, and Arch Linux.
 
+[0.0.6]: https://github.com/GanDesktop/gds/compare/v0.0.5...v0.0.6
 [0.0.5]: https://github.com/GanDesktop/gds/compare/v0.0.4...v0.0.5
 [0.0.4]: https://github.com/GanDesktop/gds/compare/v0.0.3...v0.0.4
 [0.0.3]: https://github.com/GanDesktop/gds/compare/v0.0.2...v0.0.3

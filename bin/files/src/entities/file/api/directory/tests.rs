@@ -13,7 +13,12 @@ fn disappeared_entry_is_retained_with_a_warning_but_inspection_fails() {
     fs::remove_file(&path).expect("remove file before inspection");
 
     let mut warnings = Vec::new();
-    let entry = Entry::from_dir_entry(entry, &mut IdentityCache::new(), &mut warnings);
+    let entry = Entry::from_dir_entry(
+        &MimeGeneration::fixture(),
+        entry,
+        &mut IdentityCache::new(),
+        &mut warnings,
+    );
     assert_eq!(entry.path, path);
     assert_eq!(entry.name, "file");
     assert_eq!(entry.size, None);
@@ -205,8 +210,13 @@ fn base_read_skips_secondary_probes_and_honors_cancellation() {
     fs::write(&unknown_file, b"\x89PNG\r\n\x1a\nheader").expect("write unknown-name file");
 
     let cancel = CancellationToken::new();
-    let snapshot = read_directory_base(root.path(), ReadOptions::default(), &cancel)
-        .expect("read base directory snapshot");
+    let snapshot = read_directory_base_in(
+        &crate::entities::file::directory::MimeGeneration::fixture(),
+        root.path(),
+        ReadOptions::default(),
+        &cancel,
+    )
+    .expect("read base directory snapshot");
 
     let folder_entry = snapshot.entry_for_path(&folder).expect("folder entry");
     assert_eq!(folder_entry.details.children, None);
@@ -241,8 +251,13 @@ fn base_read_skips_secondary_probes_and_honors_cancellation() {
     }));
 
     cancel.cancel();
-    let error = read_directory_base(root.path(), ReadOptions::default(), &cancel)
-        .expect_err("cancelled base read must fail");
+    let error = read_directory_base_in(
+        &crate::entities::file::directory::MimeGeneration::fixture(),
+        root.path(),
+        ReadOptions::default(),
+        &cancel,
+    )
+    .expect_err("cancelled base read must fail");
     assert!(error.is_cancelled());
 }
 
@@ -280,8 +295,13 @@ fn raising_child_count_limit_invalidates_coverage_and_reprobes_truncated_directo
 
     let cancel = CancellationToken::new();
     let base = Arc::new(
-        read_directory_base(root.path(), ReadOptions::default(), &cancel)
-            .expect("read base snapshot"),
+        read_directory_base_in(
+            &crate::entities::file::directory::MimeGeneration::fixture(),
+            root.path(),
+            ReadOptions::default(),
+            &cancel,
+        )
+        .expect("read base snapshot"),
     );
 
     let limit_one = EnrichmentNeed {
@@ -377,8 +397,13 @@ fn child_count_probes_merge_results_and_mark_vanished_directories_complete() {
 
     let cancel = CancellationToken::new();
     let base = Arc::new(
-        read_directory_base(root.path(), ReadOptions::default(), &cancel)
-            .expect("read base snapshot"),
+        read_directory_base_in(
+            &crate::entities::file::directory::MimeGeneration::fixture(),
+            root.path(),
+            ReadOptions::default(),
+            &cancel,
+        )
+        .expect("read base snapshot"),
     );
     let need = EnrichmentNeed {
         children: true,
@@ -429,8 +454,13 @@ fn merge_enriched_in_place_reuses_unique_snapshot_and_falls_back_to_cow_when_sha
 
     let cancel = CancellationToken::new();
     let mut unique = Arc::new(
-        read_directory_base(root.path(), ReadOptions::default(), &cancel)
-            .expect("read base snapshot"),
+        read_directory_base_in(
+            &crate::entities::file::directory::MimeGeneration::fixture(),
+            root.path(),
+            ReadOptions::default(),
+            &cancel,
+        )
+        .expect("read base snapshot"),
     );
     let need = EnrichmentNeed {
         children: true,
@@ -468,7 +498,8 @@ fn streaming_base_read_gates_on_delay_and_min_entries_without_trailing_duplicate
 
     // Fast-drive case: scan completes well before `initial_delay`, emitting zero partials.
     let mut fast_partials = Vec::new();
-    let fast_final = read_directory_base_streaming(
+    let fast_final = read_directory_base_streaming_in(
+        &crate::entities::file::directory::MimeGeneration::fixture(),
         root.path(),
         ReadOptions::default(),
         StreamOptions {
@@ -485,7 +516,8 @@ fn streaming_base_read_gates_on_delay_and_min_entries_without_trailing_duplicate
 
     // Exact-count boundary: when `min_entries == total_entries`, no redundant partial fires after the last item.
     let mut boundary_partials = Vec::new();
-    let boundary_final = read_directory_base_streaming(
+    let boundary_final = read_directory_base_streaming_in(
+        &crate::entities::file::directory::MimeGeneration::fixture(),
         root.path(),
         ReadOptions::default(),
         StreamOptions {
@@ -502,7 +534,8 @@ fn streaming_base_read_gates_on_delay_and_min_entries_without_trailing_duplicate
 
     // Slow-drive case (`initial_delay = 0`): emits canonically sorted progressive snapshots strictly smaller than final.
     let mut slow_partials = Vec::new();
-    let slow_final = read_directory_base_streaming(
+    let slow_final = read_directory_base_streaming_in(
+        &crate::entities::file::directory::MimeGeneration::fixture(),
         root.path(),
         ReadOptions::default(),
         StreamOptions {
@@ -598,8 +631,13 @@ fn user_mime_type_xattr_overrides_filename_detection() {
 
     // Regular directory browsing (`read_directory_base` + `probe_batch`) must also preserve it.
     let cancel = CancellationToken::new();
-    let base = read_directory_base(root.path(), ReadOptions::default(), &cancel)
-        .expect("read base directory snapshot");
+    let base = read_directory_base_in(
+        &crate::entities::file::directory::MimeGeneration::fixture(),
+        root.path(),
+        ReadOptions::default(),
+        &cancel,
+    )
+    .expect("read base directory snapshot");
     let listed = base.entry_for_path(&path).expect("listed notes.txt");
     let listed_content = listed.details.content.as_ref().expect("base content type");
     assert_eq!(listed_content.mime.as_deref(), Some("text/markdown"));
@@ -620,7 +658,10 @@ fn user_mime_type_xattr_overrides_filename_detection() {
     assert_eq!(link_content.mime.as_deref(), Some("text/markdown"));
     assert_eq!(link_content.source, DetectionSource::Xattr);
 
-    let (target, content_probed) = LinkTarget::from_path_base(&link);
+    let (target, content_probed) = LinkTarget::from_path_base(
+        &crate::entities::file::directory::MimeGeneration::fixture(),
+        &link,
+    );
     assert!(content_probed);
     assert!(matches!(
         target,
@@ -670,8 +711,13 @@ fn desktop_entry_enrichment_filters_both_names_and_guards_untrusted_entries() {
     fs::write(&plain_path, "hello").expect("write plain file");
 
     let cancel = CancellationToken::new();
-    let base = read_directory_base(root.path(), ReadOptions::default(), &cancel)
-        .expect("read base snapshot");
+    let base = read_directory_base_in(
+        &crate::entities::file::directory::MimeGeneration::fixture(),
+        root.path(),
+        ReadOptions::default(),
+        &cancel,
+    )
+    .expect("read base snapshot");
     let need = EnrichmentNeed {
         desktop_entries: true,
         ..EnrichmentNeed::default()
@@ -763,12 +809,24 @@ fn desktop_symlink_alias_without_suffix_matches_between_full_and_incremental_sca
     symlink(&readme, &readme_link_path).expect("create readme alias symlink");
 
     // Full scan (`Entry::inspect_with_locale` / `read_directory`).
-    let inspected_alias =
-        Entry::inspect_with_locale(&alias_path, Some("zh-CN")).expect("inspect alias");
-    let inspected_dir_link =
-        Entry::inspect_with_locale(&dir_link_path, Some("zh-CN")).expect("inspect dir link");
-    let inspected_readme_link =
-        Entry::inspect_with_locale(&readme_link_path, Some("zh-CN")).expect("inspect readme link");
+    let inspected_alias = Entry::inspect_with_locale(
+        &crate::entities::file::directory::MimeGeneration::fixture(),
+        &alias_path,
+        Some("zh-CN"),
+    )
+    .expect("inspect alias");
+    let inspected_dir_link = Entry::inspect_with_locale(
+        &crate::entities::file::directory::MimeGeneration::fixture(),
+        &dir_link_path,
+        Some("zh-CN"),
+    )
+    .expect("inspect dir link");
+    let inspected_readme_link = Entry::inspect_with_locale(
+        &crate::entities::file::directory::MimeGeneration::fixture(),
+        &readme_link_path,
+        Some("zh-CN"),
+    )
+    .expect("inspect readme link");
 
     assert!(inspected_alias.is_desktop_file());
     assert_eq!(inspected_alias.label(), "火狐浏览器");
@@ -780,8 +838,13 @@ fn desktop_symlink_alias_without_suffix_matches_between_full_and_incremental_sca
 
     // Incremental base scan + enrichment (`need.desktop_entries` only) must match identically.
     let cancel = CancellationToken::new();
-    let base = read_directory_base(root.path(), ReadOptions::default(), &cancel)
-        .expect("read base snapshot");
+    let base = read_directory_base_in(
+        &crate::entities::file::directory::MimeGeneration::fixture(),
+        root.path(),
+        ReadOptions::default(),
+        &cancel,
+    )
+    .expect("read base snapshot");
     let need = EnrichmentNeed {
         desktop_entries: true,
         ..EnrichmentNeed::default()

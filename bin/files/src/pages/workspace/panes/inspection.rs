@@ -15,7 +15,7 @@ mod tags;
 
 #[cfg(test)]
 pub(in crate::pages::workspace) use artwork::tests;
-pub(crate) use details::Properties;
+pub(crate) use details::PropertiesWindows;
 use permissions::PermissionEditor;
 
 /// Layer 5 accessor for item inspection, artwork, details pane, and properties dialogs.

@@ -4,7 +4,7 @@ Current releases publish prebuilt Debian/Ubuntu `.deb`, Fedora `.rpm`, and Arch 
 
 ## P1: Prebuilt Nix Binary Cache & `aarch64-linux` CI
 
-- **Nix binary cache**: Publish signed Nix store paths from [release.yml](../../.github/workflows/release.yml) to an R2-backed binary cache (`cache.gandesktop.dev`) or Cachix, declaring `nixConfig.extra-substituters` and `extra-trusted-public-keys` in `flake.nix` so `nix profile add github:GanDesktop/gds#gds-files`, NixOS rebuilds, and NUR users download prebuilt closures instead of compiling GPUI locally.
+- **Nix binary cache**: Publish signed Nix store paths from [release.yml](../../.github/workflows/release.yml) to an R2-backed binary cache (`cache.gandesktop.dev`) or Cachix, declaring `nixConfig.extra-substituters` and `extra-trusted-public-keys` in `flake.nix` so `nix profile add github:GanDesktop/gds#gds-files`, NixOS rebuilds, and NUR users download prebuilt closures instead of compiling GDS locally.
 - **`aarch64-linux` release matrix**: Add native ARM64 Linux runners to build `.deb`, `.rpm`, `.pkg.tar.zst`, and Nix store closures alongside `x86_64-linux`.
 - **NUR & AUR first-time activation**:
   - Submit `packaging/nix/nur-registration.json` to [`nix-community/NUR`](https://github.com/nix-community/NUR) and set `NUR_REPOSITORY=gandesktop` in GitHub Actions variables (see [NixOS & NUR](../nixos.md#nur-releases)).

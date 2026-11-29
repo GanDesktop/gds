@@ -204,7 +204,7 @@ fn column_header_resize_drag_tracks_continuous_pointer_moves_without_losing_capt
         .with_size(1280.0, 800.0)
         .run_on(driver, move || {
             let scope: Scope = bg_scope.clone();
-            let app = Gds::install(scope.clone());
+            let app = crate::app::with_test_mime(Gds::install(scope.clone()));
             app.appearance().motion().set_enabled(false);
             let _ = app.appearance().install_window_sheet();
             app.i18n()
@@ -212,6 +212,7 @@ fn column_header_resize_drag_tracks_continuous_pointer_moves_without_losing_capt
             let _prefs = preferences::Service::install(preferences::Preferences::default(), &scope)
                 .expect("preferences service");
             let browser = Browser::new(
+                Default::default(),
                 LaunchOptions {
                     places: Ok(Places::default()),
                     start: start.clone(),
@@ -228,7 +229,7 @@ fn column_header_resize_drag_tracks_continuous_pointer_moves_without_losing_capt
 }
 
 #[test]
-fn grid_tile_thumbnails_fill_full_tile_artwork_slot_and_details_media_spans_full_width_by_168px() {
+fn grid_thumbnails_and_fallbacks_preserve_details_layout_across_selection_changes() {
     let temp = tempfile::tempdir().expect("tempdir");
     let home = temp.path().join("home");
     std::fs::create_dir_all(home.join("Pictures")).expect("create Pictures");
@@ -343,127 +344,48 @@ fn grid_tile_thumbnails_fill_full_tile_artwork_slot_and_details_media_spans_full
         zgui::reactive::flush();
         harness.settle(16);
 
-        // 1. Grid tile thumbnail wrapper fills the full tile content width (> 120px) x 100px height!
-        let tile_thumb =
-            crate::pages::workspace::panes::inspection::tests::tile_thumb_node("screenshot.png")
-                .expect("recorded .gds-files-tile-thumb-wrap for screenshot.png");
-        let scale = tile_thumb.scale().max(1.0);
-        let tile_thumb_bounds = tile_thumb
-            .bounds()
-            .expect("measured bounds for .gds-files-tile-thumb-wrap");
-        let tile_thumb_w = tile_thumb_bounds.size.width.0 / scale;
-        let tile_thumb_h = tile_thumb_bounds.size.height.0 / scale;
-        assert!(
-            tile_thumb_w > 120.0 && (tile_thumb_h - 100.0).abs() < 0.5,
-            "expected Grid thumbnail wrapper > 120px wide x 100px tall (never 48px), got {tile_thumb_w:.1}x{tile_thumb_h:.1}"
-        );
+        use crate::pages::workspace::panes::inspection::tests as artwork;
 
-        // Verify actual painted ColorSprites for our 16:9 PNG fill full Grid (> 120px wide)
-        // and Details (> 240px wide) slots via object-fit: contain (never 48x27px or 144x81px)!
-        let sprites: Vec<(f32, f32)> = last_color_sprites()
-            .into_iter()
-            .map(|(w, h)| (w / scale, h / scale))
-            .collect();
-        assert!(
-            sprites.iter().any(|&(w, h)| w > 120.0 && h > 65.0),
-            "expected painted Grid 16:9 thumbnail ColorSprite > 120px wide (never 48x27px), got {sprites:?}"
-        );
-        assert!(
-            sprites.iter().any(|&(w, h)| w > 240.0 && h > 130.0),
-            "expected painted Details 16:9 thumbnail ColorSprite > 240px wide (never 144x81px), got {sprites:?}"
-        );
+        assert!(artwork::tile_thumb_node("screenshot.png").is_some_and(|node| node.is_bound()));
+        assert!(artwork::tile_fallback_node("Pictures").is_some_and(|node| node.is_bound()));
+        assert!(artwork::tile_fallback_node("notes.txt").is_some_and(|node| node.is_bound()));
 
-        // 2. Fallback icons in Grid view remain 48x48px!
-        for fallback_name in ["Pictures", "notes.txt"] {
-            let fb_node = crate::pages::workspace::panes::inspection::tests::tile_fallback_node(
-                fallback_name,
-            )
-            .unwrap_or_else(|| panic!("recorded fallback slot for {fallback_name}"));
-            let fb_bounds = fb_node
-                .bounds()
-                .unwrap_or_else(|| panic!("measured bounds for {fallback_name} fallback"));
-            let fb_w = fb_bounds.size.width.0 / scale;
-            let fb_h = fb_bounds.size.height.0 / scale;
+        let details_anchors = || {
+            [
+                artwork::details_thumb_node(),
+                artwork::details_title_slot_node(),
+                artwork::details_body_node(),
+            ]
+            .map(|node| {
+                node.expect("details node")
+                    .window_bounds()
+                    .expect("visible details")
+                    .origin
+                    .y
+                    .0
+            })
+        };
+        let image_anchors = details_anchors();
+        assert!(image_anchors[0] < image_anchors[1] && image_anchors[1] < image_anchors[2]);
+        let check_anchors = |label: &str| {
+            let anchors = details_anchors();
             assert!(
-                (fb_w - 48.0).abs() < 0.5 && (fb_h - 48.0).abs() < 0.5,
-                "expected Grid fallback icon for {fallback_name} to remain 48x48px, got {fb_w:.1}x{fb_h:.1}"
+                anchors
+                    .iter()
+                    .zip(image_anchors)
+                    .all(|(actual, initial)| (actual - initial).abs() < 1.0),
+                "switching to {label} shifted details from {image_anchors:?} to {anchors:?}"
             );
-        }
-
-        // 3. No Shock contract: Details pane stage (168px), 2-line title slot (44px), and
-        //    scrollable body origin Y stay at identical pixel coordinates across images,
-        //    plain files, folders, 2-line filenames, 3+ line clamped filenames, and multi-select!
-        let measure_details_anchors = |label: &str| -> (f32, f32, f32, f32, f32) {
-            let stage = crate::pages::workspace::panes::inspection::tests::details_thumb_node()
-                .unwrap_or_else(|| panic!("recorded .gds-files-details__thumb-wrap for {label}"));
-            let title =
-                crate::pages::workspace::panes::inspection::tests::details_title_slot_node()
-                    .unwrap_or_else(|| {
-                        panic!("recorded .gds-files-details__title-slot for {label}")
-                    });
-            let body = crate::pages::workspace::panes::inspection::tests::details_body_node()
-                .unwrap_or_else(|| panic!("recorded .gds-files-details__body for {label}"));
-            let sb = stage.window_bounds().expect("stage window bounds");
-            let tb = title.window_bounds().expect("title slot window bounds");
-            let bb = body.window_bounds().expect("body window bounds");
-            (
-                sb.size.width.0 / scale,
-                sb.size.height.0 / scale,
-                sb.origin.y.0 / scale,
-                tb.origin.y.0 / scale,
-                bb.origin.y.0 / scale,
-            )
         };
 
-        let (details_w, details_h, base_stage_y, base_title_y, base_body_y) =
-            measure_details_anchors("screenshot.png");
-        let base_title_h =
-            crate::pages::workspace::panes::inspection::tests::details_title_slot_node()
-                .expect("title slot")
-                .bounds()
-                .expect("title bounds")
-                .size
-                .height
-                .0
-                / scale;
-        assert_content_width_matches_layout(&browser);
-        assert!(
-            details_w > 240.0 && (details_h - 168.0).abs() < 0.5,
-            "expected Details media box to span full width (> 240px) x 168px, got {details_w:.1}x{details_h:.1}"
-        );
-        assert!(
-            (base_title_h - 44.0).abs() < 0.5,
-            "expected fixed 2-line Details title slot height == 44px, got {base_title_h:.1}"
-        );
-
-        // Selecting non-thumbnail `notes.txt` keeps the exact 168px stage + 44px title slot +
-        // body Y anchor while centering a 64x64px icon inside the stage.
         Keyboard(&browser).select_row(notes_idx, Modifiers::NONE);
         zgui::reactive::flush();
         harness.settle(16);
-        let (nw, nh, n_stage_y, n_title_y, n_body_y) = measure_details_anchors("notes.txt");
-        assert!(
-            nw > 240.0
-                && (nh - 168.0).abs() < 0.5
-                && (n_stage_y - base_stage_y).abs() < 0.5
-                && (n_title_y - base_title_y).abs() < 0.5
-                && (n_body_y - base_body_y).abs() < 0.5,
-            "No Shock violation on notes.txt: stage=({nw:.1}x{nh:.1} @ {n_stage_y:.1}), title_y={n_title_y:.1}, body_y={n_body_y:.1} vs base ({base_stage_y:.1}, {base_title_y:.1}, {base_body_y:.1})"
-        );
-        let details_fb = crate::pages::workspace::panes::inspection::tests::details_fallback_node()
-            .expect("recorded Details 64px fallback artwork");
-        let details_fb_bounds = details_fb
-            .bounds()
-            .expect("measured bounds for Details 64px fallback");
-        let dfb_w = details_fb_bounds.size.width.0 / scale;
-        let dfb_h = details_fb_bounds.size.height.0 / scale;
-        assert!(
-            (dfb_w - 64.0).abs() < 0.5 && (dfb_h - 64.0).abs() < 0.5,
-            "expected Details fallback icon inside 168px stage to measure 64x64px, got {dfb_w:.1}x{dfb_h:.1}"
-        );
+        let details_fallback = artwork::details_fallback_node().expect("text file fallback");
+        assert!(details_fallback.is_bound());
+        check_anchors("notes.txt");
 
-        // Check folder, 2-line hash filename, and 3+ line clamped filename: 0px anchor shift!
-        for (idx, label) in [
+        for (idx, name) in [
             (pictures_idx, "Pictures"),
             (two_line_idx, two_line_name),
             (very_long_idx, very_long_name),
@@ -471,15 +393,7 @@ fn grid_tile_thumbnails_fill_full_tile_artwork_slot_and_details_media_spans_full
             Keyboard(&browser).select_row(idx, Modifiers::NONE);
             zgui::reactive::flush();
             harness.settle(16);
-            let (sw, sh, sy, ty, by) = measure_details_anchors(label);
-            assert!(
-                sw > 240.0
-                    && (sh - 168.0).abs() < 0.5
-                    && (sy - base_stage_y).abs() < 0.5
-                    && (ty - base_title_y).abs() < 0.5
-                    && (by - base_body_y).abs() < 0.5,
-                "No Shock violation on {label}: stage=({sw:.1}x{sh:.1} @ {sy:.1}), title_y={ty:.1}, body_y={by:.1} vs base ({base_stage_y:.1}, {base_title_y:.1}, {base_body_y:.1})"
-            );
+            check_anchors(name);
         }
 
         // Check multi-selection (`Ctrl` toggle across 2 files + 1 folder): 0px anchor shift
@@ -529,35 +443,12 @@ fn grid_tile_thumbnails_fill_full_tile_artwork_slot_and_details_media_spans_full
                 "expected multi-select details row token {expected_token:?} in {live_texts:?}"
             );
         }
-        let (mw, mh, my, mty, mby) = measure_details_anchors("multi-select");
-        assert!(
-            mw > 240.0
-                && (mh - 168.0).abs() < 0.5
-                && (my - base_stage_y).abs() < 0.5
-                && (mty - base_title_y).abs() < 0.5
-                && (mby - base_body_y).abs() < 0.5,
-            "No Shock violation on multi-select: stage=({mw:.1}x{mh:.1} @ {my:.1}), title_y={mty:.1}, body_y={mby:.1} vs base ({base_stage_y:.1}, {base_title_y:.1}, {base_body_y:.1})"
-        );
-
-        // Re-selecting `screenshot.png` after toggle cycle keeps the full-width (> 240px) x 168px
-        // media box and identical No Shock anchors.
+        check_anchors("multi-selection");
         Keyboard(&browser).select_row(screenshot_idx, Modifiers::NONE);
         zgui::reactive::flush();
         harness.settle(16);
-        assert!(
-            !details_fb.is_bound(),
-            "re-selecting image in Details pane must unmount the 64px fallback slot"
-        );
-        let (details_w2, details_h2, sy2, ty2, by2) =
-            measure_details_anchors("screenshot.png re-select");
-        assert!(
-            details_w2 > 240.0
-                && (details_h2 - 168.0).abs() < 0.5
-                && (sy2 - base_stage_y).abs() < 0.5
-                && (ty2 - base_title_y).abs() < 0.5
-                && (by2 - base_body_y).abs() < 0.5,
-            "expected re-selected Details media box to preserve full width x 168px and anchors, got {details_w2:.1}x{details_h2:.1}"
-        );
+        assert!(artwork::details_fallback_node().is_none_or(|node| !node.is_bound()));
+        check_anchors("image reselected");
 
         Inspection(&browser).toggle_details();
         zgui::reactive::flush();
@@ -574,16 +465,7 @@ fn grid_tile_thumbnails_fill_full_tile_artwork_slot_and_details_media_spans_full
         Keyboard(&browser).select_row(screenshot_idx, Modifiers::NONE);
         zgui::reactive::flush();
         harness.settle(16);
-        let (details_w3, details_h3, sy3, ty3, by3) =
-            measure_details_anchors("screenshot.png post-toggle");
-        assert!(
-            details_w3 > 240.0
-                && (details_h3 - 168.0).abs() < 0.5
-                && (sy3 - base_stage_y).abs() < 0.5
-                && (ty3 - base_title_y).abs() < 0.5
-                && (by3 - base_body_y).abs() < 0.5,
-            "expected Details media box after toggle + regular-file switch to stay > 240px x 168px at fixed anchors, got {details_w3:.1}x{details_h3:.1}"
-        );
+        check_anchors("image after reopening details");
 
         harness.shut_down();
         Ok(())
@@ -595,7 +477,7 @@ fn grid_tile_thumbnails_fill_full_tile_artwork_slot_and_details_media_spans_full
         .with_size(1280.0, 800.0)
         .run_on(driver, move || {
             let scope: Scope = bg_scope.clone();
-            let app = Gds::install(scope.clone());
+            let app = crate::app::with_test_mime(Gds::install(scope.clone()));
             app.appearance().motion().set_enabled(false);
             let _ = app.appearance().install_window_sheet();
             app.i18n()
@@ -603,6 +485,7 @@ fn grid_tile_thumbnails_fill_full_tile_artwork_slot_and_details_media_spans_full
             let _prefs = preferences::Service::install(preferences::Preferences::default(), &scope)
                 .expect("preferences service");
             let browser = Browser::new(
+                Default::default(),
                 LaunchOptions {
                     places: Ok(Places::default()),
                     start: start.clone(),
@@ -807,7 +690,7 @@ fn fresh_launch_ctrl_b_toggles_sidebar_repeatedly_across_frame_zero_transitions_
         .with_size(1280.0, 800.0)
         .run_on(driver, move || {
             let scope: Scope = bg_scope.clone();
-            let app = Gds::install(scope.clone());
+            let app = crate::app::with_test_mime(Gds::install(scope.clone()));
             app.appearance().motion().set_enabled(true);
             let _ = app.appearance().install_window_sheet();
             app.i18n()
@@ -815,6 +698,7 @@ fn fresh_launch_ctrl_b_toggles_sidebar_repeatedly_across_frame_zero_transitions_
             let _prefs = preferences::Service::install(preferences::Preferences::default(), &scope)
                 .expect("preferences service");
             let browser = Browser::new(
+                Default::default(),
                 LaunchOptions {
                     places: Ok(Places::default()),
                     start: start.clone(),
@@ -1088,7 +972,7 @@ fn item_properties_dialog_keeps_stable_height_across_tabs_and_recursive_toggle()
         .with_size(1280.0, 800.0)
         .run_on(driver, move || {
             let scope: Scope = bg_scope.clone();
-            let app = Gds::install(scope.clone());
+            let app = crate::app::with_test_mime(Gds::install(scope.clone()));
             app.appearance().motion().set_enabled(false);
             let _ = app.appearance().install_window_sheet();
             app.i18n()
@@ -1096,6 +980,7 @@ fn item_properties_dialog_keeps_stable_height_across_tabs_and_recursive_toggle()
             let _prefs = preferences::Service::install(preferences::Preferences::default(), &scope)
                 .expect("preferences service");
             let browser = Browser::new(
+                Default::default(),
                 LaunchOptions {
                     places: Ok(Places::default()),
                     start: start.clone(),

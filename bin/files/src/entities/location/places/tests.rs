@@ -1,5 +1,106 @@
 use super::*;
 
+#[tokio::test]
+async fn directory_icons_follow_xdg_remaps_when_no_quick_access_folder_is_pinned() {
+    use gds::{
+        app::Gds,
+        ui::{IconCandidates, IconName},
+    };
+    use std::{cell::RefCell, rc::Rc};
+    use zgui::reactive::{Mounted, RenderEffect, flush};
+    let fixture = tempfile::tempdir().expect("fixture");
+    let home = fixture.path().join("home");
+    let config_path = fixture.path().join("config/user-dirs.dirs");
+    std::fs::create_dir_all(&home).expect("create home");
+    std::fs::create_dir_all(config_path.parent().expect("test config parent"))
+        .expect("create config directory");
+    let tasks =
+        gds::service::task_manager::Scope::with_handle(tokio::runtime::Handle::current(), false);
+    let source = UserDirsSource {
+        home: home.clone(),
+        config_path: config_path.clone(),
+    };
+    let storage =
+        Storage::start_with_user_dirs(fixture.path().join("state.sqlite"), Some(source), &tasks);
+    let places = storage.load(&tasks).await.expect("seed empty quick access");
+    assert!(places.quick_access.is_empty());
+    let places_updates = places.subscribe_external_updates().expect("places updates");
+    let mut icons = storage.directory_icons.subscribe();
+    let downloads = home.join("Downloads");
+    let custom = home.join("My Downloads");
+    let templates = home.join("My Templates");
+    let documents = home.join("Documents");
+    for path in [&downloads, &custom, &templates, &documents] {
+        std::fs::create_dir(path).expect("create folder after startup");
+    }
+
+    let generic = (IconName::Folder, IconCandidates::from("folder"));
+    let download = (
+        IconName::FolderDown,
+        IconCandidates::from(vec!["folder-download", "folder-downloads", "folder"]),
+    );
+    let template = (
+        IconName::LayoutTemplate,
+        IconCandidates::from(vec!["folder-templates", "folder"]),
+    );
+    let signature = |location: &Location| (location.icon(), location.icon_candidates());
+    let locations =
+        [downloads, custom, templates, documents].map(|path| Location::from(path.as_path()));
+    assert_eq!(
+        signature(&locations[0]),
+        generic,
+        "headless callers get the generic icon"
+    );
+
+    zgui::reactive::install().expect("install UI runtime");
+    let root = Mounted::new();
+    let rendered = Rc::new(RefCell::new(Vec::new()));
+    let observed = rendered.clone();
+    let effect = root.with(|| {
+        Gds::install(tasks.clone());
+        storage.install_directory_icons();
+        RenderEffect::new(move |_| {
+            *observed.borrow_mut() = locations.iter().map(signature).collect();
+        })
+    });
+    flush();
+    assert_eq!(
+        rendered.borrow().as_slice(),
+        &[
+            download.clone(),
+            generic.clone(),
+            generic.clone(),
+            (
+                IconName::FileText,
+                IconCandidates::from(vec!["folder-documents", "folder"])
+            )
+        ]
+    );
+
+    std::fs::write(
+        &config_path,
+        concat!(
+            "XDG_DOWNLOAD_DIR=\"$HOME/My Downloads\"\n",
+            "XDG_TEMPLATES_DIR=\"$HOME/My Templates\"\n",
+            "XDG_DOCUMENTS_DIR=\"$HOME\"\n",
+        ),
+    )
+    .expect("remap previously unpinned folders");
+    tokio::time::timeout(Duration::from_secs(5), icons.changed())
+        .await
+        .expect("watcher observed new config")
+        .expect("icon channel open");
+    flush();
+    assert_eq!(
+        rendered.borrow().as_slice(),
+        &[generic.clone(), download, template, generic]
+    );
+    assert!(!places_updates.has_changed().expect("places channel open"));
+    drop(effect);
+    root.unmount();
+    tasks.shutdown().await;
+}
+
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn concurrent_windows_share_a_pool_and_preserve_independent_edits() {
     let root = tempfile::tempdir().expect("fixture");

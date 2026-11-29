@@ -3,14 +3,16 @@ use super::*;
 #[test]
 fn performance_preferences_skip_defaults_and_roundtrip_toml() {
     let defaults = Preferences::default();
-    let serialized_default =
-        toml::to_string_pretty(&defaults).expect("serialize default preferences");
-    assert!(!serialized_default.contains("probe_budget"));
-    assert!(!serialized_default.contains("[files.streaming]"));
-    assert!(!serialized_default.contains("[files.enrichment]"));
-    assert!(!serialized_default.contains("[files.preview]"));
-    assert!(!serialized_default.contains("[files.watching]"));
-    assert!(!serialized_default.contains("[files.transfer]"));
+    let encoded_default = toml::Value::try_from(&defaults).expect("serialize defaults");
+    let files = encoded_default["files"]
+        .as_table()
+        .expect("Files preferences");
+    assert!(!files.contains_key("probe_budget"));
+    assert!(!files.contains_key("streaming"));
+    assert!(!files.contains_key("enrichment"));
+    assert!(!files.contains_key("preview"));
+    assert!(!files.contains_key("watching"));
+    assert!(!files.contains_key("transfer"));
 
     let parsed_empty: Preferences = toml::from_str("").expect("deserialize empty TOML");
     assert_eq!(parsed_empty, defaults);
@@ -47,21 +49,16 @@ fn performance_preferences_skip_defaults_and_roundtrip_toml() {
         local_buffer_kib: 128,
         remote_buffer_kib: 256,
     };
-    let serialized = toml::to_string_pretty(&custom).expect("serialize custom preferences");
-    assert!(serialized.contains("probe_budget = 512"));
-    assert!(serialized.contains("[files.streaming]"));
-    assert!(serialized.contains("[files.enrichment]"));
-    assert!(serialized.contains("[files.preview]"));
-    assert!(serialized.contains("[files.watching]"));
-    assert!(serialized.contains("[files.transfer]"));
-
-    let parsed: Preferences = toml::from_str(&serialized).expect("deserialize custom preferences");
-    assert_eq!(parsed.files.probe_budget, custom.files.probe_budget);
-    assert_eq!(parsed.files.streaming, custom.files.streaming);
-    assert_eq!(parsed.files.enrichment, custom.files.enrichment);
-    assert_eq!(parsed.files.preview, custom.files.preview);
-    assert_eq!(parsed.files.watching, custom.files.watching);
-    assert_eq!(parsed.files.transfer, custom.files.transfer);
+    let encoded = toml::Value::try_from(&custom).expect("serialize custom preferences");
+    let files = &encoded["files"];
+    assert_eq!(files["probe_budget"].as_integer(), Some(512));
+    assert!(files["streaming"].is_table());
+    assert!(files["enrichment"].is_table());
+    assert!(files["preview"].is_table());
+    assert!(files["watching"].is_table());
+    assert!(files["transfer"].is_table());
+    let parsed: Preferences = encoded.try_into().expect("deserialize custom preferences");
+    assert_eq!(parsed.files, custom.files);
 }
 
 #[test]
@@ -96,13 +93,15 @@ fn thumbnailer_preferences_roundtrip_toml() {
     prefs.thumbnailers.enabled = true;
     prefs.thumbnailers.use_bwrap = false;
     prefs.thumbnailers.commands.bwrap = Some(std::path::PathBuf::from("/run/wrappers/bin/bwrap"));
-    let encoded = toml::to_string_pretty(&prefs).expect("serialize thumbnailer preferences");
-    assert!(encoded.contains("[thumbnailers]"));
-    assert!(encoded.contains("enabled = true"));
-    assert!(encoded.contains("use_bwrap = false"));
-    assert!(encoded.contains("/run/wrappers/bin/bwrap"));
-    let decoded: Preferences =
-        toml::from_str(&encoded).expect("deserialize thumbnailer preferences");
+    let encoded = toml::Value::try_from(&prefs).expect("serialize thumbnailers");
+    let thumbnailers = &encoded["thumbnailers"];
+    assert_eq!(thumbnailers["enabled"].as_bool(), Some(true));
+    assert_eq!(thumbnailers["use_bwrap"].as_bool(), Some(false));
+    assert_eq!(
+        thumbnailers["bwrap"].as_str(),
+        Some("/run/wrappers/bin/bwrap")
+    );
+    let decoded: Preferences = encoded.try_into().expect("deserialize thumbnailers");
     assert_eq!(decoded.thumbnailers, prefs.thumbnailers);
 }
 
@@ -112,18 +111,16 @@ fn icon_theme_preferences_skip_default_and_roundtrip_system_and_custom() {
         Preferences::default().icon_theme,
         icon_theme::Source::Lucide
     );
-    let default_toml =
-        toml::to_string_pretty(&Preferences::default()).expect("serialize default prefs");
-    assert!(!default_toml.contains("icon_theme"));
+    let defaults = toml::Value::try_from(Preferences::default()).expect("serialize defaults");
+    assert!(defaults.get("icon_theme").is_none());
 
     let system = Preferences {
         icon_theme: icon_theme::Source::System,
         ..Default::default()
     };
-    let system_toml = toml::to_string_pretty(&system).expect("serialize system prefs");
-    assert!(system_toml.contains("icon_theme = \"system\""));
-    let decoded_system: Preferences =
-        toml::from_str(&system_toml).expect("deserialize system prefs");
+    let encoded = toml::Value::try_from(&system).expect("serialize system preferences");
+    assert_eq!(encoded["icon_theme"].as_str(), Some("system"));
+    let decoded_system: Preferences = encoded.try_into().expect("deserialize system preferences");
     assert_eq!(decoded_system.icon_theme, icon_theme::Source::System);
 
     let custom = Preferences {

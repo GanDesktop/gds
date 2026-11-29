@@ -1,14 +1,19 @@
 use super::IconName;
+use resvg::usvg;
 
 #[test]
-fn every_bundled_icon_is_valid_current_color_svg() {
+fn bundled_icons_are_valid_monochrome_svg_documents() {
     for &icon in IconName::ALL {
-        let svg = icon.svg();
-        assert!(!svg.is_empty(), "empty svg for {}", icon.as_str());
-        assert!(svg.contains("<svg"), "missing <svg for {}", icon.as_str());
+        let doc = usvg::roxmltree::Document::parse(icon.svg())
+            .unwrap_or_else(|err| panic!("invalid XML in {}: {err}", icon.as_str()));
+        usvg::Tree::from_xmltree(&doc, &usvg::Options::default())
+            .unwrap_or_else(|err| panic!("unrenderable SVG {}: {err}", icon.as_str()));
         assert!(
-            svg.contains("currentColor"),
-            "missing currentColor for {}",
+            doc.descendants().any(|node| {
+                node.attribute("stroke") == Some("currentColor")
+                    || node.attribute("fill") == Some("currentColor")
+            }),
+            "no theme-colored paint in {}",
             icon.as_str()
         );
     }

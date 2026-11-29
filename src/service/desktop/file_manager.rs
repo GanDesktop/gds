@@ -74,7 +74,7 @@ fn invalid_uri(uri: &str) -> zbus::fdo::Error {
 }
 
 fn local_path(uri: &str) -> zbus::fdo::Result<PathBuf> {
-    local_path_with_host(uri, super::recent_files::local_hostname())
+    local_path_with_host(uri, super::recent_files::local_hostname().as_deref())
 }
 
 fn local_path_with_host(uri: &str, local_hostname: Option<&str>) -> zbus::fdo::Result<PathBuf> {
@@ -83,7 +83,10 @@ fn local_path_with_host(uri: &str, local_hostname: Option<&str>) -> zbus::fdo::R
 }
 
 fn local_paths(uris: &[String]) -> zbus::fdo::Result<Vec<PathBuf>> {
-    uris.iter().map(|uri| local_path(uri)).collect()
+    let hostname = super::recent_files::local_hostname();
+    uris.iter()
+        .map(|uri| local_path_with_host(uri, hostname.as_deref()))
+        .collect()
 }
 
 fn folder_uri_with_host(uri: &str, local_hostname: Option<&str>) -> zbus::fdo::Result<String> {
@@ -125,7 +128,7 @@ fn folder_uris_with_host(
 }
 
 fn folder_uris(uris: &[String]) -> zbus::fdo::Result<Vec<String>> {
-    folder_uris_with_host(uris, super::recent_files::local_hostname())
+    folder_uris_with_host(uris, super::recent_files::local_hostname().as_deref())
 }
 
 async fn dispatch(

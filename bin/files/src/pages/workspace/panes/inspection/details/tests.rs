@@ -57,10 +57,14 @@ fn standalone_properties_reconfigures_cache_in_place_and_retires_on_unmount() {
 
     let first_fut: BoxThumbFuture = Box::pin(async move {
         let _ = release_first_rx.await;
-        let loaded =
-            ExternalThumbnailers::load(false, None, &tokio_util::sync::CancellationToken::new())
-                .await
-                .ok();
+        let loaded = ExternalThumbnailers::load(
+            Arc::default(),
+            false,
+            None,
+            &tokio_util::sync::CancellationToken::new(),
+        )
+        .await
+        .ok();
         let _ = first_done_tx.send(());
         loaded
     });
@@ -85,7 +89,7 @@ fn standalone_properties_reconfigures_cache_in_place_and_retires_on_unmount() {
         std::cell::RefCell::new(None);
 
     root.with(|| {
-        let app = Gds::install(scope.clone());
+        let app = crate::app::with_test_mime(Gds::install(scope.clone()));
         let mut initial = Preferences::default();
         initial.appearance.source = theme::Source::Builtin;
         initial.files.preview.cache_entries = 77;
@@ -237,6 +241,7 @@ fn properties_child_owner_disposes_selection_signals_without_disposing_parent() 
     std::fs::write(&file_path, b"hello").expect("write item");
 
     let parent_owner = Owner::new();
+    parent_owner.with(|| crate::app::with_test_mime(Gds::install(scope.clone())));
     let parent_signal = parent_owner.with(|| RwSignal::new_local(42u32));
     let shared_cache = parent_owner.with(|| Cache::with_scope(scope.clone(), Options::default()));
 
@@ -331,6 +336,7 @@ fn properties_reload_survives_transient_hole_owner_cleanup() {
     std::fs::write(&file_path, b"hello").expect("write item");
 
     let parent_owner = Owner::new();
+    parent_owner.with(|| crate::app::with_test_mime(Gds::install(scope.clone())));
     let shared_cache = parent_owner.with(|| Cache::with_scope(scope.clone(), Options::default()));
 
     // Construct cached `Properties` while a transient `{move || ...}` hole Owner is current,
@@ -534,4 +540,55 @@ fn summarize_details_selection_resolves_single_and_50k_range_without_row_key_cal
         _ => panic!("expected multi-item details summary"),
     }
     assert_eq!(take_row_key_calls(), 0);
+}
+
+#[test]
+fn properties_window_registry_reuses_pending_windows_and_removes_closed_paths() {
+    use super::PropertiesWindows;
+    use crate::pages::workspace::shell::chrome::tests::run_browser_harness;
+    let temp = tempfile::tempdir().unwrap();
+    let a = temp.path().join("A");
+    let b = temp.path().join("B");
+    std::fs::create_dir(&a).unwrap();
+    std::fs::create_dir(&b).unwrap();
+    run_browser_harness(
+        temp.path(),
+        (800.0, 640.0),
+        Default::default(),
+        |_| AnyView::new(()),
+        |harness, browser| {
+            let registry = PropertiesWindows::default();
+            let open = |paths, token| browser.0.owner.with(|| registry.open(paths, token));
+            let handle = |path: &std::path::Path| {
+                registry
+                    .0
+                    .borrow()
+                    .get(path)
+                    .unwrap()
+                    .upgrade()
+                    .unwrap()
+                    .handle
+                    .get()
+                    .unwrap()
+                    .clone()
+            };
+            open(vec![a.clone(), b.clone(), a.clone()], "");
+            let first = handle(&a);
+            open(vec![a.clone()], "second-request");
+            assert_eq!(first.id(), handle(&a).id());
+            harness.settle(12);
+            let other = handle(&b);
+            assert!(first.is_open() && other.is_open());
+            assert_eq!(harness.platform().offscreens().len(), 3);
+
+            first.close();
+            harness.settle(12);
+            assert!(!registry.0.borrow().contains_key(&a));
+            assert!(other.is_open());
+            open(vec![a.clone()], "");
+            harness.settle(12);
+            assert_ne!(handle(&a).id(), first.id());
+            assert_eq!(handle(&b).id(), other.id());
+        },
+    );
 }

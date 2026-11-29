@@ -1,24 +1,22 @@
 //! Localized MIME `<comment>` lookup and in-memory caching from XDG per-type XML files.
 //!
 //! XML files (`<mime_dir>/<type>/<subtype>.xml`) are read exclusively off the UI
-//! thread via [`preload_mimes`] or [`preload_mime`]; UI code queries the in-memory
-//! cache through [`cached_comments`] without performing disk I/O.
+//! thread by [`DescriptionStore::preload_many`] or [`DescriptionStore::preload_one`].
+//! UI code reads the in-memory cache with [`DescriptionStore::cached`].
 //!
 //! Language selection uses `unic_langid::LanguageIdentifier` with CLDR
 //! `likelysubtags` (`maximize`) so script and region matching follow BCP 47 /
 //! UTS #35 uniformly for every language without per-language special cases.
 
 use std::{
-    collections::HashMap,
+    collections::{HashMap, VecDeque},
     fs,
     path::{Path, PathBuf},
-    sync::{Arc, LazyLock, RwLock},
+    sync::{Arc, RwLock},
 };
 
 use gds::i18n::Language;
 use unic_langid::LanguageIdentifier;
-
-use super::MIME_DB;
 
 const XML_NAMESPACE: &str = "http://www.w3.org/XML/1998/namespace";
 
@@ -109,17 +107,26 @@ fn match_rank(
     }
 }
 
-/// Thread-safe per-type XML comment store backed by a fixed list of XDG `mime/` directories.
+/// Includes missing descriptions, which are retried when the dataset is reloaded.
+const MAX_DESCRIPTIONS: usize = 2048;
+
+#[derive(Default)]
+struct DescriptionCache {
+    entries: HashMap<Arc<str>, MimeComments>,
+    order: VecDeque<Arc<str>>,
+}
+
+/// Thread-safe per-type XML comment store backed by this generation's XDG MIME directories.
 pub(crate) struct DescriptionStore {
     mime_dirs: Vec<PathBuf>,
-    cache: RwLock<HashMap<Arc<str>, MimeComments>>,
+    cache: RwLock<DescriptionCache>,
 }
 
 impl DescriptionStore {
     pub(crate) fn new(mime_dirs: Vec<PathBuf>) -> Self {
         Self {
             mime_dirs,
-            cache: RwLock::new(HashMap::new()),
+            cache: Default::default(),
         }
     }
 
@@ -128,6 +135,7 @@ impl DescriptionStore {
         self.cache
             .read()
             .unwrap_or_else(|poisoned| poisoned.into_inner())
+            .entries
             .get(canonical_mime)
             .cloned()
     }
@@ -137,6 +145,7 @@ impl DescriptionStore {
         self.cache
             .read()
             .unwrap_or_else(|poisoned| poisoned.into_inner())
+            .entries
             .contains_key(canonical_mime)
     }
 
@@ -151,10 +160,17 @@ impl DescriptionStore {
             .cache
             .write()
             .unwrap_or_else(|poisoned| poisoned.into_inner());
-        if guard.contains_key(canonical_mime) {
+        if guard.entries.contains_key(canonical_mime) {
             return false;
         }
-        guard.insert(Arc::from(canonical_mime), parsed);
+        if guard.order.len() == MAX_DESCRIPTIONS
+            && let Some(oldest) = guard.order.pop_front()
+        {
+            guard.entries.remove(&oldest);
+        }
+        let key: Arc<str> = Arc::from(canonical_mime);
+        guard.order.push_back(key.clone());
+        guard.entries.insert(key, parsed);
         true
     }
 
@@ -189,33 +205,6 @@ impl DescriptionStore {
         }
         merged
     }
-}
-
-static STORE: LazyLock<DescriptionStore> =
-    LazyLock::new(|| DescriptionStore::new(MIME_DB.mime_dirs().to_vec()));
-
-/// Look up cached localized `<comment>` entries without performing disk I/O.
-pub(crate) fn cached_comments(canonical_mime: &str) -> Option<MimeComments> {
-    STORE.cached(canonical_mime)
-}
-
-/// Whether `canonical_mime` is already present in the in-memory description cache.
-pub(crate) fn is_cached(canonical_mime: &str) -> bool {
-    STORE.is_cached(canonical_mime)
-}
-
-/// Load and cache per-type XML `<comment>` entries for one canonical MIME off the UI thread.
-pub(crate) fn preload_mime(canonical_mime: &str) -> bool {
-    STORE.preload_one(canonical_mime)
-}
-
-/// Load and cache per-type XML `<comment>` entries for a batch of canonical MIMEs off the UI thread.
-pub(crate) fn preload_mimes<I, S>(mimes: I) -> bool
-where
-    I: IntoIterator<Item = S>,
-    S: AsRef<str>,
-{
-    STORE.preload_many(mimes)
 }
 
 /// Parse `<comment>` entries from a single `shared-mime-info` per-type XML document.

@@ -139,7 +139,7 @@ fn headless_window_teardown_with_disposed_child_owner_and_pending_failed_shell_d
         .with_size(1280.0, 800.0)
         .run_on(driver, move || {
             let scope: Scope = bg_scope.clone();
-            let app = Gds::install(scope.clone());
+            let app = crate::app::with_test_mime(Gds::install(scope.clone()));
             app.appearance().motion().set_enabled(false);
             let _ = app.appearance().install_window_sheet();
             app.i18n()
@@ -148,6 +148,7 @@ fn headless_window_teardown_with_disposed_child_owner_and_pending_failed_shell_d
             prefs.terminal.shell = Some(home.join("missing-shell"));
             let _prefs = preferences::Service::install(prefs, &scope).expect("preferences");
             let browser = Browser::new(
+                Default::default(),
                 LaunchOptions {
                     places: Ok(Places::default()),
                     start: home.clone(),
@@ -186,7 +187,7 @@ fn dock_shutdown_all_uses_pre_captured_scope_without_active_owner() {
 
     let root = Mounted::new();
     let dock = root.with(|| {
-        let _app = Gds::install(scope.clone());
+        let _app = crate::app::with_test_mime(Gds::install(scope.clone()));
         let dock = Dock::new();
         assert!(
             dock.shutdown_scope().is_some(),

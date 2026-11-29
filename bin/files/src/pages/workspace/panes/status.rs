@@ -31,7 +31,7 @@ use super::super::{
     },
 };
 use crate::entities::file::{directory, ui::FileIcon};
-use crate::shared::lib::clipboard::{Clipboard, Mode, Snapshot};
+use crate::shared::lib::clipboard::{Mode, Snapshot};
 
 const CONTROL_SIZE: f32 = 24.0;
 const TRIGGER_ICON_SIZE: f32 = 14.0;
@@ -320,8 +320,39 @@ impl Entry {
 
 #[derive(Clone, Copy)]
 struct ClipboardDetailState {
-    icons: RwSignal<HashMap<PathBuf, FileIcon>, LocalStorage>,
+    icons: RwSignal<HashMap<PathBuf, ClipboardIcon>, LocalStorage>,
     removing: RwSignal<bool, LocalStorage>,
+}
+
+// Keep filesystem classification in the clipboard cache. Resolve directory artwork
+// when rendering so a remapped folder updates without another filesystem probe.
+#[derive(Clone, Copy)]
+enum ClipboardIcon {
+    Directory,
+    DirectoryLink,
+    Fixed(FileIcon),
+}
+
+impl ClipboardIcon {
+    fn from_entry(entry: &directory::Entry) -> Self {
+        if FileIcon::is_directory(entry) {
+            if entry.kind == directory::EntryKind::SymbolicLink {
+                Self::DirectoryLink
+            } else {
+                Self::Directory
+            }
+        } else {
+            Self::Fixed(FileIcon::for_entry(entry))
+        }
+    }
+
+    fn resolve(self, path: &Path) -> FileIcon {
+        match self {
+            Self::Directory => FileIcon::plain(FileIcon::directory_icon(path)),
+            Self::DirectoryLink => FileIcon::badged(FileIcon::directory_icon(path), IconName::Link),
+            Self::Fixed(icon) => icon,
+        }
+    }
 }
 
 pub(in crate::pages::workspace) struct StatusBar<'a>(pub &'a Context);
@@ -420,8 +451,15 @@ impl StatusBar<'_> {
     fn observe_clipboard_icons(&self, state: ClipboardDetailState) {
         let ctx = self.0.clone();
         let icons_sig = state.icons;
+        let catalog = directory::MimeCatalog::current();
+        let revision = directory::MimeCatalog::revision();
+        let seen_revision = std::cell::Cell::new(revision.get_untracked());
         let fx = RenderEffect::new(move |_| {
-            let snapshot = Clipboard::current().snapshot();
+            let current_revision = revision.get();
+            if seen_revision.replace(current_revision) != current_revision {
+                icons_sig.set(HashMap::new());
+            }
+            let snapshot = ctx.0.clipboard.snapshot();
             let Some(snapshot) = snapshot.filter(|snap| !snap.paths.is_empty()) else {
                 if !icons_sig.with_untracked(HashMap::is_empty) {
                     icons_sig.set(HashMap::new());
@@ -429,8 +467,9 @@ impl StatusBar<'_> {
                 return;
             };
 
+            let mime = catalog.snapshot();
             let active_set: HashSet<&Path> = snapshot.paths.iter().map(PathBuf::as_path).collect();
-            let mut local_hits: Vec<(PathBuf, FileIcon)> = Vec::new();
+            let mut local_hits: Vec<(PathBuf, ClipboardIcon)> = Vec::new();
             let mut to_probe: Vec<PathBuf> = Vec::new();
 
             icons_sig.with_untracked(|cached| {
@@ -441,10 +480,14 @@ impl StatusBar<'_> {
                             continue;
                         }
                         if let Some(entry) = tab_rows.iter().find_map(|row| match row {
-                            Row::File(item) if item.path == *path => Some(item),
+                            Row::File(item)
+                                if item.path == *path && item.mime_generation.same(&mime) =>
+                            {
+                                Some(item)
+                            }
                             _ => None,
                         }) {
-                            local_hits.push((path.clone(), FileIcon::for_entry(entry)));
+                            local_hits.push((path.clone(), ClipboardIcon::from_entry(entry)));
                         } else {
                             to_probe.push(path.clone());
                         }
@@ -473,23 +516,30 @@ impl StatusBar<'_> {
                     let probed = to_probe
                         .into_iter()
                         .map(|path| {
-                            let icon = directory::Entry::inspect(&path).map_or_else(
-                                |_| FileIcon::plain(IconName::FileQuestionMark),
-                                |entry| FileIcon::for_entry(&entry),
+                            let icon = directory::Entry::inspect_in(&mime, &path).map_or_else(
+                                |_| {
+                                    ClipboardIcon::Fixed(FileIcon::plain(
+                                        IconName::FileQuestionMark,
+                                    ))
+                                },
+                                |entry| ClipboardIcon::from_entry(&entry),
                             );
                             (path, icon)
                         })
                         .collect::<Vec<_>>();
                     Ok((expected, probed))
                 },
-                move |_ctx, result| {
+                move |ctx, result| {
                     let Ok((expected, probed)) = result else {
                         return;
                     };
-                    let still_matches = Clipboard::current().snapshot().is_some_and(|current| {
+                    let still_matches = ctx.0.clipboard.snapshot().is_some_and(|current| {
                         Arc::ptr_eq(&current, &expected) || current == expected
                     });
-                    if still_matches && !probed.is_empty() {
+                    if still_matches
+                        && revision.try_get_untracked() == Some(current_revision)
+                        && !probed.is_empty()
+                    {
                         icons_sig.update(|cached| {
                             for (path, icon) in probed {
                                 cached.insert(path, icon);
@@ -534,7 +584,7 @@ impl StatusBar<'_> {
                 }
             }),
             Kind::Clipboard => {
-                let snapshot = Clipboard::current().snapshot();
+                let snapshot = self.0.0.clipboard.snapshot();
                 let count = snapshot.as_ref().map_or(0, |snap| snap.paths.len());
                 let icon = if snapshot.as_ref().is_some_and(|snap| snap.mode == Mode::Cut) {
                     IconName::Scissors
@@ -648,7 +698,7 @@ impl StatusBar<'_> {
                                 };
                             });
                             if kind == Kind::Clipboard {
-                                Clipboard::current().refresh();
+                                toggle_ctx.0.clipboard.refresh();
                             }
                         }
                     ) {
@@ -758,7 +808,9 @@ impl StatusBar<'_> {
             }
             Kind::Clipboard => {
                 let icons = clipboard_state.icons.get();
-                Clipboard::current()
+                self.0
+                    .0
+                    .clipboard
                     .snapshot()
                     .map_or_else(Vec::new, |snapshot| {
                         snapshot
@@ -768,7 +820,7 @@ impl StatusBar<'_> {
                             .map(|path| {
                                 let icon = icons
                                     .get(&path)
-                                    .copied()
+                                    .map(|icon| icon.resolve(&path))
                                     .unwrap_or_else(|| FileIcon::plain(IconName::File));
                                 Entry::Clipboard {
                                     expected: Arc::clone(&snapshot),
@@ -916,18 +968,20 @@ impl StatusBar<'_> {
                                     return;
                                 }
                                 clipboard_removing.set(true);
-                                let notice = ctx.clone();
+                                let notice = ctx.downgrade();
                                 let expected = Arc::clone(&expected);
                                 let path = path.clone();
+                                let clipboard = ctx.0.clipboard.clone();
                                 ctx.0.owner.with(|| {
                                     drop(spawn_local(async move {
                                         let outcome =
-                                            Clipboard::current().remove(expected, vec![path]).await;
-                                        clipboard_removing.set(false);
-                                        if let Err(error) = outcome {
+                                            clipboard.remove(expected, vec![path]).await;
+                                        let _ = clipboard_removing.try_set(false);
+                                        if let Err(error) = outcome
+                                            && let Some(notice) = notice.upgrade()
+                                        {
                                             notice.report_notice(error.to_string());
                                         }
-                                        Clipboard::current().refresh();
                                     }));
                                 });
                             }

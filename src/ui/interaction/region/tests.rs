@@ -13,7 +13,7 @@ use zgui::vocab::{
 };
 use zgui_platform_headless::Harness;
 
-use super::{RegionProps, is_focus_visible};
+use super::{RegionProps, use_focus_visible};
 use crate::ui::Shortcut;
 
 #[derive(Debug, Default)]
@@ -154,7 +154,7 @@ fn region_shows_contour_only_on_direct_keyboard_focus_never_on_bubbling_child_or
             let c_ref = NodeRef::new();
             *region_view.borrow_mut() = Some(r_ref);
             *child_view.borrow_mut() = Some(c_ref);
-            *probe_view.borrow_mut() = Some(Signal::derive_local(move || is_focus_visible(r_ref)));
+            *probe_view.borrow_mut() = Some(use_focus_visible(r_ref));
 
             view! {
                 Region(

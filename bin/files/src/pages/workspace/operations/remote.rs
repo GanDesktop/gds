@@ -37,7 +37,6 @@ use crate::{
         file_operations::{
             history,
             remote::{self as remote_transfer, Resource},
-            transfer::RemotePreviewStore,
         },
         pick_files,
     },
@@ -252,6 +251,7 @@ impl RemoteOps<'_> {
             .files
             .transfer
             .remote_buffer_bytes();
+        let previews = self.0.0.previews.clone();
         let spawn_scope = scope.clone();
         let (tx, mut rx) = mpsc::unbounded_channel();
         let (updates_tx, mut updates_rx) = watch::channel(remote_transfer::Progress::default());
@@ -263,7 +263,7 @@ impl RemoteOps<'_> {
                     }
                     let preview_dir = match scope
                         .spawn_blocking_named("Prepare remote preview cache", move || {
-                            RemotePreviewStore::default_store()?.allocate()
+                            previews.store()?.allocate()
                         })
                         .await
                     {

@@ -300,13 +300,11 @@ fn corrupt_startup_config_reports_save_error_without_overwriting_disk() {
 
 #[test]
 fn install_uses_isolated_temp_path_and_persists_without_error() {
-    let (isolated_path, temp_dir) =
-        Service::isolated_settings_path().expect("create isolated settings path");
-    assert!(isolated_path.starts_with(temp_dir.path()));
-    if let Ok(user_path) = api::path() {
-        assert_ne!(isolated_path, user_path);
-    }
-    drop(temp_dir);
+    let root_dir = tempfile::tempdir().expect("fixture directory");
+    let mut isolated = tempfile::tempdir_in(root_dir.path()).expect("isolated settings directory");
+    // The outer fixture cleans up after we read the drained writer's output.
+    isolated.disable_cleanup(true);
+    let settings = isolated.path().join("settings.toml");
 
     let _ = install();
     let supervisor = Supervisor::new(false).expect("preference test runtime");
@@ -323,7 +321,7 @@ fn install_uses_isolated_temp_path_and_persists_without_error() {
         app.appearance()
             .theme()
             .configure_hot_reload(preferences.appearance.clone());
-        Service::install(preferences, &scope).expect("install isolated service")
+        Service::install_in(preferences, &scope, isolated)
     });
 
     root.with(|| {
@@ -338,14 +336,29 @@ fn install_uses_isolated_temp_path_and_persists_without_error() {
     });
 
     supervisor.shutdown();
-    for _ in 0..4 {
-        flush();
-    }
-    assert_eq!(
-        root.with(|| Gds::current().with(|| service.error().get_untracked())),
-        None
-    );
+    let saved: Preferences =
+        toml::from_str(&std::fs::read_to_string(settings).expect("read isolated settings"))
+            .expect("parse isolated settings");
+    assert!(saved.thumbnailers.enabled);
+    assert!(saved.files.show_hidden);
+    assert!(Service::current().snapshot().files.show_hidden);
     root.unmount();
+    assert!(Service::try_current().is_none());
+
+    let next_supervisor = Supervisor::new(false).expect("restart preferences runtime");
+    let next_root = Mounted::new();
+    next_root.with(|| {
+        let scope = next_supervisor.scope();
+        Gds::install(scope.clone());
+        Service::install(Preferences::default(), &scope).expect("install new preferences")
+    });
+    assert!(matches!(
+        service.edit(|prefs| prefs.files.show_hidden = true),
+        Err(Error::Closed)
+    ));
+    assert!(!Service::current().snapshot().files.show_hidden);
+    next_root.unmount();
+    next_supervisor.shutdown();
 }
 
 #[test]

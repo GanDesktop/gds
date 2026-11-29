@@ -47,6 +47,7 @@ fn unprobed_dir_snapshot(count: usize) -> directory::DirectorySnapshot {
         })
         .collect();
     directory::DirectorySnapshot {
+        mime_generation: crate::entities::file::directory::MimeGeneration::fixture_empty(),
         path: PathBuf::from("/tmp"),
         entries: entries.into(),
         warnings: Vec::new(),

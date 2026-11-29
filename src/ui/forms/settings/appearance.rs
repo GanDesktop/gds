@@ -7,7 +7,7 @@ use crate::ui::settings::{
     SettingActionsProps, SettingControlProps, SettingLabelProps, SettingResetProps, SettingRowProps,
 };
 use crate::{
-    app::{Gds, appearance::Theme},
+    app::Gds,
     appearance::{
         icon_theme::{self, IconThemeSummary, Source as IconSource, SourceKind as IconSourceKind},
         theme::{self, Source, SourceKind},
@@ -109,48 +109,49 @@ impl Themes {
         let catalogue = self.catalogue;
         let icon_themes = self.icon_themes;
         let detected_icon = self.detected_icon_theme;
-        let mode = Theme::platform_mode();
-        let scope = Gds::current().tasks().owner_scope("Available themes");
-        let work = scope.spawn_blocking_named("Discover themes", move || {
-            (
-                Source::system_available(mode),
-                theme::provider::custom::catalog(),
-                icon_theme::available_themes(),
-                icon_theme::detect_system_icon_theme(),
-            )
-        });
-        Gds::current()
+        let gds = Gds::current();
+        let desktop = gds.appearance().desktop().snapshot();
+        let work = gds
             .tasks()
-            .spawn_ui("Deliver theme catalog", work, move |result| {
-                if generation_check.get() != generation {
-                    return;
-                }
-                match result.and_then(std::convert::identity) {
-                    Ok((system, entries, installed_icons, active_icon_theme)) => {
-                        if available.with_untracked(|cur| *cur != Some(system)) {
-                            available.set(Some(system));
-                        }
-                        let next = entries.map_err(|error| error.to_string());
-                        if catalogue.with_untracked(|cur| *cur != next) {
-                            catalogue.set(next);
-                        }
-                        if icon_themes.with_untracked(|cur| *cur != installed_icons) {
-                            icon_themes.set(installed_icons);
-                        }
-                        let next_detected =
-                            (!active_icon_theme.is_empty()).then_some(active_icon_theme);
-                        if detected_icon.with_untracked(|cur| *cur != next_detected) {
-                            detected_icon.set(next_detected);
-                        }
-                    }
-                    Err(error) => {
-                        let msg = error.to_string();
-                        if catalogue.with_untracked(|cur| cur.as_ref().err() != Some(&msg)) {
-                            catalogue.set(Err(msg));
-                        }
-                    }
-                }
+            .scope()
+            .spawn_blocking_named("Discover themes", move || {
+                (
+                    Source::system_available_with_snapshot(desktop.mode(), &desktop),
+                    theme::provider::custom::catalog(),
+                    icon_theme::available_themes(),
+                    icon_theme::detect_system_icon_theme_with_portal(desktop.icon_theme()),
+                )
             });
+        gds.tasks().deliver_ui(work, move |result| {
+            if generation_check.get() != generation {
+                return;
+            }
+            match result {
+                Ok((system, entries, installed_icons, active_icon_theme)) => {
+                    if available.with_untracked(|cur| *cur != Some(system)) {
+                        available.set(Some(system));
+                    }
+                    let next = entries.map_err(|error| error.to_string());
+                    if catalogue.with_untracked(|cur| *cur != next) {
+                        catalogue.set(next);
+                    }
+                    if icon_themes.with_untracked(|cur| *cur != installed_icons) {
+                        icon_themes.set(installed_icons);
+                    }
+                    let next_detected =
+                        (!active_icon_theme.is_empty()).then_some(active_icon_theme);
+                    if detected_icon.with_untracked(|cur| *cur != next_detected) {
+                        detected_icon.set(next_detected);
+                    }
+                }
+                Err(error) => {
+                    let msg = error.to_string();
+                    if catalogue.with_untracked(|cur| cur.as_ref().err() != Some(&msg)) {
+                        catalogue.set(Err(msg));
+                    }
+                }
+            }
+        });
     }
 
     pub fn normalize_source(&self, source: &mut Source) {

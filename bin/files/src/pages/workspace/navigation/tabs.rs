@@ -39,6 +39,14 @@ use crate::{
     shared::{i18n, lib::selection::SelectionBacking},
 };
 
+fn reads_file_metadata(location: &Location, path: Option<&std::path::Path>) -> bool {
+    path.is_some()
+        || matches!(
+            location,
+            Location::Favorites | Location::Recent | Location::Tags(_)
+        )
+}
+
 fn fallback_network(ctx: &Context, id: u64) {
     Navigator(ctx).open_in_tab(id, Location::Network);
 }
@@ -180,6 +188,54 @@ impl Navigator<'_> {
             }
             Err(error) => {
                 self.0.report_notice(error);
+            }
+        }
+    }
+
+    pub(in crate::pages::workspace) fn refresh_mime_and_files(&self) {
+        let refresh_separately = self.0.read_untracked(|state| {
+            let nav = &state.tab().navigation;
+            !nav.is_loading() && !reads_file_metadata(nav.location(), nav.path())
+        });
+        if refresh_separately {
+            self.refresh();
+        }
+        directory::MimeCatalog::reload(&gds::app::Gds::current());
+    }
+
+    pub(in crate::pages::workspace) fn refresh_after_mime_reload(&self) {
+        let tabs = self.0.read_untracked(|state| {
+            state
+                .tabs
+                .iter()
+                .map(|tab| {
+                    let nav = &tab.navigation;
+                    let pending = nav.pending_location().is_some();
+                    let reads = if let Some(location) = nav.pending_location() {
+                        reads_file_metadata(location, nav.pending_path())
+                    } else {
+                        reads_file_metadata(nav.location(), nav.path())
+                    };
+                    (tab.id, pending, reads)
+                })
+                .collect::<Vec<_>>()
+        });
+        for (id, pending, reads) in tabs {
+            if !reads {
+                Rows(self.0).reproject(id);
+            } else if pending {
+                let request = self
+                    .0
+                    .0
+                    .state
+                    .borrow_mut()
+                    .tab_by_id(id)
+                    .and_then(|tab| tab.navigation.restart_pending_read());
+                if let Some(request) = request {
+                    self.start_load(id, request);
+                }
+            } else {
+                self.refresh_tab(id);
             }
         }
     }
@@ -850,6 +906,7 @@ impl Navigator<'_> {
             tab.set_place_inspection(work)
         };
         let (tx, mut rx) = mpsc::unbounded_channel();
+        let mime = directory::MimeGeneration::current();
         drop(
             scope.spawn_blocking_named("Inspect place entries", move || {
                 let mut map = HashMap::with_capacity(local_paths.len());
@@ -857,7 +914,7 @@ impl Navigator<'_> {
                     if cancel.is_cancelled() {
                         return;
                     }
-                    if let Ok(entry) = directory::Entry::inspect(&path) {
+                    if let Ok(entry) = directory::Entry::inspect_in(&mime, &path) {
                         map.insert(path, entry);
                     }
                 }
@@ -923,6 +980,7 @@ impl Navigator<'_> {
                 };
                 self.0.changed();
                 let (tx, mut rx) = mpsc::unbounded_channel();
+                let mime = directory::MimeGeneration::current();
                 drop(
                     scope.spawn_blocking_named("Read recently-used.xbel", move || {
                         let outcome = gds::service::desktop::recent_files::list_default()
@@ -936,7 +994,9 @@ impl Navigator<'_> {
                                     {
                                         break;
                                     }
-                                    if let Ok(entry) = directory::Entry::inspect(&item.path) {
+                                    if let Ok(entry) =
+                                        directory::Entry::inspect_in(&mime, &item.path)
+                                    {
                                         entries.push(entry);
                                     }
                                 }
@@ -1077,6 +1137,7 @@ impl Navigator<'_> {
                 let tag = tag_addr.tag().to_owned();
                 let commands = tag_prefs.commands;
                 let blocking_scope = scope.clone();
+                let mime = directory::MimeGeneration::current();
                 drop(scope.spawn_named("Browse tags", async move {
                     let outcome = async {
                         let backend = tags::connect(&commands).await?;
@@ -1089,7 +1150,7 @@ impl Navigator<'_> {
                                     if cancel.is_cancelled() {
                                         break;
                                     }
-                                    if let Ok(entry) = directory::Entry::inspect(&path) {
+                                    if let Ok(entry) = directory::Entry::inspect_in(&mime, &path) {
                                         entries.push(entry);
                                     }
                                 }
@@ -1155,9 +1216,10 @@ impl Navigator<'_> {
         self.0.changed();
         let (tx, mut rx) = mpsc::unbounded_channel();
         let req = request.clone();
+        let mime = directory::MimeGeneration::current();
         drop(scope.spawn_blocking_named("Read directory", move || {
             let progress_tx = tx.clone();
-            let result = req.load_base_streaming(stream_options, &cancel, move |snapshot| {
+            let result = req.load_base_streaming(&mime, stream_options, &cancel, move |snapshot| {
                 let _ = progress_tx.send(DirLoadMsg::Partial(snapshot));
             });
             let _ = tx.send(DirLoadMsg::Done(result));

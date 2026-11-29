@@ -85,3 +85,82 @@ fn oversized_mime_cache_is_rejected_and_falls_back_to_text_index() {
     assert!(!db.uses_binary_cache());
     assert_eq!(db.unalias("text/x-huge").as_ref(), "text/plain");
 }
+
+#[cfg(unix)]
+#[test]
+fn text_magic_is_captured_before_a_worker_first_sniffs_a_file() {
+    let dir = tempfile::tempdir().expect("tempdir");
+    let mime = dir.path().join("mime");
+    fs::create_dir(&mime).expect("create MIME directory");
+    let magic = mime.join("magic");
+    fs::write(&magic, b"MIME-Magic\0\n[80:image/png]\n>0=\0\x03GDS\n").unwrap();
+    let previous = MimeDatabase::from_directory(dir.path());
+    fs::write(&magic, b"MIME-Magic\0\n[80:image/jpeg]\n>0=\0\x03GDS\n").unwrap();
+    let current = MimeDatabase::from_directory(dir.path());
+    assert_eq!(
+        previous.sniff_data(b"GDS image"),
+        Some(("image/png".into(), 80))
+    );
+    assert_eq!(
+        current.sniff_data(b"GDS image"),
+        Some(("image/jpeg".into(), 80))
+    );
+}
+
+#[cfg(unix)]
+#[test]
+fn xdg_base_dir_resolution_ignores_relative_paths_and_applies_spec_fallbacks() {
+    use std::{ffi::OsStr, path::PathBuf};
+
+    let default_home = Some(PathBuf::from("/home/alice/.local/share"));
+
+    // Empty or relative XDG_DATA_HOME falls back to BaseDirs default; relative-only XDG_DATA_DIRS
+    // falls back to `/usr/local/share:/usr/share`.
+    assert_eq!(
+        super::resolve_xdg_base_dirs(
+            Some(OsStr::new("relative/data")),
+            Some(OsStr::new("rel/one:./rel/two:")),
+            default_home.clone(),
+        ),
+        vec![
+            PathBuf::from("/home/alice/.local/share"),
+            PathBuf::from("/usr/local/share"),
+            PathBuf::from("/usr/share"),
+        ]
+    );
+    assert_eq!(
+        super::resolve_xdg_base_dirs(
+            Some(OsStr::new("")),
+            Some(OsStr::new("")),
+            default_home.clone(),
+        ),
+        vec![
+            PathBuf::from("/home/alice/.local/share"),
+            PathBuf::from("/usr/local/share"),
+            PathBuf::from("/usr/share"),
+        ]
+    );
+
+    // Mixed absolute + relative XDG_DATA_DIRS keeps only absolute paths in order.
+    assert_eq!(
+        super::resolve_xdg_base_dirs(
+            Some(OsStr::new("/custom/data")),
+            Some(OsStr::new("relative:/opt/share:./ignored:/srv/share")),
+            default_home,
+        ),
+        vec![
+            PathBuf::from("/custom/data"),
+            PathBuf::from("/opt/share"),
+            PathBuf::from("/srv/share"),
+        ]
+    );
+
+    // Missing home default still produces system XDG_DATA_DIRS fallback.
+    assert_eq!(
+        super::resolve_xdg_base_dirs(Some(OsStr::new("relative")), None, None),
+        vec![
+            PathBuf::from("/usr/local/share"),
+            PathBuf::from("/usr/share"),
+        ]
+    );
+}

@@ -10,7 +10,6 @@
 mod cache;
 mod text;
 
-#[cfg(test)]
 use std::path::Path;
 use std::{
     borrow::Cow,
@@ -32,7 +31,7 @@ const DEFAULT_XDG_DATA_DIRS: [&str; 2] = ["/usr/local/share", "/usr/share"];
 
 /// Resolve XDG data base directories per the XDG Base Directory Specification,
 /// ignoring relative paths and falling back to specification defaults.
-pub(super) fn resolve_xdg_base_dirs(
+fn resolve_xdg_base_dirs(
     xdg_data_home: Option<&OsStr>,
     xdg_data_dirs: Option<&OsStr>,
     default_data_home: Option<PathBuf>,
@@ -78,18 +77,15 @@ enum DirectoryIndex {
     Text(TextIndex),
 }
 
-struct LoadedDirectory {
-    index: DirectoryIndex,
-}
-
-pub(super) struct MimeDatabase {
-    directories: Vec<LoadedDirectory>,
+/// An immutable generation of the installed Shared MIME-Info database.
+pub struct MimeDatabase {
+    directories: Vec<DirectoryIndex>,
     mime_dirs: Vec<PathBuf>,
 }
 
 impl MimeDatabase {
     /// Load all available XDG shared MIME databases in precedence order.
-    pub(super) fn from_xdg() -> Self {
+    pub fn from_xdg() -> Self {
         let xdg_data_home = env::var_os("XDG_DATA_HOME");
         let xdg_data_dirs = env::var_os("XDG_DATA_DIRS");
         let default_data_home = BaseDirs::new().map(|dirs| dirs.data_dir().to_path_buf());
@@ -102,12 +98,11 @@ impl MimeDatabase {
     }
 
     /// Load a single base directory containing a `mime/` subdirectory (primarily for tests).
-    #[cfg(test)]
-    pub(super) fn from_directory(base_dir: &Path) -> Self {
+    pub fn from_directory(base_dir: &Path) -> Self {
         Self::from_base_directories(&[base_dir.to_path_buf()])
     }
 
-    pub(super) fn from_base_directories(base_dirs: &[PathBuf]) -> Self {
+    pub fn from_base_directories(base_dirs: &[PathBuf]) -> Self {
         let mut directories = Vec::new();
         let mut mime_dirs = Vec::new();
         let mut seen = HashSet::new();
@@ -122,7 +117,7 @@ impl MimeDatabase {
                 None => DirectoryIndex::Text(TextIndex::load(base_dir)),
             };
             mime_dirs.push(mime_dir);
-            directories.push(LoadedDirectory { index });
+            directories.push(index);
         }
 
         Self {
@@ -132,17 +127,17 @@ impl MimeDatabase {
     }
 
     /// XDG `mime/` directories in precedence order, shared with per-type XML lookups.
-    pub(super) fn mime_dirs(&self) -> &[PathBuf] {
+    pub fn mime_dirs(&self) -> &[PathBuf] {
         &self.mime_dirs
     }
 
     /// Normalize a MIME alias to its canonical MIME string.
-    pub(super) fn unalias<'a>(&'a self, mime: &'a str) -> Cow<'a, str> {
+    pub fn unalias<'a>(&'a self, mime: &'a str) -> Cow<'a, str> {
         let mut current = mime;
         for _ in 0..8 {
             let mut next = None;
             for dir in &self.directories {
-                let candidate = match &dir.index {
+                let candidate = match dir {
                     DirectoryIndex::Cache(cache) => cache.unalias(current),
                     DirectoryIndex::Text(text) => text.unalias(current),
                 };
@@ -159,16 +154,24 @@ impl MimeDatabase {
         Cow::Borrowed(current)
     }
 
+    #[cfg(unix)]
+    pub(super) fn has_filename_rules(&self) -> bool {
+        self.directories.iter().any(|dir| match dir {
+            DirectoryIndex::Cache(cache) => cache.has_filename_rules(),
+            DirectoryIndex::Text(text) => text.has_filename_rules(),
+        })
+    }
+
     /// Match `file_name` against installed filename rules, keeping highest weight
     /// then longest pattern, normalizing aliases, honoring `<glob-deleteall/>`
     /// (`__NOGLOBS__`) suppression across XDG layers, deduplicating, and dropping
     /// `application/octet-stream`. The returned vector is deterministically sorted.
-    pub(super) fn filename_candidates(&self, file_name: &str) -> Vec<String> {
+    pub fn filename_candidates(&self, file_name: &str) -> Vec<String> {
         let mut raw = Vec::new();
         let mut suppressed: HashSet<String> = HashSet::new();
         for dir in &self.directories {
             let start_len = raw.len();
-            match &dir.index {
+            match dir {
                 DirectoryIndex::Cache(cache) => cache.match_filename(file_name, &mut raw),
                 DirectoryIndex::Text(text) => text.match_filename(file_name, &mut raw),
             }
@@ -182,7 +185,7 @@ impl MimeDatabase {
                     }
                 }
             }
-            let noglobs = match &dir.index {
+            let noglobs = match dir {
                 DirectoryIndex::Cache(cache) => cache.noglobs(),
                 DirectoryIndex::Text(text) => text.noglobs(),
             };
@@ -214,11 +217,11 @@ impl MimeDatabase {
     }
 
     /// Direct parent MIME types declared in `subclasses` for canonical `mime`.
-    pub(super) fn direct_parents(&self, mime: &str) -> Vec<String> {
+    pub fn direct_parents(&self, mime: &str) -> Vec<String> {
         let canonical = self.unalias(mime);
         let mut parents = Vec::new();
         for dir in &self.directories {
-            let list = match &dir.index {
+            let list = match dir {
                 DirectoryIndex::Cache(cache) => cache.parents(canonical.as_ref()),
                 DirectoryIndex::Text(text) => text.parents(canonical.as_ref()),
             };
@@ -233,7 +236,7 @@ impl MimeDatabase {
     }
 
     /// Whether `child` is equal to or a subclass of `ancestor` according to XDG MIME rules.
-    pub(super) fn is_subclass(&self, child: &str, ancestor: &str) -> bool {
+    pub fn is_subclass(&self, child: &str, ancestor: &str) -> bool {
         let child = self.unalias(child);
         let ancestor = self.unalias(ancestor);
         if child == ancestor || ancestor == "*/*" {
@@ -276,10 +279,10 @@ impl MimeDatabase {
     }
 
     /// Explicit `icons` entry declared directly for `mime` (never synthesized).
-    pub(super) fn explicit_icon(&self, mime: &str) -> Option<String> {
+    pub fn explicit_icon(&self, mime: &str) -> Option<String> {
         let canonical = self.unalias(mime);
         for dir in &self.directories {
-            let found = match &dir.index {
+            let found = match dir {
                 DirectoryIndex::Cache(cache) => cache.icon(canonical.as_ref()),
                 DirectoryIndex::Text(text) => text.icon(canonical.as_ref()),
             };
@@ -292,11 +295,7 @@ impl MimeDatabase {
 
     /// Match an XML root element's `(namespace_uri, local_name)` against installed
     /// `XMLnamespaces` / `mime.cache` `NamespaceList` entries in XDG precedence order.
-    pub(super) fn match_xml_namespace(
-        &self,
-        namespace_uri: &str,
-        local_name: &str,
-    ) -> Option<String> {
+    pub fn match_xml_namespace(&self, namespace_uri: &str, local_name: &str) -> Option<String> {
         if namespace_uri.is_empty() && local_name.is_empty() {
             return None;
         }
@@ -316,7 +315,7 @@ impl MimeDatabase {
 
     fn lookup_xml_namespace_exact(&self, namespace_uri: &str, local_name: &str) -> Option<String> {
         for dir in &self.directories {
-            let found = match &dir.index {
+            let found = match dir {
                 DirectoryIndex::Cache(cache) => cache.xml_namespace(namespace_uri, local_name),
                 DirectoryIndex::Text(text) => text.xml_namespace(namespace_uri, local_name),
             };
@@ -328,10 +327,10 @@ impl MimeDatabase {
     }
 
     /// Explicit `generic-icons` entry declared directly for `mime` (never synthesized).
-    pub(super) fn explicit_generic_icon(&self, mime: &str) -> Option<String> {
+    pub fn explicit_generic_icon(&self, mime: &str) -> Option<String> {
         let canonical = self.unalias(mime);
         for dir in &self.directories {
-            let found = match &dir.index {
+            let found = match dir {
                 DirectoryIndex::Cache(cache) => cache.generic_icon(canonical.as_ref()),
                 DirectoryIndex::Text(text) => text.generic_icon(canonical.as_ref()),
             };
@@ -343,7 +342,7 @@ impl MimeDatabase {
     }
 
     /// Explicit `generic-icons` entry inherited from the nearest ancestor in `subclasses`.
-    pub(super) fn inherited_generic_icon(&self, mime: &str) -> Option<String> {
+    pub fn inherited_generic_icon(&self, mime: &str) -> Option<String> {
         let canonical = self.unalias(mime).into_owned();
         let mut visited = HashSet::new();
         let mut queue = VecDeque::new();
@@ -368,7 +367,7 @@ impl MimeDatabase {
 
     /// If one candidate in `candidates` is a superclass of every other candidate
     /// (e.g. `application/json` covers `application/schema+json`), return it.
-    pub(super) fn common_superclass(&self, candidates: &[String]) -> Option<String> {
+    pub fn common_superclass(&self, candidates: &[String]) -> Option<String> {
         candidates
             .iter()
             .find(|base| {
@@ -382,7 +381,7 @@ impl MimeDatabase {
     /// Find a non-generic shared parent across all `candidates` (e.g. `audio/ogg`
     /// and `video/ogg` share `application/ogg`), excluding `application/octet-stream`
     /// and `text/plain`.
-    pub(super) fn shared_parent(&self, candidates: &[String]) -> Option<String> {
+    pub fn shared_parent(&self, candidates: &[String]) -> Option<String> {
         let first = candidates.first()?;
         let rest = &candidates[1..];
         let mut visited = HashSet::new();
@@ -411,13 +410,13 @@ impl MimeDatabase {
 
     /// Sniff `sample` against installed `magic` rules, returning the highest-priority
     /// canonical MIME match and its priority.
-    pub(super) fn sniff_data(&self, sample: &[u8]) -> Option<(String, u32)> {
+    pub fn sniff_data(&self, sample: &[u8]) -> Option<(String, u32)> {
         if sample.is_empty() {
             return None;
         }
         let mut best: Option<(String, u32)> = None;
         for dir in &self.directories {
-            let matched = match &dir.index {
+            let matched = match dir {
                 DirectoryIndex::Cache(cache) => cache
                     .match_data(sample)
                     .map(|(mime, prio)| (mime.to_owned(), prio)),
@@ -434,11 +433,10 @@ impl MimeDatabase {
         best
     }
 
-    #[cfg(test)]
-    pub(super) fn uses_binary_cache(&self) -> bool {
+    pub fn uses_binary_cache(&self) -> bool {
         self.directories
             .iter()
-            .any(|dir| matches!(dir.index, DirectoryIndex::Cache(_)))
+            .any(|dir| matches!(dir, DirectoryIndex::Cache(_)))
     }
 }
 

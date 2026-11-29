@@ -124,7 +124,9 @@ impl EntryPresentation {
     /// the active GDS interface language reactively.
     pub(crate) fn detailed_type(entry: &Entry) -> String {
         let catalog = Gds::current().i18n().catalog().get();
-        Self::detailed_type_with_catalog(entry, &catalog, mime_descriptions::cached_comments)
+        Self::detailed_type_with_catalog(entry, &catalog, |mime| {
+            entry.mime_generation.descriptions().cached(mime)
+        })
     }
 
     /// Untracked detailed type key used by `DetailedType` sorting so sort order matches
@@ -135,11 +137,9 @@ impl EntryPresentation {
         }
         if let Some(gds) = Gds::try_current() {
             let catalog = gds.i18n().catalog().get_untracked();
-            let label = Self::detailed_type_with_catalog(
-                entry,
-                &catalog,
-                mime_descriptions::cached_comments,
-            );
+            let label = Self::detailed_type_with_catalog(entry, &catalog, |mime| {
+                entry.mime_generation.descriptions().cached(mime)
+            });
             return (label != UNKNOWN_VALUE && !label.is_empty()).then_some(label);
         }
         let content = entry.details.display_content()?;
@@ -147,7 +147,7 @@ impl EntryPresentation {
             return Some(format!("{language} source code"));
         }
         if let Some(mime) = content.mime.as_deref() {
-            if let Some(comments) = mime_descriptions::cached_comments(mime)
+            if let Some(comments) = entry.mime_generation.descriptions().cached(mime)
                 && let Some(desc) = comments
                     .for_language(Language::English)
                     .or_else(|| comments.default_english())

@@ -84,7 +84,7 @@ fn footer_terminal_icon_button_pointer_clicks_open_on_first_click_and_close_on_s
         .with_size(1280.0, 800.0)
         .run_on(driver, move || {
             let scope: Scope = bg_scope.clone();
-            let app = Gds::install(scope.clone());
+            let app = crate::app::with_test_mime(Gds::install(scope.clone()));
             app.appearance().motion().set_enabled(false);
             let _ = app.appearance().install_window_sheet();
             app.i18n()
@@ -92,6 +92,7 @@ fn footer_terminal_icon_button_pointer_clicks_open_on_first_click_and_close_on_s
             let _prefs = preferences::Service::install(preferences::Preferences::default(), &scope)
                 .expect("preferences service");
             let browser = Browser::new(
+                Default::default(),
                 LaunchOptions {
                     places: Ok(Places::default()),
                     start: start.clone(),
@@ -294,7 +295,7 @@ fn content_focus_single_dispatch_and_open_menu_or_columns_portal_isolates_worksp
         .with_size(1280.0, 800.0)
         .run_on(driver, move || {
             let scope: Scope = bg_scope.clone();
-            let app = Gds::install(scope.clone());
+            let app = crate::app::with_test_mime(Gds::install(scope.clone()));
             app.appearance().motion().set_enabled(false);
             let _ = app.appearance().install_window_sheet();
             app.i18n()
@@ -302,6 +303,7 @@ fn content_focus_single_dispatch_and_open_menu_or_columns_portal_isolates_worksp
             let _prefs = preferences::Service::install(preferences::Preferences::default(), &scope)
                 .expect("preferences service");
             let browser = Browser::new(
+                Default::default(),
                 LaunchOptions {
                     places: Ok(Places::default()),
                     start: start.clone(),
@@ -630,7 +632,7 @@ fn context_menu_dismissal_modal_scope_cleanup_and_shift_delete_alt_mnemonics() {
         .with_size(1280.0, 800.0)
         .run_on(driver, move || {
             let scope: Scope = bg_scope.clone();
-            let app = Gds::install(scope.clone());
+            let app = crate::app::with_test_mime(Gds::install(scope.clone()));
             app.appearance().motion().set_enabled(false);
             let _ = app.appearance().install_window_sheet();
             app.i18n()
@@ -638,6 +640,7 @@ fn context_menu_dismissal_modal_scope_cleanup_and_shift_delete_alt_mnemonics() {
             let _prefs = preferences::Service::install(preferences::Preferences::default(), &scope)
                 .expect("preferences service");
             let browser = Browser::new(
+                Default::default(),
                 LaunchOptions {
                     places: Ok(Places::default()),
                     start: start.clone(),
@@ -854,7 +857,7 @@ fn typeahead_filename_matching_and_auto_focus_search_switch() {
         .with_size(1280.0, 800.0)
         .run_on(driver, move || {
             let scope: Scope = bg_scope.clone();
-            let app = Gds::install(scope.clone());
+            let app = crate::app::with_test_mime(Gds::install(scope.clone()));
             app.appearance().motion().set_enabled(false);
             let _ = app.appearance().install_window_sheet();
             app.i18n()
@@ -862,6 +865,7 @@ fn typeahead_filename_matching_and_auto_focus_search_switch() {
             let _prefs = preferences::Service::install(preferences::Preferences::default(), &scope)
                 .expect("preferences service");
             let browser = Browser::new(
+                Default::default(),
                 LaunchOptions {
                     places: Ok(Places::default()),
                     start: start.clone(),
@@ -1078,7 +1082,7 @@ fn desktop_entry_launch_prompts_when_untrusted_and_navigates_trusted_link() {
         .with_size(1280.0, 800.0)
         .run_on(driver, move || {
             let scope: Scope = bg_scope.clone();
-            let app = Gds::install(scope.clone());
+            let app = crate::app::with_test_mime(Gds::install(scope.clone()));
             app.appearance().motion().set_enabled(false);
             let _ = app.appearance().install_window_sheet();
             app.i18n()
@@ -1086,6 +1090,7 @@ fn desktop_entry_launch_prompts_when_untrusted_and_navigates_trusted_link() {
             let _prefs = preferences::Service::install(preferences::Preferences::default(), &scope)
                 .expect("preferences service");
             let browser = Browser::new(
+                Default::default(),
                 LaunchOptions {
                     places: Ok(Places::default()),
                     start: start.clone(),
@@ -1207,7 +1212,7 @@ fn opening_locked_volume_shows_unlock_prompt_validates_empty_and_cancels_on_esca
         .with_size(1280.0, 800.0)
         .run_on(driver, move || {
             let scope: Scope = bg_scope.clone();
-            let app = Gds::install(scope.clone());
+            let app = crate::app::with_test_mime(Gds::install(scope.clone()));
             app.appearance().motion().set_enabled(false);
             let _ = app.appearance().install_window_sheet();
             app.i18n()
@@ -1215,6 +1220,7 @@ fn opening_locked_volume_shows_unlock_prompt_validates_empty_and_cancels_on_esca
             let _prefs = preferences::Service::install(preferences::Preferences::default(), &scope)
                 .expect("preferences service");
             let browser = Browser::new(
+                Default::default(),
                 LaunchOptions {
                     places: Ok(Places::default()),
                     start: start.clone(),
@@ -1231,151 +1237,130 @@ fn opening_locked_volume_shows_unlock_prompt_validates_empty_and_cancels_on_esca
 }
 
 #[test]
-fn system_icon_theme_renders_and_falls_back_cleanly_in_live_workspace() {
-    use std::sync::Arc;
-
+fn directory_row_paints_themed_artwork_and_falls_back_for_a_missing_icon() {
+    use crate::{
+        entities::file::directory::{Entry, EntryDetails, EntryKind},
+        pages::workspace::panes::Inspection,
+    };
     use gds::appearance::icon_theme::IconThemeIndex;
+    use std::{cell::Cell, sync::Arc};
+    use zgui::{
+        atlas::{TextureId, TextureKind},
+        prelude::Signal,
+        render::Renderer,
+    };
 
-    let temp = tempfile::tempdir().expect("tempdir");
-    let home = temp.path().join("home");
-    let sub = home.join("Projects");
-    std::fs::create_dir_all(&sub).expect("create folder");
-    std::fs::write(home.join("report.pdf"), b"%PDF-1.7\n").expect("write pdf");
-
-    // Build an isolated synthetic icon theme with both color and symbolic SVG icons.
-    let icons_root = temp.path().join("icons");
-    let theme_root = icons_root.join("gds-test-theme");
-    std::fs::create_dir_all(theme_root.join("scalable/places")).expect("create places dir");
-    std::fs::create_dir_all(theme_root.join("scalable/mimetypes")).expect("create mimetypes dir");
+    let temp = tempfile::tempdir().expect("theme and directory fixture");
+    let theme = temp.path().join("fixture");
+    std::fs::create_dir_all(theme.join("24x24")).expect("icon directory");
     std::fs::write(
-        theme_root.join("index.theme"),
-        "[Icon Theme]\nName=GDS Test Theme\nDirectories=scalable/places,scalable/mimetypes\n\n[scalable/places]\nSize=48\nMinSize=16\nMaxSize=256\nType=Scalable\n\n[scalable/mimetypes]\nSize=48\nMinSize=16\nMaxSize=256\nType=Scalable\n",
+        theme.join("index.theme"),
+        "[Icon Theme]\nName=Fixture\nDirectories=24x24\n[24x24]\nSize=24\nType=Fixed\n",
     )
-    .expect("write index.theme");
-    std::fs::write(
-        theme_root.join("scalable/places/folder.svg"),
-        r##"<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 48 48"><rect width="48" height="48" rx="6" fill="#3584e4"/></svg>"##,
-    )
-    .expect("write folder svg");
-    std::fs::write(
-        theme_root.join("scalable/places/user-home-symbolic.svg"),
-        r##"<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 16 16"><path fill="#2e3436" d="M8 2L2 7v7h12V7z"/></svg>"##,
-    )
-    .expect("write symbolic home svg");
-    std::fs::write(
-        theme_root.join("scalable/mimetypes/application-pdf.svg"),
-        r##"<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 48 48"><rect width="48" height="48" fill="#cc241d"/></svg>"##,
-    )
-    .expect("write pdf svg");
+    .expect("theme index");
+    image::RgbaImage::from_pixel(24, 24, image::Rgba([0, 255, 0, 255]))
+        .save(theme.join("24x24/folder.png"))
+        .expect("theme icon");
+    let roots = [temp.path().to_owned()];
+    let available = Arc::new(IconThemeIndex::load_from_roots("fixture", &roots, &[]));
+    let missing = Arc::new(IconThemeIndex::load_from_roots("missing", &roots, &[]));
 
-    let synthetic_index = Arc::new(IconThemeIndex::load_from_roots(
-        "gds-test-theme",
-        std::slice::from_ref(&icons_root),
-        &[],
-    ));
-
-    let supervisor = Supervisor::new(false).expect("tokio supervisor");
-    let bg_scope = supervisor.scope();
-    let start = home;
-    let browser_slot: Rc<RefCell<Option<Browser>>> = Rc::new(RefCell::new(None));
-    let slot_for_view = Rc::clone(&browser_slot);
-    let slot_for_driver = Rc::clone(&browser_slot);
-    let synthetic_for_driver = Arc::clone(&synthetic_index);
-
+    #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+    enum Artwork {
+        #[default]
+        Empty,
+        Theme,
+        Fallback,
+    }
+    let paint = Rc::new(Cell::new(Artwork::Empty));
+    let capture = Rc::clone(&paint);
+    let observe = move |scene: &zgui::scene::Scene, atlas: &zgui::atlas::MemorySink| {
+        let themed = scene.primitives.color_sprites.iter().any(|sprite| {
+            let tile = sprite.tile;
+            let [x, y, w, h] = tile.bounds;
+            let texture = TextureId::new(TextureKind::Image, tile.texture & 0xffff);
+            tile.texture >> 16 == TextureKind::Image.index() as u32
+                && atlas.texel(texture, x + w / 2, y + h / 2) == Some(&[0, 255, 0, 255])
+        });
+        // This surface contains only the row artwork, so a monochrome icon belongs to that row.
+        let fallback =
+            !scene.primitives.mono_sprites.is_empty() || !scene.primitives.vectors.is_empty();
+        capture.set(if themed {
+            Artwork::Theme
+        } else if fallback {
+            Artwork::Fallback
+        } else {
+            Artwork::Empty
+        });
+    };
     let driver = move |handler: Box<dyn AppHandler>| -> Result<(), PlatformError> {
         let mut harness = Harness::new(handler);
-        harness.deliver_to_first(SurfaceEvent::Resized(Size::new(
-            DevicePx(1280.0),
-            DevicePx(800.0),
-        )));
-        harness.settle(16);
-        let browser = slot_for_driver
-            .borrow()
-            .as_ref()
-            .expect("browser mounted")
-            .clone();
-
-        // Wait for directory rows and background themed icon decodes to settle cleanly.
-        let deadline = Instant::now() + Duration::from_secs(4);
-        loop {
-            harness.advance(Duration::from_millis(25));
-            harness.pump();
-            zgui::reactive::flush();
-            let loaded = browser.read_untracked(|state| state.tab().rows.len() >= 2);
-            if loaded {
-                break;
+        let mut await_paint = |expected| {
+            let deadline = Instant::now() + Duration::from_secs(4);
+            while paint.get() != expected {
+                assert!(
+                    Instant::now() < deadline,
+                    "expected {expected:?} row artwork, got {:?}",
+                    paint.get()
+                );
+                harness.advance(Duration::from_millis(16));
+                harness.pump();
             }
-            assert!(
-                Instant::now() < deadline,
-                "timed out waiting for workspace rows under synthetic icon theme"
-            );
-            std::thread::sleep(Duration::from_millis(10));
-        }
-        for _ in 0..8 {
-            harness.advance(Duration::from_millis(20));
-            harness.pump();
-            zgui::reactive::flush();
-        }
-        harness.settle(6);
-
-        // Toggle between built-in GDS Lucide theme and external icon theme cleanly.
+        };
+        await_paint(Artwork::Theme);
         Gds::current()
             .ui()
             .icon_theme()
-            .apply_source(gds::appearance::icon_theme::Source::Lucide);
-        zgui::reactive::flush();
-        harness.settle(4);
-        assert_eq!(
-            Gds::current().ui().icon_theme().source(),
-            gds::appearance::icon_theme::Source::Lucide
-        );
-        Gds::current().ui().icon_theme().set_enabled(false);
-        zgui::reactive::flush();
-        harness.settle(4);
-        Gds::current().ui().icon_theme().set_enabled(true);
-        Gds::current()
-            .ui()
-            .icon_theme()
-            .install_index(Arc::clone(&synthetic_for_driver));
-        zgui::reactive::flush();
-        harness.settle(4);
-        assert_eq!(
-            Gds::current().ui().icon_theme().source(),
-            gds::appearance::icon_theme::Source::System
-        );
-
+            .install_index(Arc::clone(&missing));
+        await_paint(Artwork::Fallback);
         harness.shut_down();
         Ok(())
     };
 
+    let supervisor = Supervisor::new(false).expect("icon decoding runtime");
+    let scope = supervisor.scope();
+    let start = temp.path().to_owned();
     zgui::app()
         .with_fonts(Fonts::shipped_only())
-        .with_renderer(Box::new(noop_renderer))
-        .with_size(1280.0, 800.0)
+        .with_size(80.0, 80.0)
+        .with_renderer(Box::new(move |_, target| {
+            let mut renderer = super::NoopRenderer {
+                observe: Some(Box::new(observe.clone())),
+                ..Default::default()
+            };
+            renderer.configure(target);
+            Ok(Box::new(renderer))
+        }))
         .run_on(driver, move || {
-            let scope: Scope = bg_scope.clone();
-            let app = Gds::install(scope.clone());
-            app.appearance().motion().set_enabled(false);
-            let _ = app.appearance().install_window_sheet();
+            let app = crate::app::with_test_mime(Gds::install(scope.clone()));
+            app.appearance().install_window_sheet();
             app.i18n()
                 .install_catalog(files_i18n::prepare(Language::English).expect("English catalog"));
-            app.ui().icon_theme().install_index(synthetic_index.clone());
             let _prefs = preferences::Service::install(preferences::Preferences::default(), &scope)
-                .expect("preferences service");
+                .expect("preferences");
             let browser = Browser::new(
+                Default::default(),
                 LaunchOptions {
                     places: Ok(Places::default()),
                     start: start.clone(),
                     home: start.clone(),
                     picker: None,
                 },
-                volumes::Service::with_snapshot(scope, volumes::Snapshot::default()),
+                volumes::Service::with_snapshot(scope.clone(), volumes::Snapshot::default()),
                 Rc::new(|_| {}),
             );
-            *slot_for_view.borrow_mut() = Some(browser.clone());
-            browser.view()
+            app.ui().icon_theme().install_index(Arc::clone(&available));
+            let row = Row::File(Entry::new(
+                start.join("Projects"),
+                "Projects".into(),
+                EntryKind::Directory,
+                None,
+                None,
+                EntryDetails::default(),
+            ));
+            Inspection(&browser).row_artwork_with_selection(&row, 24.0, Signal::stored_local(0.0))
         })
-        .expect("system icon theme live GUI test harness");
+        .expect("headless file-row artwork");
 }
 
 #[test]
@@ -1456,7 +1441,7 @@ fn queued_confirm_survives_exiting_name_prompt_retained_render() {
         .with_size(1280.0, 800.0)
         .run_on(driver, move || {
             let scope: Scope = bg_scope.clone();
-            let app = Gds::install(scope.clone());
+            let app = crate::app::with_test_mime(Gds::install(scope.clone()));
             // Keep motion enabled so the outgoing `Name` modal stays mounted during its exit
             // animation while the queued `Confirm` dialog mounts and increments `prompt_generation`.
             app.appearance().motion().set_enabled(true);
@@ -1466,6 +1451,7 @@ fn queued_confirm_survives_exiting_name_prompt_retained_render() {
             let _prefs = preferences::Service::install(preferences::Preferences::default(), &scope)
                 .expect("preferences service");
             let browser = Browser::new(
+                Default::default(),
                 LaunchOptions {
                     places: Ok(Places::default()),
                     start: start.clone(),

@@ -65,7 +65,7 @@ Fontconfig discovery on Linux and FreeBSD (watching `/usr/local/etc/fonts` and
 sans-serif and `FC_SPACING`-verified monospace families (such as
 `DejaVu Sans Mono`) so the embedded terminal cell grid never falls back to a
 proportional face. [Typography resolution](../../../src/appearance/typography.rs#L188-L225) ·
-[Fontconfig cache](../../../src/appearance/typography/fontconfig.rs#L278-L296)
+[Fontconfig cache](../../../src/service/fonts/fontconfig.rs)
 
 **Volumes, capacity & network mount discovery.** `volumes` shares the
 `org.freedesktop.UDisks2` D-Bus client (`udisks.rs`) across Linux (`udisksd`)

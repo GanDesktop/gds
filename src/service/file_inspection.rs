@@ -17,9 +17,9 @@ pub use metadata::{
     PixelSize, SymlinkFacts, TextEncoding, TextFacts, VideoFacts, VideoKind,
 };
 pub use thumbnail::{
-    DEFAULT_MAX_THUMBNAIL_INVALIDATION_PATHS, EDGE, ExternalProbeReport, ExternalThumbnailers,
-    SandboxError, SandboxMode, Thumbnail, ThumbnailInvalidation, ThumbnailerInfo,
-    invalidate_thumbnail_cache,
+    DEFAULT_MAX_THUMBNAIL_INVALIDATION_PATHS, EDGE, ExternalProbeReport, ExternalSemaphore,
+    ExternalThumbnailers, SandboxError, SandboxMode, Thumbnail, ThumbnailInvalidation,
+    ThumbnailerInfo, invalidate_thumbnail_cache,
 };
 
 pub const DEFAULT_MAX_THUMBNAIL_SOURCE_MIB: u64 = 32;

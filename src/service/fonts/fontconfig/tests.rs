@@ -1,6 +1,6 @@
 use std::{cell::Cell, fs, os::unix::fs::symlink, sync::Mutex};
 
-use super::{QueriedInstalled, cached_installed_families_with, installed_families};
+use super::{Catalog, QueriedInstalled, cached_installed_families_with};
 
 fn sample_env(fc_path: &str) -> Vec<(String, Option<String>)> {
     vec![("FONTCONFIG_PATH".to_owned(), Some(fc_path.to_owned()))]
@@ -123,11 +123,34 @@ fn installed_families_memory_cache_hits_and_invalidates_on_stamp_or_env_change()
 
 #[test]
 fn live_installed_families_cache_returns_identical_sorted_families() {
-    let first = installed_families();
-    let second = installed_families();
+    let catalog = Catalog::default();
+    let first = catalog.installed_families();
+    let second = catalog.installed_families();
     assert_eq!(first, second);
     let mut sorted = first.clone();
     sorted.sort();
     sorted.dedup();
     assert_eq!(first, sorted);
+}
+
+#[test]
+fn default_family_memory_cache_rechecks_configuration_and_environment_without_a_disk_cache() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("fonts.conf");
+    let queried = |family: &str| super::QueriedFamilies {
+        sans_serif: family.to_owned(),
+        monospace: "Mono".to_owned(),
+        watched: vec![path.clone()],
+    };
+    let mut slot = None;
+    fs::write(&path, "original").unwrap();
+    let initial = super::load_defaults(&mut slot, None, sample_env("a"), || queried("First"));
+    let reused = super::load_defaults(&mut slot, None, sample_env("a"), || panic!("cache hit"));
+    assert_eq!(reused.sans_serif, initial.sans_serif);
+    fs::write(&path, "modified configuration").unwrap();
+    let updated = super::load_defaults(&mut slot, None, sample_env("a"), || queried("Updated"));
+    assert_eq!(updated.sans_serif, "Updated");
+    let env_changed =
+        super::load_defaults(&mut slot, None, sample_env("b"), || queried("Override"));
+    assert_eq!(env_changed.sans_serif, "Override");
 }

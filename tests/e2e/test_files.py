@@ -118,9 +118,9 @@ def test_F08_conflict_cancel_protects_existing_data(case):
     case.navigate('destination')
     case.expect('destination', 'button')
     case.key('ctrl+v')
-    case.expect('Abort', 'button')
+    case.expect(role='dialog')
     case.key('escape')
-    case.expect('Abort', 'button', present=False)
+    case.expect(role='dialog', present=False)
     case.expect_file('source/report.txt', 'new data')
     case.expect_file('destination/report.txt', 'existing data')
 

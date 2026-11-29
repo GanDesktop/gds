@@ -127,8 +127,11 @@ fn assert_directory_header_and_row_cell_parity(browser: &Browser, row_indices: &
     }
 }
 
+type ObserveScene = Box<dyn Fn(&Scene, &MemorySink)>;
+
 #[derive(Default)]
 struct NoopRenderer {
+    observe: Option<ObserveScene>,
     atlas: MemorySink,
     target: Option<RenderTarget>,
 }
@@ -157,6 +160,9 @@ impl Renderer for NoopRenderer {
     }
 
     fn draw(&mut self, scene: &Scene, _: &DamageSet) -> FrameOutcome {
+        if let Some(observe) = &self.observe {
+            observe(scene, &self.atlas);
+        }
         if !scene.primitives.color_sprites.is_empty() {
             LAST_COLOR_SPRITES.with(|slot| {
                 let mut out = slot.borrow_mut();

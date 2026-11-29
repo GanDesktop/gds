@@ -1,8 +1,7 @@
 //! Native desktop document and terminal operations.
 
 use super::entry::{self, AuthorizedDesktopEntry, EntryKind};
-#[cfg(unix)]
-use super::executable;
+use super::mime::MimeDatabase;
 #[cfg(any(target_os = "linux", target_os = "freebsd"))]
 use super::portal;
 use super::{Error, OpenContext, OpenMode, OpenOutcome};
@@ -14,6 +13,7 @@ use std::{
     fs,
     path::{Path, PathBuf},
     process::{ExitStatus, Stdio},
+    sync::Arc,
     time::Duration,
 };
 use tokio::{
@@ -29,8 +29,9 @@ const PIPE_CHUNK_BYTES: usize = 2048;
 #[derive(Clone)]
 pub struct Desktop {
     scope: Scope,
+    mime: Option<Arc<MimeDatabase>>,
     #[cfg(any(target_os = "linux", target_os = "freebsd"))]
-    portal: std::sync::Arc<tokio::sync::OnceCell<portal::Portal>>,
+    portal: Arc<tokio::sync::OnceCell<portal::Portal>>,
 }
 
 struct OpenedDocument {
@@ -46,9 +47,18 @@ impl Desktop {
     pub fn new(scope: Scope) -> Self {
         Self {
             scope,
+            mime: None,
             #[cfg(any(target_os = "linux", target_os = "freebsd"))]
-            portal: std::sync::Arc::new(tokio::sync::OnceCell::new()),
+            portal: Arc::new(tokio::sync::OnceCell::new()),
         }
+    }
+
+    /// Classify files using the same installed MIME rules as the initiating browser.
+    /// Standalone clients load the current rules on the blocking document-open worker.
+    #[must_use]
+    pub fn with_mime_database(mut self, mime: Arc<MimeDatabase>) -> Self {
+        self.mime = Some(mime);
+        self
     }
 
     /// Open a regular document, optionally asking the desktop to choose an application.
@@ -83,12 +93,13 @@ impl Desktop {
             return Ok(OpenOutcome::Cancelled);
         }
         let path_owned = path.to_owned();
+        let desktop = self.clone();
         #[cfg(any(target_os = "linux", target_os = "freebsd"))]
         {
             let opened = match self
                 .scope
                 .spawn_blocking_named("Open desktop document", move || {
-                    Self::open_document(&path_owned, mode)
+                    desktop.open_document(&path_owned, mode)
                 })
                 .await
             {
@@ -126,7 +137,7 @@ impl Desktop {
                     if cancel.is_cancelled() {
                         return Ok(OpenOutcome::Cancelled);
                     }
-                    let opened = Self::open_document(&path_owned, mode)?;
+                    let opened = desktop.open_document(&path_owned, mode)?;
                     drop(opened.file);
                     if mode == OpenMode::ChooseApplication {
                         return Err(Error::UnsupportedChooser);
@@ -310,12 +321,14 @@ impl Desktop {
 
     #[cfg(test)]
     fn document_path(path: &Path, mode: OpenMode) -> Result<PathBuf, Error> {
-        Self::open_document(path, mode).map(|opened| opened.path)
+        Self::new(Scope::default())
+            .open_document(path, mode)
+            .map(|opened| opened.path)
     }
 
     /// # Errors
     /// Reports unavailable files and targets that require an explicit application.
-    fn open_document(path: &Path, mode: OpenMode) -> Result<OpenedDocument, Error> {
+    fn open_document(&self, path: &Path, mode: OpenMode) -> Result<OpenedDocument, Error> {
         let resolved = Self::resolve(path)?;
         #[cfg_attr(not(unix), allow(unused_mut))]
         let (mut file, opened_rw) =
@@ -362,7 +375,11 @@ impl Desktop {
             use std::os::unix::fs::PermissionsExt;
             if metadata.permissions().mode() & 0o111 != 0 {
                 let header = Self::read_header_and_rewind(&mut file, &resolved)?;
-                if executable::requires_application_for_executable(path, &resolved, &header) {
+                let database = self
+                    .mime
+                    .clone()
+                    .unwrap_or_else(|| Arc::new(MimeDatabase::from_xdg()));
+                if database.requires_application(path, &resolved, &header) {
                     return Err(Error::RequiresApplication(path.to_owned()));
                 }
             }

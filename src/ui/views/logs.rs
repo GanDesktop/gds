@@ -13,7 +13,7 @@ use zgui::reactive::{
 use zgui::view::install_stylesheet;
 use zgui::view::time::{TimeoutHandle, set_timeout};
 use zgui::view::{ScrollBehavior, ScrollTarget};
-use zgui::vocab::{Key, Modifiers, NamedKey};
+use zgui::vocab::{Key, Modifiers, NamedKey, SharedString};
 use zgui::{component, view};
 use zgui_ui::prelude::*;
 
@@ -42,6 +42,13 @@ const UPDATE_INTERVAL: Duration = Duration::from_millis(50);
 const SHEET: &str = "gds-logs";
 
 const LOGS_CSS: &str = "
+.gds-frame.gds-debug-frame {
+    background-color: var(--gds-content-bg, var(--gds-content));
+}
+.gds-debug-frame .gds-titlebar,
+.gds-debug-frame .gds-logs-root {
+    background-color: transparent;
+}
 .gds-logs-root {
     display: flex;
     flex-direction: column;
@@ -70,38 +77,7 @@ const LOGS_CSS: &str = "
     flex-direction: row;
     align-items: center;
     flex-shrink: 0;
-    padding: 0 12px;
-    border-bottom: 1px solid var(--gds-border);
-    background: transparent;
-}
-.gds-logs-tabs-list.zui-tabs__list {
-    height: 36px;
-    padding: 0;
-    gap: 16px;
-    border: none;
-    border-radius: 0;
-    background: transparent;
-}
-.gds-logs-tabs-trigger.zui-tabs__trigger {
-    height: 36px;
-    padding: 0 4px;
-    border: none;
-    border-bottom: 2px solid transparent;
-    border-radius: 0;
-    background: transparent;
-    box-shadow: none;
-    color: var(--gds-muted-foreground);
-    font-size: var(--gds-text-sm, 14px);
-    cursor: pointer;
-}
-.gds-logs-tabs-trigger.zui-tabs__trigger:hover {
-    color: var(--gds-foreground);
-}
-.gds-logs-tabs-trigger.zui-tabs__trigger[data-state=\"active\"] {
-    background: transparent;
-    box-shadow: none;
-    color: var(--gds-foreground);
-    border-bottom-color: var(--gds-primary);
+    padding: 4px 12px;
 }
 .gds-logs-panel {
     display: flex;
@@ -163,7 +139,8 @@ const LOGS_CSS: &str = "
     min-height: 0;
     overflow-x: hidden;
 }
-.gds-logs-row {
+.gds-list-row.gds-logs-row {
+    min-height: 0;
     display: flex;
     flex-direction: row;
     align-items: center;
@@ -178,22 +155,14 @@ const LOGS_CSS: &str = "
     white-space: nowrap;
     overflow: hidden;
 }
-.gds-logs-row:hover {
-    background-color: var(--gds-hover);
-}
-.gds-logs-row--selected,
-.gds-logs-row--selected:hover {
-    background-color: var(--gds-selection);
-    color: var(--gds-selection-foreground);
-}
 .gds-logs-time {
     width: 100px;
     flex-shrink: 0;
     color: var(--gds-muted-foreground);
     white-space: nowrap;
 }
-.gds-logs-row--selected .gds-logs-time,
-.gds-logs-row--selected .gds-logs-target {
+.gds-logs-row[data-selected=\"true\"] .gds-logs-time,
+.gds-logs-row[data-selected=\"true\"] .gds-logs-target {
     color: inherit;
 }
 .gds-logs-level {
@@ -204,7 +173,7 @@ const LOGS_CSS: &str = "
 .gds-logs-level--default {
     color: var(--gds-foreground);
 }
-.gds-logs-row--selected .gds-logs-level--default {
+.gds-logs-row[data-selected=\"true\"] .gds-logs-level--default {
     color: inherit;
 }
 .gds-logs-level--warn {
@@ -305,6 +274,7 @@ fn active_store() -> Option<Store> {
 #[component]
 pub fn LogViewer() -> impl IntoView {
     crate::ui::styles::install_ui_stylesheets();
+    crate::ui::list::install_list_stylesheets();
     install_stylesheet(SHEET, LOGS_CSS);
 
     let store_opt = active_store();
@@ -723,12 +693,8 @@ pub fn LogViewer() -> impl IntoView {
                                 let r_ref = root_ref;
                                 Some(view! {
                                     box(
-                                        class = "gds-logs-row",
-                                        class = if is_selected {
-                                            "gds-logs-row--selected"
-                                        } else {
-                                            ""
-                                        },
+                                        class = "gds-list-row gds-logs-row",
+                                        attr:data-selected = is_selected.then(|| "true".to_owned()),
                                         attr:data-log-entry = {id.to_string()},
                                         on:click = move |_| {
                                             r_ref.focus();
@@ -768,14 +734,16 @@ pub fn LogViewer() -> impl IntoView {
     let content = if has_inspector {
         let panel_holder = StoredValue::new_local(Some(AnyView::new(build_logs_panel())));
         AnyView::new(view! {
-            Tabs(value = active_tab, class = "gds-logs-tabs") {
+            Tabs(value = active_tab, activation = TabsActivation::Manual, class = "gds-logs-tabs") {
                 box(class = "gds-logs-tabs-header") {
-                    TabsList(class = "gds-logs-tabs-list") {
-                        TabsTrigger(value = "logs", class = "gds-logs-tabs-trigger") {
-                            {move || i18n::text("logs-tab-logs")}
+                    TabsList(variant = TabsListVariant::Line, class = "gds-tab-bar") {
+                        TabsTrigger(value = "logs", a11y:label = move || SharedString::from(i18n::text("logs-tab-logs"))) {
+                            Icon(name = IconName::FileText, size = 14.0, a11y:hidden = true)
+                            text {{move || i18n::text("logs-tab-logs")}}
                         }
-                        TabsTrigger(value = "tasks", class = "gds-logs-tabs-trigger") {
-                            {move || i18n::text("logs-tab-tasks")}
+                        TabsTrigger(value = "tasks", a11y:label = move || SharedString::from(i18n::text("logs-tab-tasks"))) {
+                            Icon(name = IconName::ListTodo, size = 14.0, a11y:hidden = true)
+                            text {{move || i18n::text("logs-tab-tasks")}}
                         }
                     }
                 }

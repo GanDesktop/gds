@@ -13,25 +13,24 @@ pub(crate) mod descriptions;
 mod disambiguation;
 mod formats;
 mod linguist;
-mod mime_db;
+mod service;
+pub(crate) use service::{MimeCatalog, MimeGeneration};
 
 use std::{
     borrow::Cow,
-    collections::HashMap,
     ffi::OsStr,
     path::Path,
-    sync::{Arc, LazyLock, RwLock},
+    sync::{Arc, LazyLock},
 };
 
 use super::details::{ContentCategory, ContentType, DetectionSource};
 use disambiguation::{ConflictKind, Outcome};
+use gds::service::desktop::mime::MimeDatabase;
 use linguist::LinguistFallback;
-use mime_db::MimeDatabase;
 
 /// Header bytes read for detection. Bounded so browsing never reads whole files.
 const HEADER_LEN: u64 = 8 * 1024;
 
-static MIME_DB: LazyLock<MimeDatabase> = LazyLock::new(MimeDatabase::from_xdg);
 static TEXT_PLAIN_MIME: LazyLock<Arc<str>> = LazyLock::new(|| Arc::from("text/plain"));
 static OCTET_STREAM_MIME: LazyLock<Arc<str>> =
     LazyLock::new(|| Arc::from("application/octet-stream"));
@@ -65,104 +64,121 @@ impl FilenameClassification {
     }
 }
 
-/// Full content detection for a single regular file (used by `Entry::inspect`
-/// and Properties). Preloads the localized XML description off the UI thread.
-pub(super) fn detect(name: &OsStr, path: &Path) -> Option<ContentType> {
-    let detected = detect_with_database(&MIME_DB, name, path);
-    if let Some(mime) = detected.as_ref().and_then(|c| c.mime.as_deref()) {
-        descriptions::preload_mime(mime);
-    }
-    detected
-}
-
-/// Zero-I/O filename classification distinguishing resolved, ambiguous, and unmatched entries.
-#[cfg(test)]
-pub(super) fn classify_filename(name: &OsStr) -> FilenameClassification {
-    classify_filename_with_database(&MIME_DB, name)
-}
-
-/// Base classification for a local regular file: checks an explicit `user.mime_type`
-/// extended attribute before falling back to zero-I/O filename matching.
-///
-/// Sets `*xattr_supported = false` if the underlying filesystem reports that extended
-/// attributes are unsupported so subsequent entries in the same directory skip the syscall.
-pub(super) fn classify_file_base(
-    name: &OsStr,
-    path: &Path,
-    xattr_supported: &mut bool,
-) -> FilenameClassification {
-    if *xattr_supported {
-        match gds::service::file_tags::lookup_mime_type(path) {
-            gds::service::file_tags::XattrLookup::Present(xattr_mime) => {
-                let canonical = MIME_DB.unalias(&xattr_mime);
-                return FilenameClassification::Resolved(build_from_mime(
-                    &MIME_DB,
-                    &canonical,
-                    Some(name),
-                    DetectionSource::Xattr,
-                ));
-            }
-            gds::service::file_tags::XattrLookup::Unsupported => {
-                *xattr_supported = false;
-            }
-            gds::service::file_tags::XattrLookup::Absent => {}
-        }
-    }
-    classify_filename_with_database(&MIME_DB, name)
-}
-
-/// Zero-I/O content classification for callers that never perform content probing
-/// (e.g. remote directories or trash listings).
-pub(crate) fn detect_from_name(name: &OsStr) -> Option<ContentType> {
-    classify_filename_with_database(&MIME_DB, name).into_content()
-}
-
 /// Maximum cached MIME-to-ancestor mappings retained in memory (well above `shared-mime-info` size).
 const MAX_CACHED_MIME_ANCESTORS: usize = 2048;
 
-static MIME_ANCESTORS_CACHE: LazyLock<RwLock<HashMap<Box<str>, Vec<Arc<str>>>>> =
-    LazyLock::new(|| RwLock::new(HashMap::new()));
-
-/// Breadth-first MIME superclasses from `shared-mime-info` for external thumbnailer matching.
-pub(super) fn mime_ancestors(mime: &str) -> Vec<Arc<str>> {
-    if let Some(cached) = MIME_ANCESTORS_CACHE
-        .read()
-        .unwrap_or_else(std::sync::PoisonError::into_inner)
-        .get(mime)
-    {
-        return cached.clone();
+impl MimeGeneration {
+    /// Full content detection for a single regular file (used by `Entry::inspect`
+    /// and Properties). Preloads the localized XML description off the UI thread.
+    pub(super) fn detect(&self, name: &OsStr, path: &Path) -> Option<ContentType> {
+        let detected = detect_with_database(self.database(), name, path);
+        if let Some(mime) = detected.as_ref().and_then(|c| c.mime.as_deref()) {
+            self.descriptions().preload_one(mime);
+        }
+        detected
     }
-    let mut visited = std::collections::HashSet::new();
-    let mut queue = std::collections::VecDeque::new();
-    let mut ancestors = Vec::new();
-    let canonical = MIME_DB.unalias(mime).into_owned();
-    visited.insert(canonical.clone());
-    queue.push_back(canonical);
-    'bfs: while let Some(current) = queue.pop_front() {
-        for parent in MIME_DB.direct_parents(&current) {
-            if visited.insert(parent.clone()) {
-                ancestors.push(Arc::from(parent.as_str()));
-                if ancestors.len() >= 8 {
-                    break 'bfs;
+
+    /// Base classification for a local regular file: checks an explicit `user.mime_type`
+    /// extended attribute before falling back to zero-I/O filename matching.
+    ///
+    /// Sets `*xattr_supported = false` if the underlying filesystem reports that extended
+    /// attributes are unsupported so subsequent entries in the same directory skip the syscall.
+    pub(super) fn classify_file_base(
+        &self,
+        name: &OsStr,
+        path: &Path,
+        xattr_supported: &mut bool,
+    ) -> FilenameClassification {
+        if *xattr_supported {
+            match gds::service::file_tags::lookup_mime_type(path) {
+                gds::service::file_tags::XattrLookup::Present(xattr_mime) => {
+                    let canonical = self.database().unalias(&xattr_mime);
+                    return FilenameClassification::Resolved(build_from_mime(
+                        self.database(),
+                        &canonical,
+                        Some(name),
+                        DetectionSource::Xattr,
+                    ));
                 }
-                queue.push_back(parent);
+                gds::service::file_tags::XattrLookup::Unsupported => {
+                    *xattr_supported = false;
+                }
+                gds::service::file_tags::XattrLookup::Absent => {}
             }
         }
+        classify_filename_with_database(self.database(), name)
     }
-    let mut cache = MIME_ANCESTORS_CACHE
-        .write()
-        .unwrap_or_else(std::sync::PoisonError::into_inner);
-    if cache.len() >= MAX_CACHED_MIME_ANCESTORS {
-        cache.clear();
-    }
-    cache.insert(Box::from(mime), ancestors.clone());
-    ancestors
-}
 
-/// Ordered FreeDesktop Icon Naming Spec candidate names for `mime`, following
-/// Shared MIME-Info (`icons`, `type-subtype`, `subclasses`, `generic-icons`, `type-x-generic`).
-pub(crate) fn mime_icon_candidates(mime: &str) -> Vec<String> {
-    mime_icon_candidates_with_database(&MIME_DB, mime)
+    /// Zero-I/O content classification for callers that never perform content probing
+    /// (e.g. remote directories or trash listings).
+    pub(crate) fn detect_from_name(&self, name: &OsStr) -> Option<ContentType> {
+        classify_filename_with_database(self.database(), name).into_content()
+    }
+
+    /// Breadth-first MIME superclasses from `shared-mime-info` for external thumbnailer matching.
+    pub(super) fn mime_ancestors(&self, mime: &str) -> Vec<Arc<str>> {
+        if let Some(cached) = self
+            .ancestors()
+            .read()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .get(mime)
+        {
+            return cached.clone();
+        }
+        let mut visited = std::collections::HashSet::new();
+        let mut queue = std::collections::VecDeque::new();
+        let mut ancestors = Vec::new();
+        let canonical = self.database().unalias(mime).into_owned();
+        visited.insert(canonical.clone());
+        queue.push_back(canonical);
+        'bfs: while let Some(current) = queue.pop_front() {
+            for parent in self.database().direct_parents(&current) {
+                if visited.insert(parent.clone()) {
+                    ancestors.push(Arc::from(parent.as_str()));
+                    if ancestors.len() >= 8 {
+                        break 'bfs;
+                    }
+                    queue.push_back(parent);
+                }
+            }
+        }
+        let mut cache = self
+            .ancestors()
+            .write()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        if cache.len() >= MAX_CACHED_MIME_ANCESTORS {
+            cache.clear();
+        }
+        cache.insert(Box::from(mime), ancestors.clone());
+        ancestors
+    }
+
+    /// Ordered FreeDesktop Icon Naming Spec candidate names for `mime`, following
+    /// Shared MIME-Info (`icons`, `type-subtype`, `subclasses`, `generic-icons`, `type-x-generic`).
+    pub(crate) fn mime_icon_candidates(&self, mime: &str) -> Vec<String> {
+        mime_icon_candidates_with_database(self.database(), mime)
+    }
+
+    /// Bounded 8 KiB content probe for ambiguous or unmatched regular files during
+    /// background enrichment. Also preloads the resolved MIME's XML description.
+    pub(super) fn probe_content(&self, name: &OsStr, path: &Path) -> Option<ContentType> {
+        let detected = probe_content_with_database(self.database(), name, path);
+        if let Some(mime) = detected.as_ref().and_then(|c| c.mime.as_deref()) {
+            self.descriptions().preload_one(mime);
+        }
+        detected
+    }
+
+    /// Match a file's basename (or already-detected MIME) against expected picker MIME patterns
+    /// using the process-wide shared MIME database.
+    pub(crate) fn matches_mime_filter<'a>(
+        &self,
+        name: &OsStr,
+        detected_mime: Option<&str>,
+        expected: impl IntoIterator<Item = &'a str>,
+    ) -> bool {
+        matches_mime_filter_with_database(self.database(), name, detected_mime, expected)
+    }
 }
 
 fn mime_icon_candidates_with_database(db: &MimeDatabase, mime: &str) -> Vec<String> {
@@ -224,16 +240,6 @@ fn mime_icon_candidates_with_database(db: &MimeDatabase, mime: &str) -> Vec<Stri
     }
 
     candidates
-}
-
-/// Bounded 8 KiB content probe for ambiguous or unmatched regular files during
-/// background enrichment. Also preloads the resolved MIME's XML description.
-pub(super) fn probe_content(name: &OsStr, path: &Path) -> Option<ContentType> {
-    let detected = probe_content_with_database(&MIME_DB, name, path);
-    if let Some(mime) = detected.as_ref().and_then(|c| c.mime.as_deref()) {
-        descriptions::preload_mime(mime);
-    }
-    detected
 }
 
 fn detect_with_database(db: &MimeDatabase, name: &OsStr, path: &Path) -> Option<ContentType> {
@@ -473,16 +479,6 @@ fn text_or_binary(header: &[u8]) -> ContentType {
             false,
         )
     }
-}
-
-/// Match a file's basename (or already-detected MIME) against expected picker MIME patterns
-/// using the process-wide shared MIME database.
-pub(crate) fn matches_mime_filter<'a>(
-    name: &OsStr,
-    detected_mime: Option<&str>,
-    expected: impl IntoIterator<Item = &'a str>,
-) -> bool {
-    matches_mime_filter_with_database(&MIME_DB, name, detected_mime, expected)
 }
 
 fn matches_mime_filter_with_database<'a>(

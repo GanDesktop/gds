@@ -469,6 +469,30 @@ fn non_utf8_unix_path_round_trips_through_file_uri() {
 }
 
 #[test]
+fn a_hostname_change_applies_to_the_next_bookmark_batch() {
+    let xml = r#"<xbel>
+        <bookmark href="file://old-machine/tmp/before"/>
+        <bookmark href="file://new-machine/tmp/after"/>
+        <bookmark href="file://localhost/tmp/shared"/>
+    </xbel>"#;
+    let paths = |hostname| {
+        parse_entries(xml, Some(hostname))
+            .unwrap()
+            .into_iter()
+            .map(|entry| entry.path)
+            .collect::<Vec<_>>()
+    };
+    assert_eq!(
+        paths("old-machine"),
+        [Path::new("/tmp/before"), Path::new("/tmp/shared")]
+    );
+    assert_eq!(
+        paths("new-machine"),
+        [Path::new("/tmp/after"), Path::new("/tmp/shared")]
+    );
+}
+
+#[test]
 fn parse_local_file_uri_matches_rfc8089_local_hosts_only() {
     assert_eq!(
         parse_local_file_uri_with_host("file:///tmp/doc.txt", Some("workstation")),

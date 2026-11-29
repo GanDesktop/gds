@@ -266,8 +266,7 @@ fn timestamp_format_presentation_localizes_every_variant_and_cleans_up_on_unmoun
     });
     scope1.unmount();
 
-    // After unmounting the first scope, thread-local clock state resets cleanly
-    // rather than holding disposed signals.
+    // A new application starts with its own timestamp format.
     let scope2 = Mounted::new();
     scope2.with(|| {
         let _gds = Gds::install(Scope::default());
@@ -493,6 +492,44 @@ fn headless_timestamp_view_reacts_to_none_some_transitions_and_tooltip() {
         .expect("headless timestamp transition test ran");
 }
 
+#[derive(Debug, Default)]
+struct HeadlessSink {
+    atlas: zgui::atlas::MemorySink,
+    target: Option<zgui::render::RenderTarget>,
+}
+
+impl zgui::render::Renderer for HeadlessSink {
+    fn capabilities(&self) -> zgui::render::RenderCapabilities {
+        zgui::render::RenderCapabilities::MINIMAL
+    }
+    fn configure(&mut self, target: zgui::render::RenderTarget) {
+        self.target = Some(target);
+    }
+    fn target(&self) -> Option<zgui::render::RenderTarget> {
+        self.target
+    }
+    fn register_external(
+        &mut self,
+        _texture: zgui::render::ExternalTexture,
+    ) -> zgui::render::TextureHandle {
+        zgui::render::TextureHandle(0)
+    }
+    fn release_external(&mut self, _handle: zgui::render::TextureHandle) {}
+    fn memory(&self) -> zgui::render::MemoryReport {
+        zgui::render::MemoryReport::default()
+    }
+    fn draw(
+        &mut self,
+        _scene: &zgui::scene::Scene,
+        _damage: &zgui::bits::DamageSet,
+    ) -> zgui::render::FrameOutcome {
+        zgui::render::FrameOutcome::Presented(zgui::render::FrameStats::default())
+    }
+    fn texture_sink(&mut self) -> &mut dyn zgui::atlas::TextureSink {
+        &mut self.atlas
+    }
+}
+
 #[test]
 fn multi_window_relative_clock_keeps_ticking_after_first_window_closes() {
     use std::cell::RefCell;
@@ -511,44 +548,6 @@ fn multi_window_relative_clock_keeps_ticking_after_first_window_closes() {
     use crate::app::Gds;
     use crate::i18n::Language;
     use crate::service::task_manager::Supervisor;
-
-    #[derive(Debug, Default)]
-    struct HeadlessSink {
-        atlas: zgui::atlas::MemorySink,
-        target: Option<zgui::render::RenderTarget>,
-    }
-
-    impl zgui::render::Renderer for HeadlessSink {
-        fn capabilities(&self) -> zgui::render::RenderCapabilities {
-            zgui::render::RenderCapabilities::MINIMAL
-        }
-        fn configure(&mut self, target: zgui::render::RenderTarget) {
-            self.target = Some(target);
-        }
-        fn target(&self) -> Option<zgui::render::RenderTarget> {
-            self.target
-        }
-        fn register_external(
-            &mut self,
-            _texture: zgui::render::ExternalTexture,
-        ) -> zgui::render::TextureHandle {
-            zgui::render::TextureHandle(0)
-        }
-        fn release_external(&mut self, _handle: zgui::render::TextureHandle) {}
-        fn memory(&self) -> zgui::render::MemoryReport {
-            zgui::render::MemoryReport::default()
-        }
-        fn draw(
-            &mut self,
-            _scene: &zgui::scene::Scene,
-            _damage: &zgui::bits::DamageSet,
-        ) -> zgui::render::FrameOutcome {
-            zgui::render::FrameOutcome::Presented(zgui::render::FrameStats::default())
-        }
-        fn texture_sink(&mut self) -> &mut dyn zgui::atlas::TextureSink {
-            &mut self.atlas
-        }
-    }
 
     let supervisor = Supervisor::new(false).expect("test Tokio supervisor");
     let scope = supervisor.scope();
@@ -639,4 +638,82 @@ fn multi_window_relative_clock_keeps_ticking_after_first_window_closes() {
         .expect("multi-window relative clock test ran");
 
     supervisor.shutdown();
+}
+
+#[test]
+fn standalone_clocks_share_one_timer_per_host_and_outlive_the_first_subscriber() {
+    use std::{cell::RefCell, rc::Rc};
+    use zgui::platform::PlatformError;
+    use zgui::reactive::{Mounted, prelude::*};
+    use zgui::runtime::{ExitPolicy, WindowOptions, try_use_windows};
+
+    let windows = Rc::new(RefCell::new(None));
+    let subscribers = Rc::new(RefCell::new(None));
+    let second_ticks = Rc::new(RefCell::new(None));
+    let setup_windows = windows.clone();
+    let setup_first = subscribers.clone();
+    let setup_second = second_ticks.clone();
+    zgui::app()
+        .without_primary_window()
+        .with_exit_policy(ExitPolicy::Explicit)
+        .with_renderer(Box::new(|_, target| {
+            let mut renderer = HeadlessSink::default();
+            zgui::render::Renderer::configure(&mut renderer, target);
+            Ok(Box::new(renderer))
+        }))
+        .with_context(move || {
+            super::apply(Format::Absolute);
+            let host = try_use_windows().unwrap();
+            let first_subscribers = setup_first.clone();
+            let a = host.open(WindowOptions::default(), move || {
+                let first = Mounted::new();
+                let ticks = first.with(super::tick_signal);
+                let sibling_owner = Mounted::new();
+                let sibling = sibling_owner.with(super::tick_signal);
+                *first_subscribers.borrow_mut() = Some((first, ticks, sibling_owner, sibling));
+            });
+            let second = setup_second.clone();
+            let b = host.open(WindowOptions::default(), move || {
+                assert_eq!(super::format(), Format::Absolute);
+                *second.borrow_mut() = Some(super::tick_signal());
+            });
+            *setup_windows.borrow_mut() = Some((a, b));
+        })
+        .run_on(
+            move |handler| -> Result<(), PlatformError> {
+                let mut harness = zgui_platform_headless::Harness::new(handler);
+                harness.settle(6);
+                let (a, b) = windows.borrow_mut().take().unwrap();
+                let (first, ticks, sibling_owner, sibling) =
+                    subscribers.borrow_mut().take().unwrap();
+                let other = second_ticks.borrow_mut().take().unwrap();
+                assert_eq!(ticks, sibling);
+                assert_ne!(ticks, other);
+                first.unmount();
+                harness.advance(Duration::from_secs(60));
+                harness.settle(4);
+                assert!(sibling.get_untracked() > 0);
+
+                sibling_owner.unmount();
+                let stopped = sibling.get_untracked();
+                harness.advance(Duration::from_secs(60));
+                harness.settle(4);
+                assert_eq!(sibling.get_untracked(), stopped);
+
+                a.close();
+                harness.settle(4);
+                assert!(sibling.try_get_untracked().is_none());
+                let before = other.get_untracked();
+                harness.advance(Duration::from_secs(60));
+                harness.settle(4);
+                assert!(other.get_untracked() > before);
+                b.close();
+                harness.settle(4);
+                assert!(other.try_get_untracked().is_none());
+                harness.shut_down();
+                Ok(())
+            },
+            || (),
+        )
+        .expect("standalone multi-window clock");
 }

@@ -26,10 +26,7 @@ use crate::{
         remote::{self as remote_transfer, Resource},
         transfer,
     },
-    shared::{
-        i18n,
-        lib::clipboard::{self, Clipboard},
-    },
+    shared::{i18n, lib::clipboard},
 };
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -506,7 +503,7 @@ impl PasteOps<'_> {
         finish: Option<Vec<String>>,
     ) {
         let cut_source = if cut && finish.is_some() {
-            match Clipboard::current().snapshot_untracked() {
+            match self.0.0.clipboard.snapshot_untracked() {
                 Some(snap) => ClipboardCutSource::Owned((*snap).clone()),
                 None => ClipboardCutSource::None,
             }
@@ -806,9 +803,10 @@ impl PasteOps<'_> {
         {
             let snap = snap.clone();
             let weak = self.0.downgrade();
+            let clipboard = self.0.0.clipboard.clone();
             self.0.0.owner.with(|| {
                 drop(spawn_local(async move {
-                    let clipboard_error = Clipboard::current()
+                    let clipboard_error = clipboard
                         .finish_cut(snap, moved)
                         .await
                         .err()

@@ -228,15 +228,13 @@ impl<T> Field<T> {
             })
     }
 
-    pub(super) fn choices(&self, model: &T) -> Vec<Choice> {
+    pub(super) fn choices(&self, model: &T, fonts: Option<&[String]>) -> Vec<Choice> {
         let gds = Gds::current();
         let mut choices = match self.kind {
-            Kind::Font => gds
-                .appearance()
-                .typography()
-                .installed_families()
-                .into_iter()
-                .map(|name| Choice::new(Value::String(name.clone()), name))
+            Kind::Font => fonts
+                .unwrap_or_default()
+                .iter()
+                .map(|name| Choice::new(Value::String(name.clone()), name.clone()))
                 .collect(),
             Kind::Language => vec![
                 Choice::new(encode(&i18n::Language::Chinese), "简体中文")
@@ -259,7 +257,7 @@ impl<T> Field<T> {
             let mut title = current
                 .as_str()
                 .map_or_else(|| current.to_string(), str::to_owned);
-            if matches!(self.kind, Kind::Font) {
+            if matches!(self.kind, Kind::Font) && fonts.is_some() {
                 let mut arguments = fluent_bundle::FluentArgs::new();
                 arguments.set("family", title);
                 title = gds.i18n().format("form-font-missing", Some(&arguments));

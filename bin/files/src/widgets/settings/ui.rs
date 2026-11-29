@@ -394,11 +394,6 @@ fn SettingsSidebar(view: View, presentation: SidebarPresentation) -> impl IntoVi
     }
 }
 
-#[cfg(test)]
-fn opacity_matches_default(current: f32, default: f32) -> bool {
-    gds::ui::settings::PERCENTAGE_RANGE.equivalent(current * 100.0, default * 100.0)
-}
-
 impl IntoView for View {
     type Output = AnyView;
 

@@ -1,7 +1,6 @@
 use std::{
     io::{self, Cursor},
     path::Path,
-    sync::{Arc, OnceLock},
 };
 
 use crate::persistence::regular_file::{self, SymlinkPolicy};
@@ -122,14 +121,8 @@ pub(super) fn load_png_bounded(bytes: &[u8]) -> Result<RgbaImage, Error> {
 /// Reports malformed SVGs or an unavailable raster allocation.
 fn render_svg(bytes: &[u8]) -> Result<Generated, Error> {
     use resvg::{tiny_skia, usvg};
-    static FONTS: OnceLock<Arc<usvg::fontdb::Database>> = OnceLock::new();
-    let fonts = FONTS.get_or_init(|| {
-        let mut fonts = usvg::fontdb::Database::new();
-        fonts.load_system_fonts();
-        Arc::new(fonts)
-    });
     let options = usvg::Options {
-        fontdb: fonts.clone(),
+        fontdb: crate::service::fonts::SystemFonts::with_current(|fonts| fonts.svg().db.clone()),
         ..Default::default()
     };
     let tree = usvg::Tree::from_data(bytes, &options)?;

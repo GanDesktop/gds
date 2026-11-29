@@ -1,4 +1,6 @@
 //! Runtime capabilities consumed by application code and UI adapters.
+#[cfg(feature = "system-fonts")]
+pub mod fonts;
 #[cfg(any(feature = "desktop", feature = "remote"))]
 mod window_id;
 #[cfg(any(feature = "desktop", feature = "remote"))]

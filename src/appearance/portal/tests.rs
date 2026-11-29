@@ -1,20 +1,14 @@
 use super::*;
+use crate::service::task_manager::{self, Scope};
 use std::{
     sync::{
-        Arc, Mutex, RwLock,
+        Arc, Mutex,
         atomic::{AtomicBool, AtomicU32, Ordering},
     },
     time::Duration,
 };
-use tokio::sync::Notify;
+use tokio::sync::{Notify, Semaphore, mpsc};
 use zbus::zvariant::Value;
-
-fn read_store(store: &RwLock<Snapshot>) -> Snapshot {
-    store
-        .read()
-        .unwrap_or_else(|poisoned| poisoned.into_inner())
-        .clone()
-}
 
 struct Portal {
     reduced_motion: Arc<AtomicU32>,
@@ -99,7 +93,12 @@ async fn portal_snapshot_and_live_changes_share_one_subscription() {
     // In-process D-Bus peers exercise the real protocol without a daemon or
     // fork inheriting unrelated file locks from concurrently running tests,
     // and use an isolated Snapshot store so parallel theme tests are never polluted.
-    let store = Arc::new(RwLock::new(Snapshot::default()));
+    zgui::reactive::install().expect("UI executor");
+    let root = zgui::reactive::Mounted::new();
+    let scope = Scope::with_handle(tokio::runtime::Handle::current(), false);
+    let gds = root.with(|| crate::app::Gds::install(scope.clone()));
+    let desktop = gds.appearance().desktop().clone();
+    let independent = DesktopAppearance::default();
     let (server_socket, client_socket) = tokio::net::UnixStream::pair().expect("portal sockets");
     let reduced = Arc::new(AtomicU32::new(1));
     let color_scheme = Arc::new(AtomicU32::new(1));
@@ -133,22 +132,46 @@ async fn portal_snapshot_and_live_changes_share_one_subscription() {
         .build();
     let (service, client) = tokio::try_join!(server, client).expect("private portal peers");
     let (sender, mut receiver) = watch::channel(None);
-    let store_task = Arc::clone(&store);
-    let task = tokio::spawn(async move {
-        let mut current = PortalState::default();
-        listen_on(client, &sender, &mut current, &store_task).await
+    prime(&desktop, std::future::ready(Ok(client.clone()))).await;
+    assert!(desktop.snapshot().primed);
+    assert!(desktop.snapshot().reduced_motion);
+    assert_eq!(desktop.snapshot().icon_theme(), Some("Papirus"));
+    let store_task = desktop.clone();
+    // Bring the portal online after seven interrupted connections, advancing each retry
+    // explicitly. The gate remains closed on the next disconnect.
+    let (retry_tx, mut retries) = mpsc::unbounded_channel();
+    let task = scope.spawn_cancellable_named("Test portal listener", async move {
+        let interrupted = || Err(zbus::Error::Failure("portal offline".into()));
+        let mut connections = std::iter::repeat_with(interrupted)
+            .take(7)
+            .chain([Ok(client)]);
+        let gate = Semaphore::new(7);
+        watch_session(
+            &sender,
+            &store_task,
+            || std::future::ready(connections.next().expect("a connection was scheduled")),
+            |delay| {
+                retry_tx.send(delay).expect("test retry receiver");
+                async { gate.acquire().await.expect("test retry permit").forget() }
+            },
+        )
+        .await;
     });
 
     tokio::time::timeout(Duration::from_secs(5), receiver.changed())
         .await
         .expect("initial portal response deadline")
         .expect("reader alive");
+    let delays: Vec<_> = std::iter::from_fn(|| retries.try_recv().ok())
+        .map(|delay| delay.as_secs())
+        .collect();
+    assert_eq!(delays, [1, 2, 4, 8, 16, 30, 30]);
     let mut last_seen = receiver
         .borrow_and_update()
         .clone()
         .expect("initial portal state");
-    assert!(last_seen.reduced_motion);
-    let initial = read_store(&store);
+    assert!(last_seen.snapshot.reduced_motion);
+    let initial = desktop.snapshot();
     assert!(initial.primed);
     assert_eq!(initial.color_scheme, Some(Mode::Dark));
     assert_eq!(initial.accent_color, Some(Color::srgb(0.2, 0.5, 0.9, 1.0)));
@@ -220,14 +243,14 @@ async fn portal_snapshot_and_live_changes_share_one_subscription() {
             .expect("portal update deadline")
             .expect("reader alive");
         let state = receiver.borrow_and_update().clone().expect("portal update");
-        assert_eq!(state.reduced_motion, expected_reduced);
+        assert_eq!(state.snapshot.reduced_motion, expected_reduced);
         assert_ne!(state.appearance_rev, last_seen.appearance_rev);
         assert_eq!(
             state.contrast_rev != last_seen.contrast_rev,
             expected_contrast_changed
         );
         last_seen = state;
-        let current = read_store(&store);
+        let current = desktop.snapshot();
         assert_eq!(current.color_scheme, expected_scheme);
         assert_eq!(current.accent_color, expected_accent);
         assert_eq!(current.contrast, expected_contrast);
@@ -295,7 +318,7 @@ async fn portal_snapshot_and_live_changes_share_one_subscription() {
     tokio::time::timeout(Duration::from_secs(5), read_all_failed.notified())
         .await
         .expect("transient ReadAll failure should be observed");
-    assert_eq!(read_store(&store).color_scheme, Some(Mode::Light));
+    assert_eq!(desktop.snapshot().color_scheme, Some(Mode::Light));
 
     fail_read_all.store(false, Ordering::SeqCst);
     omit_appearance_ns.store(true, Ordering::SeqCst);
@@ -327,15 +350,147 @@ async fn portal_snapshot_and_live_changes_share_one_subscription() {
         "partial ReadAll omitting appearance namespace must preserve last good color scheme"
     );
 
-    // Dropping the server connection must surface StreamClosed instead of silent Ok(()).
+    // Captured desktop inputs can drive a worker without a UI root. A second session
+    // sees neither this portal's primed values nor its later updates.
+    let worker = desktop.clone();
+    let prepared = tokio::task::spawn_blocking(move || {
+        let snapshot = worker.snapshot();
+        assert_eq!(snapshot.icon_theme(), Some("Breeze"));
+        crate::appearance::theme::Appearance::default()
+            .builtin_fallback()
+            .prepare_for_desktop(&snapshot, None)
+            .expect("worker palette")
+    })
+    .await
+    .expect("worker task");
+    assert_eq!(prepared.mode(), Mode::Light);
+    assert_eq!(prepared.contrast(), recovered.snapshot.contrast);
+    // A standalone root can follow portal updates without configuring file-based hot reload.
+    let theme = gds.appearance().theme();
+    assert_eq!(theme.mode_untracked(), Mode::Dark);
+    theme.refresh_for_portal(crate::appearance::theme::PortalRefresh::ColorScheme);
+    tokio::time::timeout(Duration::from_secs(5), async {
+        loop {
+            zgui::reactive::flush();
+            if theme.mode_untracked() == prepared.mode() {
+                break;
+            }
+            tokio::time::sleep(Duration::from_millis(1)).await;
+        }
+    })
+    .await
+    .expect("standalone theme adopts the latest desktop mode");
+    root.with(|| {
+        let prefs = crate::appearance::theme::Appearance::default().builtin_fallback();
+        let ui = gds
+            .appearance()
+            .theme()
+            .apply(&prefs)
+            .expect("root palette");
+        assert_eq!(ui.mode, prepared.mode());
+        assert_eq!(gds.appearance().theme().contrast(), prepared.contrast());
+        assert_eq!(
+            prefs
+                .prepare(Mode::Light)
+                .expect("UI compatibility API")
+                .contrast(),
+            prepared.contrast()
+        );
+    });
+    assert_eq!(independent.snapshot(), Snapshot::default());
+
     drop(interface);
     drop(service);
+    tokio::time::timeout(Duration::from_secs(5), retries.recv())
+        .await
+        .expect("retry after the live connection closes")
+        .expect("listener scheduled another attempt");
+    scope.cancel();
     let exit = tokio::time::timeout(Duration::from_secs(5), task)
         .await
-        .expect("stream close deadline")
-        .expect("listener task join");
+        .expect("cancellation interrupts a blocked retry");
+    assert!(matches!(exit, Err(task_manager::Error::Closed(_))));
+    root.unmount();
+}
+
+#[test]
+fn process_snapshot_is_available_before_mount_and_isolated_from_embedded_roots() {
+    use crate::app::{Gds, ProcessResources};
+    use zgui::reactive::{Mounted, install};
+
+    install().expect("UI executor");
+    let process = ProcessResources::new(
+        false,
+        #[cfg(feature = "logs")]
+        None,
+    )
+    .expect("process services");
+    let snapshot = Snapshot {
+        color_scheme: Some(Mode::Light),
+        contrast: Contrast::More,
+        reduced_motion: true,
+        primed: true,
+        ..Default::default()
+    };
+    *process.desktop_appearance.write() = snapshot.clone();
+
+    let isolated = Mounted::new();
+    let scope = process.supervisor.scope().named_child("Embedded root");
+    isolated.with(|| {
+        let app = Gds::install((*scope).clone());
+        assert_eq!(app.appearance().desktop().snapshot(), Snapshot::default());
+    });
+    isolated.unmount();
+
+    let root = Mounted::new();
+    root.with(|| {
+        let app = process.install_gds();
+        assert_eq!(app.appearance().desktop().snapshot(), snapshot);
+        assert_eq!(app.appearance().theme().mode_untracked(), Mode::Light);
+    });
+    root.unmount();
+    process.supervisor.shutdown();
+}
+
+#[test]
+fn repeated_follow_from_transient_owners_keeps_one_root_subscription() {
+    use crate::app::Gds;
+    use zgui::reactive::{Mounted, install};
+
+    install().expect("UI runtime");
+    // Drive this executor only after unmount so the test never contacts the host portal.
+    let runtime = tokio::runtime::Builder::new_current_thread()
+        .enable_all()
+        .build()
+        .expect("Tokio runtime");
+    let scope = Scope::with_runtime(&runtime, true);
+    let root = Mounted::new();
+    let motion = root.with(|| {
+        let gds = Gds::install(scope.clone());
+        gds.appearance().desktop().write().reduced_motion = true;
+        *gds.appearance().motion()
+    });
+    let child = root.with(Mounted::new);
+    child.with(|| motion.follow_system());
     assert!(
-        matches!(exit, Err(ListenerError::StreamClosed)),
-        "expected ListenerError::StreamClosed on peer disconnect, got {exit:?}"
+        motion.reduced_untracked(),
+        "follow applies primed motion before connecting"
     );
+    child.unmount();
+    root.with(|| motion.follow_system());
+
+    let active = scope.snapshot().tasks;
+    let mut subscriptions = active
+        .iter()
+        .filter(|task| task.name == "Watch appearance portal");
+    assert!(
+        !subscriptions
+            .next()
+            .expect("listener belongs to the root")
+            .cancelling
+    );
+    assert!(subscriptions.next().is_none());
+    root.unmount();
+    runtime.block_on(scope.shutdown());
+    assert!(scope.snapshot().tasks.is_empty());
 }

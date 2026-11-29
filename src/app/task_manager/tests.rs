@@ -95,9 +95,10 @@ fn spawn_ui_delivers_supervisor_work_onto_ui_thread() {
     set_frame_waker(Arc::clone(&waker) as Arc<dyn FrameWaker>);
     let root = Mounted::new();
     let seen = Rc::new(RefCell::new(None));
-    root.with(|| {
+    let before = root.with(|| {
         let gds = Gds::install(supervisor.scope());
         assert!(gds.tasks().inspector().is_some());
+        let baseline = supervisor.scope().snapshot();
         let seen = Rc::clone(&seen);
         drop(
             gds.tasks()
@@ -105,9 +106,55 @@ fn spawn_ui_delivers_supervisor_work_onto_ui_thread() {
                     *seen.borrow_mut() = Some(result.expect("task completed"));
                 }),
         );
+        baseline
     });
     waker.wait_until(Duration::from_secs(5), || seen.borrow().is_some());
     assert_eq!(*seen.borrow(), Some(42));
+    let snapshot = supervisor.scope().snapshot();
+    assert_eq!(snapshot.tasks.len(), before.tasks.len());
+    assert_eq!(
+        snapshot.scopes.len(),
+        before.scopes.len(),
+        "completed one-shot left an empty scope"
+    );
+    root.unmount();
+    supervisor.shutdown();
+}
+
+#[test]
+fn parent_ui_work_survives_child_owner_cancellation() {
+    install().expect("install UI runtime");
+    let supervisor = Supervisor::new(true).expect("start supervisor");
+    let scope = supervisor.scope();
+    let root = Mounted::new();
+    root.with(|| {
+        let app = Gds::install(scope.clone());
+        let before = scope.snapshot();
+        let (release, wait) = tokio::sync::oneshot::channel::<()>();
+        let parent = app.tasks().spawn("Parent work", wait);
+        let child = Mounted::new();
+        let work = child.with(|| {
+            app.tasks()
+                .spawn("Child work", std::future::pending::<()>())
+        });
+        assert_eq!(scope.snapshot().scopes.len(), before.scopes.len());
+        assert_eq!(scope.snapshot().tasks.len(), before.tasks.len() + 2);
+        child.unmount();
+        let result = scope
+            .block_on(async { tokio::time::timeout(Duration::from_secs(5), work).await })
+            .expect("supervisor")
+            .expect("child cancelled");
+        assert!(matches!(
+            result,
+            Err(crate::service::task_manager::Error::Closed(_))
+        ));
+        release.send(()).expect("parent work still active");
+        scope
+            .block_on(parent)
+            .expect("supervisor")
+            .expect("parent task")
+            .expect("release");
+    });
     root.unmount();
     supervisor.shutdown();
 }

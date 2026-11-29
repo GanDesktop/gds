@@ -129,17 +129,25 @@ async fn watches_replaced_directory_at_same_path() {
     changed(&mut receiver).await;
 }
 
+fn watch_with_denied_directory(
+    sources: &mut Sources,
+    target: PathBuf,
+    denied: &Path,
+) -> notify::Result<()> {
+    sources.requested = vec![target];
+    sources.refresh_with(|watcher, directory| {
+        if directory == denied {
+            Err(notify::Error::io(
+                std::io::ErrorKind::PermissionDenied.into(),
+            ))
+        } else {
+            watcher.watch(directory, RecursiveMode::NonRecursive)
+        }
+    })
+}
+
 #[tokio::test]
 async fn skips_inaccessible_higher_ancestors_but_errors_on_inaccessible_leaf_parent() {
-    use std::os::unix::fs::PermissionsExt as _;
-
-    struct RestorePermissions(PathBuf, fs::Permissions);
-    impl Drop for RestorePermissions {
-        fn drop(&mut self) {
-            let _ = fs::set_permissions(&self.0, self.1.clone());
-        }
-    }
-
     let directory = tempfile::tempdir().unwrap();
     let locked = directory.path().join("locked");
     let sub = locked.join("sub");
@@ -147,41 +155,22 @@ async fn skips_inaccessible_higher_ancestors_but_errors_on_inaccessible_leaf_par
     let target = sub.join("palette.json");
     fs::write(&target, "initial").unwrap();
 
-    let original = fs::metadata(&locked).unwrap().permissions();
-    let _restore = RestorePermissions(locked.clone(), original);
-    fs::set_permissions(&locked, fs::Permissions::from_mode(0o111)).unwrap();
-
-    let mut probe = notify::recommended_watcher(|_| {}).unwrap();
-    if probe.watch(&locked, RecursiveMode::NonRecursive).is_ok() {
-        return;
-    }
-
     let (sender, mut receiver) = tokio::sync::mpsc::channel(1);
     let mut sources = Sources::new(sender);
-    sources
-        .set_paths(vec![target.clone()])
+    watch_with_denied_directory(&mut sources, target.clone(), &locked)
         .expect("inaccessible higher ancestor should be skipped");
     fs::write(&target, "updated").unwrap();
     changed(&mut receiver).await;
 
     let leaf_target = locked.join("direct.json");
     assert!(
-        sources.set_paths(vec![leaf_target]).is_err(),
+        matches!(watch_with_denied_directory(&mut sources, leaf_target, &locked).unwrap_err().kind, notify::ErrorKind::Io(error) if error.kind() == std::io::ErrorKind::PermissionDenied),
         "inaccessible essential leaf parent must return an error"
     );
 }
 
 #[tokio::test]
 async fn refresh_reattempts_previously_inaccessible_ancestor_once_accessible() {
-    use std::os::unix::fs::PermissionsExt as _;
-
-    struct RestorePermissions(PathBuf, fs::Permissions);
-    impl Drop for RestorePermissions {
-        fn drop(&mut self) {
-            let _ = fs::set_permissions(&self.0, self.1.clone());
-        }
-    }
-
     let directory = tempfile::tempdir().unwrap();
     let locked = directory.path().join("locked");
     let sub = locked.join("sub");
@@ -193,27 +182,16 @@ async fn refresh_reattempts_previously_inaccessible_ancestor_once_accessible() {
     fs::write(&target, "initial").unwrap();
     fs::write(replacement.join("palette.json"), "second").unwrap();
 
-    let original = fs::metadata(&locked).unwrap().permissions();
-    let _restore = RestorePermissions(locked.clone(), original.clone());
-    fs::set_permissions(&locked, fs::Permissions::from_mode(0o111)).unwrap();
-
-    let mut probe = notify::recommended_watcher(|_| {}).unwrap();
-    if probe.watch(&locked, RecursiveMode::NonRecursive).is_ok() {
-        return;
-    }
-
     let (sender, mut receiver) = tokio::sync::mpsc::channel(1);
     let mut sources = Sources::new(sender);
-    sources
-        .set_paths(vec![target.clone()])
+    watch_with_denied_directory(&mut sources, target.clone(), &locked)
         .expect("inaccessible higher ancestor should be skipped");
     assert!(
         !sources.directories.contains_key(&locked),
         "failed ancestor watch must not be recorded as active"
     );
 
-    // Restoring permissions and refreshing must re-attempt and establish the ancestor watch.
-    fs::set_permissions(&locked, original).unwrap();
+    // The real backend now accepts the ancestor that the first watch attempt denied.
     sources
         .refresh()
         .expect("refresh re-watches now-accessible ancestor");

@@ -593,6 +593,14 @@ pub fn composite_ops_clipped(
     ops: &[RasterOp],
     clip: Option<PixelRect>,
 ) -> Result<(), Error> {
+    crate::service::fonts::SystemFonts::with_current(|_| composite_clipped(canvas, ops, clip))
+}
+
+fn composite_clipped(
+    canvas: &mut RgbaImage,
+    ops: &[RasterOp],
+    clip: Option<PixelRect>,
+) -> Result<(), Error> {
     if ops.is_empty() {
         return Ok(());
     }
@@ -684,12 +692,11 @@ fn flush_svg_overlay(
         render_rect.width,
         render_rect.height
     );
+    let mut options = usvg::Options::default();
+    if svg_body.contains("<text") {
+        options.fontdb = system_fonts();
+    }
     svg_body.clear();
-
-    let options = usvg::Options {
-        fontdb: system_fonts(),
-        ..Default::default()
-    };
     let tree = usvg::Tree::from_data(svg.as_bytes(), &options)?;
     let mut pixmap =
         tiny_skia::Pixmap::new(render_rect.width, render_rect.height).ok_or(Error::TooLarge {
@@ -876,34 +883,78 @@ pub fn measure_text_bounds_in_family(
     if content.trim().is_empty() || !finite_slice(&[position[0], position[1], font_size]) {
         return None;
     }
-    let mut body = String::new();
-    write_text_svg_elements(
-        &mut body,
-        [0.0, 0.0],
-        content,
-        font_size,
-        family,
-        [0, 0, 0, 255],
-    );
-    let svg = format!(
-        "<svg xmlns=\"http://www.w3.org/2000/svg\" width=\"8192\" height=\"8192\">{body}</svg>"
-    );
-    let options = usvg::Options {
-        fontdb: system_fonts(),
-        ..Default::default()
-    };
-    if let Ok(tree) = usvg::Tree::from_data(svg.as_bytes(), &options) {
-        let bbox = tree.root().bounding_box();
-        if !tree.root().children().is_empty() && bbox.width() > 0.5 && bbox.height() > 0.5 {
-            return Some([
-                position[0] + bbox.left(),
-                position[1] + bbox.top(),
-                bbox.width(),
-                bbox.height(),
-            ]);
+    crate::service::fonts::SystemFonts::with_current(|fonts| {
+        fonts
+            .svg()
+            .measure_text(position, content, font_size, family)
+    })
+}
+
+impl crate::service::fonts::SvgFonts {
+    /// Measure text against this font snapshot, reusing origin-relative bounds across frames.
+    pub fn measure_text(
+        &self,
+        position: [f32; 2],
+        content: &str,
+        font_size: f32,
+        family: &str,
+    ) -> Option<[f32; 4]> {
+        if content.trim().is_empty() || !finite_slice(&[position[0], position[1], font_size]) {
+            return None;
         }
+        let key = (content.to_owned(), family.to_owned(), font_size.to_bits());
+        let cached = self
+            .bounds
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .get(&key)
+            .copied();
+        let bounds = cached.unwrap_or_else(|| {
+            let bounds = self.measure_origin(content, font_size, family);
+            const TEXT_BOUNDS_CACHE_CAPACITY: usize = 512;
+            let mut cache = self
+                .bounds
+                .lock()
+                .unwrap_or_else(std::sync::PoisonError::into_inner);
+            if cache.len() >= TEXT_BOUNDS_CACHE_CAPACITY {
+                cache.clear();
+            }
+            cache.insert(key, bounds);
+            bounds
+        });
+        Some([
+            position[0] + bounds[0],
+            position[1] + bounds[1],
+            bounds[2],
+            bounds[3],
+        ])
     }
-    Some(fallback_text_bounds(position, content, font_size))
+
+    fn measure_origin(&self, content: &str, font_size: f32, family: &str) -> [f32; 4] {
+        let mut body = String::new();
+        write_text_svg_elements(
+            &mut body,
+            [0.0, 0.0],
+            content,
+            font_size,
+            family,
+            [0, 0, 0, 255],
+        );
+        let svg = format!(
+            "<svg xmlns=\"http://www.w3.org/2000/svg\" width=\"8192\" height=\"8192\">{body}</svg>"
+        );
+        let options = usvg::Options {
+            fontdb: self.db.clone(),
+            ..Default::default()
+        };
+        if let Ok(tree) = usvg::Tree::from_data(svg.as_bytes(), &options) {
+            let bbox = tree.root().bounding_box();
+            if !tree.root().children().is_empty() && bbox.width() > 0.5 && bbox.height() > 0.5 {
+                return [bbox.left(), bbox.top(), bbox.width(), bbox.height()];
+            }
+        }
+        fallback_text_bounds([0., 0.], content, font_size)
+    }
 }
 
 fn fallback_text_bounds(position: [f32; 2], content: &str, font_size: f32) -> [f32; 4] {

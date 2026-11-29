@@ -29,7 +29,7 @@ use zgui_image::ImageBytes;
 use crate::app::{Gds, Tasks};
 use crate::appearance::icon_theme::{
     IconFormat, IconStyle, IconThemeIndex, ResolvedIcon, Source as IconThemeSource,
-    detect_system_icon_theme, system_theme_watch_paths, xdg_icon_search_roots,
+    detect_system_icon_theme_with_portal, system_theme_watch_paths, xdg_icon_search_roots,
     xdg_pixmap_search_roots,
 };
 use crate::service::desktop::watch::Sources;
@@ -175,6 +175,7 @@ struct WatcherState {
 }
 
 struct RegistryInner {
+    desktop: crate::appearance::DesktopAppearance,
     owner: Owner,
     tasks: Tasks,
     source: RwSignal<IconThemeSource, LocalStorage>,
@@ -208,11 +209,16 @@ struct RegistryInner {
 pub struct IconThemeRegistry(Rc<RegistryInner>);
 
 impl IconThemeRegistry {
-    pub(crate) fn new(owner: Owner, tasks: Tasks) -> Self {
+    pub(crate) fn new(
+        owner: Owner,
+        tasks: Tasks,
+        desktop: crate::appearance::DesktopAppearance,
+    ) -> Self {
         let decode_owner = tasks.scope().named_child("Themed icon decode");
         let refresh_owner = tasks.scope().named_child("Themed icon index");
         owner.with(|| {
             Self(Rc::new(RegistryInner {
+                desktop,
                 owner: owner.clone(),
                 tasks,
                 source: RwSignal::new_local(IconThemeSource::default()),
@@ -334,6 +340,7 @@ impl IconThemeRegistry {
             return;
         }
         let pinned = self.0.pinned_theme.borrow().clone();
+        let desktop = self.0.desktop.snapshot();
         let current_index = self.0.index.borrow().clone();
         let start_gen = self.0.theme_generation.get();
         let (icon_roots, pixmap_roots) = self.search_roots();
@@ -341,7 +348,8 @@ impl IconThemeRegistry {
         let scope = (*self.0.refresh_owner.borrow()).clone();
         let owner = self.0.owner.clone();
         let task = scope.spawn_blocking_named("Load desktop icon theme index", move || {
-            let target = pinned.unwrap_or_else(detect_system_icon_theme);
+            let target = pinned
+                .unwrap_or_else(|| detect_system_icon_theme_with_portal(desktop.icon_theme()));
             if current_index
                 .as_ref()
                 .is_some_and(|idx| idx.is_current_for(&target, &icon_roots, &pixmap_roots))

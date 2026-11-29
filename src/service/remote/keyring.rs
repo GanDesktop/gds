@@ -9,7 +9,7 @@ use std::{
     borrow::Cow,
     collections::{BTreeMap, HashMap},
     path::PathBuf,
-    sync::{Arc, LazyLock, Mutex as SyncMutex, PoisonError, Weak},
+    sync::{Arc, Mutex as SyncMutex, PoisonError, Weak},
 };
 
 use percent_encoding::{AsciiSet, CONTROLS, percent_decode_str, percent_encode};
@@ -43,20 +43,26 @@ const SECRET_KIND_PRIVATE_KEY: &str = "private_key";
 const PAYLOAD_V1_HEADER: &str = "gds-remote-credential:v1";
 const PAYLOAD_ENCODE_SET: &AsciiSet = &CONTROLS.add(b'%');
 
-static ENDPOINT_LOCKS: LazyLock<SyncMutex<HashMap<String, Weak<AsyncMutex<()>>>>> =
-    LazyLock::new(|| SyncMutex::new(HashMap::new()));
+/// Shares endpoint write locks between all credential and volume operations in a process.
+#[derive(Default)]
+pub struct Keyring {
+    locks: SyncMutex<HashMap<String, Weak<AsyncMutex<()>>>>,
+}
 
-struct EndpointGuard {
+struct EndpointGuard<'a> {
+    keyring: &'a Keyring,
     key: String,
     permit: Option<OwnedMutexGuard<()>>,
 }
 
-impl Drop for EndpointGuard {
+impl Drop for EndpointGuard<'_> {
     fn drop(&mut self) {
         // Release the async mutex permit (and its Arc refcount) before checking whether
         // the map entry is idle so we never leak entries or evict an active lock.
         self.permit.take();
-        let mut locks = ENDPOINT_LOCKS
+        let mut locks = self
+            .keyring
+            .locks
             .lock()
             .unwrap_or_else(PoisonError::into_inner);
         if locks
@@ -68,24 +74,25 @@ impl Drop for EndpointGuard {
     }
 }
 
-async fn lock_endpoint(key: String) -> EndpointGuard {
-    let mutex = {
-        let mut locks = ENDPOINT_LOCKS
-            .lock()
-            .unwrap_or_else(PoisonError::into_inner);
-        locks.retain(|_, entry| entry.strong_count() > 0);
-        if let Some(existing) = locks.get(&key).and_then(Weak::upgrade) {
-            existing
-        } else {
-            let created = Arc::new(AsyncMutex::new(()));
-            locks.insert(key.clone(), Arc::downgrade(&created));
-            created
+impl Keyring {
+    async fn lock_endpoint(&self, key: String) -> EndpointGuard<'_> {
+        let mutex = {
+            let mut locks = self.locks.lock().unwrap_or_else(PoisonError::into_inner);
+            locks.retain(|_, entry| entry.strong_count() > 0);
+            if let Some(existing) = locks.get(&key).and_then(Weak::upgrade) {
+                existing
+            } else {
+                let created = Arc::new(AsyncMutex::new(()));
+                locks.insert(key.clone(), Arc::downgrade(&created));
+                created
+            }
+        };
+        let permit = mutex.lock_owned().await;
+        EndpointGuard {
+            keyring: self,
+            key,
+            permit: Some(permit),
         }
-    };
-    let permit = mutex.lock_owned().await;
-    EndpointGuard {
-        key,
-        permit: Some(permit),
     }
 }
 
@@ -378,73 +385,77 @@ pub async fn lookup_with_window(
     platform::lookup_attrs(&attrs, parent_window, decode_credentials).await
 }
 
-/// Stores or replaces credentials for `address` in the desktop Secret Service.
-///
-/// Empty credentials (SSH agent or SMB guest) are a no-op returning `Ok(())`.
-/// All authentication methods share the same endpoint lookup attributes so replacement is
-/// atomic in the keyring daemon; any legacy attribute-tagged items for the same endpoint are
-/// cleaned up after the canonical item is stored.
-///
-/// # Errors
-/// Returns [`Error::Unavailable`] when no Secret Service is available,
-/// [`Error::Dismissed`] when the user dismisses an unlock or creation prompt,
-/// or [`Error::Backend`] on validation or backend failures.
-pub async fn store(address: &Address, credentials: &Credentials) -> Result<(), Error> {
-    store_with_window(address, credentials, None).await
-}
+impl Keyring {
+    /// Stores or replaces credentials for `address` in the desktop Secret Service.
+    ///
+    /// Empty credentials (SSH agent or SMB guest) are a no-op returning `Ok(())`.
+    /// All authentication methods share the same endpoint lookup attributes so replacement is
+    /// atomic in the keyring daemon; any legacy attribute-tagged items for the same endpoint are
+    /// cleaned up after the canonical item is stored.
+    ///
+    /// # Errors
+    /// Returns [`Error::Unavailable`] when no Secret Service is available,
+    /// [`Error::Dismissed`] when the user dismisses an unlock or creation prompt,
+    /// or [`Error::Backend`] on validation or backend failures.
+    pub async fn store(&self, address: &Address, credentials: &Credentials) -> Result<(), Error> {
+        self.store_with_window(address, credentials, None).await
+    }
 
-/// Stores or replaces credentials for `address`, parenting any Secret Service prompt to
-/// `parent_window` when supplied.
-///
-/// # Errors
-/// Returns [`Error::Unavailable`] when no Secret Service is available,
-/// [`Error::Dismissed`] when the user dismisses an unlock or creation prompt,
-/// or [`Error::Backend`] on validation or backend failures.
-pub async fn store_with_window(
-    address: &Address,
-    credentials: &Credentials,
-    parent_window: Option<&ParentWindow>,
-) -> Result<(), Error> {
-    let Some(encoded) = encode_item(address, credentials)? else {
-        return Ok(());
-    };
-    let _guard = lock_endpoint(remote_lock_key(address)).await;
-    let base_attrs = lookup_attributes(address);
-    platform::store_attrs(
-        &base_attrs,
-        encoded,
-        LegacyCleanup::RemoveLegacyRemoteItems,
-        parent_window,
-    )
-    .await
-}
+    /// Stores or replaces credentials for `address`, parenting any Secret Service prompt to
+    /// `parent_window` when supplied.
+    ///
+    /// # Errors
+    /// Returns [`Error::Unavailable`] when no Secret Service is available,
+    /// [`Error::Dismissed`] when the user dismisses an unlock or creation prompt,
+    /// or [`Error::Backend`] on validation or backend failures.
+    pub async fn store_with_window(
+        &self,
+        address: &Address,
+        credentials: &Credentials,
+        parent_window: Option<&ParentWindow>,
+    ) -> Result<(), Error> {
+        let Some(encoded) = encode_item(address, credentials)? else {
+            return Ok(());
+        };
+        let _guard = self.lock_endpoint(remote_lock_key(address)).await;
+        let base_attrs = lookup_attributes(address);
+        platform::store_attrs(
+            &base_attrs,
+            encoded,
+            LegacyCleanup::RemoveLegacyRemoteItems,
+            parent_window,
+        )
+        .await
+    }
 
-/// Deletes all stored credentials matching `address`.
-///
-/// Returns `Ok(true)` if at least one matching item was removed, or `Ok(false)`
-/// if the Secret Service is unavailable, no default collection exists, or no
-/// matching item was found.
-///
-/// # Errors
-/// Returns [`Error::Dismissed`] if the user cancels an unlock prompt, or
-/// [`Error::Backend`] on other Secret Service failures.
-pub async fn delete(address: &Address) -> Result<bool, Error> {
-    delete_with_window(address, None).await
-}
+    /// Deletes all stored credentials matching `address`.
+    ///
+    /// Returns `Ok(true)` if at least one matching item was removed, or `Ok(false)`
+    /// if the Secret Service is unavailable, no default collection exists, or no
+    /// matching item was found.
+    ///
+    /// # Errors
+    /// Returns [`Error::Dismissed`] if the user cancels an unlock prompt, or
+    /// [`Error::Backend`] on other Secret Service failures.
+    pub async fn delete(&self, address: &Address) -> Result<bool, Error> {
+        self.delete_with_window(address, None).await
+    }
 
-/// Deletes all stored credentials matching `address`, parenting any Secret Service prompt to
-/// `parent_window` when supplied.
-///
-/// # Errors
-/// Returns [`Error::Dismissed`] if the user cancels an unlock prompt, or
-/// [`Error::Backend`] on other Secret Service failures.
-pub async fn delete_with_window(
-    address: &Address,
-    parent_window: Option<&ParentWindow>,
-) -> Result<bool, Error> {
-    let _guard = lock_endpoint(remote_lock_key(address)).await;
-    let attrs = lookup_attributes(address);
-    platform::delete_attrs(&attrs, parent_window).await
+    /// Deletes all stored credentials matching `address`, parenting any Secret Service prompt to
+    /// `parent_window` when supplied.
+    ///
+    /// # Errors
+    /// Returns [`Error::Dismissed`] if the user cancels an unlock prompt, or
+    /// [`Error::Backend`] on other Secret Service failures.
+    pub async fn delete_with_window(
+        &self,
+        address: &Address,
+        parent_window: Option<&ParentWindow>,
+    ) -> Result<bool, Error> {
+        let _guard = self.lock_endpoint(remote_lock_key(address)).await;
+        let attrs = lookup_attributes(address);
+        platform::delete_attrs(&attrs, parent_window).await
+    }
 }
 
 /// Builds the lookup attributes identifying the stored passphrase for an encrypted volume UUID.
@@ -513,75 +524,82 @@ pub async fn lookup_volume_passphrase_with_window(
     .await
 }
 
-/// Stores or replaces a passphrase for encrypted `volume_uuid` in the desktop Secret Service.
-///
-/// Empty UUIDs or empty passphrases are a no-op returning `Ok(())`.
-///
-/// # Errors
-/// Returns [`Error::Unavailable`] when no Secret Service is available,
-/// [`Error::Dismissed`] when the user cancels a keyring prompt,
-/// or [`Error::Backend`] on backend failures.
-pub async fn store_volume_passphrase(
-    volume_uuid: &str,
-    name: &str,
-    passphrase: &str,
-) -> Result<(), Error> {
-    store_volume_passphrase_with_window(volume_uuid, name, passphrase, None).await
-}
-
-/// Stores or replaces a passphrase for encrypted `volume_uuid`, parenting any keyring
-/// prompt to `parent_window` when supplied.
-///
-/// # Errors
-/// Returns [`Error::Unavailable`] when no Secret Service is available,
-/// [`Error::Dismissed`] when the user cancels a keyring prompt,
-/// or [`Error::Backend`] on backend failures.
-pub async fn store_volume_passphrase_with_window(
-    volume_uuid: &str,
-    name: &str,
-    passphrase: &str,
-    parent_window: Option<&ParentWindow>,
-) -> Result<(), Error> {
-    let uuid = volume_uuid.trim();
-    if uuid.is_empty() || passphrase.is_empty() {
-        return Ok(());
+impl Keyring {
+    /// Stores or replaces a passphrase for encrypted `volume_uuid` in the desktop Secret Service.
+    ///
+    /// Empty UUIDs or empty passphrases are a no-op returning `Ok(())`.
+    ///
+    /// # Errors
+    /// Returns [`Error::Unavailable`] when no Secret Service is available,
+    /// [`Error::Dismissed`] when the user cancels a keyring prompt,
+    /// or [`Error::Backend`] on backend failures.
+    pub async fn store_volume_passphrase(
+        &self,
+        volume_uuid: &str,
+        name: &str,
+        passphrase: &str,
+    ) -> Result<(), Error> {
+        self.store_volume_passphrase_with_window(volume_uuid, name, passphrase, None)
+            .await
     }
-    let _guard = lock_endpoint(volume_lock_key(uuid)).await;
-    let attrs = volume_lookup_attributes(uuid);
-    let encoded = EncodedItem {
-        label: volume_item_label(uuid, name),
-        attributes: attrs.clone(),
-        secret: passphrase.to_owned(),
-    };
-    platform::store_attrs(&attrs, encoded, LegacyCleanup::None, parent_window).await
-}
 
-/// Deletes any stored passphrase matching encrypted `volume_uuid`.
-///
-/// # Errors
-/// Returns [`Error::Dismissed`] if the user cancels a keyring prompt, or
-/// [`Error::Backend`] on other Secret Service failures.
-pub async fn delete_volume_passphrase(volume_uuid: &str) -> Result<bool, Error> {
-    delete_volume_passphrase_with_window(volume_uuid, None).await
-}
-
-/// Deletes any stored passphrase matching encrypted `volume_uuid`, parenting any keyring
-/// prompt to `parent_window` when supplied.
-///
-/// # Errors
-/// Returns [`Error::Dismissed`] if the user cancels a keyring prompt, or
-/// [`Error::Backend`] on other Secret Service failures.
-pub async fn delete_volume_passphrase_with_window(
-    volume_uuid: &str,
-    parent_window: Option<&ParentWindow>,
-) -> Result<bool, Error> {
-    let uuid = volume_uuid.trim();
-    if uuid.is_empty() {
-        return Ok(false);
+    /// Stores or replaces a passphrase for encrypted `volume_uuid`, parenting any keyring
+    /// prompt to `parent_window` when supplied.
+    ///
+    /// # Errors
+    /// Returns [`Error::Unavailable`] when no Secret Service is available,
+    /// [`Error::Dismissed`] when the user cancels a keyring prompt,
+    /// or [`Error::Backend`] on backend failures.
+    pub async fn store_volume_passphrase_with_window(
+        &self,
+        volume_uuid: &str,
+        name: &str,
+        passphrase: &str,
+        parent_window: Option<&ParentWindow>,
+    ) -> Result<(), Error> {
+        let uuid = volume_uuid.trim();
+        if uuid.is_empty() || passphrase.is_empty() {
+            return Ok(());
+        }
+        let _guard = self.lock_endpoint(volume_lock_key(uuid)).await;
+        let attrs = volume_lookup_attributes(uuid);
+        let encoded = EncodedItem {
+            label: volume_item_label(uuid, name),
+            attributes: attrs.clone(),
+            secret: passphrase.to_owned(),
+        };
+        platform::store_attrs(&attrs, encoded, LegacyCleanup::None, parent_window).await
     }
-    let _guard = lock_endpoint(volume_lock_key(uuid)).await;
-    let attrs = volume_lookup_attributes(uuid);
-    platform::delete_attrs(&attrs, parent_window).await
+
+    /// Deletes any stored passphrase matching encrypted `volume_uuid`.
+    ///
+    /// # Errors
+    /// Returns [`Error::Dismissed`] if the user cancels a keyring prompt, or
+    /// [`Error::Backend`] on other Secret Service failures.
+    pub async fn delete_volume_passphrase(&self, volume_uuid: &str) -> Result<bool, Error> {
+        self.delete_volume_passphrase_with_window(volume_uuid, None)
+            .await
+    }
+
+    /// Deletes any stored passphrase matching encrypted `volume_uuid`, parenting any keyring
+    /// prompt to `parent_window` when supplied.
+    ///
+    /// # Errors
+    /// Returns [`Error::Dismissed`] if the user cancels a keyring prompt, or
+    /// [`Error::Backend`] on other Secret Service failures.
+    pub async fn delete_volume_passphrase_with_window(
+        &self,
+        volume_uuid: &str,
+        parent_window: Option<&ParentWindow>,
+    ) -> Result<bool, Error> {
+        let uuid = volume_uuid.trim();
+        if uuid.is_empty() {
+            return Ok(false);
+        }
+        let _guard = self.lock_endpoint(volume_lock_key(uuid)).await;
+        let attrs = volume_lookup_attributes(uuid);
+        platform::delete_attrs(&attrs, parent_window).await
+    }
 }
 
 #[cfg(any(target_os = "linux", target_os = "freebsd"))]

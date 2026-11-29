@@ -22,7 +22,7 @@ use crate::entities::location::Location;
 
 const USER_DIRS_FILENAME: &str = "user-dirs.dirs";
 
-/// Standard FreeDesktop `xdg-user-dirs` slots tracked for Quick Access sync.
+/// Standard FreeDesktop `xdg-user-dirs` slots used by Files.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub(crate) enum XdgUserDirSlot {
@@ -33,10 +33,11 @@ pub(crate) enum XdgUserDirSlot {
     Music,
     Videos,
     Public,
+    Templates,
 }
 
 impl XdgUserDirSlot {
-    pub(crate) const ALL: [Self; 7] = [
+    pub(crate) const PLACES: [Self; 7] = [
         Self::Desktop,
         Self::Downloads,
         Self::Documents,
@@ -59,6 +60,7 @@ impl XdgUserDirSlot {
             Self::Music => "Music",
             Self::Videos => "Videos",
             Self::Public => "Public",
+            Self::Templates => "Templates",
         }
     }
 
@@ -71,6 +73,7 @@ impl XdgUserDirSlot {
             "XDG_MUSIC_DIR" => Some(Self::Music),
             "XDG_VIDEOS_DIR" => Some(Self::Videos),
             "XDG_PUBLICSHARE_DIR" => Some(Self::Public),
+            "XDG_TEMPLATES_DIR" => Some(Self::Templates),
             _ => None,
         }
     }
@@ -81,11 +84,17 @@ impl XdgUserDirSlot {
 #[serde(transparent)]
 pub(crate) struct XdgUserDirs {
     slots: BTreeMap<XdgUserDirSlot, Option<PathBuf>>,
+    // Templates participates in icon lookup only. Keep the persisted Quick Access schema stable.
+    #[serde(skip)]
+    templates: Option<PathBuf>,
+    // With no configuration, folders created after startup also use standard icons.
+    #[serde(skip)]
+    pub(crate) use_default_names: bool,
 }
 
 impl PartialEq for XdgUserDirs {
     fn eq(&self, other: &Self) -> bool {
-        XdgUserDirSlot::ALL
+        XdgUserDirSlot::PLACES
             .into_iter()
             .all(|slot| self.get(slot) == other.get(slot))
     }
@@ -103,47 +112,52 @@ impl XdgUserDirs {
     /// fallback directory names are checked on disk under `home`.
     pub(crate) fn resolve(home: &Path, config_content: Option<&str>) -> Self {
         let normalized_home = normalize_path(home);
-        let mut slots = BTreeMap::new();
-        match config_content {
-            Some(content) => {
-                let parsed = parse_user_dirs(&normalized_home, content);
-                for slot in XdgUserDirSlot::ALL {
-                    let resolved = parsed.get(&slot).and_then(Option::clone);
-                    slots.insert(slot, resolved);
-                }
-            }
+        let parsed = config_content.map(|content| parse_user_dirs(&normalized_home, content));
+        let resolve = |slot: XdgUserDirSlot| match &parsed {
+            Some(dirs) => dirs.get(&slot).cloned().flatten(),
             None => {
-                for slot in XdgUserDirSlot::ALL {
-                    let candidate = normalize_path(&normalized_home.join(slot.fallback_name()));
-                    let resolved =
-                        (candidate != normalized_home && candidate.is_dir()).then_some(candidate);
-                    slots.insert(slot, resolved);
-                }
+                let path = normalize_path(&normalized_home.join(slot.fallback_name()));
+                (path != normalized_home && path.is_dir()).then_some(path)
             }
+        };
+        Self {
+            slots: XdgUserDirSlot::PLACES
+                .into_iter()
+                .map(|slot| (slot, resolve(slot)))
+                .collect(),
+            templates: resolve(XdgUserDirSlot::Templates),
+            use_default_names: parsed.is_none(),
         }
-        Self { slots }
     }
 
     #[cfg(test)]
     pub(crate) fn from_slots(
         entries: impl IntoIterator<Item = (XdgUserDirSlot, Option<PathBuf>)>,
     ) -> Self {
-        let mut slots: BTreeMap<XdgUserDirSlot, Option<PathBuf>> = XdgUserDirSlot::ALL
+        let mut slots: BTreeMap<XdgUserDirSlot, Option<PathBuf>> = XdgUserDirSlot::PLACES
             .into_iter()
             .map(|slot| (slot, None))
             .collect();
         for (slot, path) in entries {
             slots.insert(slot, path.map(|dir| normalize_path(&dir)));
         }
-        Self { slots }
+        let templates = slots.remove(&XdgUserDirSlot::Templates).flatten();
+        Self {
+            slots,
+            templates,
+            use_default_names: false,
+        }
     }
 
     pub(crate) fn get(&self, slot: XdgUserDirSlot) -> Option<&Path> {
+        if slot == XdgUserDirSlot::Templates {
+            return self.templates.as_deref();
+        }
         self.slots.get(&slot).and_then(Option::as_deref)
     }
 
     pub(crate) fn contains_path(&self, path: &Path) -> bool {
-        XdgUserDirSlot::ALL
+        XdgUserDirSlot::PLACES
             .into_iter()
             .any(|slot| self.get(slot) == Some(path))
     }
@@ -230,7 +244,7 @@ pub(super) fn reconcile_probe_paths(
         if previous == current {
             return paths;
         }
-        for slot in XdgUserDirSlot::ALL {
+        for slot in XdgUserDirSlot::PLACES {
             if let Some(old) = previous.get(slot)
                 && current.get(slot).is_none()
                 && !current.contains_path(old)
@@ -240,7 +254,7 @@ pub(super) fn reconcile_probe_paths(
         }
     } else if let Some(home) = home {
         let normalized_home = normalize_path(home);
-        for slot in XdgUserDirSlot::ALL {
+        for slot in XdgUserDirSlot::PLACES {
             let Some(new) = current.get(slot) else {
                 continue;
             };
@@ -356,14 +370,14 @@ pub(super) fn reconcile_quick_access(
             return None;
         }
         let mut anchored: BTreeSet<&Path> = BTreeSet::new();
-        for slot in XdgUserDirSlot::ALL {
+        for slot in XdgUserDirSlot::PLACES {
             if let (Some(old), Some(new)) = (previous.get(slot), current.get(slot))
                 && old == new
             {
                 anchored.insert(old);
             }
         }
-        for slot in XdgUserDirSlot::ALL {
+        for slot in XdgUserDirSlot::PLACES {
             let Some(old) = previous.get(slot) else {
                 continue;
             };
@@ -392,7 +406,7 @@ pub(super) fn reconcile_quick_access(
         // `xdg_user_dirs_snapshot`): migrate missing fallback directories that
         // now resolve elsewhere in `user-dirs.dirs`.
         let normalized_home = normalize_path(home);
-        for slot in XdgUserDirSlot::ALL {
+        for slot in XdgUserDirSlot::PLACES {
             let Some(new) = current.get(slot) else {
                 continue;
             };

@@ -25,7 +25,12 @@ pub enum Error {
 
 struct AppearanceJob {
     appearance: theme::Appearance,
-    platform_mode: theme::Mode,
+    desktop: gds::appearance::DesktopSnapshot,
+}
+
+struct PreparedTheme {
+    palette: theme::Prepared,
+    desktop: gds::appearance::DesktopSnapshot,
 }
 
 struct PreparedFont {
@@ -61,8 +66,11 @@ impl AsyncJob {
             .map(
                 |AppearanceJob {
                      appearance,
-                     platform_mode,
-                 }| { appearance.prepare_cancellable(platform_mode, cancel) },
+                     desktop,
+                 }| {
+                    let palette = appearance.prepare_for_desktop(&desktop, Some(cancel))?;
+                    Ok::<_, theme::Error>(PreparedTheme { palette, desktop })
+                },
             )
             .transpose()?;
         let font = match self.font {
@@ -83,13 +91,13 @@ impl AsyncJob {
 }
 
 pub(super) struct AsyncPrepared {
-    theme: Option<theme::Prepared>,
+    theme: Option<PreparedTheme>,
     font: Option<PreparedFont>,
 }
 
 impl AsyncPrepared {
     pub(super) fn appearance(&self) -> Option<&theme::Appearance> {
-        self.theme.as_ref().map(theme::Prepared::appearance)
+        self.theme.as_ref().map(|theme| theme.palette.appearance())
     }
 
     pub(super) fn font(&self) -> Option<&typography::Preferences> {
@@ -98,12 +106,17 @@ impl AsyncPrepared {
 
     pub(super) fn install(self) {
         let gds = Gds::current();
-        if let Some(theme) = self.theme {
-            gds.appearance().theme().adopt_hot_reload(&theme);
-            gds.appearance()
-                .theme()
-                .install(theme)
-                .expect("prepared theme has valid opacity");
+        if let Some(prepared) = self.theme {
+            let theme = gds.appearance().theme();
+            theme.adopt_hot_reload(&prepared.palette);
+            if prepared.desktop == gds.appearance().desktop().snapshot() {
+                theme
+                    .install(prepared.palette)
+                    .expect("prepared theme has valid opacity");
+            } else {
+                // Desktop settings changed while this job was reading the palette.
+                theme.refresh();
+            }
         }
         if let Some(font) = self.font {
             gds.appearance()
@@ -142,10 +155,10 @@ impl SyncPrepared {
         let mut rounded_corners = None;
         let mut appearance_job = None;
         if needs_theme_prepare {
-            let platform_mode = Gds::current().appearance().theme().mode_untracked();
+            let desktop = Gds::current().appearance().desktop().snapshot();
             appearance_job = Some(AppearanceJob {
                 appearance: preferences.appearance.clone(),
-                platform_mode,
+                desktop,
             });
         } else if appearance_changed {
             opacity = (preferences.appearance.content_opacity

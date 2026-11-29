@@ -27,11 +27,11 @@ build app="all":
 release app="all":
     @just _cargo build "$@" --release --locked
 
-# 在宿主机的 Fedora 容器中增量构建 Files、Images 和 Portal 的原生 RPM。
+# 在宿主机的 Fedora 容器中增量构建 Files 和 Portal 的原生 RPM。
 rpm fedora="43" profile="dev":
     @just _python scripts/build-rpm.py --fedora "$1" --profile "$2"
 
-# 在 Arch 容器中构建 Files、Images 和独立 Portal 的 pacman 包。
+# 在 Arch 容器中构建 Files 和独立 Portal 的 pacman 包。
 arch profile="dev":
     @just _python scripts/build-linux-package.py arch --profile "$1"
 
@@ -41,7 +41,19 @@ deb distro="debian" release="" profile="dev":
 
 # 安装 Files（或指定 images / portal / all）到当前用户的 Nix profile。
 install app="files":
-    nix profile add {{ if app == "files" { ".#gds-files" } else if app == "images" { ".#gds-images" } else if app == "portal" { ".#xdg-desktop-portal-gds" } else if app == "all" { ".#gds-files .#gds-images .#xdg-desktop-portal-gds" } else { error("未知组件：" + app + "；可选 files、images、portal、all") } }}
+    #!/usr/bin/env bash
+    set -euo pipefail
+    case "$1" in
+        files) packages=(.#gds-files) ;;
+        portal) packages=(.#xdg-desktop-portal-gds) ;;
+        images|all)
+            system=$(nix eval --impure --raw --expr builtins.currentSystem)
+            packages=(".#devPackages.$system.gds-images")
+            if [[ $1 == all ]]; then packages+=(.#gds-files .#xdg-desktop-portal-gds); fi
+            ;;
+        *) printf '未知组件：%s；可选 files、images、portal、all\n' "$1" >&2; exit 2 ;;
+    esac
+    nix profile add "${packages[@]}"
 
 # 从当前用户的 Nix profile 移除已安装的 GDS 组件（files / images / portal / all）。
 uninstall app="all":

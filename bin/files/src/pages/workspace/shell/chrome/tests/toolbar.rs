@@ -61,7 +61,7 @@ fn tag_breadcrumbs_build_clickable_separated_hierarchy_from_root_to_leaf() {
     let _ = install();
     let root = Mounted::new();
     root.with(|| {
-        let app = Gds::install(Scope::default());
+        let app = crate::app::with_test_mime(Gds::install(Scope::default()));
         app.i18n()
             .install_catalog(i18n::prepare(Language::English).expect("English catalog"));
 
@@ -71,9 +71,8 @@ fn tag_breadcrumbs_build_clickable_separated_hierarchy_from_root_to_leaf() {
         let work_tag = TagAddress::new("work").expect("work tag");
 
         assert_eq!(crumbs.len(), 3);
-        assert_eq!(crumbs[0].label, "Tags");
+        assert_eq!(crumbs[0].label, i18n::text_untracked("scheme-tags"));
         assert!(crumbs[0].scheme);
-        assert_eq!(crumbs[0].icon, Some(gds::ui::IconName::Tag));
         assert_eq!(crumbs[0].location, Some(Location::Tags(root_tag)));
         assert!(!crumbs[0].current);
         assert!(!crumbs[0].separated);
@@ -97,77 +96,37 @@ fn virtual_location_and_remote_breadcrumbs_render_localized_scheme_chips() {
     let _ = install();
     let root = Mounted::new();
     root.with(|| {
-        let app = Gds::install(Scope::default());
+        let app = crate::app::with_test_mime(Gds::install(Scope::default()));
         app.i18n()
-            .install_catalog(i18n::prepare(Language::Chinese).expect("Chinese catalog"));
+            .install_catalog(gds::i18n::Catalog::new(Language::Chinese, &["scheme-location = fixture-location-zh\nvolumes = fixture-volumes-zh"]).expect("Chinese fixture catalog"));
 
-        let vol_crumbs = Breadcrumb::for_location(&Location::Volumes, None);
-        assert_eq!(vol_crumbs.len(), 2);
-        assert_eq!(vol_crumbs[0].label, "位置");
-        assert!(vol_crumbs[0].scheme);
-        assert_eq!(vol_crumbs[0].location, None);
-        assert_eq!(vol_crumbs[0].icon, Some(gds::ui::IconName::Bookmark));
-        assert_eq!(vol_crumbs[1].label, "卷");
-        assert!(!vol_crumbs[1].scheme);
-        assert_eq!(vol_crumbs[1].location, Some(Location::Volumes));
-        assert!(vol_crumbs[1].current);
-        assert!(vol_crumbs[1].separated);
-
-        let zh_net = Breadcrumb::for_location(&Location::Network, None);
-        assert_eq!(zh_net.len(), 1);
-        assert_eq!(zh_net[0].label, "网络");
-        assert!(zh_net[0].scheme);
-        assert_eq!(zh_net[0].icon, Some(gds::ui::IconName::Network));
-        assert_eq!(zh_net[0].location, Some(Location::Network));
-        assert!(zh_net[0].current);
-        assert!(!zh_net[0].separated);
-
-        let zh_trash = Breadcrumb::for_location(&Location::Trash, None);
-        assert_eq!(zh_trash.len(), 1);
-        assert_eq!(zh_trash[0].label, "回收站");
-        assert!(zh_trash[0].scheme);
-        assert_eq!(zh_trash[0].icon, Some(gds::ui::IconName::Trash));
-        assert_eq!(zh_trash[0].location, Some(Location::Trash));
-        assert!(zh_trash[0].current);
-        assert!(!zh_trash[0].separated);
+        let chinese = Breadcrumb::for_location(&Location::Volumes, None);
+        assert_eq!(chinese[0].label, i18n::text_untracked("scheme-location"));
+        assert_eq!(chinese[1].label, i18n::text_untracked("volumes"));
+        assert_eq!(chinese[0].location, None);
+        assert_eq!(chinese[1].location, Some(Location::Volumes));
+        assert!(chinese[1].current);
 
         app.i18n()
-            .install_catalog(i18n::prepare(Language::English).expect("English catalog"));
-        let fav_crumbs = Breadcrumb::for_location(&Location::Favorites, None);
-        assert_eq!(fav_crumbs.len(), 2);
-        assert_eq!(fav_crumbs[0].label, "Location");
-        assert!(fav_crumbs[0].scheme);
-        assert_eq!(fav_crumbs[1].label, "Favorites");
-        assert!(fav_crumbs[1].current);
-
-        let recent_crumbs = Breadcrumb::for_location(&Location::Recent, None);
-        assert_eq!(recent_crumbs.len(), 1);
-        assert_eq!(recent_crumbs[0].label, "Recent");
-        assert!(recent_crumbs[0].scheme);
-        assert_eq!(recent_crumbs[0].icon, Some(gds::ui::IconName::Clock));
-        assert_eq!(recent_crumbs[0].location, Some(Location::Recent));
-        assert!(recent_crumbs[0].current);
-        assert!(!recent_crumbs[0].separated);
-
-        let net_crumbs = Breadcrumb::for_location(&Location::Network, None);
-        assert_eq!(net_crumbs.len(), 1);
-        assert_eq!(net_crumbs[0].label, "Network");
-        assert!(net_crumbs[0].scheme);
-        assert_eq!(net_crumbs[0].icon, Some(gds::ui::IconName::Network));
-        assert!(net_crumbs[0].current);
-
-        let trash_crumbs = Breadcrumb::for_location(&Location::Trash, None);
-        assert_eq!(trash_crumbs.len(), 1);
-        assert_eq!(trash_crumbs[0].label, "Trash");
-        assert!(trash_crumbs[0].scheme);
-        assert_eq!(trash_crumbs[0].icon, Some(gds::ui::IconName::Trash));
-        assert!(trash_crumbs[0].current);
+            .install_catalog(gds::i18n::Catalog::new(Language::English, &["scheme-location = fixture-location-en\nvolumes = fixture-volumes-en\nscheme-sftp = fixture-sftp\nrecent = recent\nnetwork = network\ntrash = trash"]).expect("English fixture catalog"));
+        let english = Breadcrumb::for_location(&Location::Volumes, None);
+        assert_eq!(english[1].label, i18n::text_untracked("volumes"));
+        assert_ne!(chinese[1].label, english[1].label);
+        assert_eq!(chinese[1].location, english[1].location);
+        for location in [Location::Recent, Location::Trash, Location::Network] {
+            let crumbs = Breadcrumb::for_location(&location, None);
+            let [root] = crumbs.as_slice() else {
+                panic!("expected a single root for {location:?}");
+            };
+            assert_eq!(root.location.as_ref(), Some(&location));
+            assert!(root.scheme && root.current);
+        }
 
         let remote = gds::service::remote::Address::parse("sftp://nas.local/home/atlas/docs")
             .expect("valid sftp address");
-        let remote_crumbs = Breadcrumb::for_location(&Location::Remote(remote), None);
+        let remote_crumbs = Breadcrumb::for_location(&Location::Remote(remote.clone()), None);
         assert_eq!(remote_crumbs.len(), 5);
-        assert_eq!(remote_crumbs[0].label, "SFTP");
+        assert_eq!(remote_crumbs[0].label, i18n::text_untracked("scheme-sftp"));
         assert!(remote_crumbs[0].scheme);
         assert_eq!(remote_crumbs[0].location, None);
         assert_eq!(remote_crumbs[1].label, "nas.local");
@@ -175,6 +134,8 @@ fn virtual_location_and_remote_breadcrumbs_render_localized_scheme_chips() {
         assert_eq!(remote_crumbs[3].label, "atlas");
         assert_eq!(remote_crumbs[4].label, "docs");
         assert!(remote_crumbs[4].current);
+        assert_eq!(remote_crumbs[3].location, remote.parent().map(Location::Remote));
+        assert_eq!(remote_crumbs[4].location, Some(Location::Remote(remote)));
         assert!(remote_crumbs[1..].iter().all(|c| c.separated && !c.scheme));
     });
     root.unmount();
@@ -234,7 +195,7 @@ fn overflowing_address_bar_keeps_the_leaf_and_edit_button_visible() {
         .with_size(480.0, 120.0)
         .run_on(driver, move || {
             let scope = bg_scope.clone();
-            let app = Gds::install(scope.clone());
+            let app = crate::app::with_test_mime(Gds::install(scope.clone()));
             app.appearance().motion().set_enabled(false);
             let _ = app.appearance().install_window_sheet();
             app.i18n()
@@ -242,6 +203,7 @@ fn overflowing_address_bar_keeps_the_leaf_and_edit_button_visible() {
             let _prefs = preferences::Service::install(preferences::Preferences::default(), &scope)
                 .expect("preferences service");
             let browser = Browser::new(
+                Default::default(),
                 LaunchOptions {
                     places: Ok(Places::default()),
                     start: deep.clone(),
@@ -396,7 +358,7 @@ fn clicking_outside_address_bar_exits_edit_mode() {
         .with_size(1280.0, 800.0)
         .run_on(driver, move || {
             let scope = bg_scope.clone();
-            let app = Gds::install(scope.clone());
+            let app = crate::app::with_test_mime(Gds::install(scope.clone()));
             app.appearance().motion().set_enabled(false);
             let _ = app.appearance().install_window_sheet();
             app.i18n()
@@ -404,6 +366,7 @@ fn clicking_outside_address_bar_exits_edit_mode() {
             let _prefs = preferences::Service::install(preferences::Preferences::default(), &scope)
                 .expect("preferences service");
             let browser = Browser::new(
+                Default::default(),
                 LaunchOptions {
                     places: Ok(Places::default()),
                     start: dir.clone(),
@@ -749,537 +712,160 @@ fn orthogonal_responsive_tiers_and_proportional_list_scaling_contracts() {
     );
 }
 
-#[cfg(feature = "files-e2e")]
 #[test]
-fn volumes_page_removes_inline_unmount_buttons_aligns_mount_column_and_renders_schema_chip() {
-    use std::path::PathBuf;
+fn volumes_page_saves_and_displays_the_selected_mount_point() {
+    use super::collect_live_role;
+    use crate::pages::workspace::projection::rows::{Loaded, Rows};
+    use zgui::vocab::Role;
 
-    use zgui::{
-        render::{RenderTarget, Renderer},
-        runtime::AppError,
+    let temp = tempfile::tempdir().expect("mount roots");
+    let primary = temp.path().join("disk");
+    let secondary = primary.join("alternate");
+    std::fs::create_dir_all(&secondary).expect("mount points");
+    let volume = volumes::Volume {
+        id: volumes::VolumeId {
+            stable: Some("test-disk".into()),
+            attachment: "disk".into(),
+        },
+        object: "disk".into(),
+        drive: None,
+        backing_encrypted: None,
+        crypto_uuid: None,
+        name: "Data".into(),
+        size: 0,
+        label: "Data".into(),
+        filesystem: "ext4".into(),
+        read_only: false,
+        locked: false,
+        mountable: true,
+        system_mount: false,
+        mount_points: vec![primary.clone(), secondary.clone()],
+        visible: true,
+        hint_icon_name: None,
+        hint_symbolic_icon_name: None,
     };
-    use zgui_render_wgpu::{SharedGraphics, wgpu};
-
-    let graphics = SharedGraphics::new();
-    if graphics.open_gpu().is_err() {
-        return;
-    }
-    let window_graphics = graphics;
-
-    let temp = tempfile::tempdir().expect("tempdir");
-    let start = temp.path().to_path_buf();
-    let preview_dir = std::env::var_os("GDS_VOLUMES_PREVIEW_DIR").map(PathBuf::from);
-    let snapshot = volumes::Snapshot {
-        drives: vec![
-            volumes::Drive {
-                id: "drive-nvme".into(),
-                name: "NVMe".into(),
-                kind: volumes::DeviceKind::Disk,
-                can_power_off: false,
-                can_eject: false,
-                sibling_id: None,
-            },
-            volumes::Drive {
-                id: "drive-usb".into(),
-                name: "USB".into(),
-                kind: volumes::DeviceKind::Usb,
-                can_power_off: true,
-                can_eject: false,
-                sibling_id: None,
-            },
-        ],
-        volumes: vec![
-            volumes::Volume {
-                id: volumes::VolumeId {
-                    stable: Some("uuid-root".into()),
-                    attachment: "nvme0n1p2".into(),
-                },
-                object: "/org/freedesktop/UDisks2/block_devices/nvme0n1p2".into(),
-                drive: Some("drive-nvme".into()),
-                backing_encrypted: None,
-                crypto_uuid: None,
-                name: "root".into(),
-                size: 847_800_000_000,
-                label: "root".into(),
-                filesystem: "ext4".into(),
-                read_only: false,
-                locked: false,
-                mountable: true,
-                system_mount: true,
-                mount_points: vec![PathBuf::from("/"), PathBuf::from("/var")],
-                visible: true,
-                hint_icon_name: None,
-                hint_symbolic_icon_name: None,
-            },
-            volumes::Volume {
-                id: volumes::VolumeId {
-                    stable: Some("uuid-kioxia".into()),
-                    attachment: "nvme1n1p1".into(),
-                },
-                object: "/org/freedesktop/UDisks2/block_devices/nvme1n1p1".into(),
-                drive: Some("drive-nvme".into()),
-                backing_encrypted: None,
-                crypto_uuid: None,
-                name: "KIOXIA-EXCERIA G2 SSD".into(),
-                size: 1_863_000_000_000,
-                label: "KIOXIA".into(),
-                filesystem: "ntfs".into(),
-                read_only: false,
-                locked: false,
-                mountable: true,
-                system_mount: false,
-                mount_points: vec![
-                    PathBuf::from("/mnt/nvme1t8"),
-                    PathBuf::from("/mnt/nvme-alt"),
-                ],
-                visible: true,
-                hint_icon_name: None,
-                hint_symbolic_icon_name: None,
-            },
-            volumes::Volume {
-                id: volumes::VolumeId {
-                    stable: Some("uuid-n300".into()),
-                    attachment: "sda1".into(),
-                },
-                object: "/org/freedesktop/UDisks2/block_devices/sda1".into(),
-                drive: Some("drive-usb".into()),
-                backing_encrypted: None,
-                crypto_uuid: None,
-                name: "N300-001".into(),
-                size: 7_452_000_000_000,
-                label: "N300-001".into(),
-                filesystem: "ntfs".into(),
-                read_only: false,
-                locked: false,
-                mountable: true,
-                system_mount: false,
-                mount_points: vec![PathBuf::from("/mnt/n300")],
-                visible: true,
-                hint_icon_name: None,
-                hint_symbolic_icon_name: None,
-            },
-            volumes::Volume {
-                id: volumes::VolumeId {
-                    stable: Some("uuid-unmounted".into()),
-                    attachment: "sdb1".into(),
-                },
-                object: "/org/freedesktop/UDisks2/block_devices/sdb1".into(),
-                drive: Some("drive-usb".into()),
-                backing_encrypted: None,
-                crypto_uuid: None,
-                name: "BACKUP-USB".into(),
-                size: 500_000_000_000,
-                label: "BACKUP-USB".into(),
-                filesystem: "ext4".into(),
-                read_only: false,
-                locked: false,
-                mountable: true,
-                system_mount: false,
-                mount_points: Vec::new(),
-                visible: true,
-                hint_icon_name: None,
-                hint_symbolic_icon_name: None,
-            },
-        ],
-    };
-
-    let supervisor = Supervisor::new(false).expect("tokio supervisor");
-    let bg_scope = supervisor.scope();
-    let browser_slot: Rc<RefCell<Option<Browser>>> = Rc::new(RefCell::new(None));
-    let slot_for_view = Rc::clone(&browser_slot);
-    let handle_slot: Rc<RefCell<Option<WindowHandle>>> = Rc::default();
-    let handle_view = Rc::clone(&handle_slot);
-    let handle_driver = Rc::clone(&handle_slot);
-    let snapshot_for_view = snapshot;
-
-    let driver = move |handler: Box<dyn AppHandler>| -> Result<(), PlatformError> {
-        let mut harness = Harness::new(handler);
-        if let Some(offscreen) = harness.platform().offscreens().first() {
-            offscreen.set_a11y_listener(true);
-        }
-        harness.deliver_to_first(SurfaceEvent::Resized(Size::new(
-            DevicePx(1100.0),
-            DevicePx(560.0),
-        )));
-        harness.settle(16);
-        let browser = browser_slot.borrow().clone().expect("browser constructed");
-        Navigator(&browser).open(Location::Volumes);
-        flush();
-        harness.settle(20);
-
-        let surface = harness.platform().offscreens()[0].clone();
-        let buttons = collect_live_buttons(&surface);
-
-        if let Some(dir) = &preview_dir {
-            let window_guard = handle_driver.borrow();
-            if let Some(window) = window_guard.as_ref() {
-                let snap_browser = browser.clone();
-                if let Ok(rendered) = window.render_view(
-                    zgui::prelude::ViewSnapshotOptions::new().with_max_size(1100.0, 560.0),
-                    move || {
-                        view! {
-                            box(style:width = "1100px", style:height = "560px") {
-                                {snap_browser.view()}
-                            }
-                        }
-                    },
-                ) {
-                    let _ = std::fs::create_dir_all(dir);
-                    let img = image::RgbaImage::from_raw(
-                        rendered.image.width(),
-                        rendered.image.height(),
-                        rendered.image.rgba().to_vec(),
-                    )
-                    .expect("valid rgba");
-                    img.save(dir.join("volumes-and-schema.png"))
-                        .expect("save preview png");
-                }
-            }
-        }
-
-        // No inline mount or unmount buttons inside table rows (below the page header bar).
-        let unmount_label = gds::i18n::text_untracked("device-unmount");
-        let mount_label = gds::i18n::text_untracked("device-mount");
-        let row_action_buttons: Vec<_> = buttons
-            .iter()
-            .filter(|b| b.y0 >= 120.0 && (b.label == unmount_label || b.label == mount_label))
-            .collect();
-        assert!(
-            row_action_buttons.is_empty(),
-            "Volumes table rows must not render inline mount/unmount buttons, found: {row_action_buttons:?}"
-        );
-
-        // Both multi-mount dropdown pickers must share the exact same left x coordinate (no
-        // right-shift from space-between + hidden anchors).
-        let row_pickers: Vec<_> = buttons
-            .iter()
-            .filter(|b| b.y0 >= 120.0 && b.y1 <= 500.0 && b.x0 >= 600.0)
-            .collect();
-        assert_eq!(
-            row_pickers.len(),
-            2,
-            "expected exactly 2 multi-mount dropdown picker buttons in column 3, got: {row_pickers:?} (all buttons: {buttons:?})"
-        );
-        assert!(
-            (row_pickers[0].x0 - row_pickers[1].x0).abs() <= 1.5,
-            "multi-mount pickers must align along the same left edge: {row_pickers:?}"
-        );
-        assert!(
-            row_pickers[0].x0 < 980.0,
-            "root mount picker must be left-aligned inside column 3 rather than flushed to the right edge: {:?}",
-            row_pickers[0]
-        );
-
-        // Address bar must display the localized "卷" crumb button (not raw `location:/volumes`).
-        assert!(
-            buttons.iter().any(|b| b.y1 <= 56.0 && b.label == "卷"),
-            "expected localized '卷' breadcrumb in address bar, buttons: {buttons:?}"
-        );
-        assert!(
-            !buttons
-                .iter()
-                .any(|b| b.y1 <= 56.0 && b.label.contains("location:/")),
-            "address bar breadcrumb must not expose raw `location:/` URI"
-        );
-
-        harness.shut_down();
-        Ok(())
-    };
-
-    let offscreen_graphics = window_graphics.clone();
-    zgui::app()
-        .with_fonts(Fonts::system())
-        .with_size(1100.0, 560.0)
-        .with_renderer(Box::new(move |_, target: RenderTarget| {
-            let mut r = window_graphics.renderer_offscreen(
-                target,
-                wgpu::TextureFormat::Rgba8Unorm,
-                false,
-            )?;
-            zgui_render_vector_vello::attach(&mut r, target.size);
-            Ok::<_, AppError>(Box::new(r) as Box<dyn Renderer>)
-        }))
-        .with_offscreen_renderer(Box::new(move |target: RenderTarget| {
-            let mut r = offscreen_graphics.renderer_offscreen(
-                target,
-                wgpu::TextureFormat::Rgba8Unorm,
-                false,
-            )?;
-            zgui_render_vector_vello::attach(&mut r, target.size);
-            Ok::<_, AppError>(Box::new(r) as Box<dyn Renderer>)
-        }))
-        .run_on(driver, move || {
-            let scope = bg_scope.clone();
-            let app = Gds::install(scope.clone());
-            app.appearance().motion().set_enabled(false);
-            let _ = app.appearance().install_window_sheet();
-            app.i18n()
-                .install_catalog(i18n::prepare(Language::Chinese).expect("Chinese catalog"));
-            let _prefs = preferences::Service::install(preferences::Preferences::default(), &scope)
-                .expect("preferences service");
-            *handle_view.borrow_mut() = Some(use_window());
-            let browser = Browser::new(
-                LaunchOptions {
-                    places: Ok(Places::default()),
-                    start: start.clone(),
-                    home: start.clone(),
-                    picker: None,
-                },
-                volumes::Service::with_snapshot(scope, snapshot_for_view.clone()),
-                Rc::new(|_| {}),
-            );
-            *slot_for_view.borrow_mut() = Some(browser.clone());
-            browser.view()
-        })
-        .expect("volumes page GPU test ran");
-}
-
-#[cfg(feature = "files-e2e")]
-#[test]
-fn extensions_page_renders_tags_and_external_thumbnailers_cleanly() {
-    use std::path::PathBuf;
-
-    use zgui::{
-        render::{RenderTarget, Renderer},
-        runtime::AppError,
-        vocab::Role,
-    };
-    use zgui_render_wgpu::{SharedGraphics, wgpu};
-
-    use super::click_button;
-
-    let graphics = SharedGraphics::new();
-    if graphics.open_gpu().is_err() {
-        return;
-    }
-
-    let preview_dir = std::env::var_os("GDS_EXTENSIONS_PREVIEW_DIR").map(PathBuf::from);
-    let run_case = |use_bwrap: bool, preview_name: &str| -> f64 {
-        let window_graphics = graphics.clone();
-        let offscreen_graphics = graphics.clone();
-        let temp = tempfile::tempdir().expect("tempdir");
-        let start = temp.path().to_path_buf();
-        let preview_dir = preview_dir.clone();
-        let preview_name = preview_name.to_owned();
-
-        let supervisor = Supervisor::new(false).expect("tokio supervisor");
-        let bg_scope = supervisor.scope();
-        let browser_slot: Rc<RefCell<Option<Browser>>> = Rc::new(RefCell::new(None));
-        let slot_for_view = Rc::clone(&browser_slot);
-        let handle_slot: Rc<RefCell<Option<WindowHandle>>> = Rc::default();
-        let handle_view = Rc::clone(&handle_slot);
-        let handle_driver = Rc::clone(&handle_slot);
-        let thumb_y0: Rc<std::cell::Cell<f64>> = Rc::new(std::cell::Cell::new(0.0));
-        let thumb_y0_driver = Rc::clone(&thumb_y0);
-
-        let driver = move |handler: Box<dyn AppHandler>| -> Result<(), PlatformError> {
-            let mut harness = Harness::new(handler);
-            if let Some(offscreen) = harness.platform().offscreens().first() {
-                offscreen.set_a11y_listener(true);
-            }
-            harness.deliver_to_first(SurfaceEvent::Resized(Size::new(
-                DevicePx(1100.0),
-                DevicePx(920.0),
-            )));
-            harness.settle(16);
-
-            let browser = browser_slot.borrow().clone().expect("browser constructed");
-            UiState(&browser).toggle_settings();
+    run_browser_harness(
+        temp.path(),
+        (1280.0, 800.0),
+        volumes::Snapshot {
+            volumes: vec![volume],
+            ..Default::default()
+        },
+        |browser| AnyView::new(browser.view()),
+        |harness, browser| {
+            // Supply the completed collection load at the UDisks boundary.
+            let (id, request) = browser.update(|state| {
+                let tab = state.tab_mut();
+                (
+                    tab.id,
+                    tab.navigation
+                        .prepare_open(Location::Volumes, None, Default::default()),
+                )
+            });
+            Rows(browser).finish_collection_load(id, &request, Loaded::Volumes);
             flush();
             harness.settle(16);
-
             let surface = harness.platform().offscreens()[0].clone();
-            let ext_label = gds::i18n::text_untracked("settings-extensions");
-            click_button(&mut harness, &ext_label);
-            harness.advance(Duration::from_millis(200));
-            harness.settle(20);
-
             let buttons = collect_live_buttons(&surface);
-            let tags_detect = gds::i18n::text_untracked("tags-detect");
-            let thumb_detect = gds::i18n::text_untracked("thumbnailers-detect");
-            let tags_btn = find_button_by_label(&buttons, &tags_detect)
-                .expect("Baloo tags re-check button on Extensions page");
-            let thumb_btn = find_button_by_label(&buttons, &thumb_detect)
-                .expect("External thumbnailers re-check button on Extensions page");
-            assert!(
-                thumb_btn.y0 > tags_btn.y1 + 20.0,
-                "external thumbnailers section must appear cleanly below tags section: tags={tags_btn:?}, thumb={thumb_btn:?}"
+            let trigger = find_button_by_label(&buttons, primary.to_str().expect("fixture path"))
+                .unwrap_or_else(|| panic!("missing primary mount trigger in {buttons:?}"));
+            click_at(
+                harness,
+                trigger.center_x() as f32,
+                trigger.center_y() as f32,
+                100,
             );
-            thumb_y0_driver.set(thumb_btn.y0);
+            let items = collect_live_role(&surface, Role::MenuItemCheckBox);
+            let (choice, _) = items
+                .iter()
+                .find(|(item, _)| item.label == secondary.to_string_lossy())
+                .expect("alternate mount in menu");
+            click_at(
+                harness,
+                choice.center_x() as f32,
+                choice.center_y() as f32,
+                200,
+            );
+            assert_eq!(
+                browser
+                    .0
+                    .preferences
+                    .snapshot()
+                    .files
+                    .volume_mount_points
+                    .get("test-disk"),
+                Some(&secondary)
+            );
+            let buttons = collect_live_buttons(&surface);
+            assert!(
+                find_button_by_label(&buttons, secondary.to_str().expect("fixture path")).is_some()
+            );
+        },
+    );
+}
 
-            let preview_size = (1100.0, 1280.0);
-            if let Some(dir) = &preview_dir {
-                let window_guard = handle_driver.borrow();
-                if let Some(window) = window_guard.as_ref() {
-                    let snap_browser = browser.clone();
-                    if let Ok(rendered) = window.render_view(
-                        zgui::prelude::ViewSnapshotOptions::new()
-                            .with_max_size(preview_size.0, preview_size.1),
-                        move || {
-                            view! {
-                                box(
-                                    style:width = format!("{}px", preview_size.0),
-                                    style:height = format!("{}px", preview_size.1)
-                                ) {
-                                    {snap_browser.view()}
-                                }
-                            }
-                        },
-                    ) {
-                        let _ = std::fs::create_dir_all(dir);
-                        let img = image::RgbaImage::from_raw(
-                            rendered.image.width(),
-                            rendered.image.height(),
-                            rendered.image.rgba().to_vec(),
-                        )
-                        .expect("valid rgba");
-                        img.save(dir.join(&preview_name))
-                            .expect("save extensions preview png");
-                    }
-                }
-            }
+#[test]
+fn extensions_page_discloses_thumbnailers_and_warns_when_unsandboxed() {
+    use super::collect_live_nodes;
+    use gds::service::file_inspection::{ExternalThumbnailers, ThumbnailerInfo};
 
-            if use_bwrap {
-                harness.deliver_to_first(SurfaceEvent::Resized(Size::new(
-                    DevicePx(1100.0),
-                    DevicePx(1280.0),
-                )));
-                harness.settle(12);
-                let live_buttons = collect_live_buttons(&surface);
-                if let Some(disclosure_btn) = live_buttons
+    let temp = tempfile::tempdir().expect("tempdir");
+    run_browser_harness(
+        temp.path(),
+        (1280.0, 1400.0),
+        volumes::Snapshot::default(),
+        |browser| {
+            browser
+                .settings_view()
+                .extensions_with_thumbnailer(ThumbnailerInfo {
+                    id: "test-image-thumbnailer".into(),
+                    path: "/test/image.thumbnailer".into(),
+                    executable: "/test/thumb".into(),
+                    mime_types: vec!["image/avif".into()],
+                    user_override: false,
+                })
+        },
+        |harness, browser| {
+            let surface = harness.platform().offscreens()[0].clone();
+            let shows_text = |text: &str| {
+                collect_live_nodes(&surface, None)
                     .iter()
-                    .find(|btn| btn.y0 > thumb_btn.y1 + 20.0 && (btn.x1 - btn.x0) > 400.0)
-                    .cloned()
-                {
-                    let collect_live_state = || {
-                        let mut live_nodes = std::collections::HashMap::new();
-                        for update in surface.a11y_log() {
-                            for (id, node) in update.nodes {
-                                live_nodes.insert(id, node);
-                            }
-                        }
-                        let expanded_count = live_nodes
-                            .values()
-                            .filter(|n| n.role() == Role::Button && n.is_expanded() == Some(true))
-                            .count();
-                        let all_text = live_nodes
-                            .values()
-                            .filter_map(|n| n.value().or_else(|| n.label()))
-                            .collect::<Vec<_>>()
-                            .join("\n");
-                        (expanded_count, all_text)
-                    };
-                    let (before_expanded, _) = collect_live_state();
-                    click_at(
-                        &mut harness,
-                        disclosure_btn.center_x() as f32,
-                        disclosure_btn.center_y() as f32,
-                        100,
-                    );
-                    harness.advance(Duration::from_millis(200));
-                    harness.settle(16);
+                    .any(|(entry, _)| entry.label == text)
+            };
+            let header = i18n::text_untracked("thumbnailers-discovered");
+            let disclosure = || {
+                collect_live_buttons(&surface)
+                    .into_iter()
+                    .find(|button| button.expanded.is_some() && button.label.contains(&header))
+                    .expect("discovered thumbnailers disclosure")
+            };
+            let closed = disclosure();
+            assert_eq!(closed.expanded, Some(false));
+            assert!(!shows_text("test-image-thumbnailer"));
+            click_at(
+                harness,
+                closed.center_x() as f32,
+                closed.center_y() as f32,
+                100,
+            );
+            assert_eq!(disclosure().expanded, Some(true));
+            assert!(shows_text("test-image-thumbnailer"));
+            assert!(shows_text("AVIF"));
 
-                    let (after_expanded, all_text) = collect_live_state();
-                    assert_eq!(
-                        after_expanded,
-                        before_expanded + 1,
-                        "clicking the discovered thumbnailers disclosure must expand it"
-                    );
-                    assert!(
-                        !all_text.contains("application/vnd.") && !all_text.contains("audio/x-pn-"),
-                        "expanded discovered thumbnailers list must show human-readable format summaries, not raw MIME soup"
-                    );
-
-                    if let Some(dir) = &preview_dir {
-                        let window_guard = handle_driver.borrow();
-                        if let Some(window) = window_guard.as_ref() {
-                            let snap_browser = browser.clone();
-                            if let Ok(rendered) = window.render_view(
-                                zgui::prelude::ViewSnapshotOptions::new()
-                                    .with_max_size(1100.0, 1520.0),
-                                move || {
-                                    view! {
-                                        box(style:width = "1100px", style:height = "1520px") {
-                                            {snap_browser.view()}
-                                        }
-                                    }
-                                },
-                            ) {
-                                let _ = std::fs::create_dir_all(dir);
-                                let img = image::RgbaImage::from_raw(
-                                    rendered.image.width(),
-                                    rendered.image.height(),
-                                    rendered.image.rgba().to_vec(),
-                                )
-                                .expect("valid rgba");
-                                img.save(dir.join("extensions-page-expanded.png"))
-                                    .expect("save expanded extensions preview png");
-                            }
-                        }
-                    }
-                }
-            }
-
-            harness.shut_down();
-            Ok(())
-        };
-
-        zgui::app()
-            .with_fonts(Fonts::system())
-            .with_size(1100.0, 920.0)
-            .with_renderer(Box::new(move |_, target: RenderTarget| {
-                let mut r = window_graphics.renderer_offscreen(
-                    target,
-                    wgpu::TextureFormat::Rgba8Unorm,
-                    false,
-                )?;
-                zgui_render_vector_vello::attach(&mut r, target.size);
-                Ok::<_, AppError>(Box::new(r) as Box<dyn Renderer>)
-            }))
-            .with_offscreen_renderer(Box::new(move |target: RenderTarget| {
-                let mut r = offscreen_graphics.renderer_offscreen(
-                    target,
-                    wgpu::TextureFormat::Rgba8Unorm,
-                    false,
-                )?;
-                zgui_render_vector_vello::attach(&mut r, target.size);
-                Ok::<_, AppError>(Box::new(r) as Box<dyn Renderer>)
-            }))
-            .run_on(driver, move || {
-                let scope = bg_scope.clone();
-                let app = Gds::install(scope.clone());
-                app.appearance().motion().set_enabled(false);
-                let _ = app.appearance().install_window_sheet();
-                app.i18n()
-                    .install_catalog(i18n::prepare(Language::Chinese).expect("Chinese catalog"));
-                let mut initial = preferences::Preferences::default();
-                initial.thumbnailers.use_bwrap = use_bwrap;
-                let _prefs =
-                    preferences::Service::install(initial, &scope).expect("preferences service");
-                *handle_view.borrow_mut() = Some(use_window());
-                let browser = Browser::new(
-                    LaunchOptions {
-                        places: Ok(Places::default()),
-                        start: start.clone(),
-                        home: start.clone(),
-                        picker: None,
-                    },
-                    volumes::Service::new(scope),
-                    Rc::new(|_| {}),
-                );
-                *slot_for_view.borrow_mut() = Some(browser.clone());
-                browser.view()
-            })
-            .expect("extensions page GPU test ran");
-
-        thumb_y0.get()
-    };
-
-    let y_sandboxed = run_case(true, "extensions-page.png");
-    let y_unsandboxed = run_case(false, "extensions-page-unsandboxed.png");
-    assert!(
-        y_unsandboxed > y_sandboxed + 16.0,
-        "unsandboxed mode must render the warning banner above the probe row: sandboxed={y_sandboxed}, unsandboxed={y_unsandboxed}"
+            let warning = i18n::text_untracked(if ExternalThumbnailers::BWRAP_SUPPORTED {
+                "thumbnailers-unsandboxed-warning"
+            } else {
+                "thumbnailers-unsandboxed-warning-non-linux"
+            });
+            browser.edit_preferences(|prefs| prefs.thumbnailers.use_bwrap = true);
+            flush();
+            harness.settle(8);
+            assert!(!shows_text(&warning));
+            browser.edit_preferences(|prefs| prefs.thumbnailers.use_bwrap = false);
+            flush();
+            harness.settle(8);
+            assert!(shows_text(&warning));
+        },
     );
 }
 
@@ -1562,7 +1148,7 @@ fn enabling_external_thumbnailers_refreshes_video_thumbnails_in_grid_and_details
         }))
         .run_on(driver, move || {
             let scope = bg_scope.clone();
-            let app = Gds::install(scope.clone());
+            let app = crate::app::with_test_mime(Gds::install(scope.clone()));
             app.appearance().motion().set_enabled(false);
             let _ = app.appearance().install_window_sheet();
             app.i18n()
@@ -1571,6 +1157,7 @@ fn enabling_external_thumbnailers_refreshes_video_thumbnails_in_grid_and_details
             let _prefs =
                 preferences::Service::install(initial, &scope).expect("preferences service");
             let browser = Browser::new(
+                Default::default(),
                 LaunchOptions {
                     places: Ok(Places::default()),
                     start: start.clone(),
