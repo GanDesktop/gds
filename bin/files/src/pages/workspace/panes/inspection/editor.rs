@@ -1,16 +1,11 @@
-//! Unified tabbed properties editor dialog combining Tags, Permissions, and Comment.
+//! Unified tabbed properties editor dialog combining General, Tags, Permissions, and Comment.
 
-use std::{
-    cell::RefCell,
-    collections::VecDeque,
-    path::{Path, PathBuf},
-    rc::Rc,
-};
+use std::{cell::RefCell, collections::VecDeque, path::PathBuf, rc::Rc};
 
 use gds::i18n;
 use gds::ui::{IconName, IconProps};
 use zgui::prelude::*;
-use zgui::reactive::{LocalStorage, RwSignal};
+use zgui::reactive::{LocalStorage, Owner, RwSignal};
 use zgui::view::{current_host, install_stylesheet};
 use zgui::vocab::SharedString;
 use zgui::{css, view};
@@ -20,11 +15,15 @@ use zgui_ui::{
 use zgui_ui_primitives::Binding;
 
 use crate::entities::file::directory::Entry;
+#[cfg(unix)]
+use crate::features::file_operations::ownership::FileIdentity;
 
+#[cfg(unix)]
+use super::PermissionEditor;
 use super::basic::BasicEditor;
 #[cfg(target_os = "linux")]
 use super::comment::CommentEditor;
-use super::{PermissionEditor, tags::TagEditor};
+use super::tags::TagEditor;
 use crate::pages::workspace::{
     navigation::Navigator,
     operations::Lifecycle,
@@ -173,6 +172,90 @@ fn install_editor_stylesheet() {
     }
 }
 
+/// Coherent lifecycle phase shared by every Properties editor tab.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub(super) enum TabPhase {
+    Loading,
+    Unavailable(String),
+    Ready { error: Option<String> },
+    Saving,
+}
+
+impl TabPhase {
+    pub(super) fn is_loading(&self) -> bool {
+        matches!(self, Self::Loading)
+    }
+
+    pub(super) fn is_saving(&self) -> bool {
+        matches!(self, Self::Saving)
+    }
+
+    pub(super) fn is_ready(&self) -> bool {
+        matches!(self, Self::Ready { .. })
+    }
+
+    pub(super) fn error(&self) -> Option<&str> {
+        match self {
+            Self::Unavailable(msg) | Self::Ready { error: Some(msg) } => Some(msg.as_str()),
+            Self::Loading | Self::Ready { error: None } | Self::Saving => None,
+        }
+    }
+}
+
+/// Committed rename outcome carrying the new path and verified entry identity.
+#[derive(Clone, Debug)]
+pub(super) struct CommittedRename {
+    pub path: PathBuf,
+    #[cfg(unix)]
+    pub identity: Option<FileIdentity>,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(super) enum OwnershipOutcome {
+    Unchanged,
+    #[cfg(unix)]
+    Saved,
+    #[cfg(unix)]
+    Failed {
+        identity_lost: bool,
+    },
+}
+
+/// Structured result of saving the General/Basic tab, preserving committed renames
+/// even when downstream ownership updates fail.
+#[derive(Clone, Debug)]
+pub(super) struct BasicSaveOutcome {
+    pub renamed: Option<CommittedRename>,
+    pub favorite_updated: bool,
+    pub rename_failed: bool,
+    pub ownership: OwnershipOutcome,
+}
+
+impl BasicSaveOutcome {
+    pub(super) fn unchanged() -> Self {
+        Self {
+            renamed: None,
+            favorite_updated: false,
+            rename_failed: false,
+            ownership: OwnershipOutcome::Unchanged,
+        }
+    }
+}
+
+/// Typed completion outcome for non-Basic tabs (Tags, Comment, Permissions).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(super) enum StepOutcome {
+    Saved,
+    Unchanged,
+    #[cfg(unix)]
+    Cancelled {
+        committed: bool,
+    },
+    Failed {
+        committed: bool,
+    },
+}
+
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(in crate::pages::workspace) enum EditTab {
     Basic,
@@ -222,10 +305,28 @@ pub(super) fn has_editable_tabs(_ctx: &Context) -> bool {
     true
 }
 
+struct SaveBatch {
+    pending: VecDeque<EditTab>,
+    #[cfg(unix)]
+    expected_identity: Option<FileIdentity>,
+    first_problem: Option<EditTab>,
+    any_committed: bool,
+    tags_saved: bool,
+    close: Option<Box<dyn FnOnce()>>,
+}
+
+enum SavePhase {
+    Idle,
+    Saving(SaveBatch),
+}
+
 struct ItemEditorInner {
     ctx: WeakContext,
+    /// Dedicated child reactive owner for this dialog session; cleaned up in `Drop` so signals
+    /// and draft payloads never accumulate in the window owner arena.
+    owner: Owner,
     original_path: PathBuf,
-    current_path: RefCell<PathBuf>,
+    current_path: RwSignal<PathBuf, LocalStorage>,
     tabs: Vec<EditTab>,
     active_tab: RwSignal<String, LocalStorage>,
     basic: BasicEditor,
@@ -234,7 +335,14 @@ struct ItemEditorInner {
     permissions: Option<PermissionEditor>,
     #[cfg(target_os = "linux")]
     comment: Option<CommentEditor>,
+    save_phase: RefCell<SavePhase>,
     saving: RwSignal<bool, LocalStorage>,
+}
+
+impl Drop for ItemEditorInner {
+    fn drop(&mut self) {
+        self.owner.cleanup();
+    }
 }
 
 #[derive(Clone)]
@@ -278,33 +386,37 @@ impl ItemEditor {
             .filter(|tab| tabs.contains(tab))
             .unwrap_or(tabs[0]);
 
+        let owner = ctx.0.owner.child();
         let basic = BasicEditor::new(
             ctx,
+            &owner,
             path.clone(),
             entry.as_ref(),
             selected == EditTab::Basic,
         );
-        let tags =
-            include_tags.then(|| TagEditor::new(ctx, path.clone(), selected == EditTab::Tags));
+        let tags = include_tags
+            .then(|| TagEditor::new(ctx, &owner, path.clone(), selected == EditTab::Tags));
         #[cfg(unix)]
         let permissions = Some(match entry {
-            Some(entry) => PermissionEditor::new(ctx, entry),
-            None => PermissionEditor::from_path(ctx, path.clone()),
+            Some(entry) => PermissionEditor::new(ctx, &owner, entry),
+            None => PermissionEditor::from_path(ctx, &owner, path.clone()),
         });
         #[cfg(not(unix))]
         let _ = entry;
         #[cfg(target_os = "linux")]
         let comment = Some(CommentEditor::new(
             ctx,
+            &owner,
             path.clone(),
             selected == EditTab::Comment,
         ));
 
-        let editor = ctx.0.owner.with(|| {
+        let editor = owner.with(|| {
             Self(Rc::new(ItemEditorInner {
                 ctx: ctx.downgrade(),
+                owner: owner.clone(),
                 original_path: path.clone(),
-                current_path: RefCell::new(path),
+                current_path: RwSignal::new_local(path),
                 tabs,
                 active_tab: RwSignal::new_local(selected.id().to_owned()),
                 basic,
@@ -313,6 +425,7 @@ impl ItemEditor {
                 permissions,
                 #[cfg(target_os = "linux")]
                 comment,
+                save_phase: RefCell::new(SavePhase::Idle),
                 saving: RwSignal::new_local(false),
             }))
         });
@@ -321,12 +434,19 @@ impl ItemEditor {
         Some(editor)
     }
 
-    pub(super) fn path(&self) -> &Path {
-        &self.0.original_path
+    pub(super) fn dispose(&self) {
+        self.0.owner.cleanup();
+    }
+
+    pub(super) fn current_path(&self) -> PathBuf {
+        self.0
+            .current_path
+            .try_get()
+            .unwrap_or_else(|| self.0.original_path.clone())
     }
 
     fn propagate_renamed_path(&self, new_path: PathBuf) {
-        *self.0.current_path.borrow_mut() = new_path.clone();
+        let _ = self.0.current_path.try_set(new_path.clone());
         if let Some(tags) = self.0.tags.as_ref() {
             tags.set_path(new_path.clone());
         }
@@ -341,7 +461,7 @@ impl ItemEditor {
     }
 
     pub(super) fn is_saving(&self) -> bool {
-        if self.0.saving.get() || self.0.basic.is_saving() {
+        if self.0.saving.try_get().unwrap_or(false) || self.0.basic.is_saving() {
             return true;
         }
         if self.0.tags.as_ref().is_some_and(TagEditor::is_saving) {
@@ -369,7 +489,8 @@ impl ItemEditor {
     }
 
     pub(super) fn is_saving_untracked(&self) -> bool {
-        if self.0.saving.get_untracked() || self.0.basic.is_saving_untracked() {
+        if self.0.saving.try_get_untracked().unwrap_or(false) || self.0.basic.is_saving_untracked()
+        {
             return true;
         }
         if self
@@ -405,7 +526,7 @@ impl ItemEditor {
         if self.is_saving() {
             return false;
         }
-        let active = self.0.active_tab.get();
+        let active = self.0.active_tab.try_get().unwrap_or_default();
         let active_loading = match active.as_str() {
             "basic" => self.0.basic.is_loading(),
             "tags" => self.0.tags.as_ref().is_some_and(TagEditor::is_loading),
@@ -480,7 +601,7 @@ impl ItemEditor {
             return;
         }
         if self.0.basic.validate_draft().is_err() {
-            self.0.active_tab.set(EditTab::Basic.id().to_owned());
+            let _ = self.0.active_tab.try_set(EditTab::Basic.id().to_owned());
             self.0.basic.focus();
             return;
         }
@@ -488,7 +609,7 @@ impl ItemEditor {
             && tags.available_untracked()
             && tags.validate_and_commit_draft().is_err()
         {
-            self.0.active_tab.set(EditTab::Tags.id().to_owned());
+            let _ = self.0.active_tab.try_set(EditTab::Tags.id().to_owned());
             tags.focus();
             return;
         }
@@ -529,93 +650,230 @@ impl ItemEditor {
             return;
         }
 
-        self.0.saving.set(true);
-        let close = Rc::new(RefCell::new(Some(Box::new(close) as Box<dyn FnOnce()>)));
-        self.save_next(pending, None, false, false, close);
+        let batch = SaveBatch {
+            pending,
+            #[cfg(unix)]
+            expected_identity: self.0.basic.identity_untracked(),
+            first_problem: None,
+            any_committed: false,
+            tags_saved: false,
+            close: Some(Box::new(close)),
+        };
+        *self.0.save_phase.borrow_mut() = SavePhase::Saving(batch);
+        let _ = self.0.saving.try_set(true);
+        self.dispatch_next_step();
     }
 
-    fn save_next(
-        &self,
-        mut pending: VecDeque<EditTab>,
-        first_failed: Option<&'static str>,
-        any_saved: bool,
-        tags_saved: bool,
-        close: Rc<RefCell<Option<Box<dyn FnOnce()>>>>,
-    ) {
-        let Some(step) = pending.pop_front() else {
-            self.0.saving.set(false);
-            let current_path = self.0.current_path.borrow().clone();
-            let renamed = current_path != self.0.original_path;
-            if (any_saved || renamed)
-                && let Some(ctx) = self.0.ctx.upgrade()
-            {
-                if renamed {
-                    Navigator(&ctx).reveal_paths(vec![current_path.clone()]);
-                    Lifecycle(&ctx).refresh_affected(&[self.0.original_path.clone(), current_path]);
-                } else {
-                    Lifecycle(&ctx).refresh_affected(std::slice::from_ref(&self.0.original_path));
-                }
-                ctx.bump_details_revision();
-                if tags_saved {
-                    Navigator(&ctx).refresh_tag_tabs();
-                }
-                if first_failed.is_none() {
-                    ctx.report_success(i18n::text_untracked("details-properties-saved"));
-                }
+    fn dispatch_next_step(&self) {
+        #[cfg(unix)]
+        let next = {
+            let mut phase = self.0.save_phase.borrow_mut();
+            match &mut *phase {
+                SavePhase::Idle => return,
+                SavePhase::Saving(batch) => match batch.pending.pop_front() {
+                    Some(step) => Ok((step, batch.expected_identity)),
+                    None => {
+                        let SavePhase::Saving(finished) =
+                            std::mem::replace(&mut *phase, SavePhase::Idle)
+                        else {
+                            return;
+                        };
+                        Err(finished)
+                    }
+                },
             }
-            if let Some(failed_id) = first_failed {
-                self.0.active_tab.set(failed_id.to_owned());
-                self.focus_tab(failed_id);
-            } else if let Some(callback) = close.borrow_mut().take() {
-                callback();
+        };
+        #[cfg(not(unix))]
+        let next = {
+            let mut phase = self.0.save_phase.borrow_mut();
+            match &mut *phase {
+                SavePhase::Idle => return,
+                SavePhase::Saving(batch) => match batch.pending.pop_front() {
+                    Some(step) => Ok(step),
+                    None => {
+                        let SavePhase::Saving(finished) =
+                            std::mem::replace(&mut *phase, SavePhase::Idle)
+                        else {
+                            return;
+                        };
+                        Err(finished)
+                    }
+                },
             }
-            return;
+        };
+
+        #[cfg(unix)]
+        let (step, expected_identity) = match next {
+            Ok(step) => step,
+            Err(batch) => {
+                self.finish_batch(batch);
+                return;
+            }
+        };
+        #[cfg(not(unix))]
+        let step = match next {
+            Ok(step) => step,
+            Err(batch) => {
+                self.finish_batch(batch);
+                return;
+            }
         };
 
         let next_editor = self.clone();
-        let on_step_done = move |result: Result<(), ()>| {
-            let (next_failed, next_saved, next_tags_saved) = match result {
-                Ok(()) => (first_failed, true, tags_saved || step == EditTab::Tags),
-                Err(()) => (first_failed.or(Some(step.id())), any_saved, tags_saved),
-            };
-            next_editor.save_next(pending, next_failed, next_saved, next_tags_saved, close);
-        };
-
         match step {
             EditTab::Basic => {
-                let rename_editor = self.clone();
-                self.0.basic.save_result(move |result| match result {
-                    Ok(Some(new_path)) => {
-                        rename_editor.propagate_renamed_path(new_path);
-                        on_step_done(Ok(()));
-                    }
-                    Ok(None) => on_step_done(Ok(())),
-                    Err(()) => on_step_done(Err(())),
+                self.0.basic.save_result(move |outcome| {
+                    next_editor.on_basic_done(outcome);
                 });
             }
             EditTab::Tags => {
                 if let Some(tags) = self.0.tags.as_ref() {
-                    tags.save_result(on_step_done);
+                    tags.save_result(
+                        #[cfg(unix)]
+                        expected_identity,
+                        move |outcome| next_editor.on_step_done(EditTab::Tags, outcome),
+                    );
                 } else {
-                    on_step_done(Ok(()));
+                    self.on_step_done(EditTab::Tags, StepOutcome::Unchanged);
                 }
             }
             #[cfg(unix)]
             EditTab::Permissions => {
                 if let Some(perms) = self.0.permissions.as_ref() {
-                    perms.save_result(on_step_done);
+                    perms.save_result(expected_identity, move |outcome| {
+                        next_editor.on_step_done(EditTab::Permissions, outcome);
+                    });
                 } else {
-                    on_step_done(Ok(()));
+                    self.on_step_done(EditTab::Permissions, StepOutcome::Unchanged);
                 }
             }
             #[cfg(target_os = "linux")]
             EditTab::Comment => {
                 if let Some(comment) = self.0.comment.as_ref() {
-                    comment.save_result(on_step_done);
+                    comment.save_result(
+                        #[cfg(unix)]
+                        expected_identity,
+                        move |outcome| next_editor.on_step_done(EditTab::Comment, outcome),
+                    );
                 } else {
-                    on_step_done(Ok(()));
+                    self.on_step_done(EditTab::Comment, StepOutcome::Unchanged);
                 }
             }
+        }
+    }
+
+    fn on_basic_done(&self, outcome: BasicSaveOutcome) {
+        let renamed_path = outcome.renamed.as_ref().map(|r| r.path.clone());
+        #[cfg(unix)]
+        let renamed_identity = outcome.renamed.as_ref().and_then(|r| r.identity);
+        let had_rename = renamed_path.is_some();
+
+        // Always propagate a committed rename to `current_path` and sibling tabs before
+        // running or halting subsequent steps so nothing can ever mutate `original_path`.
+        if let Some(new_path) = renamed_path {
+            self.propagate_renamed_path(new_path);
+        }
+
+        {
+            let mut phase = self.0.save_phase.borrow_mut();
+            let SavePhase::Saving(batch) = &mut *phase else {
+                return;
+            };
+            if had_rename || outcome.favorite_updated {
+                batch.any_committed = true;
+            }
+            #[cfg(unix)]
+            if had_rename {
+                batch.expected_identity = renamed_identity;
+            }
+            match outcome.ownership {
+                OwnershipOutcome::Unchanged => {}
+                #[cfg(unix)]
+                OwnershipOutcome::Saved => {
+                    batch.any_committed = true;
+                }
+                #[cfg(unix)]
+                OwnershipOutcome::Failed { identity_lost } => {
+                    batch.first_problem.get_or_insert(EditTab::Basic);
+                    if identity_lost {
+                        batch.expected_identity = None;
+                        batch.pending.clear();
+                    }
+                }
+            }
+            if outcome.rename_failed {
+                batch.first_problem.get_or_insert(EditTab::Basic);
+                batch.pending.clear();
+            }
+            // If rename succeeded but target identity could not be verified, halt dependent writes.
+            #[cfg(unix)]
+            if had_rename && batch.expected_identity.is_none() {
+                batch.pending.clear();
+            }
+        }
+
+        self.dispatch_next_step();
+    }
+
+    fn on_step_done(&self, step: EditTab, outcome: StepOutcome) {
+        {
+            let mut phase = self.0.save_phase.borrow_mut();
+            let SavePhase::Saving(batch) = &mut *phase else {
+                return;
+            };
+            match outcome {
+                StepOutcome::Saved => {
+                    batch.any_committed = true;
+                    if step == EditTab::Tags {
+                        batch.tags_saved = true;
+                    }
+                }
+                StepOutcome::Unchanged => {}
+                #[cfg(unix)]
+                StepOutcome::Cancelled { committed } => {
+                    batch.any_committed |= committed;
+                    batch.first_problem.get_or_insert(step);
+                }
+                StepOutcome::Failed { committed } => {
+                    batch.any_committed |= committed;
+                    batch.first_problem.get_or_insert(step);
+                }
+            }
+        }
+        self.dispatch_next_step();
+    }
+
+    fn finish_batch(&self, mut batch: SaveBatch) {
+        let _ = self.0.saving.try_set(false);
+        let current_path = self
+            .0
+            .current_path
+            .try_get_untracked()
+            .unwrap_or_else(|| self.0.original_path.clone());
+        let renamed = current_path != self.0.original_path;
+        if (batch.any_committed || renamed)
+            && let Some(ctx) = self.0.ctx.upgrade()
+        {
+            if renamed {
+                Navigator(&ctx).reveal_paths(vec![current_path.clone()]);
+                Lifecycle(&ctx).refresh_affected(&[self.0.original_path.clone(), current_path]);
+            } else {
+                Lifecycle(&ctx).refresh_affected(std::slice::from_ref(&self.0.original_path));
+            }
+            ctx.bump_details_revision();
+            if batch.tags_saved {
+                Navigator(&ctx).refresh_tag_tabs();
+            }
+            if batch.first_problem.is_none() {
+                ctx.report_success(i18n::text_untracked("details-properties-saved"));
+            }
+        }
+        if let Some(problem_tab) = batch.first_problem {
+            let id = problem_tab.id();
+            let _ = self.0.active_tab.try_set(id.to_owned());
+            self.focus_tab(id);
+        } else if let Some(callback) = batch.close.take() {
+            callback();
         }
     }
 
@@ -657,9 +915,10 @@ impl ItemEditor {
         }
 
         let active_tab = self.0.active_tab;
+        let active_value = Signal::derive_local(move || active_tab.try_get().unwrap_or_default());
         let focus_editor = self.clone();
-        let tab_binding = Binding::controlled(active_tab.read_only(), move |next: String| {
-            active_tab.set(next.clone());
+        let tab_binding = Binding::controlled(active_value, move |next: String| {
+            let _ = active_tab.try_set(next.clone());
             focus_editor.focus_tab(&next);
         });
 
@@ -780,3 +1039,6 @@ impl ItemEditor {
         })
     }
 }
+
+#[cfg(test)]
+mod tests;

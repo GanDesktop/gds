@@ -51,6 +51,20 @@ impl OutcomeSlot {
     }
 }
 
+/// Closed, exhaustive picker mode derived from [`Options`].
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum PickerMode<'a> {
+    Open {
+        directory: bool,
+        allow_mixed: bool,
+        multiple: bool,
+    },
+    SaveFile,
+    SaveFiles {
+        names: &'a [OsString],
+    },
+}
+
 /// Picker behaviour handed to the browser.
 #[derive(Clone, Debug)]
 pub struct Options {
@@ -145,10 +159,16 @@ impl Options {
         crate::features::file_operations::names::validate(name).is_ok()
     }
 
-    pub fn is_save(&self) -> bool {
-        self.portal
-            .as_ref()
-            .is_some_and(|request| !matches!(request.mode, Mode::Open { .. }))
+    pub(crate) fn mode(&self) -> PickerMode<'_> {
+        match self.portal.as_ref().map(|request| &request.mode) {
+            Some(Mode::Save { .. }) => PickerMode::SaveFile,
+            Some(Mode::SaveFiles { names }) => PickerMode::SaveFiles { names },
+            Some(Mode::Open { .. }) | None => PickerMode::Open {
+                directory: self.directory,
+                allow_mixed: self.allow_mixed,
+                multiple: self.multiple,
+            },
+        }
     }
 
     pub fn matches_type(&self, filter_index: usize, path: &Path, mime: Option<&str>) -> bool {

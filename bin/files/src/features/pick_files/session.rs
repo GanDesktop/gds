@@ -1,5 +1,8 @@
 //! Selection and filter state independent of the picker window.
-use super::{Filter, Options, Outcome};
+use super::{
+    Filter, Options, Outcome,
+    model::{OutcomeSlot, PickerMode},
+};
 use crate::entities::file::directory::{Entry, EntryKind, LinkTarget};
 use gds::service::desktop::protocol::chooser;
 use std::{
@@ -103,55 +106,73 @@ impl SelectionCheck {
     /// # Errors
     /// Returns [`ValidationFailure`] when the selection count, entry kind, or filter match is invalid.
     pub(crate) fn validate(&self, paths: &[PathBuf]) -> Result<(), ValidationFailure> {
-        let save_files_mode = matches!(
-            self.options.portal.as_ref().map(|request| &request.mode),
-            Some(chooser::Mode::SaveFiles { .. })
-        );
-        if paths.is_empty() || (!self.options.multiple && paths.len() != 1 && !save_files_mode) {
-            return Err(ValidationFailure::new(if self.options.directory {
-                "picker-select-directory"
-            } else {
-                "picker-select-file"
-            }));
-        }
-        let saving = self.options.is_save();
-        for path in paths {
-            if saving {
-                if path.is_dir() || !path.parent().is_some_and(Path::is_dir) {
-                    return Err(ValidationFailure::new("picker-not-file"));
+        match self.options.mode() {
+            PickerMode::SaveFile => {
+                if paths.len() != 1 {
+                    return Err(ValidationFailure::new("picker-select-file"));
                 }
-                continue;
+                for path in paths {
+                    if path.is_dir() || !path.parent().is_some_and(Path::is_dir) {
+                        return Err(ValidationFailure::new("picker-not-file"));
+                    }
+                }
+                Ok(())
             }
-            let is_directory = match std::fs::metadata(path) {
-                Ok(metadata)
-                    if ((self.options.directory || self.options.allow_mixed)
-                        && metadata.is_dir())
-                        || (!self.options.directory && metadata.is_file()) =>
-                {
-                    metadata.is_dir()
+            PickerMode::SaveFiles { .. } => {
+                if paths.is_empty() {
+                    return Err(ValidationFailure::new("picker-select-directory"));
                 }
-                Ok(_) => {
-                    return Err(ValidationFailure::new(if self.options.directory {
-                        "picker-not-directory"
+                for path in paths {
+                    if path.is_dir() || !path.parent().is_some_and(Path::is_dir) {
+                        return Err(ValidationFailure::new("picker-not-file"));
+                    }
+                }
+                Ok(())
+            }
+            PickerMode::Open {
+                directory,
+                allow_mixed,
+                multiple,
+            } => {
+                if paths.is_empty() || (!multiple && paths.len() != 1) {
+                    return Err(ValidationFailure::new(if directory {
+                        "picker-select-directory"
                     } else {
-                        "picker-not-file"
+                        "picker-select-file"
                     }));
                 }
-                Err(error) => {
-                    return Err(ValidationFailure::with_detail(
-                        "picker-missing",
-                        error.to_string(),
-                    ));
+                for path in paths {
+                    let is_directory = match std::fs::metadata(path) {
+                        Ok(metadata)
+                            if ((directory || allow_mixed) && metadata.is_dir())
+                                || (!directory && metadata.is_file()) =>
+                        {
+                            metadata.is_dir()
+                        }
+                        Ok(_) => {
+                            return Err(ValidationFailure::new(if directory {
+                                "picker-not-directory"
+                            } else {
+                                "picker-not-file"
+                            }));
+                        }
+                        Err(error) => {
+                            return Err(ValidationFailure::with_detail(
+                                "picker-missing",
+                                error.to_string(),
+                            ));
+                        }
+                    };
+                    if !is_directory
+                        && !self.accepted_in_table.contains(path)
+                        && !self.options.matches(self.active_filter, path)
+                    {
+                        return Err(ValidationFailure::new("picker-filter-mismatch"));
+                    }
                 }
-            };
-            if !is_directory
-                && !self.accepted_in_table.contains(path)
-                && !self.options.matches(self.active_filter, path)
-            {
-                return Err(ValidationFailure::new("picker-filter-mismatch"));
+                Ok(())
             }
         }
-        Ok(())
     }
 }
 
@@ -219,6 +240,7 @@ pub(crate) struct ChoiceControl {
 pub(crate) enum ActivatedFile {
     PopulateSaveName(Option<String>),
     Confirm,
+    Ignore,
 }
 
 #[derive(Debug)]
@@ -234,6 +256,52 @@ pub(crate) enum AcceptPlan {
     Open {
         paths: Vec<PathBuf>,
     },
+}
+
+enum OutputPayload {
+    Portal(chooser::Result),
+    Cli {
+        paths: Vec<PathBuf>,
+        read_only: bool,
+        filter_index: usize,
+    },
+}
+
+/// Frozen, `Send` picker response ready to be written to stdout off the UI thread
+/// without holding a workspace state borrow.
+pub(crate) struct PendingOutput {
+    payload: OutputPayload,
+    outcome_slot: Option<OutcomeSlot>,
+}
+
+impl PendingOutput {
+    /// Emit the frozen picker response to stdout and record the terminal [`Outcome`].
+    ///
+    /// # Errors
+    /// Reports path canonicalization, serialization, or stdout write failures.
+    pub(crate) fn write_stdout(self) -> Result<(), super::model::Error> {
+        let stdout = std::io::stdout().lock();
+        self.write_to(stdout)
+    }
+
+    pub(super) fn write_to(self, writer: impl std::io::Write) -> Result<(), super::model::Error> {
+        let written = match &self.payload {
+            OutputPayload::Portal(result) => super::model::write_portal_result(writer, result),
+            OutputPayload::Cli {
+                paths,
+                read_only,
+                filter_index,
+            } => super::model::write_selections(writer, paths, *read_only, *filter_index),
+        };
+        let outcome = match &written {
+            Ok(()) => Outcome::Confirmed,
+            Err(_) => Outcome::Failed,
+        };
+        if let Some(slot) = &self.outcome_slot {
+            slot.record(outcome);
+        }
+        written
+    }
 }
 
 pub(crate) struct Session {
@@ -286,8 +354,8 @@ impl Session {
         self.options.multiple
     }
 
-    pub(crate) fn is_save(&self) -> bool {
-        self.options.is_save()
+    pub(crate) fn shows_save_name_input(&self) -> bool {
+        matches!(self.options.mode(), PickerMode::SaveFile)
     }
 
     pub(crate) fn is_busy(&self) -> bool {
@@ -295,7 +363,10 @@ impl Session {
     }
 
     pub(crate) fn supports_read_only(&self) -> bool {
-        !self.options.directory && !self.options.is_save()
+        match self.options.mode() {
+            PickerMode::Open { directory, .. } => !directory,
+            PickerMode::SaveFile | PickerMode::SaveFiles { .. } => false,
+        }
     }
 
     pub(crate) fn accept_label_parts(&self) -> (Option<&str>, &'static str) {
@@ -304,12 +375,14 @@ impl Session {
             .portal
             .as_ref()
             .and_then(|portal| portal.accept_label.as_deref());
-        let fallback_id = if self.options.is_save() {
-            "picker-save"
-        } else if self.options.directory {
-            "picker-confirm-directory"
-        } else {
-            "picker-confirm"
+        let fallback_id = match self.options.mode() {
+            PickerMode::SaveFile | PickerMode::SaveFiles { .. } => "picker-save",
+            PickerMode::Open {
+                directory: true, ..
+            } => "picker-confirm-directory",
+            PickerMode::Open {
+                directory: false, ..
+            } => "picker-confirm",
         };
         (custom, fallback_id)
     }
@@ -322,16 +395,26 @@ impl Session {
 
     /// Resolve double-clicking a regular file in the picker list.
     ///
-    /// Save mode populates the filename input and never submits; open mode confirms selection.
+    /// Single-file save mode populates the filename input and never submits;
+    /// directory-selection modes (`SaveFiles` and directory open) ignore regular files;
+    /// file-open mode confirms selection.
     pub(crate) fn handle_activated_file(&mut self, path: &Path) -> ActivatedFile {
-        if !self.options.is_save() {
-            return ActivatedFile::Confirm;
+        match self.options.mode() {
+            PickerMode::Open {
+                directory: false, ..
+            } => ActivatedFile::Confirm,
+            PickerMode::Open {
+                directory: true, ..
+            }
+            | PickerMode::SaveFiles { .. } => ActivatedFile::Ignore,
+            PickerMode::SaveFile => {
+                let display = path.file_name().map(|name| {
+                    self.save_name = Some(name.to_os_string());
+                    name.to_string_lossy().into_owned()
+                });
+                ActivatedFile::PopulateSaveName(display)
+            }
         }
-        let display = path.file_name().map(|name| {
-            self.save_name = Some(name.to_os_string());
-            name.to_string_lossy().into_owned()
-        });
-        ActivatedFile::PopulateSaveName(display)
     }
 
     pub(crate) fn is_read_only(&self) -> bool {
@@ -401,102 +484,107 @@ impl Session {
             return None;
         }
 
-        if self.options.is_save() {
-            let dir = current_dir?;
-            let file_name = if let Some(original) = self.save_name.as_ref()
-                && original.to_string_lossy() == typed_save
-            {
-                original.clone()
-            } else {
-                OsString::from(typed_save)
-            };
-            if !Options::valid_name(&file_name) {
-                return None;
+        match self.options.mode() {
+            PickerMode::SaveFile => {
+                let dir = current_dir?;
+                let file_name = if let Some(original) = self.save_name.as_ref()
+                    && original.to_string_lossy() == typed_save
+                {
+                    original.clone()
+                } else {
+                    OsString::from(typed_save)
+                };
+                if !Options::valid_name(&file_name) {
+                    return None;
+                }
+                Some(vec![dir.join(file_name)])
             }
-            return Some(vec![dir.join(file_name)]);
-        }
-
-        if matches!(
-            self.options.portal.as_ref().map(|portal| &portal.mode),
-            Some(chooser::Mode::SaveFiles { .. })
-        ) {
-            let folder = selected
-                .iter()
-                .find_map(|entry| {
-                    entry
-                        .filter(|entry| Projection::is_directory(entry))
-                        .map(|entry| entry.path.clone())
-                })
-                .or_else(|| current_dir.map(Path::to_path_buf))?;
-            return Some(vec![folder]);
-        }
-
-        if self.options.directory {
-            if selected.is_empty() {
-                return current_dir.map(|dir| vec![dir.to_path_buf()]);
-            }
-            if !self.allows_multiple() && selected.len() > 1 {
-                return None;
-            }
-            let mut dirs = Vec::with_capacity(selected.len());
-            for entry in selected {
-                match entry {
-                    Some(entry) if Projection::is_directory(entry) => {
-                        dirs.push(entry.path.clone());
-                    }
+            PickerMode::SaveFiles { .. } => {
+                if selected.len() > 1 {
+                    return None;
+                }
+                let folder = match selected {
+                    [] => current_dir.map(Path::to_path_buf)?,
+                    [Some(entry)] if Projection::is_directory(entry) => entry.path.clone(),
                     _ => return None,
-                }
+                };
+                Some(vec![folder])
             }
-            return (!dirs.is_empty()).then_some(dirs);
-        }
-
-        if selected.is_empty() || (!self.allows_multiple() && selected.len() > 1) {
-            return None;
-        }
-        let mut files = Vec::with_capacity(selected.len());
-        for entry in selected {
-            match entry {
-                Some(entry) if self.accepts_entry(entry) => {
-                    files.push(entry.path.clone());
+            PickerMode::Open {
+                directory: true,
+                multiple,
+                ..
+            } => {
+                if selected.is_empty() {
+                    return current_dir.map(|dir| vec![dir.to_path_buf()]);
                 }
-                _ => return None,
+                if !multiple && selected.len() > 1 {
+                    return None;
+                }
+                let mut dirs = Vec::with_capacity(selected.len());
+                for entry in selected {
+                    match entry {
+                        Some(entry) if Projection::is_directory(entry) => {
+                            dirs.push(entry.path.clone());
+                        }
+                        _ => return None,
+                    }
+                }
+                (!dirs.is_empty()).then_some(dirs)
+            }
+            PickerMode::Open {
+                directory: false,
+                multiple,
+                ..
+            } => {
+                if selected.is_empty() || (!multiple && selected.len() > 1) {
+                    return None;
+                }
+                let mut files = Vec::with_capacity(selected.len());
+                for entry in selected {
+                    match entry {
+                        Some(entry) if self.accepts_entry(entry) => {
+                            files.push(entry.path.clone());
+                        }
+                        _ => return None,
+                    }
+                }
+                (!files.is_empty()).then_some(files)
             }
         }
-        (!files.is_empty()).then_some(files)
     }
 
     pub(crate) fn begin_accept(&mut self, candidates: Vec<PathBuf>) -> Option<AcceptPlan> {
         if self.is_busy() {
             return None;
         }
-        if self.options.is_save() {
-            let target = candidates.into_iter().next()?;
-            let mode = self
-                .options
-                .portal
-                .as_ref()
-                .map(|portal| portal.mode.clone())
-                .unwrap_or(chooser::Mode::Save {
-                    name: OsString::new(),
-                });
-            self.submitting = true;
-            Some(AcceptPlan::Save { mode, target })
-        } else if let Some(chooser::Mode::SaveFiles { names }) = self
-            .options
-            .portal
-            .as_ref()
-            .map(|portal| &portal.mode)
-            .cloned()
-        {
-            let folder = candidates.into_iter().next()?;
-            self.submitting = true;
-            Some(AcceptPlan::SaveFiles {
-                mode: chooser::Mode::SaveFiles { names },
-                folder,
-            })
-        } else {
-            self.submitting = true;
-            Some(AcceptPlan::Open { paths: candidates })
+        match self.options.mode() {
+            PickerMode::SaveFile => {
+                let target = candidates.into_iter().next()?;
+                let mode = self
+                    .options
+                    .portal
+                    .as_ref()
+                    .map(|portal| portal.mode.clone())
+                    .unwrap_or(chooser::Mode::Save {
+                        name: OsString::new(),
+                    });
+                self.submitting = true;
+                Some(AcceptPlan::Save { mode, target })
+            }
+            PickerMode::SaveFiles { names } => {
+                let folder = candidates.into_iter().next()?;
+                let names = names.to_vec();
+                self.submitting = true;
+                Some(AcceptPlan::SaveFiles {
+                    mode: chooser::Mode::SaveFiles { names },
+                    folder,
+                })
+            }
+            PickerMode::Open { .. } => {
+                self.submitting = true;
+                Some(AcceptPlan::Open { paths: candidates })
+            }
         }
     }
 
@@ -561,37 +649,49 @@ impl Session {
         self.outcome.unwrap_or_default()
     }
 
-    /// Emit the confirmed picker result to stdout and record the session outcome once.
+    /// Freeze the confirmed picker response and mark completion in progress without
+    /// performing blocking I/O while workspace state is borrowed.
     ///
-    /// Returns `None` if completion has already started.
-    pub(crate) fn complete(
-        &mut self,
-        paths: &[PathBuf],
-    ) -> Option<Result<(), super::model::Error>> {
-        if self.completing {
+    /// Returns `None` if completion or cancellation has already started.
+    pub(crate) fn begin_complete(&mut self, paths: Vec<PathBuf>) -> Option<PendingOutput> {
+        if self.completing || self.outcome.is_some() {
             return None;
         }
-        let stdout = std::io::stdout().lock();
-        Some(self.complete_to(stdout, paths))
+        self.completing = true;
+        let payload = if self.options.portal.is_some() {
+            OutputPayload::Portal(self.portal_result(&paths))
+        } else {
+            OutputPayload::Cli {
+                paths,
+                read_only: self.read_only,
+                filter_index: self.active_filter,
+            }
+        };
+        Some(PendingOutput {
+            payload,
+            outcome_slot: self.options.outcome.clone(),
+        })
     }
 
+    pub(crate) fn finish_complete(&mut self, outcome: Outcome) {
+        self.record_outcome(outcome);
+    }
+
+    #[cfg(test)]
     pub(super) fn complete_to(
         &mut self,
         writer: impl std::io::Write,
         paths: &[PathBuf],
     ) -> Result<(), super::model::Error> {
-        self.completing = true;
-        let written = if self.options.portal.is_some() {
-            let result = self.portal_result(paths);
-            super::model::write_portal_result(writer, &result)
-        } else {
-            super::model::write_selections(writer, paths, self.read_only, self.active_filter)
+        let Some(pending) = self.begin_complete(paths.to_vec()) else {
+            return Ok(());
         };
+        let written = pending.write_to(writer);
         let outcome = match &written {
             Ok(()) => Outcome::Confirmed,
             Err(_) => Outcome::Failed,
         };
-        self.record_outcome(outcome);
+        self.finish_complete(outcome);
         written
     }
 

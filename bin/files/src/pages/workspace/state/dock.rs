@@ -6,7 +6,13 @@ use std::{
     rc::Rc,
 };
 
-use gds::{app::Gds, i18n, service::terminal::Status, t, ui::terminal::Terminal};
+use gds::{
+    app::Gds,
+    i18n,
+    service::{task_manager::Scope, terminal::Status},
+    t,
+    ui::terminal::Terminal,
+};
 use zgui::prelude::*;
 use zgui::reactive::{LocalStorage, RwSignal};
 use zgui::view::{FrameHandle, ListenerGuard};
@@ -101,6 +107,7 @@ pub(in crate::pages::workspace) struct DockInner {
     pub(in crate::pages::workspace) revision: RwSignal<u64, LocalStorage>,
     pub(in crate::pages::workspace) next_id: Cell<u64>,
     pub(in crate::pages::workspace) sealed: Cell<bool>,
+    pub(in crate::pages::workspace) shutdown_scope: RefCell<Option<Scope>>,
     pub(in crate::pages::workspace) sessions: RefCell<Vec<SessionEntry>>,
     pub(in crate::pages::workspace) maximized: RwSignal<bool, LocalStorage>,
     pub(in crate::pages::workspace) height: RwSignal<f32, LocalStorage>,
@@ -128,14 +135,12 @@ impl Drop for DockInner {
             .into_iter()
             .map(|entry| entry.terminal.shutdown())
             .collect();
-        if let Some(gds) = Gds::try_current() {
-            gds.tasks()
-                .scope()
-                .spawn_named("Shut down window terminals", async move {
-                    for task in shutdowns {
-                        task.await;
-                    }
-                });
+        if let Some(scope) = self.shutdown_scope.borrow().clone() {
+            scope.spawn_named("Shut down window terminals", async move {
+                for task in shutdowns {
+                    task.await;
+                }
+            });
         }
     }
 }
@@ -148,12 +153,14 @@ pub(in crate::pages::workspace) struct Dock {
 
 impl Dock {
     pub(in crate::pages::workspace) fn new() -> Self {
+        let shutdown_scope = Gds::try_current().map(|gds| gds.tasks().scope());
         Self {
             active: RwSignal::new_local(None),
             inner: Rc::new(DockInner {
                 revision: RwSignal::new_local(0),
                 next_id: Cell::new(1),
                 sealed: Cell::new(false),
+                shutdown_scope: RefCell::new(shutdown_scope),
                 sessions: RefCell::new(Vec::new()),
                 maximized: RwSignal::new_local(false),
                 height: RwSignal::new_local(DEFAULT_DOCK_HEIGHT),
@@ -169,6 +176,14 @@ impl Dock {
                 drag_listeners: RefCell::new(Vec::new()),
             }),
         }
+    }
+
+    pub(in crate::pages::workspace) fn set_shutdown_scope(&self, scope: Scope) {
+        *self.inner.shutdown_scope.borrow_mut() = Some(scope);
+    }
+
+    pub(in crate::pages::workspace) fn shutdown_scope(&self) -> Option<Scope> {
+        self.inner.shutdown_scope.borrow().clone()
     }
 
     pub(in crate::pages::workspace) fn bump(&self) {
@@ -242,7 +257,7 @@ impl Dock {
         was_active
     }
 
-    pub(in crate::pages::workspace) fn shutdown_all(&self) {
+    pub(in crate::pages::workspace) fn shutdown_all(&self, scope: Option<&Scope>) {
         if self.inner.sealed.replace(true) {
             return;
         }
@@ -259,14 +274,14 @@ impl Dock {
                 entry.terminal.shutdown()
             })
             .collect();
-        if let Some(gds) = Gds::try_current() {
-            gds.tasks()
-                .scope()
-                .spawn_named("Shut down window terminals", async move {
-                    for task in shutdowns {
-                        task.await;
-                    }
-                });
+        let stored_scope = self.inner.shutdown_scope.borrow().clone();
+        let target_scope = scope.or(stored_scope.as_ref());
+        if let Some(scope) = target_scope {
+            scope.spawn_named("Shut down window terminals", async move {
+                for task in shutdowns {
+                    task.await;
+                }
+            });
         }
     }
 }

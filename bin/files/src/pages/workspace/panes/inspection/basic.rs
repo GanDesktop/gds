@@ -1,18 +1,16 @@
 //! Basic file properties editor tab (file name, owner, group, location, favorite).
 
-#[cfg(unix)]
-use std::collections::BTreeMap;
 use std::{
     cell::RefCell,
     ffi::{OsStr, OsString},
-    path::{Path, PathBuf},
+    path::PathBuf,
     rc::Rc,
 };
 
 use gds::i18n;
 use gds::ui::feedback::tooltip::HintTooltipProps;
 use zgui::prelude::*;
-use zgui::reactive::{LocalStorage, RwSignal};
+use zgui::reactive::{LocalStorage, Owner, RwSignal};
 use zgui::view::{FrameHandle, current_host, events, install_stylesheet, request_frame};
 use zgui::vocab::{ImeEvent, Key, Modifiers, NamedKey};
 use zgui::{css, view};
@@ -23,8 +21,11 @@ use zgui_ui_primitives::Binding;
 
 use crate::entities::file::directory::Entry;
 use crate::entities::location::Location;
+#[cfg(unix)]
+use crate::features::file_operations::ownership::{self, FileIdentity, IdentityOption};
 use crate::features::file_operations::{history, rename};
 
+use super::editor::{BasicSaveOutcome, CommittedRename, OwnershipOutcome, TabPhase};
 use crate::pages::workspace::{
     navigation::Navigator,
     operations::Lifecycle,
@@ -186,25 +187,6 @@ fn install_basic_stylesheet() {
 }
 
 #[cfg(unix)]
-#[derive(Clone, Debug, PartialEq, Eq)]
-struct IdentityOption {
-    id: u32,
-    label: String,
-}
-
-#[cfg(unix)]
-#[derive(Clone, Debug)]
-struct LoadedOwnership {
-    uid: u32,
-    gid: u32,
-    euid: u32,
-    owners: Vec<IdentityOption>,
-    groups: Vec<IdentityOption>,
-    can_change_owner: bool,
-    can_change_group: bool,
-}
-
-#[cfg(unix)]
 fn format_owner_label(uid: u32, base: String, euid: u32) -> String {
     if uid == euid {
         gds::t_untracked!("owner-you", name = base)
@@ -218,155 +200,41 @@ enum BasicSaveError {
     RenameName(rename::NameError),
     RenameFailed(String),
     #[cfg(unix)]
-    OwnershipFailed(String),
+    OwnershipFailed {
+        message: String,
+        identity_lost: bool,
+    },
 }
 
 impl BasicSaveError {
-    fn localize(self) -> String {
+    fn localize(&self) -> String {
         match self {
-            Self::RenameExists(name) => gds::t_untracked!("rename-target-exists", name = name),
+            Self::RenameExists(name) => {
+                gds::t_untracked!("rename-target-exists", name = name.clone())
+            }
             Self::RenameName(err) => i18n::text_untracked(err.label_id()),
-            Self::RenameFailed(error) => gds::t_untracked!("rename-failed", error = error),
+            Self::RenameFailed(error) => gds::t_untracked!("rename-failed", error = error.clone()),
             #[cfg(unix)]
-            Self::OwnershipFailed(error) => {
-                gds::t_untracked!("details-basic-ownership-failed", error = error)
+            Self::OwnershipFailed { message, .. } => {
+                gds::t_untracked!("details-basic-ownership-failed", error = message.clone())
             }
         }
     }
 }
 
-#[cfg(unix)]
-fn parse_etc_id_file(contents: &str) -> BTreeMap<u32, String> {
-    let mut map = BTreeMap::new();
-    for line in contents.lines() {
-        let trimmed = line.trim();
-        if trimmed.is_empty() || trimmed.starts_with('#') {
-            continue;
-        }
-        let mut fields = trimmed.split(':');
-        let Some(name) = fields.next().filter(|s| !s.is_empty()) else {
-            continue;
-        };
-        let _passwd = fields.next();
-        let Some(id) = fields.next().and_then(|raw| raw.parse::<u32>().ok()) else {
-            continue;
-        };
-        map.entry(id).or_insert_with(|| name.to_owned());
-    }
-    map
-}
-
-#[cfg(unix)]
-fn sorted_identity_options(mut options: Vec<IdentityOption>) -> Vec<IdentityOption> {
-    options.sort_by(|a, b| {
-        a.label
-            .to_lowercase()
-            .cmp(&b.label.to_lowercase())
-            .then_with(|| a.id.cmp(&b.id))
-    });
-    options
-}
-
-#[cfg(unix)]
-fn load_ownership(path: &Path) -> Result<LoadedOwnership, String> {
-    use nix::unistd::{Gid, Group, Uid, User, getegid, geteuid};
-    use std::os::unix::fs::MetadataExt as _;
-
-    let meta = std::fs::symlink_metadata(path).map_err(|err| err.to_string())?;
-    let uid = meta.uid();
-    let gid = meta.gid();
-    let euid = geteuid().as_raw();
-    let egid = getegid().as_raw();
-    let is_root = euid == 0;
-
-    let owners = if is_root {
-        let mut by_id = std::fs::read_to_string("/etc/passwd")
-            .map(|raw| parse_etc_id_file(&raw))
-            .unwrap_or_default();
-        by_id.entry(uid).or_insert_with(|| {
-            User::from_uid(Uid::from_raw(uid))
-                .ok()
-                .flatten()
-                .map(|user| user.name)
-                .unwrap_or_else(|| uid.to_string())
-        });
-        sorted_identity_options(
-            by_id
-                .into_iter()
-                .map(|(id, label)| IdentityOption { id, label })
-                .collect(),
-        )
-    } else {
-        let label = User::from_uid(Uid::from_raw(uid))
-            .ok()
-            .flatten()
-            .map(|user| user.name)
-            .unwrap_or_else(|| uid.to_string());
-        vec![IdentityOption { id: uid, label }]
-    };
-
-    let groups = if is_root {
-        let mut by_id = std::fs::read_to_string("/etc/group")
-            .map(|raw| parse_etc_id_file(&raw))
-            .unwrap_or_default();
-        by_id.entry(gid).or_insert_with(|| {
-            Group::from_gid(Gid::from_raw(gid))
-                .ok()
-                .flatten()
-                .map(|group| group.name)
-                .unwrap_or_else(|| gid.to_string())
-        });
-        sorted_identity_options(
-            by_id
-                .into_iter()
-                .map(|(id, label)| IdentityOption { id, label })
-                .collect(),
-        )
-    } else {
-        let mut ids = vec![gid];
-        if !ids.contains(&egid) {
-            ids.push(egid);
-        }
-        #[cfg(not(target_vendor = "apple"))]
-        if let Ok(extra) = nix::unistd::getgroups() {
-            for group_id in extra {
-                let raw = group_id.as_raw();
-                if !ids.contains(&raw) {
-                    ids.push(raw);
-                }
-            }
-        }
-        sorted_identity_options(
-            ids.into_iter()
-                .map(|id| {
-                    let label = Group::from_gid(Gid::from_raw(id))
-                        .ok()
-                        .flatten()
-                        .map(|group| group.name)
-                        .unwrap_or_else(|| id.to_string());
-                    IdentityOption { id, label }
-                })
-                .collect(),
-        )
-    };
-
-    let can_change_owner = is_root && owners.len() > 1;
-    let can_change_group = (is_root || uid == euid) && groups.len() > 1;
-
-    Ok(LoadedOwnership {
-        uid,
-        gid,
-        euid,
-        owners,
-        groups,
-        can_change_owner,
-        can_change_group,
-    })
+struct BasicWorkResult {
+    renamed: Option<rename::Renamed>,
+    #[cfg(unix)]
+    committed_identity: Option<FileIdentity>,
+    outcome: Result<(), BasicSaveError>,
 }
 
 struct BasicEditorInner {
     ctx: WeakContext,
+    owner: Owner,
     path: RefCell<PathBuf>,
+    #[cfg(unix)]
+    identity: RefCell<Option<FileIdentity>>,
     parent_display: String,
     can_rename: bool,
     original_name: RefCell<String>,
@@ -391,9 +259,7 @@ struct BasicEditorInner {
     can_change_owner: RwSignal<bool, LocalStorage>,
     #[cfg(unix)]
     can_change_group: RwSignal<bool, LocalStorage>,
-    loading: RwSignal<bool, LocalStorage>,
-    saving: RwSignal<bool, LocalStorage>,
-    error: RwSignal<Option<String>, LocalStorage>,
+    phase: RwSignal<TabPhase, LocalStorage>,
     pending_focus: RefCell<Option<FrameHandle>>,
 }
 
@@ -403,6 +269,7 @@ pub(super) struct BasicEditor(Rc<BasicEditorInner>);
 impl BasicEditor {
     pub(super) fn new(
         ctx: &Context,
+        owner: &Owner,
         path: PathBuf,
         entry: Option<&Entry>,
         auto_focus: bool,
@@ -458,10 +325,19 @@ impl BasicEditor {
         #[cfg(not(unix))]
         let _ = entry;
 
-        let editor = ctx.0.owner.with(|| {
+        let initial_phase = if cfg!(unix) {
+            TabPhase::Loading
+        } else {
+            TabPhase::Ready { error: None }
+        };
+
+        let editor = owner.with(|| {
             Self(Rc::new(BasicEditorInner {
                 ctx: ctx.downgrade(),
+                owner: owner.clone(),
                 path: RefCell::new(path.clone()),
+                #[cfg(unix)]
+                identity: RefCell::new(None),
                 parent_display,
                 can_rename,
                 original_name: RefCell::new(initial_name.clone()),
@@ -486,9 +362,7 @@ impl BasicEditor {
                 can_change_owner: RwSignal::new_local(false),
                 #[cfg(unix)]
                 can_change_group: RwSignal::new_local(false),
-                loading: RwSignal::new_local(cfg!(unix)),
-                saving: RwSignal::new_local(false),
-                error: RwSignal::new_local(None),
+                phase: RwSignal::new_local(initial_phase),
                 pending_focus: RefCell::new(None),
             }))
         });
@@ -508,13 +382,13 @@ impl BasicEditor {
         let weak = Rc::downgrade(&self.0);
         ctx.blocking(
             "Read file ownership",
-            move || load_ownership(&path),
+            move || ownership::read(&path).map_err(|err| err.to_string()),
             move |_, result| {
                 let Some(inner) = weak.upgrade() else {
                     return;
                 };
                 let editor = Self(inner);
-                editor.0.loading.set(false);
+                let _ = editor.0.phase.try_set(TabPhase::Ready { error: None });
                 if let Ok(loaded) = result {
                     let owners = loaded
                         .owners
@@ -524,14 +398,15 @@ impl BasicEditor {
                             label: format_owner_label(opt.id, opt.label, loaded.euid),
                         })
                         .collect();
+                    *editor.0.identity.borrow_mut() = Some(loaded.identity);
                     *editor.0.original_uid.borrow_mut() = Some(loaded.uid);
                     *editor.0.original_gid.borrow_mut() = Some(loaded.gid);
-                    editor.0.owner_options.set(owners);
-                    editor.0.group_options.set(loaded.groups);
-                    editor.0.selected_uid.set(Some(loaded.uid));
-                    editor.0.selected_gid.set(Some(loaded.gid));
-                    editor.0.can_change_owner.set(loaded.can_change_owner);
-                    editor.0.can_change_group.set(loaded.can_change_group);
+                    let _ = editor.0.owner_options.try_set(owners);
+                    let _ = editor.0.group_options.try_set(loaded.groups);
+                    let _ = editor.0.selected_uid.try_set(Some(loaded.uid));
+                    let _ = editor.0.selected_gid.try_set(Some(loaded.gid));
+                    let _ = editor.0.can_change_owner.try_set(loaded.can_change_owner);
+                    let _ = editor.0.can_change_group.try_set(loaded.can_change_group);
                 }
                 if auto_focus {
                     editor.focus();
@@ -540,24 +415,41 @@ impl BasicEditor {
         );
     }
 
+    #[cfg(unix)]
+    pub(super) fn identity_untracked(&self) -> Option<FileIdentity> {
+        *self.0.identity.borrow()
+    }
+
     pub(super) fn is_loading(&self) -> bool {
-        self.0.loading.get()
+        self.0.phase.try_with(TabPhase::is_loading).unwrap_or(false)
     }
 
     pub(super) fn is_saving(&self) -> bool {
-        self.0.saving.get()
+        self.0.phase.try_with(TabPhase::is_saving).unwrap_or(false)
     }
 
     pub(super) fn is_saving_untracked(&self) -> bool {
-        self.0.saving.get_untracked()
+        self.0
+            .phase
+            .try_with_untracked(TabPhase::is_saving)
+            .unwrap_or(false)
     }
 
     pub(super) fn available(&self) -> bool {
-        !self.0.loading.get() && !self.0.saving.get()
+        self.0.phase.try_with(TabPhase::is_ready).unwrap_or(false)
+    }
+
+    fn set_error(&self, message: Option<String>) {
+        let _ = self.0.phase.try_set(TabPhase::Ready { error: message });
     }
 
     fn name_changed_untracked(&self) -> bool {
-        self.0.can_rename && self.0.name_draft.get_untracked() != *self.0.original_name.borrow()
+        self.0.can_rename
+            && self
+                .0
+                .name_draft
+                .try_get_untracked()
+                .is_some_and(|draft| draft != *self.0.original_name.borrow())
     }
 
     #[cfg(unix)]
@@ -565,22 +457,27 @@ impl BasicEditor {
         let next_uid = self
             .0
             .can_change_owner
-            .get_untracked()
-            .then(|| self.0.selected_uid.get_untracked())
+            .try_get_untracked()
+            .unwrap_or(false)
+            .then(|| self.0.selected_uid.try_get_untracked().flatten())
             .flatten()
             .filter(|uid| Some(*uid) != *self.0.original_uid.borrow());
         let next_gid = self
             .0
             .can_change_group
-            .get_untracked()
-            .then(|| self.0.selected_gid.get_untracked())
+            .try_get_untracked()
+            .unwrap_or(false)
+            .then(|| self.0.selected_gid.try_get_untracked().flatten())
             .flatten()
             .filter(|gid| Some(*gid) != *self.0.original_gid.borrow());
         (next_uid, next_gid)
     }
 
     fn favorite_changed_untracked(&self) -> bool {
-        self.0.favorite.get_untracked() != *self.0.original_favorite.borrow()
+        self.0
+            .favorite
+            .try_get_untracked()
+            .is_some_and(|fav| fav != *self.0.original_favorite.borrow())
     }
 
     pub(super) fn has_changes_untracked(&self) -> bool {
@@ -598,29 +495,22 @@ impl BasicEditor {
         self.name_changed_untracked() || ownership_changed || self.favorite_changed_untracked()
     }
 
+    /// Purely lexical draft validation on the UI thread; authoritative target-exists and
+    /// atomic no-replace checks execute off-thread inside `rename::Request::execute`.
     pub(super) fn validate_draft(&self) -> Result<(), ()> {
         if !self.name_changed_untracked() {
-            self.0.error.set(None);
+            self.set_error(None);
             return Ok(());
         }
-        let draft = self.0.name_draft.get_untracked();
+        let Some(draft) = self.0.name_draft.try_get_untracked() else {
+            return Err(());
+        };
         let original = self.0.original_name.borrow().clone();
         if let Err(err) = rename::validate_name(&draft, OsStr::new(&original)) {
-            self.0.error.set(Some(i18n::text_untracked(err.label_id())));
+            self.set_error(Some(i18n::text_untracked(err.label_id())));
             return Err(());
         }
-        let current_path = self.0.path.borrow().clone();
-        if let Some(parent) = current_path.parent() {
-            let destination = parent.join(&draft);
-            if destination != current_path && std::fs::symlink_metadata(&destination).is_ok() {
-                self.0.error.set(Some(gds::t_untracked!(
-                    "rename-target-exists",
-                    name = draft
-                )));
-                return Err(());
-            }
-        }
-        self.0.error.set(None);
+        self.set_error(None);
         Ok(())
     }
 
@@ -633,45 +523,56 @@ impl BasicEditor {
             return;
         }
         let weak = Rc::downgrade(&self.0);
-        if let Some(ctx) = self.0.ctx.upgrade() {
-            let handle = ctx.0.owner.with(|| {
-                request_frame(move |_| {
-                    if let Some(inner) = weak.upgrade() {
-                        inner.name_input_ref.focus();
-                    }
-                })
-            });
-            *self.0.pending_focus.borrow_mut() = Some(handle);
-        }
+        let handle = self.0.owner.with(|| {
+            request_frame(move |_| {
+                if let Some(inner) = weak.upgrade() {
+                    inner.name_input_ref.focus();
+                }
+            })
+        });
+        *self.0.pending_focus.borrow_mut() = Some(handle);
     }
 
-    pub(super) fn save_result(&self, on_done: impl FnOnce(Result<Option<PathBuf>, ()>) + 'static) {
-        if self.is_saving_untracked() {
-            on_done(Ok(None));
-            return;
-        }
-        if !self.has_changes_untracked() {
-            on_done(Ok(None));
+    pub(super) fn save_result(&self, on_done: impl FnOnce(BasicSaveOutcome) + 'static) {
+        if self.is_saving_untracked() || !self.has_changes_untracked() {
+            on_done(BasicSaveOutcome::unchanged());
             return;
         }
         if self.validate_draft().is_err() {
-            on_done(Err(()));
+            on_done(BasicSaveOutcome {
+                renamed: None,
+                favorite_updated: false,
+                rename_failed: true,
+                ownership: OwnershipOutcome::Unchanged,
+            });
             return;
         }
 
         let Some(ctx) = self.0.ctx.upgrade() else {
-            on_done(Err(()));
+            on_done(BasicSaveOutcome {
+                renamed: None,
+                favorite_updated: false,
+                rename_failed: true,
+                ownership: OwnershipOutcome::Unchanged,
+            });
             return;
         };
 
         let source_path = self.0.path.borrow().clone();
         let new_name = self
             .name_changed_untracked()
-            .then(|| self.0.name_draft.get_untracked());
-        let want_favorite = self.0.favorite.get_untracked();
+            .then(|| self.0.name_draft.try_get_untracked())
+            .flatten();
+        let want_favorite = self
+            .0
+            .favorite
+            .try_get_untracked()
+            .unwrap_or_else(|| *self.0.original_favorite.borrow());
         let was_favorite = *self.0.original_favorite.borrow();
         #[cfg(unix)]
         let (target_uid, target_gid) = self.ownership_changes_untracked();
+        #[cfg(unix)]
+        let loaded_identity = *self.0.identity.borrow();
 
         let needs_fs_work = new_name.is_some() || {
             #[cfg(unix)]
@@ -685,6 +586,7 @@ impl BasicEditor {
         };
 
         if !needs_fs_work {
+            let mut favorite_updated = false;
             if want_favorite != was_favorite {
                 ctx.update(|state| {
                     state
@@ -694,24 +596,29 @@ impl BasicEditor {
                 ctx.save_places();
                 Navigator(&ctx).refresh_location(&Location::Favorites);
                 *self.0.original_favorite.borrow_mut() = want_favorite;
+                favorite_updated = true;
             }
-            on_done(Ok(None));
+            on_done(BasicSaveOutcome {
+                renamed: None,
+                favorite_updated,
+                rename_failed: false,
+                ownership: OwnershipOutcome::Unchanged,
+            });
             return;
         }
 
-        self.0.saving.set(true);
-        self.0.error.set(None);
+        let _ = self.0.phase.try_set(TabPhase::Saving);
         let weak = Rc::downgrade(&self.0);
-        let done = RefCell::new(Some(
-            Box::new(on_done) as Box<dyn FnOnce(Result<Option<PathBuf>, ()>)>
-        ));
+        let done = RefCell::new(Some(Box::new(on_done) as Box<dyn FnOnce(BasicSaveOutcome)>));
 
         let src_for_work = source_path.clone();
         ctx.blocking(
             "Update basic file properties",
-            move || -> Result<(Option<rename::Renamed>, Result<(), BasicSaveError>), String> {
+            move || -> Result<BasicWorkResult, String> {
                 let mut renamed = None;
                 let mut active_path = src_for_work.clone();
+                #[cfg(unix)]
+                let mut active_identity = loaded_identity;
 
                 if let Some(name) = new_name {
                     let request = rename::Request {
@@ -721,6 +628,10 @@ impl BasicEditor {
                     match request.execute() {
                         Ok(outcome) => {
                             active_path = outcome.destination.clone();
+                            #[cfg(unix)]
+                            {
+                                active_identity = ownership::identity_of(&active_path).ok();
+                            }
                             renamed = Some(outcome);
                         }
                         Err(error) => {
@@ -731,42 +642,67 @@ impl BasicEditor {
                                 rename::Error::Name(err) => BasicSaveError::RenameName(err),
                                 other => BasicSaveError::RenameFailed(other.to_string()),
                             };
-                            return Ok((None, Err(failure)));
+                            return Ok(BasicWorkResult {
+                                renamed: None,
+                                #[cfg(unix)]
+                                committed_identity: None,
+                                outcome: Err(failure),
+                            });
                         }
                     }
                 }
 
                 #[cfg(unix)]
-                if target_uid.is_some() || target_gid.is_some() {
-                    use nix::unistd::{Gid, Uid, chown};
-                    if let Err(err) = chown(
-                        &active_path,
-                        target_uid.map(Uid::from_raw),
-                        target_gid.map(Gid::from_raw),
-                    ) {
-                        let io_err = std::io::Error::from(err);
-                        return Ok((
-                            renamed,
-                            Err(BasicSaveError::OwnershipFailed(io_err.to_string())),
-                        ));
-                    }
+                if (target_uid.is_some() || target_gid.is_some())
+                    && let Err(err) =
+                        ownership::save(&active_path, target_uid, target_gid, active_identity)
+                {
+                    let identity_lost = err.is_identity_failure();
+                    return Ok(BasicWorkResult {
+                        renamed,
+                        committed_identity: if identity_lost { None } else { active_identity },
+                        outcome: Err(BasicSaveError::OwnershipFailed {
+                            message: err.to_string(),
+                            identity_lost,
+                        }),
+                    });
                 }
 
-                Ok((renamed, Ok(())))
+                Ok(BasicWorkResult {
+                    renamed,
+                    #[cfg(unix)]
+                    committed_identity: active_identity,
+                    outcome: Ok(()),
+                })
             },
             move |ctx, result| {
                 let Some(inner) = weak.upgrade() else {
                     return;
                 };
                 let editor = Self(inner);
-                editor.0.saving.set(false);
-                let (renamed, outcome) = match result {
-                    Ok((renamed, Ok(()))) => (renamed, Ok(())),
-                    Ok((renamed, Err(err))) => (renamed, Err(err.localize())),
-                    Err(message) => (None, Err(message)),
+
+                let work = match result {
+                    Ok(work) => work,
+                    Err(message) => {
+                        editor.set_error(Some(message));
+                        if let Some(cb) = done.borrow_mut().take() {
+                            cb(BasicSaveOutcome {
+                                renamed: None,
+                                favorite_updated: false,
+                                rename_failed: true,
+                                ownership: OwnershipOutcome::Unchanged,
+                            });
+                        }
+                        return;
+                    }
                 };
 
-                let renamed_dest = if let Some(renamed) = renamed {
+                #[cfg(unix)]
+                if work.committed_identity.is_some() || work.renamed.is_some() {
+                    *editor.0.identity.borrow_mut() = work.committed_identity;
+                }
+
+                let committed_rename = if let Some(renamed) = work.renamed {
                     let dest = renamed.destination.clone();
                     if let Some(name) = dest.file_name().and_then(OsStr::to_str) {
                         *editor.0.original_name.borrow_mut() = name.to_owned();
@@ -782,15 +718,22 @@ impl BasicEditor {
                             }],
                         ));
                     }
-                    Some(dest)
+                    Some(CommittedRename {
+                        path: dest,
+                        #[cfg(unix)]
+                        identity: work.committed_identity,
+                    })
                 } else {
                     None
                 };
 
-                let final_path = renamed_dest.clone().unwrap_or_else(|| source_path.clone());
-                if want_favorite != was_favorite || (renamed_dest.is_some() && was_favorite) {
+                let final_path = committed_rename
+                    .as_ref()
+                    .map_or_else(|| source_path.clone(), |r| r.path.clone());
+                let mut favorite_updated = false;
+                if want_favorite != was_favorite || (committed_rename.is_some() && was_favorite) {
                     ctx.update(|state| {
-                        if renamed_dest.is_some() && was_favorite {
+                        if committed_rename.is_some() && was_favorite {
                             state
                                 .places
                                 .set_favorite(Location::from(source_path.as_path()), false);
@@ -802,30 +745,69 @@ impl BasicEditor {
                     ctx.save_places();
                     Navigator(ctx).refresh_location(&Location::Favorites);
                     *editor.0.original_favorite.borrow_mut() = want_favorite;
+                    favorite_updated = true;
                 }
 
-                match outcome {
+                let outcome = match work.outcome {
                     Ok(()) => {
-                        #[cfg(unix)]
-                        {
-                            if let Some(uid) = target_uid {
-                                *editor.0.original_uid.borrow_mut() = Some(uid);
+                        let ownership_outcome = {
+                            #[cfg(unix)]
+                            {
+                                let mut saved_any = false;
+                                if let Some(uid) = target_uid {
+                                    *editor.0.original_uid.borrow_mut() = Some(uid);
+                                    saved_any = true;
+                                }
+                                if let Some(gid) = target_gid {
+                                    *editor.0.original_gid.borrow_mut() = Some(gid);
+                                    saved_any = true;
+                                }
+                                if saved_any {
+                                    OwnershipOutcome::Saved
+                                } else {
+                                    OwnershipOutcome::Unchanged
+                                }
                             }
-                            if let Some(gid) = target_gid {
-                                *editor.0.original_gid.borrow_mut() = Some(gid);
+                            #[cfg(not(unix))]
+                            {
+                                OwnershipOutcome::Unchanged
                             }
-                        }
-                        editor.0.error.set(None);
-                        if let Some(cb) = done.borrow_mut().take() {
-                            cb(Ok(renamed_dest));
+                        };
+                        editor.set_error(None);
+                        BasicSaveOutcome {
+                            renamed: committed_rename,
+                            favorite_updated,
+                            rename_failed: false,
+                            ownership: ownership_outcome,
                         }
                     }
-                    Err(message) => {
-                        editor.0.error.set(Some(message));
-                        if let Some(cb) = done.borrow_mut().take() {
-                            cb(Err(()));
+                    Err(err) => {
+                        let message = err.localize();
+                        editor.set_error(Some(message));
+                        match err {
+                            BasicSaveError::RenameExists(_)
+                            | BasicSaveError::RenameName(_)
+                            | BasicSaveError::RenameFailed(_) => BasicSaveOutcome {
+                                renamed: committed_rename,
+                                favorite_updated,
+                                rename_failed: true,
+                                ownership: OwnershipOutcome::Unchanged,
+                            },
+                            #[cfg(unix)]
+                            BasicSaveError::OwnershipFailed { identity_lost, .. } => {
+                                BasicSaveOutcome {
+                                    renamed: committed_rename,
+                                    favorite_updated,
+                                    rename_failed: false,
+                                    ownership: OwnershipOutcome::Failed { identity_lost },
+                                }
+                            }
                         }
                     }
+                };
+
+                if let Some(cb) = done.borrow_mut().take() {
+                    cb(outcome);
                 }
             },
         );
@@ -836,13 +818,18 @@ impl BasicEditor {
         let name_draft = self.0.name_draft;
         let name_input_ref = self.0.name_input_ref;
         let composing_sig = self.0.composing;
-        let saving_sig = self.0.saving;
-        let error_sig = self.0.error;
+        let phase_sig = self.0.phase;
         let can_rename = self.0.can_rename;
         let name_label_ref = NodeRef::new();
 
+        let saving_sig =
+            Signal::derive_local(move || phase_sig.try_with(TabPhase::is_saving).unwrap_or(false));
         let name_disabled = Signal::derive_local(move || !can_rename || saving_sig.get());
-        let name_invalid = Signal::derive_local(move || error_sig.with(Option::is_some));
+        let name_invalid = Signal::derive_local(move || {
+            phase_sig
+                .try_with(|phase| phase.error().is_some())
+                .unwrap_or(false)
+        });
         let submit = Rc::new(on_enter_submit);
 
         #[cfg(unix)]
@@ -853,50 +840,57 @@ impl BasicEditor {
             let group_options = self.0.group_options;
             let can_change_owner = self.0.can_change_owner;
             let can_change_group = self.0.can_change_group;
-            let loading_sig = self.0.loading;
 
             let owner_label_ref = NodeRef::new();
             let group_label_ref = NodeRef::new();
 
             let owner_disabled = Signal::derive_local(move || {
-                loading_sig.get() || saving_sig.get() || !can_change_owner.get()
+                !phase_sig.try_with(TabPhase::is_ready).unwrap_or(false)
+                    || !can_change_owner.try_get().unwrap_or(false)
             });
             let group_disabled = Signal::derive_local(move || {
-                loading_sig.get() || saving_sig.get() || !can_change_group.get()
+                !phase_sig.try_with(TabPhase::is_ready).unwrap_or(false)
+                    || !can_change_group.try_get().unwrap_or(false)
             });
 
             let owner_value = Signal::derive_local(move || {
                 selected_uid
-                    .get()
+                    .try_get()
+                    .flatten()
                     .map(|id| id.to_string())
                     .unwrap_or_default()
             });
             let group_value = Signal::derive_local(move || {
                 selected_gid
-                    .get()
+                    .try_get()
+                    .flatten()
                     .map(|id| id.to_string())
                     .unwrap_or_default()
             });
 
             let owner_display = Signal::derive_local(move || {
-                let current = selected_uid.get();
-                owner_options.with(|opts| {
-                    current
-                        .and_then(|id| opts.iter().find(|opt| opt.id == id))
-                        .map(|opt| opt.label.clone())
-                        .or_else(|| current.map(|id| id.to_string()))
-                        .unwrap_or_else(|| "—".to_owned())
-                })
+                let current = selected_uid.try_get().flatten();
+                owner_options
+                    .try_with(|opts| {
+                        current
+                            .and_then(|id| opts.iter().find(|opt| opt.id == id))
+                            .map(|opt| opt.label.clone())
+                            .or_else(|| current.map(|id| id.to_string()))
+                            .unwrap_or_else(|| "—".to_owned())
+                    })
+                    .unwrap_or_else(|| "—".to_owned())
             });
             let group_display = Signal::derive_local(move || {
-                let current = selected_gid.get();
-                group_options.with(|opts| {
-                    current
-                        .and_then(|id| opts.iter().find(|opt| opt.id == id))
-                        .map(|opt| opt.label.clone())
-                        .or_else(|| current.map(|id| id.to_string()))
-                        .unwrap_or_else(|| "—".to_owned())
-                })
+                let current = selected_gid.try_get().flatten();
+                group_options
+                    .try_with(|opts| {
+                        current
+                            .and_then(|id| opts.iter().find(|opt| opt.id == id))
+                            .map(|opt| opt.label.clone())
+                            .or_else(|| current.map(|id| id.to_string()))
+                            .unwrap_or_else(|| "—".to_owned())
+                    })
+                    .unwrap_or_else(|| "—".to_owned())
             });
 
             Some(AnyView::new(view! {
@@ -909,8 +903,8 @@ impl BasicEditor {
                         Select(
                             value = Binding::controlled(owner_value, move |next: String| {
                                 if let Ok(id) = next.parse::<u32>() {
-                                    selected_uid.set(Some(id));
-                                    error_sig.set(None);
+                                    let _ = selected_uid.try_set(Some(id));
+                                    let _ = phase_sig.try_set(TabPhase::Ready { error: None });
                                 }
                             })
                         ) {
@@ -923,7 +917,7 @@ impl BasicEditor {
                                 text(class = "gds-files-basic-select-value") {{move || owner_display.get()}}
                             }
                             SelectContent {
-                                for opt in move || owner_options.get(), key = |opt| (opt.id, opt.label.clone()) {
+                                for opt in move || owner_options.try_get().unwrap_or_default(), key = |opt| (opt.id, opt.label.clone()) {
                                     SelectItem(value = opt.id.to_string()) {{opt.label}}
                                 }
                             }
@@ -937,8 +931,8 @@ impl BasicEditor {
                         Select(
                             value = Binding::controlled(group_value, move |next: String| {
                                 if let Ok(id) = next.parse::<u32>() {
-                                    selected_gid.set(Some(id));
-                                    error_sig.set(None);
+                                    let _ = selected_gid.try_set(Some(id));
+                                    let _ = phase_sig.try_set(TabPhase::Ready { error: None });
                                 }
                             })
                         ) {
@@ -951,7 +945,7 @@ impl BasicEditor {
                                 text(class = "gds-files-basic-select-value") {{move || group_display.get()}}
                             }
                             SelectContent {
-                                for opt in move || group_options.get(), key = |opt| (opt.id, opt.label.clone()) {
+                                for opt in move || group_options.try_get().unwrap_or_default(), key = |opt| (opt.id, opt.label.clone()) {
                                     SelectItem(value = opt.id.to_string()) {{opt.label}}
                                 }
                             }
@@ -968,14 +962,17 @@ impl BasicEditor {
         let fav_label_ref = NodeRef::new();
         let fav_checked = Binding::controlled(
             Signal::derive_local(move || {
-                if fav_sig.get() {
+                if fav_sig.try_get().unwrap_or(false) {
                     Checked::Yes
                 } else {
                     Checked::No
                 }
             }),
-            move |next| fav_sig.set(matches!(next, Checked::Yes)),
+            move |next| {
+                let _ = fav_sig.try_set(matches!(next, Checked::Yes));
+            },
         );
+        let name_value = Signal::derive_local(move || name_draft.try_get().unwrap_or_default());
         let parent_text = self.0.parent_display.clone();
         let parent_tooltip = self.0.parent_display.clone();
 
@@ -993,22 +990,28 @@ impl BasicEditor {
                         label = i18n::text_untracked("details-basic-name"),
                         disabled = name_disabled,
                         invalid = name_invalid,
-                        value = Binding::controlled(name_draft.read_only(), move |next: String| {
-                            name_draft.set(next);
-                            error_sig.set(None);
+                        value = Binding::controlled(name_value, move |next: String| {
+                            let _ = name_draft.try_set(next);
+                            let _ = phase_sig.try_set(TabPhase::Ready { error: None });
                         }),
-                        on:ime_start = move |_| composing_sig.set(true),
+                        on:ime_start = move |_| {
+                            let _ = composing_sig.try_set(true);
+                        },
                         on:ime_preedit = move |ev: &mut EventCx<'_, events::ImePreedit>| {
                             let active = match &**ev {
                                 ImeEvent::Preedit { text, .. } => !text.is_empty(),
                                 _ => ev.is_composing(),
                             };
-                            composing_sig.set(active);
+                            let _ = composing_sig.try_set(active);
                         },
-                        on:ime_commit = move |_| composing_sig.set(false),
-                        on:ime_end = move |_| composing_sig.set(false),
+                        on:ime_commit = move |_| {
+                            let _ = composing_sig.try_set(false);
+                        },
+                        on:ime_end = move |_| {
+                            let _ = composing_sig.try_set(false);
+                        },
                         on:key_down = move |ev: &mut EventCx<'_, events::KeyDown>| {
-                            if composing_sig.get_untracked() {
+                            if composing_sig.try_get_untracked().unwrap_or(false) {
                                 return;
                             }
                             if ev.key == Key::Named(NamedKey::Enter) && ev.modifiers == Modifiers::NONE {
@@ -1032,7 +1035,7 @@ impl BasicEditor {
                     Checkbox(
                         node_ref = fav_ref,
                         checked = fav_checked,
-                        disabled = saving_sig.read_only(),
+                        disabled = saving_sig,
                         labelled_by = fav_label_ref,
                     )
                     Label(node_ref = fav_label_ref, control = fav_ref) {{move || i18n::text("details-basic-favorite")}}
@@ -1041,12 +1044,15 @@ impl BasicEditor {
                     text(class = "gds-files-basic-label") {{move || i18n::text("details-basic-non-utf8-name")}}
                 }))}
                 {move || {
-                    error_sig.get().map(|err| {
-                        view! {
-                            text(class = "gds-files-basic-error") {{err}}
-                        }
-                        .into_view()
-                    })
+                    phase_sig
+                        .try_with(|phase| phase.error().map(str::to_owned))
+                        .flatten()
+                        .map(|err| {
+                            view! {
+                                text(class = "gds-files-basic-error") {{err}}
+                            }
+                            .into_view()
+                        })
                 }}
             }
         })

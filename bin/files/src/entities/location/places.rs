@@ -96,6 +96,7 @@ impl Storage {
         }
         let weak = Arc::downgrade(storage);
         let cancel = tasks.token();
+        let watcher_tasks = tasks.clone();
         drop(tasks.spawn_named("Watch XDG user-dirs.dirs", async move {
             enum WatchEvent {
                 Cancelled,
@@ -154,7 +155,9 @@ impl Storage {
                     continue;
                 }
                 let load_source = source.clone();
-                let loaded = tokio::task::spawn_blocking(move || load_source.load()).await;
+                let loaded = watcher_tasks
+                    .spawn_blocking_named("Load XDG user directories", move || load_source.load())
+                    .await;
                 let xdg_dirs = match loaded {
                     Ok(Ok(dirs)) => dirs,
                     Ok(Err(error)) => {
@@ -220,25 +223,18 @@ impl Storage {
                 match &self.user_dirs_source {
                     Some(source) => {
                         let load_source = source.clone();
-                        let xdg_dirs =
-                            match tokio::task::spawn_blocking(move || load_source.load()).await {
-                                Ok(Ok(dirs)) => dirs,
-                                Ok(Err(error)) => {
-                                    tracing::warn!(
-                                        path = %source.config_path.display(),
-                                        %error,
-                                        "cannot read XDG user-dirs.dirs; falling back to default names"
-                                    );
-                                    XdgUserDirs::resolve(&source.home, None)
-                                }
-                                Err(error) => {
-                                    tracing::warn!(
-                                        %error,
-                                        "XDG user-dirs.dirs load task failed; falling back to default names"
-                                    );
-                                    XdgUserDirs::resolve(&source.home, None)
-                                }
-                            };
+                        let (xdg_dirs, read_error) = tasks
+                            .spawn_blocking_named("Load XDG user directories", move || {
+                                load_source.load_or_fallback()
+                            })
+                            .await?;
+                        if let Some(error) = read_error {
+                            tracing::warn!(
+                                path = %source.config_path.display(),
+                                %error,
+                                "cannot read XDG user-dirs.dirs; falling back to default names"
+                            );
+                        }
                         Store::open_at_with_xdg_dirs(
                             tasks,
                             &self.path,

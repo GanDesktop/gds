@@ -92,6 +92,19 @@ fn dialog_slots(ctx: &Context) -> DialogSlots {
     created
 }
 
+fn replace_editor(
+    slot: RwSignal<Option<editor::ItemEditor>, LocalStorage>,
+    next: Option<editor::ItemEditor>,
+) {
+    // Keep any departing `ItemEditor` alive across `slot.try_set(...)` so its child `Owner`
+    // is never cleaned up while `reactive_graph::Arena` holds a lock for the signal write.
+    let previous = slot.try_get_untracked().flatten();
+    let _ = slot.try_set(next);
+    if let Some(previous) = previous {
+        previous.dispose();
+    }
+}
+
 impl Inspection<'_> {
     pub(in crate::pages::workspace) fn has_open_inspection_dialog(&self) -> bool {
         dialog_slots(self.0).editor.get_untracked().is_some()
@@ -128,7 +141,7 @@ impl Inspection<'_> {
             return;
         }
         if let Some(item_editor) = editor::ItemEditor::from_entry(self.0, entry, initial_tab) {
-            slots.editor.set(Some(item_editor));
+            replace_editor(slots.editor, Some(item_editor));
         }
     }
 
@@ -148,7 +161,7 @@ impl Inspection<'_> {
             return;
         }
         if let Some(item_editor) = editor::ItemEditor::from_path(self.0, path, initial_tab) {
-            slots.editor.set(Some(item_editor));
+            replace_editor(slots.editor, Some(item_editor));
         }
     }
 
@@ -185,7 +198,7 @@ impl Inspection<'_> {
                     if let Some(editor) = editor_sig.get_untracked()
                         && !editor.is_saving_untracked()
                     {
-                        editor.save(move || editor_sig.set(None));
+                        editor.save(move || replace_editor(editor_sig, None));
                     }
                 }
                 DialogDecision::Cancel | DialogDecision::Dismiss => {
@@ -194,7 +207,7 @@ impl Inspection<'_> {
                         .as_ref()
                         .is_some_and(editor::ItemEditor::is_saving_untracked)
                     {
-                        editor_sig.set(None);
+                        replace_editor(editor_sig, None);
                     }
                 }
             });
@@ -208,7 +221,7 @@ impl Inspection<'_> {
                             .as_ref()
                             .is_some_and(editor::ItemEditor::is_saving_untracked)
                     {
-                        editor_sig.set(None);
+                        replace_editor(editor_sig, None);
                     }
                 }),
                 size = DialogSize::Md,
@@ -221,19 +234,24 @@ impl Inspection<'_> {
                 {move || match editor_sig.get() {
                     None => AnyView::new(()),
                     Some(editor) => {
-                        let full_path = editor.path().display().to_string();
-                        let title_path = editor
-                            .path()
-                            .file_name()
-                            .map(|n| n.to_string_lossy().into_owned())
-                            .filter(|s| !s.is_empty())
-                            .unwrap_or_else(|| full_path.clone());
+                        let path_editor = editor.clone();
+                        let full_path = Signal::derive_local(move || {
+                            path_editor.current_path().display().to_string()
+                        });
+                        let title_editor = editor.clone();
+                        let title_path = Signal::derive_local(move || {
+                            let path = title_editor.current_path();
+                            path.file_name()
+                                .map(|n| n.to_string_lossy().into_owned())
+                                .filter(|s| !s.is_empty())
+                                .unwrap_or_else(|| path.display().to_string())
+                        });
                         let submit_sig = editor_sig;
                         let fields = editor.fields(move || {
                             if let Some(active) = submit_sig.get_untracked()
                                 && !active.is_saving_untracked()
                             {
-                                active.save(move || submit_sig.set(None));
+                                active.save(move || replace_editor(submit_sig, None));
                             }
                         });
                         let disabled = Signal::derive_local(move || {
@@ -249,7 +267,7 @@ impl Inspection<'_> {
                                     box(class = "gds-files-dialog-desc-wrap") {
                                         HintTooltip(text = full_path) {
                                             DialogDescription(class = "gds-files-dialog-desc") {
-                                                {title_path}
+                                                {move || title_path.get()}
                                             }
                                         }
                                     }

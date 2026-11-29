@@ -11,7 +11,7 @@ use std::{
 };
 
 use gds::{app::Gds, service::task_manager::Scope};
-use tokio::sync::mpsc;
+use tokio::sync::{mpsc, oneshot};
 use zgui::prelude::*;
 
 use super::*;
@@ -132,9 +132,10 @@ impl Service {
     }
 
     fn changed(&self) {
-        self.0
+        let _ = self
+            .0
             .revision
-            .update(|revision| *revision = revision.wrapping_add(1));
+            .try_update(|revision| *revision = revision.wrapping_add(1));
     }
 
     fn track(&self) {
@@ -290,12 +291,46 @@ impl Service {
     }
 
     /// # Errors
-    /// Rejects disconnected devices and overlapping operations. Backend errors
-    /// preserve their system explanation, including busy/authorization failures.
+    /// Rejects disconnected devices and overlapping operations. The returned
+    /// receiver delivers the structured [`OperationReport`] to the initiating
+    /// window, while the busy reservation, backend operation, refresh, and
+    /// state publication remain owned by the application scope so closing the
+    /// window never releases the lock early or drops refreshed volume state.
     pub fn operate(
         &self,
         action: DeviceAction,
-    ) -> Result<impl Future<Output = Result<OperateOutcome, Error>> + 'static, Error> {
+    ) -> Result<oneshot::Receiver<OperationReport>, Error> {
+        self.operate_with(action, |expected, action| async move {
+            #[cfg(any(target_os = "linux", target_os = "freebsd"))]
+            {
+                let outcome = super::udisks::operate(expected, action).await;
+                let started = Instant::now();
+                let result = super::udisks::refresh().await;
+                (outcome, Observation { started, result })
+            }
+            #[cfg(not(any(target_os = "linux", target_os = "freebsd")))]
+            {
+                let _ = (expected, action);
+                (
+                    OperationOutcome::Failed(Error::Unsupported),
+                    Observation {
+                        started: Instant::now(),
+                        result: Err(Error::Unsupported),
+                    },
+                )
+            }
+        })
+    }
+
+    pub(super) fn operate_with<F, Fut>(
+        &self,
+        action: DeviceAction,
+        runner: F,
+    ) -> Result<oneshot::Receiver<OperationReport>, Error>
+    where
+        F: FnOnce(Snapshot, DeviceAction) -> Fut + Send + 'static,
+        Fut: Future<Output = (OperationOutcome, Observation)> + Send + 'static,
+    {
         let expected = self.0.observation.borrow().discovery.snapshot().clone();
         if expected.volume(action.volume()).is_none() {
             return Err(Error::Disconnected);
@@ -312,7 +347,11 @@ impl Service {
             scope.push(action.volume().clone());
         }
         {
-            let mut busy = self.0.busy.lock().expect("volumes busy lock");
+            let mut busy = self
+                .0
+                .busy
+                .lock()
+                .unwrap_or_else(std::sync::PoisonError::into_inner);
             if scope.iter().any(|id| busy.contains_key(id)) {
                 return Err(Error::Busy);
             }
@@ -331,43 +370,48 @@ impl Service {
             scope,
         };
         self.changed();
+        let (report_tx, report_rx) = oneshot::channel();
+        let work = self
+            .0
+            .tasks
+            .spawn_named("Change volume mount state", async move {
+                let guard = guard;
+                let pair = runner(expected, action).await;
+                (guard, pair)
+            });
         let service = self.clone();
-        let work = Gds::current().with(|| {
-            Gds::current()
-                .tasks()
-                .spawn("Change volume mount state", async move {
-                    #[cfg(any(target_os = "linux", target_os = "freebsd"))]
-                    {
-                        let outcome = super::udisks::operate(expected, action).await;
-                        let started = Instant::now();
-                        let result = super::udisks::refresh().await;
-                        (outcome, Observation { started, result })
+        let spawn_finalizer = move || {
+            zgui::task::spawn_local(async move {
+                let (outcome, observation) = match work.await {
+                    Ok((guard, pair)) => {
+                        drop(guard);
+                        pair
                     }
-                    #[cfg(not(any(target_os = "linux", target_os = "freebsd")))]
-                    {
-                        let _ = (expected, action);
+                    Err(error) => {
+                        let err = Error::Operation(error.to_string());
                         (
-                            Err(Error::Unsupported),
+                            OperationOutcome::Failed(err.clone()),
                             Observation {
                                 started: Instant::now(),
-                                result: Err(Error::Unsupported),
+                                result: Err(err),
                             },
                         )
                     }
-                })
-        });
-        Ok(async move {
-            let guard = guard;
-            let (outcome, observation) = work
-                .await
-                .map_err(|error| Error::Operation(error.to_string()))?;
-            drop(guard);
-            let refresh_result = observation.result.clone();
-            service.apply(observation);
-            service.changed();
-            let outcome = outcome?;
-            refresh_result?;
-            Ok(outcome)
-        })
+                };
+                let refresh_error = observation.result.as_ref().err().cloned();
+                service.apply(observation);
+                service.changed();
+                let _ = report_tx.send(OperationReport {
+                    outcome,
+                    refresh_error,
+                });
+            });
+        };
+        if let Some(gds) = Gds::try_current() {
+            gds.with(spawn_finalizer);
+        } else {
+            spawn_finalizer();
+        }
+        Ok(report_rx)
     }
 }

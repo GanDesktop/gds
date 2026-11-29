@@ -150,14 +150,17 @@ impl XdgUserDirs {
 
     /// Initial Quick Access locations seeded on first launch: existing
     /// directories for the default Quick Access XDG slots, deduplicated in
-    /// canonical slot order.
-    pub(crate) fn initial_quick_access_locations(&self) -> Vec<Location> {
+    /// canonical slot order, using a caller-supplied pre-probed existence check.
+    pub(super) fn initial_quick_access_locations_with(
+        &self,
+        mut is_dir: impl FnMut(&Path) -> bool,
+    ) -> Vec<Location> {
         let mut out = Vec::new();
         for slot in XdgUserDirSlot::DEFAULT_QUICK_ACCESS {
             let Some(path) = self.get(slot) else {
                 continue;
             };
-            if !path.is_dir() {
+            if !is_dir(path) {
                 continue;
             }
             let location = Location::from(path);
@@ -167,6 +170,90 @@ impl XdgUserDirs {
         }
         out
     }
+
+    #[cfg(test)]
+    pub(crate) fn initial_quick_access_locations(&self) -> Vec<Location> {
+        self.initial_quick_access_locations_with(Path::is_dir)
+    }
+}
+
+/// Pre-probed directory existence results collected on a supervised blocking
+/// worker before opening a SQLite write transaction.
+#[derive(Clone, Debug, Default)]
+pub(super) struct DirProbe {
+    checked: BTreeSet<PathBuf>,
+    existing: BTreeSet<PathBuf>,
+}
+
+impl DirProbe {
+    pub(super) fn probe(paths: impl IntoIterator<Item = PathBuf>) -> Self {
+        let mut out = Self::default();
+        for path in paths {
+            if out.checked.insert(path.clone()) && path.is_dir() {
+                out.existing.insert(path);
+            }
+        }
+        out
+    }
+
+    pub(super) fn merge(&mut self, other: Self) {
+        self.checked.extend(other.checked);
+        self.existing.extend(other.existing);
+    }
+
+    pub(super) fn missing(&self, required: Vec<PathBuf>) -> Vec<PathBuf> {
+        required
+            .into_iter()
+            .filter(|path| !self.checked.contains(path))
+            .collect()
+    }
+
+    pub(super) fn is_dir(&self, path: &Path) -> bool {
+        self.existing.contains(path)
+    }
+}
+
+pub(super) fn seed_probe_paths(xdg_dirs: &XdgUserDirs) -> Vec<PathBuf> {
+    XdgUserDirSlot::DEFAULT_QUICK_ACCESS
+        .into_iter()
+        .filter_map(|slot| xdg_dirs.get(slot).map(Path::to_path_buf))
+        .collect()
+}
+
+pub(super) fn reconcile_probe_paths(
+    previous: Option<&XdgUserDirs>,
+    current: &XdgUserDirs,
+    home: Option<&Path>,
+) -> Vec<PathBuf> {
+    let mut paths = Vec::new();
+    if let Some(previous) = previous {
+        if previous == current {
+            return paths;
+        }
+        for slot in XdgUserDirSlot::ALL {
+            if let Some(old) = previous.get(slot)
+                && current.get(slot).is_none()
+                && !current.contains_path(old)
+            {
+                paths.push(old.to_path_buf());
+            }
+        }
+    } else if let Some(home) = home {
+        let normalized_home = normalize_path(home);
+        for slot in XdgUserDirSlot::ALL {
+            let Some(new) = current.get(slot) else {
+                continue;
+            };
+            let fallback = normalize_path(&normalized_home.join(slot.fallback_name()));
+            if fallback != normalized_home
+                && fallback.as_path() != new
+                && !current.contains_path(&fallback)
+            {
+                paths.push(fallback);
+            }
+        }
+    }
+    paths
 }
 
 /// Concrete home directory and `user-dirs.dirs` configuration file location.
@@ -199,6 +286,16 @@ impl UserDirsSource {
                 Ok(XdgUserDirs::resolve(&self.home, None))
             }
             Err(error) => Err(error),
+        }
+    }
+
+    /// Read and resolve `user-dirs.dirs`, falling back to standard directory
+    /// names on disk if reading fails while returning the original I/O error
+    /// for logging. Intended to run inside a supervised blocking task.
+    pub(crate) fn load_or_fallback(&self) -> (XdgUserDirs, Option<std::io::Error>) {
+        match self.load() {
+            Ok(dirs) => (dirs, None),
+            Err(error) => (XdgUserDirs::resolve(&self.home, None), Some(error)),
         }
     }
 }
@@ -236,6 +333,7 @@ pub(super) fn reconcile_quick_access(
     previous: Option<&XdgUserDirs>,
     current: &XdgUserDirs,
     home: Option<&Path>,
+    probe: &DirProbe,
 ) -> Option<Vec<QuickAccessEntry>> {
     let mut relocations: BTreeMap<PathBuf, PathBuf> = BTreeMap::new();
     let mut removals: BTreeSet<PathBuf> = BTreeSet::new();
@@ -267,7 +365,7 @@ pub(super) fn reconcile_quick_access(
                 }
                 Some(_) => {}
                 None => {
-                    if !current.contains_path(old) && !old.is_dir() {
+                    if !current.contains_path(old) && !probe.is_dir(old) {
                         removals.insert(old.to_path_buf());
                     }
                 }
@@ -289,7 +387,7 @@ pub(super) fn reconcile_quick_access(
             if fallback != normalized_home
                 && fallback.as_path() != new
                 && !current.contains_path(&fallback)
-                && !fallback.is_dir()
+                && !probe.is_dir(&fallback)
             {
                 relocations
                     .entry(fallback)

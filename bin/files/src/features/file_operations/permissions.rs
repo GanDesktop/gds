@@ -9,67 +9,91 @@ use std::{
 pub(crate) const ACCESS_BITS: u32 = 0o777;
 const EXECUTE_BITS: u32 = 0o111;
 
-#[derive(Default)]
-pub(crate) struct Report {
-    pub succeeded: usize,
-    pub failures: Vec<Failure>,
+#[derive(Debug)]
+pub(crate) enum ApplyOutcome {
+    Completed {
+        succeeded: usize,
+        failures: Vec<Failure>,
+    },
+    Cancelled {
+        succeeded: usize,
+        failures: Vec<Failure>,
+        root_updated: bool,
+    },
 }
 
+#[derive(Debug)]
 pub(crate) struct Failure {
     pub path: PathBuf,
     pub error: Error,
 }
 
-impl Report {
-    fn record(&mut self, path: &Path, result: Result<(), Error>) {
-        match result {
-            Ok(()) => self.succeeded += 1,
-            Err(error) => self.failures.push(Failure {
-                path: path.to_path_buf(),
-                error,
-            }),
-        }
-    }
-}
-
 /// Apply access bits, optionally walking descendants without following links.
 /// Child files keep their execute bits; directories are changed after their children
 /// so removing directory access does not prevent the rest of the traversal.
-/// Failures are collected while processing the remaining items.
+/// Failures are collected while processing the remaining items; cancellation returns
+/// [`ApplyOutcome::Cancelled`] with exact committed counts and whether the root changed.
 pub(crate) fn apply_cancellable(
     path: &Path,
     access: u32,
     recursive: bool,
     cancel: &tokio_util::sync::CancellationToken,
-) -> Report {
-    let mut report = Report::default();
+) -> ApplyOutcome {
+    let mut succeeded = 0usize;
+    let mut failures = Vec::new();
+    let mut root_updated = false;
+
     if cancel.is_cancelled() {
-        return report;
+        return ApplyOutcome::Cancelled {
+            succeeded,
+            failures,
+            root_updated,
+        };
     }
     if !recursive {
-        report.record(path, save(path, access));
-        return report;
+        match save(path, access) {
+            Ok(()) => succeeded += 1,
+            Err(error) => failures.push(Failure {
+                path: path.to_path_buf(),
+                error,
+            }),
+        }
+        return ApplyOutcome::Completed {
+            succeeded,
+            failures,
+        };
     }
+
     for entry in walkdir::WalkDir::new(path)
         .follow_links(false)
         .follow_root_links(false)
         .contents_first(true)
     {
         if cancel.is_cancelled() {
-            break;
+            return ApplyOutcome::Cancelled {
+                succeeded,
+                failures,
+                root_updated,
+            };
         }
         let entry = match entry {
             Ok(entry) => entry,
             Err(error) => {
                 let failed_path = error.path().unwrap_or(path).to_path_buf();
-                report.record(&failed_path, Err(io::Error::from(error).into()));
+                failures.push(Failure {
+                    path: failed_path,
+                    error: io::Error::from(error).into(),
+                });
                 continue;
             }
         };
         let current = entry.path();
         if entry.file_type().is_symlink() {
             if entry.depth() == 0 {
-                report.record(current, Err(Error::Symlink));
+                failures.push(Failure {
+                    path: current.to_path_buf(),
+                    error: Error::Symlink,
+                });
             }
             continue;
         }
@@ -79,9 +103,24 @@ pub(crate) fn apply_cancellable(
         } else {
             !ACCESS_BITS
         };
-        report.record(current, save_preserving(current, access, preserve_mask));
+        match save_preserving(current, access, preserve_mask) {
+            Ok(()) => {
+                succeeded += 1;
+                if entry.depth() == 0 {
+                    root_updated = true;
+                }
+            }
+            Err(error) => failures.push(Failure {
+                path: current.to_path_buf(),
+                error,
+            }),
+        }
     }
-    report
+
+    ApplyOutcome::Completed {
+        succeeded,
+        failures,
+    }
 }
 
 #[derive(Debug, thiserror::Error)]

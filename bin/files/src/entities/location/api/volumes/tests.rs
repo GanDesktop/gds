@@ -514,3 +514,275 @@ async fn live_udisks_refresh_and_capacity_probe_when_bus_available() {
         assert!(capacity.total > 0);
     }
 }
+
+fn sample_mountable_snapshot(mount_points: Vec<PathBuf>) -> super::Snapshot {
+    use super::{DeviceKind, Drive, Snapshot, Volume, VolumeId};
+    Snapshot {
+        drives: vec![Drive {
+            id: "/org/freedesktop/UDisks2/drives/usb0".into(),
+            name: "USB Stick".into(),
+            kind: DeviceKind::Usb,
+            can_power_off: true,
+            can_eject: false,
+            sibling_id: None,
+        }],
+        volumes: vec![Volume {
+            id: VolumeId {
+                stable: Some("uuid-usb".into()),
+                attachment: "0:0:2049:1".into(),
+            },
+            object: "/org/freedesktop/UDisks2/block_devices/sdb1".into(),
+            drive: Some("/org/freedesktop/UDisks2/drives/usb0".into()),
+            backing_encrypted: None,
+            crypto_uuid: None,
+            name: "Data".into(),
+            size: 1024,
+            label: "Data".into(),
+            filesystem: "ext4".into(),
+            read_only: false,
+            locked: false,
+            mountable: true,
+            system_mount: false,
+            mount_points,
+            visible: true,
+            hint_icon_name: None,
+            hint_symbolic_icon_name: None,
+        }],
+    }
+}
+
+#[test]
+fn operate_keeps_busy_guard_and_publishes_refresh_when_window_receiver_drops() {
+    use std::sync::Arc;
+    use std::time::{Duration, Instant};
+
+    use gds::app::Gds;
+    use gds::service::task_manager::Supervisor;
+    use tokio::sync::oneshot;
+    use zgui::reactive::{Mounted, Owner, TestWaker, flush, install, set_frame_waker};
+
+    use super::{DeviceAction, Error, Observation, OperateOutcome, OperationOutcome, Service};
+
+    let _ = install();
+    set_frame_waker(Arc::new(TestWaker::default()));
+    let supervisor = Supervisor::new(false).expect("start supervisor");
+    let scope = supervisor.scope();
+    let initial = sample_mountable_snapshot(Vec::new());
+    let vol_id = initial.volumes[0].id.clone();
+    let mounted_path = PathBuf::from("/run/media/test/Data");
+    let refreshed = sample_mountable_snapshot(vec![mounted_path.clone()]);
+
+    let (release_tx, release_rx) = oneshot::channel::<()>();
+
+    let root = Mounted::new();
+    let service = root.with(|| {
+        let _app = Gds::install(scope.clone());
+        let service = Service::with_snapshot(scope.clone(), initial);
+
+        // Initiate operation from a child window owner, then immediately drop the receiver and
+        // clean up the window owner while the app-scoped operation is still in flight.
+        let window_owner = Owner::current().expect("root owner").child();
+        let rx = window_owner.with(|| {
+            let refreshed_clone = refreshed.clone();
+            let mounted_clone = mounted_path.clone();
+            service
+                .operate_with(
+                    DeviceAction::Mount(vol_id.clone()),
+                    move |_exp, _act| async move {
+                        let _ = release_rx.await;
+                        (
+                            OperationOutcome::Completed(OperateOutcome {
+                                mount_point: Some(mounted_clone),
+                                unlocked_object: None,
+                            }),
+                            Observation {
+                                started: Instant::now(),
+                                result: Ok(refreshed_clone),
+                            },
+                        )
+                    },
+                )
+                .expect("start mount operation")
+        });
+        assert!(service.is_busy_untracked(&vol_id));
+        drop(rx);
+        window_owner.cleanup();
+        flush();
+
+        // Busy reservation must stay held and block overlapping operations after window close.
+        assert!(
+            service.is_busy_untracked(&vol_id),
+            "closing initiating window must not drop BusyGuard while operation is still running"
+        );
+        let overlap = service.operate_with(DeviceAction::Mount(vol_id.clone()), |_, _| async {
+            unreachable!("overlapping operation must be rejected as Busy")
+        });
+        assert!(matches!(overlap, Err(Error::Busy)));
+        service
+    });
+
+    // Release the app-scoped operation and verify refreshed state is published and busy clears.
+    let _ = release_tx.send(());
+    root.with(|| {
+        for _ in 0..50 {
+            flush();
+            if !service.is_busy_untracked(&vol_id) {
+                break;
+            }
+            std::thread::sleep(Duration::from_millis(10));
+        }
+        assert!(
+            !service.is_busy_untracked(&vol_id),
+            "BusyGuard must release once the app-scoped operation finishes"
+        );
+        assert_eq!(
+            service
+                .snapshot_untracked()
+                .volume(&vol_id)
+                .expect("volume present")
+                .mount_points,
+            vec![mounted_path]
+        );
+    });
+
+    root.unmount();
+    supervisor.shutdown();
+}
+
+#[test]
+fn operate_preserves_completed_outcome_and_partial_progress_across_refresh_errors() {
+    use std::sync::Arc;
+    use std::time::{Duration, Instant};
+
+    use gds::app::Gds;
+    use gds::service::task_manager::Supervisor;
+    use zgui::reactive::{Mounted, TestWaker, flush, install, set_frame_waker};
+
+    use super::{
+        CommittedProgress, DeviceAction, Error, Observation, OperateOutcome, OperationOutcome,
+        Service,
+    };
+
+    let _ = install();
+    set_frame_waker(Arc::new(TestWaker::default()));
+    let supervisor = Supervisor::new(false).expect("start supervisor");
+    let scope = supervisor.scope();
+    let initial = sample_mountable_snapshot(Vec::new());
+    let vol_id = initial.volumes[0].id.clone();
+
+    let root = Mounted::new();
+    root.with(|| {
+        let _app = Gds::install(scope.clone());
+        let service = Service::with_snapshot(scope.clone(), initial);
+
+        // 1. Succeeded operation followed by a failed refresh must stay Completed + refresh_error.
+        let mut rx = service
+            .operate_with(DeviceAction::Mount(vol_id.clone()), |_, _| async move {
+                (
+                    OperationOutcome::Completed(OperateOutcome {
+                        mount_point: Some(PathBuf::from("/mnt/ok")),
+                        unlocked_object: None,
+                    }),
+                    Observation {
+                        started: Instant::now(),
+                        result: Err(Error::Unavailable("bus lost".into())),
+                    },
+                )
+            })
+            .expect("start op");
+
+        let mut report = None;
+        for _ in 0..50 {
+            flush();
+            if let Ok(done) = rx.try_recv() {
+                report = Some(done);
+                break;
+            }
+            std::thread::sleep(Duration::from_millis(10));
+        }
+        let report = report.expect("completed report");
+        assert!(matches!(
+            report.outcome,
+            OperationOutcome::Completed(OperateOutcome {
+                mount_point: Some(ref p),
+                ..
+            }) if p == Path::new("/mnt/ok")
+        ));
+        assert!(matches!(report.refresh_error, Some(Error::Unavailable(_))));
+
+        // 2. Partial unlock (unlocked cleartext object + failed mount) preserves unlocked_object.
+        let cleartext = "/org/freedesktop/UDisks2/block_devices/dm_2d0".to_owned();
+        let cleartext_for_op = cleartext.clone();
+        let mut rx2 = service
+            .operate_with(
+                DeviceAction::Mount(vol_id.clone()),
+                move |_, _| async move {
+                    (
+                        OperationOutcome::Partial {
+                            progress: CommittedProgress {
+                                unlocked_object: Some(cleartext_for_op),
+                                ..CommittedProgress::default()
+                            },
+                            error: Error::Operation("mount denied".into()),
+                        },
+                        Observation {
+                            started: Instant::now(),
+                            result: Ok(sample_mountable_snapshot(Vec::new())),
+                        },
+                    )
+                },
+            )
+            .expect("start partial op");
+
+        let mut report2 = None;
+        for _ in 0..50 {
+            flush();
+            if let Ok(done) = rx2.try_recv() {
+                report2 = Some(done);
+                break;
+            }
+            std::thread::sleep(Duration::from_millis(10));
+        }
+        let report2 = report2.expect("partial report");
+        assert!(matches!(
+            report2.outcome,
+            OperationOutcome::Partial { ref progress, .. }
+                if progress.unlocked_object.as_deref() == Some(cleartext.as_str())
+        ));
+        assert!(report2.refresh_error.is_none());
+    });
+
+    root.unmount();
+    supervisor.shutdown();
+}
+
+#[cfg(any(target_os = "linux", target_os = "freebsd"))]
+#[test]
+fn fail_with_progress_preserves_unmounted_and_locked_volumes() {
+    use super::{CommittedProgress, Error, OperationOutcome, udisks::fail_with_progress};
+
+    let empty = fail_with_progress(CommittedProgress::default(), Error::Disconnected);
+    assert!(matches!(
+        empty,
+        OperationOutcome::Failed(Error::Disconnected)
+    ));
+
+    let partial = fail_with_progress(
+        CommittedProgress {
+            unlocked_object: None,
+            unmounted: vec!["Data".into()],
+            locked: vec!["Vault".into()],
+        },
+        Error::Unavailable("dbus gone".into()),
+    );
+    match partial {
+        OperationOutcome::Partial { progress, error } => {
+            assert_eq!(progress.unmounted, vec!["Data"]);
+            assert_eq!(progress.locked, vec!["Vault"]);
+            assert!(progress.summary().contains("unmounted: Data"));
+            assert!(progress.summary().contains("locked: Vault"));
+            assert!(matches!(error, Error::Unavailable(_)));
+        }
+        other => panic!("expected Partial, got {other:?}"),
+    }
+}

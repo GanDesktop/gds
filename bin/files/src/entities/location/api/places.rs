@@ -1,4 +1,4 @@
-use std::path::Path;
+use std::path::{Path, PathBuf};
 
 use gds::service::storage::{self, Database, MigrationFile, MigrationSet, Options};
 use toasty::models;
@@ -6,8 +6,9 @@ use toasty::models;
 #[cfg(test)]
 use super::super::model::address::Location;
 use super::super::model::places::{Change, Places};
-use accessor::Accessor;
+use accessor::{Accessor, TxOutcome};
 use record::{PlacesMeta, QuickAccessLocation, SavedLocation, ViewSettings};
+use user_dirs::{DirProbe, reconcile_probe_paths, seed_probe_paths};
 
 pub(crate) use user_dirs::{UserDirsSource, XdgUserDirs};
 
@@ -60,9 +61,23 @@ pub(crate) enum Error {
 #[derive(Clone)]
 pub(crate) struct Store {
     db: Database,
+    tasks: gds::service::task_manager::Scope,
 }
 
 impl Store {
+    async fn probe_dirs(
+        tasks: &gds::service::task_manager::Scope,
+        paths: Vec<PathBuf>,
+    ) -> Result<DirProbe, Error> {
+        if paths.is_empty() {
+            return Ok(DirProbe::default());
+        }
+        let probed = tasks
+            .spawn_blocking_named("Probe XDG user directories", move || DirProbe::probe(paths))
+            .await?;
+        Ok(probed)
+    }
+
     /// # Errors
     /// Reports database or migration failures.
     pub(crate) async fn open_at(
@@ -72,17 +87,19 @@ impl Store {
         let Some(source) = UserDirsSource::current() else {
             return Self::open_at_with_xdg_dirs(tasks, path, None, &XdgUserDirs::default()).await;
         };
-        let xdg_dirs = match source.load() {
-            Ok(dirs) => dirs,
-            Err(error) => {
-                tracing::warn!(
-                    path = %source.config_path.display(),
-                    %error,
-                    "cannot read XDG user-dirs.dirs; falling back to default names"
-                );
-                XdgUserDirs::resolve(&source.home, None)
-            }
-        };
+        let load_source = source.clone();
+        let (xdg_dirs, read_error) = tasks
+            .spawn_blocking_named("Load XDG user directories", move || {
+                load_source.load_or_fallback()
+            })
+            .await?;
+        if let Some(error) = read_error {
+            tracing::warn!(
+                path = %source.config_path.display(),
+                %error,
+                "cannot read XDG user-dirs.dirs; falling back to default names"
+            );
+        }
         Self::open_at_with_xdg_dirs(tasks, path, Some(source.home.as_path()), &xdg_dirs).await
     }
 
@@ -98,20 +115,57 @@ impl Store {
         xdg_dirs: &XdgUserDirs,
     ) -> Result<Self, Error> {
         let mut db = Self::open_database(tasks, path).await?;
-        let mut tx = db
-            .transaction_builder()
-            .mode(storage::TransactionMode::Immediate)
-            .begin()
-            .await?;
-        if let Err(error) = Accessor::new(&mut tx)
-            .initialize_with_xdg_dirs(home, xdg_dirs)
-            .await
-        {
-            tx.rollback().await?;
-            return Err(error);
+        let (seeded, previous) = {
+            let mut tx = db.transaction().await?;
+            let state = Accessor::new(&mut tx).read_xdg_sync_state().await;
+            match state {
+                Ok(pair) => {
+                    tx.commit().await?;
+                    pair
+                }
+                Err(error) => {
+                    tx.rollback().await?;
+                    return Err(error);
+                }
+            }
+        };
+        let initial_candidates = if !seeded {
+            seed_probe_paths(xdg_dirs)
+        } else if previous.as_ref() != Some(xdg_dirs) {
+            reconcile_probe_paths(previous.as_ref(), xdg_dirs, home)
+        } else {
+            Vec::new()
+        };
+        let mut probe = Self::probe_dirs(tasks, initial_candidates).await?;
+
+        loop {
+            let mut tx = db
+                .transaction_builder()
+                .mode(storage::TransactionMode::Immediate)
+                .begin()
+                .await?;
+            match Accessor::new(&mut tx)
+                .initialize_with_xdg_dirs(home, xdg_dirs, &probe)
+                .await
+            {
+                Ok(TxOutcome::Done(())) => {
+                    tx.commit().await?;
+                    return Ok(Self {
+                        db,
+                        tasks: tasks.clone(),
+                    });
+                }
+                Ok(TxOutcome::NeedsProbe(missing)) => {
+                    tx.rollback().await?;
+                    let extra = Self::probe_dirs(tasks, missing).await?;
+                    probe.merge(extra);
+                }
+                Err(error) => {
+                    tx.rollback().await?;
+                    return Err(error);
+                }
+            }
         }
-        tx.commit().await?;
-        Ok(Self { db })
     }
 
     /// # Errors
@@ -136,7 +190,10 @@ impl Store {
             return Err(error);
         }
         tx.commit().await?;
-        Ok(Self { db })
+        Ok(Self {
+            db,
+            tasks: tasks.clone(),
+        })
     }
 
     async fn open_database(
@@ -165,22 +222,50 @@ impl Store {
         xdg_dirs: &XdgUserDirs,
     ) -> Result<SyncResult, Error> {
         let mut db = self.db.clone();
-        let mut tx = db
-            .transaction_builder()
-            .mode(storage::TransactionMode::Immediate)
-            .begin()
-            .await?;
-        let result = Accessor::new(&mut tx)
-            .sync_xdg_user_dirs(home, xdg_dirs)
-            .await;
-        match result {
-            Ok(outcome) => {
-                tx.commit().await?;
-                Ok(outcome)
+        let (seeded, previous) = {
+            let mut tx = db.transaction().await?;
+            let state = Accessor::new(&mut tx).read_xdg_sync_state().await;
+            match state {
+                Ok(pair) => {
+                    tx.commit().await?;
+                    pair
+                }
+                Err(error) => {
+                    tx.rollback().await?;
+                    return Err(error);
+                }
             }
-            Err(error) => {
-                tx.rollback().await?;
-                Err(error)
+        };
+        let initial_candidates = if seeded && previous.as_ref() != Some(xdg_dirs) {
+            reconcile_probe_paths(previous.as_ref(), xdg_dirs, home)
+        } else {
+            Vec::new()
+        };
+        let mut probe = Self::probe_dirs(&self.tasks, initial_candidates).await?;
+
+        loop {
+            let mut tx = db
+                .transaction_builder()
+                .mode(storage::TransactionMode::Immediate)
+                .begin()
+                .await?;
+            match Accessor::new(&mut tx)
+                .sync_xdg_user_dirs(home, xdg_dirs, &probe)
+                .await
+            {
+                Ok(TxOutcome::Done(outcome)) => {
+                    tx.commit().await?;
+                    return Ok(outcome);
+                }
+                Ok(TxOutcome::NeedsProbe(missing)) => {
+                    tx.rollback().await?;
+                    let extra = Self::probe_dirs(&self.tasks, missing).await?;
+                    probe.merge(extra);
+                }
+                Err(error) => {
+                    tx.rollback().await?;
+                    return Err(error);
+                }
             }
         }
     }

@@ -275,15 +275,22 @@ impl PickerView<'_> {
     }
 
     pub(in crate::pages::workspace) fn is_save_picker(&self) -> bool {
-        self.0
-            .read(|state| state.picker.as_ref().is_some_and(Session::is_save))
+        self.0.read(|state| {
+            state
+                .picker
+                .as_ref()
+                .is_some_and(Session::shows_save_name_input)
+        })
     }
 
     pub(in crate::pages::workspace) fn render_picker_name(&self) -> Option<AnyView> {
-        let is_save = self
-            .0
-            .read_untracked(|state| state.picker.as_ref().is_some_and(Session::is_save));
-        if !is_save {
+        let shows_save_name = self.0.read_untracked(|state| {
+            state
+                .picker
+                .as_ref()
+                .is_some_and(Session::shows_save_name_input)
+        });
+        if !shows_save_name {
             return None;
         }
         install_picker_stylesheet();

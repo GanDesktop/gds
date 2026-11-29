@@ -358,7 +358,7 @@ impl TerminalDock<'_> {
         }
         Rows(self.0)
             .resolve_path(&location)
-            .filter(|path| path.is_absolute() && path.is_dir())
+            .filter(|path| path.is_absolute())
     }
 
     fn active_local_directory_untracked(&self) -> Option<PathBuf> {
@@ -381,7 +381,7 @@ impl TerminalDock<'_> {
         }
         Rows(self.0)
             .resolve_path_untracked(&location)
-            .filter(|path| path.is_absolute() && path.is_dir())
+            .filter(|path| path.is_absolute())
     }
 
     fn default_terminal_cwd(&self) -> Option<PathBuf> {
@@ -392,7 +392,7 @@ impl TerminalDock<'_> {
         }
         self.active_local_directory_untracked().or_else(|| {
             let home = self.0.read_untracked(|state| state.home.clone());
-            (home.is_absolute() && home.is_dir()).then_some(home)
+            home.is_absolute().then_some(home)
         })
     }
 
@@ -487,10 +487,14 @@ impl TerminalDock<'_> {
         let _ = self.0.0.terminals.active.try_set(next_active);
         self.0.0.terminals.bump();
 
-        if let Some(gds) = Gds::try_current() {
-            gds.tasks()
-                .scope()
-                .spawn_named("Shut down closed terminal", removed.terminal.shutdown());
+        let shutdown_scope = self
+            .0
+            .0
+            .terminals
+            .shutdown_scope()
+            .or_else(|| Gds::try_current().map(|gds| gds.tasks().scope()));
+        if let Some(scope) = shutdown_scope {
+            scope.spawn_named("Shut down closed terminal", removed.terminal.shutdown());
         } else {
             self.0.0.owner.with(|| {
                 drop(spawn_local(removed.terminal.shutdown()));
@@ -694,7 +698,7 @@ impl TerminalDock<'_> {
         {
             return;
         }
-        if !path.is_absolute() || !path.is_dir() {
+        if !path.is_absolute() {
             self.0
                 .report_notice(i18n::text_untracked("files-terminal-cwd-unavailable"));
             return;
@@ -835,14 +839,23 @@ impl TerminalDock<'_> {
         }
 
         // Folder navigation NEVER injects auto-cd commands into running shells.
-        // Register clean window-close PTY shutdown and internal file-drag drop forwarding.
+        // Pre-capture the shutdown scope so window-close cleanup never queries `Gds::try_current()`
+        // during `on_cleanup_local`, and register internal file-drag drop forwarding.
+        let shutdown_scope = Gds::try_current()
+            .map(|gds| gds.tasks().scope())
+            .unwrap_or_else(|| self.0.scope());
+        self.0
+            .0
+            .terminals
+            .set_shutdown_scope(shutdown_scope.clone());
         let shutdown_dock = self.0.0.terminals.clone();
         let root_node = self.0.0.root_focus;
         let weak = self.0.downgrade();
 
         self.0.0.owner.with(|| {
+            let cleanup_scope = shutdown_scope.clone();
             on_cleanup_local(move || {
-                shutdown_dock.shutdown_all();
+                shutdown_dock.shutdown_all(Some(&cleanup_scope));
             });
 
             let attach_weak = weak.clone();

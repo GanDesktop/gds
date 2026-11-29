@@ -9,6 +9,8 @@ mod snapshot;
 pub(crate) mod transfer;
 
 #[cfg(unix)]
+pub(crate) mod ownership;
+#[cfg(unix)]
 pub(crate) mod permissions;
 
 #[cfg(unix)]

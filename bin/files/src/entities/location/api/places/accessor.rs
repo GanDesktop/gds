@@ -1,4 +1,4 @@
-use std::path::Path;
+use std::path::{Path, PathBuf};
 
 use gds::service::storage::Transaction;
 use toasty::Json;
@@ -11,12 +11,20 @@ use super::{
         self, Kind, PlacesMeta, QuickAccessLocation, SavedLocation, ViewKey,
         ViewSettings as ViewRecord,
     },
-    user_dirs::{QuickAccessEntry, XdgUserDirs, reconcile_quick_access},
+    user_dirs::{
+        DirProbe, QuickAccessEntry, XdgUserDirs, reconcile_probe_paths, reconcile_quick_access,
+        seed_probe_paths,
+    },
 };
 use crate::entities::location::{Location, ViewScope, ViewSettings};
 
 const QUICK_ACCESS_SEEDED_KEY: &str = "quick_access_seeded";
 const XDG_USER_DIRS_SNAPSHOT_KEY: &str = "xdg_user_dirs_snapshot";
+
+pub(super) enum TxOutcome<T> {
+    Done(T),
+    NeedsProbe(Vec<PathBuf>),
+}
 
 pub(super) struct Accessor<'tx, 'db> {
     tx: &'tx mut Transaction<'db>,
@@ -46,8 +54,28 @@ impl<'tx, 'db> Accessor<'tx, 'db> {
         Ok(())
     }
 
+    pub(super) async fn read_xdg_sync_state(
+        &mut self,
+    ) -> Result<(bool, Option<XdgUserDirs>), Error> {
+        let seeded = PlacesMeta::filter_by_key(QUICK_ACCESS_SEEDED_KEY.to_owned())
+            .first()
+            .exec(self.tx)
+            .await?
+            .is_some();
+        let previous = match PlacesMeta::filter_by_key(XDG_USER_DIRS_SNAPSHOT_KEY.to_owned())
+            .first()
+            .exec(self.tx)
+            .await?
+        {
+            Some(meta) => Some(serde_json::from_str::<XdgUserDirs>(&meta.value)?),
+            None => None,
+        };
+        Ok((seeded, previous))
+    }
+
     /// Initialize defaults and seed or reconcile Quick Access entries against
-    /// the current XDG user directory mapping.
+    /// the current XDG user directory mapping using pre-probed directory
+    /// existence so no filesystem syscalls occur inside the SQLite transaction.
     ///
     /// # Errors
     /// Reports database or serialization failures while seeding or syncing.
@@ -55,7 +83,8 @@ impl<'tx, 'db> Accessor<'tx, 'db> {
         &mut self,
         home: Option<&Path>,
         xdg_dirs: &XdgUserDirs,
-    ) -> Result<(), Error> {
+        probe: &DirProbe,
+    ) -> Result<TxOutcome<()>, Error> {
         self.ensure_default_view_settings().await?;
 
         let seeded = PlacesMeta::filter_by_key(QUICK_ACCESS_SEEDED_KEY.to_owned())
@@ -63,13 +92,20 @@ impl<'tx, 'db> Accessor<'tx, 'db> {
             .exec(self.tx)
             .await?;
         if seeded.is_none() {
-            let defaults = xdg_dirs.initial_quick_access_locations();
+            let missing = probe.missing(seed_probe_paths(xdg_dirs));
+            if !missing.is_empty() {
+                return Ok(TxOutcome::NeedsProbe(missing));
+            }
+            let defaults = xdg_dirs.initial_quick_access_locations_with(|path| probe.is_dir(path));
             self.seed_quick_access(&defaults).await?;
             self.save_xdg_user_dirs_snapshot(xdg_dirs).await?;
         } else {
-            let _ = self.sync_xdg_user_dirs_inner(home, xdg_dirs).await?;
+            match self.sync_xdg_user_dirs_inner(home, xdg_dirs, probe).await? {
+                TxOutcome::Done(_) => {}
+                TxOutcome::NeedsProbe(missing) => return Ok(TxOutcome::NeedsProbe(missing)),
+            }
         }
-        Ok(())
+        Ok(TxOutcome::Done(()))
     }
 
     /// Reconcile tracked XDG user directories in an already-initialized store
@@ -81,18 +117,22 @@ impl<'tx, 'db> Accessor<'tx, 'db> {
         &mut self,
         home: Option<&Path>,
         xdg_dirs: &XdgUserDirs,
-    ) -> Result<SyncResult, Error> {
+        probe: &DirProbe,
+    ) -> Result<TxOutcome<SyncResult>, Error> {
         let seeded = PlacesMeta::filter_by_key(QUICK_ACCESS_SEEDED_KEY.to_owned())
             .first()
             .exec(self.tx)
             .await?;
         let changed = if seeded.is_some() {
-            self.sync_xdg_user_dirs_inner(home, xdg_dirs).await?
+            match self.sync_xdg_user_dirs_inner(home, xdg_dirs, probe).await? {
+                TxOutcome::Done(changed) => changed,
+                TxOutcome::NeedsProbe(missing) => return Ok(TxOutcome::NeedsProbe(missing)),
+            }
         } else {
             false
         };
         let places = self.snapshot().await?;
-        Ok(SyncResult { places, changed })
+        Ok(TxOutcome::Done(SyncResult { places, changed }))
     }
 
     async fn ensure_default_view_settings(&mut self) -> Result<(), Error> {
@@ -135,7 +175,8 @@ impl<'tx, 'db> Accessor<'tx, 'db> {
         &mut self,
         home: Option<&Path>,
         xdg_dirs: &XdgUserDirs,
-    ) -> Result<bool, Error> {
+        probe: &DirProbe,
+    ) -> Result<TxOutcome<bool>, Error> {
         let previous = match PlacesMeta::filter_by_key(XDG_USER_DIRS_SNAPSHOT_KEY.to_owned())
             .first()
             .exec(self.tx)
@@ -145,12 +186,17 @@ impl<'tx, 'db> Accessor<'tx, 'db> {
             None => None,
         };
         if previous.as_ref() == Some(xdg_dirs) {
-            return Ok(false);
+            return Ok(TxOutcome::Done(false));
+        }
+
+        let missing = probe.missing(reconcile_probe_paths(previous.as_ref(), xdg_dirs, home));
+        if !missing.is_empty() {
+            return Ok(TxOutcome::NeedsProbe(missing));
         }
 
         let existing = self.quick_access_entries().await?;
         let changed = if let Some(updated) =
-            reconcile_quick_access(&existing, previous.as_ref(), xdg_dirs, home)
+            reconcile_quick_access(&existing, previous.as_ref(), xdg_dirs, home, probe)
         {
             self.replace_quick_access_entries(&existing, &updated)
                 .await?;
@@ -160,7 +206,7 @@ impl<'tx, 'db> Accessor<'tx, 'db> {
         };
 
         self.save_xdg_user_dirs_snapshot(xdg_dirs).await?;
-        Ok(changed)
+        Ok(TxOutcome::Done(changed))
     }
 
     async fn save_xdg_user_dirs_snapshot(&mut self, xdg_dirs: &XdgUserDirs) -> Result<(), Error> {

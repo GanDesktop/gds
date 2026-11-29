@@ -162,3 +162,66 @@ fn headless_window_teardown_with_disposed_child_owner_and_pending_failed_shell_d
         })
         .expect("headless terminal teardown harness");
 }
+
+#[test]
+fn dock_shutdown_all_uses_pre_captured_scope_without_active_owner() {
+    use std::cell::Cell;
+    use std::sync::Arc;
+
+    use gds::app::Gds;
+    use gds::service::task_manager::Supervisor;
+    use gds::service::terminal::SpawnOptions;
+    use gds::ui::terminal::Terminal;
+    use zgui::prelude::*;
+    use zgui::reactive::{Mounted, RwSignal, TestWaker, install, set_frame_waker};
+
+    use crate::entities::preferences::Preferences;
+    use crate::pages::workspace::state::dock::{Dock, SessionEntry};
+
+    let _ = install();
+    set_frame_waker(Arc::new(TestWaker::default()));
+    let supervisor = Supervisor::new(false).expect("supervisor");
+    let scope = supervisor.scope();
+    let temp = tempfile::tempdir().expect("tempdir");
+
+    let root = Mounted::new();
+    let dock = root.with(|| {
+        let _app = Gds::install(scope.clone());
+        let dock = Dock::new();
+        assert!(
+            dock.shutdown_scope().is_some(),
+            "Dock::new must capture shutdown Scope while Gds is installed"
+        );
+        let mut prefs = Preferences::default().terminal;
+        prefs.shell = Some(temp.path().join("missing-shell"));
+        let terminal = Terminal::spawn(
+            SpawnOptions {
+                cwd: temp.path().to_path_buf(),
+                ..SpawnOptions::default()
+            },
+            prefs,
+            &scope,
+        )
+        .expect("spawn terminal");
+        dock.inner.sessions.borrow_mut().push(SessionEntry {
+            id: 1,
+            terminal,
+            view_ref: NodeRef::new(),
+            started_in: temp.path().to_path_buf(),
+            custom_title: RwSignal::new_local(None),
+            closing: Cell::new(false),
+        });
+        dock
+    });
+
+    // Unmount the root owner so `Gds::try_current()` is genuinely `None` (simulating teardown /
+    // Drop after owner unwinding), and verify `shutdown_all` still seals and drains via the
+    // pre-captured shutdown `Scope`.
+    root.unmount();
+    assert!(Gds::try_current().is_none());
+    dock.shutdown_all(None);
+    assert!(dock.inner.sealed.get());
+    assert!(dock.inner.sessions.borrow().is_empty());
+
+    supervisor.shutdown();
+}

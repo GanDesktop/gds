@@ -2,8 +2,9 @@
 
 use std::path::{Path, PathBuf};
 
-use gds::ui::IconName;
+use gds::{app::Gds, ui::IconName};
 use zgui::prelude::*;
+use zgui::reactive::spawn_local;
 use zgui::view::request_frame;
 
 use super::super::{
@@ -17,7 +18,7 @@ use super::super::{
 };
 use crate::{
     features::pick_files::{
-        AcceptPlan, ActivatedFile, ActivatedPath, Options, SaveDecision, Session,
+        AcceptPlan, ActivatedFile, ActivatedPath, Options, Outcome, SaveDecision, Session,
         inspect_activated_path, prepare_save_targets,
     },
     shared::i18n,
@@ -138,8 +139,10 @@ impl PickerOps<'_> {
                                 });
                             }
                         }
-                        // Save mode: double-clicking a file populates the filename input ONLY and NEVER submits.
-                        Some(ActivatedFile::PopulateSaveName(None)) | None => {}
+                        // Save mode populates the filename input ONLY and NEVER submits;
+                        // directory modes ignore activated regular files.
+                        Some(ActivatedFile::PopulateSaveName(None) | ActivatedFile::Ignore)
+                        | None => {}
                         Some(ActivatedFile::Confirm) => {
                             PickerOps(ctx).validate_and_complete_picker(vec![path]);
                         }
@@ -158,9 +161,12 @@ impl PickerOps<'_> {
 
     pub(in crate::pages::workspace) fn accept_picker(&self) {
         let Some(candidates) = self.picker_candidates(false) else {
-            let invalid_save = self
-                .0
-                .read_untracked(|state| state.picker.as_ref().is_some_and(Session::is_save));
+            let invalid_save = self.0.read_untracked(|state| {
+                state
+                    .picker
+                    .as_ref()
+                    .is_some_and(Session::shows_save_name_input)
+            });
             if invalid_save {
                 let typed = self.0.0.save_name.get_untracked();
                 if !typed.is_empty() && !Options::valid_name(Path::new(&typed).as_os_str()) {
@@ -328,26 +334,51 @@ impl PickerOps<'_> {
             }
             return;
         }
-        let outcome = self.0.update(|state| {
+        let pending = self.0.update(|state| {
             state
                 .picker
                 .as_mut()
-                .and_then(|picker| picker.complete(&paths))
+                .and_then(|picker| picker.begin_complete(paths))
         });
-        match outcome {
-            Some(Ok(())) => {
-                if let Some(window) = &self.0.0.window {
+        let Some(pending) = pending else {
+            return;
+        };
+        // Freeze the payload under the short borrow above and write stdout on the
+        // application scope so UI rendering is never blocked while workspace state is
+        // borrowed, and app shutdown drains the write before reading `OutcomeSlot`.
+        let app_scope = Gds::try_current()
+            .map(|gds| gds.tasks().scope())
+            .unwrap_or_else(|| self.0.scope());
+        let task = app_scope.spawn_blocking_named("Write picker selection", move || {
+            pending.write_stdout().map_err(|error| error.to_string())
+        });
+        let weak = self.0.downgrade();
+        self.0.0.owner.with(|| {
+            drop(spawn_local(async move {
+                let result = task
+                    .await
+                    .map_err(|error| error.to_string())
+                    .and_then(std::convert::identity);
+                let Some(ctx) = weak.upgrade() else {
+                    return;
+                };
+                let outcome = match &result {
+                    Ok(()) => Outcome::Confirmed,
+                    Err(_) => Outcome::Failed,
+                };
+                ctx.update(|state| {
+                    if let Some(picker) = state.picker.as_mut() {
+                        picker.finish_complete(outcome);
+                    }
+                });
+                if let Err(error) = result {
+                    ctx.report_notice(error);
+                }
+                if let Some(window) = &ctx.0.window {
                     window.close();
                 }
-            }
-            Some(Err(error)) => {
-                self.0.report_notice(error.to_string());
-                if let Some(window) = &self.0.0.window {
-                    window.close();
-                }
-            }
-            None => {}
-        }
+            }));
+        });
     }
 
     pub(in crate::pages::workspace) fn cancel_picker(&self) {

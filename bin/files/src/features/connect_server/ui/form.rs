@@ -148,6 +148,21 @@ fn install_form_stylesheet() {
     }
 }
 
+fn scrub_secret(secret: &mut String) {
+    let mut bytes = std::mem::take(secret).into_bytes();
+    bytes.fill(0);
+    std::hint::black_box(&bytes);
+}
+
+fn safe_text_binding(signal: RwSignal<String, LocalStorage>) -> Binding<String> {
+    Binding::controlled(
+        Signal::derive_local(move || signal.try_get().unwrap_or_default()),
+        move |next| {
+            let _ = signal.try_set(next);
+        },
+    )
+}
+
 #[derive(Clone, PartialEq)]
 pub(super) enum Authentication {
     Agent,
@@ -173,6 +188,18 @@ impl Authentication {
     fn same_method(&self, other: &Self) -> bool {
         std::mem::discriminant(self) == std::mem::discriminant(other)
     }
+
+    fn scrub(&self) {
+        match self {
+            Self::Password(password) => {
+                let _ = password.try_update(scrub_secret);
+            }
+            Self::Key { passphrase, .. } => {
+                let _ = passphrase.try_update(scrub_secret);
+            }
+            Self::Agent | Self::Guest => {}
+        }
+    }
 }
 
 #[derive(Clone, PartialEq)]
@@ -181,8 +208,8 @@ pub(super) enum InitialAuth {
     Key { path: String },
 }
 
-#[derive(Clone, PartialEq)]
-struct Fields {
+struct FieldsInner {
+    owner: Owner,
     protocol: Protocol,
     host: RwSignal<String, LocalStorage>,
     host_node: NodeRef,
@@ -194,8 +221,28 @@ struct Fields {
     remember: RwSignal<bool, LocalStorage>,
 }
 
-#[derive(Clone, PartialEq)]
-pub(super) struct Form {
+impl Drop for FieldsInner {
+    fn drop(&mut self) {
+        for method in &self.methods {
+            method.scrub();
+        }
+        let _ = self
+            .authentication
+            .try_with_untracked(Authentication::scrub);
+        self.owner.cleanup();
+    }
+}
+
+#[derive(Clone)]
+struct Fields(Rc<FieldsInner>);
+
+impl PartialEq for Fields {
+    fn eq(&self, other: &Self) -> bool {
+        Rc::ptr_eq(&self.0, &other.0)
+    }
+}
+
+struct FormInner {
     owner: Owner,
     saved_address: Option<Address>,
     keyring_available: RwSignal<Option<bool>, LocalStorage>,
@@ -203,93 +250,131 @@ pub(super) struct Form {
     fields: RwSignal<Option<Fields>, LocalStorage>,
 }
 
+impl Drop for FormInner {
+    fn drop(&mut self) {
+        if let Some(fields) = self.fields.try_get_untracked().flatten() {
+            fields.dispose();
+        }
+        self.owner.cleanup();
+    }
+}
+
+#[derive(Clone)]
+pub(super) struct Form(Rc<FormInner>);
+
+impl PartialEq for Form {
+    fn eq(&self, other: &Self) -> bool {
+        Rc::ptr_eq(&self.0, &other.0)
+    }
+}
+
 impl Fields {
     fn new(
+        parent_owner: &Owner,
         protocol: Protocol,
         address: Option<&Address>,
         initial_auth: Option<&InitialAuth>,
         remember_default: bool,
     ) -> Self {
+        let owner = parent_owner.child();
         let user = address.map(Address::username).unwrap_or_default();
         let user = if user.is_empty() && protocol == Protocol::Sftp {
             std::env::var("USER").unwrap_or_default()
         } else {
             user
         };
-        let password = Authentication::Password(RwSignal::new_local(String::new()));
-        let (authentication, methods) = match protocol {
-            Protocol::Sftp => {
-                let key_path = match initial_auth {
-                    Some(InitialAuth::Key { path }) => path.clone(),
-                    _ => String::new(),
-                };
-                let key_method = Authentication::Key {
-                    path: RwSignal::new_local(key_path),
-                    passphrase: RwSignal::new_local(String::new()),
-                };
-                let initial = match initial_auth {
-                    Some(InitialAuth::Password) => password.clone(),
-                    Some(InitialAuth::Key { .. }) => key_method.clone(),
-                    None => Authentication::Agent,
-                };
-                (initial, vec![Authentication::Agent, password, key_method])
-            }
-            Protocol::Smb => (
-                match initial_auth {
-                    Some(InitialAuth::Password) => password.clone(),
-                    _ if user.eq_ignore_ascii_case("guest") => Authentication::Guest,
-                    _ => password.clone(),
-                },
-                vec![password, Authentication::Guest],
-            ),
-        };
-        Self {
-            protocol,
-            host_node: NodeRef::new(),
-            host: RwSignal::new_local(
-                address
-                    .map(|address| address.host().to_owned())
-                    .unwrap_or_default(),
-            ),
-            port: RwSignal::new_local(
-                address
-                    .map(Address::port)
-                    .unwrap_or(match protocol {
-                        Protocol::Sftp => DEFAULT_SFTP_PORT,
-                        Protocol::Smb => DEFAULT_SMB_PORT,
-                    })
-                    .to_string(),
-            ),
-            path: RwSignal::new_local(address.map(Address::path).unwrap_or_else(|| {
-                if protocol == Protocol::Sftp {
-                    "/".into()
-                } else {
-                    String::new()
+        owner.with(|| {
+            let password = Authentication::Password(RwSignal::new_local(String::new()));
+            let (authentication, methods) = match protocol {
+                Protocol::Sftp => {
+                    let key_path = match initial_auth {
+                        Some(InitialAuth::Key { path }) => path.clone(),
+                        _ => String::new(),
+                    };
+                    let key_method = Authentication::Key {
+                        path: RwSignal::new_local(key_path),
+                        passphrase: RwSignal::new_local(String::new()),
+                    };
+                    let initial = match initial_auth {
+                        Some(InitialAuth::Password) => password.clone(),
+                        Some(InitialAuth::Key { .. }) => key_method.clone(),
+                        None => Authentication::Agent,
+                    };
+                    (initial, vec![Authentication::Agent, password, key_method])
                 }
-            })),
-            user: RwSignal::new_local(user),
-            authentication: RwSignal::new_local(authentication),
-            methods,
-            remember: RwSignal::new_local(remember_default),
+                Protocol::Smb => (
+                    match initial_auth {
+                        Some(InitialAuth::Password) => password.clone(),
+                        _ if user.eq_ignore_ascii_case("guest") => Authentication::Guest,
+                        _ => password.clone(),
+                    },
+                    vec![password, Authentication::Guest],
+                ),
+            };
+            Self(Rc::new(FieldsInner {
+                owner: owner.clone(),
+                protocol,
+                host_node: NodeRef::new(),
+                host: RwSignal::new_local(
+                    address
+                        .map(|address| address.host().to_owned())
+                        .unwrap_or_default(),
+                ),
+                port: RwSignal::new_local(
+                    address
+                        .map(Address::port)
+                        .unwrap_or(match protocol {
+                            Protocol::Sftp => DEFAULT_SFTP_PORT,
+                            Protocol::Smb => DEFAULT_SMB_PORT,
+                        })
+                        .to_string(),
+                ),
+                path: RwSignal::new_local(address.map(Address::path).unwrap_or_else(|| {
+                    if protocol == Protocol::Sftp {
+                        "/".into()
+                    } else {
+                        String::new()
+                    }
+                })),
+                user: RwSignal::new_local(user),
+                authentication: RwSignal::new_local(authentication),
+                methods,
+                remember: RwSignal::new_local(remember_default),
+            }))
+        })
+    }
+
+    fn dispose(&self) {
+        for method in &self.0.methods {
+            method.scrub();
         }
+        let _ = self
+            .0
+            .authentication
+            .try_with_untracked(Authentication::scrub);
+        self.0.owner.cleanup();
     }
 
     fn request(&self, keyring_available: Option<bool>) -> Result<Request, Error> {
-        let authentication = self.authentication.get_untracked();
+        let authentication = self
+            .0
+            .authentication
+            .try_get_untracked()
+            .ok_or(Error::Protocol)?;
         let user = if matches!(authentication, Authentication::Guest) {
             "guest".to_owned()
         } else {
-            self.user.get_untracked()
+            self.0.user.try_get_untracked().unwrap_or_default()
         };
         if user.is_empty() {
             return Err(Error::User);
         }
         let address = Details {
-            protocol: self.protocol,
-            host: self.host.get_untracked(),
-            port: self.port.get_untracked(),
+            protocol: self.0.protocol,
+            host: self.0.host.try_get_untracked().unwrap_or_default(),
+            port: self.0.port.try_get_untracked().unwrap_or_default(),
             user,
-            path: self.path.get_untracked(),
+            path: self.0.path.try_get_untracked().unwrap_or_default(),
         }
         .address()?;
         let can_remember = matches!(
@@ -299,15 +384,15 @@ impl Fields {
         let credentials = match authentication {
             Authentication::Agent | Authentication::Guest => Credentials::default(),
             Authentication::Password(password) => Credentials {
-                password: password.get_untracked(),
+                password: password.try_get_untracked().unwrap_or_default(),
                 ..Default::default()
             },
             Authentication::Key { path, passphrase } => {
-                let path = std::path::PathBuf::from(path.get_untracked());
+                let path = std::path::PathBuf::from(path.try_get_untracked().unwrap_or_default());
                 if !path.is_absolute() {
                     return Err(Error::Key);
                 }
-                let passphrase = passphrase.get_untracked();
+                let passphrase = passphrase.try_get_untracked().unwrap_or_default();
                 Credentials {
                     private_key: Some(path),
                     key_passphrase: (!passphrase.is_empty()).then_some(passphrase),
@@ -315,8 +400,9 @@ impl Fields {
                 }
             }
         };
-        let remember =
-            can_remember && keyring_available != Some(false) && self.remember.get_untracked();
+        let remember = can_remember
+            && keyring_available != Some(false)
+            && self.0.remember.try_get_untracked().unwrap_or(false);
         Ok(Request {
             address,
             credentials,
@@ -334,7 +420,7 @@ impl Fields {
         forget: Rc<dyn Fn()>,
     ) -> AnyView {
         install_form_stylesheet();
-        let host_node = self.host_node;
+        let host_node = self.0.host_node;
         if auto_focus {
             let focus_effect = RenderEffect::new(move |prev: Option<bool>| {
                 let mounted = host_node.get().is_some();
@@ -347,23 +433,26 @@ impl Fields {
             on_cleanup_local(move || drop(focus_effect));
         }
 
-        let auth = self.authentication;
-        let remember_sig = self.remember;
-        let protocol = self.protocol;
+        let auth = self.0.authentication;
+        let remember_sig = self.0.remember;
+        let protocol = self.0.protocol;
         let (protocol_label, path_label, user_label) = match protocol {
             Protocol::Sftp => ("SFTP", "remote-folder", "remote-username"),
             Protocol::Smb => ("SMB", "remote-share-path", "remote-smb-user"),
         };
 
         let methods_view = self
+            .0
             .methods
             .iter()
             .map(move |method| {
                 let for_click = method.clone();
                 let for_selected = method.clone();
                 let label = i18n::text(method.label(protocol));
-                let active =
-                    Signal::derive_local(move || auth.with(|c| c.same_method(&for_selected)));
+                let active = Signal::derive_local(move || {
+                    auth.try_with(|c| c.same_method(&for_selected))
+                        .unwrap_or(false)
+                });
                 view! {
                     Button(
                         variant = ButtonVariant::Outline,
@@ -371,17 +460,19 @@ impl Fields {
                         active = active,
                         a11y:selected = active,
                         attr:data-selected = move || active.get().then(|| "true".to_owned()),
-                        on:click = move |_| auth.set(for_click.clone()),
+                        on:click = move |_| {
+                            let _ = auth.try_set(for_click.clone());
+                        },
                     ) {{label}}
                 }
                 .into_view()
             })
             .collect::<Vec<_>>();
 
-        let host_sig = self.host;
-        let port_sig = self.port;
-        let path_sig = self.path;
-        let user_sig = self.user;
+        let host_sig = self.0.host;
+        let port_sig = self.0.port;
+        let path_sig = self.0.path;
+        let user_sig = self.0.user;
         let composing = Rc::new(Cell::new(false));
         let ime_start = Rc::clone(&composing);
         let ime_preedit = Rc::clone(&composing);
@@ -409,17 +500,20 @@ impl Fields {
         let render_remember_controls = move || {
             let box_ref = NodeRef::new();
             let label_ref = NodeRef::new();
-            let disabled = Signal::derive_local(move || keyring_available.get() == Some(false));
+            let disabled =
+                Signal::derive_local(move || keyring_available.try_get().flatten() == Some(false));
             let checked = Binding::controlled(
                 Signal::derive_local(move || {
-                    if remember_sig.get() && keyring_available.get() != Some(false) {
+                    if remember_sig.try_get().unwrap_or(false)
+                        && keyring_available.try_get().flatten() != Some(false)
+                    {
                         Checked::Yes
                     } else {
                         Checked::No
                     }
                 }),
                 move |next: Checked| {
-                    remember_sig.set(matches!(next, Checked::Yes));
+                    let _ = remember_sig.try_set(matches!(next, Checked::Yes));
                 },
             );
             view! {
@@ -436,7 +530,7 @@ impl Fields {
                         }
                     }
                     {move || {
-                        (keyring_available.get() == Some(false)).then(|| {
+                        (keyring_available.try_get().flatten() == Some(false)).then(|| {
                             view! {
                                 text(class = "gds-connect-form__hint") {
                                     {i18n::text("remote-keyring-unavailable")}
@@ -469,7 +563,7 @@ impl Fields {
                     box(class = "gds-connect-form__host") {
                         FormField(label = i18n::text("remote-host")) {
                             Input(
-                                value = host_sig,
+                                value = safe_text_binding(host_sig),
                                 node_ref = host_node,
                                 placeholder = "server.example.com",
                                 on:key_down = on_host_key,
@@ -479,7 +573,7 @@ impl Fields {
                     box(class = "gds-connect-form__port") {
                         FormField(label = i18n::text("remote-port")) {
                             Input(
-                                value = port_sig,
+                                value = safe_text_binding(port_sig),
                                 on:key_down = on_port_key,
                             )
                         }
@@ -487,7 +581,7 @@ impl Fields {
                 }
                 FormField(label = i18n::text(path_label)) {
                     Input(
-                        value = path_sig,
+                        value = safe_text_binding(path_sig),
                         on:key_down = on_path_key,
                     )
                 }
@@ -499,13 +593,13 @@ impl Fields {
                 }
                 {move || {
                     let submit_inner = submit.clone();
-                    match auth.get() {
+                    match auth.try_get().unwrap_or(Authentication::Guest) {
                         Authentication::Agent => {
                             let on_user_key = make_enter_handler(submit_inner);
                             AnyView::new(view! {
                                 FormField(label = i18n::text(user_label)) {
                                     Input(
-                                        value = user_sig,
+                                        value = safe_text_binding(user_sig),
                                         on:key_down = on_user_key,
                                     )
                                 }
@@ -519,13 +613,13 @@ impl Fields {
                                 column(class = "gds-connect-form") {
                                     FormField(label = i18n::text(user_label)) {
                                         Input(
-                                            value = user_sig,
+                                            value = safe_text_binding(user_sig),
                                             on:key_down = on_user_key,
                                         )
                                     }
                                     FormField(label = i18n::text("remote-password")) {
                                         Input(
-                                            value = password,
+                                            value = safe_text_binding(password),
                                             secure = true,
                                             on:key_down = on_pw_key,
                                         )
@@ -543,20 +637,20 @@ impl Fields {
                                 column(class = "gds-connect-form") {
                                     FormField(label = i18n::text(user_label)) {
                                         Input(
-                                            value = user_sig,
+                                            value = safe_text_binding(user_sig),
                                             on:key_down = on_user_key,
                                         )
                                     }
                                     FormField(label = i18n::text("remote-auth-key")) {
                                         Input(
-                                            value = path,
+                                            value = safe_text_binding(path),
                                             placeholder = "/home/user/.ssh/id_ed25519",
                                             on:key_down = on_path_key,
                                         )
                                     }
                                     FormField(label = i18n::text("remote-passphrase")) {
                                         Input(
-                                            value = passphrase,
+                                            value = safe_text_binding(passphrase),
                                             secure = true,
                                             on:key_down = on_pass_key,
                                         )
@@ -570,7 +664,7 @@ impl Fields {
                 }}
                 {move || {
                     let forget_click = forget.clone();
-                    has_saved.get().then(|| {
+                    has_saved.try_get().unwrap_or(false).then(|| {
                         view! {
                             row(class = "gds-connect-form__saved-actions") {
                                 Button(
@@ -605,47 +699,123 @@ impl Form {
         has_saved: bool,
         initial_auth: Option<InitialAuth>,
     ) -> Self {
-        let owner = Owner::current().expect("connection form belongs to a window");
-        Self {
-            owner,
-            saved_address: address.clone(),
-            keyring_available: RwSignal::new_local(keyring_available),
-            has_saved: RwSignal::new_local(has_saved),
-            fields: RwSignal::new_local(address.as_ref().map(|address| {
+        let parent_owner = Owner::current().expect("connection form belongs to a window");
+        let owner = parent_owner.child();
+        owner.with(|| {
+            let fields = address.as_ref().map(|address| {
                 Fields::new(
+                    &owner,
                     address.protocol(),
                     Some(address),
                     initial_auth.as_ref(),
                     has_saved,
                 )
-            })),
+            });
+            Self(Rc::new(FormInner {
+                owner: owner.clone(),
+                saved_address: address,
+                keyring_available: RwSignal::new_local(keyring_available),
+                has_saved: RwSignal::new_local(has_saved),
+                fields: RwSignal::new_local(fields),
+            }))
+        })
+    }
+
+    pub fn dispose(&self) {
+        if let Some(fields) = self.0.fields.try_get_untracked().flatten() {
+            fields.dispose();
+        }
+        let _ = self.0.fields.try_set(None);
+        self.0.owner.cleanup();
+    }
+
+    pub fn clear_fields(&self) {
+        let previous = self.0.fields.try_get_untracked().flatten();
+        let _ = self.0.fields.try_set(None);
+        if let Some(fields) = previous {
+            fields.dispose();
         }
     }
 
+    pub fn select_protocol(&self, protocol: Protocol) {
+        let previous = self.0.fields.try_get_untracked().flatten();
+        let next = Fields::new(&self.0.owner, protocol, None, None, false);
+        let _ = self.0.fields.try_set(Some(next));
+        if let Some(fields) = previous {
+            fields.dispose();
+        }
+    }
+
+    pub fn selected_protocol_untracked(&self) -> Option<Protocol> {
+        self.0
+            .fields
+            .try_get_untracked()
+            .flatten()
+            .map(|fields| fields.0.protocol)
+    }
+
     pub fn set_keyring_available(&self, available: bool) {
-        self.keyring_available.set(Some(available));
+        let _ = self.0.keyring_available.try_set(Some(available));
     }
 
     pub fn set_has_saved(&self, saved: bool) {
-        self.has_saved.set(saved);
-        if !saved && let Some(fields) = self.fields.get_untracked() {
-            fields.remember.set(false);
+        let _ = self.0.has_saved.try_set(saved);
+        if !saved && let Some(fields) = self.0.fields.try_get_untracked().flatten() {
+            let _ = fields.0.remember.try_set(false);
         }
     }
 
     pub fn saved_address(&self) -> Option<Address> {
-        self.saved_address.clone()
+        self.0.saved_address.clone()
     }
 
     pub fn ready(&self) -> bool {
-        self.fields.with(Option::is_some)
+        self.0.fields.try_with(Option::is_some).unwrap_or(false)
     }
 
     pub fn request(&self) -> Result<Request, Error> {
-        self.fields
-            .get_untracked()
+        self.0
+            .fields
+            .try_get_untracked()
+            .flatten()
             .ok_or(Error::Protocol)?
-            .request(self.keyring_available.get_untracked())
+            .request(self.0.keyring_available.try_get_untracked().flatten())
+    }
+
+    #[cfg(test)]
+    pub(super) fn secret_signals_for_test(
+        &self,
+    ) -> Option<(
+        Option<RwSignal<String, LocalStorage>>,
+        Option<RwSignal<String, LocalStorage>>,
+    )> {
+        let fields = self.0.fields.try_get_untracked().flatten()?;
+        let mut password = None;
+        let mut passphrase = None;
+        for method in &fields.0.methods {
+            match method {
+                Authentication::Password(sig) => password = Some(*sig),
+                Authentication::Key {
+                    passphrase: sig, ..
+                } => passphrase = Some(*sig),
+                Authentication::Agent | Authentication::Guest => {}
+            }
+        }
+        Some((password, passphrase))
+    }
+
+    #[cfg(test)]
+    pub(super) fn populate_sftp_credentials_for_test(&self, host: &str, user: &str, pw: &str) {
+        if let Some(fields) = self.0.fields.try_get_untracked().flatten() {
+            let _ = fields.0.host.try_set(host.to_owned());
+            let _ = fields.0.user.try_set(user.to_owned());
+            for method in &fields.0.methods {
+                if let Authentication::Password(sig) = method {
+                    let _ = sig.try_set(pw.to_owned());
+                    let _ = fields.0.authentication.try_set(method.clone());
+                }
+            }
+        }
     }
 
     pub fn view(
@@ -657,38 +827,36 @@ impl Form {
         install_form_stylesheet();
         let submit: Rc<dyn Fn()> = Rc::new(submit);
         let forget: Rc<dyn Fn()> = Rc::new(forget);
-        let fields = self.fields;
-        let keyring_available = self.keyring_available;
-        let has_saved = self.has_saved;
-        let owner = self.owner.clone();
-        AnyView::new(move || match fields.get() {
-            Some(current) => current.view(
-                auto_focus,
-                keyring_available,
-                has_saved,
-                move || fields.set(None),
-                submit.clone(),
-                forget.clone(),
-            ),
+        let fields = self.0.fields;
+        let keyring_available = self.0.keyring_available;
+        let has_saved = self.0.has_saved;
+        let form = self.clone();
+        AnyView::new(move || match fields.try_get().flatten() {
+            Some(current) => {
+                let clear_form = form.clone();
+                current.view(
+                    auto_focus,
+                    keyring_available,
+                    has_saved,
+                    move || clear_form.clear_fields(),
+                    submit.clone(),
+                    forget.clone(),
+                )
+            }
             None => {
-                let outer_owner = owner.clone();
                 let options = [
                     (Protocol::Sftp, "SFTP", "remote-sftp-description"),
                     (Protocol::Smb, "SMB", "remote-smb-description"),
                 ]
                 .into_iter()
                 .map(|(protocol, label, description)| {
-                    let click_owner = outer_owner.clone();
+                    let pick_form = form.clone();
                     view! {
                         Button(
                             variant = ButtonVariant::Ghost,
                             class = "gds-connect-form__protocol-choice",
                             a11y:label = label,
-                            on:click = move |_| {
-                                click_owner.with(|| {
-                                    fields.set(Some(Fields::new(protocol, None, None, false)));
-                                });
-                            },
+                            on:click = move |_| pick_form.select_protocol(protocol),
                         ) {
                             row(class = "gds-connect-form__protocol-body") {
                                 column(class = "gds-connect-form__protocol-text") {

@@ -101,13 +101,29 @@ pub(super) fn pending_removals_include(
     })
 }
 
-trait SnapshotExt {
-    fn find(&self, id: &volumes::VolumeId) -> Option<&volumes::Volume>;
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum UnlockSource {
+    Keyring,
+    Prompt { remember: bool },
 }
 
-impl SnapshotExt for volumes::Snapshot {
-    fn find(&self, id: &volumes::VolumeId) -> Option<&volumes::Volume> {
-        self.volumes.iter().find(|volume| &volume.id == id)
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum PostUnlock {
+    Stay,
+    Open { new_tab: bool },
+}
+
+impl PostUnlock {
+    fn from_flags(mount_after: bool, new_tab: bool) -> Self {
+        if mount_after {
+            Self::Open { new_tab }
+        } else {
+            Self::Stay
+        }
+    }
+
+    fn mount_after(self) -> bool {
+        matches!(self, Self::Open { .. })
     }
 }
 
@@ -227,8 +243,8 @@ impl DeviceOps<'_> {
         let success_key = device_action_success_label(&action);
         let mounted_volume =
             matches!(action, DeviceAction::Mount(_)).then(|| action.volume().clone());
-        let task = match self.0.0.volumes.operate(action) {
-            Ok(task) => task,
+        let report_rx = match self.0.0.volumes.operate(action) {
+            Ok(rx) => rx,
             Err(error) => {
                 self.report_device_error(error);
                 return;
@@ -237,18 +253,33 @@ impl DeviceOps<'_> {
         let weak = self.0.downgrade();
         self.0.0.owner.with(|| {
             drop(spawn_local(async move {
-                let result = task.await;
+                let Ok(report) = report_rx.await else {
+                    return;
+                };
                 let Some(ctx) = weak.upgrade() else {
                     return;
                 };
-                match result {
-                    Ok(_) => {
+                let devices = DeviceOps(&ctx);
+                match report.outcome {
+                    volumes::OperationOutcome::Completed(_) => {
                         if let Some(id) = &mounted_volume {
-                            DeviceOps(&ctx).refresh_mounted_volume_tabs(id);
+                            devices.refresh_mounted_volume_tabs(id);
                         }
-                        ctx.report_success(i18n::text_untracked(success_key));
+                        if let Some(refresh_error) = report.refresh_error {
+                            ctx.report_notice(format!(
+                                "{}: {refresh_error}",
+                                i18n::text_untracked(success_key)
+                            ));
+                        } else {
+                            ctx.report_success(i18n::text_untracked(success_key));
+                        }
                     }
-                    Err(error) => DeviceOps(&ctx).report_device_error(error),
+                    volumes::OperationOutcome::Partial { progress, error } => {
+                        devices.report_partial_outcome(&progress, &error);
+                    }
+                    volumes::OperationOutcome::Failed(error) => {
+                        devices.report_device_error(error);
+                    }
                 }
                 Navigator(&ctx).refresh();
             }));
@@ -277,13 +308,23 @@ impl DeviceOps<'_> {
     }
 
     fn report_device_error(&self, error: volumes::Error) {
-        let headline =
-            i18n::text_untracked(if matches!(error, volumes::Error::PartialRemoval { .. }) {
-                "device-operation-incomplete"
-            } else {
-                "device-operation-failed"
-            });
+        let headline = i18n::text_untracked("device-operation-failed");
         self.0.report_notice(format!("{headline}: {error}"));
+    }
+
+    fn report_partial_outcome(
+        &self,
+        progress: &volumes::CommittedProgress,
+        error: &volumes::Error,
+    ) {
+        let headline = i18n::text_untracked("device-operation-incomplete");
+        let summary = progress.summary();
+        if summary.is_empty() {
+            self.0.report_notice(format!("{headline}: {error}"));
+        } else {
+            self.0
+                .report_notice(format!("{headline} ({summary}): {error}"));
+        }
     }
 
     pub(in crate::pages::workspace) fn rename_volume(&self, volume: volumes::Volume) {
@@ -302,7 +343,7 @@ impl DeviceOps<'_> {
     }
 
     pub(in crate::pages::workspace) fn open_volume(&self, id: &volumes::VolumeId, new_tab: bool) {
-        let Some(volume) = self.0.0.volumes.snapshot_untracked().find(id).cloned() else {
+        let Some(volume) = self.0.0.volumes.snapshot_untracked().volume(id).cloned() else {
             self.0
                 .report_notice(i18n::text_untracked("device-reconnect-missing"));
             return;
@@ -329,7 +370,7 @@ impl DeviceOps<'_> {
                 .report_notice(i18n::text_untracked("device-not-mounted"));
             return;
         }
-        let Ok(future) = self
+        let Ok(report_rx) = self
             .0
             .0
             .volumes
@@ -343,12 +384,15 @@ impl DeviceOps<'_> {
         let weak = self.0.downgrade();
         self.0.0.owner.with(|| {
             drop(spawn_local(async move {
-                let result = future.await;
+                let Ok(report) = report_rx.await else {
+                    return;
+                };
                 let Some(ctx) = weak.upgrade() else {
                     return;
                 };
-                match result {
-                    Ok(_) => {
+                let devices = DeviceOps(&ctx);
+                match report.outcome {
+                    volumes::OperationOutcome::Completed(_) => {
                         let location = Location::Volume {
                             identity,
                             relative: OsString::new(),
@@ -359,8 +403,19 @@ impl DeviceOps<'_> {
                         } else {
                             navigator.open(location);
                         }
+                        if let Some(refresh_error) = report.refresh_error {
+                            ctx.report_notice(format!(
+                                "{}: {refresh_error}",
+                                i18n::text_untracked("device-mounted")
+                            ));
+                        }
                     }
-                    Err(error) => ctx.report_notice(error.to_string()),
+                    volumes::OperationOutcome::Partial { progress, error } => {
+                        devices.report_partial_outcome(&progress, &error);
+                    }
+                    volumes::OperationOutcome::Failed(error) => {
+                        ctx.report_notice(error.to_string());
+                    }
                 }
             }));
         });
@@ -393,11 +448,12 @@ impl DeviceOps<'_> {
         mount_after: bool,
         new_tab: bool,
     ) {
+        let post_unlock = PostUnlock::from_flags(mount_after, new_tab);
         if !volume.locked || self.device_is_busy_untracked(&volume.id) {
             return;
         }
         let Some(crypto_uuid) = volume.crypto_uuid.clone() else {
-            self.show_unlock_prompt(volume, mount_after, new_tab, None);
+            self.show_unlock_prompt(volume, post_unlock, None);
             return;
         };
         let inserted =
@@ -430,11 +486,11 @@ impl DeviceOps<'_> {
                         .0
                         .volumes
                         .snapshot_untracked()
-                        .find(&volume.id)
+                        .volume(&volume.id)
                         .cloned()
                         .unwrap_or(volume);
                     if !current.locked {
-                        if mount_after {
+                        if let PostUnlock::Open { new_tab } = post_unlock {
                             DeviceOps(&ctx).open_volume(&current.id, new_tab);
                         }
                         return;
@@ -443,13 +499,11 @@ impl DeviceOps<'_> {
                         DeviceOps(&ctx).submit_volume_unlock(
                             current,
                             saved_passphrase,
-                            false,
-                            true,
-                            mount_after,
-                            new_tab,
+                            UnlockSource::Keyring,
+                            post_unlock,
                         );
                     } else {
-                        DeviceOps(&ctx).show_unlock_prompt(current, mount_after, new_tab, None);
+                        DeviceOps(&ctx).show_unlock_prompt(current, post_unlock, None);
                     }
                 },
             );
@@ -459,8 +513,7 @@ impl DeviceOps<'_> {
     fn show_unlock_prompt(
         &self,
         volume: volumes::Volume,
-        mount_after: bool,
-        new_tab: bool,
+        post_unlock: PostUnlock,
         initial_error: Option<String>,
     ) {
         let ctx = self.0.clone();
@@ -470,10 +523,8 @@ impl DeviceOps<'_> {
                 DeviceOps(&ctx).submit_volume_unlock(
                     target_volume.clone(),
                     passphrase,
-                    remember,
-                    false,
-                    mount_after,
-                    new_tab,
+                    UnlockSource::Prompt { remember },
+                    post_unlock,
                 );
             });
     }
@@ -482,21 +533,21 @@ impl DeviceOps<'_> {
         &self,
         volume: volumes::Volume,
         passphrase: String,
-        remember: bool,
-        from_keyring: bool,
-        mount_after: bool,
-        new_tab: bool,
+        source: UnlockSource,
+        post_unlock: PostUnlock,
     ) {
         let crypto_uuid = volume.crypto_uuid.clone();
         let volume_name = volume.name.clone();
         let volume_id = volume.id.clone();
+        let remember = matches!(source, UnlockSource::Prompt { remember: true });
+        let from_keyring = matches!(source, UnlockSource::Keyring);
         let passphrase_to_save = remember.then(|| passphrase.clone());
-        let task = match self.0.0.volumes.operate(DeviceAction::Unlock {
+        let report_rx = match self.0.0.volumes.operate(DeviceAction::Unlock {
             volume: volume_id.clone(),
             passphrase,
-            mount_after,
+            mount_after: post_unlock.mount_after(),
         }) {
-            Ok(task) => task,
+            Ok(rx) => rx,
             Err(error) => {
                 self.report_device_error(error);
                 return;
@@ -505,24 +556,26 @@ impl DeviceOps<'_> {
         let weak = self.0.downgrade();
         self.0.0.owner.with(|| {
             drop(spawn_local(async move {
-                let result = task.await;
+                let Ok(report) = report_rx.await else {
+                    return;
+                };
                 let Some(ctx) = weak.upgrade() else {
                     return;
                 };
-                match result {
-                    Ok(outcome) => {
+                let devices = DeviceOps(&ctx);
+                match report.outcome {
+                    volumes::OperationOutcome::Completed(outcome) => {
                         if let (Some(uuid), Some(secret)) = (crypto_uuid, passphrase_to_save) {
-                            DeviceOps(&ctx).save_volume_passphrase(uuid, volume_name, secret);
+                            devices.save_volume_passphrase(uuid, volume_name, secret);
                         }
-                        if mount_after
+                        if let PostUnlock::Open { new_tab } = post_unlock
                             && let Some(unlocked) =
                                 outcome.unlocked_object.as_deref().and_then(|object| {
                                     ctx.0
                                         .volumes
                                         .snapshot_untracked()
-                                        .volumes
-                                        .into_iter()
-                                        .find(|candidate| candidate.object == object)
+                                        .volume_by_object(object)
+                                        .cloned()
                                 })
                             && !unlocked.mount_points.is_empty()
                         {
@@ -536,13 +589,36 @@ impl DeviceOps<'_> {
                             } else {
                                 navigator.open(location);
                             }
-                            ctx.report_success(i18n::text_untracked("device-unlocked"));
+                            if let Some(refresh_error) = report.refresh_error {
+                                ctx.report_notice(format!(
+                                    "{}: {refresh_error}",
+                                    i18n::text_untracked("device-unlocked")
+                                ));
+                            } else {
+                                ctx.report_success(i18n::text_untracked("device-unlocked"));
+                            }
                             return;
                         }
-                        ctx.report_success(i18n::text_untracked("device-unlocked"));
+                        if let Some(refresh_error) = report.refresh_error {
+                            ctx.report_notice(format!(
+                                "{}: {refresh_error}",
+                                i18n::text_untracked("device-unlocked")
+                            ));
+                        } else {
+                            ctx.report_success(i18n::text_untracked("device-unlocked"));
+                        }
                         Navigator(&ctx).refresh();
                     }
-                    Err(volumes::Error::IncorrectPassphrase) => {
+                    volumes::OperationOutcome::Partial { progress, error } => {
+                        if progress.unlocked_object.is_some()
+                            && let (Some(uuid), Some(secret)) = (crypto_uuid, passphrase_to_save)
+                        {
+                            devices.save_volume_passphrase(uuid, volume_name, secret);
+                        }
+                        devices.report_partial_outcome(&progress, &error);
+                        Navigator(&ctx).refresh();
+                    }
+                    volumes::OperationOutcome::Failed(volumes::Error::IncorrectPassphrase) => {
                         if from_keyring && let Some(uuid) = crypto_uuid {
                             Gds::current().with(|| {
                                 Gds::current().tasks().spawn_ui(
@@ -558,7 +634,7 @@ impl DeviceOps<'_> {
                             .0
                             .volumes
                             .snapshot_untracked()
-                            .find(&volume_id)
+                            .volume(&volume_id)
                             .cloned()
                             .unwrap_or(volume);
                         if current.locked {
@@ -567,19 +643,17 @@ impl DeviceOps<'_> {
                             } else {
                                 "device-unlock-incorrect-passphrase"
                             };
-                            DeviceOps(&ctx).show_unlock_prompt(
+                            devices.show_unlock_prompt(
                                 current,
-                                mount_after,
-                                new_tab,
+                                post_unlock,
                                 Some(i18n::text_untracked(error_key)),
                             );
                         } else {
-                            DeviceOps(&ctx)
-                                .report_device_error(volumes::Error::IncorrectPassphrase);
+                            devices.report_device_error(volumes::Error::IncorrectPassphrase);
                         }
                     }
-                    Err(error) => {
-                        DeviceOps(&ctx).report_device_error(error);
+                    volumes::OperationOutcome::Failed(error) => {
+                        devices.report_device_error(error);
                         Navigator(&ctx).refresh();
                     }
                 }

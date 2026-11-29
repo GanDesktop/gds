@@ -31,9 +31,17 @@ fn apply_cancellable_updates_directories_and_preserves_child_execute_bits() {
     fs::set_permissions(&plain, fs::Permissions::from_mode(0o600)).expect("set plain mode");
     symlink(root.join("missing"), &dangling).expect("create dangling symlink");
 
-    let report = apply_cancellable(&root, 0o755, true, &CancellationToken::new());
-    assert_eq!(report.succeeded, 3);
-    assert!(report.failures.is_empty());
+    let outcome = apply_cancellable(&root, 0o755, true, &CancellationToken::new());
+    match outcome {
+        ApplyOutcome::Completed {
+            succeeded,
+            failures,
+        } => {
+            assert_eq!(succeeded, 3);
+            assert!(failures.is_empty());
+        }
+        ApplyOutcome::Cancelled { .. } => panic!("expected completed outcome"),
+    }
     assert_eq!(read(&root).expect("root mode") & ACCESS_BITS, 0o755);
     assert_eq!(read(&executable).expect("script mode") & ACCESS_BITS, 0o744);
     assert_eq!(read(&plain).expect("plain mode") & ACCESS_BITS, 0o644);
@@ -48,8 +56,47 @@ fn apply_cancellable_stops_immediately_when_already_cancelled() {
 
     let cancel = CancellationToken::new();
     cancel.cancel();
-    let report = apply_cancellable(&file, 0o644, false, &cancel);
-    assert_eq!(report.succeeded, 0);
-    assert!(report.failures.is_empty());
+    let outcome = apply_cancellable(&file, 0o644, false, &cancel);
+    match outcome {
+        ApplyOutcome::Cancelled {
+            succeeded,
+            failures,
+            root_updated,
+        } => {
+            assert_eq!(succeeded, 0);
+            assert!(failures.is_empty());
+            assert!(!root_updated);
+        }
+        ApplyOutcome::Completed { .. } => panic!("expected cancelled outcome"),
+    }
     assert_eq!(read(&file).expect("read file") & ACCESS_BITS, 0o600);
+}
+
+#[test]
+fn apply_cancellable_recursive_reports_cancelled_even_with_zero_failures() {
+    let dir = tempfile::tempdir().expect("tempdir");
+    let root = dir.path().join("folder");
+    let child = root.join("child.txt");
+    fs::create_dir(&root).expect("create folder");
+    fs::write(&child, b"data").expect("write child");
+    fs::set_permissions(&root, fs::Permissions::from_mode(0o700)).expect("set root mode");
+    fs::set_permissions(&child, fs::Permissions::from_mode(0o600)).expect("set child mode");
+
+    let cancel = CancellationToken::new();
+    cancel.cancel();
+    let outcome = apply_cancellable(&root, 0o755, true, &cancel);
+    match outcome {
+        ApplyOutcome::Cancelled {
+            succeeded,
+            failures,
+            root_updated,
+        } => {
+            assert_eq!(succeeded, 0);
+            assert!(failures.is_empty());
+            assert!(!root_updated);
+        }
+        ApplyOutcome::Completed { .. } => panic!("cancelled recursive walk must not complete"),
+    }
+    assert_eq!(read(&root).expect("root unchanged") & ACCESS_BITS, 0o700);
+    assert_eq!(read(&child).expect("child unchanged") & ACCESS_BITS, 0o600);
 }

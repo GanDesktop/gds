@@ -379,50 +379,55 @@ async fn watch_connection(sender: &Sender<Observation>) -> Result<(), Error> {
     }
 }
 
-/// # Errors
-/// Rejects changed identity or unsupported actions. Partial unmounts remain in
-/// system state; the service always refreshes after this call, including errors.
-pub(super) async fn operate(
-    expected: Snapshot,
-    action: DeviceAction,
-) -> Result<OperateOutcome, Error> {
-    let connection = zbus::connection::Builder::system()
-        .map_err(unavailable)?
-        .method_timeout(OPERATION_TIMEOUT)
-        .build()
-        .await
-        .map_err(unavailable)?;
+/// Execute a device action on UDisks2, preserving any committed side effects on partial failure.
+/// The service always refreshes after this call, including on failure or partial progress.
+pub(super) async fn operate(expected: Snapshot, action: DeviceAction) -> OperationOutcome {
+    let builder = match zbus::connection::Builder::system() {
+        Ok(builder) => builder,
+        Err(error) => return OperationOutcome::Failed(unavailable(error)),
+    };
+    let connection = match builder.method_timeout(OPERATION_TIMEOUT).build().await {
+        Ok(connection) => connection,
+        Err(error) => return OperationOutcome::Failed(unavailable(error)),
+    };
     operate_on(&connection, expected, action).await
 }
 
-/// # Errors
-/// Returns the first incomplete step; earlier successful unmounts are retained.
 async fn operate_on(
     connection: &Connection,
     expected: Snapshot,
     action: DeviceAction,
-) -> Result<OperateOutcome, Error> {
-    let current = read(connection).await?;
-    let volume = current.volume(action.volume()).ok_or(Error::Disconnected)?;
-    let old = expected
-        .volume(action.volume())
-        .ok_or(Error::Disconnected)?;
+) -> OperationOutcome {
+    let current = match read(connection).await {
+        Ok(snapshot) => snapshot,
+        Err(error) => return OperationOutcome::Failed(error),
+    };
+    let Some(volume) = current.volume(action.volume()) else {
+        return OperationOutcome::Failed(Error::Disconnected);
+    };
+    let Some(old) = expected.volume(action.volume()) else {
+        return OperationOutcome::Failed(Error::Disconnected);
+    };
     if volume.object != old.object {
-        return Err(Error::Disconnected);
+        return OperationOutcome::Failed(Error::Disconnected);
     }
     if let DeviceAction::SetLabel { label, .. } = &action {
         if !volume.can_set_label() {
-            return Err(Error::Unsupported);
+            return OperationOutcome::Failed(Error::Unsupported);
         }
         // https://storaged.org/doc/udisks2-api/latest/gdbus-org.freedesktop.UDisks2.Filesystem.html#gdbus-method-org-freedesktop-UDisks2-Filesystem.SetLabel
-        let proxy = Proxy::new(connection, DESTINATION, volume.object.as_str(), FILESYSTEM)
-            .await
-            .map_err(unavailable)?;
+        let proxy =
+            match Proxy::new(connection, DESTINATION, volume.object.as_str(), FILESYSTEM).await {
+                Ok(proxy) => proxy,
+                Err(error) => return OperationOutcome::Failed(unavailable(error)),
+            };
         let result: Result<(), _> = proxy
             .call("SetLabel", &(label.as_str(), HashMap::<&str, Value>::new()))
             .await;
-        result.map_err(operation_error)?;
-        return Ok(OperateOutcome::default());
+        return match result {
+            Ok(()) => OperationOutcome::Completed(OperateOutcome::default()),
+            Err(error) => OperationOutcome::Failed(operation_error(error)),
+        };
     }
     if let DeviceAction::Unlock {
         passphrase,
@@ -431,54 +436,68 @@ async fn operate_on(
     } = &action
     {
         if !volume.can_unlock() {
-            return Err(Error::Unsupported);
+            return OperationOutcome::Failed(Error::Unsupported);
         }
         // https://storaged.org/doc/udisks2-api/latest/gdbus-org.freedesktop.UDisks2.Encrypted.html#gdbus-method-org-freedesktop-UDisks2-Encrypted.Unlock
-        let proxy = Proxy::new(connection, DESTINATION, volume.object.as_str(), ENCRYPTED)
-            .await
-            .map_err(unavailable)?;
-        let cleartext: OwnedObjectPath = proxy
+        let proxy =
+            match Proxy::new(connection, DESTINATION, volume.object.as_str(), ENCRYPTED).await {
+                Ok(proxy) => proxy,
+                Err(error) => return OperationOutcome::Failed(unavailable(error)),
+            };
+        let cleartext: OwnedObjectPath = match proxy
             .call(
                 "Unlock",
                 &(passphrase.as_str(), HashMap::<&str, Value>::new()),
             )
             .await
-            .map_err(classify_unlock_error)?;
+        {
+            Ok(path) => path,
+            Err(error) => return OperationOutcome::Failed(classify_unlock_error(error)),
+        };
         let cleartext_object = cleartext.to_string();
-        let mount_point =
-            settle_and_mount_cleartext(connection, &cleartext_object, *mount_after).await?;
-        return Ok(OperateOutcome {
-            mount_point,
-            unlocked_object: Some(cleartext_object),
-        });
+        return match settle_and_mount_cleartext(connection, &cleartext_object, *mount_after).await {
+            Ok(mount_point) => OperationOutcome::Completed(OperateOutcome {
+                mount_point,
+                unlocked_object: Some(cleartext_object),
+            }),
+            Err(error) => OperationOutcome::Partial {
+                progress: CommittedProgress {
+                    unlocked_object: Some(cleartext_object),
+                    ..CommittedProgress::default()
+                },
+                error,
+            },
+        };
     }
     if let DeviceAction::Mount(_) = action {
         if let Some(path) = volume.mount_points.first() {
-            return Ok(OperateOutcome {
+            return OperationOutcome::Completed(OperateOutcome {
                 mount_point: Some(path.clone()),
                 unlocked_object: None,
             });
         }
         if volume.locked {
-            return Err(Error::Locked);
+            return OperationOutcome::Failed(Error::Locked);
         }
         if !volume.mountable {
-            return Err(Error::Unsupported);
+            return OperationOutcome::Failed(Error::Unsupported);
         }
-        let proxy = Proxy::new(connection, DESTINATION, volume.object.as_str(), FILESYSTEM)
-            .await
-            .map_err(unavailable)?;
-        let path: String = proxy
-            .call("Mount", &(HashMap::<&str, Value>::new(),))
-            .await
-            .map_err(operation_error)?;
-        return Ok(OperateOutcome {
+        let proxy =
+            match Proxy::new(connection, DESTINATION, volume.object.as_str(), FILESYSTEM).await {
+                Ok(proxy) => proxy,
+                Err(error) => return OperationOutcome::Failed(unavailable(error)),
+            };
+        let path: String = match proxy.call("Mount", &(HashMap::<&str, Value>::new(),)).await {
+            Ok(path) => path,
+            Err(error) => return OperationOutcome::Failed(operation_error(error)),
+        };
+        return OperationOutcome::Completed(OperateOutcome {
             mount_point: Some(PathBuf::from(path)),
             unlocked_object: None,
         });
     }
     if !current.supports_removal(&action) {
-        return Err(Error::Unsupported);
+        return OperationOutcome::Failed(Error::Unsupported);
     }
     let drive = volume.drive.as_deref().and_then(|id| current.drive(id));
     let members: Vec<Volume> = current
@@ -490,33 +509,38 @@ async fn operate_on(
         .iter()
         .any(|member| expected.volume(&member.id).is_none())
     {
-        return Err(Error::Disconnected);
+        return OperationOutcome::Failed(Error::Disconnected);
     }
-    let mut unmounted = Vec::new();
+    let mut progress = CommittedProgress::default();
     for member in &members {
         if member.mount_points.is_empty() {
             continue;
         }
-        let latest = read(connection).await?;
+        let latest = match read(connection).await {
+            Ok(snapshot) => snapshot,
+            Err(error) => return fail_with_progress(progress, error),
+        };
         if !latest
             .volume(&member.id)
             .is_some_and(|volume| volume.object == member.object)
         {
-            return Err(removal_error(&unmounted, Error::Disconnected.to_string()));
+            return fail_with_progress(progress, Error::Disconnected);
         }
-        let proxy = Proxy::new(connection, DESTINATION, member.object.as_str(), FILESYSTEM)
-            .await
-            .map_err(unavailable)?;
+        let proxy =
+            match Proxy::new(connection, DESTINATION, member.object.as_str(), FILESYSTEM).await {
+                Ok(proxy) => proxy,
+                Err(error) => return fail_with_progress(progress, unavailable(error)),
+            };
         let result: Result<(), _> = proxy
             .call("Unmount", &(HashMap::<&str, Value>::new(),))
             .await;
         if let Err(error) = result {
-            return Err(removal_error(
-                &unmounted,
-                format!("{}: {error}", member.name),
-            ));
+            return fail_with_progress(
+                progress,
+                Error::Operation(format!("{}: {error}", member.name)),
+            );
         }
-        unmounted.push(member.name.clone());
+        progress.unmounted.push(member.name.clone());
     }
     let should_lock = matches!(
         action,
@@ -532,16 +556,18 @@ async fn operate_on(
                 continue;
             }
             // https://storaged.org/doc/udisks2-api/latest/gdbus-org.freedesktop.UDisks2.Encrypted.html#gdbus-method-org-freedesktop-UDisks2-Encrypted.Lock
-            let proxy = Proxy::new(connection, DESTINATION, backing, ENCRYPTED)
-                .await
-                .map_err(unavailable)?;
+            let proxy = match Proxy::new(connection, DESTINATION, backing, ENCRYPTED).await {
+                Ok(proxy) => proxy,
+                Err(error) => return fail_with_progress(progress, unavailable(error)),
+            };
             let result: Result<(), _> = proxy.call("Lock", &(HashMap::<&str, Value>::new(),)).await;
             if let Err(error) = result {
-                return Err(removal_error(
-                    &unmounted,
-                    format!("{}: {error}", member.name),
-                ));
+                return fail_with_progress(
+                    progress,
+                    Error::Operation(format!("{}: {error}", member.name)),
+                );
             }
+            progress.locked.push(member.name.clone());
         }
     }
     let method = match action {
@@ -550,19 +576,27 @@ async fn operate_on(
         _ => None,
     };
     if let Some(method) = method {
-        let latest = read(connection).await?;
-        let drive = drive.ok_or(Error::Unsupported)?;
+        let latest = match read(connection).await {
+            Ok(snapshot) => snapshot,
+            Err(error) => return fail_with_progress(progress, error),
+        };
+        let Some(drive) = drive else {
+            return fail_with_progress(progress, Error::Unsupported);
+        };
         if !drive_scope_matches_before_removal(&latest, &expected, &action, drive, &locked_backing)
         {
-            return Err(removal_error(&unmounted, Error::Disconnected.to_string()));
+            return fail_with_progress(progress, Error::Disconnected);
         }
-        let proxy = Proxy::new(connection, DESTINATION, drive.id.as_str(), DRIVE)
-            .await
-            .map_err(unavailable)?;
+        let proxy = match Proxy::new(connection, DESTINATION, drive.id.as_str(), DRIVE).await {
+            Ok(proxy) => proxy,
+            Err(error) => return fail_with_progress(progress, unavailable(error)),
+        };
         let result: Result<(), _> = proxy.call(method, &(HashMap::<&str, Value>::new(),)).await;
-        result.map_err(|error| removal_error(&unmounted, error.to_string()))?;
+        if let Err(error) = result {
+            return fail_with_progress(progress, operation_error(error));
+        }
     }
-    Ok(OperateOutcome::default())
+    OperationOutcome::Completed(OperateOutcome::default())
 }
 
 async fn settle_and_mount_cleartext(
@@ -680,13 +714,10 @@ fn operation_error(error: zbus::Error) -> Error {
     Error::Operation(error.to_string())
 }
 
-fn removal_error(unmounted: &[String], error: String) -> Error {
-    if unmounted.is_empty() {
-        Error::Operation(error)
+pub(super) fn fail_with_progress(progress: CommittedProgress, error: Error) -> OperationOutcome {
+    if progress.is_empty() {
+        OperationOutcome::Failed(error)
     } else {
-        Error::PartialRemoval {
-            unmounted: unmounted.join(", "),
-            reason: error,
-        }
+        OperationOutcome::Partial { progress, error }
     }
 }

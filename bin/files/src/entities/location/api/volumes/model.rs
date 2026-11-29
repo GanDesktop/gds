@@ -92,6 +92,10 @@ impl Snapshot {
         self.volumes.iter().find(|volume| &volume.id == id)
     }
 
+    pub fn volume_by_object(&self, object: &str) -> Option<&Volume> {
+        self.volumes.iter().find(|volume| volume.object == object)
+    }
+
     pub fn drive(&self, id: &str) -> Option<&Drive> {
         self.drives.iter().find(|drive| drive.id == id)
     }
@@ -160,6 +164,51 @@ impl Snapshot {
 pub struct OperateOutcome {
     pub mount_point: Option<PathBuf>,
     pub unlocked_object: Option<String>,
+}
+
+/// Side effects already committed by UDisks2 before a multi-step device workflow
+/// encountered an error.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct CommittedProgress {
+    pub unlocked_object: Option<String>,
+    pub unmounted: Vec<String>,
+    pub locked: Vec<String>,
+}
+
+impl CommittedProgress {
+    pub fn is_empty(&self) -> bool {
+        self.unlocked_object.is_none() && self.unmounted.is_empty() && self.locked.is_empty()
+    }
+
+    pub fn summary(&self) -> String {
+        let mut parts = Vec::new();
+        if !self.unmounted.is_empty() {
+            parts.push(format!("unmounted: {}", self.unmounted.join(", ")));
+        }
+        if !self.locked.is_empty() {
+            parts.push(format!("locked: {}", self.locked.join(", ")));
+        }
+        if self.unlocked_object.is_some() {
+            parts.push("unlocked".to_owned());
+        }
+        parts.join("; ")
+    }
+}
+
+#[derive(Clone, Debug)]
+pub enum OperationOutcome {
+    Completed(OperateOutcome),
+    Partial {
+        progress: CommittedProgress,
+        error: Error,
+    },
+    Failed(Error),
+}
+
+#[derive(Clone, Debug)]
+pub struct OperationReport {
+    pub outcome: OperationOutcome,
+    pub refresh_error: Option<Error>,
 }
 
 #[derive(Clone, PartialEq, Eq)]
@@ -254,6 +303,4 @@ pub enum Error {
     Busy,
     #[error("{0}")]
     Operation(String),
-    #[error("Already unmounted: {unmounted}. Removal is incomplete: {reason}")]
-    PartialRemoval { unmounted: String, reason: String },
 }

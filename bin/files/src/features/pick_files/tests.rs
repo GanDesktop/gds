@@ -7,8 +7,8 @@ use std::{
 use gds::service::desktop::protocol::chooser::{Choice, Mode, Request};
 
 use super::{
-    ActivatedPath, Filter, Options, Outcome, SaveDecision, Session, inspect_activated_path,
-    prepare_save_targets, targets,
+    AcceptPlan, ActivatedFile, ActivatedPath, Filter, Options, Outcome, SaveDecision, Session,
+    inspect_activated_path, prepare_save_targets, targets,
 };
 
 #[test]
@@ -181,4 +181,111 @@ fn portal_mime_filters_use_shared_database_for_detected_and_filename_paths() {
     assert!(options.matches_type(0, Path::new("script.bin"), Some("text/x-python")));
     assert!(!options.matches_type(0, Path::new("archive.bin"), Some("application/zip")));
     assert!(options.matches_type(1, Path::new("unknown.xyz"), None));
+}
+
+#[test]
+fn save_files_mode_hides_name_input_resolves_folder_and_allocates_unique_targets() {
+    use crate::entities::file::directory::Entry;
+
+    let temp = tempfile::tempdir().expect("create temp directory");
+    let current_dir = temp.path().to_path_buf();
+    let subfolder = current_dir.join("export");
+    fs::create_dir(&subfolder).expect("create subfolder");
+    fs::write(subfolder.join("one.txt"), b"existing").expect("write colliding file");
+    let regular_file = current_dir.join("ignored.txt");
+    fs::write(&regular_file, b"file").expect("write regular file");
+
+    let request = Request {
+        app_id: String::new(),
+        parent_window: String::new(),
+        title: String::from("Save Files"),
+        accept_label: None,
+        modal: true,
+        current_folder: Some(current_dir.clone().into_os_string()),
+        current_file: None,
+        filters: Vec::new(),
+        current_filter: None,
+        choices: Vec::new(),
+        mode: Mode::SaveFiles {
+            names: vec![OsString::from("one.txt"), OsString::from("two.txt")],
+        },
+    };
+    let options = Options::from_request(request).expect("build SaveFiles options");
+    let mut session = Session::new(options);
+
+    // SaveFiles is a folder chooser: no single-file save name input and no read-only toggle.
+    assert!(!session.shows_save_name_input());
+    assert!(!session.supports_read_only());
+    assert_eq!(session.accept_label_parts(), (None, "picker-save"));
+    assert_eq!(
+        session.handle_activated_file(&regular_file),
+        ActivatedFile::Ignore
+    );
+
+    // With empty typed_save and no selection, falls back to current_dir.
+    assert_eq!(
+        session.resolve_candidates("", Some(&current_dir), &[]),
+        Some(vec![current_dir.clone()])
+    );
+
+    // With a selected subfolder and empty typed_save, chooses the selected folder.
+    let folder_entry = Entry::inspect(&subfolder).expect("inspect subfolder");
+    let candidates = session
+        .resolve_candidates("", Some(&current_dir), &[Some(&folder_entry)])
+        .expect("resolve selected folder for SaveFiles");
+    assert_eq!(candidates, vec![subfolder.clone()]);
+
+    // Accepting routes into AcceptPlan::SaveFiles (NOT single-file AcceptPlan::Save).
+    let plan = session
+        .begin_accept(candidates)
+        .expect("begin_accept for SaveFiles");
+    match plan {
+        AcceptPlan::SaveFiles { mode, folder } => {
+            assert_eq!(folder, subfolder);
+            let decision =
+                prepare_save_targets(&mode, vec![folder]).expect("prepare SaveFiles targets");
+            assert_eq!(
+                decision,
+                SaveDecision::Ready(vec![
+                    subfolder.join("one (1).txt"),
+                    subfolder.join("two.txt"),
+                ])
+            );
+        }
+        other => panic!("expected AcceptPlan::SaveFiles, got {other:?}"),
+    }
+}
+
+#[test]
+fn pending_output_writes_off_session_and_records_outcome_once() {
+    let temp = tempfile::tempdir().expect("create temp directory");
+    let file = temp.path().join("picked.txt");
+    fs::write(&file, b"data").expect("write file");
+
+    let mut options = Options::default();
+    let slot = options.bind_outcome();
+    let mut session = Session::new(options);
+
+    let pending = session
+        .begin_complete(vec![file.clone()])
+        .expect("freeze pending output");
+    assert!(
+        session.is_busy(),
+        "session must stay busy once completion begins"
+    );
+    assert!(
+        session.begin_complete(vec![file.clone()]).is_none(),
+        "second begin_complete must be rejected"
+    );
+    assert!(
+        !session.cancel(),
+        "cancel after begin_complete must not overwrite outcome"
+    );
+
+    // PendingOutput is Send and can be written without borrowing Session.
+    let mut buf = Vec::new();
+    pending.write_to(&mut buf).expect("write frozen output");
+    assert_eq!(slot.get(), Outcome::Confirmed);
+    let output_str = String::from_utf8(buf).expect("valid utf-8 JSON");
+    assert!(output_str.contains("picked.txt"));
 }

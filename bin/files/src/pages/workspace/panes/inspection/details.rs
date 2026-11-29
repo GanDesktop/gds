@@ -479,10 +479,21 @@ fn details_content_view(hero: AnyView, body: AnyView) -> AnyView {
 
 const MULTI_DIR_ENTRY_LIMIT: usize = 200_000;
 
-#[derive(Clone, Copy, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(super) enum DirectoryMeasurement {
+    Exact(u64),
+    Partial {
+        bytes: u64,
+        capped: bool,
+        skipped_errors: usize,
+    },
+    Unavailable,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
 enum MultiDirSizeState {
     Loading,
-    Ready { bytes: u64, capped: bool },
+    Measured(DirectoryMeasurement),
 }
 
 struct MultiDirSizeJob {
@@ -504,14 +515,19 @@ impl MultiDirSizeJob {
         if let Some(flag) = self.cancel.take() {
             flag.store(true, Ordering::Relaxed);
         }
+        self.generation = self.generation.wrapping_add(1);
         self.dirs.clear();
     }
 }
 
-fn measure_local_directories(dirs: &[PathBuf], cancel: &AtomicBool) -> Option<(u64, bool)> {
+fn measure_local_directories(
+    dirs: &[PathBuf],
+    cancel: &AtomicBool,
+) -> Option<DirectoryMeasurement> {
     let mut total = 0u64;
     let mut visited = 0usize;
-    let mut capped = false;
+    let mut succeeded_entries = 0usize;
+    let mut skipped_errors = 0usize;
     #[cfg(unix)]
     let mut seen_hardlinks: HashSet<(u64, u64)> = HashSet::new();
 
@@ -522,18 +538,25 @@ fn measure_local_directories(dirs: &[PathBuf], cancel: &AtomicBool) -> Option<(u
             }
             visited += 1;
             if visited > MULTI_DIR_ENTRY_LIMIT {
-                capped = true;
-                return Some((total, capped));
+                return Some(DirectoryMeasurement::Partial {
+                    bytes: total,
+                    capped: true,
+                    skipped_errors,
+                });
             }
             let Ok(entry) = entry else {
+                skipped_errors = skipped_errors.saturating_add(1);
                 continue;
             };
             if !entry.file_type().is_file() {
+                succeeded_entries = succeeded_entries.saturating_add(1);
                 continue;
             }
             let Ok(meta) = entry.metadata() else {
+                skipped_errors = skipped_errors.saturating_add(1);
                 continue;
             };
+            succeeded_entries = succeeded_entries.saturating_add(1);
             #[cfg(unix)]
             {
                 use std::os::unix::fs::MetadataExt as _;
@@ -544,7 +567,50 @@ fn measure_local_directories(dirs: &[PathBuf], cancel: &AtomicBool) -> Option<(u
             total = total.saturating_add(meta.len());
         }
     }
-    (!cancel.load(Ordering::Relaxed)).then_some((total, capped))
+    if cancel.load(Ordering::Relaxed) {
+        return None;
+    }
+    if skipped_errors > 0 && succeeded_entries == 0 {
+        Some(DirectoryMeasurement::Unavailable)
+    } else if skipped_errors > 0 {
+        Some(DirectoryMeasurement::Partial {
+            bytes: total,
+            capped: false,
+            skipped_errors,
+        })
+    } else {
+        Some(DirectoryMeasurement::Exact(total))
+    }
+}
+
+fn format_multi_dir_size(
+    state: MultiDirSizeState,
+    file_bytes: u64,
+    has_unsized_non_local: bool,
+) -> String {
+    match state {
+        MultiDirSizeState::Loading => i18n::text("details-calculating"),
+        MultiDirSizeState::Measured(DirectoryMeasurement::Exact(bytes)) => {
+            let sum = file_bytes.saturating_add(bytes);
+            let formatted = EntryPresentation::format_size(sum);
+            if has_unsized_non_local {
+                format!("≥ {formatted}")
+            } else {
+                formatted
+            }
+        }
+        MultiDirSizeState::Measured(DirectoryMeasurement::Partial { bytes, .. }) => {
+            let sum = file_bytes.saturating_add(bytes);
+            format!("≥ {}", EntryPresentation::format_size(sum))
+        }
+        MultiDirSizeState::Measured(DirectoryMeasurement::Unavailable) => {
+            if file_bytes > 0 {
+                format!("≥ {}", EntryPresentation::format_size(file_bytes))
+            } else {
+                UNKNOWN_VALUE.to_owned()
+            }
+        }
+    }
 }
 
 fn empty_details_state(icon: IconName, text: String) -> AnyView {
@@ -708,6 +774,20 @@ fn static_row_details(ctx: &Context, row: &Row) -> AnyView {
     }
 }
 
+type CachedDetailsEntry = (PathBuf, Option<(i64, i64)>, bool, u64, Properties);
+
+fn replace_cached_details(
+    slot: &RefCell<Option<CachedDetailsEntry>>,
+    next: Option<CachedDetailsEntry>,
+) {
+    // Explicitly dispose the outgoing selection's child `Owner` outside any `Arena` lock so
+    // unmounting the departed view never triggers a re-entrant `Arena::with_mut` deadlock.
+    let previous = std::mem::replace(&mut *slot.borrow_mut(), next);
+    if let Some((_, _, _, _, props)) = previous {
+        props.dispose();
+    }
+}
+
 impl Inspection<'_> {
     pub(in crate::pages::workspace) fn toggle_details(&self) {
         let ctx = self.0;
@@ -726,14 +806,16 @@ impl Inspection<'_> {
     pub(in crate::pages::workspace) fn details_view(&self) -> AnyView {
         install_details_stylesheet();
         let ctx = self.0.clone();
-        let cached_entry: Rc<
-            RefCell<Option<(PathBuf, Option<(i64, i64)>, bool, u64, Properties)>>,
-        > = Rc::new(RefCell::new(None));
+        let cached_entry: Rc<RefCell<Option<CachedDetailsEntry>>> = Rc::new(RefCell::new(None));
         let details_rev = self.0.0.details_revision;
         let multi_dir_job = Rc::new(RefCell::new(MultiDirSizeJob::new()));
         let multi_dir_sig = self.0.0.owner.with(|| {
             let job_cleanup = Rc::clone(&multi_dir_job);
-            on_cleanup_local(move || job_cleanup.borrow_mut().cancel_active());
+            let cache_cleanup = Rc::clone(&cached_entry);
+            on_cleanup_local(move || {
+                job_cleanup.borrow_mut().cancel_active();
+                replace_cached_details(&cache_cleanup, None);
+            });
             RwSignal::new_local(MultiDirSizeState::Loading)
         });
 
@@ -747,15 +829,18 @@ impl Inspection<'_> {
 
             if pure_tags {
                 multi_dir_job.borrow_mut().cancel_active();
+                replace_cached_details(&cached_entry, None);
                 return AnyView::new(());
             }
 
             if selected.is_empty() {
                 multi_dir_job.borrow_mut().cancel_active();
+                replace_cached_details(&cached_entry, None);
                 return empty_details_state(IconName::Info, i18n::text("preview-empty"));
             }
 
             if selected.len() > 1 {
+                replace_cached_details(&cached_entry, None);
                 let count = selected.len();
                 let mut file_bytes = 0u64;
                 let mut folders = 0usize;
@@ -858,28 +943,30 @@ impl Inspection<'_> {
                             move || measure_local_directories(&dirs_for_task, &cancel_for_task),
                         );
                         drop(spawn_local(async move {
-                            if let Ok(Some((bytes, capped))) = task.await
-                                && job_ref.borrow().generation == my_gen
-                            {
-                                let _ = sig.try_set(MultiDirSizeState::Ready { bytes, capped });
+                            let outcome = task.await;
+                            if job_ref.borrow().generation != my_gen {
+                                return;
                             }
+                            let next_state = match outcome {
+                                Ok(Some(measurement)) => MultiDirSizeState::Measured(measurement),
+                                Ok(None) | Err(_) => {
+                                    MultiDirSizeState::Measured(DirectoryMeasurement::Unavailable)
+                                }
+                            };
+                            let _ = sig.try_set(next_state);
                         }));
                     }
                     metadata_row(
                         "size",
                         AnyView::new(view! {
                             text(class = "gds-files-details__value") {
-                                {move || match multi_dir_sig.get() {
-                                    MultiDirSizeState::Loading => i18n::text("details-calculating"),
-                                    MultiDirSizeState::Ready { bytes, capped } => {
-                                        let sum = file_bytes.saturating_add(bytes);
-                                        let formatted = EntryPresentation::format_size(sum);
-                                        if capped || has_unsized_non_local {
-                                            format!("≥ {formatted}")
-                                        } else {
-                                            formatted
-                                        }
-                                    }
+                                {move || {
+                                    let state = multi_dir_sig.try_get().unwrap_or(
+                                        MultiDirSizeState::Measured(
+                                            DirectoryMeasurement::Unavailable,
+                                        ),
+                                    );
+                                    format_multi_dir_size(state, file_bytes, has_unsized_non_local)
                                 }}
                             }
                         }),
@@ -954,21 +1041,24 @@ impl Inspection<'_> {
                         if let Some(hit) = cache_hit {
                             hit
                         } else {
-                            // CRITICAL (#94): Allocate signals on `ctx.0.owner`, NEVER inside
-                            // this transient reactive closure, so cached `Properties` survive
-                            // preference/selection re-runs without disposed-signal panics.
+                            // Allocate per-selection signals in a dedicated child `Owner` parented
+                            // to `ctx.0.owner` so cached `Properties` survive view re-runs while
+                            // reclaiming arena slots immediately when the selection changes.
                             let cache = ctx.0.inspections.get_untracked();
                             let scope = ctx.scope();
-                            let created = ctx.0.owner.with(|| {
-                                Properties::new_with_cache(
-                                    path_buf.clone(),
-                                    cache,
-                                    scope,
-                                    tags_enabled,
-                                )
-                            });
-                            *cached_entry.borrow_mut() =
-                                Some((path_buf, None, tags_enabled, rev, created.clone()));
+                            let child_owner = ctx.0.owner.child();
+                            let created = Properties::new_with_cache(
+                                child_owner,
+                                path_buf.clone(),
+                                cache,
+                                scope,
+                                tags_enabled,
+                                false,
+                            );
+                            replace_cached_details(
+                                &cached_entry,
+                                Some((path_buf, None, tags_enabled, rev, created.clone())),
+                            );
                             created
                         }
                     };
@@ -994,23 +1084,31 @@ impl Inspection<'_> {
                     } else {
                         let cache = ctx.0.inspections.get_untracked();
                         let scope = ctx.scope();
-                        let entry_for_props = entry.clone();
-                        let created = ctx.0.owner.with(|| {
-                            Properties::from_entry(entry_for_props, cache, scope, tags_enabled)
-                        });
-                        *cached_entry.borrow_mut() = Some((
-                            entry.path.clone(),
-                            entry.details.changed,
+                        let child_owner = ctx.0.owner.child();
+                        let created = Properties::from_entry(
+                            child_owner,
+                            entry.clone(),
+                            cache,
+                            scope,
                             tags_enabled,
-                            rev,
-                            created.clone(),
-                        ));
+                        );
+                        replace_cached_details(
+                            &cached_entry,
+                            Some((
+                                entry.path.clone(),
+                                entry.details.changed,
+                                tags_enabled,
+                                rev,
+                                created.clone(),
+                            )),
+                        );
                         created
                     }
                 };
                 return props.view(true);
             }
 
+            replace_cached_details(&cached_entry, None);
             static_row_details(&ctx, row)
         })
     }
@@ -1027,11 +1125,13 @@ enum EntryState {
     Failed(String),
 }
 
-#[derive(Clone)]
 struct PropertiesInner {
+    owner: Owner,
+    owns_cache: bool,
     path: PathBuf,
     scope: Scope,
-    cache: RwSignal<Cache, LocalStorage>,
+    cache: Cache,
+    cache_revision: RwSignal<u64, LocalStorage>,
     entry: RwSignal<EntryState, LocalStorage>,
     tags: RwSignal<Option<Result<Vec<String>, String>>, LocalStorage>,
     extended_metadata: RwSignal<file_tags::ExtendedMetadata, LocalStorage>,
@@ -1040,22 +1140,35 @@ struct PropertiesInner {
     tags_enabled: bool,
 }
 
-fn create_cache_in_owner(owner: Option<&Owner>, scope: Scope, options: Options) -> Cache {
-    match owner {
-        Some(owner) => owner.with(|| Cache::with_scope(scope, options)),
-        None => Cache::with_scope(scope, options),
+impl PropertiesInner {
+    fn reconfigure_cache(&self, options: Options) {
+        self.cache.reconfigure(options);
+        let _ = self
+            .cache_revision
+            .try_update(|rev| *rev = rev.wrapping_add(1));
     }
 }
 
-fn replace_inspection_cache(slot: &RwSignal<Cache, LocalStorage>, next_cache: Cache) {
-    let _ = slot.try_with_untracked(Cache::clear);
-    let _ = slot.try_set(next_cache);
+impl Drop for PropertiesInner {
+    fn drop(&mut self) {
+        if self.owns_cache {
+            self.cache.retire();
+        }
+        self.owner.cleanup();
+    }
 }
 
 #[derive(Clone)]
 pub(crate) struct Properties(Rc<PropertiesInner>);
 
 impl Properties {
+    fn dispose(&self) {
+        if self.0.owns_cache {
+            self.0.cache.retire();
+        }
+        self.0.owner.cleanup();
+    }
+
     pub(crate) fn new(path: PathBuf, scope: Scope) -> Self {
         Self::new_with_thumbnailer_loader(path, scope, |use_bwrap, bwrap, cancel| async move {
             ExternalThumbnailers::load(use_bwrap, bwrap.as_deref(), &cancel)
@@ -1071,23 +1184,38 @@ impl Properties {
     {
         let preferences = preferences::Service::current();
         let initial_prefs = preferences.snapshot();
-        let cache = Cache::with_scope(scope.clone(), initial_prefs.files.preview.cache_options());
-        let props = Self::new_with_cache(path, cache, scope, initial_prefs.tags.enabled);
+        let owner = Owner::current().map_or_else(Owner::new, |parent| parent.child());
+        let cache = owner
+            .with(|| Cache::with_scope(scope.clone(), initial_prefs.files.preview.cache_options()));
+        let props =
+            Self::new_with_cache(owner, path, cache, scope, initial_prefs.tags.enabled, true);
         props.bind_thumbnailer_preferences(preferences, initial_prefs, Rc::new(loader));
         props
     }
 
-    fn new_with_cache(path: PathBuf, cache: Cache, scope: Scope, tags_enabled: bool) -> Self {
-        let inner = Rc::new(PropertiesInner {
-            path,
-            scope,
-            cache: RwSignal::new_local(cache),
-            entry: RwSignal::new_local(EntryState::Loading),
-            tags: RwSignal::new_local(None),
-            extended_metadata: RwSignal::new_local(file_tags::ExtendedMetadata::default()),
-            comment: RwSignal::new_local(None),
-            description_version: RwSignal::new_local(0),
-            tags_enabled,
+    fn new_with_cache(
+        owner: Owner,
+        path: PathBuf,
+        cache: Cache,
+        scope: Scope,
+        tags_enabled: bool,
+        owns_cache: bool,
+    ) -> Self {
+        let inner = owner.with(|| {
+            Rc::new(PropertiesInner {
+                owner: owner.clone(),
+                owns_cache,
+                path,
+                scope,
+                cache,
+                cache_revision: RwSignal::new_local(0),
+                entry: RwSignal::new_local(EntryState::Loading),
+                tags: RwSignal::new_local(None),
+                extended_metadata: RwSignal::new_local(file_tags::ExtendedMetadata::default()),
+                comment: RwSignal::new_local(None),
+                description_version: RwSignal::new_local(0),
+                tags_enabled,
+            })
         });
         let props = Self(inner);
         props.reload();
@@ -1103,17 +1231,19 @@ impl Properties {
         F: Fn(bool, Option<PathBuf>, CancellationToken) -> Fut + 'static,
         Fut: std::future::Future<Output = Option<ExternalThumbnailers>> + Send + 'static,
     {
-        let owner = Owner::current();
+        let owner = self.0.owner.clone();
         let external_thumbnailers: Rc<RefCell<Option<Arc<ExternalThumbnailers>>>> =
             Rc::new(RefCell::new(None));
         let in_flight: Rc<RefCell<Option<TaskOwner>>> = Rc::new(RefCell::new(None));
         let generation: Rc<Cell<u64>> = Rc::new(Cell::new(0));
 
         let in_flight_cleanup = Rc::clone(&in_flight);
-        let cache_cleanup = self.0.cache;
-        on_cleanup_local(move || {
-            drop(in_flight_cleanup.borrow_mut().take());
-            let _ = cache_cleanup.try_with_untracked(Cache::clear);
+        let cache_cleanup = self.0.cache.clone();
+        owner.with(|| {
+            on_cleanup_local(move || {
+                drop(in_flight_cleanup.borrow_mut().take());
+                cache_cleanup.retire();
+            });
         });
 
         let sync_external = {
@@ -1135,12 +1265,7 @@ impl Properties {
                 if !prefs.thumbnailers.enabled {
                     let had_runner = external_thumbnailers.borrow_mut().take().is_some();
                     if had_runner {
-                        let next_cache = create_cache_in_owner(
-                            owner.as_ref(),
-                            inner.scope.clone(),
-                            prefs.files.preview.cache_options_with(None),
-                        );
-                        replace_inspection_cache(&inner.cache, next_cache);
+                        inner.reconfigure_cache(prefs.files.preview.cache_options_with(None));
                     }
                     return;
                 }
@@ -1159,8 +1284,7 @@ impl Properties {
                 let external_thumbnailers = Rc::clone(&external_thumbnailers);
                 let in_flight = Rc::clone(&in_flight);
                 let generation = Rc::clone(&generation);
-                let owner_for_cache = owner.clone();
-                let deliver = move || {
+                owner.with(move || {
                     drop(spawn_local(async move {
                         let result = task.await;
                         let Some(inner) = weak.upgrade() else {
@@ -1178,20 +1302,12 @@ impl Properties {
                         let changed = *external_thumbnailers.borrow() != next;
                         *external_thumbnailers.borrow_mut() = next.clone();
                         if changed {
-                            let next_cache = create_cache_in_owner(
-                                owner_for_cache.as_ref(),
-                                inner.scope.clone(),
+                            inner.reconfigure_cache(
                                 live_prefs.files.preview.cache_options_with(next),
                             );
-                            replace_inspection_cache(&inner.cache, next_cache);
                         }
                     }));
-                };
-                if let Some(ref owner) = owner {
-                    owner.with(deliver);
-                } else {
-                    deliver();
-                }
+                });
             }
         };
 
@@ -1202,27 +1318,30 @@ impl Properties {
         let previous = RefCell::new(initial_prefs);
         let weak = Rc::downgrade(&self.0);
         let pref_state = preferences.state();
-        let pref_fx = RenderEffect::new(move |_| {
-            let current = pref_state.get();
-            let prior = previous.replace(current.clone());
-            if prior.thumbnailers != current.thumbnailers {
-                sync_external(&current);
-            } else if prior.files.preview != current.files.preview
-                && let Some(inner) = weak.upgrade()
-            {
-                let external = external_thumbnailers.borrow().clone();
-                let next_cache = create_cache_in_owner(
-                    owner.as_ref(),
-                    inner.scope.clone(),
-                    current.files.preview.cache_options_with(external),
-                );
-                replace_inspection_cache(&inner.cache, next_cache);
-            }
+        owner.with(|| {
+            let pref_fx = RenderEffect::new(move |_| {
+                let current = pref_state.get();
+                let prior = previous.replace(current.clone());
+                if prior.thumbnailers != current.thumbnailers {
+                    sync_external(&current);
+                } else if prior.files.preview != current.files.preview
+                    && let Some(inner) = weak.upgrade()
+                {
+                    let external = external_thumbnailers.borrow().clone();
+                    inner.reconfigure_cache(current.files.preview.cache_options_with(external));
+                }
+            });
+            on_cleanup_local(move || drop(pref_fx));
         });
-        on_cleanup_local(move || drop(pref_fx));
     }
 
-    fn from_entry(entry: Entry, cache: Cache, scope: Scope, tags_enabled: bool) -> Self {
+    fn from_entry(
+        owner: Owner,
+        entry: Entry,
+        cache: Cache,
+        scope: Scope,
+        tags_enabled: bool,
+    ) -> Self {
         let path = entry.path.clone();
         let is_file = entry.kind == EntryKind::File;
         let is_symlink = entry.kind == EntryKind::SymbolicLink;
@@ -1232,16 +1351,21 @@ impl Properties {
             .and_then(|content| content.mime.as_ref())
             .filter(|mime| !directory::mime_descriptions::is_cached(mime))
             .cloned();
-        let inner = Rc::new(PropertiesInner {
-            path,
-            scope,
-            cache: RwSignal::new_local(cache),
-            entry: RwSignal::new_local(EntryState::Ready(entry)),
-            tags: RwSignal::new_local(None),
-            extended_metadata: RwSignal::new_local(file_tags::ExtendedMetadata::default()),
-            comment: RwSignal::new_local(None),
-            description_version: RwSignal::new_local(0),
-            tags_enabled,
+        let inner = owner.with(|| {
+            Rc::new(PropertiesInner {
+                owner: owner.clone(),
+                owns_cache: false,
+                path,
+                scope,
+                cache,
+                cache_revision: RwSignal::new_local(0),
+                entry: RwSignal::new_local(EntryState::Ready(entry)),
+                tags: RwSignal::new_local(None),
+                extended_metadata: RwSignal::new_local(file_tags::ExtendedMetadata::default()),
+                comment: RwSignal::new_local(None),
+                description_version: RwSignal::new_local(0),
+                tags_enabled,
+            })
         });
         let props = Self(inner);
         if let Some(mime) = missing_mime {
@@ -1359,7 +1483,7 @@ impl Properties {
     }
 
     fn reload(&self) {
-        self.0.entry.set(EntryState::Loading);
+        let _ = self.0.entry.try_set(EntryState::Loading);
         let weak = Rc::downgrade(&self.0);
         let path = self.0.path.clone();
         let preferred_locale = Gds::try_current().map(|gds| gds.i18n().language().locale());
@@ -1382,7 +1506,7 @@ impl Properties {
                 Ok(entry) => {
                     let is_file = entry.kind == EntryKind::File;
                     let is_symlink = entry.kind == EntryKind::SymbolicLink;
-                    target.0.entry.set(EntryState::Ready(entry));
+                    let _ = target.0.entry.try_set(EntryState::Ready(entry));
                     if is_file {
                         target.load_extended_metadata();
                     }
@@ -1394,7 +1518,7 @@ impl Properties {
                     }
                 }
                 Err(message) => {
-                    target.0.entry.set(EntryState::Failed(message));
+                    let _ = target.0.entry.try_set(EntryState::Failed(message));
                 }
             }
         }));
@@ -1416,7 +1540,7 @@ impl Properties {
             let Some(inner) = weak.upgrade() else {
                 return;
             };
-            inner.extended_metadata.set(metadata);
+            let _ = inner.extended_metadata.try_set(metadata);
         }));
     }
 
@@ -1437,7 +1561,7 @@ impl Properties {
             let Some(inner) = weak.upgrade() else {
                 return;
             };
-            inner.comment.set(Some(result));
+            let _ = inner.comment.try_set(Some(result));
         }));
     }
 
@@ -1458,7 +1582,7 @@ impl Properties {
             let Some(inner) = weak.upgrade() else {
                 return;
             };
-            inner.tags.set(Some(result));
+            let _ = inner.tags.try_set(Some(result));
         }));
     }
 
@@ -1477,9 +1601,9 @@ impl Properties {
             let Some(inner) = weak.upgrade() else {
                 return;
             };
-            inner
+            let _ = inner
                 .description_version
-                .update(|version| *version = version.wrapping_add(1));
+                .try_update(|version| *version = version.wrapping_add(1));
         }));
     }
 
@@ -1546,7 +1670,7 @@ impl Properties {
         if let Some(perms) = entry.details.permissions.as_ref() {
             rows.push(text_row("permissions", info::permissions(perms)));
         }
-        let extended = self.0.extended_metadata.get();
+        let extended = self.0.extended_metadata.try_get().unwrap_or_default();
         if let Some(origin) = extended.origin_url {
             rows.push(text_row("details-origin", origin));
         }
@@ -1680,14 +1804,16 @@ impl Properties {
             return None;
         }
         let comment_sig = self.0.comment;
-        Some(AnyView::new(move || match comment_sig.get() {
-            Some(Ok(Some(comment))) => AnyView::new(view! {
-                column(class = "gds-files-details__tags-section") {
-                    text(class = "gds-files-details__label") {{i18n::text("details-comment")}}
-                    text(class = "gds-files-details__comment-text") {{comment}}
-                }
-            }),
-            _ => AnyView::new(()),
+        Some(AnyView::new(move || {
+            match comment_sig.try_get().flatten() {
+                Some(Ok(Some(comment))) => AnyView::new(view! {
+                    column(class = "gds-files-details__tags-section") {
+                        text(class = "gds-files-details__label") {{i18n::text("details-comment")}}
+                        text(class = "gds-files-details__comment-text") {{comment}}
+                    }
+                }),
+                _ => AnyView::new(()),
+            }
         }))
     }
 
@@ -1696,7 +1822,7 @@ impl Properties {
             return None;
         }
         let tags_sig = self.0.tags;
-        Some(AnyView::new(move || match tags_sig.get() {
+        Some(AnyView::new(move || match tags_sig.try_get().flatten() {
             Some(Ok(list)) if !list.is_empty() => {
                 let chips: Vec<AnyView> = list
                     .into_iter()
@@ -1723,6 +1849,7 @@ impl Properties {
         install_details_stylesheet();
         let entry_sig = self.0.entry;
         let desc_ver = self.0.description_version;
+        let cache_rev = self.0.cache_revision;
         let props = self.clone();
         let class_name = if panel_chrome {
             "gds-files-details"
@@ -1739,7 +1866,7 @@ impl Properties {
 
         AnyView::new(view! {
             column(class = class_name) {
-                {move || match entry_sig.get() {
+                {move || match entry_sig.try_get().unwrap_or(EntryState::Loading) {
                     EntryState::Loading => {
                         let hero = details_hero_view(
                             details_stage_icon_view(
@@ -1781,8 +1908,9 @@ impl Properties {
                         Either::Left(Either::Right(details_content_view(hero, body)))
                     }
                     EntryState::Ready(entry) => {
-                        let _ = desc_ver.get();
-                        let cache = props.0.cache.get();
+                        let _ = desc_ver.try_get();
+                        let _ = cache_rev.try_get();
+                        let cache = props.0.cache.clone();
                         let source = entry.inspection_source();
                         let snap = cache.request(&source, Request::Metadata);
                         let metadata_ref = match &snap.metadata {
@@ -1831,233 +1959,4 @@ impl Properties {
 }
 
 #[cfg(test)]
-mod tests {
-    use std::collections::VecDeque;
-    use std::future::Future;
-    use std::pin::Pin;
-    use std::sync::{
-        Arc, Mutex,
-        atomic::{AtomicUsize, Ordering},
-    };
-    use std::time::Duration;
-
-    use gds::app::Gds;
-    use gds::appearance::theme;
-    use gds::service::file_inspection::{ExternalThumbnailers, Kind, Source as InspectionSource};
-    use gds::service::task_manager::Supervisor;
-    use tokio::sync::oneshot;
-    use zgui::prelude::*;
-    use zgui::reactive::{Mounted, TestWaker, flush, install, set_frame_waker};
-
-    use super::Properties;
-    use crate::entities::preferences::{Preferences, Service as PreferencesService};
-
-    type BoxThumbFuture = Pin<Box<dyn Future<Output = Option<ExternalThumbnailers>> + Send>>;
-
-    struct DropSignal {
-        dropped: Arc<AtomicUsize>,
-        tx: Option<oneshot::Sender<()>>,
-    }
-
-    impl Drop for DropSignal {
-        fn drop(&mut self) {
-            self.dropped.fetch_add(1, Ordering::SeqCst);
-            if let Some(tx) = self.tx.take() {
-                let _ = tx.send(());
-            }
-        }
-    }
-
-    #[test]
-    fn standalone_properties_applies_preview_options_and_syncs_external_thumbnailers() {
-        let _ = install();
-        set_frame_waker(Arc::new(TestWaker::default()));
-        let supervisor = Supervisor::new(false).expect("start test supervisor");
-        let scope = supervisor.scope();
-        let temp = tempfile::tempdir().expect("tempdir");
-        let video_path = temp.path().join("sample.mp4");
-        std::fs::write(&video_path, b"dummy mp4").expect("write dummy video");
-
-        let (release_first_tx, release_first_rx) = oneshot::channel::<()>();
-        let (first_done_tx, first_done_rx) = oneshot::channel::<()>();
-        let (second_started_tx, second_started_rx) = oneshot::channel::<()>();
-        let (second_dropped_tx, second_dropped_rx) = oneshot::channel::<()>();
-        let second_dropped = Arc::new(AtomicUsize::new(0));
-
-        let first_fut: BoxThumbFuture = Box::pin(async move {
-            let _ = release_first_rx.await;
-            let loaded = ExternalThumbnailers::load(
-                false,
-                None,
-                &tokio_util::sync::CancellationToken::new(),
-            )
-            .await
-            .ok();
-            let _ = first_done_tx.send(());
-            loaded
-        });
-        let dropped_counter = Arc::clone(&second_dropped);
-        let second_fut: BoxThumbFuture = Box::pin(async move {
-            let _guard = DropSignal {
-                dropped: dropped_counter,
-                tx: Some(second_dropped_tx),
-            };
-            let _ = second_started_tx.send(());
-            std::future::pending::<Option<ExternalThumbnailers>>().await
-        });
-
-        let queue: Arc<Mutex<VecDeque<BoxThumbFuture>>> =
-            Arc::new(Mutex::new(VecDeque::from([first_fut, second_fut])));
-        let loads = Arc::new(AtomicUsize::new(0));
-        let loads_for_cb = Arc::clone(&loads);
-        let queue_for_cb = Arc::clone(&queue);
-
-        let root = Mounted::new();
-        let props_slot: std::cell::RefCell<Option<(Properties, PreferencesService)>> =
-            std::cell::RefCell::new(None);
-
-        root.with(|| {
-            let app = Gds::install(scope.clone());
-            let mut initial = Preferences::default();
-            initial.appearance.source = theme::Source::Builtin;
-            initial.files.preview.cache_entries = 77;
-            initial.files.preview.max_thumbnail_source_mib = 48;
-            initial.files.preview.external_thumbnail_timeout_secs = 23;
-            initial.thumbnailers.enabled = true;
-            initial.thumbnailers.use_bwrap = false;
-            app.appearance()
-                .theme()
-                .apply(&initial.appearance)
-                .expect("initial theme");
-            app.appearance()
-                .theme()
-                .configure_hot_reload(initial.appearance.clone());
-            let prefs = PreferencesService::install(initial, &scope).expect("install preferences");
-
-            let props = Properties::new_with_thumbnailer_loader(
-                video_path.clone(),
-                scope.clone(),
-                move |_use_bwrap, _bwrap, _cancel| {
-                    loads_for_cb.fetch_add(1, Ordering::SeqCst);
-                    queue_for_cb
-                        .lock()
-                        .expect("queue lock")
-                        .pop_front()
-                        .expect("queued loader future")
-                },
-            );
-            flush();
-
-            // Initial cache honors preview preferences before external thumbnailers finish loading.
-            let initial_opts = props.0.cache.get_untracked().options();
-            assert_eq!(initial_opts.capacity, 77);
-            assert_eq!(
-                initial_opts.inspection.max_thumbnail_source_bytes,
-                48 * 1024 * 1024
-            );
-            assert_eq!(
-                initial_opts.inspection.external_thumbnail_timeout,
-                Duration::from_secs(23)
-            );
-            assert!(initial_opts.inspection.external_thumbnailers.is_none());
-            assert_eq!(loads.load(Ordering::SeqCst), 1);
-
-            *props_slot.borrow_mut() = Some((props, prefs));
-        });
-
-        let _ = release_first_tx.send(());
-        scope
-            .runtime_handle()
-            .expect("supervisor runtime")
-            .block_on(first_done_rx)
-            .expect("first thumbnailer load completed");
-
-        root.with(|| {
-            let (props, prefs) = props_slot.borrow().clone().expect("props initialized");
-            for _ in 0..40 {
-                flush();
-                if props
-                    .0
-                    .cache
-                    .get_untracked()
-                    .options()
-                    .inspection
-                    .external_thumbnailers
-                    .is_some()
-                {
-                    break;
-                }
-                std::thread::sleep(Duration::from_millis(10));
-            }
-
-            let loaded_cache = props.0.cache.get_untracked();
-            let loaded_opts = loaded_cache.options();
-            assert_eq!(loaded_opts.capacity, 77);
-            let runner = loaded_opts
-                .inspection
-                .external_thumbnailers
-                .as_ref()
-                .expect("standalone Properties cache must attach loaded external thumbnailers");
-            if runner.has_match(Some("video/mp4"), &[]) {
-                let video_source = InspectionSource {
-                    path: video_path.clone(),
-                    kind: Kind::Video,
-                    mime: Some(Arc::from("video/mp4")),
-                    mime_ancestors: Vec::new(),
-                    size: Some(9),
-                    modified: None,
-                };
-                assert!(loaded_cache.supports_thumbnail(&video_source));
-            }
-
-            // Preview edits preserve loaded external thumbnailers.
-            prefs
-                .edit(|p| p.files.preview.cache_entries = 99)
-                .expect("update preview cache entries");
-            flush();
-            let resized_opts = props.0.cache.get_untracked().options();
-            assert_eq!(resized_opts.capacity, 99);
-            assert!(resized_opts.inspection.external_thumbnailers.is_some());
-
-            // Disabling thumbnailers detaches the external runner from the standalone cache.
-            prefs
-                .edit(|p| p.thumbnailers.enabled = false)
-                .expect("disable external thumbnailers");
-            flush();
-            assert!(
-                props
-                    .0
-                    .cache
-                    .get_untracked()
-                    .options()
-                    .inspection
-                    .external_thumbnailers
-                    .is_none()
-            );
-
-            // Re-enabling starts a new async load; unmounting cancels it cleanly.
-            prefs
-                .edit(|p| p.thumbnailers.enabled = true)
-                .expect("re-enable external thumbnailers");
-            flush();
-            assert_eq!(loads.load(Ordering::SeqCst), 2);
-        });
-
-        scope
-            .runtime_handle()
-            .expect("supervisor runtime")
-            .block_on(second_started_rx)
-            .expect("second load started");
-
-        drop(props_slot);
-        root.unmount();
-
-        scope
-            .runtime_handle()
-            .expect("supervisor runtime")
-            .block_on(second_dropped_rx)
-            .expect("unmounting standalone Properties cancels in-flight thumbnailer load");
-        assert_eq!(second_dropped.load(Ordering::SeqCst), 1);
-        supervisor.shutdown();
-    }
-}
+mod tests;

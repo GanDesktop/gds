@@ -7,7 +7,9 @@ use gds::{
     app::Gds,
     i18n,
     service::{
-        remote::{Address, ConnectOptions, Credentials, HostKeyChallenge, Session, keyring},
+        remote::{
+            Address, ConnectOptions, Credentials, HostKeyChallenge, Protocol, Session, keyring,
+        },
         task_manager::{Owner as TaskOwner, Scope},
     },
     ui::{
@@ -134,6 +136,52 @@ impl DialogState {
     }
 }
 
+/// Secret-free snapshot kept only for dialog close transitions so closed or
+/// submitted forms never retain credentials or reactive arena allocations.
+#[derive(Clone, Debug, PartialEq, Eq)]
+enum DepartingView {
+    Form {
+        intent: Intent,
+        protocol: Option<Protocol>,
+        error: Option<String>,
+    },
+    HostKey {
+        changed: bool,
+        description: String,
+    },
+}
+
+impl DepartingView {
+    fn from_dialog(state: &DialogState) -> Option<Self> {
+        match state {
+            DialogState::Form {
+                form,
+                attempt,
+                error,
+            } => Some(Self::Form {
+                intent: attempt.intent,
+                protocol: form.selected_protocol_untracked(),
+                error: error.clone(),
+            }),
+            DialogState::Connecting {
+                challenge: Some(challenge),
+                ..
+            } => Some(Self::HostKey {
+                changed: challenge.changed,
+                description: challenge.description.clone(),
+            }),
+            DialogState::Closed
+            | DialogState::Connecting {
+                challenge: None, ..
+            } => None,
+        }
+    }
+
+    fn is_host_key(&self) -> bool {
+        matches!(self, Self::HostKey { .. })
+    }
+}
+
 struct Connection {
     address: Address,
     session: Session,
@@ -143,7 +191,7 @@ struct State {
     tasks: Scope,
     owner: Owner,
     dialog: RwSignal<DialogState, LocalStorage>,
-    departing: RefCell<Option<DialogState>>,
+    departing: RefCell<Option<DepartingView>>,
     sessions: RefCell<HashMap<String, Connection>>,
     sessions_revision: RwSignal<u64, LocalStorage>,
 }
@@ -171,13 +219,23 @@ impl Connector {
 
     fn set_dialog(&self, next: DialogState) {
         let current = self.0.dialog.get_untracked();
-        if current.is_modal_open() {
-            *self.0.departing.borrow_mut() = Some(current);
+        if let Some(snapshot) = DepartingView::from_dialog(&current) {
+            *self.0.departing.borrow_mut() = Some(snapshot);
         }
-        if next.is_modal_open() {
-            *self.0.departing.borrow_mut() = Some(next.clone());
+        if let Some(snapshot) = DepartingView::from_dialog(&next) {
+            *self.0.departing.borrow_mut() = Some(snapshot);
         }
+        let leaving_form = match (&current, &next) {
+            (DialogState::Form { form: old, .. }, DialogState::Form { form: new, .. }) => {
+                (old != new).then(|| old.clone())
+            }
+            (DialogState::Form { form: old, .. }, _) => Some(old.clone()),
+            _ => None,
+        };
         self.0.dialog.set(next);
+        if let Some(old_form) = leaving_form {
+            old_form.dispose();
+        }
     }
 
     pub fn is_connecting(&self) -> bool {
@@ -387,8 +445,8 @@ impl Connector {
             } => {
                 challenge.answer(true);
                 let current = self.0.dialog.get_untracked();
-                if current.is_modal_open() {
-                    *self.0.departing.borrow_mut() = Some(current);
+                if let Some(snapshot) = DepartingView::from_dialog(&current) {
+                    *self.0.departing.borrow_mut() = Some(snapshot);
                 }
                 self.0.dialog.update(|dialog| {
                     if let DialogState::Connecting { challenge, .. } = dialog {
@@ -458,7 +516,7 @@ impl Connector {
                         && Rc::ptr_eq(tasks, &challenge_tasks)
                     {
                         *pending = Some(incoming);
-                        next_snapshot = Some(dialog.clone());
+                        next_snapshot = DepartingView::from_dialog(dialog);
                     }
                 });
                 if let Some(snapshot) = next_snapshot {
@@ -781,7 +839,7 @@ impl Connector {
                     .departing
                     .borrow()
                     .as_ref()
-                    .is_some_and(DialogState::is_host_key)
+                    .is_some_and(DepartingView::is_host_key)
             }
         });
         let confirm_disabled = Signal::derive_local(move || match dialog_state.get() {
@@ -838,9 +896,11 @@ impl Connector {
                             );
                             *guard_watch.borrow_mut() = guard;
                         });
+                        let departing_cleanup = Rc::clone(&state_ref);
                         on_cleanup_local(move || {
                             drop(attach_fx);
                             drop(guard_slot.borrow_mut().take());
+                            *departing_cleanup.departing.borrow_mut() = None;
                         });
                     }
                     view! {
@@ -862,26 +922,12 @@ fn render_dialog(
     let dialog_state = connector.0.dialog;
     AnyView::new(move || {
         let current = dialog_state.get();
-        let is_live = current.is_modal_open();
-        let effective = if is_live {
-            Some(current)
-        } else {
-            state_ref.departing.borrow().clone()
-        };
-
-        match effective {
-            None
-            | Some(
-                DialogState::Closed
-                | DialogState::Connecting {
-                    challenge: None, ..
-                },
-            ) => AnyView::new(view! { box() }),
-            Some(DialogState::Form {
+        match current {
+            DialogState::Form {
                 form,
                 attempt,
                 error,
-            }) => {
+            } => {
                 let enter = connector.clone();
                 let forget = connector.clone();
                 let ready_form = form.clone();
@@ -897,7 +943,7 @@ fn render_dialog(
                             DialogTitle {{i18n::text(title)}}
                         }
                         {form.view(
-                            is_live,
+                            true,
                             move || enter.submit(),
                             move || forget.forget_form_credentials(),
                         )}
@@ -932,10 +978,10 @@ fn render_dialog(
                     }
                 })
             }
-            Some(DialogState::Connecting {
+            DialogState::Connecting {
                 challenge: Some(challenge),
                 ..
-            }) => {
+            } => {
                 let title = if challenge.changed {
                     "remote-host-changed"
                 } else {
@@ -961,6 +1007,62 @@ fn render_dialog(
                     }
                 })
             }
+            DialogState::Closed
+            | DialogState::Connecting {
+                challenge: None, ..
+            } => match state_ref.departing.borrow().clone() {
+                None => AnyView::new(view! { box() }),
+                Some(DepartingView::Form {
+                    intent,
+                    protocol,
+                    error,
+                }) => {
+                    let title = match intent {
+                        Intent::Add => "remote-add-location",
+                        Intent::Open => "remote-connect",
+                    };
+                    let subtitle = protocol.map(|proto| match proto {
+                        Protocol::Sftp => "SFTP",
+                        Protocol::Smb => "SMB",
+                    });
+                    AnyView::new(view! {
+                        column(class = "gds-connect-dialog__body") {
+                            DialogHeader {
+                                DialogTitle {{i18n::text(title)}}
+                                {subtitle.map(|text_label| view! {
+                                    DialogDescription {{text_label}}
+                                }.into_view())}
+                            }
+                            {error.map(|message| view! {
+                                text(class = "gds-connect-dialog__error") {{message}}
+                            }.into_view())}
+                        }
+                    })
+                }
+                Some(DepartingView::HostKey {
+                    changed,
+                    description,
+                }) => {
+                    let title = if changed {
+                        "remote-host-changed"
+                    } else {
+                        "remote-host-new"
+                    };
+                    AnyView::new(view! {
+                        column(class = "gds-connect-dialog__body") {
+                            DialogHeader {
+                                DialogTitle {{i18n::text(title)}}
+                                DialogDescription(class = "gds-connect-dialog__host-key") {
+                                    {description}
+                                }
+                            }
+                        }
+                    })
+                }
+            },
         }
     })
 }
+
+#[cfg(test)]
+mod tests;
