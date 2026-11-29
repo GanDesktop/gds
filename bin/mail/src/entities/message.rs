@@ -11,11 +11,16 @@ use anyhow::{Context, Result, bail};
 use mailparse::{DispositionType, MailHeaderMap, ParsedMail};
 use zgui_image::ImageBytes;
 
+mod attachment;
+pub(crate) use attachment::{ReceivedAttachment, filename::safe_name};
 mod html;
 pub(crate) use html::{Align, Cell, Document, Group, Node};
 
 pub struct Message {
+    pub body_cached: bool,
     pub raw: Arc<[u8]>,
+    header_bytes: usize,
+    pub attachments: Vec<ReceivedAttachment>,
     /// IMAP generation and UID within the active account and folder.
     pub remote_id: Option<(u32, u32)>,
     pub reply_to: String,
@@ -69,9 +74,11 @@ pub(crate) fn body<'a, 'm>(
             }?;
             body(root, mime, Some(part))
         }
-        "multipart/mixed" | "multipart/signed" => {
-            part.subparts.iter().find_map(|p| body(p, mime, group))
-        }
+        "multipart/mixed" | "multipart/signed" => part
+            .subparts
+            .iter()
+            .filter(|p| !attachment::named(p))
+            .find_map(|p| body(p, mime, group)),
         _ => None,
     }
 }
@@ -89,9 +96,21 @@ impl Message {
         Self::parse(&bytes)
     }
 
+    pub fn headers(&self) -> &[u8] {
+        &self.raw[..self.header_bytes]
+    }
+
     pub fn parse(bytes: &[u8]) -> Result<Self> {
         let mail = mailparse::parse_mail(bytes)?;
         let html_part = body(&mail, "text/html", None);
+        let plain_part = body(&mail, "text/plain", None);
+        let attachments = attachment::collect(
+            &mail,
+            [
+                html_part.as_ref().map(|b| b.part),
+                plain_part.as_ref().map(|b| b.part),
+            ],
+        );
         let mut images = HashMap::new();
         if let Some(group) = html_part.as_ref().and_then(|b| b.related) {
             for part in &group.subparts {
@@ -99,20 +118,20 @@ impl Message {
                     part.ctype.mimetype.as_str(),
                     "image/png" | "image/jpeg" | "image/gif" | "image/webp"
                 ) && let Some(id) = content_id(part)
+                    && let Ok(data) = part.get_body_raw()
                 {
-                    images.insert(id, ImageBytes::new(part.get_body_raw()?));
+                    images.insert(id, ImageBytes::new(data));
                 }
             }
         }
         let html = html_part
             .map(|b| b.part.get_body().map(|s| Document::parse(&s)))
             .transpose()?;
-        let plain = body(&mail, "text/plain", None)
-            .map(|b| b.part.get_body())
-            .transpose()?;
+        let plain = plain_part.map(|b| b.part.get_body()).transpose()?;
         let has_plain_part = plain.is_some();
         let text = plain
             .or_else(|| html.as_ref().map(Document::plain))
+            .or_else(|| (!attachments.is_empty()).then(String::new))
             .context("EML has no displayable text/html or text/plain MIME body")?;
         let from = mail.headers.get_first_value("From").unwrap_or_default();
         let (sender_label, sender_address) = mail
@@ -146,7 +165,10 @@ impl Message {
                 }
             });
         Ok(Self {
+            body_cached: true,
             raw: Arc::from(bytes),
+            header_bytes: mail.get_headers().get_raw_bytes().len(),
+            attachments,
             remote_id: None,
             reply_to: mail
                 .headers

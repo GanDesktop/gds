@@ -1,0 +1,15 @@
+mail-compose-wrote = 写道：
+mail-compose-forwarded = ----- 转发邮件 -----
+mail-compose-no-drafts = 没有已保存的草稿
+mail-compose-empty-subject = 邮件主题为空。
+mail-compose-missing-attachment = 正文中提到了附件，尚未附加文件。
+mail-compose-attach = 添加附件
+mail-compose-discard = 丢弃草稿
+mail-compose-confirm-discard = 丢弃这份草稿及其附件？
+mail-compose-send-anyway = 确认发送
+mail-compose-continue = 继续编辑
+mail-compose-reading-files = 正在读取附件…
+mail-compose-remove-attachment = 移除附件
+mail-compose-attach-failed = 无法附加文件
+mail-compose-no-recipient = 请填写收件人、抄送或密送地址。
+mail-compose-no-message = 请填写正文或添加附件。

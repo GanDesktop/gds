@@ -10,25 +10,17 @@ use std::{
 use anyhow::{Context, Result, bail, ensure};
 use serde::Serialize;
 
-use crate::entities::inbox::RawMessage;
-
 mod cache;
-pub(crate) use cache::{Page, load as load_cached, refresh, synchronize};
+pub(crate) use cache::{
+    Page, body, clear_bodies, containing_page, folders, page, refresh_folder, set_subscription,
+};
 #[cfg(test)]
 mod tests;
 
-pub struct Inbox {
-    pub account_key: String,
-    pub folder: String,
-    pub uid_validity: u32,
-    /// SELECT's total, including mail outside the bounded fetch window.
-    pub mailbox_count: u32,
-    pub messages: Vec<RawMessage>,
-    pub skipped: usize,
-}
-
 #[derive(Serialize)]
 pub struct Outgoing {
+    pub attachments: Vec<crate::entities::attachment::OutgoingAttachment>,
+    pub thread: crate::entities::attachment::ThreadHeaders,
     pub to: String,
     pub cc: String,
     pub bcc: String,
@@ -148,78 +140,6 @@ fn worker(operation: &str, input: &[u8]) -> Result<Vec<u8>> {
     }
     input_result.context("Could not pass the request to the mailbox worker")?;
     Ok(output.stdout)
-}
-
-fn word(bytes: &mut &[u8]) -> Result<u32> {
-    let (word, remaining) = bytes
-        .split_at_checked(4)
-        .context("Invalid mailbox worker response")?;
-    *bytes = remaining;
-    Ok(u32::from_be_bytes(word.try_into()?))
-}
-
-impl Inbox {
-    fn decode(account_key: String, folder: String, mut bytes: &[u8]) -> Result<Self> {
-        let uid_validity = word(&mut bytes)?;
-        ensure!(uid_validity != 0, "Missing IMAP UIDVALIDITY");
-        let mailbox_count = word(&mut bytes)?;
-        let skipped = word(&mut bytes)?;
-        let mut messages = Vec::new();
-        let mut previous = None;
-        while !bytes.is_empty() {
-            let uid = word(&mut bytes)?;
-            ensure!(
-                uid != 0 && previous.is_none_or(|last| uid < last),
-                "Invalid mailbox UID order"
-            );
-            let length = word(&mut bytes)? as usize;
-            ensure!(length > 0, "Empty mailbox worker frame");
-            let (message, remaining) = bytes
-                .split_at_checked(length)
-                .context("Truncated mailbox worker frame")?;
-            messages.push(RawMessage {
-                uid,
-                raw: message.to_vec(),
-            });
-            bytes = remaining;
-            previous = Some(uid);
-        }
-        ensure!(
-            skipped <= mailbox_count && messages.len() <= (mailbox_count - skipped) as usize,
-            "Invalid mailbox count"
-        );
-        Ok(Self {
-            account_key,
-            folder,
-            uid_validity,
-            mailbox_count,
-            messages,
-            skipped: skipped as usize,
-        })
-    }
-}
-
-/// Read the newest INBOX messages without marking them as seen.
-///
-/// # Errors
-/// Reports configuration, connection, authentication or mailbox failures.
-pub fn fetch_inbox() -> Result<Inbox> {
-    fetch_folder("INBOX")
-}
-
-/// Read a snapshot of the newest messages in a UTF-8 mailbox name.
-///
-/// # Errors
-/// Reports configuration, connection, authentication or mailbox failures.
-pub fn fetch_folder(folder: &str) -> Result<Inbox> {
-    let account_key = configured_account_key()?;
-    let folder = if folder.eq_ignore_ascii_case("INBOX") {
-        "INBOX"
-    } else {
-        folder
-    };
-    let response = worker("fetch", &serde_json::to_vec(folder)?)?;
-    Inbox::decode(account_key, folder.into(), &response)
 }
 
 /// Submit one plain/HTML alternative MIME message to its envelope recipients.

@@ -74,11 +74,13 @@ impl Mailbox {
     }
 
     pub(super) fn open_message(self, index: usize) {
+        self.selection_intent.update(|version| *version += 1);
         if self.selected.get_untracked() != index {
             self.select(index);
         }
         self.showing_reader.set(true);
         self.draft.visible.set(false);
+        self.download_selected();
     }
 
     fn entry(self, index: usize, message: &Message) -> AnyView {

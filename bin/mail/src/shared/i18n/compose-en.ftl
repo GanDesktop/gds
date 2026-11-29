@@ -1,0 +1,15 @@
+mail-compose-wrote = wrote:
+mail-compose-forwarded = ----- Forwarded message -----
+mail-compose-no-drafts = No saved drafts
+mail-compose-empty-subject = The subject is empty.
+mail-compose-missing-attachment = The message mentions an attachment, but no file is attached.
+mail-compose-attach = Attach files
+mail-compose-discard = Discard draft
+mail-compose-confirm-discard = Discard this draft and its attachments?
+mail-compose-send-anyway = Send anyway
+mail-compose-continue = Keep editing
+mail-compose-reading-files = Reading attachments…
+mail-compose-remove-attachment = Remove attachment
+mail-compose-attach-failed = Could not attach file
+mail-compose-no-recipient = Enter a recipient in To, Cc or Bcc.
+mail-compose-no-message = Add a message or attach a file.

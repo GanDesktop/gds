@@ -1,4 +1,9 @@
 //! Reading pane and message-scoped commands.
+mod attachments;
+mod files;
+mod source;
+pub(super) use files::FileActions;
+
 use std::{rc::Rc, sync::Arc};
 
 use gds::{
@@ -21,6 +26,7 @@ use zgui_ui::{
 };
 use zgui_ui_primitives::{Align, Binding, Placement, Side};
 
+use super::compose::Response;
 use super::{Mailbox, Mode, PageKey, reader, subject, webview::MailWebViewProps};
 use crate::features::render;
 
@@ -37,6 +43,16 @@ impl Mode {
 }
 
 impl Mailbox {
+    fn respond_current(self, key: PageKey, response: Response) {
+        if self.key() == key {
+            self.messages.with_untracked(|messages| {
+                if let Some(message) = messages.get(self.selected.get_untracked()) {
+                    self.draft.respond(message, response);
+                }
+            });
+        }
+    }
+
     fn modes(self) -> AnyView {
         let selected = Binding::controlled(
             Signal::derive_local(move || self.mode.get().label().to_owned()),
@@ -63,7 +79,12 @@ impl Mailbox {
         })
     }
 
-    fn message_actions(self, key: PageKey, copy: UnsyncCallback<()>) -> AnyView {
+    fn message_actions(
+        self,
+        key: PageKey,
+        copy: UnsyncCallback<()>,
+        source: StoredValue<source::Source, LocalStorage>,
+    ) -> AnyView {
         let anchor = NodeRef::new();
         let open = RwSignal::new_local(false);
         let model = move || {
@@ -78,6 +99,27 @@ impl Mailbox {
                 ("mail-allow-remote", IconName::Image)
             };
             let mut menu = MenuModel::new();
+            for (label, icon, response) in [
+                (
+                    "mail-reply-all",
+                    IconName::MessagesSquare,
+                    Response::ReplyAll,
+                ),
+                ("mail-forward", IconName::Redo2, Response::Forward),
+            ] {
+                menu.item(
+                    text(label),
+                    Some(icon),
+                    None,
+                    false,
+                    false,
+                    UnsyncCallback::new(move |_| {
+                        open.set(false);
+                        self.respond_current(key, response);
+                    }),
+                );
+            }
+            menu.separator();
             menu.item(
                 text(width_label),
                 Some(width_icon),
@@ -112,6 +154,24 @@ impl Mailbox {
                 false,
                 copy,
             );
+            menu.item(
+                text("mail-inspect-source"),
+                Some(IconName::FileText),
+                None,
+                false,
+                false,
+                UnsyncCallback::new(move |()| source.with_value(|view| view.show())),
+            );
+            menu.item(
+                text("mail-save-eml"),
+                Some(IconName::Download),
+                None,
+                false,
+                false,
+                UnsyncCallback::new(move |()| {
+                    source.with_value(|view| self.files.save(view.export()))
+                }),
+            );
             render_entries(menu.entries)
         };
         AnyView::new(view! {
@@ -141,12 +201,33 @@ impl Mailbox {
         let title = subject(message);
         let sender = message.sender_label.clone();
         let address = message.sender_address.clone();
+        let reply_address = (!message.reply_to.is_empty() && message.from != message.reply_to)
+            .then(|| {
+                gds::t_untracked!("mail-header-reply-to", address = message.reply_to.as_str())
+            });
         let sent_at = message.sent_at;
-        let replying_to = message.reply_to.clone();
-        let reply_subject = message.subject.clone();
+        if !message.body_cached {
+            return AnyView::new(view! {
+                column(class = "mail-document") {
+                    column(class = "mail-document-header") {
+                        PageTitle(class = "mail-subject") {{title}}
+                        text(class = "mail-sender") {{sender}}
+                    }
+                    column(class = "mail-download-body") {
+                        text(class = "mail-status") {{text("mail-body-uncached")}}
+                        Button(size = ButtonSize::Sm, icon = IconName::Download,
+                            on:click = move |_| self.download_selected()) {{text("mail-download-body")}}
+                    }
+                }
+            });
+        }
+        let source = source::Source::new(Arc::clone(&raw), message.headers().len(), &title);
+        let source_handle = StoredValue::new_local(source.clone());
+        let attachment_list = attachments::list(&message.attachments, self.files);
+        let only_files = !message.has_plain_part && message.html.is_none();
         // Mount lazily, then keep the same Servo session alive across mode changes and replies.
         let opened = Memo::new(move |previous: Option<&bool>| {
-            previous == Some(&true) || self.original_visible()
+            previous == Some(&true) || (!only_files && self.original_visible())
         });
         let native_messages = Rc::clone(&messages);
         let body = move || match self.mode.get() {
@@ -181,18 +262,20 @@ impl Mailbox {
                                     text(class = "mail-sender") {{sender}}
                                     {address.map(|value| view! { text(class = "mail-address") {{value}} })}
                                 }
+                                {reply_address.map(|value| view! { text(class = "mail-address") {{value}} })}
                                 {sent_at.map(|value| view! {
                                     box(class = "mail-date") {{Timestamp::new(Some(value)).format(Format::Absolute)}}
                                 })}
                             }
                             row(class = "mail-document-tools") {
                                 Button(class = "mail-reply", icon = IconName::Undo2, size = ButtonSize::Sm,
-                                    variant = ButtonVariant::Outline, on:click = move |_| self.draft.reply(&replying_to, &reply_subject)) {{text("mail-reply")}}
+                                    variant = ButtonVariant::Outline, on:click = move |_| self.respond_current(key, Response::Reply)) {{text("mail-reply")}}
                                 {self.modes()}
-                                {self.message_actions(key, copy)}
+                                {self.message_actions(key, copy, source_handle)}
                             }
                         }
                     }
+                    {attachment_list}
                     {move || (self.mode.get() == Mode::Simple).then(|| self.render_notice.get()).flatten().map(|notice| view! {
                         text(class = "mail-status mail-document-notice") {{notice}}
                     })}
@@ -201,6 +284,7 @@ impl Mailbox {
                         MailWebView(raw = Arc::clone(&raw), page = key, active_page = active_page, mail = self)
                     }
                     {body}
+                    {source.view(self.files, self.status)}
                 }
             }
         })

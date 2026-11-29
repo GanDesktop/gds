@@ -3,6 +3,7 @@ import base64
 import contextlib
 import html
 import imaplib
+import mimetypes
 import ipaddress
 import json
 import os
@@ -122,23 +123,180 @@ def fetch_literal(parts, requested_uid):
     return None
 
 
-def fetch(folder):
+@contextlib.contextmanager
+def mailbox_connection():
     host, port, mode, user, password = settings("IMAP")
     if mode == "tls":
         client = Imaps(host, port, ssl_context=ssl.create_default_context(), timeout=TIMEOUT)
     else:
         client = Imap(host, port, timeout=TIMEOUT)
-    with client:
-        if mode == "starttls":
+    if mode == "starttls":
+        try:
             client.starttls(ssl.create_default_context())
-        # imaplib quotes the password itself, but requires the username as an IMAP argument.
+        except Exception:
+            # The IMAP context manager sends LOGOUT on exit. A rejected TLS handshake
+            # leaves no usable IMAP stream; preserve its cause for the user.
+            with contextlib.suppress(OSError):
+                client.shutdown()
+            raise
+    with client:
         quoted_user = '"' + user.replace("\\", "\\\\").replace('"', '\\"') + '"'
         try:
             client.login(quoted_user, password)
         except imaplib.IMAP4.error:
             raise MailError("IMAP sign-in failed. Check the mailbox credentials.") from None
-        return read_page(client, folder)
+        yield client
 
+
+def list_entries(rows):
+    names = {}
+    pattern = rb'^\(([^)]*)\)\s+(NIL|"(?:[^"\\]|\\.)*")\s+(.+)$'
+    def unquote(token):
+        return re.sub(rb'\\(.)', rb'\1', token[1:-1]) if token.startswith(b'"') else token
+    def decode(match):
+        value = match[1].replace(",", "/").encode("ascii")
+        return base64.b64decode(value + b"=" * (-len(value) % 4), validate=True).decode("utf-16-be") if value else "&"
+    for entry in rows:
+        if entry is None:
+            continue
+        prefix, literal = entry if isinstance(entry, tuple) else (entry, None)
+        if not prefix and literal is None:
+            continue
+        match = re.fullmatch(pattern, prefix)
+        if not match:
+            raise MailError("Invalid IMAP LIST response.")
+        wire = literal if literal is not None else unquote(match[3])
+        name = re.sub(r"&([A-Za-z0-9+,]*)-", decode, wire.decode("ascii"))
+        if name.upper() == "INBOX":
+            name = "INBOX"
+        flags = match[1].decode("ascii").split()
+        names[name] = dict(name=name, delimiter=None if match[2] == b"NIL" else unquote(match[2]).decode("ascii"),
+                           selectable=not {"\\noselect", "\\nonexistent"}.intersection(flag.lower() for flag in flags), flags=flags)
+    return names
+
+
+def folder_catalog(client):
+    names = list_entries(checked(client.list('""', '"*"')))
+    subscribed = list_entries(checked(client.lsub('""', '"*"')))
+    for name, folder in names.items():
+        folder["subscribed"] = name in subscribed
+    return sorted(names.values(), key=lambda item: (item["name"] != "INBOX", item["name"]))
+
+
+def set_subscription(client, request):
+    name = request["folder"]
+    desired = request["subscribed"]
+    current = list_entries(checked(client.list('""', '"*"')))
+    if name not in current or not isinstance(desired, bool):
+        raise MailError("The requested mailbox is not listed on this server.")
+    command = client.subscribe if desired else client.unsubscribe
+    checked(command(quoted_folder(name)))
+    return folder_catalog(client)
+
+
+def select_mailbox(client, folder):
+    count = int(checked(client.select(quoted_folder(folder), readonly=True))[0])
+    return uid_number(client.response("UIDVALIDITY")[1][0]), count
+
+
+def uid_list(client, *criteria):
+    rows = checked(client.uid("SEARCH", None, *criteria))
+    return [uid_number(piece) for piece in (rows[0] or b"").split()]
+
+
+def cached_flags(client, uids):
+    result = {}
+    for start in range(0, len(uids), 300):
+        chunk = uids[start:start + 300]
+        rows = checked(client.uid("FETCH", ",".join(map(str, chunk)), "(UID FLAGS)"))
+        for row in rows:
+            if isinstance(row, bytes) and (m := re.search(rb"\bUID (\d+)", row, re.I)):
+                uid = uid_number(m[1])
+                if uid in chunk and (flags := re.search(rb"\bFLAGS \(([^)]*)\)", row, re.I)):
+                    result[uid] = flags[1].decode("ascii").split()
+                elif uid in chunk:
+                    raise MailError("Missing IMAP flags for a cached message.")
+    return result
+
+
+def header_page(client, request):
+    epoch, count = select_mailbox(client, request["folder"])
+    same_epoch = request.get("epoch") == epoch
+    known = request.get("known", []) if same_epoch else []
+    before = request.get("before") if same_epoch or request.get("epoch") is None else None
+    flags = cached_flags(client, known) if count else {}
+    end = count
+    if before and count:
+        # Sequence numbers are used only to locate a bounded page. All persisted identities
+        # and subsequent data requests are UIDs, including when other clients expunge mail.
+        lo, hi = 0, count + 1
+        while hi - lo > 1:
+            mid = (lo + hi) // 2
+            found = uid_list(client, str(mid))
+            if found and found[0] < before:
+                lo = mid
+            else:
+                hi = mid
+        end = lo
+    uids = sorted(uid_list(client, f"{max(1, end - WINDOW + 1)}:{end}"), reverse=True) if end else []
+    if before:
+        uids = [uid for uid in uids if uid < before]
+    headers = []
+    bodies = []
+    remaining = MAX_BATCH
+    have_body = set(request.get("bodies", [])) if same_epoch else set()
+    for uid in uids:
+        if uid in flags and (before or uid in have_body):
+            continue
+        query = "(UID FLAGS RFC822.SIZE BODY.PEEK[HEADER.FIELDS (DATE FROM TO CC SUBJECT REPLY-TO MESSAGE-ID)])"
+        parts = checked(client.uid("FETCH", str(uid), query))
+        for index, part in enumerate(parts):
+            if not isinstance(part, tuple) or b"BODY[HEADER.FIELDS" not in part[0].upper():
+                continue
+            attributes, literal = part
+            suffix = parts[index + 1] if index + 1 < len(parts) else None
+            if isinstance(suffix, bytes) and not re.match(rb"^\d+\s+\(", suffix):
+                attributes += b" " + suffix
+            identity = re.search(rb"\bUID (\d+)", attributes, re.I)
+            size = re.search(rb"\bRFC822\.SIZE (\d+)", attributes, re.I)
+            fl = re.search(rb"\bFLAGS \(([^)]*)\)", attributes, re.I)
+            if not identity or uid_number(identity[1]) != uid or not size or not fl:
+                raise MailError("Invalid IMAP header identity or attributes.")
+            size = int(size[1])
+            headers.append(dict(uid=uid, header=base64.b64encode(literal).decode("ascii"), size=size,
+                                flags=fl[1].decode("ascii").split()))
+            if not before and uid not in have_body and 0 < size <= min(remaining, MAX_MESSAGE):
+                raw = fetch_literal(checked(client.uid("FETCH", str(uid), "(UID BODY.PEEK[])")), uid)
+                if raw and len(raw) <= min(remaining, MAX_MESSAGE):
+                    bodies.append(dict(uid=uid, raw=base64.b64encode(raw).decode("ascii")))
+                    remaining -= len(raw)
+            break
+    return dict(epoch=epoch, count=count, older=end > WINDOW, page_uids=uids, flags=flags,
+                deleted=sorted(set(known) - set(flags)), headers=headers, bodies=bodies)
+
+
+def fetch_one(client, request):
+    epoch, _ = select_mailbox(client, request["folder"])
+    if epoch != request["epoch"]:
+        raise MailError("Mailbox UIDVALIDITY changed. Refresh the mailbox.")
+    uid = uid_number(str(request["uid"]))
+    metadata = checked(client.uid("FETCH", str(uid), "(UID RFC822.SIZE)"))
+    size = next((int(match[1]) for row in metadata if isinstance(row, bytes)
+                 and (identity := re.search(rb"\bUID (\d+)", row, re.I)) and uid_number(identity[1]) == uid
+                 and (match := re.search(rb"\bRFC822\.SIZE (\d+)", row, re.I))), None)
+    if size is None:
+        raise MailError("The message is no longer on the server.")
+    if not 0 < size <= MAX_MESSAGE:
+        raise MailError("This message exceeds the 8 MiB download limit.")
+    raw = fetch_literal(checked(client.uid("FETCH", str(uid), "(UID BODY.PEEK[])")), uid)
+    if not raw or len(raw) > MAX_MESSAGE:
+        raise MailError("The original message is unavailable.")
+    return raw
+
+
+def fetch(folder):
+    with mailbox_connection() as client:
+        return read_page(client, folder)
 
 def read_page(client, folder):
     count = int(checked(client.select(quoted_folder(folder), readonly=True))[0])
@@ -207,7 +365,7 @@ def compose(draft, sender):
     subject, plain, alternative = draft["subject"], draft["plain"], draft["html"]
     if any(ord(char) < 32 or ord(char) == 127 for char in subject):
         raise MailError("The subject must fit on one line.")
-    if not plain.strip():
+    if not plain.strip() and not draft.get("attachments"):
         raise MailError("Enter a plain-text message body.")
     if alternative is None:
         alternative = "<p>" + "<br>\n".join(html.escape(plain).splitlines()) + "</p>"
@@ -219,8 +377,27 @@ def compose(draft, sender):
         msg["Cc"] = cc
     msg["Date"] = formatdate(localtime=True)
     msg["Message-ID"] = make_msgid(domain=sender.domain)
+    thread = draft.get("thread", {})
+    parent, references = thread.get("in_reply_to"), thread.get("references", [])
+    ids = ([parent] if parent else []) + references
+    if any(not isinstance(mid, str) or not re.fullmatch(r"<[^<>@\s]+@[^<>@\s]+>", mid) for mid in ids):
+        raise MailError("Invalid reply message identifier.")
+    if parent:
+        msg["In-Reply-To"] = parent
+    if references:
+        msg["References"] = " ".join(references)
     msg.set_content(plain)
     msg.add_alternative(alternative, subtype="html")
+    for snapshot in draft.get("attachments", []):
+        name = snapshot["name"]
+        if not name or any(ord(c) < 32 or ord(c) == 127 for c in name):
+            raise MailError("Invalid attachment filename.")
+        payload = base64.b64decode(snapshot["content"], validate=True)
+        mime = snapshot.get("mime") or mimetypes.guess_type(name)[0] or "application/octet-stream"
+        if not re.fullmatch(r"[a-zA-Z0-9!#$&^_.+~-]+/[a-zA-Z0-9!#$&^_.+~-]+", mime):
+            mime = "application/octet-stream"
+        main, sub = mime.split("/", 1)
+        msg.add_attachment(payload, maintype=main, subtype=sub, filename=name)
     return msg, sender.addr_spec, envelope
 
 
@@ -250,6 +427,10 @@ def submit(smtp, msg, sender, recipients):
             # DATA was accepted for the remaining recipients. Blind retry duplicates mail.
             raise MailError(f"SMTP accepted delivery for {len(recipients) - len(refused)} recipient(s) "
                             f"and refused {len(refused)}. Do not resend to the entire list.")
+    except smtplib.SMTPResponseException as error:
+        if error.smtp_code == 552:
+            raise MailError("The SMTP server rejected the message because of a size or storage limit (552).") from None
+        raise MailError(f"The SMTP server rejected the message ({error.smtp_code}).") from None
     except smtplib.SMTPServerDisconnected:
         raise MailError("Connection lost during submission. Check delivery before resending.") from None
     except smtplib.SMTPException:
@@ -278,11 +459,24 @@ def run():
         for uid, message in messages:
             stdout.write(struct.pack(">II", uid, len(message)))
             stdout.write(message)
-    elif operation == "send":
+    elif operation in ("folders", "sync", "body", "subscription"):
         encoded = sys.stdin.buffer.read(MAX_MESSAGE + 1)
         if len(encoded) > MAX_MESSAGE:
-            raise MailError("The compose draft exceeds 8 MiB.")
-        send(json.loads(encoded))
+            raise MailError("The mailbox request is too large.")
+        request = json.loads(encoded or b"{}")
+        with mailbox_connection() as client:
+            if operation == "body":
+                sys.stdout.buffer.write(fetch_one(client, request))
+            else:
+                if operation == "folders":
+                    value = folder_catalog(client)
+                elif operation == "subscription":
+                    value = set_subscription(client, request)
+                else:
+                    value = header_page(client, request)
+                json.dump(value, sys.stdout, separators=(",", ":"))
+    elif operation == "send":
+        send(json.load(sys.stdin.buffer))
     else:
         raise MailError("Unknown mailbox operation.")
 

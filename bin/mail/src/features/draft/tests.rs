@@ -1,85 +1,217 @@
-use super::{Fields, Store};
+use super::*;
+use crate::entities::attachment::Attachment;
 use tempfile::tempdir;
 
-fn contents(body: &str) -> Fields {
-    Fields {
-        to: "reader@example.test".into(),
-        cc: "editor@example.test".into(),
-        bcc: "archive@example.test".into(),
-        subject: "Field notes".into(),
-        body: body.into(),
+fn entry(id: Uuid, revision: u64, body: &str) -> Entry {
+    Entry {
+        id,
+        revision,
+        fields: Fields {
+            to: "reader@example.test".into(),
+            cc: "copy@example.test".into(),
+            bcc: "blind@example.test".into(),
+            subject: "Field notes".into(),
+            body: body.into(),
+            ..Default::default()
+        },
     }
 }
+fn open(dir: &Path) -> (Store, Vec<Entry>) {
+    Store::open(dir, Some("IMAP"), Some("SMTP")).unwrap()
+}
 
 #[test]
-fn unsent_draft_reopens_with_all_fields_and_is_scoped_to_both_accounts() {
+fn two_drafts_reopen_with_stable_ids_and_account_scoped_fields() {
     let dir = tempdir().unwrap();
-    let (store, _) = Store::open(dir.path(), Some("inbox"), Some("sender")).unwrap();
-    let fields = contents("未发出的正文\n第二行");
-    assert!(store.queue(1, fields.clone()));
+    let (store, _) = open(dir.path());
+    let a = Uuid::new_v4();
+    let b = Uuid::new_v4();
+    assert!(store.queue(entry(a, 1, "原稿 A")));
+    assert!(!store.queue(entry(b, 2, "原稿 B")));
     store.drain().unwrap();
+    let rows = open(dir.path()).1;
+    assert_eq!(rows.len(), 2);
+    let first = &rows.iter().find(|e| e.id == a).unwrap().fields;
     assert_eq!(
-        Store::open(dir.path(), Some("inbox"), Some("sender"))
-            .unwrap()
-            .1,
-        fields
+        (
+            &*first.body,
+            &*first.to,
+            &*first.cc,
+            &*first.bcc,
+            &*first.subject
+        ),
+        (
+            "原稿 A",
+            "reader@example.test",
+            "copy@example.test",
+            "blind@example.test",
+            "Field notes"
+        )
+    );
+    assert_eq!(
+        rows.iter().find(|e| e.id == b).unwrap().fields.body,
+        "原稿 B"
     );
     assert!(
-        Store::open(dir.path(), Some("inbox"), Some("other"))
+        Store::open(dir.path(), Some("different"), Some("SMTP"))
             .unwrap()
             .1
             .is_empty()
     );
     assert!(
-        Store::open(dir.path(), Some("other"), Some("sender"))
+        Store::open(dir.path(), Some("IMAP"), Some("different"))
             .unwrap()
             .1
             .is_empty()
     );
     assert!(Store::open(dir.path(), None, None).unwrap().1.is_empty());
 }
-
 #[test]
-fn completing_a_send_keeps_newer_edits_and_old_jobs_cannot_restore_sent_mail() {
+fn legacy_draft_migrates_once_even_if_interrupted_after_commit() {
     let dir = tempdir().unwrap();
-    let (store, _) = Store::open(dir.path(), None, None).unwrap();
-    store.save(1, &contents("submitted")).unwrap();
-    let edited = contents("typed during submission");
-    assert!(store.queue(2, edited.clone()));
-    store.drain().unwrap();
-    store.sent(1).unwrap();
-    assert_eq!(Store::open(dir.path(), None, None).unwrap().1, edited);
-    store.sent(2).unwrap();
-    store.save(2, &edited).unwrap();
-    assert!(Store::open(dir.path(), None, None).unwrap().1.is_empty());
+    let key = format!(
+        "{:x}",
+        Sha256::digest(serde_json::to_vec(&(Some("IMAP"), Some("SMTP"))).unwrap())
+    );
+    let file = File::new(dir.path().join("drafts").join(format!("{key}.json")));
+    let old = br#"{"to":"legacy@example.test","subject":"legacy","body":"message"}"#;
+    file.write(None, old).unwrap();
+    let first = open(dir.path()).1;
+    assert_eq!(first.len(), 1);
+    assert_eq!(first[0].fields.subject, "legacy");
+    assert_eq!(file.read().unwrap().unwrap(), b"null");
+    file.write(Some(b"null"), old).unwrap();
+    let again = open(dir.path()).1;
+    assert_eq!(again.len(), 1);
+    assert_eq!(again[0].id, first[0].id);
 }
-
 #[test]
-fn previously_queued_edits_survive_smtp_success_before_the_save_runs() {
+fn sending_one_draft_retains_other_and_respects_newer_queued_edits() {
     let dir = tempdir().unwrap();
-    let (store, _) = Store::open(dir.path(), None, None).unwrap();
-    store.save(1, &contents("before")).unwrap();
-    assert!(store.queue(2, contents("while sending")));
-    assert!(!store.queue(3, contents("last keystroke")));
-    store.sent(1).unwrap();
+    let (store, _) = open(dir.path());
+    let a = Uuid::new_v4();
+    let b = Uuid::new_v4();
+    store.save(&entry(a, 1, "submitted")).unwrap();
+    store.save(&entry(b, 2, "other")).unwrap();
+    store.queue(entry(a, 3, "edits during send"));
+    store.sent(a, 1).unwrap();
     store.drain().unwrap();
     assert_eq!(
-        Store::open(dir.path(), None, None).unwrap().1,
-        contents("last keystroke")
+        open(dir.path())
+            .1
+            .iter()
+            .find(|e| e.id == a)
+            .unwrap()
+            .fields
+            .body,
+        "edits during send"
     );
+    store.sent(a, 3).unwrap();
+    store.save(&entry(a, 3, "stale")).unwrap();
+    let rows = open(dir.path()).1;
+    assert_eq!(rows.len(), 1);
+    assert_eq!(rows[0].id, b);
 }
-
 #[test]
-fn two_running_windows_cannot_replace_an_externally_modified_draft() {
+fn competing_windows_conflict_only_on_the_same_draft() {
     let dir = tempdir().unwrap();
-    let (first, _) = Store::open(dir.path(), None, None).unwrap();
-    let (second, _) = Store::open(dir.path(), None, None).unwrap();
-    first
-        .save(1, &contents("persisted by first window"))
+    let (original, _) = open(dir.path());
+    let id = Uuid::new_v4();
+    original.save(&entry(id, 1, "original")).unwrap();
+    let (second, _) = open(dir.path());
+    original.save(&entry(id, 2, "newer")).unwrap();
+    assert!(second.save(&entry(id, 1, "concurrent")).is_err());
+    assert!(second.sent(id, 0).is_err());
+    second
+        .save(&entry(Uuid::new_v4(), 1, "independent"))
         .unwrap();
-    assert!(second.save(1, &contents("other window")).is_err());
+    assert_eq!(open(dir.path()).1.len(), 2);
+}
+#[test]
+fn immutable_attachments_survive_source_edits_deletion_and_draft_restart() {
+    let dir = tempdir().unwrap();
+    let data = dir.path().join("资料.txt");
+    fs::write(&data, b"original bytes").unwrap();
+    let mut a = entry(Uuid::new_v4(), 1, "attached");
+    let snapshot = Attachment::snapshot(&data, |_, _| {}).unwrap();
+    let second =
+        Attachment::from_bytes(snapshot.name.clone(), std::sync::Arc::from(&b"second"[..]));
+    a.fields.attachments = vec![snapshot, second];
+    let (store, _) = open(dir.path());
+    store.save(&a).unwrap();
+    fs::write(&data, b"changed").unwrap();
+    fs::remove_file(data).unwrap();
+    drop(store);
+    let (store, entries) = open(dir.path());
+    let mut saved = entries[0].clone();
+    assert!(saved.fields.attachments.iter().all(|a| a.bytes.is_none()));
+    let payload = store.attachments(&saved).unwrap();
     assert_eq!(
-        Store::open(dir.path(), None, None).unwrap().1,
-        contents("persisted by first window")
+        STANDARD.decode(&payload[0].content).unwrap(),
+        b"original bytes"
     );
+    assert_eq!(STANDARD.decode(&payload[1].content).unwrap(), b"second");
+    saved.revision = 1;
+    saved.fields.attachments.remove(0);
+    store.save(&saved).unwrap();
+    let disk = store.disk.lock().unwrap();
+    assert_eq!(
+        disk.db
+            .query_row("SELECT count(*) FROM snapshots", [], |r| r.get::<_, i64>(0))
+            .unwrap(),
+        1
+    );
+    drop(disk);
+    store.sent(saved.id, 1).unwrap();
+    assert_eq!(
+        store
+            .disk
+            .lock()
+            .unwrap()
+            .db
+            .query_row("SELECT count(*) FROM snapshots", [], |r| r.get::<_, i64>(0))
+            .unwrap(),
+        0
+    );
+}
+
+#[test]
+fn first_edit_after_smtp_ack_keeps_a_recovered_attachment() {
+    let dir = tempdir().unwrap();
+    let id = Uuid::new_v4();
+    let (store, _) = open(dir.path());
+    let mut original = entry(id, 1, "submitted");
+    original.fields.attachments.push(Attachment::from_bytes(
+        "a.bin".into(),
+        std::sync::Arc::from(&b"data"[..]),
+    ));
+    store.save(&original).unwrap();
+    drop(store);
+    let (store, mut entries) = open(dir.path());
+    let mut editing = entries.pop().unwrap();
+    store.sent(id, 0).unwrap();
+    editing.revision = 1;
+    editing.fields.body = "changed while UI received acknowledgement".into();
+    store.save(&editing).unwrap();
+    assert_eq!(
+        STANDARD
+            .decode(&store.attachments(&editing).unwrap()[0].content)
+            .unwrap(),
+        b"data"
+    );
+}
+
+#[test]
+fn attachment_rejects_non_regular_files_and_reports_actual_progress() {
+    let dir = tempdir().unwrap();
+    assert!(Attachment::snapshot(dir.path(), |_, _| {}).is_err());
+    let path = dir.path().join("file.bin");
+    fs::write(&path, vec![5; 210_000]).unwrap();
+    let mut last = 0;
+    let attachment = Attachment::snapshot(&path, |done, total| {
+        assert!(done > last && total == 210_000);
+        last = done;
+    })
+    .unwrap();
+    assert_eq!(last, attachment.size);
 }

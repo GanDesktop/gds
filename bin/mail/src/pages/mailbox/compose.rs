@@ -1,25 +1,23 @@
 use std::sync::Arc;
+use uuid::Uuid;
+mod attachments;
+mod preflight;
+mod response;
+mod view;
 
 use anyhow::Result;
-use gds::{
-    app::Gds,
-    i18n::text_untracked as text,
-    ui::{
-        button::{ButtonProps, ButtonSize, IconButtonProps},
-        field::{FieldLabelProps, InputFieldProps, TextareaFieldProps},
-        icon::IconName,
-        page::{
-            ContentPageProps, PageActionsProps, PageHeaderProps, PageNoticeProps, PageTitleProps,
-        },
-    },
-};
+use gds::{app::Gds, i18n::text_untracked as text};
 use zgui::prelude::*;
 use zgui_ui_primitives::Binding;
 
 use super::Mailbox;
 use crate::{
+    entities::{
+        attachment::{Attachment, ThreadHeaders},
+        message::Message,
+    },
     features::{
-        draft::{Fields, Store},
+        draft::{Entry, Fields, Store},
         transport::{self, Outgoing},
     },
     shared::data::data_dir,
@@ -67,6 +65,18 @@ impl Mailto {
     }
 }
 
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub(super) enum Response {
+    Reply,
+    ReplyAll,
+    Forward,
+}
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Confirm {
+    Send,
+    Discard,
+}
+
 #[derive(Clone, Copy)]
 pub(super) struct Draft {
     pub visible: RwSignal<bool>,
@@ -78,7 +88,16 @@ pub(super) struct Draft {
     body: RwSignal<String, LocalStorage>,
     loading: RwSignal<bool>,
     store: RwSignal<Option<Arc<Store>>, LocalStorage>,
-    pending_prefill: RwSignal<Option<Fields>, LocalStorage>,
+    pending_prefill: RwSignal<Vec<Fields>, LocalStorage>,
+    entries: RwSignal<Vec<Entry>, LocalStorage>,
+    active: RwSignal<Uuid>,
+    folder: RwSignal<bool>,
+    attachments: RwSignal<Vec<Attachment>, LocalStorage>,
+    thread: RwSignal<ThreadHeaders, LocalStorage>,
+    confirm: RwSignal<Option<Confirm>>,
+    importing: RwSignal<Option<Uuid>>,
+    progress: RwSignal<String>,
+    status: RwSignal<String>,
     revision: RwSignal<u64>,
     error: RwSignal<Option<String>>,
 }
@@ -95,7 +114,16 @@ impl Draft {
             body: RwSignal::new_local(String::new()),
             loading: RwSignal::new(true),
             store: RwSignal::new_local(None),
-            pending_prefill: RwSignal::new_local(None),
+            pending_prefill: RwSignal::new_local(Vec::new()),
+            entries: RwSignal::new_local(Vec::new()),
+            active: RwSignal::new(Uuid::new_v4()),
+            folder: RwSignal::new(false),
+            attachments: RwSignal::new_local(Vec::new()),
+            thread: RwSignal::new_local(ThreadHeaders::default()),
+            confirm: RwSignal::new(None),
+            importing: RwSignal::new(None),
+            progress: RwSignal::new(String::new()),
+            status,
             revision: RwSignal::new(0),
             error: RwSignal::new(None),
         };
@@ -118,18 +146,16 @@ impl Draft {
                     .map_err(anyhow::Error::from)
                     .and_then(|result| result)
                 {
-                    Ok((store, fields)) => {
+                    Ok((store, entries)) => {
                         draft.store.set(Some(Arc::new(store)));
-                        draft.install(fields);
+                        draft.entries.set(entries);
                     }
                     Err(error) => draft.disk_error(&error),
                 }
                 draft.loading.set(false);
-                if let Some(fields) = draft.pending_prefill.get_untracked() {
-                    draft.pending_prefill.set(None);
-                    if !draft.prefill(fields) {
-                        status.set(text("mail-existing-draft"));
-                    }
+                let queued = std::mem::take(&mut *draft.pending_prefill.write_untracked());
+                for fields in queued {
+                    draft.prefill(fields);
                 }
             }));
         });
@@ -150,6 +176,8 @@ impl Draft {
             bcc: self.bcc.get_untracked(),
             subject: self.subject.get_untracked(),
             body: self.body.get_untracked(),
+            attachments: self.attachments.get_untracked(),
+            thread: self.thread.get_untracked(),
         }
     }
 
@@ -159,14 +187,41 @@ impl Draft {
         self.bcc.set(fields.bcc);
         self.subject.set(fields.subject);
         self.body.set(fields.body);
+        self.attachments.set(fields.attachments);
+        self.thread.set(fields.thread);
     }
 
     fn edited(self) {
+        self.confirm.set(None);
         self.revision.update(|r| *r += 1);
+        let entry = Entry {
+            id: self.active.get_untracked(),
+            revision: self.revision.get_untracked(),
+            fields: self.fields(),
+        };
+        self.remember(&entry);
+        self.persist(entry);
+    }
+
+    fn remember(self, entry: &Entry) {
+        self.entries.update(|entries| {
+            if let Some(index) = entries.iter().position(|e| e.id == entry.id) {
+                if entry.fields.is_empty() {
+                    entries.remove(index);
+                } else {
+                    entries[index] = entry.clone();
+                }
+            } else if !entry.fields.is_empty() {
+                entries.insert(0, entry.clone());
+            }
+        });
+    }
+
+    fn persist(self, entry: Entry) {
         let Some(store) = self.store.get_untracked() else {
             return;
         };
-        if store.queue(self.revision.get_untracked(), self.fields()) {
+        if store.queue(entry) {
             let task = Gds::current()
                 .tasks()
                 .scope()
@@ -195,58 +250,75 @@ impl Draft {
         })
     }
 
-    fn prefill(self, fields: Fields) -> bool {
-        if self.loading.get_untracked() && self.pending_prefill.with_untracked(Option::is_none) {
-            self.pending_prefill.set(Some(fields));
-            return true;
-        }
-        if self.loading.get_untracked() || self.sending.get_untracked() || !self.fields().is_empty()
-        {
-            return false;
-        }
+    fn activate(self, id: Uuid, fields: Fields) {
+        self.active.set(id);
+        self.confirm.set(None);
         self.install(fields);
-        self.edited();
-        true
+        self.folder.set(false);
+        self.visible.set(true);
     }
-
+    pub fn new_message(self) {
+        self.activate(Uuid::new_v4(), Fields::default());
+    }
+    pub fn open_folder(self) {
+        self.folder.set(true);
+        self.visible.set(true);
+    }
+    fn prefill(self, fields: Fields) {
+        if self.loading.get_untracked() {
+            self.pending_prefill.update(|q| q.push(fields));
+            return;
+        }
+        self.activate(Uuid::new_v4(), fields);
+        self.edited();
+    }
     pub fn mailto(self, url: &url::Url, status: RwSignal<String>) {
         let Some(mailto) = Mailto::parse(url) else {
             status.set(text("mail-invalid-mailto"));
             return;
         };
-        let fields = Fields {
+        self.prefill(Fields {
             to: mailto.to,
             subject: mailto.subject,
             body: mailto.body,
             ..Default::default()
-        };
-        status.set(if self.prefill(fields) {
-            String::new()
-        } else {
-            text("mail-existing-draft")
         });
-        self.visible.set(true);
     }
-
-    pub fn reply(self, from: &str, subject: &str) {
-        let subject = if subject
-            .get(..3)
-            .is_some_and(|s| s.eq_ignore_ascii_case("Re:"))
+    pub fn respond(self, message: &Message, response: Response) {
+        let own = [
+            "GDS_MAIL_FROM",
+            "GDS_MAIL_USER",
+            "GDS_MAIL_SMTP_USER",
+            "GDS_MAIL_IMAP_USER",
+        ]
+        .into_iter()
+        .filter_map(|k| std::env::var(k).ok())
+        .collect::<Vec<_>>();
+        match response::create(
+            message,
+            response,
+            &own,
+            &text("mail-compose-wrote"),
+            &text("mail-compose-forwarded"),
+        ) {
+            Ok(fields) => self.prefill(fields),
+            Err(error) => self.status.set(error.to_string()),
+        }
+    }
+    fn discard(self) {
+        self.install(Fields::default());
+        self.edited();
+        self.open_folder();
+    }
+    fn warning(self) -> Option<String> {
+        let hints = preflight::warnings(&self.fields());
+        (!hints.is_empty()).then(|| hints.into_iter().map(text).collect::<Vec<_>>().join(" "))
+    }
+    fn send(self, mail: Mailbox, confirmed: bool) {
+        if self.loading.get_untracked()
+            || self.sending.get_untracked()
+            || self.importing.get_untracked() == Some(self.active.get_untracked())
         {
-            subject.to_owned()
-        } else {
-            format!("Re: {subject}")
-        };
-        self.prefill(Fields {
-            to: from.to_owned(),
-            subject,
-            ..Default::default()
-        });
-        self.visible.set(true);
-    }
-
-    fn send(self, mail: Mailbox) {
-        if self.loading.get_untracked() || self.sending.get_untracked() {
             return;
         }
         if !transport::outgoing_configured() {
@@ -254,24 +326,36 @@ impl Draft {
             return;
         }
         let fields = self.fields();
-        if [fields.to.trim(), fields.cc.trim(), fields.bcc.trim()]
-            .iter()
-            .all(|address| address.is_empty())
-            || fields.body.trim().is_empty()
-        {
-            mail.status.set(text("mail-required"));
+        if let Some(key) = preflight::missing_required(&fields) {
+            mail.status.set(text(key));
             return;
         }
+        if (!confirmed || self.confirm.get_untracked() != Some(Confirm::Send))
+            && self.warning().is_some()
+        {
+            self.confirm.set(Some(Confirm::Send));
+            return;
+        }
+        self.confirm.set(None);
+        let Some(store) = self.store.get_untracked() else {
+            mail.status.set(text("mail-draft-storage-error"));
+            return;
+        };
+        let id = self.active.get_untracked();
         self.sending.set(true);
         mail.status.set(text("mail-sending"));
         let revision = self.revision.get_untracked();
-        let store = self.store.get_untracked();
+        let entry = Entry {
+            id,
+            revision,
+            fields,
+        };
         mail.run_blocking(
             "Submit mail via SMTP",
             move || {
-                if let Some(store) = &store {
-                    store.save(revision, &fields)?;
-                }
+                store.save(&entry)?;
+                let attachments = store.attachments(&entry)?;
+                let fields = entry.fields;
                 let message = Outgoing {
                     to: fields.to,
                     cc: fields.cc,
@@ -279,19 +363,39 @@ impl Draft {
                     subject: fields.subject,
                     plain: fields.body,
                     html: None,
+                    attachments,
+                    thread: fields.thread,
                 };
                 transport::send_message(&message)?;
                 // Persist the acknowledgement here even if the window has already closed.
-                Ok(store.map_or(Ok(()), |store| store.sent(revision)))
+                Ok(store.sent(id, revision))
             },
             move |result| {
                 self.sending.set(false);
                 match result {
                     Ok(cleanup) => {
-                        let has_edits = self.revision.get_untracked() != revision;
-                        if !has_edits {
-                            self.install(Fields::default());
-                            self.visible.set(false);
+                        let has_edits = self.entries.with_untracked(|items| {
+                            items.iter().any(|e| e.id == id && e.revision > revision)
+                        });
+                        if !has_edits && cleanup.is_ok() {
+                            if let Some(store) = self.store.get_untracked() {
+                                let cleanup = Gds::current().tasks().scope().spawn_blocking_named(
+                                    "Release sent attachment snapshots",
+                                    move || store.release_sent(id),
+                                );
+                                Gds::current().with(|| {
+                                    drop(zgui::task::spawn_local(async move {
+                                        let _ = cleanup.await;
+                                    }))
+                                });
+                            }
+                            self.entries.update(|items| items.retain(|e| e.id != id));
+                            if self.active.get_untracked() == id {
+                                self.install(Fields::default());
+                                if self.visible.get_untracked() {
+                                    self.open_folder();
+                                }
+                            }
                         }
                         match cleanup {
                             Err(error) => mail
@@ -308,79 +412,7 @@ impl Draft {
     }
 
     pub fn has_content(self) -> bool {
-        [self.to, self.cc, self.bcc, self.subject, self.body]
-            .into_iter()
-            .any(|field| field.with(|value| !value.is_empty()))
-    }
-
-    pub fn view(self, mail: Mailbox) -> AnyView {
-        let disabled = Signal::derive_local(move || self.loading.get());
-        let from = ["GDS_MAIL_FROM", "GDS_MAIL_SMTP_USER", "GDS_MAIL_USER"]
-            .into_iter()
-            .find_map(|key| std::env::var(key).ok().filter(|value| !value.is_empty()));
-        let headers: Vec<_> = [
-            ("mail-to", self.to),
-            ("mail-cc", self.cc),
-            ("mail-bcc", self.bcc),
-            ("mail-subject", self.subject),
-        ]
-        .into_iter()
-        .map(|(key, field)| {
-            let label = NodeRef::new();
-            let input = NodeRef::new();
-            view! {
-                row(class = "mail-compose-row") {
-                    FieldLabel(node_ref = label, class = "mail-compose-label", on:click = move |_| input.focus()) {{text(key)}}
-                    InputField(
-                        class = "mail-compose-input",
-                        compact = true,
-                        value = self.binding(field),
-                        labelled_by = label,
-                        node_ref = input,
-                        disabled = disabled,
-                    )
-                }
-            }
-        })
-        .collect();
-        let body_label = NodeRef::new();
-        let body_input = NodeRef::new();
-        AnyView::new(view! {
-            ContentPage(class = "mail-compose-page") {
-                PageHeader(class = "mail-compose-header") {
-                    IconButton(icon = IconName::ArrowLeft, label = text("mail-back"), on:click = move |_| self.visible.set(false))
-                    PageTitle() {{text("mail-compose")}}
-                    PageActions() {
-                        Button(icon = IconName::Send, size = ButtonSize::Sm, disabled = disabled,
-                            loading = Signal::derive_local(move || self.sending.get()),
-                            on:click = move |_| self.send(mail)) {{text("mail-send")}}
-                    }
-                }
-                {move || self.loading.get().then(|| AnyView::new(view! {
-                    PageNotice(a11y:role = Role::Status) {{text("mail-draft-loading")}}
-                }))}
-                {move || self.error.get().map(|msg| AnyView::new(view! {
-                    PageNotice(a11y:role = Role::Alert) {{msg}}
-                }))}
-                column(class = "mail-compose-sheet") {
-                    column(class = "mail-compose-fields") {
-                        {from.map(|address| view! {
-                            row(class = "mail-compose-row mail-compose-identity") {
-                                text(class = "mail-compose-label") {{text("mail-from")}}
-                                text(class = "mail-compose-address") {{address}}
-                            }
-                        })}
-                        {headers}
-                    }
-                    column(class = "mail-compose-body") {
-                        FieldLabel(node_ref = body_label, class = "mail-compose-body-label",
-                            on:click = move |_| body_input.focus()) {{text("mail-message")}}
-                        TextareaField(class = "mail-compose-editor", value = self.binding(self.body),
-                            labelled_by = body_label, node_ref = body_input, disabled = disabled)
-                    }
-                }
-            }
-        })
+        self.entries.with(|e| !e.is_empty())
     }
 }
 

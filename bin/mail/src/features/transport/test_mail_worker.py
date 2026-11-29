@@ -46,6 +46,32 @@ class EnvelopeTests(unittest.TestCase):
         with self.assertRaises(worker.MailError):
             worker.compose(DRAFT | {"cc": "ok@example.test\r\nTo: injected@example.test"}, SENDER)
 
+    def test_attachment_and_thread_round_trip_preserves_bcc_privacy(self):
+        import base64
+        from email import policy
+        from email.parser import BytesParser
+        payload = bytes(range(256))
+        d = DRAFT | {"bcc": "hidden@example.test", "plain": "", "subject": "",
+                     "attachments": [{"name": "资料.bin", "content": base64.b64encode(payload).decode()}],
+                     "thread": {"in_reply_to": "<parent@example.test>", "references": ["<old@example.test>", "<parent@example.test>"]}}
+        msg, _, envelope = worker.compose(d, SENDER)
+        parsed = BytesParser(policy=policy.default).parsebytes(msg.as_bytes())
+        attachment, = parsed.iter_attachments()
+        self.assertEqual((attachment.get_filename(), attachment.get_payload(decode=True)), ("资料.bin", payload))
+        self.assertEqual(parsed.get_content_type(), "multipart/mixed")
+        self.assertEqual(parsed.get_body().get_content_type(), "text/html")
+        self.assertEqual(parsed["In-Reply-To"], "<parent@example.test>")
+        self.assertEqual(parsed["References"], "<old@example.test> <parent@example.test>")
+        self.assertEqual(envelope, ["hidden@example.test"])
+        self.assertIsNone(parsed["Bcc"])
+
+    def test_smtp_size_refusal_is_reported_as_a_limit(self):
+        connection = MagicMock()
+        connection.send_message.side_effect = worker.smtplib.SMTPDataError(552, b"too large")
+        message, sender, recipients = worker.compose(DRAFT | {"to": "a@example.test"}, SENDER)
+        with self.assertRaisesRegex(worker.MailError, "size or storage limit"):
+            worker.submit(connection, message, sender, recipients)
+
     def test_partial_acceptance_is_reported_after_one_submission(self):
         connection = MagicMock()
         connection.send_message.return_value = {"a@example.test": (550, b"refused")}
@@ -62,6 +88,43 @@ class MailboxTests(unittest.TestCase):
         self.assertEqual(worker.quoted_folder('Work & "notes"'), '"Work &- \\"notes\\""')
         with self.assertRaises(worker.MailError):
             worker.quoted_folder("Bad\nName")
+
+    def test_incremental_refresh_only_requests_existing_flags_and_window_identities(self):
+        client = MagicMock()
+        client.select.return_value = ("OK", [b"2"])
+        client.response.return_value = ("UIDVALIDITY", [b"4"])
+        client.uid.side_effect = [
+            ("OK", [b"1 (UID 1 FLAGS ())", b"2 (UID 9 FLAGS (\\Seen))"]),
+            ("OK", [b"1 9"]),
+        ]
+        result = worker.header_page(client, {"folder": "Archive", "epoch": 4,
+                                             "known": [1, 3, 9], "bodies": [1, 3, 9]})
+        self.assertEqual(result["deleted"], [3])
+        self.assertEqual(result["flags"][9], ["\\Seen"])
+        self.assertEqual((result["headers"], result["bodies"]), ([], []))
+        self.assertEqual([c.args[0] for c in client.uid.call_args_list], ["FETCH", "SEARCH"])
+
+    def test_failed_flag_reconciliation_does_not_produce_deletions(self):
+        client = MagicMock()
+        client.select.return_value = ("OK", [b"4"])
+        client.response.return_value = ("UIDVALIDITY", [b"2"])
+        client.uid.return_value = ("NO", [b"temporary failure"])
+        with self.assertRaisesRegex(worker.MailError, "rejected"):
+            worker.header_page(client, {"folder": "INBOX", "epoch": 2, "known": [12]})
+
+    def test_catalog_honors_hierarchy_quoted_names_and_literals(self):
+        client = MagicMock()
+        client.list.return_value = ("OK", [
+            b'(\\Noselect) "/" "Projects"', (b'() "/" {16}', b'Projects/A &- B'), b"",
+            b'() NIL inbox',
+        ])
+        client.lsub.return_value = ("OK", [b'() NIL inbox'])
+        catalog = worker.folder_catalog(client)
+        self.assertEqual([f["name"] for f in catalog], ["INBOX", "Projects", "Projects/A & B"])
+        self.assertTrue(catalog[0]["subscribed"])
+        self.assertFalse(catalog[2]["subscribed"])
+        self.assertFalse(catalog[1]["selectable"])
+        self.assertIsNone(catalog[0]["delimiter"])
 
     def test_matches_body_uid_before_or_after_literal(self):
         prefix = (b"6 (UID 91 BODY[] {3}", b"one")

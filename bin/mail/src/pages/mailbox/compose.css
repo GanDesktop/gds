@@ -85,3 +85,13 @@
     .mail-compose-label { flex-basis: 54px; }
     .mail-compose-row { gap: 6px; }
 }
+
+.mail-compose-drafts { flex: 1 1 0; min-height: 0; padding: 12px 20px; gap: 4px; overflow-y: auto; }
+.mail-compose-draft-row { width: 100%; min-height: 56px; justify-content: flex-start; }
+.mail-compose-draft-summary { width: 100%; min-width: 0; flex: 1 1 0px; align-items: flex-start; text-align: left; }
+.gds-button.mail-compose-draft-row { justify-content: flex-start; padding-inline: 12px; }
+.mail-compose-confirm, .mail-compose-file { align-items: center; gap: 8px; flex-wrap: wrap; }
+.mail-compose-confirm { padding: 8px 16px; background-color: var(--gds-selection); }
+.mail-compose-hint { color: var(--gds-muted-foreground); font-size: var(--gds-text-xs); }
+.mail-compose-attachments { align-self: center; width: 100%; max-width: 880px; padding-top: 6px; flex: none; }
+.mail-compose-file-name { flex: 1 1 100px; min-width: 0; overflow-wrap: anywhere; }

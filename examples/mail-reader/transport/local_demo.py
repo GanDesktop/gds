@@ -157,8 +157,10 @@ def main():
         print(f"GreenMail ready on loopback. {len(subjects)} samples delivered to {MAILBOX}.", file=sys.stderr, flush=True)
         if args.check:
             from roundtrip import verify, verify_client
+            from certificates import verify_certificates
             from starttls import verify_starttls
             verify(env, ports, cert, subjects)
+            verify_certificates(env)
             if command:
                 verify_client(env, command)
             verify_starttls(env, free_ports(["smtp", "imap"]), cert, command)

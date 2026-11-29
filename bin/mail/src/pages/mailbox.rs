@@ -2,13 +2,19 @@ use anyhow::{Result, anyhow};
 use gds::{app::Gds, i18n::text_untracked as text};
 use std::rc::Rc;
 use url::Url;
-use zgui::{prelude::*, reactive::StoredValue};
+use zgui::{
+    prelude::*,
+    reactive::{Owner, StoredValue},
+};
 
 mod chrome;
 mod compose;
 mod document;
+mod folders;
+mod manage;
 mod message_list;
 mod reader;
+mod search;
 mod webview;
 use crate::{
     entities::message::Message,
@@ -39,6 +45,7 @@ enum Selection {
 
 #[derive(Clone, Copy)]
 pub(super) struct Mailbox {
+    window_owner: StoredValue<Owner, LocalStorage>,
     pub renderer: StoredValue<Renderer, LocalStorage>,
     messages: RwSignal<Rc<Vec<Message>>, LocalStorage>,
     revision: RwSignal<u64>,
@@ -51,6 +58,13 @@ pub(super) struct Mailbox {
     filter: RwSignal<String, LocalStorage>,
     links: RwSignal<bool>,
     target: reader::LinkTarget,
+    active_folder: RwSignal<String, LocalStorage>,
+    folder_tools: manage::FolderTools,
+    folders: RwSignal<Vec<crate::entities::inbox::Folder>, LocalStorage>,
+    sync_revision: RwSignal<u64>,
+    request: RwSignal<u64>,
+    selection_intent: RwSignal<u64>,
+    offline: RwSignal<bool>,
     fetching: RwSignal<bool>,
     history: RwSignal<Vec<Option<u32>>>,
     next_before: RwSignal<Option<u32>>,
@@ -58,6 +72,8 @@ pub(super) struct Mailbox {
     pub status: RwSignal<String>,
     render_notice: RwSignal<Option<String>>,
     draft: Draft,
+    files: document::FileActions,
+    search: search::Search,
 }
 
 impl Mailbox {
@@ -65,9 +81,13 @@ impl Mailbox {
         messages: Rc<Vec<Message>>,
         renderer: Renderer,
         single_pane: Signal<bool, LocalStorage>,
+        offline: bool,
     ) -> Self {
         let status = RwSignal::new(String::new());
         Self {
+            window_owner: StoredValue::new_local(
+                Owner::current().expect("mail workspace has a window owner"),
+            ),
             renderer: StoredValue::new_local(renderer),
             messages: RwSignal::new_local(messages),
             revision: RwSignal::new(0),
@@ -80,6 +100,13 @@ impl Mailbox {
             filter: RwSignal::new_local(String::new()),
             links: RwSignal::new(false),
             target: RwSignal::new(None),
+            active_folder: RwSignal::new_local("INBOX".into()),
+            folder_tools: manage::FolderTools::new(),
+            folders: RwSignal::new_local(Vec::new()),
+            sync_revision: RwSignal::new(0),
+            request: RwSignal::new(0),
+            selection_intent: RwSignal::new(0),
+            offline: RwSignal::new(offline),
             fetching: RwSignal::new(false),
             history: RwSignal::new(vec![None]),
             next_before: RwSignal::new(None),
@@ -87,6 +114,8 @@ impl Mailbox {
             status,
             render_notice: RwSignal::new(None),
             draft: Draft::new(status),
+            files: document::FileActions::new(status),
+            search: search::Search::new(),
         }
     }
 
@@ -100,14 +129,16 @@ impl Mailbox {
             .tasks()
             .scope()
             .spawn_blocking_named(name, work);
-        Gds::current().with(|| {
-            drop(zgui::task::spawn_local(async move {
-                done(
-                    task.await
-                        .map_err(|e| anyhow!(e.to_string()))
-                        .and_then(|r| r),
-                );
-            }));
+        self.window_owner.with_value(|owner| {
+            owner.with(|| {
+                drop(zgui::task::spawn_local(async move {
+                    done(
+                        task.await
+                            .map_err(|e| anyhow!(e.to_string()))
+                            .and_then(|r| r),
+                    );
+                }));
+            })
         });
     }
 
@@ -118,64 +149,6 @@ impl Mailbox {
         self.target.set(None);
         self.selected.set(index);
         self.status.set(String::new());
-    }
-
-    fn receive(self) {
-        if self.fetching.get_untracked() {
-            return;
-        }
-        if !transport::incoming_configured() {
-            self.status.set(text("mail-config-imap"));
-            return;
-        }
-        self.fetching.set(true);
-        self.status.set(text("mail-receiving"));
-        self.run_blocking(
-            "Synchronize IMAP inbox",
-            transport::refresh,
-            move |result| {
-                self.fetching.set(false);
-                match result {
-                    Err(error) => self
-                        .status
-                        .set(format!("{} · {error:#}", text("mail-refresh-failed"))),
-                    Ok(page) => self.apply_page(page, vec![None], false),
-                }
-            },
-        );
-    }
-
-    fn load_cached(self, history: Vec<Option<u32>>, sync_after: bool) {
-        if self.fetching.get_untracked() {
-            return;
-        }
-        let before = history.last().copied().flatten();
-        self.fetching.set(true);
-        self.run_blocking(
-            "Read saved inbox",
-            move || transport::load_cached(before),
-            move |result| {
-                self.fetching.set(false);
-                match result {
-                    Ok(Some(page))
-                        if before.is_some()
-                            && self.epoch.get_untracked() != Some(page.uid_validity) =>
-                    {
-                        // Another client refreshed this folder into a new UID namespace.
-                        self.load_cached(vec![None], sync_after);
-                        return;
-                    }
-                    Ok(Some(page)) => self.apply_page(page, history, true),
-                    Ok(None) => self.status.set(text("mail-no-cache")),
-                    Err(error) => self
-                        .status
-                        .set(format!("{} · {error:#}", text("mail-cache-error"))),
-                }
-                if sync_after {
-                    self.receive();
-                }
-            },
-        );
     }
 
     fn apply_page(self, page: transport::Page, history: Vec<Option<u32>>, cached: bool) {
@@ -215,7 +188,7 @@ impl Mailbox {
         if let Some(uid) = self.next_before.get_untracked() {
             let mut history = self.history.get_untracked();
             history.push(Some(uid));
-            self.load_cached(history, false);
+            self.load_cached(history, !self.offline.get_untracked());
         }
     }
 
@@ -252,6 +225,7 @@ impl Mailbox {
 
     pub fn original_visible(self) -> bool {
         self.mode.get() == Mode::Original
+            && !self.search.is_open()
             && !self.draft.visible.get()
             && (!self.single_pane.get() || self.showing_reader.get())
             && self.has_matches()
@@ -303,8 +277,11 @@ pub fn workspace(
         screen.map_or(gds::ui::window::INITIAL_WIDTH, |size| size.get().width.0)
     });
     let single_pane = Signal::derive_local(move || width.get() > 0. && width.get() < 760.);
-    let mail = Mailbox::new(messages, renderer, single_pane);
+    let single_document = local_files && messages.len() == 1;
+    let mail = Mailbox::new(messages, renderer, single_pane, offline);
+    mail.showing_reader.set(single_document);
     if start_inbox {
+        mail.load_folders(!offline);
         mail.load_cached(vec![None], !offline);
     }
     chrome::window(mail, local_files, width)

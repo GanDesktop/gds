@@ -39,9 +39,63 @@ struct Arguments {
 
 #[derive(Subcommand)]
 enum Operation {
+    /// Search decoded senders, subjects and bodies in the offline mail cache.
+    Search {
+        phrase: String,
+        /// Limit the search to this mailbox name.
+        #[arg(long)]
+        folder: Option<String>,
+        /// Search all locally cached accounts instead of the configured account.
+        #[arg(long)]
+        all_accounts: bool,
+        #[arg(long, default_value_t = 30, value_parser = clap::value_parser!(u16).range(1..=200))]
+        limit: u16,
+        #[arg(long, default_value_t = 0)]
+        offset: usize,
+        /// Regenerate the selected scope's index from the saved MIME first.
+        #[arg(long)]
+        rebuild: bool,
+    },
     /// Write the newest displayable message in the INBOX window as original MIME.
     Receive {
         /// Use the saved INBOX without connecting to the server.
+        #[arg(long)]
+        cached: bool,
+        #[arg(long, default_value = "INBOX")]
+        folder: String,
+        /// Download a specific original message by its stable identity.
+        #[arg(long, requires = "uid_validity")]
+        uid: Option<u32>,
+        #[arg(long, requires = "uid")]
+        uid_validity: Option<u32>,
+    },
+    /// List IMAP folders, including hierarchy delimiters and selectability, as JSON.
+    Folders {
+        #[arg(long)]
+        cached: bool,
+    },
+    /// Subscribe to a listed IMAP mailbox.
+    Subscribe {
+        #[arg(long)]
+        folder: String,
+    },
+    /// Unsubscribe while retaining the mailbox and its cached messages.
+    Unsubscribe {
+        #[arg(long)]
+        folder: String,
+    },
+    /// Remove downloaded message bodies for this account and folder. Keep the saved headers.
+    ClearBodies {
+        #[arg(long)]
+        folder: String,
+    },
+    /// List a bounded page of message headers as JSON.
+    Headers {
+        #[arg(long, default_value = "INBOX")]
+        folder: String,
+        /// Show messages with UIDs below this exclusive cursor.
+        #[arg(long)]
+        before: Option<u32>,
         #[arg(long)]
         cached: bool,
     },
@@ -64,22 +118,89 @@ enum Operation {
 
 fn operate(operation: Operation) -> Result<()> {
     match operation {
-        Operation::Receive { cached: true } => {
-            let page = transport::load_cached(None)?.context("No saved INBOX for this account")?;
-            let latest = page
-                .messages
-                .first()
-                .context("No displayable message on the latest cached page")?;
-            std::io::stdout().lock().write_all(&latest.raw)?;
+        Operation::Search {
+            phrase,
+            folder,
+            all_accounts,
+            limit,
+            offset,
+            rebuild,
+        } => {
+            use crate::features::search::{Scope, find};
+            let scope = Scope {
+                account: (!all_accounts)
+                    .then(transport::configured_account_key)
+                    .transpose()?,
+                folder,
+            };
+            let hits = find(&phrase, &scope, limit.into(), offset, rebuild, |p| {
+                if rebuild {
+                    eprintln!("{}/{}", p.done, p.pending);
+                }
+                true
+            })?;
+            let mut out = std::io::stdout().lock();
+            serde_json::to_writer(&mut out, &hits)?;
+            writeln!(out)?;
         }
-        Operation::Receive { cached: false } => {
-            let inbox = transport::synchronize()?;
-            let latest = inbox
-                .messages
-                .into_iter()
-                .find(|m| Message::parse(&m.raw).is_ok())
-                .context("INBOX contains no displayable message within the fetch limit")?;
-            std::io::stdout().lock().write_all(&latest.raw)?;
+        Operation::Folders { cached } => {
+            serde_json::to_writer_pretty(std::io::stdout().lock(), &transport::folders(!cached)?)?;
+        }
+        Operation::Subscribe { folder } => {
+            transport::set_subscription(&folder, true)?;
+        }
+        Operation::Unsubscribe { folder } => {
+            transport::set_subscription(&folder, false)?;
+        }
+        Operation::ClearBodies { folder } => {
+            println!("{}", transport::clear_bodies(&folder)?);
+        }
+        Operation::Headers {
+            folder,
+            before,
+            cached,
+        } => {
+            let page = if cached {
+                transport::page(&folder, before, false)?
+                    .context("No saved mailbox for this account")?
+            } else {
+                transport::refresh_folder(&folder, before)?
+            };
+            let messages:Vec<_>=page.messages.iter().map(|m| serde_json::json!({
+                "uid":m.remote_id.map(|(_,u)|u), "from":m.from,"subject":m.subject,"body_cached":m.body_cached
+            })).collect();
+            serde_json::to_writer_pretty(
+                std::io::stdout().lock(),
+                &serde_json::json!({
+                    "folder":folder,"uid_validity":page.uid_validity,"total":page.mailbox_count,
+                    "before":page.next_before,"messages":messages
+                }),
+            )?;
+        }
+        Operation::Receive {
+            cached,
+            folder,
+            uid,
+            uid_validity,
+        } => {
+            let raw = if let Some(uid) = uid {
+                let epoch = uid_validity.context("--uid requires --uid-validity")?;
+                transport::body(&folder, epoch, uid, !cached)?
+            } else {
+                let page = if cached {
+                    transport::page(&folder, None, false)?
+                        .context("No saved mailbox for this account")?
+                } else {
+                    transport::refresh_folder(&folder, None)?
+                };
+                page.messages
+                    .into_iter()
+                    .find(|m| m.body_cached)
+                    .context("No displayable message with cached body on this page")?
+                    .raw
+                    .to_vec()
+            };
+            std::io::stdout().lock().write_all(&raw)?;
         }
         Operation::Send {
             to,
@@ -98,6 +219,8 @@ fn operate(operation: Operation) -> Result<()> {
                 subject,
                 plain,
                 html,
+                attachments: Vec::new(),
+                thread: Default::default(),
             })?;
         }
     }
@@ -130,8 +253,16 @@ pub(crate) fn run(samples: &[&[u8]]) -> Result<()> {
     };
     let language = Language::detect();
     let resource = match language {
-        Language::English => include_str!("shared/i18n/en-US.ftl"),
-        Language::Chinese => include_str!("shared/i18n/zh-CN.ftl"),
+        Language::English => concat!(
+            include_str!("shared/i18n/en-US.ftl"),
+            "\n",
+            include_str!("shared/i18n/compose-en.ftl")
+        ),
+        Language::Chinese => concat!(
+            include_str!("shared/i18n/zh-CN.ftl"),
+            "\n",
+            include_str!("shared/i18n/compose-zh.ftl")
+        ),
     };
     let catalog = Catalog::new(language, &[resource])?;
     let title = catalog.text("mail-title").unwrap_or("GDS Mail").to_owned();

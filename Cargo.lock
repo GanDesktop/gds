@@ -2996,6 +2996,7 @@ dependencies = [
  "cssparser",
  "directories",
  "dirs",
+ "encoding_rs",
  "flate2",
  "fluent-bundle",
  "fluent-syntax",

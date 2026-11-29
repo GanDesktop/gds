@@ -106,7 +106,8 @@ required-features = ["mail-reader-demo"]
 default = []
 mail-reader-demo = ["mail"]
 mail = [
-    "dep:rusqlite",
+    "dep:uuid", "ashpd/file_chooser",
+    "dep:rusqlite", "dep:encoding_rs",
     "ui", "desktop", "dep:html5ever", "dep:markup5ever_rcdom", "dep:cssparser", "dep:mailparse",
     "dep:clap", "dep:base64", "dep:image", "dep:url", "dep:tempfile", "dep:serde", "dep:serde_json",
 ]
@@ -198,6 +199,7 @@ files-e2e = [
 ]
 
 [dependencies]
+encoding_rs = { version = "0.8", optional = true }
 # Async runtime, errors and serialization shared by several capabilities.
 tokio = { version = "1", optional = true, features = [
     "fs",
@@ -249,7 +251,7 @@ infer = { version = "0.19", default-features = false, optional = true }
 freedesktop-desktop-entry = { version = "0.8", default-features = false, optional = true }
 
 # Persistence and SQLite storage.
-rusqlite = { version = "=0.40.2", features = ["bundled"], optional = true }
+rusqlite = { version = "=0.40.2", features = ["bundled", "functions"], optional = true }
 toasty = { version = "=0.11.0", features = ["sqlite", "migration", "serde"], optional = true }
 toasty-driver-sqlite = { version = "=0.11.0", optional = true }
 toasty-core = { version = "=0.11.0", optional = true }

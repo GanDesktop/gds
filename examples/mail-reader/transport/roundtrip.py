@@ -126,4 +126,11 @@ def verify_client(env, command, server_name="GreenMail"):
         assert str(received["Subject"]) == subject
         assert received.get_body(("plain",)).get_content().strip() == plain.read_text(encoding="utf-8")
         assert received.get_body(("html",)).get_content().strip() == rich.read_text(encoding="utf-8")
+        hits = json.loads(subprocess.check_output([*command, "search", "传输", "--folder", "INBOX"],
+                                                  env=offline))
+        assert any(hit["subject"] == subject and "实际传输" in hit["excerpt"] for hit in hits)
+        match = next(hit for hit in hits if hit["subject"] == subject)
+        assert subprocess.check_output([*command, "receive", "--cached", "--folder", match["folder"],
+                                        "--uid", str(match["uid"]), "--uid-validity", str(match["uid_validity"])],
+                                       env=offline) == raw
     print(f"Rust CLI send → SMTP → {server_name} → IMAP → receive passed; reopened exact MIME offline after failed refresh.")

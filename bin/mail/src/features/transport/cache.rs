@@ -1,16 +1,22 @@
-//! A failed fetch leaves the last completed IMAP snapshot available offline.
-use anyhow::{Context, Result};
+//! Folder identity, remote UID reconciliation and bounded offline pages.
+use anyhow::{Context, Result, ensure};
+use serde_json::json;
 use sha2::{Digest, Sha256};
-use std::fs::OpenOptions;
+use std::{
+    fs::{File, OpenOptions},
+    path::Path,
+};
 
-use super::{Inbox, configured_account_key, fetch_inbox};
+use super::{configured_account_key, worker};
 use crate::{
-    entities::{inbox::Store, message::Message},
+    entities::{
+        inbox::{Folder, Store, Update},
+        message::Message,
+    },
     shared::data::database_path,
 };
 
 const PAGE_SIZE: usize = 20;
-const FOLDER: &str = "INBOX";
 
 pub(crate) struct Page {
     pub messages: Vec<Message>,
@@ -20,47 +26,57 @@ pub(crate) struct Page {
     pub skipped: usize,
 }
 
-pub(crate) fn synchronize() -> Result<Inbox> {
-    // Serialize the fetch as well as the commit, including concurrent CLI and GUI refreshes.
-    // A late response from a previous UIDVALIDITY must not roll the cache back.
-    let path = database_path()?;
-    let account = configured_account_key()?;
-    let lock_name = format!("sync-{:x}.lock", Sha256::digest(account.as_bytes()));
+fn account_lock(path: &Path, account: &str) -> Result<File> {
+    // CLI and GUI share this lock, including LIST, UIDVALIDITY checks and the final commit.
+    let name = format!("sync-{:x}.lock", Sha256::digest(account.as_bytes()));
     let lock = OpenOptions::new()
         .read(true)
         .write(true)
         .create(true)
         .truncate(false)
-        .open(path.with_file_name(lock_name))?;
+        .open(path.with_file_name(name))?;
     lock.lock()
         .context("Could not lock this mailbox for refresh")?;
-    let inbox = fetch_inbox()?;
-    Store::open(&path)?.apply_page(
-        &inbox.account_key,
-        &inbox.folder,
-        inbox.uid_validity,
-        inbox.mailbox_count,
-        &inbox.messages,
-    )?;
-    Ok(inbox)
+    Ok(lock)
 }
 
-pub(crate) fn load(before: Option<u32>) -> Result<Option<Page>> {
+pub(crate) fn folders(remote: bool) -> Result<Vec<Folder>> {
+    let path = database_path()?;
+    let account = configured_account_key()?;
+    let mut store = Store::open(&path)?;
+    if remote {
+        let _guard = account_lock(&path, &account)?;
+        let folders: Vec<Folder> = serde_json::from_slice(&worker("folders", b"{}")?)?;
+        store.replace_catalog(&account, &folders)?;
+        return Ok(folders);
+    }
+    store.catalogs(&account)
+}
+
+pub(crate) fn page(
+    folder: &str,
+    before: Option<u32>,
+    show_remote_history: bool,
+) -> Result<Option<Page>> {
     let account = configured_account_key()?;
     let store = Store::open(&database_path()?)?;
-    let Some(mut snapshot) = store.read(&account, FOLDER, before, PAGE_SIZE + 1)? else {
+    let Some(snapshot) = store.cached_page(&account, folder, before, PAGE_SIZE)? else {
         return Ok(None);
     };
-    let more = snapshot.messages.len() > PAGE_SIZE;
-    snapshot.messages.truncate(PAGE_SIZE);
-    let next_before = snapshot.messages.last().filter(|_| more).map(|m| m.uid);
+    let can_continue = snapshot.older_local || (show_remote_history && snapshot.older_remote);
+    let next_before = snapshot
+        .items
+        .last()
+        .filter(|_| can_continue)
+        .map(|m| m.uid);
     let mut skipped = 0;
     let messages = snapshot
-        .messages
+        .items
         .into_iter()
-        .filter_map(|raw| match Message::parse(&raw.raw) {
+        .filter_map(|item| match Message::parse(&item.raw) {
             Ok(mut message) => {
-                message.remote_id = Some((snapshot.uid_validity, raw.uid));
+                message.remote_id = Some((snapshot.epoch, item.uid));
+                message.body_cached = item.complete;
                 Some(message)
             }
             Err(_) => {
@@ -72,15 +88,93 @@ pub(crate) fn load(before: Option<u32>) -> Result<Option<Page>> {
     Ok(Some(Page {
         messages,
         next_before,
-        uid_validity: snapshot.uid_validity,
-        mailbox_count: snapshot.mailbox_count,
+        uid_validity: snapshot.epoch,
+        mailbox_count: snapshot.count,
         skipped,
     }))
 }
 
-pub(crate) fn refresh() -> Result<Page> {
-    let inbox = synchronize()?;
-    let mut page = load(None)?.context("Missing inbox after synchronization")?;
-    page.skipped += inbox.skipped;
-    Ok(page)
+pub(crate) fn refresh_folder(folder: &str, before: Option<u32>) -> Result<Page> {
+    let account = configured_account_key()?;
+    let path = database_path()?;
+    let _guard = account_lock(&path, &account)?;
+    let mut store = Store::open(&path)?;
+    let known = store.known(&account, folder)?;
+    let request = json!({"folder":folder,"before":before,"epoch":known.epoch,"known":known.known,"bodies":known.bodies});
+    let response = worker("sync", &serde_json::to_vec(&request)?)?;
+    let update: Update = serde_json::from_slice(&response)?;
+    store.apply_update(&account, folder, &update)?;
+    let cursor = before.filter(|_| known.epoch.is_none_or(|epoch| epoch == update.epoch));
+    page(folder, cursor, true)?.context("Mailbox missing after synchronization")
+}
+
+pub(crate) fn body(folder: &str, epoch: u32, uid: u32, remote: bool) -> Result<Vec<u8>> {
+    let account = configured_account_key()?;
+    let path = database_path()?;
+    let mut store = Store::open(&path)?;
+    if let Some(raw) = store.raw_body(&account, folder, epoch, uid)? {
+        return Ok(raw);
+    }
+    ensure!(remote, "Message body is not available offline");
+    let _guard = account_lock(&path, &account)?;
+    if let Some(raw) = store.raw_body(&account, folder, epoch, uid)? {
+        return Ok(raw);
+    }
+    let raw = worker(
+        "body",
+        &serde_json::to_vec(&json!({"folder":folder,"epoch":epoch,"uid":uid}))?,
+    )?;
+    store.save_body(&account, folder, epoch, uid, &raw)?;
+    Ok(raw)
+}
+
+pub(crate) fn containing_page(
+    folder: &str,
+    epoch: u32,
+    uid: u32,
+) -> Result<(Page, Vec<Option<u32>>)> {
+    let path = database_path()?;
+    let account = configured_account_key()?;
+    let store = Store::open(&path)?;
+    let history = store.containing_history(&account, folder, epoch, uid, PAGE_SIZE)?;
+    let cursor = history.last().copied().flatten();
+    let page = page(folder, cursor, false)?.context("Missing cached mailbox")?;
+    ensure!(
+        page.uid_validity == epoch
+            && page
+                .messages
+                .iter()
+                .any(|m| m.remote_id == Some((epoch, uid))),
+        "The cached message or mailbox generation has changed"
+    );
+    Ok((page, history))
+}
+
+pub(crate) fn set_subscription(folder: &str, subscribed: bool) -> Result<Vec<Folder>> {
+    let path = database_path()?;
+    let account = configured_account_key()?;
+    let _guard = account_lock(&path, &account)?;
+    let name = if folder.eq_ignore_ascii_case("INBOX") {
+        "INBOX"
+    } else {
+        folder
+    };
+    let request = serde_json::to_vec(&json!({"folder":name,"subscribed":subscribed}))?;
+    let folders: Vec<Folder> = serde_json::from_slice(&worker("subscription", &request)?)?;
+    let confirmed = folders
+        .iter()
+        .any(|item| item.name == name && item.subscribed == Some(subscribed));
+    Store::open(&path)?.replace_catalog(&account, &folders)?;
+    ensure!(
+        confirmed,
+        "The server did not confirm the requested subscription state"
+    );
+    Ok(folders)
+}
+
+pub(crate) fn clear_bodies(folder: &str) -> Result<usize> {
+    let path = database_path()?;
+    let account = configured_account_key()?;
+    let _guard = account_lock(&path, &account)?;
+    Store::open(&path)?.evict_bodies(&account, folder)
 }

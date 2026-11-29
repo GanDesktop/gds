@@ -27,7 +27,10 @@ fn unversioned_cache_upgrades_once_and_can_reopen_during_a_write() {
         )
         .unwrap();
     let upgraded = Store::open(&path).unwrap();
-    assert_eq!(super::schema_version(&legacy).unwrap(), 1);
+    assert_eq!(
+        super::schema_version(&legacy).unwrap(),
+        super::SCHEMA_VERSION
+    );
     drop(upgraded);
 
     let writer = legacy
@@ -228,4 +231,85 @@ fn concurrent_overlapping_pages_from_two_connections_merge_in_one_epoch() {
             .messages,
         [message(3, b"c"), message(2, b"b"), message(1, b"a")]
     );
+}
+
+#[test]
+fn header_only_search_hit_opens_its_page_and_stale_folder_ids_fail() {
+    use super::Update;
+    let path = tempfile::tempdir().unwrap();
+    let mut store = Store::open(&path.path().join("archive.sqlite")).unwrap();
+    let headers = [15, 14, 1].map(|uid| {
+        serde_json::json!({
+            "uid":uid,"header":"U3ViamVjdDogQQ0KDQo=","size":47,"flags":[]
+        })
+    });
+    let change: Update = serde_json::from_value(serde_json::json!({
+        "epoch":18, "count":3, "older":false,"page_uids":[15,14,1], "flags":{},"deleted":[],
+        "headers":headers, "bodies":[]
+    }))
+    .unwrap();
+    store.apply_update("home", "Archive", &change).unwrap();
+    assert_eq!(
+        store
+            .containing_history("home", "Archive", 18, 1, 2)
+            .unwrap(),
+        vec![None, Some(14)]
+    );
+    let page = store
+        .cached_page("home", "Archive", Some(14), 2)
+        .unwrap()
+        .unwrap();
+    assert_eq!(page.items[0].uid, 1);
+    assert!(!page.items[0].complete);
+    assert!(
+        store
+            .containing_history("home", "Archive", 100, 1, 2)
+            .is_err()
+    );
+    let delta: Update = serde_json::from_value(serde_json::json!({
+        "epoch":18,"count":2,"older":false,"page_uids":[15,14],"flags":{"15":["\\Seen"]},
+        "deleted":[1],"headers":[],"bodies":[]
+    }))
+    .unwrap();
+    store.apply_update("home", "Archive", &delta).unwrap();
+    assert!(
+        store
+            .containing_history("home", "Archive", 18, 1, 2)
+            .is_err()
+    );
+    assert!(
+        store
+            .save_body("home", "Archive", 18, 1, b"a stale download")
+            .is_err()
+    );
+    assert_eq!(store.known("home", "Archive").unwrap().known, [14, 15]);
+}
+
+#[test]
+fn evicting_old_mime_keeps_searchable_headers_and_other_folders() {
+    let dir = tempfile::tempdir().unwrap();
+    let mut store = Store::open(&dir.path().join("legacy")).unwrap();
+    let mime = b"From: Lin <lin@localhost>\r\nSubject: retained title\r\nDate: Fri, 4 Dec 2026 10:00:00 +0000\r\nContent-Type: text/plain\r\n\r\nonly the original body holds this phrase";
+    for (account, folder) in [("home", "INBOX"), ("home", "Archive"), ("work", "Archive")] {
+        store
+            .apply_page(account, folder, 42, 1, &[message(1, mime)])
+            .unwrap();
+    }
+    assert_eq!(store.evict_bodies("home", "Archive").unwrap(), 1);
+    assert_eq!(store.evict_bodies("home", "Archive").unwrap(), 0);
+    let page = store
+        .cached_page("home", "Archive", None, 20)
+        .unwrap()
+        .unwrap();
+    assert_eq!(page.items.len(), 1);
+    assert!(!page.items[0].complete);
+    let header = std::str::from_utf8(&page.items[0].raw).unwrap();
+    assert!(header.contains("Subject: retained title") && header.contains("From: Lin"));
+    assert!(!header.contains("original body") && !header.contains("Content-Type"));
+    for (account, folder) in [("home", "INBOX"), ("work", "Archive")] {
+        assert_eq!(
+            store.raw_body(account, folder, 42, 1).unwrap().unwrap(),
+            mime
+        );
+    }
 }
