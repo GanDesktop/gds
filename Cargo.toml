@@ -97,7 +97,7 @@ required-features = ["mail-reader-demo"]
 default = []
 mail-reader-demo = [
     "ui", "desktop", "dep:html5ever", "dep:markup5ever_rcdom", "dep:cssparser", "dep:mailparse",
-    "dep:clap", "dep:base64", "dep:image", "dep:url", "dep:uuid", "dep:tempfile", "dep:serde", "dep:serde_json",
+    "dep:clap", "dep:base64", "dep:image", "dep:url", "dep:tempfile", "dep:serde", "dep:serde_json",
 ]
 app = ["task-manager", "dep:zgui", "dep:zgui-ui-tokens", "dep:tracing"]
 task-manager = ["dep:tokio", "dep:tokio-util", "dep:thiserror", "dep:nix"]

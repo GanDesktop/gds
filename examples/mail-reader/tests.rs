@@ -55,31 +55,93 @@ fn grid_skips_cells_occupied_by_previous_rowspans() {
 }
 
 #[tokio::test]
-#[ignore = "requires packaged Servo (set GDS_MAIL_SERVO)"]
-async fn preview_clicks_only_visible_links_in_the_rendered_message() {
-    let raw = br##"Content-Type: text/html; charset=utf-8
-
-<body style="margin:0"><div style="width:100px;height:40px;position:relative">
-<a href="https://example.org/report" style="display:block;width:80px;height:40px;background:#f00">Link</a>
-<span style="position:absolute;top:0;left:30px;width:20px;height:40px;background:black"> </span></div>
-<div style="height:700px">Plain text</div>
-<a href="mailto:reader@example.org" style="display:block;width:40px;height:40px;background:#0f0">Mail</a>
-<a hidden href="https://example.org/hidden">Hidden</a></body>"##;
-    let frame = super::engine::preview(raw, false, 360).await.unwrap();
-    let at = |x, y| {
-        frame
-            .regions
-            .iter()
-            .find(|r| r.x <= x && x < r.x + r.width && r.y <= y && y < r.y + r.height)
-            .map(|r| frame.targets[r.target].as_str())
+#[ignore = "requires the offscreen renderer (set GDS_MAIL_SERVO_VIEW)"]
+async fn read_scroll_and_follow_links_in_one_servo_view() {
+    use super::{
+        engine::{self, Update},
+        view_protocol::{Input, Pointer},
     };
-    assert_eq!(at(10, 20), Some("https://example.org/report"));
-    assert_eq!(at(40, 20), None); // Covered by an unrelated element.
-    assert_eq!(at(100, 100), None); // Plain text and whitespace.
-    assert_eq!(at(20, 760), Some("mailto:reader@example.org"));
-    let png = image::load_from_memory(&frame.png).unwrap().to_rgb8();
-    assert_eq!(png.dimensions(), (360, frame.height));
-    assert_eq!(png.get_pixel(10, 35).0, [255, 0, 0]);
-    assert_eq!(png.get_pixel(40, 35).0, [0, 0, 0]);
-    assert_eq!(png.get_pixel(20, 775).0, [0, 255, 0]);
+    use tokio::sync::mpsc;
+    let raw = br#"Content-Type: text/html; charset=utf-8
+
+<body style="margin:0"><div style="position:relative">
+<a href="https://example.org/report" style="display:block;width:80px;height:40px;background:red">Link</a>
+<span style="position:absolute;top:0;left:30px;width:20px;height:40px;background:black"> </span></div>
+<div style="height:3600px">Middle</div>
+<a href="mailto:reader@example.org" style="display:block;width:80px;height:40px;background:lime">End</a></body>"#;
+    let (input, rx) = mpsc::unbounded_channel();
+    let (tx, mut updates) = mpsc::channel(4);
+    let renderer = tokio::spawn(engine::read(raw, false, rx, tx));
+    input
+        .send(Input::Resize {
+            width: 360,
+            height: 300,
+            scale: 1.,
+        })
+        .unwrap();
+    let click = |x, y| {
+        for action in [Pointer::Move, Pointer::Down, Pointer::Up] {
+            input.send(Input::Pointer { action, x, y }).unwrap();
+        }
+    };
+    tokio::time::timeout(std::time::Duration::from_secs(15), async {
+        while let Some(update) = updates.recv().await {
+            if let Update::Frame(bytes) = update {
+                let img = image::load_from_memory(&bytes).unwrap().to_rgb8();
+                if img.get_pixel(10, 35).0 == [255, 0, 0] {
+                    assert_eq!(img.get_pixel(40, 35).0, [0, 0, 0]);
+                    break;
+                }
+            }
+        }
+        click(40., 20.); // Occluding span must not activate the underlying link.
+        click(10., 20.);
+        while let Some(event) = updates.recv().await {
+            if let Update::Link(url) = event {
+                assert_eq!(url, "https://example.org/report");
+                break;
+            }
+        }
+        input
+            .send(Input::Key {
+                key: "End".into(),
+                shift: false,
+            })
+            .unwrap();
+        loop {
+            match updates.recv().await.unwrap() {
+                Update::Frame(bytes)
+                    if image::load_from_memory(&bytes)
+                        .unwrap()
+                        .to_rgb8()
+                        .get_pixel(20, 295)
+                        .0
+                        == [0, 255, 0] =>
+                {
+                    break;
+                }
+                Update::Link(_) => panic!("unexpected second navigation"),
+                _ => (),
+            }
+        }
+        click(20., 280.);
+        loop {
+            if let Update::Link(url) = updates.recv().await.unwrap() {
+                assert_eq!(url, "mailto:reader@example.org");
+                break;
+            }
+        }
+        input.send(Input::SelectAll).unwrap();
+        input.send(Input::Copy).unwrap();
+        loop {
+            if let Update::Selection(s) = updates.recv().await.unwrap() {
+                assert!(s.contains("Middle") && s.ends_with("End"));
+                break;
+            }
+        }
+    })
+    .await
+    .expect("embedded document did not respond");
+    drop(input);
+    renderer.await.unwrap().unwrap();
 }

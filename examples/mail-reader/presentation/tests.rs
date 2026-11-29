@@ -1,5 +1,5 @@
-use super::{document, interactive_document, links};
-use url::Url;
+use super::{document, links, reader_document};
+use crate::view_protocol::LINK_BASE;
 
 fn email(html: &str) -> Vec<u8> {
     format!("Content-Type: text/html; charset=utf-8\r\nMIME-Version: 1.0\r\n\r\n{html}")
@@ -113,7 +113,6 @@ fn links_are_ordered_deduplicated_and_inert() {
 
 #[test]
 fn interactive_anchors_use_stable_host_indices_and_export_stays_inert() {
-    let base = Url::parse("http://127.0.0.1:4567/one-time-token/").unwrap();
     let bytes = email(
         r#"<a href="HTTPS://EXAMPLE.ORG:443/a">One</a>
         <a href="mailto:desk@example.org">Two</a><a href="https://example.org/a">Again</a>
@@ -121,51 +120,26 @@ fn interactive_anchors_use_stable_host_indices_and_export_stays_inert() {
         <a href="/path">Relative</a><span href="https://unlisted.example">Span</span>
         <form><a href="https://hidden.example">Discard</a></form>"#,
     );
-    let (html, destinations) = interactive_document(&bytes, false, &base).unwrap();
+    let (html, destinations) = reader_document(&bytes, false).unwrap();
     assert_eq!(
         destinations,
         ["https://example.org/a", "mailto:desk@example.org"]
     );
     assert_eq!(destinations, links(&bytes).unwrap());
     assert_eq!(html.matches(" href=").count(), 3);
-    assert_eq!(
-        html.matches(r#"href="http://127.0.0.1:4567/one-time-token/0""#)
-            .count(),
-        2
-    );
-    assert!(html.contains(r#"href="http://127.0.0.1:4567/one-time-token/1">Two</a>"#));
+    assert_eq!(html.matches(&format!(r#"href="{LINK_BASE}0""#)).count(), 2);
+    assert!(html.contains(&format!(r#"href="{LINK_BASE}1">Two</a>"#)));
     assert!(html.contains("<a>Local file</a><a>Other</a>"));
     assert!(html.contains("<a>Relative</a><span>Span</span>"));
     assert!(!document(&bytes, false).unwrap().contains(" href="));
 }
 
 #[test]
-fn interactive_document_accepts_loopback_only_and_plain_mail_has_no_routes() {
+fn plain_mail_has_no_routes() {
     let mail = b"Content-Type: text/plain\r\n\r\nplain";
-    let (html, destinations) = interactive_document(
-        mail,
-        false,
-        &Url::parse("http://[::1]:1234/secret/").unwrap(),
-    )
-    .unwrap();
+    let (html, destinations) = reader_document(mail, false).unwrap();
     assert!(destinations.is_empty());
     assert_eq!(html, document(mail, false).unwrap());
-    assert!(
-        interactive_document(
-            mail,
-            false,
-            &Url::parse("https://outside.example/secret/").unwrap()
-        )
-        .is_err()
-    );
-    assert!(
-        interactive_document(
-            mail,
-            false,
-            &Url::parse("http://127.0.0.1:1234/secret").unwrap()
-        )
-        .is_err()
-    );
 }
 
 #[test]

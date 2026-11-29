@@ -32,11 +32,6 @@
 .mail-editor { width: 100%; height: 310px; }
 .mail-actions { gap: 4px; flex-wrap: wrap; padding: 4px 0; align-items: center; }
 .mail-actions .mail-current { background-color: var(--gds-selection); }
-.mail-original-page { position: relative; width: 100%; }
-.mail-original-link { position: absolute; cursor: pointer; }
-.mail-original-link:focus-visible { outline: 2px solid var(--gds-primary); }
-.mail-browser { max-width: 100%; margin-top: 8px; }
-.mail-original-image { width: 100%; height: auto; display: block; }
 .mail-error,.mail-empty { padding: 16px; overflow-wrap: anywhere; }
 .mail-compose { gap: 6px; }
 .mail-field-label { margin-top: 8px; color: var(--gds-muted-foreground); }
@@ -51,10 +46,16 @@
 .mail-entry-title,.mail-entry-from { width: 100%; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; text-align: left; }
 .mail-entry-title { font-size: 14px; font-weight: 600; }
 .mail-entry-from { font-size: 12px; color: var(--gds-muted-foreground); }
-.mail-browser,.mail-browser-frame { width: 100%; min-width: 0; }
 @media (max-width: 700px) {
   .mail-workspace { flex-direction: column; }
   .mail-nav { flex-direction: row; width: 100%; height: 58px; overflow-x: auto; overflow-y: hidden; padding: 2px; }
   .mail-tab { width: 165px; height: 52px; }
   .mail-folder { display: none; }
 }
+
+.mail-page.mail-original-page { height: 100%; min-height: 380px; }
+.mail-webview { flex: 1 0 150px; width: 100%; min-height: 150px; margin-top: 8px; position: relative; overflow: hidden; background-color: white; }
+.mail-webview:focus-visible { outline: 2px solid var(--gds-primary); }
+.mail-webview.mail-pointing { cursor: pointer; }
+.mail-webview.mail-selecting { cursor: text; }
+.mail-webview-image { position: absolute; top: 0; left: 0; width: 100%; height: 100%; object-fit: fill; pointer-events: none; }

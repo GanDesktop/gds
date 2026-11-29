@@ -35,7 +35,7 @@ pub(super) fn render(root: &Handle, images: &Images, base: Option<&Url>) -> (Str
     (out, links.destinations)
 }
 
-pub(super) fn escape(out: &mut String, text: &str) {
+fn escape(out: &mut String, text: &str) {
     for c in text.chars() {
         match c {
             '<' => out.push_str("&lt;"),

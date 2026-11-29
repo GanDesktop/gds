@@ -8,6 +8,8 @@ mod reader;
 #[cfg(test)]
 mod tests;
 mod transport;
+mod view_protocol;
+mod webview;
 
 use anyhow::Context;
 use clap::{Parser, Subcommand};
@@ -26,7 +28,7 @@ use std::{io::Write, path::PathBuf, rc::Rc};
     args_conflicts_with_subcommands = true
 )]
 struct Arguments {
-    /// Print the same offline HTML document that is handed to Servo.
+    /// Print an inert HTML copy of the selected message.
     #[arg(long, value_name = "FILE.eml", conflicts_with = "files")]
     export_html: Option<PathBuf>,
     /// Open local messages instead of starting in the configured inbox.

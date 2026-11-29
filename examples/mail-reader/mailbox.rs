@@ -13,12 +13,7 @@ use url::Url;
 use zgui::prelude::*;
 
 use crate::{
-    compose::Draft,
-    engine,
-    message::Message,
-    presentation,
-    reader::{self, ServoPreviewProps},
-    transport,
+    compose::Draft, message::Message, presentation, reader, transport, webview::MailWebViewProps,
 };
 
 #[derive(Clone, Copy, Hash, Eq, PartialEq)]
@@ -170,30 +165,6 @@ impl Mailbox {
         }
     }
 
-    fn open_original(self, raw: Arc<[u8]>, width: u32) {
-        let remote = self.remote.get_untracked();
-        Gds::current().with(|| {
-            drop(Gds::current().tasks().spawn_ui(
-                "Open interactive mail document",
-                async move { engine::open(&raw, remote, width).await },
-                move |r| {
-                    match r
-                        .map_err(|e| e.to_string())
-                        .and_then(|r| r.map_err(|e| format!("{e:#}")))
-                    {
-                        Ok(Some(url)) => {
-                            self.open_link(&url);
-                        }
-                        Ok(None) => {}
-                        Err(error) => {
-                            self.status.try_set(error);
-                        }
-                    }
-                },
-            ));
-        });
-    }
-
     fn key(self) -> PageKey {
         PageKey {
             revision: self.revision.get(),
@@ -250,16 +221,14 @@ impl Mailbox {
         let sender = message.from.clone();
         let replying_to = sender.clone();
         let reply_subject = message.subject.clone();
-        let width = if key.narrow { 360 } else { 720 };
         let body = match key.mode {
             Mode::Original => AnyView::new(view! {
-                ServoPreview(raw = Arc::clone(&raw), remote = key.remote, width = width, mail = self)
+                MailWebView(raw = Arc::clone(&raw), remote = key.remote, mail = self)
             }),
             Mode::Simple => reader::simplified(message, self),
             Mode::Text => reader::plain(message),
         };
         let modes = self.modes();
-        let original = Arc::clone(&raw);
         let copy_text = if key.mode != Mode::Text {
             message
                 .html
@@ -271,13 +240,11 @@ impl Mailbox {
         };
         AnyView::new(view! {
             column(class = "mail-scroll") {
-                column(class = "mail-page", class:mail-narrow = key.narrow) {
+                column(class = "mail-page", class:mail-narrow = key.narrow, class:mail-original-page = key.mode == Mode::Original) {
                     text(class = "mail-subject") {{title}}
                     text(class = "mail-sender") {{sender}}
                     row(class = "mail-actions") {
                         {modes}
-                        Button(size = ButtonSize::Sm, variant = ButtonVariant::Outline,
-                            on:click = move |_| self.open_original(Arc::clone(&original), width)) {{text("mail-live")}}
                         Button(size = ButtonSize::Sm, variant = ButtonVariant::Ghost,
                             on:click = move |_| self.draft.reply(&replying_to, &reply_subject)) {{text("mail-reply")}}
                     }
