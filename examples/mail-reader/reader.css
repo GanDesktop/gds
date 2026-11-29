@@ -24,7 +24,7 @@
 .mail-bold { font-weight: 700; }
 .mail-quote { border-left: 3px solid var(--gds-border); color: var(--gds-muted-foreground); padding: 1px 12px; margin: 10px 0; }
 .mail-code { padding: 10px; background-color: var(--gds-hover); border: 1px solid var(--gds-border); border-radius: 5px; font-family: var(--gds-font-mono); white-space: pre-wrap; overflow-wrap: anywhere; }
-.mail-link { color: var(--gds-primary); text-decoration: underline; cursor: pointer; }
+.mail-link { display: inline-block; color: var(--gds-primary); text-decoration: underline; cursor: pointer; }
 .mail-link:focus-visible { outline: 2px solid var(--gds-primary); }
 .mail-table-scroll { display: block; width: 100%; overflow-x: auto; margin: 12px 0; }
 .mail-table { display: grid; width: 100%; }
