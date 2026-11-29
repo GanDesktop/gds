@@ -407,33 +407,16 @@ impl AppearanceEditor {
         let last_custom = self.themes.last_custom_path;
         let title_ref = NodeRef::new();
 
-        let selected =
-            Signal::derive_local(
-                move || match &preferences.get().unwrap_or_default().source {
-                    Source::Custom(path) => path.to_string_lossy().into_owned(),
-                    _ => String::new(),
-                },
-            );
+        let selected = Signal::derive_local(move || {
+            let source = preferences.get().unwrap_or_default().source;
+            catalogue_sig.with(|catalogue| custom_theme_selected_key(&source, catalogue))
+        });
 
         let options = Signal::derive_local(move || {
             let _ = Gds::current().i18n().language();
             let locale = Gds::current().i18n().language().locale();
-            let mut items: Vec<SearchOption> = catalogue_sig.with(|catalogue| {
-                catalogue.as_ref().ok().map_or_else(Vec::new, |entries| {
-                    entries
-                        .iter()
-                        .map(|entry| {
-                            let name = entry.metadata.display_name(locale).to_owned();
-                            SearchOption::new(entry.path.to_string_lossy().into_owned(), name)
-                        })
-                        .collect()
-                })
-            });
-            let current_path = selected.get();
-            if !current_path.is_empty() && !items.iter().any(|item| item.value == current_path) {
-                items.push(SearchOption::new(current_path.clone(), current_path));
-            }
-            items
+            let source = preferences.get().unwrap_or_default().source;
+            catalogue_sig.with(|catalogue| custom_theme_options(&source, catalogue, locale))
         });
 
         let error = Signal::derive_local(move || {
@@ -452,15 +435,21 @@ impl AppearanceEditor {
                     SettingReset {}
                     SettingControl {
                         SearchChoiceField(
-                            value = Binding::controlled(selected, move |path: String| {
-                                let chosen = PathBuf::from(path);
-                                last_custom.set(Some(chosen.clone()));
-                                view.themes.custom_pending.set(false);
-                                view.set_source(Source::Custom(chosen));
+                            value = Binding::controlled(selected, move |key: String| {
+                                let current_source =
+                                    preferences.get_untracked().unwrap_or_default().source;
+                                let chosen = catalogue_sig.with_untracked(|catalogue| {
+                                    resolve_custom_theme_key(&key, &current_source, catalogue)
+                                });
+                                if let Some(chosen) = chosen {
+                                    last_custom.set(Some(chosen.clone()));
+                                    view.themes.custom_pending.set(false);
+                                    view.set_source(Source::Custom(chosen));
+                                }
                             }),
                             options = options,
                             placeholder = i18n::text_untracked("theme-search"),
-                            empty_text = Signal::derive_local(|| i18n::text("empty-filter")),
+                            empty_text = Signal::derive_local(|| i18n::text("form-no-matches")),
                             label = i18n::text_untracked("theme-custom-selection"),
                             labelled_by = Some(title_ref),
                         )
@@ -762,6 +751,81 @@ impl AppearanceEditor {
     }
 }
 
+const CURRENT_CUSTOM_OPTION_KEY: &str = "current";
+
+fn catalog_option_key(index: usize) -> String {
+    format!("catalog:{index}")
+}
+
+fn custom_theme_selected_key(
+    source: &Source,
+    catalogue: &Result<Vec<theme::provider::custom::Entry>, String>,
+) -> String {
+    let Source::Custom(active) = source else {
+        return String::new();
+    };
+    if let Ok(entries) = catalogue
+        && let Some(index) = entries.iter().position(|entry| entry.path == *active)
+    {
+        return catalog_option_key(index);
+    }
+    if active.as_os_str().is_empty() {
+        String::new()
+    } else {
+        CURRENT_CUSTOM_OPTION_KEY.to_owned()
+    }
+}
+
+fn custom_theme_options(
+    source: &Source,
+    catalogue: &Result<Vec<theme::provider::custom::Entry>, String>,
+    locale: &str,
+) -> Vec<SearchOption> {
+    let mut items = Vec::new();
+    let mut active_in_catalogue = false;
+    if let Ok(entries) = catalogue {
+        for (index, entry) in entries.iter().enumerate() {
+            if matches!(source, Source::Custom(active) if *active == entry.path) {
+                active_in_catalogue = true;
+            }
+            let name = entry.metadata.display_name(locale).to_owned();
+            items.push(
+                SearchOption::new(catalog_option_key(index), name)
+                    .with_keywords([entry.path.display().to_string()]),
+            );
+        }
+    }
+    if let Source::Custom(active) = source
+        && !active.as_os_str().is_empty()
+        && !active_in_catalogue
+    {
+        items.push(SearchOption::new(
+            CURRENT_CUSTOM_OPTION_KEY,
+            active.display().to_string(),
+        ));
+    }
+    items
+}
+
+fn resolve_custom_theme_key(
+    key: &str,
+    current_source: &Source,
+    catalogue: &Result<Vec<theme::provider::custom::Entry>, String>,
+) -> Option<PathBuf> {
+    if key == CURRENT_CUSTOM_OPTION_KEY {
+        return match current_source {
+            Source::Custom(path) if !path.as_os_str().is_empty() => Some(path.clone()),
+            _ => None,
+        };
+    }
+    let index: usize = key.strip_prefix("catalog:")?.parse().ok()?;
+    catalogue
+        .as_ref()
+        .ok()?
+        .get(index)
+        .map(|entry| entry.path.clone())
+}
+
 fn icon_source_kind_key(kind: IconSourceKind) -> &'static str {
     match kind {
         IconSourceKind::System => "system",
@@ -795,39 +859,4 @@ fn parse_source_kind(key: &str) -> SourceKind {
 }
 
 #[cfg(test)]
-mod tests {
-    use std::path::PathBuf;
-
-    use crate::appearance::theme::{Source, SourceKind};
-
-    use super::{effective_source_kind, system_option_disabled};
-
-    #[test]
-    fn unprobed_system_availability_preserves_system_source_and_keeps_option_enabled() {
-        assert!(!system_option_disabled(None));
-        assert!(!system_option_disabled(Some(true)));
-        assert!(system_option_disabled(Some(false)));
-
-        assert_eq!(
-            effective_source_kind(&Source::System, false, None),
-            SourceKind::System,
-            "None (async probe in flight) must never coerce Source::System to Builtin"
-        );
-        assert_eq!(
-            effective_source_kind(&Source::System, false, Some(true)),
-            SourceKind::System
-        );
-        assert_eq!(
-            effective_source_kind(&Source::System, false, Some(false)),
-            SourceKind::Builtin
-        );
-        assert_eq!(
-            effective_source_kind(&Source::Builtin, true, Some(true)),
-            SourceKind::Custom
-        );
-        assert_eq!(
-            effective_source_kind(&Source::Custom(PathBuf::from("nord.toml")), false, None),
-            SourceKind::Custom
-        );
-    }
-}
+mod tests;

@@ -292,3 +292,71 @@ fn install_uses_isolated_temp_path_and_persists_without_error() {
     );
     root.unmount();
 }
+
+#[test]
+fn async_appearance_and_font_preparation_preserves_concurrent_edits_and_supersedes_stale_requests()
+{
+    use std::time::{Duration, Instant};
+
+    let directory = tempfile::tempdir().expect("configuration directory");
+    let path = directory.path().join("settings.toml");
+    let harness = Harness::new(path.clone());
+
+    harness.with(|service| {
+        // Trigger an async appearance + font change, then immediately supersede with Light + 16px,
+        // and concurrently toggle show_hidden before the blocking prepare completes.
+        service
+            .edit(|preferences| {
+                preferences.appearance.source =
+                    theme::Source::Custom(PathBuf::from("nonexistent-theme.toml"));
+            })
+            .expect("first async appearance request accepted");
+        service
+            .edit(|preferences| {
+                preferences.appearance.source = theme::Source::Builtin;
+                preferences.appearance.mode = theme::ModePreference::Light;
+                preferences.font.size = 16.0;
+            })
+            .expect("superseding async appearance + font request accepted");
+        service
+            .edit(|preferences| {
+                preferences.files.show_hidden = true;
+            })
+            .expect("concurrent non-appearance edit accepted immediately");
+        assert!(service.snapshot().files.show_hidden);
+
+        let deadline = Instant::now() + Duration::from_secs(5);
+        while service.snapshot().appearance.mode != theme::ModePreference::Light
+            || (service.snapshot().font.size - 16.0).abs() > f32::EPSILON
+        {
+            assert!(
+                Instant::now() < deadline,
+                "async appearance/font preparation timed out"
+            );
+            flush();
+            std::thread::sleep(Duration::from_millis(5));
+        }
+
+        let final_snapshot = service.snapshot();
+        assert!(final_snapshot.files.show_hidden);
+        assert_eq!(final_snapshot.appearance.mode, theme::ModePreference::Light);
+        assert!((final_snapshot.font.size - 16.0).abs() <= f32::EPSILON);
+        assert_eq!(
+            Gds::current().appearance().theme().mode_untracked(),
+            theme::Mode::Light
+        );
+        assert!(
+            (Gds::current().appearance().typography().size_untracked() - 16.0).abs()
+                <= f32::EPSILON
+        );
+        assert_eq!(service.error().get_untracked(), None);
+    });
+
+    harness.shutdown();
+    let saved: Preferences =
+        toml::from_str(&std::fs::read_to_string(&path).expect("saved async preferences"))
+            .expect("valid saved preferences");
+    assert!(saved.files.show_hidden);
+    assert_eq!(saved.appearance.mode, theme::ModePreference::Light);
+    assert!((saved.font.size - 16.0).abs() <= f32::EPSILON);
+}

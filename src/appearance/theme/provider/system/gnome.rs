@@ -330,8 +330,13 @@ fn resolve(
 }
 
 fn read_optional(path: &Path) -> Result<Option<String>, Error> {
-    match std::fs::read_to_string(path) {
-        Ok(contents) => Ok(Some(contents)),
+    const MAX_GTK_FILE_BYTES: u64 = 2 * 1024 * 1024;
+    match crate::persistence::regular_file::read_to_string_bounded(
+        path,
+        MAX_GTK_FILE_BYTES,
+        crate::persistence::regular_file::SymlinkPolicy::Follow,
+    ) {
+        Ok((contents, _)) => Ok(Some(contents)),
         Err(source) if source.kind() == ErrorKind::NotFound => Ok(None),
         Err(source) => Err(Error::Read {
             path: path.to_owned(),

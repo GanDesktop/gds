@@ -3,7 +3,8 @@
 use std::{
     collections::{HashMap, HashSet, VecDeque},
     fs,
-    path::PathBuf,
+    path::{Path, PathBuf},
+    time::SystemTime,
 };
 
 use super::{xdg_icon_search_roots, xdg_pixmap_search_roots};
@@ -11,6 +12,7 @@ use super::{xdg_icon_search_roots, xdg_pixmap_search_roots};
 const HICOLOR_THEME: &str = "hicolor";
 const MAX_THEME_CHAIN_LEN: usize = 32;
 const MAX_SUBDIRS_PER_THEME: usize = 512;
+const MAX_INDEX_THEME_BYTES: u64 = 2 * 1024 * 1024;
 
 /// Image format supported by GDS's icon renderer (XPM is intentionally skipped).
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
@@ -189,12 +191,82 @@ impl ThemeLayer {
     }
 }
 
+#[derive(Clone, Debug, PartialEq, Eq)]
+struct PathStamp {
+    path: PathBuf,
+    exists: bool,
+    is_dir: bool,
+    len: u64,
+    modified: Option<SystemTime>,
+    #[cfg(unix)]
+    device: u64,
+    #[cfg(unix)]
+    inode: u64,
+    #[cfg(unix)]
+    ctime: i64,
+    #[cfg(unix)]
+    ctime_nsec: i64,
+}
+
+impl PathStamp {
+    fn capture(path: &Path) -> Self {
+        match fs::metadata(path) {
+            Ok(meta) => {
+                #[cfg(unix)]
+                let (device, inode, ctime, ctime_nsec) = {
+                    use std::os::unix::fs::MetadataExt as _;
+                    (meta.dev(), meta.ino(), meta.ctime(), meta.ctime_nsec())
+                };
+                Self {
+                    path: path.to_path_buf(),
+                    exists: true,
+                    is_dir: meta.is_dir(),
+                    len: meta.len(),
+                    modified: meta.modified().ok(),
+                    #[cfg(unix)]
+                    device,
+                    #[cfg(unix)]
+                    inode,
+                    #[cfg(unix)]
+                    ctime,
+                    #[cfg(unix)]
+                    ctime_nsec,
+                }
+            }
+            Err(_) => Self {
+                path: path.to_path_buf(),
+                exists: false,
+                is_dir: false,
+                len: 0,
+                modified: None,
+                #[cfg(unix)]
+                device: 0,
+                #[cfg(unix)]
+                inode: 0,
+                #[cfg(unix)]
+                ctime: 0,
+                #[cfg(unix)]
+                ctime_nsec: 0,
+            },
+        }
+    }
+}
+
+#[derive(Clone, Debug)]
+struct SourceSnapshot {
+    icon_roots: Vec<PathBuf>,
+    pixmap_roots: Vec<PathBuf>,
+    watch_paths: Vec<PathBuf>,
+    stamps: Vec<PathStamp>,
+}
+
 /// Immutable in-memory index for one active icon theme inheritance chain plus pixmaps fallback.
 #[derive(Debug)]
 pub struct IconThemeIndex {
     theme_name: String,
     layers: Vec<ThemeLayer>,
     pixmaps: HashMap<Box<str>, (PathBuf, IconFormat)>,
+    snapshot: SourceSnapshot,
 }
 
 impl IconThemeIndex {
@@ -213,15 +285,12 @@ impl IconThemeIndex {
         icon_roots: &[PathBuf],
         pixmap_roots: &[PathBuf],
     ) -> Self {
-        let requested = theme_name.trim();
-        let effective_name = if requested.is_empty() {
-            HICOLOR_THEME
-        } else {
-            requested
-        };
+        let effective_name = normalize_theme_name(theme_name);
 
         let mut layers = Vec::new();
         let mut visited = HashSet::new();
+        let mut themes_in_chain = Vec::new();
+        let mut checked_subdirs = Vec::new();
         let mut queue = VecDeque::new();
         queue.push_back(effective_name.to_owned());
 
@@ -229,8 +298,10 @@ impl IconThemeIndex {
             if layers.len() >= MAX_THEME_CHAIN_LEN || !visited.insert(current.clone()) {
                 continue;
             }
-            if let Some((layer, inherits)) = index_single_theme(&current, icon_roots) {
+            themes_in_chain.push(current.clone());
+            if let Some((layer, inherits, subdirs)) = index_single_theme(&current, icon_roots) {
                 layers.push(layer);
+                checked_subdirs.extend(subdirs);
                 for parent in inherits {
                     if !visited.contains(&parent) {
                         queue.push_back(parent);
@@ -239,18 +310,23 @@ impl IconThemeIndex {
             }
         }
 
-        if !visited.contains(HICOLOR_THEME)
-            && let Some((layer, _)) = index_single_theme(HICOLOR_THEME, icon_roots)
-        {
-            layers.push(layer);
+        if !visited.contains(HICOLOR_THEME) {
+            themes_in_chain.push(HICOLOR_THEME.to_owned());
+            if let Some((layer, _, subdirs)) = index_single_theme(HICOLOR_THEME, icon_roots) {
+                layers.push(layer);
+                checked_subdirs.extend(subdirs);
+            }
         }
 
         let pixmaps = index_pixmaps(pixmap_roots);
+        let snapshot =
+            build_source_snapshot(icon_roots, pixmap_roots, &themes_in_chain, &checked_subdirs);
 
         Self {
             theme_name: effective_name.to_owned(),
             layers,
             pixmaps,
+            snapshot,
         }
     }
 
@@ -264,6 +340,42 @@ impl IconThemeIndex {
     #[must_use]
     pub fn is_empty(&self) -> bool {
         self.layers.iter().all(|layer| layer.icons.is_empty()) && self.pixmaps.is_empty()
+    }
+
+    /// Directories and `index.theme` files whose creation or modification invalidates this index.
+    #[must_use]
+    pub fn watch_paths(&self) -> Vec<PathBuf> {
+        self.snapshot.watch_paths.clone()
+    }
+
+    /// Returns whether this index still matches the target theme and on-disk directory/index stamps
+    /// across the standard XDG search roots.
+    #[must_use]
+    pub fn is_current(&self, theme_name: &str) -> bool {
+        let icon_roots = xdg_icon_search_roots();
+        let pixmap_roots = xdg_pixmap_search_roots();
+        self.is_current_for(theme_name, &icon_roots, &pixmap_roots)
+    }
+
+    /// Returns whether this index still matches `theme_name` and the on-disk stamps under explicit
+    /// `icon_roots` and `pixmap_roots`.
+    #[must_use]
+    pub fn is_current_for(
+        &self,
+        theme_name: &str,
+        icon_roots: &[PathBuf],
+        pixmap_roots: &[PathBuf],
+    ) -> bool {
+        if self.is_empty() || self.theme_name != normalize_theme_name(theme_name) {
+            return false;
+        }
+        if self.snapshot.icon_roots != icon_roots || self.snapshot.pixmap_roots != pixmap_roots {
+            return false;
+        }
+        self.snapshot
+            .stamps
+            .iter()
+            .all(|recorded| PathStamp::capture(&recorded.path) == *recorded)
     }
 
     /// Resolves a single icon name (with optional Icon Naming Spec `-` segment fallback).
@@ -416,7 +528,11 @@ pub fn available_themes_in_roots(icon_roots: &[PathBuf]) -> Vec<IconThemeSummary
                 continue;
             }
             let index_path = path.join("index.theme");
-            let Ok(contents) = fs::read_to_string(&index_path) else {
+            let Ok((contents, _)) = crate::persistence::regular_file::read_to_string_bounded(
+                &index_path,
+                MAX_INDEX_THEME_BYTES,
+                crate::persistence::regular_file::SymlinkPolicy::Follow,
+            ) else {
                 continue;
             };
             seen.insert(id.clone());
@@ -462,10 +578,74 @@ struct ParsedIndexTheme {
     dirs: Vec<DirSpec>,
 }
 
+fn normalize_theme_name(theme_name: &str) -> &str {
+    let requested = theme_name.trim();
+    if requested.is_empty() {
+        HICOLOR_THEME
+    } else {
+        requested
+    }
+}
+
+fn build_source_snapshot(
+    icon_roots: &[PathBuf],
+    pixmap_roots: &[PathBuf],
+    themes_in_chain: &[String],
+    checked_subdirs: &[PathBuf],
+) -> SourceSnapshot {
+    let mut watch_paths = Vec::new();
+    let mut watch_seen = HashSet::new();
+    let mut stamp_paths = Vec::new();
+    let mut stamp_seen = HashSet::new();
+
+    let mut push_watch = |path: PathBuf| {
+        if watch_seen.insert(path.clone()) {
+            watch_paths.push(path);
+        }
+    };
+    let mut push_stamp = |path: PathBuf| {
+        if stamp_seen.insert(path.clone()) {
+            stamp_paths.push(path);
+        }
+    };
+
+    for root in icon_roots {
+        push_watch(root.clone());
+        push_stamp(root.clone());
+        for theme in themes_in_chain {
+            let theme_dir = root.join(theme);
+            let index_file = theme_dir.join("index.theme");
+            push_watch(index_file.clone());
+            push_watch(theme_dir.clone());
+            push_stamp(theme_dir);
+            push_stamp(index_file);
+        }
+    }
+    for subdir in checked_subdirs {
+        push_stamp(subdir.clone());
+    }
+    for root in pixmap_roots {
+        push_watch(root.clone());
+        push_stamp(root.clone());
+    }
+
+    let stamps = stamp_paths
+        .into_iter()
+        .map(|path| PathStamp::capture(&path))
+        .collect();
+
+    SourceSnapshot {
+        icon_roots: icon_roots.to_vec(),
+        pixmap_roots: pixmap_roots.to_vec(),
+        watch_paths,
+        stamps,
+    }
+}
+
 fn index_single_theme(
     theme_name: &str,
     icon_roots: &[PathBuf],
-) -> Option<(ThemeLayer, Vec<String>)> {
+) -> Option<(ThemeLayer, Vec<String>, Vec<PathBuf>)> {
     if theme_name.is_empty()
         || theme_name.contains('/')
         || theme_name.contains('\\')
@@ -484,7 +664,11 @@ fn index_single_theme(
             continue;
         }
         if metadata.is_none()
-            && let Ok(contents) = fs::read_to_string(candidate.join("index.theme"))
+            && let Ok((contents, _)) = crate::persistence::regular_file::read_to_string_bounded(
+                &candidate.join("index.theme"),
+                MAX_INDEX_THEME_BYTES,
+                crate::persistence::regular_file::SymlinkPolicy::Follow,
+            )
         {
             metadata = Some(parse_index_theme(&contents));
         }
@@ -495,11 +679,13 @@ fn index_single_theme(
 
     let parsed = metadata?;
     let mut dirs = Vec::new();
+    let mut checked_subdirs = Vec::new();
     let mut icons: HashMap<Box<str>, Vec<DirHit>> = HashMap::new();
 
     for (root_rank, theme_root) in theme_dirs {
         for spec in &parsed.dirs {
             let subdir_path = theme_root.join(&spec.rel_path);
+            checked_subdirs.push(subdir_path.clone());
             let Ok(read_dir) = fs::read_dir(&subdir_path) else {
                 continue;
             };
@@ -539,7 +725,7 @@ fn index_single_theme(
         }
     }
 
-    Some((ThemeLayer { dirs, icons }, parsed.inherits))
+    Some((ThemeLayer { dirs, icons }, parsed.inherits, checked_subdirs))
 }
 
 fn index_pixmaps(pixmap_roots: &[PathBuf]) -> HashMap<Box<str>, (PathBuf, IconFormat)> {

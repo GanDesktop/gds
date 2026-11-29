@@ -18,7 +18,7 @@ use zgui_image::ImageBytes;
 
 use crate::app::Gds;
 use crate::service::file_inspection::{Error, Field, Metadata, Request, Source, Thumbnail};
-use crate::service::task_manager::{Execution, Scope};
+use crate::service::task_manager::{self, Owner as TaskOwner, Scope};
 
 pub const DEFAULT_CACHE_ENTRIES: usize = 256;
 pub const DEFAULT_CACHE_MIB: usize = 128;
@@ -330,6 +330,12 @@ struct WorkerOutcome {
     thumbnail: EncodedThumbnail,
 }
 
+enum DispatchOutcome {
+    Completed(WorkerOutcome),
+    Cancelled,
+    Unavailable(task_manager::Error),
+}
+
 struct OutcomeFollowUp {
     retry_metadata: bool,
     retry_thumbnail: bool,
@@ -337,7 +343,8 @@ struct OutcomeFollowUp {
 
 struct Contents {
     options: Options,
-    scope: Option<Scope>,
+    parent_scope: Option<Scope>,
+    task_owner: Option<TaskOwner>,
     owner: Option<Owner>,
     meta_trigger: ArcTrigger,
     thumb_trigger: ArcTrigger,
@@ -352,13 +359,16 @@ struct Contents {
     generation: u64,
     next_run_id: u64,
     next_sub_id: u64,
+    retired: bool,
 }
 
 impl Contents {
     fn new(options: Options, scope: Option<Scope>, owner: Option<Owner>) -> Self {
+        let task_owner = scope.as_ref().map(|s| s.named_child("File previews"));
         Self {
             options,
-            scope,
+            parent_scope: scope,
+            task_owner,
             owner,
             meta_trigger: ArcTrigger::new(),
             thumb_trigger: ArcTrigger::new(),
@@ -373,7 +383,33 @@ impl Contents {
             generation: 0,
             next_run_id: 0,
             next_sub_id: 0,
+            retired: false,
         }
+    }
+
+    fn reset_entries_and_tasks(
+        &mut self,
+        recreate_owner: bool,
+    ) -> (Vec<ArcTrigger>, Vec<Task>, Option<TaskOwner>) {
+        self.generation = self.generation.saturating_add(1);
+        self.pending.clear();
+        self.entries.clear();
+        self.lru.clear();
+        self.bytes = 0;
+
+        for (_, job) in self.running.drain() {
+            job.cancel.cancel();
+        }
+        let tasks: Vec<Task> = self.tasks.drain().map(|(_, task)| task).collect();
+        let next_owner = recreate_owner
+            .then(|| {
+                self.parent_scope
+                    .as_ref()
+                    .map(|scope| scope.named_child("File previews"))
+            })
+            .flatten();
+        let previous_owner = std::mem::replace(&mut self.task_owner, next_owner);
+        (self.all_triggers(), tasks, previous_owner)
     }
 
     fn is_pinned(&self, source: &Source) -> bool {
@@ -487,6 +523,18 @@ impl Contents {
         out.push(self.meta_trigger.clone());
         out.push(self.thumb_trigger.clone());
         out
+    }
+}
+
+impl Drop for Contents {
+    fn drop(&mut self) {
+        self.retired = true;
+        let (_, tasks, previous_owner) = self.reset_entries_and_tasks(false);
+        self.subscribers.clear();
+        for task in tasks {
+            task.cancel();
+        }
+        drop(previous_owner);
     }
 }
 
@@ -636,14 +684,57 @@ impl Cache {
 
     /// Updates cache options, trims excess cached entries, and schedules queued jobs if needed.
     pub fn set_options(&self, options: Options) {
-        let triggers = {
+        let (triggers, retired) = {
             let mut contents = self.inner.borrow_mut();
+            if contents.retired {
+                return;
+            }
             contents.options = options;
             contents.trim(None);
-            contents.all_triggers()
+            (contents.all_triggers(), contents.retired)
         };
         Self::notify_all(triggers);
-        self.pump();
+        if !retired {
+            Self::pump_inner(&self.inner);
+        }
+    }
+
+    /// Replaces cache options in-place, cancelling in-flight work, clearing stale entries and
+    /// queued jobs, and notifying active subscriptions/triggers without replacing the cache.
+    pub fn reconfigure(&self, options: Options) {
+        let (triggers, cancelled_tasks, previous_owner) = {
+            let mut contents = self.inner.borrow_mut();
+            if contents.retired {
+                return;
+            }
+            contents.options = options;
+            contents.reset_entries_and_tasks(true)
+        };
+        for task in cancelled_tasks {
+            task.cancel();
+        }
+        drop(previous_owner);
+        Self::notify_all(triggers);
+    }
+
+    /// Permanently retires this cache instance, cancelling all active work, invalidating active
+    /// subscriptions, and preventing future scheduling even if handles remain alive during teardown.
+    pub fn retire(&self) {
+        let (triggers, cancelled_tasks, previous_owner) = {
+            let mut contents = self.inner.borrow_mut();
+            if contents.retired {
+                return;
+            }
+            contents.retired = true;
+            let result = contents.reset_entries_and_tasks(false);
+            contents.subscribers.clear();
+            result
+        };
+        for task in cancelled_tasks {
+            task.cancel();
+        }
+        drop(previous_owner);
+        Self::notify_all(triggers);
     }
 
     /// Creates a per-source reactive [`Subscription`] that notifies only when `source` updates
@@ -655,15 +746,17 @@ impl Cache {
             let mut contents = self.inner.borrow_mut();
             let id = contents.next_sub_id;
             contents.next_sub_id = id.wrapping_add(1);
-            contents
-                .subscribers
-                .entry(source.clone())
-                .or_default()
-                .push(Subscriber {
-                    id,
-                    request,
-                    trigger: trigger.clone(),
-                });
+            if !contents.retired {
+                contents
+                    .subscribers
+                    .entry(source.clone())
+                    .or_default()
+                    .push(Subscriber {
+                        id,
+                        request,
+                        trigger: trigger.clone(),
+                    });
+            }
             id
         };
         Subscription {
@@ -734,6 +827,9 @@ impl Cache {
     fn request_inner(&self, source: &Source, request: Request, mark_unwatched: bool) -> Snapshot {
         let (snapshot, need_pump) = {
             let mut contents = self.inner.borrow_mut();
+            if contents.retired {
+                return Snapshot::default();
+            }
             if contents.options.capacity == 0 || contents.options.workers == 0 {
                 let existing = contents
                     .entries
@@ -811,14 +907,14 @@ impl Cache {
         };
 
         if need_pump {
-            self.pump();
+            Self::pump_inner(&self.inner);
         }
         snapshot
     }
 
     /// Invalidates all cached entries for `path`.
     pub fn invalidate(&self, path: &Path) {
-        let (triggers, cancelled_tasks) = {
+        let (triggers, cancelled_tasks, retired) = {
             let mut contents = self.inner.borrow_mut();
             contents.pending.retain_path_ne(path);
 
@@ -850,15 +946,15 @@ impl Cache {
                 }
             }
 
-            (contents.triggers_for_path(path), tasks)
+            (contents.triggers_for_path(path), tasks, contents.retired)
         };
         let had_cancelled = !cancelled_tasks.is_empty();
         for task in cancelled_tasks {
             task.cancel();
         }
         Self::notify_all(triggers);
-        if had_cancelled {
-            self.pump();
+        if had_cancelled && !retired {
+            Self::pump_inner(&self.inner);
         }
     }
 
@@ -951,23 +1047,15 @@ impl Cache {
 
     /// Clears all cached entries and cancels in-flight background work.
     pub fn clear(&self) {
-        let (triggers, cancelled_tasks) = {
+        let (triggers, cancelled_tasks, previous_owner) = {
             let mut contents = self.inner.borrow_mut();
-            contents.generation = contents.generation.saturating_add(1);
-            contents.pending.clear();
-            contents.entries.clear();
-            contents.lru.clear();
-            contents.bytes = 0;
-
-            for (_, job) in contents.running.drain() {
-                job.cancel.cancel();
-            }
-            let tasks: Vec<Task> = contents.tasks.drain().map(|(_, task)| task).collect();
-            (contents.all_triggers(), tasks)
+            let recreate_owner = !contents.retired;
+            contents.reset_entries_and_tasks(recreate_owner)
         };
         for task in cancelled_tasks {
             task.cancel();
         }
+        drop(previous_owner);
         Self::notify_all(triggers);
     }
 
@@ -1001,7 +1089,7 @@ impl Cache {
         }
     }
 
-    fn pump(&self) {
+    fn pump_inner(inner: &Rc<RefCell<Contents>>) {
         struct RunningGuard {
             inner: Weak<RefCell<Contents>>,
             key: Option<Source>,
@@ -1040,11 +1128,14 @@ impl Cache {
 
         loop {
             let next = {
-                let mut contents = self.inner.borrow_mut();
+                let mut contents = inner.borrow_mut();
                 if contents.owner.is_none() && is_ui_thread() {
                     contents.owner = Owner::current();
                 }
-                if contents.options.workers == 0 || contents.options.capacity == 0 {
+                if contents.retired
+                    || contents.options.workers == 0
+                    || contents.options.capacity == 0
+                {
                     None
                 } else {
                     let running_meta_only = contents
@@ -1063,9 +1154,35 @@ impl Cache {
                         None
                     };
                     if let Some(job) = next_job {
+                        let scope = if let Some(task_owner) = contents.task_owner.as_ref() {
+                            Some((**task_owner).clone())
+                        } else {
+                            let parent = contents.parent_scope.clone().or_else(|| {
+                                let make_scope = || {
+                                    Gds::try_current()
+                                        .map(|gds| gds.tasks().owner_scope("File previews"))
+                                };
+                                match &contents.owner {
+                                    Some(owner) => owner.with(make_scope),
+                                    None => make_scope(),
+                                }
+                            });
+                            if let Some(parent) = parent {
+                                let child = parent.named_child("File previews");
+                                let child_scope = (*child).clone();
+                                contents.parent_scope = Some(parent);
+                                contents.task_owner = Some(child);
+                                Some(child_scope)
+                            } else {
+                                None
+                            }
+                        };
+
                         let run_id = contents.next_run_id;
                         contents.next_run_id = contents.next_run_id.wrapping_add(1);
-                        let token = CancellationToken::new();
+                        let token = scope
+                            .as_ref()
+                            .map_or_else(CancellationToken::new, |s| s.token().child_token());
                         contents.running.insert(
                             job.source.clone(),
                             RunningJob {
@@ -1079,7 +1196,7 @@ impl Cache {
                             run_id,
                             token,
                             contents.options.inspection.clone(),
-                            contents.scope.clone(),
+                            scope,
                             contents.owner.clone(),
                             contents.generation,
                         ))
@@ -1089,26 +1206,17 @@ impl Cache {
                 }
             };
 
-            let Some((job, run_id, cancel, inspection_opts, scope_opt, owner_opt, job_gen)) = next
+            let Some((job, run_id, cancel, inspection_opts, scope, owner_opt, job_gen)) = next
             else {
                 break;
             };
-
-            let scope = scope_opt.or_else(|| {
-                let make_scope =
-                    || Gds::try_current().map(|gds| gds.tasks().owner_scope("File previews"));
-                match &owner_opt {
-                    Some(owner) => owner.with(make_scope),
-                    None => make_scope(),
-                }
-            });
 
             let key = job.source.clone();
             let running_key = job.source.clone();
             let worker_source = job.source;
             let worker_request = job.request;
             let worker_cancel = cancel.clone();
-            let weak_inner: Weak<RefCell<Contents>> = Rc::downgrade(&self.inner);
+            let weak_inner: Weak<RefCell<Contents>> = Rc::downgrade(inner);
 
             let spawn_job = move || {
                 spawn_local(async move {
@@ -1146,14 +1254,18 @@ impl Cache {
                             drop(removed_task);
                         }
 
-                        if !is_current
+                        let cancelled_or_stale = !is_current
                             || cancel.is_cancelled()
+                            || contents.retired
                             || contents.generation != job_gen
                             || contents.options.capacity == 0
-                        {
+                            || matches!(outcome, DispatchOutcome::Cancelled);
+
+                        if cancelled_or_stale {
                             let mut wake_subscribers = Vec::new();
-                            let active_gen =
-                                contents.generation == job_gen && contents.options.capacity > 0;
+                            let active_gen = !contents.retired
+                                && contents.generation == job_gen
+                                && contents.options.capacity > 0;
                             if is_current && active_gen {
                                 let sub_wants_meta =
                                     contents.subscribers.get(&key).is_some_and(|subs| {
@@ -1213,52 +1325,87 @@ impl Cache {
                                 }
                             }
                             (wake_subscribers, active_gen)
-                        } else if let Some(outcome) = outcome {
-                            let retries =
-                                apply_outcome(&mut contents, &key, worker_request, outcome);
-                            if let Some(retry_req) = combine_missing_request(
-                                retries.retry_metadata,
-                                retries.retry_thumbnail,
-                            ) {
-                                contents
-                                    .pending
-                                    .enqueue_low_priority(key.clone(), retry_req);
-                            }
-                            if let Some(entry) = contents.entries.get(&key) {
-                                let still_meta = matches!(entry.snapshot.metadata, State::Loading)
-                                    && !retries.retry_metadata;
-                                let still_thumb =
-                                    matches!(entry.snapshot.thumbnail, State::Loading)
-                                        && !retries.retry_thumbnail;
-                                if let Some(follow_up) =
-                                    combine_missing_request(still_meta, still_thumb)
-                                {
-                                    contents.pending.enqueue_lifo(key.clone(), follow_up);
+                        } else {
+                            match outcome {
+                                DispatchOutcome::Completed(outcome) => {
+                                    let retries =
+                                        apply_outcome(&mut contents, &key, worker_request, outcome);
+                                    if let Some(retry_req) = combine_missing_request(
+                                        retries.retry_metadata,
+                                        retries.retry_thumbnail,
+                                    ) {
+                                        contents
+                                            .pending
+                                            .enqueue_low_priority(key.clone(), retry_req);
+                                    }
+                                    if let Some(entry) = contents.entries.get(&key) {
+                                        let still_meta =
+                                            matches!(entry.snapshot.metadata, State::Loading)
+                                                && !retries.retry_metadata;
+                                        let still_thumb =
+                                            matches!(entry.snapshot.thumbnail, State::Loading)
+                                                && !retries.retry_thumbnail;
+                                        if let Some(follow_up) =
+                                            combine_missing_request(still_meta, still_thumb)
+                                        {
+                                            contents.pending.enqueue_lifo(key.clone(), follow_up);
+                                        }
+                                    }
+                                    contents.trim(Some(&key));
+                                    let triggers = contents.triggers_for_source(
+                                        &key,
+                                        worker_request.metadata(),
+                                        worker_request.thumbnail(),
+                                    );
+                                    (triggers, !contents.retired)
+                                }
+                                DispatchOutcome::Unavailable(error) => {
+                                    tracing::warn!(
+                                        %error,
+                                        path = %key.path.display(),
+                                        "failed to schedule file inspection job"
+                                    );
+                                    let message: Arc<str> = Arc::from(error.to_string());
+                                    let mut released_bytes = 0usize;
+                                    if let Some(entry) = contents.entries.get_mut(&key) {
+                                        if worker_request.metadata()
+                                            && matches!(entry.snapshot.metadata, State::Loading)
+                                        {
+                                            entry.snapshot.metadata =
+                                                State::Failed(Arc::clone(&message));
+                                        }
+                                        if worker_request.thumbnail()
+                                            && matches!(entry.snapshot.thumbnail, State::Loading)
+                                        {
+                                            entry.snapshot.thumbnail = State::Failed(message);
+                                            entry.unwatched_thumb_requested = false;
+                                            released_bytes = std::mem::take(&mut entry.bytes);
+                                        }
+                                    }
+                                    contents.bytes = contents.bytes.saturating_sub(released_bytes);
+                                    if !contents.is_pinned(&key)
+                                        && contents.entries.contains_key(&key)
+                                    {
+                                        contents.touch_lru(&key);
+                                        contents.trim(None);
+                                    }
+                                    let triggers = contents.triggers_for_source(
+                                        &key,
+                                        worker_request.metadata(),
+                                        worker_request.thumbnail(),
+                                    );
+                                    (triggers, !contents.retired)
+                                }
+                                DispatchOutcome::Cancelled => {
+                                    unreachable!("cancelled outcome handled above")
                                 }
                             }
-                            contents.trim(Some(&key));
-                            let triggers = contents.triggers_for_source(
-                                &key,
-                                worker_request.metadata(),
-                                worker_request.thumbnail(),
-                            );
-                            (triggers, true)
-                        } else {
-                            if let Some(removed) = contents.entries.remove(&key) {
-                                contents.bytes = contents.bytes.saturating_sub(removed.bytes);
-                            }
-                            let triggers = contents.triggers_for_source(
-                                &key,
-                                worker_request.metadata(),
-                                worker_request.thumbnail(),
-                            );
-                            (triggers, true)
                         }
                     };
 
                     Self::notify_all(triggers);
                     if should_pump {
-                        Cache { inner }.pump();
+                        Self::pump_inner(&inner);
                     }
                 })
             };
@@ -1269,7 +1416,7 @@ impl Cache {
             };
 
             let previous_task = {
-                let mut contents = self.inner.borrow_mut();
+                let mut contents = inner.borrow_mut();
                 if contents
                     .running
                     .get(&running_key)
@@ -1291,29 +1438,27 @@ async fn run_blocking_inspection(
     request: Request,
     options: crate::service::file_inspection::Options,
     cancel: CancellationToken,
-) -> Option<WorkerOutcome> {
-    if let Some(scope) = scope.as_ref().filter(|s| s.has_runtime()) {
-        return scope
-            .spawn_blocking_named("File preview", move || {
-                inspect_off_thread(&source, request, options, &cancel)
-            })
-            .await
-            .ok();
+) -> DispatchOutcome {
+    let Some(scope) = scope else {
+        return DispatchOutcome::Unavailable(task_manager::Error::NoExecutor);
+    };
+    let worker_cancel = cancel.clone();
+    match scope
+        .spawn_blocking_named("File preview", move || {
+            inspect_off_thread(&source, request, options, &worker_cancel)
+        })
+        .await
+    {
+        Ok(outcome) => DispatchOutcome::Completed(outcome),
+        Err(task_manager::Error::Closed(_)) => DispatchOutcome::Cancelled,
+        Err(error) => {
+            if cancel.is_cancelled() {
+                DispatchOutcome::Cancelled
+            } else {
+                DispatchOutcome::Unavailable(error)
+            }
+        }
     }
-
-    let _completion =
-        scope.and_then(|s| s.register_named("File preview", Execution::Blocking).ok());
-    let (tx, rx) = tokio::sync::oneshot::channel();
-    let spawn_result = std::thread::Builder::new()
-        .name("gds-file-preview".to_owned())
-        .spawn(move || {
-            let outcome = inspect_off_thread(&source, request, options, &cancel);
-            let _ = tx.send(outcome);
-        });
-    if spawn_result.is_err() {
-        return None;
-    }
-    rx.await.ok()
 }
 
 fn is_metadata_only(request: Request) -> bool {

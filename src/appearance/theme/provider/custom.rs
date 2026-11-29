@@ -20,10 +20,19 @@ pub fn directory() -> Result<PathBuf, Error> {
         .join("gds/themes"))
 }
 
+/// Validate that a custom theme identifier is a non-empty UTF-8 relative path
+/// inside the shared theme directory (safe for TOML persistence without lossy conversion).
+///
 /// # Errors
-/// Rejects paths outside the shared theme directory.
-pub fn resolve(relative: &Path) -> Result<PathBuf, Error> {
-    if relative.as_os_str().is_empty()
+/// Rejects empty, non-UTF-8, absolute, or parent-traversing paths.
+pub fn validate_relative_path(relative: &Path) -> Result<&str, Error> {
+    let Some(text) = relative.to_str() else {
+        return Err(Error::invalid(
+            "theme path",
+            "expected a UTF-8 relative path inside gds/themes",
+        ));
+    };
+    if text.is_empty()
         || relative
             .components()
             .any(|part| !matches!(part, Component::Normal(_)))
@@ -33,6 +42,13 @@ pub fn resolve(relative: &Path) -> Result<PathBuf, Error> {
             "expected a relative path inside gds/themes",
         ));
     }
+    Ok(text)
+}
+
+/// # Errors
+/// Rejects invalid, non-UTF-8, or outside-directory theme paths.
+pub fn resolve(relative: &Path) -> Result<PathBuf, Error> {
+    let _ = validate_relative_path(relative)?;
     Ok(directory()?.join(relative))
 }
 
@@ -70,12 +86,17 @@ fn catalog_at(root: &Path) -> Result<Vec<Entry>, Error> {
                 .is_some_and(|extension| extension == "toml")
             {
                 let path = entry.path();
+                let relative = path
+                    .strip_prefix(&root)
+                    .expect("entry inside theme root")
+                    .to_owned();
+                if let Err(error) = validate_relative_path(&relative) {
+                    tracing::warn!(path = %path.display(), %error, "ignoring custom theme with unsupported path");
+                    continue;
+                }
                 match read(&path).and_then(|text| Definition::parse_custom(&text, &path)) {
                     Ok((metadata, _)) => files.push(Entry {
-                        path: path
-                            .strip_prefix(&root)
-                            .expect("entry inside theme root")
-                            .to_owned(),
+                        path: relative,
                         metadata,
                     }),
                     Err(error) => tracing::warn!(%error, "ignoring invalid custom theme"),

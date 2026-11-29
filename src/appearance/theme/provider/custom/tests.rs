@@ -65,3 +65,32 @@ fn user_theme_catalog_and_palette_validation() {
     assert!(parse("[dark]", path, Mode::Dark).is_err());
     assert!(resolve(Path::new("../app/files/settings.toml")).is_err());
 }
+
+#[cfg(unix)]
+#[test]
+fn custom_theme_rejects_fifo_and_non_utf8_paths_without_blocking() {
+    use std::{ffi::OsString, os::unix::ffi::OsStringExt};
+
+    let root = tempfile::tempdir().expect("theme directory");
+    let text = include_str!("../builtin/assets/bamboo.toml");
+    let real_path = root.path().join("bamboo.toml");
+    std::fs::write(&real_path, text).expect("theme file");
+
+    let fifo_path = root.path().join("named_pipe.toml");
+    nix::unistd::mkfifo(&fifo_path, nix::sys::stat::Mode::S_IRWXU).expect("create fifo");
+    let symlink_to_fifo = root.path().join("link_pipe.toml");
+    std::os::unix::fs::symlink(&fifo_path, &symlink_to_fifo).expect("symlink to fifo");
+
+    let non_utf8_name = OsString::from_vec(b"bad_\xff_theme.toml".to_vec());
+    let non_utf8_rel = PathBuf::from(&non_utf8_name);
+    assert!(validate_relative_path(&non_utf8_rel).is_err());
+    assert!(resolve(&non_utf8_rel).is_err());
+    std::fs::write(root.path().join(&non_utf8_name), text).expect("non-utf8 theme file");
+
+    assert!(read(&fifo_path).is_err());
+    assert!(read(&symlink_to_fifo).is_err());
+
+    let entries = catalog_at(root.path()).expect("catalog ignores fifo and non-utf8 files");
+    assert_eq!(entries.len(), 1);
+    assert_eq!(entries[0].path, PathBuf::from("bamboo.toml"));
+}

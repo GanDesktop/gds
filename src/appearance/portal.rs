@@ -24,8 +24,18 @@ const CONTRAST_KEY: &str = "contrast";
 const GNOME_ICON_THEME_KEY: &str = "icon-theme";
 const KDE_ICON_THEME_KEY: &str = "Theme";
 const PRIME_TIMEOUT: Duration = Duration::from_millis(300);
+const MAX_RECONNECT_ATTEMPTS: u32 = 3;
+const INITIAL_RECONNECT_BACKOFF: Duration = Duration::from_secs(1);
 
 type Settings = HashMap<String, HashMap<String, OwnedValue>>;
+
+#[derive(Debug, thiserror::Error)]
+enum ListenerError {
+    #[error("portal D-Bus error: {0}")]
+    Dbus(#[from] zbus::Error),
+    #[error("appearance portal SettingChanged signal stream closed unexpectedly")]
+    StreamClosed,
+}
 
 #[derive(Clone, Debug, Default, PartialEq)]
 pub(crate) struct Snapshot {
@@ -42,12 +52,15 @@ struct State {
     appearance: Snapshot,
 }
 
-#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
-pub(crate) struct Update {
+/// Level-triggered portal state published across the watch channel so coalesced
+/// updates never drop intermediate appearance, contrast, or icon-theme changes.
+#[derive(Clone, Debug, Default, PartialEq)]
+pub(crate) struct PortalState {
     pub(crate) reduced_motion: bool,
-    pub(crate) appearance_changed: bool,
-    pub(crate) contrast_changed: bool,
-    pub(crate) icon_theme_changed: bool,
+    pub(crate) snapshot: Snapshot,
+    pub(crate) appearance_rev: u64,
+    pub(crate) contrast_rev: u64,
+    pub(crate) icon_theme_rev: u64,
 }
 
 static APPEARANCE: OnceLock<RwLock<Snapshot>> = OnceLock::new();
@@ -64,7 +77,11 @@ pub(crate) fn snapshot() -> Snapshot {
 }
 
 fn update_appearance(next: Snapshot) -> (bool, bool, bool) {
-    let mut guard = appearance_lock()
+    update_appearance_in(appearance_lock(), next)
+}
+
+fn update_appearance_in(store: &RwLock<Snapshot>, next: Snapshot) -> (bool, bool, bool) {
+    let mut guard = store
         .write()
         .unwrap_or_else(|poisoned| poisoned.into_inner());
     let (appearance_changed, contrast_changed, icon_theme_changed) = if guard.primed {
@@ -89,10 +106,14 @@ pub(crate) async fn prime() {
     if snapshot().primed {
         return;
     }
+    let previous = State {
+        reduced_motion: false,
+        appearance: snapshot(),
+    };
     let result = tokio::time::timeout(PRIME_TIMEOUT, async {
         let connection = zbus::Connection::session().await?;
         let proxy = portal_proxy(&connection).await?;
-        read(&proxy).await
+        read(&proxy, &previous).await
     })
     .await;
     match result {
@@ -114,27 +135,64 @@ thread_local! {
 
 pub(crate) fn follow(
     scope: crate::service::task_manager::Scope,
-    on_update: impl Fn(Update) + 'static,
+    mut on_update: impl FnMut(PortalState) + 'static,
+    on_stopped: impl FnOnce() + 'static,
 ) {
     if FOLLOWING.with(|following| following.replace(true)) {
         return;
     }
     zgui::reactive::on_cleanup_local(|| FOLLOWING.with(|following| following.set(false)));
-    let (sender, receiver) = watch::channel(None);
+    let (sender, mut receiver) = watch::channel(None);
     let cancel = scope.token();
     drop(scope.spawn_named("Watch appearance portal", async move {
-        let result = tokio::select! {
-            _ = cancel.cancelled() => return,
-            result = listen(sender) => result,
+        let mut current = PortalState {
+            snapshot: snapshot(),
+            ..PortalState::default()
         };
-        if let Err(error) = result {
-            tracing::warn!(%error, "appearance portal unavailable; keeping the last system preference");
+        let mut failures: u32 = 0;
+        loop {
+            let started = std::time::Instant::now();
+            let result = tokio::select! {
+                _ = cancel.cancelled() => return,
+                result = listen(&sender, &mut current) => result,
+            };
+            let Err(error) = result else {
+                return;
+            };
+            if started.elapsed() >= Duration::from_secs(30) {
+                failures = 0;
+            }
+            failures = failures.saturating_add(1);
+            if failures > MAX_RECONNECT_ATTEMPTS {
+                tracing::warn!(
+                    %error,
+                    attempts = failures,
+                    "appearance portal listener stopped permanently; keeping the last system preference"
+                );
+                return;
+            }
+            let backoff = INITIAL_RECONNECT_BACKOFF.saturating_mul(1_u32 << (failures - 1));
+            tracing::warn!(
+                %error,
+                attempt = failures,
+                retry_secs = backoff.as_secs(),
+                "appearance portal listener interrupted; retrying"
+            );
+            tokio::select! {
+                _ = cancel.cancelled() => return,
+                _ = tokio::time::sleep(backoff) => {}
+            }
         }
     }));
-    drop(zgui::tokio::spawn_watch(receiver, move |update| {
-        if let Some(update) = update {
-            on_update(update);
+    drop(zgui::reactive::spawn_local(async move {
+        while receiver.changed().await.is_ok() {
+            let state = receiver.borrow_and_update().clone();
+            if let Some(state) = state {
+                on_update(state);
+            }
         }
+        FOLLOWING.with(|following| following.set(false));
+        on_stopped();
     }));
 }
 
@@ -148,23 +206,37 @@ async fn portal_proxy(connection: &zbus::Connection) -> zbus::Result<zbus::Proxy
     .await
 }
 
-async fn listen(sender: watch::Sender<Option<Update>>) -> zbus::Result<()> {
+async fn listen(
+    sender: &watch::Sender<Option<PortalState>>,
+    current: &mut PortalState,
+) -> Result<(), ListenerError> {
     let connection = zbus::Connection::session().await?;
-    listen_on(connection, sender).await
+    listen_on(connection, sender, current, appearance_lock()).await
 }
 
 async fn listen_on(
     connection: zbus::Connection,
-    sender: watch::Sender<Option<Update>>,
-) -> zbus::Result<()> {
+    sender: &watch::Sender<Option<PortalState>>,
+    current: &mut PortalState,
+    store: &RwLock<Snapshot>,
+) -> Result<(), ListenerError> {
     let proxy = portal_proxy(&connection).await?;
     // Subscribe first so a change during the initial read is not lost. ReadAll
     // is available in v1 and avoids the legacy Read method's nested variants.
     let mut changes = proxy.receive_signal("SettingChanged").await?;
-    publish(&proxy, &sender).await?;
+    publish(&proxy, sender, current, store).await?;
     while let Some(message) = changes.next().await {
         let (namespace, key, _value): (String, String, OwnedValue) =
-            message.body().deserialize()?;
+            match message.body().deserialize() {
+                Ok(fields) => fields,
+                Err(error) => {
+                    tracing::warn!(
+                        %error,
+                        "ignoring malformed appearance portal SettingChanged signal"
+                    );
+                    continue;
+                }
+            };
         let relevant = (namespace == NAMESPACE
             && matches!(
                 key.as_str(),
@@ -175,29 +247,48 @@ async fn listen_on(
         if relevant {
             // Read the current values rather than replay a possibly queued signal
             // from before the initial snapshot. This is event-driven, not polling.
-            publish(&proxy, &sender).await?;
+            if let Err(error) = publish(&proxy, sender, current, store).await {
+                tracing::warn!(
+                    %error,
+                    namespace,
+                    key,
+                    "transient appearance portal ReadAll failure; preserving last good snapshot"
+                );
+            }
         }
     }
-    Ok(())
+    Err(ListenerError::StreamClosed)
 }
 
 async fn publish(
     proxy: &zbus::Proxy<'_>,
-    sender: &watch::Sender<Option<Update>>,
+    sender: &watch::Sender<Option<PortalState>>,
+    current: &mut PortalState,
+    store: &RwLock<Snapshot>,
 ) -> zbus::Result<()> {
-    let state = read(proxy).await?;
+    let previous = State {
+        reduced_motion: current.reduced_motion,
+        appearance: current.snapshot.clone(),
+    };
+    let next = read(proxy, &previous).await?;
     let (appearance_changed, contrast_changed, icon_theme_changed) =
-        update_appearance(state.appearance);
-    sender.send_replace(Some(Update {
-        reduced_motion: state.reduced_motion,
-        appearance_changed,
-        contrast_changed,
-        icon_theme_changed,
-    }));
+        update_appearance_in(store, next.appearance.clone());
+    current.reduced_motion = next.reduced_motion;
+    current.snapshot = next.appearance;
+    if appearance_changed {
+        current.appearance_rev = current.appearance_rev.wrapping_add(1);
+    }
+    if contrast_changed {
+        current.contrast_rev = current.contrast_rev.wrapping_add(1);
+    }
+    if icon_theme_changed {
+        current.icon_theme_rev = current.icon_theme_rev.wrapping_add(1);
+    }
+    sender.send_replace(Some(current.clone()));
     Ok(())
 }
 
-async fn read(proxy: &zbus::Proxy<'_>) -> zbus::Result<State> {
+async fn read(proxy: &zbus::Proxy<'_>, previous: &State) -> zbus::Result<State> {
     let settings: Settings = proxy
         .call(
             "ReadAll",
@@ -208,18 +299,24 @@ async fn read(proxy: &zbus::Proxy<'_>) -> zbus::Result<State> {
             ],),
         )
         .await?;
-    Ok(parse_settings(&settings))
+    Ok(parse_settings(&settings, previous))
 }
 
-fn parse_settings(settings: &Settings) -> State {
-    let icon_theme = parse_icon_theme(settings);
+fn parse_settings(settings: &Settings, previous: &State) -> State {
+    let icon_theme = if settings.contains_key(GNOME_INTERFACE_NAMESPACE)
+        || settings.contains_key(KDE_ICONS_NAMESPACE)
+    {
+        parse_icon_theme(settings)
+    } else {
+        previous.appearance.icon_theme.clone()
+    };
     let Some(namespace) = settings.get(NAMESPACE) else {
         return State {
-            reduced_motion: false,
+            reduced_motion: previous.reduced_motion,
             appearance: Snapshot {
-                color_scheme: None,
-                accent_color: None,
-                contrast: Contrast::Normal,
+                color_scheme: previous.appearance.color_scheme,
+                accent_color: previous.appearance.accent_color,
+                contrast: previous.appearance.contrast,
                 icon_theme,
                 primed: true,
             },

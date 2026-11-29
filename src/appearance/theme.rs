@@ -24,6 +24,7 @@ use std::path::PathBuf;
 
 use serde::{Deserialize, Serialize};
 use thiserror::Error;
+use tokio_util::sync::CancellationToken;
 use zgui_ui_tokens::{Theme as TokensTheme, theme_sheet};
 
 use super::{motion, tokens, typography};
@@ -133,12 +134,38 @@ pub enum Error {
     InvalidOpacity { name: &'static str, value: f32 },
     #[error("apply an appearance before updating its opacity")]
     MaterialNotInitialized,
+    #[error("theme preparation was cancelled")]
+    Cancelled,
+    #[error("theme provider {provider} step `{operation}` failed: {detail}")]
+    Provider {
+        provider: &'static str,
+        operation: &'static str,
+        detail: String,
+    },
+    #[error("theme provider {provider} failed ({initial}); retry also failed: {retry}")]
+    ProviderRetry {
+        provider: &'static str,
+        initial: Box<Error>,
+        retry: Box<Error>,
+    },
 }
 
 impl Error {
     fn invalid(field: impl Into<String>, detail: impl Into<String>) -> Self {
         Self::Invalid {
             field: field.into(),
+            detail: detail.into(),
+        }
+    }
+
+    pub(crate) fn provider(
+        provider: &'static str,
+        operation: &'static str,
+        detail: impl Into<String>,
+    ) -> Self {
+        Self::Provider {
+            provider,
+            operation,
             detail: detail.into(),
         }
     }
@@ -317,12 +344,39 @@ impl Appearance {
         }
     }
 
+    /// Validate cheap pure-in-memory appearance constraints (opacity bounds and custom theme
+    /// relative-path syntax) without touching the filesystem or desktop IPC.
+    ///
+    /// # Errors
+    /// Rejects non-finite/out-of-range opacities or invalid custom theme relative paths.
+    pub fn validate_fast(&self) -> Result<(), Error> {
+        validate_opacity("content_opacity", self.content_opacity)?;
+        validate_opacity("sidebar_opacity", self.sidebar_opacity)?;
+        if let Source::Custom(path) = &self.source {
+            let _ = provider::custom::validate_relative_path(path)?;
+        }
+        Ok(())
+    }
+
     /// Read and validate one complete palette for a known platform appearance.
     ///
     /// # Errors
     /// Reports invalid opacity, unavailable source files or malformed palette data.
     pub fn prepare(&self, window_appearance: Mode) -> Result<Prepared, Error> {
-        self.prepare_with_contrast(window_appearance, Self::platform_contrast())
+        self.prepare_with_contrast_inner(window_appearance, Self::platform_contrast(), None)
+    }
+
+    /// Read and validate one complete palette for a known platform appearance, honoring
+    /// cooperative cancellation during blocking provider I/O (such as Noctalia template sync).
+    ///
+    /// # Errors
+    /// Reports cancellation, invalid opacity, unavailable source files, or malformed palette data.
+    pub fn prepare_cancellable(
+        &self,
+        window_appearance: Mode,
+        cancel: &CancellationToken,
+    ) -> Result<Prepared, Error> {
+        self.prepare_with_contrast_inner(window_appearance, Self::platform_contrast(), Some(cancel))
     }
 
     /// Read and validate one complete palette using an explicit contrast preference.
@@ -334,9 +388,20 @@ impl Appearance {
         window_appearance: Mode,
         contrast: Contrast,
     ) -> Result<Prepared, Error> {
-        validate_opacity("content_opacity", self.content_opacity)?;
-        validate_opacity("sidebar_opacity", self.sidebar_opacity)?;
-        let mut loaded = self.load_for(window_appearance)?;
+        self.prepare_with_contrast_inner(window_appearance, contrast, None)
+    }
+
+    fn prepare_with_contrast_inner(
+        &self,
+        window_appearance: Mode,
+        contrast: Contrast,
+        cancel: Option<&CancellationToken>,
+    ) -> Result<Prepared, Error> {
+        self.validate_fast()?;
+        if cancel.is_some_and(CancellationToken::is_cancelled) {
+            return Err(Error::Cancelled);
+        }
+        let mut loaded = self.load_for(window_appearance, cancel)?;
         if contrast.is_more() {
             loaded.palette.enhance_contrast(loaded.mode);
         }
@@ -370,8 +435,13 @@ impl Appearance {
     /// Resolve the selected source against a known platform appearance.
     ///
     /// # Errors
-    /// Propagates source discovery, file access and palette decoding failures.
-    fn load_for(&self, window_appearance: Mode) -> Result<Loaded, Error> {
-        self.source.load(self.mode, window_appearance, self.builtin)
+    /// Propagates cancellation, source discovery, file access and palette decoding failures.
+    fn load_for(
+        &self,
+        window_appearance: Mode,
+        cancel: Option<&CancellationToken>,
+    ) -> Result<Loaded, Error> {
+        self.source
+            .load_cancellable(self.mode, window_appearance, self.builtin, cancel)
     }
 }

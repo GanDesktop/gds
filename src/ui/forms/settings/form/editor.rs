@@ -264,22 +264,23 @@ fn EditorFieldRow<T: Model + Serialize + DeserializeOwned>(
     let apply_json = {
         let field = Rc::clone(&field);
         let active_field = Rc::clone(&active_field);
-        move |json: Value| {
+        move |json: Value| -> bool {
             if disabled.get_untracked() {
-                return;
+                return false;
             }
             let mut next = state.get_untracked();
             if let Err(err) = (field.set)(&mut next, json) {
                 error.set(Some(err));
-                return;
+                return false;
             }
             if let Err(err) = next.validate() {
                 error.set(Some(err));
-                return;
+                return false;
             }
             error.set(None);
             active_field.set(field_id);
             state.set(next);
+            true
         }
     };
 
@@ -292,25 +293,30 @@ fn EditorFieldRow<T: Model + Serialize + DeserializeOwned>(
     let reset = {
         let field = Rc::clone(&field);
         let defaults = Rc::clone(&defaults);
-        let active_field = Rc::clone(&active_field);
+        let apply_json = apply_json.clone();
         move |_: &mut zgui::view::EventCx<'_, zgui::view::events::Click>| {
             if disabled.get_untracked() {
                 return;
             }
             let default_json = (field.get)(&defaults);
-            let mut next = state.get_untracked();
-            if (field.set)(&mut next, default_json).is_ok() && next.validate().is_ok() {
-                error.set(None);
-                active_field.set(field_id);
-                state.set(next);
-            }
-            if let Some(target) = reset_focus {
+            if apply_json(default_json)
+                && let Some(target) = reset_focus
+            {
                 target.focus();
             }
         }
     };
 
-    let control_view = render_field_control(state, &field, disabled, error, title_ref, apply_json);
+    let control_view = render_field_control(
+        state,
+        &field,
+        disabled,
+        error,
+        title_ref,
+        move |json: Value| {
+            let _ = apply_json(json);
+        },
+    );
 
     view! {
         SettingRow(attr:data-field = field_id) {

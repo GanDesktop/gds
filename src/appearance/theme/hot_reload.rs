@@ -25,6 +25,7 @@ struct State {
     appearance: RefCell<Appearance>,
     sources: RefCell<Sources>,
     scope: Owner,
+    request_owner: RefCell<Option<Owner>>,
     generation: Cell<u64>,
     error: RefCell<Option<String>>,
     events: mpsc::Sender<ReloadEvent>,
@@ -36,17 +37,41 @@ impl HotReload {
         scope: Owner,
         install: impl Fn(Prepared) -> Result<(), Error> + 'static,
     ) -> Self {
+        let initial_paths = appearance.source_paths();
+        Self::new_with_paths(appearance, initial_paths, scope, install)
+    }
+
+    pub(crate) fn new_adopted(
+        prepared: &Prepared,
+        scope: Owner,
+        install: impl Fn(Prepared) -> Result<(), Error> + 'static,
+    ) -> Self {
+        Self::new_with_paths(
+            prepared.appearance().clone(),
+            prepared.source_paths(),
+            scope,
+            install,
+        )
+    }
+
+    fn new_with_paths(
+        appearance: Appearance,
+        initial_paths: Vec<PathBuf>,
+        scope: Owner,
+        install: impl Fn(Prepared) -> Result<(), Error> + 'static,
+    ) -> Self {
         let (notify, mut changes) = mpsc::channel(1);
         let (events_tx, events_rx) = mpsc::channel(16);
         let state = Rc::new(State {
             appearance: RefCell::new(appearance),
             sources: RefCell::new(Sources::new(notify)),
             scope,
+            request_owner: RefCell::new(None),
             generation: Cell::new(0),
             error: RefCell::new(None),
             events: events_tx.clone(),
         });
-        state.watch(state.appearance.borrow().source_paths());
+        state.watch(initial_paths);
 
         let state_ui = Rc::clone(&state);
         drop(zgui::tokio::spawn_receiver(
@@ -62,18 +87,18 @@ impl HotReload {
                     if generation != state_ui.generation.get() {
                         return;
                     }
-                    let result = result
-                        .map_err(|error| error.to_string())
-                        .and_then(|value| value.map_err(|error| error.to_string()));
+                    drop(state_ui.request_owner.borrow_mut().take());
                     match result {
-                        Ok(prepared) => {
+                        Ok(Ok(prepared)) => {
                             state_ui.watch(prepared.source_paths());
                             match install(prepared) {
                                 Ok(()) => *state_ui.error.borrow_mut() = None,
                                 Err(error) => state_ui.report(error.to_string()),
                             }
                         }
-                        Err(error) => state_ui.report(error),
+                        Ok(Err(Error::Cancelled)) | Err(task_manager::Error::Closed(_)) => {}
+                        Ok(Err(error)) => state_ui.report(error.to_string()),
+                        Err(error) => state_ui.report(error.to_string()),
                     }
                 }
             },
@@ -112,6 +137,28 @@ impl HotReload {
         }
     }
 
+    /// Record an already-prepared palette and update watched sources without scheduling a
+    /// redundant background reload.
+    pub fn adopt(&self, prepared: &Prepared) {
+        self.0
+            .generation
+            .set(self.0.generation.get().wrapping_add(1));
+        drop(self.0.request_owner.borrow_mut().take());
+        *self.0.appearance.borrow_mut() = prepared.appearance().clone();
+        self.0.watch(prepared.source_paths());
+        *self.0.error.borrow_mut() = None;
+    }
+
+    pub(crate) fn sync_opacity(&self, content: f32, sidebar: f32) {
+        let mut appearance = self.0.appearance.borrow_mut();
+        appearance.content_opacity = content;
+        appearance.sidebar_opacity = sidebar;
+    }
+
+    pub(crate) fn sync_rounded_corners(&self, rounded: bool) {
+        self.0.appearance.borrow_mut().rounded_corners = rounded;
+    }
+
     pub fn refresh(&self) {
         self.0.request();
     }
@@ -140,19 +187,20 @@ impl State {
         self.generation.set(generation);
         let appearance = self.appearance.borrow().clone();
         let mode = Appearance::platform_mode();
-        let task = self
-            .scope
-            .spawn_blocking_named("Read appearance palette", move || appearance.prepare(mode));
+        let child = self.scope.named_child("Prepare appearance reload");
+        let cancel = child.token();
+        let task = child.spawn_blocking_named("Read appearance palette", move || {
+            appearance.prepare_cancellable(mode, &cancel)
+        });
         let events = self.events.clone();
-        drop(
-            self.scope
-                .spawn_named("Deliver appearance reload", async move {
-                    let result = task.await;
-                    let _ = events
-                        .send(ReloadEvent::Prepared { generation, result })
-                        .await;
-                }),
-        );
+        drop(child.spawn_named("Deliver appearance reload", async move {
+            let result = task.await;
+            let _ = events
+                .send(ReloadEvent::Prepared { generation, result })
+                .await;
+        }));
+        let previous = self.request_owner.borrow_mut().replace(child);
+        drop(previous);
     }
 
     fn report(&self, message: String) {

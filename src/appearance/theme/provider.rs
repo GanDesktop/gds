@@ -5,10 +5,13 @@ mod schema;
 pub(crate) mod system;
 pub(crate) use super::color;
 
+use crate::persistence::regular_file::{self, SymlinkPolicy};
 use serde::{Deserialize, Serialize};
-use std::{fs, path::PathBuf};
+use std::path::PathBuf;
 
 use super::{Error, Mode, ModePreference, palette::Palette};
+
+const MAX_THEME_FILE_BYTES: u64 = 2 * 1024 * 1024;
 
 #[derive(Clone, Debug, Default, Deserialize, Serialize, PartialEq, Eq)]
 #[serde(rename_all = "snake_case")]
@@ -51,26 +54,30 @@ impl Source {
     }
 
     /// # Errors
-    /// Reports unavailable files or invalid provider data without substituting another source.
-    pub(super) fn load(
+    /// Reports unavailable files, cancellation, or invalid provider data without substituting
+    /// another source.
+    pub(super) fn load_cancellable(
         &self,
         preference: ModePreference,
         platform: Mode,
         builtin: builtin::Theme,
+        cancel: Option<&tokio_util::sync::CancellationToken>,
     ) -> Result<Loaded, Error> {
         match self {
             Self::Builtin => Ok(builtin::load(builtin, preference, platform)),
             Self::Custom(path) => custom::load(path, preference.resolve(platform)),
-            Self::System => system::load(preference, platform),
+            Self::System => system::load_cancellable(preference, platform, cancel),
         }
     }
 }
 
 /// # Errors
-/// Reports inaccessible files and non-UTF-8 theme content with their path.
+/// Reports inaccessible, oversized, non-regular, or non-UTF-8 theme files with their path.
 fn read(path: &std::path::Path) -> Result<String, Error> {
-    fs::read_to_string(path).map_err(|source| Error::Read {
-        path: path.to_owned(),
-        source,
-    })
+    regular_file::read_to_string_bounded(path, MAX_THEME_FILE_BYTES, SymlinkPolicy::Follow)
+        .map(|(contents, _)| contents)
+        .map_err(|source| Error::Read {
+            path: path.to_owned(),
+            source,
+        })
 }

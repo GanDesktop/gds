@@ -205,6 +205,20 @@ pub(super) fn source_paths() -> Vec<PathBuf> {
 /// Reports missing user directories, inactive desktop shells, unreadable files,
 /// or invalid desktop palettes.
 pub(super) fn load(preference: ModePreference, platform: Mode) -> Result<Loaded, Error> {
+    load_cancellable(preference, platform, None)
+}
+
+/// # Errors
+/// Reports cancellation, missing user directories, inactive desktop shells, unreadable files,
+/// or invalid desktop palettes.
+pub(super) fn load_cancellable(
+    preference: ModePreference,
+    platform: Mode,
+    cancel: Option<&tokio_util::sync::CancellationToken>,
+) -> Result<Loaded, Error> {
+    if cancel.is_some_and(tokio_util::sync::CancellationToken::is_cancelled) {
+        return Err(Error::Cancelled);
+    }
     let dirs = BaseDirs::new().ok_or(Error::NoUserDirectories)?;
     let desktop = Desktop::current(&dirs).ok_or(Error::UnsupportedDesktop)?;
     match desktop {
@@ -215,10 +229,11 @@ pub(super) fn load(preference: ModePreference, platform: Mode) -> Result<Loaded,
                 let wayland_display = std::env::var("WAYLAND_DISPLAY").ok();
                 let socket = find_noctalia_socket(&runtime_dir(&dirs), wayland_display.as_deref())
                     .ok_or(Error::UnsupportedDesktop)?;
-                noctalia::load(&dirs, &socket, preference)
+                noctalia::load_cancellable(&dirs, &socket, preference, cancel)
             }
             #[cfg(not(unix))]
             {
+                let _ = cancel;
                 Err(Error::UnsupportedDesktop)
             }
         }

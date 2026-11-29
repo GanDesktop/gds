@@ -14,6 +14,7 @@ window-restore = 还原窗口
 
 form-default = 跟随系统
 form-search = 搜索…
+form-no-matches = 没有匹配项
 form-reset = 恢复默认值
 form-font-family = 字体
 form-font-missing = { $family }（未安装）

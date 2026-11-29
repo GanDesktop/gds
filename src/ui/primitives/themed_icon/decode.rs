@@ -1,10 +1,6 @@
 //! Bounded raster PNG/SVG decoding and `*-symbolic.svg` color normalization.
 
-use std::{
-    fs::File,
-    io::{Cursor, Read},
-    path::Path,
-};
+use std::{io::Cursor, path::Path};
 
 use image::{
     DynamicImage, ImageDecoder, ImageEncoder, ImageFormat, ImageReader, Limits,
@@ -13,7 +9,10 @@ use image::{
 use zgui::vocab::SharedString;
 use zgui_image::ImageBytes;
 
-use crate::appearance::icon_theme::IconFormat;
+use crate::{
+    appearance::icon_theme::IconFormat,
+    persistence::regular_file::{self, SymlinkPolicy},
+};
 
 const MAX_ICON_FILE_BYTES: u64 = 2 * 1024 * 1024;
 const MAX_SYMBOLIC_SVG_BYTES: u64 = 256 * 1024;
@@ -30,17 +29,8 @@ pub(super) fn bucket_raster_px(logical_size: f32) -> u32 {
 }
 
 fn read_bounded(path: &Path, limit: u64) -> Option<Vec<u8>> {
-    let file = File::open(path).ok()?;
-    let meta = file.metadata().ok()?;
-    if !meta.is_file() || meta.len() == 0 || meta.len() > limit {
-        return None;
-    }
-    let mut bytes = Vec::with_capacity(meta.len() as usize);
-    file.take(limit + 1).read_to_end(&mut bytes).ok()?;
-    if bytes.len() as u64 > limit {
-        return None;
-    }
-    Some(bytes)
+    let (bytes, _) = regular_file::read_bounded(path, limit, SymlinkPolicy::Follow).ok()?;
+    (!bytes.is_empty()).then_some(bytes)
 }
 
 pub(super) fn decode_raster_icon(

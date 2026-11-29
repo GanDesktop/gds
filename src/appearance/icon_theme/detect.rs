@@ -1,9 +1,6 @@
 //! Pure-Rust detection of the active desktop icon theme across Plasma, GNOME, GTK, Qt, and Portal.
 
-use std::{
-    fs,
-    path::{Path, PathBuf},
-};
+use std::path::{Path, PathBuf};
 
 use directories::BaseDirs;
 
@@ -117,7 +114,13 @@ fn detect_from_sources(
 }
 
 fn read_ini_value(path: &Path, target_section: &str, target_key: &str) -> Option<String> {
-    let contents = fs::read_to_string(path).ok()?;
+    const MAX_ICON_CONFIG_BYTES: u64 = 512 * 1024;
+    let (contents, _) = crate::persistence::regular_file::read_to_string_bounded(
+        path,
+        MAX_ICON_CONFIG_BYTES,
+        crate::persistence::regular_file::SymlinkPolicy::Follow,
+    )
+    .ok()?;
     parse_ini_value(&contents, target_section, target_key)
 }
 

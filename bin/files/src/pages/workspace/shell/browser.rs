@@ -312,16 +312,16 @@ impl Browser {
                 browser.0.alive.set(false);
                 *browser.0.pending_focus.borrow_mut() = None;
                 *browser.0.external_thumbnailer_probe.borrow_mut() = None;
-                browser
-                    .0
-                    .inspections
-                    .with_untracked(gds::ui::file_inspection::Cache::clear);
                 browser.0.drag_sources.clear();
                 browser
                     .0
                     .background_tasks
                     .with_untracked(BackgroundTasks::cancel_all);
                 browser.0.state.borrow().operation.cancel();
+                browser
+                    .0
+                    .inspections
+                    .with_untracked(gds::ui::file_inspection::Cache::retire);
                 browser.0.tasks.cancel();
             }
         });
@@ -372,13 +372,6 @@ impl Browser {
         browser
     }
 
-    fn replace_inspections(&self, next_cache: gds::ui::file_inspection::Cache) {
-        self.0
-            .inspections
-            .with_untracked(gds::ui::file_inspection::Cache::clear);
-        self.0.inspections.set(next_cache);
-    }
-
     fn sync_external_thumbnailers(&self, preferences: &preferences::Preferences) {
         let probe_gen = self.0.external_thumbnailer_gen.get().wrapping_add(1);
         self.0.external_thumbnailer_gen.set(probe_gen);
@@ -387,13 +380,9 @@ impl Browser {
         if !preferences.thumbnailers.enabled {
             let had_runner = self.0.external_thumbnailers.borrow_mut().take().is_some();
             if had_runner {
-                let next_cache = self.0.owner.with(|| {
-                    gds::ui::file_inspection::Cache::with_scope(
-                        (*self.0.tasks).clone(),
-                        preferences.files.preview.cache_options_with(None),
-                    )
+                self.0.inspections.with_untracked(|cache| {
+                    cache.reconfigure(preferences.files.preview.cache_options_with(None));
                 });
-                self.replace_inspections(next_cache);
                 self.bump_details_revision();
                 self.changed();
             }
@@ -428,17 +417,31 @@ impl Browser {
                 if !prefs.thumbnailers.enabled {
                     return;
                 }
-                let next = result.ok().and_then(Result::ok).map(std::sync::Arc::new);
+                let next = match result {
+                    Ok(Ok(runner)) => Some(std::sync::Arc::new(runner)),
+                    Ok(Err(error)) => {
+                        let detail = format_sandbox_error(&error);
+                        tracing::warn!(
+                            ?error,
+                            detail = %detail,
+                            "failed to load external thumbnailers"
+                        );
+                        browser.report_notice(detail);
+                        None
+                    }
+                    Err(gds::service::task_manager::Error::Closed(_)) => return,
+                    Err(error) => {
+                        tracing::warn!(%error, "external thumbnailer loader task failed");
+                        browser.report_notice(error.to_string());
+                        None
+                    }
+                };
                 let changed = *browser.0.external_thumbnailers.borrow() != next;
                 *browser.0.external_thumbnailers.borrow_mut() = next.clone();
                 if changed {
-                    let next_cache = browser.0.owner.with(|| {
-                        gds::ui::file_inspection::Cache::with_scope(
-                            (*browser.0.tasks).clone(),
-                            prefs.files.preview.cache_options_with(next),
-                        )
+                    browser.0.inspections.with_untracked(|cache| {
+                        cache.reconfigure(prefs.files.preview.cache_options_with(next));
                     });
-                    browser.replace_inspections(next_cache);
                     browser.bump_details_revision();
                     browser.changed();
                 }
@@ -461,13 +464,9 @@ impl Browser {
                 browser.sync_external_thumbnailers(&preferences);
             } else if prior.files.preview != preferences.files.preview {
                 let external = browser.0.external_thumbnailers.borrow().clone();
-                let next_cache = browser.0.owner.with(|| {
-                    gds::ui::file_inspection::Cache::with_scope(
-                        (*browser.0.tasks).clone(),
-                        preferences.files.preview.cache_options_with(external),
-                    )
+                browser.0.inspections.with_untracked(|cache| {
+                    cache.reconfigure(preferences.files.preview.cache_options_with(external));
                 });
-                browser.replace_inspections(next_cache);
                 browser.bump_details_revision();
                 browser.changed();
             }
@@ -745,6 +744,26 @@ impl Browser {
         finish: Option<Vec<String>>,
     ) {
         PasteOps(&self.ctx).inspect_paste(transfer, cut, history, finish);
+    }
+}
+
+fn format_sandbox_error(error: &gds::service::file_inspection::SandboxError) -> String {
+    use gds::service::file_inspection::SandboxError;
+
+    match error {
+        SandboxError::UnsupportedPlatform => gds::i18n::text("thumbnailers-unsupported-platform"),
+        SandboxError::NotFound(path) => {
+            gds::t!("thumbnailers-not-found", path = path.display().to_string())
+        }
+        SandboxError::NotExecutable(path) => {
+            gds::t!(
+                "thumbnailers-not-executable",
+                path = path.display().to_string()
+            )
+        }
+        SandboxError::ProbeFailed(detail) => {
+            gds::t!("thumbnailers-probe-failed", detail = detail.as_str())
+        }
     }
 }
 

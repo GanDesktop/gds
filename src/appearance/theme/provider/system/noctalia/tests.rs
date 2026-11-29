@@ -360,3 +360,83 @@ fn cold_start_provisions_template_and_renders_via_ipc_while_respecting_user_conf
         custom_config
     );
 }
+
+#[cfg(unix)]
+#[test]
+fn ipc_rejection_and_cancellation_surface_structured_diagnostics() {
+    use std::{
+        io::{Read, Write},
+        time::{Duration, Instant},
+    };
+    use tokio_util::sync::CancellationToken;
+
+    let sandbox = tempfile::tempdir().expect("isolated Noctalia sandbox");
+    let cache_dir = sandbox.path().join("cache");
+    let config_dir = sandbox.path().join("config/noctalia");
+    let socket = sandbox.path().join("noctalia-reject.sock");
+    let listener =
+        std::os::unix::net::UnixListener::bind(&socket).expect("bind rejecting Noctalia socket");
+
+    let server = std::thread::spawn(move || {
+        for _ in 0..2 {
+            let (mut stream, _) = listener.accept().expect("accept IPC");
+            let mut command = String::new();
+            let _ = stream.read_to_string(&mut command);
+            let _ = stream.write_all(b"err: template engine disabled\n");
+        }
+    });
+
+    let env = noctalia::Environment {
+        cache_dir: &cache_dir,
+        config_dir: config_dir.clone(),
+        socket: &socket,
+    };
+    let err = noctalia::load_with(&env, ModePreference::System)
+        .expect_err("IPC rejection without export must report structured error");
+    server.join().expect("rejecting IPC thread");
+    assert!(
+        matches!(
+            &err,
+            Error::ProviderRetry { provider: "Noctalia", initial, .. }
+                if matches!(
+                    initial.as_ref(),
+                    Error::Provider {
+                        provider: "Noctalia",
+                        operation: "ipc_command",
+                        detail,
+                    } if detail.contains("template engine disabled")
+                )
+        ),
+        "expected structured ProviderRetry preserving IPC rejection, got {err:?}"
+    );
+
+    // Cancellation during render wait must abort promptly instead of blocking for 750ms.
+    let slow_socket = sandbox.path().join("noctalia-slow.sock");
+    let slow_listener = std::os::unix::net::UnixListener::bind(&slow_socket).expect("bind socket");
+    let slow_server = std::thread::spawn(move || {
+        let _ = accept_ipc_command(&slow_listener);
+    });
+    let cancel = CancellationToken::new();
+    let cancel_trigger = cancel.clone();
+    let trigger_thread = std::thread::spawn(move || {
+        std::thread::sleep(Duration::from_millis(40));
+        cancel_trigger.cancel();
+    });
+
+    let slow_env = noctalia::Environment {
+        cache_dir: &cache_dir,
+        config_dir,
+        socket: &slow_socket,
+    };
+    let started = Instant::now();
+    let cancelled = noctalia::load_with_cancel(&slow_env, ModePreference::System, Some(&cancel))
+        .expect_err("cancelled wait must return Error::Cancelled");
+    let elapsed = started.elapsed();
+    slow_server.join().expect("slow server");
+    trigger_thread.join().expect("cancel trigger");
+    assert!(matches!(cancelled, Error::Cancelled));
+    assert!(
+        elapsed < Duration::from_millis(400),
+        "cancellation should abort wait promptly, took {elapsed:?}"
+    );
+}

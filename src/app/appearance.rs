@@ -2,8 +2,14 @@
 use super::task_manager::Tasks;
 use crate::appearance::{motion, theme, typography};
 use crate::service::task_manager::Scope;
+#[cfg(any(target_os = "linux", target_os = "freebsd"))]
+use crate::service::task_manager::{self, Owner as TaskOwner};
+#[cfg(any(target_os = "linux", target_os = "freebsd"))]
+use std::cell::Cell;
 use std::{cell::RefCell, rc::Rc};
 use zgui::canvas::zgui_color::Color;
+#[cfg(any(target_os = "linux", target_os = "freebsd"))]
+use zgui::reactive::spawn_local;
 use zgui::reactive::{
     LocalStorage, Mounted, Owner, ReadSignal, RenderEffect, RwSignal, StoredValue,
     on_cleanup_local, prelude::*,
@@ -175,6 +181,10 @@ pub struct Theme {
     scope: Scope,
     prepared: RwSignal<theme::Prepared, LocalStorage>,
     reload: Rc<RefCell<Option<theme::HotReload>>>,
+    #[cfg(any(target_os = "linux", target_os = "freebsd"))]
+    portal_refresh_owner: Rc<RefCell<Option<TaskOwner>>>,
+    #[cfg(any(target_os = "linux", target_os = "freebsd"))]
+    portal_refresh_gen: Rc<Cell<u64>>,
 }
 
 impl Theme {
@@ -190,6 +200,10 @@ impl Theme {
             scope,
             prepared: RwSignal::new_local(initial),
             reload: Rc::new(RefCell::new(None)),
+            #[cfg(any(target_os = "linux", target_os = "freebsd"))]
+            portal_refresh_owner: Rc::new(RefCell::new(None)),
+            #[cfg(any(target_os = "linux", target_os = "freebsd"))]
+            portal_refresh_gen: Rc::new(Cell::new(0)),
         }
     }
 
@@ -257,11 +271,17 @@ impl Theme {
         self.prepared.update(|p| {
             let _ = p.set_opacity(content, sidebar);
         });
+        if let Some(reload) = self.reload.borrow().as_ref() {
+            reload.sync_opacity(content, sidebar);
+        }
         Ok(())
     }
 
     pub fn update_window_corners(&self, rounded: bool) {
         self.prepared.update(|p| p.set_rounded_corners(rounded));
+        if let Some(reload) = self.reload.borrow().as_ref() {
+            reload.sync_rounded_corners(rounded);
+        }
     }
 
     pub fn configure_hot_reload(&self, appearance: theme::Appearance) {
@@ -280,6 +300,24 @@ impl Theme {
         }
     }
 
+    /// Update or start hot-reload source watches for an already-prepared palette without
+    /// scheduling a redundant immediate background reload.
+    pub fn adopt_hot_reload(&self, prepared: &theme::Prepared) {
+        let mut reload = self.reload.borrow_mut();
+        match reload.as_ref() {
+            Some(reload) => reload.adopt(prepared),
+            None => {
+                let scope = self.scope.named_child("Appearance");
+                let prepared_signal = self.prepared;
+                *reload = Some(self.owner.with(|| {
+                    theme::HotReload::new_adopted(prepared, scope, move |next| {
+                        install_prepared(prepared_signal, next).map(|_| ())
+                    })
+                }));
+            }
+        }
+    }
+
     pub fn refresh(&self) {
         if let Some(reload) = self.reload.borrow().as_ref() {
             reload.refresh();
@@ -292,9 +330,41 @@ impl Theme {
             reload.refresh_for_portal(contrast_changed);
         } else if contrast_changed {
             let appearance = self.prepared.with_untracked(|p| p.appearance().clone());
-            if let Ok(prepared) = appearance.prepare(Self::platform_mode()) {
-                let _ = self.install(prepared);
-            }
+            let mode = Self::platform_mode();
+            let generation = self.portal_refresh_gen.get().wrapping_add(1);
+            self.portal_refresh_gen.set(generation);
+            let child = self.scope.named_child("Portal appearance refresh");
+            let cancel = child.token();
+            let task = child.spawn_blocking_named("Prepare portal appearance", move || {
+                appearance.prepare_cancellable(mode, &cancel)
+            });
+            let previous = self.portal_refresh_owner.borrow_mut().replace(child);
+            drop(previous);
+
+            let theme = self.clone();
+            self.owner.with(move || {
+                drop(spawn_local(async move {
+                    let result = task.await;
+                    if theme.portal_refresh_gen.get() != generation {
+                        return;
+                    }
+                    drop(theme.portal_refresh_owner.borrow_mut().take());
+                    match result {
+                        Ok(Ok(prepared)) => {
+                            if let Err(error) = theme.install(prepared) {
+                                tracing::warn!(%error, "portal appearance install failed");
+                            }
+                        }
+                        Ok(Err(theme::Error::Cancelled)) | Err(task_manager::Error::Closed(_)) => {}
+                        Ok(Err(error)) => {
+                            tracing::warn!(%error, "portal appearance preparation failed");
+                        }
+                        Err(error) => {
+                            tracing::warn!(%error, "portal appearance preparation task failed");
+                        }
+                    }
+                }));
+            });
         }
     }
 }
@@ -360,13 +430,8 @@ impl Typography {
         typography::installed_families()
     }
 
-    /// # Errors
-    /// Rejects unsupported text sizes, retaining the last applied typography.
-    pub fn apply(
-        &self,
-        preferences: &typography::Preferences,
-    ) -> Result<typography::Applied, typography::Error> {
-        let resolved = preferences.resolve()?;
+    /// Install typography that was already resolved off the UI thread.
+    pub fn install_resolved(&self, resolved: typography::Resolved) -> typography::Applied {
         let applied = typography::Applied {
             family: resolved.family.clone(),
             unavailable: resolved.unavailable.clone(),
@@ -374,7 +439,17 @@ impl Typography {
         if self.current.with_untracked(|current| *current != resolved) {
             self.current.set(resolved);
         }
-        Ok(applied)
+        applied
+    }
+
+    /// # Errors
+    /// Rejects unsupported text sizes, retaining the last applied typography.
+    pub fn apply(
+        &self,
+        preferences: &typography::Preferences,
+    ) -> Result<typography::Applied, typography::Error> {
+        let resolved = preferences.resolve()?;
+        Ok(self.install_resolved(resolved))
     }
 }
 
@@ -436,18 +511,27 @@ impl Motion {
             let theme = ctx.theme.clone();
             ctx.owner.with(|| {
                 let scope = ctx.tasks.owner_scope("Desktop appearance portal");
-                crate::appearance::portal::follow(scope, move |update| {
-                    motion.system_changed(update.reduced_motion);
-                    if update.appearance_changed || update.contrast_changed {
-                        theme.refresh_for_portal(update.contrast_changed);
-                    }
-                    #[cfg(feature = "ui")]
-                    if update.icon_theme_changed
-                        && let Some(gds) = crate::app::Gds::try_current()
-                    {
-                        gds.ui().icon_theme().refresh();
-                    }
-                });
+                let mut last_seen = crate::appearance::portal::PortalState::default();
+                crate::appearance::portal::follow(
+                    scope,
+                    move |state| {
+                        motion.system_changed(state.reduced_motion);
+                        let appearance_changed = state.appearance_rev != last_seen.appearance_rev;
+                        let contrast_changed = state.contrast_rev != last_seen.contrast_rev;
+                        let icon_theme_changed = state.icon_theme_rev != last_seen.icon_theme_rev;
+                        last_seen = state;
+                        if appearance_changed || contrast_changed {
+                            theme.refresh_for_portal(contrast_changed);
+                        }
+                        #[cfg(feature = "ui")]
+                        if icon_theme_changed && let Some(gds) = crate::app::Gds::try_current() {
+                            gds.ui().icon_theme().refresh();
+                        }
+                    },
+                    move || {
+                        motion.following.try_set(false);
+                    },
+                );
             });
         });
     }

@@ -19,10 +19,9 @@ use std::{
     time::Duration,
 };
 
-use notify::{Event, RecursiveMode, Watcher};
 use tokio::sync::mpsc;
 use zgui::prelude::*;
-use zgui::reactive::{LocalStorage, Owner, RwSignal, Signal, spawn_local};
+use zgui::reactive::{LocalStorage, Memo, Owner, RwSignal, Signal, Task, spawn_local};
 use zgui::vocab::{PropValue, SharedString};
 use zgui::{component, css, view};
 use zgui_image::ImageBytes;
@@ -30,8 +29,11 @@ use zgui_image::ImageBytes;
 use crate::app::{Gds, Tasks};
 use crate::appearance::icon_theme::{
     IconFormat, IconStyle, IconThemeIndex, ResolvedIcon, Source as IconThemeSource,
-    detect_system_icon_theme, system_theme_watch_paths,
+    detect_system_icon_theme, system_theme_watch_paths, xdg_icon_search_roots,
+    xdg_pixmap_search_roots,
 };
+use crate::service::desktop::watch::Sources;
+use crate::service::task_manager::{self, Owner as TaskOwner};
 use crate::ui::icon::{IconName, IconProps};
 
 pub use lucide::resolve_lucide_icon;
@@ -149,9 +151,27 @@ enum DecodedAsset {
     Failed,
 }
 
-#[derive(Clone)]
-struct AssetSlot {
-    state: RwSignal<DecodedAsset, LocalStorage>,
+impl PartialEq for DecodedAsset {
+    fn eq(&self, other: &Self) -> bool {
+        match (self, other) {
+            (Self::Loading, Self::Loading) | (Self::Failed, Self::Failed) => true,
+            (Self::Raster(left), Self::Raster(right)) => left.url() == right.url(),
+            (Self::SymbolicSvg(left), Self::SymbolicSvg(right)) => left == right,
+            _ => false,
+        }
+    }
+}
+
+struct CachedAsset {
+    request_id: u64,
+    state: DecodedAsset,
+}
+
+#[cfg(any(target_os = "linux", target_os = "freebsd"))]
+struct WatcherState {
+    sources: Sources,
+    _task_owner: TaskOwner,
+    _ui_task: Task,
 }
 
 struct RegistryInner {
@@ -160,13 +180,27 @@ struct RegistryInner {
     source: RwSignal<IconThemeSource, LocalStorage>,
     enabled: RwSignal<bool, LocalStorage>,
     revision: RwSignal<u64, LocalStorage>,
+    asset_revision: RwSignal<u64, LocalStorage>,
     index: RefCell<Option<Arc<IconThemeIndex>>>,
     pinned_theme: RefCell<Option<String>>,
-    watcher_started: Cell<bool>,
+    theme_generation: Cell<u64>,
+    next_request_id: Cell<u64>,
+    decode_owner: RefCell<TaskOwner>,
+    decode_tasks: RefCell<HashMap<AssetKey, Task>>,
+    refresh_owner: RefCell<TaskOwner>,
+    refresh_task: RefCell<Option<Task>>,
+    #[cfg(any(target_os = "linux", target_os = "freebsd"))]
+    watcher: RefCell<Option<WatcherState>>,
     loading_index: Cell<bool>,
     refresh_queued: Cell<bool>,
-    assets: RefCell<HashMap<AssetKey, AssetSlot>>,
+    assets: RefCell<HashMap<AssetKey, CachedAsset>>,
     lru: RefCell<VecDeque<AssetKey>>,
+    #[cfg(test)]
+    test_roots: RefCell<Option<(Vec<PathBuf>, Vec<PathBuf>)>>,
+    #[cfg(test)]
+    test_watch_paths: RefCell<Option<Vec<PathBuf>>>,
+    #[cfg(test)]
+    max_cached_assets: Cell<usize>,
 }
 
 /// Shared UI-thread icon theme lookup and decoded-asset cache registry.
@@ -175,6 +209,8 @@ pub struct IconThemeRegistry(Rc<RegistryInner>);
 
 impl IconThemeRegistry {
     pub(crate) fn new(owner: Owner, tasks: Tasks) -> Self {
+        let decode_owner = tasks.scope().named_child("Themed icon decode");
+        let refresh_owner = tasks.scope().named_child("Themed icon index");
         owner.with(|| {
             Self(Rc::new(RegistryInner {
                 owner: owner.clone(),
@@ -182,13 +218,27 @@ impl IconThemeRegistry {
                 source: RwSignal::new_local(IconThemeSource::default()),
                 enabled: RwSignal::new_local(true),
                 revision: RwSignal::new_local(0),
+                asset_revision: RwSignal::new_local(0),
                 index: RefCell::new(None),
                 pinned_theme: RefCell::new(None),
-                watcher_started: Cell::new(false),
+                theme_generation: Cell::new(0),
+                next_request_id: Cell::new(0),
+                decode_owner: RefCell::new(decode_owner),
+                decode_tasks: RefCell::new(HashMap::new()),
+                refresh_owner: RefCell::new(refresh_owner),
+                refresh_task: RefCell::new(None),
+                #[cfg(any(target_os = "linux", target_os = "freebsd"))]
+                watcher: RefCell::new(None),
                 loading_index: Cell::new(false),
                 refresh_queued: Cell::new(false),
                 assets: RefCell::new(HashMap::new()),
                 lru: RefCell::new(VecDeque::new()),
+                #[cfg(test)]
+                test_roots: RefCell::new(None),
+                #[cfg(test)]
+                test_watch_paths: RefCell::new(None),
+                #[cfg(test)]
+                max_cached_assets: Cell::new(MAX_CACHED_ASSETS),
             }))
         })
     }
@@ -230,14 +280,20 @@ impl IconThemeRegistry {
         match normalized {
             IconThemeSource::Lucide => {
                 *self.0.pinned_theme.borrow_mut() = None;
+                self.cancel_refresh();
+                self.stop_watcher();
+                *self.0.index.borrow_mut() = None;
+                self.clear_assets();
+                self.bump_revision();
             }
             IconThemeSource::System => {
                 *self.0.pinned_theme.borrow_mut() = None;
-                self.ensure_watcher();
+                self.sync_watcher();
                 self.refresh();
             }
             IconThemeSource::Custom(name) => {
                 *self.0.pinned_theme.borrow_mut() = Some(name);
+                self.sync_watcher();
                 self.refresh();
             }
         }
@@ -259,57 +315,84 @@ impl IconThemeRegistry {
         if matches!(self.0.source.get_untracked(), IconThemeSource::Lucide) {
             self.0.source.set(IconThemeSource::System);
         }
-        self.0.loading_index.set(false);
-        self.0.refresh_queued.set(false);
+        self.cancel_refresh();
         *self.0.index.borrow_mut() = Some(index);
         self.clear_assets();
+        self.sync_watcher();
         self.bump_revision();
     }
 
-    /// Re-detects the active theme and asynchronously rebuilds the index if it changed.
+    /// Re-detects the active theme and asynchronously rebuilds the index whenever the theme name
+    /// or its on-disk directories/`index.theme` stamps changed.
     pub fn refresh(&self) {
         if matches!(self.0.source.get_untracked(), IconThemeSource::Lucide) {
             return;
         }
+        self.sync_watcher();
         if self.0.loading_index.replace(true) {
             self.0.refresh_queued.set(true);
             return;
         }
         let pinned = self.0.pinned_theme.borrow().clone();
-        let current_name = self
-            .0
-            .index
-            .borrow()
-            .as_ref()
-            .map(|idx| idx.theme_name().to_owned());
+        let current_index = self.0.index.borrow().clone();
+        let start_gen = self.0.theme_generation.get();
+        let (icon_roots, pixmap_roots) = self.search_roots();
         let weak = Rc::downgrade(&self.0);
-        let scope = self.0.tasks.scope();
+        let scope = (*self.0.refresh_owner.borrow()).clone();
         let owner = self.0.owner.clone();
         let task = scope.spawn_blocking_named("Load desktop icon theme index", move || {
             let target = pinned.unwrap_or_else(detect_system_icon_theme);
-            if current_name.as_deref() == Some(target.as_str()) {
+            if current_index
+                .as_ref()
+                .is_some_and(|idx| idx.is_current_for(&target, &icon_roots, &pixmap_roots))
+            {
                 return None;
             }
-            Some(Arc::new(IconThemeIndex::load(&target)))
+            Some(Arc::new(IconThemeIndex::load_from_roots(
+                &target,
+                &icon_roots,
+                &pixmap_roots,
+            )))
         });
-        owner.with(|| {
-            drop(spawn_local(async move {
+        let ui_task = owner.with(|| {
+            spawn_local(async move {
                 let outcome = task.await;
                 let Some(inner) = weak.upgrade() else {
                     return;
                 };
                 let registry = Self(inner);
                 registry.0.loading_index.set(false);
-                if let Ok(Some(next_index)) = outcome {
-                    *registry.0.index.borrow_mut() = Some(next_index);
-                    registry.clear_assets();
-                    registry.bump_revision();
+                let _ = registry.0.refresh_task.borrow_mut().take();
+                if registry.0.theme_generation.get() != start_gen
+                    || matches!(registry.0.source.get_untracked(), IconThemeSource::Lucide)
+                {
+                    if registry.0.refresh_queued.replace(false)
+                        && !matches!(registry.0.source.get_untracked(), IconThemeSource::Lucide)
+                    {
+                        registry.refresh();
+                    }
+                    return;
+                }
+                match outcome {
+                    Ok(Some(next_index)) => {
+                        *registry.0.index.borrow_mut() = Some(next_index);
+                        registry.clear_assets();
+                        registry.sync_watcher();
+                        registry.bump_revision();
+                    }
+                    Ok(None) | Err(task_manager::Error::Closed(_)) => {}
+                    Err(error) => {
+                        tracing::warn!(%error, "failed to refresh desktop icon theme index");
+                    }
                 }
                 if registry.0.refresh_queued.replace(false) {
                     registry.refresh();
                 }
-            }));
+            })
         });
+        if let Some(previous) = self.0.refresh_task.borrow_mut().replace(ui_task) {
+            previous.cancel();
+        }
     }
 
     /// Starts following the active desktop icon theme (detects initial theme, loads the
@@ -318,84 +401,218 @@ impl IconThemeRegistry {
         self.apply_source(IconThemeSource::System);
     }
 
-    fn ensure_watcher(&self) {
-        if self.0.watcher_started.replace(true) {
-            return;
+    fn search_roots(&self) -> (Vec<PathBuf>, Vec<PathBuf>) {
+        #[cfg(test)]
+        if let Some((icon_roots, pixmap_roots)) = self.0.test_roots.borrow().clone() {
+            return (icon_roots, pixmap_roots);
         }
-        #[cfg(any(target_os = "linux", target_os = "freebsd"))]
-        self.start_config_watcher();
+        (xdg_icon_search_roots(), xdg_pixmap_search_roots())
+    }
+
+    fn max_cached_assets(&self) -> usize {
+        #[cfg(test)]
+        {
+            self.0.max_cached_assets.get()
+        }
+        #[cfg(not(test))]
+        {
+            MAX_CACHED_ASSETS
+        }
+    }
+
+    fn cancel_refresh(&self) {
+        self.0.loading_index.set(false);
+        self.0.refresh_queued.set(false);
+        let next_owner = self.0.tasks.scope().named_child("Themed icon index");
+        let previous_owner = self.0.refresh_owner.replace(next_owner);
+        let previous_task = self.0.refresh_task.borrow_mut().take();
+        if let Some(task) = previous_task {
+            task.cancel();
+        }
+        drop(previous_owner);
     }
 
     #[cfg(any(target_os = "linux", target_os = "freebsd"))]
-    fn start_config_watcher(&self) {
-        let watch_paths = system_theme_watch_paths();
+    fn stop_watcher(&self) {
+        let previous = self.0.watcher.borrow_mut().take();
+        drop(previous);
+    }
+
+    #[cfg(not(any(target_os = "linux", target_os = "freebsd")))]
+    fn stop_watcher(&self) {}
+
+    #[cfg(any(target_os = "linux", target_os = "freebsd"))]
+    fn config_watch_paths(&self) -> Vec<PathBuf> {
+        #[cfg(test)]
+        if let Some(paths) = self.0.test_watch_paths.borrow().clone() {
+            return paths;
+        }
+        system_theme_watch_paths()
+    }
+
+    #[cfg(any(target_os = "linux", target_os = "freebsd"))]
+    fn collect_watch_paths(&self) -> Vec<PathBuf> {
+        let mut paths = Vec::new();
+        let mut seen = HashSet::new();
+        let mut push = |path: PathBuf| {
+            if seen.insert(path.clone()) {
+                paths.push(path);
+            }
+        };
+
+        if matches!(self.0.source.get_untracked(), IconThemeSource::System) {
+            for path in self.config_watch_paths() {
+                push(path);
+            }
+        }
+
+        if let Some(index) = self.0.index.borrow().as_ref() {
+            for path in index.watch_paths() {
+                push(path);
+            }
+        } else {
+            let (icon_roots, pixmap_roots) = self.search_roots();
+            let pinned = self.0.pinned_theme.borrow().clone();
+            for root in icon_roots {
+                if let Some(theme) = pinned.as_deref() {
+                    let theme_dir = root.join(theme);
+                    push(theme_dir.join("index.theme"));
+                    push(theme_dir);
+                }
+                push(root);
+            }
+            for root in pixmap_roots {
+                push(root);
+            }
+        }
+
+        paths
+    }
+
+    #[cfg(any(target_os = "linux", target_os = "freebsd"))]
+    fn sync_watcher(&self) {
+        if matches!(self.0.source.get_untracked(), IconThemeSource::Lucide) {
+            self.stop_watcher();
+            return;
+        }
+        let watch_paths = self.collect_watch_paths();
         if watch_paths.is_empty() {
             return;
         }
-        let target_files: HashSet<PathBuf> = watch_paths.iter().cloned().collect();
-        let mut parent_dirs: Vec<PathBuf> = Vec::new();
-        for path in &watch_paths {
-            if let Some(parent) = path.parent()
-                && parent.is_dir()
-                && !parent_dirs.iter().any(|existing| existing == parent)
-            {
-                parent_dirs.push(parent.to_path_buf());
+        {
+            let mut slot = self.0.watcher.borrow_mut();
+            if let Some(state) = slot.as_mut() {
+                if let Err(error) = state.sources.set_paths(watch_paths) {
+                    tracing::warn!(%error, "cannot update icon theme watches");
+                }
+                return;
             }
         }
-        if parent_dirs.is_empty() {
+        if !self.0.tasks.scope().has_runtime() {
             return;
         }
-        let (tx, mut rx) = mpsc::channel::<()>(8);
-        let cancel = self.0.tasks.scope().token();
-        let scope = self.0.tasks.scope();
-        drop(
-            scope.spawn_named("Watch icon theme configuration", async move {
-                let mut watcher = match notify::recommended_watcher(move |res: Result<Event, _>| {
-                    if let Ok(event) = res
-                        && event.paths.iter().any(|path| target_files.contains(path))
-                    {
-                        let _ = tx.try_send(());
-                    }
-                }) {
-                    Ok(watcher) => watcher,
-                    Err(error) => {
-                        tracing::debug!(%error, "icon theme config watcher unavailable");
-                        return;
-                    }
+        let (raw_tx, mut raw_rx) = mpsc::channel::<()>(4);
+        let (ui_tx, mut ui_rx) = mpsc::channel::<()>(4);
+        let mut sources = Sources::new(raw_tx);
+        if let Err(error) = sources.set_paths(watch_paths) {
+            tracing::warn!(%error, "icon theme watcher unavailable; will retry on refresh");
+            return;
+        }
+
+        let task_owner = self.0.tasks.scope().named_child("Watch icon theme");
+        let cancel = task_owner.token();
+        drop(task_owner.spawn_named("Watch icon theme", async move {
+            loop {
+                let notified = tokio::select! {
+                    _ = cancel.cancelled() => None,
+                    value = raw_rx.recv() => value,
                 };
-                for dir in &parent_dirs {
-                    let _ = watcher.watch(dir, RecursiveMode::NonRecursive);
+                let Some(()) = notified else {
+                    break;
+                };
+                tokio::select! {
+                    _ = cancel.cancelled() => break,
+                    _ = tokio::time::sleep(WATCH_DEBOUNCE) => {}
                 }
-                cancel.cancelled().await;
-                drop(watcher);
-            }),
-        );
+                while raw_rx.try_recv().is_ok() {}
+                match ui_tx.try_send(()) {
+                    Ok(()) | Err(mpsc::error::TrySendError::Full(_)) => {}
+                    Err(mpsc::error::TrySendError::Closed(_)) => break,
+                }
+            }
+        }));
 
         let weak = Rc::downgrade(&self.0);
-        self.0.owner.with(|| {
-            drop(spawn_local(async move {
-                while rx.recv().await.is_some() {
-                    tokio::time::sleep(WATCH_DEBOUNCE).await;
-                    while rx.try_recv().is_ok() {}
+        let ui_task = self.0.owner.with(|| {
+            spawn_local(async move {
+                while ui_rx.recv().await.is_some() {
                     let Some(inner) = weak.upgrade() else {
                         return;
                     };
                     let registry = Self(inner);
-                    if registry.0.pinned_theme.borrow().is_none() {
-                        registry.refresh();
-                    }
+                    registry.refresh_watcher_sources();
+                    registry.refresh();
                 }
-            }));
+            })
+        });
+
+        *self.0.watcher.borrow_mut() = Some(WatcherState {
+            sources,
+            _task_owner: task_owner,
+            _ui_task: ui_task,
         });
     }
 
+    #[cfg(not(any(target_os = "linux", target_os = "freebsd")))]
+    fn sync_watcher(&self) {}
+
+    #[cfg(any(target_os = "linux", target_os = "freebsd"))]
+    fn refresh_watcher_sources(&self) {
+        if let Some(state) = self.0.watcher.borrow_mut().as_mut()
+            && let Err(error) = state.sources.refresh()
+        {
+            tracing::warn!(%error, "cannot refresh icon theme watches");
+        }
+    }
+
     fn clear_assets(&self) {
+        self.0
+            .theme_generation
+            .set(self.0.theme_generation.get().wrapping_add(1));
+        let next_owner = self.0.tasks.scope().named_child("Themed icon decode");
+        let previous_owner = self.0.decode_owner.replace(next_owner);
+        let cancelled_tasks: Vec<Task> = self
+            .0
+            .decode_tasks
+            .borrow_mut()
+            .drain()
+            .map(|(_, task)| task)
+            .collect();
         self.0.assets.borrow_mut().clear();
         self.0.lru.borrow_mut().clear();
+        for task in cancelled_tasks {
+            task.cancel();
+        }
+        drop(previous_owner);
+        self.bump_asset_revision();
     }
 
     fn bump_revision(&self) {
         self.0.revision.update(|rev| *rev = rev.wrapping_add(1));
+    }
+
+    fn bump_asset_revision(&self) {
+        self.0
+            .asset_revision
+            .update(|rev| *rev = rev.wrapping_add(1));
+    }
+
+    fn touch_lru(&self, key: &AssetKey) {
+        let mut lru = self.0.lru.borrow_mut();
+        if let Some(pos) = lru.iter().position(|existing| existing == key) {
+            lru.remove(pos);
+        }
+        lru.push_back(key.clone());
     }
 
     /// Reactively resolves `candidates` and returns the cached/in-flight decoded asset state.
@@ -412,14 +629,14 @@ impl IconThemeRegistry {
             return None;
         }
         let _rev = self.0.revision.get();
+        let _asset_rev = self.0.asset_revision.get();
         let index = self.0.index.borrow().clone()?;
         let wanted_size = logical_size.round().clamp(16.0, 256.0) as u32;
         let resolved = index.resolve_first(&candidates.0, wanted_size, 1, style)?;
-        let slot = self.request_asset(&resolved, logical_size);
-        Some(slot.state.get())
+        Some(self.request_asset(&resolved, logical_size))
     }
 
-    fn request_asset(&self, resolved: &ResolvedIcon, logical_size: f32) -> AssetSlot {
+    fn request_asset(&self, resolved: &ResolvedIcon, logical_size: f32) -> DecodedAsset {
         let key = if resolved.is_symbolic && resolved.format == IconFormat::Svg {
             AssetKey::SymbolicSvg(resolved.path.clone())
         } else {
@@ -429,25 +646,46 @@ impl IconThemeRegistry {
             }
         };
 
-        if let Some(slot) = self.0.assets.borrow().get(&key).cloned() {
-            return slot;
+        if let Some(existing) = self
+            .0
+            .assets
+            .borrow()
+            .get(&key)
+            .map(|entry| entry.state.clone())
+        {
+            self.touch_lru(&key);
+            return existing;
         }
 
-        let state = self
-            .0
-            .owner
-            .with(|| RwSignal::new_local(DecodedAsset::Loading));
-        let slot = AssetSlot { state };
-        {
+        let theme_gen = self.0.theme_generation.get();
+        let request_id = self.0.next_request_id.get().wrapping_add(1);
+        self.0.next_request_id.set(request_id);
+        let capacity = self.max_cached_assets().max(1);
+        let evicted_tasks = {
             let mut assets = self.0.assets.borrow_mut();
             let mut lru = self.0.lru.borrow_mut();
-            while lru.len() >= MAX_CACHED_ASSETS {
+            let mut decode_tasks = self.0.decode_tasks.borrow_mut();
+            let mut cancelled = Vec::new();
+            while lru.len() >= capacity {
                 if let Some(evicted) = lru.pop_front() {
                     assets.remove(&evicted);
+                    if let Some(task) = decode_tasks.remove(&evicted) {
+                        cancelled.push(task);
+                    }
                 }
             }
-            assets.insert(key.clone(), slot.clone());
+            assets.insert(
+                key.clone(),
+                CachedAsset {
+                    request_id,
+                    state: DecodedAsset::Loading,
+                },
+            );
             lru.push_back(key.clone());
+            cancelled
+        };
+        for task in evicted_tasks {
+            task.cancel();
         }
 
         let path = resolved.path.clone();
@@ -455,7 +693,7 @@ impl IconThemeRegistry {
         let is_symbolic = resolved.is_symbolic;
         let raster_px = decode::bucket_raster_px(logical_size);
         let weak = Rc::downgrade(&self.0);
-        let scope = self.0.tasks.scope();
+        let scope = (*self.0.decode_owner.borrow()).clone();
         let owner = self.0.owner.clone();
 
         let job = scope.spawn_blocking_named("Decode themed icon", move || {
@@ -468,24 +706,53 @@ impl IconThemeRegistry {
             }
         });
 
-        owner.with(|| {
-            drop(spawn_local(async move {
-                let decoded = job.await.unwrap_or(DecodedAsset::Failed);
+        let task_key = key.clone();
+        let ui_task = owner.with(|| {
+            spawn_local(async move {
+                let decoded = match job.await {
+                    Ok(asset) => asset,
+                    Err(task_manager::Error::Closed(_)) => return,
+                    Err(_) => DecodedAsset::Failed,
+                };
                 let Some(inner) = weak.upgrade() else {
                     return;
                 };
-                let target_signal = inner
-                    .assets
-                    .borrow()
-                    .get(&key)
-                    .map(|existing| existing.state);
-                if let Some(signal) = target_signal {
-                    signal.set(decoded);
+                let updated = {
+                    if inner.theme_generation.get() != theme_gen {
+                        return;
+                    }
+                    let mut assets = inner.assets.borrow_mut();
+                    let _ = inner.decode_tasks.borrow_mut().remove(&key);
+                    if let Some(entry) = assets.get_mut(&key)
+                        && entry.request_id == request_id
+                    {
+                        entry.state = decoded;
+                        true
+                    } else {
+                        false
+                    }
+                };
+                if updated {
+                    inner
+                        .asset_revision
+                        .update(|rev| *rev = rev.wrapping_add(1));
                 }
-            }));
+            })
         });
+        let previous = {
+            let assets = self.0.assets.borrow();
+            if assets
+                .get(&task_key)
+                .is_some_and(|entry| entry.request_id == request_id)
+            {
+                self.0.decode_tasks.borrow_mut().insert(task_key, ui_task)
+            } else {
+                Some(ui_task)
+            }
+        };
+        drop(previous);
 
-        slot
+        DecodedAsset::Loading
     }
 }
 
@@ -525,6 +792,13 @@ pub fn ThemedIcon(
         None => A11yBinding::new(Role::Image).hidden(true),
     });
 
+    let resolved = Memo::new(move |_| {
+        let names = candidates.get();
+        let asset = Gds::try_current()
+            .and_then(|gds| gds.ui().icon_theme().lookup_asset(&names, size, icon_style));
+        (names, asset)
+    });
+
     view! {
         box(
             class = "gds-themed-icon",
@@ -535,9 +809,7 @@ pub fn ThemedIcon(
             {..attrs},
         ) {
             {move || {
-                let names = candidates.get();
-                let asset = Gds::try_current()
-                    .and_then(|gds| gds.ui().icon_theme().lookup_asset(&names, size, icon_style));
+                let (names, asset) = resolved.get();
                 match asset {
                     Some(DecodedAsset::Raster(bytes)) => AnyView::new(view! {
                         image(

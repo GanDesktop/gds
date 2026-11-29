@@ -1,12 +1,16 @@
 //! Reactive application preferences and an ordered writer drained at shutdown.
 
 use std::{
-    cell::RefCell,
+    cell::{Cell, RefCell},
     rc::Rc,
     sync::{Arc, Mutex},
 };
 
-use gds::{app::Gds, service::task_manager::Scope};
+use gds::{
+    app::Gds,
+    appearance::theme,
+    service::task_manager::{self, Owner as TaskOwner, Scope},
+};
 use tokio::sync::mpsc;
 use zgui::prelude::*;
 
@@ -37,6 +41,18 @@ struct State {
     error: RwSignal<Option<String>, LocalStorage>,
     queue: Queue,
     tasks: Scope,
+    prepare_owner: RefCell<Option<TaskOwner>>,
+    prepare_task: RefCell<Option<zgui::reactive::Task>>,
+    prepare_gen: Cell<u64>,
+}
+
+impl Drop for State {
+    fn drop(&mut self) {
+        if let Some(task) = self.prepare_task.borrow_mut().take() {
+            task.cancel();
+        }
+        drop(self.prepare_owner.borrow_mut().take());
+    }
 }
 
 impl Service {
@@ -183,40 +199,125 @@ impl Service {
             error,
             queue,
             tasks: tasks.clone(),
+            prepare_owner: RefCell::new(None),
+            prepare_task: RefCell::new(None),
+            prepare_gen: Cell::new(0),
         }))
     }
 
     /// # Errors
     /// Rejects invalid presentation values and edits after shutdown admission closes.
     pub fn update(&self, preferences: Preferences) -> Result<(), Error> {
-        let prepared = presentation::Prepared::new(&preferences, &self.0.current.get_untracked())?;
-        let queue = self.0.queue.lock().expect("preferences queue lock");
-        let sender = queue.as_ref().ok_or(Error::Closed)?;
-        if self.0.tasks.token().is_cancelled() || sender.is_closed() {
-            return Err(Error::Closed);
+        let previous = self.0.current.get_untracked();
+        let mut prepared = presentation::SyncPrepared::new(&preferences, &previous)?;
+        let async_job = prepared.take_async_job();
+
+        let mut immediate = preferences;
+        if let Some(job) = &async_job {
+            if job.has_appearance() {
+                immediate.appearance = previous.appearance.clone();
+            }
+            if job.has_font() {
+                immediate.font = previous.font.clone();
+            }
         }
-        // Persist failures leave this accepted snapshot active in every window.
-        // The lock prevents shutdown from closing admission during the commit.
-        sender
-            .send(preferences.clone())
-            .map_err(|_| Error::Closed)?;
-        drop(queue);
-        let appearance_changed = prepared.appearance_changed();
-        prepared.install(&preferences);
-        if appearance_changed {
-            Gds::current()
-                .appearance()
-                .theme()
-                .configure_hot_reload(preferences.appearance.clone());
+        let persist_immediate = async_job.is_none() || immediate != previous;
+
+        {
+            let queue = self.0.queue.lock().expect("preferences queue lock");
+            let sender = queue.as_ref().ok_or(Error::Closed)?;
+            if self.0.tasks.token().is_cancelled() || sender.is_closed() {
+                return Err(Error::Closed);
+            }
+            // Persist failures leave this accepted snapshot active in every window.
+            // The lock prevents shutdown from closing admission during the commit.
+            if persist_immediate {
+                sender.send(immediate.clone()).map_err(|_| Error::Closed)?;
+            }
         }
+
+        prepared.install_sync();
         if self
             .0
             .current
-            .with_untracked(|current| *current != preferences)
+            .with_untracked(|current| *current != immediate)
         {
-            self.0.current.set(preferences);
+            self.0.current.set(immediate);
+        }
+
+        if let Some(job) = async_job {
+            self.spawn_async_prepare(job);
         }
         Ok(())
+    }
+
+    fn spawn_async_prepare(&self, job: presentation::AsyncJob) {
+        let job_gen = self.0.prepare_gen.get().wrapping_add(1);
+        self.0.prepare_gen.set(job_gen);
+        let child = self.0.tasks.named_child("Prepare appearance");
+        let cancel = child.token();
+        let blocking = child.spawn_blocking_named("Prepare appearance", move || job.run(&cancel));
+        let previous_owner = self.0.prepare_owner.borrow_mut().replace(child);
+        drop(previous_owner);
+
+        let weak = Rc::downgrade(&self.0);
+        let ui_task = Gds::current().with(move || {
+            zgui::reactive::spawn_local(async move {
+                let outcome = blocking.await;
+                let Some(state) = weak.upgrade() else {
+                    return;
+                };
+                if state.prepare_gen.get() != job_gen {
+                    return;
+                }
+                drop(state.prepare_owner.borrow_mut().take());
+                drop(state.prepare_task.borrow_mut().take());
+                match outcome {
+                    Ok(Ok(async_prepared)) => {
+                        let mut next = state.current.get_untracked();
+                        if let Some(appearance) = async_prepared.appearance() {
+                            next.appearance = appearance.clone();
+                        }
+                        if let Some(font) = async_prepared.font() {
+                            next.font = font.clone();
+                        }
+                        let enqueued = {
+                            let queue = state.queue.lock().expect("preferences queue lock");
+                            match queue.as_ref() {
+                                Some(sender)
+                                    if !state.tasks.token().is_cancelled()
+                                        && !sender.is_closed() =>
+                                {
+                                    sender.send(next.clone()).is_ok()
+                                }
+                                _ => false,
+                            }
+                        };
+                        if !enqueued {
+                            return;
+                        }
+                        async_prepared.install();
+                        if state.current.with_untracked(|current| *current != next) {
+                            state.current.set(next);
+                        }
+                        state.error.try_set(None);
+                    }
+                    Ok(Err(presentation::Error::Theme(theme::Error::Cancelled)))
+                    | Err(task_manager::Error::Closed(_)) => {}
+                    Ok(Err(error)) => {
+                        tracing::warn!(%error, "failed to prepare appearance preferences");
+                        state.error.try_set(Some(error.to_string()));
+                    }
+                    Err(error) => {
+                        tracing::warn!(%error, "appearance preparation task failed");
+                        state.error.try_set(Some(error.to_string()));
+                    }
+                }
+            })
+        });
+        if let Some(previous_task) = self.0.prepare_task.borrow_mut().replace(ui_task) {
+            previous_task.cancel();
+        }
     }
 
     /// # Errors
