@@ -5,7 +5,7 @@ use std::{
     sync::Arc,
 };
 
-use super::coordinator::{ACTIVE_DRAG_SOURCES, DragSnapshot, FileDrag};
+use super::coordinator::{ACTIVE_DRAG_SOURCES, ActiveDragBatch, DragSnapshot, FileDrag};
 use crate::{
     entities::file::directory::{Entry, EntryDetails, EntryKind},
     shared::lib::selection::Selection,
@@ -63,8 +63,13 @@ fn active_drag_sources_track_and_clear_ghosted_paths() {
 
     assert!(!FileDrag::is_source(&alpha));
     ACTIVE_DRAG_SOURCES.with(|slot| {
-        slot.borrow_mut()
-            .insert(key, HashSet::from([alpha.clone()]));
+        slot.borrow_mut().insert(
+            key,
+            ActiveDragBatch {
+                paths: HashSet::from([alpha.clone()]),
+                all_directories: false,
+            },
+        );
     });
     assert!(FileDrag::is_source(Path::new("/tmp/drag-source-alpha.txt")));
     assert!(!FileDrag::is_source(&beta));
@@ -83,7 +88,13 @@ fn is_source_or_descendant_blocks_self_and_children_only() {
     let key = 0xbeef_usize;
 
     ACTIVE_DRAG_SOURCES.with(|slot| {
-        slot.borrow_mut().insert(key, HashSet::from([dir.clone()]));
+        slot.borrow_mut().insert(
+            key,
+            ActiveDragBatch {
+                paths: HashSet::from([dir.clone()]),
+                all_directories: true,
+            },
+        );
     });
     assert!(FileDrag::is_source_or_descendant(&dir));
     assert!(FileDrag::is_source_or_descendant(&child));
@@ -244,7 +255,7 @@ fn external_drop_failures_report_localized_notices_and_skip_same_dir_noop() {
         let no_files_msg = files_i18n::text_untracked("drop-no-local-files");
         let busy_msg = files_i18n::text_untracked("file-operation-busy");
 
-        // 1. Drop folder into itself -> rejected + localized notice.
+        // 1. Drop folder into itself -> silent no-op (no error toast).
         browser.0.notice.set(None);
         let (settled, handle) = make_handle();
         browser.handle_external_file_drop(
@@ -259,10 +270,7 @@ fn external_drop_failures_report_localized_notices_and_skip_same_dir_noop() {
             },
         );
         assert_eq!(settled.load(Ordering::Relaxed), 2);
-        assert_eq!(
-            browser.0.notice.get_untracked(),
-            Some(into_self_msg.clone())
-        );
+        assert_eq!(browser.0.notice.get_untracked(), None);
 
         // 2. Drop folder into descendant subfolder -> rejected + localized notice.
         browser.0.notice.set(None);
@@ -298,22 +306,24 @@ fn external_drop_failures_report_localized_notices_and_skip_same_dir_noop() {
         assert_eq!(settled.load(Ordering::Relaxed), 2);
         assert_eq!(browser.0.notice.get_untracked(), Some(no_files_msg));
 
-        // 4. Move file into its exact same parent folder -> silent no-op (no error toast).
-        browser.0.notice.set(None);
-        let (settled, handle) = make_handle();
-        browser.handle_external_file_drop(
-            home.clone(),
-            ExternalFileDrop {
-                paths: vec![note.clone()],
-                mime_types: vec!["text/uri-list".to_owned()],
-                payload: None,
-                action: Some(DragAction::Move),
-                position: (0.0, 0.0),
-                handle: Some(handle),
-            },
-        );
-        assert_eq!(settled.load(Ordering::Relaxed), 2);
-        assert_eq!(browser.0.notice.get_untracked(), None);
+        // 4. Move (or unnegotiated default) file into its exact same parent folder -> silent no-op.
+        for action in [Some(DragAction::Move), None] {
+            browser.0.notice.set(None);
+            let (settled, handle) = make_handle();
+            browser.handle_external_file_drop(
+                home.clone(),
+                ExternalFileDrop {
+                    paths: vec![note.clone()],
+                    mime_types: vec!["text/uri-list".to_owned()],
+                    payload: None,
+                    action,
+                    position: (0.0, 0.0),
+                    handle: Some(handle),
+                },
+            );
+            assert_eq!(settled.load(Ordering::Relaxed), 2);
+            assert_eq!(browser.0.notice.get_untracked(), None);
+        }
 
         // 5. Drop valid file while another file operation is running -> busy notice.
         let _cancel = crate::pages::workspace::operations::Lifecycle(&browser)
@@ -436,13 +446,17 @@ fn native_wayland_hover_reject_then_cancel_reports_into_self_notice() {
     let temp = tempfile::tempdir().expect("tempdir");
     let home = temp.path().join("home");
     let folder_a = home.join("FolderA");
-    std::fs::create_dir_all(&folder_a).expect("create FolderA");
+    let folder_sub = folder_a.join("Sub");
+    let note = home.join("note.txt");
+    std::fs::create_dir_all(&folder_sub).expect("create FolderA/Sub");
+    std::fs::write(&note, b"hi").expect("create note.txt");
 
     let supervisor = Supervisor::new(false).expect("tokio supervisor");
     let bg_scope = supervisor.scope();
     let browser_slot: Rc<RefCell<Option<Browser>>> = Rc::new(RefCell::new(None));
     let slot_for_view = Rc::clone(&browser_slot);
     let start = home.clone();
+    let qa_sub = folder_sub.clone();
 
     let driver = move |handler: Box<dyn AppHandler>| -> Result<(), PlatformError> {
         let mut harness = Harness::new(handler);
@@ -463,25 +477,64 @@ fn native_wayland_hover_reject_then_cancel_reports_into_self_notice() {
         harness.settle(8);
 
         let coord = coordinator_for(&browser);
-        let folder_node = coord
-            .folder_target_node(&folder_a)
-            .expect("FolderA drop target registered");
-        let bounds = folder_node.window_bounds().expect("FolderA row bounds");
-        let scale = folder_node.scale().max(0.01);
-        let folder_center = Point::new(
-            CssPx((bounds.origin.x.0 + bounds.size.width.0 * 0.5) / scale),
-            CssPx((bounds.origin.y.0 + bounds.size.height.0 * 0.5) / scale),
+        let center_of = |node: NodeRef| {
+            let bounds = node.window_bounds().expect("node bounds");
+            let scale = node.scale().max(0.01);
+            Point::new(
+                CssPx((bounds.origin.x.0 + bounds.size.width.0 * 0.5) / scale),
+                CssPx((bounds.origin.y.0 + bounds.size.height.0 * 0.5) / scale),
+            )
+        };
+        let folder_center = center_of(
+            coord
+                .folder_target_node(&folder_a)
+                .expect("FolderA drop target registered"),
+        );
+        let sub_center = center_of(
+            coord
+                .folder_target_node(&folder_sub)
+                .expect("FolderA/Sub quick-access drop target registered"),
         );
         let surface = harness.platform().offscreens()[0].clone();
 
-        // 1. Simulate Wayland drag of FolderA hovered over FolderA itself -> rejected ->
-        // Leave + Cancelled must surface the localized drop-into-self notice.
+        // 1. Hovering FolderA over FolderA itself rejects silently: Leave + Cancelled must NOT
+        // show an error notice because dropping onto the source/current folder is a silent no-op.
+        let session_self = DragSessionId::new(10);
+        let offer_self = DragOfferId::new(20);
+        clear_pending_drag_rejection();
+        browser.0.notice.set(None);
+        coord.begin_native_drag(&browser, session_self, vec![folder_a.clone()]);
+        assert!(browser.0.native_drag_active.get());
+
+        harness.deliver_to_first(SurfaceEvent::Drag(DragEvent::Entered {
+            offer: offer_self,
+            mime_types: vec!["text/uri-list".to_owned()],
+            source_actions: DragActions::COPY | DragActions::MOVE,
+            action: Some(DragAction::Move),
+            paths: Vec::new(),
+            position: folder_center,
+        }));
+        harness.settle(4);
+        assert_eq!(
+            surface.take_drag_responses(),
+            vec![(offer_self, DragDecision::reject())]
+        );
+
+        harness.deliver_to_first(SurfaceEvent::Drag(DragEvent::Left { offer: offer_self }));
+        harness.deliver_to_first(SurfaceEvent::DragSource(DragSourceEvent::Cancelled {
+            session: session_self,
+        }));
+        harness.settle(4);
+        assert!(!browser.0.native_drag_active.get());
+        assert_eq!(browser.0.notice.get_untracked(), None);
+
+        // 2. Hovering FolderA over its strict descendant FolderA/Sub rejects AND Leave + Cancelled
+        // surfaces the localized drop-into-self notice.
         let session_1 = DragSessionId::new(11);
         let offer_1 = DragOfferId::new(21);
         clear_pending_drag_rejection();
         browser.0.notice.set(None);
         coord.begin_native_drag(&browser, session_1, vec![folder_a.clone()]);
-        assert!(browser.0.native_drag_active.get());
 
         harness.deliver_to_first(SurfaceEvent::Drag(DragEvent::Entered {
             offer: offer_1,
@@ -489,7 +542,7 @@ fn native_wayland_hover_reject_then_cancel_reports_into_self_notice() {
             source_actions: DragActions::COPY | DragActions::MOVE,
             action: Some(DragAction::Move),
             paths: Vec::new(),
-            position: folder_center,
+            position: sub_center,
         }));
         harness.settle(4);
         assert_eq!(
@@ -508,7 +561,7 @@ fn native_wayland_hover_reject_then_cancel_reports_into_self_notice() {
             Some(files_i18n::text_untracked("drop-into-self"))
         );
 
-        // 2. Hovering FolderA (rejected) and then moving onto neutral chrome before release
+        // 3. Hovering FolderA/Sub (rejected) and then moving onto neutral chrome before release
         // must clear the rejection so normal cancellation stays silent.
         let session_2 = DragSessionId::new(12);
         let offer_2 = DragOfferId::new(22);
@@ -521,9 +574,10 @@ fn native_wayland_hover_reject_then_cancel_reports_into_self_notice() {
             source_actions: DragActions::COPY | DragActions::MOVE,
             action: Some(DragAction::Move),
             paths: Vec::new(),
-            position: folder_center,
+            position: sub_center,
         }));
         harness.settle(4);
+        let _ = surface.take_drag_responses();
         harness.deliver_to_first(SurfaceEvent::Drag(DragEvent::Moved {
             offer: offer_2,
             position: Point::new(CssPx(500.0), CssPx(10.0)),
@@ -535,6 +589,59 @@ fn native_wayland_hover_reject_then_cancel_reports_into_self_notice() {
         }));
         harness.settle(4);
         assert_eq!(browser.0.notice.get_untracked(), None);
+
+        // 4. Dragging note.txt into its current folder background negotiates quietly and dropping
+        // completes as a silent no-op without modifying the file or reporting an error.
+        let session_3 = DragSessionId::new(13);
+        let offer_3 = DragOfferId::new(23);
+        browser.0.notice.set(None);
+        coord.begin_native_drag(&browser, session_3, vec![note.clone()]);
+        let bg_point = Point::new(CssPx(700.0), CssPx(520.0));
+        harness.deliver_to_first(SurfaceEvent::Drag(DragEvent::Entered {
+            offer: offer_3,
+            mime_types: vec!["text/uri-list".to_owned()],
+            source_actions: DragActions::COPY | DragActions::MOVE,
+            action: Some(DragAction::Move),
+            paths: Vec::new(),
+            position: bg_point,
+        }));
+        harness.settle(4);
+        assert_eq!(
+            surface.take_drag_responses(),
+            vec![(
+                offer_3,
+                DragDecision::accept(
+                    "text/uri-list",
+                    DragActions::COPY | DragActions::MOVE,
+                    Some(DragAction::Move),
+                ),
+            )]
+        );
+        let settled = Arc::new(std::sync::atomic::AtomicU8::new(0));
+        let settled_cb = Arc::clone(&settled);
+        harness.deliver_to_first(SurfaceEvent::Drag(DragEvent::Dropped {
+            offer: offer_3,
+            mime_types: vec!["text/uri-list".to_owned()],
+            source_actions: DragActions::COPY | DragActions::MOVE,
+            action: Some(DragAction::Move),
+            paths: vec![note.clone()],
+            payload: None,
+            position: bg_point,
+            handle: DropHandle::new(move |ok| {
+                settled_cb.store(if ok { 1 } else { 2 }, std::sync::atomic::Ordering::Relaxed);
+            }),
+        }));
+        harness.deliver_to_first(SurfaceEvent::DragSource(DragSourceEvent::Dropped {
+            session: session_3,
+            action: Some(DragAction::Move),
+        }));
+        harness.deliver_to_first(SurfaceEvent::DragSource(DragSourceEvent::Cancelled {
+            session: session_3,
+        }));
+        harness.settle(4);
+        assert_eq!(settled.load(std::sync::atomic::Ordering::Relaxed), 2);
+        assert_eq!(browser.0.notice.get_untracked(), None);
+        assert!(note.exists());
 
         harness.shut_down();
         Ok(())
@@ -557,9 +664,11 @@ fn native_wayland_hover_reject_then_cancel_reports_into_self_notice() {
                 .install_catalog(files_i18n::prepare(Language::Chinese).expect("Chinese catalog"));
             let _prefs = preferences::Service::install(preferences::Preferences::default(), &scope)
                 .expect("preferences service");
+            let mut places = Places::default();
+            places.add_quick_access(crate::entities::location::Location::from(qa_sub.as_path()));
             let browser = Browser::new(
                 LaunchOptions {
-                    places: Ok(Places::default()),
+                    places: Ok(places),
                     start: start.clone(),
                     home: start.clone(),
                     picker: None,
@@ -571,6 +680,854 @@ fn native_wayland_hover_reject_then_cancel_reports_into_self_notice() {
             browser.view()
         })
         .expect("native wayland hover-reject cancel test ran");
+}
+
+#[test]
+fn resolve_list_gap_handles_edges_gaps_pins_and_empty_lists() {
+    use super::coordinator::{
+        CssRect, GapIndicator, QUICK_ACCESS_GAP_EDGE_BAND, SidebarGapSection, SidebarGapTarget,
+        TAB_GAP_EDGE_BAND, resolve_list_gap,
+    };
+
+    let container = CssRect {
+        left: 10.0,
+        top: 40.0,
+        width: 200.0,
+        height: 260.0,
+    };
+
+    // Empty list yields a Section highlight at min_index.
+    assert_eq!(
+        resolve_list_gap(
+            SidebarGapSection::QuickAccess,
+            container,
+            &[],
+            (100.0, 80.0),
+            QUICK_ACCESS_GAP_EDGE_BAND,
+            0,
+        ),
+        Some(SidebarGapTarget {
+            section: SidebarGapSection::QuickAccess,
+            index: 0,
+            indicator: GapIndicator::Section,
+        })
+    );
+    // Outside container returns None.
+    assert_eq!(
+        resolve_list_gap(
+            SidebarGapSection::Tabs,
+            container,
+            &[],
+            (5.0, 80.0),
+            TAB_GAP_EDGE_BAND,
+            0,
+        ),
+        None
+    );
+
+    let rows = vec![
+        CssRect {
+            left: 16.0,
+            top: 44.0,
+            width: 188.0,
+            height: 44.0,
+        },
+        CssRect {
+            left: 16.0,
+            top: 92.0,
+            width: 188.0,
+            height: 44.0,
+        },
+        CssRect {
+            left: 16.0,
+            top: 140.0,
+            width: 188.0,
+            height: 44.0,
+        },
+    ];
+
+    // Row center returns None so files can drop into the row folder.
+    assert_eq!(
+        resolve_list_gap(
+            SidebarGapSection::Tabs,
+            container,
+            &rows,
+            (100.0, 66.0),
+            TAB_GAP_EDGE_BAND,
+            0,
+        ),
+        None
+    );
+
+    // Literal 4px gap between row 0 (bottom 88) and row 1 (top 92) -> slot 1.
+    let mid_gap = resolve_list_gap(
+        SidebarGapSection::Tabs,
+        container,
+        &rows,
+        (100.0, 90.0),
+        TAB_GAP_EDGE_BAND,
+        0,
+    )
+    .expect("gap between row 0 and 1");
+    assert_eq!(mid_gap.index, 1);
+    assert!(matches!(mid_gap.indicator, GapIndicator::Line { .. }));
+
+    // Top/bottom edge bands resolve to the adjacent slots when edge_band > 0.
+    assert_eq!(
+        resolve_list_gap(
+            SidebarGapSection::Tabs,
+            container,
+            &rows,
+            (100.0, 46.0),
+            TAB_GAP_EDGE_BAND,
+            0,
+        )
+        .map(|g| g.index),
+        Some(0)
+    );
+    assert_eq!(
+        resolve_list_gap(
+            SidebarGapSection::Tabs,
+            container,
+            &rows,
+            (100.0, 86.0),
+            TAB_GAP_EDGE_BAND,
+            0,
+        )
+        .map(|g| g.index),
+        Some(1)
+    );
+
+    // When edge_band == 0 (non-directory), row edges stay owned by the row while literal gap hits.
+    assert_eq!(
+        resolve_list_gap(
+            SidebarGapSection::Tabs,
+            container,
+            &rows,
+            (100.0, 46.0),
+            0.0,
+            0,
+        ),
+        None
+    );
+    assert_eq!(
+        resolve_list_gap(
+            SidebarGapSection::Tabs,
+            container,
+            &rows,
+            (100.0, 90.0),
+            0.0,
+            0,
+        )
+        .map(|g| g.index),
+        Some(1)
+    );
+
+    // Pinned-tab boundary (min_index = 2): edges on row 0 and top of row 1 do not steal drops,
+    // bottom edge of row 1 (last pinned tab) targets slot 2, and gap between pinned tabs clamps.
+    assert_eq!(
+        resolve_list_gap(
+            SidebarGapSection::Tabs,
+            container,
+            &rows,
+            (100.0, 46.0),
+            TAB_GAP_EDGE_BAND,
+            2,
+        ),
+        None
+    );
+    assert_eq!(
+        resolve_list_gap(
+            SidebarGapSection::Tabs,
+            container,
+            &rows,
+            (100.0, 86.0),
+            TAB_GAP_EDGE_BAND,
+            2,
+        ),
+        None
+    );
+    assert_eq!(
+        resolve_list_gap(
+            SidebarGapSection::Tabs,
+            container,
+            &rows,
+            (100.0, 94.0),
+            TAB_GAP_EDGE_BAND,
+            2,
+        ),
+        None
+    );
+    assert_eq!(
+        resolve_list_gap(
+            SidebarGapSection::Tabs,
+            container,
+            &rows,
+            (100.0, 134.0),
+            TAB_GAP_EDGE_BAND,
+            2,
+        )
+        .map(|g| g.index),
+        Some(2)
+    );
+    assert_eq!(
+        resolve_list_gap(
+            SidebarGapSection::Tabs,
+            container,
+            &rows,
+            (100.0, 90.0),
+            TAB_GAP_EDGE_BAND,
+            2,
+        )
+        .map(|g| g.index),
+        Some(2)
+    );
+
+    // Empty space below the last row appends at rows.len().
+    assert_eq!(
+        resolve_list_gap(
+            SidebarGapSection::Tabs,
+            container,
+            &rows,
+            (100.0, 240.0),
+            TAB_GAP_EDGE_BAND,
+            2,
+        )
+        .map(|g| g.index),
+        Some(3)
+    );
+}
+
+#[test]
+fn sidebar_gap_drops_add_quick_access_open_tabs_and_reject_non_directories() {
+    use std::rc::Rc;
+    use std::sync::atomic::{AtomicU8, Ordering};
+
+    use gds::app::Gds;
+    use gds::i18n::Language;
+    use gds::service::task_manager::Supervisor;
+    use zgui::{
+        app::Fonts,
+        geom::{CssPx, DevicePx, Point, Size},
+        platform::{AppHandler, DragEvent, PlatformError, Surface, SurfaceEvent},
+        prelude::*,
+        runtime::AppError,
+    };
+    use zgui_platform_headless::Harness;
+
+    use super::coordinator::{CssRect, GapIndicator, SidebarGapSection, coordinator_for};
+    use crate::entities::location::{Location, places::Places, volumes};
+    use crate::entities::preferences;
+    use crate::pages::workspace::{
+        navigation::{Navigator, QuickAccess},
+        shell::Browser,
+        state::LaunchOptions,
+    };
+    use crate::shared::i18n as files_i18n;
+
+    #[derive(Default)]
+    struct Sink {
+        atlas: zgui::atlas::MemorySink,
+        target: Option<zgui::render::RenderTarget>,
+    }
+    impl zgui::render::Renderer for Sink {
+        fn capabilities(&self) -> zgui::render::RenderCapabilities {
+            zgui::render::RenderCapabilities::MINIMAL
+        }
+        fn configure(&mut self, target: zgui::render::RenderTarget) {
+            self.target = Some(target);
+        }
+        fn target(&self) -> Option<zgui::render::RenderTarget> {
+            self.target
+        }
+        fn register_external(
+            &mut self,
+            _: zgui::render::ExternalTexture,
+        ) -> zgui::render::TextureHandle {
+            zgui::render::TextureHandle(0)
+        }
+        fn release_external(&mut self, _: zgui::render::TextureHandle) {}
+        fn memory(&self) -> zgui::render::MemoryReport {
+            zgui::render::MemoryReport::default()
+        }
+        fn draw(
+            &mut self,
+            _: &zgui::scene::Scene,
+            _: &zgui::bits::DamageSet,
+        ) -> zgui::render::FrameOutcome {
+            zgui::render::FrameOutcome::Presented(zgui::render::FrameStats::default())
+        }
+        fn texture_sink(&mut self) -> &mut dyn zgui::atlas::TextureSink {
+            &mut self.atlas
+        }
+    }
+
+    let temp = tempfile::tempdir().expect("tempdir");
+    let home = temp.path().join("home");
+    let dir_a = home.join("DirA");
+    let dir_b = home.join("DirB");
+    let dir_c = home.join("DirC");
+    let dir_d = home.join("DirD");
+    let note = home.join("note.txt");
+    for dir in [&dir_a, &dir_b, &dir_c, &dir_d] {
+        std::fs::create_dir_all(dir).expect("create test directory");
+    }
+    std::fs::write(&note, b"hello").expect("create note.txt");
+
+    let supervisor = Supervisor::new(false).expect("tokio supervisor");
+    let bg_scope = supervisor.scope();
+    let browser_slot: Rc<RefCell<Option<Browser>>> = Rc::new(RefCell::new(None));
+    let slot_for_view = Rc::clone(&browser_slot);
+    let start = home.clone();
+    let initial_qa_a = dir_a.clone();
+    let initial_qa_b = dir_b.clone();
+
+    let make_handle = || {
+        let state = Arc::new(AtomicU8::new(0));
+        let cb = Arc::clone(&state);
+        let handle = DropHandle::new(move |ok| {
+            cb.store(if ok { 1 } else { 2 }, Ordering::Relaxed);
+        });
+        (state, handle)
+    };
+
+    let driver = move |handler: Box<dyn AppHandler>| -> Result<(), PlatformError> {
+        let mut harness = Harness::new(handler);
+        harness.deliver_to_first(SurfaceEvent::Resized(Size::new(
+            DevicePx(960.0),
+            DevicePx(640.0),
+        )));
+        harness.settle(16);
+
+        let browser = browser_slot.borrow().clone().expect("browser constructed");
+        Navigator(&browser).new_tab(Some(Location::from(dir_a.as_path())));
+        harness.settle(12);
+
+        let coord = coordinator_for(&browser);
+        let surface = harness.platform().offscreens()[0].clone();
+
+        // 1. Quick Access gap between DirA and DirB accepts a directory and inserts at index 1.
+        let qa0 = CssRect::from_node(
+            &coord
+                .quick_access_row_node(&dir_a)
+                .expect("DirA quick-access row"),
+        )
+        .expect("DirA quick-access rect");
+        let qa1 = CssRect::from_node(
+            &coord
+                .quick_access_row_node(&dir_b)
+                .expect("DirB quick-access row"),
+        )
+        .expect("DirB quick-access rect");
+        let qa_gap = Point::new(
+            CssPx(qa0.left + qa0.width * 0.5),
+            CssPx((qa0.bottom() + qa1.top) * 0.5),
+        );
+
+        let s1 = DragSessionId::new(101);
+        let o1 = DragOfferId::new(201);
+        coord.begin_native_drag(&browser, s1, vec![dir_c.clone()]);
+        harness.deliver_to_first(SurfaceEvent::Drag(DragEvent::Entered {
+            offer: o1,
+            mime_types: vec!["text/uri-list".to_owned()],
+            source_actions: DragActions::COPY | DragActions::MOVE,
+            action: Some(DragAction::Move),
+            paths: Vec::new(),
+            position: qa_gap,
+        }));
+        harness.settle(4);
+        assert_eq!(
+            surface.take_drag_responses(),
+            vec![(
+                o1,
+                DragDecision::accept("text/uri-list", DragActions::COPY, Some(DragAction::Copy)),
+            )]
+        );
+        let active_gap = coord
+            .sidebar_gap_signal()
+            .get_untracked()
+            .expect("quick-access gap highlighted");
+        assert_eq!(active_gap.section, SidebarGapSection::QuickAccess);
+        assert_eq!(active_gap.index, 1);
+        assert!(matches!(active_gap.indicator, GapIndicator::Line { .. }));
+
+        let (settled, handle) = make_handle();
+        harness.deliver_to_first(SurfaceEvent::Drag(DragEvent::Dropped {
+            offer: o1,
+            mime_types: vec!["text/uri-list".to_owned()],
+            source_actions: DragActions::COPY | DragActions::MOVE,
+            action: Some(DragAction::Copy),
+            paths: vec![dir_c.clone()],
+            payload: None,
+            position: qa_gap,
+            handle,
+        }));
+        harness.deliver_to_first(SurfaceEvent::DragSource(DragSourceEvent::Finished {
+            session: s1,
+            action: Some(DragAction::Copy),
+        }));
+        harness.settle(8);
+        assert_eq!(settled.load(Ordering::Relaxed), 1);
+        assert_eq!(coord.sidebar_gap_signal().get_untracked(), None);
+        assert_eq!(
+            QuickAccess(&browser).quick_access_paths_untracked(),
+            vec![dir_a.clone(), dir_c.clone(), dir_b.clone()]
+        );
+
+        // 2. Non-directory (file or mixed) dragged into Quick Access gap is rejected on hover and drop.
+        // Recompute the gap midpoint because adding DirC grew the bottom-anchored footer upward.
+        let qa0 = CssRect::from_node(
+            &coord
+                .quick_access_row_node(&dir_a)
+                .expect("DirA quick-access row after insert"),
+        )
+        .expect("DirA quick-access rect after insert");
+        let qa_c = CssRect::from_node(
+            &coord
+                .quick_access_row_node(&dir_c)
+                .expect("DirC quick-access row after insert"),
+        )
+        .expect("DirC quick-access rect after insert");
+        let qa_gap = Point::new(
+            CssPx(qa0.left + qa0.width * 0.5),
+            CssPx((qa0.bottom() + qa_c.top) * 0.5),
+        );
+
+        let s2 = DragSessionId::new(102);
+        let o2 = DragOfferId::new(202);
+        coord.begin_native_drag(&browser, s2, vec![note.clone()]);
+        harness.deliver_to_first(SurfaceEvent::Drag(DragEvent::Entered {
+            offer: o2,
+            mime_types: vec!["text/uri-list".to_owned()],
+            source_actions: DragActions::COPY | DragActions::MOVE,
+            action: Some(DragAction::Move),
+            paths: Vec::new(),
+            position: qa_gap,
+        }));
+        harness.settle(4);
+        assert_eq!(
+            surface.take_drag_responses(),
+            vec![(o2, DragDecision::reject())]
+        );
+        assert_eq!(coord.sidebar_gap_signal().get_untracked(), None);
+
+        let (settled, handle) = make_handle();
+        harness.deliver_to_first(SurfaceEvent::Drag(DragEvent::Dropped {
+            offer: o2,
+            mime_types: vec!["text/uri-list".to_owned()],
+            source_actions: DragActions::COPY | DragActions::MOVE,
+            action: Some(DragAction::Copy),
+            paths: vec![note.clone()],
+            payload: None,
+            position: qa_gap,
+            handle,
+        }));
+        harness.deliver_to_first(SurfaceEvent::DragSource(DragSourceEvent::Cancelled {
+            session: s2,
+        }));
+        harness.settle(4);
+        assert_eq!(settled.load(Ordering::Relaxed), 2);
+        assert_eq!(
+            QuickAccess(&browser).quick_access_paths_untracked(),
+            vec![dir_a.clone(), dir_c.clone(), dir_b.clone()]
+        );
+
+        let o2_mixed = DragOfferId::new(203);
+        let (settled, handle) = make_handle();
+        harness.deliver_to_first(SurfaceEvent::Drag(DragEvent::Dropped {
+            offer: o2_mixed,
+            mime_types: vec!["text/uri-list".to_owned()],
+            source_actions: DragActions::COPY | DragActions::MOVE,
+            action: Some(DragAction::Copy),
+            paths: vec![dir_d.clone(), note.clone()],
+            payload: None,
+            position: qa_gap,
+            handle,
+        }));
+        harness.settle(4);
+        assert_eq!(settled.load(Ordering::Relaxed), 2);
+        assert_eq!(
+            QuickAccess(&browser).quick_access_paths_untracked(),
+            vec![dir_a.clone(), dir_c.clone(), dir_b.clone()]
+        );
+
+        // 3. Empty Quick Access section accepts directories with a section highlight and rejects files.
+        for path in [&dir_a, &dir_c, &dir_b] {
+            QuickAccess(&browser).remove_quick_access(path);
+        }
+        harness.settle(8);
+        let qa_zone = CssRect::from_node(
+            &coord
+                .quick_access_zone_node()
+                .expect("quick-access zone node"),
+        )
+        .expect("quick-access zone rect");
+        let qa_empty_center = Point::new(
+            CssPx(qa_zone.left + qa_zone.width * 0.5),
+            CssPx(qa_zone.top + qa_zone.height * 0.5),
+        );
+
+        let s3_file = DragSessionId::new(103);
+        let o3_file = DragOfferId::new(204);
+        coord.begin_native_drag(&browser, s3_file, vec![note.clone()]);
+        harness.deliver_to_first(SurfaceEvent::Drag(DragEvent::Entered {
+            offer: o3_file,
+            mime_types: vec!["text/uri-list".to_owned()],
+            source_actions: DragActions::COPY | DragActions::MOVE,
+            action: Some(DragAction::Move),
+            paths: Vec::new(),
+            position: qa_empty_center,
+        }));
+        harness.settle(4);
+        assert_eq!(
+            surface.take_drag_responses(),
+            vec![(o3_file, DragDecision::reject())]
+        );
+        harness.deliver_to_first(SurfaceEvent::Drag(DragEvent::Left { offer: o3_file }));
+        harness.deliver_to_first(SurfaceEvent::DragSource(DragSourceEvent::Cancelled {
+            session: s3_file,
+        }));
+        harness.settle(4);
+
+        let s3_dir = DragSessionId::new(104);
+        let o3_dir = DragOfferId::new(205);
+        coord.begin_native_drag(&browser, s3_dir, vec![dir_c.clone()]);
+        harness.deliver_to_first(SurfaceEvent::Drag(DragEvent::Entered {
+            offer: o3_dir,
+            mime_types: vec!["text/uri-list".to_owned()],
+            source_actions: DragActions::COPY | DragActions::MOVE,
+            action: Some(DragAction::Move),
+            paths: Vec::new(),
+            position: qa_empty_center,
+        }));
+        harness.settle(4);
+        assert_eq!(
+            surface.take_drag_responses(),
+            vec![(
+                o3_dir,
+                DragDecision::accept("text/uri-list", DragActions::COPY, Some(DragAction::Copy)),
+            )]
+        );
+        let empty_gap = coord
+            .sidebar_gap_signal()
+            .get_untracked()
+            .expect("empty quick-access section highlighted");
+        assert_eq!(empty_gap.section, SidebarGapSection::QuickAccess);
+        assert_eq!(empty_gap.index, 0);
+        assert_eq!(empty_gap.indicator, GapIndicator::Section);
+
+        let (settled, handle) = make_handle();
+        harness.deliver_to_first(SurfaceEvent::Drag(DragEvent::Dropped {
+            offer: o3_dir,
+            mime_types: vec!["text/uri-list".to_owned()],
+            source_actions: DragActions::COPY | DragActions::MOVE,
+            action: Some(DragAction::Copy),
+            paths: vec![dir_c.clone()],
+            payload: None,
+            position: qa_empty_center,
+            handle,
+        }));
+        harness.deliver_to_first(SurfaceEvent::DragSource(DragSourceEvent::Finished {
+            session: s3_dir,
+            action: Some(DragAction::Copy),
+        }));
+        harness.settle(8);
+        assert_eq!(settled.load(Ordering::Relaxed), 1);
+        assert_eq!(
+            QuickAccess(&browser).quick_access_paths_untracked(),
+            vec![dir_c.clone()]
+        );
+
+        // 4. Tabs gap between Tab 0 (home) and Tab 1 (DirA) opens a new tab for DirD at index 1.
+        let tab_ids: Vec<u64> =
+            browser.read_untracked(|state| state.tabs.iter().map(|tab| tab.id).collect());
+        assert_eq!(tab_ids.len(), 2);
+        let tab0 = CssRect::from_node(&coord.tab_node(tab_ids[0]).expect("tab 0 node"))
+            .expect("tab 0 rect");
+        let tab1 = CssRect::from_node(&coord.tab_node(tab_ids[1]).expect("tab 1 node"))
+            .expect("tab 1 rect");
+        let tab_gap = Point::new(
+            CssPx(tab0.left + tab0.width * 0.5),
+            CssPx((tab0.bottom() + tab1.top) * 0.5),
+        );
+
+        let s4 = DragSessionId::new(105);
+        let o4 = DragOfferId::new(206);
+        coord.begin_native_drag(&browser, s4, vec![dir_d.clone()]);
+        harness.deliver_to_first(SurfaceEvent::Drag(DragEvent::Entered {
+            offer: o4,
+            mime_types: vec!["text/uri-list".to_owned()],
+            source_actions: DragActions::COPY | DragActions::MOVE,
+            action: Some(DragAction::Move),
+            paths: Vec::new(),
+            position: tab_gap,
+        }));
+        harness.settle(4);
+        assert_eq!(
+            surface.take_drag_responses(),
+            vec![(
+                o4,
+                DragDecision::accept("text/uri-list", DragActions::COPY, Some(DragAction::Copy)),
+            )]
+        );
+        let active_tab_gap = coord
+            .sidebar_gap_signal()
+            .get_untracked()
+            .expect("tabs gap highlighted");
+        assert_eq!(active_tab_gap.section, SidebarGapSection::Tabs);
+        assert_eq!(active_tab_gap.index, 1);
+        assert!(matches!(
+            active_tab_gap.indicator,
+            GapIndicator::Line { .. }
+        ));
+
+        let (settled, handle) = make_handle();
+        harness.deliver_to_first(SurfaceEvent::Drag(DragEvent::Dropped {
+            offer: o4,
+            mime_types: vec!["text/uri-list".to_owned()],
+            source_actions: DragActions::COPY | DragActions::MOVE,
+            action: Some(DragAction::Copy),
+            paths: vec![dir_d.clone()],
+            payload: None,
+            position: tab_gap,
+            handle,
+        }));
+        harness.deliver_to_first(SurfaceEvent::DragSource(DragSourceEvent::Finished {
+            session: s4,
+            action: Some(DragAction::Copy),
+        }));
+        harness.settle(10);
+        assert_eq!(settled.load(Ordering::Relaxed), 1);
+        let (tab_paths, active_idx) = browser.read_untracked(|state| {
+            let paths = state
+                .tabs
+                .iter()
+                .map(|tab| tab.navigation.path().map(Path::to_path_buf))
+                .collect::<Vec<_>>();
+            (paths, state.active)
+        });
+        assert_eq!(
+            tab_paths,
+            vec![Some(home.clone()), Some(dir_d.clone()), Some(dir_a.clone())]
+        );
+        assert_eq!(active_idx, 1);
+
+        // 5. Pin Tab 0 and drop DirB on its bottom edge band -> inserts at index 1 (>= pinned_end).
+        Navigator(&browser).toggle_pin(0);
+        harness.settle(8);
+        let pinned_tab0_id = browser.read_untracked(|state| state.tabs[0].id);
+        let pinned_tab0 =
+            CssRect::from_node(&coord.tab_node(pinned_tab0_id).expect("pinned tab 0"))
+                .expect("pinned tab 0 rect");
+        let pinned_bottom_edge = Point::new(
+            CssPx(pinned_tab0.left + pinned_tab0.width * 0.5),
+            CssPx(pinned_tab0.bottom() - 2.0),
+        );
+        let s5 = DragSessionId::new(106);
+        let o5 = DragOfferId::new(207);
+        coord.begin_native_drag(&browser, s5, vec![dir_b.clone()]);
+        harness.deliver_to_first(SurfaceEvent::Drag(DragEvent::Entered {
+            offer: o5,
+            mime_types: vec!["text/uri-list".to_owned()],
+            source_actions: DragActions::COPY | DragActions::MOVE,
+            action: Some(DragAction::Move),
+            paths: Vec::new(),
+            position: pinned_bottom_edge,
+        }));
+        harness.settle(4);
+        let _ = surface.take_drag_responses();
+        assert_eq!(
+            coord.sidebar_gap_signal().get_untracked().map(|g| g.index),
+            Some(1)
+        );
+        let (settled, handle) = make_handle();
+        harness.deliver_to_first(SurfaceEvent::Drag(DragEvent::Dropped {
+            offer: o5,
+            mime_types: vec!["text/uri-list".to_owned()],
+            source_actions: DragActions::COPY | DragActions::MOVE,
+            action: Some(DragAction::Copy),
+            paths: vec![dir_b.clone()],
+            payload: None,
+            position: pinned_bottom_edge,
+            handle,
+        }));
+        harness.deliver_to_first(SurfaceEvent::DragSource(DragSourceEvent::Finished {
+            session: s5,
+            action: Some(DragAction::Copy),
+        }));
+        harness.settle(10);
+        assert_eq!(settled.load(Ordering::Relaxed), 1);
+        let tabs_after_pin: Vec<(bool, Option<PathBuf>)> = browser.read_untracked(|state| {
+            state
+                .tabs
+                .iter()
+                .map(|tab| (tab.pinned, tab.navigation.path().map(Path::to_path_buf)))
+                .collect()
+        });
+        assert_eq!(
+            tabs_after_pin,
+            vec![
+                (true, Some(home.clone())),
+                (false, Some(dir_b.clone())),
+                (false, Some(dir_d.clone())),
+                (false, Some(dir_a.clone())),
+            ]
+        );
+
+        // 6. Non-directory dragged into Tabs gap is rejected; on a tab row's edge band, in-process
+        // file drags keep targeting the tab folder instead of passing through to the gap.
+        let tab0_rect = CssRect::from_node(&coord.tab_node(pinned_tab0_id).expect("tab 0 node"))
+            .expect("tab 0 rect");
+        let tab1_id = browser.read_untracked(|state| state.tabs[1].id);
+        let tab1_rect =
+            CssRect::from_node(&coord.tab_node(tab1_id).expect("tab 1 node")).expect("tab 1 rect");
+        let tab_gap = Point::new(
+            CssPx(tab0_rect.left + tab0_rect.width * 0.5),
+            CssPx((tab0_rect.bottom() + tab1_rect.top) * 0.5),
+        );
+        let tab1_top_edge = Point::new(
+            CssPx(tab1_rect.left + tab1_rect.width * 0.5),
+            CssPx(tab1_rect.top + 2.0),
+        );
+
+        let s6 = DragSessionId::new(107);
+        let o6 = DragOfferId::new(208);
+        coord.begin_native_drag(&browser, s6, vec![note.clone()]);
+        harness.deliver_to_first(SurfaceEvent::Drag(DragEvent::Entered {
+            offer: o6,
+            mime_types: vec!["text/uri-list".to_owned()],
+            source_actions: DragActions::COPY | DragActions::MOVE,
+            action: Some(DragAction::Move),
+            paths: Vec::new(),
+            position: tab_gap,
+        }));
+        harness.settle(4);
+        assert_eq!(
+            surface.take_drag_responses(),
+            vec![(o6, DragDecision::reject())]
+        );
+        assert_eq!(coord.sidebar_gap_signal().get_untracked(), None);
+
+        // Moving the same file onto Tab 1's top edge band targets Tab 1 as a folder (not gap).
+        harness.deliver_to_first(SurfaceEvent::Drag(DragEvent::Moved {
+            offer: o6,
+            position: tab1_top_edge,
+        }));
+        harness.settle(4);
+        assert_eq!(
+            surface.take_drag_responses(),
+            vec![(
+                o6,
+                DragDecision::accept(
+                    "text/uri-list",
+                    DragActions::COPY | DragActions::MOVE,
+                    Some(DragAction::Move),
+                ),
+            )]
+        );
+        assert_eq!(coord.sidebar_gap_signal().get_untracked(), None);
+
+        // Dropping a non-directory onto the literal tab gap rejects and leaves tab count unchanged.
+        let (settled, handle) = make_handle();
+        harness.deliver_to_first(SurfaceEvent::Drag(DragEvent::Dropped {
+            offer: o6,
+            mime_types: vec!["text/uri-list".to_owned()],
+            source_actions: DragActions::COPY | DragActions::MOVE,
+            action: Some(DragAction::Copy),
+            paths: vec![note.clone()],
+            payload: None,
+            position: tab_gap,
+            handle,
+        }));
+        harness.deliver_to_first(SurfaceEvent::DragSource(DragSourceEvent::Cancelled {
+            session: s6,
+        }));
+        harness.settle(4);
+        assert_eq!(settled.load(Ordering::Relaxed), 2);
+        assert_eq!(browser.read_untracked(|state| state.tabs.len()), 4);
+
+        // 7. External Wayland drag (empty paths on hover) over Tab 1's top edge band shows the gap
+        // indicator and rejects on drop if the payload turns out to be a file — without moving the
+        // file into Tab 1's folder.
+        let o7 = DragOfferId::new(209);
+        harness.deliver_to_first(SurfaceEvent::Drag(DragEvent::Entered {
+            offer: o7,
+            mime_types: vec!["text/uri-list".to_owned()],
+            source_actions: DragActions::COPY | DragActions::MOVE,
+            action: Some(DragAction::Move),
+            paths: Vec::new(),
+            position: tab1_top_edge,
+        }));
+        harness.settle(4);
+        assert_eq!(
+            surface.take_drag_responses(),
+            vec![(
+                o7,
+                DragDecision::accept("text/uri-list", DragActions::COPY, Some(DragAction::Copy)),
+            )]
+        );
+        assert_eq!(
+            coord
+                .sidebar_gap_signal()
+                .get_untracked()
+                .map(|g| g.section),
+            Some(SidebarGapSection::Tabs)
+        );
+        let (settled, handle) = make_handle();
+        harness.deliver_to_first(SurfaceEvent::Drag(DragEvent::Dropped {
+            offer: o7,
+            mime_types: vec!["text/uri-list".to_owned()],
+            source_actions: DragActions::COPY | DragActions::MOVE,
+            action: Some(DragAction::Move),
+            paths: vec![note.clone()],
+            payload: None,
+            position: tab1_top_edge,
+            handle,
+        }));
+        harness.settle(4);
+        assert_eq!(settled.load(Ordering::Relaxed), 2);
+        assert_eq!(browser.read_untracked(|state| state.tabs.len()), 4);
+        assert!(note.exists());
+        assert!(!dir_b.join("note.txt").exists());
+
+        harness.shut_down();
+        Ok(())
+    };
+
+    zgui::app()
+        .with_fonts(Fonts::shipped_only())
+        .with_size(960.0, 640.0)
+        .with_renderer(Box::new(|_: &Arc<dyn Surface>, target| {
+            let mut sink = Sink::default();
+            zgui::render::Renderer::configure(&mut sink, target);
+            Ok::<_, AppError>(Box::new(sink) as Box<dyn zgui::render::Renderer>)
+        }))
+        .run_on(driver, move || {
+            let scope = bg_scope.clone();
+            let app = Gds::install(scope.clone());
+            app.appearance().motion().set_enabled(false);
+            let _ = app.appearance().install_window_sheet();
+            app.i18n()
+                .install_catalog(files_i18n::prepare(Language::Chinese).expect("Chinese catalog"));
+            let _prefs = preferences::Service::install(preferences::Preferences::default(), &scope)
+                .expect("preferences service");
+            let mut places = Places::default();
+            places.add_quick_access(Location::from(initial_qa_a.as_path()));
+            places.add_quick_access(Location::from(initial_qa_b.as_path()));
+            let browser = Browser::new(
+                LaunchOptions {
+                    places: Ok(places),
+                    start: start.clone(),
+                    home: start.clone(),
+                    picker: None,
+                },
+                volumes::Service::new(scope),
+                Rc::new(|_| {}),
+            );
+            *slot_for_view.borrow_mut() = Some(browser.clone());
+            browser.view()
+        })
+        .expect("sidebar gap drop integration test ran");
 }
 
 #[test]

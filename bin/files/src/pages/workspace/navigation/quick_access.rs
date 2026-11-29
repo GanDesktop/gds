@@ -59,6 +59,64 @@ impl QuickAccess<'_> {
         if added {
             self.0.save_places();
         }
+        self.reveal_quick_access();
+        added
+    }
+
+    pub(in crate::pages::workspace) fn insert_quick_access_paths(
+        &self,
+        paths: Vec<PathBuf>,
+        index: usize,
+    ) -> bool {
+        if paths.is_empty() || !paths.iter().all(|path| path.is_dir()) {
+            return false;
+        }
+        let mut locations = Vec::with_capacity(paths.len());
+        for path in paths {
+            let location = Location::from(path.as_path());
+            if !locations.contains(&location) {
+                locations.push(location);
+            }
+        }
+        if locations.is_empty() {
+            return false;
+        }
+        let changed = self.0.update(|state| {
+            let original = state.places.quick_access.clone();
+            let clamped_index = index.min(original.len());
+            let removed_before = original[..clamped_index]
+                .iter()
+                .filter(|loc| locations.contains(loc))
+                .count();
+            let mut next_order: Vec<Location> = original
+                .iter()
+                .filter(|loc| !locations.contains(loc))
+                .cloned()
+                .collect();
+            let insert_at = clamped_index
+                .saturating_sub(removed_before)
+                .min(next_order.len());
+            for (offset, location) in locations.iter().enumerate() {
+                if !state.places.contains_quick_access(location) {
+                    state.places.add_quick_access(location.clone());
+                }
+                next_order.insert(insert_at + offset, location.clone());
+            }
+            if next_order != original {
+                state.places.reorder_quick_access(next_order);
+                true
+            } else {
+                false
+            }
+        });
+        if changed {
+            self.0.save_places();
+        }
+        self.reveal_quick_access();
+        true
+    }
+
+    fn reveal_quick_access(&self) {
         let prefs = self.0.0.preferences.snapshot();
         if !prefs.files.sidebar.show_quick_access {
             self.0.0.sidebar_reveal_quick_access.set(true);
@@ -71,7 +129,6 @@ impl QuickAccess<'_> {
             self.0
                 .edit_preferences(|p| p.files.sidebar.quick_access_collapsed = false);
         }
-        added
     }
 
     pub(in crate::pages::workspace) fn add_current_to_quick_access(&self) {

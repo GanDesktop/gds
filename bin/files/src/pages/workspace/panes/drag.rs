@@ -9,10 +9,13 @@ mod tests;
 use std::path::PathBuf;
 
 use gds::ui::IconName;
-use zgui::prelude::AnyView;
+use zgui::prelude::{AnyView, Attrs};
+use zgui::view;
 use zgui::view::{EventCx, events};
 
-pub(in crate::pages::workspace) use coordinator::{FileDrag, take_row_pointer_down};
+pub(in crate::pages::workspace) use coordinator::{
+    FileDrag, SidebarGapSection, take_row_pointer_down,
+};
 
 use super::super::{
     projection::geometry::Grid,
@@ -30,16 +33,23 @@ impl DragHost<'_> {
     pub(in crate::pages::workspace) fn drag_overlay(&self) -> AnyView {
         files::install_drag_preview_stylesheet();
         let sidebar_presentation = self.0.sidebar_presentation();
-        coordinator_for(self.0).render_overlay(move |payload, position, copy_mode| match payload {
-            WindowDragPayload::Files(drag) => {
-                files::render_file_drag_card(drag, position, copy_mode)
-            }
-            WindowDragPayload::Tab(preview) => {
-                sidebar::render_tab_ghost(preview, position, sidebar_presentation)
-            }
-            WindowDragPayload::QuickAccess(preview) => {
-                sidebar::render_quick_access_ghost(preview, position, sidebar_presentation)
-            }
+        let coord = coordinator_for(self.0);
+        let payload_overlay =
+            coord.render_overlay(move |payload, position, copy_mode| match payload {
+                WindowDragPayload::Files(drag) => {
+                    files::render_file_drag_card(drag, position, copy_mode)
+                }
+                WindowDragPayload::Tab(preview) => {
+                    sidebar::render_tab_ghost(preview, position, sidebar_presentation)
+                }
+                WindowDragPayload::QuickAccess(preview) => {
+                    sidebar::render_quick_access_ghost(preview, position, sidebar_presentation)
+                }
+            });
+        let gap_overlay = sidebar::render_sidebar_gap_overlay(coord.sidebar_gap_signal());
+        AnyView::new(view! {
+            {payload_overlay}
+            {gap_overlay}
         })
     }
 
@@ -52,14 +62,31 @@ impl DragHost<'_> {
         view: AnyView,
         destination: PathBuf,
     ) -> AnyView {
-        files::file_drag_target(self.0, view, destination)
+        files::file_drag_target(self.0, view, destination, None)
+    }
+
+    pub(in crate::pages::workspace) fn sidebar_file_drag_target(
+        &self,
+        view: AnyView,
+        destination: PathBuf,
+        section: SidebarGapSection,
+    ) -> AnyView {
+        files::file_drag_target(self.0, view, destination, Some(section))
     }
 
     pub(in crate::pages::workspace) fn unsupported_file_drop_target(
         &self,
         view: AnyView,
     ) -> AnyView {
-        files::unsupported_file_drop_target(self.0, view)
+        files::unsupported_file_drop_target(self.0, view, None)
+    }
+
+    pub(in crate::pages::workspace) fn sidebar_unsupported_file_drop_target(
+        &self,
+        view: AnyView,
+        section: SidebarGapSection,
+    ) -> AnyView {
+        files::unsupported_file_drop_target(self.0, view, Some(section))
     }
 
     pub(in crate::pages::workspace) fn file_row_drag(
@@ -85,6 +112,10 @@ impl DragHost<'_> {
         pinned: bool,
     ) -> AnyView {
         sidebar::draggable_tab(self.0, view, id, pinned)
+    }
+
+    pub(in crate::pages::workspace) fn tabs_drop_zone_attrs(&self) -> Attrs {
+        sidebar::tabs_drop_zone_attrs(self.0)
     }
 
     pub(in crate::pages::workspace) fn quick_access_drop_zone(&self, view: AnyView) -> AnyView {

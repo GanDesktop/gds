@@ -242,3 +242,53 @@ fn corrupt_startup_config_reports_save_error_without_overwriting_disk() {
     );
     root.unmount();
 }
+
+#[test]
+fn install_uses_isolated_temp_path_and_persists_without_error() {
+    let (isolated_path, temp_dir) =
+        Service::isolated_settings_path().expect("create isolated settings path");
+    assert!(isolated_path.starts_with(temp_dir.path()));
+    if let Ok(user_path) = api::path() {
+        assert_ne!(isolated_path, user_path);
+    }
+    drop(temp_dir);
+
+    let _ = install();
+    let supervisor = Supervisor::new(false).expect("preference test runtime");
+    let scope = supervisor.scope();
+    let root = Mounted::new();
+    let service = root.with(|| {
+        let app = Gds::install(scope.clone());
+        let mut preferences = Preferences::default();
+        preferences.appearance.source = theme::Source::Builtin;
+        app.appearance()
+            .theme()
+            .apply(&preferences.appearance)
+            .expect("initial theme");
+        app.appearance()
+            .theme()
+            .configure_hot_reload(preferences.appearance.clone());
+        Service::install(preferences, &scope).expect("install isolated service")
+    });
+
+    root.with(|| {
+        Gds::current().with(|| {
+            service
+                .edit(|preferences| {
+                    preferences.thumbnailers.enabled = true;
+                    preferences.files.show_hidden = true;
+                })
+                .expect("accept isolated edits");
+        });
+    });
+
+    supervisor.shutdown();
+    for _ in 0..4 {
+        flush();
+    }
+    assert_eq!(
+        root.with(|| Gds::current().with(|| service.error().get_untracked())),
+        None
+    );
+    root.unmount();
+}

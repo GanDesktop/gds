@@ -467,6 +467,53 @@ impl Navigator<'_> {
         self.0.focus_content();
     }
 
+    pub(in crate::pages::workspace) fn open_new_tabs_at(
+        &self,
+        paths: Vec<PathBuf>,
+        index: usize,
+    ) -> bool {
+        if paths.is_empty() || !paths.iter().all(|path| path.is_dir()) {
+            return false;
+        }
+        let mut unique = Vec::with_capacity(paths.len());
+        for path in paths {
+            if !unique.contains(&path) {
+                unique.push(path);
+            }
+        }
+        if unique.is_empty() {
+            return false;
+        }
+        let rows = Rows(self.0);
+        rows.save_active_scroll();
+        let new_ids = {
+            let mut state = self.0.0.state.borrow_mut();
+            let pinned_end = state
+                .tabs
+                .iter()
+                .position(|tab| !tab.pinned)
+                .unwrap_or(state.tabs.len());
+            let insert_at = index.clamp(pinned_end, state.tabs.len());
+            let mut ids = Vec::with_capacity(unique.len());
+            for (offset, path) in unique.into_iter().enumerate() {
+                let id = state.next_tab;
+                state.next_tab += 1;
+                let tab = Tab::new(id, Location::from(path.as_path()), &state.places, false);
+                state.tabs.insert(insert_at + offset, tab);
+                ids.push(id);
+            }
+            state.active = insert_at + ids.len() - 1;
+            ids
+        };
+        rows.sync_active_chrome();
+        self.0.changed();
+        for id in new_ids {
+            self.refresh_tab(id);
+        }
+        self.0.focus_content();
+        true
+    }
+
     pub(in crate::pages::workspace) fn select_tab(&self, index: usize) {
         let rows = Rows(self.0);
         rows.save_active_scroll();

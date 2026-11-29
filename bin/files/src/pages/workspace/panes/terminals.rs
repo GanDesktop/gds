@@ -1275,7 +1275,7 @@ impl TerminalDock<'_> {
         let pane_drop_attrs = file_drop_target_attrs(FileDropTarget {
             active: dock.inner.internal_drop_hover.into(),
             options: FileDropOptions::copy_only(),
-            can_accept: None,
+            evaluate: None,
             on_hover_change: None,
             on_drop: Some(UnsyncCallback::new(move |drop: ExternalFileDrop| {
                 let pasted = TerminalDock(&c_drop_ext).paste_paths_to_active_terminal(&drop.paths);

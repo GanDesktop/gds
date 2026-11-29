@@ -3,10 +3,10 @@
 #[cfg(unix)]
 use std::collections::HashSet;
 use std::{
-    cell::RefCell,
+    cell::{Cell, RefCell},
     collections::HashMap,
     path::PathBuf,
-    rc::Rc,
+    rc::{Rc, Weak},
     sync::{
         Arc,
         atomic::{AtomicBool, Ordering},
@@ -14,9 +14,11 @@ use std::{
 };
 
 use gds::app::Gds;
-use gds::service::file_inspection::{FileFacts, Metadata, Request, Source as InspectionSource};
+use gds::service::file_inspection::{
+    ExternalThumbnailers, FileFacts, Metadata, Request, Source as InspectionSource,
+};
 use gds::service::file_tags;
-use gds::service::task_manager::Scope;
+use gds::service::task_manager::{Owner as TaskOwner, Scope};
 use gds::ui::button::{ButtonProps, ButtonVariant};
 use gds::ui::capacity::CapacityBarProps;
 use gds::ui::feedback::tooltip::HintTooltipProps;
@@ -27,10 +29,11 @@ use gds::ui::time::Timestamp;
 use gds::ui::window::{TitleBarProps, workspace_options};
 use gds::ui::{IconName, IconProps, Shortcut, ThemedIconProps};
 use gds::{i18n, t};
+use tokio_util::sync::CancellationToken;
 use unicode_segmentation::UnicodeSegmentation as _;
 use unicode_width::UnicodeWidthStr as _;
 use zgui::prelude::*;
-use zgui::reactive::{LocalStorage, RwSignal, on_cleanup_local, spawn_local};
+use zgui::reactive::{LocalStorage, Owner, RenderEffect, RwSignal, on_cleanup_local, spawn_local};
 use zgui::runtime::{WindowHandle, try_use_windows};
 use zgui::view::{Either, EventCx, current_host, events, install_stylesheet};
 use zgui::vocab::{Key, Modifiers, NamedKey};
@@ -954,9 +957,15 @@ impl Inspection<'_> {
                             // CRITICAL (#94): Allocate signals on `ctx.0.owner`, NEVER inside
                             // this transient reactive closure, so cached `Properties` survive
                             // preference/selection re-runs without disposed-signal panics.
+                            let cache = ctx.0.inspections.get_untracked();
                             let scope = ctx.scope();
                             let created = ctx.0.owner.with(|| {
-                                Properties::new_with_tags(path_buf.clone(), scope, tags_enabled)
+                                Properties::new_with_cache(
+                                    path_buf.clone(),
+                                    cache,
+                                    scope,
+                                    tags_enabled,
+                                )
                             });
                             *cached_entry.borrow_mut() =
                                 Some((path_buf, None, tags_enabled, rev, created.clone()));
@@ -1022,7 +1031,7 @@ enum EntryState {
 struct PropertiesInner {
     path: PathBuf,
     scope: Scope,
-    cache: Cache,
+    cache: RwSignal<Cache, LocalStorage>,
     entry: RwSignal<EntryState, LocalStorage>,
     tags: RwSignal<Option<Result<Vec<String>, String>>, LocalStorage>,
     extended_metadata: RwSignal<file_tags::ExtendedMetadata, LocalStorage>,
@@ -1031,21 +1040,43 @@ struct PropertiesInner {
     tags_enabled: bool,
 }
 
+fn create_cache_in_owner(owner: Option<&Owner>, scope: Scope, options: Options) -> Cache {
+    match owner {
+        Some(owner) => owner.with(|| Cache::with_scope(scope, options)),
+        None => Cache::with_scope(scope, options),
+    }
+}
+
 #[derive(Clone)]
 pub(crate) struct Properties(Rc<PropertiesInner>);
 
 impl Properties {
     pub(crate) fn new(path: PathBuf, scope: Scope) -> Self {
-        let tags_enabled = preferences::Service::current().snapshot().tags.enabled;
-        Self::new_with_tags(path, scope, tags_enabled)
+        Self::new_with_thumbnailer_loader(path, scope, |use_bwrap, bwrap, cancel| async move {
+            ExternalThumbnailers::load(use_bwrap, bwrap.as_deref(), &cancel)
+                .await
+                .ok()
+        })
     }
 
-    fn new_with_tags(path: PathBuf, scope: Scope, tags_enabled: bool) -> Self {
-        let cache = Cache::with_scope(scope.clone(), Options::default());
+    fn new_with_thumbnailer_loader<F, Fut>(path: PathBuf, scope: Scope, loader: F) -> Self
+    where
+        F: Fn(bool, Option<PathBuf>, CancellationToken) -> Fut + 'static,
+        Fut: std::future::Future<Output = Option<ExternalThumbnailers>> + Send + 'static,
+    {
+        let preferences = preferences::Service::current();
+        let initial_prefs = preferences.snapshot();
+        let cache = Cache::with_scope(scope.clone(), initial_prefs.files.preview.cache_options());
+        let props = Self::new_with_cache(path, cache, scope, initial_prefs.tags.enabled);
+        props.bind_thumbnailer_preferences(preferences, initial_prefs, Rc::new(loader));
+        props
+    }
+
+    fn new_with_cache(path: PathBuf, cache: Cache, scope: Scope, tags_enabled: bool) -> Self {
         let inner = Rc::new(PropertiesInner {
             path,
             scope,
-            cache,
+            cache: RwSignal::new_local(cache),
             entry: RwSignal::new_local(EntryState::Loading),
             tags: RwSignal::new_local(None),
             extended_metadata: RwSignal::new_local(file_tags::ExtendedMetadata::default()),
@@ -1056,6 +1087,132 @@ impl Properties {
         let props = Self(inner);
         props.reload();
         props
+    }
+
+    fn bind_thumbnailer_preferences<F, Fut>(
+        &self,
+        preferences: preferences::Service,
+        initial_prefs: preferences::Preferences,
+        loader: Rc<F>,
+    ) where
+        F: Fn(bool, Option<PathBuf>, CancellationToken) -> Fut + 'static,
+        Fut: std::future::Future<Output = Option<ExternalThumbnailers>> + Send + 'static,
+    {
+        let owner = Owner::current();
+        let external_thumbnailers: Rc<RefCell<Option<Arc<ExternalThumbnailers>>>> =
+            Rc::new(RefCell::new(None));
+        let in_flight: Rc<RefCell<Option<TaskOwner>>> = Rc::new(RefCell::new(None));
+        let generation: Rc<Cell<u64>> = Rc::new(Cell::new(0));
+
+        let in_flight_cleanup = Rc::clone(&in_flight);
+        on_cleanup_local(move || {
+            drop(in_flight_cleanup.borrow_mut().take());
+        });
+
+        let sync_external = {
+            let weak = Rc::downgrade(&self.0);
+            let preferences = preferences.clone();
+            let external_thumbnailers = Rc::clone(&external_thumbnailers);
+            let in_flight = Rc::clone(&in_flight);
+            let generation = Rc::clone(&generation);
+            let owner = owner.clone();
+            let loader = Rc::clone(&loader);
+            move |prefs: &preferences::Preferences| {
+                let Some(inner) = weak.upgrade() else {
+                    return;
+                };
+                let probe_gen = generation.get().wrapping_add(1);
+                generation.set(probe_gen);
+                drop(in_flight.borrow_mut().take());
+
+                if !prefs.thumbnailers.enabled {
+                    let had_runner = external_thumbnailers.borrow_mut().take().is_some();
+                    if had_runner {
+                        let next_cache = create_cache_in_owner(
+                            owner.as_ref(),
+                            inner.scope.clone(),
+                            prefs.files.preview.cache_options_with(None),
+                        );
+                        let _ = inner.cache.try_set(next_cache);
+                    }
+                    return;
+                }
+
+                let probe_owner = inner.scope.named_child("Load external thumbnailers");
+                let cancel = probe_owner.token();
+                let use_bwrap = prefs.thumbnailers.use_bwrap;
+                let bwrap = prefs.thumbnailers.commands.bwrap.clone();
+                let future = loader(use_bwrap, bwrap, cancel);
+                let task =
+                    probe_owner.spawn_cancellable_named("Load external thumbnailers", future);
+                *in_flight.borrow_mut() = Some(probe_owner);
+
+                let weak = Weak::clone(&weak);
+                let preferences = preferences.clone();
+                let external_thumbnailers = Rc::clone(&external_thumbnailers);
+                let in_flight = Rc::clone(&in_flight);
+                let generation = Rc::clone(&generation);
+                let owner_for_cache = owner.clone();
+                let deliver = move || {
+                    drop(spawn_local(async move {
+                        let result = task.await;
+                        let Some(inner) = weak.upgrade() else {
+                            return;
+                        };
+                        if generation.get() != probe_gen {
+                            return;
+                        }
+                        drop(in_flight.borrow_mut().take());
+                        let live_prefs = preferences.snapshot();
+                        if !live_prefs.thumbnailers.enabled {
+                            return;
+                        }
+                        let next = result.ok().flatten().map(Arc::new);
+                        let changed = *external_thumbnailers.borrow() != next;
+                        *external_thumbnailers.borrow_mut() = next.clone();
+                        if changed {
+                            let next_cache = create_cache_in_owner(
+                                owner_for_cache.as_ref(),
+                                inner.scope.clone(),
+                                live_prefs.files.preview.cache_options_with(next),
+                            );
+                            let _ = inner.cache.try_set(next_cache);
+                        }
+                    }));
+                };
+                if let Some(ref owner) = owner {
+                    owner.with(deliver);
+                } else {
+                    deliver();
+                }
+            }
+        };
+
+        if initial_prefs.thumbnailers.enabled {
+            sync_external(&initial_prefs);
+        }
+
+        let previous = RefCell::new(initial_prefs);
+        let weak = Rc::downgrade(&self.0);
+        let pref_state = preferences.state();
+        let pref_fx = RenderEffect::new(move |_| {
+            let current = pref_state.get();
+            let prior = previous.replace(current.clone());
+            if prior.thumbnailers != current.thumbnailers {
+                sync_external(&current);
+            } else if prior.files.preview != current.files.preview
+                && let Some(inner) = weak.upgrade()
+            {
+                let external = external_thumbnailers.borrow().clone();
+                let next_cache = create_cache_in_owner(
+                    owner.as_ref(),
+                    inner.scope.clone(),
+                    current.files.preview.cache_options_with(external),
+                );
+                let _ = inner.cache.try_set(next_cache);
+            }
+        });
+        on_cleanup_local(move || drop(pref_fx));
     }
 
     fn from_entry(entry: Entry, cache: Cache, scope: Scope, tags_enabled: bool) -> Self {
@@ -1071,7 +1228,7 @@ impl Properties {
         let inner = Rc::new(PropertiesInner {
             path,
             scope,
-            cache,
+            cache: RwSignal::new_local(cache),
             entry: RwSignal::new_local(EntryState::Ready(entry)),
             tags: RwSignal::new_local(None),
             extended_metadata: RwSignal::new_local(file_tags::ExtendedMetadata::default()),
@@ -1618,8 +1775,9 @@ impl Properties {
                     }
                     EntryState::Ready(entry) => {
                         let _ = desc_ver.get();
+                        let cache = props.0.cache.get();
                         let source = entry.inspection_source();
-                        let snap = props.0.cache.request(&source, Request::Metadata);
+                        let snap = cache.request(&source, Request::Metadata);
                         let metadata_ref = match &snap.metadata {
                             InspectionState::Ready(meta) => Some(meta.as_ref()),
                             _ => None,
@@ -1628,12 +1786,12 @@ impl Properties {
                         let candidates = FileIcon::candidates_for_entry(&entry);
                         let is_dir = FileIcon::is_directory(&entry);
                         let stage = if let Some(thumb_src) = entry
-                            .desktop_icon_source(&props.0.cache)
-                            .or_else(|| entry.thumbnail_source(&props.0.cache))
+                            .desktop_icon_source(&cache)
+                            .or_else(|| entry.thumbnail_source(&cache))
                         {
-                            let _ = props.0.cache.request(&thumb_src, Request::Thumbnail);
+                            let _ = cache.request(&thumb_src, Request::Thumbnail);
                             details_stage_media_view(
-                                props.0.cache.clone(),
+                                cache,
                                 thumb_src,
                                 icon,
                                 candidates,
@@ -1663,5 +1821,237 @@ impl Properties {
                 }}
             }
         })
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use std::collections::VecDeque;
+    use std::future::Future;
+    use std::pin::Pin;
+    use std::sync::{
+        Arc, Mutex,
+        atomic::{AtomicUsize, Ordering},
+    };
+    use std::time::Duration;
+
+    use gds::app::Gds;
+    use gds::appearance::theme;
+    use gds::service::file_inspection::{ExternalThumbnailers, Kind, Source as InspectionSource};
+    use gds::service::task_manager::Supervisor;
+    use tokio::sync::oneshot;
+    use zgui::prelude::*;
+    use zgui::reactive::{Mounted, TestWaker, flush, install, set_frame_waker};
+
+    use super::Properties;
+    use crate::entities::preferences::{Preferences, Service as PreferencesService};
+
+    type BoxThumbFuture = Pin<Box<dyn Future<Output = Option<ExternalThumbnailers>> + Send>>;
+
+    struct DropSignal {
+        dropped: Arc<AtomicUsize>,
+        tx: Option<oneshot::Sender<()>>,
+    }
+
+    impl Drop for DropSignal {
+        fn drop(&mut self) {
+            self.dropped.fetch_add(1, Ordering::SeqCst);
+            if let Some(tx) = self.tx.take() {
+                let _ = tx.send(());
+            }
+        }
+    }
+
+    #[test]
+    fn standalone_properties_applies_preview_options_and_syncs_external_thumbnailers() {
+        let _ = install();
+        set_frame_waker(Arc::new(TestWaker::default()));
+        let supervisor = Supervisor::new(false).expect("start test supervisor");
+        let scope = supervisor.scope();
+        let temp = tempfile::tempdir().expect("tempdir");
+        let video_path = temp.path().join("sample.mp4");
+        std::fs::write(&video_path, b"dummy mp4").expect("write dummy video");
+
+        let (release_first_tx, release_first_rx) = oneshot::channel::<()>();
+        let (first_done_tx, first_done_rx) = oneshot::channel::<()>();
+        let (second_started_tx, second_started_rx) = oneshot::channel::<()>();
+        let (second_dropped_tx, second_dropped_rx) = oneshot::channel::<()>();
+        let second_dropped = Arc::new(AtomicUsize::new(0));
+
+        let first_fut: BoxThumbFuture = Box::pin(async move {
+            let _ = release_first_rx.await;
+            let loaded = ExternalThumbnailers::load(
+                false,
+                None,
+                &tokio_util::sync::CancellationToken::new(),
+            )
+            .await
+            .ok();
+            let _ = first_done_tx.send(());
+            loaded
+        });
+        let dropped_counter = Arc::clone(&second_dropped);
+        let second_fut: BoxThumbFuture = Box::pin(async move {
+            let _guard = DropSignal {
+                dropped: dropped_counter,
+                tx: Some(second_dropped_tx),
+            };
+            let _ = second_started_tx.send(());
+            std::future::pending::<Option<ExternalThumbnailers>>().await
+        });
+
+        let queue: Arc<Mutex<VecDeque<BoxThumbFuture>>> =
+            Arc::new(Mutex::new(VecDeque::from([first_fut, second_fut])));
+        let loads = Arc::new(AtomicUsize::new(0));
+        let loads_for_cb = Arc::clone(&loads);
+        let queue_for_cb = Arc::clone(&queue);
+
+        let root = Mounted::new();
+        let props_slot: std::cell::RefCell<Option<(Properties, PreferencesService)>> =
+            std::cell::RefCell::new(None);
+
+        root.with(|| {
+            let app = Gds::install(scope.clone());
+            let mut initial = Preferences::default();
+            initial.appearance.source = theme::Source::Builtin;
+            initial.files.preview.cache_entries = 77;
+            initial.files.preview.max_thumbnail_source_mib = 48;
+            initial.files.preview.external_thumbnail_timeout_secs = 23;
+            initial.thumbnailers.enabled = true;
+            initial.thumbnailers.use_bwrap = false;
+            app.appearance()
+                .theme()
+                .apply(&initial.appearance)
+                .expect("initial theme");
+            app.appearance()
+                .theme()
+                .configure_hot_reload(initial.appearance.clone());
+            let prefs = PreferencesService::install(initial, &scope).expect("install preferences");
+
+            let props = Properties::new_with_thumbnailer_loader(
+                video_path.clone(),
+                scope.clone(),
+                move |_use_bwrap, _bwrap, _cancel| {
+                    loads_for_cb.fetch_add(1, Ordering::SeqCst);
+                    queue_for_cb
+                        .lock()
+                        .expect("queue lock")
+                        .pop_front()
+                        .expect("queued loader future")
+                },
+            );
+            flush();
+
+            // Initial cache honors preview preferences before external thumbnailers finish loading.
+            let initial_opts = props.0.cache.get_untracked().options();
+            assert_eq!(initial_opts.capacity, 77);
+            assert_eq!(
+                initial_opts.inspection.max_thumbnail_source_bytes,
+                48 * 1024 * 1024
+            );
+            assert_eq!(
+                initial_opts.inspection.external_thumbnail_timeout,
+                Duration::from_secs(23)
+            );
+            assert!(initial_opts.inspection.external_thumbnailers.is_none());
+            assert_eq!(loads.load(Ordering::SeqCst), 1);
+
+            *props_slot.borrow_mut() = Some((props, prefs));
+        });
+
+        let _ = release_first_tx.send(());
+        scope
+            .runtime_handle()
+            .expect("supervisor runtime")
+            .block_on(first_done_rx)
+            .expect("first thumbnailer load completed");
+
+        root.with(|| {
+            let (props, prefs) = props_slot.borrow().clone().expect("props initialized");
+            for _ in 0..40 {
+                flush();
+                if props
+                    .0
+                    .cache
+                    .get_untracked()
+                    .options()
+                    .inspection
+                    .external_thumbnailers
+                    .is_some()
+                {
+                    break;
+                }
+                std::thread::sleep(Duration::from_millis(10));
+            }
+
+            let loaded_cache = props.0.cache.get_untracked();
+            let loaded_opts = loaded_cache.options();
+            assert_eq!(loaded_opts.capacity, 77);
+            let runner = loaded_opts
+                .inspection
+                .external_thumbnailers
+                .as_ref()
+                .expect("standalone Properties cache must attach loaded external thumbnailers");
+            if runner.has_match(Some("video/mp4"), &[]) {
+                let video_source = InspectionSource {
+                    path: video_path.clone(),
+                    kind: Kind::Video,
+                    mime: Some(Arc::from("video/mp4")),
+                    mime_ancestors: Vec::new(),
+                    size: Some(9),
+                    modified: None,
+                };
+                assert!(loaded_cache.supports_thumbnail(&video_source));
+            }
+
+            // Preview edits preserve loaded external thumbnailers.
+            prefs
+                .edit(|p| p.files.preview.cache_entries = 99)
+                .expect("update preview cache entries");
+            flush();
+            let resized_opts = props.0.cache.get_untracked().options();
+            assert_eq!(resized_opts.capacity, 99);
+            assert!(resized_opts.inspection.external_thumbnailers.is_some());
+
+            // Disabling thumbnailers detaches the external runner from the standalone cache.
+            prefs
+                .edit(|p| p.thumbnailers.enabled = false)
+                .expect("disable external thumbnailers");
+            flush();
+            assert!(
+                props
+                    .0
+                    .cache
+                    .get_untracked()
+                    .options()
+                    .inspection
+                    .external_thumbnailers
+                    .is_none()
+            );
+
+            // Re-enabling starts a new async load; unmounting cancels it cleanly.
+            prefs
+                .edit(|p| p.thumbnailers.enabled = true)
+                .expect("re-enable external thumbnailers");
+            flush();
+            assert_eq!(loads.load(Ordering::SeqCst), 2);
+        });
+
+        scope
+            .runtime_handle()
+            .expect("supervisor runtime")
+            .block_on(second_started_rx)
+            .expect("second load started");
+
+        drop(props_slot);
+        root.unmount();
+
+        scope
+            .runtime_handle()
+            .expect("supervisor runtime")
+            .block_on(second_dropped_rx)
+            .expect("unmounting standalone Properties cancels in-flight thumbnailer load");
+        assert_eq!(second_dropped.load(Ordering::SeqCst), 1);
+        supervisor.shutdown();
     }
 }

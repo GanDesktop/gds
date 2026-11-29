@@ -10,8 +10,8 @@ use gds::appearance::tokens::ICON_SIZE;
 use gds::ui::{
     IconName, IconProps,
     drag::{
-        DragCardProps, DragCardSurfaceProps, ExternalFileDrop, FileDropOptions, FileDropRejection,
-        FileDropTarget, file_drop_target_attrs, render_drag_card_icon,
+        DragCardProps, DragCardSurfaceProps, ExternalFileDrop, FileDropBehavior, FileDropOptions,
+        FileDropRejection, FileDropTarget, file_drop_target_attrs, render_drag_card_icon,
     },
 };
 use zgui::prelude::*;
@@ -22,8 +22,8 @@ use zgui::{css, view};
 
 use super::coordinator::{
     DragCoordinator, DragItem, DragRejectReason, DragSnapshot, FileDrag, FileDropOutcome,
-    PREVIEW_VISIBLE_ITEMS, TargetKind, clear_pending_drag_rejection, coordinator_for,
-    record_pending_drag_rejection,
+    PREVIEW_VISIBLE_ITEMS, SidebarGapSection, TargetKind, clear_pending_drag_rejection,
+    coordinator_for, record_pending_drag_rejection,
 };
 use crate::{
     entities::file::{
@@ -32,8 +32,8 @@ use crate::{
     },
     features::file_operations::{paste::PasteJob, transfer},
     pages::workspace::{
-        navigation::Navigator,
-        operations::PasteOps,
+        navigation::{Navigator, QuickAccess},
+        operations::{DropTargetDisposition, PasteOps},
         projection::geometry::Grid,
         state::{
             context::Context,
@@ -154,6 +154,14 @@ const DRAG_PREVIEW_CSS: &str = css!(
         outline: 1px solid var(--gds-primary);
         outline-offset: -1px;
     }
+
+    .gds-files-drag-insertion-line {
+        position: fixed;
+        pointer-events: none;
+        height: 2px;
+        border-radius: 1px;
+        background-color: var(--gds-primary);
+    }
     "#
 );
 
@@ -242,6 +250,16 @@ pub(super) fn render_file_drag_card(
     })
 }
 
+pub(super) fn can_drop_directories_on_gap(ev: &zgui::vocab::DropEvent) -> bool {
+    if !ev.paths.is_empty() {
+        return ev.paths.iter().all(|path| path.is_dir());
+    }
+    if FileDrag::has_active_sources() {
+        return FileDrag::all_sources_are_directories();
+    }
+    ev.offers_mime("text/uri-list")
+}
+
 fn report_drop_rejection(ctx: &Context, reason: DragRejectReason, rejection: FileDropRejection) {
     match rejection {
         FileDropRejection::Disallowed => ctx.report_notice(reason.message()),
@@ -257,15 +275,36 @@ fn folder_drop_target_attrs(
     target_key: String,
     destination: PathBuf,
     internal_active: Signal<bool, LocalStorage>,
+    gap_section: Option<SidebarGapSection>,
 ) -> Attrs {
     let gate_ctx = ctx.clone();
+    let gate_coord = Rc::clone(coord);
     let gate_dest = destination.clone();
-    let can_accept = Rc::new(move || {
-        if FileDrag::is_source_or_descendant(&gate_dest) {
+    let evaluate = Rc::new(move |ev: &zgui::vocab::DropEvent| {
+        if let Some(section) = gap_section {
+            let pos = (ev.position.x.0, ev.position.y.0);
+            let edge_eligible =
+                can_drop_directories_on_gap(ev) || gate_coord.is_sidebar_gap_active(section);
+            if edge_eligible
+                && gate_coord
+                    .resolve_sidebar_gap(&gate_ctx, section, pos, true)
+                    .is_some()
+            {
+                return FileDropBehavior::PassThrough;
+            }
+        }
+        gate_coord.clear_sidebar_gap();
+        if FileDrag::is_strict_descendant_of_source(&gate_dest) {
             record_pending_drag_rejection(&gate_ctx, DragRejectReason::IntoSelf);
-            false
+            FileDropBehavior::Reject
+        } else if FileDrag::is_source(&gate_dest) {
+            FileDropBehavior::Reject
+        } else if FileDrag::all_sources_have_parent(&gate_dest)
+            && ev.action != Some(DragAction::Copy)
+        {
+            FileDropBehavior::AcceptQuiet
         } else {
-            true
+            FileDropBehavior::Accept
         }
     });
     let spring_ctx = ctx.clone();
@@ -284,22 +323,31 @@ fn folder_drop_target_attrs(
     });
     let drop_ctx = ctx.clone();
     let drop_coord = Rc::clone(coord);
+    let drop_dest = destination.clone();
     let on_external_drop = UnsyncCallback::new(move |drop: ExternalFileDrop| {
         drop_coord.clear_external_spring();
+        drop_coord.clear_sidebar_gap();
         clear_pending_drag_rejection();
-        PasteOps(&drop_ctx).handle_external_file_drop(destination.clone(), drop);
+        PasteOps(&drop_ctx).handle_external_file_drop(drop_dest.clone(), drop);
     });
     let reject_ctx = ctx.clone();
     let reject_coord = Rc::clone(coord);
     let on_reject = UnsyncCallback::new(move |rejection: FileDropRejection| {
         reject_coord.clear_external_spring();
+        reject_coord.clear_sidebar_gap();
         clear_pending_drag_rejection();
+        if matches!(rejection, FileDropRejection::Disallowed)
+            && !FileDrag::is_strict_descendant_of_source(&destination)
+            && FileDrag::is_source(&destination)
+        {
+            return;
+        }
         report_drop_rejection(&reject_ctx, DragRejectReason::IntoSelf, rejection);
     });
     file_drop_target_attrs(FileDropTarget {
         active: internal_active,
         options: FileDropOptions::copy_or_move(DragAction::Move),
-        can_accept: Some(can_accept),
+        evaluate: Some(evaluate),
         on_hover_change: Some(on_hover_change),
         on_drop: Some(on_external_drop),
         on_reject: Some(on_reject),
@@ -309,18 +357,25 @@ fn folder_drop_target_attrs(
 pub(super) fn background_drop_target(ctx: &Context, view: AnyView) -> AnyView {
     install_drag_preview_stylesheet();
     let coord = coordinator_for(ctx);
-    let can_accept_ctx = ctx.clone();
-    let can_accept = Rc::new(move || match background_rejection(&can_accept_ctx) {
-        None => true,
-        Some(reason) => {
-            record_pending_drag_rejection(&can_accept_ctx, reason);
-            false
+    let eval_ctx = ctx.clone();
+    let eval_coord = Rc::clone(&coord);
+    let evaluate = Rc::new(move |ev: &zgui::vocab::DropEvent| {
+        eval_coord.clear_sidebar_gap();
+        match evaluate_background(&eval_ctx, ev.action) {
+            BackgroundEvaluation::Accept => FileDropBehavior::Accept,
+            BackgroundEvaluation::AcceptQuiet => FileDropBehavior::AcceptQuiet,
+            BackgroundEvaluation::RejectSilent => FileDropBehavior::Reject,
+            BackgroundEvaluation::RejectWith(reason) => {
+                record_pending_drag_rejection(&eval_ctx, reason);
+                FileDropBehavior::Reject
+            }
         }
     });
     let drop_ctx = ctx.clone();
     let drop_coord = Rc::clone(&coord);
     let on_external_drop = UnsyncCallback::new(move |drop: ExternalFileDrop| {
         drop_coord.clear_external_spring();
+        drop_coord.clear_sidebar_gap();
         clear_pending_drag_rejection();
         let destination = drop_ctx.read_untracked(|state| {
             let tab = state.tab();
@@ -341,9 +396,16 @@ pub(super) fn background_drop_target(ctx: &Context, view: AnyView) -> AnyView {
     let reject_coord = Rc::clone(&coord);
     let on_reject = UnsyncCallback::new(move |rejection: FileDropRejection| {
         reject_coord.clear_external_spring();
+        reject_coord.clear_sidebar_gap();
         clear_pending_drag_rejection();
         let reason = if matches!(rejection, FileDropRejection::Disallowed) {
-            background_rejection(&reject_ctx).unwrap_or(DragRejectReason::UnsupportedDestination)
+            match evaluate_background(&reject_ctx, None) {
+                BackgroundEvaluation::RejectSilent => return,
+                BackgroundEvaluation::RejectWith(reason) => reason,
+                BackgroundEvaluation::Accept | BackgroundEvaluation::AcceptQuiet => {
+                    DragRejectReason::UnsupportedDestination
+                }
+            }
         } else {
             DragRejectReason::UnsupportedDestination
         };
@@ -352,7 +414,7 @@ pub(super) fn background_drop_target(ctx: &Context, view: AnyView) -> AnyView {
     let drop_attrs = file_drop_target_attrs(FileDropTarget {
         active: Signal::stored_local(false),
         options: FileDropOptions::copy_or_move(DragAction::Move),
-        can_accept: Some(can_accept),
+        evaluate: Some(evaluate),
         on_hover_change: None,
         on_drop: Some(on_external_drop),
         on_reject: Some(on_reject),
@@ -365,7 +427,12 @@ pub(super) fn background_drop_target(ctx: &Context, view: AnyView) -> AnyView {
     })
 }
 
-pub(super) fn file_drag_target(ctx: &Context, view: AnyView, destination: PathBuf) -> AnyView {
+pub(super) fn file_drag_target(
+    ctx: &Context,
+    view: AnyView,
+    destination: PathBuf,
+    gap_section: Option<SidebarGapSection>,
+) -> AnyView {
     let coord = coordinator_for(ctx);
     let node = NodeRef::new();
     let instance = coord.alloc_token();
@@ -381,7 +448,14 @@ pub(super) fn file_drag_target(ctx: &Context, view: AnyView, destination: PathBu
     });
 
     let internal_active = coord.hovered_signal(target_key.clone());
-    let attrs = folder_drop_target_attrs(ctx, &coord, target_key, destination, internal_active);
+    let attrs = folder_drop_target_attrs(
+        ctx,
+        &coord,
+        target_key,
+        destination,
+        internal_active,
+        gap_section,
+    );
 
     AnyView::new(view! {
         box(class = "gds-files-sidebar-row-wrap", node_ref = node, {..attrs}) {
@@ -390,7 +464,11 @@ pub(super) fn file_drag_target(ctx: &Context, view: AnyView, destination: PathBu
     })
 }
 
-pub(super) fn unsupported_file_drop_target(ctx: &Context, view: AnyView) -> AnyView {
+pub(super) fn unsupported_file_drop_target(
+    ctx: &Context,
+    view: AnyView,
+    gap_section: Option<SidebarGapSection>,
+) -> AnyView {
     let coord = coordinator_for(ctx);
     let node = NodeRef::new();
     let target_key = format!("unsupported:{}", coord.alloc_token());
@@ -401,14 +479,29 @@ pub(super) fn unsupported_file_drop_target(ctx: &Context, view: AnyView) -> AnyV
     });
 
     let gate_ctx = ctx.clone();
-    let can_accept = Rc::new(move || {
+    let gate_coord = Rc::clone(&coord);
+    let evaluate = Rc::new(move |ev: &zgui::vocab::DropEvent| {
+        if let Some(section) = gap_section {
+            let pos = (ev.position.x.0, ev.position.y.0);
+            let edge_eligible =
+                can_drop_directories_on_gap(ev) || gate_coord.is_sidebar_gap_active(section);
+            if edge_eligible
+                && gate_coord
+                    .resolve_sidebar_gap(&gate_ctx, section, pos, true)
+                    .is_some()
+            {
+                return FileDropBehavior::PassThrough;
+            }
+        }
+        gate_coord.clear_sidebar_gap();
         record_pending_drag_rejection(&gate_ctx, DragRejectReason::UnsupportedDestination);
-        false
+        FileDropBehavior::Reject
     });
     let reject_ctx = ctx.clone();
     let reject_coord = Rc::clone(&coord);
     let on_reject = UnsyncCallback::new(move |rejection: FileDropRejection| {
         reject_coord.clear_external_spring();
+        reject_coord.clear_sidebar_gap();
         clear_pending_drag_rejection();
         report_drop_rejection(
             &reject_ctx,
@@ -419,7 +512,7 @@ pub(super) fn unsupported_file_drop_target(ctx: &Context, view: AnyView) -> AnyV
     let attrs = file_drop_target_attrs(FileDropTarget {
         active: Signal::stored_local(false),
         options: FileDropOptions::copy_or_move(DragAction::Move),
-        can_accept: Some(can_accept),
+        evaluate: Some(evaluate),
         on_hover_change: None,
         on_drop: None,
         on_reject: Some(on_reject),
@@ -455,7 +548,7 @@ pub(super) fn file_row_drag(
             cleanup_coord.unregister_target(target_token);
         });
         let internal_active = coord.hovered_signal(target_key.clone());
-        folder_drop_target_attrs(ctx, &coord, target_key, dest, internal_active)
+        folder_drop_target_attrs(ctx, &coord, target_key, dest, internal_active, None)
             .attribute(zgui::view::AttrName::new("data-drop-target"), move || {
                 internal_active.get().then(|| "true".to_owned())
             })
@@ -519,18 +612,31 @@ pub(super) fn mouse_navigation(ctx: &Context, event: &mut EventCx<'_, events::Po
     }
 }
 
-fn background_rejection(ctx: &Context) -> Option<DragRejectReason> {
+enum BackgroundEvaluation {
+    Accept,
+    AcceptQuiet,
+    RejectSilent,
+    RejectWith(DragRejectReason),
+}
+
+fn evaluate_background(ctx: &Context, action: Option<DragAction>) -> BackgroundEvaluation {
     ctx.read_untracked(|state| {
         let tab = state.tab();
         if !matches!(tab.contents, Contents::Directory) {
-            return Some(DragRejectReason::UnsupportedDestination);
+            return BackgroundEvaluation::RejectWith(DragRejectReason::UnsupportedDestination);
         }
         match tab.navigation.path() {
-            Some(dest) if FileDrag::is_source_or_descendant(dest) => {
-                Some(DragRejectReason::IntoSelf)
+            Some(dest) if FileDrag::is_strict_descendant_of_source(dest) => {
+                BackgroundEvaluation::RejectWith(DragRejectReason::IntoSelf)
             }
-            Some(_) => None,
-            None => Some(DragRejectReason::UnsupportedDestination),
+            Some(dest) if FileDrag::is_source(dest) => BackgroundEvaluation::RejectSilent,
+            Some(dest)
+                if FileDrag::all_sources_have_parent(dest) && action != Some(DragAction::Copy) =>
+            {
+                BackgroundEvaluation::AcceptQuiet
+            }
+            Some(_) => BackgroundEvaluation::Accept,
+            None => BackgroundEvaluation::RejectWith(DragRejectReason::UnsupportedDestination),
         }
     })
 }
@@ -598,6 +704,18 @@ fn try_start_native_file_drag(
 }
 
 fn deliver_internal_file_drop(ctx: &Context, outcome: FileDropOutcome) {
+    let paths = outcome.drag.paths();
+    match outcome.kind {
+        TargetKind::QuickAccessGap(index) => {
+            let _ = QuickAccess(ctx).insert_quick_access_paths(paths, index);
+            return;
+        }
+        TargetKind::TabGap(index) => {
+            let _ = Navigator(ctx).open_new_tabs_at(paths, index);
+            return;
+        }
+        _ => {}
+    }
     let destination = match outcome.kind {
         TargetKind::Folder(path) => Some(path),
         TargetKind::Tab(tab_id) => ctx.read_untracked(|state| {
@@ -608,7 +726,7 @@ fn deliver_internal_file_drop(ctx: &Context, outcome: FileDropOutcome) {
                 .filter(|tab| matches!(tab.contents, Contents::Directory))
                 .and_then(|tab| tab.navigation.path().map(Path::to_path_buf))
         }),
-        TargetKind::Unsupported => None,
+        TargetKind::Unsupported | TargetKind::QuickAccessGap(_) | TargetKind::TabGap(_) => None,
     };
     let Some(destination) = destination else {
         ctx.report_notice(DragRejectReason::UnsupportedDestination.message());
@@ -619,19 +737,17 @@ fn deliver_internal_file_drop(ctx: &Context, outcome: FileDropOutcome) {
     } else {
         transfer::Mode::Move
     };
-    let paths = outcome.drag.paths();
-    let invalid_self_target = paths
-        .iter()
-        .any(|src| destination == *src || destination.starts_with(src));
-    let same_dir = mode == transfer::Mode::Move
-        && paths
-            .iter()
-            .all(|p| p.parent() == Some(destination.as_path()));
-    if invalid_self_target {
-        ctx.report_notice(DragRejectReason::IntoSelf.message());
-    } else if !paths.is_empty() && !same_dir {
-        let job = PasteJob::new(destination, mode, paths);
-        PasteOps(ctx).inspect_paste(job, false, true, None);
+    match DropTargetDisposition::classify(&paths, &destination, outcome.copy) {
+        DropTargetDisposition::IntoDescendant => {
+            ctx.report_notice(DragRejectReason::IntoSelf.message());
+        }
+        DropTargetDisposition::SilentNoop => {}
+        DropTargetDisposition::Transfer => {
+            if !paths.is_empty() {
+                let job = PasteJob::new(destination, mode, paths);
+                PasteOps(ctx).inspect_paste(job, false, true, None);
+            }
+        }
     }
 }
 

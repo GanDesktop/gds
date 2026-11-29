@@ -1,6 +1,10 @@
 //! Local paste, external file-drop transfer, and conflict-resolution orchestration.
 
-use std::{cell::RefCell, path::PathBuf, rc::Rc};
+use std::{
+    cell::RefCell,
+    path::{Path, PathBuf},
+    rc::Rc,
+};
 
 use gds::i18n as gds_i18n;
 use gds::service::desktop::file_transfer;
@@ -75,6 +79,67 @@ impl PasteContext {
         self.settle_drop(succeeded);
         let _ = self.inhibit.borrow_mut().take();
     }
+}
+
+/// Outcome of pre-validating a local file drop against its destination directory.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(in crate::pages::workspace) enum DropTargetDisposition {
+    /// Proceed with the file transfer.
+    Transfer,
+    /// Common accidental no-op (dropping onto the source itself or moving into its own parent
+    /// folder); settle quietly without showing an error notice.
+    SilentNoop,
+    /// Invalid drop of a folder into one of its strict descendant subfolders.
+    IntoDescendant,
+}
+
+impl DropTargetDisposition {
+    pub(in crate::pages::workspace) fn classify(
+        paths: &[PathBuf],
+        destination: &Path,
+        explicit_copy: bool,
+    ) -> Self {
+        if paths
+            .iter()
+            .any(|src| is_strict_descendant(src, destination))
+        {
+            return Self::IntoDescendant;
+        }
+        if paths
+            .iter()
+            .any(|src| paths_refer_to_same_entry(src, destination))
+        {
+            return Self::SilentNoop;
+        }
+        let same_parent = !paths.is_empty()
+            && paths.iter().all(|path| {
+                path.parent()
+                    .is_some_and(|parent| paths_refer_to_same_entry(parent, destination))
+            });
+        if same_parent && !explicit_copy {
+            return Self::SilentNoop;
+        }
+        Self::Transfer
+    }
+}
+
+fn paths_refer_to_same_entry(a: &Path, b: &Path) -> bool {
+    if a == b {
+        return true;
+    }
+    matches!((a.canonicalize(), b.canonicalize()), (Ok(ca), Ok(cb)) if ca == cb)
+}
+
+fn is_strict_descendant(source: &Path, destination: &Path) -> bool {
+    if destination != source && destination.starts_with(source) {
+        return true;
+    }
+    if std::fs::symlink_metadata(source).is_ok_and(|meta| meta.is_dir())
+        && let (Ok(canon_src), Ok(canon_dst)) = (source.canonicalize(), destination.canonicalize())
+    {
+        return canon_dst != canon_src && canon_dst.starts_with(&canon_src);
+    }
+    false
 }
 
 pub(in crate::pages::workspace) struct PasteOps<'a>(pub &'a Context);
@@ -231,31 +296,28 @@ impl PasteOps<'_> {
                 .report_notice(i18n::text_untracked("drop-no-local-files"));
             return;
         }
+        let explicit_copy = action == Some(DragAction::Copy);
+        match DropTargetDisposition::classify(&paths, &destination, explicit_copy) {
+            DropTargetDisposition::IntoDescendant => {
+                if let Some(handle) = handle {
+                    handle.reject();
+                }
+                self.0.report_notice(i18n::text_untracked("drop-into-self"));
+                return;
+            }
+            DropTargetDisposition::SilentNoop => {
+                if let Some(handle) = handle {
+                    handle.reject();
+                }
+                return;
+            }
+            DropTargetDisposition::Transfer => {}
+        }
         let mode = if action == Some(DragAction::Move) {
             transfer::Mode::Move
         } else {
             transfer::Mode::Copy
         };
-        let invalid_self_target = paths
-            .iter()
-            .any(|src| destination == *src || destination.starts_with(src));
-        if invalid_self_target {
-            if let Some(handle) = handle {
-                handle.reject();
-            }
-            self.0.report_notice(i18n::text_untracked("drop-into-self"));
-            return;
-        }
-        let same_dir = mode == transfer::Mode::Move
-            && paths
-                .iter()
-                .all(|path| path.parent() == Some(destination.as_path()));
-        if same_dir {
-            if let Some(handle) = handle {
-                handle.reject();
-            }
-            return;
-        }
         let job = PasteJob::new(destination, mode, paths);
         self.start_paste_job(job, PasteContext::new(false, true, None, handle));
     }

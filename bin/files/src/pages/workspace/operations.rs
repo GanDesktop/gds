@@ -13,7 +13,7 @@ pub(in crate::pages::workspace) use devices::DeviceOps;
 pub(in crate::pages::workspace) use dispatch::Dispatch;
 pub(in crate::pages::workspace) use lifecycle::Lifecycle;
 pub(in crate::pages::workspace) use local::LocalOps;
-pub(in crate::pages::workspace) use paste::PasteOps;
+pub(in crate::pages::workspace) use paste::{DropTargetDisposition, PasteOps};
 pub(in crate::pages::workspace) use picker::PickerOps;
 pub(in crate::pages::workspace) use remote::RemoteOps;
 pub(in crate::pages::workspace) use tags::TagOps;

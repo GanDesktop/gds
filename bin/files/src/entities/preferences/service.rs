@@ -47,51 +47,47 @@ impl Service {
         Self::install_store(
             startup.preferences,
             startup.store,
-            #[cfg(test)]
+            #[cfg(any(test, feature = "files-e2e"))]
             None,
             tasks,
         )
     }
 
+    /// Installs preferences backed by an isolated temporary file for tests and E2E harnesses,
+    /// ensuring automated runs never touch the user's real `settings.toml`.
+    ///
     /// # Errors
-    /// Reports an unavailable configuration directory.
+    /// Reports temporary directory creation failures.
     #[cfg(any(test, feature = "files-e2e"))]
     pub fn install(preferences: Preferences, tasks: &Scope) -> Result<Self, Error> {
-        #[cfg(test)]
-        let (path, temp_dir) = {
-            let dir = tempfile::tempdir().map_err(|source| {
-                api::Error::Persistence(gds::persistence::Error::Io {
-                    path: std::env::temp_dir(),
-                    source,
-                })
-            })?;
-            let path = dir.path().join("settings.toml");
-            (path, Some(dir))
-        };
-        #[cfg(not(test))]
-        let path = api::path()?;
-
+        let (path, dir) = Self::isolated_settings_path()?;
         let store = api::Store::for_path(path, preferences.clone());
-        Ok(Self::install_store(
-            preferences,
-            store,
-            #[cfg(test)]
-            temp_dir,
-            tasks,
-        ))
+        Ok(Self::install_store(preferences, store, Some(dir), tasks))
+    }
+
+    #[cfg(any(test, feature = "files-e2e"))]
+    fn isolated_settings_path() -> Result<(std::path::PathBuf, tempfile::TempDir), Error> {
+        let dir = tempfile::tempdir().map_err(|source| {
+            api::Error::Persistence(gds::persistence::Error::Io {
+                path: std::env::temp_dir(),
+                source,
+            })
+        })?;
+        let path = dir.path().join("settings.toml");
+        Ok((path, dir))
     }
 
     fn install_store(
         preferences: Preferences,
         store: api::Store,
-        #[cfg(test)] temp_dir: Option<tempfile::TempDir>,
+        #[cfg(any(test, feature = "files-e2e"))] temp_dir: Option<tempfile::TempDir>,
         tasks: &Scope,
     ) -> Self {
         Gds::current().with(|| {
             let service = Self::with_store(
                 preferences,
                 store,
-                #[cfg(test)]
+                #[cfg(any(test, feature = "files-e2e"))]
                 temp_dir,
                 tasks,
             );
@@ -132,7 +128,7 @@ impl Service {
     fn with_store(
         preferences: Preferences,
         mut store: api::Store,
-        #[cfg(test)] temp_dir: Option<tempfile::TempDir>,
+        #[cfg(any(test, feature = "files-e2e"))] temp_dir: Option<tempfile::TempDir>,
         tasks: &Scope,
     ) -> Self {
         let (sender, mut receiver) = mpsc::unbounded_channel::<Preferences>();
@@ -147,7 +143,7 @@ impl Service {
         });
         let (results, mut saved) = mpsc::unbounded_channel::<Result<(), String>>();
         let writer = tasks.spawn_blocking_named("Save preferences", move || {
-            #[cfg(test)]
+            #[cfg(any(test, feature = "files-e2e"))]
             let _temp_dir = temp_dir;
             while let Some(mut preferences) = receiver.blocking_recv() {
                 while let Ok(newer) = receiver.try_recv() {

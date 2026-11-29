@@ -447,10 +447,25 @@ impl FileDropOptions {
     }
 }
 
+/// How a [`FileDropTarget`] responds to an incoming drag hover or drop event.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum FileDropBehavior {
+    /// Accept the drag, negotiate MIME/actions, and activate the target's hover highlight.
+    Accept,
+    /// Accept the drag at the protocol level without activating the hover highlight (for example,
+    /// a same-directory move that stays silent unless a modifier switches it to Copy).
+    AcceptQuiet,
+    /// Reject the drag at this target and stop propagation.
+    Reject,
+    /// Ignore the event at this target so an ancestor drop zone (such as a list insertion gap)
+    /// can handle it.
+    PassThrough,
+}
+
 /// Why [`file_drop_target_attrs`] rejected an incoming `DROP` event before invoking `on_drop`.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum FileDropRejection {
-    /// The target's `can_accept` gate returned `false`.
+    /// The target's evaluator returned [`FileDropBehavior::Reject`].
     Disallowed,
     /// The dropped payload contained no readable local file paths.
     EmptyPaths,
@@ -462,9 +477,9 @@ pub struct FileDropTarget {
     pub active: Signal<bool, LocalStorage>,
     /// Actions advertised to the compositor during `drag_enter` / `drag_over`.
     pub options: FileDropOptions,
-    /// Optional dynamic gate checked on hover and drop (for example rejecting a folder dragged onto
-    /// itself or a descendant within this process).
-    pub can_accept: Option<Rc<dyn Fn() -> bool>>,
+    /// Optional dynamic evaluator checked on hover and drop. Defaults to
+    /// [`FileDropBehavior::Accept`].
+    pub evaluate: Option<Rc<dyn Fn(&zgui::vocab::DropEvent) -> FileDropBehavior>>,
     /// Optional hover transition callback (`true` on accepted enter, `false` on leave/drop).
     pub on_hover_change: Option<UnsyncCallback<bool>>,
     /// Handler invoked on drop with decoded paths, negotiated action, and [`DropHandle`].
@@ -481,7 +496,7 @@ pub fn file_drop_target_attrs(target: FileDropTarget) -> Attrs {
     let FileDropTarget {
         active,
         options,
-        can_accept,
+        evaluate,
         on_hover_change,
         on_drop,
         on_reject,
@@ -498,9 +513,9 @@ pub fn file_drop_target_attrs(target: FileDropTarget) -> Attrs {
         }
     };
 
-    let enter_can_accept = can_accept.clone();
-    let over_can_accept = can_accept.clone();
-    let drop_can_accept = can_accept;
+    let enter_eval = evaluate.clone();
+    let over_eval = evaluate.clone();
+    let drop_eval = evaluate;
 
     Attrs::new()
         .class_toggle(zgui::view::ClassName::new("gds-drop-target"), true)
@@ -511,19 +526,31 @@ pub fn file_drop_target_attrs(target: FileDropTarget) -> Attrs {
             events::DRAG_ENTER,
             ListenerOptions::DEFAULT,
             move |ev: &mut EventCx<'_, events::DragEnter>| {
-                let negotiated = preferred_file_drop_mime(ev)
-                    .filter(|_| enter_can_accept.as_ref().is_none_or(|gate| gate()));
-                if let Some(mime) = negotiated {
-                    set_hover(true);
-                    ev.accept_drag(DragDecision::accept(
-                        mime,
-                        options.supported_actions,
-                        options.preferred_action,
-                    ));
-                    ev.prevent_default();
-                } else {
-                    set_hover(false);
-                    ev.accept_drag(DragDecision::reject());
+                let behavior = enter_eval
+                    .as_ref()
+                    .map_or(FileDropBehavior::Accept, |eval| eval(ev));
+                match behavior {
+                    FileDropBehavior::PassThrough => {
+                        set_hover(false);
+                    }
+                    FileDropBehavior::Accept | FileDropBehavior::AcceptQuiet => {
+                        if let Some(mime) = preferred_file_drop_mime(ev) {
+                            set_hover(behavior == FileDropBehavior::Accept);
+                            ev.accept_drag(DragDecision::accept(
+                                mime,
+                                options.supported_actions,
+                                options.preferred_action,
+                            ));
+                            ev.prevent_default();
+                        } else {
+                            set_hover(false);
+                            ev.accept_drag(DragDecision::reject());
+                        }
+                    }
+                    FileDropBehavior::Reject => {
+                        set_hover(false);
+                        ev.accept_drag(DragDecision::reject());
+                    }
                 }
             },
         )
@@ -531,19 +558,32 @@ pub fn file_drop_target_attrs(target: FileDropTarget) -> Attrs {
             events::DRAG_OVER,
             ListenerOptions::DEFAULT,
             move |ev: &mut EventCx<'_, events::DragOver>| {
-                let negotiated = preferred_file_drop_mime(ev)
-                    .filter(|_| over_can_accept.as_ref().is_none_or(|gate| gate()));
-                if let Some(mime) = negotiated {
-                    set_hover(true);
-                    ev.accept_drag(DragDecision::accept(
-                        mime,
-                        options.supported_actions,
-                        options.preferred_action,
-                    ));
-                    ev.prevent_default();
-                } else {
-                    set_hover(false);
-                    ev.accept_drag(DragDecision::reject());
+                let behavior = over_eval
+                    .as_ref()
+                    .map_or(FileDropBehavior::Accept, |eval| eval(ev));
+                match behavior {
+                    FileDropBehavior::PassThrough => {
+                        set_hover(false);
+                        return;
+                    }
+                    FileDropBehavior::Accept | FileDropBehavior::AcceptQuiet => {
+                        if let Some(mime) = preferred_file_drop_mime(ev) {
+                            set_hover(behavior == FileDropBehavior::Accept);
+                            ev.accept_drag(DragDecision::accept(
+                                mime,
+                                options.supported_actions,
+                                options.preferred_action,
+                            ));
+                            ev.prevent_default();
+                        } else {
+                            set_hover(false);
+                            ev.accept_drag(DragDecision::reject());
+                        }
+                    }
+                    FileDropBehavior::Reject => {
+                        set_hover(false);
+                        ev.accept_drag(DragDecision::reject());
+                    }
                 }
                 ev.stop_propagation();
             },
@@ -556,16 +596,22 @@ pub fn file_drop_target_attrs(target: FileDropTarget) -> Attrs {
             ListenerOptions::DEFAULT,
             move |ev: &mut EventCx<'_, events::Drop>| {
                 set_hover(false);
-                let allowed = drop_can_accept.as_ref().is_none_or(|gate| gate());
-                if !allowed {
-                    if let Some(handle) = ev.take_drop_handle() {
-                        handle.reject();
+                let behavior = drop_eval
+                    .as_ref()
+                    .map_or(FileDropBehavior::Accept, |eval| eval(ev));
+                match behavior {
+                    FileDropBehavior::PassThrough => return,
+                    FileDropBehavior::Reject => {
+                        if let Some(handle) = ev.take_drop_handle() {
+                            handle.reject();
+                        }
+                        if let Some(on_reject) = on_reject {
+                            on_reject.run(FileDropRejection::Disallowed);
+                        }
+                        ev.stop_propagation();
+                        return;
                     }
-                    if let Some(on_reject) = on_reject {
-                        on_reject.run(FileDropRejection::Disallowed);
-                    }
-                    ev.stop_propagation();
-                    return;
+                    FileDropBehavior::Accept | FileDropBehavior::AcceptQuiet => {}
                 }
                 let Some(on_drop) = on_drop else {
                     return;
@@ -622,7 +668,7 @@ pub fn drop_target_attrs(
     file_drop_target_attrs(FileDropTarget {
         active,
         options: FileDropOptions::copy_only(),
-        can_accept: None,
+        evaluate: None,
         on_hover_change: None,
         on_drop,
         on_reject: None,
@@ -830,7 +876,7 @@ mod tests {
         use zgui::platform::DragEvent;
 
         use super::{
-            ExternalFileDrop, FileDropOptions, FileDropRejection, FileDropTarget,
+            ExternalFileDrop, FileDropBehavior, FileDropOptions, FileDropRejection, FileDropTarget,
             file_drop_target_attrs,
         };
 
@@ -1073,7 +1119,13 @@ mod tests {
                 let attrs = file_drop_target_attrs(FileDropTarget {
                     active: Signal::stored_local(false),
                     options: FileDropOptions::copy_or_move(DragAction::Move),
-                    can_accept: Some(Rc::new(move || gate.get())),
+                    evaluate: Some(Rc::new(move |_| {
+                        if gate.get() {
+                            FileDropBehavior::Accept
+                        } else {
+                            FileDropBehavior::Reject
+                        }
+                    })),
                     on_hover_change: None,
                     on_drop: Some(UnsyncCallback::new(move |drop| {
                         *out.borrow_mut() = Some(drop);
@@ -1089,5 +1141,211 @@ mod tests {
                 }
             })
             .expect("file drop target negotiation test ran");
+    }
+
+    #[test]
+    fn file_drop_target_supports_quiet_accept_and_pass_through() {
+        use std::cell::Cell;
+        use std::path::PathBuf;
+        use std::sync::atomic::{AtomicU8, Ordering};
+        use zgui::platform::DragEvent;
+
+        use super::{
+            ExternalFileDrop, FileDropBehavior, FileDropOptions, FileDropTarget,
+            file_drop_target_attrs,
+        };
+
+        #[derive(Default)]
+        struct Sink {
+            atlas: zgui::atlas::MemorySink,
+            target: Option<zgui::render::RenderTarget>,
+        }
+
+        impl zgui::render::Renderer for Sink {
+            fn capabilities(&self) -> zgui::render::RenderCapabilities {
+                zgui::render::RenderCapabilities::MINIMAL
+            }
+            fn configure(&mut self, target: zgui::render::RenderTarget) {
+                self.target = Some(target);
+            }
+            fn target(&self) -> Option<zgui::render::RenderTarget> {
+                self.target
+            }
+            fn register_external(
+                &mut self,
+                _: zgui::render::ExternalTexture,
+            ) -> zgui::render::TextureHandle {
+                zgui::render::TextureHandle(0)
+            }
+            fn release_external(&mut self, _: zgui::render::TextureHandle) {}
+            fn memory(&self) -> zgui::render::MemoryReport {
+                zgui::render::MemoryReport::default()
+            }
+            fn draw(
+                &mut self,
+                _: &zgui::scene::Scene,
+                _: &zgui::bits::DamageSet,
+            ) -> zgui::render::FrameOutcome {
+                zgui::render::FrameOutcome::Presented(zgui::render::FrameStats::default())
+            }
+            fn texture_sink(&mut self) -> &mut dyn zgui::atlas::TextureSink {
+                &mut self.atlas
+            }
+        }
+
+        let behavior = Rc::new(Cell::new(FileDropBehavior::AcceptQuiet));
+        let behavior_view = Rc::clone(&behavior);
+        let behavior_driver = Rc::clone(&behavior);
+        let hover_events: Rc<RefCell<Vec<bool>>> = Rc::new(RefCell::new(Vec::new()));
+        let hover_view = Rc::clone(&hover_events);
+        let hover_driver = Rc::clone(&hover_events);
+        let child_drops: Rc<RefCell<Vec<Vec<PathBuf>>>> = Rc::new(RefCell::new(Vec::new()));
+        let child_drops_view = Rc::clone(&child_drops);
+        let child_drops_driver = Rc::clone(&child_drops);
+        let parent_drops: Rc<RefCell<Vec<Vec<PathBuf>>>> = Rc::new(RefCell::new(Vec::new()));
+        let parent_drops_view = Rc::clone(&parent_drops);
+        let parent_drops_driver = Rc::clone(&parent_drops);
+
+        let driver = move |handler: Box<dyn AppHandler>| -> Result<(), PlatformError> {
+            let mut harness = Harness::new(handler);
+            harness.deliver_to_first(SurfaceEvent::Resized(Size::new(
+                DevicePx(200.0),
+                DevicePx(100.0),
+            )));
+            harness.settle(8);
+
+            let surface = harness.platform().offscreens()[0].clone();
+            let offer = DragOfferId::new(11);
+
+            // 1. AcceptQuiet negotiates MIME/actions without activating hover callbacks.
+            harness.deliver_to_first(SurfaceEvent::Drag(DragEvent::Entered {
+                offer,
+                mime_types: vec!["text/uri-list".to_owned()],
+                source_actions: DragActions::COPY | DragActions::MOVE,
+                action: Some(DragAction::Move),
+                paths: Vec::new(),
+                position: Point::new(CssPx(40.0), CssPx(40.0)),
+            }));
+            harness.settle(4);
+            assert_eq!(
+                surface.take_drag_responses(),
+                vec![(
+                    offer,
+                    DragDecision::accept(
+                        "text/uri-list",
+                        DragActions::COPY | DragActions::MOVE,
+                        Some(DragAction::Move),
+                    ),
+                )]
+            );
+            assert!(hover_driver.borrow().is_empty());
+
+            // Switching to Accept activates hover callback; switching to PassThrough clears hover
+            // and delegates negotiation to the parent drop target.
+            behavior_driver.set(FileDropBehavior::Accept);
+            harness.deliver_to_first(SurfaceEvent::Drag(DragEvent::Moved {
+                offer,
+                position: Point::new(CssPx(45.0), CssPx(40.0)),
+            }));
+            harness.settle(4);
+            let _ = surface.take_drag_responses();
+            assert_eq!(*hover_driver.borrow(), vec![true]);
+
+            behavior_driver.set(FileDropBehavior::PassThrough);
+            harness.deliver_to_first(SurfaceEvent::Drag(DragEvent::Moved {
+                offer,
+                position: Point::new(CssPx(46.0), CssPx(40.0)),
+            }));
+            harness.settle(4);
+            assert_eq!(*hover_driver.borrow(), vec![true, false]);
+            assert_eq!(
+                surface.take_drag_responses(),
+                vec![(
+                    offer,
+                    DragDecision::accept(
+                        "text/uri-list",
+                        DragActions::COPY,
+                        Some(DragAction::Copy)
+                    ),
+                )]
+            );
+
+            // Dropping while PassThrough is active lets the parent receive and complete the handle.
+            let settled = Arc::new(AtomicU8::new(0));
+            let settled_cb = Arc::clone(&settled);
+            harness.deliver_to_first(SurfaceEvent::Drag(DragEvent::Dropped {
+                offer,
+                mime_types: vec!["text/uri-list".to_owned()],
+                source_actions: DragActions::COPY | DragActions::MOVE,
+                action: Some(DragAction::Copy),
+                paths: vec![PathBuf::from("/tmp/folder")],
+                payload: None,
+                position: Point::new(CssPx(46.0), CssPx(40.0)),
+                handle: DropHandle::new(move |ok| {
+                    settled_cb.store(if ok { 1 } else { 2 }, Ordering::Relaxed);
+                }),
+            }));
+            harness.settle(4);
+            assert_eq!(settled.load(Ordering::Relaxed), 1);
+            assert!(child_drops_driver.borrow().is_empty());
+            assert_eq!(
+                *parent_drops_driver.borrow(),
+                vec![vec![PathBuf::from("/tmp/folder")]]
+            );
+
+            harness.shut_down();
+            Ok(())
+        };
+
+        zgui::app()
+            .with_fonts(Fonts::shipped_only())
+            .with_size(200.0, 100.0)
+            .with_renderer(Box::new(|_: &Arc<dyn Surface>, target| {
+                let mut sink = Sink::default();
+                zgui::render::Renderer::configure(&mut sink, target);
+                Ok::<_, AppError>(Box::new(sink) as Box<dyn zgui::render::Renderer>)
+            }))
+            .run_on(driver, move || {
+                let child_behavior = Rc::clone(&behavior_view);
+                let hover_out = Rc::clone(&hover_view);
+                let child_out = Rc::clone(&child_drops_view);
+                let parent_out = Rc::clone(&parent_drops_view);
+                let child_attrs = file_drop_target_attrs(FileDropTarget {
+                    active: Signal::stored_local(false),
+                    options: FileDropOptions::copy_or_move(DragAction::Move),
+                    evaluate: Some(Rc::new(move |_| child_behavior.get())),
+                    on_hover_change: Some(UnsyncCallback::new(move |active| {
+                        hover_out.borrow_mut().push(active);
+                    })),
+                    on_drop: Some(UnsyncCallback::new(move |drop: ExternalFileDrop| {
+                        child_out.borrow_mut().push(drop.paths);
+                        if let Some(handle) = drop.handle {
+                            handle.complete();
+                        }
+                    })),
+                    on_reject: None,
+                });
+                let parent_attrs = file_drop_target_attrs(FileDropTarget {
+                    active: Signal::stored_local(false),
+                    options: FileDropOptions::copy_only(),
+                    evaluate: None,
+                    on_hover_change: None,
+                    on_drop: Some(UnsyncCallback::new(move |drop: ExternalFileDrop| {
+                        parent_out.borrow_mut().push(drop.paths);
+                        if let Some(handle) = drop.handle {
+                            handle.complete();
+                        }
+                    })),
+                    on_reject: None,
+                });
+                zgui::view! {
+                    box(style:width = "200px", style:height = "100px", {..parent_attrs}) {
+                        box(style:width = "200px", style:height = "100px", {..child_attrs}) {
+                            text { "Nested target" }
+                        }
+                    }
+                }
+            })
+            .expect("quiet accept and pass-through test ran");
     }
 }

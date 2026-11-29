@@ -29,7 +29,7 @@ use crate::entities::location::{Location, LocationTarget, volumes};
 use crate::pages::workspace::{
     navigation::{Navigator, QuickAccess},
     operations::DeviceOps,
-    panes::{DragHost, MenuHost},
+    panes::{DragHost, MenuHost, drag::SidebarGapSection},
     projection::{
         Rows,
         geometry::{ITEM_GAP, TAB_HEIGHT},
@@ -272,7 +272,11 @@ pub(super) fn sidebar_quick_access_item(ctx: &Context, path: PathBuf) -> AnyView
     let tipped = AnyView::new(view! {
         HintTooltip(text = tooltip_text) {{item}}
     });
-    let drop_wrapped = DragHost(ctx).file_drag_target(tipped, path.clone());
+    let drop_wrapped = DragHost(ctx).sidebar_file_drag_target(
+        tipped,
+        path.clone(),
+        SidebarGapSection::QuickAccess,
+    );
     let dragged = DragHost(ctx).draggable_quick_access(drop_wrapped, path.clone(), label, icon);
     MenuHost(ctx).sidebar_quick_access_menu(dragged, path)
 }
@@ -704,8 +708,8 @@ pub(super) fn sidebar_tab(
         }
     });
     let wrapped = match local_path {
-        Some(path) => DragHost(ctx).file_drag_target(tipped, path),
-        None => DragHost(ctx).unsupported_file_drop_target(tipped),
+        Some(path) => DragHost(ctx).sidebar_file_drag_target(tipped, path, SidebarGapSection::Tabs),
+        None => DragHost(ctx).sidebar_unsupported_file_drop_target(tipped, SidebarGapSection::Tabs),
     };
     let dragged = DragHost(ctx).draggable_tab(wrapped, id, pinned);
     MenuHost(ctx).tab_menu(dragged, id)

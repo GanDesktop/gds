@@ -1036,7 +1036,13 @@ fn WorkspaceBody(page: Page) -> impl IntoView {
     let drops = drag::file_drop_target_attrs(FileDropTarget {
         active: Signal::stored_local(false),
         options: FileDropOptions::copy_only(),
-        can_accept: Some(Rc::new(move || !page.window().busy.get_untracked())),
+        evaluate: Some(Rc::new(move |_| {
+            if !page.window().busy.get_untracked() {
+                drag::FileDropBehavior::Accept
+            } else {
+                drag::FileDropBehavior::Reject
+            }
+        })),
         on_hover_change: None,
         on_reject: None,
         on_drop: Some(UnsyncCallback::new(move |drop: ExternalFileDrop| {

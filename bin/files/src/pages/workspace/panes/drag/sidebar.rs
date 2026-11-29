@@ -22,10 +22,11 @@ use zgui::view::{EventCx, OverlayLayer, Portal, events};
 use zgui::{component, view};
 
 use super::coordinator::{
-    QUICK_ACCESS_ZONE_KEY, QuickAccessDragPreview, TabDragPreview, TabDropAction, TargetKind,
-    coordinator_for,
+    DragCoordinator, GapIndicator, QUICK_ACCESS_ZONE_KEY, QuickAccessDragPreview,
+    SidebarGapSection, SidebarGapTarget, TabDragPreview, TabDropAction, TargetKind,
+    clear_pending_drag_rejection, coordinator_for,
 };
-use super::files::install_drag_preview_stylesheet;
+use super::files::{can_drop_directories_on_gap, install_drag_preview_stylesheet};
 use crate::{
     entities::location::Location,
     pages::workspace::{
@@ -228,6 +229,167 @@ pub(super) fn render_quick_access_ghost(
     })
 }
 
+#[component]
+fn SidebarGapOverlay(gap: Signal<Option<SidebarGapTarget>, LocalStorage>) -> impl IntoView {
+    gds::ui::drag::install_drag_stylesheet();
+    install_drag_preview_stylesheet();
+    let line = Signal::derive_local(move || match gap.get() {
+        Some(SidebarGapTarget {
+            indicator: GapIndicator::Line { left, top, width },
+            ..
+        }) if width > 1.0 => Some((left, top, width)),
+        _ => None,
+    });
+
+    Portal::new(move || {
+        AnyView::new(view! {
+            box(class = "gds-drag-portal-overlay", a11y:hidden = true) {
+                box(
+                    class = "gds-files-drag-insertion-line",
+                    style:display = move || line.get().is_none().then(|| "none".to_owned()),
+                    style:left = move || line.get().map(|(left, _, _)| format!("{left:.2}px")),
+                    style:top = move || line.get().map(|(_, top, _)| format!("{top:.2}px")),
+                    style:width = move || line.get().map(|(_, _, width)| format!("{width:.2}px")),
+                ) {}
+            }
+        })
+    })
+    .layer(OverlayLayer::Popover)
+}
+
+pub(super) fn render_sidebar_gap_overlay(
+    gap: Signal<Option<SidebarGapTarget>, LocalStorage>,
+) -> AnyView {
+    AnyView::new(view! {
+        SidebarGapOverlay(gap = gap)
+    })
+}
+
+fn gap_drop_mime(ev: &zgui::vocab::DropEvent) -> Option<&'static str> {
+    (!ev.paths.is_empty() || ev.offers_mime("text/uri-list")).then_some("text/uri-list")
+}
+
+fn sidebar_gap_drop_attrs(
+    ctx: &Context,
+    coord: &Rc<DragCoordinator>,
+    section: SidebarGapSection,
+) -> Attrs {
+    let enter_ctx = ctx.clone();
+    let enter_coord = Rc::clone(coord);
+    let over_ctx = ctx.clone();
+    let over_coord = Rc::clone(coord);
+    let leave_coord = Rc::clone(coord);
+    let drop_ctx = ctx.clone();
+    let drop_coord = Rc::clone(coord);
+
+    Attrs::new()
+        .listener(
+            events::DRAG_ENTER,
+            ListenerOptions::DEFAULT,
+            move |ev: &mut EventCx<'_, events::DragEnter>| {
+                let pos = (ev.position.x.0, ev.position.y.0);
+                if !can_drop_directories_on_gap(ev) {
+                    enter_coord.clear_sidebar_gap();
+                    ev.accept_drag(DragDecision::reject());
+                    return;
+                }
+                if let Some(gap) = enter_coord.resolve_sidebar_gap(&enter_ctx, section, pos, true)
+                    && let Some(mime) = gap_drop_mime(ev)
+                {
+                    enter_coord.clear_external_spring();
+                    enter_coord.set_sidebar_gap(Some(gap));
+                    ev.accept_drag(DragDecision::accept(
+                        mime,
+                        DragActions::COPY,
+                        Some(DragAction::Copy),
+                    ));
+                    ev.prevent_default();
+                } else {
+                    enter_coord.clear_sidebar_gap();
+                    ev.accept_drag(DragDecision::reject());
+                }
+            },
+        )
+        .listener(
+            events::DRAG_OVER,
+            ListenerOptions::DEFAULT,
+            move |ev: &mut EventCx<'_, events::DragOver>| {
+                let pos = (ev.position.x.0, ev.position.y.0);
+                if !can_drop_directories_on_gap(ev) {
+                    over_coord.clear_sidebar_gap();
+                    ev.accept_drag(DragDecision::reject());
+                    ev.stop_propagation();
+                    return;
+                }
+                if let Some(gap) = over_coord.resolve_sidebar_gap(&over_ctx, section, pos, true)
+                    && let Some(mime) = gap_drop_mime(ev)
+                {
+                    over_coord.clear_external_spring();
+                    over_coord.set_sidebar_gap(Some(gap));
+                    ev.accept_drag(DragDecision::accept(
+                        mime,
+                        DragActions::COPY,
+                        Some(DragAction::Copy),
+                    ));
+                    ev.prevent_default();
+                } else {
+                    over_coord.clear_sidebar_gap();
+                    ev.accept_drag(DragDecision::reject());
+                }
+                ev.stop_propagation();
+            },
+        )
+        .listener(events::DRAG_LEAVE, ListenerOptions::DEFAULT, move |_| {
+            if leave_coord.is_sidebar_gap_active(section) {
+                leave_coord.clear_sidebar_gap();
+            }
+        })
+        .listener(
+            events::DROP,
+            ListenerOptions::DEFAULT,
+            move |ev: &mut EventCx<'_, events::Drop>| {
+                let pos = (ev.position.x.0, ev.position.y.0);
+                let was_active = drop_coord.is_sidebar_gap_active(section);
+                drop_coord.clear_external_spring();
+                drop_coord.clear_sidebar_gap();
+                clear_pending_drag_rejection();
+                let handle = ev.take_drop_handle();
+                let all_dirs = !ev.paths.is_empty() && ev.paths.iter().all(|path| path.is_dir());
+                let gap =
+                    drop_coord.resolve_sidebar_gap(&drop_ctx, section, pos, all_dirs || was_active);
+                let Some(gap) = gap.filter(|_| all_dirs) else {
+                    if let Some(handle) = handle {
+                        handle.reject();
+                    }
+                    ev.stop_propagation();
+                    return;
+                };
+                let succeeded = match gap.section {
+                    SidebarGapSection::QuickAccess => QuickAccess(&drop_ctx)
+                        .insert_quick_access_paths(ev.paths.clone(), gap.index),
+                    SidebarGapSection::Tabs => {
+                        Navigator(&drop_ctx).open_new_tabs_at(ev.paths.clone(), gap.index)
+                    }
+                };
+                if let Some(handle) = handle {
+                    if succeeded {
+                        handle.complete();
+                    } else {
+                        handle.reject();
+                    }
+                }
+                ev.prevent_default();
+                ev.stop_propagation();
+            },
+        )
+}
+
+pub(super) fn tabs_drop_zone_attrs(ctx: &Context) -> Attrs {
+    install_drag_preview_stylesheet();
+    let coord = coordinator_for(ctx);
+    sidebar_gap_drop_attrs(ctx, &coord, SidebarGapSection::Tabs)
+}
+
 pub(super) fn draggable_tab(ctx: &Context, view: AnyView, id: u64, pinned: bool) -> AnyView {
     let coord = coordinator_for(ctx);
     let node = NodeRef::new();
@@ -263,7 +425,12 @@ pub(super) fn draggable_tab(ctx: &Context, view: AnyView, id: u64, pinned: bool)
             attr:data-drop-active = move || is_hovered.get().then(|| "true".to_owned()),
             attr:data-dragging-tab = move || is_dragging_self.get().then(|| "true".to_owned()),
             on:drag_enter = move |ev| {
-                if ev.offers_files() {
+                let pos = (ev.position.x.0, ev.position.y.0);
+                let in_gap = can_drop_directories_on_gap(ev)
+                    && enter_coord
+                        .resolve_sidebar_gap(&enter_ctx, SidebarGapSection::Tabs, pos, true)
+                        .is_some();
+                if ev.offers_files() && !in_gap {
                     enter_coord.enter_external_spring_target(
                         &enter_ctx,
                         enter_key.clone(),
@@ -341,13 +508,27 @@ pub(super) fn quick_access_drop_zone(ctx: &Context, view: AnyView) -> AnyView {
     on_cleanup_local(move || {
         cleanup_coord.unregister_quick_access_zone(token);
     });
-    let active = coord.hovered_signal(QUICK_ACCESS_ZONE_KEY.to_owned());
+    let tab_active = coord.hovered_signal(QUICK_ACCESS_ZONE_KEY.to_owned());
+    let gap_signal = coord.sidebar_gap_signal();
+    let active = Signal::derive_local(move || {
+        tab_active.get()
+            || matches!(
+                gap_signal.get(),
+                Some(SidebarGapTarget {
+                    section: SidebarGapSection::QuickAccess,
+                    indicator: GapIndicator::Section,
+                    ..
+                })
+            )
+    });
+    let gap_attrs = sidebar_gap_drop_attrs(ctx, &coord, SidebarGapSection::QuickAccess);
 
     AnyView::new(view! {
         column(
             node_ref = node,
             class = "gds-files-quick-access-drop-zone",
             attr:data-quick-access-drop = move || active.get().then(|| "true".to_owned()),
+            {..gap_attrs}
         ) {
             {view}
         }

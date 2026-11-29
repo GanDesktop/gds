@@ -14,7 +14,7 @@ use gds::ui::{
     drag::{DRAG_THRESHOLD, DragOverlayState, drop_hit_test},
 };
 use zgui::prelude::*;
-use zgui::reactive::{RenderEffect, Signal, on_cleanup_local};
+use zgui::reactive::{RenderEffect, RwSignal, Signal, on_cleanup_local};
 use zgui::view;
 use zgui::view::{EventCx, ListenerGuard, ListenerOptions, TimeoutHandle, Timers, events};
 use zgui::vocab::{Key, NamedKey, PointerButton};
@@ -36,6 +36,144 @@ const SPRING_LOAD_DELAY: Duration = Duration::from_millis(600);
 /// the paired `wl_data_source.cancelled` emitted on pointer release.
 pub(super) const REJECT_CANCEL_WINDOW: Duration = Duration::from_millis(250);
 pub(super) const QUICK_ACCESS_ZONE_KEY: &str = "quick-access-zone";
+pub(super) const TAB_GAP_EDGE_BAND: f32 = 7.0;
+pub(super) const QUICK_ACCESS_GAP_EDGE_BAND: f32 = 6.0;
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(in crate::pages::workspace) enum SidebarGapSection {
+    Tabs,
+    QuickAccess,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub(super) enum GapIndicator {
+    Line { left: f32, top: f32, width: f32 },
+    Section,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub(super) struct SidebarGapTarget {
+    pub(super) section: SidebarGapSection,
+    pub(super) index: usize,
+    pub(super) indicator: GapIndicator,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub(super) struct CssRect {
+    pub(super) left: f32,
+    pub(super) top: f32,
+    pub(super) width: f32,
+    pub(super) height: f32,
+}
+
+impl CssRect {
+    pub(super) fn from_node(node: &NodeRef) -> Option<Self> {
+        let bounds = node.window_bounds()?;
+        let scale = node.scale().max(0.01);
+        let width = bounds.size.width.0 / scale;
+        let height = bounds.size.height.0 / scale;
+        if width <= 0.5 || height <= 0.5 {
+            return None;
+        }
+        Some(Self {
+            left: bounds.origin.x.0 / scale,
+            top: bounds.origin.y.0 / scale,
+            width,
+            height,
+        })
+    }
+
+    pub(super) fn right(self) -> f32 {
+        self.left + self.width
+    }
+
+    pub(super) fn bottom(self) -> f32 {
+        self.top + self.height
+    }
+
+    pub(super) fn contains(self, pos: (f32, f32)) -> bool {
+        pos.0 >= self.left && pos.0 <= self.right() && pos.1 >= self.top && pos.1 <= self.bottom()
+    }
+}
+
+pub(super) fn resolve_list_gap(
+    section: SidebarGapSection,
+    container: CssRect,
+    rows: &[CssRect],
+    pos: (f32, f32),
+    edge_band: f32,
+    min_index: usize,
+) -> Option<SidebarGapTarget> {
+    if !container.contains(pos) {
+        return None;
+    }
+    if rows.is_empty() {
+        return Some(SidebarGapTarget {
+            section,
+            index: min_index,
+            indicator: GapIndicator::Section,
+        });
+    }
+    let count = rows.len();
+    let y = pos.1;
+    let raw_slot = if y < rows[0].top {
+        0
+    } else {
+        let mut found = None;
+        for (idx, row) in rows.iter().enumerate() {
+            if y <= row.bottom() {
+                if y < row.top {
+                    found = Some(idx);
+                } else {
+                    let band = edge_band.min(row.height * 0.25);
+                    if band > 0.0 && y < row.top + band && idx >= min_index {
+                        found = Some(idx);
+                    } else if band > 0.0 && y > row.bottom() - band && idx + 1 >= min_index {
+                        found = Some(idx + 1);
+                    } else {
+                        return None;
+                    }
+                }
+                break;
+            }
+        }
+        found.unwrap_or(count)
+    };
+    let index = raw_slot.clamp(min_index, count);
+    let anchor = rows[index.min(count - 1)];
+    let left = anchor.left.max(container.left);
+    let right = anchor.right().min(container.right());
+    let width = (right - left).max(0.0);
+    let raw_top = if index == 0 {
+        rows[0].top - 2.0
+    } else if index < count {
+        (rows[index - 1].bottom() + rows[index].top) * 0.5 - 1.0
+    } else {
+        rows[count - 1].bottom() + 1.0
+    };
+    let max_top = (container.bottom() - 2.0).max(container.top);
+    let top = raw_top.clamp(container.top, max_top);
+    Some(SidebarGapTarget {
+        section,
+        index,
+        indicator: GapIndicator::Line { left, top, width },
+    })
+}
+
+pub(super) struct ActiveDragBatch {
+    pub(super) paths: HashSet<PathBuf>,
+    pub(super) all_directories: bool,
+}
+
+impl ActiveDragBatch {
+    pub(super) fn from_paths(paths: &[PathBuf]) -> Self {
+        let all_directories = !paths.is_empty() && paths.iter().all(|path| path.is_dir());
+        Self {
+            paths: paths.iter().cloned().collect(),
+            all_directories,
+        }
+    }
+}
 
 #[derive(Clone, Debug)]
 pub(super) struct DragItem {
@@ -119,20 +257,77 @@ impl FileDrag {
         ACTIVE_DRAG_SOURCES.with(|slot| {
             slot.borrow()
                 .values()
-                .any(|sources| !sources.is_empty() && sources.contains(path))
+                .any(|batch| !batch.paths.is_empty() && batch.paths.contains(path))
+        })
+    }
+
+    pub(super) fn has_active_sources() -> bool {
+        has_active_drag_sources()
+    }
+
+    pub(super) fn all_sources_are_directories() -> bool {
+        ACTIVE_DRAG_SOURCES.with(|slot| {
+            let map = slot.borrow();
+            let mut saw_any = false;
+            for batch in map.values() {
+                if batch.paths.is_empty() {
+                    continue;
+                }
+                saw_any = true;
+                if !batch.all_directories {
+                    return false;
+                }
+            }
+            saw_any
+        })
+    }
+
+    /// Returns `true` when `destination` lies strictly inside any active drag source in this
+    /// process (across all open Files windows), excluding `destination == src`.
+    pub(super) fn is_strict_descendant_of_source(destination: &Path) -> bool {
+        ACTIVE_DRAG_SOURCES.with(|slot| {
+            slot.borrow().values().any(|batch| {
+                batch
+                    .paths
+                    .iter()
+                    .any(|src| destination != src && destination.starts_with(src))
+            })
+        })
+    }
+
+    /// Returns `true` when active drag sources exist and every source has `destination` as its
+    /// direct parent directory.
+    pub(super) fn all_sources_have_parent(destination: &Path) -> bool {
+        ACTIVE_DRAG_SOURCES.with(|slot| {
+            let map = slot.borrow();
+            let mut saw_any = false;
+            for batch in map.values() {
+                if batch.paths.is_empty() {
+                    continue;
+                }
+                saw_any = true;
+                if !batch
+                    .paths
+                    .iter()
+                    .all(|src| src.parent() == Some(destination))
+                {
+                    return false;
+                }
+            }
+            saw_any
         })
     }
 
     /// Returns `true` when `destination` equals or lies inside any active drag source in this
     /// process (across all open Files windows).
+    #[cfg(test)]
     pub(in crate::pages::workspace) fn is_source_or_descendant(destination: &Path) -> bool {
-        ACTIVE_DRAG_SOURCES.with(|slot| {
-            slot.borrow().values().any(|sources| {
-                sources
-                    .iter()
-                    .any(|src| destination == src || destination.starts_with(src))
-            })
-        })
+        Self::is_source(destination) || Self::is_strict_descendant_of_source(destination)
+    }
+
+    pub(super) fn all_directories(&self) -> bool {
+        let paths = self.paths();
+        !paths.is_empty() && paths.iter().all(|path| path.is_dir())
     }
 
     pub(in crate::pages::workspace) fn paths(&self) -> Vec<PathBuf> {
@@ -277,6 +472,8 @@ enum ArmedDrag {
 pub(super) enum TargetKind {
     Folder(PathBuf),
     Tab(u64),
+    QuickAccessGap(usize),
+    TabGap(usize),
     Unsupported,
 }
 
@@ -344,6 +541,7 @@ enum SpringSource {
 
 pub(super) struct DragCoordinator {
     overlay: DragOverlayState<WindowDragPayload>,
+    sidebar_gap: RwSignal<Option<SidebarGapTarget>, LocalStorage>,
     armed: RefCell<Option<ArmedDrag>>,
     targets: RefCell<Vec<RegisteredTarget>>,
     tabs: RefCell<Vec<RegisteredTab>>,
@@ -361,6 +559,7 @@ impl DragCoordinator {
     fn new() -> Self {
         Self {
             overlay: DragOverlayState::new(),
+            sidebar_gap: RwSignal::new_local(None),
             armed: RefCell::new(None),
             targets: RefCell::new(Vec::new()),
             tabs: RefCell::new(Vec::new()),
@@ -372,6 +571,135 @@ impl DragCoordinator {
             native_drag_paths: RefCell::new(Vec::new()),
             copy_modifier: Rc::new(Cell::new(false)),
             next_token: Cell::new(1),
+        }
+    }
+
+    pub(super) fn sidebar_gap_signal(&self) -> Signal<Option<SidebarGapTarget>, LocalStorage> {
+        self.sidebar_gap.into()
+    }
+
+    pub(super) fn set_sidebar_gap(&self, target: Option<SidebarGapTarget>) {
+        if self.sidebar_gap.get_untracked() != target {
+            self.sidebar_gap.set(target);
+        }
+    }
+
+    pub(super) fn clear_sidebar_gap(&self) {
+        if self.sidebar_gap.get_untracked().is_some() {
+            self.sidebar_gap.set(None);
+        }
+    }
+
+    pub(super) fn is_sidebar_gap_active(&self, section: SidebarGapSection) -> bool {
+        self.sidebar_gap
+            .get_untracked()
+            .is_some_and(|gap| gap.section == section)
+    }
+
+    pub(super) fn resolve_sidebar_gap(
+        &self,
+        ctx: &Context,
+        section: SidebarGapSection,
+        pos: (f32, f32),
+        allow_edge_band: bool,
+    ) -> Option<SidebarGapTarget> {
+        match section {
+            SidebarGapSection::Tabs => {
+                let container = CssRect::from_node(&ctx.0.tabs_node)?;
+                if !container.contains(pos) {
+                    return None;
+                }
+                let (tab_ids, pinned_end) = ctx.read_untracked(|state| {
+                    let ids: Vec<u64> = state.tabs.iter().map(|tab| tab.id).collect();
+                    let pinned_end = state
+                        .tabs
+                        .iter()
+                        .position(|tab| !tab.pinned)
+                        .unwrap_or(state.tabs.len());
+                    (ids, pinned_end)
+                });
+                let tabs = self.tabs.borrow();
+                let rows: Vec<CssRect> = tab_ids
+                    .iter()
+                    .filter_map(|id| {
+                        tabs.iter()
+                            .find(|item| item.id == *id)
+                            .and_then(|item| CssRect::from_node(&item.node))
+                    })
+                    .collect();
+                let edge_band = if allow_edge_band {
+                    TAB_GAP_EDGE_BAND
+                } else {
+                    0.0
+                };
+                resolve_list_gap(
+                    SidebarGapSection::Tabs,
+                    container,
+                    &rows,
+                    pos,
+                    edge_band,
+                    pinned_end.min(rows.len()),
+                )
+            }
+            SidebarGapSection::QuickAccess => {
+                let zone = self
+                    .quick_access_zones
+                    .borrow()
+                    .iter()
+                    .rev()
+                    .find_map(|(_, node)| CssRect::from_node(node))?;
+                if !zone.contains(pos) {
+                    return None;
+                }
+                let qa_paths = ctx.read_untracked(|state| {
+                    state
+                        .places
+                        .quick_access
+                        .iter()
+                        .filter_map(|loc| loc.local_path().map(Path::to_path_buf))
+                        .collect::<Vec<_>>()
+                });
+                let scroll = CssRect::from_node(&ctx.0.quick_access_node);
+                if let Some(scroll) = scroll
+                    && scroll.contains(pos)
+                {
+                    let registered = self.quick_access_rows.borrow();
+                    let rows: Vec<CssRect> = qa_paths
+                        .iter()
+                        .filter_map(|path| {
+                            registered
+                                .iter()
+                                .find(|item| item.path == *path)
+                                .and_then(|item| CssRect::from_node(&item.node))
+                        })
+                        .collect();
+                    if rows.is_empty() {
+                        return Some(SidebarGapTarget {
+                            section: SidebarGapSection::QuickAccess,
+                            index: 0,
+                            indicator: GapIndicator::Section,
+                        });
+                    }
+                    let edge_band = if allow_edge_band {
+                        QUICK_ACCESS_GAP_EDGE_BAND
+                    } else {
+                        0.0
+                    };
+                    return resolve_list_gap(
+                        SidebarGapSection::QuickAccess,
+                        scroll,
+                        &rows,
+                        pos,
+                        edge_band,
+                        0,
+                    );
+                }
+                Some(SidebarGapTarget {
+                    section: SidebarGapSection::QuickAccess,
+                    index: qa_paths.len(),
+                    indicator: GapIndicator::Section,
+                })
+            }
         }
     }
 
@@ -461,18 +789,26 @@ impl DragCoordinator {
         &self,
         pos: (f32, f32),
         excluded_sources: &HashSet<PathBuf>,
+        copy_mode: bool,
     ) -> Option<RegisteredTarget> {
+        let suppress_same_parent = !copy_mode && !excluded_sources.is_empty();
         self.targets
             .borrow()
             .iter()
             .rev()
             .find(|item| {
                 match &item.kind {
-                    TargetKind::Unsupported => return false,
+                    TargetKind::Unsupported
+                    | TargetKind::QuickAccessGap(_)
+                    | TargetKind::TabGap(_) => return false,
                     TargetKind::Folder(dest)
                         if excluded_sources
                             .iter()
-                            .any(|src| dest == src || dest.starts_with(src)) =>
+                            .any(|src| dest == src || dest.starts_with(src))
+                            || (suppress_same_parent
+                                && excluded_sources
+                                    .iter()
+                                    .all(|src| src.parent() == Some(dest.as_path()))) =>
                     {
                         return false;
                     }
@@ -511,6 +847,30 @@ impl DragCoordinator {
             })
     }
 
+    #[cfg(test)]
+    pub(super) fn tab_node(&self, id: u64) -> Option<NodeRef> {
+        self.tabs
+            .borrow()
+            .iter()
+            .find_map(|tab| (tab.id == id).then_some(tab.node))
+    }
+
+    #[cfg(test)]
+    pub(super) fn quick_access_row_node(&self, path: &Path) -> Option<NodeRef> {
+        self.quick_access_rows
+            .borrow()
+            .iter()
+            .find_map(|row| (row.path == path).then_some(row.node))
+    }
+
+    #[cfg(test)]
+    pub(super) fn quick_access_zone_node(&self) -> Option<NodeRef> {
+        self.quick_access_zones
+            .borrow()
+            .last()
+            .map(|(_, node)| *node)
+    }
+
     fn clear_spring(&self) {
         *self.spring.borrow_mut() = None;
     }
@@ -523,6 +883,7 @@ impl DragCoordinator {
     pub(super) fn cancel_all(&self) {
         *self.armed.borrow_mut() = None;
         self.clear_external_spring();
+        self.clear_sidebar_gap();
         self.overlay.cancel();
     }
 
@@ -621,6 +982,7 @@ impl DragCoordinator {
             _ => return,
         }
         self.native_drag_session.set(None);
+        self.clear_sidebar_gap();
         let dragged_paths = std::mem::take(&mut *self.native_drag_paths.borrow_mut());
         let rejected = if matches!(event, DragSourceEvent::Cancelled { .. }) {
             take_active_drag_rejection(Instant::now())
@@ -676,8 +1038,25 @@ impl DragCoordinator {
     }
 
     fn update_file_drag_hover(self: &Rc<Self>, ctx: &Context, pos: (f32, f32)) {
+        let all_dirs = FileDrag::all_sources_are_directories();
+        if let Some(gap) = self
+            .resolve_sidebar_gap(ctx, SidebarGapSection::Tabs, pos, all_dirs)
+            .or_else(|| {
+                self.resolve_sidebar_gap(ctx, SidebarGapSection::QuickAccess, pos, all_dirs)
+            })
+        {
+            self.overlay.set_hovered_target(None);
+            self.clear_spring();
+            if all_dirs {
+                self.set_sidebar_gap(Some(gap));
+            } else {
+                self.clear_sidebar_gap();
+            }
+            return;
+        }
+        self.clear_sidebar_gap();
         let excluded = ctx.drag_sources().get_untracked();
-        let target = self.hit_hover_target(pos, &excluded);
+        let target = self.hit_hover_target(pos, &excluded, self.copy_modifier.get());
         let next_key = target.as_ref().map(|t| t.key.clone());
         let prev_key = self.overlay.hovered_target().get_untracked();
         if next_key == prev_key {
@@ -714,7 +1093,9 @@ impl DragCoordinator {
                 ctx.read_untracked(|state| state.tab().navigation.path() == Some(dest.as_path()))
             }
             TargetKind::Tab(tab_id) => ctx.read_untracked(|state| state.tab().id == *tab_id),
-            TargetKind::Unsupported => return,
+            TargetKind::QuickAccessGap(_) | TargetKind::TabGap(_) | TargetKind::Unsupported => {
+                return;
+            }
         };
         if already_open {
             return;
@@ -745,7 +1126,8 @@ impl DragCoordinator {
                         nav.select_tab(index);
                     }
                 }
-                TargetKind::Unsupported => {}
+                TargetKind::QuickAccessGap(_) | TargetKind::TabGap(_) | TargetKind::Unsupported => {
+                }
             }
         });
         *self.spring.borrow_mut() = Some(SpringLoad { _timer: handle });
@@ -1046,7 +1428,29 @@ impl DragCoordinator {
             },
         )?;
         self.clear_spring();
+        self.clear_sidebar_gap();
         clear_active_drag_sources(ctx);
+        let all_dirs = drag.all_directories();
+        if let Some(gap) = self
+            .resolve_sidebar_gap(ctx, SidebarGapSection::Tabs, pos, all_dirs)
+            .or_else(|| {
+                self.resolve_sidebar_gap(ctx, SidebarGapSection::QuickAccess, pos, all_dirs)
+            })
+        {
+            if !all_dirs {
+                return None;
+            }
+            ev.stop_propagation();
+            let kind = match gap.section {
+                SidebarGapSection::Tabs => TargetKind::TabGap(gap.index),
+                SidebarGapSection::QuickAccess => TargetKind::QuickAccessGap(gap.index),
+            };
+            return Some(FileDropOutcome {
+                drag,
+                kind,
+                copy: ev.modifiers.control(),
+            });
+        }
         let target = self.hit_drop_target(pos)?;
         ev.stop_propagation();
         Some(FileDropOutcome {
@@ -1075,13 +1479,13 @@ impl DragCoordinator {
 thread_local! {
     static COORDINATORS: RefCell<HashMap<usize, Rc<DragCoordinator>>> = RefCell::new(HashMap::new());
     static CLEANUP_REGISTERED: RefCell<HashSet<usize>> = RefCell::new(HashSet::new());
-    pub(super) static ACTIVE_DRAG_SOURCES: RefCell<HashMap<usize, HashSet<PathBuf>>> = RefCell::new(HashMap::new());
+    pub(super) static ACTIVE_DRAG_SOURCES: RefCell<HashMap<usize, ActiveDragBatch>> = RefCell::new(HashMap::new());
     static PENDING_DRAG_REJECTION: RefCell<Option<PendingDragRejection>> = const { RefCell::new(None) };
     static ROW_PRESSED_WINDOW: Cell<usize> = const { Cell::new(0) };
 }
 
 fn has_active_drag_sources() -> bool {
-    ACTIVE_DRAG_SOURCES.with(|slot| slot.borrow().values().any(|sources| !sources.is_empty()))
+    ACTIVE_DRAG_SOURCES.with(|slot| slot.borrow().values().any(|batch| !batch.paths.is_empty()))
 }
 
 pub(super) fn record_pending_drag_rejection(ctx: &Context, reason: DragRejectReason) {
@@ -1176,9 +1580,9 @@ fn report_drag_rejection(
 
 fn set_active_drag_sources(ctx: &Context, paths: Vec<PathBuf>) {
     let window_key = Rc::as_ptr(&ctx.0) as usize;
-    let set: HashSet<PathBuf> = paths.iter().cloned().collect();
+    let batch = ActiveDragBatch::from_paths(&paths);
     ACTIVE_DRAG_SOURCES.with(|slot| {
-        slot.borrow_mut().insert(window_key, set);
+        slot.borrow_mut().insert(window_key, batch);
     });
     ctx.set_drag_sources(paths);
 }
@@ -1235,7 +1639,9 @@ pub(super) fn coordinator_for(ctx: &Context) -> Rc<DragCoordinator> {
                 }
                 let weak_inner = weak.clone();
                 let coord_inner = Rc::clone(&esc_coord);
-                let mut attached = Vec::with_capacity(3);
+                let mut attached = Vec::with_capacity(4);
+                let gap_over_coord = Rc::clone(&esc_coord);
+                let gap_leave_coord = Rc::clone(&esc_coord);
                 if let Some(guard) = root_node.listen(
                     events::KEY_DOWN,
                     ListenerOptions::CAPTURE,
@@ -1266,10 +1672,22 @@ pub(super) fn coordinator_for(ctx: &Context) -> Rc<DragCoordinator> {
                 ) {
                     attached.push(guard);
                 }
+                // Any DRAG_OVER that bubbles up to the root without being claimed by a sidebar gap
+                // target moved onto neutral chrome; clear the gap insertion indicator.
+                if let Some(guard) = root_node.listen(
+                    events::DRAG_OVER,
+                    ListenerOptions::DEFAULT,
+                    move |_: &mut EventCx<'_, events::DragOver>| {
+                        gap_over_coord.clear_sidebar_gap();
+                    },
+                ) {
+                    attached.push(guard);
+                }
                 if let Some(guard) = root_node.listen(
                     events::DRAG_LEAVE,
                     ListenerOptions::DEFAULT,
                     move |_: &mut EventCx<'_, events::DragLeave>| {
+                        gap_leave_coord.clear_sidebar_gap();
                         mark_pending_drag_rejection_left(window_key, Instant::now());
                     },
                 ) {

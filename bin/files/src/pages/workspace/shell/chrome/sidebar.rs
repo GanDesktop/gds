@@ -697,6 +697,7 @@ fn sidebar_scoped(ctx: &Context) -> AnyView {
                             class = "gds-files-sidebar-scroll",
                             a11y:label = move || SharedString::from(i18n::text("tabs")),
                             {..region::surface(tabs_node)},
+                            {..DragHost(&tabs_c).tabs_drop_zone_attrs()},
                             on:focus_in = move |_| {
                                 UiState(&focus_c).sidebar_focus_changed(SidebarRegion::Tabs, true);
                             },

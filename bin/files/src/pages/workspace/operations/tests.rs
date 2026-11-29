@@ -5,6 +5,7 @@ use gds::service::remote::Address;
 use super::{
     devices::pending_removals_include,
     lifecycle::preview_slice,
+    paste::DropTargetDisposition,
     remote::{classify_uri_payload, renamed_remote_address, server_affected_tab_ids},
 };
 use crate::entities::location::{
@@ -143,4 +144,78 @@ fn preview_slice_caps_preview_at_five_items_and_reports_overflow() {
     assert_eq!(items.len(), 5);
     assert_eq!(items[4], "five");
     assert_eq!(overflow, 2);
+}
+
+#[test]
+fn drop_target_disposition_classifies_same_folder_self_and_descendants() {
+    let temp = tempfile::tempdir().expect("tempdir");
+    let home = temp.path().join("home");
+    let other = temp.path().join("other");
+    let folder_a = home.join("FolderA");
+    let folder_sub = folder_a.join("Sub");
+    let note = home.join("note.txt");
+    std::fs::create_dir_all(&folder_sub).expect("create FolderA/Sub");
+    std::fs::create_dir_all(&other).expect("create other");
+    std::fs::write(&note, b"hi").expect("create note.txt");
+
+    // Moving a file or folder into its own parent folder is a silent no-op; explicit Copy proceeds.
+    assert_eq!(
+        DropTargetDisposition::classify(std::slice::from_ref(&note), &home, false),
+        DropTargetDisposition::SilentNoop
+    );
+    assert_eq!(
+        DropTargetDisposition::classify(&[note.clone(), folder_a.clone()], &home, false),
+        DropTargetDisposition::SilentNoop
+    );
+    assert_eq!(
+        DropTargetDisposition::classify(std::slice::from_ref(&note), &home, true),
+        DropTargetDisposition::Transfer
+    );
+
+    // Dropping a folder onto itself (Move or Copy) is a silent no-op.
+    assert_eq!(
+        DropTargetDisposition::classify(std::slice::from_ref(&folder_a), &folder_a, false),
+        DropTargetDisposition::SilentNoop
+    );
+    assert_eq!(
+        DropTargetDisposition::classify(std::slice::from_ref(&folder_a), &folder_a, true),
+        DropTargetDisposition::SilentNoop
+    );
+    assert_eq!(
+        DropTargetDisposition::classify(&[note.clone(), folder_a.clone()], &folder_a, false),
+        DropTargetDisposition::SilentNoop
+    );
+
+    // Dropping a folder into a strict descendant subfolder remains an invalid IntoDescendant drop.
+    assert_eq!(
+        DropTargetDisposition::classify(std::slice::from_ref(&folder_a), &folder_sub, false),
+        DropTargetDisposition::IntoDescendant
+    );
+    assert_eq!(
+        DropTargetDisposition::classify(&[note.clone(), folder_a.clone()], &folder_sub, true),
+        DropTargetDisposition::IntoDescendant
+    );
+
+    // Dropping into an unrelated directory proceeds normally.
+    assert_eq!(
+        DropTargetDisposition::classify(&[note.clone(), folder_a.clone()], &other, false),
+        DropTargetDisposition::Transfer
+    );
+
+    // Symlink aliases to the same directory or to a descendant are resolved canonically.
+    #[cfg(unix)]
+    {
+        let home_link = temp.path().join("home-link");
+        let sub_link = temp.path().join("sub-link");
+        std::os::unix::fs::symlink(&home, &home_link).expect("symlink home");
+        std::os::unix::fs::symlink(&folder_sub, &sub_link).expect("symlink sub");
+        assert_eq!(
+            DropTargetDisposition::classify(std::slice::from_ref(&note), &home_link, false),
+            DropTargetDisposition::SilentNoop
+        );
+        assert_eq!(
+            DropTargetDisposition::classify(std::slice::from_ref(&folder_a), &sub_link, false),
+            DropTargetDisposition::IntoDescendant
+        );
+    }
 }
