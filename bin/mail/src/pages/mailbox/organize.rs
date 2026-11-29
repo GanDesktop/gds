@@ -2,6 +2,7 @@
 mod dialogs;
 mod labels;
 pub(super) use labels::chips;
+mod junk;
 mod menu;
 mod rules;
 mod selection;
@@ -25,12 +26,28 @@ pub(super) struct Targets {
 }
 #[derive(Clone)]
 enum Dialog {
+    Junk(crate::features::transport::junk::Status),
+    JunkLoading(uuid::Uuid),
     Rules(rules::Panel),
     Manage,
     Labels(Targets, crate::entities::inbox::labels::Choices),
     Pick(Purpose),
     Name(Option<String>, Option<Purpose>),
     History,
+}
+enum Mutation {
+    Mail(Action),
+    Training(crate::features::transport::junk::Verdict),
+}
+impl From<Action> for Mutation {
+    fn from(a: Action) -> Self {
+        Self::Mail(a)
+    }
+}
+impl From<crate::features::transport::junk::Verdict> for Mutation {
+    fn from(v: crate::features::transport::junk::Verdict) -> Self {
+        Self::Training(v)
+    }
 }
 #[derive(Clone)]
 enum Purpose {
@@ -193,6 +210,14 @@ impl Organize {
             mail.status.set(text("mail-org-same-folder"));
             return;
         }
+        if role == Role::Junk {
+            self.submit(
+                mail,
+                targets,
+                crate::features::transport::junk::Verdict::Junk,
+            );
+            return;
+        }
         let action = if role == Role::Trash {
             Action::Trash(folder)
         } else {
@@ -239,7 +264,8 @@ impl Organize {
             },
         );
     }
-    fn submit(self, mail: Mailbox, target: Targets, action: Action) {
+    fn submit(self, mail: Mailbox, target: Targets, action: impl Into<Mutation>) {
+        let action = action.into();
         if self.busy.get_untracked() {
             return;
         }
@@ -252,13 +278,22 @@ impl Organize {
         mail.run_blocking(
             "Change selected IMAP messages",
             move || {
-                let batch = actions::queue_actions(
-                    &account,
-                    &target.folder,
-                    target.epoch,
-                    &target.uids,
-                    &action,
-                )?;
+                let batch = match action {
+                    Mutation::Mail(action) => actions::queue_actions(
+                        &account,
+                        &target.folder,
+                        target.epoch,
+                        &target.uids,
+                        &action,
+                    )?,
+                    Mutation::Training(verdict) => crate::features::transport::junk::train(
+                        &account,
+                        &target.folder,
+                        target.epoch,
+                        &target.uids,
+                        verdict,
+                    )?,
+                };
                 let flush = if online && batch.iter().any(|row| row.state == State::Pending) {
                     actions::flush_actions(&account).map(|_| ())
                 } else {
@@ -280,6 +315,9 @@ impl Organize {
                         }
                         mail.sync_revision.update(|v| *v += 1);
                         self.display(mail, entries, &batch);
+                        if batch.is_empty() {
+                            mail.status.set(text("mail-junk-learned"));
+                        }
                         if let Err(e) = flush {
                             self.error(mail, e);
                             self.dialog.set(Some(Dialog::History));

@@ -16,6 +16,7 @@ pub(crate) use diagnostics::diagnostic_probe;
 pub(crate) mod actions;
 pub(crate) mod archive_body;
 pub(crate) mod attachments;
+pub(crate) mod junk;
 pub(crate) mod rules;
 pub(crate) use account::Account;
 mod outbox;
@@ -35,8 +36,8 @@ pub(crate) mod quota;
 pub(crate) mod roles;
 pub(crate) mod server_search;
 pub(crate) use cache::{
-    PAGE_SIZE, Page, body, body_transfer, clear_bodies, folders, ordered_page, page,
-    purge_received, refresh_folder, set_subscription,
+    PAGE_SIZE, Page, body, body_transfer, clear_bodies, conversation_originals, folders,
+    ordered_page, page, purge_received, refresh_folder, set_subscription,
 };
 #[cfg(test)]
 mod tests;
@@ -61,7 +62,7 @@ pub(crate) enum Protocol {
 }
 
 impl Protocol {
-    fn name(self) -> &'static str {
+    pub(super) fn name(self) -> &'static str {
         match self {
             Self::Imap => "IMAP",
             Self::Smtp => "SMTP",
@@ -130,6 +131,26 @@ pub fn configured_account_key() -> Result<String> {
 /// Returns an error for an incomplete or invalid endpoint or username.
 pub fn configured_sender_key() -> Result<String> {
     Protocol::Smtp.account_key()
+}
+
+/// Authenticate the newly granted token against the named mailbox before the
+/// calling account workflow persists it. Never send a message during sign-in.
+pub(crate) fn verify_delegated_mailbox(
+    settings: &crate::entities::accounts::Settings,
+    token: &str,
+) -> Result<()> {
+    let mut command =
+        Command::new(env::var_os("GDS_MAIL_PYTHON").unwrap_or_else(|| "python3".into()));
+    Account::set_worker(
+        &mut command,
+        Protocol::Imap,
+        &settings.imap,
+        token.to_owned(),
+        &settings.from,
+    );
+    command.env("GDS_MAIL_IMAP_AUTH", "xoauth2");
+    worker_command(command, "test-imap", b"")?;
+    Ok(())
 }
 
 fn worker(account: &Account, protocol: Protocol, operation: &str, input: &[u8]) -> Result<Vec<u8>> {

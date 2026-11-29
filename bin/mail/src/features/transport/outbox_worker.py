@@ -40,7 +40,7 @@ def smtp_snapshot(request):
             connection = smtplib.SMTP(host, port, timeout=TIMEOUT)
         if mode == "starttls":
             connection.starttls(context=ssl.create_default_context())
-        connection.login(user, password)
+        smtp_login(connection, user, password)
         wire = base64.b64decode(request["mime"], validate=True)
         addresses = request["recipients"]
         options = [f"SIZE={len(wire)}"] if connection.has_extn("size") else []
@@ -74,8 +74,10 @@ def smtp_snapshot(request):
         code, value = connection.getreply()
         state = "accepted" if 200 <= code < 300 else "deferred" if 400 <= code < 500 else "rejected" if 500 <= code < 600 else "unknown"
         emit("result", state=state, code=code, detail=response_text(code, value))
+    except AuthenticationFailure as error:
+        emit("result", state="rejected", code=535, detail=str(error))
     except smtplib.SMTPAuthenticationError as error:
-        emit("result", state="rejected", code=error.smtp_code, detail="SMTP sign-in failed. Check the mailbox credentials.")
+        emit("result", state="rejected", code=error.smtp_code, detail=("SMTP OAuth sign-in failed. Check submission permissions or sign in again." if os.environ.get("GDS_MAIL_SMTP_AUTH") == "xoauth2" else "SMTP sign-in failed. Check the mailbox credentials."))
     except (OSError, smtplib.SMTPException) as error:
         if after_data:
             emit("result", state="unknown", code=0, detail="SMTP DATA confirmation missing; check the sent mailbox")

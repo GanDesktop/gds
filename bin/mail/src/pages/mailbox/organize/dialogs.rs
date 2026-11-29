@@ -14,6 +14,22 @@ fn role_name(role: Role) -> String {
         Role::Trash => "mail-org-role-trash",
     })
 }
+pub(super) fn paged<T: 'static>(items: Vec<T>, draw: impl Fn(&T) -> AnyView + 'static) -> AnyView {
+    const PAGE: usize = 25;
+    let count = items.len();
+    let items = StoredValue::new_local(items);
+    let offset = RwSignal::new_local(0usize);
+    AnyView::new(view! {column(class="mail-org-dialog-content"){
+        scroll(class="mail-folder-scroll"){column(class="mail-org-dialog-content"){
+            {move||items.with_value(|v|v.iter().skip(offset.get()).take(PAGE).map(&draw).collect::<Vec<_>>())}
+        }}
+        {(count>PAGE).then(||view!{row(class="mail-org-controls"){
+            Button(size=ButtonSize::Sm,variant=ButtonVariant::Outline,disabled=Signal::derive_local(move||offset.get()==0),on:click=move |_|offset.update(|n|*n=n.saturating_sub(PAGE))){{text("mail-rules-prev")}}
+            text{{move||format!("{}–{} / {}",offset.get()+1,(offset.get()+PAGE).min(count),count)}}
+            Button(size=ButtonSize::Sm,variant=ButtonVariant::Outline,disabled=Signal::derive_local(move||offset.get()+PAGE>=count),on:click=move |_|offset.update(|n|*n+=PAGE)){{text("mail-rules-next")}}
+        }})}
+    }})
+}
 impl Organize {
     pub(in crate::pages::mailbox) fn dialogs(self, mail: Mailbox) -> AnyView {
         let shown = Binding::controlled(
@@ -37,6 +53,8 @@ impl Organize {
                 column(class="mail-folder-dialog"){
                     {move||self.dialog.get().map(|dialog|match dialog{
                         Dialog::Rules(panel)=>self.rule_view(mail,panel),
+                        Dialog::Junk(status)=>self.junk_view(mail,status),
+                        Dialog::JunkLoading(_)=>AnyView::new(view!{text{{text("mail-rules-loading")}}}),
                         Dialog::Labels(target,choices)=>self.label_view(mail,target,choices),
                         Dialog::Manage=>self.manage_view(mail),Dialog::Pick(p)=>self.pick_view(mail,p),
                         Dialog::Name(old,after)=>self.name_view(mail,old,after),Dialog::History=>self.history_view(mail),

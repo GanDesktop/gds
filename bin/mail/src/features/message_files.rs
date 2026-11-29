@@ -1,19 +1,14 @@
 //! File portal requests and exact-byte exports of message documents.
 mod retention;
 mod transfer;
+pub(crate) use crate::shared::transfer::Export;
 use anyhow::Result;
 use ashpd::desktop::{
     ResponseError,
     file_chooser::{FileFilter, SelectedFiles},
 };
-use std::{path::PathBuf, sync::Arc};
+use std::path::PathBuf;
 pub(crate) use transfer::{save_stream, viewer_stream};
-
-#[derive(Clone)]
-pub(crate) struct Export {
-    pub name: String,
-    pub bytes: Arc<[u8]>,
-}
 
 pub(crate) async fn choose(title: String, name: Option<String>) -> Result<Option<PathBuf>> {
     let response = match name {

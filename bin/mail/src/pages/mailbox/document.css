@@ -178,6 +178,9 @@
 
 .mail-preview-image { width: 100%; height: min(50vh, 480px); object-fit: contain; }
 
+.mail-print-viewport { width:100%; min-width:0; height:min(50vh, 480px); overflow-y:auto; }
+.mail-print-viewport .mail-print-fit-width { width:100%; height:auto; aspect-ratio:210 / 297; object-fit:contain; flex:none; }
+
 .mail-find-bar { flex: none; width: 100%; padding: 4px 12px; align-items: center; gap: 4px; border-bottom: 1px solid var(--gds-border); }
 .mail-find-field { flex: 1; min-width: 60px; }
 .mail-find-count { flex: none; }

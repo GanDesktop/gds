@@ -124,17 +124,29 @@ impl Account {
             current.enabled && current.revision == profile.revision,
             "Account settings changed. Reopen this account before connecting"
         );
-        let password = accounts::passwords(&current).map_err(|e| {
+        let endpoint = match protocol {
+            Protocol::Imap => &current.settings.imap,
+            Protocol::Smtp => &current.settings.smtp,
+        };
+        let oauth = current.settings.oauth.is_some();
+        let secret = if oauth {
+            accounts::oauth::token(&current)
+        } else {
+            accounts::passwords(&current).map(|p| match protocol {
+                Protocol::Imap => p.imap,
+                Protocol::Smtp => p.smtp,
+            })
+        }
+        .map_err(|e| {
             super::monitor::failure(
                 Some(76),
                 &format!("Cannot use the saved account credentials: {e}"),
             )
         })?;
-        let (endpoint, secret) = match protocol {
-            Protocol::Imap => (&current.settings.imap, password.imap),
-            Protocol::Smtp => (&current.settings.smtp, password.smtp),
-        };
         Self::set_worker(cmd, protocol, endpoint, secret, &current.settings.from);
+        if oauth {
+            cmd.env(format!("GDS_MAIL_{}_AUTH", protocol.name()), "xoauth2");
+        }
         Ok(())
     }
 

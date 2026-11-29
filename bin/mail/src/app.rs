@@ -6,6 +6,7 @@ mod desktop;
 mod diagnostics;
 mod download;
 mod identities;
+mod junk;
 mod migrate;
 mod rules;
 mod search;
@@ -45,6 +46,9 @@ struct Arguments {
     /// Start with this account's cached inbox without contacting the server.
     #[arg(long, conflicts_with_all = ["files", "export_html"])]
     offline: bool,
+    /// Open this build in its own process when another desktop instance is running.
+    #[arg(long, conflicts_with = "export_html")]
+    new_instance: bool,
     /// Open EML paths, local file URIs or editable mailto links.
     #[arg(value_name = "FILE_OR_URI")]
     files: Vec<PathBuf>,
@@ -84,6 +88,9 @@ enum Operation {
     /// Manage local incoming rules, preview matching messages and confirm a saved run.
     #[command(subcommand)]
     Rules(rules::Command),
+    /// Train the account's local junk filter and recover quarantine originals.
+    #[command(subcommand)]
+    Junk(junk::Command),
     /// Monitor incoming mail, inspect per-folder activity, and change push or polling.
     #[command(subcommand)]
     Sync(sync::Command),
@@ -222,6 +229,7 @@ fn operate(operation: Operation, account: &transport::Account) -> Result<()> {
         Operation::Storage(command) => storage::run(account, command)?,
         Operation::Download(command) => download::run(account, command)?,
         Operation::Rules(command) => rules::run(account, command)?,
+        Operation::Junk(command) => junk::run(account, command)?,
         Operation::Reminders(command) => reminders::run(account, command)?,
         Operation::Actions(command) => actions::run(account, command)?,
         Operation::Outbox { command } => outbox::run(account, command)?,
@@ -399,6 +407,7 @@ fn operate(operation: Operation, account: &transport::Account) -> Result<()> {
                     use base64::Engine;
                     let a = crate::entities::attachment::Attachment::snapshot(path, |_, _| {})?;
                     Ok::<_, anyhow::Error>(crate::entities::attachment::OutgoingAttachment {
+                        cid: None,
                         name: a.name,
                         mime: a.mime,
                         content: base64::engine::general_purpose::STANDARD
@@ -452,7 +461,10 @@ pub(crate) fn run(samples: &[&[u8]]) -> Result<()> {
     let args = Arguments::parse();
     anyhow::ensure!(
         args.operation.is_none()
-            || (args.files.is_empty() && args.export_html.is_none() && !args.offline),
+            || (args.files.is_empty()
+                && args.export_html.is_none()
+                && !args.offline
+                && !args.new_instance),
         "Use a subcommand on its own, or open EML files and the desktop with its startup options"
     );
     if let Some(path) = args.export_html {
@@ -487,7 +499,7 @@ pub(crate) fn run(samples: &[&[u8]]) -> Result<()> {
     let uris = crate::entities::desktop::uris(&args.files)?;
     let request = crate::entities::desktop::initial(&uris)?;
     let supervisor = Supervisor::new(false)?;
-    let instance = if !samples.is_empty() {
+    let instance = if args.new_instance || !samples.is_empty() {
         desktop::Instance::Standalone
     } else {
         supervisor.block_on(desktop::connect(

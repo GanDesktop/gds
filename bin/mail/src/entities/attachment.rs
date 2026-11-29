@@ -9,6 +9,8 @@ use uuid::Uuid;
 #[derive(Clone, Debug, Serialize, Deserialize)]
 pub(crate) struct Attachment {
     pub id: Uuid,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub inline: Option<Uuid>,
     pub name: String,
     pub size: u64,
     #[serde(default)]
@@ -18,7 +20,14 @@ pub(crate) struct Attachment {
 }
 
 impl Attachment {
-    pub fn snapshot(path: &Path, mut progress: impl FnMut(u64, u64)) -> Result<Self> {
+    pub fn snapshot(path: &Path, progress: impl FnMut(u64, u64)) -> Result<Self> {
+        Self::snapshot_limited(path, u64::MAX, progress)
+    }
+    pub fn snapshot_limited(
+        path: &Path,
+        limit: u64,
+        mut progress: impl FnMut(u64, u64),
+    ) -> Result<Self> {
         let name = path
             .file_name()
             .context("Choose a file")?
@@ -35,6 +44,7 @@ impl Attachment {
             .with_context(|| name.clone())?;
         let metadata = file.metadata()?;
         ensure!(metadata.is_file(), "{name}: choose a regular file");
+        ensure!(metadata.len() <= limit, "File exceeds the allowed size");
         let mut bytes = Vec::new();
         let mut block = [0u8; 65536];
         loop {
@@ -42,6 +52,10 @@ impl Attachment {
             if count == 0 {
                 break;
             }
+            ensure!(
+                bytes.len() as u64 + count as u64 <= limit,
+                "File exceeds the allowed size"
+            );
             bytes.extend_from_slice(&block[..count]);
             progress(bytes.len() as u64, metadata.len());
         }
@@ -51,6 +65,7 @@ impl Attachment {
     pub fn from_bytes(name: String, bytes: Arc<[u8]>) -> Self {
         Self {
             id: Uuid::new_v4(),
+            inline: None,
             name,
             size: bytes.len() as u64,
             mime: None,
@@ -67,6 +82,8 @@ pub(crate) struct ThreadHeaders {
 
 #[derive(Serialize)]
 pub(crate) struct OutgoingAttachment {
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub cid: Option<String>,
     pub mime: Option<String>,
     pub name: String,
     pub content: String,

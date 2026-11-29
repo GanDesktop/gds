@@ -67,7 +67,7 @@ def settings(protocol):
     password = os.environ.get(prefix + "PASSWORD", os.environ.get("GDS_MAIL_PASSWORD", ""))
     if not user or not password:
         raise AuthenticationFailure(f"Set the {protocol} mailbox username and password.")
-    if any(char in user + password for char in "\r\n\x00"):
+    if any(char in user + password for char in "\r\n\x00\x01"):
         raise MailError("Invalid mailbox credentials.")
     return host, port, mode, user, password
 
@@ -153,7 +153,11 @@ def mailbox_connection():
     with client:
         quoted_user = '"' + user.replace("\\", "\\\\").replace('"', '\\"') + '"'
         try:
-            client.login(quoted_user, password)
+            if os.environ.get("GDS_MAIL_IMAP_AUTH") == "xoauth2":
+                credentials = iter([f"user={user}\x01auth=Bearer {password}\x01\x01".encode("utf-8")])
+                client.authenticate("XOAUTH2", lambda challenge: next(credentials, b"") if not challenge else b"")
+            else:
+                client.login(quoted_user, password)
         except imaplib.IMAP4.abort:
             raise
         except imaplib.IMAP4.error:
@@ -603,6 +607,8 @@ def compose(draft, sender):
         msg["References"] = " ".join(references)
     msg.set_content(plain)
     msg.add_alternative(alternative, subtype="html")
+    html_part = msg.get_payload()[-1]
+    inline_ids = set()
     for snapshot in draft.get("attachments", []):
         name = snapshot["name"]
         if not name or any(ord(c) < 32 or ord(c) == 127 for c in name):
@@ -612,7 +618,17 @@ def compose(draft, sender):
         if not re.fullmatch(r"[a-zA-Z0-9!#$&^_.+~-]+/[a-zA-Z0-9!#$&^_.+~-]+", mime):
             mime = "application/octet-stream"
         main, sub = mime.split("/", 1)
-        if (main, sub) == ("message", "rfc822"):
+        content_id = snapshot.get("cid")
+        if content_id is not None:
+            if (not isinstance(content_id, str) or not re.fullmatch(r"[a-f0-9-]{36}@inline\.gds-mail\.local", content_id)
+                    or mime not in {"image/png", "image/jpeg", "image/gif", "image/webp"}
+                    or content_id in inline_ids or f'src="cid:{content_id}"' not in alternative):
+                raise MailError("Invalid inline image reference.")
+            inline_ids.add(content_id)
+            html_part.add_related(payload, maintype=main, subtype=sub, cid=f"<{content_id}>",
+                                  disposition="inline", filename=name)
+            html_part.set_param("type", "text/html")
+        elif (main, sub) == ("message", "rfc822"):
             # RFC 2046 permits 7bit encapsulation. RFC 6532 message/global also
             # permits Base64, preserving an arbitrary saved EML including its line endings.
             lines = payload.split(b"\r\n")
@@ -625,6 +641,21 @@ def compose(draft, sender):
     return msg, return_path.addr_spec, envelope
 
 
+def smtp_login(smtp, user, secret):
+    if os.environ.get("GDS_MAIL_SMTP_AUTH") != "xoauth2":
+        smtp.login(user, secret)
+        return
+    smtp.ehlo_or_helo_if_needed()
+    if "XOAUTH2" not in smtp.esmtp_features.get("auth", "").upper().split():
+        raise AuthenticationFailure("SMTP AUTH XOAUTH2 is unavailable. Check submission permissions and the provider's SMTP AUTH policy.")
+    auth = f"user={user}\x01auth=Bearer {secret}\x01\x01".encode("utf-8")
+    code, response = smtp.docmd("AUTH", "XOAUTH2 " + base64.b64encode(auth).decode("ascii"))
+    if code == 334:
+        code, response = smtp.docmd("")
+    if code != 235:
+        raise smtplib.SMTPAuthenticationError(code, b"SMTP OAuth sign-in failed. Check submission permissions or sign in again.")
+
+
 @contextlib.contextmanager
 def authenticated_smtp():
     host, port, mode, user, password = settings("SMTP")
@@ -635,7 +666,7 @@ def authenticated_smtp():
     try:
         if mode == "starttls":
             smtp.starttls(context=ssl.create_default_context())
-        smtp.login(user, password)
+        smtp_login(smtp, user, password)
         yield smtp
     finally:
         # A missing QUIT response cannot reverse a successful SMTP DATA acknowledgement.

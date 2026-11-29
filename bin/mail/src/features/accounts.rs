@@ -1,6 +1,7 @@
 //! Keep named profiles in SQLite and put their independent IMAP and SMTP passwords
 //! in a versioned Secret Service item. Reading metadata never prompts for a password.
 pub(crate) mod discovery;
+pub(crate) mod oauth;
 pub(crate) mod pop3;
 use std::{
     fs::{File, OpenOptions},
@@ -57,7 +58,7 @@ async fn keyring() -> Result<oo7::Keyring> {
     Ok(keyring)
 }
 
-pub(crate) fn passwords(profile: &Profile) -> Result<Passwords> {
+fn stored<T: serde::de::DeserializeOwned>(profile: &Profile) -> Result<T> {
     let profile_id = profile.id.to_string();
     let credential = profile.credential.to_string();
     keyring_operation(async {
@@ -75,7 +76,15 @@ pub(crate) fn passwords(profile: &Profile) -> Result<Passwords> {
     })
 }
 
-fn put(profile: &Profile, password: &Passwords) -> Result<()> {
+pub(crate) fn passwords(profile: &Profile) -> Result<Passwords> {
+    ensure!(
+        profile.settings.oauth.is_none(),
+        "Use browser sign-in for this account"
+    );
+    stored(profile)
+}
+
+fn put(profile: &Profile, credential_value: &impl Serialize, replace: bool) -> Result<()> {
     let profile_id = profile.id.to_string();
     let credential = profile.credential.to_string();
     keyring_operation(async {
@@ -83,8 +92,8 @@ fn put(profile: &Profile, password: &Passwords) -> Result<()> {
         ring.create_item(
             &format!("GDS Mail · {}", profile.settings.name),
             &attributes(&profile_id, &credential),
-            oo7::Secret::blob(serde_json::to_vec(password)?),
-            false,
+            oo7::Secret::blob(serde_json::to_vec(credential_value)?),
+            replace,
         )
         .await?;
         Ok(())
@@ -129,6 +138,18 @@ pub(crate) fn save(
     mut replacement: Passwords,
 ) -> Result<Profile> {
     settings.normalize()?;
+    if settings.oauth.is_some() || previous.is_some_and(|p| p.settings.oauth.is_some()) {
+        ensure!(
+            previous.is_some_and(|old| old.settings.oauth == settings.oauth
+                && old.settings.from == settings.from
+                && old.settings.imap == settings.imap
+                && old.settings.smtp == settings.smtp
+                && !old.credential.is_nil())
+                && replacement.imap.is_empty()
+                && replacement.smtp.is_empty(),
+            "Use browser sign-in to authorize changed OAuth settings"
+        );
+    }
     let needs_new =
         previous.is_none() || !replacement.imap.is_empty() || !replacement.smtp.is_empty();
     if let Some(old) = previous {
@@ -182,7 +203,7 @@ pub(crate) fn save(
     clean_retired(&store)?;
     if needs_new {
         store.stage_credential(&profile)?;
-        put(&profile, &replacement)?;
+        put(&profile, &replacement, false)?;
     }
     if let Err(error) = store.save(&profile) {
         if needs_new {
@@ -249,7 +270,19 @@ pub(crate) fn test_connection(
         Protocol::Smtp => (settings.smtp.clone(), &replacement.smtp, "test-smtp"),
     };
     endpoint.normalize()?;
-    let secret = if given.is_empty() {
+    let oauth = previous.is_some_and(|p| p.settings.oauth.is_some());
+    let secret = if oauth {
+        let p = previous.context("Missing OAuth account")?;
+        let saved = match protocol {
+            Protocol::Imap => &p.settings.imap,
+            Protocol::Smtp => &p.settings.smtp,
+        };
+        ensure!(
+            given.is_empty() && saved == &endpoint,
+            "Use browser sign-in again before testing a different OAuth mailbox"
+        );
+        self::oauth::token(p)?
+    } else if given.is_empty() {
         let prior = previous.context("Enter the password to test this connection")?;
         let saved_endpoint = match protocol {
             Protocol::Imap => &prior.settings.imap,
@@ -274,6 +307,9 @@ pub(crate) fn test_connection(
     let mut cmd =
         Command::new(std::env::var_os("GDS_MAIL_PYTHON").unwrap_or_else(|| "python3".into()));
     Account::set_worker(&mut cmd, protocol, &endpoint, secret, &settings.from);
+    if oauth {
+        cmd.env(format!("GDS_MAIL_{}_AUTH", protocol.name()), "xoauth2");
+    }
     transport::worker_command(cmd, operation, b"")?;
     Ok(())
 }

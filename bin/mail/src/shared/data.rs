@@ -19,3 +19,7 @@ pub(crate) fn data_dir() -> Result<PathBuf> {
 pub(crate) fn database_path() -> Result<PathBuf> {
     Ok(data_dir()?.join("inbox.sqlite3"))
 }
+
+pub(crate) fn archive_path() -> Result<PathBuf> {
+    Ok(data_dir()?.join("local-mail.sqlite3"))
+}

@@ -101,3 +101,14 @@
 .mail-schedule-panel { flex: none; gap: 5px; padding: 10px 22px; border-bottom: 1px solid var(--gds-border); background: var(--gds-surface-container-low); }
 .mail-schedule-actions { gap: 8px; align-items: center; flex-wrap: wrap; }
 .mail-spell-context { width: 100%; white-space: pre-wrap; overflow-wrap: anywhere; color: var(--gds-muted-foreground); }
+.mail-rich-tools { width: 100%; flex: none; gap: 3px; }
+.mail-rich-actions { flex-wrap: wrap; align-items: center; gap: 3px; }
+.mail-rich-image-list { width: 100%; max-height: 75px; }
+.mail-rich-scroll { width: 100%; min-width: 0; max-height: 420px; }
+.mail-rich-sample { width: 100%; min-width: 0; gap: 3px; }
+.mail-rich-line { width: 100%; min-width: 0; align-items: baseline; flex-wrap: wrap; }
+.mail-rich-run { white-space: pre-wrap; overflow-wrap: anywhere; }
+.mail-rich-bold { font-weight: 700; }
+.mail-rich-italic { font-style: italic; }
+.mail-rich-link { color: var(--gds-accent); text-decoration: underline; }
+.mail-rich-preview-image { object-fit: contain; max-width: 200px; max-height: 140px; }

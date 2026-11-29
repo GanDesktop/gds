@@ -65,6 +65,11 @@ impl Store {
             "mail_rule_previews",
             "mail_rule_runs",
             "mail_rules",
+            "mail_junk_training",
+            "mail_junk_arrivals",
+            "mail_junk_quarantine",
+            "mail_junk_settings",
+            "mail_junk_allow",
         ] {
             tx.execute(&format!("DELETE FROM {table} WHERE account=?"), [account])?;
         }

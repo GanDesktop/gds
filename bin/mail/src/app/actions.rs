@@ -235,7 +235,17 @@ pub(crate) fn run(account: &Account, command: Command) -> Result<()> {
                     Action::Purge
                 }
             };
-            let entries = actions::queue_actions(account, &folder, epoch, &uid, &action)?;
+            let entries = if matches!(kind, Kind::Junk) {
+                crate::features::transport::junk::train(
+                    account,
+                    &folder,
+                    epoch,
+                    &uid,
+                    crate::features::transport::junk::Verdict::Junk,
+                )?
+            } else {
+                actions::queue_actions(account, &folder, epoch, &uid, &action)?
+            };
             if queue {
                 return show(entries);
             }

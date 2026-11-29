@@ -41,6 +41,7 @@ impl Draft {
         let body = self.binding(self.body);
         let editor = super::editor::Editor::new(self);
         mail.keys.install_editor(editor.node, self.loading);
+        let rich = super::rich::Controls::new(editor);
         let snippets = super::snippets::Picker::new(self, mail, editor);
         let spelling = super::spelling::Checker::new(mail, editor);
         AnyView::new(view! {
@@ -112,12 +113,14 @@ impl Draft {
                             disabled=Signal::derive_local(move ||self.loading.get() || self.importing.get().is_some() || self.sending.get()),
                             on:click=move |_|self.choose_files()) {{text("mail-compose-attach")}}
                         box(class="mail-compose-divider") {}
+                        {rich.launcher()}
                         {tools::writing_tools(snippets,spelling)}
                     }
+                    {rich.toolbar()}
                     {self.attachment_list()}
                     column(class = "mail-compose-body") {
                         TextareaField(node_ref=editor.node,class="mail-compose-editor",value=body,label=text("mail-message"),
-                            on:key_down:capture=move |ev|editor.key(ev),
+                            on:key_down:capture=move |ev|{if !rich.paste_key(ev){editor.key(ev);}},
                             placeholder=text("mail-compose-body-placeholder"),disabled=disabled,
                             on:focus_in=move |_|completion.close(),on:change=move |event| body.write(event.value.to_string())) {}
                         {move || self.selected_identity.get().filter(|item| !item.signature.is_empty()).map(|item| view! {
@@ -128,6 +131,7 @@ impl Draft {
                         })}
                     }
                 }
+                {rich.dialogs()}
                 {snippets.dialog()}
                 {spelling.dialog()}
             }

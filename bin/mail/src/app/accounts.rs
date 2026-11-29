@@ -45,6 +45,19 @@ pub(crate) enum Action {
         #[arg(long)]
         starttls: bool,
     },
+    /// Grant delegated access in the system browser. The settings file includes a public oauth registration.
+    Authorize {
+        #[arg(long)]
+        settings: PathBuf,
+        /// Replace this profile's authorization after a successful mailbox login.
+        #[arg(long)]
+        id: Option<Uuid>,
+        /// Read an optional desktop registration secret as a JSON string through stdin.
+        #[arg(long)]
+        client_secret_stdin: bool,
+    },
+    /// Disable the account, remove its tokens and request provider revocation where available.
+    Disconnect { id: Uuid },
     /// Add a profile. Pipe a JSON object with imap and smtp passwords to stdin.
     Add {
         #[arg(long, value_name = "SETTINGS.json")]
@@ -131,6 +144,55 @@ pub(crate) fn run(action: Action) -> Result<()> {
         )?),
         Action::List => {
             display(serde_json::json!({"active":store.active()?, "accounts":store.list()?}))
+        }
+        Action::Authorize {
+            settings,
+            id,
+            client_secret_stdin,
+        } => {
+            let mut settings = read_settings(settings)?;
+            let client = settings
+                .oauth
+                .take()
+                .context("Settings must include an OAuth registration")?;
+            let prior = id.map(|id| store.get(id)).transpose()?;
+            let secret = if client_secret_stdin {
+                ensure!(
+                    !io::stdin().is_terminal(),
+                    "Pipe the desktop registration secret as a JSON string"
+                );
+                serde_json::from_reader(io::stdin().lock())?
+            } else {
+                String::new()
+            };
+            let flow = accounts::oauth::Flow::begin(settings, client, secret)?;
+            let mut browser = std::process::Command::new("gio");
+            for (key, _) in std::env::vars_os() {
+                if key.as_encoded_bytes().starts_with(b"GDS_MAIL_") {
+                    browser.env_remove(key);
+                }
+            }
+            ensure!(
+                browser
+                    .args(["open", flow.url().as_str()])
+                    .stdout(std::process::Stdio::null())
+                    .stderr(std::process::Stdio::null())
+                    .status()
+                    .context("Open the default browser with GIO")?
+                    .success(),
+                "Could not open the default browser"
+            );
+            display(flow.finish(
+                prior.as_ref(),
+                &std::sync::atomic::AtomicBool::new(false),
+                crate::features::transport::verify_delegated_mailbox,
+            )?)
+        }
+        Action::Disconnect { id } => {
+            let (_, revoked) = accounts::oauth::disconnect(&store.get(id)?)?;
+            display(
+                serde_json::json!({"disconnected":true,"provider":match revoked{accounts::oauth::Revoked::Provider=>"revoked",accounts::oauth::Revoked::Local=>"manage-at-provider",accounts::oauth::Revoked::Unavailable=>"unconfirmed"}}),
+            )
         }
         Action::Add { settings } => display(accounts::save(
             None,

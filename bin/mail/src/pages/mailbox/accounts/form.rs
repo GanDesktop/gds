@@ -1,4 +1,5 @@
 mod discovery;
+mod oauth;
 use super::{Page, Panel};
 use crate::features::accounts::discovery::Candidates;
 use crate::{
@@ -37,6 +38,7 @@ struct Server {
 }
 #[derive(Clone, Copy)]
 struct Form {
+    browser: oauth::Browser,
     name: RwSignal<String>,
     from: RwSignal<String>,
     tab: RwSignal<String>,
@@ -135,8 +137,8 @@ impl Server {
                     }
                 }
                 {field("mail-account-username",self.user,false)}
-                {field("mail-account-password",self.password,true)}
-                {form.previous.with_value(|p|p.is_some()).then(||view!{text(class="mail-account-secondary"){{text("mail-account-keep-secret")}}})}
+                {form.previous.with_value(|p|p.as_ref().is_none_or(|p|p.settings.oauth.is_none())).then(||field("mail-account-password",self.password,true))}
+                {form.previous.with_value(|p|p.as_ref().is_some_and(|p|p.settings.oauth.is_none())).then(||view!{text(class="mail-account-secondary"){{text("mail-account-keep-secret")}}})}
                 row(class="mail-accounts-actions") {
                     Button(size=ButtonSize::Sm,variant=ButtonVariant::Outline,disabled=busy,on:click=move |_|form.request(page,Use::Test(protocol))) {{text(if incoming {"mail-account-test-imap"}else{"mail-account-test-smtp"})}}
                     Button(size=ButtonSize::Sm,variant=ButtonVariant::Ghost,disabled=busy,on:click=move |_|self.inspect(page,protocol)) {{text("mail-account-inspect")}}
@@ -183,6 +185,9 @@ impl Form {
             },
             sent_mode,
             sent_folder,
+            oauth: self
+                .previous
+                .with_value(|p| p.as_ref().and_then(|p| p.settings.oauth.clone())),
         })
     }
     fn test(self, page: Page, protocol: Protocol, settings: Settings) {
@@ -228,9 +233,17 @@ impl Form {
 pub(super) fn view(page: Page, previous: Option<Profile>) -> AnyView {
     let prior = previous.as_ref().map(|p| &p.settings);
     let form = Form {
+        browser: oauth::Browser::new(prior.and_then(|p| p.oauth.as_ref())),
         name: RwSignal::new(prior.map(|p| p.name.clone()).unwrap_or_default()),
         from: RwSignal::new(prior.map(|p| p.from.clone()).unwrap_or_default()),
-        tab: RwSignal::new("imap".into()),
+        tab: RwSignal::new(
+            if prior.is_some_and(|p| p.oauth.is_some()) {
+                "oauth"
+            } else {
+                "imap"
+            }
+            .into(),
+        ),
         imap: Server::new(prior.map(|p| &p.imap), 993),
         smtp: Server::new(prior.map(|p| &p.smtp), 465),
         review: RwSignal::new(None),
@@ -254,9 +267,13 @@ fn fields(page: Page, form: Form, editing: bool) -> AnyView {
     let tab = Binding::controlled(Signal::derive_local(move || form.tab.get()), move |next| {
         form.tab.set(next)
     });
-    let save = AnyView::new(
-        view! { Button(size=ButtonSize::Sm,disabled=busy,on:click=move |_|form.request(page,Use::Save)) {{text("mail-account-save")}} },
-    );
+    let save = AnyView::new(view! {
+        Button(size=ButtonSize::Sm,disabled=Signal::derive_local(move||page.busy.get() && !form.browser.waiting.get()),on:click=move |_|{
+            if form.browser.waiting.get_untracked(){form.browser.cancel();}
+            else if form.tab.get_untracked()=="oauth"{form.browser.start(page,form);}
+            else{form.request(page,Use::Save);}
+        }){{move||text(if form.browser.waiting.get(){"mail-file-cancel"}else if form.tab.get()=="oauth"{"mail-oauth-connect"}else{"mail-account-save"})}}
+    });
     let body = AnyView::new(view! {
         column(class="mail-accounts-body") {
             column(class="mail-account-identity-fields") {
@@ -266,9 +283,11 @@ fn fields(page: Page, form: Form, editing: bool) -> AnyView {
             }
             Tabs(value=tab,class="mail-account-tabs"){
                 TabsList(variant=TabsListVariant::Line,class="mail-account-tab-list"){
+                    TabsTrigger(value="oauth"){{text("mail-oauth-tab")}}
                     TabsTrigger(value="imap"){{text("mail-account-incoming")}}
                     TabsTrigger(value="smtp"){{text("mail-account-outgoing")}}
                 }
+                TabsContent(value="oauth",class="mail-account-tab-panel"){{form.browser.view(page,form)}}
                 TabsContent(value="imap",class="mail-account-tab-panel"){{form.imap.section(form,page,Protocol::Imap)}}
                 TabsContent(value="smtp",class="mail-account-tab-panel"){{form.smtp.section(form,page,Protocol::Smtp)}}
             }

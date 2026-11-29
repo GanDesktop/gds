@@ -1,28 +1,13 @@
-use super::{Export, Saved, retention};
+use super::{Saved, retention};
 use crate::shared::transfer::Control;
 use anyhow::{Context, Result};
 use std::{
     fs::{self, DirBuilder},
-    io::{ErrorKind, Seek, Write},
+    io::{ErrorKind, Seek},
     os::unix::fs::DirBuilderExt,
     path::{Path, PathBuf},
 };
 use tempfile::NamedTempFile;
-
-impl Export {
-    pub(crate) fn stream(&self, out: &mut dyn Write, control: &Control) -> Result<()> {
-        let total = self.bytes.len() as u64;
-        let mut done = 0;
-        control.progress(done, Some(total));
-        for bytes in self.bytes.chunks(64 * 1024) {
-            control.check()?;
-            out.write_all(bytes)?;
-            done += bytes.len() as u64;
-            control.progress(done, Some(total));
-        }
-        Ok(())
-    }
-}
 
 /// Stage in the destination directory. Commit is the last cancellable boundary.
 pub(crate) fn save_stream(

@@ -106,6 +106,9 @@ impl Page {
             move |list| {
                 self.items.set(list);
                 self.mail.sync.accounts(self.mail);
+                if let Some(notice) = self.mail.profiles.take_notice() {
+                    self.notice.set(notice);
+                }
             },
         );
     }

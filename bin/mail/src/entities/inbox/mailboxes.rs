@@ -336,6 +336,7 @@ impl Store {
             && folder == "INBOX"
         {
             super::rules::incoming(&tx, account, epoch, after, &update.page_uids)?;
+            super::junk::incoming(&tx, account, epoch, after, &update.page_uids)?;
         }
         tx.commit()?;
         Ok(())

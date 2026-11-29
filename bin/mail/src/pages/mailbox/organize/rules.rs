@@ -1,3 +1,4 @@
+use super::dialogs::paged;
 use super::{Dialog, Mailbox, Organize, text};
 use crate::features::transport::{
     Account,
@@ -43,22 +44,7 @@ fn toggle(
         view! {Button(size=ButtonSize::Sm,variant=ButtonVariant::Outline,on:click=move |_|value.update(|v|*v = !*v)){{move||text(if value.get(){when_true}else{when_false})}}},
     )
 }
-fn paged<T: 'static>(items: Vec<T>, draw: impl Fn(&T) -> AnyView + 'static) -> AnyView {
-    const PAGE: usize = 25;
-    let count = items.len();
-    let items = StoredValue::new_local(items);
-    let offset = RwSignal::new_local(0usize);
-    AnyView::new(view! {column(class="mail-org-dialog-content"){
-        scroll(class="mail-folder-scroll"){column(class="mail-org-dialog-content"){
-            {move||items.with_value(|v|v.iter().skip(offset.get()).take(PAGE).map(&draw).collect::<Vec<_>>())}
-        }}
-        {(count>PAGE).then(||view!{row(class="mail-org-controls"){
-            Button(size=ButtonSize::Sm,variant=ButtonVariant::Outline,disabled=Signal::derive_local(move||offset.get()==0),on:click=move |_|offset.update(|n|*n=n.saturating_sub(PAGE))){{text("mail-rules-prev")}}
-            text{{move||format!("{}–{} / {}",offset.get()+1,(offset.get()+PAGE).min(count),count)}}
-            Button(size=ButtonSize::Sm,variant=ButtonVariant::Outline,disabled=Signal::derive_local(move||offset.get()+PAGE>=count),on:click=move |_|offset.update(|n|*n+=PAGE)){{text("mail-rules-next")}}
-        }})}
-    }})
-}
+
 fn action_name(e: &Effect) -> String {
     let (k, v) = e.parts();
     format!(

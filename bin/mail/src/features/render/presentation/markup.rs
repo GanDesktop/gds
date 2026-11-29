@@ -19,7 +19,8 @@ fn head(output: &mut String, remote: bool) {
 pub(super) fn plain(text: &str) -> String {
     let mut out = String::from("<!doctype html><html><head>");
     head(&mut out, false);
-    out.push_str("</head><body><pre style=\"white-space:pre-wrap\">");
+    // Keep text-art alignment and supply a glyph fallback for CJK punctuation.
+    out.push_str(r#"</head><body><pre style="white-space:pre-wrap;font:1rem/1.5 monospace,'Noto Sans Mono CJK SC',sans-serif">"#);
     escape(&mut out, text);
     out.push_str("</pre></body></html>");
     out
@@ -39,17 +40,7 @@ pub(super) fn render(root: &Handle, images: &Images, base: Option<&Url>) -> supe
     }
 }
 
-fn escape(out: &mut String, text: &str) {
-    for c in text.chars() {
-        match c {
-            '<' => out.push_str("&lt;"),
-            '>' => out.push_str("&gt;"),
-            '&' => out.push_str("&amp;"),
-            '"' => out.push_str("&quot;"),
-            _ => out.push(c),
-        }
-    }
-}
+use crate::shared::markup::escape;
 
 fn keep_element(tag: &str) -> bool {
     matches!(

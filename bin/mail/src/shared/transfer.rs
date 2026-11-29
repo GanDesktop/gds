@@ -1,6 +1,7 @@
 //! A transfer owns its subprocess until reaped. Cancellation can interrupt a blocked socket read.
 use anyhow::{Result, bail, ensure};
 use std::{
+    io::Write,
     process::{Child, ExitStatus},
     sync::{
         Arc, Mutex,
@@ -8,6 +9,27 @@ use std::{
     },
 };
 use tokio::sync::watch;
+
+#[derive(Clone)]
+pub(crate) struct Export {
+    pub name: String,
+    pub bytes: Arc<[u8]>,
+}
+
+impl Export {
+    pub(crate) fn stream(&self, out: &mut dyn Write, control: &Control) -> Result<()> {
+        let total = self.bytes.len() as u64;
+        let mut done = 0;
+        control.progress(done, Some(total));
+        for bytes in self.bytes.chunks(64 * 1024) {
+            control.check()?;
+            out.write_all(bytes)?;
+            done += bytes.len() as u64;
+            control.progress(done, Some(total));
+        }
+        Ok(())
+    }
+}
 
 const RUNNING: u8 = 0;
 const CANCELLED: u8 = 1;

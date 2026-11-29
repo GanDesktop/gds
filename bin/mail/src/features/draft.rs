@@ -26,12 +26,26 @@ pub(crate) struct Fields {
     pub bcc: String,
     pub subject: String,
     pub body: String,
+    #[serde(
+        default,
+        skip_serializing_if = "crate::entities::rich_body::Format::is_empty"
+    )]
+    pub format: crate::entities::rich_body::Format,
     pub attachments: Vec<Attachment>,
     pub thread: ThreadHeaders,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub identity: Option<crate::entities::identity::Identity>,
 }
 impl Fields {
+    pub fn alternatives(&self) -> (String, Option<String>) {
+        if self.format.is_empty() {
+            (self.body.clone(), None)
+        } else {
+            let (plain, html) = self.format.alternatives(&self.body);
+            (plain, Some(html))
+        }
+    }
+
     pub fn is_empty(&self) -> bool {
         self.to.is_empty()
             && self.cc.is_empty()
@@ -231,6 +245,18 @@ impl Store {
         Ok(())
     }
 
+    pub fn snapshot_bytes(&self, id: Uuid, attachment: &Attachment) -> Result<Vec<u8>> {
+        if let Some(bytes) = &attachment.bytes {
+            return Ok(bytes.to_vec());
+        }
+        let disk = self.disk.lock().expect("draft store poisoned");
+        Ok(disk.db.query_row(
+            "SELECT bytes FROM snapshots WHERE draft=?1 AND id=?2",
+            params![id.to_string(), attachment.id.to_string()],
+            |row| row.get(0),
+        )?)
+    }
+
     pub fn attachments(&self, entry: &Entry) -> Result<Vec<OutgoingAttachment>> {
         let disk = self.disk.lock().expect("draft store poisoned");
         let mut query = disk
@@ -251,6 +277,7 @@ impl Store {
                     )
                 };
                 Ok(OutgoingAttachment {
+                    cid: a.inline.map(crate::entities::rich_body::cid),
                     name: a.name.clone(),
                     mime: a.mime.clone(),
                     content,

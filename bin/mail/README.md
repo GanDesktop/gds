@@ -44,13 +44,41 @@ nix develop --impure --expr 'import ./bin/mail/tests/desktop-shell.nix' -c \
 bin/mail/run.sh
 ```
 
-未配置账户时会打开空邮箱。要体验完整的收发流程，可启动脚本提供的临时本机邮箱，在客户端给 `reader@localhost` 发信后点「收信」。关闭应用后，此次体验的账号、邮件和客户端缓存随测试环境一同清理。
+普通启动会激活桌面上已运行的 GDS 邮件。要并排查看新编译的版本，可以使用 `--new-instance`。未配置账户时会打开空邮箱。下面的命令打开一个独立窗口并配好临时本机邮箱，在客户端给 `reader@localhost` 发信后点「收信」。关闭应用后，此次体验的账号、邮件和客户端缓存随测试环境一同清理。
 
 ```sh
-examples/mail-reader/transport/local-demo.sh -- bin/mail/run.sh
+examples/mail-reader/transport/local-demo.sh -- bin/mail/run.sh --new-instance
 ```
 
 连接自己的账户时，可以在账户设置中添加多个配置，分别填写 IMAP 和 SMTP 的主机、端口、TLS 模式、登录名和密码。各配置拥有独立的收信缓存、发件身份和草稿。密码交给桌面的 Secret Service，应用配置库只保存密钥环引用。已配置的环境变量仍可启动临时邮箱；显式传入 `--account <UUID>` 可选择某个已保存账户。[账户环境变量及本地协议验证](../../examples/mail-reader/transport/README.md)
+
+### 在系统浏览器登录
+
+在「账户 → 添加账户」填写邮箱地址，打开「浏览器登录」，选择服务商，填写应用注册的桌面客户端 ID。点击「用浏览器登录」，在系统默认浏览器核对账号和授权范围。GDS 邮件收到回调后，以该邮箱登录 IMAP 再保存账户。可以在浏览器拒绝，也可以在邮件窗口取消。已配置账户可以从「编辑账户」再次登录或断开授权。
+
+| 服务 | 注册及权限 |
+| --- | --- |
+| Gmail / Google Workspace | 在 Google Cloud 创建桌面应用类型的 OAuth 客户端，配置同意屏幕、测试用户和邮件访问权限 `https://mail.google.com/`。注册若附带客户端密钥，在表单的专用字段填写。返回路径为 `/`。组织可限制受限权限。 [Google 桌面 OAuth](https://developers.google.com/identity/protocols/oauth2/native-app) · [Gmail XOAUTH2](https://developers.google.com/workspace/gmail/imap/xoauth2-protocol) |
+| Microsoft 365 / Outlook.com | 注册公共桌面客户端，配置账户类型及表单显示的回环返回地址。租户可填 `consumers`（个人）、`organizations`（工作或学校）、`common` 或租户 UUID。委托权限使用 Outlook 的 `IMAP.AccessAsUser.All`、`SMTP.Send` 和 `offline_access`。可在收信、发信页分别测试。SMTP AUTH 仍受租户和邮箱策略控制。 [Microsoft 协议权限](https://learn.microsoft.com/en-us/exchange/client-developer/legacy-protocols/how-to-authenticate-an-imap-pop-smtp-application-by-using-oauth) · [租户及登录范围](https://learn.microsoft.com/en-us/entra/identity-platform/v2-protocols-oidc) |
+| 自定义签发服务 | 填写 issuer 和服务商要求的 scope，并在 IMAP/SMTP 页填写对应服务器和登录名。程序从 issuer 的 `/.well-known/openid-configuration` 读取端点。客户端注册须允许界面显示的回环路径及动态端口。生产使用 HTTPS，本地测试支持字面回环 IP 上的 HTTP。 |
+
+账户库只存公开注册资料和密钥环引用。访问令牌、刷新令牌及可选注册密钥由 Secret Service 保存。应用按有效期刷新令牌，刷新授权已经失效时会停用该账户，回到账户设置再次登录即可恢复。断开会停用账户并清理本机令牌，保留邮件和草稿。Google 和提供撤销端点的签发服务会收到撤销请求。Microsoft 需在服务商的应用权限页面撤回同意。界面分别显示「服务商已接受」「仅本机断开」或「服务商尚未确认」。[原生应用授权](https://www.rfc-editor.org/rfc/rfc8252) · [PKCE](https://www.rfc-editor.org/rfc/rfc7636) · [令牌撤销](https://www.rfc-editor.org/rfc/rfc7009)
+
+命令行使用同一份账户设置 JSON，额外增加公开的 `oauth` 字段。例如自建服务使用 `{"provider":"custom","issuer":"https://id.example.org","client_id":"gds-desktop","scope":"mail offline_access"}`，Google 使用 `{"provider":"google","client_id":"…"}`，Microsoft 使用 `{"provider":"microsoft","tenant":"organizations","client_id":"…"}`。注册密钥可用 `--client-secret-stdin` 传入 JSON 字符串。授权完成后可以通过 `accounts select` 或 `--account` 指定这个配置。
+
+```sh
+gds-mail accounts authorize --settings account.json
+gds-mail accounts test ACCOUNT_UUID
+gds-mail accounts authorize --settings account.json --id ACCOUNT_UUID
+gds-mail accounts disconnect ACCOUNT_UUID
+```
+
+可用已安装的 Firefox 和本机 GreenMail 在独立 D-Bus、密钥环及用户目录复验。测试通过 XOAUTH2 网关连接 GreenMail，对实际发件队列、IMAP 读回、刷新轮换、撤销后连接计数和诊断脱敏作出断言。Firefox 需位于测试进程的 PATH。Gmail、Workspace、Microsoft 个人及组织租户仍需在目标服务单独验收。
+
+```sh
+nix develop --impure --expr 'import ./bin/mail/tests/desktop-shell.nix' -c \
+  bash -c '"$GDS_MAIL_FIXTURE_PYTHON" -B bin/mail/tests/oauth.py target/native-mail/debug/gds-mail'
+```
 
 ### 从桌面打开邮件
 
@@ -172,6 +200,14 @@ gds-mail actions apply trash --folder INBOX --epoch 42 --uid 11 --to Trash
 
 首次启动可从「迁移邮件与联系人」导入以前的邮件和通讯录。已经配置账户时，从窗口左上角的应用菜单进入同一界面。
 
+### 打印邮件和会话
+
+在阅读窗的更多操作中选「打印邮件…」，或在会话标题栏点「打印会话…」。会话按回复顺序排列，每封从新页开始，同一封在收件箱和归档中的副本只排印一次。点击会话中的主题可读信，点击文件夹名称可直接打开该处的副本。
+
+预览显示实际的 A4 分页。可以翻页、按宽度放大、另存为可搜索的 PDF，或打开系统打印对话框。三种操作使用同一份 PDF。信头、段落、引文、表格、链接地址及附件名按黑白版式排印，支持的 MIME 内嵌图片取自邮件本身，外链图片只显示替代文字。离线时需要缓存完整正文，在线时会补取缺少的原信。
+
+开发环境已包含 WeasyPrint 和 Poppler。其他 Linux 运行环境需要支持 `--allowed-protocols` 的 WeasyPrint、Poppler 工具，以及提供 Print 接口的桌面门户。已在 GTK 系统对话框中验证「打印到文件」。[WeasyPrint 命令行](https://doc.courtbouillon.org/weasyprint/stable/api_reference.html#command-line-api) · [桌面打印接口](https://flatpak.github.io/xdg-desktop-portal/docs/doc-org.freedesktop.portal.Print.html)
+
 ### 在阅读窗处理报告、订阅和邀请
 
 **送达报告与已读回执。** 打开部分退信后，可按收件人查看失败、延迟或已送达状态及 SMTP 诊断。点「报告原始字段」可核对服务器提供的内容。收到对方发来的阅读回执时，阅读窗会显示其报告的处置状态。原信若请求阅读回执，在接收账户打开后会显示回执目的地址和拟使用的发件身份。只有点「同意并发送回执」才会进入发件箱，离线可先排队。拒绝决定按接收账户、发件身份和请求保存，重开同一封可见原决定。单独打开外部 EML 可阅读请求提示。[送达报告格式](https://www.rfc-editor.org/rfc/rfc3464.html) · [阅读回执格式](https://www.rfc-editor.org/rfc/rfc8098.html)
@@ -242,7 +278,7 @@ bin/mail/run.sh pop3 configure "$SOURCE" --keep-forever
 
 列表标题的选择按钮进入多选模式。按 Ctrl 点击可增减单封，按 Shift 点击可选中两个位置之间当前可见的邮件，在列表行上按 Ctrl+A 可选中本页筛选结果。标题的更多按钮可批量设为已读、未读、加星、移动、复制、归档、标为垃圾或移到回收站。阅读区的更多菜单提供相同的单封操作。离线修改会保留到下次收信。打开「邮箱操作记录」可核对每个原始 UID，以及失败、冲突和未取得明确回执的操作；已确定失败的项目可以单独重试。
 
-应用菜单的「管理文件夹」可以新建文件夹、重命名当前文件夹，及指定本账户的归档、垃圾邮件和回收站。默认采用服务器声明的特殊用途，服务器没有给出唯一文件夹时可手动选择。在垃圾文件夹选中误判的邮件，使用「不是垃圾邮件，移回收件箱」恢复；客户端曾移入回收站的邮件可根据已确认的来源恢复到原文件夹。若是其他客户端移入且没有来源记录，可选择目标文件夹移回。
+应用菜单的「管理文件夹」可以新建文件夹、重命名当前文件夹，及指定本账户的归档、垃圾邮件和回收站。默认采用服务器声明的特殊用途，服务器没有给出唯一文件夹时可手动选择。在垃圾文件夹选中误判的邮件，使用「不是垃圾邮件 · 纠正分类」回到已确认的来源文件夹。来源未知时移回收件箱。客户端曾移入回收站的邮件可根据已确认的来源恢复到原文件夹。若是其他客户端移入且没有来源记录，可选择目标文件夹移回。
 
 回收站内可以永久删除选中邮件，也可在「管理文件夹」选择清空。清空需要联网读取当前回收站的全部 UID；确认框会列出账户、文件夹和固定的邮件数量，之后到达的邮件会保留。回收站保留期限由服务器决定。逐封永久删除需要服务器支持 UIDPLUS 或 IMAP4rev2 的按 UID 清除。
 
@@ -268,6 +304,22 @@ gds-mail actions label --folder INBOX --epoch 42 --uid 7,11 --scope local --name
 gds-mail actions label --folder INBOX --epoch 42 --uid 7 --scope keyword --name Project --color green --queue
 gds-mail actions flush
 gds-mail actions label --folder INBOX --epoch 42 --uid 7 --scope keyword --name Project --remove
+```
+
+### 训练本地垃圾邮件过滤
+
+先在「管理文件夹」确认当前 IMAP 账户的垃圾文件夹，再从应用菜单进入「垃圾邮件过滤」开启自动隔离。默认关闭。列表或阅读器里的「标为垃圾邮件」会训练并隔离选中邮件。「不是垃圾邮件 · 纠正分类」会替换旧判定，在垃圾文件夹内还会恢复原信。两种训练均按账户保存，手工操作可离线排队。
+
+过滤器检查首次同步之后新到收件箱的邮件。它只读信头，按确切的 From 邮箱和主题中的词或中日韩相邻字组合计算训练票数。相同样本重复标记只算一次，自动分类不会成为训练样本。明确允许的发件地址优先于学习结果。地址匹配区分邮箱本地部分的大小写，域名忽略大小写；它匹配的是邮件声明的 From。用户已有的移动规则优先，隔离动作会在重放前重新核对学习判定和白名单。
+
+移动前会保存完整 MIME 和附件。30 天内可在「垃圾邮件过滤」点「找回到本地文件夹」取回独立副本，即使服务器已删除原信。已确认的隔离移动从服务器确认时间起算；期满后的同步或查看清单会清理本机恢复副本。服务器垃圾文件夹和用户已找回的本地邮件按各自的保留设置处理。如果下载原文失败，原信留在服务器原位置，修复问题后可从邮箱操作记录重试。
+
+```bash
+bin/mail/run.sh junk status
+bin/mail/run.sh junk enable
+bin/mail/run.sh junk allow payroll@example.test
+bin/mail/run.sh junk train good --folder Quarantine --epoch "$EPOCH" --uid "$UID_NUMBER"
+bin/mail/run.sh junk recover "$ACTION_ID" --folder "找回的邮件"
 ```
 
 ### 本地收信规则
@@ -302,6 +354,14 @@ gds-mail reminders list
 gds-mail reminders set follow-up --folder INBOX --epoch 7 --uid 42 --at '2027-01-09T09:30:00+08:00' --if-revision REVISION
 gds-mail reminders dismiss REVISION
 ```
+
+## 撰写富文本和插图
+
+在「写信 → 格式」中，选中文字可设为粗体或斜体，选择若干行可切换项目符号或编号。在已有链接内放置光标点「编辑链接」可以更换显示文字和地址，或移除链接。目的地支持 HTTP、HTTPS 和 mailto。正文仍使用原生文字输入和输入法，「格式预览」展示排版及图片。
+
+展开格式工具后按 Ctrl+V，或点「粘贴格式化内容」，可从系统剪贴板导入网页文字、强调、列表和链接。仅将直接声明的粗体与斜体转为编辑器格式，其余样式、脚本、表单及本机链接会被过滤，外图只保留替代文字。点「插入内嵌图片」选取本地 PNG、JPEG、GIF 或 WebP，每张最多 4 MiB、约 840 万像素，任一边最长 8192 像素。正文用方括号中的文件名标出图片位置，预览显示实际图片；图片行可替换或移除。草稿保存图片原始字节，移动源文件后可继续编辑和投递。
+
+收件方的纯文本版本包含可读列表、图像替代文字和链接目的地。HTML 版本将正文与 CID 图像放在同一个 multipart/related 中，普通附件另外保存在 multipart/mixed 中。发件箱冻结整封 MIME，重试沿用当时保存的图片及文字。[MIME 备选正文](https://www.rfc-editor.org/rfc/rfc2046.html#section-5.1.4) · [相关 MIME 部分](https://www.rfc-editor.org/rfc/rfc2387.html) · [Content-ID 链接](https://www.rfc-editor.org/rfc/rfc2392.html)
 
 ## 拼写检查与写信模板
 
@@ -503,6 +563,8 @@ print(next(r["executable"] for r in rows if r.get("executable") and r["target"][
 
 ```sh
 "$GDS_MAIL_FIXTURE_PYTHON" bin/mail/tests/receipts.py "$mail_test"
+# 用恢复后的草稿向 GreenMail 的纯文本和 HTML 收件箱投递，并校验内嵌图和普通附件字节。
+"$GDS_MAIL_FIXTURE_PYTHON" bin/mail/tests/rich_composition.py "$mail_test"
 ```
 
 邮件列表夹具使用含 dkimpy 的 Python、OpenSSL 和 Bubblewrap。在隔离网络中提供 DNS 和 HTTPS，核对有效及被篡改的签名、是否收到请求、提交目标、表单内容及重定向处理。会议夹具生成一封含跨夏令时、全天、浮动时间和损坏附件的 EML，可在客户端打开后逐项核对。

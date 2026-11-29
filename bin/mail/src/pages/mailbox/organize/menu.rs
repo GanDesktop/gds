@@ -142,14 +142,26 @@ impl Organize {
                 );
             }
         }
-        if !targets.folder.eq_ignore_ascii_case("INBOX") {
+        let good = targets.clone();
+        item(
+            "mail-org-not-junk",
+            IconName::CircleCheck,
+            false,
+            false,
+            Box::new(move || {
+                self.submit(
+                    mail,
+                    good.clone(),
+                    crate::features::transport::junk::Verdict::Good,
+                )
+            }),
+        );
+        if !targets.folder.eq_ignore_ascii_case("INBOX")
+            && self.resolve(&folders, Role::Junk).as_deref() != Some(&targets.folder)
+        {
             let t = targets.clone();
             item(
-                if self.resolve(&folders, Role::Junk).as_deref() == Some(&t.folder) {
-                    "mail-org-not-junk"
-                } else {
-                    "mail-org-inbox"
-                },
+                "mail-org-inbox",
                 IconName::FolderInput,
                 false,
                 false,
@@ -206,6 +218,17 @@ impl Organize {
             UnsyncCallback::new(move |_| {
                 open.set(false);
                 self.open_rules(mail);
+            }),
+        );
+        model.item(
+            text("mail-junk-title"),
+            Some(IconName::CircleAlert),
+            None,
+            false,
+            false,
+            UnsyncCallback::new(move |_| {
+                open.set(false);
+                self.open_junk(mail)
             }),
         );
         model.item(

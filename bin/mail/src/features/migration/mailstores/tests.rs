@@ -160,6 +160,7 @@ fn same_name_different_uuid_never_overwrites_existing_profile_or_creates_keyring
             },
             sent_mode: None,
             sent_folder: None,
+            oauth: None,
         },
     };
     let mut store = Profiles::open(dir.path())?;

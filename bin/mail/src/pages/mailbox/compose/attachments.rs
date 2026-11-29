@@ -150,7 +150,12 @@ impl Draft {
     }
     pub(super) fn attachment_list(self) -> AnyView {
         AnyView::new(move || {
-            let items = self.attachments.get();
+            let items = self
+                .attachments
+                .get()
+                .into_iter()
+                .filter(|a| a.inline.is_none())
+                .collect::<Vec<_>>();
             let import = self.importing.get() == Some(self.active.get());
             if items.is_empty() && !import {
                 return AnyView::new(());

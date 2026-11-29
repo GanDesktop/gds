@@ -350,3 +350,100 @@ fn a_full_filesystem_preserves_confirmed_draft_and_queued_attachment() -> Result
     );
     Ok(())
 }
+
+#[test]
+fn rich_draft_restores_both_formats_and_freezes_related_bytes() {
+    use crate::entities::rich_body::{self, Style, paste};
+    use crate::features::transport;
+    let root = tempdir().unwrap();
+    let (db, _) = open(root.path());
+    let id = Uuid::new_v4();
+    let mut e = entry(id, 1, "");
+    let edit = paste::html("<p><b>Rich report</b> · <em>Italic</em> <a href='https://example.test/review'>Review link</a></p><ol><li>Alpha</li><li>Beta</li></ol><img src='https://example.test/tracker' alt='Privacy'><script>Dangerous</script>").unwrap();
+    e.fields.body = edit.body;
+    e.fields.format = edit.format;
+    e.fields.to = "plain-side@localhost, html-side@localhost".into();
+    e.fields.cc.clear();
+    e.fields.bcc.clear();
+    let mut image = Attachment::from_bytes("old.png".into(), b"old".as_slice().into());
+    let cid = image.id;
+    image.inline = Some(cid);
+    image.mime = Some("image/png".into());
+    let begin = e.fields.body.len();
+    e.fields.body += "[old.png]";
+    e.fields
+        .format
+        .apply(begin..e.fields.body.len(), Style::Image(cid));
+    e.fields.attachments.push(image);
+    db.save(&e).unwrap();
+    let png = STANDARD.decode("iVBORw0KGgoAAAANSUhEUgAAADwAAAAgCAIAAADBiozFAAAAPElEQVR4nO3OQQkAIAAAMbF/O1+2sYFfTxgswMbc6zvj+UA6TFpaOkBaWjpAWlo6QFpaOkBaWjpAWvriACDrmbWA/MEiAAAAAElFTkSuQmCC").unwrap();
+    assert!(image::load_from_memory(&png).is_ok());
+    let source = root.path().join("new.png");
+    fs::write(&source, &png).unwrap();
+    let mut replacement = Attachment::snapshot(&source, |_, _| {}).unwrap();
+    replacement.inline = Some(cid);
+    replacement.mime = Some("image/png".into());
+    e.fields
+        .format
+        .replaced(begin..e.fields.body.len(), "[new.png]".len());
+    e.fields.body.replace_range(begin.., "[new.png]");
+    e.fields
+        .format
+        .apply(begin..e.fields.body.len(), Style::Image(cid));
+    e.fields.attachments = vec![
+        replacement,
+        Attachment::from_bytes("ordinary.txt".into(), b"ordinary".as_slice().into()),
+    ];
+    e.revision += 1;
+    db.save(&e).unwrap();
+    fs::remove_file(source).unwrap();
+    drop(db);
+    let (db, rows) = open(root.path());
+    let recovered = &rows[0];
+    assert!(
+        recovered
+            .fields
+            .attachments
+            .iter()
+            .all(|a| a.bytes.is_none())
+    );
+    assert_eq!(e.fields.format, recovered.fields.format);
+    assert_eq!(
+        db.snapshot_bytes(id, &recovered.fields.attachments[0])
+            .unwrap(),
+        png
+    );
+    let (plain, html) = recovered.fields.alternatives();
+    let attachments = db.attachments(recovered).unwrap();
+    let expected = rich_body::cid(cid);
+    assert!(html.as_ref().unwrap().contains(&format!("cid:{expected}")));
+    assert_eq!(attachments[0].cid.as_ref(), Some(&expected));
+    assert_eq!(STANDARD.decode(&attachments[0].content).unwrap(), png);
+    assert!(attachments[1].cid.is_none());
+    if std::env::var_os("GDS_MAIL_RICH_LOOPBACK").is_some() {
+        let account = transport::Account::Environment;
+        assert_eq!(std::env::var("GDS_MAIL_SMTP_HOST").unwrap(), "127.0.0.1");
+        let outgoing = transport::Outgoing {
+            identity: None,
+            attachments,
+            thread: Default::default(),
+            to: e.fields.to.clone(),
+            cc: String::new(),
+            bcc: String::new(),
+            subject: "Rich roundtrip".into(),
+            plain,
+            html,
+        };
+        let item = transport::queue_message(&account, &outgoing, None).unwrap();
+        drop(outgoing);
+        db.sent(id, 0).unwrap();
+        drop(db);
+        assert!(open(root.path()).1.is_empty());
+        assert_eq!(
+            transport::submit_queued(&account, item.id)
+                .unwrap()
+                .delivery,
+            "accepted"
+        );
+    }
+}

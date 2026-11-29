@@ -5,7 +5,7 @@ let
   fixturePython = pkgs.python3.withPackages (p: [ p.aiosmtpd p.jeepney ]);
   authPython = pkgs.python3.withPackages (p: [ p.dkimpy p.authres ]);
   mailRuntime = pkgs.writeShellScript "gds-mail-development-runtime" ''
-    export PATH="${pkgs.lib.makeBinPath [ pkgs.python3 pkgs.poppler-utils pkgs.bubblewrap pkgs.util-linux pkgs.enchant ]}''${PATH:+:$PATH}"
+    export PATH="${pkgs.lib.makeBinPath [ pkgs.python3 pkgs.poppler-utils pkgs.python3Packages.weasyprint pkgs.bubblewrap pkgs.util-linux pkgs.enchant ]}''${PATH:+:$PATH}"
     export GDS_MAIL_AUTH_PYTHON="${authPython}/bin/python3"
     export XDG_DATA_DIRS="''${XDG_DATA_DIRS:-/usr/local/share:/usr/share}:${pkgs.lib.makeSearchPath "share" [ pkgs.shared-mime-info pkgs.hunspellDicts.en_US pkgs.hunspellDicts.de_DE ]}"
     export LD_LIBRARY_PATH="${pkgs.lib.makeLibraryPath [ pkgs.stdenv.cc.cc.lib pkgs.libGL pkgs.libglvnd ]}''${LD_LIBRARY_PATH:+:$LD_LIBRARY_PATH}"
@@ -13,7 +13,7 @@ let
   '';
 in base.overrideAttrs (old: {
   GDS_MAIL_DEV_RUNTIME = mailRuntime;
-  nativeBuildInputs = old.nativeBuildInputs ++ [ pkgs.llvmPackages.llvm pkgs.perl pkgs.m4 pkgs.poppler-utils pkgs.bubblewrap pkgs.util-linux pkgs.jre_headless pkgs.enchant pkgs.desktop-file-utils ];
+  nativeBuildInputs = old.nativeBuildInputs ++ [ pkgs.llvmPackages.llvm pkgs.perl pkgs.m4 pkgs.poppler-utils pkgs.python3Packages.weasyprint pkgs.bubblewrap pkgs.util-linux pkgs.jre_headless pkgs.enchant pkgs.desktop-file-utils ];
   LIBCLANG_PATH = "${pkgs.llvmPackages.libclang.lib}/lib";
   shellHook = old.shellHook + ''
     export XDG_DATA_DIRS="''${XDG_DATA_DIRS:-/usr/local/share:/usr/share}:${pkgs.lib.makeSearchPath "share" [ pkgs.shared-mime-info pkgs.hunspellDicts.en_US pkgs.hunspellDicts.de_DE ]}"

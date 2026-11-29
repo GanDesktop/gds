@@ -4,6 +4,7 @@ use zgui::{prelude::*, reactive::StoredValue};
 
 #[derive(Clone, Copy)]
 pub(super) struct Profiles {
+    notice: StoredValue<Option<String>>,
     account: StoredValue<Account, LocalStorage>,
     pub(super) generation: RwSignal<u64>,
     pub(super) open: RwSignal<bool>,
@@ -15,6 +16,7 @@ pub(super) struct Profiles {
 impl Profiles {
     pub(super) fn new(account: Account) -> Self {
         Self {
+            notice: StoredValue::new(None),
             account: StoredValue::new_local(account),
             generation: RwSignal::new(0),
             open: RwSignal::new(false),
@@ -46,6 +48,18 @@ impl Profiles {
     pub(super) fn navigate(self, account: Account, folder: String, epoch: u32, uid: u32) {
         self.pending.set_value(Some((folder, epoch, uid)));
         self.switch_to(account);
+    }
+
+    pub(super) fn take_notice(self) -> Option<String> {
+        let notice = self.notice.get_value();
+        self.notice.set_value(None);
+        notice
+    }
+
+    pub(super) fn show_after_switch(self, account: Account, notice: String) {
+        self.notice.set_value(Some(notice));
+        self.activate(account);
+        self.show(false);
     }
 
     pub(super) fn activate(self, account: Account) {

@@ -125,6 +125,24 @@ pub(super) fn flush_locked(
         if only.is_some_and(|id| id != entry.id) {
             continue;
         }
+        if matches!(entry.action, Action::Move(_))
+            && !store.junk_may_move(key, &entry, || {
+                super::junk::destination(account, key, store)
+            })?
+        {
+            continue;
+        }
+        if matches!(entry.action, Action::Move(_))
+            && store.junk_needs_original(key, entry.id)?
+            && let Err(e) = super::junk::preserve(account, key, store, &entry)
+        {
+            store.junk_preflight_failed(
+                key,
+                entry.id,
+                &format!("Could not keep the quarantine original: {e:#}"),
+            )?;
+            continue;
+        }
         // A locked keyring or stale profile cannot have transmitted an IMAP command.
         let mut cmd =
             Command::new(env::var_os("GDS_MAIL_PYTHON").unwrap_or_else(|| "python3".into()));

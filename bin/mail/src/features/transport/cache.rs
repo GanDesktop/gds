@@ -206,10 +206,42 @@ pub(super) fn refresh_headers(
     let next = sync::sync_pages(store, account, folder, before, |request| {
         worker(connection, Protocol::Imap, "sync", request)
     })?;
-    if store.has_pending_rules(account)? {
+    store.expire_junk_copies(account)?;
+    if store.junk_has_arrivals(account)? {
+        let dest = super::junk::destination(connection, account, store)?;
+        store.junk_arrivals(account, dest.as_deref())?;
+    }
+    if store.has_pending_rules(account)? || store.junk_has_moves(account)? {
         super::actions::flush_locked(connection, account, store, None)?;
     }
     Ok(next)
+}
+
+/// Each logical message can have copies in several folders. Prefer any cached
+/// copy before asking the server, and fetch at most one original at a time.
+pub(crate) fn conversation_originals(
+    account: &Account,
+    rows: Vec<Vec<crate::entities::inbox::conversation::Location>>,
+    online: bool,
+) -> Result<impl Iterator<Item = Result<std::sync::Arc<[u8]>>> + '_> {
+    let key = account.incoming_key()?;
+    let db = Store::open(&database_path()?)?;
+    Ok(rows.into_iter().map(move |copies| {
+        for at in &copies {
+            if let Some(raw) = db.raw_body(&key, &at.folder, at.epoch, at.uid)? {
+                return Ok(raw.into());
+            }
+        }
+        ensure!(online, "A message body is unavailable offline");
+        let mut last = anyhow::anyhow!("No copy of this message is available");
+        for at in copies {
+            match body(account, &at.folder, at.epoch, at.uid, true) {
+                Ok(raw) => return Ok(raw.into()),
+                Err(error) => last = error,
+            }
+        }
+        Err(last)
+    }))
 }
 
 pub(crate) fn body(

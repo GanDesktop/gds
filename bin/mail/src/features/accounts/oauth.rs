@@ -1,0 +1,199 @@
+//! Native authorization-code flow. A unique loopback listener and PKCE verifier stay
+//! with the request until consent finishes, is cancelled, or its window closes.
+mod callback;
+mod provider;
+use super::{clean_retired, mutation_lock, put, registry, stored};
+use crate::entities::accounts::{
+    Profile, Settings,
+    oauth::{Provider, Registration},
+};
+use anyhow::{Context, Result, ensure};
+use callback::Callback;
+use provider::{Endpoints, Grant};
+use serde_json::json;
+use std::sync::atomic::{AtomicBool, Ordering};
+use url::Url;
+use uuid::Uuid;
+
+pub(crate) struct Flow {
+    callback: Callback,
+    endpoints: Endpoints,
+    url: Url,
+    settings: Settings,
+    client_secret: String,
+}
+impl Flow {
+    pub fn begin(
+        mut settings: Settings,
+        client: Registration,
+        client_secret: String,
+    ) -> Result<Self> {
+        client.mailbox(&mut settings)?;
+        if settings.name.trim().is_empty() {
+            settings.name = settings.from.clone();
+        }
+        settings.normalize()?;
+        let (endpoints, scope) = Endpoints::load(&client)?;
+        let callback = Callback::bind(&client.service.callback_path())?;
+        let mut url = endpoints.authorization_endpoint.clone();
+        {
+            let mut query = url.query_pairs_mut();
+            query
+                .append_pair("response_type", "code")
+                .append_pair("client_id", &client.client_id)
+                .append_pair("redirect_uri", callback.redirect.as_str())
+                .append_pair("scope", &scope)
+                .append_pair("state", &callback.state)
+                .append_pair("code_challenge", &callback.challenge())
+                .append_pair("code_challenge_method", "S256")
+                .append_pair("login_hint", &settings.imap.user);
+            if matches!(client.service, Provider::Google) {
+                query
+                    .append_pair("access_type", "offline")
+                    .append_pair("prompt", "consent");
+            }
+        }
+        settings.oauth = Some(client);
+        Ok(Self {
+            callback,
+            endpoints,
+            url,
+            settings,
+            client_secret,
+        })
+    }
+    pub fn url(&self) -> &Url {
+        &self.url
+    }
+    pub fn finish(
+        self,
+        previous: Option<&Profile>,
+        cancel: &AtomicBool,
+        verify_mailbox: impl FnOnce(&Settings, &str) -> Result<()>,
+    ) -> Result<Profile> {
+        let code = self.callback.wait(
+            &self.endpoints.issuer,
+            self.endpoints
+                .authorization_response_iss_parameter_supported,
+            cancel,
+        )?;
+        let client = self
+            .settings
+            .oauth
+            .as_ref()
+            .context("Missing registration")?;
+        let secret = if self.client_secret.is_empty() {
+            if let Some(old) = previous
+                .filter(|p| !p.credential.is_nil() && p.settings.oauth.as_ref() == Some(client))
+            {
+                let prior: Grant = stored(old)?;
+                prior.client_secret
+            } else {
+                String::new()
+            }
+        } else {
+            self.client_secret
+        };
+        let grant = Grant::exchange(
+            self.endpoints,
+            client,
+            secret,
+            json!({"grant_type":"authorization_code","code":code,
+            "redirect_uri":self.callback.redirect,"code_verifier":self.callback.verifier}),
+            None,
+        )?;
+        ensure!(!cancel.load(Ordering::Acquire), "Authorization cancelled");
+        // The provider's login_hint is advisory. Bind the grant to the mailbox
+        // through actual IMAP authentication before replacing the old credentials.
+        verify_mailbox(&self.settings, &grant.access_token)
+            .context("The authorized account could not sign in to the specified IMAP mailbox")?;
+        let _lock = mutation_lock()?;
+        ensure!(!cancel.load(Ordering::Acquire), "Authorization cancelled");
+        let mut store = registry()?;
+        let mut profile = Profile {
+            id: previous.map_or_else(Uuid::new_v4, |p| p.id),
+            revision: previous.map_or(0, |p| p.revision),
+            enabled: true,
+            credential: Uuid::new_v4(),
+            settings: self.settings,
+        };
+        clean_retired(&store)?;
+        store.stage_credential(&profile)?;
+        put(&profile, &grant, false)?;
+        if let Err(err) = store.save(&profile) {
+            clean_retired(&store)?;
+            return Err(err);
+        }
+        profile.revision += 1;
+        clean_retired(&store)?;
+        Ok(profile)
+    }
+}
+
+pub(crate) fn token(profile: &Profile) -> Result<String> {
+    let _lock = mutation_lock()?;
+    let mut store = registry()?;
+    let mut current = store.get(profile.id)?;
+    ensure!(
+        current.enabled && current.revision == profile.revision && !current.credential.is_nil(),
+        "Account disconnected or changed. Reopen Account settings"
+    );
+    let client = current
+        .settings
+        .oauth
+        .as_ref()
+        .context("Missing OAuth registration")?;
+    let grant: Grant = stored(&current)?;
+    if !grant.stale() {
+        return Ok(grant.access_token);
+    }
+    let next = match grant.refresh(client) {
+        Err(error) if error.is::<provider::InvalidGrant>() => {
+            current.enabled = false;
+            current.credential = Uuid::nil();
+            store.save(&current)?;
+            clean_retired(&store)?;
+            return Err(error);
+        }
+        result => result?,
+    };
+    put(&current, &next, true)?;
+    Ok(next.access_token)
+}
+
+#[derive(Clone, Copy)]
+pub(crate) enum Revoked {
+    Provider,
+    Local,
+    Unavailable,
+}
+
+/// Disable local connections and retire both tokens even when the provider has
+/// no per-grant revocation endpoint or cannot be reached.
+pub(crate) fn disconnect(profile: &Profile) -> Result<(Profile, Revoked)> {
+    let _lock = mutation_lock()?;
+    let mut store = registry()?;
+    let mut current = store.get(profile.id)?;
+    ensure!(
+        current.revision == profile.revision,
+        "Account changed before disconnect"
+    );
+    let client = current
+        .settings
+        .oauth
+        .as_ref()
+        .context("This account does not use OAuth")?
+        .clone();
+    let grant: Grant = stored(&current)?;
+    current.enabled = false;
+    current.credential = Uuid::nil();
+    store.save(&current)?;
+    current.revision += 1;
+    let result = match grant.revoke(&client) {
+        Ok(true) => Revoked::Provider,
+        Ok(false) => Revoked::Local,
+        Err(_) => Revoked::Unavailable,
+    };
+    clean_retired(&store)?;
+    Ok((current, result))
+}

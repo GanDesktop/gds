@@ -1,6 +1,6 @@
 //! Threaded navigation across cached folders of the current account.
 mod rows;
-use super::Mailbox;
+use super::{Mailbox, document::preview::Preview};
 use crate::{
     entities::inbox::conversation::{Location, OptionKind, Summary, Thread},
     features::conversations::{self, Lookup},
@@ -8,8 +8,9 @@ use crate::{
 use gds::{
     i18n::text_untracked as text,
     ui::{
-        button::{ButtonProps, ButtonSize, ButtonVariant},
-        page::PageTitleProps,
+        button::{ButtonProps, ButtonSize, ButtonVariant, IconButtonProps},
+        icon::IconName,
+        page::{ContentPageProps, PageActionsProps, PageHeaderProps, PageTitleProps},
     },
 };
 use std::{collections::HashSet, rc::Rc};
@@ -216,20 +217,33 @@ impl Conversations {
         on_cleanup_local(move || drop(refresh));
         AnyView::new(view! {
             for _conversation in move || self.open.get().then_some(()), key=|_: &()| () {
-                column(class="mail-conversations-page") {
-                    row(class="mail-conversations-heading") {
-                        PageTitle {{move || text(if self.lookup.with(Option::is_some) {"mail-conversation"}else{"mail-watched-entry"})}}
-                        Button(size=ButtonSize::Sm,variant=ButtonVariant::Ghost,on:click=move |_|self.back(mail)) {{text("mail-conversation-back")}}
-                    }
-                    {move || self.busy.get().then(||view! {text(class="mail-status") {{text("mail-conversation-loading")}}})}
-                    {move || (!self.notice.get().is_empty()).then(||view!{text(class="mail-status") {{move||self.notice.get()}}})}
-                    scroll(class="mail-thread-scroll") {
-                        column(class="mail-thread-content") {
-                            {move || self.detail.get().map(|thread|self.detail_view(mail,thread))}
-                            {move || self.lookup.with(Option::is_none).then(||self.watched_view(mail))}
-                        }
+                {{self.page(mail)}}
+            }
+        })
+    }
+
+    fn page(self, mail: Mailbox) -> AnyView {
+        let preview = Preview::new(mail);
+        AnyView::new(view! {
+            ContentPage(class="mail-conversations-page") {
+                PageHeader(class="mail-thread-page-heading") {
+                    IconButton(icon=IconName::ArrowLeft,label=text("mail-conversation-back"),on:click=move |_|self.back(mail))
+                    PageTitle {{move || self.detail.with(|thread| match thread {
+                        Some(thread) => rows::subject(&thread.summary.subject),
+                        None if self.lookup.with(Option::is_some) => text("mail-conversation"),
+                        None => text("mail-watched-entry"),
+                    })}}
+                    PageActions {
+                        {move || self.detail.get().map(|thread|self.actions(mail,thread,preview))}
                     }
                 }
+                {move || self.busy.get().then(||view! {text(class="mail-thread-feedback",a11y:role=Role::Status) {{text("mail-conversation-loading")}}})}
+                {move || (!self.notice.get().is_empty()).then(||view!{text(class="mail-thread-feedback",a11y:role=Role::Alert) {{move||self.notice.get()}}})}
+                scroll(class="mail-thread-scroll") {
+                    {move || self.detail.get().map(|thread|self.detail_view(mail,thread))}
+                    {move || self.lookup.with(Option::is_none).then(||self.watched_view(mail))}
+                }
+                {preview.view()}
             }
         })
     }

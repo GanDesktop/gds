@@ -119,6 +119,18 @@ def session(root, binary, keyboard=False):
             assert rows["Second"]["cc"] == "copy@localhost" and rows["Second"]["bcc"] == "private@localhost"
             assert rows["Third"]["body"] == "Literal+plus"
             assert {p for _, p in windows(env)} == {pid} and not smtp.connections
+            # A separately launched build keeps its own window and leaves the desktop handler intact.
+            separate_env = dict(env, XDG_DATA_HOME=str(root / "second-profile"),
+                                LD_LIBRARY_PATH=env["GDS_MAIL_TEST_APP_LIBS"])
+            separate = subprocess.Popen([binary, "--new-instance"], env=separate_env)
+            try:
+                wait(lambda: any(p == separate.pid for _, p in windows(env)), "independent mail window missing")
+                launch("gio", "open", "mailto:?subject=Still%20primary", env=env)
+                wait(lambda: "Still primary" in drafts(data), "independent window took the default handler")
+                assert separate.pid != pid and {p for _, p in windows(env)} == {pid, separate.pid}
+            finally:
+                separate.terminate()
+                separate.wait(timeout=10)
             os.kill(pid, signal.SIGTERM)
             wait(lambda: not windows(env), "mail windows did not close")
             # Activate the selected file inside the file manager, using its actual default handler.
@@ -157,7 +169,7 @@ def session(root, binary, keyboard=False):
             if thunar.poll() is None:
                 thunar.terminate()
                 thunar.wait(timeout=5)
-            print("PASS: both installed MIME defaults; cold and warm EML/mailto; file manager activation; one process; all URI arguments and original drafts retained; zero SMTP before Send and one delivered message after clicking.")
+            print("PASS: both installed MIME defaults; cold and warm EML/mailto; file manager activation; one default handler and a separate preview process; all URI arguments and original drafts retained; zero SMTP before Send and one delivered message after clicking.")
     finally:
         if "pointer" in locals():
             pointer.stdin.close()

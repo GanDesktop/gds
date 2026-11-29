@@ -6,7 +6,7 @@ use crate::{
         message::Message,
     },
     features::transport,
-    shared::data::data_dir,
+    shared::data::archive_path,
 };
 use anyhow::{Context, Result, ensure};
 use serde::Serialize;
@@ -16,7 +16,7 @@ use crate::entities::archive::mbox;
 mod staged;
 pub(crate) use exchange::{Report, export, import};
 pub(crate) fn open() -> Result<Archive> {
-    Archive::open(&data_dir()?.join("local-mail.sqlite3"))
+    Archive::open(&archive_path()?)
 }
 pub(crate) fn read(id: &str) -> Result<Message> {
     let db = open()?;

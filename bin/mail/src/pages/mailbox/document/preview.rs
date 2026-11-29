@@ -1,3 +1,4 @@
+mod printing;
 use super::super::Mailbox;
 use crate::features::{
     attachment_preview::{self, Kind},
@@ -7,8 +8,9 @@ use gds::{
     app::Gds,
     i18n::text_untracked as text,
     ui::{
-        button::{ButtonProps, ButtonSize, ButtonVariant},
+        button::{ButtonProps, ButtonSize, ButtonVariant, IconButtonProps},
         dialog::{DialogSize, DialogTitleProps, ModalDialogProps},
+        icon::IconName,
     },
 };
 use zgui::prelude::*;
@@ -18,6 +20,7 @@ use zgui_image::ImageBytes;
 struct Request {
     file: Export,
     kind: Kind,
+    printable: bool,
 }
 
 #[derive(Clone, Copy)]
@@ -29,11 +32,12 @@ pub(in crate::pages::mailbox) struct Preview {
     current: RwSignal<u32>,
     count: RwSignal<u32>,
     pixels: RwSignal<Option<ImageBytes>, LocalStorage>,
+    fit_width: RwSignal<bool>,
     notice: RwSignal<String>,
 }
 
 impl Preview {
-    pub(super) fn new(mail: Mailbox) -> Self {
+    pub(in crate::pages::mailbox) fn new(mail: Mailbox) -> Self {
         Self {
             mail,
             request: RwSignal::new_local(None),
@@ -42,6 +46,7 @@ impl Preview {
             current: RwSignal::new(1),
             count: RwSignal::new(0),
             pixels: RwSignal::new_local(None),
+            fit_width: RwSignal::new(false),
             notice: RwSignal::new(String::new()),
         }
     }
@@ -71,7 +76,11 @@ impl Preview {
             );
             return;
         }
-        self.request.set(Some(Request { file, kind }));
+        self.request.set(Some(Request {
+            file,
+            kind,
+            printable: false,
+        }));
         self.open.set(true);
         self.count.set(0);
         self.load(1);
@@ -99,7 +108,8 @@ impl Preview {
                 match result {
                     Ok(p) => {
                         self.count.set(p.count);
-                        self.notice.set(p.mime);
+                        self.notice
+                            .set(if req.printable { String::new() } else { p.mime });
                         self.pixels.set(Some(ImageBytes::new(p.png)));
                     }
                     Err(e) => self
@@ -110,18 +120,29 @@ impl Preview {
         );
     }
 
-    pub(super) fn view(self) -> AnyView {
+    pub(in crate::pages::mailbox) fn view(self) -> AnyView {
         let open = self.open;
         let title = move || {
-            self.request
-                .with(|r| r.as_ref().map(|r| r.file.name.clone()).unwrap_or_default())
+            self.request.with(|r| {
+                r.as_ref()
+                    .map(|r| r.file.name.clone())
+                    .unwrap_or_else(|| text("mail-print-preview"))
+            })
         };
         AnyView::new(view! {
             ModalDialog(open=open,size=DialogSize::Lg,class="mail-source-dialog") {
                 column(class="mail-source-panel") {
                     DialogTitle {{title}}
-                    text(class="mail-status") {{move || self.notice.get()}}
-                    {move || self.pixels.get().map(|img| view! { image(class="mail-preview-image",src=Some(img.url()),a11y:label=title()) })}
+                    {move || (!self.notice.with(String::is_empty)).then(||view! {text(class="mail-status",a11y:role=Role::Status) {{move ||self.notice.get()}}})}
+                    {move || self.pixels.get().map(|img| {
+                        if self.fit_width.get() && self.request.with(|req|req.as_ref().is_some_and(|r|r.printable)) {
+                            AnyView::new(view! {scroll(class="mail-print-viewport") {
+                                image(class="mail-print-fit-width",src=Some(img.url()),a11y:label=title())
+                            }})
+                        } else {
+                            AnyView::new(view! {image(class="mail-preview-image",src=Some(img.url()),a11y:label=title())})
+                        }
+                    })}
                     row(class="mail-source-tools") {
                         {move || (self.count.get()>1).then(|| view! {
                             row(class="mail-source-tools") {
@@ -132,6 +153,7 @@ impl Preview {
                                     on:click=move |_|self.load(self.current.get_untracked()+1)) {{text("mail-preview-next")}}
                             }
                         })}
+                        {self.print_actions()}
                         Button(size=ButtonSize::Sm,variant=ButtonVariant::Ghost,on:click=move |_|open.set(false)) {{text("mail-close")}}
                     }
                 }

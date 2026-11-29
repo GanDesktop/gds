@@ -7,6 +7,7 @@ mod outbox;
 mod preflight;
 mod recipients;
 mod response;
+mod rich;
 mod schedule;
 mod snippets;
 mod spelling;
@@ -68,6 +69,7 @@ pub(super) struct Draft {
     bcc: RwSignal<String, LocalStorage>,
     subject: RwSignal<String, LocalStorage>,
     body: RwSignal<String, LocalStorage>,
+    format: RwSignal<crate::entities::rich_body::Format, LocalStorage>,
     loading: RwSignal<bool>,
     store: RwSignal<Option<Arc<Store>>, LocalStorage>,
     pending_prefill: RwSignal<Vec<Pending>, LocalStorage>,
@@ -112,6 +114,7 @@ impl Draft {
             bcc: RwSignal::new_local(String::new()),
             subject: RwSignal::new_local(String::new()),
             body: RwSignal::new_local(String::new()),
+            format: RwSignal::new_local(Default::default()),
             loading: RwSignal::new(true),
             store: RwSignal::new_local(None),
             pending_prefill: RwSignal::new_local(Vec::new()),
@@ -204,6 +207,7 @@ impl Draft {
             bcc: self.bcc.get_untracked(),
             subject: self.subject.get_untracked(),
             body: self.body.get_untracked(),
+            format: self.format.get_untracked(),
             attachments: self.attachments.get_untracked(),
             thread: self.thread.get_untracked(),
             identity: self.selected_identity.get_untracked(),
@@ -217,6 +221,7 @@ impl Draft {
         self.bcc.set(fields.bcc);
         self.subject.set(fields.subject);
         self.body.set(fields.body);
+        self.format.set(fields.format);
         self.attachments.set(fields.attachments);
         self.thread.set(fields.thread);
     }
@@ -272,12 +277,20 @@ impl Draft {
     }
 
     fn binding(self, field: RwSignal<String, LocalStorage>) -> Binding<String> {
-        Binding::controlled(Signal::derive_local(move || field.get()), move |next| {
-            if field.with_untracked(|old| old != &next) {
-                field.set(next);
-                self.edited();
-            }
-        })
+        Binding::controlled(
+            Signal::derive_local(move || field.get()),
+            move |next: String| {
+                if field.with_untracked(|old| old != &next) {
+                    if field == self.body && !self.format.with_untracked(|format| format.is_empty())
+                    {
+                        field.with_untracked(|old| self.format.update(|f| f.changed(old, &next)));
+                        self.prune_images();
+                    }
+                    field.set(next);
+                    self.edited();
+                }
+            },
+        )
     }
 
     fn activate(self, id: Uuid, fields: Fields) {
@@ -442,14 +455,15 @@ impl Draft {
                 let attachments = store.attachments(&entry)?;
                 let source = Store::source(id, &entry.fields)?;
                 let fields = entry.fields;
+                let (plain, html) = fields.alternatives();
                 let message = Outgoing {
                     identity: fields.identity,
                     to: fields.to,
                     cc: fields.cc,
                     bcc: fields.bcc,
                     subject: fields.subject,
-                    plain: fields.body,
-                    html: None,
+                    plain,
+                    html,
                     attachments,
                     thread: fields.thread,
                 };

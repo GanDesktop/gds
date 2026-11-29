@@ -11,6 +11,9 @@ impl Store {
             .db
             .transaction_with_behavior(TransactionBehavior::Immediate)?;
         if result.state == State::Applied {
+            if matches!(entry.action, Action::Move(_)) {
+                tx.execute("UPDATE mail_junk_quarantine SET expires=unixepoch()+2592000 WHERE account=? AND action_id=?", params![account, entry.id])?;
+            }
             match &entry.action {
                 Action::Label(scope, name, apply) => {
                     if result.local_only {

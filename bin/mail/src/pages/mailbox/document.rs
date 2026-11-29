@@ -70,6 +70,7 @@ impl Mailbox {
         key: PageKey,
         copy: UnsyncCallback<()>,
         source: StoredValue<source::Source, LocalStorage>,
+        preview: preview::Preview,
     ) -> AnyView {
         let anchor = NodeRef::new();
         let open = RwSignal::new_local(false);
@@ -130,6 +131,17 @@ impl Mailbox {
                 );
             }
             self.organize.reader_menu(self, &mut menu, open);
+            menu.item(
+                text("mail-print-message"),
+                None,
+                None,
+                false,
+                false,
+                UnsyncCallback::new(move |_| {
+                    open.set(false);
+                    preview.print_current();
+                }),
+            );
             for (label, icon, response) in [
                 (
                     "mail-reply-all",
@@ -299,6 +311,7 @@ impl Mailbox {
         );
         let previous = self.neighbor(false);
         let next = self.neighbor(true);
+        let preview = preview::Preview::new(self);
         if !message.body_cached {
             let attachments = message
                 .remote_id
@@ -320,6 +333,8 @@ impl Mailbox {
                     column(class = "mail-download-body") {
                         text(class = "mail-status") {{text("mail-body-uncached")}}
                         {attachments}
+                        Button(size=ButtonSize::Sm,variant=ButtonVariant::Ghost,on:click=move |_|preview.print_current()) {{text("mail-print-message")}}
+                        {preview.view()}
                         Button(size = ButtonSize::Sm, icon = IconName::Download,
                             on:click = move |_| self.download_selected()) {{text("mail-download-body")}}
                         Button(size=ButtonSize::Sm,variant=ButtonVariant::Outline,icon=IconName::Archive,on:click=move |_|self.archive.capture(self)) {{text("mail-local-store")}}
@@ -330,7 +345,6 @@ impl Mailbox {
         }
         let source = source::Source::new(Arc::clone(&raw), message.headers().len(), &title);
         let source_handle = StoredValue::new_local(source.clone());
-        let preview = preview::Preview::new(self);
         let only_files = !message.has_plain_part && message.html.is_none();
         let find = find::Find::new(self, !only_files);
         let picture = UnsyncCallback::new(move |(name, bytes)| {
@@ -435,7 +449,7 @@ impl Mailbox {
                         {(!only_files).then(|| AnyView::new(view! {
                             IconButton(node_ref=find.launcher,icon=IconName::Search,size=ButtonSize::IconSm,label=text("mail-find-in-document"),on:click=move |_|find.show())
                         }))}
-                        {self.message_actions(key, copy, source_handle)}
+                        {self.message_actions(key, copy, source_handle, preview)}
                     }
                     for _searching in move || find.open.get().then_some(()), key = |_: &()| () {
                         {find.bar(self.mode, self.keys.composing)}

@@ -1,0 +1,25 @@
+@page {
+  size: A4; margin: 17mm 17mm 21mm;
+  @bottom-right { content: counter(page) " / " counter(pages); color: #444; font: 9pt sans-serif; }
+}
+body { margin: 0; font: 10.5pt/1.48 sans-serif; color: #171717; overflow-wrap: anywhere; }
+article + article { break-before: page; }
+h1 { font-size: 19pt; line-height: 1.22; margin: 0 0 3mm; }
+h2 { font-size: 12pt; margin: 3mm 0 1.5mm; break-after: avoid; }
+header { border-bottom: 1pt solid #444; padding-bottom: 3mm; margin-bottom: 5mm; }
+dl, dd, p { margin: 0; }
+dl div { margin: .6mm 0; }
+dt { display: inline; font-weight: 600; }
+dd { display: inline; margin-left: 2mm; }
+p + p { margin-top: 1.5mm; }
+.plain, pre { white-space: pre-wrap; overflow-wrap: anywhere; }
+pre { font-size: 9pt; }
+blockquote { border-left: 2pt solid #666; padding-left: 3mm; margin: 3mm 0 3mm 2mm; }
+table { width: 100%; table-layout: fixed; border-collapse: collapse; }
+td, th { vertical-align: top; text-align: left; border: .5pt solid #888; padding: 1.5mm; }
+img { max-width: 100%; max-height: 190mm; object-fit: contain; }
+.bold { font-weight: 700; } .center { text-align: center; } .right { text-align: right; }
+.link { text-decoration: underline; } small { font-size: 90%; }
+.bullet { margin-left: 4mm; } .bullet::before { content: "• "; }
+aside { margin-top: 6mm; border-top: .7pt solid #777; }
+aside ul { padding-left: 5mm; margin: 0; }

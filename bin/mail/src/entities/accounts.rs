@@ -1,5 +1,6 @@
 //! Named IMAP/SMTP profiles. This database contains connection metadata and keyring
 //! references. Mail received with different profiles keeps distinct storage identities.
+pub(crate) mod oauth;
 use std::{net::IpAddr, path::Path, time::Duration};
 
 use anyhow::{Context, Result, ensure};
@@ -76,6 +77,8 @@ pub(crate) struct Settings {
     pub sent_mode: Option<String>,
     #[serde(default)]
     pub sent_folder: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub oauth: Option<oauth::Registration>,
 }
 
 impl Settings {
@@ -208,7 +211,7 @@ impl Profiles {
     pub fn save(&mut self, profile: &Profile) -> Result<()> {
         ensure!(
             !profile.enabled || !profile.credential.is_nil(),
-            "Edit the imported account and enter both server passwords before enabling it"
+            "Sign in to this account before enabling it"
         );
         let mut settings = profile.settings.clone();
         settings.normalize()?;
