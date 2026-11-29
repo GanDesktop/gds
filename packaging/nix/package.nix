@@ -58,7 +58,18 @@ rustPlatform.buildRustPackage {
     startupWMClass = desktopItem.name;
   })) ];
 
-  inherit checkFlags;
+  # The Nix build filesystem rejects user.* xattrs. Host tests exercise these on a supporting filesystem.
+  checkFlags = [
+    "--skip=service::file_tags::tests::associations_and_copy_preserve_other_tags"
+    "--skip=service::file_tags::tests::comment_round_trip_clears_validates_and_rejects_symlinks_and_fifos"
+    "--skip=service::file_tags::tests::copy_from_preserves_portable_user_xattrs_and_reads_origin_and_mime"
+    "--skip=service::file_tags::tests::editor_delta_retains_unrelated_external_changes"
+    "--skip=service::file_tags::tests::apply_edit_works_on_directories_and_clears_removed_tags"
+    "--skip=service::file_tags::tests::apply_edit_rejects_symlinks_and_fifos_without_blocking_or_following"
+    "--skip=service::file_tags::tests::copy_from_writes_files_and_dirs_and_rejects_symlink_or_fifo_destinations"
+    "--skip=service::file_tags::tests::extended_metadata_reads_referrer_email_and_charset_and_filters_invalid_values"
+    "--skip=service::file_tags::tests::xattr_probes_distinguish_absence_malformed_values_and_io_failures"
+  ] ++ checkFlags;
   preCheck = ''
     export LD_LIBRARY_PATH="${lib.makeLibraryPath libraries}''${LD_LIBRARY_PATH:+:$LD_LIBRARY_PATH}"
     ${lib.optionalString (application == "files") ''
