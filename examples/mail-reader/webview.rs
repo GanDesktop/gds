@@ -9,7 +9,7 @@ use zgui::{
 };
 
 use crate::{
-    engine::{self, Update},
+    engine::Update,
     mailbox::Mailbox,
     reader,
     view_protocol::{Input, Pointer},
@@ -63,9 +63,10 @@ pub(super) fn MailWebView(raw: Arc<[u8]>, remote: bool, mail: Mailbox) -> impl I
         }
     });
     on_cleanup_local(move || drop(sizing));
+    let renderer = mail.renderer.get_value();
     drop(Gds::current().tasks().spawn_ui(
         "Read message with Servo",
-        async move { engine::read(&raw, remote, inputs, updates).await },
+        async move { renderer.read(&raw, remote, inputs, updates).await },
         move |result| {
             if let Err(reason) = result
                 .map_err(|e| e.to_string())
@@ -89,8 +90,8 @@ pub(super) fn MailWebView(raw: Arc<[u8]>, remote: bool, mail: Mailbox) -> impl I
                 }
                 event = events.recv() => match event {
                     Some(Update::Frame(image)) => frame = Some(image),
-                    Some(Update::Link(url)) => { mail.open_link(&url); continue; }
-                    Some(Update::Selection(value)) => { reader::copy(value, mail.status); continue; }
+                    Some(Update::Link(url)) => { if mail.original_visible() { mail.open_link(&url); } continue; }
+                    Some(Update::Selection(value)) => { if mail.original_visible() { reader::copy(value, mail.status); } continue; }
                     Some(Update::Cursor {pointer, text}) => { cursor.set((pointer, text)); continue; }
                     Some(Update::TabLinks {next, previous}) => { tab_links.set((next, previous)); continue; }
                     None => break,
@@ -118,7 +119,7 @@ pub(super) fn MailWebView(raw: Arc<[u8]>, remote: bool, mail: Mailbox) -> impl I
         send(Input::Pointer { action, x, y });
     };
     view! {
-        box(class = "mail-webview", node_ref = surface, tabindex = Focus::Sequential,
+        box(class = "mail-webview", class:mail-hidden = move || !mail.original_visible(), node_ref = surface, tabindex = Focus::Sequential,
             a11y:label = text("mail-original"), class:mail-pointing = move || cursor.get().0,
             class:mail-selecting = move || cursor.get().1,
             on:pointer_down = move |ev: &mut EventCx<'_,events::PointerDown>| {

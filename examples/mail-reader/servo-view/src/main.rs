@@ -23,13 +23,13 @@ use servo::{
     Scroll, ServoBuilder, SoftwareRenderingContext, WebView, WebViewBuilder, WebViewDelegate,
 };
 use url::Url;
-use view_protocol::{Input, LINK_BASE, Output, Pointer};
+use view_protocol::{Command, Input, LINK_BASE, Output, PageEvent, Pointer};
 
 type Result<T> = std::result::Result<T, Box<dyn Error>>;
 
 enum Event {
     Wake,
-    Input(Input),
+    Command(PageEvent<Command>),
     Closed,
 }
 
@@ -46,6 +46,7 @@ impl EventLoopWaker for Waker {
 }
 
 struct Delegate {
+    page: u64,
     document: Url,
     dirty: Cell<bool>,
 }
@@ -57,6 +58,7 @@ impl WebViewDelegate for Delegate {
 
     fn notify_cursor_changed(&self, _: WebView, cursor: Cursor) {
         let _ = emit(
+            self.page,
             &Output::Cursor {
                 pointer: cursor == Cursor::Pointer,
                 text: cursor == Cursor::Text,
@@ -67,7 +69,7 @@ impl WebViewDelegate for Delegate {
 
     fn notify_load_status_changed(&self, view: WebView, status: servo::LoadStatus) {
         if status == servo::LoadStatus::Complete {
-            tab_links(&view, 0);
+            tab_links(self.page, &view, 0);
         }
     }
 
@@ -83,21 +85,26 @@ impl WebViewDelegate for Delegate {
             .and_then(|s| s.parse().ok());
         request.deny();
         if let Some(index) = link {
-            let _ = emit(&Output::Link { index }, &[]);
+            let _ = emit(self.page, &Output::Link { index }, &[]);
         }
     }
 }
 
-fn emit(event: &Output, bytes: &[u8]) -> Result<()> {
+fn emit(page: u64, event: &Output, bytes: &[u8]) -> Result<()> {
     let mut out = io::stdout().lock();
-    serde_json::to_writer(&mut out, event)?;
+    if page == 0 {
+        // Single-document hosts pass a filename and expect untagged replies.
+        serde_json::to_writer(&mut out, event)?;
+    } else {
+        serde_json::to_writer(&mut out, &PageEvent { page, event })?;
+    }
     out.write_all(b"\n")?;
     out.write_all(bytes)?;
     out.flush()?;
     Ok(())
 }
 
-fn paint(view: &WebView, context: &SoftwareRenderingContext) -> Result<()> {
+fn paint(page: u64, view: &WebView, context: &SoftwareRenderingContext) -> Result<()> {
     view.paint();
     let size = context.size();
     let rect = DeviceIntRect::from_origin_and_size(
@@ -113,7 +120,7 @@ fn paint(view: &WebView, context: &SoftwareRenderingContext) -> Result<()> {
                 size.height,
                 ExtendedColorType::Rgba8,
             )?;
-        emit(&Output::Frame { length: png.len() }, &png)?;
+        emit(page, &Output::Frame { length: png.len() }, &png)?;
     }
     context.present();
     Ok(())
@@ -121,7 +128,7 @@ fn paint(view: &WebView, context: &SoftwareRenderingContext) -> Result<()> {
 
 // Report the remaining focus stops to the native focus manager, so Tab can
 // leave the document at either end. The script is supplied only by the host.
-fn tab_links(view: &WebView, step: i8) {
+fn tab_links(page: u64, view: &WebView, step: i8) {
     let script = format!(
         r#"(() => {{
         const links = Array.from(document.querySelectorAll('a[href]')).filter(a =>
@@ -135,11 +142,12 @@ fn tab_links(view: &WebView, step: i8) {
         return [index + 1 < links.length, index < 0 ? links.length > 0 : index > 0];
     }})()"#
     );
-    view.evaluate_javascript(script, |result| {
+    view.evaluate_javascript(script, move |result| {
         if let Ok(JSValue::Array(values)) = result
             && let [JSValue::Boolean(next), JSValue::Boolean(previous)] = values.as_slice()
         {
             let _ = emit(
+                page,
                 &Output::TabLinks {
                     next: *next,
                     previous: *previous,
@@ -150,7 +158,7 @@ fn tab_links(view: &WebView, step: i8) {
     });
 }
 
-fn input(view: &WebView, input: Input) {
+fn input(page: u64, view: &WebView, input: Input) {
     match input {
         Input::Resize {
             width,
@@ -184,7 +192,9 @@ fn input(view: &WebView, input: Input) {
                 DevicePoint::new(x, y).into(),
             );
         }
-        Input::Key { key, shift } if key == "Tab" => tab_links(view, if shift { -1 } else { 1 }),
+        Input::Key { key, shift } if key == "Tab" => {
+            tab_links(page, view, if shift { -1 } else { 1 })
+        }
         Input::Key { key, shift } => {
             let point = DevicePoint::new(1., 1.).into();
             let page = view.size().height * 0.9;
@@ -211,13 +221,15 @@ fn input(view: &WebView, input: Input) {
                 }
             }
         }
-        Input::Copy => view.evaluate_javascript("window.getSelection().toString()", |result| {
-            if let Ok(JSValue::String(text)) = result
-                && !text.is_empty()
-            {
-                let _ = emit(&Output::Selection { text }, &[]);
-            }
-        }),
+        Input::Copy => {
+            view.evaluate_javascript("window.getSelection().toString()", move |result| {
+                if let Ok(JSValue::String(text)) = result
+                    && !text.is_empty()
+                {
+                    let _ = emit(page, &Output::Selection { text }, &[]);
+                }
+            })
+        }
         Input::SelectAll => view.evaluate_javascript(
             "window.getSelection().selectAllChildren(document.body)",
             |_| {},
@@ -226,71 +238,122 @@ fn input(view: &WebView, input: Input) {
 }
 
 fn main() -> Result<()> {
-    let document = Url::from_file_path(std::env::args_os().nth(1).ok_or("missing document")?)
-        .map_err(|()| "document path must be absolute")?;
+    let legacy_path = std::env::args_os().nth(1).map(std::path::PathBuf::from);
     let (tx, rx) = mpsc::channel();
     let waker = Waker(tx.clone());
     std::thread::spawn(move || {
+        let mut initial_path = legacy_path.clone();
         for line in io::stdin().lock().lines().map_while(|line| line.ok()) {
-            let Ok(input) = serde_json::from_str(&line) else {
-                break;
+            let command = if legacy_path.is_some() {
+                let Ok(input) = serde_json::from_str::<Input>(&line) else {
+                    break;
+                };
+                let event = match (input, &initial_path) {
+                    (
+                        Input::Resize {
+                            width,
+                            height,
+                            scale,
+                        },
+                        Some(path),
+                    ) => {
+                        let path = path.clone();
+                        initial_path = None;
+                        Command::Open {
+                            path,
+                            width,
+                            height,
+                            scale,
+                        }
+                    }
+                    (_, Some(_)) => continue,
+                    (input, None) => Command::Input(input),
+                };
+                PageEvent { page: 0, event }
+            } else {
+                let Ok(command) = serde_json::from_str(&line) else {
+                    break;
+                };
+                command
             };
-            if tx.send(Event::Input(input)).is_err() {
+            if tx.send(Event::Command(command)).is_err() {
                 return;
             }
         }
         let _ = tx.send(Event::Closed);
     });
-
-    // The pointer can enter the surface before its first layout notification.
-    let (width, height, scale) = loop {
-        match rx.recv() {
-            Ok(Event::Input(Input::Resize {
-                width,
-                height,
-                scale,
-            })) => break (width, height, scale),
-            Ok(Event::Closed) | Err(_) => return Ok(()),
-            _ => continue,
-        }
-    };
     let context = Rc::new(
-        SoftwareRenderingContext::new(PhysicalSize::new(width, height))
+        SoftwareRenderingContext::new(PhysicalSize::new(1, 1))
             .map_err(|e| format!("Servo rendering context: {e:?}"))?,
     );
     let servo = ServoBuilder::default()
         .event_loop_waker(Box::new(waker))
         .build();
-    let delegate = Rc::new(Delegate {
-        document: document.clone(),
-        dirty: Cell::new(false),
-    });
-    let view = WebViewBuilder::new(&servo, context.clone())
-        .url(document)
-        .hidpi_scale_factor(Scale::new(scale))
-        .delegate(delegate.clone())
-        .build();
-    view.show();
-    view.set_focused(true);
+    let mut current: Option<(WebView, Rc<Delegate>)> = None;
     let mut last_frame = Instant::now();
     loop {
         servo.spin_event_loop();
-        if delegate.dirty.get() && last_frame.elapsed() >= Duration::from_millis(16) {
-            delegate.dirty.set(false);
-            paint(&view, &context)?;
-            last_frame = Instant::now();
+        let mut dirty = false;
+        if let Some((view, delegate)) = &current {
+            dirty = delegate.dirty.get();
+            if dirty && last_frame.elapsed() >= Duration::from_millis(16) {
+                delegate.dirty.set(false);
+                paint(delegate.page, view, &context)?;
+                last_frame = Instant::now();
+                dirty = false;
+            }
         }
-        let first = if delegate.dirty.get() {
+        let first = if dirty {
             rx.recv_timeout(Duration::from_millis(16).saturating_sub(last_frame.elapsed()))
                 .ok()
         } else {
             rx.recv().ok()
         };
         for event in first.into_iter().chain(rx.try_iter()).take(128) {
-            match event {
-                Event::Wake => (),
-                Event::Input(command) => input(&view, command),
+            let command = match event {
+                Event::Wake => continue,
                 Event::Closed => return Ok(()),
+                Event::Command(command) => command,
+            };
+            match command.event {
+                Command::Open {
+                    path,
+                    width,
+                    height,
+                    scale,
+                } => {
+                    let document =
+                        Url::from_file_path(path).map_err(|()| "document path must be absolute")?;
+                    let delegate = Rc::new(Delegate {
+                        page: command.page,
+                        document: document.clone(),
+                        dirty: Cell::new(false),
+                    });
+                    context.resize(PhysicalSize::new(width, height));
+                    let view = WebViewBuilder::new(&servo, context.clone())
+                        .url(document)
+                        .hidpi_scale_factor(Scale::new(scale))
+                        .delegate(delegate.clone())
+                        .build();
+                    view.show();
+                    view.set_focused(true);
+                    current = Some((view, delegate));
+                }
+                Command::Input(event) => {
+                    if let Some((view, delegate)) = &current
+                        && delegate.page == command.page
+                    {
+                        input(command.page, view, event);
+                    }
+                }
+                Command::Close => {
+                    if current
+                        .as_ref()
+                        .is_some_and(|(_, d)| d.page == command.page)
+                    {
+                        current = None;
+                    }
+                }
             }
         }
     }

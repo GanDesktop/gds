@@ -58,7 +58,7 @@ fn grid_skips_cells_occupied_by_previous_rowspans() {
 #[ignore = "requires the offscreen renderer (set GDS_MAIL_SERVO_VIEW)"]
 async fn read_scroll_and_follow_links_in_one_servo_view() {
     use super::{
-        engine::{self, Update},
+        engine::{Renderer, Update},
         view_protocol::{Input, Pointer},
     };
     use tokio::sync::mpsc;
@@ -71,7 +71,7 @@ async fn read_scroll_and_follow_links_in_one_servo_view() {
 <a href="mailto:reader@example.org" style="display:block;width:80px;height:40px;background:lime">End</a></body>"#;
     let (input, rx) = mpsc::unbounded_channel();
     let (tx, mut updates) = mpsc::channel(4);
-    let renderer = tokio::spawn(engine::read(raw, false, rx, tx));
+    let renderer = tokio::spawn(async move { Renderer::default().read(raw, false, rx, tx).await });
     input
         .send(Input::Resize {
             width: 360,
@@ -134,4 +134,58 @@ async fn read_scroll_and_follow_links_in_one_servo_view() {
     .expect("embedded document did not respond");
     drop(input);
     renderer.await.unwrap().unwrap();
+}
+
+#[tokio::test]
+#[ignore = "requires the offscreen renderer (set GDS_MAIL_SERVO_VIEW)"]
+async fn replacing_a_message_reuses_servo_and_routes_only_the_current_document() {
+    use super::{
+        engine::{Renderer, Update},
+        view_protocol::{Input, Pointer},
+    };
+    use tokio::sync::mpsc;
+
+    let renderer = Renderer::default();
+    let mut pid = None;
+    tokio::time::timeout(std::time::Duration::from_secs(30), async {
+        for (color, pixel, url) in [
+            ("red", [255, 0, 0, 255], "https://example.org/first"),
+            ("blue", [0, 0, 255, 255], "https://example.org/second"),
+            ("red", [255, 0, 0, 255], "https://example.org/first"),
+        ] {
+            let raw = format!("Content-Type: text/html; charset=utf-8\n\n<body style='margin:0'><a style='display:block;height:100px;background:{color}' href='{url}'>{color}</a></body>");
+            let (input, rx) = mpsc::unbounded_channel();
+            let (tx, mut updates) = mpsc::channel(1);
+            let engine = renderer.clone();
+            let task = tokio::spawn(async move { engine.read(raw.as_bytes(), false, rx, tx).await });
+            input.send(Input::Resize {width: 320, height: 200, scale: 1.}).unwrap();
+            loop {
+                match updates.recv().await.unwrap() {
+                    Update::Frame(image) => {
+                        let paint = image.get_pixel(90, 50).0;
+                        if paint == pixel { break }
+                        assert!(!matches!(paint, [255,0,0,255] | [0,0,255,255]), "received the previous message's frame");
+                    }
+                    Update::Link(_) | Update::Selection(_) => panic!("unexpected previous message event"),
+                    _ => (),
+                }
+            }
+            for action in [Pointer::Move, Pointer::Down, Pointer::Up] {
+                input.send(Input::Pointer {action, x: 90., y: 50.}).unwrap();
+            }
+            loop {
+                if let Update::Link(actual) = updates.recv().await.unwrap() {
+                    assert_eq!(actual, url);
+                    break;
+                }
+            }
+            input.send(Input::SelectAll).unwrap();
+            input.send(Input::Copy).unwrap();
+            drop(updates);
+            drop(input);
+            task.await.unwrap().unwrap();
+            let current = renderer.pid().await.expect("missing Servo process");
+            assert_eq!(*pid.get_or_insert(current), current);
+        }
+    }).await.expect("Servo failed to switch documents");
 }

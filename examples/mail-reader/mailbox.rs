@@ -10,10 +10,14 @@ use gds::{
 };
 use std::{rc::Rc, sync::Arc};
 use url::Url;
-use zgui::prelude::*;
+use zgui::{
+    prelude::*,
+    reactive::{Memo, StoredValue},
+};
 
 use crate::{
-    compose::Draft, message::Message, presentation, reader, transport, webview::MailWebViewProps,
+    compose::Draft, engine::Renderer, message::Message, presentation, reader, transport,
+    webview::MailWebViewProps,
 };
 
 #[derive(Clone, Copy, Hash, Eq, PartialEq)]
@@ -27,13 +31,12 @@ enum Mode {
 struct PageKey {
     revision: u64,
     index: usize,
-    mode: Mode,
-    narrow: bool,
     remote: bool,
 }
 
 #[derive(Clone, Copy)]
 pub(super) struct Mailbox {
+    pub renderer: StoredValue<Renderer, LocalStorage>,
     messages: RwSignal<Rc<Vec<Message>>, LocalStorage>,
     revision: RwSignal<u64>,
     selected: RwSignal<usize>,
@@ -51,6 +54,7 @@ pub(super) struct Mailbox {
 impl Mailbox {
     fn new(messages: Rc<Vec<Message>>) -> Self {
         Self {
+            renderer: StoredValue::new_local(Renderer::default()),
             messages: RwSignal::new_local(messages),
             revision: RwSignal::new(0),
             selected: RwSignal::new(0),
@@ -165,12 +169,14 @@ impl Mailbox {
         }
     }
 
+    pub fn original_visible(self) -> bool {
+        self.mode.get() == Mode::Original && !self.draft.visible.get()
+    }
+
     fn key(self) -> PageKey {
         PageKey {
             revision: self.revision.get(),
             index: self.selected.get(),
-            mode: self.mode.get(),
-            narrow: self.narrow.get(),
             remote: self.remote.get(),
         }
     }
@@ -182,7 +188,8 @@ impl Mailbox {
             AnyView::new(view! {
                 Button(class = "mail-tab", style:min-height = "54px", class:mail-current = move || self.selected.get() == index,
                     variant = ButtonVariant::Ghost, size = ButtonSize::Sm, on:click = move |_| {
-                        self.select(index); self.draft.visible.set(false);
+                        if self.selected.get_untracked() != index { self.select(index); }
+                        self.draft.visible.set(false);
                     }) {
                         column(class = "mail-entry") {
                             text(class = "mail-entry-title") {{title}}
@@ -213,7 +220,9 @@ impl Mailbox {
     fn page(self, key: PageKey) -> AnyView {
         let messages = self.messages.get_untracked();
         let Some(message) = messages.get(key.index) else {
-            return AnyView::new(view! { text(class = "mail-empty") {{text("mail-empty")}} });
+            return AnyView::new(
+                view! { text(class = "mail-empty", class:mail-hidden = move || self.draft.visible.get()) {{text("mail-empty")}} },
+            );
         };
         let raw = Arc::clone(&message.raw);
         let links_source = Arc::clone(&raw);
@@ -221,26 +230,32 @@ impl Mailbox {
         let sender = message.from.clone();
         let replying_to = sender.clone();
         let reply_subject = message.subject.clone();
-        let body = match key.mode {
-            Mode::Original => AnyView::new(view! {
-                MailWebView(raw = Arc::clone(&raw), remote = key.remote, mail = self)
-            }),
-            Mode::Simple => reader::simplified(message, self),
-            Mode::Text => reader::plain(message),
+        let opened = Memo::new(move |previous: Option<&bool>| {
+            previous == Some(&true) || self.original_visible()
+        });
+        let native_messages = Rc::clone(&messages);
+        let body = move || match self.mode.get() {
+            Mode::Original => None,
+            Mode::Simple => Some(reader::simplified(&native_messages[key.index], self)),
+            Mode::Text => Some(reader::plain(&native_messages[key.index])),
         };
         let modes = self.modes();
-        let copy_text = if key.mode != Mode::Text {
-            message
-                .html
-                .as_ref()
-                .map(|h| h.plain())
-                .unwrap_or_else(|| message.text.clone())
-        } else {
-            message.text.clone()
+        let copy = move || {
+            let message = &messages[key.index];
+            let value = if self.mode.get_untracked() == Mode::Text {
+                message.text.clone()
+            } else {
+                message
+                    .html
+                    .as_ref()
+                    .map(|h| h.plain())
+                    .unwrap_or_else(|| message.text.clone())
+            };
+            reader::copy(value, self.status)
         };
         AnyView::new(view! {
-            column(class = "mail-scroll") {
-                column(class = "mail-page", class:mail-narrow = key.narrow, class:mail-original-page = key.mode == Mode::Original) {
+            column(class = "mail-scroll", class:mail-hidden = move || self.draft.visible.get()) {
+                column(class = "mail-page", class:mail-narrow = move || self.narrow.get(), class:mail-original-page = move || self.mode.get() == Mode::Original) {
                     text(class = "mail-subject") {{title}}
                     text(class = "mail-sender") {{sender}}
                     row(class = "mail-actions") {
@@ -250,16 +265,19 @@ impl Mailbox {
                     }
                     row(class = "mail-actions") {
                         Button(size = ButtonSize::Sm, variant = ButtonVariant::Ghost,
-                            on:click = move |_| self.narrow.update(|v| *v = !*v)) {{text(if key.narrow { "mail-wide" } else { "mail-narrow" })}}
+                            on:click = move |_| self.narrow.update(|v| *v = !*v)) {{move || text(if self.narrow.get() { "mail-wide" } else { "mail-narrow" })}}
                         Button(size = ButtonSize::Sm, variant = ButtonVariant::Ghost, on:click = move |_| {
                             self.remote.update(|v| *v = !*v); self.mode.set(Mode::Original);
                         }) {{text(if key.remote { "mail-block-remote" } else { "mail-allow-remote" })}}
                         Button(size = ButtonSize::Sm, variant = ButtonVariant::Ghost,
                             on:click = move |_| self.links.update(|v| *v = !*v)) {{text("mail-links")}}
                         Button(size = ButtonSize::Sm, variant = ButtonVariant::Ghost,
-                            on:click = move |_| reader::copy(copy_text.clone(), self.status)) {{text("mail-copy")}}
+                            on:click = move |_| copy()) {{text("mail-copy")}}
                     }
                     {move || self.links.get().then(|| self.link_list(&links_source))}
+                    for _original in move || opened.get().then_some(()), key = |_: &()| () {
+                        MailWebView(raw = Arc::clone(&raw), remote = key.remote, mail = self)
+                    }
                     {body}
                 }
             }
@@ -315,7 +333,7 @@ pub fn workspace(messages: Rc<Vec<Message>>, start_inbox: bool) -> AnyView {
                             {move || mail.entries()}
                         }
                         column(class = "mail-content") {
-                            for page in move || if mail.draft.visible.get() { vec![] } else { vec![mail.key()] }, key = |key: &PageKey| *key {
+                            for page in move || [mail.key()], key = |key: &PageKey| *key {
                                 {mail.page(page)}
                             }
                             {move || mail.draft.visible.get().then(|| mail.draft.view(mail))}
