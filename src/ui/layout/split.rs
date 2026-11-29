@@ -109,10 +109,10 @@ const SPLIT_CSS: &str = css!(
         display: none;
         position: relative;
         z-index: 1;
-        width: 28px;
+        width: 32px;
         height: 3px;
         border-radius: 999px;
-        background-color: color-mix(in srgb, var(--gds-sidebar-foreground, var(--gds-foreground)) 38%, transparent);
+        background-color: color-mix(in srgb, var(--gds-sidebar-foreground, var(--gds-foreground)) 42%, transparent);
         opacity: 0;
         pointer-events: none;
         transition:
@@ -120,39 +120,21 @@ const SPLIT_CSS: &str = css!(
             width var(--gds-motion-fast, 100ms) var(--gds-motion-ease-out, cubic-bezier(0, 0, 0.2, 1)),
             background-color var(--gds-motion-fast, 100ms) var(--gds-motion-ease-out, cubic-bezier(0, 0, 0.2, 1));
     }
-    .gds-split__handle-slot--subtle .gds-split__passive-line {
-        opacity: 0;
-    }
+    .gds-split__handle-slot--subtle .gds-split__passive-line,
     .gds-split__handle-slot--subtle .gds-split__line {
-        left: var(--gds-split-inset, 10px);
-        right: var(--gds-split-inset, 10px);
-        border-radius: 999px;
-        background-color: color-mix(in srgb, var(--gds-sidebar-foreground, var(--gds-foreground)) 12%, transparent);
-        opacity: 0;
-        transition:
-            opacity var(--gds-motion-fast, 100ms) var(--gds-motion-ease-out, cubic-bezier(0, 0, 0.2, 1)),
-            background-color var(--gds-motion-fast, 100ms) var(--gds-motion-ease-out, cubic-bezier(0, 0, 0.2, 1));
+        display: none;
     }
     .gds-split__handle-slot--subtle .gds-split__grip {
         display: block;
     }
-    .gds-split__handle-slot--subtle .gds-split__handle:hover .gds-split__line {
-        opacity: 1;
-    }
     .gds-split__handle-slot--subtle .gds-split__handle:hover .gds-split__grip {
         opacity: 1;
-    }
-    .gds-split__handle-slot--subtle .gds-split__handle[data-dragging=\"true\"] .gds-split__line,
-    .gds-split__handle-slot--subtle .gds-split__handle:focus-visible .gds-split__line {
-        opacity: 1;
-        outline: none;
-        background-color: color-mix(in srgb, var(--gds-primary) 32%, transparent);
     }
     .gds-split__handle-slot--subtle .gds-split__handle[data-dragging=\"true\"] .gds-split__grip,
     .gds-split__handle-slot--subtle .gds-split__handle:focus-visible .gds-split__grip {
         opacity: 1;
-        width: 36px;
-        background-color: color-mix(in srgb, var(--gds-primary) 88%, transparent);
+        width: 40px;
+        background-color: color-mix(in srgb, var(--gds-primary) 90%, transparent);
     }"
 );
 

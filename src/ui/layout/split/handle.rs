@@ -324,7 +324,9 @@ pub fn SplitDivider(
                             },
                             {..own}
                         ) {
-                            box(class = "gds-split__line", a11y:hidden = true) {}
+                            {(variant == SplitVariant::Hairline).then(|| view! {
+                                box(class = "gds-split__line", a11y:hidden = true) {}
+                            })}
                             box(class = "gds-split__grip", a11y:hidden = true) {}
                         }
                     };

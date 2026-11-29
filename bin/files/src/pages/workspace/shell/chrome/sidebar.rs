@@ -110,15 +110,14 @@ const SIDEBAR_CSS: &str = css!(
         min-width: 0px;
         overflow: visible;
         z-index: 10;
-        --gds-split-inset: var(--gds-sidebar-padding, 10px);
     }
 
-    .gds-sidebar[data-collapsed="true"] .gds-split__grip {
+    .gds-sidebar.gds-sidebar[data-collapsed="true"] .gds-split__grip {
         width: 16px;
     }
 
-    .gds-sidebar[data-collapsed="true"] .gds-split__handle[data-dragging="true"] .gds-split__grip,
-    .gds-sidebar[data-collapsed="true"] .gds-split__handle:focus-visible .gds-split__grip {
+    .gds-sidebar.gds-sidebar[data-collapsed="true"] .gds-split__handle[data-dragging="true"] .gds-split__grip,
+    .gds-sidebar.gds-sidebar[data-collapsed="true"] .gds-split__handle:focus-visible .gds-split__grip {
         width: 20px;
     }
 

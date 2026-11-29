@@ -8,7 +8,7 @@ pub enum SplitVariant {
     /// Continuous full-width `1px` structural hairline (default for full-pane splits).
     #[default]
     Hairline,
-    /// Borderless at rest; reveals an inset track and centered capsule grip on hover, focus, or drag.
+    /// Borderless at rest; reveals a centered capsule grip on hover, focus, or drag.
     Subtle,
 }
 
