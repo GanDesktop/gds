@@ -1,0 +1,16 @@
+mail-backup-title = Back up and restore this device
+mail-backup-contents = A backup contains private mail, drafts and attachments, rules and settings across accounts. Store it on a trusted drive. Passwords, OAuth tokens and keyring entries stay on this device.
+mail-backup-create = Save a backup…
+mail-backup-open = Inspect a backup…
+mail-backup-checking = Checking local profile data…
+mail-backup-summary = Format { $version } · { $files } stores · { $bytes }
+mail-backup-verified = Verified
+mail-backup-written = Backup saved
+mail-backup-consequences = Restoring switches all accounts and local mail to this snapshot on the next launch. The previous profile is retained. Sign in again and review each restored outbox item before resuming delivery.
+mail-backup-confirm = Restore on next launch
+mail-backup-cancel = Cancel restore
+mail-backup-ready = Close all GDS Mail windows and reopen to finish. Your previous profile will be kept at { $path }.
+mail-backup-withdrawn = Restore cancelled. Your current profile is active.
+mail-backup-paused = Restored · awaiting review
+mail-backup-review-hint = Check each recipient, this Message-ID, the sent mailbox and the attempts below. Releasing this item resumes its original delivery and sent-copy policy. Due messages may be sent immediately.
+mail-backup-review = I have checked this item — resume

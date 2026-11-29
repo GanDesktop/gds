@@ -14,6 +14,12 @@ pub(super) enum Command {
     Show { id: Uuid },
     /// Process safely queued messages and pending sent copies.
     Flush,
+    /// Confirm that this restored snapshot's recipient outcomes and Sent mailbox were reviewed.
+    ReviewRestored {
+        id: Uuid,
+        #[arg(long)]
+        confirm: bool,
+    },
     /// Try a queued message once.
     Submit { id: Uuid },
     /// Explicitly release a scheduled or grace-period message before its deadline.
@@ -37,6 +43,13 @@ pub(super) fn run(account: &Account, command: Command) -> Result<()> {
                 .find(|r| r.id == id)
                 .ok_or_else(|| anyhow::anyhow!("No outgoing message with that ID"))?;
             serde_json::json!({"message":item,"attempts":transport::outbox_attempts(account,id)?})
+        }
+        Command::ReviewRestored { id, confirm } => {
+            anyhow::ensure!(
+                confirm,
+                "Inspect the item, recipients, attempts and sent mailbox, then pass --confirm"
+            );
+            serde_json::to_value(transport::review_restored(account, id)?)?
         }
         Command::Flush => serde_json::to_value(transport::flush_outbox(account)?)?,
         Command::Submit { id } => serde_json::to_value(transport::submit_queued(account, id)?)?,

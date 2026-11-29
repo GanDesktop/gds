@@ -11,3 +11,8 @@
 .mail-calendar-event { gap: 1px; align-items: flex-start; }
 .mail-calendar-line { font-size: var(--gds-text-sm); white-space: pre-wrap; }
 .mail-calendar-tools { align-items: center; gap: 5px; flex-wrap: wrap; }
+.mail-agenda { flex: 1; min-height: 0; background-color: var(--gds-window-bg); color: var(--gds-foreground); }
+.mail-agenda-bar { align-items: center; gap: 8px; padding: 10px 16px; border-bottom: 1px solid var(--gds-border); }
+.mail-agenda-title { flex: 1; font-size: var(--gds-text-lg); font-weight: 600; }
+.mail-agenda-rows { flex: 1; min-height: 0; }
+.mail-agenda-row { align-items: flex-start; gap: 4px; padding: 12px 16px; border-bottom: 1px solid var(--gds-border); }

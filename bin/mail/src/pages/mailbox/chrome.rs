@@ -97,6 +97,17 @@ impl Mailbox {
                     self.workspace.show(self);
                 }),
             );
+            model.item(
+                text("mail-display-title"),
+                Some(IconName::Settings),
+                None,
+                false,
+                false,
+                UnsyncCallback::new(move |_| {
+                    open.set(false);
+                    self.workspace.show_display();
+                }),
+            );
             self.organize.app_entries(self, &mut model, open);
             model.separator();
             model.item(
@@ -276,7 +287,7 @@ impl Mailbox {
                     IconButton(icon = IconName::PanelRight, label = text("mail-split-reader"),
                         toggled = Signal::derive_local(move || split.get()),
                         on:click = move |_| {
-                            self.workspace.change(self, crate::features::workspace::Change::Split(!split.get_untracked()));
+                            self.workspace.change(self, crate::features::workspace::Change::Split(Some(!split.get_untracked())));
                         })
                 }.into_view())}
             }
@@ -327,10 +338,14 @@ pub(super) fn window(
             let status = mail.status.get();
             if mail.archive.active(mail) {
                 mail.archive.footer()
-            } else if status.is_empty() && mail.offline.get() && !local && !welcome {
+            } else if !status.is_empty() {
+                status
+            } else if let Some(summary)=mail.sync_summary.get(){
+                summary.label()
+            } else if mail.offline.get() && !local && !welcome {
                 text("mail-work-offline")
             } else {
-                status
+                String::new()
             }
         }}}
     });
@@ -378,7 +393,7 @@ pub(super) fn window(
                                     for table in move || [mail.single_pane.get() && can_split.get()], key = |table: &bool| *table {
                                         column(class = if table {"mail-list-surface mail-list-table"} else {"mail-list-surface"}) {
                                             {mail.folder_header(local)}
-                                            {mail.list(local)}
+                                            {mail.list(local,table)}
                                         }
                                     }
                                 }
@@ -407,6 +422,7 @@ pub(super) fn window(
             {mail.files.confirmation()}
             {mail.contacts.view(mail)}
             {mail.workspace.dialog(mail)}
+            {mail.workspace.display_dialog()}
             {mail.migration.dialog(mail)}
             {folder_dialogs}
             {mail.reminders.dialog(mail)}

@@ -1,5 +1,6 @@
 //! Read-only RFC 5545 metadata. The original MIME payload is kept separately for exact export.
 mod dates;
+pub(crate) mod scheduling;
 #[cfg(test)]
 mod tests;
 mod zone;
@@ -36,6 +37,7 @@ pub(crate) struct Event {
     pub organizer: String,
     pub times: Parsed<Period>,
     pub repeats: bool,
+    pub meeting: Option<scheduling::Meeting>,
 }
 #[derive(Debug)]
 pub(crate) struct Invitation {
@@ -168,11 +170,14 @@ fn parse(bytes: &[u8], charset: Option<&str>) -> Parsed<Vec<Event>> {
                     }
                 })
                 .unwrap_or_default();
+            let times = dates::period(c, &mut zones);
+            let meeting = scheduling::read(&doc, c, &times, &mut zones);
             result.push(Event {
+                meeting,
                 summary: value(c, "SUMMARY").unwrap_or_default().to_owned(),
                 location: value(c, "LOCATION").unwrap_or_default().to_owned(),
                 organizer,
-                times: dates::period(c, &mut zones),
+                times,
                 repeats: prop(c, "RRULE").is_some() || prop(c, "RDATE").is_some(),
             });
         }

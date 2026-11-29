@@ -178,7 +178,7 @@ impl Mailbox {
         }
     }
 
-    fn entry(self, index: usize, message: &Message) -> AnyView {
+    fn entry(self, index: usize, message: &Message, table: bool) -> AnyView {
         let row_ref = self.listing.row_ref(index);
         let tags = super::organize::chips(&message.labels, false);
         let title = subject(message);
@@ -187,10 +187,7 @@ impl Mailbox {
         } else {
             message.sender_label.clone()
         };
-        let description = excerpt(&message.text);
         let has_files = message.attachments.iter().any(|a| !a.inline);
-        let preview = (!description.is_empty())
-            .then(|| view! { text(class = "mail-list-excerpt") {{description}} });
         let remote = message.remote_id.map(|(_, uid)| uid);
         let unread = remote.is_some()
             && !message
@@ -223,6 +220,35 @@ impl Mailbox {
         let sent = message
             .sent_at
             .map(|date| Timestamp::new(Some(date)).into_view());
+        let topic = view! {
+            column(class="mail-row-topic", style:flex=move || self.workspace.flex(true)) {
+                row(class="mail-list-subject-line") {
+                    text(class="mail-list-subject") {{title}}
+                    {starred.then(||view!{Icon(name=IconName::Star,class="mail-org-indicator",size=12.,label=text("mail-org-starred-label"))}.into_view())}
+                    {has_files.then(||view!{Icon(name=IconName::Files,size=12.,label=text("mail-attached-file"))}.into_view())}
+                }
+                {tags}
+            }
+        };
+        let fields = if table {
+            AnyView::new(view! {row(class="mail-row-fields mail-inbox-fields") {
+                {topic}
+                text(class="mail-list-from",style:flex=move || self.workspace.flex(false)) {{sender}}
+                box(class="mail-row-date",style:width=move || self.workspace.date_width()) {{sent}}
+            }})
+        } else {
+            let description = excerpt(&message.text);
+            AnyView::new(
+                view! {column(class="mail-row-fields mail-inbox-fields mail-preview-fields") {
+                    row(class="mail-preview-byline") {
+                        text(class="mail-list-from") {{sender}}
+                        box(class="mail-row-date") {{sent}}
+                    }
+                    {topic}
+                    {(!description.is_empty()).then(||view!{text(class="mail-list-excerpt"){{description}}})}
+                }},
+            )
+        };
         AnyView::new(view! {
             ListRow(node_ref=row_ref, index=index, selected=picked, class = "mail-list-row mail-inbox-row", class:mail-org-unread = unread,
                 attr:tabindex = move || Some(if self.selected.get()==index {"0"} else {"-1"}.to_owned()), a11y:role = zgui::vocab::Role::ListBoxOption,
@@ -239,19 +265,7 @@ impl Mailbox {
                 box(class = "mail-row-state") {
                     {unread.then(||view!{box(class="mail-unread-dot",a11y:hidden=true){}})}
                 }
-                column(class = "mail-row-fields mail-inbox-fields") {
-                    column(class = "mail-row-topic",style:flex=move||self.workspace.flex(true)) {
-                        row(class = "mail-list-subject-line") {
-                            text(class = "mail-list-subject") {{title}}
-                            {starred.then(||view!{Icon(name=IconName::Star,class="mail-org-indicator",size=12.,label=text("mail-org-starred-label"))}.into_view())}
-                            {has_files.then(|| view! { Icon(name = IconName::Files, size = 12., label = text("mail-attached-file")) }.into_view())}
-                        }
-                        {tags}
-                    }
-                    text(class = "mail-list-from",style:flex=move||self.workspace.flex(false)) {{sender}}
-                    {preview}
-                }
-                box(class = "mail-row-date",style:width=move||self.workspace.date_width()) {{sent}}
+                {fields}
             }
         })
     }
@@ -331,7 +345,7 @@ impl Mailbox {
         })
     }
 
-    pub(super) fn list(self, local: bool) -> AnyView {
+    pub(super) fn list(self, local: bool, table: bool) -> AnyView {
         self.listing.observe_viewport();
         AnyView::new(view! {
             PageTableArea(class = "mail-list-pane mail-inbox-table-area", a11y:label=move||self.folder_name(local)) {
@@ -358,7 +372,7 @@ impl Mailbox {
                                     }) {{text("mail-clear-page-filter")}} }.into_view())}
                                 } })]
                             } else {
-                                indices.into_iter().map(|i| self.entry(i, &messages[i])).collect()
+                                indices.into_iter().map(|i| self.entry(i, &messages[i], table)).collect()
                             }
                         }}
                     }

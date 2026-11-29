@@ -172,7 +172,9 @@ impl Mailbox {
                         }
                     });
                     let status = self.status.get_untracked();
+                    let summary = self.sync_summary.get_untracked();
                     self.apply_page(page, range, true);
+                    self.sync_summary.set(summary);
                     self.status.set(status);
                 }
             },

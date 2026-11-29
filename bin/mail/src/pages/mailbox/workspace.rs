@@ -1,4 +1,5 @@
 //! Display and account notification preferences for the native mail workspace.
+mod display;
 mod seen;
 use super::{Mailbox, text};
 use crate::features::workspace::{self as prefs, Change, Layout, Mode, Notice, Notices, Timing};
@@ -13,8 +14,10 @@ use zgui_ui_primitives::Binding;
 
 #[derive(Clone, Copy)]
 pub(super) struct Panel {
+    display: display::Panel,
     pub(super) layout: RwSignal<Layout>,
-    wide: Signal<bool, LocalStorage>,
+    pub(super) can_split: Signal<bool, LocalStorage>,
+    pub(super) split: Signal<bool, LocalStorage>,
     open: RwSignal<bool, LocalStorage>,
     notices: RwSignal<Notices>,
     error: RwSignal<String>,
@@ -29,23 +32,51 @@ impl Panel {
             .map(ToString::to_string)
             .unwrap_or_default();
         let layout = saved.unwrap_or_default();
+        let can_split = Signal::derive_local(move || width.get() >= 820.);
+        let layout = RwSignal::new(layout);
+        let split = Signal::derive_local(move || {
+            can_split.get()
+                && layout
+                    .get()
+                    .split
+                    .unwrap_or_else(|| width.get() >= gds::ui::window::WIDE_WIDTH)
+        });
         Self {
-            layout: RwSignal::new(layout),
-            wide: Signal::derive_local(move || width.get() >= 820.),
+            display: display::Panel::new(),
+            layout,
+            can_split,
+            split,
             open: RwSignal::new_local(false),
             notices: RwSignal::new(Default::default()),
             error: RwSignal::new(error),
-            seconds: RwSignal::new_local(layout.seconds.to_string()),
+            seconds: RwSignal::new_local(layout.get_untracked().seconds.to_string()),
         }
     }
     pub(super) fn flex(self, subject: bool) -> Option<String> {
         let p = self.layout.get();
-        (self.wide.get() && !p.split)
+        (self.can_split.get() && !self.split.get())
             .then(|| format!("{} 1 0%", if subject { p.subject } else { 100 - p.subject }))
     }
     pub(super) fn date_width(self) -> Option<String> {
         let p = self.layout.get();
-        (self.wide.get() && !p.split).then(|| format!("{}px", p.date))
+        (self.can_split.get() && !self.split.get()).then(|| {
+            let display = prefs::display::current();
+            let width = if display.dates == gds::ui::time::Format::Absolute {
+                let minimum = f32::from(display.font_size)
+                    * if matches!(
+                        display.region.unwrap_or_else(|| display.language()),
+                        gds::i18n::Language::English
+                    ) {
+                        10.75
+                    } else {
+                        9.
+                    };
+                f32::from(p.date).max(minimum)
+            } else {
+                f32::from(p.date)
+            };
+            format!("{width}px")
+        })
     }
     pub(super) fn panel_size(self, mail: Mailbox, first: f64) {
         let n = first.round() as u16;
@@ -65,7 +96,7 @@ impl Panel {
                 if matches!(c, Change::Zoom(_)) {
                     mail.zoom.set(p.zoom);
                 }
-                if matches!(c, Change::Split(false)) {
+                if matches!(c, Change::Split(_)) && !self.split.get_untracked() {
                     mail.showing_reader.set(false);
                     mail.restore_list();
                 }
@@ -106,20 +137,30 @@ impl Panel {
         }
     }
     pub(super) fn is_open(self) -> bool {
-        self.open.get()
+        self.open.get() || self.display.visible()
+    }
+    pub(super) fn show_display(self) {
+        self.display.show()
+    }
+    pub(super) fn display_dialog(self) -> AnyView {
+        self.display.view()
     }
     pub(super) fn dialog(self, mail: Mailbox) -> AnyView {
         let layouts = move || {
-            [(false, "mail-work-list"), (true, "mail-work-split")]
-                .map(|(v, k)| {
-                    option(
-                        k,
-                        move || self.layout.get().split == v,
-                        move || self.change(mail, Change::Split(v)),
-                    )
-                })
-                .into_iter()
-                .collect::<Vec<_>>()
+            [
+                (Some(false), "mail-work-list"),
+                (Some(true), "mail-work-split"),
+                (None, "mail-work-adaptive"),
+            ]
+            .map(|(v, k)| {
+                option(
+                    k,
+                    move || self.layout.get().split == v,
+                    move || self.change(mail, Change::Split(v)),
+                )
+            })
+            .into_iter()
+            .collect::<Vec<_>>()
         };
         let modes = move || {
             [
@@ -216,12 +257,13 @@ fn adjust(
     change: impl Fn(u16) + Copy + 'static,
 ) -> AnyView {
     let title = text(key);
+    let value = Signal::derive_local(value);
     let less = format!("{} · {title}", text("mail-work-less"));
     let more = format!("{} · {title}", text("mail-work-more"));
     AnyView::new(view! {row(class="mail-org-controls"){text{{title}}
-       Button(size=ButtonSize::Sm,variant=ButtonVariant::Outline,a11y:label=less,disabled=Signal::derive_local(move||value()<=low),on:click=move |_|change(value().saturating_sub(step).max(low))){"−"}
-       text{{move||format!("{}{unit}",value())}}
-       Button(size=ButtonSize::Sm,variant=ButtonVariant::Outline,a11y:label=more,disabled=Signal::derive_local(move||value()>=high),on:click=move |_|change((value()+step).min(high))){"+"}
+       Button(size=ButtonSize::Sm,variant=ButtonVariant::Outline,a11y:label=less,disabled=Signal::derive_local(move||value.get()<=low),on:click=move |_|change(value.get_untracked().saturating_sub(step).max(low))){"−"}
+       text{{move||format!("{}{unit}",value.get())}}
+       Button(size=ButtonSize::Sm,variant=ButtonVariant::Outline,a11y:label=more,disabled=Signal::derive_local(move||value.get()>=high),on:click=move |_|change((value.get_untracked()+step).min(high))){"+"}
     }})
 }
 impl Mailbox {

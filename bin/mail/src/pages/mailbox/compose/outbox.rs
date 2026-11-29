@@ -19,6 +19,7 @@ pub(in crate::pages::mailbox) struct QueueView {
 enum Action {
     List,
     Flush,
+    Review,
     Submit,
     Now,
     Cancel,
@@ -59,7 +60,7 @@ impl QueueView {
     pub(super) fn accepted_sources(self) -> Vec<String> {
         self.rows.with_untracked(|rows| {
             rows.iter()
-                .filter(|r| r.delivery == "accepted")
+                .filter(|r| !r.restore_review && r.delivery == "accepted")
                 .filter_map(|r| r.source.clone())
                 .collect()
         })
@@ -70,7 +71,9 @@ impl QueueView {
         }
     }
     fn run(self, mail: Mailbox, action: Action, id: Option<Uuid>) {
-        if mail.offline.get_untracked() && !matches!(action, Action::List | Action::Cancel) {
+        if mail.offline.get_untracked()
+            && !matches!(action, Action::List | Action::Cancel | Action::Review)
+        {
             mail.status.set(text("mail-schedule-offline"));
             return;
         }
@@ -104,6 +107,9 @@ impl QueueView {
                     (Action::Flush, _) => {
                         transport::flush_outbox(&account)?;
                     }
+                    (Action::Review, Some(id)) => {
+                        transport::review_restored(&account, id)?;
+                    }
                     (Action::Now, Some(id)) => {
                         transport::send_scheduled_now(&account, id)?;
                     }
@@ -128,7 +134,7 @@ impl QueueView {
                 let mut cleared = Vec::new();
                 if rows
                     .iter()
-                    .any(|r| r.delivery == "accepted" && r.source.is_some())
+                    .any(|r| !r.restore_review && r.delivery == "accepted" && r.source.is_some())
                 {
                     let drafts = match drafts {
                         Some(drafts) => drafts,
@@ -143,7 +149,7 @@ impl QueueView {
                     };
                     for source in rows
                         .iter()
-                        .filter(|r| r.delivery == "accepted")
+                        .filter(|r| !r.restore_review && r.delivery == "accepted")
                         .filter_map(|r| r.source.as_deref())
                     {
                         if drafts.acknowledge_source(source)? {
@@ -227,10 +233,7 @@ impl QueueView {
             .as_ref()
             .and_then(|p| Some((p, chrono::DateTime::from_timestamp(p.released?, 0)?)))
             .map(|(p, at)| {
-                let stamp = at
-                    .with_timezone(&chrono::Local)
-                    .format("%Y-%m-%d %H:%M:%S %:z")
-                    .to_string();
+                let stamp = crate::features::workspace::display::precise(at.into());
                 match p.release_reason.as_deref() {
                     Some("manual") => gds::t_untracked!("mail-schedule-released-now", time = stamp),
                     _ if at.timestamp().saturating_sub(p.due) > 59 => {
@@ -258,6 +261,11 @@ impl QueueView {
         if item.delivery == "unknown" || item.archive == "unknown" {
             actions.push((Action::Check, "mail-outbox-check"));
         }
+        if item.restore_review {
+            actions.clear();
+            actions.push((Action::Review, "mail-backup-review"));
+        }
+        let restore_review = item.restore_review;
         let policy = format!(
             "{} · {} {}",
             text("mail-outbox-copy-policy"),
@@ -292,13 +300,14 @@ impl QueueView {
             .collect::<Vec<_>>();
         let action_row = (!actions.is_empty()).then(|| {
             let buttons=actions.into_iter().map(|(action,key)|AnyView::new(view! {
-                Button(size=ButtonSize::Sm, disabled=Signal::derive_local(move ||self.busy.get()||(mail.offline.get() && action!=Action::Cancel)),
+                Button(size=ButtonSize::Sm, disabled=Signal::derive_local(move ||self.busy.get()||(mail.offline.get() && !matches!(action, Action::Cancel | Action::Review))),
                     on:click=move |_|self.run(mail,action,Some(id))) {{text(key)}}
             })).collect::<Vec<_>>();
             view! {row(class="mail-queue-actions"){{buttons}}}
         });
         AnyView::new(view! {
             column(class="mail-queue-info"){
+                {restore_review.then(||view!{text(class="mail-status"){{text("mail-backup-review-hint")}}})}
                 {timing.map(|value|view!{text {{value}}})}
                 {release.map(|value|view!{text(class="mail-status") {{value}}})}
                 {held.then(||view!{text(class="mail-status") {{text("mail-schedule-policy")}}})}
@@ -336,6 +345,13 @@ fn history_line(attempt: Attempt) -> String {
 }
 
 pub(super) fn describe(item: &Item) -> String {
+    if item.restore_review {
+        return format!(
+            "{} · {}",
+            text("mail-backup-paused"),
+            text(&format!("mail-queue-{}", item.delivery))
+        );
+    }
     if item.held() || item.delivery == "cancelled" {
         return text(&format!("mail-queue-{}", item.delivery));
     }

@@ -240,7 +240,7 @@ strum = { version = "0.28", features = ["derive"], optional = true }
 similar = { version = "2", optional = true }
 time = { version = "0.3", features = ["parsing"], optional = true }
 chrono = { version = "0.4", optional = true }
-chrono-tz = { version = "0.10.4", optional = true }
+chrono-tz = { version = "0.10.4", optional = true, features = ["serde"] }
 icalendar = { version = "0.17.17", optional = true }
 rrule = { version = "0.14", optional = true }
 jiff = { version = "0.2", optional = true }

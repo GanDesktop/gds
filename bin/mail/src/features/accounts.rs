@@ -255,6 +255,10 @@ pub(crate) fn save(
 }
 
 pub(crate) fn set_enabled(previous: &Profile, enabled: bool) -> Result<Profile> {
+    ensure!(
+        !enabled || !previous.credential.is_nil(),
+        "Authorize this account before enabling connections"
+    );
     let _lock = mutation_lock()?;
     let mut profile = previous.clone();
     profile.enabled = enabled;

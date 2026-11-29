@@ -68,6 +68,20 @@ pub(crate) fn mailbox(value: &str) -> Result<String> {
     Ok(a.addr.clone())
 }
 
+pub(crate) fn canonical(value: &str) -> Option<String> {
+    let addr = mailbox(value).ok()?;
+    let (local, domain) = addr.rsplit_once('@')?;
+    if addr.is_empty()
+        || addr.chars().any(char::is_control)
+        || addr.len() > 254
+        || addr.contains(['<', '>'])
+        || domain.contains([' ', ',', ';', '@'])
+    {
+        return None;
+    }
+    Some(format!("{local}@{}", domain.to_ascii_lowercase()))
+}
+
 /// A Bcc'd alias can be absent from To and Cc. Only select addresses the account owns.
 pub fn for_reply(raw: &[u8], identities: &[Identity]) -> Option<Identity> {
     let (headers, _) = mailparse::parse_headers(raw).ok()?;

@@ -14,6 +14,7 @@ struct HostState {
     main: RefCell<Option<(Mailbox, WindowHandle)>>,
     waiting: RefCell<Vec<Mailto>>,
     pending_error: RefCell<Option<String>>,
+    arrival: RefCell<Option<crate::entities::inbox::notifications::Target>>,
     opening: std::cell::Cell<bool>,
     token: RefCell<String>,
     renderer: Renderer,
@@ -33,6 +34,7 @@ impl Host {
             main: RefCell::default(),
             waiting: RefCell::default(),
             pending_error: RefCell::default(),
+            arrival: RefCell::default(),
             opening: std::cell::Cell::new(false),
             token: RefCell::default(),
             renderer,
@@ -59,6 +61,9 @@ impl Host {
         }
         if let Some(error) = self.0.pending_error.take() {
             mail.status.set(error);
+        }
+        if let Some(t) = self.0.arrival.take() {
+            mail.locate_message(t.account, t.folder, t.epoch, t.uid);
         }
         let token = self.0.token.take();
         if !token.is_empty() {
@@ -137,6 +142,66 @@ impl Host {
             },
         );
     }
+    pub(super) fn listen_for_arrivals(&self, hub: &crate::features::transport::monitor::Hub) {
+        use crate::features::notifications::{self, Captions};
+        let cancel = tokio_util::sync::CancellationToken::new();
+        let (open, mut actions) = mpsc::channel(16);
+        let labels = |translate: fn(&str) -> String| Captions {
+            new_mail: translate("mail-desktop-new"),
+            open: translate("mail-desktop-read"),
+        };
+        let (translations, words) = tokio::sync::watch::channel(labels(text));
+        let language = zgui::reactive::RenderEffect::new(move |_| {
+            translations.send_replace(labels(gds::i18n::text));
+        });
+        zgui::reactive::on_cleanup_local(move || drop(language));
+        drop(Gds::current().tasks().scope().spawn_cancellable_named(
+            "Desktop new mail notifications",
+            notifications::run(
+                hub.subscribe(),
+                open,
+                words,
+                || Ok(crate::features::search::sources()?.into_keys().collect()),
+                cancel.clone(),
+            ),
+        ));
+        zgui::reactive::on_cleanup_local(move || cancel.cancel());
+        let host = self.clone();
+        drop(zgui::task::spawn_local(async move {
+            while let Some((id, token)) = actions.recv().await {
+                host.open_arrival(id, token).await;
+            }
+        }));
+    }
+    async fn open_arrival(&self, id: uuid::Uuid, token: String) {
+        let result = Gds::current()
+            .tasks()
+            .scope()
+            .spawn_blocking_named("Find the notified message", move || {
+                crate::features::notifications::resolve(id)
+            })
+            .await;
+        match result {
+            Ok(Ok(Some(target))) => {
+                if let Some((mail, _)) = self.current() {
+                    self.activate(vec![], token);
+                    mail.locate_message(target.account, target.folder, target.epoch, target.uid);
+                } else {
+                    self.0.arrival.replace(Some(target));
+                    self.activate(vec![], token);
+                }
+            }
+            _ => {
+                let message = text("mail-desktop-missing");
+                if let Some((mail, _)) = self.current() {
+                    mail.status.set(message);
+                } else {
+                    self.0.pending_error.replace(Some(message));
+                }
+                self.activate(vec![], token);
+            }
+        }
+    }
     async fn dispatch(&self, request: Request) {
         let mut drafts = Vec::new();
         let mut files = Vec::new();
@@ -144,6 +209,10 @@ impl Host {
             match target {
                 Target::Compose(m) => drafts.push(m),
                 Target::Document(p) => files.push(p),
+                Target::Arrival(id) => {
+                    self.open_arrival(id, request.token.clone()).await;
+                    return;
+                }
             }
         }
         if !drafts.is_empty() || files.is_empty() {

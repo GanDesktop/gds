@@ -46,18 +46,7 @@ pub(crate) struct Request {
 fn one_line(value: &str) -> bool {
     !value.is_empty() && value.len() <= 950 && !value.chars().any(char::is_control)
 }
-pub(crate) fn canonical(value: &str) -> Option<String> {
-    let addr = super::identity::mailbox(value).ok()?;
-    let (local, domain) = addr.rsplit_once('@')?;
-    if !one_line(&addr)
-        || addr.len() > 254
-        || addr.contains(['<', '>'])
-        || domain.contains([' ', ',', ';', '@'])
-    {
-        return None;
-    }
-    Some(format!("{local}@{}", domain.to_ascii_lowercase()))
-}
+pub(crate) use super::identity::canonical;
 fn message_id(value: &str) -> Option<String> {
     let id = value.strip_prefix('<')?.strip_suffix('>')?;
     (one_line(value)

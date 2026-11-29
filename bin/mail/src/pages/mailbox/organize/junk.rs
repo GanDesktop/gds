@@ -97,13 +97,7 @@ impl Organize {
                 } else {
                     "mail-junk-manual"
                 });
-                let until = chrono::DateTime::from_timestamp(entry.expires, 0)
-                    .map(|utc| {
-                        utc.with_timezone(&chrono::Local)
-                            .format("%Y-%m-%d")
-                            .to_string()
-                    })
-                    .unwrap_or_default();
+                let until = crate::features::workspace::display::epoch(entry.expires);
                 let info = gds::t_untracked!("mail-junk-detail", kind, source, until);
                 let recover = entry.saved.then(|| {
                     button(text("mail-junk-recover"), move || {

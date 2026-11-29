@@ -24,3 +24,9 @@ WHEN NEW.pending IS NULL
 BEGIN
     DELETE FROM dav_originals WHERE book=NEW.book AND href=NEW.href;
 END;
+
+
+-- A restored book retains its public ID and local edits but must not reuse the old device's keyring item.
+CREATE TABLE IF NOT EXISTS dav_credential_slots(
+    book TEXT PRIMARY KEY REFERENCES dav_books(id) ON DELETE CASCADE, slot TEXT NOT NULL
+);

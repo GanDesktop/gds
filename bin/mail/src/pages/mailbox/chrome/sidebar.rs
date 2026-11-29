@@ -125,6 +125,8 @@ impl Mailbox {
                                 Signal::derive_local(move || self.search.is_unified()), UnsyncCallback::new(move |_| self.search.unified(self))))}
                             {(incoming && !local).then(|| nav("mail-watched-entry", IconName::Star,
                                 Signal::derive_local(move || self.conversations.in_watched()), UnsyncCallback::new(move |_| self.conversations.show_watched(self))))}
+                            {(incoming && !local).then(|| nav("mail-meeting-agenda", IconName::BookOpen, Signal::stored_local(false),
+                                UnsyncCallback::new(move |_|super::super::agenda::show(self))))}
                             {(incoming && !local).then(|| nav("mail-reminder-title", IconName::Clock, Signal::stored_local(false),
                                 UnsyncCallback::new(move |_| self.reminders.show(self))))}
                             {nav("mail-local-title", IconName::Archive, Signal::derive_local(move || self.archive.active(self)),

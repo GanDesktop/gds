@@ -36,7 +36,8 @@
     overflow-wrap: anywhere;
 }
 .mail-envelope { width: 100%; min-width: 0; gap: 6px; }
-.mail-envelope-top { width: 100%; min-width: 0; align-items: center; gap: 8px; }
+.mail-envelope-top { width: 100%; min-width: 0; align-items: center; flex-wrap: wrap; gap: 8px; }
+.mail-envelope-meta { margin-left: auto; min-width: 0; flex: none; align-items: center; gap: 6px; }
 .mail-author-mark {
     display:flex; flex:none; width:32px; height:32px; align-items:center; justify-content:center;
     border:1px solid var(--gds-border); border-radius:16px;
@@ -55,7 +56,7 @@
 .mail-envelope-row { width: 100%; min-width: 0; align-items: baseline; gap: 8px; }
 .mail-envelope-label { flex: none; width: 4.5em; color: var(--gds-muted-foreground); font-size: var(--gds-text-xs); }
 .mail-envelope-value { flex: 1; min-width: 0; font-size: var(--gds-text-sm); overflow-wrap: anywhere; }
-.mail-author-line { flex: 1 1 0%; min-width: 0; align-items: flex-start; gap: 3px; }
+.mail-author-line { flex: 1 1 12em; min-width: 0; align-items: flex-start; gap: 3px; }
 .mail-sender-proof { align-items: center; gap: 6px; min-width: 0; color: var(--gds-muted-foreground); }
 .mail-sender { font-size: var(--gds-text-sm); font-weight: 600; overflow-wrap: anywhere; }
 .mail-address, .mail-date, .mail-status, .mail-placeholder {
@@ -165,6 +166,16 @@
     .mail-body, .mail-plain { padding: 10px 14px 16px; }
     .mail-document-notice, .mail-link-list { padding: 5px 14px; }
 }
+@media (max-width: 560px) {
+    .mail-author-line { flex: 1 1 0%; }
+    .mail-envelope-expanded .mail-author-address, .mail-envelope-expanded .mail-recipient-preview { display:none; }
+    .mail-envelope-label { width: 2.8em; }
+    .mail-envelope-meta { width: 100%; justify-content: space-between; margin-left: 0; }
+    .mail-envelope-meta .mail-date { flex: 1 1 0%; min-width: 0; }
+}
+.mail-reader-tools-compact { padding-left: 8px; padding-right: 8px; gap: 2px; }
+.mail-reader-tools-compact .mail-reader-action-label { display: none; }
+.mail-reader-tools-compact .mail-reader-action { padding: 0 6px; min-width: 30px; }
 
 .mail-attachments, .mail-download-body { flex: none; width: 100%; padding: 5px 18px; align-items: flex-start; gap: 4px; border-bottom: 1px solid var(--gds-border); }
 .mail-download-body { padding: 16px 24px; gap: 8px; }

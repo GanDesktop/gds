@@ -2,11 +2,7 @@
 use crate::entities::message::Message;
 use gds::{
     i18n::text_untracked as text,
-    ui::{
-        IconButtonProps, IconName, IconProps,
-        button::ButtonSize,
-        time::{Format, Timestamp},
-    },
+    ui::{IconButtonProps, IconName, IconProps, button::ButtonSize, time::Timestamp},
 };
 use zgui::prelude::*;
 
@@ -28,7 +24,7 @@ pub(super) fn view(message: &Message, verification: Signal<String, LocalStorage>
     let prominent = !message.identity.concerns.is_empty() || message.has_receiver_signature;
     let expanded = RwSignal::new(false);
     AnyView::new(view! {
-        column(class = "mail-envelope") {
+        column(class = "mail-envelope", class:mail-envelope-expanded=move || expanded.get()) {
             row(class = "mail-envelope-top") {
                 box(class="mail-author-mark",a11y:hidden=true) {
                     Icon(name=IconName::User,size=18.)
@@ -42,12 +38,14 @@ pub(super) fn view(message: &Message, verification: Signal<String, LocalStorage>
                         text(class="mail-recipient-preview") {{gds::t!("mail-reader-recipient",recipient=value.clone())}}
                     })}
                 }
-                {date.map(|value| view! {box(class="mail-date") {{Timestamp::new(Some(value))}}})}
-                IconButton(size=ButtonSize::IconSm,
-                    icon=Signal::derive_local(move||if expanded.get(){IconName::ChevronUp}else{IconName::ChevronDown}),
-                    label=text("mail-envelope-details"),a11y:expanded=move || expanded.get(),
-                    active=Signal::derive_local(move||expanded.get()),
-                    on:click=move |_|expanded.update(|show| *show = !*show))
+                row(class="mail-envelope-meta") {
+                    {date.map(|value| view! {box(class="mail-date") {{Timestamp::new(Some(value))}}})}
+                    IconButton(size=ButtonSize::IconSm,
+                        icon=Signal::derive_local(move||if expanded.get(){IconName::ChevronUp}else{IconName::ChevronDown}),
+                        label=text("mail-envelope-details"),a11y:expanded=move || expanded.get(),
+                        active=Signal::derive_local(move||expanded.get()),
+                        on:click=move |_|expanded.update(|show| *show = !*show))
+                }
             }
             {reply_to.map(|value| view! {text(class="mail-address mail-reply-address") {{value}}})}
             {prominent.then(|| view! {row(class="mail-sender-proof"){
@@ -64,7 +62,7 @@ pub(super) fn view(message: &Message, verification: Signal<String, LocalStorage>
                 }})}
                 {date.map(|value| view! {row(class = "mail-envelope-row") {
                     text(class = "mail-envelope-label") {{text("mail-column-date")}}
-                    box(class = "mail-date") {{Timestamp::new(Some(value)).format(Format::Absolute)}}
+                    text(class = "mail-date mail-full-date") {{move ||crate::features::workspace::display::precise(value)}}
                 }})}
                 {(!prominent).then(||view!{row(class="mail-sender-proof"){
                     Icon(name=IconName::Shield,size=14.) text(class="mail-status") {{move||verification.get()}}

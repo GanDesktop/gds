@@ -10,6 +10,7 @@ mod tests;
 #[derive(Clone, Debug)]
 pub struct ReceivedAttachment {
     pub(crate) tnef: Option<Arc<super::tnef::Envelope>>,
+    pub(crate) calendar_method: Option<String>,
     pub(crate) invitation: Option<Arc<crate::entities::calendar::Invitation>>,
     pub part: String,
     pub name: String,
@@ -80,6 +81,9 @@ pub(super) fn collect<'a>(
                     },
                 );
             result.push(ReceivedAttachment {
+                calendar_method: (part.ctype.mimetype == "text/calendar")
+                    .then(|| part.ctype.params.get("method").cloned())
+                    .flatten(),
                 tnef,
                 invitation,
                 part: id.to_owned(),

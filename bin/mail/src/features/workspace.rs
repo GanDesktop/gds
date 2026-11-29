@@ -4,6 +4,7 @@ use crate::{
     shared::data::data_dir,
 };
 use anyhow::Result;
+pub(crate) mod display;
 fn store() -> Result<Store> {
     Store::open(&data_dir()?)
 }

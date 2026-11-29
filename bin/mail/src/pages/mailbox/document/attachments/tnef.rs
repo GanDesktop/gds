@@ -27,6 +27,7 @@ fn contents(
             &ReceivedAttachment {
                 tnef: None,
                 invitation: None,
+                calendar_method: None,
                 part: id,
                 name,
                 mime,

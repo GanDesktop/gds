@@ -348,6 +348,13 @@ impl Lane {
                     &self.key,
                     &self.folder,
                     before.is_none(),
+                    before.is_none()
+                        && self.folder == "INBOX"
+                        && crate::entities::workspace::Store::open(
+                            &crate::shared::data::data_dir()?
+                        )
+                        .and_then(|s| s.notices(&self.key))
+                        .is_ok_and(|n| n.allows(crate::entities::workspace::Notice::Arrivals)),
                 )?,
                 page.unavailable_pins,
             ));

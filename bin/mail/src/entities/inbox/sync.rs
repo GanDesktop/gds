@@ -69,6 +69,7 @@ impl Store {
         account: &str,
         folder: &str,
         head: bool,
+        desktop_alerts: bool,
     ) -> Result<Receipt> {
         let folder = normalized_folder(account, folder)?;
         let can_notify = head && folder == "INBOX";
@@ -110,22 +111,27 @@ impl Store {
         } else {
             old.unwrap_or(highest)
         };
-        let new = if can_notify && let Some(prior) = old.filter(|uid| *uid < high) {
+        let (new, latest): (u32, Option<u32>) = if can_notify
+            && let Some(prior) = old.filter(|uid| *uid < high)
+        {
             let sql = if has_options {
                 include_str!("sync/arrivals.sql")
             } else {
-                "SELECT count(*) FROM imap_effective_headers WHERE account=? AND folder=?
+                "SELECT count(*), max(uid) FROM imap_effective_headers WHERE account=? AND folder=?
                  AND uid_validity=? AND uid>? AND uid<=?
                  AND NOT EXISTS (SELECT 1 FROM json_each(flags) WHERE lower(value)=?6)"
             };
             tx.query_row(
                 sql,
                 params![account, folder, epoch, prior, high, r"\seen"],
-                |r| r.get(0),
+                |r| Ok((r.get(0)?, r.get(1)?)),
             )?
         } else {
-            0
+            (0, None)
         };
+        if desktop_alerts && let Some(uid) = latest {
+            super::notifications::enqueue(&tx, account, folder, epoch, uid, new)?;
+        }
         tx.execute(
             "INSERT OR REPLACE INTO imap_sync_receipts VALUES(?,?,?,?,?)",
             params![account, folder, epoch, high, at],

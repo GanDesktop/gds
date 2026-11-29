@@ -75,6 +75,9 @@ pub(crate) fn service_schedules() -> Result<(i64, Vec<String>)> {
             continue;
         };
         let mut db = store(account)?;
+        if db.item(id)?.restore_review {
+            continue;
+        }
         let Some(lease) = db.acquire(id)? else {
             continue;
         };

@@ -17,3 +17,7 @@ mail-sync-retry = Retry now
 mail-sync-use-poll = Use polling
 mail-sync-use-idle = Use server push
 mail-sync-new = { $account } · New unread mail: { $count }
+
+mail-desktop-new = New mail
+mail-desktop-read = Read mail
+mail-desktop-missing = The message was removed or the notification has expired.

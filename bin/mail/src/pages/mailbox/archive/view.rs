@@ -68,7 +68,10 @@ impl LocalFolders {
                     text(class="mail-list-subject"){{subject}}
                     text(class="mail-list-from"){{description}}
                 }
-                {(!letter.date.is_empty()).then(||view!{text(class="mail-local-letter-date"){{letter.date}}})}
+                {(!letter.date.is_empty()).then(||view!{box(class="mail-local-letter-date"){{match mailparse::dateparse(&letter.date).ok().and_then(|s|chrono::DateTime::from_timestamp(s,0)){
+                    Some(at)=>gds::ui::time::Timestamp::new(Some(at.into())).into_view(),
+                    None=>AnyView::new(view!{text{{letter.date}}}),
+                }}}})}
             }
         })
     }

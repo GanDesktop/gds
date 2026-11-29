@@ -1,7 +1,7 @@
 -- Count ordinary unread arrivals after the durable INBOX cursor. Dedicated watched
 -- notifications use their own cursor. Muting and watching apply to a whole thread.
-WITH RECURSIVE newcomers(node) AS (
-    SELECT d.node FROM conversation_documents d
+WITH RECURSIVE newcomers(node,uid) AS (
+    SELECT d.node,d.uid FROM conversation_documents d
     JOIN conversation_arrivals a ON (a.account,a.node,a.arrival)=(d.account,d.node,d.id)
     JOIN imap_effective_headers h ON (h.account,h.folder,h.uid_validity,h.uid)=(d.account,d.folder,d.epoch,d.uid)
     WHERE d.account=?1 AND d.folder=?2 AND d.epoch=?3 AND d.uid>?4 AND d.uid<=?5
@@ -17,5 +17,5 @@ WITH RECURSIVE newcomers(node) AS (
     FROM members m JOIN conversation_options o ON o.account=?1 AND o.node=m.node
     WHERE o.property IN ('muted','watched')
 )
-SELECT count(*) FROM newcomers n
+SELECT count(*),max(n.uid) FROM newcomers n
 WHERE NOT EXISTS (SELECT 1 FROM choices WHERE origin=n.node AND recent=1 AND enabled)

@@ -350,6 +350,8 @@ impl Mailbox {
         let picture = UnsyncCallback::new(move |(name, bytes)| {
             preview.picture(crate::features::message_files::Export { name, bytes });
         });
+        let tools = NodeRef::new();
+        let tools_width = tools.observe_border_size();
         let invitation = calendar::view(self, message);
         let receipt = receipts::view(self, message);
         let list_controls = mailing_list::view(self, message);
@@ -433,11 +435,18 @@ impl Mailbox {
                         {envelope}
                         {list_controls}
                     }
-                    row(class = "mail-document-tools") {
-                        Button(class = "mail-reply", icon = IconName::Undo2, size = ButtonSize::Sm,
-                            variant = ButtonVariant::Outline, on:click = move |_| self.respond_current(key, Response::Reply)) {{text("mail-reply")}}
-                        Button(icon = IconName::Redo2, size = ButtonSize::Sm, variant = ButtonVariant::Ghost,
-                            on:click = move |_| self.respond_current(key, Response::Forward)) {{text("mail-forward")}}
+                    row(node_ref=tools, class = "mail-document-tools",
+                        class:mail-reader-tools-compact=move || tools_width.get().is_some_and(|size| size.width.0 < 420.)) {
+                        Button(class="mail-reader-action", icon=IconName::Undo2, size=ButtonSize::Sm,
+                            tooltip=text("mail-reply"), a11y:label=text("mail-reply"),
+                            variant=ButtonVariant::Outline, on:click=move |_| self.respond_current(key, Response::Reply)) {
+                            text(class="mail-reader-action-label") {{text("mail-reply")}}
+                        }
+                        Button(class="mail-reader-action", icon=IconName::Redo2, size=ButtonSize::Sm,
+                            tooltip=text("mail-forward"), a11y:label=text("mail-forward"),
+                            variant=ButtonVariant::Ghost, on:click=move |_| self.respond_current(key, Response::Forward)) {
+                            text(class="mail-reader-action-label") {{text("mail-forward")}}
+                        }
                         box(class = "mail-reader-spacer") {}
                         IconButton(icon = IconName::ChevronUp, size = ButtonSize::IconSm, label = text("mail-previous"),
                             disabled = Signal::derive_local(move || previous.get().is_none()),

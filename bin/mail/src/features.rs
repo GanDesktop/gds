@@ -1,5 +1,6 @@
 pub(crate) mod accounts;
 pub(crate) mod attachment_preview;
+pub(crate) mod backup;
 pub(crate) mod conversations;
 pub(crate) mod draft;
 pub(crate) mod identities;
@@ -28,3 +29,5 @@ pub(crate) mod calendar;
 pub(crate) mod diagnostics;
 
 pub(crate) mod workspace;
+
+pub(crate) mod notifications;

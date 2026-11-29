@@ -9,6 +9,7 @@ use zgui::{
 };
 
 mod accounts;
+mod agenda;
 mod archive;
 mod chrome;
 mod compose;
@@ -111,12 +112,43 @@ pub(super) struct Mailbox {
     listing: list_navigation::Navigation,
     epoch: RwSignal<Option<u32>>,
     pub status: RwSignal<String>,
+    sync_summary: RwSignal<Option<SyncSummary>, LocalStorage>,
     render_notice: RwSignal<Option<String>>,
     draft: Draft,
     files: document::FileActions,
     search: search::Search,
 }
 
+#[derive(Clone)]
+struct SyncSummary {
+    cached: bool,
+    count: u32,
+    skipped: usize,
+    unavailable: Vec<String>,
+}
+impl SyncSummary {
+    fn label(&self) -> String {
+        let count = i64::from(self.count);
+        let mut label = if self.cached {
+            gds::t!("mail-sync-cached", count)
+        } else {
+            gds::t!("mail-sync-complete", count)
+        };
+        if self.skipped > 0 {
+            label.push_str(&format!(" · {} {}", text("mail-skipped"), self.skipped));
+        }
+        if !self.unavailable.is_empty() {
+            label.push_str(&format!(
+                " · {}",
+                gds::t!(
+                    "mail-download-unavailable",
+                    folders = self.unavailable.join(", ")
+                )
+            ));
+        }
+        label
+    }
+}
 impl Mailbox {
     fn new(
         messages: Rc<Vec<Message>>,
@@ -176,6 +208,7 @@ impl Mailbox {
             listing: list_navigation::Navigation::new(),
             epoch: RwSignal::new(None),
             status,
+            sync_summary: RwSignal::new_local(None),
             render_notice: RwSignal::new(None),
             draft: Draft::new(status, account, offline),
             files: document::FileActions::new(status),
@@ -213,6 +246,7 @@ impl Mailbox {
         self.links.set(false);
         self.target.set(None);
         self.selected.set(index);
+        self.sync_summary.set(None);
         self.status.set(String::new());
     }
 
@@ -252,37 +286,22 @@ impl Mailbox {
         if self.reconcile_filter() && list_focused {
             self.listing.focus_row(self.selected.get_untracked());
         }
-        let count = i64::from(page.mailbox_count);
-        let mut label = if cached {
-            gds::t_untracked!("mail-sync-cached", count)
-        } else {
-            gds::t_untracked!("mail-sync-complete", count)
-        };
-        if page.skipped > 0 {
-            label.push_str(&format!(" · {} {}", text("mail-skipped"), page.skipped));
-        }
-        if !page.unavailable_pins.is_empty() {
-            label.push_str(&format!(
-                " · {}",
-                gds::t_untracked!(
-                    "mail-download-unavailable",
-                    folders = page.unavailable_pins.join(", ")
-                )
-            ));
-        }
-        self.status.set(label);
+        self.sync_summary.set(Some(SyncSummary {
+            cached,
+            count: page.mailbox_count,
+            skipped: page.skipped,
+            unavailable: page.unavailable_pins,
+        }));
+        self.status.set(String::new());
     }
 
     fn toggle_theme(self) {
-        use gds::appearance::theme::{Mode, ModePreference};
-        let gds = Gds::current();
-        let theme = gds.appearance().theme();
-        let mut appearance = theme.prepared().with_untracked(|p| p.appearance().clone());
-        appearance.mode = match theme.mode_untracked() {
-            Mode::Light => ModePreference::Dark,
-            Mode::Dark => ModePreference::Light,
+        use crate::features::workspace::display::{self, Palette, Update};
+        let next = match Gds::current().appearance().theme().mode_untracked() {
+            gds::appearance::theme::Mode::Light => Palette::Dark,
+            gds::appearance::theme::Mode::Dark => Palette::Light,
         };
-        if let Err(error) = theme.apply(&appearance) {
+        if let Err(error) = display::update(Update::Palette(next)) {
             self.status.set(error.to_string());
         }
     }
@@ -409,6 +428,7 @@ fn workspace_with_desktop(
     account: transport::Account,
     desktop: Option<desktop::Host>,
 ) -> AnyView {
+    crate::features::workspace::display::setup_timestamps();
     let desktop = StoredValue::new_local(desktop);
     let local_files = !start_inbox && !messages.is_empty();
     let screen = try_use_window().map(|window| window.size());
@@ -416,11 +436,14 @@ fn workspace_with_desktop(
         screen.map_or(gds::ui::window::INITIAL_WIDTH, |size| size.get().width.0)
     });
     let workspace = workspace::Panel::new(width);
-    let split = Signal::derive_local(move || workspace.layout.get().split);
-    let can_split = Signal::derive_local(move || width.get() >= 820.);
-    let single_pane = Signal::derive_local(move || !can_split.get() || !split.get());
+    let split = workspace.split;
+    let can_split = workspace.can_split;
+    let single_pane = Signal::derive_local(move || !split.get());
     let profiles = profiles::Profiles::new(account);
     let service = sync::service();
+    if !local_files && let Some(host) = desktop.get_value() {
+        host.listen_for_arrivals(&service.get_value());
+    }
     let initial_messages = StoredValue::new_local(messages);
     let renderer = StoredValue::new_local(renderer);
     AnyView::new(view! {
@@ -433,7 +456,7 @@ fn workspace_with_desktop(
                 mail.seen.observe(mail);
                 mail.showing_reader.set(local && initial.len() == 1);
                 if offline { mail.draft.queue.restore_offline(mail); } else { mail.draft.queue.reconnect(mail); }
-                if !local {mail.sync.start(mail);mail.draft.queue.start_clock(mail);mail.reminders.start(mail);mail.contacts.start_directories(mail);}
+                if !local {mail.sync.start(mail,desktop.with_value(Option::is_none));mail.draft.queue.start_clock(mail);mail.reminders.start(mail);mail.contacts.start_directories(mail);}
                 if !local && profiles.current().has_incoming() {
                     mail.organize.initialize(mail);
                     mail.search.library.reload(mail);
@@ -445,7 +468,15 @@ fn workspace_with_desktop(
                     }
                 }
                 desktop.with_value(|host| {if let Some(host)=host {host.attach(mail);}});
-                chrome::window(mail, local, width, split, can_split)
+                AnyView::new(view! {
+                    for language in move || [Gds::current().i18n().language()], key = |language: &gds::i18n::Language| *language {
+                        {Scoped::new(move || {
+                            if !local && let Some(window)=try_use_window() { window.set_title(text("mail-title")); }
+                            let _ = language;
+                            chrome::window(mail,local,width,split,can_split)
+                        })}
+                    }
+                })
             })}
         }
     })

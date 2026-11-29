@@ -27,7 +27,7 @@ pub(crate) use outbox::schedule::{
 };
 pub(crate) use outbox::{
     flush_outbox, outbox_attempts, outbox_items, queue_message, reconcile_delivery, retry_archive,
-    retry_delivery, submit_queued,
+    retry_delivery, review_restored, submit_queued,
 };
 
 mod cache;

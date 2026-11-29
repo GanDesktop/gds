@@ -13,16 +13,19 @@ const PATH: &str = "/io/github/GanDesktop/Mail";
 const IFACE: &str = "org.freedesktop.Application";
 struct Application(mpsc::Sender<Request>);
 impl Application {
+    fn token(data: &HashMap<String, OwnedValue>) -> String {
+        ["activation-token", "desktop-startup-id"]
+            .into_iter()
+            .find_map(|k| <&str>::try_from(data.get(k)?).ok())
+            .unwrap_or_default()
+            .to_owned()
+    }
     async fn route(
         &self,
         uris: &[String],
         data: HashMap<String, OwnedValue>,
     ) -> zbus::fdo::Result<()> {
-        let token = ["activation-token", "desktop-startup-id"]
-            .into_iter()
-            .find_map(|key| <&str>::try_from(data.get(key)?).ok())
-            .unwrap_or_default()
-            .to_owned();
+        let token = Self::token(&data);
         let request = Request::from_uris(uris, token)
             .map_err(|e| zbus::fdo::Error::InvalidArgs(e.to_string()))?;
         self.0
@@ -46,12 +49,25 @@ impl Application {
     async fn activate_action(
         &self,
         action_name: String,
-        _parameter: Vec<OwnedValue>,
-        _platform_data: HashMap<String, OwnedValue>,
+        parameter: Vec<OwnedValue>,
+        platform_data: HashMap<String, OwnedValue>,
     ) -> zbus::fdo::Result<()> {
-        Err(zbus::fdo::Error::InvalidArgs(format!(
-            "Unknown application action: {action_name}"
-        )))
+        let id = match (action_name.as_str(), parameter.as_slice()) {
+            ("open-arrival", [token]) => <&str>::try_from(token)
+                .ok()
+                .and_then(|s| uuid::Uuid::parse_str(s).ok()),
+            _ => None,
+        }
+        .ok_or_else(|| {
+            zbus::fdo::Error::InvalidArgs("Expected an open-arrival notification token".into())
+        })?;
+        self.0
+            .send(Request {
+                targets: vec![crate::entities::desktop::Target::Arrival(id)],
+                token: Self::token(&platform_data),
+            })
+            .await
+            .map_err(|_| zbus::fdo::Error::Failed("Mail has closed".into()))
     }
 }
 pub(super) enum Instance {

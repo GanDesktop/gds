@@ -17,3 +17,7 @@ mail-sync-retry = 立即重试
 mail-sync-use-poll = 使用定时收取
 mail-sync-use-idle = 使用服务器推送
 mail-sync-new = { $account } 收到 { $count } 封新的未读邮件
+
+mail-desktop-new = 有新邮件
+mail-desktop-read = 阅读邮件
+mail-desktop-missing = 这封邮件已移除，或通知已过期。

@@ -130,3 +130,16 @@
 .mail-results-narrow .mail-result-letter { flex: 1 1 65%; margin-left: 13px; }
 
 .mail-reminder-row { flex-direction: column; align-items: flex-start; gap: 3px; }
+
+.mail-display-dialog { width: 100%; min-width: 0; gap: 12px; }
+.mail-display-scroll { width: 100%; max-height: 65vh; min-width: 0; overflow-y: auto; }
+.mail-display-sections { width: 100%; min-width: 0; gap: 10px; }
+.mail-display-setting { width: 100%; min-width: 0; align-items: center; justify-content: space-between; flex-wrap: wrap; gap: 6px; }
+.mail-display-label { font-size: var(--gds-text-sm); }
+.mail-display-select { min-width: 155px; max-width: 100%; }
+.mail-display-zone, .mail-display-zone-entry { width: 100%; min-width: 0; gap: 6px; }
+.mail-display-zone-entry { align-items: center; flex-wrap: wrap; }
+.mail-display-zone-input { flex: 1 1 150px; min-width: 0; }
+.mail-display-sample { font-size: var(--gds-text-sm); color: var(--gds-muted-foreground); overflow-wrap: anywhere; }
+.mail-display-footer { justify-content: flex-end; }
+.mail-full-date { min-width: 0; white-space: normal; overflow-wrap: anywhere; }

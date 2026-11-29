@@ -61,7 +61,7 @@ def drafts(data):
     return rows
 
 
-def session(root, binary, keyboard=False):
+def session(root, binary, keyboard=False, meetings=False):
     env = os.environ.copy()
     runtime, data = root / "runtime", root / "data"
     assert env["XDG_RUNTIME_DIR"] == str(runtime) and str(runtime) in env["DBUS_SESSION_BUS_ADDRESS"]
@@ -73,6 +73,10 @@ def session(root, binary, keyboard=False):
         env["WAYLAND_DISPLAY"] = wait(lambda: next((p.name for p in runtime.glob("wayland-*") if p.is_socket()), None), "no private Wayland display")
         env["SWAYSOCK"] = str(wait(lambda: next(runtime.glob("sway-ipc*.sock"), None), "no private Sway IPC"))
         pointer = subprocess.Popen([env["GDS_MAIL_TEST_POINTER"]], env=env, stdin=subprocess.PIPE, text=True)
+        if meetings:
+            from meetings_gui import exercise
+            exercise(binary, env, pointer)
+            return
         if keyboard:
             from keyboard_flow import exercise
             exercise(binary, env)
@@ -181,6 +185,7 @@ def session(root, binary, keyboard=False):
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("binary", type=Path)
+    parser.add_argument("--meetings", action="store_true", help="respond to an invitation and open the local agenda")
     parser.add_argument("--keyboard", action="store_true", help="exercise keyboard reading, filing and sending")
     parser.add_argument("--private-session", type=Path, help=argparse.SUPPRESS)
     args = parser.parse_args()
@@ -188,7 +193,7 @@ def main():
     if not binary.is_file() or (binary.parent.name, binary.name) != ("debug", "gds-mail"):
         parser.error("pass the built debug/gds-mail binary to test with the development launcher")
     if args.private_session is not None:
-        session(args.private_session, binary, args.keyboard)
+        session(args.private_session, binary, args.keyboard, args.meetings)
         return
     with tempfile.TemporaryDirectory(prefix="gds-desktop-open-") as temp:
         root = Path(temp)
@@ -209,7 +214,7 @@ def main():
                        '<auth>EXTERNAL</auth><policy context="default"><allow own="*"/>'
                        '<allow send_destination="*"/><allow receive_sender="*"/></policy></busconfig>')
         subprocess.run(["dbus-run-session", "--config-file="+str(bus), "--", sys.executable, "-B", __file__,
-                        str(binary), *(["--keyboard"] if args.keyboard else []), "--private-session", str(root)], env=env, check=True)
+                        str(binary), *(["--keyboard"] if args.keyboard else []), *(["--meetings"] if args.meetings else []), "--private-session", str(root)], env=env, check=True)
 
 
 if __name__ == "__main__":

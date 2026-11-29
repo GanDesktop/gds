@@ -1,12 +1,14 @@
 mod accounts;
 mod actions;
 mod archive;
+mod backup;
 mod contacts;
 mod desktop;
 mod diagnostics;
 mod download;
 mod identities;
 mod junk;
+mod meetings;
 mod migrate;
 mod rules;
 mod search;
@@ -30,7 +32,7 @@ use crate::{
 };
 use anyhow::{Context, Result};
 use clap::{Parser, Subcommand};
-use gds::{app::Gds, i18n::Language, service::task_manager::Supervisor};
+use gds::{app::Gds, service::task_manager::Supervisor};
 use std::{io::Write, path::PathBuf, rc::Rc};
 
 #[derive(Parser)]
@@ -60,6 +62,12 @@ struct Arguments {
 
 #[derive(Subcommand)]
 enum Operation {
+    /// Review local calendar events and respond to an invitation in the selected mailbox.
+    #[command(subcommand)]
+    Meetings(meetings::Command),
+    /// Back up or restore the entire local mail profile.
+    #[command(subcommand)]
+    Backup(backup::Command),
     /// Manage local editable drafts and reconcile them with the mapped IMAP drafts folder.
     #[command(subcommand)]
     ServerDrafts(server_drafts::Command),
@@ -224,8 +232,10 @@ enum Operation {
     },
 }
 
-fn operate(operation: Operation, account: &transport::Account) -> Result<()> {
+fn operate(operation: Operation, account: &transport::Account, offline: bool) -> Result<()> {
     match operation {
+        Operation::Backup(command) => return backup::run(command),
+        Operation::Meetings(command) => meetings::run(account, command, offline)?,
         Operation::Diagnostics(command) => diagnostics::run(command, || Ok(account.clone()))?,
         Operation::Contacts(command) => contacts::run(account, command)?,
         Operation::Migrate(command) => migrate::run(command)?,
@@ -483,6 +493,11 @@ pub(crate) fn run(samples: &[&[u8]]) -> Result<()> {
         std::io::stdout().lock().write_all(doc.as_bytes())?;
         return Ok(());
     }
+    let activate = !matches!(&args.operation, Some(Operation::Backup(command)) if !matches!(command, backup::Command::Activate));
+    let _profile_session = crate::features::backup::session(activate)?;
+    if let Some(Operation::Backup(command)) = args.operation {
+        return backup::run(command);
+    }
     if let Some(Operation::Diagnostics(command)) = args.operation {
         return diagnostics::run(command, || transport::Account::start(args.account));
     }
@@ -503,7 +518,11 @@ pub(crate) fn run(samples: &[&[u8]]) -> Result<()> {
         return accounts::run(action);
     }
     if let Some(operation) = args.operation {
-        return operate(operation, &transport::Account::start(args.account)?);
+        return operate(
+            operation,
+            &transport::Account::start(args.account)?,
+            args.offline,
+        );
     }
 
     let uris = crate::entities::desktop::uris(&args.files)?;
@@ -524,12 +543,15 @@ pub(crate) fn run(samples: &[&[u8]]) -> Result<()> {
         desktop::Instance::Standalone => (None, None),
     };
     let account = transport::Account::start(args.account)?;
-    let language = Language::detect();
+    let display = crate::features::workspace::display::load().unwrap_or_else(|error| {
+        eprintln!("Cannot load mail display preferences: {error:#}");
+        Default::default()
+    });
+    let language = display.language();
     let catalog = crate::shared::i18n::catalog(language)?;
     let title = catalog.text("mail-title").unwrap_or("GDS Mail").to_owned();
     let tasks = supervisor.scope();
-    let appearance = gds::appearance::theme::Appearance::default();
-    supervisor.block_on(appearance.prime_session())?;
+    supervisor.block_on(display.theme().prime_session())?;
     let renderer = Renderer::new(tasks.clone());
     if let Err(error) = supervisor.block_on_named("Start mail renderer", renderer.warm_up())? {
         eprintln!("{error:#}");
@@ -572,15 +594,8 @@ pub(crate) fn run(samples: &[&[u8]]) -> Result<()> {
         .with_context(move || {
             let gds = Gds::install_process(tasks);
             gds.i18n().install_catalog(catalog);
-            if let Err(error) = gds.appearance().theme().apply(&appearance).or_else(|_| {
-                gds.appearance()
-                    .theme()
-                    .apply(&appearance.builtin_fallback())
-            }) {
-                eprintln!("{error}");
-            }
-            if let Err(error) = gds.appearance().typography().apply(&Default::default()) {
-                eprintln!("{error}");
+            if let Err(error) = crate::features::workspace::display::install(display) {
+                eprintln!("{error:#}");
             }
             gds.appearance().motion().follow_system();
             let host = mailbox::desktop::Host::new(title, window_renderer, account, args.offline);

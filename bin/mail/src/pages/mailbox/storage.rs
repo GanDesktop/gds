@@ -1,4 +1,5 @@
 //! Local disk usage, folder quota and search maintenance stay available independently.
+mod backup;
 use super::{Mailbox, text};
 use crate::features::{storage, transport::quota::Quota};
 use gds::ui::{
@@ -15,6 +16,7 @@ pub(super) struct Storage {
     quota: RwSignal<String, LocalStorage>,
     result: RwSignal<String, LocalStorage>,
     generation: RwSignal<u64>,
+    backup: backup::Backup,
 }
 
 fn amount(bytes: u64) -> String {
@@ -63,12 +65,14 @@ impl Storage {
             quota: RwSignal::new_local(String::new()),
             result: RwSignal::new_local(String::new()),
             generation: RwSignal::new(0),
+            backup: backup::Backup::new(),
         }
     }
     pub(super) fn show(self, mail: Mailbox) {
         self.generation.update(|g| *g += 1);
         let g = self.generation.get_untracked();
         self.open.set(true);
+        self.backup.refresh(mail);
         self.result.set(String::new());
         self.usage.set(text("mail-storage-loading"));
         mail.run_blocking("Measure local mail storage", storage::usage, move |r| {
@@ -139,6 +143,7 @@ impl Storage {
                 scroll(class="mail-folder-scroll"){column(class="mail-org-dialog-content"){
                     text(class="mail-list-subject"){{text("mail-storage-device")}}
                     text{{move||self.usage.get()}}
+                    {self.backup.view(mail)}
                     text(class="mail-list-subject"){{text("mail-storage-server")}}
                     text{{move||self.quota.get()}}
                     text(class="mail-list-subject"){{text("mail-storage-index")}}

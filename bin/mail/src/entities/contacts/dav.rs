@@ -89,6 +89,18 @@ fn add_remote(tx: &Transaction<'_>, book: &str, href: &str, remote: &Remote) -> 
 }
 
 impl Book {
+    pub(crate) fn dav_credential_slot(&self, id: &str) -> Result<String> {
+        Ok(self
+            .0
+            .query_row(
+                "SELECT slot FROM dav_credential_slots WHERE book=?",
+                [id],
+                |r| r.get(0),
+            )
+            .optional()?
+            .unwrap_or_else(|| id.to_owned()))
+    }
+
     pub fn dav_sources(&self, owner: &str) -> Result<Vec<Source>> {
         Ok(self
             .0

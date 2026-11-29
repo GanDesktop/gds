@@ -1,3 +1,4 @@
+mod response;
 use std::sync::Arc;
 
 use super::{Mailbox, files::FileActions, text};
@@ -28,7 +29,13 @@ fn line(value: String) -> AnyView {
     AnyView::new(view! { text(class="mail-calendar-line") {{value}} })
 }
 fn event(event: &Event) -> AnyView {
-    let title = if event.summary.is_empty() {
+    let cancelled = event
+        .meeting
+        .as_ref()
+        .is_some_and(|e| e.method == crate::entities::calendar::scheduling::Method::Cancel);
+    let title = if event.summary.is_empty() && cancelled {
+        text("mail-meeting-cancellation")
+    } else if event.summary.is_empty() {
         text("mail-calendar-untitled")
     } else {
         event.summary.clone()
@@ -44,6 +51,7 @@ fn event(event: &Event) -> AnyView {
                 line(gds::t_untracked!("mail-calendar-source", dates = source)),
             ],
         },
+        Err(_) if cancelled => Vec::new(),
         Err(e) => vec![line(issue(e))],
     };
     if !event.location.is_empty() {
@@ -68,6 +76,7 @@ fn event(event: &Event) -> AnyView {
 struct File {
     name: String,
     calendar: Arc<Invitation>,
+    declared: Option<String>,
 }
 
 impl File {
@@ -90,12 +99,23 @@ impl File {
         index: usize,
         page: RwSignal<usize>,
         total: usize,
-        files: FileActions,
+        mail: Mailbox,
+        sender: Option<&str>,
     ) -> AnyView {
         let contents = match self.calendar.events() {
             Ok(events) => event(&events[index]),
             Err(error) => line(issue(error)),
         };
+        let files: FileActions = mail.files;
+        let response = self
+            .calendar
+            .events()
+            .as_ref()
+            .ok()
+            .and_then(|events| events.get(index))
+            .and_then(|event| event.meeting.as_ref())
+            .filter(|e| e.matches_mime(self.declared.as_deref()))
+            .map(|e| response::card(mail, e.clone(), sender.map(str::to_owned)));
         let saving = self.export();
         let opening = saving.clone();
         let open = (!self.calendar.encoded).then(|| {
@@ -108,6 +128,7 @@ impl File {
             column(class="mail-calendar") {
                 text(class="mail-calendar-caption") {{text("mail-calendar-title")}}
                 {contents}
+                {response}
                 row(class="mail-calendar-tools") {
                     {open}
                     Button(size=ButtonSize::Sm, variant=ButtonVariant::Ghost,
@@ -141,12 +162,16 @@ pub(super) fn view(mail: Mailbox, message: &Message) -> AnyView {
             attachment.invitation.as_ref().map(|calendar| File {
                 name: attachment.name.clone(),
                 calendar: Arc::clone(calendar),
+                declared: attachment.calendar_method.clone(),
             })
         })
         .collect();
     if files.is_empty() {
         return AnyView::new(());
     }
+    let sender = (!mail.local_original && message.remote_id.is_some())
+        .then(|| message.identity.address.clone())
+        .flatten();
     let slots = RwSignal::new_local(None);
     let worker = files
         .iter()
@@ -174,7 +199,7 @@ pub(super) fn view(mail: Mailbox, message: &Message) -> AnyView {
             Some(Err(_)) => line(text("mail-calendar-invalid")),
             Some(Ok(slots)) => {
                 let (file, event) = slots[page.get()];
-                files[file].card(event, page, slots.len(), mail.files)
+                files[file].card(event, page, slots.len(), mail, sender.as_deref())
             }
         })
     })

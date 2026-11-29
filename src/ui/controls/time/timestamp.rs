@@ -30,6 +30,22 @@ pub(super) fn install_time_stylesheets() {
     zgui::view::install_stylesheet(TIME_SHEET, TIME_CSS);
 }
 
+/// Optional regional formatter for timestamps in a window. Its functions may read reactive preferences.
+#[derive(Clone, Copy)]
+pub struct TimestampFormatter {
+    pub presentation: fn(Format, Option<SystemTime>, SystemTime) -> Presentation,
+    pub precise: fn(SystemTime) -> String,
+}
+
+impl Default for TimestampFormatter {
+    fn default() -> Self {
+        Self {
+            presentation: Format::presentation,
+            precise,
+        }
+    }
+}
+
 /// Timestamp builder usable directly inside `view!` expressions or via [`TimestampView`].
 #[derive(Clone, Copy, Debug)]
 pub struct Timestamp {
@@ -55,7 +71,9 @@ impl Timestamp {
     #[must_use]
     pub fn render_text(self) -> String {
         let fmt = self.override_format.unwrap_or_else(format);
-        format_presentation(fmt.presentation(self.value, now()))
+        let regional =
+            zgui::reactive::use_local_context::<TimestampFormatter>().unwrap_or_default();
+        format_presentation((regional.presentation)(fmt, self.value, now()))
     }
 }
 
@@ -81,6 +99,7 @@ pub fn TimestampView(
 ) -> impl IntoView {
     install_time_stylesheets();
     let ticks = tick_signal();
+    let regional = zgui::reactive::use_local_context::<TimestampFormatter>().unwrap_or_default();
     let has_value = RwSignal::new_local(value.get_untracked().is_some());
     let sync_has_value = RenderEffect::new(move |_| {
         let next = value.get().is_some();
@@ -89,7 +108,8 @@ pub fn TimestampView(
         }
     });
     on_cleanup_local(move || drop(sync_has_value));
-    let tooltip_text = Signal::derive_local(move || value.get().map(precise).unwrap_or_default());
+    let tooltip_text =
+        Signal::derive_local(move || value.get().map(regional.precise).unwrap_or_default());
     let label_ref = node_ref.unwrap_or_default();
 
     move || {
@@ -101,7 +121,7 @@ pub fn TimestampView(
                 if fmt == Format::Relative {
                     let _ = ticks.get();
                 }
-                format_presentation(fmt.presentation(value.get(), now()))
+                format_presentation((regional.presentation)(fmt,value.get(), now()))
             }}}
         };
 

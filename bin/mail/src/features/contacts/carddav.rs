@@ -31,9 +31,10 @@ fn secret(source: &Source) -> Result<String> {
     if source.login.is_empty() {
         return Ok(String::new());
     }
+    let slot = book()?.dav_credential_slot(&source.id)?;
     keyring_operation(async {
         let ring = keyring().await?;
-        let list = ring.search_items(&attributes(&source.id)).await?;
+        let list = ring.search_items(&attributes(&slot)).await?;
         let item = list
             .first()
             .context("Reconnect the directory to store its password")?;
@@ -45,12 +46,13 @@ fn store_secret(s: &Source, value: &str) -> Result<()> {
     if s.login.is_empty() {
         return Ok(());
     }
+    let slot = book()?.dav_credential_slot(&s.id)?;
     keyring_operation(async {
         keyring()
             .await?
             .create_item(
                 &format!("GDS Mail · CardDAV · {}", s.label),
-                &attributes(&s.id),
+                &attributes(&slot),
                 oo7::Secret::blob(value.as_bytes()),
                 true,
             )
@@ -62,8 +64,9 @@ fn erase(s: &Source) -> Result<()> {
     if s.login.is_empty() {
         return Ok(());
     }
+    let slot = book()?.dav_credential_slot(&s.id)?;
     keyring_operation(async {
-        keyring().await?.delete(&attributes(&s.id)).await?;
+        keyring().await?.delete(&attributes(&slot)).await?;
         Ok(())
     })
 }

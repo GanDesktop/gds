@@ -5,7 +5,7 @@ use super::{
 use chrono::{Days, Duration, NaiveDate, Utc};
 use icalendar::parser::{Component, Property};
 
-fn moment(p: &Property<'_>, zones: &mut Zones<'_>) -> Parsed<When> {
+pub(super) fn moment(p: &Property<'_>, zones: &mut Zones<'_>) -> Parsed<When> {
     let s = p.val.as_str();
     let tz = param(p, "TZID");
     if param(p, "VALUE").is_some_and(|v| v.eq_ignore_ascii_case("DATE")) {

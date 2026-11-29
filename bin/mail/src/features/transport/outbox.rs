@@ -162,10 +162,16 @@ pub(crate) fn outbox_items(account: &Account) -> Result<Vec<Item>> {
     db.ids()?
         .into_iter()
         .map(|id| {
+            if db.item(id)?.restore_review {
+                return db.item(id);
+            }
             let _lease = db.acquire(id)?;
             db.item(id)
         })
         .collect()
+}
+pub(crate) fn review_restored(account: &Account, id: Uuid) -> Result<Item> {
+    store(account)?.reviewed(id)
 }
 pub(crate) fn outbox_attempts(account: &Account, id: Uuid) -> Result<Vec<Attempt>> {
     store(account)?.attempts(id)
@@ -380,6 +386,11 @@ pub(crate) fn flush_outbox(account: &Account) -> Result<Vec<Item>> {
     let mut db = store(account)?;
     let mut out = Vec::new();
     for id in db.ids()?.into_iter().rev() {
+        let row = db.item(id)?;
+        if row.restore_review {
+            out.push(row);
+            continue;
+        }
         let Some(lease) = db.acquire(id)? else {
             continue;
         };

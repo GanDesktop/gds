@@ -76,7 +76,7 @@ impl Panel {
             },
         );
     }
-    pub(super) fn start(self, mail: Mailbox) {
+    pub(super) fn start(self, mail: Mailbox, window_alerts: bool) {
         let hub = self.hub.get_value();
         let mut changes = hub.subscribe();
         let initial = hub.list();
@@ -105,7 +105,8 @@ impl Panel {
                     let selected = Some(&row.key) == key.as_ref() && active == row.folder;
                     if row.completed > last {
                         mail.reminders.changed();
-                        if row.arrivals > arrivals
+                        if window_alerts
+                            && row.arrivals > arrivals
                             && crate::features::workspace::allows(
                                 &row.key,
                                 crate::features::workspace::Notice::Arrivals,
@@ -224,13 +225,7 @@ impl Panel {
     }
 }
 fn time(seconds: i64) -> String {
-    chrono::DateTime::from_timestamp(seconds, 0)
-        .map(|t| {
-            t.with_timezone(&chrono::Local)
-                .format("%Y-%m-%d %H:%M:%S")
-                .to_string()
-        })
-        .unwrap_or_default()
+    crate::features::workspace::display::epoch(seconds)
 }
 fn state(phase: Phase) -> &'static str {
     match phase {

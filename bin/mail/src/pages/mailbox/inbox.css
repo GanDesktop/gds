@@ -22,6 +22,10 @@
 .mail-inbox-row .mail-list-from { font-size:var(--gds-text-xs); font-weight:400; color:var(--gds-foreground); }
 .mail-inbox-row .mail-list-excerpt { padding-top:2px; }
 .mail-inbox-row .mail-row-date { margin-top:1px; max-width:30%; }
+.mail-preview-byline { width:100%; min-width:0; gap:8px; align-items:baseline; }
+.mail-preview-byline .mail-list-from { flex:1 1 0%; font-weight:600; }
+.mail-preview-byline .mail-row-date { margin:0; max-width:65%; overflow:hidden; white-space:nowrap; text-overflow:ellipsis; }
+.mail-preview-fields .mail-row-topic { width:100%; }
 .mail-inbox-row .mail-row-state { align-self:flex-start; margin-top:6px; }
 .mail-inbox-row .mail-unread-dot { width:5px; height:5px; }
 .mail-inbox-row[data-selected="true"] .mail-list-from,

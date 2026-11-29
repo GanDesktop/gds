@@ -6,6 +6,7 @@ use url::Url;
 pub(crate) enum Target {
     Compose(Mailto),
     Document(PathBuf),
+    Arrival(uuid::Uuid),
 }
 #[derive(Clone, Debug)]
 pub(crate) struct Request {

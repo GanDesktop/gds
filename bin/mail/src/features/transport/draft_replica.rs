@@ -21,7 +21,7 @@ pub(crate) fn accepted_sources(account: &Account) -> Result<Vec<String>> {
     }
     Ok(super::outbox_items(account)?
         .into_iter()
-        .filter(|row| row.delivery == "accepted")
+        .filter(|row| !row.restore_review && row.delivery == "accepted")
         .filter_map(|row| row.source)
         .collect())
 }

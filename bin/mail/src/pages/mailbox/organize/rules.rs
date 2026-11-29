@@ -246,13 +246,7 @@ impl Organize {
                         "reviewed" | "uncertain" => "mail-org-uncertain",
                         _ => "mail-rules-skipped",
                     });
-                    let when = chrono::DateTime::from_timestamp(r.created, 0)
-                        .map(|v| {
-                            v.with_timezone(&chrono::Local)
-                                .format("%Y-%m-%d %H:%M")
-                                .to_string()
-                        })
-                        .unwrap_or_default();
+                    let when = crate::features::workspace::display::epoch(r.created);
                     let detail = format!(
                         "{when} · {trigger} · {result} · {} · {} {}",
                         text(if r.kind == "tag" {

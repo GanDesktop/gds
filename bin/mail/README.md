@@ -6,7 +6,7 @@ GDS Mail 是 Linux 上的原生 Rust/zgui 邮件客户端。收件箱、写信�
 
 「邮箱」提供当前账户的收件箱、草稿和发件箱。服务器文件夹沿用账户中的名称。「资料库」可打开统一收件箱、关注的会话、本地文件夹和通讯录。点击侧栏底部的账户可进入账户设置。
 
-打开邮箱先看到当前文件夹的邮件列表。宽窗按主题、发件人和日期分列，窄窗将发件人和摘要排在主题下方。点击邮件在当前窗口阅读全文，点顶栏返回箭头回到原列表。宽窗右上角的「并排阅读」可同时显示列表和正文。拖动分隔线，或聚焦后按左右方向键，即可调整栏宽。顶栏可写信和搜索，Ctrl+K 聚焦搜索框，Ctrl+F 查找正在阅读的邮件。
+邮箱采用 GDS 文件的窗口工具栏、侧栏和列表选中样式。默认随窗口宽度调整。宽屏并排显示文件夹、邮件列表和正文，列表每行先显示发件人和时间，再显示主题和可用的摘要。缩小后可在全宽表格中按主题、发件人和日期浏览。窄窗显示紧凑列表，点击邮件后在原窗口阅读，顶栏返回键回到原列表。顶栏可写信和搜索，Ctrl+K 聚焦搜索框，Ctrl+F 查找正在阅读的邮件。
 
 ### 用键盘收发邮件
 
@@ -23,17 +23,43 @@ nix develop --impure --expr 'import ./bin/mail/tests/desktop-shell.nix' -c \
 
 ### 工作区设置
 
-左上角邮件菜单中的「工作区设置」可选择全宽列表或列表与正文并排。全宽表格可以调整主题与发件人占用的比例和日期列宽，列头可选择排序字段、再点可反转顺序。排序按账号和文件夹保存。并排模式可以拖动列表与正文之间的分隔线，重启后恢复比例。窗口不足 820 像素时使用单栏，放宽后恢复所选布局。
+左上角邮件菜单中的「工作区设置」可选择「随窗口调整」「全宽列表」或「列表与正文并排」。自动布局从 1200 像素起并排阅读，820 至 1199 像素使用全宽表格。宽度至少 820 像素时，也可以通过顶栏右侧按钮指定布局。已有账户沿用之前保存的选择。全宽表格可调节主题与发件人占用的比例和日期列宽，点击列头排序，再点可反转顺序。并排模式可拖动分隔线，也可聚焦后按左右方向键调整栏宽，重启后恢复比例。
 
 默认阅读模式可选原文、简版或文本，原文缩放沿用阅读器的 50% 至 300% 范围。默认手动标记已读。也可以在明确打开正文时立即标记，或连续停留 1 至 300 秒后标记。自动同步、预取正文、只让列表行获得焦点和启动时自动选中的邮件均不会触发自动已读。打开另一封信或返回列表会取消上一封的等待。到期时若有应用内模态对话框覆盖正文，该信会保持未读，可关闭弹窗后重新打开邮件。只切换桌面工作区且邮件仍打开时，计时会继续。离线阅读已缓存的正文时，已读操作先进入当前账号的持久队列，重连后以文件夹代际和 UID 核对并同步。
 
-「本账户的通知」可分别开关新邮件、关注会话回复和邮件提醒的应用内通知。关闭通知仍会收信和更新提醒列表，再开启后从后续事件开始提示。工作区布局、列宽和阅读偏好在同一设备上的各账号共用。
+「本账户的通知」可分别开关新邮件的桌面通知，以及关注会话回复和邮件提醒的应用内通知。关闭通知仍会收信和更新提醒列表，再开启后从后续事件开始提示。工作区布局、列宽和阅读偏好在同一设备上的各账号共用。
 
 用私有 Sway 桌面与回环 GreenMail 复验布局重启和 IMAP 已读状态，将末尾参数换成已构建的客户端路径。
 
 ```sh
 nix develop --impure --expr 'import ./bin/mail/tests/desktop-shell.nix' -c \
   bash -c '"$GDS_MAIL_FIXTURE_PYTHON" -B bin/mail/tests/workspace_settings.py target/debug/gds-mail'
+```
+
+### 桌面新邮件通知
+
+在「工作区设置 → 本账户的通知」切换「新邮件」。正在运行的客户端会监控已启用账户的 IMAP 收件箱。首次同步为现有邮件建立基线，之后每个账户各自合并新增的未读邮件。断网期间积压的邮件在恢复后合为一条，同一批邮件的重复刷新、查看历史页和收件箱代次重置均保持安静。已读邮件与静音会话会从新邮件提醒中排除，关注会话的回复沿用其独立的应用内提醒。
+
+桌面卡片仅使用通用标题，解锁时可显示合并的邮件数。发件人、账户名、主题和正文只在邮件窗口中显示。客户端从当前会话的 ScreenSaver 和 logind 查询锁定状态。任一服务报告锁定，或无法确定状态时，卡片也隐藏计数。点击后会聚焦当前邮件窗口，必要时切换到账户，并打开这一批中最新的可通知邮件。目标已移除、收件箱代次已变或本地点击令牌已超过 30 天时，会提示目标不可用。
+
+支持点击的原生通知服务使用 freedesktop 的默认动作及 Wayland 激活令牌。原生卡片的点击由运行中的邮件进程处理。无法使用原生通知服务时，客户端会尝试 XDG Notification portal，通过应用的 `open-arrival` 动作定位。通知服务器和桌面环境决定卡片的最终显示位置与系统勿扰行为。[桌面通知协议](https://specifications.freedesktop.org/notification/latest/protocol.html) · [XDG Notification portal](https://flatpak.github.io/xdg-desktop-portal/docs/doc-org.freedesktop.portal.Notification.html)
+
+下列回归启动独立的 Sway、Mako、D-Bus、系统密钥环和两套回环 GreenMail。可选环境变量 `H04_SCREENSHOT` 指定私有窗口截图的输出路径。
+
+```sh
+nix develop --impure --expr 'import ./bin/mail/tests/notification-shell.nix' -c \
+  bash -c '"$GDS_MAIL_NOTIFICATION_PYTHON" -B bin/mail/tests/notifications.py target/native-mail/debug/gds-mail'
+```
+
+### 外观、语言与显示时区
+
+在左上角邮件菜单打开「外观与语言」。界面语言可跟随系统，也可选择简体中文或 English。区域格式可单独选择中国或美国，例如保留英文菜单，同时按年月日显示时间。字号可在 12 至 24 像素之间调整，主题可选择跟随系统、浅色、深色或高对比度。设置立即应用于打开的邮箱，正在撰写的草稿可继续编辑。
+
+日期可显示为相对时间或日历日期。显示时区留空时跟随系统，也可填写 `Asia/Shanghai` 或 `America/New_York` 等 IANA 名称并点击「应用」。在阅读窗展开信头，可查看带 UTC 偏移的精确时间，区分夏令时回拨时先后两次出现的 01:30。显示设置作用于本机视图，邮件仍保留发件人写入的日期，定时发送沿用排程时选定的时区。要单独调整原始 HTML 正文的大小，可在「阅读模式」里设置原文缩放。
+
+```sh
+nix develop --impure --expr 'import ./bin/mail/tests/desktop-shell.nix' -c \
+  bash -c '"$GDS_MAIL_FIXTURE_PYTHON" -B bin/mail/tests/display_settings.py target/debug/gds-mail'
 ```
 
 ## 运行
@@ -122,7 +148,7 @@ nix develop --impure --expr 'import ./bin/mail/tests/desktop-shell.nix' -c \
 
 首次启动页或应用菜单中的「邮件使用帮助」提供中英文离线说明。遇到连接错误时，也可从「隐私与诊断」点「连接故障帮助」。分别核对收信与发信测试结果，可以区分凭据或密钥环问题、只影响 SMTP 的失败，以及证书名称、有效期或信任链错误。帮助页可直接进入当前账户设置、连接诊断、图片隐私、离线下载或本地文件夹。
 
-本地文件夹支持备份和恢复完整邮件档案；整套账户配置、草稿、发件箱、规则和密钥环的备份恢复尚未提供。服务商页说明 QQ 和网易授权码、Google 应用专用密码的资格与撤销条件，以及 Outlook.com 的 OAuth2 要求和 Exchange Online 的 SMTP AUTH 策略。外部资料只在点击后交给浏览器。[QQ 邮箱官方帮助](https://service.mail.qq.com/detail/0/75) · [网易客户端授权说明](https://help.mail.126.com/faqDetail.do?code=d7a5dc8471cd0c0e8b4b8f4f8e49998b374173cfe9171305fa1ce630d7f67ac217accc876718fdc1) · [Google 应用专用密码](https://support.google.com/accounts/answer/185833) · [Outlook.com 协议设置](https://support.microsoft.com/en-us/outlook/pop-imap-and-smtp-settings-for-outlook-com) · [Exchange Online 发信策略](https://learn.microsoft.com/en-us/exchange/clients-and-mobile-in-exchange-online/authenticated-client-smtp-submission)
+「存储与修复」可备份并恢复全部本机邮件资料。恢复后按账户重新授权，并逐封核对发件箱。本地文件夹也可单独备份和合并。服务商页说明 QQ 和网易授权码、Google 应用专用密码的资格与撤销条件，以及 Outlook.com 的 OAuth2 要求和 Exchange Online 的 SMTP AUTH 策略。外部资料只在点击后交给浏览器。[QQ 邮箱官方帮助](https://service.mail.qq.com/detail/0/75) · [网易客户端授权说明](https://help.mail.126.com/faqDetail.do?code=d7a5dc8471cd0c0e8b4b8f4f8e49998b374173cfe9171305fa1ce630d7f67ac217accc876718fdc1) · [Google 应用专用密码](https://support.google.com/accounts/answer/185833) · [Outlook.com 协议设置](https://support.microsoft.com/en-us/outlook/pop-imap-and-smtp-settings-for-outlook-com) · [Exchange Online 发信策略](https://learn.microsoft.com/en-us/exchange/clients-and-mobile-in-exchange-online/authenticated-client-smtp-submission)
 
 在仓库根目录的邮件开发环境运行 `cargo test --locked --features mail --bin gds-mail mailbox::guide` 可复验错误分类和两种语言的帮助内容。
 
@@ -238,6 +264,30 @@ gds-mail actions apply trash --folder INBOX --epoch 42 --uid 11 --to Trash
 **会议邀请。** 阅读窗识别 `text/calendar` 及 `.ics` 附件，显示活动时间、地点和组织者。带时区的邀请并列显示本地时间和发送方的时间，起止时刻分别使用当时的偏移量。全天活动显示实际占用的日历日期，浮动时间保留原钟点。多项活动可翻页。「保存文件」保留整份原始 ICS，「用日历打开」将其交给默认日历。损坏的 ICS 仍可另存或交给系统应用。如果连 MIME 传输编码也无法解码，可保存原始编码数据。可在接手的日历应用中继续导入活动。[iCalendar 时间与时区](https://www.rfc-editor.org/rfc/rfc5545.html#section-3.3.5)
 
 **Outlook 的 winmail.dat。** 阅读窗中点「Outlook 封装」解包。邮件自身的 MIME 纯文本直接可读；展开后分别列出普通附件、RTF 正文和会议元数据。可预览 PDF、另存普通附件或将完整的 `message.rtf` 交给系统应用打开。会议显示类名、主题、UTC 起止和地点。点「另存原始封装」可以保留整个文件，包括 OLE、嵌套 MAPI 对象和未解释的 Outlook 属性。封装截断或校验失败时仍可另存；若 MIME 传输编码损坏，则可保存带 `.encoded` 后缀的原始编码数据。仅缓存邮件头时先下载正文，再展开封装。[微软 TNEF 规范](https://learn.microsoft.com/en-us/openspecs/exchange_server_protocols/ms-oxtnef/c27c89ec-7f8b-48d3-9e27-dc7600d23854) · [RTF 压缩规范](https://learn.microsoft.com/en-us/openspecs/exchange_server_protocols/ms-oxrtfcp/)
+
+### 答复邀请并保存到本地日历
+
+从收件账户打开会议邀请。卡片列出获邀地址、组织者、原时区和本地时间。首次答复时填写目标日历名称，然后选择「参加」「暂定」或「拒绝」。GDS 将选择保存到本账户的本地日历，并向组织者发送 iTIP `REPLY`。若一个邀请同时列出本账户的多个地址，先在卡片中选择实际参加的身份。侧栏「本地日历」可查看保存的会议、所属日历及参与状态，关闭日程窗即可回到邮件。
+
+改期邀请沿用原日历。客户端以 UID 及单次会议的 RECURRENCE-ID 区分事件，按 SEQUENCE 和 DTSTAMP 判断修订先后；旧版本或内容冲突会提示。同一版本重复选择相同答复只会引用已保存的结果。收到取消通知后点「应用会议取消」，保留上次已知的时间和地点并标为已取消。取消操作和单纯阅读均不会投递邮件。离线答复保存在发件箱，可在恢复后点「发送待投递回复」。结果未知时先在发件箱核对服务器状态。[iTIP 修订次序](https://www.rfc-editor.org/rfc/rfc5546.html#section-2.1.5) · [iMIP 邮件封装](https://www.rfc-editor.org/rfc/rfc6047.html#section-2.4)
+
+只有从当前收件账户打开、含匹配 MIME 方法、组织者地址与唯一 From 地址相符，且能匹配本账户获邀身份的 REQUEST 或 CANCEL 才提供操作。省略 ATTENDEE 的取消通知可匹配已有事件。这里的地址比对不提供密码学身份验证。独立 EML、转交他人代办的邀请和不支持的范围更新仍可预览或保存原件。日历记录保存在本机；CalDAV、自动展开重复规则、系列未来实例范围改写和系统提醒另列于 H03a。
+
+```sh
+gds-mail headers --folder INBOX
+gds-mail meetings show --folder INBOX --epoch 42 --uid 7
+gds-mail meetings respond --folder INBOX --epoch 42 --uid 7 accept --calendar 工作
+gds-mail meetings list
+```
+
+`--epoch` 对应 `headers` 返回的 `uid_validity`，`--event` 选择同一封信里的第几个活动（从 1 开始）。多身份加 `--identity`，仅加入发件箱加 `--queue-only`，待投递或已明确失败的回复可用 `meetings retry` 加相同的文件夹、代际和 UID 再试。独立回归可在仓库根目录运行。
+
+```sh
+nix develop --impure --expr 'import ./bin/mail/tests/desktop-shell.nix' -c \
+  bash -c '"$GDS_MAIL_FIXTURE_PYTHON" -B bin/mail/tests/meetings.py target/native-mail/debug/gds-mail'
+nix develop --impure --expr 'import ./bin/mail/tests/desktop-shell.nix' -c \
+  bash -c '"$GDS_MAIL_FIXTURE_PYTHON" -B bin/mail/tests/desktop_open.py target/native-mail/debug/gds-mail --meetings'
+```
 
 ### 统一收件箱和已保存搜索
 
@@ -458,6 +508,31 @@ bin/mail/run.sh outbox check <发件项UUID>
 ```
 
 后续功能与验收条件见[开发任务清单](../../docs/apps/mail/tasks.md)。
+
+## 备份和恢复本机邮件资料
+
+从应用菜单打开「存储与修复」，点「保存备份」并选择新文件。备份包含全部本地文件夹及原始 MIME、已下载的 IMAP 邮件、POP3 收取记录、草稿及附件快照、发件箱及投递记录。联系人与 CardDAV 待同步改动、服务器草稿的比较版本、本地规则、ManageSieve 配置和本机已有的回退记录、标签、身份与签名、模板、拼写词典、隐私和工作区设置也随包保存。邮件和附件在文件中可直接读取，请选可信磁盘或加密卷。桌面密钥环、OAuth 令牌、环境变量和外部 CA 文件需要在目标设备单独配置。
+
+点「查看备份」，客户端逐项核验 SHA-256 和 SQLite 完整性并显示格式版本、文件数与大小。确认「下次启动时恢复」后，关闭所有 GDS 邮件进程再启动。启动时会整体切换到准备好的资料，当前配置保存到界面显示的 `gds-mail-recovery/<恢复编号>/previous`。确认后到切换前仍可取消。若只需合并几个本地文件夹，请使用「本地文件夹」页的档案恢复入口。整套恢复需要为新资料和暂存文件预留磁盘空间。
+
+密码账户需重新填写密码并启用，OAuth 账户需重新登录。POP3 重新填写密码，CardDAV 重新验证目录权限后才同步本机更改。ManageSieve 的线上脚本仍由服务器保存。恢复后待审查的 IMAP 操作保留在历史中，旧的删除预演和草稿冲突选择失效。发件箱中的每一条都暂停，包括已到期的计划、等待归档的副本和回执。请先检查每个收件人的结果、Message-ID、已发送文件夹和尝试记录，再按「我已核对，恢复此项」。启用邮箱或批量处理发件箱都不会释放其他项目。原有投递结果与结果不明时的核对规则继续生效。
+
+```sh
+gds-mail backup create ./本机邮件.gdsbackup
+gds-mail backup inspect ./本机邮件.gdsbackup
+gds-mail backup restore ./本机邮件.gdsbackup --confirm
+gds-mail backup status
+gds-mail backup activate
+gds-mail outbox show <待发项目ID>
+gds-mail outbox review-restored <待发项目ID> --confirm
+```
+
+`backup cancel` 可撤回等待重启的恢复。格式 2 使用带版本、大小和 SHA-256 的文件清单，也兼容格式 1 的校验清单。历史收件箱随恢复升级，旧单草稿 JSON 在首次打开对应账户时迁入多草稿库。专用回归使用临时 XDG 配置、独立 GNOME Keyring、GreenMail 和 Radicale，可在桌面测试环境运行。[备份恢复回归](./tests/backup.py)
+
+```sh
+nix develop --impure --expr 'import ./bin/mail/tests/desktop-shell.nix' -c \
+  bash -c '"$GDS_MAIL_FIXTURE_PYTHON" -B bin/mail/tests/backup.py target/native-mail/debug/gds-mail'
+```
 
 ## 本机存储、服务器配额与索引修复
 

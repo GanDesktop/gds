@@ -35,6 +35,7 @@ impl Policy {
         }
     }
 }
+pub(crate) mod meetings;
 mod receipts;
 pub(crate) mod schedule;
 pub(crate) use receipts::Decision;
@@ -63,6 +64,7 @@ pub struct Attempt {
 }
 #[derive(Debug, Clone, Serialize)]
 pub struct Item {
+    pub restore_review: bool,
     pub(crate) schedule: Option<schedule::Plan>,
     pub id: Uuid,
     pub subject: String,
@@ -222,6 +224,11 @@ impl Store {
             })?
             .collect::<rusqlite::Result<Vec<_>>>()?;
         Ok(Item {
+            restore_review: self.db.query_row(
+                "SELECT EXISTS(SELECT 1 FROM restore_holds WHERE item=?)",
+                [id.to_string()],
+                |r| r.get(0),
+            )?,
             schedule: self.plan(id)?,
             id,
             subject: raw.0,
@@ -279,8 +286,20 @@ impl Store {
         }
         Ok(attempts)
     }
+    pub(crate) fn reviewed(&self, id: Uuid) -> Result<Item> {
+        ensure!(
+            self.item(id)?.restore_review,
+            "This message is not waiting for restore review"
+        );
+        self.db
+            .execute("DELETE FROM restore_holds WHERE item=?", [id.to_string()])?;
+        self.item(id)
+    }
     pub fn acquire(&mut self, id: Uuid) -> Result<Option<Lease>> {
-        self.item(id)?;
+        ensure!(
+            !self.item(id)?.restore_review,
+            "This restored message is paused. Review the recipients, delivery history and Sent mailbox before releasing it."
+        );
         let file = OpenOptions::new()
             .read(true)
             .write(true)

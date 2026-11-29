@@ -36,6 +36,27 @@ def session(root, binary):
                 pointer.stdin.flush()
                 time.sleep(.45)
 
+            def pixels(region):
+                return subprocess.check_output(
+                    ["grim", "-g", region, "-t", "ppm", "-"], env=env, timeout=5
+                )
+
+            def changed_and_settled(region, before, description):
+                # The application menu fades out while its modal opens. Wait for the
+                # controls to reach their final bounds before sending another click.
+                sample = before
+                stable_since = time.monotonic()
+
+                def settled():
+                    nonlocal sample, stable_since
+                    frame = pixels(region)
+                    now = time.monotonic()
+                    if frame != sample:
+                        sample, stable_since = frame, now
+                    return frame != before and now - stable_since >= .35
+
+                wait(settled, f"{description} did not finish drawing")
+
             with local_server(False) as (config, ports, _), imaplib.IMAP4("127.0.0.1", ports["imap"]) as peer:
                 for key in ("WAYLAND_DISPLAY", "SWAYSOCK", "XDG_DATA_HOME"):
                     config[key] = env[key]
@@ -73,23 +94,41 @@ def session(root, binary):
                 def screenshot(name):
                     if destination := os.environ.get("GDS_MAIL_TEST_ARTIFACT_DIR"):
                         subprocess.run(["grim",str(Path(destination) / (name+".png"))],env=env,check=True)
+
+                def open_settings(prefix):
+                    menu_region = "13,46 190x140"
+                    modal_region = "323,185 322x140"
+                    before = pixels(menu_region)
+                    click(27, 24)
+                    changed_and_settled(menu_region, before, "application menu")
+                    screenshot(prefix + "menu")
+                    before = pixels(modal_region)
+                    click(81, 143)  # Workspace settings, above Appearance and language
+                    changed_and_settled(modal_region, before, "workspace settings")
+                    screenshot(prefix + "settings")
+
+                def select_preference(x, y, key, expected):
+                    click(x, y)
+                    try:
+                        wait(lambda: saved().get(key) == expected,
+                             f"workspace preference {key} should be {expected!r}")
+                    except AssertionError as error:
+                        screenshot("failed-" + key)
+                        raise AssertionError(f"{error}; persisted {saved()!r}") from error
+
                 screenshot("start")
                 click(310, 154)  # explicitly open UID3 with the default manual policy
                 time.sleep(.5)
                 assert not any(seen(i) for i in (1, 2, 3))
-                click(26, 23)
-                time.sleep(.4)
-                screenshot("menu")
-                click(80, 143)  # application menu / Workspace settings
-                time.sleep(.4)
-                screenshot("settings")
-                click(476, 220)  # split
-                click(615, 259)  # subject width
-                click(516, 296)  # date width
-                click(475, 363)  # default plain-text reading mode
-                click(460, 467)  # mark when opened
+                open_settings("")
+                select_preference(478, 220, "split", True)
+                select_preference(594, 220, "split", None)  # Follow window size
+                select_preference(478, 220, "split", True)
+                select_preference(615, 258, "subject", 72)
+                select_preference(519, 295, "date", 130)
+                select_preference(476, 363, "mode", "text")
+                select_preference(456, 468, "timing", "immediate")
                 screenshot("changed")
-                wait(lambda: saved().get("timing") == "immediate", "read policy failed")
                 before = saved()
                 assert before["split"] and before["mode"] == "text" and before["subject"] == 72 and before["date"] == 130
                 click(550, 575)
@@ -113,10 +152,8 @@ def session(root, binary):
                 app = launch()
                 wait(lambda: state() == "applied" and seen(2), "reconnect failed to mark the opened UID")
                 assert not seen(1) and not seen(3)
-                click(26, 23)
-                click(80, 143)
-                click(545, 467)  # delayed instead of immediate
-                wait(lambda: saved().get("timing") == "delayed", "delayed policy failed")
+                open_settings("reopened-")
+                select_preference(547, 468, "timing", "delayed")
                 click(550, 598)  # Done, below the delay field
                 click(320, 130)  # open UID3, then cover its body before the delay expires
                 subprocess.run(["wtype", "-k", "F1"], env=env, check=True)
@@ -136,10 +173,10 @@ def session(root, binary):
                     process.wait(timeout=8)
 
 
-def main():
+def main(script=__file__, exercise=session):
     binary = Path(sys.argv[1]).resolve()
     if len(sys.argv) == 4 and sys.argv[2] == "--private":
-        session(Path(sys.argv[3]), binary)
+        exercise(Path(sys.argv[3]), binary)
         return
     with tempfile.TemporaryDirectory(prefix="gds-mail-workspace-") as temp:
         root = Path(temp)
@@ -159,7 +196,7 @@ def main():
                        '<auth>EXTERNAL</auth><policy context="default"><allow own="*"/>'
                        '<allow send_destination="*"/><allow receive_sender="*"/></policy></busconfig>')
         subprocess.run(["dbus-run-session", "--config-file="+str(bus), "--", sys.executable, "-B",
-                        __file__, str(binary), "--private", str(root)], env=env, check=True)
+                        script, str(binary), "--private", str(root)], env=env, check=True)
 
 
 if __name__ == "__main__":

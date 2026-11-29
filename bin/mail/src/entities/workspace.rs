@@ -1,5 +1,6 @@
 //! Local presentation preferences. Each update merges just the requested field while
 //! holding SQLite's write lock, so two windows cannot undo unrelated choices.
+pub(crate) mod display;
 use super::inbox::listing::Order;
 use anyhow::{Result, ensure};
 use rusqlite::{Connection, OptionalExtension, TransactionBehavior, params};
@@ -25,7 +26,8 @@ pub(crate) enum Timing {
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(default)]
 pub(crate) struct Layout {
-    pub split: bool,
+    /// None follows the window size. Previously saved boolean choices remain explicit.
+    pub split: Option<bool>,
     pub pane: u16,
     pub subject: u16,
     pub date: u16,
@@ -37,7 +39,7 @@ pub(crate) struct Layout {
 impl Default for Layout {
     fn default() -> Self {
         Self {
-            split: false,
+            split: None,
             pane: 36,
             subject: 67,
             date: 120,
@@ -50,7 +52,7 @@ impl Default for Layout {
 }
 #[derive(Clone, Copy)]
 pub(crate) enum Change {
-    Split(bool),
+    Split(Option<bool>),
     Pane(u16),
     Subject(u16),
     Date(u16),
@@ -217,7 +219,7 @@ mod tests {
         let dir = tempfile::tempdir()?;
         let mut a = Store::open(dir.path())?;
         let mut b = Store::open(dir.path())?;
-        a.update(Change::Split(true))?;
+        a.update(Change::Split(Some(true)))?;
         b.update(Change::Mode(Mode::Text))?;
         a.update(Change::Subject(75))?;
         b.update(Change::Seconds(2))?;
@@ -232,7 +234,7 @@ mod tests {
         assert_eq!(
             s.layout()?,
             Layout {
-                split: true,
+                split: Some(true),
                 mode: Mode::Text,
                 subject: 75,
                 seconds: 2,
