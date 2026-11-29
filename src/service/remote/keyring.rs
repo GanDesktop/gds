@@ -6,9 +6,14 @@
 //! port, user)` to match [`Address::connection_key`].
 
 use std::{
+    borrow::Cow,
     collections::{BTreeMap, HashMap},
     path::PathBuf,
+    sync::{Arc, LazyLock, Mutex as SyncMutex, PoisonError, Weak},
 };
+
+use percent_encoding::{AsciiSet, CONTROLS, percent_decode_str, percent_encode};
+use tokio::sync::{Mutex as AsyncMutex, OwnedMutexGuard};
 
 use super::{Address, Credentials, Protocol};
 use crate::service::ParentWindow;
@@ -35,6 +40,63 @@ const ATTR_VOLUME_UUID: &str = "volume_uuid";
 const SECRET_KIND_PASSWORD: &str = "password";
 const SECRET_KIND_PRIVATE_KEY: &str = "private_key";
 
+const PAYLOAD_V1_HEADER: &str = "gds-remote-credential:v1";
+const PAYLOAD_ENCODE_SET: &AsciiSet = &CONTROLS.add(b'%');
+
+static ENDPOINT_LOCKS: LazyLock<SyncMutex<HashMap<String, Weak<AsyncMutex<()>>>>> =
+    LazyLock::new(|| SyncMutex::new(HashMap::new()));
+
+struct EndpointGuard {
+    key: String,
+    permit: Option<OwnedMutexGuard<()>>,
+}
+
+impl Drop for EndpointGuard {
+    fn drop(&mut self) {
+        // Release the async mutex permit (and its Arc refcount) before checking whether
+        // the map entry is idle so we never leak entries or evict an active lock.
+        self.permit.take();
+        let mut locks = ENDPOINT_LOCKS
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner);
+        if locks
+            .get(&self.key)
+            .is_some_and(|entry| entry.strong_count() == 0)
+        {
+            locks.remove(&self.key);
+        }
+    }
+}
+
+async fn lock_endpoint(key: String) -> EndpointGuard {
+    let mutex = {
+        let mut locks = ENDPOINT_LOCKS
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner);
+        locks.retain(|_, entry| entry.strong_count() > 0);
+        if let Some(existing) = locks.get(&key).and_then(Weak::upgrade) {
+            existing
+        } else {
+            let created = Arc::new(AsyncMutex::new(()));
+            locks.insert(key.clone(), Arc::downgrade(&created));
+            created
+        }
+    };
+    let permit = mutex.lock_owned().await;
+    EndpointGuard {
+        key,
+        permit: Some(permit),
+    }
+}
+
+fn remote_lock_key(address: &Address) -> String {
+    format!("remote:{}", address.connection_key())
+}
+
+fn volume_lock_key(uuid: &str) -> String {
+    format!("volume:{uuid}")
+}
+
 /// Errors produced when communicating with the desktop Secret Service.
 ///
 /// Error messages never include secret values.
@@ -57,6 +119,18 @@ struct EncodedItem {
     secret: String,
 }
 
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum LegacyCleanup {
+    None,
+    /// Delete only legacy attribute-tagged remote credential items (`secret_kind` attribute set),
+    /// never another writer's canonical item.
+    RemoveLegacyRemoteItems,
+}
+
+fn is_legacy_remote_item(attributes: &HashMap<String, String>) -> bool {
+    attributes.contains_key(ATTR_SECRET_KIND)
+}
+
 fn protocol_str(protocol: Protocol) -> &'static str {
     match protocol {
         Protocol::Sftp => "sftp",
@@ -71,7 +145,7 @@ fn default_port(protocol: Protocol) -> u16 {
     }
 }
 
-/// Builds the lookup attributes identifying all credential items belonging to `address`.
+/// Builds the fixed lookup attributes identifying the credential item belonging to `address`.
 #[must_use]
 pub(crate) fn lookup_attributes(address: &Address) -> BTreeMap<String, String> {
     BTreeMap::from([
@@ -112,8 +186,21 @@ pub(crate) fn item_label(address: &Address) -> String {
     }
 }
 
+fn encode_payload_value(raw: &str) -> String {
+    percent_encode(raw.as_bytes(), PAYLOAD_ENCODE_SET).to_string()
+}
+
+fn decode_payload_value(raw: &str) -> Option<String> {
+    percent_decode_str(raw)
+        .decode_utf8()
+        .ok()
+        .map(Cow::into_owned)
+}
+
 fn encode_item(address: &Address, credentials: &Credentials) -> Result<Option<EncodedItem>, Error> {
-    let mut attributes = lookup_attributes(address);
+    // Keep Secret Service lookup attributes fixed to the endpoint identity so `replace = true`
+    // atomically updates one canonical item regardless of auth method or key path changes.
+    let attributes = lookup_attributes(address);
     if let Some(key_path) = credentials.private_key.as_ref() {
         if !key_path.is_absolute() {
             return Err(Error::Backend(
@@ -125,33 +212,95 @@ fn encode_item(address: &Address, credentials: &Credentials) -> Result<Option<En
                 "private key path must be valid UTF-8".to_owned(),
             ));
         };
-        attributes.insert(
-            ATTR_SECRET_KIND.to_owned(),
-            SECRET_KIND_PRIVATE_KEY.to_owned(),
+        let mut secret = format!(
+            "{PAYLOAD_V1_HEADER}\nkind={SECRET_KIND_PRIVATE_KEY}\nprivate_key_path={}",
+            encode_payload_value(key_path),
         );
-        attributes.insert(ATTR_PRIVATE_KEY_PATH.to_owned(), key_path.to_owned());
+        if let Some(passphrase) = credentials
+            .key_passphrase
+            .as_deref()
+            .filter(|value| !value.is_empty())
+        {
+            secret.push_str("\nkey_passphrase=");
+            secret.push_str(&encode_payload_value(passphrase));
+        }
         return Ok(Some(EncodedItem {
             label: item_label(address),
             attributes,
-            secret: credentials.key_passphrase.clone().unwrap_or_default(),
+            secret,
         }));
     }
     if !credentials.password.is_empty() {
-        attributes.insert(ATTR_SECRET_KIND.to_owned(), SECRET_KIND_PASSWORD.to_owned());
+        let secret = format!(
+            "{PAYLOAD_V1_HEADER}\nkind={SECRET_KIND_PASSWORD}\npassword={}",
+            encode_payload_value(&credentials.password),
+        );
         return Ok(Some(EncodedItem {
             label: item_label(address),
             attributes,
-            secret: credentials.password.clone(),
+            secret,
         }));
     }
     Ok(None)
 }
 
-pub(crate) fn decode_credentials(
+fn decode_v1_credentials(secret: &str) -> Option<Credentials> {
+    let mut lines = secret.split('\n');
+    if lines.next()? != PAYLOAD_V1_HEADER {
+        return None;
+    }
+
+    let mut kind: Option<String> = None;
+    let mut password: Option<String> = None;
+    let mut private_key_path: Option<String> = None;
+    let mut key_passphrase: Option<String> = None;
+
+    for line in lines {
+        let (key, encoded_value) = line.split_once('=')?;
+        let value = decode_payload_value(encoded_value)?;
+        match key {
+            "kind" if kind.is_none() => kind = Some(value),
+            "password" if password.is_none() => password = Some(value),
+            "private_key_path" if private_key_path.is_none() => private_key_path = Some(value),
+            "key_passphrase" if key_passphrase.is_none() => key_passphrase = Some(value),
+            _ => return None,
+        }
+    }
+
+    match kind.as_deref() {
+        Some(SECRET_KIND_PASSWORD) => {
+            if private_key_path.is_some() || key_passphrase.is_some() {
+                return None;
+            }
+            let password = password.filter(|value| !value.is_empty())?;
+            Some(Credentials {
+                password,
+                private_key: None,
+                key_passphrase: None,
+            })
+        }
+        Some(SECRET_KIND_PRIVATE_KEY) => {
+            if password.is_some() {
+                return None;
+            }
+            let key_path = private_key_path
+                .filter(|path| !path.is_empty())
+                .map(PathBuf::from)
+                .filter(|path| path.is_absolute())?;
+            Some(Credentials {
+                password: String::new(),
+                private_key: Some(key_path),
+                key_passphrase: key_passphrase.filter(|value| !value.is_empty()),
+            })
+        }
+        _ => None,
+    }
+}
+
+fn decode_legacy_credentials(
     attributes: &HashMap<String, String>,
-    secret_bytes: &[u8],
+    secret: &str,
 ) -> Option<Credentials> {
-    let secret = std::str::from_utf8(secret_bytes).ok()?;
     match attributes.get(ATTR_SECRET_KIND).map(String::as_str) {
         Some(SECRET_KIND_PASSWORD) => (!secret.is_empty()).then(|| Credentials {
             password: secret.to_owned(),
@@ -171,6 +320,18 @@ pub(crate) fn decode_credentials(
             })
         }
         _ => None,
+    }
+}
+
+pub(crate) fn decode_credentials(
+    attributes: &HashMap<String, String>,
+    secret_bytes: &[u8],
+) -> Option<Credentials> {
+    let secret = std::str::from_utf8(secret_bytes).ok()?;
+    if is_legacy_remote_item(attributes) {
+        decode_legacy_credentials(attributes, secret)
+    } else {
+        decode_v1_credentials(secret)
     }
 }
 
@@ -220,9 +381,9 @@ pub async fn lookup_with_window(
 /// Stores or replaces credentials for `address` in the desktop Secret Service.
 ///
 /// Empty credentials (SSH agent or SMB guest) are a no-op returning `Ok(())`.
-/// When switching authentication methods (for example, from password to private
-/// key), any stale items for the same `(protocol, server, port, user)` are
-/// removed only after the new item is stored.
+/// All authentication methods share the same endpoint lookup attributes so replacement is
+/// atomic in the keyring daemon; any legacy attribute-tagged items for the same endpoint are
+/// cleaned up after the canonical item is stored.
 ///
 /// # Errors
 /// Returns [`Error::Unavailable`] when no Secret Service is available,
@@ -247,8 +408,15 @@ pub async fn store_with_window(
     let Some(encoded) = encode_item(address, credentials)? else {
         return Ok(());
     };
+    let _guard = lock_endpoint(remote_lock_key(address)).await;
     let base_attrs = lookup_attributes(address);
-    platform::store_attrs(&base_attrs, encoded, parent_window).await
+    platform::store_attrs(
+        &base_attrs,
+        encoded,
+        LegacyCleanup::RemoveLegacyRemoteItems,
+        parent_window,
+    )
+    .await
 }
 
 /// Deletes all stored credentials matching `address`.
@@ -274,6 +442,7 @@ pub async fn delete_with_window(
     address: &Address,
     parent_window: Option<&ParentWindow>,
 ) -> Result<bool, Error> {
+    let _guard = lock_endpoint(remote_lock_key(address)).await;
     let attrs = lookup_attributes(address);
     platform::delete_attrs(&attrs, parent_window).await
 }
@@ -377,13 +546,14 @@ pub async fn store_volume_passphrase_with_window(
     if uuid.is_empty() || passphrase.is_empty() {
         return Ok(());
     }
+    let _guard = lock_endpoint(volume_lock_key(uuid)).await;
     let attrs = volume_lookup_attributes(uuid);
     let encoded = EncodedItem {
         label: volume_item_label(uuid, name),
         attributes: attrs.clone(),
         secret: passphrase.to_owned(),
     };
-    platform::store_attrs(&attrs, encoded, parent_window).await
+    platform::store_attrs(&attrs, encoded, LegacyCleanup::None, parent_window).await
 }
 
 /// Deletes any stored passphrase matching encrypted `volume_uuid`.
@@ -409,6 +579,7 @@ pub async fn delete_volume_passphrase_with_window(
     if uuid.is_empty() {
         return Ok(false);
     }
+    let _guard = lock_endpoint(volume_lock_key(uuid)).await;
     let attrs = volume_lookup_attributes(uuid);
     platform::delete_attrs(&attrs, parent_window).await
 }
@@ -423,7 +594,7 @@ mod platform {
     use oo7::{Keyring, Secret, dbus};
     use zbus::names::BusName;
 
-    use super::{EncodedItem, Error, ParentWindow};
+    use super::{EncodedItem, Error, LegacyCleanup, ParentWindow, is_legacy_remote_item};
 
     const SECRET_SERVICE_BUS_NAME: &str = "org.freedesktop.secrets";
     const PORTAL_BUS_NAME: &str = "org.freedesktop.portal.Desktop";
@@ -562,6 +733,7 @@ mod platform {
                 .search_items(attrs)
                 .await
                 .map_err(map_keyring_error)?;
+            let mut legacy_fallback = None;
             for item in items {
                 if item.is_locked().await.map_err(map_keyring_error)? {
                     item.unlock().await.map_err(map_keyring_error)?;
@@ -569,10 +741,15 @@ mod platform {
                 let item_attrs = item.attributes().await.map_err(map_keyring_error)?;
                 let secret = item.secret().await.map_err(map_keyring_error)?;
                 if let Some(decoded) = decode(&item_attrs, secret.as_bytes()) {
-                    return Ok(Some(decoded));
+                    if !is_legacy_remote_item(&item_attrs) {
+                        return Ok(Some(decoded));
+                    }
+                    if legacy_fallback.is_none() {
+                        legacy_fallback = Some(decoded);
+                    }
                 }
             }
-            return Ok(None);
+            return Ok(legacy_fallback);
         }
 
         if !bus_name_available(SECRET_SERVICE_BUS_NAME).await {
@@ -613,12 +790,19 @@ mod platform {
 
         let mut ranked = Vec::with_capacity(items.len());
         for item in items {
+            let is_legacy = item
+                .attributes()
+                .await
+                .ok()
+                .is_some_and(|item_attrs| is_legacy_remote_item(&item_attrs));
             let modified = item.modified().await.unwrap_or(Duration::ZERO);
-            ranked.push((modified, item));
+            ranked.push((is_legacy, modified, item));
         }
-        ranked.sort_by_key(|(modified, _)| std::cmp::Reverse(*modified));
+        // Prefer canonical (non-legacy) items over legacy attribute-tagged items, breaking ties
+        // by most recent modification timestamp.
+        ranked.sort_by_key(|(is_legacy, modified, _)| (*is_legacy, std::cmp::Reverse(*modified)));
 
-        for (_, item) in ranked {
+        for (_, _, item) in ranked {
             if item.is_locked().await.map_err(map_dbus_error)? {
                 item.unlock(parent_window.map(ParentWindow::to_oo7))
                     .await
@@ -639,6 +823,7 @@ mod platform {
     pub(super) async fn store_attrs(
         base_attrs: &BTreeMap<String, String>,
         encoded: EncodedItem,
+        cleanup: LegacyCleanup,
         parent_window: Option<&ParentWindow>,
     ) -> Result<(), Error> {
         if oo7::ashpd::is_sandboxed() {
@@ -649,10 +834,6 @@ mod platform {
             if keyring.is_locked().await.map_err(map_keyring_error)? {
                 keyring.unlock().await.map_err(map_keyring_error)?;
             }
-            let existing = keyring
-                .search_items(base_attrs)
-                .await
-                .map_err(map_keyring_error)?;
             keyring
                 .create_item(
                     &encoded.label,
@@ -662,11 +843,16 @@ mod platform {
                 )
                 .await
                 .map_err(map_keyring_error)?;
-            for item in existing {
-                if let Ok(item_attrs) = item.attributes().await
-                    && !attributes_match(&item_attrs, &encoded.attributes)
-                {
-                    let _ = item.delete().await;
+            if cleanup == LegacyCleanup::RemoveLegacyRemoteItems
+                && let Ok(existing) = keyring.search_items(base_attrs).await
+            {
+                for item in existing {
+                    if let Ok(item_attrs) = item.attributes().await
+                        && is_legacy_remote_item(&item_attrs)
+                        && let Err(err) = item.delete().await
+                    {
+                        tracing::debug!("failed to clean up legacy keyring item: {err}");
+                    }
                 }
             }
             return Ok(());
@@ -697,12 +883,18 @@ mod platform {
             .await
             .map_err(map_dbus_error)?;
 
-        if let Ok(existing) = collection.search_items(base_attrs).await {
+        if cleanup == LegacyCleanup::RemoveLegacyRemoteItems
+            && let Ok(existing) = collection.search_items(base_attrs).await
+        {
             for item in existing {
-                if item.path() != created.path()
+                if item.path() == created.path() {
+                    continue;
+                }
+                if let Ok(item_attrs) = item.attributes().await
+                    && is_legacy_remote_item(&item_attrs)
                     && let Err(err) = item.delete(parent_window.map(ParentWindow::to_oo7)).await
                 {
-                    tracing::debug!("failed to clean up superseded keyring item: {err}");
+                    tracing::debug!("failed to clean up legacy keyring item: {err}");
                 }
             }
         }
@@ -780,22 +972,13 @@ mod platform {
         }
         Ok(true)
     }
-
-    fn attributes_match(
-        existing: &std::collections::HashMap<String, String>,
-        expected: &std::collections::BTreeMap<String, String>,
-    ) -> bool {
-        expected
-            .iter()
-            .all(|(key, value)| existing.get(key) == Some(value))
-    }
 }
 
 #[cfg(not(any(target_os = "linux", target_os = "freebsd")))]
 mod platform {
     use std::collections::{BTreeMap, HashMap};
 
-    use super::{EncodedItem, Error, ParentWindow};
+    use super::{EncodedItem, Error, LegacyCleanup, ParentWindow};
 
     pub(super) async fn is_available() -> bool {
         false
@@ -816,6 +999,7 @@ mod platform {
     pub(super) async fn store_attrs(
         _base_attrs: &BTreeMap<String, String>,
         _encoded: EncodedItem,
+        _cleanup: LegacyCleanup,
         _parent_window: Option<&ParentWindow>,
     ) -> Result<(), Error> {
         Err(Error::Unavailable)

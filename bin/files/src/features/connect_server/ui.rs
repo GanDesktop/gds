@@ -502,6 +502,7 @@ impl Connector {
             Gds::current().tasks().spawn_ui(
                 "Connect to remote server",
                 async move {
+                    let connect_scope = active_tasks.clone();
                     let work = active_tasks.spawn_cancellable_named(
                         "Connect to remote server",
                         async move {
@@ -559,6 +560,7 @@ impl Connector {
                                 None
                             };
                             match Session::connect(
+                                &connect_scope,
                                 &destination,
                                 ConnectOptions {
                                     credentials: saved,
@@ -666,10 +668,12 @@ impl Connector {
             Gds::current().tasks().spawn_ui(
                 "Connect to remote server",
                 async move {
+                    let connect_scope = active_tasks.clone();
                     let work = active_tasks.spawn_cancellable_named(
                         "Connect to remote server",
                         async move {
                             let session = Session::connect(
+                                &connect_scope,
                                 &destination,
                                 ConnectOptions {
                                     credentials,

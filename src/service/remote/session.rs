@@ -4,6 +4,7 @@ mod stream;
 pub use stream::Stream;
 
 use super::*;
+use crate::service::task_manager::Scope;
 use std::sync::Arc;
 use tokio::sync::mpsc;
 
@@ -20,15 +21,16 @@ enum Backend {
 
 impl Session {
     /// # Errors
-    /// Reports connection, authentication, host verification and protocol failures.
+    /// Reports connection, authentication, host verification, cancellation, and protocol failures.
     pub async fn connect(
+        scope: &Scope,
         address: &Address,
         options: ConnectOptions,
         challenges: mpsc::Sender<HostKeyChallenge>,
     ) -> Result<Self, Error> {
         let backend = match address.protocol() {
             Protocol::Sftp => {
-                Backend::Sftp(sftp::Client::connect(address, options, challenges).await?)
+                Backend::Sftp(sftp::Client::connect(scope, address, options, challenges).await?)
             }
             Protocol::Smb => {
                 Backend::Smb(smb::Client::connect(address, options.credentials).await?)

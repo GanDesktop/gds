@@ -2,7 +2,7 @@ use super::*;
 use std::path::Path;
 
 #[test]
-fn attribute_encoding_and_decoding_cover_password_key_guest_and_isolation() {
+fn attribute_encoding_and_decoding_cover_password_key_legacy_guest_and_isolation() {
     let sftp_default = Address::parse("sftp://alice@files.example.com/srv/data").expect("sftp");
     let sftp_sub = Address::parse("sftp://alice@files.example.com/home/alice").expect("sftp sub");
     let sftp_port = Address::parse("sftp://alice@files.example.com:2222/srv/data").expect("port");
@@ -46,43 +46,36 @@ fn attribute_encoding_and_decoding_cover_password_key_guest_and_isolation() {
         "GDS Files (SFTP): alice@[2001:db8::1]:2200"
     );
 
-    // Password round-trip.
+    let expected_attrs = lookup_attributes(&sftp_default);
+
+    // Password round-trip (including control chars, `%`, `=`, and Unicode) uses fixed endpoint attrs.
     let password_creds = Credentials {
-        password: "s3cr3t-password".to_owned(),
+        password: "s3cr3t\nline=2%25-密码\r".to_owned(),
         ..Default::default()
     };
     let encoded = encode_item(&sftp_default, &password_creds)
         .expect("encode password")
         .expect("non-empty item");
-    assert_eq!(encoded.attributes[ATTR_SCHEMA], SCHEMA_NAME);
-    assert_eq!(encoded.attributes[ATTR_APPLICATION], APPLICATION_ID);
-    assert_eq!(encoded.attributes[ATTR_PROTOCOL], "sftp");
-    assert_eq!(encoded.attributes[ATTR_PORT], "22");
-    assert_eq!(encoded.attributes[ATTR_SECRET_KIND], SECRET_KIND_PASSWORD);
+    assert_eq!(encoded.attributes, expected_attrs);
+    assert!(!encoded.attributes.contains_key(ATTR_SECRET_KIND));
+    assert!(!encoded.attributes.contains_key(ATTR_PRIVATE_KEY_PATH));
 
     let as_hash: HashMap<String, String> = encoded.attributes.into_iter().collect();
     let decoded = decode_credentials(&as_hash, encoded.secret.as_bytes()).expect("decode password");
-    assert_eq!(decoded.password, "s3cr3t-password");
+    assert_eq!(decoded.password, "s3cr3t\nline=2%25-密码\r");
     assert!(decoded.private_key.is_none());
     assert!(decoded.key_passphrase.is_none());
 
-    // Private key with passphrase round-trip.
+    // Private key with passphrase uses the exact same endpoint attributes so replace=true is atomic.
     let key_creds = Credentials {
         private_key: Some(PathBuf::from("/home/alice/.ssh/id_ed25519")),
-        key_passphrase: Some("pass-phrase".to_owned()),
+        key_passphrase: Some("pass=phrase\n%100".to_owned()),
         ..Default::default()
     };
     let encoded = encode_item(&sftp_default, &key_creds)
         .expect("encode key")
         .expect("non-empty item");
-    assert_eq!(
-        encoded.attributes[ATTR_SECRET_KIND],
-        SECRET_KIND_PRIVATE_KEY
-    );
-    assert_eq!(
-        encoded.attributes[ATTR_PRIVATE_KEY_PATH],
-        "/home/alice/.ssh/id_ed25519"
-    );
+    assert_eq!(encoded.attributes, expected_attrs);
     let as_hash: HashMap<String, String> = encoded.attributes.into_iter().collect();
     let decoded = decode_credentials(&as_hash, encoded.secret.as_bytes()).expect("decode key");
     assert!(decoded.password.is_empty());
@@ -90,7 +83,7 @@ fn attribute_encoding_and_decoding_cover_password_key_guest_and_isolation() {
         decoded.private_key.as_deref(),
         Some(Path::new("/home/alice/.ssh/id_ed25519"))
     );
-    assert_eq!(decoded.key_passphrase.as_deref(), Some("pass-phrase"));
+    assert_eq!(decoded.key_passphrase.as_deref(), Some("pass=phrase\n%100"));
 
     // Private key without passphrase round-trip.
     let unencrypted_key = Credentials {
@@ -101,6 +94,7 @@ fn attribute_encoding_and_decoding_cover_password_key_guest_and_isolation() {
     let encoded = encode_item(&sftp_default, &unencrypted_key)
         .expect("encode key without passphrase")
         .expect("non-empty item");
+    assert_eq!(encoded.attributes, expected_attrs);
     let as_hash: HashMap<String, String> = encoded.attributes.into_iter().collect();
     let decoded =
         decode_credentials(&as_hash, encoded.secret.as_bytes()).expect("decode unencrypted key");
@@ -109,6 +103,32 @@ fn attribute_encoding_and_decoding_cover_password_key_guest_and_isolation() {
         Some(Path::new("/home/alice/.ssh/id_rsa"))
     );
     assert!(decoded.key_passphrase.is_none());
+
+    // Legacy attribute-tagged items remain readable for seamless migration.
+    let mut legacy_pw_attrs: HashMap<String, String> = expected_attrs.clone().into_iter().collect();
+    legacy_pw_attrs.insert(ATTR_SECRET_KIND.to_owned(), SECRET_KIND_PASSWORD.to_owned());
+    let legacy_pw =
+        decode_credentials(&legacy_pw_attrs, b"old-pw").expect("decode legacy password");
+    assert_eq!(legacy_pw.password, "old-pw");
+    assert!(legacy_pw.private_key.is_none());
+
+    let mut legacy_key_attrs: HashMap<String, String> =
+        expected_attrs.clone().into_iter().collect();
+    legacy_key_attrs.insert(
+        ATTR_SECRET_KIND.to_owned(),
+        SECRET_KIND_PRIVATE_KEY.to_owned(),
+    );
+    legacy_key_attrs.insert(
+        ATTR_PRIVATE_KEY_PATH.to_owned(),
+        "/home/alice/.ssh/legacy_key".to_owned(),
+    );
+    let legacy_key =
+        decode_credentials(&legacy_key_attrs, b"old-pass").expect("decode legacy private key");
+    assert_eq!(
+        legacy_key.private_key.as_deref(),
+        Some(Path::new("/home/alice/.ssh/legacy_key"))
+    );
+    assert_eq!(legacy_key.key_passphrase.as_deref(), Some("old-pass"));
 
     // Empty credentials (SSH agent / SMB guest) produce no item.
     assert!(
@@ -128,12 +148,62 @@ fn attribute_encoding_and_decoding_cover_password_key_guest_and_isolation() {
     assert!(encode_item(&sftp_default, &relative).is_err());
 }
 
+#[tokio::test]
+async fn endpoint_lock_serializes_same_key_allows_distinct_keys_and_cleans_up() {
+    use std::sync::atomic::{AtomicBool, Ordering};
+    use tokio::sync::Notify;
+
+    let first_key = "test-lock:endpoint-a".to_owned();
+    let other_key = "test-lock:endpoint-b".to_owned();
+
+    let first_guard = lock_endpoint(first_key.clone()).await;
+
+    // A distinct endpoint acquires immediately without blocking.
+    let other_guard = tokio::time::timeout(
+        std::time::Duration::from_secs(1),
+        lock_endpoint(other_key.clone()),
+    )
+    .await
+    .expect("distinct endpoint must not block");
+    drop(other_guard);
+
+    let second_entered = Arc::new(AtomicBool::new(false));
+    let second_acquired = Arc::new(Notify::new());
+    let entered_flag = Arc::clone(&second_entered);
+    let acquired_notify = Arc::clone(&second_acquired);
+    let second_key = first_key.clone();
+    let second_task = tokio::spawn(async move {
+        let _guard = lock_endpoint(second_key).await;
+        entered_flag.store(true, Ordering::SeqCst);
+        acquired_notify.notify_one();
+    });
+
+    tokio::task::yield_now().await;
+    assert!(
+        !second_entered.load(Ordering::SeqCst),
+        "second writer for the same endpoint must wait while first holds guard"
+    );
+
+    drop(first_guard);
+    tokio::time::timeout(
+        std::time::Duration::from_secs(1),
+        second_acquired.notified(),
+    )
+    .await
+    .expect("second writer must proceed once first releases");
+    second_task.await.expect("join second writer");
+
+    let locks = ENDPOINT_LOCKS.lock().expect("endpoint locks");
+    assert!(!locks.contains_key(&first_key));
+    assert!(!locks.contains_key(&other_key));
+}
+
 #[cfg(any(target_os = "linux", target_os = "freebsd"))]
 mod dbus_integration {
     use std::{
         collections::HashMap,
         io::{BufRead as _, BufReader},
-        path::PathBuf,
+        path::{Path, PathBuf},
         process::{Command as Process, Stdio},
         sync::{
             Arc, Mutex,
@@ -612,7 +682,15 @@ mod dbus_integration {
                     guard.reject_unlock = false;
                 }
 
-                // 5. Switching from password to private key replaces the item cleanly without orphans.
+                // 5. Switching from password to private key replaces the same item in place.
+                let canonical_path_before = store_state
+                    .lock()
+                    .expect("store")
+                    .items
+                    .keys()
+                    .next()
+                    .cloned()
+                    .expect("initial canonical item");
                 store(
                     &sftp_srv,
                     &Credentials {
@@ -623,7 +701,14 @@ mod dbus_integration {
                 )
                 .await
                 .expect("store private key");
-                assert_eq!(store_state.lock().expect("store").items.len(), 1);
+                {
+                    let guard = store_state.lock().expect("store");
+                    assert_eq!(guard.items.len(), 1);
+                    assert!(
+                        guard.items.contains_key(&canonical_path_before),
+                        "auth-mode switch must replace the canonical item atomically in place"
+                    );
+                }
                 let key_creds = lookup(&sftp_srv)
                     .await
                     .expect("lookup key")
@@ -656,6 +741,122 @@ mod dbus_integration {
                     Some(PathBuf::from("/home/alice/.ssh/id_ed25519"))
                 );
                 assert!(unencrypted_creds.key_passphrase.is_none());
+
+                // 5c. Legacy attribute-tagged items are read and cleaned up upon canonical save,
+                // while concurrent cross-mode saves (both serialized via `store` and unserialized
+                // cross-process via `platform::store_attrs`) never delete each other's item.
+                let legacy_path = OwnedObjectPath::try_from(format!("{COLLECTION_PATH}/legacy_1"))
+                    .expect("legacy path");
+                {
+                    let mut legacy_attrs: HashMap<String, String> =
+                        lookup_attributes(&sftp_srv).into_iter().collect();
+                    legacy_attrs
+                        .insert(ATTR_SECRET_KIND.to_owned(), SECRET_KIND_PASSWORD.to_owned());
+                    let mut guard = store_state.lock().expect("store");
+                    guard.items.insert(
+                        legacy_path.as_str().to_owned(),
+                        StoredItem {
+                            path: legacy_path.clone(),
+                            attributes: legacy_attrs,
+                            secret: b"legacy-secret".to_vec(),
+                            content_type: "text/plain".to_owned(),
+                            modified: 999_999,
+                            locked: false,
+                        },
+                    );
+                }
+                server
+                    .object_server()
+                    .at(
+                        legacy_path.clone(),
+                        MockItem {
+                            path: legacy_path.as_str().to_owned(),
+                            store: Arc::clone(&store_state),
+                        },
+                    )
+                    .await
+                    .expect("register legacy item");
+
+                // Lookup prefers canonical over legacy even if legacy has a newer timestamp.
+                let preferred = lookup(&sftp_srv)
+                    .await
+                    .expect("lookup with legacy present")
+                    .expect("canonical item wins");
+                assert_eq!(
+                    preferred.private_key.as_deref(),
+                    Some(Path::new("/home/alice/.ssh/id_ed25519"))
+                );
+
+                // Concurrent saves switching across password, key A, and key B via public `store`.
+                let pw_update = Credentials {
+                    password: "concurrent-pw".to_owned(),
+                    ..Default::default()
+                };
+                let key_a_update = Credentials {
+                    private_key: Some(PathBuf::from("/home/alice/.ssh/key_a")),
+                    key_passphrase: Some("pass-a".to_owned()),
+                    ..Default::default()
+                };
+                let key_b_update = Credentials {
+                    private_key: Some(PathBuf::from("/home/alice/.ssh/key_b")),
+                    key_passphrase: None,
+                    ..Default::default()
+                };
+                let (r1, r2, r3) = tokio::join!(
+                    store(&sftp_srv, &pw_update),
+                    store(&sftp_srv, &key_a_update),
+                    store(&sftp_srv, &key_b_update),
+                );
+                r1.expect("concurrent pw store");
+                r2.expect("concurrent key_a store");
+                r3.expect("concurrent key_b store");
+
+                {
+                    let guard = store_state.lock().expect("store");
+                    assert_eq!(
+                        guard.items.len(),
+                        1,
+                        "legacy item must be cleaned up and exactly one canonical item must remain"
+                    );
+                    assert!(!guard.items.contains_key(legacy_path.as_str()));
+                }
+                let survived = lookup(&sftp_srv)
+                    .await
+                    .expect("lookup after concurrent stores")
+                    .expect("concurrent updates must never wipe saved credentials");
+                assert!(survived.has_secret());
+
+                // Also verify unserialized cross-process concurrent `platform::store_attrs` across
+                // distinct auth modes cannot mutually delete the canonical item.
+                let base_attrs = lookup_attributes(&sftp_srv);
+                let enc_pw = encode_item(&sftp_srv, &pw_update)
+                    .expect("encode pw")
+                    .expect("pw item");
+                let enc_key = encode_item(&sftp_srv, &key_a_update)
+                    .expect("encode key")
+                    .expect("key item");
+                let (p1, p2) = tokio::join!(
+                    platform::store_attrs(
+                        &base_attrs,
+                        enc_pw,
+                        LegacyCleanup::RemoveLegacyRemoteItems,
+                        None,
+                    ),
+                    platform::store_attrs(
+                        &base_attrs,
+                        enc_key,
+                        LegacyCleanup::RemoveLegacyRemoteItems,
+                        None,
+                    ),
+                );
+                p1.expect("cross-process pw store");
+                p2.expect("cross-process key store");
+                assert_eq!(store_state.lock().expect("store").items.len(), 1);
+                let cross_proc_survived = lookup(&sftp_srv)
+                    .await
+                    .expect("lookup after cross-process stores")
+                    .expect("cross-process concurrent updates must retain credential");
+                assert!(cross_proc_survived.has_secret());
 
                 // 6. Store SMB password separately without touching SFTP item.
                 store(

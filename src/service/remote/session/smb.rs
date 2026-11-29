@@ -5,15 +5,517 @@ use ::smb::{
     FileRenameInformation, FileStandardInformation, Resource, ResourceHandle, UncPath,
 };
 use futures_lite::StreamExt;
-use std::{collections::HashSet, future::Future, sync::Arc};
-use tokio::sync::Mutex;
+use std::{
+    collections::HashMap,
+    future::Future,
+    sync::{Arc, Mutex as SyncMutex, PoisonError},
+    time::Duration,
+};
+use tokio::sync::watch;
 
-pub(super) struct Client {
-    inner: SmbClient,
+const STALE_CLOSE_TIMEOUT: Duration = Duration::from_secs(2);
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum RetryPolicy {
+    /// Read-only or non-mutating handle opens safe to replay after any connection fault.
+    Idempotent,
+    /// Mutating `FILE_CREATE` requests (`mkdir`, `create_new`): only replay when the fault
+    /// proves the request was rejected before creation, never on ambiguous mid-flight I/O.
+    NonIdempotentCreate,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum SmbFailureKind {
+    /// Domain, filesystem, authentication, or argument failure; keep the active generation.
+    Terminal,
+    /// Connection/session/tree fault proving the request did not execute on the server.
+    RejectedBeforeExecution,
+    /// Mid-flight transport/timeout fault where server execution outcome is uncertain.
+    AmbiguousTransport,
+}
+
+impl SmbFailureKind {
+    fn should_rotate(self) -> bool {
+        !matches!(self, Self::Terminal)
+    }
+
+    fn should_retry(self, policy: RetryPolicy) -> bool {
+        match self {
+            Self::Terminal => false,
+            Self::RejectedBeforeExecution => true,
+            Self::AmbiguousTransport => matches!(policy, RetryPolicy::Idempotent),
+        }
+    }
+}
+
+fn classify_smb_error(error: &::smb::Error) -> SmbFailureKind {
+    use ::smb::{Error as SmbError, Status, transport::TransportError};
+
+    // Standard MS-ERREF transport-disconnect NTSTATUS codes not named in `smb-msg`'s enum.
+    const STATUS_CONNECTION_DISCONNECTED: u32 = 0xC000_020C;
+    const STATUS_CONNECTION_RESET: u32 = 0xC000_020D;
+    const STATUS_CONNECTION_ABORTED: u32 = 0xC000_023C;
+
+    match error {
+        SmbError::ConnectionStopped
+        | SmbError::ChannelNotFound(_, _)
+        | SmbError::TransportError(TransportError::NotConnected) => {
+            SmbFailureKind::RejectedBeforeExecution
+        }
+        SmbError::ReceivedErrorMessage(status, _) | SmbError::UnexpectedMessageStatus(status) => {
+            match *status {
+                Status::U32_NETWORK_NAME_DELETED
+                | Status::U32_USER_SESSION_DELETED
+                | Status::U32_NETWORK_SESSION_EXPIRED
+                | Status::U32_SMB_BAD_TID
+                | Status::U32_SMB_BAD_UID => SmbFailureKind::RejectedBeforeExecution,
+                STATUS_CONNECTION_DISCONNECTED
+                | STATUS_CONNECTION_RESET
+                | STATUS_CONNECTION_ABORTED => SmbFailureKind::AmbiguousTransport,
+                _ => SmbFailureKind::Terminal,
+            }
+        }
+        SmbError::IoError(_)
+        | SmbError::OperationTimeout(_, _)
+        | SmbError::TransportError(TransportError::IoError(_) | TransportError::Timeout(_)) => {
+            SmbFailureKind::AmbiguousTransport
+        }
+        _ => SmbFailureKind::Terminal,
+    }
+}
+
+trait SmbBackend: Send + Sync + 'static {
+    type Handle: Send + Sync + 'static;
+
+    fn create_client(&self) -> Self::Handle;
+    fn connect_share(
+        &self,
+        client: &Self::Handle,
+        share: &str,
+    ) -> impl Future<Output = Result<(), Error>> + Send;
+    fn close_client(&self, client: &Self::Handle)
+    -> impl Future<Output = Result<(), Error>> + Send;
+    fn close_stale_client(&self, client: &Self::Handle) -> impl Future<Output = ()> + Send {
+        async move {
+            if let Err(error) = self.close_client(client).await {
+                tracing::debug!(%error, "failed to close replaced SMB client generation");
+            }
+        }
+    }
+}
+
+struct LiveSmbBackend {
     server: String,
     user: String,
     credentials: Credentials,
-    shares: Mutex<HashSet<String>>,
+}
+
+impl LiveSmbBackend {
+    fn client_config(&self) -> ClientConfig {
+        let mut config = ClientConfig::default();
+        config.connection.allow_unsigned_guest_access =
+            self.user == "guest" && self.credentials.password.is_empty();
+        config
+    }
+}
+
+impl SmbBackend for LiveSmbBackend {
+    type Handle = SmbClient;
+
+    fn create_client(&self) -> Self::Handle {
+        SmbClient::new(self.client_config())
+    }
+
+    async fn connect_share(&self, client: &Self::Handle, share: &str) -> Result<(), Error> {
+        if share == "IPC$" {
+            client
+                .ipc_connect(&self.server, &self.user, self.credentials.password.clone())
+                .await
+                .map_err(|e| Error::protocol("SMB IPC connection", e))
+        } else {
+            let unc = UncPath::new(&self.server)
+                .and_then(|v| v.with_share(share))
+                .map_err(|e| Error::protocol("SMB path", e))?;
+            client
+                .share_connect(&unc, &self.user, self.credentials.password.clone())
+                .await
+                .map_err(|e| Error::protocol("SMB share connection", e))
+        }
+    }
+
+    async fn close_client(&self, client: &Self::Handle) -> Result<(), Error> {
+        client
+            .close()
+            .await
+            .map_err(|e| Error::protocol("SMB disconnect", e))
+    }
+
+    async fn close_stale_client(&self, client: &Self::Handle) {
+        match tokio::time::timeout(STALE_CLOSE_TIMEOUT, client.close()).await {
+            Ok(Ok(())) => {}
+            Ok(Err(error)) => {
+                tracing::debug!(%error, "failed to close replaced SMB client generation");
+            }
+            Err(_) => {
+                tracing::debug!("timed out closing replaced SMB client generation");
+            }
+        }
+    }
+}
+
+#[derive(Clone)]
+enum ConnectSignal {
+    Pending,
+    Connected,
+    Failed(Arc<str>),
+    Rotated,
+    Cancelled,
+    Closed,
+}
+
+enum ShareSlot {
+    Connecting(Arc<watch::Sender<ConnectSignal>>),
+    Connected,
+}
+
+struct Generation<C> {
+    id: u64,
+    client: Arc<C>,
+    shares: HashMap<String, ShareSlot>,
+}
+
+impl<C> Generation<C> {
+    fn new(id: u64, client: C) -> Self {
+        Self {
+            id,
+            client: Arc::new(client),
+            shares: HashMap::new(),
+        }
+    }
+}
+
+enum PoolState<C> {
+    Open(Generation<C>),
+    Closed,
+}
+
+struct ShareLease<C> {
+    generation_id: u64,
+    client: Arc<C>,
+    used_cached: bool,
+}
+
+fn closed_session_error() -> Error {
+    Error::protocol("SMB session", anyhow::anyhow!("SMB session is closed"))
+}
+
+struct ConnectingGuard<'a, C> {
+    state: &'a SyncMutex<PoolState<C>>,
+    generation_id: u64,
+    share: String,
+    tx: Arc<watch::Sender<ConnectSignal>>,
+    armed: bool,
+}
+
+impl<'a, C> ConnectingGuard<'a, C> {
+    fn new(
+        state: &'a SyncMutex<PoolState<C>>,
+        generation_id: u64,
+        share: String,
+        tx: Arc<watch::Sender<ConnectSignal>>,
+    ) -> Self {
+        Self {
+            state,
+            generation_id,
+            share,
+            tx,
+            armed: true,
+        }
+    }
+
+    fn disarm(&mut self) {
+        self.armed = false;
+    }
+}
+
+impl<C> Drop for ConnectingGuard<'_, C> {
+    fn drop(&mut self) {
+        if !self.armed {
+            return;
+        }
+        {
+            let mut guard = self.state.lock().unwrap_or_else(PoisonError::into_inner);
+            if let PoolState::Open(generation) = &mut *guard
+                && generation.id == self.generation_id
+                && matches!(
+                    generation.shares.get(&self.share),
+                    Some(ShareSlot::Connecting(slot_tx)) if Arc::ptr_eq(slot_tx, &self.tx)
+                )
+            {
+                generation.shares.remove(&self.share);
+            }
+        }
+        let _ = self.tx.send(ConnectSignal::Cancelled);
+    }
+}
+
+struct SharePool<B: SmbBackend> {
+    backend: B,
+    state: SyncMutex<PoolState<B::Handle>>,
+}
+
+impl<B: SmbBackend> SharePool<B> {
+    fn new(backend: B) -> Self {
+        let initial = Generation::new(0, backend.create_client());
+        Self {
+            backend,
+            state: SyncMutex::new(PoolState::Open(initial)),
+        }
+    }
+
+    async fn acquire_share(&self, share: &str) -> Result<ShareLease<B::Handle>, Error> {
+        enum AcquireStep<C> {
+            Cached(ShareLease<C>),
+            Wait(watch::Receiver<ConnectSignal>),
+            Connect {
+                generation_id: u64,
+                client: Arc<C>,
+                tx: Arc<watch::Sender<ConnectSignal>>,
+            },
+            Closed,
+        }
+
+        loop {
+            let step = {
+                let mut guard = self.state.lock().unwrap_or_else(PoisonError::into_inner);
+                match &mut *guard {
+                    PoolState::Closed => AcquireStep::Closed,
+                    PoolState::Open(generation) => match generation.shares.get(share) {
+                        Some(ShareSlot::Connected) => AcquireStep::Cached(ShareLease {
+                            generation_id: generation.id,
+                            client: Arc::clone(&generation.client),
+                            used_cached: true,
+                        }),
+                        Some(ShareSlot::Connecting(tx)) => AcquireStep::Wait(tx.subscribe()),
+                        None => {
+                            let (tx, _rx) = watch::channel(ConnectSignal::Pending);
+                            let tx = Arc::new(tx);
+                            generation
+                                .shares
+                                .insert(share.to_owned(), ShareSlot::Connecting(Arc::clone(&tx)));
+                            AcquireStep::Connect {
+                                generation_id: generation.id,
+                                client: Arc::clone(&generation.client),
+                                tx,
+                            }
+                        }
+                    },
+                }
+            };
+
+            match step {
+                AcquireStep::Closed => return Err(closed_session_error()),
+                AcquireStep::Cached(lease) => return Ok(lease),
+                AcquireStep::Wait(mut rx) => {
+                    let signal = rx
+                        .wait_for(|state| !matches!(state, ConnectSignal::Pending))
+                        .await
+                        .map(|state| state.clone());
+                    match signal {
+                        Ok(
+                            ConnectSignal::Connected
+                            | ConnectSignal::Rotated
+                            | ConnectSignal::Cancelled,
+                        )
+                        | Err(_) => continue,
+                        Ok(ConnectSignal::Closed) => return Err(closed_session_error()),
+                        Ok(ConnectSignal::Failed(message)) => {
+                            return Err(Error::protocol(
+                                "SMB share connection",
+                                anyhow::anyhow!("{message}"),
+                            ));
+                        }
+                        Ok(ConnectSignal::Pending) => continue,
+                    }
+                }
+                AcquireStep::Connect {
+                    generation_id,
+                    client,
+                    tx,
+                } => {
+                    let mut guard =
+                        ConnectingGuard::new(&self.state, generation_id, share.to_owned(), tx);
+                    let connected = self.backend.connect_share(&client, share).await;
+                    guard.disarm();
+
+                    match connected {
+                        Ok(()) => {
+                            let outcome = {
+                                let mut state =
+                                    self.state.lock().unwrap_or_else(PoisonError::into_inner);
+                                match &mut *state {
+                                    PoolState::Closed => ConnectSignal::Closed,
+                                    PoolState::Open(generation)
+                                        if generation.id == generation_id =>
+                                    {
+                                        generation
+                                            .shares
+                                            .insert(share.to_owned(), ShareSlot::Connected);
+                                        ConnectSignal::Connected
+                                    }
+                                    PoolState::Open(_) => ConnectSignal::Rotated,
+                                }
+                            };
+                            let _ = guard.tx.send(outcome.clone());
+                            match outcome {
+                                ConnectSignal::Connected => {
+                                    return Ok(ShareLease {
+                                        generation_id,
+                                        client,
+                                        used_cached: false,
+                                    });
+                                }
+                                ConnectSignal::Closed => return Err(closed_session_error()),
+                                _ => continue,
+                            }
+                        }
+                        Err(error) => {
+                            {
+                                let mut state =
+                                    self.state.lock().unwrap_or_else(PoisonError::into_inner);
+                                if let PoolState::Open(generation) = &mut *state
+                                    && generation.id == generation_id
+                                    && matches!(
+                                        generation.shares.get(share),
+                                        Some(ShareSlot::Connecting(slot_tx))
+                                            if Arc::ptr_eq(slot_tx, &guard.tx)
+                                    )
+                                {
+                                    generation.shares.remove(share);
+                                }
+                            }
+                            let _ = guard
+                                .tx
+                                .send(ConnectSignal::Failed(Arc::from(error.to_string())));
+                            return Err(error);
+                        }
+                    }
+                }
+            }
+        }
+    }
+
+    /// Replace `stale_generation_id` with a fresh backend client generation so `smb::Client`'s
+    /// internal connection and tree caches are completely discarded. Concurrent callers observing
+    /// the same stale generation coalesce onto the single replacement.
+    async fn rotate_generation(&self, stale_generation_id: u64) {
+        let (replaced_client, waiters) = {
+            let mut state = self.state.lock().unwrap_or_else(PoisonError::into_inner);
+            match &mut *state {
+                PoolState::Open(generation) if generation.id == stale_generation_id => {
+                    let next = Generation::new(
+                        generation.id.wrapping_add(1),
+                        self.backend.create_client(),
+                    );
+                    let old = std::mem::replace(generation, next);
+                    let waiters: Vec<_> = old
+                        .shares
+                        .into_values()
+                        .filter_map(|slot| match slot {
+                            ShareSlot::Connecting(tx) => Some(tx),
+                            ShareSlot::Connected => None,
+                        })
+                        .collect();
+                    (Some(old.client), waiters)
+                }
+                _ => (None, Vec::new()),
+            }
+        };
+        for tx in waiters {
+            let _ = tx.send(ConnectSignal::Rotated);
+        }
+        if let Some(old_client) = replaced_client {
+            self.backend.close_stale_client(&old_client).await;
+        }
+    }
+
+    async fn execute_with_retry<T, O, OFut>(
+        &self,
+        share: &str,
+        policy: RetryPolicy,
+        mut op: O,
+    ) -> Result<T, Error>
+    where
+        O: FnMut(Arc<B::Handle>, u64) -> OFut,
+        OFut: Future<Output = Result<T, (Error, SmbFailureKind)>>,
+    {
+        let lease = self.acquire_share(share).await?;
+        match op(Arc::clone(&lease.client), lease.generation_id).await {
+            Ok(value) => Ok(value),
+            Err((first_error, kind)) => {
+                if !kind.should_rotate() {
+                    return Err(first_error);
+                }
+                self.rotate_generation(lease.generation_id).await;
+                if !lease.used_cached || !kind.should_retry(policy) {
+                    return Err(first_error);
+                }
+                let fresh = match self.acquire_share(share).await {
+                    Ok(lease) => lease,
+                    Err(reconnect_error) => {
+                        return Err(Error::protocol(
+                            "SMB reconnect after failure",
+                            anyhow::anyhow!("{first_error}; reconnect failed: {reconnect_error}"),
+                        ));
+                    }
+                };
+                match op(Arc::clone(&fresh.client), fresh.generation_id).await {
+                    Ok(value) => Ok(value),
+                    Err((retry_error, retry_kind)) => {
+                        if retry_kind.should_rotate() {
+                            self.rotate_generation(fresh.generation_id).await;
+                        }
+                        Err(Error::protocol(
+                            "SMB retry after reconnect",
+                            anyhow::anyhow!("{first_error}; retry failed: {retry_error}"),
+                        ))
+                    }
+                }
+            }
+        }
+    }
+
+    async fn close(&self) -> Result<(), Error> {
+        let (client, waiters) = {
+            let mut state = self.state.lock().unwrap_or_else(PoisonError::into_inner);
+            match std::mem::replace(&mut *state, PoolState::Closed) {
+                PoolState::Open(generation) => {
+                    let waiters: Vec<_> = generation
+                        .shares
+                        .into_values()
+                        .filter_map(|slot| match slot {
+                            ShareSlot::Connecting(tx) => Some(tx),
+                            ShareSlot::Connected => None,
+                        })
+                        .collect();
+                    (Some(generation.client), waiters)
+                }
+                PoolState::Closed => (None, Vec::new()),
+            }
+        };
+        for tx in waiters {
+            let _ = tx.send(ConnectSignal::Closed);
+        }
+        if let Some(client) = client {
+            self.backend.close_client(&client).await?;
+        }
+        Ok(())
+    }
+}
+
+pub(super) struct Client {
+    pool: SharePool<LiveSmbBackend>,
+    server: String,
 }
 
 impl Client {
@@ -29,25 +531,20 @@ impl Client {
             format!("{}:{}", address.host(), address.port())
         };
         let user = address.username();
-        let mut config = ClientConfig::default();
-        config.connection.allow_unsigned_guest_access =
-            user == "guest" && credentials.password.is_empty();
-        let inner = SmbClient::new(config);
-        let client = Self {
-            inner,
-            server,
+        let backend = LiveSmbBackend {
+            server: server.clone(),
             user,
             credentials,
-            shares: Mutex::new(HashSet::new()),
+        };
+        let client = Self {
+            pool: SharePool::new(backend),
+            server,
         };
         if address.path() == "/" {
-            Self::ensure_connected(&client.shares, "IPC$", || {
-                client.connect_ipc("SMB authentication")
-            })
-            .await?;
+            client.pool.acquire_share("IPC$").await?;
         } else {
-            let (share, unc) = client.parse_unc(address)?;
-            Self::ensure_connected(&client.shares, &share, || client.connect_share(&unc)).await?;
+            let (share, _) = client.parse_unc(address)?;
+            client.pool.acquire_share(&share).await?;
         }
         Ok(client)
     }
@@ -66,89 +563,26 @@ impl Client {
         Ok((share.to_owned(), unc))
     }
 
-    async fn connect_ipc(&self, operation: &'static str) -> Result<(), Error> {
-        self.inner
-            .ipc_connect(&self.server, &self.user, self.credentials.password.clone())
-            .await
-            .map_err(|e| Error::protocol(operation, e))
-    }
-
-    async fn connect_share(&self, unc: &UncPath) -> Result<(), Error> {
-        self.inner
-            .share_connect(unc, &self.user, self.credentials.password.clone())
-            .await
-            .map_err(|e| Error::protocol("SMB share connection", e))
-    }
-
-    async fn ensure_connected<C, CFut>(
-        shares: &Mutex<HashSet<String>>,
-        share: &str,
-        connect: C,
-    ) -> Result<bool, Error>
-    where
-        C: FnOnce() -> CFut,
-        CFut: Future<Output = Result<(), Error>>,
-    {
-        let mut cached = shares.lock().await;
-        if cached.contains(share) {
-            return Ok(true);
-        }
-        connect().await?;
-        cached.insert(share.to_owned());
-        Ok(false)
-    }
-
-    async fn evict_share(shares: &Mutex<HashSet<String>>, share: &str) {
-        shares.lock().await.remove(share);
-    }
-
-    async fn with_share_retry<T, C, CFut, O, OFut>(
-        shares: &Mutex<HashSet<String>>,
-        share: &str,
-        mut connect: C,
-        mut op: O,
-    ) -> Result<T, Error>
-    where
-        C: FnMut() -> CFut,
-        CFut: Future<Output = Result<(), Error>>,
-        O: FnMut() -> OFut,
-        OFut: Future<Output = Result<T, Error>>,
-    {
-        let used_cached = Self::ensure_connected(shares, share, &mut connect).await?;
-        match op().await {
-            Ok(value) => Ok(value),
-            Err(_) if used_cached => {
-                // Evict stale tree/session state before attempting a single reconnect and retry.
-                Self::evict_share(shares, share).await;
-                Self::ensure_connected(shares, share, &mut connect).await?;
-                op().await
-            }
-            Err(error) => Err(error),
-        }
-    }
-
     async fn create_file_with_retry(
         &self,
         share: &str,
         unc: &UncPath,
         operation: &'static str,
         args: &FileCreateArgs,
-    ) -> Result<Resource, Error> {
-        Self::with_share_retry(
-            &self.shares,
-            share,
-            || self.connect_share(unc),
-            || {
-                let inner = &self.inner;
-                async move {
-                    inner
-                        .create_file(unc, args)
-                        .await
-                        .map_err(|e| Error::protocol(operation, e))
-                }
-            },
-        )
-        .await
+        policy: RetryPolicy,
+    ) -> Result<(Resource, u64), Error> {
+        self.pool
+            .execute_with_retry(share, policy, |inner, generation_id| async move {
+                inner
+                    .create_file(unc, args)
+                    .await
+                    .map(|resource| (resource, generation_id))
+                    .map_err(|error| {
+                        let kind = classify_smb_error(&error);
+                        (Error::protocol(operation, error), kind)
+                    })
+            })
+            .await
     }
 
     fn handle(resource: &Resource) -> &ResourceHandle {
@@ -159,52 +593,54 @@ impl Client {
         }
     }
 
-    async fn finish<T>(resource: Resource, result: Result<T, Error>) -> Result<T, Error> {
-        let closed = Self::handle(&resource)
-            .close()
-            .await
-            .map_err(|e| Error::protocol("SMB close", e));
+    async fn finish<T>(
+        resource: Resource,
+        result: Result<T, (Error, SmbFailureKind)>,
+    ) -> (Result<T, Error>, bool) {
+        let closed = Self::handle(&resource).close().await.map_err(|error| {
+            let kind = classify_smb_error(&error);
+            (Error::protocol("SMB close", error), kind)
+        });
         match (result, closed) {
-            (Ok(value), Ok(())) => Ok(value),
-            (Err(error), Ok(())) | (Ok(_), Err(error)) => Err(error),
-            (Err(error), Err(close)) => Err(Error::protocol(
-                "SMB operation and close",
-                anyhow::anyhow!("{error}; {close}"),
-            )),
+            (Ok(value), Ok(())) => (Ok(value), false),
+            (Err((error, kind)), Ok(())) | (Ok(_), Err((error, kind))) => {
+                (Err(error), kind.should_rotate())
+            }
+            (Err((error, op_kind)), Err((close, close_kind))) => (
+                Err(Error::protocol(
+                    "SMB operation and close",
+                    anyhow::anyhow!("{error}; {close}"),
+                )),
+                op_kind.should_rotate() || close_kind.should_rotate(),
+            ),
         }
     }
 
-    async fn finish_on_share<T>(
+    async fn finish_on_generation<T>(
         &self,
-        share: &str,
+        generation_id: u64,
         resource: Resource,
-        result: Result<T, Error>,
+        result: Result<T, (Error, SmbFailureKind)>,
     ) -> Result<T, Error> {
-        let outcome = Self::finish(resource, result).await;
-        if matches!(outcome, Err(Error::Protocol { .. })) {
-            Self::evict_share(&self.shares, share).await;
+        let (outcome, should_rotate) = Self::finish(resource, result).await;
+        if should_rotate {
+            self.pool.rotate_generation(generation_id).await;
         }
         outcome
     }
 
     pub(super) async fn list(&self, address: &Address) -> Result<Vec<Entry>, Error> {
         if address.path() == "/" {
-            let listed = Self::with_share_retry(
-                &self.shares,
-                "IPC$",
-                || self.connect_ipc("SMB share enumeration connection"),
-                || {
-                    let inner = &self.inner;
-                    let server = &self.server;
-                    async move {
-                        inner
-                            .list_shares(server)
-                            .await
-                            .map_err(|e| Error::ShareList(e.into()))
-                    }
-                },
-            )
-            .await?;
+            let server = &self.server;
+            let listed = self
+                .pool
+                .execute_with_retry("IPC$", RetryPolicy::Idempotent, |inner, _| async move {
+                    inner.list_shares(server).await.map_err(|error| {
+                        let kind = classify_smb_error(&error);
+                        (Error::ShareList(error.into()), kind)
+                    })
+                })
+                .await?;
             return listed
                 .into_iter()
                 .filter_map(|v| v.netname.as_ref().map(|name| name.to_string()))
@@ -223,15 +659,24 @@ impl Client {
         let (share, unc) = self.parse_unc(address)?;
         let args =
             FileCreateArgs::make_open_existing(FileAccessMask::new().with_generic_read(true));
-        let resource = self
-            .create_file_with_retry(&share, &unc, "SMB list open", &args)
+        let (resource, generation_id) = self
+            .create_file_with_retry(
+                &share,
+                &unc,
+                "SMB list open",
+                &args,
+                RetryPolicy::Idempotent,
+            )
             .await?;
         let Resource::Directory(directory) = resource else {
             return self
-                .finish_on_share(
-                    &share,
+                .finish_on_generation(
+                    generation_id,
                     resource,
-                    Err(Error::Unsupported("location is not a directory")),
+                    Err((
+                        Error::Unsupported("location is not a directory"),
+                        SmbFailureKind::Terminal,
+                    )),
                 )
                 .await;
         };
@@ -240,19 +685,32 @@ impl Client {
             let mut query = std::pin::pin!(
                 Directory::query::<FileDirectoryInformation>(&directory, "*")
                     .await
-                    .map_err(|e| Error::protocol("SMB directory query", e))?
+                    .map_err(|error| {
+                        let kind = classify_smb_error(&error);
+                        (Error::protocol("SMB directory query", error), kind)
+                    })?
             );
             let mut entries = Vec::new();
             while let Some(item) = query.next().await {
-                let item = item.map_err(|e| Error::protocol("SMB directory entry", e))?;
-                let name = String::try_from(item.file_name)
-                    .map_err(|e| Error::protocol("SMB filename", e))?;
+                let item = item.map_err(|error| {
+                    let kind = classify_smb_error(&error);
+                    (Error::protocol("SMB directory entry", error), kind)
+                })?;
+                let name = String::try_from(item.file_name).map_err(|error| {
+                    (
+                        Error::protocol("SMB filename", error),
+                        SmbFailureKind::Terminal,
+                    )
+                })?;
                 if matches!(name.as_str(), "." | "..") {
                     continue;
                 }
                 let kind = Self::kind(item.file_attributes);
+                let child_address = address
+                    .child(&name)
+                    .map_err(|error| (error, SmbFailureKind::Terminal))?;
                 entries.push(Entry {
-                    address: address.child(&name)?,
+                    address: child_address,
                     name,
                     kind,
                     size: (kind == EntryKind::File).then_some(item.end_of_file),
@@ -265,7 +723,7 @@ impl Client {
         .await;
         let directory = Arc::try_unwrap(directory)
             .map_err(|_| Error::Unsupported("SMB directory is still in use"))?;
-        self.finish_on_share(&share, Resource::Directory(directory), result)
+        self.finish_on_generation(generation_id, Resource::Directory(directory), result)
             .await
     }
 
@@ -289,20 +747,32 @@ impl Client {
             FileAccessMask::new().with_file_read_attributes(true),
         );
         args.options = args.options.with_open_reparse_point(true);
-        let resource = self
-            .create_file_with_retry(&share, &unc, "SMB metadata open", &args)
+        let (resource, generation_id) = self
+            .create_file_with_retry(
+                &share,
+                &unc,
+                "SMB metadata open",
+                &args,
+                RetryPolicy::Idempotent,
+            )
             .await?;
         let result = async {
             let basic = Self::handle(&resource)
                 .query_info::<FileBasicInformation>()
                 .await
-                .map_err(|e| Error::protocol("SMB metadata", e))?;
+                .map_err(|error| {
+                    let kind = classify_smb_error(&error);
+                    (Error::protocol("SMB metadata", error), kind)
+                })?;
             let kind = Self::kind(basic.file_attributes);
             let size = if kind == EntryKind::File {
                 let standard = Self::handle(&resource)
                     .query_info::<FileStandardInformation>()
                     .await
-                    .map_err(|e| Error::protocol("SMB size", e))?;
+                    .map_err(|error| {
+                        let kind = classify_smb_error(&error);
+                        (Error::protocol("SMB size", error), kind)
+                    })?;
                 Self::stat_size(kind, standard.end_of_file)
             } else {
                 None
@@ -316,19 +786,29 @@ impl Client {
             })
         }
         .await;
-        self.finish_on_share(&share, resource, result).await
+        self.finish_on_generation(generation_id, resource, result)
+            .await
     }
+
     pub(super) async fn mkdir(&self, address: &Address) -> Result<(), Error> {
         let (share, unc) = self.parse_unc(address)?;
         let args = FileCreateArgs::make_create_new(
             FileAttributes::new().with_directory(true),
             CreateOptions::new().with_directory_file(true),
         );
-        let resource = self
-            .create_file_with_retry(&share, &unc, "SMB mkdir", &args)
+        let (resource, generation_id) = self
+            .create_file_with_retry(
+                &share,
+                &unc,
+                "SMB mkdir",
+                &args,
+                RetryPolicy::NonIdempotentCreate,
+            )
             .await?;
-        self.finish_on_share(&share, resource, Ok(())).await
+        self.finish_on_generation(generation_id, resource, Ok(()))
+            .await
     }
+
     pub(super) async fn rename(&self, from: &Address, to: &Address) -> Result<(), Error> {
         let (share, from) = self.parse_unc(from)?;
         let (to_share, to) = self.parse_unc(to)?;
@@ -337,8 +817,14 @@ impl Client {
         }
         let mut args = FileCreateArgs::make_open_existing(FileAccessMask::new().with_delete(true));
         args.options = args.options.with_open_reparse_point(true);
-        let resource = self
-            .create_file_with_retry(&share, &from, "SMB rename open", &args)
+        let (resource, generation_id) = self
+            .create_file_with_retry(
+                &share,
+                &from,
+                "SMB rename open",
+                &args,
+                RetryPolicy::Idempotent,
+            )
             .await?;
         let result = Self::handle(&resource)
             .set_info(FileRenameInformation {
@@ -347,8 +833,12 @@ impl Client {
                 file_name: to.path().unwrap_or_default().into(),
             })
             .await
-            .map_err(|e| Error::protocol("SMB rename", e));
-        self.finish_on_share(&share, resource, result).await
+            .map_err(|error| {
+                let kind = classify_smb_error(&error);
+                (Error::protocol("SMB rename", error), kind)
+            });
+        self.finish_on_generation(generation_id, resource, result)
+            .await
     }
 
     fn remove_args(kind: EntryKind) -> FileCreateArgs {
@@ -365,46 +855,67 @@ impl Client {
     pub(super) async fn remove(&self, address: &Address, kind: EntryKind) -> Result<(), Error> {
         let (share, unc) = self.parse_unc(address)?;
         let args = Self::remove_args(kind);
-        let resource = self
-            .create_file_with_retry(&share, &unc, "SMB delete open", &args)
+        let (resource, generation_id) = self
+            .create_file_with_retry(
+                &share,
+                &unc,
+                "SMB delete open",
+                &args,
+                RetryPolicy::Idempotent,
+            )
             .await?;
         let result = Self::handle(&resource)
             .set_info(FileDispositionInformation::default())
             .await
-            .map_err(|e| Error::protocol("SMB delete", e));
-        self.finish_on_share(&share, resource, result).await
+            .map_err(|error| {
+                let kind = classify_smb_error(&error);
+                (Error::protocol("SMB delete", error), kind)
+            });
+        self.finish_on_generation(generation_id, resource, result)
+            .await
     }
+
     pub(super) async fn open(
         &self,
         address: &Address,
         create: bool,
     ) -> Result<super::Stream, Error> {
         let (share, unc) = self.parse_unc(address)?;
-        let args = if create {
-            FileCreateArgs::make_create_new(
-                FileAttributes::new(),
-                CreateOptions::new().with_non_directory_file(true),
+        let (args, policy) = if create {
+            (
+                FileCreateArgs::make_create_new(
+                    FileAttributes::new(),
+                    CreateOptions::new().with_non_directory_file(true),
+                ),
+                RetryPolicy::NonIdempotentCreate,
             )
         } else {
-            FileCreateArgs::make_open_existing(FileAccessMask::new().with_generic_read(true))
+            (
+                FileCreateArgs::make_open_existing(FileAccessMask::new().with_generic_read(true)),
+                RetryPolicy::Idempotent,
+            )
         };
-        let resource = self
-            .create_file_with_retry(&share, &unc, "SMB file open", &args)
+        let (resource, generation_id) = self
+            .create_file_with_retry(&share, &unc, "SMB file open", &args, policy)
             .await?;
         match resource {
             Resource::File(file) => Ok(super::Stream::smb(file)),
             other => {
-                self.finish_on_share(&share, other, Err(Error::Unsupported("not a regular file")))
-                    .await
+                self.finish_on_generation(
+                    generation_id,
+                    other,
+                    Err((
+                        Error::Unsupported("not a regular file"),
+                        SmbFailureKind::Terminal,
+                    )),
+                )
+                .await
             }
         }
     }
+
     pub(super) async fn close(&self) -> Result<(), Error> {
-        self.shares.lock().await.clear();
-        self.inner
-            .close()
-            .await
-            .map_err(|e| Error::protocol("SMB disconnect", e))
+        self.pool.close().await
     }
 }
 
