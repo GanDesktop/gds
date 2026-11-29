@@ -170,12 +170,16 @@ impl Mailbox {
         })
     }
 
-    fn compose_new(self) {
+    pub(super) fn prepare_compose(self) {
         self.archive.close();
         self.conversations.close();
         self.profiles.close();
         self.search.leave();
         self.target.set(None);
+    }
+
+    fn compose_new(self) {
+        self.prepare_compose();
         self.draft.new_message();
     }
 
@@ -354,6 +358,7 @@ pub(super) fn window(
             {mail.contacts.view(mail)}
             {mail.migration.dialog(mail)}
             {folder_dialogs}
+            {mail.reminders.dialog(mail)}
             {mail.downloads.dialog(mail)}
             {mail.storage.dialog(mail)}
             {mail.sync.dialog(mail)}

@@ -199,7 +199,7 @@ impl Store {
         folder: &str,
         update: &Update,
     ) -> Result<()> {
-        self.commit_update(account, folder, update, false)
+        self.commit_update(account, folder, update, false, None)
     }
 
     pub(crate) fn save_search_batch(
@@ -223,8 +223,18 @@ impl Store {
             label_policy: None,
             gmail: Default::default(),
         };
-        self.commit_update(account, folder, &update, true)?;
+        self.commit_update(account, folder, &update, true, None)?;
         Ok(uids)
+    }
+
+    pub(crate) fn receive_update(
+        &mut self,
+        account: &str,
+        folder: &str,
+        update: &Update,
+        after: Option<u32>,
+    ) -> Result<()> {
+        self.commit_update(account, folder, update, false, after)
     }
 
     fn commit_update(
@@ -233,6 +243,7 @@ impl Store {
         folder: &str,
         update: &Update,
         sparse: bool,
+        arrivals_after: Option<u32>,
     ) -> Result<()> {
         let folder = normalized_folder(account, folder)?;
         ensure!(update.epoch != 0, "Missing IMAP UIDVALIDITY");
@@ -320,6 +331,11 @@ impl Store {
                 "UPDATE imap_folders SET synced_through_uid=? WHERE account=? AND folder=?",
                 params![checkpoint, account, folder],
             )?;
+        }
+        if let Some(after) = arrivals_after
+            && folder == "INBOX"
+        {
+            super::rules::incoming(&tx, account, epoch, after, &update.page_uids)?;
         }
         tx.commit()?;
         Ok(())

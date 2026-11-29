@@ -1,6 +1,7 @@
 //! Keep named profiles in SQLite and put their independent IMAP and SMTP passwords
 //! in a versioned Secret Service item. Reading metadata never prompts for a password.
 pub(crate) mod discovery;
+pub(crate) mod pop3;
 use std::{
     fs::{File, OpenOptions},
     future::Future,

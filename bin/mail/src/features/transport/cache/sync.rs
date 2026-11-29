@@ -19,7 +19,10 @@ pub(super) fn sync_pages(
     let mut update: Update = serde_json::from_slice(&fetch(&serde_json::to_vec(&request)?)?)?;
     let recent = update.page_uids.clone();
     loop {
-        store.apply_update(account, folder, &update)?;
+        let after = known
+            .checkpoint
+            .filter(|_| before.is_none() && known.epoch == Some(update.epoch));
+        store.receive_update(account, folder, &update, after)?;
         super::super::monitor::control::page(folder, update.page_uids.len() as u32);
         super::super::monitor::control::check()?;
         let Some(target) = update.catch_up else {

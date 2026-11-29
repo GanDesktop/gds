@@ -24,6 +24,23 @@ examples/mail-reader/transport/local-demo.sh -- bin/mail/run.sh
 
 连接自己的账户时，可以在账户设置中添加多个配置，分别填写 IMAP 和 SMTP 的主机、端口、TLS 模式、登录名和密码。各配置拥有独立的收信缓存、发件身份和草稿。密码交给桌面的 Secret Service，应用配置库只保存密钥环引用。已配置的环境变量仍可启动临时邮箱；显式传入 `--account <UUID>` 可选择某个已保存账户。[账户环境变量及本地协议验证](../../examples/mail-reader/transport/README.md)
 
+### 从桌面打开邮件
+
+运行 `just install-dev mail` 会安装「GDS 邮件」开发版桌面入口。可在桌面的「默认应用」中选择邮件客户端，也可在文件管理器里将 GDS 邮件选为 EML 文件的默认打开方式。这两个关联分别对应 `x-scheme-handler/mailto` 和 `message/rfc822`。开发版可用 `just uninstall-dev mail` 移除。发行包构建可用 `packaging/linux/install.py ROOT BINARIES --component mail` 安装客户端、Servo 辅助程序、图标和桌面入口。
+
+打开 `mailto:` 会建立独立的可编辑草稿，保留当前草稿，支持收件人、抄送、密送、主题和多行正文。地址中的 `+` 保留原义，空格写作 `%20`。中文标题和正文采用 UTF-8 百分号编码。用户点击「立即发送」后才投递；外部链接提供的附件路径和发件身份会被忽略。打开 EML 会在同一应用进程显示本地原文。已有会话时沿用打开的邮箱，单次也可传多个文件与链接。[桌面文件参数](https://specifications.freedesktop.org/desktop-entry/latest/exec-variables.html) · [默认应用关联](https://specifications.freedesktop.org/mime-apps/latest/default.html) · [mailto URI](https://www.rfc-editor.org/rfc/rfc6068.html)
+
+```sh
+gds-mail -- ./archive.eml 'mailto:reader@example.org?subject=%E8%AF%84%E5%AE%A1&body=Line%201%0D%0ALine%202'
+```
+
+验证桌面关联可在已构建客户端与 Servo 后运行以下命令。夹具启动独立 Sway、会话总线、Thunar 和本机 GreenMail，两个默认关联只写入一次性的用户目录。运行期间会从文件管理器打开 EML，并在撰写器点击发送，校验实际收到的原信。
+
+```sh
+nix develop --impure --expr 'import ./bin/mail/tests/desktop-shell.nix' -c \
+  bash -c '"$GDS_MAIL_FIXTURE_PYTHON" -B bin/mail/tests/desktop_open.py target/debug/gds-mail'
+```
+
 ### 从邮箱地址查找服务器
 
 在添加账户页面填写发件地址，点击「查找此地址的服务器」。收信和发信各有候选列表，显示配置来源。选择候选会填入主机、端口、TLS 模式和登录名，各字段均可手动修改。某一侧没有候选时可直接手填。点击「查看证书」会校验证书链和主机名并显示主体、签发者、到期时间、TLS 版本和 SHA-256 指纹。独立测试或保存新的登录端点时，窗口会列出主机、端口、加密方式和登录名供确认。
@@ -142,6 +159,26 @@ bin/mail/run.sh send --to 'first@example.org, second@example.org' \
   --cc copy@example.org --bcc private@example.org --subject '周报' --body-file report.txt
 ```
 
+## 用 POP3 收取到本地归档
+
+在「账户 → POP3 账户」中添加接收来源，只需 POP3 主机、端口、用户名和密码。默认使用端口 995 的 TLS；支持 STLS 的服务器也可从端口 110 升级。两种方式均校验证书和主机名，升级失败就结束连接。明文选项仅供本机回环测试。每个来源的密码单独存入桌面密钥环，可在「编辑设置」中更换。更换服务器或登录名时添加独立来源，原账户的下载记录和归档继续保留。[POP 隐式 TLS](https://www.rfc-editor.org/rfc/rfc8314.html#section-3.1)
+
+点「下载邮件」将服务器列出的未归档邮件写入该来源的本地文件夹，优先选择编号较大的邮件。默认每次 50 封，可设为 1 至 1000；再次点击会继续下载其余邮件。「打开本地归档文件夹」可阅读原文，也可使用现有 EML 或 mbox 导出。重复收取按来源和 UIDL 去重。服务器须提供稳定、可区分的 UIDL。[POP3 UIDL](https://www.rfc-editor.org/rfc/rfc1939.html#page-12)
+
+保留天数留空表示永久保留服务器副本；设为 7 表示每封邮件在本地归档满七天后才有资格删除；设为 0 表示归档后即可列入预览。下载操作会保留服务器副本。点「预览服务器删除范围」核对数量、主题、UIDL 和字节数，再确认删除。新到的邮件不会加入已有预览，修改保留策略后需要重新预览。服务器的最终确认中断时重新预览可核对当前状态。删除服务器副本或移除 POP3 账户后，本地原件仍可阅读。[POP3 更新状态与 QUIT](https://www.rfc-editor.org/rfc/rfc1939.html#section-6)
+
+命令行使用 `pop3 add` 返回的来源 UUID。下面的 `POP3_PASSWORD_FILE` 指向已有的密码输入文件，`SOURCE` 与 `TOKEN` 分别替换为来源和预览的 UUID。
+
+```sh
+bin/mail/run.sh pop3 add --name 旧邮箱 --host pop.example.org --user reader@example.org \
+  --window 50 --keep-days 7 < "$POP3_PASSWORD_FILE"
+bin/mail/run.sh pop3 list
+bin/mail/run.sh pop3 sync "$SOURCE"
+bin/mail/run.sh pop3 preview "$SOURCE"
+bin/mail/run.sh pop3 apply "$SOURCE" --token "$TOKEN"
+bin/mail/run.sh pop3 configure "$SOURCE" --keep-forever
+```
+
 ## 文件夹与邮件整理
 
 列表标题的选择按钮进入多选模式。按 Ctrl 点击可增减单封，按 Shift 点击可选中两个位置之间当前可见的邮件，在列表行上按 Ctrl+A 可选中本页筛选结果。标题的更多按钮可批量设为已读、未读、加星、移动、复制、归档、标为垃圾或移到回收站。阅读区的更多菜单提供相同的单封操作。离线修改会保留到下次收信。打开「邮箱操作记录」可核对每个原始 UID，以及失败、冲突和未取得明确回执的操作；已确定失败的项目可以单独重试。
@@ -172,6 +209,39 @@ gds-mail actions label --folder INBOX --epoch 42 --uid 7,11 --scope local --name
 gds-mail actions label --folder INBOX --epoch 42 --uid 7 --scope keyword --name Project --color green --queue
 gds-mail actions flush
 gds-mail actions label --folder INBOX --epoch 42 --uid 7 --scope keyword --name Project --remove
+```
+
+### 本地收信规则
+
+从左上角邮件图标打开「收信规则」。规则按账号保存，可新增、编辑、上下移动、停用或删除。发件人、收件人（To 和 Cc）、主题均按解码后的文字进行不区分大小写的包含匹配。多个已填条件可选「符合全部」或「符合任一」。每条规则可以添加一个本机标签，或将邮件移动到指定 IMAP 文件夹。标签后可以继续或停止。移动是该封邮件的最后一项规则。先标签再移动时，请把标签规则放在前面。
+
+在 IMAP 收件箱建好首次同步基线后，前台刷新与后台收取都会处理新到的 UID，包括离线期间超过一页的积压邮件。首次收取、文件夹 UIDVALIDITY 更换和翻阅旧页时，将已存在的邮件交给手动预览。手动预览以当前文件夹已缓存的邮件头为范围，可离线查看每封信的主题、动作和既有执行记录。确认只处理这份预览中的邮件。规则或文件夹代际已变时须重新预览。预览有效期为七天。
+
+```sh
+gds-mail rules save --name '账单分类' --subject '账单' --tag '财务'
+gds-mail rules save --name '账单归档' --sender 'billing@' --subject '账单' --move-to 'Invoices'
+gds-mail rules list
+gds-mail rules position RULE_ID 1
+gds-mail rules preview --folder INBOX
+gds-mail rules apply PREVIEW_ID --queue
+gds-mail rules history
+```
+
+本机标签立即生效。离线确认的移动进入账号的持久 IMAP 队列，下次连接时发送。执行记录区分新邮件和手动运行，并显示排队、成功、失败或确认状态未知。接收检查点、动作和执行记录在同一数据库事务中保存。相同规则对同一本地邮件身份执行过的同一动作会被跳过，服务器确认的移动和副本沿用稳定身份。服务器未确认的移动可在操作记录中核查。此入口面向 IMAP 文件夹。POP3 导入及独立本地归档未接入规则。
+
+### 稍后阅读与跟进提醒
+
+在阅读窗的更多操作中选择「设置邮件提醒」，填写唤回时间。「稍后阅读」会暂时在文件夹列表与统一收件箱中收起邮件，到期后重新显示。期间仍可通过搜索或侧栏「邮件提醒」打开原信。「跟进」会保留邮件的正常显示，收件箱同步到引用这封邮件的新回复时自动结束。没有可用 Message-ID 的跟进可以手工完成。设置前已有的回复和后来翻出的旧邮件不会提前结束跟进。
+
+侧栏「邮件提醒」可以查看原文件夹和到期时间，打开原信、改期或完成。确认的 IMAP 移动会迁移提醒的位置，并保留原文件夹记录。远端删除同步到本机，或文件夹代际更换后，对应提醒会清除。其他窗口已改期或完成的提醒需要重新打开清单才能编辑。
+
+提醒保存在本机。客户端处于运行状态时领取到期通知，唤醒或再次启动后会补查错过的时刻。多个客户端进程共享数据库时，每个到期版本最多被领取一次。普通清单刷新会消除新回复对应的跟进，并将到期通知留给通知处理程序。
+
+```sh
+gds-mail reminders set later --folder INBOX --epoch 7 --uid 42 --at '2027-01-08 09:30'
+gds-mail reminders list
+gds-mail reminders set follow-up --folder INBOX --epoch 7 --uid 42 --at '2027-01-09T09:30:00+08:00' --if-revision REVISION
+gds-mail reminders dismiss REVISION
 ```
 
 ## 拼写检查与写信模板
@@ -341,6 +411,7 @@ python3 bin/mail/tests/plain_composition.py target/debug/gds-mail
 python3 bin/mail/tests/sender_identities.py target/debug/gds-mail
 # 同时需要 dbus-run-session、gdbus 和 gnome-keyring-daemon。使用独立临时会话和密钥环。
 python3 bin/mail/tests/accounts.py target/debug/gds-mail
+python3 bin/mail/tests/pop3.py target/debug/gds-mail
 python3 bin/mail/tests/automatic_sync.py target/debug/gds-mail
 python3 bin/mail/tests/storage.py target/debug/gds-mail
 ```

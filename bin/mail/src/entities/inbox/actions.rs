@@ -199,6 +199,22 @@ impl Store {
         uids: &[u32],
         action: &Action,
     ) -> Result<Vec<Entry>> {
+        let tx = self
+            .db
+            .transaction_with_behavior(TransactionBehavior::Immediate)?;
+        let ids = Self::enqueue_tx(&tx, account, folder, epoch, uids, action)?;
+        tx.commit()?;
+        ids.into_iter().map(|id| self.action(account, id)).collect()
+    }
+
+    pub(super) fn enqueue_tx(
+        tx: &rusqlite::Transaction<'_>,
+        account: &str,
+        folder: &str,
+        epoch: u32,
+        uids: &[u32],
+        action: &Action,
+    ) -> Result<Vec<i64>> {
         let folder = normalized_folder(account, folder)?;
         ensure!(
             epoch != 0 && !uids.is_empty() && !uids.contains(&0),
@@ -215,9 +231,6 @@ impl Store {
                 "Select a different destination folder"
             );
         }
-        let tx = self
-            .db
-            .transaction_with_behavior(TransactionBehavior::Immediate)?;
         let mut unique = HashSet::new();
         let mut ids = Vec::new();
         for &uid in uids.iter().filter(|uid| unique.insert(**uid)) {
@@ -265,12 +278,12 @@ impl Store {
                 ids.push(id);
                 continue;
             }
-            let local_only=if let Action::Label(scope,name,apply)=action && problem.is_none() && labels::local_only(&tx,account,folder,epoch,*scope,name)?
+            let local_only=if let Action::Label(scope,name,apply)=action && problem.is_none() && labels::local_only(tx,account,folder,epoch,*scope,name)?
                 && !tx.query_row("SELECT EXISTS(SELECT 1 FROM imap_actions WHERE account=? AND folder=? AND epoch=? AND uid=?
                     AND kind=? AND target=? AND state IN ('pending','dispatching'))",params![account,folder,epoch,uid,kind,name],|r|r.get::<_,bool>(0))? {
-                labels::local(&tx,account,folder,epoch,uid,name,*apply)?;
+                labels::local(tx,account,folder,epoch,uid,name,*apply)?;
                 if *scope!=Scope::Local {
-                    labels::fallback_color(&tx,account,*scope,name)?;
+                    labels::fallback_color(tx,account,*scope,name)?;
                     problem=Some("Saved on this device. This mailbox does not support the requested label.");
                 }
                 true
@@ -286,8 +299,7 @@ impl Store {
                 params![account,folder,epoch,uid,kind,desired,target,target_epoch,state,problem.unwrap_or("")])?;
             ids.push(tx.last_insert_rowid());
         }
-        tx.commit()?;
-        ids.into_iter().map(|id| self.action(account, id)).collect()
+        Ok(ids)
     }
 
     /// The account-wide file lock guarantees that a dispatch left behind here belongs

@@ -36,6 +36,8 @@ pub(crate) struct Letter {
     pub bytes: i64,
     pub hash: String,
     pub from_server: bool,
+    #[serde(skip)]
+    pub from_pop3: bool,
 }
 #[derive(Debug, Serialize)]
 pub(crate) struct Stored {
@@ -103,13 +105,18 @@ impl Archive {
     pub(crate) fn letters(&self, folder: &str, offset: usize, limit: usize) -> Result<Vec<Letter>> {
         self.require_folder(folder)?;
         let mut query = self.0.prepare(
-            "SELECT l.id,o.subject,o.sender,o.date,l.source,o.size,l.hash,l.remote IS NOT NULL
+            "SELECT l.id,o.subject,o.sender,o.date,l.source,o.size,l.hash,l.remote
              FROM letters l JOIN objects o USING(hash)
              WHERE l.folder=? ORDER BY l.rowid DESC LIMIT ? OFFSET ?",
         )?;
         let letters = query.query_map(
             params![folder, i64::try_from(limit)?, i64::try_from(offset)?],
             |row| {
+                let remote: Option<String> = row.get(7)?;
+                let from_pop3 = remote.as_deref().is_some_and(|key| {
+                    serde_json::from_str::<(String, Uuid, String)>(key)
+                        .is_ok_and(|(protocol, _, _)| protocol == "POP3")
+                });
                 Ok(Letter {
                     id: row.get(0)?,
                     subject: row.get(1)?,
@@ -118,7 +125,8 @@ impl Archive {
                     source: row.get(4)?,
                     bytes: row.get(5)?,
                     hash: row.get(6)?,
-                    from_server: row.get(7)?,
+                    from_server: remote.is_some(),
+                    from_pop3,
                 })
             },
         )?;

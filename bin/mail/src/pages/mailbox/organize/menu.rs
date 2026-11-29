@@ -198,6 +198,17 @@ impl Organize {
             return;
         }
         model.item(
+            text("mail-rules-title"),
+            Some(IconName::ListTodo),
+            None,
+            false,
+            false,
+            UnsyncCallback::new(move |_| {
+                open.set(false);
+                self.open_rules(mail);
+            }),
+        );
+        model.item(
             text("mail-org-management"),
             Some(IconName::Folder),
             None,

@@ -1,5 +1,6 @@
 //! Account selection and settings in the mailbox workspace.
 mod form;
+mod pop3;
 use super::Mailbox;
 use crate::{
     entities::accounts::Profile,
@@ -25,6 +26,7 @@ use zgui::prelude::*;
 #[derive(Clone, Copy, PartialEq, Eq, Hash)]
 enum Panel {
     List,
+    Pop3,
     New,
     Edit(Uuid),
     Remove(Uuid),
@@ -56,6 +58,7 @@ pub(super) fn view(mail: Mailbox) -> AnyView {
         for panel in move || [page.panel.get()], key=|p:&Panel| *p {
             {{match panel {
                 Panel::List => page.list(),
+                Panel::Pop3 => pop3::view(page),
                 Panel::New => form::view(page,None),
                 Panel::Edit(id) => page.find(id).map(|p|form::view(page,Some(p))).unwrap_or_else(|| page.list()),
                 Panel::Remove(id) => page.find(id).map(|p|page.removal(p)).unwrap_or_else(||page.list()),
@@ -206,6 +209,7 @@ impl Page {
                 }
             }}))}
             for p in move||self.items.get(),key=|p:&Profile|(p.id,p.revision){{{self.row(p)}}}
+            Button(class="mail-account-option",size=ButtonSize::Sm,variant=ButtonVariant::Ghost,icon=IconName::Archive,on:click=move |_|self.go(Panel::Pop3)){{text("mail-pop-title")}}
             {(!active_label.is_empty()).then(||AnyView::new(view!{column(class="mail-account-preferences"){
                 text(class="mail-account-group"){{gds::t_untracked!("mail-account-options-for",name=active_label)}}
                 {self.mail.account.with_value(|a|a.sender_address().is_some()).then(||AnyView::new(view!{

@@ -11,7 +11,7 @@ def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("root", type=Path)
     parser.add_argument("binaries", type=Path)
-    parser.add_argument("--component", choices=["all", "files", "images", "portal"], default="all")
+    parser.add_argument("--component", choices=["all", "files", "images", "portal", "mail"], default="all")
     parser.add_argument("--libexec-dir", default="usr/libexec")
     args = parser.parse_args()
     root, binaries = args.root, args.binaries
@@ -28,6 +28,12 @@ def main():
         path.parent.mkdir(parents=True, exist_ok=True)
         path.write_text(content)
 
+    # Mail has a separately built Servo binary. Distribution builds stage this component explicitly.
+    if args.component == "mail":
+        for name in ("gds-mail", "gds-mail-servo-view"):
+            install(binaries / name, f"usr/bin/{name}")
+        install(project / "LICENSE", "usr/share/licenses/gds-mail/LICENSE")
+
     for component, binary, destination in [
         ("files", "gds-files", "usr/bin/gds-files"),
         ("images", "gds-images", "usr/bin/gds-images"),
@@ -39,14 +45,15 @@ def main():
         install(project / "LICENSE", f"usr/share/licenses/{binary}/LICENSE")
 
     for app, app_id, arguments, categories, mime_types in [
+        ("mail", "io.github.GanDesktop.Mail", "%U", "Network;Email;", "x-scheme-handler/mailto;message/rfc822;"),
         ("files", "io.github.GanDesktop.GdsFiles", "%U", "System;FileTools;FileManager;", "inode/directory;"),
         ("images", "io.github.GanDesktop.GdsImages", "%f", "Graphics;2DGraphics;RasterGraphics;Viewer;",
          "image/png;image/jpeg;image/webp;image/gif;image/svg+xml;image/svg+xml-compressed;image/bmp;image/tiff;image/x-icon;image/x-tga;image/x-portable-anymap;image/qoi;"),
     ]:
-        if args.component not in ("all", app):
+        if args.component not in ("all", app) or (app == "mail" and args.component != "mail"):
             continue
         assets = project / "assets" / app
-        install(assets / "icon-desktop.svg", f"usr/share/icons/hicolor/scalable/apps/{app_id}.svg")
+        install(assets / ("icon-solid.svg" if app == "mail" else "icon-desktop.svg"), f"usr/share/icons/hicolor/scalable/apps/{app_id}.svg")
         if app == "files":
             install(assets / f"{app_id}.metainfo.xml", f"usr/share/metainfo/{app_id}.metainfo.xml")
         install(project / "src/appearance/theme/provider/system/noctalia/assets/gds.json",

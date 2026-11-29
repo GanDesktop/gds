@@ -14,5 +14,8 @@ pub(crate) mod spelling;
 pub(crate) mod archive;
 pub(crate) mod contacts;
 
+pub(crate) mod desktop;
+pub(crate) mod mailto;
+pub(crate) mod pop3;
 pub(crate) mod privacy;
 pub(crate) mod receipts;

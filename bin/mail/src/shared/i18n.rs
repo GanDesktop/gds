@@ -11,6 +11,7 @@ pub(crate) fn catalog(language: Language) -> Result<Catalog, Error> {
             include_str!("i18n/spelling-en.ftl"),
             include_str!("i18n/contacts-en.ftl"),
             include_str!("i18n/accounts-en.ftl"),
+            include_str!("i18n/pop3-en.ftl"),
             include_str!("i18n/organize-en.ftl"),
             include_str!("i18n/download-en.ftl"),
             include_str!("i18n/archive-en.ftl"),
@@ -22,6 +23,7 @@ pub(crate) fn catalog(language: Language) -> Result<Catalog, Error> {
             include_str!("i18n/calendar-en.ftl"),
             include_str!("i18n/list-en.ftl"),
             include_str!("i18n/labels-en.ftl"),
+            include_str!("i18n/rules-en.ftl"),
         ],
         Language::Chinese => [
             include_str!("i18n/zh-CN.ftl"),
@@ -31,6 +33,7 @@ pub(crate) fn catalog(language: Language) -> Result<Catalog, Error> {
             include_str!("i18n/spelling-zh.ftl"),
             include_str!("i18n/contacts-zh.ftl"),
             include_str!("i18n/accounts-zh.ftl"),
+            include_str!("i18n/pop3-zh.ftl"),
             include_str!("i18n/organize-zh.ftl"),
             include_str!("i18n/download-zh.ftl"),
             include_str!("i18n/archive-zh.ftl"),
@@ -42,6 +45,7 @@ pub(crate) fn catalog(language: Language) -> Result<Catalog, Error> {
             include_str!("i18n/calendar-zh.ftl"),
             include_str!("i18n/list-zh.ftl"),
             include_str!("i18n/labels-zh.ftl"),
+            include_str!("i18n/rules-zh.ftl"),
         ],
     };
     Catalog::new(language, &resources)

@@ -93,10 +93,17 @@ uninstall app="all":
 install-dev app="files":
     #!/usr/bin/env bash
     set -euo pipefail
-    just _cargo build "$1" --locked
     runtime_profile="${XDG_STATE_HOME:-$HOME/.local/state}/gds/development/environment"
     mkdir -p "$(dirname "$runtime_profile")"
-    {{ develop }} --profile "$runtime_profile" --command python3 scripts/install-dev.py "$1"
+    if [[ $1 == mail ]]; then
+        nix develop --impure --expr 'import ./bin/mail/servo-view/shell.nix' --profile "$runtime_profile-mail" --command bash -euc '
+            CARGO_TARGET_DIR="$PWD/target/servo-view" cargo build --locked --manifest-path bin/mail/servo-view/Cargo.toml
+            cargo build --locked --bin gds-mail --features mail
+            python3 scripts/install-dev.py mail'
+    else
+        just _cargo build "$1" --locked
+        {{ develop }} --profile "$runtime_profile" --command python3 scripts/install-dev.py "$1"
+    fi
 
 # 移除开发版入口，恢复此前的命令和桌面入口。
 uninstall-dev app="all":

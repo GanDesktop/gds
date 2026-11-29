@@ -1,7 +1,7 @@
 //! Durable pre-SMTP holds and the local wall-clock choice that created them.
 use super::{Frozen, Item, Lease, Policy, Store};
 use anyhow::{Context, Result, ensure};
-use chrono::{DateTime, Local, LocalResult, NaiveDateTime, TimeZone, Utc};
+use chrono::{DateTime, Local, Utc};
 use rusqlite::{OptionalExtension, TransactionBehavior, params};
 use serde::Serialize;
 use std::path::Path;
@@ -36,94 +36,29 @@ pub(crate) enum Choice {
     Undo,
     At(Plan),
 }
-pub(crate) fn local_zone() -> String {
-    let configured = std::env::var("TZ").ok();
-    let file = if configured.is_none() {
-        std::fs::canonicalize("/etc/localtime").ok()
-    } else {
-        None
-    };
-    let named = configured
-        .as_deref()
-        .map(|v| v.trim_start_matches(':'))
-        .and_then(|v| v.parse::<chrono_tz::Tz>().ok())
-        .or_else(|| {
-            file.as_deref()?
-                .to_str()?
-                .split_once("/zoneinfo/")?
-                .1
-                .parse()
-                .ok()
-        });
-    named
-        .map(|tz| tz.name().to_owned())
-        .or_else(|| jiff::tz::TimeZone::system().iana_name().map(str::to_owned))
-        .unwrap_or_else(|| Local::now().format("%Z").to_string())
-}
-fn date(text: &str) -> Result<NaiveDateTime> {
-    let text = text.trim().replace('T', " ");
-    ["%Y-%m-%d %H:%M", "%Y-%m-%d %H:%M:%S"]
-        .iter()
-        .find_map(|fmt| NaiveDateTime::parse_from_str(&text, fmt).ok())
-        .context("Enter a local date and time (YYYY-MM-DD HH:MM)")
-}
-fn candidates<T: TimeZone>(raw: NaiveDateTime, tz: &T, name: &str) -> Vec<Plan>
-where
-    T::Offset: std::fmt::Display,
-{
-    let candidates = match tz.from_local_datetime(&raw) {
-        LocalResult::None => vec![],
-        LocalResult::Single(a) => vec![a],
-        LocalResult::Ambiguous(a, b) => vec![a, b],
-    };
-    candidates
-        .into_iter()
-        .map(|v| Plan {
+use crate::shared::wall_time::Moment;
+pub(crate) use crate::shared::wall_time::local_zone;
+impl From<Moment> for Plan {
+    fn from(at: Moment) -> Self {
+        Self {
             kind: Hold::Scheduled,
-            due: v.timestamp(),
-            wall: v.format("%Y-%m-%d %H:%M:%S %:z").to_string(),
-            zone: name.to_owned(),
+            due: at.due,
+            wall: at.wall,
+            zone: at.zone,
             released: None,
             release_reason: None,
-        })
-        .collect()
+        }
+    }
 }
 impl Plan {
     pub(crate) fn local_options(text: &str) -> Result<Vec<Self>> {
-        let raw = date(text)?;
-        let zone = local_zone();
-        let values = if let Ok(tz) = zone.parse::<chrono_tz::Tz>() {
-            candidates(raw, &tz, &zone)
-        } else {
-            candidates(raw, &Local, &zone)
-        };
-        ensure!(
-            !values.is_empty(),
-            "This local time does not exist because the clocks move forward"
-        );
-        Ok(values)
+        Ok(Moment::local_options(text)?
+            .into_iter()
+            .map(Self::from)
+            .collect())
     }
     pub(crate) fn from_cli(text: &str) -> Result<Self> {
-        let plan = if let Ok(at) = DateTime::parse_from_rfc3339(text) {
-            let wall = at.format("%Y-%m-%d %H:%M:%S %:z").to_string();
-            Self {
-                kind: Hold::Scheduled,
-                due: at.timestamp(),
-                wall,
-                zone: at.offset().to_string(),
-                released: None,
-                release_reason: None,
-            }
-        } else {
-            let mut options = Self::local_options(text)?;
-            ensure!(
-                options.len() == 1,
-                "This local time occurs twice. Specify an RFC 3339 time with the intended UTC offset"
-            );
-            options.remove(0)
-        };
-        plan.future()?;
-        Ok(plan)
+        Ok(Moment::from_cli(text)?.into())
     }
     pub(crate) fn future(&self) -> Result<()> {
         ensure!(

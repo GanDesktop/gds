@@ -110,6 +110,24 @@ impl Mailbox {
                     }),
                 );
             }
+            if self.epoch.get().is_some()
+                && self.messages.with(|m| {
+                    m.get(self.selected.get())
+                        .is_some_and(|m| m.remote_id.is_some())
+                })
+            {
+                menu.item(
+                    text("mail-reminder-set"),
+                    Some(IconName::Clock),
+                    None,
+                    false,
+                    false,
+                    UnsyncCallback::new(move |_| {
+                        open.set(false);
+                        self.reminders.offer(self);
+                    }),
+                );
+            }
             self.organize.reader_menu(self, &mut menu, open);
             for (label, icon, response) in [
                 (

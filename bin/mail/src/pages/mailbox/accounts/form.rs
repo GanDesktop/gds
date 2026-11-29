@@ -48,7 +48,7 @@ struct Form {
     previous: StoredValue<Option<Profile>, LocalStorage>,
 }
 
-fn field(label: &'static str, value: RwSignal<String>, secure: bool) -> AnyView {
+pub(super) fn field(label: &'static str, value: RwSignal<String>, secure: bool) -> AnyView {
     let label = text(label);
     let accessible = label.clone();
     let value = Binding::controlled(Signal::derive_local(move || value.get()), move |next| {

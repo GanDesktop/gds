@@ -2,9 +2,11 @@ mod accounts;
 mod actions;
 mod archive;
 mod contacts;
+mod desktop;
 mod download;
 mod identities;
 mod migrate;
+mod rules;
 mod search;
 mod storage;
 mod sync;
@@ -12,6 +14,8 @@ mod sync;
 mod tests;
 
 mod outbox;
+mod pop3;
+mod reminders;
 use crate::{
     entities::message::Message,
     features::{
@@ -40,8 +44,8 @@ struct Arguments {
     /// Start with this account's cached inbox without contacting the server.
     #[arg(long, conflicts_with_all = ["files", "export_html"])]
     offline: bool,
-    /// Open local messages instead of the account inbox.
-    #[arg(value_name = "FILE.eml")]
+    /// Open EML paths, local file URIs or editable mailto links.
+    #[arg(value_name = "FILE_OR_URI")]
     files: Vec<PathBuf>,
     #[command(subcommand)]
     operation: Option<Operation>,
@@ -58,15 +62,24 @@ enum Operation {
     /// Manage long-term local mail folders, original files and archive snapshots.
     #[command(subcommand)]
     Archive(archive::Command),
+    /// Manage POP3-only archive sources, downloads and reviewed server deletions.
+    #[command(subcommand)]
+    Pop3(pop3::Command),
     /// Manage saved mail accounts and their desktop keyring credentials.
     #[command(subcommand)]
     Accounts(accounts::Action),
     /// Manage sender addresses, signatures, reply destinations and SMTP envelope senders.
     #[command(subcommand)]
     Identities(identities::Command),
+    /// Snooze mail or follow up until a referenced reply arrives.
+    #[command(subcommand)]
+    Reminders(reminders::Command),
     /// Queue and replay mailbox actions, or manage server folders.
     #[command(subcommand)]
     Actions(actions::Command),
+    /// Manage local incoming rules, preview matching messages and confirm a saved run.
+    #[command(subcommand)]
+    Rules(rules::Command),
     /// Monitor incoming mail, inspect per-folder activity, and change push or polling.
     #[command(subcommand)]
     Sync(sync::Command),
@@ -197,11 +210,14 @@ fn operate(operation: Operation, account: &transport::Account) -> Result<()> {
         Operation::Contacts(command) => contacts::run(account, command)?,
         Operation::Migrate(command) => migrate::run(command)?,
         Operation::Archive(command) => archive::run(command, || Ok(account.clone()))?,
+        Operation::Pop3(command) => pop3::run(command)?,
         Operation::Identities(command) => identities::run(account, command)?,
         Operation::Accounts(action) => accounts::run(action)?,
         Operation::Sync(command) => sync::run(account, command)?,
         Operation::Storage(command) => storage::run(account, command)?,
         Operation::Download(command) => download::run(account, command)?,
+        Operation::Rules(command) => rules::run(account, command)?,
+        Operation::Reminders(command) => reminders::run(account, command)?,
         Operation::Actions(command) => actions::run(account, command)?,
         Operation::Outbox { command } => outbox::run(account, command)?,
         Operation::Unified { limit, offset } => {
@@ -440,6 +456,13 @@ pub(crate) fn run(samples: &[&[u8]]) -> Result<()> {
         std::io::stdout().lock().write_all(doc.as_bytes())?;
         return Ok(());
     }
+    if let Some(Operation::Pop3(command)) = args.operation {
+        anyhow::ensure!(
+            args.account.is_none(),
+            "POP3 commands take a POP3 source ID directly"
+        );
+        return pop3::run(command);
+    }
     if let Some(Operation::Migrate(command)) = args.operation {
         return migrate::run(command);
     }
@@ -449,27 +472,31 @@ pub(crate) fn run(samples: &[&[u8]]) -> Result<()> {
     if let Some(Operation::Accounts(action)) = args.operation {
         return accounts::run(action);
     }
-    let account = transport::Account::start(args.account)?;
     if let Some(operation) = args.operation {
-        return operate(operation, &account);
+        return operate(operation, &transport::Account::start(args.account)?);
     }
 
-    let account_view = args.files.is_empty() && account.has_incoming();
-    let local: Vec<Message> = if args.files.is_empty() && !account_view {
-        samples
-            .iter()
-            .map(|raw| Message::parse(raw))
-            .collect::<Result<_>>()?
+    let uris = crate::entities::desktop::uris(&args.files)?;
+    let request = crate::entities::desktop::initial(&uris)?;
+    let supervisor = Supervisor::new(false)?;
+    let instance = if !samples.is_empty() {
+        desktop::Instance::Standalone
     } else {
-        args.files
-            .iter()
-            .map(|p| Message::load(p).with_context(|| p.display().to_string()))
-            .collect::<Result<_>>()?
+        supervisor.block_on(desktop::connect(
+            &uris,
+            &request,
+            !args.offline && args.account.is_none(),
+        ))??
     };
+    let (_bus, receiver) = match instance {
+        desktop::Instance::Forwarded => return Ok(()),
+        desktop::Instance::Owner(bus, receiver) => (Some(bus), Some(receiver)),
+        desktop::Instance::Standalone => (None, None),
+    };
+    let account = transport::Account::start(args.account)?;
     let language = Language::detect();
     let catalog = crate::shared::i18n::catalog(language)?;
     let title = catalog.text("mail-title").unwrap_or("GDS Mail").to_owned();
-    let supervisor = Supervisor::new(false)?;
     let tasks = supervisor.scope();
     let appearance = gds::appearance::theme::Appearance::default();
     supervisor.block_on(appearance.prime_session())?;
@@ -477,7 +504,12 @@ pub(crate) fn run(samples: &[&[u8]]) -> Result<()> {
     if let Err(error) = supervisor.block_on_named("Start mail renderer", renderer.warm_up())? {
         eprintln!("{error:#}");
     }
-    let local = Rc::new(local);
+    let local = Rc::new(
+        samples
+            .iter()
+            .map(|raw| Message::parse(raw))
+            .collect::<Result<Vec<_>>>()?,
+    );
     let window_renderer = renderer.clone();
     let result = zgui::app()
         .without_primary_window()
@@ -521,17 +553,8 @@ pub(crate) fn run(samples: &[&[u8]]) -> Result<()> {
                 eprintln!("{error}");
             }
             gds.appearance().motion().follow_system();
-            let options =
-                gds::ui::window::workspace_options(title, Some("io.github.GanDesktop.Mail"));
-            zgui::prelude::use_windows().open(options, move || {
-                mailbox::workspace(
-                    local.clone(),
-                    account_view,
-                    args.offline,
-                    window_renderer.clone(),
-                    account.clone(),
-                )
-            });
+            let host = mailbox::desktop::Host::new(title, window_renderer, account, args.offline);
+            host.start(request, receiver, local);
         })
         .run(|| ());
     drop(renderer);

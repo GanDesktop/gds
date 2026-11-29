@@ -3,6 +3,7 @@ mod dialogs;
 mod labels;
 pub(super) use labels::chips;
 mod menu;
+mod rules;
 mod selection;
 
 use super::{Mailbox, text};
@@ -24,6 +25,7 @@ pub(super) struct Targets {
 }
 #[derive(Clone)]
 enum Dialog {
+    Rules(rules::Panel),
     Manage,
     Labels(Targets, crate::entities::inbox::labels::Choices),
     Pick(Purpose),

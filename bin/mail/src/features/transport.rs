@@ -14,8 +14,10 @@ mod account;
 pub(crate) mod actions;
 pub(crate) mod archive_body;
 pub(crate) mod attachments;
+pub(crate) mod rules;
 pub(crate) use account::Account;
 mod outbox;
+pub(crate) mod pop3;
 pub(crate) use outbox::schedule::{
     cancel_scheduled, queue_with_choice, send_scheduled_now, service_schedules,
 };

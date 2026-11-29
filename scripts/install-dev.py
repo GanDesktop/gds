@@ -8,12 +8,14 @@ import os
 from pathlib import Path
 import shlex
 import shutil
+import subprocess
 import tempfile
 import tomllib
 
 MARKER = "# Managed by GDS install-dev"
 APPLICATIONS = {
     "files": ("io.github.GanDesktop.GdsFiles", "System;FileTools;FileManager;"),
+    "mail": ("io.github.GanDesktop.Mail", "Network;Email;"),
     "agents": ("io.github.GanDesktop.GdsAgents", "Development;Utility;"),
     "images": ("io.github.GanDesktop.GdsImages", "Graphics;2DGraphics;RasterGraphics;Viewer;"),
 }
@@ -93,7 +95,8 @@ def main():
         selected = list(APPLICATIONS) if args.remove else ["files", "images"]
     for app in selected:
         app_id, categories = APPLICATIONS[app]
-        binary = project / "target/debug" / f"gds-{app}"
+        target = Path(os.environ.get("CARGO_TARGET_DIR") or project / "target") if app == "mail" else project / "target"
+        binary = target.resolve() / "debug" / f"gds-{app}"
         launcher = Path.home() / ".local/bin" / f"gds-{app}"
         desktop = applications / f"{app_id}.desktop"
         backups = [(launcher, state / f"{app}-launcher.previous"), (desktop, state / f"{app}-desktop.previous")]
@@ -120,10 +123,16 @@ def main():
         desktop_labels = "\n".join(localized)
         icon = project / "assets" / app / "icon-desktop.svg"
         command = shlex.join([runtime, str(binary)])
+        if app == "mail":
+            icon = project / "assets/mail/icon-solid.svg"
+            renderer = Path(os.environ.get("GDS_MAIL_SERVO_VIEW") or project / "target/servo-view/debug/gds-mail-servo-view").resolve()
+            if not renderer.is_file():
+                raise RuntimeError(f"build the mail renderer first: {renderer}")
+            command = shlex.join(["env", f"GDS_MAIL_SERVO_VIEW={renderer}", os.environ.get("GDS_MAIL_DEV_RUNTIME", runtime), str(binary)])
         for path, backup in backups:
             save_original(path, backup)
         write(launcher, f'#!/usr/bin/env bash\n{MARKER}\nexec {command} "$@"\n', 0o755)
-        arguments = " -- %U" if app == "files" else (" -- %f" if app == "images" else "")
+        arguments = " -- %U" if app in ("files", "mail") else (" -- %f" if app == "images" else "")
         if app == "files":
             extra_entries = "MimeType=inode/directory;\nActions=new-window;\nStartupNotify=true\n"
             extra_sections = f"""
@@ -132,6 +141,9 @@ Name=New Window
 Name[zh_CN]=新建窗口
 Exec={desktop_argument(launcher)} --new-window
 """
+        elif app == "mail":
+            extra_entries = "MimeType=x-scheme-handler/mailto;message/rfc822;\nStartupNotify=true\n"
+            extra_sections = ""
         elif app == "images":
             extra_entries = "MimeType=image/png;image/jpeg;image/webp;image/gif;image/svg+xml;image/svg+xml-compressed;image/bmp;image/tiff;image/x-icon;image/x-tga;image/x-portable-anymap;image/qoi;\n"
             extra_sections = ""
@@ -149,6 +161,8 @@ StartupWMClass={app_id}
 Terminal=false
 {extra_entries}{extra_sections}""", 0o644)
         print(f"Installed {title} development launcher: {launcher} -> {binary}")
+    if "mail" in selected and applications.is_dir() and (update := shutil.which("update-desktop-database")):
+        subprocess.run([update, str(applications)], check=True)
 
 
 if __name__ == "__main__":

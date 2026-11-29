@@ -6,6 +6,7 @@ pub(crate) mod identities;
 pub(crate) mod mailing_list;
 pub(crate) mod message_files;
 pub(crate) mod migration;
+pub(crate) mod reminders;
 pub(crate) mod render;
 pub(crate) mod search;
 pub(crate) mod snippets;

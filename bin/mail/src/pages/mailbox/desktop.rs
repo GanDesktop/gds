@@ -1,0 +1,207 @@
+//! Dispatch desktop opens to the current account workspace or a separate local document.
+use super::*;
+use crate::entities::{
+    desktop::{Request, Target},
+    mailto::Mailto,
+};
+use std::cell::RefCell;
+use tokio::sync::mpsc;
+
+#[derive(Clone)]
+pub(crate) struct Host(Rc<HostState>);
+struct HostState {
+    windows: Windows,
+    main: RefCell<Option<(Mailbox, WindowHandle)>>,
+    waiting: RefCell<Vec<Mailto>>,
+    pending_error: RefCell<Option<String>>,
+    opening: std::cell::Cell<bool>,
+    token: RefCell<String>,
+    renderer: Renderer,
+    account: transport::Account,
+    offline: bool,
+    title: String,
+}
+impl Host {
+    pub(crate) fn new(
+        title: String,
+        renderer: Renderer,
+        account: transport::Account,
+        offline: bool,
+    ) -> Self {
+        Self(Rc::new(HostState {
+            windows: use_windows(),
+            main: RefCell::default(),
+            waiting: RefCell::default(),
+            pending_error: RefCell::default(),
+            opening: std::cell::Cell::new(false),
+            token: RefCell::default(),
+            renderer,
+            account,
+            offline,
+            title,
+        }))
+    }
+    fn current(&self) -> Option<(Mailbox, WindowHandle)> {
+        self.0
+            .main
+            .borrow()
+            .clone()
+            .filter(|(mail, _)| mail.status.try_get_untracked().is_some())
+    }
+    pub(super) fn attach(&self, mail: Mailbox) {
+        let Some(window) = try_use_window() else {
+            return;
+        };
+        *self.0.main.borrow_mut() = Some((mail, window.clone()));
+        self.0.opening.set(false);
+        for fields in self.0.waiting.take() {
+            Self::compose(mail, fields);
+        }
+        if let Some(error) = self.0.pending_error.take() {
+            mail.status.set(error);
+        }
+        let token = self.0.token.take();
+        if !token.is_empty() {
+            gds::ui::window::activate_with_token(&window, &token);
+        }
+    }
+    fn compose(mail: Mailbox, fields: Mailto) {
+        mail.prepare_compose();
+        mail.draft.open_mailto(fields);
+    }
+    fn activate(&self, fields: Vec<Mailto>, token: String) {
+        if let Some((mail, window)) = self.current() {
+            for f in fields {
+                Self::compose(mail, f);
+            }
+            if token.is_empty() {
+                window.focus();
+            } else {
+                gds::ui::window::activate_with_token(&window, &token);
+            }
+            return;
+        }
+        self.0.waiting.borrow_mut().extend(fields);
+        if !token.is_empty() {
+            *self.0.token.borrow_mut() = token;
+        }
+        if self.0.opening.replace(true) {
+            return;
+        }
+        let host = self.clone();
+        self.0.windows.open(
+            gds::ui::window::workspace_options(
+                self.0.title.clone(),
+                Some("io.github.GanDesktop.Mail"),
+            ),
+            move || {
+                Gds::current().appearance().install_window_sheet();
+                workspace_with_desktop(
+                    Rc::default(),
+                    true,
+                    host.0.offline,
+                    host.0.renderer.clone(),
+                    host.0.account.clone(),
+                    Some(host.clone()),
+                )
+            },
+        );
+    }
+    fn documents(&self, messages: Rc<Vec<Message>>, token: String) {
+        let account = self.current().map_or_else(
+            || self.0.account.clone(),
+            |(mail, _)| mail.account.get_value(),
+        );
+        let title = if messages.len() == 1 {
+            super::subject(&messages[0])
+        } else {
+            self.0.title.clone()
+        };
+        let renderer = self.0.renderer.clone();
+        self.0.windows.open(
+            gds::ui::window::workspace_options(title, Some("io.github.GanDesktop.Mail")),
+            move || {
+                Gds::current().appearance().install_window_sheet();
+                if !token.is_empty()
+                    && let Some(w) = try_use_window()
+                {
+                    gds::ui::window::activate_with_token(&w, &token);
+                }
+                workspace(
+                    messages.clone(),
+                    false,
+                    true,
+                    renderer.clone(),
+                    account.clone(),
+                )
+            },
+        );
+    }
+    async fn dispatch(&self, request: Request) {
+        let mut drafts = Vec::new();
+        let mut files = Vec::new();
+        for target in request.targets {
+            match target {
+                Target::Compose(m) => drafts.push(m),
+                Target::Document(p) => files.push(p),
+            }
+        }
+        if !drafts.is_empty() || files.is_empty() {
+            self.activate(drafts, request.token.clone());
+        }
+        if files.is_empty() {
+            return;
+        }
+        let task = Gds::current().tasks().scope().spawn_blocking_named(
+            "Open desktop mail documents",
+            move || {
+                files
+                    .into_iter()
+                    .map(|p| Message::load(&p).map_err(|e| format!("{}: {e}", p.display())))
+                    .collect::<Vec<_>>()
+            },
+        );
+        let Ok(loaded) = task.await else {
+            return;
+        };
+        let mut messages = Vec::new();
+        let mut errors = Vec::new();
+        for value in loaded {
+            match value {
+                Ok(m) => messages.push(m),
+                Err(e) => errors.push(e),
+            }
+        }
+        if !messages.is_empty() {
+            self.documents(Rc::new(messages), request.token);
+        }
+        if !errors.is_empty() {
+            let error = errors.join("\n");
+            if let Some((mail, _)) = self.current() {
+                mail.status.set(error);
+            } else {
+                self.0.pending_error.replace(Some(error));
+            }
+            self.activate(Vec::new(), String::new());
+        }
+    }
+    pub(crate) fn start(
+        self,
+        first: Request,
+        receiver: Option<mpsc::Receiver<Request>>,
+        samples: Rc<Vec<Message>>,
+    ) {
+        if !samples.is_empty() && first.targets.is_empty() && !self.0.account.has_incoming() {
+            self.documents(samples, first.token);
+            return;
+        }
+        drop(zgui::task::spawn_local(async move {
+            self.dispatch(first).await;
+            if let Some(mut rx) = receiver {
+                while let Some(r) = rx.recv().await {
+                    self.dispatch(r).await;
+                }
+            }
+        }));
+    }
+}

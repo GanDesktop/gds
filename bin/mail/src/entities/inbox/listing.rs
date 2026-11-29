@@ -165,7 +165,7 @@ impl Store {
                 drop(tx);
                 continue;
             }
-            let total = usize::try_from(tx.query_row(
+            let cached_total = usize::try_from(tx.query_row(
                 "SELECT COUNT(*) FROM imap_headers WHERE account=? AND folder=? AND uid_validity=?",
                 scope,
                 |r| r.get::<_, i64>(0),
@@ -176,9 +176,25 @@ impl Store {
                 scope,
                 |r| r.get(0),
             )?;
-            let remote_before = lowest
-                .or(Some(u32::MAX))
-                .filter(|low| total < count as usize && earliest.is_none_or(|first| *low > first));
+            let remote_before = lowest.or(Some(u32::MAX)).filter(|low| {
+                cached_total < count as usize && earliest.is_none_or(|first| *low > first)
+            });
+            // An explicit search result can open its original during a snooze.
+            let reveal = pos
+                .anchor
+                .filter(|(e, _)| pos.require_anchor && *e == epoch)
+                .map(|(_, u)| u)
+                .unwrap_or(0);
+            let hidden:i64 = tx.query_row("SELECT count(*) FROM mail_snoozed WHERE account=?1 AND folder=?2 AND epoch=?3 AND uid<>?4",
+                params![account,folder,epoch,reveal], |r| r.get(0))?;
+            let total = cached_total.saturating_sub(usize::try_from(hidden)?);
+            let visible = if hidden == 0 {
+                String::new()
+            } else {
+                format!(
+                    "AND uid NOT IN (SELECT uid FROM mail_snoozed WHERE account=?1 AND folder=?2 AND epoch=?3 AND uid<>{reveal})"
+                )
+            };
             let key = order.key();
             let cmp = if order.descending { ">" } else { "<" };
             let direction = if order.descending { "DESC" } else { "ASC" };
@@ -200,7 +216,7 @@ impl Store {
                 }
                 if exists {
                     let sql = format!(
-                        "SELECT COUNT(*) FROM imap_list_entries WHERE account=?1 AND folder=?2 AND epoch=?3 AND ({key},uid) {cmp}
+                        "SELECT COUNT(*) FROM imap_list_entries WHERE account=?1 AND folder=?2 AND epoch=?3 {visible} AND ({key},uid) {cmp}
                           (SELECT {key},uid FROM imap_list_entries WHERE account=?1 AND folder=?2 AND epoch=?3 AND uid=?4)"
                     );
                     let rank = usize::try_from(tx.query_row(
@@ -212,7 +228,7 @@ impl Store {
                 }
             }
             let sql = format!(
-                "SELECT uid FROM imap_list_entries WHERE account=? AND folder=? AND epoch=?
+                "SELECT uid FROM imap_list_entries WHERE account=?1 AND folder=?2 AND epoch=?3 {visible}
                   ORDER BY {key} {direction},uid {direction} LIMIT ? OFFSET ?"
             );
             let uids = tx

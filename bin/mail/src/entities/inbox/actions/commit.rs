@@ -77,6 +77,10 @@ impl Store {
                             WHERE (dest.account,dest.folder,dest.uid_validity,dest.uid)=(?4,?1,?2,?3)
                             AND (src.account,src.folder,src.uid_validity,src.uid)=(?4,?5,?6,?7)",
                             params![target,epoch,uid,account,entry.folder,entry.epoch,entry.uid])?;
+                        if matches!(entry.action, Action::Move(_)) {
+                            tx.execute("UPDATE mail_reminders SET folder=?1,epoch=?2,uid=?3 WHERE account=?4 AND folder=?5 AND epoch=?6 AND uid=?7",
+                                params![target,epoch,uid,account,entry.folder,entry.epoch,entry.uid])?;
+                        }
                         if let Some(flags) = &result.flags {
                             tx.execute("UPDATE imap_headers SET flags=? WHERE account=? AND folder=? AND uid_validity=? AND uid=?",
                                 params![serde_json::to_string(flags)?,account,target,epoch,uid])?;
@@ -158,6 +162,10 @@ impl Store {
             tx.execute("UPDATE imap_memberships AS dest SET local_id=src.local_id FROM imap_memberships src
                 WHERE (src.account,src.folder,src.uid_validity)=(?1,?2,?4)
                 AND (dest.account,dest.folder,dest.uid_validity,dest.uid)=(?1,?3,?4,src.uid)", args)?;
+            tx.execute(
+                "UPDATE mail_reminders SET folder=?3 WHERE account=?1 AND folder=?2 AND epoch=?4",
+                args,
+            )?;
             tx.execute("INSERT OR REPLACE INTO imap_download_cost SELECT account,?3,uid_validity,uid,body,attachment,evicted
                 FROM imap_download_cost WHERE account=?1 AND folder=?2 AND uid_validity=?4",args)?;
             tx.execute(

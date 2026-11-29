@@ -203,9 +203,13 @@ pub(super) fn refresh_headers(
     before: Option<u32>,
     store: &mut Store,
 ) -> Result<Option<u32>> {
-    sync::sync_pages(store, account, folder, before, |request| {
+    let next = sync::sync_pages(store, account, folder, before, |request| {
         worker(connection, Protocol::Imap, "sync", request)
-    })
+    })?;
+    if store.has_pending_rules(account)? {
+        super::actions::flush_locked(connection, account, store, None)?;
+    }
+    Ok(next)
 }
 
 pub(crate) fn body(

@@ -84,6 +84,10 @@ impl LocalFolders {
             && !mail.draft.visible.get()
             && !mail.conversations.is_open()
     }
+    pub(super) fn show_folder(self, mail: Mailbox, id: String) {
+        self.selected.set(id);
+        self.show(mail);
+    }
     pub(super) fn show(self, mail: Mailbox) {
         mail.conversations.close();
         mail.profiles.close();

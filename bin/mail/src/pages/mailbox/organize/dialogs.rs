@@ -36,6 +36,7 @@ impl Organize {
             ModalDialog(open=shown,size=DialogSize::Md){
                 column(class="mail-folder-dialog"){
                     {move||self.dialog.get().map(|dialog|match dialog{
+                        Dialog::Rules(panel)=>self.rule_view(mail,panel),
                         Dialog::Labels(target,choices)=>self.label_view(mail,target,choices),
                         Dialog::Manage=>self.manage_view(mail),Dialog::Pick(p)=>self.pick_view(mail,p),
                         Dialog::Name(old,after)=>self.name_view(mail,old,after),Dialog::History=>self.history_view(mail),

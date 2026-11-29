@@ -253,7 +253,7 @@ impl Store {
 
     pub(crate) fn inbox_unread(&self, accounts: &[String]) -> Result<u64> {
         let count: i64 = self.db.query_row(
-            "SELECT count(*) FROM imap_effective_headers h WHERE h.folder='INBOX'
+            "SELECT count(*) FROM imap_effective_headers h WHERE h.folder='INBOX' AND NOT EXISTS(SELECT 1 FROM mail_snoozed r WHERE (r.account,r.folder,r.epoch,r.uid)=(h.account,h.folder,h.uid_validity,h.uid))
             AND h.account IN (SELECT value FROM json_each(?1)) AND NOT EXISTS
                 (SELECT 1 FROM json_each(h.flags) WHERE lower(value)='\\seen')",
             [serde_json::to_string(accounts)?],
@@ -350,11 +350,13 @@ impl Store {
                AND (:sender='' OR mail_contains(sender,:sender))
                AND (:recipient='' OR mail_contains(props.recipients,:recipient))
                AND (:subject='' OR mail_contains(subject,:subject))
+               AND (:hide_snoozed=0 OR NOT EXISTS(SELECT 1 FROM mail_snoozed r WHERE (r.account,r.folder,r.epoch,r.uid)=(k.account,k.folder,k.uid_validity,k.uid)))
                AND (:since IS NULL OR k.sent_at>=:since) AND (:before IS NULL OR k.sent_at<:before)
                AND (NOT :unread OR is_unread) AND (NOT :attached OR props.attachment=1)
              ORDER BY k.sent_at DESC, k.account, k.folder, k.uid DESC LIMIT :limit OFFSET :offset"
         ))?;
         let mut rows:Vec<Hit> = stmt.query_map(named_params! {
+            ":hide_snoozed":scope.list,
             ":remote": if remote.is_empty(){None}else{Some(serde_json::to_string(remote)?)},
             ":accounts": accounts, ":folder": scope.folder, ":pattern": pattern,
             ":sender":f.sender.trim().to_lowercase(), ":recipient":f.recipient.trim().to_lowercase(), ":subject":f.subject.trim().to_lowercase(),

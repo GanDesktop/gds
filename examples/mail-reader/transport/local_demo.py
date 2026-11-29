@@ -73,10 +73,11 @@ def fixture_certificate(directory):
 
 
 @contextlib.contextmanager
-def local_server(check, *, extra_users=()):
+def local_server(check, *, extra_users=(), extra_protocols=()):
     jar = greenmail_jar()
     password = secrets.token_hex(18)
     protocols = ["smtp", "imap", "smtps", "imaps"] if check else ["smtp", "imap"]
+    protocols.extend(extra_protocols)
     with tempfile.TemporaryDirectory(prefix="gds-mail-server-") as temporary:
         directory = Path(temporary)
         cert = None

@@ -104,6 +104,7 @@ impl Panel {
                         .unwrap_or_default();
                     let selected = Some(&row.key) == key.as_ref() && active == row.folder;
                     if row.completed > last {
+                        mail.reminders.changed();
                         if row.arrivals > arrivals {
                             let label = gds::t_untracked!(
                                 "mail-sync-new",

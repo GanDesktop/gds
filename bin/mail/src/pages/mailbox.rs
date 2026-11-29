@@ -14,6 +14,7 @@ mod chrome;
 mod compose;
 mod contacts;
 mod conversations;
+pub(crate) mod desktop;
 mod document;
 mod download;
 mod folders;
@@ -25,6 +26,7 @@ mod organize;
 mod privacy;
 mod profiles;
 mod reader;
+mod reminders;
 mod search;
 mod storage;
 mod sync;
@@ -79,6 +81,7 @@ pub(super) struct Mailbox {
     find_shortcut: RwSignal<u64>,
     remote: RwSignal<Option<ImageChoice>>,
     privacy: privacy::Privacy,
+    reminders: reminders::Panel,
     showing_reader: RwSignal<bool>,
     single_pane: Signal<bool, LocalStorage>,
     filter: RwSignal<String, LocalStorage>,
@@ -136,6 +139,7 @@ impl Mailbox {
             find_shortcut: RwSignal::new(0),
             remote: RwSignal::new(None),
             privacy: privacy::Privacy::new(&account),
+            reminders: reminders::Panel::new(),
             showing_reader: RwSignal::new(false),
             single_pane,
             filter: RwSignal::new_local(String::new()),
@@ -377,6 +381,17 @@ pub fn workspace(
     renderer: Renderer,
     account: transport::Account,
 ) -> AnyView {
+    workspace_with_desktop(messages, start_inbox, offline, renderer, account, None)
+}
+fn workspace_with_desktop(
+    messages: Rc<Vec<Message>>,
+    start_inbox: bool,
+    offline: bool,
+    renderer: Renderer,
+    account: transport::Account,
+    desktop: Option<desktop::Host>,
+) -> AnyView {
+    let desktop = StoredValue::new_local(desktop);
     let local_files = !start_inbox && !messages.is_empty();
     let screen = try_use_window().map(|window| window.size());
     let width = Signal::derive_local(move || {
@@ -397,7 +412,7 @@ pub fn workspace(
                 let mail = Mailbox::new(initial.clone(), renderer.get_value(), single_pane, offline, profiles, service);
                 mail.showing_reader.set(local && initial.len() == 1);
                 if offline { mail.draft.queue.restore_offline(mail); } else { mail.draft.queue.reconnect(mail); }
-                if !local {mail.sync.start(mail);mail.draft.queue.start_clock(mail);}
+                if !local {mail.sync.start(mail);mail.draft.queue.start_clock(mail);mail.reminders.start(mail);}
                 if !local && profiles.current().has_incoming() {
                     mail.organize.initialize(mail);
                     mail.search.library.reload(mail);
@@ -408,6 +423,7 @@ pub fn workspace(
                         mail.reload_list(false);
                     }
                 }
+                desktop.with_value(|host| {if let Some(host)=host {host.attach(mail);}});
                 chrome::window(mail, local, width, split, can_split)
             })}
         }

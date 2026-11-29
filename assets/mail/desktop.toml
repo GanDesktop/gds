@@ -1,0 +1,11 @@
+[default]
+Name = "GDS Mail"
+GenericName = "Email Client"
+Comment = "Read messages and compose email"
+Keywords = "email;mail;inbox;message;"
+
+[zh_CN]
+Name = "GDS 邮件"
+GenericName = "邮件客户端"
+Comment = "阅读和撰写电子邮件"
+Keywords = "邮件;邮箱;收件箱;草稿;"

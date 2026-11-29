@@ -30,7 +30,9 @@ impl LocalFolders {
         }})
     }
     fn letter(self, mail: Mailbox, letter: Letter) -> AnyView {
-        let origin = text(if letter.from_server {
+        let origin = text(if letter.from_pop3 {
+            "mail-pop-origin"
+        } else if letter.from_server {
             "mail-local-from-imap"
         } else {
             "mail-local-from-file"
