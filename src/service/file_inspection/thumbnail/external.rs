@@ -27,6 +27,7 @@ use crate::persistence::regular_file::{self, SymlinkPolicy};
 
 use super::{EDGE, Error, Target, cache, image as thumb_image};
 
+#[cfg(target_os = "linux")]
 const PROBE_TIMEOUT: Duration = Duration::from_secs(4);
 const ERROR_BYTES: u64 = 4 * 1024;
 const MAX_OUTPUT_PNG_BYTES: u64 = 8 * 1024 * 1024;
@@ -594,6 +595,7 @@ async fn probe_bwrap(
     }
 }
 
+#[cfg(any(target_os = "linux", test))]
 fn resolve_bwrap(bwrap_override: Option<&Path>) -> Result<PathBuf, SandboxError> {
     if let Some(custom) = bwrap_override.filter(|path| !path.as_os_str().is_empty()) {
         return check_explicit_executable(custom);
@@ -601,6 +603,7 @@ fn resolve_bwrap(bwrap_override: Option<&Path>) -> Result<PathBuf, SandboxError>
     find_in_path("bwrap").ok_or_else(|| SandboxError::NotFound(PathBuf::from("bwrap")))
 }
 
+#[cfg(any(target_os = "linux", test))]
 fn check_explicit_executable(path: &Path) -> Result<PathBuf, SandboxError> {
     if path.components().count() == 1 && !path.is_absolute() {
         return find_in_path(path).ok_or_else(|| SandboxError::NotFound(path.to_path_buf()));
@@ -1035,6 +1038,7 @@ fn sanitized_sandbox_filename(path: &Path) -> OsString {
     }
 }
 
+#[cfg(any(target_os = "linux", test))]
 fn build_bwrap_probe_args(bwrap: &Path) -> Vec<OsString> {
     let mut args: Vec<OsString> = vec![
         "--unshare-all".into(),

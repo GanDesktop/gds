@@ -434,6 +434,7 @@ impl MalformedReason {
     }
 }
 
+#[cfg_attr(not(any(target_os = "linux", test)), allow(dead_code))]
 #[derive(Debug)]
 enum ProbeOutcome<T> {
     Present(T),

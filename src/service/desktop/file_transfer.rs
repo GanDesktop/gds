@@ -6,10 +6,7 @@
 //! rolling back atomically via `StopTransfer` on any failure so partial selections are never
 //! silently exposed.
 
-use std::{
-    path::{Path, PathBuf},
-    time::Duration,
-};
+use std::{path::PathBuf, time::Duration};
 
 /// Standard MIME type carrying an opaque `org.freedesktop.portal.FileTransfer` session key.
 pub const MIME_TYPE: &str = "application/vnd.portal.filetransfer";
@@ -115,7 +112,7 @@ fn strip_trailing_nuls(mut bytes: &[u8]) -> &[u8] {
 pub fn is_sandboxed() -> bool {
     #[cfg(target_os = "linux")]
     {
-        Path::new("/.flatpak-info").exists() || std::env::var_os("SNAP").is_some()
+        std::path::Path::new("/.flatpak-info").exists() || std::env::var_os("SNAP").is_some()
     }
     #[cfg(not(target_os = "linux"))]
     {
