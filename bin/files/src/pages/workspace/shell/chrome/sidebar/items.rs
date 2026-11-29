@@ -17,8 +17,8 @@ use gds::ui::navigation::{
 };
 use gds::ui::{HeldModifier, IconName, Shortcut, ThemedIconProps};
 use zgui::prelude::*;
-use zgui::reactive::RwSignal;
-use zgui::view::{Scoped, events, install_stylesheet as install_sheet};
+use zgui::reactive::{RenderEffect, RwSignal, on_cleanup_local};
+use zgui::view::{events, install_stylesheet as install_sheet};
 use zgui::vocab::{PointerButton, SharedString};
 use zgui::{css, view};
 use zgui_ui::SpinnerProps;
@@ -591,6 +591,21 @@ pub(super) fn sidebar_tab(
     if let Some(ref key) = close_shortcut {
         keytips::anchor_when(corner_ref, key.clone(), collapsed_close_shortcut_enabled);
     }
+    let tab_shortcuts_key = local_memo(move || tab_meta.with(|(pos, cycle, _)| (*pos, *cycle)));
+    let tab_shortcut_placement = Signal::derive_local(move || {
+        let compact_now = is_collapsed_rail.get();
+        let show_action = pinned || revealing_close.get() || hovered.get();
+        match (compact_now, show_action) {
+            (true, true) => HintPlacement::BottomLeadingCorner,
+            (true, false) => HintPlacement::Corner,
+            (false, _) => HintPlacement::TrailingBefore(TAB_CLOSE_RESERVE),
+        }
+    });
+    let tab_shortcuts_fx = RenderEffect::new(move |_| {
+        let (position, cycle_targets) = tab_shortcuts_key.get();
+        stage_tab_shortcuts(tab_ref, id, position, cycle_targets, tab_shortcut_placement);
+    });
+    on_cleanup_local(move || drop(tab_shortcuts_fx));
 
     let on_middle = (!pinned).then(|| {
         UnsyncCallback::new(move |()| {
@@ -675,24 +690,6 @@ pub(super) fn sidebar_tab(
                     )
                 })
             ) {}
-            {{
-                let tab_shortcuts_key =
-                    local_memo(move || tab_meta.with(|(pos, cycle, _)| (*pos, *cycle)));
-                let placement = Signal::derive_local(move || {
-                    let compact_now = is_collapsed_rail.get();
-                    let show_action =
-                        pinned || revealing_close.get() || hovered.get();
-                    match (compact_now, show_action) {
-                        (true, true) => HintPlacement::BottomLeadingCorner,
-                        (true, false) => HintPlacement::Corner,
-                        (false, _) => HintPlacement::TrailingBefore(TAB_CLOSE_RESERVE),
-                    }
-                });
-                move || {
-                    let (position, cycle_targets) = tab_shortcuts_key.get();
-                    stage_tab_shortcuts(tab_ref, id, position, cycle_targets, placement)
-                }
-            }}
         }
     });
 
@@ -745,26 +742,18 @@ fn stage_tab_shortcuts(
     position: usize,
     cycle_targets: TabCycleTargets,
     placement: Signal<HintPlacement, LocalStorage>,
-) -> AnyView {
-    AnyView::new(Scoped::new(move || {
-        let mut shortcuts: Vec<Shortcut> = Vec::with_capacity(3);
-        if cycle_targets.previous == Some(id) {
-            shortcuts.push(Command::PreviousTab.shortcut());
-        }
-        if cycle_targets.next == Some(id) {
-            shortcuts.push(Command::NextTab.shortcut());
-        }
-        if let Some(ordinal) = ordinal_shortcut(position) {
-            shortcuts.push(ordinal);
-        }
-        for shortcut in shortcuts {
-            keytips::stage_shortcut_dynamic(
-                tab_ref,
-                shortcut,
-                placement,
-                Signal::stored_local(true),
-            );
-        }
-        view! { box(a11y:hidden = true, style:display = "none") {} }
-    }))
+) {
+    let mut shortcuts: Vec<Shortcut> = Vec::with_capacity(3);
+    if cycle_targets.previous == Some(id) {
+        shortcuts.push(Command::PreviousTab.shortcut());
+    }
+    if cycle_targets.next == Some(id) {
+        shortcuts.push(Command::NextTab.shortcut());
+    }
+    if let Some(ordinal) = ordinal_shortcut(position) {
+        shortcuts.push(ordinal);
+    }
+    for shortcut in shortcuts {
+        keytips::stage_shortcut_dynamic(tab_ref, shortcut, placement, Signal::stored_local(true));
+    }
 }

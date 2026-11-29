@@ -78,9 +78,12 @@ def case(desktop, request):
             workflow.checkpoint('final')
         finally:
             try:
-                workflow.close()
+                desktop.release_inputs()
             finally:
-                workflow.collect()
+                try:
+                    workflow.close()
+                finally:
+                    workflow.collect()
 
 
 @pytest.hookimpl(hookwrapper=True)

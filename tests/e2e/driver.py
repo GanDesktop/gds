@@ -6,6 +6,7 @@ import base64
 import hashlib
 import io
 import json
+import logging
 from pathlib import Path
 import shlex
 import subprocess
@@ -17,6 +18,8 @@ from PIL import Image, ImageChops
 ROOT = Path(__file__).resolve().parents[2]
 sys.path.insert(0, str(ROOT / 'scripts'))
 import vm  # noqa: E402
+
+logger = logging.getLogger(__name__)
 
 
 class Blocked(RuntimeError):
@@ -52,6 +55,9 @@ class Desktop:
         self.artifacts = artifacts
         self.remote = None
         self.original_a11y = None
+        self._inputs_touched = False
+        self._held_buttons = set()
+        self._held_keys = set()
         try:
             vm.start_machine(self.domain)
             address = eventually(lambda: vm.ip_address(self.domain), bool, 'DHCP address', 60)
@@ -134,10 +140,31 @@ class Desktop:
             command([*vm.VIRSH, 'screenshot', self.domain, str(destination)])
 
     def qmp(self, events):
+        self._inputs_touched = True
+        held_buttons = getattr(self, '_held_buttons', None)
+        held_keys = getattr(self, '_held_keys', None)
+        if held_buttons is None:
+            held_buttons = self._held_buttons = set()
+        if held_keys is None:
+            held_keys = self._held_keys = set()
+        for event in events:
+            data = event.get('data', {})
+            if event.get('type') == 'btn' and data.get('down'):
+                held_buttons.add(data['button'])
+            elif event.get('type') == 'key' and data.get('down'):
+                key = data['key']
+                held_keys.add((key['type'], key['data']))
         result = json.loads(command([*vm.VIRSH, 'qemu-monitor-command', self.domain,
                                      json.dumps({'execute': 'input-send-event', 'arguments': {'events': events}})]))
         if 'error' in result:
             raise RuntimeError(result['error'])
+        for event in events:
+            data = event.get('data', {})
+            if event.get('type') == 'btn' and not data.get('down'):
+                held_buttons.discard(data['button'])
+            elif event.get('type') == 'key' and not data.get('down'):
+                key = data['key']
+                held_keys.discard((key['type'], key['data']))
 
     def key(self, stroke):
         aliases = {'enter': 'ret', 'escape': 'esc', 'delete': 'delete', 'space': 'spc',
@@ -166,14 +193,58 @@ class Desktop:
             else:
                 raise ValueError('QEMU text input uses the guest US keymap; use Unicode fixture paths via argv')
 
-    def pointer(self, x, y, screen_size, button=None):
+    def pointer(self, x, y, screen_size, button=None, *, button_name='left'):
         width, height = screen_size
         events = [
             {'type': 'abs', 'data': {'axis': 'x', 'value': round(x * 32767 / (width - 1))}},
             {'type': 'abs', 'data': {'axis': 'y', 'value': round(y * 32767 / (height - 1))}},
         ]
         if button is not None:
-            events.append({'type': 'btn', 'data': {'down': button, 'button': 'left'}})
+            events.append({'type': 'btn', 'data': {'down': button, 'button': button_name}})
+        self.qmp(events)
+
+    @contextmanager
+    def hold_pointer(self, x, y, screen_size, button='left'):
+        """Press a pointer button and always release it without masking primary errors."""
+        self.pointer(x, y, screen_size)
+        self.pointer(x, y, screen_size, True, button_name=button)
+        release_pos = [x, y]
+
+        def move(next_x, next_y):
+            self.pointer(next_x, next_y, screen_size)
+            release_pos[0] = next_x
+            release_pos[1] = next_y
+
+        primary_error = None
+        try:
+            yield move
+        except BaseException as error:
+            primary_error = error
+            raise
+        finally:
+            try:
+                self.pointer(release_pos[0], release_pos[1], screen_size, False, button_name=button)
+            except Exception as release_error:
+                if primary_error is not None:
+                    note = f'Failed to release {button} pointer button during cleanup: {release_error}'
+                    primary_error.add_note(note)
+                    logger.warning('%s', note)
+                else:
+                    raise
+
+    def release_inputs(self):
+        """Defensively release pointer buttons and modifier/held keys on a touched VM session."""
+        held_buttons = getattr(self, '_held_buttons', set())
+        held_keys = getattr(self, '_held_keys', set())
+        if not getattr(self, '_inputs_touched', False) and not held_buttons and not held_keys:
+            return
+        buttons = sorted(held_buttons | {'left', 'middle', 'right'})
+        keys = sorted(held_keys | {('qcode', code) for code in ('ctrl', 'shift', 'alt')})
+        events = [{'type': 'btn', 'data': {'down': False, 'button': btn}} for btn in buttons]
+        events.extend(
+            {'type': 'key', 'data': {'down': False, 'key': {'type': key_type, 'data': key_data}}}
+            for key_type, key_data in keys
+        )
         self.qmp(events)
 
     def close(self):
@@ -378,14 +449,20 @@ class Workflow:
             # Otherwise the compositor may coalesce motion before zgui begins the drag.
             self.activate('Copy Image', focus=True)
             self.expect_state('Copy Image', 'focused')
-            self.desktop.pointer(target['x'] + start[0], target['y'] + start[1], target['screen'])
-            self.desktop.pointer(target['x'] + start[0], target['y'] + start[1], target['screen'], True)
-            self.expect_state(target['name'], 'focused')
-            for fraction in range(1, 11):
-                x = target['x'] + start[0] + (end[0] - start[0]) * fraction / 10
-                y = target['y'] + start[1] + (end[1] - start[1]) * fraction / 10
-                self.desktop.pointer(x, y, target['screen'])
-            self.desktop.pointer(target['x'] + end[0], target['y'] + end[1], target['screen'], False)
+            start_x = target['x'] + start[0]
+            start_y = target['y'] + start[1]
+            try:
+                with self.desktop.hold_pointer(start_x, start_y, target['screen']) as move:
+                    self.expect_state(target['name'], 'focused')
+                    for fraction in range(1, 11):
+                        x = start_x + (end[0] - start[0]) * fraction / 10
+                        y = start_y + (end[1] - start[1]) * fraction / 10
+                        move(x, y)
+            except Exception as error:
+                if getattr(error, '__notes__', None):
+                    self.log({'step': self.last_step, 'event': 'cleanup_warning',
+                              'notes': list(error.__notes__)})
+                raise
 
     def checkpoint(self, name):
         self.artifacts.mkdir(parents=True, exist_ok=True)

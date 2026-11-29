@@ -314,6 +314,8 @@ impl Scope {
     }
 
     /// Schedule work with a diagnostic name describing its responsibility.
+    // Scope::spawn_blocking_named is the single supervised wrapper over Tokio's blocking pool.
+    #[allow(clippy::disallowed_methods)]
     #[track_caller]
     pub fn spawn_blocking_named<F, T>(&self, name: &str, work: F) -> Task<T>
     where

@@ -12,6 +12,8 @@ disallowed-methods = [
     { path = "tokio::spawn", reason = "spawn tasks through task_manager::Scope instead of calling tokio::spawn directly (see agents.md §Dependencies & Runtime Boundaries)" },
     { path = "tokio::task::spawn", reason = "spawn tasks through task_manager::Scope instead of calling tokio::task::spawn directly (see agents.md §Dependencies & Runtime Boundaries)" },
     { path = "tokio::task::spawn_local", reason = "spawn tasks through task_manager::Scope instead of calling tokio::task::spawn_local directly (see agents.md §Dependencies & Runtime Boundaries)" },
+    { path = "tokio::task::spawn_blocking", reason = "spawn blocking work through task_manager::Scope instead of calling tokio::task::spawn_blocking directly (see agents.md §Dependencies & Runtime Boundaries)" },
+    { path = "tokio::runtime::Handle::spawn_blocking", reason = "spawn blocking work through task_manager::Scope instead of calling tokio::runtime::Handle::spawn_blocking directly (see agents.md §Dependencies & Runtime Boundaries)" },
     { path = "tokio::runtime::Runtime::new", reason = "GUI applications own a single Tokio runtime in service::task_manager::Supervisor (see agents.md §Dependencies & Runtime Boundaries)" },
     { path = "tokio::runtime::Builder::new_multi_thread", reason = "GUI applications own a single Tokio runtime in service::task_manager::Supervisor (see agents.md §Dependencies & Runtime Boundaries)" },
     { path = "tokio::runtime::Builder::new_current_thread", reason = "GUI applications own a single Tokio runtime in service::task_manager::Supervisor (see agents.md §Dependencies & Runtime Boundaries)" },

@@ -431,25 +431,37 @@ def resolve_default_weston(repository: Path) -> Path:
     return (Path(store_path) / "bin/weston").resolve()
 
 
+def prepare_artifacts_dir(artifacts_arg: str | Path | None, repository: Path) -> Path:
+    if artifacts_arg is not None:
+        raw = Path(artifacts_arg)
+        try:
+            raw.mkdir(parents=True, exist_ok=False)
+        except FileExistsError as error:
+            raise SystemExit(
+                f"Refusing to overwrite existing --artifacts path: {raw.absolute()} "
+                "(pass a fresh non-existent directory path)"
+            ) from error
+        return raw.resolve()
+
+    output = repository / "target/files-e2e"
+    output.mkdir(parents=True, exist_ok=True)
+    return Path(tempfile.mkdtemp(prefix="run-", dir=output))
+
+
 def main() -> None:
     repository = Path(__file__).resolve().parents[3]
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("binary", nargs="?", help="Path to built gds-files binary")
     parser.add_argument("weston", nargs="?", help="Path to weston binary")
-    parser.add_argument("--artifacts", help="Explicit output artifacts directory")
+    parser.add_argument(
+        "--artifacts",
+        help="Fresh output artifacts directory (must not exist yet; defaults to target/files-e2e/run-*)",
+    )
     args = parser.parse_args()
 
     binary = Path(args.binary).resolve() if args.binary else resolve_default_binary(repository)
     weston = Path(args.weston).resolve() if args.weston else resolve_default_weston(repository)
-    if args.artifacts:
-        artifacts = Path(args.artifacts).resolve()
-        if artifacts.exists():
-            shutil.rmtree(artifacts)
-        artifacts.mkdir(parents=True, exist_ok=True)
-    else:
-        output = repository / "target/files-e2e"
-        output.mkdir(parents=True, exist_ok=True)
-        artifacts = Path(tempfile.mkdtemp(prefix="run-", dir=output))
+    artifacts = prepare_artifacts_dir(args.artifacts, repository)
 
     home = artifacts / "home"
     work = home / "work"

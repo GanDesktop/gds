@@ -1630,6 +1630,20 @@ mod driven {
                         &capture_state,
                         &artifacts,
                     )?;
+                    let folder_a_center = semantic
+                        .find_tab_center(&tabs_label, "folder_a")
+                        .context("07: folder_a sidebar tab missing after reorder")?;
+                    let work_center = semantic
+                        .find_tab_center(&tabs_label, "work")
+                        .context("07: work sidebar tab missing after reorder")?;
+                    ensure!(
+                        folder_a_center.y.0 < work_center.y.0,
+                        "07: post-reorder accessibility bounds for folder_a ({:.1}, {:.1}) were not above work ({:.1}, {:.1})",
+                        folder_a_center.x.0,
+                        folder_a_center.y.0,
+                        work_center.x.0,
+                        work_center.y.0,
+                    );
 
                     // 08: Filter + IME composition & commit.
                     harness.deliver_to_first(SurfaceEvent::Pointer {
