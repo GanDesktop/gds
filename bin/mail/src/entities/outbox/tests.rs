@@ -1,7 +1,7 @@
 use super::*;
 use tempfile::tempdir;
 
-fn frozen() -> Frozen {
+pub(super) fn frozen() -> Frozen {
     Frozen {
         subject: "中文".into(),
         sender: "me@example.test".into(),
@@ -81,9 +81,12 @@ fn only_one_process_can_dispatch_and_post_data_crash_is_never_automatically_retr
         ],
     )
     .unwrap();
+    // A concurrent fork keeps the same open file description alive until exec.
+    let inherited = lease.file.try_clone().unwrap();
     drop(lease);
     drop(b);
     let lease = a.acquire(id).unwrap().unwrap();
+    drop(inherited);
     let row = a.item(id).unwrap();
     assert_eq!(row.delivery, "unknown");
     assert_eq!(row.recipients[0].state, "unknown");

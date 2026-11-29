@@ -1,8 +1,8 @@
 //! Per-editor template picker. The draft keeps a snapshot of the inserted text.
-use super::{Draft, Mailbox, text};
+use super::{Draft, Mailbox, editor::Editor, text};
 use crate::{
     entities::snippet::Snippet,
-    features::snippets::{self, History},
+    features::{draft::text::selection, snippets},
 };
 use gds::ui::{
     IconName,
@@ -29,7 +29,7 @@ enum Change {
 
 #[derive(Clone, Copy)]
 pub(super) struct Picker {
-    pub editor: NodeRef,
+    editor: Editor,
     draft: Draft,
     mail: Mailbox,
     open: RwSignal<bool>,
@@ -39,16 +39,15 @@ pub(super) struct Picker {
     body: RwSignal<String, LocalStorage>,
     values: RwSignal<BTreeMap<String, String>, LocalStorage>,
     range: StoredValue<Range<usize>, LocalStorage>,
-    history: StoredValue<History, LocalStorage>,
     busy: RwSignal<bool>,
     request: RwSignal<u64>,
     notice: RwSignal<String>,
 }
 
 impl Picker {
-    pub(super) fn new(draft: Draft, mail: Mailbox) -> Self {
+    pub(super) fn new(draft: Draft, mail: Mailbox, editor: Editor) -> Self {
         Self {
-            editor: NodeRef::new(),
+            editor,
             draft,
             mail,
             open: RwSignal::new(false),
@@ -58,17 +57,22 @@ impl Picker {
             body: RwSignal::new_local(String::new()),
             values: RwSignal::new_local(BTreeMap::new()),
             range: StoredValue::new_local(0..0),
-            history: StoredValue::new_local(History::default()),
             busy: RwSignal::new(false),
             request: RwSignal::new(0),
             notice: RwSignal::new(String::new()),
         }
     }
-    fn show(self) {
+    pub(super) fn unavailable(self) -> bool {
+        self.busy.get() || self.draft.loading.get() || self.draft.sending.get()
+    }
+    pub(super) fn show(self) {
+        if self.unavailable() {
+            return;
+        }
         self.range.set_value(
             self.draft
                 .body
-                .with_untracked(|s| snippets::selection(s, self.editor.selection())),
+                .with_untracked(|s| selection(s, self.editor.node.selection())),
         );
         self.page.set(Page::Library);
         self.list.set(vec![]);
@@ -119,47 +123,15 @@ impl Picker {
         self.values.set(BTreeMap::new());
         self.page.set(Page::Fill(item));
     }
-    fn write(self, body: String, range: Range<usize>) {
-        self.draft.binding(self.draft.body).write(body.clone());
-        self.editor.set_value(&body);
-        self.editor.focus();
-        self.editor.set_selection(range);
-    }
-    pub(super) fn key(self, ev: &mut EventCx<'_, events::KeyDown>) {
-        if !(ev.modifiers.control() || ev.modifiers.meta()) || ev.modifiers.alt() {
-            return;
-        }
-        let Some(key) = ev.key.as_str() else { return };
-        let redo = ev.modifiers.shift() || key.eq_ignore_ascii_case("y");
-        if !key.eq_ignore_ascii_case("z") && !key.eq_ignore_ascii_case("y") {
-            return;
-        }
-        let body = self.draft.body.get_untracked();
-        if let Some((value, range)) = self
-            .history
-            .try_update_value(|h| h.step(body, redo))
-            .flatten()
-        {
-            ev.prevent_default();
-            ev.stop_propagation();
-            self.write(value, range);
-        }
-    }
     fn insert(self, pattern: &str) {
-        let body = self.draft.body.get_untracked();
         let value = self.values.with_untracked(|v| snippets::fill(pattern, v));
-        let range = self.range.get_value();
-        let (body, caret) = self
-            .history
-            .try_update_value(|h| h.insert(body, range, value))
-            .expect("template picker is mounted");
         self.open.set(false);
-        self.write(body, caret);
+        self.editor.replace(self.range.get_value(), value, true);
     }
     pub(super) fn launcher(self) -> AnyView {
         AnyView::new(
             view! { Button(size=ButtonSize::Sm,variant=ButtonVariant::Ghost,icon=IconName::FileText,
-            disabled=Signal::derive_local(move||self.busy.get() || self.draft.loading.get() || self.draft.sending.get()),
+            disabled=Signal::derive_local(move||self.unavailable()),
             on:click=move |_|self.show()) {{text("mail-templates")}} },
         )
     }

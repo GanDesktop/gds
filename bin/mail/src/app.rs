@@ -168,6 +168,12 @@ enum Operation {
         /// Persist an immutable snapshot without contacting the server.
         #[arg(long)]
         queue: bool,
+        /// Hold until a local wall time or RFC 3339 instant; the next online client delivers missed schedules.
+        #[arg(long,conflicts_with_all=["queue","undo"])]
+        send_at: Option<String>,
+        /// Wait ten seconds before SMTP submission, with cancellation available in the outbox.
+        #[arg(long, conflicts_with = "queue")]
+        undo: bool,
         /// Attach a file (repeat for multiple files).
         #[arg(long = "attach", value_name = "FILE")]
         attachments: Vec<PathBuf>,
@@ -354,6 +360,8 @@ fn operate(operation: Operation, account: &transport::Account) -> Result<()> {
         Operation::Send {
             identity,
             queue,
+            send_at,
+            undo,
             attachments,
             to,
             cc,
@@ -394,7 +402,19 @@ fn operate(operation: Operation, account: &transport::Account) -> Result<()> {
                 attachments,
                 thread: Default::default(),
             };
-            if queue {
+            if undo || send_at.is_some() {
+                use crate::entities::outbox::schedule::{Choice, Plan};
+                let choice = match send_at {
+                    Some(t) => Choice::At(Plan::from_cli(&t)?),
+                    None => Choice::Undo,
+                };
+                println!(
+                    "{}",
+                    serde_json::to_string(&transport::queue_with_choice(
+                        account, &message, None, choice
+                    )?)?
+                );
+            } else if queue {
                 println!(
                     "{}",
                     serde_json::to_string(&transport::queue_message(account, &message, None)?)?
@@ -472,6 +492,8 @@ pub(crate) fn run(samples: &[&[u8]]) -> Result<()> {
             include_str!("pages/mailbox/compose.css"),
             "\n",
             include_str!("pages/mailbox/chrome.css"),
+            "\n",
+            include_str!("pages/mailbox/inbox.css"),
             "\n",
             include_str!("pages/mailbox/conversations.css"),
             "\n",

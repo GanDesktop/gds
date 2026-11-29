@@ -2,7 +2,7 @@
 use sha2::{Digest, Sha256};
 use std::{
     fs,
-    io::{self, Read},
+    io::Read,
     path::Path,
     time::{Duration, SystemTime},
 };
@@ -40,28 +40,43 @@ fn clean(directory: &Path, hash: &str, now: SystemTime, subdirs: bool) {
             continue;
         }
         let Ok(meta) = e.metadata() else { continue };
-        if meta.len() > crate::entities::message::mime::MAX_DOCUMENT as u64
-            || !meta
-                .modified()
-                .ok()
-                .and_then(|m| now.duration_since(m).ok())
-                .is_some_and(|age| age >= RETAIN)
+        if !meta
+            .modified()
+            .ok()
+            .and_then(|m| now.duration_since(m).ok())
+            .is_some_and(|age| age >= RETAIN)
         {
             continue;
         }
-        let Ok(file) = fs::File::open(e.path()) else {
+        let Ok(mut file) = fs::File::open(e.path()) else {
             continue;
         };
-        let mut digest = Sha256::new();
-        if io::copy(
-            &mut file.take(crate::entities::message::mime::MAX_DOCUMENT as u64 + 1),
-            &mut digest,
-        )
-        .is_ok()
-            && format!("{:x}", digest.finalize()) == hash
-        {
+        if digest(&mut file, || Ok(())).is_ok_and(|actual| actual == hash) {
             let _ = fs::remove_file(e.path());
         }
     }
     let _ = fs::remove_dir(directory);
+}
+
+/// Hash a bounded snapshot in chunks, including viewer copies larger than a full EML.
+pub(super) fn digest(
+    file: &mut fs::File,
+    check: impl Fn() -> anyhow::Result<()>,
+) -> anyhow::Result<String> {
+    let length = file.metadata()?.len();
+    let mut snapshot = file.take(length.saturating_add(1));
+    let mut hash = Sha256::new();
+    let mut buffer = [0u8; 64 * 1024];
+    let mut size = 0;
+    loop {
+        check()?;
+        let read = snapshot.read(&mut buffer)?;
+        if read == 0 {
+            break;
+        }
+        hash.update(&buffer[..read]);
+        size += read as u64;
+    }
+    anyhow::ensure!(size == length, "Viewer copy changed while reading");
+    Ok(format!("{:x}", hash.finalize()))
 }

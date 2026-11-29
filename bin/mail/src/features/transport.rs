@@ -13,8 +13,12 @@ use serde::Serialize;
 mod account;
 pub(crate) mod actions;
 pub(crate) mod archive_body;
+pub(crate) mod attachments;
 pub(crate) use account::Account;
 mod outbox;
+pub(crate) use outbox::schedule::{
+    cancel_scheduled, queue_with_choice, send_scheduled_now, service_schedules,
+};
 pub(crate) use outbox::{
     flush_outbox, outbox_attempts, outbox_items, queue_message, reconcile_delivery, retry_archive,
     retry_delivery, submit_queued,
@@ -27,8 +31,8 @@ pub(crate) mod quota;
 pub(crate) mod roles;
 pub(crate) mod server_search;
 pub(crate) use cache::{
-    PAGE_SIZE, Page, body, clear_bodies, folders, ordered_page, page, purge_received,
-    refresh_folder, set_subscription,
+    PAGE_SIZE, Page, body, body_transfer, clear_bodies, folders, ordered_page, page,
+    purge_received, refresh_folder, set_subscription,
 };
 #[cfg(test)]
 mod tests;

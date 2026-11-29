@@ -1,4 +1,6 @@
 //! Account-scoped draft records and their immutable attachment bytes.
+pub(crate) mod text;
+
 use crate::entities::attachment::{Attachment, OutgoingAttachment, ThreadHeaders};
 use anyhow::{Context, Result, ensure};
 use base64::{Engine, engine::general_purpose::STANDARD};

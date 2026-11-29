@@ -1,4 +1,7 @@
+mod transfer;
 use std::{future::Future, path::PathBuf};
+use transfer::Active;
+pub(super) use transfer::Source;
 
 use anyhow::Result;
 use gds::{
@@ -18,7 +21,7 @@ use crate::features::message_files::{self, Export, Saved};
 
 #[derive(Clone)]
 struct Pending {
-    file: Export,
+    file: Source,
     path: PathBuf,
 }
 
@@ -28,11 +31,23 @@ pub(crate) struct FileActions {
     owner: StoredValue<Owner, LocalStorage>,
     pending: RwSignal<Option<Pending>, LocalStorage>,
     choosing: RwSignal<bool>,
+    active: RwSignal<Option<Active>, LocalStorage>,
+    progress: RwSignal<(u64, Option<u64>)>,
+    serial: RwSignal<u64>,
 }
 
 impl FileActions {
     pub(crate) fn new(status: RwSignal<String>) -> Self {
+        let active = RwSignal::new_local(None::<Active>);
+        zgui::reactive::on_cleanup_local(move || {
+            if let Some(Some(task)) = active.try_get_untracked() {
+                task.control.cancel();
+            }
+        });
         Self {
+            active,
+            progress: RwSignal::new((0, None)),
+            serial: RwSignal::new(0),
             status,
             owner: StoredValue::new_local(
                 Owner::current().expect("message file actions have a window owner"),
@@ -52,11 +67,14 @@ impl FileActions {
         self.owner.with_value(|owner| {
             owner.with(|| {
                 drop(zgui::task::spawn_local(async move {
-                    match task
+                    let result = task
                         .await
                         .map_err(anyhow::Error::from)
-                        .and_then(std::convert::identity)
-                    {
+                        .and_then(std::convert::identity);
+                    if self.status.try_get_untracked().is_none() {
+                        return;
+                    }
+                    match result {
                         Ok(value) => done(value),
                         Err(error) => {
                             self.choosing.set(false);
@@ -70,20 +88,27 @@ impl FileActions {
     }
 
     pub(super) fn save(self, file: Export) {
-        if self.choosing.get_untracked() || self.pending.with_untracked(Option::is_some) {
+        self.save_source(Source::Cached(file));
+    }
+
+    pub(super) fn save_source(self, file: Source) {
+        if self.choosing.get_untracked()
+            || self.active.with_untracked(Option::is_some)
+            || self.pending.with_untracked(Option::is_some)
+        {
             return;
         }
         self.choosing.set(true);
         let title = text("mail-save-as");
-        let filename = file.name.clone();
+        let filename = file.name().to_owned();
         self.run(
             "Choose message export destination",
             message_files::choose(title, Some(filename)),
             move |chosen| {
+                self.choosing.set(false);
                 if let Some(path) = chosen {
                     self.write(Pending { file, path }, false);
                 } else {
-                    self.choosing.set(false);
                     self.status.set(text("mail-file-cancelled"));
                 }
             },
@@ -92,29 +117,23 @@ impl FileActions {
 
     fn write(self, request: Pending, replace: bool) {
         let task_request = request.clone();
-        let scope = Gds::current().tasks().scope();
-        self.run(
-            "Save message file",
-            async move {
-                scope
-                    .spawn_blocking_named("Write message bytes", move || {
-                        task_request.file.write(&task_request.path, replace)
-                    })
-                    .await?
+        self.start(
+            request.file.name().to_owned(),
+            move |control| {
+                task_request
+                    .file
+                    .write(&task_request.path, replace, control)
             },
-            move |result| {
-                self.choosing.set(false);
-                match result {
-                    Saved::Written => self.status.set(if replace {
-                        gds::t!(
-                            "mail-file-replaced",
-                            path = request.path.display().to_string()
-                        )
-                    } else {
-                        gds::t!("mail-file-saved", path = request.path.display().to_string())
-                    }),
-                    Saved::Exists => self.pending.set(Some(request)),
-                }
+            move |result| match result {
+                Saved::Written => self.status.set(if replace {
+                    gds::t_untracked!(
+                        "mail-file-replaced",
+                        path = request.path.display().to_string()
+                    )
+                } else {
+                    gds::t_untracked!("mail-file-saved", path = request.path.display().to_string())
+                }),
+                Saved::Exists => self.pending.set(Some(request)),
             },
         );
     }
@@ -132,7 +151,7 @@ impl FileActions {
                 on_decision = UnsyncCallback::new(move |decision: DialogDecision| {
                     let request = pending.try_update(Option::take).flatten();
                     if let Some(request) = request {
-                        if decision.is_confirmed() { self.choosing.set(true); self.write(request, true); }
+                        if decision.is_confirmed() { self.write(request, true); }
                         else { self.status.set(text("mail-file-cancelled")); }
                     }
                 }))
@@ -148,19 +167,16 @@ impl FileActions {
     }
 
     fn open_with(self, file: Export, mode: OpenMode) {
+        self.open_source(Source::Cached(file), mode);
+    }
+
+    fn open_path(self, path: PathBuf, mode: OpenMode) {
         let scope = Gds::current().tasks().scope();
         self.run(
-            "Open attachment with a desktop application",
-            async move {
-                let path = scope
-                    .spawn_blocking_named("Prepare attachment for viewing", move || {
-                        file.external_path()
-                    })
-                    .await??;
-                Ok(Desktop::new(scope).open_file(&path, mode).await?)
-            },
-            move |result| {
-                self.status.set(text(match result {
+            "Open attachment with desktop application",
+            async move { Ok(Desktop::new(scope).open_file(&path, mode).await?) },
+            move |res| {
+                self.status.set(text(match res {
                     OpenOutcome::Opened => "mail-file-opened",
                     OpenOutcome::Cancelled => "mail-file-cancelled",
                 }))

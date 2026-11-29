@@ -36,6 +36,7 @@ impl Policy {
     }
 }
 mod receipts;
+pub(crate) mod schedule;
 pub(crate) use receipts::Decision;
 pub struct Frozen {
     pub subject: String,
@@ -62,6 +63,7 @@ pub struct Attempt {
 }
 #[derive(Debug, Clone, Serialize)]
 pub struct Item {
+    pub(crate) schedule: Option<schedule::Plan>,
     pub id: Uuid,
     pub subject: String,
     pub message_id: String,
@@ -90,7 +92,14 @@ pub struct Store {
 }
 pub struct Lease {
     id: Uuid,
-    _file: File,
+    file: File,
+}
+impl Drop for Lease {
+    fn drop(&mut self) {
+        // A helper forked on another thread can retain the open file description
+        // until exec. Release our flock as soon as this dispatch finishes.
+        let _ = self.file.unlock();
+    }
 }
 #[derive(Clone, Copy)]
 pub enum Final {
@@ -137,6 +146,7 @@ impl Store {
             .collect::<rusqlite::Result<_>>()?)
     }
 
+    #[cfg(test)]
     pub fn enqueue(
         &mut self,
         raw: Frozen,
@@ -145,18 +155,14 @@ impl Store {
         policy: Policy,
         folder: Option<&str>,
     ) -> Result<Uuid> {
-        let tx = self.db.transaction()?;
-        let id = Self::insert(
-            &tx,
-            &self.account,
+        self.enqueue_choice(
             raw,
             source,
             archive_account,
             policy,
             folder,
-        )?;
-        tx.commit()?;
-        Ok(id)
+            schedule::Choice::Now,
+        )
     }
 
     fn insert(
@@ -216,6 +222,7 @@ impl Store {
             })?
             .collect::<rusqlite::Result<Vec<_>>>()?;
         Ok(Item {
+            schedule: self.plan(id)?,
             id,
             subject: raw.0,
             message_id: raw.1,
@@ -286,7 +293,7 @@ impl Store {
             Err(std::fs::TryLockError::WouldBlock) => return Ok(None),
             Err(e) => return Err(e.into()),
         }
-        let lease = Lease { id, _file: file };
+        let lease = Lease { id, file };
         self.recover(&lease)?;
         Ok(Some(lease))
     }

@@ -1,3 +1,4 @@
+pub(super) mod remote;
 use super::{files::FileActions, preview::Preview};
 use crate::features::attachment_preview;
 use crate::{entities::message::ReceivedAttachment, features::message_files::Export};

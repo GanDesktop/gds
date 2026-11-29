@@ -70,7 +70,6 @@ mail-no-match = 本页没有匹配的邮件
 mail-unknown-sender = 未提供发件人
 mail-reading-mode = 阅读模式
 mail-message-actions = 更多邮件操作
-mail-page-total = 本页 { $count } 封邮件
 mail-sync-complete = 已同步 · 此文件夹共 { $count } 封邮件
 mail-sync-cached = 离线缓存 · 上次同步时有 { $count } 封邮件
 mail-search-title = 搜索邮件
@@ -214,11 +213,16 @@ mail-find-none = 没有匹配
 mail-find-wait = 等待阅读引擎
 mail-find-legacy = 请切换到简版查找
 
-mail-on-device = 在此设备上
 mail-visible-count = { $count } 封
 mail-split-reader = 并排阅读
 mail-column-date = 日期
 mail-clear-page-filter = 清除筛选
+
+mail-transfer-list = 查看服务器附件
+mail-transfer-no-files = 服务器未列出附件。
+mail-transfer-part = 第 { $part } 部分 · { $mime } · 编码后约 { $size } 字节
+mail-transfer-preparing = { $name } · 正在准备…
+mail-transfer-bytes = { $name } · { $received } / { $total } 字节
 
 mail-search-server = 搜索服务器
 mail-search-cache-only = 仅查本地
@@ -233,3 +237,12 @@ mail-search-server-hit = 服务器命中
 mail-search-server-more = 加载更多服务器结果
 mail-search-no-servers = 无法访问服务器账户 · 仅查本地缓存
 mail-search-server-ready = 输入筛选条件可搜索服务器和本地缓存
+
+mail-resize-panes = 调整邮件列表宽度
+mail-nav-library = 资料库
+mail-nav-home = 开始使用
+
+mail-inbox-sort = 排序邮件
+mail-inbox-sort-filter = 排序与筛选邮件
+mail-reader-recipient = 收件人　{ $recipient }
+mail-work-offline = 离线模式

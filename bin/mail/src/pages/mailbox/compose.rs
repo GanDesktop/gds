@@ -1,12 +1,15 @@
 use std::sync::Arc;
 use uuid::Uuid;
 mod attachments;
+mod editor;
 mod identities;
 mod outbox;
 mod preflight;
 mod recipients;
 mod response;
+mod schedule;
 mod snippets;
+mod spelling;
 mod view;
 
 use anyhow::Result;
@@ -96,6 +99,9 @@ pub(super) struct Draft {
     account: zgui::reactive::StoredValue<transport::Account, LocalStorage>,
     pub visible: RwSignal<bool>,
     pub sending: RwSignal<bool>,
+    scheduling: RwSignal<bool>,
+    delivery_choice:
+        zgui::reactive::StoredValue<crate::entities::outbox::schedule::Choice, LocalStorage>,
     pub(in crate::pages::mailbox) queue: outbox::QueueView,
     to: RwSignal<String, LocalStorage>,
     cc: RwSignal<String, LocalStorage>,
@@ -130,6 +136,10 @@ impl Draft {
             account: zgui::reactive::StoredValue::new_local(account.clone()),
             visible: RwSignal::new(false),
             sending: RwSignal::new(false),
+            scheduling: RwSignal::new(false),
+            delivery_choice: zgui::reactive::StoredValue::new_local(
+                crate::entities::outbox::schedule::Choice::Now,
+            ),
             queue: outbox::QueueView::new(),
             to: RwSignal::new_local(String::new()),
             cc: RwSignal::new_local(String::new()),
@@ -308,6 +318,7 @@ impl Draft {
         self.queue.open.set(false);
         self.managing_identities.set(false);
         self.active.set(id);
+        self.scheduling.set(false);
         self.confirm.set(None);
         self.install(fields);
         self.folder.set(false);
@@ -392,6 +403,13 @@ impl Draft {
         (!hints.is_empty()).then(|| hints.into_iter().map(text).collect::<Vec<_>>().join(" "))
     }
     fn send(self, mail: Mailbox, confirmed: bool) {
+        if !confirmed {
+            self.delivery_choice
+                .set_value(crate::entities::outbox::schedule::Choice::Now);
+        }
+        self.send_choice(mail, confirmed);
+    }
+    fn send_choice(self, mail: Mailbox, confirmed: bool) {
         if self.loading.get_untracked()
             || self.sending.get_untracked()
             || self.importing.get_untracked() == Some(self.active.get_untracked())
@@ -423,6 +441,8 @@ impl Draft {
         let id = self.active.get_untracked();
         self.sending.set(true);
         mail.status.set(text("mail-sending"));
+        let choice = self.delivery_choice.get_value();
+        let held = !matches!(choice, crate::entities::outbox::schedule::Choice::Now);
         let revision = self.revision.get_untracked();
         let entry = Entry {
             id,
@@ -447,8 +467,9 @@ impl Draft {
                     attachments,
                     thread: fields.thread,
                 };
-                let queued = transport::queue_message(&account, &message, Some(&source))?;
-                let item = if offline {
+                let queued =
+                    transport::queue_with_choice(&account, &message, Some(&source), choice)?;
+                let item = if offline || held {
                     queued
                 } else {
                     transport::submit_queued(&account, queued.id)?
@@ -467,6 +488,9 @@ impl Draft {
                 self.sending.set(false);
                 match result {
                     Ok((cleanup, item)) => {
+                        if let Some(plan) = &item.schedule {
+                            self.queue.wake.update(|v| *v = (*v).min(plan.due));
+                        }
                         if item.delivery != "accepted" {
                             let state = outbox::describe(&item);
                             mail.status.set(if item.detail.is_empty() {
@@ -478,7 +502,7 @@ impl Draft {
                                 && self.active.get_untracked() == id
                                 && matches!(
                                     item.delivery.as_str(),
-                                    "queued" | "partial" | "unknown"
+                                    "queued" | "partial" | "unknown" | "scheduled" | "grace"
                                 )
                             {
                                 self.queue.show_item(mail, Some(item.id));

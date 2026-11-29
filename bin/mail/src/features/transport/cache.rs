@@ -215,6 +215,17 @@ pub(crate) fn body(
     uid: u32,
     remote: bool,
 ) -> Result<Vec<u8>> {
+    body_transfer(connection, folder, epoch, uid, remote, None)
+}
+
+pub(crate) fn body_transfer(
+    connection: &Account,
+    folder: &str,
+    epoch: u32,
+    uid: u32,
+    remote: bool,
+    progress: Option<&crate::shared::transfer::Control>,
+) -> Result<Vec<u8>> {
     let account = connection.incoming_key()?;
     let path = database_path()?;
     let mut store = Store::open(&path)?;
@@ -226,12 +237,24 @@ pub(crate) fn body(
     if let Some(raw) = store.raw_body(&account, folder, epoch, uid)? {
         return Ok(raw);
     }
-    let raw = worker(
-        connection,
-        Protocol::Imap,
-        "body",
-        &serde_json::to_vec(&json!({"folder":folder,"epoch":epoch,"uid":uid}))?,
-    )?;
+    let raw = if let Some(control) = progress {
+        let letter = super::attachments::Letter {
+            account: connection.clone(),
+            folder: folder.to_owned(),
+            epoch,
+            uid,
+        };
+        let raw = letter.body(control)?;
+        control.commit()?;
+        raw
+    } else {
+        worker(
+            connection,
+            Protocol::Imap,
+            "body",
+            &serde_json::to_vec(&json!({"folder":folder,"epoch":epoch,"uid":uid}))?,
+        )?
+    };
     store.save_body(&account, folder, epoch, uid, &raw)?;
     super::download::clean_locked(connection, &account, &mut store)?;
     Ok(raw)

@@ -15,7 +15,7 @@ use std::{rc::Rc, sync::Arc};
 use gds::{
     i18n::text_untracked as text,
     ui::{
-        IconButtonProps, IconName, IconProps,
+        IconButtonProps, IconName,
         button::{ButtonProps, ButtonSize, ButtonVariant},
         menu::{AnchoredMenuProps, MenuEntry, MenuModel, render_entries},
         page::PageTitleProps,
@@ -274,12 +274,23 @@ impl Mailbox {
                     .and_then(|message| super::organize::chips(&message.labels, true))
             })
         };
-        let envelope = envelope::view(message);
+        let envelope = envelope::view(
+            message,
+            Signal::derive_local(move || self.privacy.summary(&identity_source[index])),
+        );
         let previous = self.neighbor(false);
         let next = self.neighbor(true);
         if !message.body_cached {
+            let attachments = message
+                .remote_id
+                .map(|(epoch, uid)| attachments::remote::view(self, epoch, uid));
             return AnyView::new(view! {
                 column(class = "mail-document") {
+                    column(class = "mail-document-header") {
+                        PageTitle(class = "mail-subject") {{title}}
+                        {tags}
+                        {envelope}
+                    }
                     row(class = "mail-document-tools") {
                         box(class = "mail-reader-spacer") {}
                         IconButton(icon=IconName::ChevronUp,size=ButtonSize::IconSm,label=text("mail-previous"),disabled=Signal::derive_local(move || previous.get().is_none()),
@@ -287,13 +298,9 @@ impl Mailbox {
                         IconButton(icon=IconName::ChevronDown,size=ButtonSize::IconSm,label=text("mail-next"),disabled=Signal::derive_local(move || next.get().is_none()),
                             on:click=move |_| { if let Some(i)=next.get_untracked(){self.open_neighbor(i);} })
                     }
-                    column(class = "mail-document-header") {
-                        PageTitle(class = "mail-subject") {{title}}
-                        {tags}
-                        {envelope}
-                    }
                     column(class = "mail-download-body") {
                         text(class = "mail-status") {{text("mail-body-uncached")}}
+                        {attachments}
                         Button(size = ButtonSize::Sm, icon = IconName::Download,
                             on:click = move |_| self.download_selected()) {{text("mail-download-body")}}
                         Button(size=ButtonSize::Sm,variant=ButtonVariant::Outline,icon=IconName::Archive,on:click=move |_|self.archive.capture(self)) {{text("mail-local-store")}}
@@ -388,9 +395,15 @@ impl Mailbox {
             }, class:mail-hidden = move || self.draft.visible.get()) {
                 column(class = "mail-document",
                     class:mail-original-page = move || self.mode.get() == Mode::Original || find.open.get()) {
+                    column(class = "mail-document-header") {
+                        PageTitle(class = "mail-subject") {{title}}
+                        {tags}
+                        {envelope}
+                        {list_controls}
+                    }
                     row(class = "mail-document-tools") {
                         Button(class = "mail-reply", icon = IconName::Undo2, size = ButtonSize::Sm,
-                            variant = ButtonVariant::Ghost, on:click = move |_| self.respond_current(key, Response::Reply)) {{text("mail-reply")}}
+                            variant = ButtonVariant::Outline, on:click = move |_| self.respond_current(key, Response::Reply)) {{text("mail-reply")}}
                         Button(icon = IconName::Redo2, size = ButtonSize::Sm, variant = ButtonVariant::Ghost,
                             on:click = move |_| self.respond_current(key, Response::Forward)) {{text("mail-forward")}}
                         box(class = "mail-reader-spacer") {}
@@ -400,20 +413,11 @@ impl Mailbox {
                         IconButton(icon = IconName::ChevronDown, size = ButtonSize::IconSm, label = text("mail-next"),
                             disabled = Signal::derive_local(move || next.get().is_none()),
                             on:click = move |_| { if let Some(i) = next.get_untracked() { self.open_neighbor(i); } }) {}
+                        box(class="mail-document-tool-divider",a11y:hidden=true) {}
                         {(!only_files).then(|| AnyView::new(view! {
                             IconButton(node_ref=find.launcher,icon=IconName::Search,size=ButtonSize::IconSm,label=text("mail-find-in-document"),on:click=move |_|find.show())
                         }))}
                         {self.message_actions(key, copy, source_handle)}
-                    }
-                    column(class = "mail-document-header") {
-                        PageTitle(class = "mail-subject") {{title}}
-                        {tags}
-                        {envelope}
-                        {list_controls}
-                        row(class = "mail-sender-proof") {
-                            Icon(name = IconName::Shield, size = 12.)
-                            text(class = "mail-status mail-identity-hint") {{move||self.privacy.summary(&identity_source[index])}}
-                        }
                     }
                     for _searching in move || find.open.get().then_some(()), key = |_: &()| () {
                         {find.bar(self.mode)}

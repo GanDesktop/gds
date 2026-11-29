@@ -1,4 +1,5 @@
 //! Suite window frame, folder navigation and active mailbox workspace.
+mod sidebar;
 use super::Mailbox;
 use gds::{
     app::Gds,
@@ -6,17 +7,12 @@ use gds::{
     i18n::text_untracked as text,
     ui::{
         FrameFooterProps, FrameProps, FrameToolbarProps, FrameWorkspaceProps, IconButtonProps,
-        IconName, IconProps, NavItemProps,
+        IconName,
         about::{AboutDialogProps, Application},
-        button::{ApplicationMenuButtonProps, ButtonProps},
+        button::{ApplicationMenuButtonProps, ButtonProps, ButtonSize, ButtonVariant},
         menu::{AnchoredMenuProps, MenuModel, render_entries},
-        navigation::NavItemLabelProps,
         notifications::NotificationHostProps,
-        sidebar::{
-            SideBarContentProps, SideBarFooterProps, SideBarHeaderProps, SideBarProps,
-            SideBarSectionContentProps, SideBarSectionHeaderProps, SideBarSectionProps,
-            SideBarSectionTitleProps, SidebarPresentation, SidebarState, use_sidebar_presentation,
-        },
+        sidebar::{SidebarState, use_sidebar_presentation},
     },
 };
 use zgui::view::Scoped;
@@ -24,6 +20,7 @@ use zgui::{
     prelude::*,
     reactive::{Memo, UnsyncCallback},
 };
+use zgui_ui::{ResizableHandleProps, ResizablePanelGroupProps, ResizablePanelProps};
 use zgui_ui_primitives::{Align, Placement, Side};
 
 impl Mailbox {
@@ -55,17 +52,6 @@ impl Mailbox {
         let entries = move || {
             let mut model = MenuModel::new();
             model.item(
-                text("mail-contacts"),
-                Some(IconName::Users),
-                None,
-                false,
-                false,
-                UnsyncCallback::new(move |_| {
-                    open.set(false);
-                    self.contacts.show(self);
-                }),
-            );
-            model.item(
                 text("mail-migration-title"),
                 Some(IconName::FolderInput),
                 None,
@@ -88,17 +74,6 @@ impl Mailbox {
                 }),
             );
             model.item(
-                text("mail-watched-entry"),
-                Some(IconName::Star),
-                None,
-                !self.account.with_value(|a| a.has_incoming()),
-                false,
-                UnsyncCallback::new(move |_| {
-                    open.set(false);
-                    self.conversations.show_watched(self);
-                }),
-            );
-            model.item(
                 text("mail-sync-tasks"),
                 Some(IconName::RefreshCw),
                 None,
@@ -110,6 +85,7 @@ impl Mailbox {
                 }),
             );
             self.organize.app_entries(self, &mut model, open);
+            model.separator();
             model.item(
                 text("mail-subscriptions"),
                 Some(IconName::FolderOpen),
@@ -201,144 +177,6 @@ impl Mailbox {
         self.draft.new_message();
     }
 
-    fn folders(
-        self,
-        presentation: Signal<SidebarPresentation, LocalStorage>,
-        local: bool,
-    ) -> AnyView {
-        let inbox_name = Signal::derive_local(move || {
-            text(if local && self.epoch.get().is_none() {
-                "mail-local-files"
-            } else {
-                "mail-folder"
-            })
-        });
-
-        let identity = self
-            .account
-            .with_value(|a| a.identity())
-            .unwrap_or_else(|| text("mail-local-account"));
-        let nav = move |key: &'static str, icon: IconName, selected, action| {
-            AnyView::new(view! {
-                NavItem(selected = selected, tooltip = text(key), a11y:label = text(key),
-                    icon = AnyView::new(view! { Icon(name = icon, size = 18.) }),
-                    label = AnyView::new(view! { NavItemLabel {{text(key)}} }), on_click = action) {}
-            })
-        };
-        let unified = (!local && self.account.with_value(|a| a.has_incoming())).then(|| {
-            nav(
-                "mail-unified",
-                IconName::LayersArrowDown,
-                Signal::derive_local(move || self.search.is_unified()),
-                UnsyncCallback::new(move |_| self.search.unified(self)),
-            )
-        });
-        let drafts = nav(
-            "mail-drafts",
-            IconName::FilePen,
-            Signal::derive_local(move || {
-                !self.profiles.open.get()
-                    && !self.search.is_open()
-                    && self.draft.visible.get()
-                    && !self.draft.queue.open.get()
-            }),
-            UnsyncCallback::new(move |_| {
-                self.conversations.close();
-                self.profiles.close();
-                self.search.leave();
-                self.archive.close();
-                self.draft.open_folder();
-            }),
-        );
-        let outbox = nav(
-            "mail-outbox",
-            IconName::Send,
-            Signal::derive_local(move || {
-                !self.profiles.open.get()
-                    && !self.search.is_open()
-                    && self.draft.visible.get()
-                    && self.draft.queue.open.get()
-            }),
-            UnsyncCallback::new(move |_| {
-                self.conversations.close();
-                self.profiles.close();
-                self.search.leave();
-                self.archive.close();
-                self.draft.queue.show(self);
-            }),
-        );
-        AnyView::new(view! {
-            SideBar(presentation = presentation, label = text("mail-folders")) {
-                SideBarHeader(class = "mail-compose-slot") {
-                    Button(class = "mail-compose-action", icon = IconName::FilePen,
-                        tooltip = text("mail-compose"), a11y:label = text("mail-compose"),
-                        on:click = move |_| self.compose_new()) {
-                        {move || presentation.get().actions_visible().then(|| text("mail-compose"))}
-                    }
-                }
-                SideBarContent(class = "mail-folders") {
-                    SideBarSection {
-                        SideBarSectionHeader { SideBarSectionTitle {{identity}} }
-                        SideBarSectionContent {
-                            {unified}
-                            NavItem(selected = Signal::derive_local(move || !self.archive.active(self) && !self.conversations.is_open() && !self.profiles.open.get() && !self.search.is_open() && !self.draft.visible.get() && self.active_folder.with(|f| f == "INBOX")),
-                                tooltip = inbox_name, a11y:label = move || inbox_name.get(),
-                                icon = AnyView::new(view! { Icon(name = IconName::FolderDown, size = 18.) }),
-                                label = AnyView::new(view! { NavItemLabel {{move || inbox_name.get()}} }),
-                                on_click = UnsyncCallback::new(move |_| self.switch_folder("INBOX".into()))) {}
-                        }
-                    }
-                    {move || {
-                        let folders = self.folders.get().into_iter().filter(|folder| folder.name != "INBOX").collect::<Vec<_>>();
-                        (!folders.is_empty()).then(|| view! {
-                            SideBarSection {
-                                SideBarSectionHeader { SideBarSectionTitle {{text("mail-folders")}} }
-                                SideBarSectionContent {
-                                    {folders.into_iter().map(|folder| {
-                                        let name = folder.name;
-                                        let selected_name = name.clone();
-                                        let target = name.clone();
-                                        let icon = folder.flags.iter().find_map(|flag| match flag.to_ascii_lowercase().as_str() {
-                                            "\\sent" => Some(IconName::Send),
-                                            "\\archive" => Some(IconName::Archive),
-                                            "\\trash" => Some(IconName::Trash),
-                                            _ => None,
-                                        }).unwrap_or(IconName::Folder);
-                                        AnyView::new(view! {
-                                            NavItem(selected = Signal::derive_local(move || !self.archive.active(self) && !self.conversations.is_open() && !self.profiles.open.get() && !self.search.is_open() && !self.draft.visible.get() && self.active_folder.with(|f| f == &selected_name)),
-                                                disabled = !folder.selectable, tooltip = name.clone(),
-                                                icon = AnyView::new(view! { Icon(name = icon, size = 18.) }),
-                                                label = AnyView::new(view! { NavItemLabel {{name}} }),
-                                                on_click = UnsyncCallback::new(move |_| self.switch_folder(target.clone()))) {}
-                                        })
-                                    }).collect::<Vec<_>>()}
-                                }
-                            }
-                        }.into_view())
-                    }}
-                    SideBarSection {
-                        SideBarSectionHeader { SideBarSectionTitle {{text("mail-on-device")}} }
-                        SideBarSectionContent {
-                            {drafts}
-                            {outbox}
-                            {nav("mail-local-title",IconName::Archive,Signal::derive_local(move || self.archive.active(self)),UnsyncCallback::new(move |_|self.archive.show(self)))}
-                        }
-                    }
-                    {self.search.library.sidebar(self)}
-                }
-                SideBarFooter(class = "mail-sidebar-footer") {
-                    {nav("mail-contacts", IconName::Users, Signal::stored_local(false),
-                        UnsyncCallback::new(move |_| self.contacts.show(self)))}
-                    NavItem(selected = Signal::derive_local(move || self.profiles.open.get()),
-                        tooltip = text("mail-account-settings"), a11y:label = text("mail-account-settings"),
-                        icon = AnyView::new(view! { Icon(name = IconName::Settings, size = 18.) }),
-                        label = AnyView::new(view! { NavItemLabel {{text("mail-account-settings")}} }),
-                        on_click = UnsyncCallback::new(move |_| { self.conversations.close(); self.search.leave(); self.archive.close(); self.profiles.show(false); })) {}
-                }
-            }
-        })
-    }
-
     fn toolbar(
         self,
         local: bool,
@@ -407,6 +245,8 @@ pub(super) fn window(
     let reading_alone = Memo::new(move |_| {
         mail.single_pane.get() && mail.showing_reader.get() && mail.has_matches()
     });
+    let standalone_list =
+        Signal::derive_local(move || mail.single_pane.get() || !mail.has_matches());
     let about = RwSignal::new_local(false);
     let active = Memo::new(move |_| mail.key());
     let sidebar = mail.folders(presentation, local);
@@ -428,14 +268,20 @@ pub(super) fn window(
             let status = mail.status.get();
             if mail.archive.active(mail) {
                 mail.archive.footer()
-            } else if status.is_empty() && !welcome && !mail.draft.visible.get() && !mail.profiles.open.get()
-                && !mail.search.is_open() && !mail.conversations.is_open() {
-                gds::t!("mail-page-total", count = mail.messages.with(|m| m.len() as i64))
+            } else if status.is_empty() && mail.offline.get() && !local && !welcome {
+                text("mail-work-offline")
             } else {
                 status
             }
         }}}
     });
+    let activity = (!local && mail.account.with_value(|a| a.has_incoming())).then(|| AnyView::new(view! {
+        Button(class = "mail-footer-activity", icon = IconName::Clock, variant = ButtonVariant::Ghost,
+            size = ButtonSize::Sm, tooltip = text("mail-sync-tasks"), a11y:label = text("mail-sync-tasks"),
+            on:click = move |_| mail.sync.show()) {
+            {move || (!rail_only.get()).then(|| text("mail-sync-tasks"))}
+        }
+    }));
     AnyView::new(view! {
         NotificationHost {
             Frame(sidebar_width = side_width) {
@@ -482,22 +328,29 @@ pub(super) fn window(
                                     }
                                 }
                             })}
-                            row(class = "mail-panes", class:mail-hidden = move || welcome && !mail.draft.visible.get()) {
-                                column(class = "mail-list-slot", class:mail-list-full = move || mail.single_pane.get() || !mail.has_matches(), class:mail-list-table = move || mail.single_pane.get() && can_split.get(),
-                                    class:mail-hidden = move || mail.draft.visible.get() || reading_alone.get()) {
+                            ResizablePanelGroup(class = "mail-panes",
+                                attr:data-single = move || standalone_list.get().then(|| String::from("true")),
+                                class:mail-hidden = move || welcome || mail.draft.visible.get()) {
+                                ResizablePanel(default_size = 36., min_size = 32., max_size = 56., class = "mail-list-slot",
+                                    class:mail-list-table = move || mail.single_pane.get() && can_split.get(),
+                                    class:mail-hidden = move || reading_alone.get()) {
                                     {mail.folder_header(local)}
                                     {mail.list(local)}
                                 }
-                                column(class = "mail-reading-slot", class:mail-hidden = move || mail.draft.visible.get() || !mail.has_matches() || (mail.single_pane.get() && !mail.showing_reader.get())) {
+                                ResizableHandle(label = text("mail-resize-panes"), class = "mail-pane-divider",
+                                    class:mail-hidden = move || standalone_list.get())
+                                ResizablePanel(default_size = 64., class = "mail-reading-slot",
+                                    class:mail-hidden = move || !mail.has_matches() || (mail.single_pane.get() && !mail.showing_reader.get())) {
                                     for key in move || mail.has_matches().then(|| active.get()), key = |key: &super::PageKey| *key {
                                         {mail.page(key, active)}
                                     }
                                 }
-                                {move || mail.draft.visible.get().then(|| mail.draft.view(mail))}
                             }
+                            {move || mail.draft.visible.get().then(|| mail.draft.view(mail))}
                         }
                     }
-                    FrameFooter(status = status)
+                    {mail.files.transfer_bar()}
+                    FrameFooter(status = status, controls = AnyView::new(activity))
                 }
             }
             AboutDialog(open = about, application = Application::cargo("gds-mail")) {}

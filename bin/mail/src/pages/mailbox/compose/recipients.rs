@@ -192,6 +192,7 @@ impl Completion {
             }){
                 FieldLabel(node_ref=label,class="mail-compose-label",on:click=move |_|input.focus()) {{text(key)}}
                 InputField(node_ref=input,compact=true,class="mail-compose-input",labelled_by=label,value=value,
+                    placeholder=text("mail-compose-address-placeholder"),
                     on:focus_in=move |_|{if self.query.with_untracked(|q|q.as_ref().is_some_and(|q|q.field!=key)){self.close();}},
                     on:change=move|ev|value.write(ev.value.to_string()),disabled=Signal::derive_local(move||draft.loading.get())) {}
                 {toggle.map(|expanded|AnyView::new(view!{Button(size=ButtonSize::Sm,variant=ButtonVariant::Ghost,

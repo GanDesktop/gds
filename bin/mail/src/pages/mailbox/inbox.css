@@ -1,0 +1,49 @@
+/* The preview list and the full folder table share rows, selection and keyboard handling. */
+.mail-inbox-table-area.gds-page-table-area {
+    display:flex; flex-direction:column; flex:1 1 0%; min-width:0; min-height:0;
+    padding:0; border:0; overflow:hidden;
+}
+.mail-folder-header .mail-folder-heading {
+    padding:8px 12px 8px 16px; min-height:52px; gap:3px;
+}
+.mail-folder-heading .gds-page-title { font-size:var(--gds-text-lg); }
+.mail-folder-total { color:var(--gds-muted-foreground); margin-left:4px; white-space:nowrap; }
+.mail-list-slot .mail-column-head { display:none; }
+.mail-inbox-table-area .mail-list-items { padding:4px 7px; gap:0; }
+.mail-inbox-row.mail-list-row {
+    min-height:58px; padding:8px 9px 8px 4px; gap:6px;
+    border-radius:var(--gds-radius-control,6px);
+}
+.mail-inbox-row .mail-inbox-fields { flex-direction:column; align-items:stretch; gap:2px; }
+.mail-inbox-row .mail-list-subject-line { gap:5px; }
+.mail-inbox-row .mail-list-subject { font-size:var(--gds-text-sm); font-weight:550; }
+.mail-inbox-row.mail-org-unread .mail-list-subject { font-weight:700; }
+.mail-inbox-row .mail-list-from { font-size:var(--gds-text-xs); font-weight:400; color:var(--gds-foreground); }
+.mail-inbox-row .mail-list-excerpt { padding-top:2px; }
+.mail-inbox-row .mail-row-date { margin-top:1px; max-width:30%; }
+.mail-inbox-row .mail-row-state { align-self:flex-start; margin-top:6px; }
+.mail-inbox-row .mail-unread-dot { width:5px; height:5px; }
+.mail-inbox-row.mail-picked .mail-list-from,
+.mail-inbox-row.mail-picked .mail-list-excerpt { color:var(--gds-selection-foreground); }
+.mail-list-table .mail-inbox-sort { display:none; }
+.mail-list-table .mail-inbox-table-area .mail-column-head {
+    display:flex; min-height:var(--gds-list-header-height,30px); padding:0 16px 0 27px;
+}
+.mail-list-table .mail-inbox-table-area .mail-column-head .gds-button {
+    min-height:26px; color:var(--gds-muted-foreground); font-size:var(--gds-text-xs); font-weight:400;
+}
+.mail-list-table .mail-inbox-row.mail-list-row {
+    min-height:var(--gds-list-selection-height,36px); padding:5px 9px 5px 4px;
+}
+.mail-list-table .mail-inbox-row .mail-row-state { align-self:center; margin-top:0; }
+.mail-list-table .mail-inbox-row .mail-inbox-fields { flex-direction:row; align-items:center; gap:12px; }
+.mail-list-table .mail-inbox-row .mail-list-excerpt { display:none; }
+.mail-list-table .mail-inbox-row .mail-row-date { margin-top:0; }
+.mail-list-table .mail-inbox-row .mail-list-from { font-size:var(--gds-text-sm); }
+.mail-pagination { min-height:34px; }
+
+
+.mail-folder-header.mail-inbox-tight .mail-folder-heading { gap:1px; padding:6px 5px 6px 10px; }
+.mail-folder-header.mail-inbox-tight .mail-folder-total,
+.mail-folder-header.mail-inbox-tight .mail-filter-trigger { display:none; }
+.mail-list-table .mail-folder-header.mail-inbox-tight .mail-filter-trigger { display:flex; }

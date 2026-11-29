@@ -9,6 +9,7 @@ pub(crate) mod migration;
 pub(crate) mod render;
 pub(crate) mod search;
 pub(crate) mod snippets;
+pub(crate) mod spelling;
 pub(crate) mod storage;
 pub(crate) mod transport;
 

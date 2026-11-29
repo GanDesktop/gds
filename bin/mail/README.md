@@ -2,6 +2,12 @@
 
 GDS Mail 是 Linux 上的原生 Rust/zgui 邮件客户端。收件箱、写信和 Servo 正文阅读器在同一个窗口中工作。开发和运行环境已在 x86-64 Linux 上验证。
 
+## 窗口与导航
+
+「邮箱」提供当前账户的收件箱、草稿和发件箱。服务器文件夹沿用账户中的名称。「资料库」可打开统一收件箱、关注的会话、本地文件夹和通讯录。点击侧栏底部的账户可进入账户设置。
+
+宽窗口并排显示邮件列表和正文。拖动两者之间的分隔线可调整宽度，键盘聚焦分隔线后也可用左右方向键调整。右上角的阅读窗格按钮可切到全宽列表。窄窗口点开邮件后用左上角返回按钮回到列表。用 Ctrl+K 搜索，用 Ctrl+F 在正在阅读的邮件内查找。
+
 ## 运行
 
 在仓库根目录执行，也可用 `just dev mail`。首次启动会构建原生客户端及独立的 Servo 辅助程序。
@@ -84,7 +90,7 @@ gds-mail actions apply trash --folder INBOX --epoch 42 --uid 11 --to Trash
 - **本地身份与删除**。SQLite 按账户、文件夹、UIDVALIDITY 和 UID 保存邮件头与原始 MIME。同一 Message-ID 的多次投递分别保留。刷新时核对已缓存 UID 的存在和标记。重连时按照持久化的 UID 游标分批补齐新增邮件头，即使两次收信之间的新增量超过一页也能续传。远端删除会移除对应旧邮件，UIDVALIDITY 改变会替换该文件夹的旧一代。成功同步空箱会清空该箱，连接失败时保留上次成功结果。
 - **撰写**。点击「写信」建立新草稿，在「草稿」中切换或恢复已保存的邮件。每份草稿分别保存收件人、抄送、密送、主题、正文和附件快照。填写多个地址用英文逗号。回复优先使用 Reply-To，「回复全部」去重己方和重复地址，「转发」会引用原信内容。
 - **离线搜索**。在顶部搜索框输入发件人、主题或正文关键词，按回车搜索已下载邮件，支持中文短词。Ctrl+K 可直接聚焦搜索框。默认搜索当前账户的全部文件夹，点范围按钮可切到当前文件夹。结果标明文件夹和命中片段，点击跳转到原信。仅下载邮件头的结果会单独标识。
-- **邮件头与附件**。阅读区可列出附件，另存文件或用系统应用打开。通过更多菜单查看完整邮件头、原始 MIME，或按原始字节另存 EML。通过应用菜单可直接打开本地 EML。
+- **邮件头与附件**。阅读区的附件列表显示文件名、类型、大小和 MIME 部件号，用部件号可区分同名文件。点下载图标另存，点打开图标选择系统应用。仅缓存邮件头的混合多段邮件可点「查看服务器附件」，单独下载所需部件，或点「下载邮件」读取全信。服务器列表显示编码后的估计传输量，本地附件显示解码后的文件大小。窗口下方显示传输进度，可随时取消正在传输的任务。覆写已有文件需确认，传输中途取消会保留原件。通过更多菜单查看完整邮件头、原始 MIME，或按原始字节另存 EML。通过应用菜单可直接打开本地 EML。
 - **发件身份**。从「账户」或写信页的「发件身份」进入，为当前账户设置别名、回复地址、SMTP 信封发件人和签名。写信可切换身份并预览签名；回复依次匹配原始投递地址、投递邮箱及 To/Cc/Bcc 中的已登记身份。SMTP 保持使用本账户凭据，服务器拒绝代发时可继续编辑草稿。已进入发件箱的邮件使用入队时保存的身份和签名。
 - **发送**。桌面和命令行都默认从正文生成纯文本和 HTML 两种 MIME 表达。两种表达保留空行、缩进和逐层引用，HTML 中的 HTTP(S) 地址可点击。附件与双版本正文一同发送，命令行也接受单独提供的 HTML。SMTP 信封包含密送地址，邮件头只包含公开的收件人和抄送。服务器确认整封提交后清除该版本草稿，后续编辑保留。提交状态不明或部分收件人遭拒时，界面给出反馈，草稿可重新编辑。
 - **阅读**。原文使用应用生命周期内的 Servo，支持内嵌图片、文本选择与复制。辅助程序异常退出时自动切到简版，在邮件的「更多邮件操作」→「阅读模式」中选「原文」可重新启动阅读器。按 Ctrl+F 或点击阅读栏的放大镜在当前正文中查找；Enter 和 Shift+Enter 循环定位。点击无链接的内嵌图可查看大图，关闭后保留阅读位置。简版跟随桌面主题。文本视图标明发件人提供的纯文本备选或从 HTML 提取的正文。实际窗口宽度决定布局，原文聚焦时可按 Ctrl++、Ctrl+- 或 Ctrl+0 放大、缩小及恢复，也可使用阅读模式菜单。从简版或文本切回同封原文时保留滚动位置和选区。HTTP(S) 链接交给默认浏览器。若链接文字中的域名与目标主机不同，或目标含登录信息、国际化域名，会先显示真实地址供核对。mailto 链接打开撰写区。默认阻止远程图片，允许后仅在当前一封显示。CID 图片可离线阅读。[正式阅读窗复测](../../docs/apps/mail/reader-verification.md) · [渲染样本与竞品实测](../../examples/mail-reader/parity/README.md)
@@ -168,13 +174,19 @@ gds-mail actions flush
 gds-mail actions label --folder INBOX --epoch 42 --uid 7 --scope keyword --name Project --remove
 ```
 
-## 写信模板
+## 拼写检查与写信模板
+
+写信窗口工具栏中的「拼写检查」用本机 Enchant 2 检查当前正文。在「词典语言」中选择已安装的语言，逐处查看上下文和建议，也可输入自己的替换词。点「替换这处」只修改当前一处。「加入个人词典」和「始终忽略此词」按语言保存在本机，可在「个人词典」中移除。默认跳过以 `>` 开头的引用、行内反引号代码、缩进和围栏代码块。需要一并校对时可以分别关闭这两个选项。如果缺少系统词典，可关闭提示继续写信，安装 Enchant 2 和所需的语言词典后再点「重新检查」。
 
 在写信或回复窗口点「模板与片段」。可把正文选区保存为模板，或新建空白模板。在模板中使用 `{{称呼}}`、`{{项目}}` 等命名占位符，插入前可填写并预览，同名位置会一起替换。留空的占位符可以继续在草稿中编辑。插入覆盖当前选区，Ctrl+Z 撤销，Ctrl+Shift+Z 重做。库按账户保存，模板更名或删除后，已有草稿仍保留插入时的文字。
 
 ## 发件箱与已发送副本
 
 点击「发送」时会先在 `outbox/queue.sqlite3` 保存 MIME 原文、发件人及含密送的收件人信封。离线时可退出应用，联网打开账户或点击「收信」后继续处理。发件箱显示每个收件人的状态、回复码和各次提交或归档的记录。某些地址被永久拒绝时可以手动重试这些地址。重新连接会自动处理临时拒绝的地址。已被服务器接受的收件人不会收到重投。
+
+选择「稍后发送」可留出 10 秒撤销时间，或指定本地日期和时间。夏令时跳过的时间不能预约，出现两次的时间会列出两个 UTC 偏移供选择。发件箱保存预约时的时区、偏移与绝对时间。等待时可点「撤销发送」回到原草稿，或点「立即发送」提前提交。应用关闭或离线时，预约保留到原发件账户下次在打开的客户端联网。队列详情可核对预约时间与实际提交时间。
+
+命令行支持 `send --undo` 和 `send --send-at '<YYYY-MM-DD HH:MM>'`，也接受含偏移的 RFC 3339 时间，例如 `2030-11-03T01:30:00-05:00`。两种方式都返回发件项 UUID。`outbox cancel <UUID>` 撤销待提交的预约，`outbox send-now <UUID>` 立即提交。`outbox flush` 会遵守预约时间。
 
 保存账户的 `sent_mode` 和 `sent_folder` 可以指定已发送副本策略。使用环境变量配置时，对应 `GDS_MAIL_SENT_MODE` 与 `GDS_MAIL_SENT_FOLDER`。`server` 用于服务商自动留存，只查询目标文件夹。`append` 用于客户端补存，先查精确的 Message-ID，缺失时追加同一份 MIME；未指定文件夹时，服务器必须声明唯一的 `\Sent` 文件夹。尚未选择策略时，已接受邮件会显示待归档。
 
@@ -316,12 +328,15 @@ examples/mail-reader/transport/local-demo.sh --check -- bin/mail/run.sh
 # 与上面的回环验证一样，需要 Java 运行本机临时 GreenMail。
 python3 bin/mail/tests/imap_folders.py target/debug/gds-mail
 python3 bin/mail/tests/imap_actions.py target/debug/gds-mail
+python3 bin/mail/tests/server_search.py target/debug/gds-mail
+python3 bin/mail/tests/attachment_transfers.py
 python3 bin/mail/tests/labels.py target/debug/gds-mail
 python3 bin/mail/tests/local_archive.py target/debug/gds-mail
 python3 bin/mail/tests/contacts.py target/debug/gds-mail
 # 验证跨页固定、时间窗、断线保留、预算和中断后的增量续传。
 python3 bin/mail/tests/download_policy.py target/debug/gds-mail
 python3 bin/mail/tests/outbox.py target/debug/gds-mail
+python3 bin/mail/tests/scheduled_send.py target/debug/gds-mail
 python3 bin/mail/tests/plain_composition.py target/debug/gds-mail
 python3 bin/mail/tests/sender_identities.py target/debug/gds-mail
 # 同时需要 dbus-run-session、gdbus 和 gnome-keyring-daemon。使用独立临时会话和密钥环。
@@ -330,7 +345,16 @@ python3 bin/mail/tests/automatic_sync.py target/debug/gds-mail
 python3 bin/mail/tests/storage.py target/debug/gds-mail
 ```
 
+附件夹具将两个同名中文文件和一个空文件写入临时 GreenMail，通过回环代理记录实际 IMAP 分段读取。夹具核对两种编码的解码字节、未读标记和邮箱代号校验，并在服务器暂停响应时验证取消会立即关闭连接。[附件传输夹具](tests/attachment_transfers.py)
+
 标签夹具先在真实 GreenMail 收件箱中写入 IMAP 关键字，用独立 IMAP 客户端读取和修改旗标，并核对待同步状态、颜色和统一列表的行数。随后用本机 IMAP 扩展模拟器覆盖受限关键字回落、Gmail 能力开关、中文多标签及远端移除。Gmail 分支尚未使用真实 Google 账户验收。[标签回归夹具](tests/labels.py)
+
+在邮件开发环境可单独运行真实系统词典回归，覆盖 en_US、de_DE、引用与代码排除、词条持久化及正文变更后的替换位置。
+
+```sh
+nix develop --impure --expr 'import ./bin/mail/servo-view/shell.nix' -c \
+  cargo test --locked --bin gds-mail --features mail features::spelling -- --include-ignored
+```
 
 ### 回执、邮件列表和满盘专用夹具
 

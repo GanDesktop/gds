@@ -70,7 +70,6 @@ mail-no-match = No matching messages on this page
 mail-unknown-sender = Unknown sender
 mail-reading-mode = Reading mode
 mail-message-actions = More message actions
-mail-page-total = Messages on this page: { $count }
 mail-sync-complete = Folder synced · Server total: { $count }
 mail-sync-cached = Saved folder · Server total at last sync: { $count }
 mail-search-title = Search mail
@@ -222,7 +221,6 @@ mail-find-none = No matches
 mail-find-wait = Waiting for reader
 mail-find-legacy = Use Simplified mode to find
 
-mail-on-device = On this device
 mail-visible-count = { $count ->
     [one] One message
    *[other] { $count } messages
@@ -230,6 +228,12 @@ mail-visible-count = { $count ->
 mail-split-reader = Side-by-side reading
 mail-column-date = Date
 mail-clear-page-filter = Clear filter
+
+mail-transfer-list = Show server attachments
+mail-transfer-no-files = No attachments reported by the server.
+mail-transfer-part = Part { $part } · { $mime } · about { $size } encoded bytes
+mail-transfer-preparing = { $name } · Preparing…
+mail-transfer-bytes = { $name } · { $received } / { $total } bytes
 
 mail-search-server = Search server
 mail-search-cache-only = Use cache only
@@ -247,3 +251,12 @@ mail-search-server-hit = Server match
 mail-search-server-more = Load more server results
 mail-search-no-servers = No available server accounts · Local cache only
 mail-search-server-ready = Enter a phrase or filter to search the server and local cache
+
+mail-resize-panes = Resize message list
+mail-nav-library = Library
+mail-nav-home = Get started
+
+mail-inbox-sort = Sort messages
+mail-inbox-sort-filter = Sort or filter messages
+mail-reader-recipient = To { $recipient }
+mail-work-offline = Working offline

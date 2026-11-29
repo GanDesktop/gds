@@ -12,6 +12,7 @@ pub(in crate::pages::mailbox) struct QueueView {
     selected: RwSignal<Option<Uuid>>,
     history: RwSignal<Vec<Attempt>, LocalStorage>,
     busy: RwSignal<bool>,
+    pub(super) wake: RwSignal<i64>,
     pending: RwSignal<Vec<(Action, Option<Uuid>)>>,
 }
 #[derive(Clone, Copy, PartialEq, Eq)]
@@ -19,6 +20,8 @@ enum Action {
     List,
     Flush,
     Submit,
+    Now,
+    Cancel,
     Retry,
     Archive,
     Check,
@@ -31,6 +34,7 @@ impl QueueView {
             selected: RwSignal::new(None),
             history: RwSignal::new_local(vec![]),
             busy: RwSignal::new(false),
+            wake: RwSignal::new(0),
             pending: RwSignal::new(Vec::new()),
         }
     }
@@ -49,6 +53,9 @@ impl QueueView {
             self.run(mail, Action::Flush, None);
         }
     }
+    pub(super) fn refresh(self, mail: Mailbox) {
+        self.run(mail, Action::List, None);
+    }
     pub(super) fn accepted_sources(self) -> Vec<String> {
         self.rows.with_untracked(|rows| {
             rows.iter()
@@ -63,6 +70,10 @@ impl QueueView {
         }
     }
     fn run(self, mail: Mailbox, action: Action, id: Option<Uuid>) {
+        if mail.offline.get_untracked() && !matches!(action, Action::List | Action::Cancel) {
+            mail.status.set(text("mail-schedule-offline"));
+            return;
+        }
         if self.busy.get_untracked() {
             self.pending.update(|pending| {
                 if !pending.contains(&(action, id)) {
@@ -74,6 +85,17 @@ impl QueueView {
         self.busy.set(true);
         let account = mail.account.get_value();
         let selected = id.or_else(|| self.selected.get_untracked());
+        let resume = if action == Action::Cancel {
+            self.rows.with_untracked(|rows| {
+                rows.iter()
+                    .find(|r| Some(r.id) == id)
+                    .and_then(|r| r.source.as_deref())
+                    .and_then(|s| s.split_once(':'))
+                    .and_then(|(id, _)| Uuid::parse_str(id).ok())
+            })
+        } else {
+            None
+        };
         let drafts = mail.draft.store.get_untracked();
         mail.run_blocking(
             "Update mail outbox",
@@ -81,6 +103,12 @@ impl QueueView {
                 match (action, id) {
                     (Action::Flush, _) => {
                         transport::flush_outbox(&account)?;
+                    }
+                    (Action::Now, Some(id)) => {
+                        transport::send_scheduled_now(&account, id)?;
+                    }
+                    (Action::Cancel, Some(id)) => {
+                        transport::cancel_scheduled(&account, id)?;
                     }
                     (Action::Submit, Some(id)) => {
                         transport::submit_queued(&account, id)?;
@@ -137,6 +165,15 @@ impl QueueView {
                         self.rows.set(rows);
                         if self.selected.get_untracked() == selected {
                             self.history.set(history);
+                            if self.open.get_untracked()
+                                && let Some(draft) = resume
+                                && let Some(entry) = mail.draft.entries.with_untracked(|items| {
+                                    items.iter().find(|e| e.id == draft).cloned()
+                                })
+                            {
+                                mail.draft.activate(entry.id, entry.fields);
+                                mail.status.set(text("mail-schedule-restored"));
+                            }
                         }
                     }
                     Err(e) => mail.status.set(e.to_string()),
@@ -156,7 +193,7 @@ impl QueueView {
             PageHeader(class="mail-compose-header"){
                 PageTitle(){{text("mail-outbox")}}
                 Button(icon=gds::ui::IconName::RefreshCw,size=ButtonSize::Sm,
-                    disabled=Signal::derive_local(move||self.busy.get()),on:click=move |_|self.run(mail,Action::Flush,None)){{text("mail-outbox-process")}}
+                    disabled=Signal::derive_local(move||self.busy.get()||mail.offline.get()),on:click=move |_|self.run(mail,Action::Flush,None)){{text("mail-outbox-process")}}
             }
             column(class="mail-compose-drafts"){
                 {move || {
@@ -178,7 +215,38 @@ impl QueueView {
     }
     fn details(self, mail: Mailbox, item: Item) -> AnyView {
         let mut actions = Vec::new();
-        if item.delivery == "queued" {
+        let timing = item.schedule.as_ref().map(|p| {
+            if p.wall.ends_with(&p.zone) {
+                p.wall.clone()
+            } else {
+                format!("{} · {}", p.wall, p.zone)
+            }
+        });
+        let release = item
+            .schedule
+            .as_ref()
+            .and_then(|p| Some((p, chrono::DateTime::from_timestamp(p.released?, 0)?)))
+            .map(|(p, at)| {
+                let stamp = at
+                    .with_timezone(&chrono::Local)
+                    .format("%Y-%m-%d %H:%M:%S %:z")
+                    .to_string();
+                match p.release_reason.as_deref() {
+                    Some("manual") => gds::t_untracked!("mail-schedule-released-now", time = stamp),
+                    _ if at.timestamp().saturating_sub(p.due) > 59 => {
+                        gds::t_untracked!("mail-schedule-released-late", time = stamp)
+                    }
+                    _ => gds::t_untracked!("mail-schedule-released", time = stamp),
+                }
+            });
+        let held = item.held();
+        if held {
+            actions.push((Action::Cancel, "mail-schedule-cancel"));
+            if !mail.offline.get_untracked() {
+                actions.push((Action::Now, "mail-send-now"));
+            }
+        }
+        if item.delivery == "queued" && !mail.offline.get_untracked() {
             actions.push((Action::Submit, "mail-outbox-submit"));
         }
         if matches!(item.delivery.as_str(), "rejected" | "partial" | "deferred") {
@@ -224,13 +292,16 @@ impl QueueView {
             .collect::<Vec<_>>();
         let action_row = (!actions.is_empty()).then(|| {
             let buttons=actions.into_iter().map(|(action,key)|AnyView::new(view! {
-                Button(size=ButtonSize::Sm, disabled=Signal::derive_local(move ||self.busy.get()),
+                Button(size=ButtonSize::Sm, disabled=Signal::derive_local(move ||self.busy.get()||(mail.offline.get() && action!=Action::Cancel)),
                     on:click=move |_|self.run(mail,action,Some(id))) {{text(key)}}
             })).collect::<Vec<_>>();
             view! {row(class="mail-queue-actions"){{buttons}}}
         });
         AnyView::new(view! {
             column(class="mail-queue-info"){
+                {timing.map(|value|view!{text {{value}}})}
+                {release.map(|value|view!{text(class="mail-status") {{value}}})}
+                {held.then(||view!{text(class="mail-status") {{text("mail-schedule-policy")}}})}
                 text {{item.message_id}}
                 text {{policy}}
                 {(!notes.is_empty()).then(||view!{text {{notes}}})}
@@ -265,6 +336,9 @@ fn history_line(attempt: Attempt) -> String {
 }
 
 pub(super) fn describe(item: &Item) -> String {
+    if item.held() || item.delivery == "cancelled" {
+        return text(&format!("mail-queue-{}", item.delivery));
+    }
     format!(
         "{} · {}",
         text(&format!("mail-queue-{}", item.delivery)),

@@ -54,3 +54,14 @@ CREATE TABLE IF NOT EXISTS receipt_decisions (
     fingerprint TEXT PRIMARY KEY,
     item TEXT REFERENCES messages(id)
 );
+
+CREATE TABLE IF NOT EXISTS send_plans (
+    item TEXT PRIMARY KEY REFERENCES messages(id) ON DELETE CASCADE,
+    kind TEXT NOT NULL CHECK(kind IN ('scheduled','grace')),
+    due INTEGER NOT NULL,
+    wall TEXT NOT NULL,
+    zone TEXT NOT NULL,
+    released INTEGER,
+    reason TEXT,
+    next_try INTEGER NOT NULL DEFAULT 0
+);

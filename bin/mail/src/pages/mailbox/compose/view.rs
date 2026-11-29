@@ -1,8 +1,9 @@
 mod drafts;
+mod tools;
 use super::*;
 use gds::ui::{
     button::{ButtonProps, ButtonSize, ButtonVariant, IconButtonProps},
-    field::{FieldLabelProps, InputFieldProps, TextareaFieldProps},
+    field::{InputFieldProps, TextareaFieldProps},
     icon::IconName,
     page::{ContentPageProps, PageActionsProps, PageHeaderProps, PageNoticeProps, PageTitleProps},
 };
@@ -33,24 +34,38 @@ impl Draft {
         // The native editor paints each IME candidate and reports that provisional
         // string as an Input. Keep it in the editor until a commit or settled Change.
         let provisional = zgui::reactive::StoredValue::new_local(false);
-        let subject_label = NodeRef::new();
         let subject_input = NodeRef::new();
         let subject = self.binding(self.subject);
         let drop_attrs = self.drop_attrs();
 
         let body = self.binding(self.body);
-        let snippets = super::snippets::Picker::new(self, mail);
+        let editor = super::editor::Editor::new(self);
+        let snippets = super::snippets::Picker::new(self, mail, editor);
+        let spelling = super::spelling::Checker::new(mail, editor);
         AnyView::new(view! {
             ContentPage(class = "mail-compose-page", {..drop_attrs}) {
-                PageHeader(class = "mail-compose-header") {
-                    IconButton(icon = IconName::ArrowLeft, label = text("mail-drafts"), on:click = move |_| self.open_folder())
-                    PageTitle {{move ||if self.thread.with(|t|t.in_reply_to.is_some()) {text("mail-reply")}else{text("mail-compose")}}}
+                PageHeader(class="mail-compose-header mail-editor-heading") {
+                    IconButton(icon=IconName::ArrowLeft, label=text("mail-drafts"), on:click=move |_|self.open_folder())
+                    PageTitle {{move || if self.thread.with(|t| t.in_reply_to.is_some()) {
+                        text("mail-reply")
+                    } else {
+                        text("mail-compose-new-message")
+                    }}}
                     PageActions {
-                        IconButton(icon=IconName::Trash,label=text("mail-compose-discard"),
-                            disabled=Signal::derive_local(move||self.sending.get() || self.importing.get().is_some()),
-                            on:click=move |_|self.confirm.set(Some(Confirm::Discard)))
+                        row(class="mail-editor-send-group") {
+                            Button(class="mail-editor-send", icon=IconName::Send, size=ButtonSize::Sm,
+                                disabled=Signal::derive_local(move || self.loading.get() || self.importing.get()==Some(self.active.get())),
+                                loading=Signal::derive_local(move || self.sending.get()),
+                                on:click=move |_|self.send(mail,false)) {{text("mail-send-now")}}
+                            IconButton(class="mail-editor-later", variant=ButtonVariant::Default, icon=IconName::ChevronDown, label=text("mail-send-later"), size=ButtonSize::IconSm,
+                                active=Signal::derive_local(move ||self.scheduling.get()), a11y:expanded=move ||self.scheduling.get(),
+                                disabled=Signal::derive_local(move ||self.loading.get() || self.sending.get() || self.importing.get().is_some()),
+                                on:click=move |_|{completion.close();self.scheduling.update(|v| *v = !*v);})
+                        }
+                        {self.editor_options(mail,completion)}
                     }
                 }
+                {move || self.scheduling.get().then(||self.timing(mail))}
                 {move || self.loading.get().then(|| AnyView::new(view! {
                     PageNotice(a11y:role = Role::Status) {{text("mail-draft-loading")}}
                 }))}
@@ -85,16 +100,16 @@ impl Draft {
                             {completion.field(mail,"mail-cc",self.cc,None)}
                             {completion.field(mail,"mail-bcc",self.bcc,None)}
                         }})}
-                        row(class="mail-compose-row"){
-                            FieldLabel(node_ref=subject_label,class="mail-compose-label",on:click=move |_|subject_input.focus()) {{text("mail-subject")}}
-                            InputField(node_ref=subject_input,class="mail-compose-input mail-compose-subject",compact=true,value=subject,labelled_by=subject_label,
-                                on:focus_in=move |_|completion.close(),on:change=move|ev|subject.write(ev.value.to_string()),disabled=disabled)
-                        }
+                    }
+                    row(class="mail-compose-title-row", on:click=move |_|subject_input.focus()) {
+                        InputField(node_ref=subject_input, class="mail-compose-subject", value=subject, label=text("mail-subject"),
+                            placeholder=text("mail-subject"), on:focus_in=move |_|completion.close(),
+                            on:change=move |ev|subject.write(ev.value.to_string()), disabled=disabled)
                     }
                     {self.attachment_list()}
                     column(class = "mail-compose-body") {
-                        TextareaField(node_ref=snippets.editor,class="mail-compose-editor",value=body,label=text("mail-message"),
-                            on:key_down:capture=move |ev|snippets.key(ev),
+                        TextareaField(node_ref=editor.node,class="mail-compose-editor",value=body,label=text("mail-message"),
+                            on:key_down:capture=move |ev|editor.key(ev),
                             placeholder=text("mail-compose-body-placeholder"),disabled=disabled,
                             on:focus_in=move |_|completion.close(),on:change=move |event| body.write(event.value.to_string())) {}
                         {move || self.selected_identity.get().filter(|item| !item.signature.is_empty()).map(|item| view! {
@@ -105,20 +120,15 @@ impl Draft {
                         })}
                     }
                 }
-                row(class="mail-compose-footer"){
-                    Button(icon=IconName::Send,size=ButtonSize::Sm,
-                        disabled=Signal::derive_local(move||self.loading.get() || self.importing.get()==Some(self.active.get())),
-                        loading=Signal::derive_local(move||self.sending.get()),
-                        on:click=move |_|self.send(mail,false)) {{text("mail-send")}}
-                    box(class="mail-compose-divider") {}
-                    Button(icon=IconName::Files,size=ButtonSize::Sm,variant=ButtonVariant::Ghost,
-                        disabled=Signal::derive_local(move||self.loading.get() || self.importing.get().is_some() || self.sending.get()),
+                row(class="mail-compose-footer",a11y:label=text("mail-compose-tools")) {
+                    Button(icon=IconName::Files, size=ButtonSize::Sm, variant=ButtonVariant::Ghost,
+                        disabled=Signal::derive_local(move ||self.loading.get() || self.importing.get().is_some() || self.sending.get()),
                         on:click=move |_|self.choose_files()) {{text("mail-compose-attach")}}
-                    {snippets.launcher()}
-                    Button(icon=IconName::Users,size=ButtonSize::Sm,variant=ButtonVariant::Ghost,
-                        on:click=move |_|{completion.close();mail.contacts.show(mail);}) {{text("mail-contacts")}}
+                    box(class="mail-compose-divider") {}
+                    {tools::writing_tools(snippets,spelling)}
                 }
                 {snippets.dialog()}
+                {spelling.dialog()}
             }
         })
     }

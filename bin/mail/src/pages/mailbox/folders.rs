@@ -99,12 +99,12 @@ impl Mailbox {
     }
 
     pub(super) fn receive(self) {
+        self.offline.set(false);
         self.draft.queue.reconnect(self);
         if !self.account.with_value(|account| account.has_incoming()) {
             self.status.set(text("mail-config-imap"));
             return;
         }
-        self.offline.set(false);
         if self.search.is_open_untracked() {
             self.search.refresh_scope(self);
             return;
@@ -205,12 +205,11 @@ impl Mailbox {
         let request = self.request.get_untracked();
         let position = self.current_position();
         let order = self.listing.order.get_untracked();
-        self.status.set(text("mail-body-loading"));
         let account = self.account.get_value();
-        self.run_blocking(
-            "Download original message",
-            move || {
-                let raw = transport::body(&account, &folder, epoch, uid, true)?;
+        self.files.start_body(
+            move |control| {
+                let raw =
+                    transport::body_transfer(&account, &folder, epoch, uid, true, Some(control))?;
                 let mut page = transport::ordered_page(&account, &folder, order, position)?;
                 if let Some((current, _)) = &mut page {
                     current.display_original(epoch, uid, &raw)?;
@@ -218,7 +217,7 @@ impl Mailbox {
                 Ok(page)
             },
             move |result| {
-                if matches!(&result, Ok(Some(_))) {
+                if result.is_some() {
                     self.sync_revision.update(|v| *v += 1);
                 }
                 if self.request.get_untracked() != request
@@ -230,13 +229,10 @@ impl Mailbox {
                     return;
                 }
                 match result {
-                    Ok(Some((page, range))) => {
+                    Some((page, range)) => {
                         self.apply_page(page, range, true);
                     }
-                    Ok(None) => self.status.set(text("mail-no-cache")),
-                    Err(error) => self
-                        .status
-                        .set(format!("{} · {error:#}", text("mail-body-error"))),
+                    None => self.status.set(text("mail-no-cache")),
                 }
             },
         );

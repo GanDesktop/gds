@@ -16,6 +16,10 @@ pub(super) enum Command {
     Flush,
     /// Try a queued message once.
     Submit { id: Uuid },
+    /// Explicitly release a scheduled or grace-period message before its deadline.
+    SendNow { id: Uuid },
+    /// Cancel a held snapshot before submission. Its original draft remains available.
+    Cancel { id: Uuid },
     /// Retry only addresses with a known negative result.
     Retry { id: Uuid },
     /// Recheck the sent mailbox and append only if the saved policy allows it.
@@ -36,6 +40,10 @@ pub(super) fn run(account: &Account, command: Command) -> Result<()> {
         }
         Command::Flush => serde_json::to_value(transport::flush_outbox(account)?)?,
         Command::Submit { id } => serde_json::to_value(transport::submit_queued(account, id)?)?,
+        Command::SendNow { id } => {
+            serde_json::to_value(transport::send_scheduled_now(account, id)?)?
+        }
+        Command::Cancel { id } => serde_json::to_value(transport::cancel_scheduled(account, id)?)?,
         Command::Retry { id } => serde_json::to_value(transport::retry_delivery(account, id)?)?,
         Command::Archive { id } => serde_json::to_value(transport::retry_archive(account, id)?)?,
         Command::Check { id } => serde_json::to_value(transport::reconcile_delivery(account, id)?)?,

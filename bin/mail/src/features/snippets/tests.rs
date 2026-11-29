@@ -1,5 +1,6 @@
 use super::*;
 use crate::entities::snippet::Snippet;
+use crate::features::draft::text::History;
 
 #[test]
 fn named_slots_are_literal_repeatable_and_optional() {

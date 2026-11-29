@@ -1,4 +1,6 @@
 //! Messages on the current cached page, with a local sender/subject filter.
+mod sort;
+
 use super::transport::PAGE_SIZE;
 use super::{Mailbox, subject};
 use crate::entities::{inbox::listing::Column, message::Message};
@@ -8,7 +10,7 @@ use gds::{
         IconButtonProps, IconName, IconProps,
         button::{ButtonProps, ButtonSize, ButtonVariant},
         field::InputFieldProps,
-        page::{PageHeaderProps, PageTitleProps},
+        page::{PageHeaderProps, PageTableAreaProps, PageTitleProps},
         time::Timestamp,
     },
 };
@@ -141,7 +143,29 @@ impl Mailbox {
         }
         self.showing_reader.set(true);
         self.draft.visible.set(false);
-        self.download_selected();
+        // Leave mixed messages at their attachment controls. Older headers and normal text,
+        // HTML, alternate or related bodies retain automatic, cancellable reading.
+        let mixed = self.messages.with_untracked(|ms| {
+            ms.get(index).is_some_and(|m| {
+                use mailparse::MailHeaderMap;
+                mailparse::parse_headers(m.headers())
+                    .ok()
+                    .is_some_and(|(headers, _)| {
+                        let mime = headers
+                            .get_first_value("Content-Type")
+                            .map(|v| mailparse::parse_content_type(&v).mimetype);
+                        matches!(
+                            mime.as_deref(),
+                            Some("multipart/mixed" | "multipart/digest")
+                        ) || headers
+                            .get_first_value("Content-Disposition")
+                            .is_some_and(|v| v.to_ascii_lowercase().starts_with("attachment"))
+                    })
+            })
+        });
+        if !mixed {
+            self.download_selected();
+        }
     }
 
     fn entry(self, index: usize, message: &Message) -> AnyView {
@@ -188,10 +212,9 @@ impl Mailbox {
         });
         let sent = message
             .sent_at
-            .map(|date| Timestamp::new(Some(date)).into_view())
-            .unwrap_or_else(|| AnyView::new(view! { text { "—" } }));
+            .map(|date| Timestamp::new(Some(date)).into_view());
         AnyView::new(view! {
-            row(node_ref=row_ref, class = "mail-list-row", class:mail-picked = move || picked.get(), class:mail-org-unread = unread,
+            row(node_ref=row_ref, class = "mail-list-row mail-inbox-row", class:mail-picked = move || picked.get(), class:mail-org-unread = unread,
                 tabindex = Focus::Sequential, a11y:role = zgui::vocab::Role::ListBoxOption,
                 a11y:label = accessible, a11y:selected = move || picked.get(),
                 on:click = move |ev: &mut EventCx<'_, events::Click>| self.organize.click(self,index,ev.modifiers),
@@ -205,17 +228,17 @@ impl Mailbox {
                 box(class = "mail-row-state") {
                     {unread.then(||view!{box(class="mail-unread-dot",a11y:hidden=true){}})}
                 }
-                column(class = "mail-row-fields") {
+                column(class = "mail-row-fields mail-inbox-fields") {
                     column(class = "mail-row-topic") {
                         row(class = "mail-list-subject-line") {
                             text(class = "mail-list-subject") {{title}}
                             {starred.then(||view!{Icon(name=IconName::Star,class="mail-org-indicator",size=12.,label=text("mail-org-starred-label"))}.into_view())}
                             {has_files.then(|| view! { Icon(name = IconName::Files, size = 12., label = text("mail-attached-file")) }.into_view())}
                         }
-                        {preview}
                         {tags}
                     }
                     text(class = "mail-list-from") {{sender}}
+                    {preview}
                 }
                 box(class = "mail-row-date") {{sent}}
             }
@@ -226,6 +249,19 @@ impl Mailbox {
         let filtering = RwSignal::new(false);
         let account_search = !local && self.account.with_value(|a| a.has_incoming());
         let input = NodeRef::new();
+        let header = NodeRef::new();
+        let bounds = header.observe_border_size();
+        let compact =
+            Signal::derive_local(move || bounds.get().is_some_and(|size| size.width.0 < 310.));
+        let toggle_filter = move || {
+            filtering.update(|show| *show = !*show);
+            if filtering.get_untracked() {
+                input.focus();
+            } else {
+                self.filter.set(String::new());
+                self.organize.constrain(self.organize.visible(self));
+            }
+        };
         let binding = Binding::controlled(
             Signal::derive_local(move || self.filter.get()),
             move |value| {
@@ -235,29 +271,25 @@ impl Mailbox {
             },
         );
         AnyView::new(view! {
-            column(class = "mail-folder-header") {
+            column(node_ref=header,class = "mail-folder-header",class:mail-inbox-tight=move||compact.get()) {
                 PageHeader(class = "mail-folder-heading") {
                     PageTitle {{move || self.folder_name(local)}}
-                    text(class = "mail-folder-total") {{move || {
-                        if local || !self.filter.with(|f| f.trim().is_empty()) {
-                            let count = self.matching_indices(&self.messages.get(), &self.filter.get()).len();
-                            gds::t!("mail-visible-count", count = count as i64)
+                    {move || {
+                        let filtered = self.filter.with(|f| !f.trim().is_empty());
+                        let range = self.listing.range.get();
+                        let count = if local || filtered {
+                            Some(self.matching_indices(&self.messages.get(), &self.filter.get()).len())
                         } else {
-                            gds::t!("mail-list-count", count = self.listing.range.get().total as i64)
-                        }
-                    }}}
+                            range.remote_before.is_none().then_some(range.total)
+                        };
+                        count.map(|count| view! { text(class="mail-folder-total") {{gds::t!("mail-visible-count",count=count as i64)}} })
+                    }}
                     box(class = "mail-list-spacer") {}
+                    {self.sort_menu(local, account_search, compact, filtering, toggle_filter)}
                     {account_search.then(||self.organize.tools(self))}
                     {account_search.then(|| view! {
-                        IconButton(icon = IconName::ListFilter, label = text("mail-filter"),
-                            toggled = Signal::derive_local(move || filtering.get()),
-                            on:click = move |_| {
-                                filtering.update(|show| *show = !*show);
-                                if filtering.get_untracked() { input.focus(); } else {
-                                    self.filter.set(String::new());
-                                    self.organize.constrain(self.organize.visible(self));
-                                }
-                            })
+                        IconButton(class="mail-filter-trigger", icon = IconName::ListFilter, label = text("mail-filter"),
+                            toggled = Signal::derive_local(move || filtering.get()), on:click=move |_|toggle_filter())
                     }.into_view())}
                 }
                 box(class = "mail-list-filter-slot", class:mail-hidden = move || !filtering.get()) {
@@ -291,7 +323,7 @@ impl Mailbox {
     pub(super) fn list(self, local: bool) -> AnyView {
         self.listing.observe_viewport();
         AnyView::new(view! {
-            column(class = "mail-list-pane", a11y:label=move||self.folder_name(local)) {
+            PageTableArea(class = "mail-list-pane mail-inbox-table-area", a11y:label=move||self.folder_name(local)) {
                 row(class = "mail-column-head") {
                     row(class="mail-sort-names") {
                         box(class="mail-sort-subject") {{self.sort_column(Column::Subject,"mail-subject",local)}}

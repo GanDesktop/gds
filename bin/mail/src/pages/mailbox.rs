@@ -192,6 +192,7 @@ impl Mailbox {
     }
 
     fn select(self, index: usize) {
+        self.files.selection_changed();
         self.render_notice.set(None);
         self.remote.set(None);
         self.links.set(false);
@@ -396,7 +397,7 @@ pub fn workspace(
                 let mail = Mailbox::new(initial.clone(), renderer.get_value(), single_pane, offline, profiles, service);
                 mail.showing_reader.set(local && initial.len() == 1);
                 if offline { mail.draft.queue.restore_offline(mail); } else { mail.draft.queue.reconnect(mail); }
-                if !local {mail.sync.start(mail);}
+                if !local {mail.sync.start(mail);mail.draft.queue.start_clock(mail);}
                 if !local && profiles.current().has_incoming() {
                     mail.organize.initialize(mail);
                     mail.search.library.reload(mail);

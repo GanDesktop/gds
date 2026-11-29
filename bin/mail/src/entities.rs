@@ -9,6 +9,7 @@ pub(crate) mod message;
 pub(crate) mod outbox;
 pub(crate) mod saved_search;
 pub(crate) mod snippet;
+pub(crate) mod spelling;
 
 pub(crate) mod archive;
 pub(crate) mod contacts;

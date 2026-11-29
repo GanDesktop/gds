@@ -50,3 +50,7 @@ mail-identity-remove = Remove identity
 mail-identity-confirm-remove = Confirm removal
 mail-compose-body-placeholder = Write your message…
 mail-draft-no-address = No recipient
+mail-compose-new-message = New message
+mail-compose-options = More draft actions
+mail-compose-tools = Writing tools
+mail-compose-address-placeholder = Name or email address

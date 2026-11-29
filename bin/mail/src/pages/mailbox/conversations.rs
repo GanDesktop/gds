@@ -52,6 +52,9 @@ impl Conversations {
     pub(super) fn is_open(self) -> bool {
         self.open.get()
     }
+    pub(super) fn in_watched(self) -> bool {
+        self.open.get() && self.from_watched.get()
+    }
     pub(super) fn is_open_untracked(self) -> bool {
         self.open.get_untracked()
     }

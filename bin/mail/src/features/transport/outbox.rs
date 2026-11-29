@@ -15,6 +15,8 @@ use std::{
 };
 use uuid::Uuid;
 
+pub(super) mod schedule;
+
 const SCRIPT: &str = concat!(
     "__name__ = 'gds_outbox'\n",
     include_str!("mail_worker.py"),
@@ -143,17 +145,12 @@ pub(crate) fn queue_message(
     message: &Outgoing,
     source: Option<&str>,
 ) -> Result<Item> {
-    let snapshot = freeze(account, message)?;
-    let (mode, folder) = account.sent_copy_settings();
-    let mut db = store(account)?;
-    let id = db.enqueue(
-        snapshot,
+    schedule::queue_with_choice(
+        account,
+        message,
         source,
-        account.incoming_key().ok().as_deref(),
-        Policy::parse(mode.as_deref().unwrap_or(""))?,
-        folder.as_deref(),
-    )?;
-    db.item(id)
+        crate::entities::outbox::schedule::Choice::Now,
+    )
 }
 pub(crate) fn outbox_items(account: &Account) -> Result<Vec<Item>> {
     let mut db = store(account)?;
@@ -318,13 +315,8 @@ fn archive(
 pub(crate) fn submit_queued(account: &Account, id: Uuid) -> Result<Item> {
     let mut db = store(account)?;
     if let Some(lease) = db.acquire(id)? {
-        if db.item(id)?.delivery == "queued" {
-            submit(account, &mut db, &lease, id)?;
-        }
-        let row = db.item(id)?;
-        if row.archive == "pending" {
-            archive(account, &mut db, &lease, id, false)?;
-        }
+        db.release(&lease, false)?;
+        schedule::dispatch(account, &mut db, &lease, id)?;
     }
     db.item(id)
 }
@@ -362,6 +354,7 @@ pub(crate) fn flush_outbox(account: &Account) -> Result<Vec<Item>> {
         let Some(lease) = db.acquire(id)? else {
             continue;
         };
+        db.release(&lease, false)?;
         let row = db.item(id)?;
         if row.delivery != "unknown" && row.recipients.iter().any(|r| r.state == "deferred") {
             db.retry_recipients(&lease, false)?;

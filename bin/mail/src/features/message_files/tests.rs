@@ -1,5 +1,26 @@
 use super::{Export, Saved};
-use std::{fs, sync::Arc};
+use crate::shared::transfer::Control;
+use std::{
+    fs,
+    path::{Path, PathBuf},
+    sync::Arc,
+};
+
+impl Export {
+    fn write(&self, path: &Path, overwrite: bool) -> anyhow::Result<Saved> {
+        let transfer = Control::new();
+        super::save_stream(path, overwrite, &transfer, |file| {
+            self.stream(file, &transfer)
+        })
+    }
+
+    fn viewer_copy(&self, cache: &Path) -> anyhow::Result<PathBuf> {
+        let transfer = Control::new();
+        super::transfer::viewer_copy(cache, &self.name, &transfer, |file| {
+            self.stream(file, &transfer)
+        })
+    }
+}
 
 #[test]
 fn export_is_exact_and_requires_confirmation_before_replacement() {
@@ -53,7 +74,7 @@ fn old_viewer_copies_are_retired_without_deleting_user_edits() {
     let cache = tempfile::tempdir().expect("cache");
     let file = Export {
         name: "原件.pdf".into(),
-        bytes: Arc::from(&b"data"[..]),
+        bytes: Arc::from(vec![0x32; crate::entities::message::mime::MAX_DOCUMENT + 1]),
     };
     let first = file.viewer_copy(cache.path()).expect("first copy");
     fs::write(&first, b"edit").expect("annotation");
@@ -64,4 +85,29 @@ fn old_viewer_copies_are_retired_without_deleting_user_edits() {
     );
     assert!(first.is_file());
     assert!(!next.exists());
+}
+
+#[test]
+fn an_interrupted_transfer_preserves_the_original_and_removes_its_staging_file()
+-> anyhow::Result<()> {
+    let dir = tempfile::tempdir()?;
+    for replace in [false, true] {
+        let path = dir.path().join("同名附件.pdf");
+        if replace {
+            fs::write(&path, b"old contents")?;
+        }
+        let control = Control::new();
+        let result = super::save_stream(&path, replace, &control, |output| {
+            use std::io::Write;
+            output.write_all(b"partial bytes")?;
+            control.cancel();
+            Ok(())
+        });
+        assert!(result.is_err());
+        assert_eq!(fs::read_dir(dir.path())?.count(), usize::from(replace));
+        if replace {
+            assert_eq!(fs::read(&path)?, b"old contents");
+        }
+    }
+    Ok(())
 }

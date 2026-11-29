@@ -51,7 +51,6 @@ impl Draft {
                         }}
                     }
                 }
-                Button(size=ButtonSize::Sm,variant=ButtonVariant::Ghost,on:click=move |_| self.manage_identities()) {{text("mail-identities")}}
             }
         })
     }

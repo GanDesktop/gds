@@ -50,3 +50,7 @@ mail-identity-remove = 移除身份
 mail-identity-confirm-remove = 确认移除
 mail-compose-body-placeholder = 撰写邮件正文…
 mail-draft-no-address = 尚无收件人
+mail-compose-new-message = 写邮件
+mail-compose-options = 更多草稿操作
+mail-compose-tools = 写信工具
+mail-compose-address-placeholder = 姓名或邮箱地址

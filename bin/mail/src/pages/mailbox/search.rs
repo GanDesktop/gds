@@ -1,6 +1,7 @@
 //! Browse and search cached mail across enabled accounts, retaining its source identity.
 mod filters;
 mod library;
+mod results;
 mod server;
 use crate::entities::saved_search::{Definition, Origin, Saved};
 use library::Library;
@@ -489,12 +490,15 @@ impl Search {
                     }
                     row(class = "mail-search-scopes") {
                         {self.scope_controls(mail)}
-                        {self.library.actions(self)}
+                        {move || (!self.unified.get() || self.advanced.get()).then(|| self.library.actions(self))}
                         Button(size=ButtonSize::Sm,variant=ButtonVariant::Outline,icon=IconName::ListFilter,
+                            toggled = Signal::derive_local(move ||self.advanced.get()),
                             on:click=move |_|self.advanced.update(|v| *v = !*v)) {{text("mail-search-filters")}}
-                        IconButton(size = ButtonSize::IconSm, icon = IconName::RotateCw, label = text("mail-search-rebuild"),
-                            disabled = Signal::derive_local(move || self.query.with(|q| q.trim().is_empty()) || self.busy.get()),
-                            on:click = move |_| self.run(mail, 0, true))
+                        {move || (!self.unified.get() && self.advanced.get()).then(|| view!{
+                            IconButton(size = ButtonSize::IconSm, icon = IconName::RotateCw, label = text("mail-search-rebuild"),
+                                disabled = Signal::derive_local(move || self.query.with(|q| q.trim().is_empty()) || self.busy.get()),
+                                on:click = move |_| self.run(mail, 0, true))
+                        }.into_view())}
                     }
                     {move || (!self.unified.get()).then(|| self.server_controls(mail))}
                     {move || (self.range.get()!=Range::All).then(|| {
@@ -516,7 +520,6 @@ impl Search {
                         view!{text(class="mail-search-status") {{label}}}
                     })}
                     {move || self.advanced.get().then(|| self.filter_panel(mail))}
-                    text(class = "mail-search-status", a11y:role = zgui::vocab::Role::Status) {{move || self.notice.get()}}
                     {move || {
                         let coverage=self.coverage.get();
                         let mut details=Vec::new();
@@ -525,55 +528,18 @@ impl Search {
                         if coverage.unvisited_folders>0 {details.push(gds::t!("mail-search-unvisited",count=coverage.unvisited_folders));}
                         (!details.is_empty()).then(||view!{text(class="mail-search-status") {{details.join(" · ")}}})
                     }}
-                    scroll(class = "mail-search-scroll") {
-                        column(class = "mail-search-results") {
-                            {move || self.found.with(|hits| hits.iter().map(|hit| {
-                                let folder = hit.folder.clone();
-                                let epoch = hit.uid_validity;
-                                let uid = hit.uid;
-                                let heading = if hit.subject.is_empty() { text("mail-no-subject") } else { hit.subject.clone() };
-                                let name = self.names.with(|labels|labels.get(&hit.account).cloned()).unwrap_or_default();
-                                let address = format!("{name} · {} · {}",hit.folder,hit.sender);
-                                let account = hit.account.clone();
-                                let tags=super::organize::chips(&hit.labels,false);
-                                let unread = hit.unread;
-                                let flag = unread.then(|| view! { text(class="mail-hit-unread") {{text("mail-search-unread")}} });
-
-                                let mut snippet = if hit.body_cached { hit.excerpt.clone() } else { text("mail-search-header-only") };
-                                if hit.server_match {snippet=format!("{} · {snippet}",text("mail-search-server-hit"));}
-                                let open = move || {
-                                    mail.profiles.previous_search.set(Some(self.bookmark()));
-                                    self.close();
-                                    mail.locate_message(account.clone(),folder.clone(), epoch, uid);
-                                };
-                                view! {
-                                    column(class = "mail-search-result", tabindex = Focus::Sequential,
-                                        a11y:role = zgui::vocab::Role::Button, a11y:label = heading.clone(),
-                                        on:click = {let open = open.clone(); move |_| open()},
-                                        on:key_down = move |ev: &mut EventCx<'_, events::KeyDown>| {
-                                            if ev.key == Key::Named(NamedKey::Enter) || ev.key.as_str() == Some(" ") {
-                                                ev.prevent_default(); open();
-                                            }
-                                        }) {
-                                        row(class="mail-hit-heading") {
-                                            {flag}
-                                            text(class = "mail-list-subject") {{heading}}
-                                        }
-                                        text(class = "mail-list-from") {{address}}
-                                        {tags}
-                                        text(class = "mail-list-excerpt") {{snippet}}
-                                    }
-                                }.into_view()
-                            }).collect::<Vec<_>>())}
-                        }
-                    }
+                    {self.results(mail)}
                     row(class = "mail-search-pagination") {
+                        text(class = "mail-search-status", a11y:role = zgui::vocab::Role::Status) {{move || self.notice.get()}}
+                        box(class = "mail-list-spacer") {}
+                        row(class:mail-hidden = move || self.offset.get() == 0 && !self.more.get()) {
                         IconButton(icon = IconName::ArrowLeft, label = text("mail-newer"),
                             disabled = Signal::derive_local(move || self.offset.get() == 0 || self.busy.get()),
                             on:click = move |_| self.run_page(mail, self.offset.get_untracked().saturating_sub(PAGE_SIZE), false,true))
                         IconButton(icon = IconName::ArrowRight, label = text("mail-older"),
                             disabled = Signal::derive_local(move || !self.more.get() || self.busy.get()),
                             on:click = move |_| self.run_page(mail, self.offset.get_untracked() + PAGE_SIZE, false,true))
+                        }
                     }
                 }
             }
