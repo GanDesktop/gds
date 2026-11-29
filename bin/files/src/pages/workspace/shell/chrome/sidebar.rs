@@ -12,7 +12,6 @@ use gds::appearance::tokens::{
 use gds::i18n;
 use gds::ui::IconName;
 use gds::ui::button::{ButtonSize, IconButtonProps};
-use gds::ui::capacity::EXTRA_ROW_HEIGHT;
 use gds::ui::disclosure::DisclosureIconProps;
 use gds::ui::feedback::tooltip::{TOOLTIP_DELAY, TooltipTextProps};
 use gds::ui::interaction::{keytips, region};
@@ -20,7 +19,7 @@ use gds::ui::sidebar::{
     SideBarFooterProps, SideBarProps, SideBarSectionContentProps, SideBarSectionHeaderProps,
     SideBarSectionProps, SideBarSectionTitleProps, SidebarPresentation,
 };
-use gds::ui::split::{SplitDividerProps, SplitRange};
+use gds::ui::split::{SplitDividerProps, SplitRange, SplitVariant};
 use gds::ui::window::HeightTier;
 use zgui::prelude::*;
 use zgui::reactive::{RenderEffect, RwSignal, UnsyncCallback, on_cleanup_local};
@@ -67,7 +66,8 @@ const ACCORDION_THRESHOLD_TWO_SECTIONS: f32 = 540.0;
 const ACCORDION_THRESHOLD_THREE_SECTIONS: f32 = 680.0;
 const TABS_COMFORT_FRACTION: f32 = 0.24;
 const MIN_RESIZABLE_BODY_HEIGHT: f32 = SIDEBAR_ITEM_HEIGHT;
-const MAX_RESIZABLE_BODY_HEIGHT: f32 = 2400.0;
+const UNMOUNTED_VOLUME_ROW_HEIGHT: f32 = 52.0;
+const MOUNTED_VOLUME_ROW_HEIGHT: f32 = 62.0;
 
 const SIDEBAR_SHEET: &str = "gds-files-chrome-sidebar";
 
@@ -110,6 +110,16 @@ const SIDEBAR_CSS: &str = css!(
         min-width: 0px;
         overflow: visible;
         z-index: 10;
+        --gds-split-inset: var(--gds-sidebar-padding, 10px);
+    }
+
+    .gds-sidebar[data-collapsed="true"] .gds-split__grip {
+        width: 16px;
+    }
+
+    .gds-sidebar[data-collapsed="true"] .gds-split__handle[data-dragging="true"] .gds-split__grip,
+    .gds-sidebar[data-collapsed="true"] .gds-split__handle:focus-visible .gds-split__grip {
+        width: 20px;
     }
 
     .gds-files-sidebar-collapsible-section.gds-files-sidebar-collapsible-section {
@@ -382,14 +392,21 @@ pub(super) fn allocate_collapsible_heights(budget: f32, desired: [f32; 3]) -> [f
     out
 }
 
-fn default_volumes_body_height(visible_count: usize, mounted_count: usize) -> f32 {
-    if visible_count == 0 {
+fn volumes_body_height(rows: usize, mounted: usize) -> f32 {
+    if rows == 0 {
         return EMPTY_SECTION_HEIGHT;
     }
-    let rows = visible_count.min(DEFAULT_DEVICE_ROWS);
-    let mounted = mounted_count.min(rows);
-    (rows as f32 * (SIDEBAR_ITEM_HEIGHT + ROW_GAP) + mounted as f32 * EXTRA_ROW_HEIGHT - ROW_GAP)
+    let mounted = mounted.min(rows);
+    let unmounted = rows - mounted;
+    (mounted as f32 * MOUNTED_VOLUME_ROW_HEIGHT
+        + unmounted as f32 * UNMOUNTED_VOLUME_ROW_HEIGHT
+        + rows.saturating_sub(1) as f32 * ROW_GAP)
         .max(EMPTY_SECTION_HEIGHT)
+}
+
+fn default_volumes_body_height(visible_count: usize, mounted_count: usize) -> f32 {
+    let rows = visible_count.min(DEFAULT_DEVICE_ROWS);
+    volumes_body_height(rows, mounted_count.min(rows))
 }
 
 impl Chrome<'_> {
@@ -675,6 +692,57 @@ fn sidebar_scoped(ctx: &Context) -> AnyView {
         (sidebar_height.get() - MIN_TABS_HEIGHT - stack_overhead_sig.get()).max(0.0)
     });
 
+    let qa_curtain_ref = NodeRef::new();
+    let qa_curtain_size = qa_curtain_ref.observe_border_size();
+    let vol_curtain_ref = NodeRef::new();
+    let vol_curtain_size = vol_curtain_ref.observe_border_size();
+
+    let qa_content_height = Signal::derive_local(move || {
+        let qa_count = quick_access_paths.with(Vec::len);
+        let estimated = if qa_count == 0 {
+            EMPTY_SECTION_HEIGHT
+        } else {
+            (qa_count as f32 * (SIDEBAR_ITEM_HEIGHT + ROW_GAP) - ROW_GAP).max(EMPTY_SECTION_HEIGHT)
+        };
+        if qa_progress.get() > 1e-4 {
+            let scale = qa_curtain_ref.scale().max(1.0);
+            qa_curtain_size
+                .get()
+                .map(|sz| (sz.height.0 / scale).max(EMPTY_SECTION_HEIGHT))
+                .filter(|h| *h > 1.0)
+                .unwrap_or(estimated)
+        } else {
+            estimated
+        }
+    });
+    let vol_content_height = Signal::derive_local(move || {
+        let (vis_vols, mounted_vols) = volumes_counts.get();
+        let estimated = volumes_body_height(vis_vols, mounted_vols);
+        if vol_progress.get() > 1e-4 {
+            let scale = vol_curtain_ref.scale().max(1.0);
+            vol_curtain_size
+                .get()
+                .map(|sz| (sz.height.0 / scale).max(EMPTY_SECTION_HEIGHT))
+                .filter(|h| *h > 1.0)
+                .unwrap_or(estimated)
+        } else {
+            estimated
+        }
+    });
+    let qa_min_height =
+        Signal::derive_local(move || qa_content_height.get().min(MIN_RESIZABLE_BODY_HEIGHT));
+    let vol_min_height = Signal::derive_local(move || {
+        let (vis_vols, mounted_vols) = volumes_counts.get();
+        let one_row = if vis_vols == 0 {
+            EMPTY_SECTION_HEIGHT
+        } else if mounted_vols > 0 {
+            MOUNTED_VOLUME_ROW_HEIGHT
+        } else {
+            UNMOUNTED_VOLUME_ROW_HEIGHT
+        };
+        vol_content_height.get().min(one_row)
+    });
+
     let allocated_heights = Signal::derive_local(move || {
         let show_qa = show_quick_access_sig.get();
         let show_vol = show_volumes_sig.get();
@@ -682,14 +750,10 @@ fn sidebar_scoped(ctx: &Context) -> AnyView {
         let vol_p = if show_vol { vol_progress.get() } else { 0.0 };
         let loc_p = loc_progress.get();
 
-        let qa_count = quick_access_paths.with(Vec::len);
-        let qa_natural = if qa_count == 0 {
-            EMPTY_SECTION_HEIGHT
-        } else {
-            (qa_count as f32 * (SIDEBAR_ITEM_HEIGHT + ROW_GAP) - ROW_GAP).max(EMPTY_SECTION_HEIGHT)
-        };
+        let qa_max = qa_content_height.get();
+        let vol_max = vol_content_height.get();
         let (vis_vols, mounted_vols) = volumes_counts.get();
-        let vol_natural = default_volumes_body_height(vis_vols, mounted_vols);
+        let vol_default = default_volumes_body_height(vis_vols, mounted_vols).min(vol_max);
         let loc_natural =
             (locations_count.get() as f32 * (SIDEBAR_ITEM_HEIGHT + ROW_GAP) - ROW_GAP).max(0.0);
 
@@ -699,7 +763,7 @@ fn sidebar_scoped(ctx: &Context) -> AnyView {
             let budget = (total_h - MIN_TABS_HEIGHT - stack_overhead).max(0.0);
             return allocate_collapsible_heights(
                 budget,
-                [qa_natural * qa_p, vol_natural * vol_p, loc_natural * loc_p],
+                [qa_max * qa_p, vol_default * vol_p, loc_natural * loc_p],
             );
         }
 
@@ -707,24 +771,28 @@ fn sidebar_scoped(ctx: &Context) -> AnyView {
         let vol_override = vol_height_override.get().filter(|v| v.is_finite());
         let legacy_tabs = legacy_tabs_height.get().filter(|v| v.is_finite());
 
-        let tabs_reserve = if qa_override.is_some() || vol_override.is_some() {
-            MIN_TABS_HEIGHT
-        } else if let Some(th) = legacy_tabs {
+        let default_tabs_reserve = if let Some(th) = legacy_tabs {
             th.max(MIN_TABS_HEIGHT)
         } else {
             (total_h * TABS_COMFORT_FRACTION).max(MIN_TABS_HEIGHT)
         };
-        let budget = (total_h - tabs_reserve - stack_overhead).max(0.0);
-        let qa_desired = qa_override.map_or(qa_natural, |h| {
-            h.clamp(MIN_RESIZABLE_BODY_HEIGHT, MAX_RESIZABLE_BODY_HEIGHT)
+        let default_budget = (total_h - default_tabs_reserve - stack_overhead).max(0.0);
+        let auto_heights = allocate_collapsible_heights(
+            default_budget,
+            [qa_max * qa_p, vol_default * vol_p, loc_natural * loc_p],
+        );
+        if qa_override.is_none() && vol_override.is_none() {
+            return auto_heights;
+        }
+
+        let max_budget = (total_h - MIN_TABS_HEIGHT - stack_overhead).max(0.0);
+        let qa_desired = qa_override.map_or(auto_heights[0], |h| {
+            h.clamp(qa_min_height.get(), qa_max) * qa_p
         });
-        let vol_desired = vol_override.map_or(vol_natural, |h| {
-            h.clamp(MIN_RESIZABLE_BODY_HEIGHT, MAX_RESIZABLE_BODY_HEIGHT)
+        let vol_desired = vol_override.map_or(auto_heights[1], |h| {
+            h.clamp(vol_min_height.get(), vol_max) * vol_p
         });
-        allocate_collapsible_heights(
-            budget,
-            [qa_desired * qa_p, vol_desired * vol_p, loc_natural * loc_p],
-        )
+        allocate_collapsible_heights(max_budget, [qa_desired, vol_desired, auto_heights[2]])
     });
 
     let resize_label = Signal::derive_local(|| {
@@ -732,21 +800,12 @@ fn sidebar_scoped(ctx: &Context) -> AnyView {
         i18n::text("sidebar-resize")
     });
 
-    let show_top_divider = Signal::derive_local(move || {
+    let show_top_divider = local_memo(move || {
         !transient_mode.get()
             && ((show_quick_access_sig.get() && qa_progress.get() > 1e-4)
                 || (show_volumes_sig.get() && vol_progress.get() > 1e-4))
     });
-    let top_targets_qa =
-        Signal::derive_local(move || show_quick_access_sig.get() && qa_expanded.get());
-    let top_resizable = Signal::derive_local(move || {
-        !transient_mode.get()
-            && if top_targets_qa.get() {
-                qa_progress.get() >= 0.999
-            } else {
-                show_volumes_sig.get() && vol_progress.get() >= 0.999
-            }
-    });
+    let top_targets_qa = local_memo(move || show_quick_access_sig.get() && qa_expanded.get());
     let top_value = Signal::derive_local(move || {
         let heights = allocated_heights.get();
         if top_targets_qa.get() {
@@ -757,35 +816,52 @@ fn sidebar_scoped(ctx: &Context) -> AnyView {
     });
     let top_range = Signal::derive_local(move || {
         let heights = allocated_heights.get();
-        let sibling_sum = if top_targets_qa.get() {
-            heights[1] + heights[2]
+        if top_targets_qa.get() {
+            let lo = qa_min_height.get();
+            let avail_hi = (full_budget.get() - heights[1] - heights[2]).max(lo);
+            let hi = qa_content_height.get().min(avail_hi).max(lo);
+            SplitRange::new(lo, hi)
         } else {
-            heights[0] + heights[2]
-        };
-        let hi = (full_budget.get() - sibling_sum).max(MIN_RESIZABLE_BODY_HEIGHT);
-        SplitRange::new(MIN_RESIZABLE_BODY_HEIGHT, hi)
+            let lo = vol_min_height.get();
+            let avail_hi = (full_budget.get() - heights[0] - heights[2]).max(lo);
+            let hi = vol_content_height.get().min(avail_hi).max(lo);
+            SplitRange::new(lo, hi)
+        }
+    });
+    let top_resizable = local_memo(move || {
+        let range = top_range.get();
+        !transient_mode.get()
+            && (range.max - range.min) >= 1.0
+            && if top_targets_qa.get() {
+                qa_progress.get() >= 0.999
+            } else {
+                show_volumes_sig.get() && vol_progress.get() >= 0.999
+            }
     });
 
-    let show_qa_vol_divider = Signal::derive_local(move || {
+    let show_qa_vol_divider = local_memo(move || {
         !transient_mode.get()
             && show_quick_access_sig.get()
             && show_volumes_sig.get()
             && qa_progress.get() > 1e-4
             && vol_progress.get() > 1e-4
     });
-    let qa_vol_resizable = Signal::derive_local(move || {
-        !transient_mode.get()
-            && show_quick_access_sig.get()
-            && show_volumes_sig.get()
-            && qa_progress.get() >= 0.999
-            && vol_progress.get() >= 0.999
-    });
     let qa_vol_value = Signal::derive_local(move || allocated_heights.get()[1]);
     let qa_vol_range = Signal::derive_local(move || {
         let loc_h = allocated_heights.get()[2];
-        let hi =
-            (full_budget.get() - loc_h - MIN_RESIZABLE_BODY_HEIGHT).max(MIN_RESIZABLE_BODY_HEIGHT);
-        SplitRange::new(MIN_RESIZABLE_BODY_HEIGHT, hi)
+        let lo = vol_min_height.get();
+        let avail_hi = (full_budget.get() - loc_h - qa_min_height.get()).max(lo);
+        let hi = vol_content_height.get().min(avail_hi).max(lo);
+        SplitRange::new(lo, hi)
+    });
+    let qa_vol_resizable = local_memo(move || {
+        let range = qa_vol_range.get();
+        !transient_mode.get()
+            && show_quick_access_sig.get()
+            && show_volumes_sig.get()
+            && (range.max - range.min) >= 1.0
+            && qa_progress.get() >= 0.999
+            && vol_progress.get() >= 0.999
     });
 
     let persist_heights = {
@@ -805,23 +881,10 @@ fn sidebar_scoped(ctx: &Context) -> AnyView {
         let dragging = Rc::clone(&dragging_split);
         UnsyncCallback::new(move |()| {
             dragging.set(true);
-            if top_targets_qa.get_untracked()
-                && vol_expanded.get_untracked()
-                && vol_height_override.get_untracked().is_none()
-            {
-                vol_height_override.set(Some(
-                    allocated_heights.get_untracked()[1].max(MIN_RESIZABLE_BODY_HEIGHT),
-                ));
-            }
         })
     };
     let on_top_change = UnsyncCallback::new(move |next: f32| {
         if top_targets_qa.get_untracked() {
-            if vol_expanded.get_untracked() && vol_height_override.get_untracked().is_none() {
-                vol_height_override.set(Some(
-                    allocated_heights.get_untracked()[1].max(MIN_RESIZABLE_BODY_HEIGHT),
-                ));
-            }
             qa_height_override.set(Some(next));
         } else {
             vol_height_override.set(Some(next));
@@ -853,7 +916,10 @@ fn sidebar_scoped(ctx: &Context) -> AnyView {
                 let h = allocated_heights.get_untracked();
                 h[0] + h[1]
             });
-            let next_qa = (total_pair - next_vol).max(MIN_RESIZABLE_BODY_HEIGHT);
+            let next_qa = (total_pair - next_vol).clamp(
+                qa_min_height.get_untracked(),
+                qa_content_height.get_untracked(),
+            );
             qa_height_override.set(Some(next_qa));
             vol_height_override.set(Some(next_vol));
         })
@@ -1062,6 +1128,7 @@ fn sidebar_scoped(ctx: &Context) -> AnyView {
                             }
                         ) {
                             column(
+                                node_ref = qa_curtain_ref,
                                 class = "gds-files-sidebar-curtain",
                                 style:opacity = move || {
                                     Some(format!("{:.3}", qa_progress.get().clamp(0.0, 1.0)))
@@ -1183,6 +1250,7 @@ fn sidebar_scoped(ctx: &Context) -> AnyView {
                         }
                     ) {
                         column(
+                            node_ref = vol_curtain_ref,
                             class = "gds-files-sidebar-curtain",
                             style:opacity = move || {
                                 Some(format!("{:.3}", vol_progress.get().clamp(0.0, 1.0)))
@@ -1300,6 +1368,7 @@ fn sidebar_scoped(ctx: &Context) -> AnyView {
                             SplitDivider(
                                 value = top_value,
                                 range = top_range,
+                                variant = SplitVariant::Subtle,
                                 resizable = top_resizable,
                                 label = resize_label,
                                 on_drag_start = Some(on_top_drag_start),
@@ -1318,6 +1387,7 @@ fn sidebar_scoped(ctx: &Context) -> AnyView {
                                     SplitDivider(
                                         value = qa_vol_value,
                                         range = qa_vol_range,
+                                        variant = SplitVariant::Subtle,
                                         resizable = qa_vol_resizable,
                                         label = resize_label,
                                         on_drag_start = Some(on_qa_vol_drag_start),

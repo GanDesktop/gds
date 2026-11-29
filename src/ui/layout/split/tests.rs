@@ -21,7 +21,8 @@ use zgui::vocab::{
 use zgui_platform_headless::Harness;
 
 use super::{
-    Options, SplitDividerProps, SplitRange, State, VerticalSplitProps, constrained_height,
+    Options, SplitDividerProps, SplitRange, SplitVariant, State, VerticalSplitProps,
+    constrained_height,
 };
 
 struct NoopSink;
@@ -509,6 +510,7 @@ fn split_divider_drags_steps_and_switches_passive_mode() {
                     SplitDivider(
                         value = Signal::from(value),
                         range = range,
+                        variant = SplitVariant::Subtle,
                         resizable = Signal::from(resizable),
                         label = Signal::stored_local("Resize section".to_owned()),
                         on_change = UnsyncCallback::new(move |next: f32| value.set(next)),

@@ -1,5 +1,5 @@
 use zgui::prelude::*;
-use zgui::reactive::{LocalStorage, RwSignal, UnsyncCallback};
+use zgui::reactive::{LocalStorage, Memo, RwSignal, UnsyncCallback};
 use zgui::view::Either;
 use zgui::vocab::{Key, NamedKey, Orientation, PointerButton};
 use zgui::{component, view};
@@ -7,7 +7,7 @@ use zgui_ui::{TooltipContentProps, TooltipProps, TooltipTriggerProps};
 
 use crate::ui::primitives::tooltip::TooltipTextProps;
 
-use super::{KEY_STEP, SplitContext, SplitRange, State};
+use super::{KEY_STEP, SplitContext, SplitRange, SplitVariant, State};
 
 #[derive(Clone, Copy, Debug)]
 struct DragOrigin {
@@ -176,6 +176,7 @@ pub fn SplitHandle(state: State, #[prop(into, optional)] class: Classes) -> impl
 pub fn SplitDivider(
     value: Signal<f32, LocalStorage>,
     range: Signal<SplitRange, LocalStorage>,
+    #[prop(default = SplitVariant::Hairline)] variant: SplitVariant,
     #[prop(into, optional)] resizable: Option<Signal<bool, LocalStorage>>,
     #[prop(into, optional)] label: Option<Signal<String, LocalStorage>>,
     #[prop(optional)] on_drag_start: Option<UnsyncCallback<()>>,
@@ -185,22 +186,32 @@ pub fn SplitDivider(
     #[prop(attrs)] attrs: Attrs,
 ) -> impl IntoView {
     super::install_split_stylesheets();
-    let is_resizable = Signal::derive_local(move || resizable.is_none_or(|sig| sig.get()));
+    let is_resizable = Memo::new(move |_| resizable.is_none_or(|sig| sig.get()));
+    let drag_start: RwSignal<Option<DragOrigin>, LocalStorage> = RwSignal::new_local(None);
+    let variant_class = match variant {
+        SplitVariant::Hairline => "",
+        SplitVariant::Subtle => "gds-split__handle-slot--subtle",
+    };
 
     view! {
         box(
             class = "gds-split__handle-slot",
+            class = variant_class,
             class = class,
             {..attrs}
         ) {
             {{move || {
                 if !is_resizable.get() {
+                    if drag_start.get_untracked().is_some() {
+                        drag_start.set(None);
+                        if let Some(ref cb) = on_commit {
+                            cb.run(range.get_untracked().clamp(value.get_untracked()));
+                        }
+                    }
                     Either::Left(view! {
                         box(class = "gds-split__passive-line", a11y:hidden = true) {}
                     })
                 } else {
-                    let drag_start: RwSignal<Option<DragOrigin>, LocalStorage> =
-                        RwSignal::new_local(None);
                     let window = zgui::prelude::try_use_window();
                     let enter_win = window.clone();
                     let leave_win = window;
@@ -314,6 +325,7 @@ pub fn SplitDivider(
                             {..own}
                         ) {
                             box(class = "gds-split__line", a11y:hidden = true) {}
+                            box(class = "gds-split__grip", a11y:hidden = true) {}
                         }
                     };
 

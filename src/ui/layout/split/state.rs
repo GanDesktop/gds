@@ -2,6 +2,16 @@ use zgui::reactive::{LocalStorage, RwSignal, Signal, prelude::*};
 
 use super::DIVIDER_HEIGHT;
 
+/// Visual presentation variant for [`super::SplitDivider`].
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum SplitVariant {
+    /// Continuous full-width `1px` structural hairline (default for full-pane splits).
+    #[default]
+    Hairline,
+    /// Borderless at rest; reveals an inset track and centered capsule grip on hover, focus, or drag.
+    Subtle,
+}
+
 /// Dynamic `[min, max]` CSS pixel bounds for a [`super::SplitDivider`].
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct SplitRange {

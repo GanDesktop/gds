@@ -1001,9 +1001,14 @@ fn sidebar_split_dividers_resize_quick_access_and_volumes_and_survive_accordion(
     let desktop = home.join("Desktop");
     let downloads = home.join("Downloads");
     let pictures = home.join("Pictures");
+    let videos = home.join("Videos");
+    let projects = home.join("Projects");
     let mount_a = temp.path().join("nvme");
     let mount_b = temp.path().join("usb");
-    for dir in [&desktop, &downloads, &pictures, &mount_a, &mount_b] {
+    let mount_c = temp.path().join("backup");
+    for dir in [
+        &desktop, &downloads, &pictures, &videos, &projects, &mount_a, &mount_b, &mount_c,
+    ] {
         std::fs::create_dir_all(dir).expect("create dir");
     }
 
@@ -1030,19 +1035,23 @@ fn sidebar_split_dividers_resize_quick_access_and_volumes_and_survive_accordion(
         hint_symbolic_icon_name: None,
     };
     let snapshot = volumes::Snapshot {
-        volumes: vec![make_vol("NVMe", &mount_a), make_vol("USB", &mount_b)],
+        volumes: vec![
+            make_vol("NVMe", &mount_a),
+            make_vol("USB", &mount_b),
+            make_vol("Backup", &mount_c),
+        ],
         ..Default::default()
     };
 
     run_browser_harness(
         &home,
-        (1240.0, 900.0),
+        (1240.0, 980.0),
         snapshot,
         |browser| AnyView::new(browser.view()),
         |harness, browser| {
             let surface = harness.platform().offscreens()[0].clone();
 
-            for dir in [&desktop, &downloads, &pictures] {
+            for dir in [&desktop, &downloads, &pictures, &videos, &projects] {
                 assert!(QuickAccess(browser).add_quick_access_path(dir.clone()));
             }
             browser.edit_preferences(|p| {
@@ -1066,14 +1075,18 @@ fn sidebar_split_dividers_resize_quick_access_and_volumes_and_survive_accordion(
                     modifiers: Modifiers::NONE,
                     timestamp: Timestamp::ORIGIN,
                 });
-                harness.settle(6);
-                harness.deliver_to_first(SurfaceEvent::Pointer {
-                    action: PointerAction::Moved,
-                    event: PointerEvent::mouse(end_pos),
-                    modifiers: Modifiers::NONE,
-                    timestamp: Timestamp::ORIGIN,
-                });
-                harness.settle(8);
+                harness.settle(4);
+                for step in 1..=4 {
+                    let t = step as f32 / 4.0;
+                    let y = start_y + (end_y - start_y) * t;
+                    harness.deliver_to_first(SurfaceEvent::Pointer {
+                        action: PointerAction::Moved,
+                        event: PointerEvent::mouse(Point::new(CssPx(x), CssPx(y))),
+                        modifiers: Modifiers::NONE,
+                        timestamp: Timestamp::ORIGIN,
+                    });
+                    harness.settle(4);
+                }
                 harness.deliver_to_first(SurfaceEvent::Pointer {
                     action: PointerAction::Released,
                     event: PointerEvent::mouse(end_pos).with_button(PointerButton::Primary),
@@ -1083,159 +1096,125 @@ fn sidebar_split_dividers_resize_quick_access_and_volumes_and_survive_accordion(
                 harness.settle(12);
             }
 
+            let live_splitters = || {
+                let mut items: Vec<_> = collect_live_role(&surface, Role::Splitter)
+                    .into_iter()
+                    .map(|(b, _)| b)
+                    .collect();
+                items.sort_by(|a, b| a.center_y().total_cmp(&b.center_y()));
+                items
+            };
+            let node_h =
+                |node: NodeRef| node.window_bounds().expect("mounted bounds").size.height.0 / scale;
+
             // Both top (Tabs <-> Quick Access) and middle (Quick Access <-> Volumes) splitters mount!
-            let mut splitters: Vec<_> = collect_live_role(&surface, Role::Splitter)
-                .into_iter()
-                .map(|(b, _)| b)
-                .collect();
-            splitters.sort_by(|a, b| a.center_y().total_cmp(&b.center_y()));
+            let splitters = live_splitters();
             assert_eq!(
                 splitters.len(),
                 2,
-                "expected 2 sidebar splitters when both Quick Access and Volumes are expanded, got {splitters:?}"
+                "expected 2 sidebar splitters when Quick Access (5 items) and Volumes (3 items) are expanded, got {splitters:?}"
             );
 
-            let qa_h0 = browser
-                .0
-                .quick_access_node
-                .window_bounds()
-                .expect("qa")
-                .size
-                .height
-                .0
-                / scale;
-            let vol_h0 = browser
-                .0
-                .volumes_node
-                .window_bounds()
-                .expect("vol")
-                .size
-                .height
-                .0
-                / scale;
-            let tabs_h0 = browser
-                .0
-                .tabs_node
-                .window_bounds()
-                .expect("tabs")
-                .size
-                .height
-                .0
-                / scale;
+            let qa_h0 = node_h(browser.0.quick_access_node);
+            let vol_h0 = node_h(browser.0.volumes_node);
+            let expected_qa_content_h = 5.0 * 36.0 + 4.0 * 4.0;
+            let expected_vol_content_h = 3.0 * 62.0 + 2.0 * 4.0;
 
-            // 1. Drag top splitter UP by 40px -> Quick Access grows by ~40px, Tabs shrinks by ~40px, Volumes steady.
+            // 1. Drag top splitter UP by 60px -> Quick Access expands up to its 5-item content height
+            //    (196px) and clamps strictly there, refusing the remaining ~51px of empty over-expansion!
             let top_s = &splitters[0];
             drag_vertical(
                 harness,
                 top_s.center_x() as f32 / scale,
                 top_s.center_y() as f32 / scale,
-                top_s.center_y() as f32 / scale - 40.0,
+                top_s.center_y() as f32 / scale - 60.0,
             );
-            let qa_h1 = browser
-                .0
-                .quick_access_node
-                .window_bounds()
-                .expect("qa")
-                .size
-                .height
-                .0
-                / scale;
-            let vol_h1 = browser
-                .0
-                .volumes_node
-                .window_bounds()
-                .expect("vol")
-                .size
-                .height
-                .0
-                / scale;
-            let tabs_h1 = browser
-                .0
-                .tabs_node
-                .window_bounds()
-                .expect("tabs")
-                .size
-                .height
-                .0
-                / scale;
+            let qa_capped = node_h(browser.0.quick_access_node);
+            let tabs_after_cap = node_h(browser.0.tabs_node);
             assert!(
-                ((qa_h1 - qa_h0) - 40.0).abs() < 1.5,
-                "Quick Access should grow by ~40px (before={qa_h0}, after={qa_h1})"
+                qa_capped >= qa_h0 && (qa_capped - expected_qa_content_h).abs() < 1.5,
+                "Quick Access must clamp strictly at its 5-item content height ({expected_qa_content_h}px), got initial={qa_h0}, after_up_drag={qa_capped}"
+            );
+
+            // 2. Drag top splitter DOWN by 80px -> Quick Access shrinks by ~80px from its content height,
+            //    Tabs grows by ~80px, and Volumes stays steady!
+            let splitters = live_splitters();
+            let top_s = &splitters[0];
+            drag_vertical(
+                harness,
+                top_s.center_x() as f32 / scale,
+                top_s.center_y() as f32 / scale,
+                top_s.center_y() as f32 / scale + 80.0,
+            );
+            let qa_h1 = node_h(browser.0.quick_access_node);
+            let vol_h1 = node_h(browser.0.volumes_node);
+            let tabs_h1 = node_h(browser.0.tabs_node);
+            assert!(
+                ((qa_capped - qa_h1) - 80.0).abs() < 1.5,
+                "Quick Access should shrink by ~80px (before={qa_capped}, after={qa_h1})"
             );
             assert!(
                 (vol_h1 - vol_h0).abs() < 1.5,
                 "Volumes should remain steady during top-splitter drag (before={vol_h0}, after={vol_h1})"
             );
             assert!(
-                ((tabs_h0 - tabs_h1) - 40.0).abs() < 1.5,
-                "Tabs should shrink by ~40px (before={tabs_h0}, after={tabs_h1})"
+                ((tabs_h1 - tabs_after_cap) - 80.0).abs() < 1.5,
+                "Tabs should grow by ~80px (before={tabs_after_cap}, after={tabs_h1})"
             );
+            let saved_sidebar = browser.0.preferences.snapshot().files.sidebar;
             assert_eq!(
-                browser
-                    .0
-                    .preferences
-                    .snapshot()
-                    .files
-                    .sidebar
-                    .quick_access_height
-                    .map(|v| v.round()),
+                saved_sidebar.quick_access_height.map(|v| v.round()),
                 Some(qa_h1.round())
             );
+            assert_eq!(
+                saved_sidebar.volumes_height, None,
+                "dragging only the top splitter must leave volumes_height automatic"
+            );
 
-            // 2. Drag middle splitter (Quick Access <-> Volumes) UP by 36px -> Volumes grows +36px, Quick Access shrinks -36px, Tabs steady!
-            let mut splitters: Vec<_> = collect_live_role(&surface, Role::Splitter)
-                .into_iter()
-                .map(|(b, _)| b)
-                .collect();
-            splitters.sort_by(|a, b| a.center_y().total_cmp(&b.center_y()));
+            // 3. Drag middle splitter (Quick Access <-> Volumes) UP by 50px -> Volumes clamps strictly at
+            //    its 3-item content height (~194px) and never creates empty space below items!
+            let splitters = live_splitters();
             let mid_s = &splitters[1];
             drag_vertical(
                 harness,
                 mid_s.center_x() as f32 / scale,
                 mid_s.center_y() as f32 / scale,
-                mid_s.center_y() as f32 / scale - 36.0,
+                mid_s.center_y() as f32 / scale - 50.0,
             );
-            let qa_h2 = browser
-                .0
-                .quick_access_node
-                .window_bounds()
-                .expect("qa")
-                .size
-                .height
-                .0
-                / scale;
-            let vol_h2 = browser
-                .0
-                .volumes_node
-                .window_bounds()
-                .expect("vol")
-                .size
-                .height
-                .0
-                / scale;
-            let tabs_h2 = browser
-                .0
-                .tabs_node
-                .window_bounds()
-                .expect("tabs")
-                .size
-                .height
-                .0
-                / scale;
+            let vol_capped = node_h(browser.0.volumes_node);
+            let qa_after_vol_cap = node_h(browser.0.quick_access_node);
+            let tabs_after_vol_cap = node_h(browser.0.tabs_node);
             assert!(
-                ((vol_h2 - vol_h1) - 36.0).abs() < 1.5,
-                "Volumes should grow by ~36px (before={vol_h1}, after={vol_h2})"
-            );
-            assert!(
-                ((qa_h1 - qa_h2) - 36.0).abs() < 1.5,
-                "Quick Access should shrink by ~36px (before={qa_h1}, after={qa_h2})"
-            );
-            assert!(
-                (tabs_h2 - tabs_h1).abs() < 1.5,
-                "Tabs should remain stationary when dragging QA<->Volumes splitter (before={tabs_h1}, after={tabs_h2})"
+                vol_capped >= vol_h1 && (vol_capped - expected_vol_content_h).abs() < 1.5,
+                "Volumes must clamp strictly at its 3-item content height ({expected_vol_content_h}px), got before={vol_h1}, after_up_drag={vol_capped}"
             );
 
-            // 3. Shrink into short accordion mode (500px < 680px threshold) and restore (820px):
+            // 4. Drag middle splitter DOWN by 60px -> Volumes shrinks -60px, Quick Access grows +60px (<= 196px), Tabs steady!
+            let splitters = live_splitters();
+            let mid_s = &splitters[1];
+            drag_vertical(
+                harness,
+                mid_s.center_x() as f32 / scale,
+                mid_s.center_y() as f32 / scale,
+                mid_s.center_y() as f32 / scale + 60.0,
+            );
+            let qa_h2 = node_h(browser.0.quick_access_node);
+            let vol_h2 = node_h(browser.0.volumes_node);
+            let tabs_h2 = node_h(browser.0.tabs_node);
+            assert!(
+                ((vol_capped - vol_h2) - 60.0).abs() < 1.5,
+                "Volumes should shrink by ~60px (before={vol_capped}, after={vol_h2})"
+            );
+            assert!(
+                ((qa_h2 - qa_after_vol_cap) - 60.0).abs() < 1.5,
+                "Quick Access should grow by ~60px (before={qa_after_vol_cap}, after={qa_h2})"
+            );
+            assert!(
+                (tabs_h2 - tabs_after_vol_cap).abs() < 1.5,
+                "Tabs should remain stationary when dragging QA<->Volumes splitter (before={tabs_after_vol_cap}, after={tabs_h2})"
+            );
+
+            // 5. Shrink into short accordion mode (500px < 680px threshold) and restore (980px):
             //    splitters hide in accordion mode without overwriting persisted custom heights!
             harness.deliver_to_first(SurfaceEvent::Resized(Size::new(
                 DevicePx(1240.0 * scale),
@@ -1245,38 +1224,35 @@ fn sidebar_split_dividers_resize_quick_access_and_volumes_and_survive_accordion(
             harness.settle(16);
             assert!(browser.0.sidebar_in_accordion.get_untracked());
             assert!(
-                collect_live_role(&surface, Role::Splitter).is_empty(),
+                live_splitters().is_empty(),
                 "sidebar splitters must hide in accordion mode"
             );
 
             harness.deliver_to_first(SurfaceEvent::Resized(Size::new(
                 DevicePx(1240.0 * scale),
-                DevicePx(900.0 * scale),
+                DevicePx(980.0 * scale),
             )));
             harness.advance(Duration::from_millis(25));
             harness.settle(16);
             assert!(!browser.0.sidebar_in_accordion.get_untracked());
-            let qa_restored = browser
-                .0
-                .quick_access_node
-                .window_bounds()
-                .expect("qa")
-                .size
-                .height
-                .0
-                / scale;
-            let vol_restored = browser
-                .0
-                .volumes_node
-                .window_bounds()
-                .expect("vol")
-                .size
-                .height
-                .0
-                / scale;
+            let qa_restored = node_h(browser.0.quick_access_node);
+            let vol_restored = node_h(browser.0.volumes_node);
             assert!(
                 (qa_restored - qa_h2).abs() < 1.5 && (vol_restored - vol_h2).abs() < 1.5,
                 "custom heights must survive accordion trip: expected ({qa_h2}, {vol_h2}), got ({qa_restored}, {vol_restored})"
+            );
+
+            // 6. Trimming Quick Access down to a single item leaves zero resize range (min == content == 36px),
+            //    disabling the top splitter while keeping the Volumes splitter interactive.
+            for dir in [&downloads, &pictures, &videos, &projects] {
+                QuickAccess(browser).remove_quick_access(dir);
+            }
+            flush();
+            harness.settle(16);
+            assert_eq!(
+                live_splitters().len(),
+                1,
+                "single-item Quick Access must disable its top splitter while keeping Volumes resizable"
             );
         },
     );
