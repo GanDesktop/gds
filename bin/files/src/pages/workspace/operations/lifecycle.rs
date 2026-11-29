@@ -1,10 +1,8 @@
-//! Shared operation lifecycle, history preview tracking, affected-tab refresh, and file launch.
+//! Shared operation lifecycle, single-source history access, affected-tab refresh, and file launch.
 
 use std::{
-    cell::RefCell,
-    collections::{HashMap, HashSet},
+    collections::HashSet,
     path::{Path, PathBuf},
-    rc::Rc,
 };
 
 use gds::service::desktop::{
@@ -14,12 +12,12 @@ use gds::service::desktop::{
 use gds::t;
 use gds::ui::IconName;
 use tokio_util::sync::CancellationToken;
-use zgui::reactive::{on_cleanup_local, spawn_local};
+use zgui::reactive::spawn_local;
 
 use super::super::{
     navigation::Navigator,
     state::{
-        context::{Context, WeakContext},
+        context::{Context, TaskLease},
         model::{ConfirmOptions, Contents, FILES_TASK_KEY},
     },
 };
@@ -34,50 +32,11 @@ use crate::{
 
 const NAME_PREVIEW_LIMIT: usize = 5;
 
-#[derive(Clone, Default)]
-struct HistoryPreview {
-    undo: Vec<history::Kind>,
-    redo: Vec<history::Kind>,
-}
-
-struct WindowHistorySlot {
-    ctx: WeakContext,
-    preview: RefCell<HistoryPreview>,
-}
-
-thread_local! {
-    static HISTORY_PREVIEWS: RefCell<HashMap<usize, Rc<WindowHistorySlot>>> =
-        RefCell::new(HashMap::new());
-}
-
-fn history_slot(ctx: &Context) -> Rc<WindowHistorySlot> {
-    let key = Rc::as_ptr(&ctx.0) as usize;
-    if let Some(existing) = HISTORY_PREVIEWS.with(|map| {
-        map.borrow().get(&key).and_then(|slot| {
-            slot.ctx
-                .upgrade()
-                .filter(|existing| Rc::ptr_eq(&existing.0, &ctx.0))
-                .map(|_| Rc::clone(slot))
-        })
-    }) {
-        return existing;
-    }
-
-    let created = Rc::new(WindowHistorySlot {
-        ctx: ctx.downgrade(),
-        preview: RefCell::new(HistoryPreview::default()),
-    });
-    ctx.0.owner.with(|| {
-        on_cleanup_local(move || {
-            HISTORY_PREVIEWS.with(|map| {
-                map.borrow_mut().remove(&key);
-            });
-        });
-    });
-    HISTORY_PREVIEWS.with(|map| {
-        map.borrow_mut().insert(key, Rc::clone(&created));
-    });
-    created
+/// Whether opening a local file should add it to the desktop `recently-used.xbel` list.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(super) enum RecentPolicy {
+    Record,
+    Skip,
 }
 
 fn sanitize_preview_name(raw: &str) -> String {
@@ -132,98 +91,54 @@ pub(in crate::pages::workspace) struct Lifecycle<'a>(pub &'a Context);
 
 impl Lifecycle<'_> {
     pub(in crate::pages::workspace) fn record_history(&self, entry: history::Entry) {
-        let kind = entry.kind;
-        let recorded = self.0.update(|state| {
-            let non_empty = !entry.steps.is_empty();
+        self.0.update(|state| {
             state.history.record(entry);
-            non_empty
         });
-        if recorded {
-            let slot = history_slot(self.0);
-            let mut preview = slot.preview.borrow_mut();
-            preview.redo.clear();
-            preview.undo.push(kind);
-        }
     }
 
     pub(super) fn clear_history(&self) {
         self.0.update(|state| state.history.clear());
-        let slot = history_slot(self.0);
-        let mut preview = slot.preview.borrow_mut();
-        preview.undo.clear();
-        preview.redo.clear();
     }
 
-    pub(super) fn take_history_entry(&self, redo: bool) -> Option<history::Entry> {
-        let direction = if redo {
-            history::Direction::Redo
-        } else {
-            history::Direction::Undo
-        };
-        let entry = self.0.update(|state| state.history.take(direction));
-        let slot = history_slot(self.0);
-        let mut preview = slot.preview.borrow_mut();
-        let stack = if redo {
-            &mut preview.redo
-        } else {
-            &mut preview.undo
-        };
-        if entry.is_some() {
-            let _ = stack.pop();
-        } else {
-            stack.clear();
-        }
-        entry
+    pub(super) fn peek_history_kind(&self, direction: history::Direction) -> Option<history::Kind> {
+        self.0.read_untracked(|state| state.history.peek(direction))
     }
 
-    pub(super) fn finish_history_replay(&self, redo: bool, report: &mut history::Report) {
-        let direction = if redo {
-            history::Direction::Redo
-        } else {
-            history::Direction::Undo
-        };
-        let kind = report.kind;
-        let has_remaining = !report.remaining.is_empty();
-        let has_inverse = !report.inverse.is_empty();
+    pub(super) fn take_history_entry(
+        &self,
+        direction: history::Direction,
+    ) -> Option<history::Entry> {
+        self.0.update(|state| state.history.take(direction))
+    }
+
+    pub(super) fn finish_history_replay(
+        &self,
+        direction: history::Direction,
+        report: &mut history::Report,
+    ) {
         self.0.update(|state| {
             state.history.finish(direction, report);
         });
-        let finish_slot = history_slot(self.0);
-        let mut preview = finish_slot.preview.borrow_mut();
-        if has_remaining {
-            if redo {
-                preview.redo.push(kind);
-            } else {
-                preview.undo.push(kind);
-            }
-        }
-        if has_inverse {
-            if redo {
-                preview.undo.push(kind);
-            } else {
-                preview.redo.push(kind);
-            }
-        }
-    }
-
-    fn peek_history_kind(&self, redo: bool) -> Option<history::Kind> {
-        let slot = history_slot(self.0);
-        let preview = slot.preview.borrow();
-        if redo {
-            preview.redo.last().copied()
-        } else {
-            preview.undo.last().copied()
-        }
     }
 
     pub(in crate::pages::workspace) fn history_available(&self, redo: bool) -> bool {
+        let direction = if redo {
+            history::Direction::Redo
+        } else {
+            history::Direction::Undo
+        };
         !self.0.is_background_task_busy_untracked(FILES_TASK_KEY)
             && !self.0.read_untracked(|state| state.operation.busy())
-            && self.peek_history_kind(redo).is_some()
+            && self.peek_history_kind(direction).is_some()
     }
 
     pub(in crate::pages::workspace) fn history_label(&self, redo: bool) -> String {
-        if let Some(kind) = self.peek_history_kind(redo) {
+        let direction = if redo {
+            history::Direction::Redo
+        } else {
+            history::Direction::Undo
+        };
+        if let Some(kind) = self.peek_history_kind(direction) {
             let op_name = i18n::text_untracked(kind.label_id());
             if redo {
                 gds::t_untracked!("redo-operation", operation = op_name)
@@ -305,6 +220,10 @@ impl Lifecycle<'_> {
         }
     }
 
+    pub(super) fn acquire_operation(&self, label: &str) -> Option<TaskLease> {
+        self.0.acquire_cancellable_task(FILES_TASK_KEY, label)
+    }
+
     pub(in crate::pages::workspace) fn begin_operation(
         &self,
         label: &str,
@@ -317,6 +236,15 @@ impl Lifecycle<'_> {
     }
 
     pub(in crate::pages::workspace) fn open_file(&self, path: PathBuf, mode: OpenMode) {
+        self.open_file_with_policy(path, mode, RecentPolicy::Record);
+    }
+
+    pub(super) fn open_file_with_policy(
+        &self,
+        path: PathBuf,
+        mode: OpenMode,
+        recent: RecentPolicy,
+    ) {
         let scope = self.0.scope();
         let cancel = scope.token();
         let record_path = path.clone();
@@ -333,8 +261,10 @@ impl Lifecycle<'_> {
                 }
             },
             move |ctx, result| match result {
-                Ok(OpenOutcome::Opened) => Lifecycle(ctx).record_recent_file(record_path),
-                Ok(OpenOutcome::Cancelled) => {}
+                Ok(OpenOutcome::Opened) if recent == RecentPolicy::Record => {
+                    Lifecycle(ctx).record_recent_file(record_path);
+                }
+                Ok(OpenOutcome::Opened | OpenOutcome::Cancelled) => {}
                 Err(error) => ctx.report_notice(error),
             },
         );
@@ -554,15 +484,15 @@ impl Lifecycle<'_> {
     }
 
     fn record_recent_file(&self, path: PathBuf) {
-        let mime = directory::Entry::inspect(&path).ok().and_then(|entry| {
-            entry
-                .details
-                .display_content()
-                .and_then(|c| c.mime.as_ref().map(|m| m.to_string()))
-        });
         self.0.blocking(
             "Record recent file",
             move || {
+                let mime = directory::Entry::inspect(&path).ok().and_then(|entry| {
+                    entry
+                        .details
+                        .display_content()
+                        .and_then(|c| c.mime.as_ref().map(|m| m.to_string()))
+                });
                 if let Err(error) = gds::service::desktop::recent_files::record_default(
                     &path,
                     mime.as_deref(),

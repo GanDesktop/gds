@@ -349,6 +349,9 @@ tags-delete = 删除标签
 tags-delete-title = 删除标签？
 tags-delete-message = 将从关联文件中移除此标签及其子标签。文件会保留，此操作无法撤销。
 tags-deleted = 标签已删除。
+tags-delete-cancelled = 已取消删除标签，已移除 { $deleted } 个标签。
+template-create-cancelled = 已取消创建文件。
+template-create-warning = 已创建“{ $name }”，但出现警告：{ $warnings }
 
 thumbnailers-title = 外部缩略图器
 thumbnailers-enabled = 启用外部缩略图器

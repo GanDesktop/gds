@@ -154,13 +154,22 @@ pub fn transfer_steps(report: &transfer::Report) -> Vec<Step> {
     report
         .items
         .iter()
-        .filter(|item| {
-            !item.replaced
-                && (item.result.is_ok()
-                    || (report.mode == transfer::Mode::Copy && item.destination_committed))
-        })
         .filter_map(|item| {
-            let expected = item.committed_snapshot?;
+            let committed = match &item.outcome {
+                transfer::TransferOutcome::Completed(committed) => Some(committed),
+                transfer::TransferOutcome::CommittedWithPostError { committed, .. }
+                    if report.mode == transfer::Mode::Copy =>
+                {
+                    Some(committed)
+                }
+                transfer::TransferOutcome::CommittedWithPostError { .. }
+                | transfer::TransferOutcome::SameInodeNoop
+                | transfer::TransferOutcome::Failed(_) => None,
+            }?;
+            if committed.disposition == transfer::CommitDisposition::Replaced {
+                return None;
+            }
+            let expected = committed.snapshot?;
             Some(match report.mode {
                 transfer::Mode::Copy => Step::trash(item.destination.clone(), expected),
                 transfer::Mode::Move => Step::Move {
@@ -337,8 +346,17 @@ impl Step {
                     .items
                     .pop()
                     .expect("one move result");
-                item.result?;
-                let next = match item.committed_snapshot {
+                let committed = match item.outcome {
+                    transfer::TransferOutcome::Completed(committed) => committed,
+                    transfer::TransferOutcome::CommittedWithPostError { error, .. }
+                    | transfer::TransferOutcome::Failed(error) => return Err(error.into()),
+                    transfer::TransferOutcome::SameInodeNoop => {
+                        return Err(Error::TargetChanged {
+                            path: destination.clone(),
+                        });
+                    }
+                };
+                let next = match committed.snapshot {
                     Some(snapshot) => snapshot,
                     None => inspect_snapshot(destination)?,
                 };
@@ -566,6 +584,14 @@ impl History {
             self.redo.clear();
             self.undo.push(entry);
         }
+    }
+
+    pub fn peek(&self, direction: Direction) -> Option<Kind> {
+        let stack = match direction {
+            Direction::Undo => &self.undo,
+            Direction::Redo => &self.redo,
+        };
+        stack.last().map(|entry| entry.kind)
     }
 
     pub fn clear(&mut self) {

@@ -462,37 +462,43 @@ impl Entry {
         let item = items
             .pop()
             .expect("a named batch retains its single frozen payload");
-        if item.destination_committed {
-            let restored = item.committed_snapshot;
-            if let Err(error) = item.result {
-                return Applied {
-                    restored,
-                    result: Err(Error::RestoreIncomplete {
+        match item.outcome {
+            transfer::TransferOutcome::Completed(committed) => {
+                let restored = committed.snapshot;
+                let result =
+                    fs::remove_file(&self.info).map_err(|source| Error::RestoreIncomplete {
                         path: self.original_path.clone(),
-                        source: io::Error::other(error),
-                    }),
+                        source,
+                    });
+                if result.is_ok() && self.kind == EntryKind::Directory {
+                    self.prune_directory_size();
+                }
+                Applied { restored, result }
+            }
+            transfer::TransferOutcome::CommittedWithPostError { committed, error } => Applied {
+                restored: committed.snapshot,
+                result: Err(Error::RestoreIncomplete {
+                    path: self.original_path.clone(),
+                    source: io::Error::other(error),
+                }),
+            },
+            transfer::TransferOutcome::SameInodeNoop => Applied {
+                restored: None,
+                result: Err(Error::RestoreConflict {
+                    path: self.original_path.clone(),
+                }),
+            },
+            transfer::TransferOutcome::Failed(error) => {
+                let mapped = match error {
+                    transfer::Error::Cancelled => Error::Cancelled,
+                    transfer::Error::Conflict { path } => Error::RestoreConflict { path },
+                    other => Error::Transfer(other),
                 };
+                Applied {
+                    restored: None,
+                    result: Err(mapped),
+                }
             }
-            let result = fs::remove_file(&self.info).map_err(|source| Error::RestoreIncomplete {
-                path: self.original_path.clone(),
-                source,
-            });
-            if result.is_ok() && self.kind == EntryKind::Directory {
-                self.prune_directory_size();
-            }
-            return Applied { restored, result };
-        }
-        let error = item
-            .result
-            .expect_err("uncommitted restore item carries an error");
-        let mapped = match error {
-            transfer::Error::Cancelled => Error::Cancelled,
-            transfer::Error::Conflict { path } => Error::RestoreConflict { path },
-            other => Error::Transfer(other),
-        };
-        Applied {
-            restored: None,
-            result: Err(mapped),
         }
     }
 

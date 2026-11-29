@@ -12,7 +12,9 @@ use std::{
     time::SystemTime,
 };
 
-use super::{history, names, transfer};
+use tokio_util::sync::CancellationToken;
+
+use super::{history, names, snapshot::Snapshot, transfer};
 
 /// Cap direct-child counting when building directory conflict summaries so large folders stay fast.
 const CONFLICT_DIR_ITEM_LIMIT: usize = 1_000;
@@ -47,7 +49,8 @@ pub(crate) struct ChildItems {
     pub truncated: bool,
 }
 
-/// Metadata snapshot shown side-by-side in the conflict resolution dialog.
+/// Metadata snapshot shown side-by-side in the conflict resolution dialog, carrying the exact
+/// `lstat` identity ([`Snapshot`]) so Replace approvals bind to the reviewed entry.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub(crate) struct EntryInfo {
     pub path: PathBuf,
@@ -56,6 +59,7 @@ pub(crate) struct EntryInfo {
     pub size: Option<u64>,
     pub items: Option<ChildItems>,
     pub modified: Option<SystemTime>,
+    pub snapshot: Option<Snapshot>,
 }
 
 /// Structural classification of a name collision at the destination.
@@ -174,14 +178,16 @@ pub(crate) struct PasteJob {
     skipped: usize,
     merged_dirs: usize,
     non_undoable: bool,
+    cancelled: bool,
 }
 
 /// Background pre-flight result: execute ready transfers, complete with no remaining disk transfers
-/// (e.g. all skipped or empty merged directories), prompt the user for one conflict, or stop on a
-/// filesystem inspection error.
+/// (e.g. all skipped or empty merged directories), prompt the user for one conflict, stop because
+/// cancellation was requested, or stop on a filesystem inspection error.
 pub(crate) enum Inspection {
     Ready(PasteJob),
     Done(PasteJob),
+    Cancelled(PasteJob),
     Conflict {
         job: PasteJob,
         conflict: PasteConflict,
@@ -211,6 +217,7 @@ pub(crate) struct Summary {
     pub skipped: usize,
     pub merged_dirs: usize,
     pub non_undoable: bool,
+    pub cancelled: bool,
     pub clipboard_error: Option<String>,
 }
 
@@ -269,6 +276,7 @@ impl PasteJob {
             skipped: 0,
             merged_dirs: 0,
             non_undoable: false,
+            cancelled: false,
         }
     }
 
@@ -294,14 +302,34 @@ impl PasteJob {
         self.ready.clear();
     }
 
+    /// Inspect queued items without cancellation (used in synchronous tests).
+    #[cfg(test)]
+    pub(crate) fn inspect(self) -> Inspection {
+        self.inspect_cancellable(&CancellationToken::new())
+    }
+
     /// Inspect queued items off the UI thread, auto-renaming same-directory copies, expanding
-    /// approved folder merges, applying active batch policies, and pausing on the first unresolved
-    /// conflict.
-    pub(crate) fn inspect(mut self) -> Inspection {
+    /// approved folder merges, applying active batch policies, pausing on the first unresolved
+    /// conflict, and honoring `cancel` between entries.
+    pub(crate) fn inspect_cancellable(mut self, cancel: &CancellationToken) -> Inspection {
         while let Some(mut task) = self.queue.pop_front() {
+            if cancel.is_cancelled() {
+                self.cancelled = true;
+                self.queue.clear();
+                self.ready.clear();
+                return Inspection::Cancelled(self);
+            }
             if task.expand_merge {
                 let dest_path = task.destination_dir.join(&task.target_name);
-                if let Err(error) = self.expand_merge(&task.source, &dest_path, &task.root_source) {
+                if let Err(error) =
+                    self.expand_merge(&task.source, &dest_path, &task.root_source, cancel)
+                {
+                    if cancel.is_cancelled() {
+                        self.cancelled = true;
+                        self.queue.clear();
+                        self.ready.clear();
+                        return Inspection::Cancelled(self);
+                    }
                     return Inspection::Failed { job: self, error };
                 }
                 continue;
@@ -377,7 +405,13 @@ impl PasteJob {
                 }
             };
 
-            let kind = if is_same_path || planned_duplicate {
+            let same_hard_link = self.mode == transfer::Mode::Move
+                && source_info
+                    .snapshot
+                    .zip(existing_info.snapshot)
+                    .is_some_and(|(src, dst)| src.same_inode(&dst));
+
+            let kind = if is_same_path || planned_duplicate || same_hard_link {
                 ConflictKind::SameEntry
             } else {
                 match (source_info.kind, existing_info.kind) {
@@ -396,8 +430,14 @@ impl PasteJob {
                 ConflictKind::DirectoryIntoDirectory => match self.dir_all {
                     Some(DirAllPolicy::Merge) => {
                         if let Err(error) =
-                            self.expand_merge(&task.source, &dest_path, &task.root_source)
+                            self.expand_merge(&task.source, &dest_path, &task.root_source, cancel)
                         {
+                            if cancel.is_cancelled() {
+                                self.cancelled = true;
+                                self.queue.clear();
+                                self.ready.clear();
+                                return Inspection::Cancelled(self);
+                            }
                             return Inspection::Failed { job: self, error };
                         }
                         continue;
@@ -423,10 +463,12 @@ impl PasteJob {
                 },
                 ConflictKind::FileIntoFile => match self.file_all {
                     Some(FileAllPolicy::Replace) => {
-                        task.policy = transfer::CollisionPolicy::ReplaceNonDirectory;
-                        self.non_undoable = true;
-                        self.ready.push(task);
-                        continue;
+                        if let Some(expected) = existing_info.snapshot {
+                            task.policy =
+                                transfer::CollisionPolicy::ReplaceNonDirectory { expected };
+                            self.ready.push(task);
+                            continue;
+                        }
                     }
                     Some(FileAllPolicy::Skip) => {
                         self.skipped += 1;
@@ -512,7 +554,8 @@ impl PasteJob {
     }
 
     /// Apply the user's choice for the paused conflict without performing blocking filesystem I/O.
-    /// The next [`Self::inspect`] pass runs off the UI thread to expand merges or re-check names.
+    /// The next [`Self::inspect_cancellable`] pass runs off the UI thread to expand merges or
+    /// re-check names.
     pub(crate) fn resolve_conflict(
         &mut self,
         conflict: PasteConflict,
@@ -520,9 +563,11 @@ impl PasteJob {
     ) {
         let mut task = conflict.task;
         match resolution.action {
-            ConflictAction::Replace if conflict.kind == ConflictKind::FileIntoFile => {
-                task.policy = transfer::CollisionPolicy::ReplaceNonDirectory;
-                self.non_undoable = true;
+            ConflictAction::Replace
+                if conflict.kind == ConflictKind::FileIntoFile
+                    && let Some(expected) = conflict.existing.snapshot =>
+            {
+                task.policy = transfer::CollisionPolicy::ReplaceNonDirectory { expected };
                 self.ready.push(task);
                 if resolution.apply_to_all {
                     self.file_all = Some(FileAllPolicy::Replace);
@@ -571,7 +616,7 @@ impl PasteJob {
                     }
                 }
             }
-            // Defensive fallback if an inapplicable action was supplied for this conflict kind.
+            // Defensive fallback if an inapplicable action or missing snapshot was supplied.
             ConflictAction::Replace | ConflictAction::Merge => {
                 self.queue.push_front(task);
             }
@@ -583,6 +628,7 @@ impl PasteJob {
         source_dir: &Path,
         dest_dir: &Path,
         root_source: &Path,
+        cancel: &CancellationToken,
     ) -> Result<(), names::Error> {
         let mut children: Vec<OsString> = Vec::new();
         let entries = fs::read_dir(source_dir).map_err(|source| names::Error::Filesystem {
@@ -590,6 +636,12 @@ impl PasteJob {
             source,
         })?;
         for entry in entries {
+            if cancel.is_cancelled() {
+                return Err(names::Error::Filesystem {
+                    path: source_dir.to_owned(),
+                    source: io::Error::new(io::ErrorKind::Interrupted, "operation cancelled"),
+                });
+            }
             let entry = entry.map_err(|source| names::Error::Filesystem {
                 path: source_dir.to_owned(),
                 source,
@@ -643,6 +695,7 @@ impl PasteJob {
                 size: None,
                 items: None,
                 modified: None,
+                snapshot: None,
             }),
         }
     }
@@ -684,25 +737,48 @@ impl PasteJob {
         let mut retry: Vec<TransferTask> = Vec::new();
         self.undo.extend(history::transfer_steps(&report));
         for (task, item) in in_flight.into_iter().zip(report.items) {
-            if item.replaced {
-                self.non_undoable = true;
-            }
-            match item.result {
-                Ok(()) => {
-                    if item.destination_committed {
-                        self.committed.push(item.destination);
+            match item.outcome {
+                transfer::TransferOutcome::Completed(committed) => {
+                    if committed.disposition == transfer::CommitDisposition::Replaced {
+                        self.non_undoable = true;
                     }
+                    self.committed.push(item.destination);
                     if task.source == task.root_source {
                         self.cut_completed.push(task.root_source);
                     }
                     self.succeeded.push(item.source);
                 }
-                Err(transfer::Error::Conflict { .. }) => {
+                transfer::TransferOutcome::SameInodeNoop => {
+                    // POSIX rename between two hard links to the same inode is a no-op; never
+                    // mark the source moved, clear cut clipboard, or reset undo history.
+                    self.skipped += 1;
+                }
+                transfer::TransferOutcome::CommittedWithPostError { committed, error } => {
+                    if committed.disposition == transfer::CommitDisposition::Replaced {
+                        self.non_undoable = true;
+                    }
+                    tracing::warn!(
+                        "File transfer post-commit step failed for {}: {error}",
+                        item.source.display()
+                    );
+                    let label = item
+                        .source
+                        .as_os_str()
+                        .to_string_lossy()
+                        .escape_debug()
+                        .to_string();
+                    self.committed.push(item.destination);
+                    self.failures.push(format!("{label}: {error}"));
+                }
+                transfer::TransferOutcome::Failed(transfer::Error::Conflict { .. }) => {
                     let mut retry_task = task;
                     retry_task.policy = transfer::CollisionPolicy::Fail;
                     retry.push(retry_task);
                 }
-                Err(error) => {
+                transfer::TransferOutcome::Failed(transfer::Error::Cancelled) => {
+                    self.cancelled = true;
+                }
+                transfer::TransferOutcome::Failed(error) => {
                     tracing::warn!(
                         "File transfer failed for {}: {error}",
                         item.source.display()
@@ -713,14 +789,14 @@ impl PasteJob {
                         .to_string_lossy()
                         .escape_debug()
                         .to_string();
-                    if item.destination_committed {
-                        self.committed.push(item.destination);
-                    }
                     self.failures.push(format!("{label}: {error}"));
                 }
             }
         }
-        if retry.is_empty() && self.queue.is_empty() {
+        if self.cancelled {
+            self.queue.clear();
+            PassOutcome::Completed(self)
+        } else if retry.is_empty() && self.queue.is_empty() {
             PassOutcome::Completed(self)
         } else {
             for task in retry.into_iter().rev() {
@@ -774,6 +850,7 @@ impl PasteJob {
             skipped: self.skipped,
             merged_dirs: self.merged_dirs,
             non_undoable: self.non_undoable,
+            cancelled: self.cancelled,
             clipboard_error,
         }
     }
@@ -844,6 +921,7 @@ fn inspect_entry_info(path: &Path) -> Result<EntryInfo, names::Error> {
         size,
         items,
         modified: metadata.modified().ok(),
+        snapshot: Some(Snapshot::from_metadata(&metadata)),
     })
 }
 
@@ -875,513 +953,4 @@ fn count_direct_children(dir: &Path) -> Option<ChildItems> {
 }
 
 #[cfg(all(test, any(target_os = "linux", target_os = "freebsd")))]
-mod tests {
-    use std::{ffi::OsString, fs, os::unix::fs::symlink};
-
-    use super::{
-        ConflictAction, ConflictKind, ConflictResolution, Inspection, PassOutcome, PasteJob,
-        transfer,
-    };
-
-    fn run_to_completion(mut job: PasteJob) -> super::Summary {
-        loop {
-            match job.inspect() {
-                Inspection::Ready(mut ready) => {
-                    let batch = ready.prepare_batch().expect("prepare batch");
-                    let report = batch.execute();
-                    match ready.apply_pass(report) {
-                        PassOutcome::Completed(mut done) => {
-                            done.cleanup_merged_sources();
-                            return done.into_summary(None);
-                        }
-                        PassOutcome::RetryConflict(next) => job = next,
-                    }
-                }
-                Inspection::Done(done) => return done.into_summary(None),
-                Inspection::Conflict { .. } => panic!("unexpected unresolved conflict"),
-                Inspection::Failed { error, .. } => panic!("inspection failed: {error}"),
-            }
-        }
-    }
-
-    #[test]
-    fn same_directory_copy_auto_renames_files_and_folders_without_prompting() {
-        let root = tempfile::tempdir().expect("tempdir");
-        let dir = root.path().join("workspace");
-        fs::create_dir_all(dir.join("Docs")).expect("create Docs");
-        fs::write(dir.join("Docs/a.txt"), b"inside").expect("write Docs/a.txt");
-        fs::write(dir.join("report.pdf"), b"pdf").expect("write report.pdf");
-
-        let job = PasteJob::new(
-            dir.clone(),
-            transfer::Mode::Copy,
-            vec![dir.join("report.pdf"), dir.join("Docs")],
-        );
-        let summary = run_to_completion(job);
-        assert!(summary.failures.is_empty());
-        assert_eq!(summary.succeeded.len(), 2);
-        assert!(!summary.requires_history_reset());
-        assert_eq!(
-            fs::read(dir.join("report (2).pdf")).expect("copied pdf"),
-            b"pdf"
-        );
-        assert_eq!(
-            fs::read(dir.join("Docs (2)/a.txt")).expect("copied folder"),
-            b"inside"
-        );
-    }
-
-    #[test]
-    fn file_conflict_supports_replace_rename_skip_and_apply_to_all() {
-        let root = tempfile::tempdir().expect("tempdir");
-        let src = root.path().join("src");
-        let dst = root.path().join("dst");
-        fs::create_dir_all(&src).expect("src");
-        fs::create_dir_all(&dst).expect("dst");
-
-        for name in ["a.txt", "b.txt", "c.txt"] {
-            fs::write(src.join(name), format!("new-{name}")).expect("write src");
-            fs::write(dst.join(name), format!("old-{name}")).expect("write dst");
-        }
-
-        // 1. Replace a.txt, Rename b.txt -> b-alt.txt, Skip c.txt.
-        let mut job = PasteJob::new(
-            dst.clone(),
-            transfer::Mode::Copy,
-            vec![src.join("a.txt"), src.join("b.txt"), src.join("c.txt")],
-        );
-
-        let Inspection::Conflict {
-            job: mut next,
-            conflict,
-        } = job.inspect()
-        else {
-            panic!("expected conflict for a.txt");
-        };
-        assert_eq!(conflict.kind, ConflictKind::FileIntoFile);
-        assert!(conflict.has_more_conflicts_possible);
-        next.resolve_conflict(
-            conflict,
-            ConflictResolution {
-                action: ConflictAction::Replace,
-                apply_to_all: false,
-            },
-        );
-        job = next;
-
-        let Inspection::Conflict {
-            job: mut next,
-            conflict,
-        } = job.inspect()
-        else {
-            panic!("expected conflict for b.txt");
-        };
-        next.resolve_conflict(
-            conflict,
-            ConflictResolution {
-                action: ConflictAction::Rename(OsString::from("b-alt.txt")),
-                apply_to_all: false,
-            },
-        );
-        job = next;
-
-        let Inspection::Conflict {
-            job: mut next,
-            conflict,
-        } = job.inspect()
-        else {
-            panic!("expected conflict for c.txt");
-        };
-        assert!(!conflict.has_more_conflicts_possible);
-        next.resolve_conflict(
-            conflict,
-            ConflictResolution {
-                action: ConflictAction::Skip,
-                apply_to_all: false,
-            },
-        );
-
-        let summary = run_to_completion(next);
-        assert!(summary.failures.is_empty());
-        assert_eq!(summary.succeeded.len(), 2);
-        assert_eq!(summary.skipped, 1);
-        assert!(summary.requires_history_reset());
-        assert_eq!(
-            fs::read_to_string(dst.join("a.txt")).expect("read a.txt"),
-            "new-a.txt"
-        );
-        assert_eq!(
-            fs::read_to_string(dst.join("b.txt")).expect("read b.txt"),
-            "old-b.txt"
-        );
-        assert_eq!(
-            fs::read_to_string(dst.join("b-alt.txt")).expect("read b-alt.txt"),
-            "new-b.txt"
-        );
-        assert_eq!(
-            fs::read_to_string(dst.join("c.txt")).expect("read c.txt"),
-            "old-c.txt"
-        );
-
-        // 2. Replace all overwrites all remaining files without prompting a second time.
-        for name in ["a.txt", "b.txt", "c.txt"] {
-            fs::write(dst.join(name), format!("reset-{name}")).expect("reset dst");
-        }
-        let job2 = PasteJob::new(
-            dst.clone(),
-            transfer::Mode::Copy,
-            vec![src.join("a.txt"), src.join("b.txt"), src.join("c.txt")],
-        );
-        let Inspection::Conflict {
-            job: mut next2,
-            conflict,
-        } = job2.inspect()
-        else {
-            panic!("expected first conflict");
-        };
-        next2.resolve_conflict(
-            conflict,
-            ConflictResolution {
-                action: ConflictAction::Replace,
-                apply_to_all: true,
-            },
-        );
-        let summary2 = run_to_completion(next2);
-        assert_eq!(summary2.succeeded.len(), 3);
-        assert_eq!(
-            fs::read_to_string(dst.join("c.txt")).expect("read replaced c.txt"),
-            "new-c.txt"
-        );
-    }
-
-    #[test]
-    fn folder_merge_expands_recursively_prompts_inner_files_and_cleans_moved_sources() {
-        let root = tempfile::tempdir().expect("tempdir");
-        let src = root.path().join("src");
-        let dst = root.path().join("dst");
-
-        // Source tree: Project/{only_src.txt, shared.txt, sub/{nested_new.txt, nested_hit.txt}}
-        fs::create_dir_all(src.join("Project/sub")).expect("src tree");
-        fs::write(src.join("Project/only_src.txt"), b"from-src").expect("only_src");
-        fs::write(src.join("Project/shared.txt"), b"new-shared").expect("shared");
-        fs::write(src.join("Project/sub/nested_new.txt"), b"nested-new").expect("nested_new");
-        fs::write(src.join("Project/sub/nested_hit.txt"), b"nested-src").expect("nested_hit");
-
-        // Dest tree: Project/{only_dst.txt, shared.txt, sub/{nested_dst.txt, nested_hit.txt}}
-        fs::create_dir_all(dst.join("Project/sub")).expect("dst tree");
-        fs::write(dst.join("Project/only_dst.txt"), b"from-dst").expect("only_dst");
-        fs::write(dst.join("Project/shared.txt"), b"old-shared").expect("old shared");
-        fs::write(dst.join("Project/sub/nested_dst.txt"), b"nested-dst").expect("nested_dst");
-        fs::write(dst.join("Project/sub/nested_hit.txt"), b"nested-old").expect("nested_old");
-
-        // Move Project into dst: Merge + apply_to_all should auto-merge `sub/` while STILL
-        // prompting for `shared.txt` and `nested_hit.txt`!
-        let job = PasteJob::new(dst.clone(), transfer::Mode::Move, vec![src.join("Project")]);
-        let Inspection::Conflict { mut job, conflict } = job.inspect() else {
-            panic!("expected DirectoryIntoDirectory conflict on Project");
-        };
-        assert_eq!(conflict.kind, ConflictKind::DirectoryIntoDirectory);
-        assert!(conflict.has_more_conflicts_possible);
-        job.resolve_conflict(
-            conflict,
-            ConflictResolution {
-                action: ConflictAction::Merge,
-                apply_to_all: true,
-            },
-        );
-
-        // First inner file conflict: shared.txt -> Replace (single)
-        let Inspection::Conflict { mut job, conflict } = job.inspect() else {
-            panic!("expected inner file conflict on shared.txt");
-        };
-        assert_eq!(conflict.kind, ConflictKind::FileIntoFile);
-        assert_eq!(conflict.task.target_name, OsString::from("shared.txt"));
-        job.resolve_conflict(
-            conflict,
-            ConflictResolution {
-                action: ConflictAction::Replace,
-                apply_to_all: false,
-            },
-        );
-
-        // `sub/` auto-merged because dir_all == Merge; next prompt must be `nested_hit.txt`!
-        // Skip `nested_hit.txt` so `src/Project/sub/nested_hit.txt` remains preserved on disk.
-        let Inspection::Conflict { mut job, conflict } = job.inspect() else {
-            panic!("expected inner file conflict on nested_hit.txt");
-        };
-        assert_eq!(conflict.kind, ConflictKind::FileIntoFile);
-        assert_eq!(conflict.task.target_name, OsString::from("nested_hit.txt"));
-        job.resolve_conflict(
-            conflict,
-            ConflictResolution {
-                action: ConflictAction::Skip,
-                apply_to_all: false,
-            },
-        );
-
-        let summary = run_to_completion(job);
-        assert!(summary.failures.is_empty());
-        assert_eq!(summary.merged_dirs, 2);
-        assert_eq!(summary.skipped, 1);
-        assert!(summary.requires_history_reset());
-        // Destination keeps original files + newly moved files + replaced shared.txt.
-        assert_eq!(
-            fs::read(dst.join("Project/only_dst.txt")).expect("only_dst"),
-            b"from-dst"
-        );
-        assert_eq!(
-            fs::read(dst.join("Project/only_src.txt")).expect("only_src"),
-            b"from-src"
-        );
-        assert_eq!(
-            fs::read(dst.join("Project/shared.txt")).expect("shared"),
-            b"new-shared"
-        );
-        assert_eq!(
-            fs::read(dst.join("Project/sub/nested_new.txt")).expect("nested_new"),
-            b"nested-new"
-        );
-        assert_eq!(
-            fs::read(dst.join("Project/sub/nested_dst.txt")).expect("nested_dst"),
-            b"nested-dst"
-        );
-        assert_eq!(
-            fs::read(dst.join("Project/sub/nested_hit.txt")).expect("nested_hit"),
-            b"nested-old"
-        );
-        // Because nested_hit.txt was skipped, src/Project/sub must stay intact with that file!
-        assert!(src.join("Project/sub/nested_hit.txt").exists());
-        assert!(!src.join("Project/only_src.txt").exists());
-        assert!(summary.cut_completed.is_empty());
-
-        // Now move a second folder where ALL files succeed -> empty source dir is cleaned up!
-        fs::create_dir_all(src.join("Clean/inner")).expect("src clean");
-        fs::write(src.join("Clean/inner/f.txt"), b"ok").expect("clean f");
-        fs::create_dir_all(dst.join("Clean/inner")).expect("dst clean");
-        let job2 = PasteJob::new(dst.clone(), transfer::Mode::Move, vec![src.join("Clean")]);
-        let Inspection::Conflict {
-            job: mut job2,
-            conflict,
-        } = job2.inspect()
-        else {
-            panic!("expected Clean dir conflict");
-        };
-        job2.resolve_conflict(
-            conflict,
-            ConflictResolution {
-                action: ConflictAction::Merge,
-                apply_to_all: true,
-            },
-        );
-        let summary2 = run_to_completion(job2);
-        assert!(summary2.failures.is_empty());
-        assert!(!src.join("Clean").exists());
-        assert_eq!(summary2.cut_completed, vec![src.join("Clean")]);
-        assert_eq!(
-            fs::read(dst.join("Clean/inner/f.txt")).expect("moved nested file"),
-            b"ok"
-        );
-    }
-
-    #[test]
-    fn type_mismatch_and_symlink_to_dir_never_merge_or_replace() {
-        let root = tempfile::tempdir().expect("tempdir");
-        let src = root.path().join("src");
-        let dst = root.path().join("dst");
-        let real_target = root.path().join("real-target");
-        fs::create_dir_all(&src).expect("src");
-        fs::create_dir_all(&dst).expect("dst");
-        fs::create_dir_all(&real_target).expect("real_target");
-
-        // 1. Symlink pointing to a directory vs real directory -> TypeMismatch (never merge!).
-        symlink(&real_target, src.join("linkdir")).expect("symlink");
-        fs::create_dir_all(dst.join("linkdir")).expect("dst dir");
-
-        // 2. Regular file vs real directory -> TypeMismatch even after Replace-all!
-        fs::write(src.join("a.txt"), b"new").expect("src a.txt");
-        fs::write(dst.join("a.txt"), b"old").expect("dst a.txt");
-        fs::write(src.join("collide"), b"file").expect("src collide");
-        fs::create_dir_all(dst.join("collide")).expect("dst collide dir");
-
-        let job = PasteJob::new(
-            dst.clone(),
-            transfer::Mode::Copy,
-            vec![src.join("a.txt"), src.join("linkdir"), src.join("collide")],
-        );
-
-        let Inspection::Conflict { mut job, conflict } = job.inspect() else {
-            panic!("expected FileIntoFile on a.txt");
-        };
-        assert_eq!(conflict.kind, ConflictKind::FileIntoFile);
-        job.resolve_conflict(
-            conflict,
-            ConflictResolution {
-                action: ConflictAction::Replace,
-                apply_to_all: true,
-            },
-        );
-
-        // Even with Replace-all active, symlink-to-dir vs dir MUST still prompt as TypeMismatch!
-        let Inspection::Conflict { mut job, conflict } = job.inspect() else {
-            panic!("expected TypeMismatch on linkdir");
-        };
-        assert_eq!(conflict.kind, ConflictKind::TypeMismatch);
-        job.resolve_conflict(
-            conflict,
-            ConflictResolution {
-                action: ConflictAction::Skip,
-                apply_to_all: false,
-            },
-        );
-
-        // And file vs dir MUST still prompt as TypeMismatch!
-        let Inspection::Conflict { mut job, conflict } = job.inspect() else {
-            panic!("expected TypeMismatch on collide");
-        };
-        assert_eq!(conflict.kind, ConflictKind::TypeMismatch);
-        job.resolve_conflict(
-            conflict,
-            ConflictResolution {
-                action: ConflictAction::Skip,
-                apply_to_all: false,
-            },
-        );
-
-        let summary = run_to_completion(job);
-        assert_eq!(summary.succeeded.len(), 1);
-        assert_eq!(summary.skipped, 2);
-        assert!(dst.join("collide").is_dir());
-    }
-
-    #[test]
-    fn apply_to_all_keep_both_and_skip_stay_isolated_per_conflict_kind() {
-        let root = tempfile::tempdir().expect("tempdir");
-        let src = root.path().join("src");
-        let dst = root.path().join("dst");
-        fs::create_dir_all(src.join("FolderA")).expect("src FolderA");
-        fs::create_dir_all(dst.join("FolderA")).expect("dst FolderA");
-        fs::write(src.join("FolderA/inside.txt"), b"inside-a").expect("src inside");
-        fs::write(src.join("a.txt"), b"new-a").expect("src a");
-        fs::write(dst.join("a.txt"), b"old-a").expect("dst a");
-        fs::write(src.join("archive.tar.gz"), b"new-tgz").expect("src tgz");
-        fs::write(dst.join("archive.tar.gz"), b"old-tgz").expect("dst tgz");
-        fs::write(src.join("clash"), b"file-clash").expect("src clash");
-        fs::create_dir_all(dst.join("clash")).expect("dst clash dir");
-
-        // 1. Keep-both (AutoRename) + apply_to_all on FileIntoFile renames all remaining files
-        //    (including compound .tar.gz) while STILL prompting for FolderA and clash!
-        let job = PasteJob::new(
-            dst.clone(),
-            transfer::Mode::Copy,
-            vec![
-                src.join("a.txt"),
-                src.join("archive.tar.gz"),
-                src.join("FolderA"),
-                src.join("clash"),
-            ],
-        );
-        let Inspection::Conflict { mut job, conflict } = job.inspect() else {
-            panic!("expected FileIntoFile on a.txt");
-        };
-        assert_eq!(conflict.kind, ConflictKind::FileIntoFile);
-        let suggestion = conflict.suggestion.clone();
-        job.resolve_conflict(
-            conflict,
-            ConflictResolution {
-                action: ConflictAction::Rename(suggestion),
-                apply_to_all: true,
-            },
-        );
-
-        // archive.tar.gz auto-renamed silently; next conflict MUST be FolderA!
-        let Inspection::Conflict { mut job, conflict } = job.inspect() else {
-            panic!("expected DirectoryIntoDirectory on FolderA despite file keep-both");
-        };
-        assert_eq!(conflict.kind, ConflictKind::DirectoryIntoDirectory);
-        assert_eq!(conflict.task.target_name, OsString::from("FolderA"));
-        job.resolve_conflict(
-            conflict,
-            ConflictResolution {
-                action: ConflictAction::Skip,
-                apply_to_all: true,
-            },
-        );
-
-        // Folder Skip-all MUST NOT skip TypeMismatch on `clash`!
-        let Inspection::Conflict { mut job, conflict } = job.inspect() else {
-            panic!("expected TypeMismatch on clash despite file keep-both and dir skip-all");
-        };
-        assert_eq!(conflict.kind, ConflictKind::TypeMismatch);
-        assert_eq!(conflict.task.target_name, OsString::from("clash"));
-        job.resolve_conflict(
-            conflict,
-            ConflictResolution {
-                action: ConflictAction::Skip,
-                apply_to_all: false,
-            },
-        );
-
-        let summary = run_to_completion(job);
-        assert!(summary.failures.is_empty());
-        assert_eq!(summary.succeeded.len(), 2);
-        assert_eq!(summary.skipped, 2);
-        assert_eq!(
-            fs::read(dst.join("a (2).txt")).expect("auto-renamed a.txt"),
-            b"new-a"
-        );
-        assert_eq!(
-            fs::read(dst.join("archive (2).tar.gz")).expect("auto-renamed archive.tar.gz"),
-            b"new-tgz"
-        );
-        assert!(!dst.join("FolderA/inside.txt").exists());
-
-        // 2. Skip + apply_to_all on FileIntoFile skips remaining files while STILL prompting for
-        //    FolderA!
-        let job2 = PasteJob::new(
-            dst.clone(),
-            transfer::Mode::Copy,
-            vec![
-                src.join("a.txt"),
-                src.join("archive.tar.gz"),
-                src.join("FolderA"),
-            ],
-        );
-        let Inspection::Conflict {
-            job: mut job2,
-            conflict,
-        } = job2.inspect()
-        else {
-            panic!("expected FileIntoFile on a.txt");
-        };
-        job2.resolve_conflict(
-            conflict,
-            ConflictResolution {
-                action: ConflictAction::Skip,
-                apply_to_all: true,
-            },
-        );
-        let Inspection::Conflict {
-            job: mut job2,
-            conflict,
-        } = job2.inspect()
-        else {
-            panic!("expected DirectoryIntoDirectory on FolderA despite file skip-all");
-        };
-        assert_eq!(conflict.kind, ConflictKind::DirectoryIntoDirectory);
-        let dir_suggestion = conflict.suggestion.clone();
-        job2.resolve_conflict(
-            conflict,
-            ConflictResolution {
-                action: ConflictAction::Rename(dir_suggestion),
-                apply_to_all: false,
-            },
-        );
-        let summary2 = run_to_completion(job2);
-        assert!(summary2.failures.is_empty());
-        assert_eq!(summary2.skipped, 2);
-        assert_eq!(
-            fs::read(dst.join("FolderA (2)/inside.txt")).expect("renamed FolderA"),
-            b"inside-a"
-        );
-    }
-}
+mod tests;

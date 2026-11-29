@@ -178,17 +178,18 @@ impl LocalOps<'_> {
                 reserved,
             } => {
                 let default_name = i18n::text_untracked("new-folder-default-name");
-                let suggestion = names::free_name(&directory, OsStr::new(&default_name), &reserved)
+                let suggestion = names::free_name_in_memory(OsStr::new(&default_name), &reserved)
                     .unwrap_or_else(|_| OsString::from(&default_name));
                 let title = gds::t_untracked!("new-folder-title", folder = folder_label);
                 let form = NameForm::new(NamePurpose::NewFolder, title, suggestion);
                 let ctx = self.0.clone();
                 self.0.name_form(form, move |name| {
-                    let Some(cancel) = Lifecycle(&ctx)
-                        .begin_operation(&i18n::text_untracked("new-folder-working"))
+                    let Some(lease) = Lifecycle(&ctx)
+                        .acquire_operation(&i18n::text_untracked("new-folder-working"))
                     else {
                         return;
                     };
+                    let cancel = lease.token().expect("cancellable new folder lease");
                     let parent = directory.clone();
                     let request = new_folder::Request {
                         directory: parent.clone(),
@@ -199,11 +200,11 @@ impl LocalOps<'_> {
                     ctx.0.owner.with(|| {
                         drop(spawn_local(async move {
                             let result = task.await;
+                            lease.finish();
                             let Some(ctx) = weak.upgrade() else {
                                 return;
                             };
                             let lifecycle = Lifecycle(&ctx);
-                            lifecycle.end_operation();
                             match result {
                                 Ok(Ok(created)) => {
                                     let label = created
@@ -273,10 +274,10 @@ impl LocalOps<'_> {
                         return;
                     };
                     let task_key = remote_task_key(tab_id);
-                    let Some(_cancel) = ctx.begin_background_task(
-                        task_key.clone(),
-                        i18n::text_untracked("new-folder-working"),
-                    ) else {
+                    // Remote mkdir is a single atomic RPC that cannot be cancelled truthfully once sent.
+                    let Some(lease) = ctx
+                        .acquire_atomic_task(task_key, i18n::text_untracked("new-folder-working"))
+                    else {
                         return;
                     };
                     let session = session.clone();
@@ -290,13 +291,14 @@ impl LocalOps<'_> {
                     let weak = ctx.downgrade();
                     ctx.0.owner.with(|| {
                         drop(spawn_local(async move {
-                            let Some(result) = rx.recv().await else {
+                            let result = rx.recv().await;
+                            lease.finish();
+                            let Some(result) = result else {
                                 return;
                             };
                             let Some(ctx) = weak.upgrade() else {
                                 return;
                             };
-                            let _ = ctx.finish_background_task(&task_key);
                             match result {
                                 Ok(()) => {
                                     Navigator(&ctx).refresh_location(&parent_location);
@@ -332,11 +334,12 @@ impl LocalOps<'_> {
         {
             return;
         }
-        let Some(cancel) =
-            Lifecycle(self.0).begin_operation(&i18n::text_untracked("template-create-working"))
+        let Some(lease) =
+            Lifecycle(self.0).acquire_operation(&i18n::text_untracked("template-create-working"))
         else {
             return;
         };
+        let cancel = lease.token().expect("cancellable template lease");
         let parent = directory.clone();
         let request = templates::Request {
             template,
@@ -347,11 +350,11 @@ impl LocalOps<'_> {
         self.0.0.owner.with(|| {
             drop(spawn_local(async move {
                 let result = task.await;
+                lease.finish();
                 let Some(ctx) = weak.upgrade() else {
                     return;
                 };
                 let lifecycle = Lifecycle(&ctx);
-                lifecycle.end_operation();
                 match result {
                     Ok(Ok(created)) => {
                         let label = created
@@ -369,8 +372,22 @@ impl LocalOps<'_> {
                         }
                         Navigator(&ctx).reveal_paths(vec![created.path.clone()]);
                         lifecycle.refresh_affected(&[parent]);
-                        ctx.report_success(gds::t_untracked!("template-create-done", name = label));
+                        if created.warnings.is_empty() {
+                            ctx.report_success(gds::t_untracked!(
+                                "template-create-done",
+                                name = label
+                            ));
+                        } else {
+                            ctx.report_notice(gds::t_untracked!(
+                                "template-create-warning",
+                                name = label,
+                                warnings = created.warnings.join("; ")
+                            ));
+                        }
                         ctx.focus_content();
+                    }
+                    Ok(Err(templates::Error::Cancelled)) => {
+                        ctx.report_notice(i18n::text_untracked("template-create-cancelled"));
                     }
                     Ok(Err(error)) => {
                         ctx.report_notice(gds::t_untracked!(
@@ -407,11 +424,12 @@ impl LocalOps<'_> {
         if self.0.0.volumes.removal_in_progress(&directory) {
             return;
         }
-        let Some(cancel) =
-            Lifecycle(self.0).begin_operation(&i18n::text_untracked("create-symlink-working"))
+        let Some(lease) =
+            Lifecycle(self.0).acquire_operation(&i18n::text_untracked("create-symlink-working"))
         else {
             return;
         };
+        let cancel = lease.token().expect("cancellable symlink lease");
         let parent = directory.clone();
         let request = crate::features::file_operations::symlink::Request {
             target,
@@ -423,11 +441,11 @@ impl LocalOps<'_> {
         self.0.0.owner.with(|| {
             drop(spawn_local(async move {
                 let result = task.await;
+                lease.finish();
                 let Some(ctx) = weak.upgrade() else {
                     return;
                 };
                 let lifecycle = Lifecycle(&ctx);
-                lifecycle.end_operation();
                 match result {
                     Ok(Ok(created)) => {
                         let label = created
@@ -482,11 +500,12 @@ impl LocalOps<'_> {
                 ctx.focus_content();
                 return;
             }
-            let Some(cancel) =
-                Lifecycle(&ctx).begin_operation(&i18n::text_untracked("rename-working"))
+            let Some(lease) =
+                Lifecycle(&ctx).acquire_operation(&i18n::text_untracked("rename-working"))
             else {
                 return;
             };
+            let cancel = lease.token().expect("cancellable rename lease");
             let src = source.clone();
             let request = rename::Request {
                 source: src.clone(),
@@ -497,11 +516,11 @@ impl LocalOps<'_> {
             ctx.0.owner.with(|| {
                 drop(spawn_local(async move {
                     let result = task.await;
+                    lease.finish();
                     let Some(ctx) = weak.upgrade() else {
                         return;
                     };
                     let lifecycle = Lifecycle(&ctx);
-                    lifecycle.end_operation();
                     match result {
                         Ok(Ok(renamed)) => {
                             let display_new = renamed
@@ -603,14 +622,14 @@ impl LocalOps<'_> {
             },
             count,
         );
-        let Some(cancel) = Lifecycle(self.0).begin_operation(&label) else {
+        let Some(mut lease) = Lifecycle(self.0).acquire_operation(&label) else {
             return;
         };
-        let inhibit = gds::service::desktop::InhibitGuard::delayed(
+        lease.begin_transfer_inhibit(
             &self.0.scope(),
-            gds::service::desktop::DEFAULT_INHIBIT_DELAY,
             i18n::text_untracked("transfer-inhibit-reason"),
         );
+        let cancel = lease.token().expect("cancellable delete lease");
         let affected = batch.paths().to_vec();
         let task = self
             .0
@@ -622,12 +641,11 @@ impl LocalOps<'_> {
         self.0.0.owner.with(|| {
             drop(spawn_local(async move {
                 let result = task.await;
-                drop(inhibit);
+                lease.finish();
                 let Some(ctx) = weak.upgrade() else {
                     return;
                 };
                 let lifecycle = Lifecycle(&ctx);
-                lifecycle.end_operation();
                 let Ok(report) = result else {
                     if let Err(error) = result {
                         ctx.report_notice(error.to_string());
@@ -692,22 +710,31 @@ impl LocalOps<'_> {
         {
             return;
         }
+        let direction = if redo {
+            history::Direction::Redo
+        } else {
+            history::Direction::Undo
+        };
         let lifecycle = Lifecycle(self.0);
-        let Some(entry) = lifecycle.take_history_entry(redo) else {
+        // Peek first and acquire the operation lease BEFORE popping from history so task
+        // admission failure can never silently lose or clear undo/redo history.
+        let Some(kind) = lifecycle.peek_history_kind(direction) else {
             return;
         };
-        let op_name = i18n::text_untracked(entry.kind.label_id());
+        let op_name = i18n::text_untracked(kind.label_id());
         let label = if redo {
             gds::t_untracked!("redo-operation", operation = op_name)
         } else {
             gds::t_untracked!("undo-operation", operation = op_name)
         };
-        let Some(cancel) = lifecycle.begin_operation(&label) else {
-            if redo {
-                lifecycle.clear_history();
-            }
+        let Some(lease) = lifecycle.acquire_operation(&label) else {
             return;
         };
+        let Some(entry) = lifecycle.take_history_entry(direction) else {
+            lease.finish();
+            return;
+        };
+        let cancel = lease.token().expect("cancellable replay lease");
         let task = self
             .0
             .scope()
@@ -718,11 +745,11 @@ impl LocalOps<'_> {
         self.0.0.owner.with(|| {
             drop(spawn_local(async move {
                 let result = task.await;
+                lease.finish();
                 let Some(ctx) = weak.upgrade() else {
                     return;
                 };
                 let lifecycle = Lifecycle(&ctx);
-                lifecycle.end_operation();
                 let Ok(mut report) = result else {
                     if let Err(error) = result {
                         ctx.report_notice(error.to_string());
@@ -739,7 +766,7 @@ impl LocalOps<'_> {
                         | history::Kind::NewFolder
                         | history::Kind::NewFile
                 );
-                lifecycle.finish_history_replay(redo, &mut report);
+                lifecycle.finish_history_replay(direction, &mut report);
                 lifecycle.refresh_after_file_operation(&changed, trash_affected);
                 if errors.is_empty() {
                     ctx.report_success(i18n::text_untracked(if redo {
@@ -926,9 +953,10 @@ impl LocalOps<'_> {
             },
             count,
         );
-        let Some(cancel) = self.0.begin_background_task(TRASH_TASK_KEY, label) else {
+        let Some(lease) = self.0.acquire_cancellable_task(TRASH_TASK_KEY, label) else {
             return;
         };
+        let cancel = lease.token().expect("cancellable trash lease");
         let task = self
             .0
             .scope()
@@ -939,10 +967,10 @@ impl LocalOps<'_> {
         self.0.0.owner.with(|| {
             drop(spawn_local(async move {
                 let result = task.await;
+                lease.finish();
                 let Some(ctx) = weak.upgrade() else {
                     return;
                 };
-                let _ = ctx.finish_background_task(TRASH_TASK_KEY);
                 let Ok(outcomes) = result else {
                     if let Err(error) = result {
                         ctx.report_notice(error.to_string());

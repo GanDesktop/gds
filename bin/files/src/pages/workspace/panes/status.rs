@@ -281,6 +281,7 @@ enum Entry {
     Task {
         key: String,
         label: String,
+        cancellable: bool,
         cancelled: bool,
     },
     Selection {
@@ -729,6 +730,7 @@ impl StatusBar<'_> {
                 .map(|task| Entry::Task {
                     key: task.key.clone(),
                     label: task.display_label(),
+                    cancellable: task.is_cancellable(),
                     cancelled: task.is_cancelled(),
                 })
                 .collect(),
@@ -803,20 +805,19 @@ impl StatusBar<'_> {
             Entry::Task {
                 key,
                 label,
+                cancellable,
                 cancelled,
             } => {
                 let ctx = self.0.clone();
                 let task_key = key.clone();
-                let is_cancelled = *cancelled;
+                let is_cancellable = *cancellable;
+                let is_cancelled = is_cancellable && *cancelled;
                 let display_label = if is_cancelled {
                     format!("{label} — {}", i18n::text_untracked("tasks-cancelling"))
                 } else {
                     label.clone()
                 };
-                self.status_row(
-                    FileIcon::plain(IconName::ListTodo),
-                    display_label.clone(),
-                    display_label,
+                let action = if is_cancellable {
                     AnyView::new(view! {
                         IconButton(
                             icon = IconName::X,
@@ -827,7 +828,15 @@ impl StatusBar<'_> {
                                 ctx.cancel_background_task(&task_key);
                             }
                         )
-                    }),
+                    })
+                } else {
+                    AnyView::new(())
+                };
+                self.status_row(
+                    FileIcon::plain(IconName::ListTodo),
+                    display_label.clone(),
+                    display_label,
+                    action,
                 )
             }
             Entry::Selection { tab, row } => {

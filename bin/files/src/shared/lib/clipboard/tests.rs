@@ -1,11 +1,11 @@
 use super::{
     Clipboard, Error, Identity, Mode, Snapshot,
-    native::NativeClipboard,
+    native::{DecodedUris, EncodedSnapshot, NativeClipboard},
     protocol::{
         CLIPBOARD_ID, GNOME_FILES, KDE_CUT, PORTAL_FILE_TRANSFER, TEXT_PLAIN_MIMES,
         TEXT_PLAIN_UTF8, URI_LIST,
     },
-    state::Cache,
+    state::{Cache, OfferContents, ProbedOffer},
 };
 use std::{path::PathBuf, sync::Arc};
 use zgui::platform::{ClipboardMime, ClipboardMimeOffer};
@@ -28,13 +28,19 @@ fn stale_cut_validation_cannot_override_a_newer_intent() {
         .begin_refresh()
         .expect("the newer intent validates at once");
 
-    assert!(!cache.reconcile(generation, Ok(Some(cut)), false, false));
+    assert!(!cache.reconcile(
+        generation,
+        Ok(OfferContents::from_probe(Some(cut), false, false)),
+    ));
     assert!(cache.is_cut(&b) && !cache.is_cut(&a));
     assert!(
         cache.begin_refresh().is_none(),
         "a stale completion must not release the newer read"
     );
-    assert!(!cache.reconcile(validating_generation, Ok(Some(newer)), false, false));
+    assert!(!cache.reconcile(
+        validating_generation,
+        Ok(OfferContents::from_probe(Some(newer), false, false)),
+    ));
     assert!(cache.is_cut(&b));
 }
 
@@ -86,7 +92,10 @@ fn shared_snapshot_removal_preserves_order_and_rejects_replaced_identity() {
 fn multi_mime_offers_preserve_intent_identity_and_ignore_plain_uri_text() {
     let snapshot =
         Snapshot::new(Mode::Cut, vec![PathBuf::from("/tmp/a b#%.txt")]).expect("selection");
-    let (written, entries) = NativeClipboard::encode_snapshot(&snapshot).expect("encoded offer");
+    let EncodedSnapshot {
+        snapshot: written,
+        entries,
+    } = NativeClipboard::encode_snapshot(&snapshot).expect("encoded offer");
     assert_eq!(written, snapshot);
     for expected_mime in [URI_LIST, GNOME_FILES, KDE_CUT, CLIPBOARD_ID]
         .into_iter()
@@ -152,7 +161,7 @@ fn remote_file_offers_preserve_cut_intent_without_becoming_local_paths() {
             b"cut\nsftp://example.com/home/user/a%20b",
         )],
     };
-    let (mode, uris) = NativeClipboard::decode_uris(&offer)
+    let DecodedUris { mode, uris } = NativeClipboard::decode_uris(&offer)
         .expect("URI format")
         .expect("offer");
     assert_eq!(mode, Mode::Cut);
@@ -178,7 +187,7 @@ fn local_unfocused_fallback_tracks_baseline_revision_until_platform_changes() {
     assert!(cache.can_paste());
 
     let gen1 = cache.begin_refresh().expect("refresh starts");
-    assert!(cache.reconcile(gen1, Ok(None), false, false));
+    assert!(cache.reconcile(gen1, Ok(ProbedOffer::Empty)));
     assert!(!cache.is_local_fallback());
     assert!(!cache.can_paste());
 }
@@ -190,24 +199,29 @@ fn portal_file_transfer_offer_enables_paste_without_consuming_payload() {
         offered_mime_types: vec![PORTAL_FILE_TRANSFER.to_owned()],
         entries: Vec::new(),
     };
-    let (snapshot, remote, portal) = Clipboard::interpret_offer(&offer).expect("portal offer");
-    assert!(snapshot.is_none());
-    assert!(!remote);
-    assert!(portal);
+    let probed = Clipboard::interpret_offer(&offer).expect("portal offer");
+    assert_eq!(
+        probed,
+        ProbedOffer::Available(OfferContents {
+            snapshot: None,
+            remote_copy: false,
+            portal_transfer: true,
+        })
+    );
 
     let mut cache = Cache::default();
     let gen1 = cache.begin_refresh().expect("refresh starts");
-    assert!(cache.reconcile(gen1, Ok(snapshot), remote, portal));
+    assert!(cache.reconcile(gen1, Ok(probed.clone())));
     assert!(cache.can_paste());
     assert!(cache.current().is_none());
 
     // Repeated unchanged refresh stays idempotent.
     let gen2 = cache.begin_refresh().expect("second refresh starts");
-    assert!(!cache.reconcile(gen2, Ok(None), false, true));
+    assert!(!cache.reconcile(gen2, Ok(probed)));
     assert!(cache.can_paste());
 
     // Clearing the clipboard clears portal paste readiness.
     let gen3 = cache.begin_refresh().expect("third refresh starts");
-    assert!(cache.reconcile(gen3, Ok(None), false, false));
+    assert!(cache.reconcile(gen3, Ok(ProbedOffer::Empty)));
     assert!(!cache.can_paste());
 }

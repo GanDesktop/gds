@@ -2,15 +2,18 @@
 
 use super::super::snapshot::Snapshot;
 use super::names;
+use gds::persistence::regular_file::{self, SymlinkPolicy};
 use std::{
     ffi::OsString,
     fs::{self, OpenOptions},
-    io,
+    io::{self, Read as _, Write as _},
     path::{Path, PathBuf},
 };
+use tokio_util::sync::CancellationToken;
 
 const MAX_TEMPLATES: usize = 32;
 const MAX_NAME_ATTEMPTS: u32 = 10_000;
+const COPY_CHUNK_BYTES: usize = 64 * 1024;
 
 /// One discoverable regular-file template from `XDG_TEMPLATES_DIR`.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -38,12 +41,22 @@ pub(crate) enum Error {
         #[source]
         source: io::Error,
     },
+    #[error("{operation}; also failed to clean up template staging directory {path}: {source}")]
+    StagingCleanup {
+        path: PathBuf,
+        #[source]
+        source: io::Error,
+        operation: Box<Self>,
+    },
 }
 
 #[derive(Debug, Clone)]
 pub(crate) struct Created {
     pub path: PathBuf,
     pub snapshot: Option<Snapshot>,
+    /// Non-fatal post-creation warnings (such as failing to preserve template xattrs/tags or
+    /// clean up an empty staging directory after atomic publish).
+    pub warnings: Vec<String>,
 }
 
 pub(crate) struct Request {
@@ -121,74 +134,168 @@ impl Request {
     ///
     /// # Errors
     /// Rejects non-file templates or invalid names and reports filesystem failures.
+    #[cfg(test)]
     pub fn execute(self) -> Result<Created, Error> {
+        self.execute_cancellable(&CancellationToken::new())
+    }
+
+    /// Stage `self.template` privately inside `self.directory`, preserving tags and permissions,
+    /// honouring `cancel` across copy chunks, and atomically publishing without overwriting.
+    ///
+    /// # Errors
+    /// Rejects non-file templates (including FIFOs, directories, and devices) or invalid names,
+    /// stops on cancellation, and reports filesystem or staging-cleanup failures.
+    pub fn execute_cancellable(self, cancel: &CancellationToken) -> Result<Created, Error> {
+        if cancel.is_cancelled() {
+            return Err(Error::Cancelled);
+        }
         let base_name = self.template.file_name().ok_or_else(|| Error::NotAFile {
             path: self.template.clone(),
         })?;
         names::validate(base_name)?;
 
-        let mut source = fs::File::open(&self.template).map_err(|source| Error::Filesystem {
-            path: self.template.clone(),
-            source,
-        })?;
-        let source_meta = source.metadata().map_err(|source| Error::Filesystem {
-            path: self.template.clone(),
-            source,
-        })?;
-        if !source_meta.is_file() {
-            return Err(Error::NotAFile {
-                path: self.template,
-            });
+        let mut opened =
+            regular_file::open(&self.template, SymlinkPolicy::Follow).map_err(|source| {
+                if matches!(
+                    source.kind(),
+                    io::ErrorKind::InvalidInput | io::ErrorKind::IsADirectory
+                ) {
+                    Error::NotAFile {
+                        path: self.template.clone(),
+                    }
+                } else {
+                    Error::Filesystem {
+                        path: self.template.clone(),
+                        source,
+                    }
+                }
+            })?;
+
+        let staging_dir = tempfile::Builder::new()
+            .prefix(".gds-template-")
+            .tempdir_in(&self.directory)
+            .map_err(|source| Error::Filesystem {
+                path: self.directory.clone(),
+                source,
+            })?;
+        let staged_path = staging_dir.path().join(base_name);
+
+        let mut warnings = Vec::new();
+        let stage_result: Result<(), Error> = (|| {
+            let mut target = OpenOptions::new()
+                .write(true)
+                .create_new(true)
+                .open(&staged_path)
+                .map_err(|source| Error::Filesystem {
+                    path: staged_path.clone(),
+                    source,
+                })?;
+
+            let mut buffer = vec![0u8; COPY_CHUNK_BYTES];
+            loop {
+                if cancel.is_cancelled() {
+                    return Err(Error::Cancelled);
+                }
+                let count = opened
+                    .file
+                    .read(&mut buffer)
+                    .map_err(|source| Error::Filesystem {
+                        path: self.template.clone(),
+                        source,
+                    })?;
+                if count == 0 {
+                    break;
+                }
+                if cancel.is_cancelled() {
+                    return Err(Error::Cancelled);
+                }
+                target
+                    .write_all(&buffer[..count])
+                    .map_err(|source| Error::Filesystem {
+                        path: staged_path.clone(),
+                        source,
+                    })?;
+            }
+            target.flush().map_err(|source| Error::Filesystem {
+                path: staged_path.clone(),
+                source,
+            })?;
+
+            // Preserve extended attributes / tags from the validated open template descriptor
+            // before restoring permissions (which may be read-only).
+            if let Err(error) = gds::service::file_tags::copy_from(&opened.file, &staged_path) {
+                tracing::warn!(
+                    template = %self.template.display(),
+                    staged = %staged_path.display(),
+                    %error,
+                    "failed to preserve extended attributes from template"
+                );
+                warnings.push(format!("Could not preserve template tags: {error}"));
+            }
+
+            target
+                .set_permissions(opened.metadata.permissions())
+                .map_err(|source| Error::Filesystem {
+                    path: staged_path.clone(),
+                    source,
+                })?;
+            drop(target);
+            Ok(())
+        })();
+
+        if let Err(operation) = stage_result {
+            return Err(close_staging_on_error(staging_dir, operation));
         }
 
-        let (destination, mut target) = self.create_unique_file(base_name)?;
-        if let Err(error) = io::copy(&mut source, &mut target) {
-            drop(target);
-            let _ = fs::remove_file(&destination);
-            return Err(Error::Filesystem {
-                path: destination,
-                source: error,
-            });
-        }
-        if let Err(error) = target.set_permissions(source_meta.permissions()) {
-            drop(target);
-            let _ = fs::remove_file(&destination);
-            return Err(Error::Filesystem {
-                path: destination,
-                source: error,
-            });
-        }
-        drop(target);
+        let destination = match self.publish_staged(&staged_path, base_name, cancel) {
+            Ok(destination) => destination,
+            Err(operation) => return Err(close_staging_on_error(staging_dir, operation)),
+        };
 
-        let _ = gds::service::file_tags::copy(&self.template, &destination);
+        let staging_path = staging_dir.path().to_path_buf();
+        if let Err(error) = staging_dir.close() {
+            tracing::warn!(
+                staging = %staging_path.display(),
+                destination = %destination.display(),
+                %error,
+                "failed to clean up template staging directory after publish"
+            );
+            warnings.push(format!(
+                "Could not clean up temporary staging folder {}: {error}",
+                staging_path.display()
+            ));
+        }
+
         let snapshot = Snapshot::capture(&destination).ok();
         Ok(Created {
             path: destination,
             snapshot,
+            warnings,
         })
     }
 
-    fn create_unique_file(
+    fn publish_staged(
         &self,
+        staged_path: &Path,
         base_name: &std::ffi::OsStr,
-    ) -> Result<(PathBuf, fs::File), Error> {
+        cancel: &CancellationToken,
+    ) -> Result<PathBuf, Error> {
         for attempt in 1..=MAX_NAME_ATTEMPTS {
+            if cancel.is_cancelled() {
+                return Err(Error::Cancelled);
+            }
             let name = if attempt == 1 {
                 base_name.to_os_string()
             } else {
                 names::numbered(base_name, attempt)
             };
-            let destination = self.directory.join(&name);
-            match OpenOptions::new()
-                .write(true)
-                .create_new(true)
-                .open(&destination)
-            {
-                Ok(file) => return Ok((destination, file)),
-                Err(source) if source.kind() == io::ErrorKind::AlreadyExists => continue,
-                Err(source) => {
+            let candidate = self.directory.join(&name);
+            match publish_no_replace(staged_path, &candidate) {
+                Ok(()) => return Ok(candidate),
+                Err(PublishError::AlreadyExists) => continue,
+                Err(PublishError::Io(source)) => {
                     return Err(Error::Filesystem {
-                        path: destination,
+                        path: candidate,
                         source,
                     });
                 }
@@ -203,70 +310,57 @@ impl Request {
     pub fn spawn(
         self,
         tasks: &gds::service::task_manager::Scope,
-        cancel: tokio_util::sync::CancellationToken,
+        cancel: CancellationToken,
     ) -> gds::service::task_manager::Task<Result<Created, Error>> {
         tasks.spawn_blocking_named("Create file from template", move || {
-            if cancel.is_cancelled() {
-                Err(Error::Cancelled)
-            } else {
-                self.execute()
-            }
+            self.execute_cancellable(&cancel)
         })
     }
 }
 
-#[cfg(test)]
-mod tests {
-    use super::*;
+enum PublishError {
+    AlreadyExists,
+    Io(io::Error),
+}
 
-    #[test]
-    fn discover_filters_hidden_backups_and_directories_and_sorts() {
-        let dir = tempfile::tempdir().expect("tempdir");
-        fs::write(dir.path().join("Notes.md"), "# Notes\n").expect("write md");
-        fs::write(dir.path().join("alpha.txt"), "hello").expect("write txt");
-        fs::write(dir.path().join(".hidden.txt"), "secret").expect("write hidden");
-        fs::write(dir.path().join("Notes.md~"), "backup").expect("write backup");
-        fs::create_dir(dir.path().join("Subdir")).expect("create subdir");
-
-        let found = discover(dir.path());
-        let labels: Vec<&str> = found.iter().map(|t| t.label.as_str()).collect();
-        assert_eq!(labels, vec!["alpha.txt", "Notes.md"]);
+fn publish_no_replace(staged_path: &Path, candidate: &Path) -> Result<(), PublishError> {
+    #[cfg(any(target_os = "linux", target_os = "freebsd"))]
+    {
+        use rustix::{
+            fs::{CWD, RenameFlags, renameat_with},
+            io::Errno,
+        };
+        match renameat_with(CWD, staged_path, CWD, candidate, RenameFlags::NOREPLACE) {
+            Ok(()) => return Ok(()),
+            Err(Errno::EXIST) => return Err(PublishError::AlreadyExists),
+            Err(Errno::INVAL | Errno::NOSYS | Errno::OPNOTSUPP) => {}
+            Err(error) => return Err(PublishError::Io(error.into())),
+        }
     }
-
-    #[test]
-    fn create_from_template_copies_contents_and_avoids_overwriting() {
-        let dir = tempfile::tempdir().expect("tempdir");
-        let tpl_dir = dir.path().join("templates");
-        let work_dir = dir.path().join("work");
-        fs::create_dir(&tpl_dir).expect("create templates dir");
-        fs::create_dir(&work_dir).expect("create work dir");
-
-        let tpl = tpl_dir.join("Report.md");
-        fs::write(&tpl, b"# Template\n").expect("write template");
-
-        let first = Request {
-            template: tpl.clone(),
-            directory: work_dir.clone(),
+    match fs::hard_link(staged_path, candidate) {
+        Ok(()) => {
+            // Best-effort unlink of staged name; staging_dir.close() will report any leftover error.
+            let _ = fs::remove_file(staged_path);
+            Ok(())
         }
-        .execute()
-        .expect("first template instantiation");
-        assert_eq!(first.path, work_dir.join("Report.md"));
-        assert_eq!(fs::read(&first.path).expect("read first"), b"# Template\n");
-        assert!(first.snapshot.is_some());
-
-        fs::write(&first.path, b"user edits").expect("modify first");
-
-        let second = Request {
-            template: tpl,
-            directory: work_dir.clone(),
+        Err(error) if error.kind() == io::ErrorKind::AlreadyExists => {
+            Err(PublishError::AlreadyExists)
         }
-        .execute()
-        .expect("second template instantiation");
-        assert_eq!(second.path, work_dir.join("Report (2).md"));
-        assert_eq!(
-            fs::read(&second.path).expect("read second"),
-            b"# Template\n"
-        );
-        assert_eq!(fs::read(&first.path).expect("first intact"), b"user edits");
+        Err(error) => Err(PublishError::Io(error)),
     }
 }
+
+fn close_staging_on_error(staging_dir: tempfile::TempDir, operation: Error) -> Error {
+    let path = staging_dir.path().to_path_buf();
+    match staging_dir.close() {
+        Ok(()) => operation,
+        Err(source) => Error::StagingCleanup {
+            path,
+            source,
+            operation: Box::new(operation),
+        },
+    }
+}
+
+#[cfg(test)]
+mod tests;

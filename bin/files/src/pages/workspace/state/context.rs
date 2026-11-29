@@ -2,22 +2,26 @@
 
 use std::{
     cell::{Cell, OnceCell, RefCell},
-    collections::{HashMap, HashSet},
+    collections::{HashMap, HashSet, VecDeque},
     ffi::OsString,
     future::Future,
     path::{Path, PathBuf},
     rc::{Rc, Weak},
+    sync::atomic::{AtomicU64, Ordering},
 };
 
 use gds::{
     app::Gds,
     appearance::tokens::{COLLAPSED_SIDEBAR_WIDTH, SIDEBAR_WIDTH},
-    service::task_manager::{Owner as TaskOwner, Scope},
+    service::{
+        desktop::{DEFAULT_INHIBIT_DELAY, InhibitGuard},
+        task_manager::{Owner as TaskOwner, Scope},
+    },
     ui::sidebar::{SidebarPresentation, SidebarState, use_sidebar_presentation},
 };
 use tokio_util::sync::CancellationToken;
 use zgui::prelude::*;
-use zgui::reactive::RenderEffect;
+use zgui::reactive::{RenderEffect, on_cleanup_local};
 
 pub(in crate::pages::workspace) use super::ui_flags::FilterFocusMode;
 pub(crate) use super::ui_flags::LaunchOptions;
@@ -25,8 +29,8 @@ use super::{
     dock::Dock,
     menus::Menus,
     model::{
-        AddressPresentation, BackgroundTask, BackgroundTasks, ConfirmOptions, FILES_TASK_KEY,
-        Operation, Pages, Pane, Prompt, State,
+        AddressPresentation, BackgroundTask, BackgroundTasks, CancelTrigger, ConfirmOptions,
+        ConflictSettlement, FILES_TASK_KEY, Operation, Pages, Pane, Prompt, State,
     },
     name_form::{NameForm, NamePurpose, PromptDecisionSlot},
     typeahead::TypeAhead,
@@ -268,6 +272,98 @@ impl WeakContext {
             .upgrade()
             .map(Context)
             .filter(|ctx| ctx.0.alive.get())
+    }
+}
+
+/// RAII lease over one window-scoped background task slot (`FILES_TASK_KEY`, `TRASH_TASK_KEY`,
+/// or `remote-task-{id}`), optionally owning a cooperative `CancellationToken` and a desktop
+/// suspend/idle [`InhibitGuard`].
+///
+/// Dropping a `TaskLease` unconditionally finishes the task entry (clearing any `on_cancel` hook
+/// and mirroring `Operation::Idle` for `FILES_TASK_KEY`) and drops its `InhibitGuard`.
+pub(in crate::pages::workspace) struct TaskLease {
+    ctx: WeakContext,
+    key: String,
+    cancel: Option<CancellationToken>,
+    inhibit: Option<InhibitGuard>,
+    active: bool,
+}
+
+impl TaskLease {
+    pub(in crate::pages::workspace) fn token(&self) -> Option<CancellationToken> {
+        self.cancel.clone()
+    }
+
+    pub(in crate::pages::workspace) fn is_cancelled(&self) -> bool {
+        self.cancel
+            .as_ref()
+            .is_some_and(CancellationToken::is_cancelled)
+    }
+
+    pub(in crate::pages::workspace) fn set_on_cancel(&self, hook: Option<Rc<dyn Fn()>>) {
+        if let Some(ctx) = self.ctx.upgrade() {
+            ctx.set_background_task_on_cancel(&self.key, hook);
+        }
+    }
+
+    pub(in crate::pages::workspace) fn begin_transfer_inhibit(
+        &mut self,
+        scope: &Scope,
+        reason: impl Into<String>,
+    ) {
+        if self.inhibit.is_some() {
+            return;
+        }
+        self.inhibit = Some(InhibitGuard::delayed(
+            scope,
+            DEFAULT_INHIBIT_DELAY,
+            reason.into(),
+        ));
+    }
+
+    pub(in crate::pages::workspace) fn finish(mut self) {
+        self.release();
+    }
+
+    fn release(&mut self) {
+        if !self.active {
+            return;
+        }
+        self.active = false;
+        let _ = self.inhibit.take();
+        if let Some(ctx) = self.ctx.upgrade() {
+            let _ = ctx.finish_background_task(&self.key);
+        }
+    }
+}
+
+impl Drop for TaskLease {
+    fn drop(&mut self) {
+        self.release();
+    }
+}
+
+struct QueuedPrompt {
+    prompt: Prompt,
+    options: ConfirmOptions,
+    is_valid: Option<Box<dyn Fn(&Context) -> bool>>,
+}
+
+#[derive(Default)]
+struct WindowPromptQueue {
+    pending: VecDeque<QueuedPrompt>,
+    cleanup_registered: bool,
+}
+
+thread_local! {
+    static PROMPT_QUEUES: RefCell<HashMap<usize, WindowPromptQueue>> = RefCell::new(HashMap::new());
+}
+
+static NEXT_CONFLICT_PROMPT_ID: AtomicU64 = AtomicU64::new(1);
+
+fn cancel_prompt_settlement(prompt: Prompt) {
+    if let Prompt::Conflict { settlement, .. } = prompt {
+        settlement.cancel();
     }
 }
 
@@ -601,11 +697,38 @@ impl Context {
         }
     }
 
-    pub(in crate::pages::workspace) fn open_prompt(&self, prompt: Prompt) {
-        self.open_prompt_with_options(prompt, ConfirmOptions::default());
+    fn window_key(&self) -> usize {
+        Rc::as_ptr(&self.0) as usize
     }
 
-    fn open_prompt_with_options(&self, prompt: Prompt, options: ConfirmOptions) {
+    fn ensure_prompt_queue_cleanup(&self) {
+        let key = self.window_key();
+        let needs_registration = PROMPT_QUEUES.with(|queues| {
+            let mut queues = queues.borrow_mut();
+            let entry = queues.entry(key).or_default();
+            if entry.cleanup_registered {
+                false
+            } else {
+                entry.cleanup_registered = true;
+                true
+            }
+        });
+        if needs_registration {
+            self.0.owner.with(|| {
+                on_cleanup_local(move || {
+                    let drained = PROMPT_QUEUES
+                        .with(|queues| queues.borrow_mut().remove(&key))
+                        .map(|queue| queue.pending)
+                        .unwrap_or_default();
+                    for item in drained {
+                        cancel_prompt_settlement(item.prompt);
+                    }
+                });
+            });
+        }
+    }
+
+    fn present_prompt_now(&self, prompt: Prompt, options: ConfirmOptions) {
         debug_assert!(!matches!(prompt, Prompt::Closed));
         self.0.menus.close();
         self.0.confirm_options.set(options);
@@ -613,6 +736,72 @@ impl Context {
         self.0
             .prompt_generation
             .update(|generation| *generation = generation.wrapping_add(1));
+    }
+
+    fn enqueue_prompt(
+        &self,
+        prompt: Prompt,
+        options: ConfirmOptions,
+        is_valid: Option<Box<dyn Fn(&Context) -> bool>>,
+    ) {
+        debug_assert!(!matches!(prompt, Prompt::Closed));
+        self.ensure_prompt_queue_cleanup();
+        let queue_empty = PROMPT_QUEUES.with(|queues| {
+            queues
+                .borrow()
+                .get(&self.window_key())
+                .is_none_or(|queue| queue.pending.is_empty())
+        });
+        if matches!(self.0.prompt.get_untracked(), Prompt::Closed) && queue_empty {
+            if is_valid.as_ref().is_none_or(|check| check(self)) {
+                self.present_prompt_now(prompt, options);
+            } else {
+                cancel_prompt_settlement(prompt);
+            }
+            return;
+        }
+        PROMPT_QUEUES.with(|queues| {
+            queues
+                .borrow_mut()
+                .entry(self.window_key())
+                .or_default()
+                .pending
+                .push_back(QueuedPrompt {
+                    prompt,
+                    options,
+                    is_valid,
+                });
+        });
+    }
+
+    pub(in crate::pages::workspace) fn advance_prompt_queue_if_closed(&self) {
+        if !matches!(self.0.prompt.get_untracked(), Prompt::Closed) {
+            return;
+        }
+        loop {
+            let next = PROMPT_QUEUES.with(|queues| {
+                queues
+                    .borrow_mut()
+                    .get_mut(&self.window_key())
+                    .and_then(|queue| queue.pending.pop_front())
+            });
+            let Some(item) = next else {
+                return;
+            };
+            if item.is_valid.as_ref().is_none_or(|check| check(self)) {
+                self.present_prompt_now(item.prompt, item.options);
+                return;
+            }
+            cancel_prompt_settlement(item.prompt);
+        }
+    }
+
+    pub(in crate::pages::workspace) fn open_prompt(&self, prompt: Prompt) {
+        self.open_prompt_with_options(prompt, ConfirmOptions::default());
+    }
+
+    fn open_prompt_with_options(&self, prompt: Prompt, options: ConfirmOptions) {
+        self.enqueue_prompt(prompt, options, None);
     }
 
     pub(in crate::pages::workspace) fn confirm_with_options(
@@ -656,9 +845,15 @@ impl Context {
         form: NameForm,
         submit: impl Fn(OsString) + 'static,
     ) {
+        let weak = self.downgrade();
         self.open_prompt(Prompt::Name {
             form,
-            submit: Rc::new(submit),
+            submit: Rc::new(move |value| {
+                submit(value);
+                if let Some(ctx) = weak.upgrade() {
+                    ctx.advance_prompt_queue_if_closed();
+                }
+            }),
         });
     }
 
@@ -668,11 +863,27 @@ impl Context {
         initial_error: Option<String>,
         submit: impl Fn(String, bool) + 'static,
     ) {
-        self.open_prompt(Prompt::UnlockVolume(super::model::UnlockVolumeRequest {
+        let weak = self.downgrade();
+        let volume_id = volume.id.clone();
+        let prompt = Prompt::UnlockVolume(super::model::UnlockVolumeRequest {
             volume,
             initial_error,
-            submit: Rc::new(submit),
-        }));
+            submit: Rc::new(move |passphrase, remember| {
+                submit(passphrase, remember);
+                if let Some(ctx) = weak.upgrade() {
+                    ctx.advance_prompt_queue_if_closed();
+                }
+            }),
+        });
+        let is_valid: Box<dyn Fn(&Context) -> bool> = Box::new(move |ctx| {
+            ctx.0
+                .volumes
+                .snapshot_untracked()
+                .volumes
+                .iter()
+                .any(|candidate| candidate.id == volume_id && candidate.locked)
+        });
+        self.enqueue_prompt(prompt, ConfirmOptions::default(), Some(is_valid));
     }
 
     pub(in crate::pages::workspace) fn conflict_prompt(
@@ -680,30 +891,77 @@ impl Context {
         mode: crate::features::file_operations::transfer::Mode,
         conflict: crate::features::file_operations::paste::PasteConflict,
         resolve: impl Fn(crate::features::file_operations::paste::ConflictResolution) + 'static,
-        cancel: impl Fn() + 'static,
-    ) {
+        cancel: impl FnOnce() + 'static,
+    ) -> u64 {
+        let id = NEXT_CONFLICT_PROMPT_ID.fetch_add(1, Ordering::Relaxed);
+        let settlement = ConflictSettlement::new(id, cancel);
+        let disarm_settlement = settlement.clone();
+        let weak = self.downgrade();
+        let wrapped_resolve = Rc::new(move |resolution| {
+            disarm_settlement.disarm();
+            resolve(resolution);
+            if let Some(ctx) = weak.upgrade() {
+                ctx.advance_prompt_queue_if_closed();
+            }
+        });
         self.open_prompt(Prompt::Conflict {
             mode,
             conflict,
-            resolve: Rc::new(resolve),
-            cancel: Some(Rc::new(cancel)),
+            resolve: wrapped_resolve,
+            settlement,
         });
+        id
+    }
+
+    pub(in crate::pages::workspace) fn cancel_conflict_prompt(&self, conflict_id: u64) -> bool {
+        let active = self.0.prompt.get_untracked();
+        if let Prompt::Conflict { settlement, .. } = active
+            && settlement.id() == conflict_id
+        {
+            self.0.prompt_decisions.clear();
+            self.0.prompt.set(Prompt::Closed);
+            settlement.cancel();
+            self.advance_prompt_queue_if_closed();
+            return true;
+        }
+        let queued = PROMPT_QUEUES.with(|queues| {
+            let mut queues = queues.borrow_mut();
+            let queue = queues.get_mut(&self.window_key())?;
+            let index = queue.pending.iter().position(|item| {
+                matches!(
+                    &item.prompt,
+                    Prompt::Conflict { settlement, .. } if settlement.id() == conflict_id
+                )
+            })?;
+            queue.pending.remove(index)
+        });
+        if let Some(item) = queued {
+            cancel_prompt_settlement(item.prompt);
+            return true;
+        }
+        false
     }
 
     pub(in crate::pages::workspace) fn cancel_prompt(&self) {
         let prompt = self.0.prompt.get_untracked();
         if matches!(prompt, Prompt::Closed) {
+            self.advance_prompt_queue_if_closed();
             return;
         }
         self.0.prompt_decisions.clear();
         self.0.prompt.set(Prompt::Closed);
-        if let Prompt::Conflict {
-            cancel: Some(cancel),
-            ..
-        } = prompt
-        {
-            cancel();
-        }
+        cancel_prompt_settlement(prompt);
+        self.advance_prompt_queue_if_closed();
+    }
+
+    #[cfg(test)]
+    pub(in crate::pages::workspace) fn queued_prompt_count(&self) -> usize {
+        PROMPT_QUEUES.with(|queues| {
+            queues
+                .borrow()
+                .get(&self.window_key())
+                .map_or(0, |queue| queue.pending.len())
+        })
     }
 
     pub(in crate::pages::workspace) fn column_widths_map(
@@ -777,6 +1035,65 @@ impl Context {
             .with_untracked(|tasks| tasks.is_busy(key))
     }
 
+    pub(in crate::pages::workspace) fn acquire_cancellable_task(
+        &self,
+        key: impl Into<String>,
+        label: impl Into<String>,
+    ) -> Option<TaskLease> {
+        let key = key.into();
+        let cancel = self.begin_background_task(key.clone(), label)?;
+        Some(TaskLease {
+            ctx: self.downgrade(),
+            key,
+            cancel: Some(cancel),
+            inhibit: None,
+            active: true,
+        })
+    }
+
+    pub(in crate::pages::workspace) fn acquire_atomic_task(
+        &self,
+        key: impl Into<String>,
+        label: impl Into<String>,
+    ) -> Option<TaskLease> {
+        let key = key.into();
+        if !self.begin_non_cancellable_background_task(key.clone(), label) {
+            return None;
+        }
+        Some(TaskLease {
+            ctx: self.downgrade(),
+            key,
+            cancel: None,
+            inhibit: None,
+            active: true,
+        })
+    }
+
+    pub(in crate::pages::workspace) fn begin_non_cancellable_background_task(
+        &self,
+        key: impl Into<String>,
+        label: impl Into<String>,
+    ) -> bool {
+        let key = key.into();
+        let label = label.into();
+        if self.is_background_task_busy_untracked(&key) {
+            return false;
+        }
+        if key == FILES_TASK_KEY && self.read_untracked(|state| state.operation.busy()) {
+            return false;
+        }
+        let mut started = false;
+        self.0.background_tasks.update(|tasks| {
+            started = tasks.begin_non_cancellable(key, label);
+        });
+        if !started {
+            return false;
+        }
+        self.bump_background_tasks_revision();
+        self.changed();
+        true
+    }
+
     pub(in crate::pages::workspace) fn begin_background_task(
         &self,
         key: impl Into<String>,
@@ -823,19 +1140,33 @@ impl Context {
         }
     }
 
+    pub(in crate::pages::workspace) fn set_background_task_on_cancel(
+        &self,
+        key: &str,
+        hook: Option<Rc<dyn Fn()>>,
+    ) {
+        self.0.background_tasks.update(|tasks| {
+            let _ = tasks.set_on_cancel(key, hook);
+        });
+    }
+
     pub(in crate::pages::workspace) fn cancel_background_task(&self, key: &str) -> bool {
-        let cancelled = self
+        let trigger = self
             .0
             .background_tasks
-            .with_untracked(|tasks| tasks.cancel(key));
+            .with_untracked(|tasks| tasks.trigger_cancel(key));
+        let CancelTrigger::Cancelled(hook) = trigger else {
+            return false;
+        };
         if key == FILES_TASK_KEY {
             self.read_untracked(|state| state.operation.cancel());
         }
-        if cancelled {
-            self.bump_background_tasks_revision();
-            self.changed();
+        self.bump_background_tasks_revision();
+        self.changed();
+        if let Some(callback) = hook {
+            callback();
         }
-        cancelled
+        true
     }
 
     pub(in crate::pages::workspace) fn finish_background_task(

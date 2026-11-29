@@ -25,7 +25,7 @@ use zgui::reactive::on_cleanup_local;
 
 use crate::{
     entities::location::places::{Error as PlacesError, Places, Storage},
-    features::pick_files as picker,
+    features::{file_operations::transfer::RemotePreviewStore, pick_files as picker},
 };
 
 pub(super) const APP_ID: &str = "io.github.GanDesktop.GdsFiles";
@@ -158,6 +158,7 @@ impl Bootstrap {
             .run(|| ());
 
         supervisor.shutdown();
+        RemotePreviewStore::cleanup_session();
         result.map_err(|error| anyhow::anyhow!(error.to_string()))?;
         if let Some(error) = startup_error.borrow_mut().take() {
             return Err(error);
@@ -225,6 +226,7 @@ impl PreparedIo {
             desktop,
         } = self;
         ui::Initializer::new(Gds::current()).run(tasks, config.startup, &mut config.notices)?;
+        RemotePreviewStore::spawn_startup_sweep(tasks);
         let windows = windows::Host::new(
             tasks.clone(),
             config.home,

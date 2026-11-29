@@ -358,6 +358,12 @@ tags-delete = Delete tag
 tags-delete-title = Delete tag?
 tags-delete-message = Remove this tag and its subtags from associated files. The files will be kept. This cannot be undone.
 tags-deleted = Tag deleted.
+tags-delete-cancelled = Tag deletion cancelled after removing { $deleted } { $deleted ->
+    [one] tag
+   *[other] tags
+}.
+template-create-cancelled = File creation cancelled.
+template-create-warning = Created “{ $name }” with warnings: { $warnings }
 
 thumbnailers-title = External thumbnailers
 thumbnailers-enabled = Enable external thumbnailers

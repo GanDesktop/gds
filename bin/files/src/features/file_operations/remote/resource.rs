@@ -137,34 +137,43 @@ impl Resource {
         })
     }
 
+    /// Open an existing local or remote file for sequential reading.
+    ///
     /// # Errors
-    /// Reports stream open or exclusive creation failures.
-    pub(super) async fn stream(&self, create: bool) -> Result<Stream, Error> {
+    /// Reports stream open failures on local or remote storage.
+    pub(super) async fn open_read(&self) -> Result<ReadStream, Error> {
         Ok(match self {
-            Self::Local(path) => Stream::Local(if create {
+            Self::Local(path) => ReadStream::Local(tokio::fs::File::open(path).await?),
+            Self::Remote { address, session } => ReadStream::Remote(session.open(address).await?),
+        })
+    }
+
+    /// Create a brand-new local or remote file exclusively for sequential writing.
+    ///
+    /// # Errors
+    /// Reports exclusive creation failures on local or remote storage.
+    pub(super) async fn create_new(&self) -> Result<WriteStream, Error> {
+        Ok(match self {
+            Self::Local(path) => WriteStream::Local(
                 tokio::fs::OpenOptions::new()
                     .write(true)
                     .create_new(true)
                     .open(path)
-                    .await?
-            } else {
-                tokio::fs::File::open(path).await?
-            }),
-            Self::Remote { address, session } => Stream::Remote(if create {
-                session.create_new(address).await?
-            } else {
-                session.open(address).await?
-            }),
+                    .await?,
+            ),
+            Self::Remote { address, session } => {
+                WriteStream::Remote(session.create_new(address).await?)
+            }
         })
     }
 }
 
-pub(super) enum Stream {
+pub(super) enum ReadStream {
     Local(tokio::fs::File),
     Remote(gds::service::remote::Stream),
 }
 
-impl Stream {
+impl ReadStream {
     /// # Errors
     /// Propagates stream read errors.
     pub(super) async fn read(&mut self, buffer: &mut [u8]) -> Result<usize, Error> {
@@ -174,6 +183,25 @@ impl Stream {
         }
     }
 
+    /// # Errors
+    /// Propagates remote close errors.
+    pub(super) async fn close(self) -> Result<(), Error> {
+        match self {
+            Self::Local(file) => {
+                drop(file);
+                Ok(())
+            }
+            Self::Remote(file) => Ok(file.close().await?),
+        }
+    }
+}
+
+pub(super) enum WriteStream {
+    Local(tokio::fs::File),
+    Remote(gds::service::remote::Stream),
+}
+
+impl WriteStream {
     /// # Errors
     /// Propagates stream write errors.
     pub(super) async fn write_all(&mut self, buffer: &[u8]) -> Result<(), Error> {

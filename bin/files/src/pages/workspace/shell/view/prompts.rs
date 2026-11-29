@@ -108,6 +108,7 @@ pub(super) fn prompt_dialogs(ctx: &Context) -> AnyView {
                                     c.0.prompt_decisions.clear();
                                     c.0.prompt.set(Prompt::Closed);
                                     accept();
+                                    c.advance_prompt_queue_if_closed();
                                 }
                                 DialogDecision::Cancel | DialogDecision::Dismiss => {
                                     c.cancel_prompt();
@@ -134,8 +135,7 @@ pub(super) fn prompt_dialogs(ctx: &Context) -> AnyView {
         let name_decision_cancel = ctx.clone();
         let name_decisions = ctx.0.prompt_decisions.clone();
         let name_body_ctx = ctx.clone();
-        let retained_name: Rc<RefCell<Option<(NameForm, Rc<dyn Fn(OsString)>, u64)>>> =
-            Rc::new(RefCell::new(None));
+        let retained_name: Rc<RefCell<Option<(NameForm, u64)>>> = Rc::new(RefCell::new(None));
 
         // 4. `Prompt::Conflict` -> `ModalDialog` (`DialogSize::Md`)
         let conflict_open =
@@ -144,10 +144,11 @@ pub(super) fn prompt_dialogs(ctx: &Context) -> AnyView {
         let conflict_decision_cancel = ctx.clone();
         let conflict_decisions = ctx.0.prompt_decisions.clone();
         let conflict_body_ctx = ctx.clone();
+        // Retain ONLY pure view-model data during exit animations so prompt closures,
+        // `ConflictSettlement`, `TaskLease`, `InhibitGuard`, and `DropHandle` drop immediately.
         type RetainedConflict = (
             crate::features::file_operations::transfer::Mode,
             crate::features::file_operations::paste::PasteConflict,
-            Rc<dyn Fn(crate::features::file_operations::paste::ConflictResolution)>,
             u64,
         );
         let retained_conflict: Rc<RefCell<Option<RetainedConflict>>> = Rc::new(RefCell::new(None));
@@ -159,8 +160,12 @@ pub(super) fn prompt_dialogs(ctx: &Context) -> AnyView {
         let unlock_decision_cancel = ctx.clone();
         let unlock_decisions = ctx.0.prompt_decisions.clone();
         let unlock_body_ctx = ctx;
-        let retained_unlock: Rc<RefCell<Option<(UnlockVolumeRequest, u64)>>> =
-            Rc::new(RefCell::new(None));
+        type RetainedUnlock = (
+            crate::entities::location::volumes::Volume,
+            Option<String>,
+            u64,
+        );
+        let retained_unlock: Rc<RefCell<Option<RetainedUnlock>>> = Rc::new(RefCell::new(None));
 
         view! {
             AboutDialog(
@@ -233,8 +238,7 @@ pub(super) fn prompt_dialogs(ctx: &Context) -> AnyView {
                         let generation = gen_sig.get();
                         let _z = enter_non_reactive_zone();
                         if let Prompt::Name { form, submit } = pb.0.prompt.get_untracked() {
-                            *retained.borrow_mut() =
-                                Some((form.clone(), Rc::clone(&submit), generation));
+                            *retained.borrow_mut() = Some((form.clone(), generation));
                             render_name_form(
                                 form,
                                 &pb,
@@ -242,14 +246,12 @@ pub(super) fn prompt_dialogs(ctx: &Context) -> AnyView {
                                 submit,
                                 &pb.0.prompt_decisions,
                             )
-                        } else if let Some((form, submit, retained_gen)) =
-                            retained.borrow().clone()
-                        {
+                        } else if let Some((form, retained_gen)) = retained.borrow().clone() {
                             render_name_form(
                                 form,
                                 &pb,
                                 retained_gen,
-                                submit,
+                                Rc::new(|_: OsString| {}),
                                 &pb.0.prompt_decisions,
                             )
                         } else {
@@ -306,12 +308,7 @@ pub(super) fn prompt_dialogs(ctx: &Context) -> AnyView {
                             ..
                         } = pb.0.prompt.get_untracked()
                         {
-                            *retained.borrow_mut() = Some((
-                                mode,
-                                conflict.clone(),
-                                Rc::clone(&resolve),
-                                generation,
-                            ));
+                            *retained.borrow_mut() = Some((mode, conflict.clone(), generation));
                             render_conflict_dialog(
                                 &pb,
                                 generation,
@@ -320,7 +317,7 @@ pub(super) fn prompt_dialogs(ctx: &Context) -> AnyView {
                                 resolve,
                                 &pb.0.prompt_decisions,
                             )
-                        } else if let Some((mode, conflict, resolve, retained_gen)) =
+                        } else if let Some((mode, conflict, retained_gen)) =
                             retained.borrow().clone()
                         {
                             render_conflict_dialog(
@@ -328,7 +325,7 @@ pub(super) fn prompt_dialogs(ctx: &Context) -> AnyView {
                                 retained_gen,
                                 mode,
                                 conflict,
-                                resolve,
+                                Rc::new(|_| {}),
                                 &pb.0.prompt_decisions,
                             )
                         } else {
@@ -376,16 +373,26 @@ pub(super) fn prompt_dialogs(ctx: &Context) -> AnyView {
                         let generation = gen_sig.get();
                         let _z = enter_non_reactive_zone();
                         if let Prompt::UnlockVolume(request) = pb.0.prompt.get_untracked() {
-                            *retained.borrow_mut() = Some((request.clone(), generation));
+                            *retained.borrow_mut() = Some((
+                                request.volume.clone(),
+                                request.initial_error.clone(),
+                                generation,
+                            ));
                             render_unlock_volume_dialog(
                                 request,
                                 &pb,
                                 generation,
                                 &pb.0.prompt_decisions,
                             )
-                        } else if let Some((request, retained_gen)) = retained.borrow().clone() {
+                        } else if let Some((volume, initial_error, retained_gen)) =
+                            retained.borrow().clone()
+                        {
                             render_unlock_volume_dialog(
-                                request,
+                                UnlockVolumeRequest {
+                                    volume,
+                                    initial_error,
+                                    submit: Rc::new(|_, _| {}),
+                                },
                                 &pb,
                                 retained_gen,
                                 &pb.0.prompt_decisions,

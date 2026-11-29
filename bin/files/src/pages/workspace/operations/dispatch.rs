@@ -23,10 +23,7 @@ use crate::{
         location::{Location, scheme},
     },
     features::pick_files,
-    shared::{
-        i18n,
-        lib::clipboard::{self, Clipboard, Payload},
-    },
+    shared::lib::clipboard::{Clipboard, Payload},
 };
 
 pub(in crate::pages::workspace) struct Dispatch<'a>(pub &'a Context);
@@ -263,11 +260,7 @@ impl Dispatch<'_> {
                 match payload {
                     Ok(Payload::Empty) => {}
                     Ok(Payload::Uris { mode, uris }) => {
-                        if mode == clipboard::Mode::Cut {
-                            ctx.report_notice(i18n::text_untracked("remote-cut-unavailable"));
-                        } else {
-                            RemoteOps(&ctx).paste_uri_payload(uris, destination, false);
-                        }
+                        RemoteOps(&ctx).paste_uri_payload(uris, destination, mode);
                     }
                     Ok(Payload::Local(snapshot)) => {
                         PasteOps(&ctx).start_local_paste(destination, snapshot);

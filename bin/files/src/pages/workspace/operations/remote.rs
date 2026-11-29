@@ -1,10 +1,9 @@
-//! Remote server connections, transfers, rename, URI paste, and deletion workflows.
+//! Remote server connections, transfers, managed read-only previews, rename, URI paste, and deletion workflows.
 
 use std::{
     ffi::OsString,
     path::{Path, PathBuf},
     rc::Rc,
-    time::{SystemTime, UNIX_EPOCH},
 };
 
 use gds::i18n as gds_i18n;
@@ -25,7 +24,7 @@ use super::super::{
     },
 };
 use super::{
-    lifecycle::{Lifecycle, preview_slice},
+    lifecycle::{Lifecycle, RecentPolicy, preview_slice},
     paste::PasteOps,
 };
 use crate::{
@@ -37,13 +36,12 @@ use crate::{
         connect_server::Intent,
         file_operations::{
             history,
-            paste::PasteJob,
             remote::{self as remote_transfer, Resource},
-            transfer,
+            transfer::RemotePreviewStore,
         },
         pick_files,
     },
-    shared::i18n,
+    shared::{i18n, lib::clipboard},
 };
 
 pub(super) fn server_affected_tab_ids(tabs: &[Tab], connection_key: &str) -> Vec<u64> {
@@ -98,11 +96,30 @@ pub(super) fn renamed_remote_address(
     }
 }
 
-fn remote_preview_dir() -> PathBuf {
-    let stamp = SystemTime::now()
-        .duration_since(UNIX_EPOCH)
-        .map_or(0, |d| d.as_nanos());
-    std::env::temp_dir().join(format!("gds-remote-{stamp}"))
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum RemoteDownloadTarget {
+    ChooseDirectory,
+    OpenPreview,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum RemoteHistoryPolicy {
+    Record,
+    Skip,
+}
+
+struct RemoteCopyRequest {
+    task_key: String,
+    origin_tab: Option<u64>,
+    sources: Vec<Resource>,
+    destination: Resource,
+    history: RemoteHistoryPolicy,
+}
+
+enum PreviewOutcome {
+    Ready(PathBuf),
+    Cancelled,
+    Failed(String),
 }
 
 pub(in crate::pages::workspace) struct RemoteOps<'a>(pub &'a Context);
@@ -139,12 +156,12 @@ impl RemoteOps<'_> {
                 }
             }
             EntryKind::File | EntryKind::SymbolicLink | EntryKind::Other => {
-                self.download_remote(vec![entry.address], true);
+                self.download_remote(vec![entry.address], RemoteDownloadTarget::OpenPreview);
             }
         }
     }
 
-    fn download_remote(&self, addresses: Vec<remote::Address>, open: bool) {
+    fn download_remote(&self, addresses: Vec<remote::Address>, target: RemoteDownloadTarget) {
         if addresses.is_empty() {
             return;
         }
@@ -171,25 +188,9 @@ impl RemoteOps<'_> {
             return;
         };
 
-        if open && addresses.len() == 1 {
+        if target == RemoteDownloadTarget::OpenPreview && addresses.len() == 1 {
             let addr = addresses[0].clone();
-            let preview_dir = remote_preview_dir();
-            if let Err(error) = std::fs::create_dir_all(&preview_dir) {
-                self.0.report_notice(error.to_string());
-                return;
-            }
-            let expected_local = preview_dir.join(addr.name());
-            self.run_remote_copy(
-                task_key,
-                Some(tab_id),
-                vec![Resource::Remote {
-                    address: addr,
-                    session,
-                }],
-                Resource::Local(preview_dir),
-                false,
-                Some(expected_local),
-            );
+            self.open_remote_preview(task_key, tab_id, addr, session);
             return;
         }
 
@@ -213,16 +214,185 @@ impl RemoteOps<'_> {
                         session: session.clone(),
                     })
                     .collect();
-                RemoteOps(&ctx).run_remote_copy(
-                    task_key.clone(),
-                    Some(tab_id),
+                RemoteOps(&ctx).run_remote_copy(RemoteCopyRequest {
+                    task_key: task_key.clone(),
+                    origin_tab: Some(tab_id),
                     sources,
-                    Resource::Local(dest),
-                    false,
-                    None,
-                );
+                    destination: Resource::Local(dest),
+                    history: RemoteHistoryPolicy::Skip,
+                });
             },
         );
+    }
+
+    /// Download one remote file into a private `0o700` cache directory off the UI thread, mark it
+    /// `0o400` read-only before launching the desktop handler (without polluting Recent Files),
+    /// and clean up immediately on failure or cancellation.
+    fn open_remote_preview(
+        &self,
+        task_key: String,
+        origin_tab: u64,
+        address: remote::Address,
+        session: remote::Session,
+    ) {
+        let label = gds_i18n::count_untracked("transfer-working", 1);
+        let Some(mut lease) = self.0.acquire_cancellable_task(task_key.clone(), label) else {
+            self.0
+                .report_notice(i18n::text_untracked("remote-task-running"));
+            return;
+        };
+        let scope = self.0.scope();
+        lease.begin_transfer_inhibit(&scope, i18n::text_untracked("transfer-inhibit-reason"));
+        let cancel = lease.token().expect("cancellable remote preview lease");
+        let buffer_size = self
+            .0
+            .0
+            .preferences
+            .snapshot()
+            .files
+            .transfer
+            .remote_buffer_bytes();
+        let spawn_scope = scope.clone();
+        let (tx, mut rx) = mpsc::unbounded_channel();
+        let (updates_tx, mut updates_rx) = watch::channel(remote_transfer::Progress::default());
+        drop(
+            spawn_scope.spawn_named("Download remote preview", async move {
+                let outcome = async {
+                    if cancel.is_cancelled() {
+                        return PreviewOutcome::Cancelled;
+                    }
+                    let preview_dir = match scope
+                        .spawn_blocking_named("Prepare remote preview cache", move || {
+                            RemotePreviewStore::default_store()?.allocate()
+                        })
+                        .await
+                    {
+                        Ok(Ok(dir)) => dir,
+                        Ok(Err(error)) => return PreviewOutcome::Failed(error.to_string()),
+                        Err(error) => return PreviewOutcome::Failed(error.to_string()),
+                    };
+                    if cancel.is_cancelled() {
+                        let _ = scope
+                            .spawn_blocking_named("Clean up cancelled remote preview", move || {
+                                preview_dir.cleanup()
+                            })
+                            .await;
+                        return PreviewOutcome::Cancelled;
+                    }
+                    let dir_path = preview_dir.path().to_path_buf();
+                    let expected_file = dir_path.join(address.name());
+                    let report = remote_transfer::copy(
+                        scope.clone(),
+                        vec![Resource::Remote { address, session }],
+                        Resource::Local(dir_path),
+                        remote_transfer::CopyOptions { buffer_size },
+                        cancel.clone(),
+                        updates_tx,
+                    )
+                    .await;
+                    if report.cancelled {
+                        let _ = scope
+                            .spawn_blocking_named("Clean up cancelled remote preview", move || {
+                                preview_dir.cleanup()
+                            })
+                            .await;
+                        return PreviewOutcome::Cancelled;
+                    }
+                    if !report.failures.is_empty() || report.completed.is_empty() {
+                        let _ = scope
+                            .spawn_blocking_named("Clean up failed remote preview", move || {
+                                preview_dir.cleanup()
+                            })
+                            .await;
+                        let detail = report
+                            .failures
+                            .into_iter()
+                            .map(|(item, err)| format!("{item}: {err}"))
+                            .collect::<Vec<_>>()
+                            .join("\n");
+                        return PreviewOutcome::Failed(detail);
+                    }
+                    match scope
+                        .spawn_blocking_named("Seal remote preview", move || {
+                            preview_dir.seal_and_register(&expected_file)
+                        })
+                        .await
+                    {
+                        Ok(Ok(sealed_path)) => PreviewOutcome::Ready(sealed_path),
+                        Ok(Err(error)) => PreviewOutcome::Failed(error.to_string()),
+                        Err(error) => PreviewOutcome::Failed(error.to_string()),
+                    }
+                }
+                .await;
+                let _ = tx.send(outcome);
+            }),
+        );
+
+        let progress_key = task_key;
+        let progress_weak = self.0.downgrade();
+        let weak = self.0.downgrade();
+        self.0.0.owner.with(|| {
+            drop(spawn_local(async move {
+                while updates_rx.changed().await.is_ok() {
+                    let Some(ctx) = progress_weak.upgrade() else {
+                        break;
+                    };
+                    let detail = {
+                        let p = updates_rx.borrow();
+                        format!(
+                            "{} · {} · {}",
+                            p.files,
+                            EntryPresentation::format_size(p.bytes),
+                            p.current
+                        )
+                    };
+                    ctx.set_background_task_detail(&progress_key, Some(detail));
+                }
+            }));
+            drop(spawn_local(async move {
+                let outcome = rx.recv().await;
+                lease.finish();
+                let Some(outcome) = outcome else {
+                    return;
+                };
+                let Some(ctx) = weak.upgrade() else {
+                    return;
+                };
+                Navigator(&ctx).refresh_tab(origin_tab);
+                match outcome {
+                    PreviewOutcome::Ready(path) => {
+                        Lifecycle(&ctx).open_file_with_policy(
+                            path,
+                            OpenMode::DefaultApplication,
+                            RecentPolicy::Skip,
+                        );
+                    }
+                    PreviewOutcome::Cancelled => {
+                        ctx.report_notice(i18n::text_untracked("remote-cancelled"));
+                    }
+                    PreviewOutcome::Failed(detail) => {
+                        let headline = gds::t_untracked!(
+                            "transfer-partial",
+                            succeeded = 0_i64,
+                            failed = 1_i64
+                        );
+                        let message = if detail.is_empty() {
+                            headline.clone()
+                        } else {
+                            format!("{headline}\n{detail}")
+                        };
+                        ctx.report_notice(message);
+                        ctx.notify_if_unfocused(
+                            "remote-transfer",
+                            i18n::text_untracked("transfer-notify-failed-title"),
+                            headline,
+                            true,
+                        );
+                    }
+                }
+                ctx.focus_content();
+            }));
+        });
     }
 
     pub(in crate::pages::workspace) fn upload_remote(&self) {
@@ -257,17 +427,16 @@ impl RemoteOps<'_> {
                     return;
                 }
                 let sources = paths.into_iter().map(Resource::Local).collect();
-                RemoteOps(&ctx).run_remote_copy(
-                    task_key.clone(),
-                    Some(tab_id),
+                RemoteOps(&ctx).run_remote_copy(RemoteCopyRequest {
+                    task_key: task_key.clone(),
+                    origin_tab: Some(tab_id),
                     sources,
-                    Resource::Remote {
+                    destination: Resource::Remote {
                         address: dest_address.clone(),
                         session: session.clone(),
                     },
-                    false,
-                    None,
-                );
+                    history: RemoteHistoryPolicy::Skip,
+                });
             },
         );
     }
@@ -284,7 +453,7 @@ impl RemoteOps<'_> {
                 })
                 .collect()
         });
-        self.download_remote(addresses, false);
+        self.download_remote(addresses, RemoteDownloadTarget::ChooseDirectory);
     }
 
     pub(in crate::pages::workspace) fn disconnect_remote_address(&self, address: remote::Address) {
@@ -372,12 +541,12 @@ impl RemoteOps<'_> {
                 ctx.report_notice(i18n::text_untracked("rename-error-invalid"));
                 return;
             };
-            let Some(_cancel) =
-                ctx.begin_background_task(task_key.clone(), i18n::text_untracked("rename-working"))
+            // Remote rename is a single atomic RPC that cannot be cancelled truthfully once sent.
+            let Some(lease) =
+                ctx.acquire_atomic_task(task_key.clone(), i18n::text_untracked("rename-working"))
             else {
                 return;
             };
-            let finish_key = task_key.clone();
             let session = session.clone();
             let from = from.clone();
             let display_name = new_name.to_owned();
@@ -389,13 +558,14 @@ impl RemoteOps<'_> {
             let weak = ctx.downgrade();
             ctx.0.owner.with(|| {
                 drop(spawn_local(async move {
-                    let Some(result) = rx.recv().await else {
+                    let result = rx.recv().await;
+                    lease.finish();
+                    let Some(result) = result else {
                         return;
                     };
                     let Some(ctx) = weak.upgrade() else {
                         return;
                     };
-                    let _ = ctx.finish_background_task(&finish_key);
                     match result {
                         Ok(()) => {
                             Navigator(&ctx).refresh_tab(tab_id);
@@ -417,35 +587,47 @@ impl RemoteOps<'_> {
         });
     }
 
-    pub(super) fn paste_uri_payload(&self, uris: Vec<String>, destination: PathBuf, cut: bool) {
-        if cut {
+    pub(super) fn paste_uri_payload(
+        &self,
+        uris: Vec<String>,
+        destination: PathBuf,
+        mode: clipboard::Mode,
+    ) {
+        if mode == clipboard::Mode::Cut {
             self.0
                 .report_notice(i18n::text_untracked("remote-cut-unavailable"));
             return;
         }
         let parsed = classify_uri_payload(&uris);
-        if !parsed.local.is_empty() {
-            let job = PasteJob::new(destination.clone(), transfer::Mode::Copy, parsed.local);
-            PasteOps(self.0).inspect_paste(job, false, true, None);
+        // Validate every remote session upfront BEFORE launching any local or remote leg so a
+        // disconnected host fails atomically rather than stranding half the paste.
+        let mut resources = Vec::with_capacity(parsed.remote.len());
+        for address in parsed.remote {
+            let Some(session) = self.0.0.connector.session(&address) else {
+                self.0
+                    .report_notice(i18n::text_untracked("remote-connect-source"));
+                return;
+            };
+            resources.push(Resource::Remote { address, session });
         }
-        if !parsed.remote.is_empty() {
-            let mut resources = Vec::with_capacity(parsed.remote.len());
-            for address in parsed.remote {
-                let Some(session) = self.0.0.connector.session(&address) else {
-                    self.0
-                        .report_notice(i18n::text_untracked("remote-connect-source"));
-                    return;
-                };
-                resources.push(Resource::Remote { address, session });
+
+        match (parsed.local.is_empty(), resources.is_empty()) {
+            (true, true) => {}
+            (false, false) => {
+                PasteOps(self.0).start_mixed_uri_paste(destination, parsed.local, resources);
             }
-            self.run_remote_copy(
-                FILES_TASK_KEY.to_owned(),
-                None,
-                resources,
-                Resource::Local(destination),
-                true,
-                None,
-            );
+            (false, true) => {
+                PasteOps(self.0).start_copy_paste(destination, parsed.local);
+            }
+            (true, false) => {
+                self.run_remote_copy(RemoteCopyRequest {
+                    task_key: FILES_TASK_KEY.to_owned(),
+                    origin_tab: None,
+                    sources: resources,
+                    destination: Resource::Local(destination),
+                    history: RemoteHistoryPolicy::Record,
+                });
+            }
         }
     }
 
@@ -495,26 +677,23 @@ impl RemoteOps<'_> {
         let ctx = self.0.clone();
         self.0
             .confirm_with_options(title, message, primary, options, move || {
-                let Some(cancel) = ctx.begin_background_task(
+                let Some(mut lease) = ctx.acquire_cancellable_task(
                     task_key.clone(),
                     gds_i18n::count_untracked("delete-working", count),
                 ) else {
                     return;
                 };
-                let finish_key = task_key.clone();
+                lease.begin_transfer_inhibit(
+                    &ctx.scope(),
+                    i18n::text_untracked("transfer-inhibit-reason"),
+                );
+                let cancel = lease.token().expect("cancellable remote delete lease");
                 let progress_key = task_key.clone();
                 let to_delete = resources.clone();
-                let inhibit_scope = ctx.scope();
-                let inhibit_reason = i18n::text_untracked("transfer-inhibit-reason");
                 let (tx, mut rx) = mpsc::unbounded_channel();
                 let (updates_tx, mut updates_rx) =
                     watch::channel(remote_transfer::Progress::default());
                 drop(ctx.scope().spawn_named("Delete remote files", async move {
-                    let _inhibit = gds::service::desktop::InhibitGuard::delayed(
-                        &inhibit_scope,
-                        gds::service::desktop::DEFAULT_INHIBIT_DELAY,
-                        inhibit_reason,
-                    );
                     let report = remote_transfer::delete(to_delete, cancel, updates_tx).await;
                     let _ = tx.send(report);
                 }));
@@ -531,13 +710,14 @@ impl RemoteOps<'_> {
                         }
                     }));
                     drop(spawn_local(async move {
-                        let Some(report) = rx.recv().await else {
+                        let report = rx.recv().await;
+                        lease.finish();
+                        let Some(report) = report else {
                             return;
                         };
                         let Some(ctx) = weak.upgrade() else {
                             return;
                         };
-                        let _ = ctx.finish_background_task(&finish_key);
                         Navigator(&ctx).refresh_tab(tab_id);
                         if report.cancelled {
                             ctx.report_notice(i18n::text_untracked("remote-cancelled"));
@@ -586,22 +766,24 @@ impl RemoteOps<'_> {
         (self.0.0.open_picker_window)(title, launch, callback);
     }
 
-    fn run_remote_copy(
-        &self,
-        task_key: String,
-        origin_tab: Option<u64>,
-        sources: Vec<Resource>,
-        destination: Resource,
-        record_history: bool,
-        open_after: Option<PathBuf>,
-    ) {
+    fn run_remote_copy(&self, request: RemoteCopyRequest) {
+        let RemoteCopyRequest {
+            task_key,
+            origin_tab,
+            sources,
+            destination,
+            history,
+        } = request;
         let count = sources.len();
         let label = gds_i18n::count_untracked("transfer-working", count);
-        let Some(cancel) = self.0.begin_background_task(task_key.clone(), label) else {
+        let Some(mut lease) = self.0.acquire_cancellable_task(task_key.clone(), label) else {
             self.0
                 .report_notice(i18n::text_untracked("remote-task-running"));
             return;
         };
+        let scope = self.0.scope();
+        lease.begin_transfer_inhibit(&scope, i18n::text_untracked("transfer-inhibit-reason"));
+        let cancel = lease.token().expect("cancellable remote copy lease");
         let local_dest = match &destination {
             Resource::Local(path) => Some(path.clone()),
             Resource::Remote { .. } => None,
@@ -614,18 +796,10 @@ impl RemoteOps<'_> {
             .files
             .transfer
             .remote_buffer_bytes();
-        let scope = self.0.scope();
         let spawn_scope = scope.clone();
-        let inhibit_scope = scope.clone();
-        let inhibit_reason = i18n::text_untracked("transfer-inhibit-reason");
         let (tx, mut rx) = mpsc::unbounded_channel();
         let (updates_tx, mut updates_rx) = watch::channel(remote_transfer::Progress::default());
         drop(spawn_scope.spawn_named("Remote file transfer", async move {
-            let _inhibit = gds::service::desktop::InhibitGuard::delayed(
-                &inhibit_scope,
-                gds::service::desktop::DEFAULT_INHIBIT_DELAY,
-                inhibit_reason,
-            );
             let report = remote_transfer::copy(
                 scope,
                 sources,
@@ -638,7 +812,7 @@ impl RemoteOps<'_> {
             let _ = tx.send(report);
         }));
 
-        let progress_key = task_key.clone();
+        let progress_key = task_key;
         let progress_weak = self.0.downgrade();
         let weak = self.0.downgrade();
         self.0.0.owner.with(|| {
@@ -660,19 +834,17 @@ impl RemoteOps<'_> {
                 }
             }));
             drop(spawn_local(async move {
-                let Some(report) = rx.recv().await else {
+                let report = rx.recv().await;
+                lease.finish();
+                let Some(report) = report else {
                     return;
                 };
                 let Some(ctx) = weak.upgrade() else {
                     return;
                 };
-                let _ = ctx.finish_background_task(&task_key);
-                if record_history && !report.undo.is_empty() {
-                    ctx.update(|state| {
-                        state
-                            .history
-                            .record(history::Entry::new(history::Kind::Copy, report.undo));
-                    });
+                let lifecycle = Lifecycle(&ctx);
+                if history == RemoteHistoryPolicy::Record && !report.undo.is_empty() {
+                    lifecycle.record_history(history::Entry::new(history::Kind::Copy, report.undo));
                 }
                 let navigator = Navigator(&ctx);
                 if let Some(tab_id) = origin_tab {
@@ -680,7 +852,6 @@ impl RemoteOps<'_> {
                 } else {
                     navigator.refresh();
                 }
-                let lifecycle = Lifecycle(&ctx);
                 if let Some(dest_dir) = local_dest {
                     lifecycle.refresh_affected(&[dest_dir]);
                 }
@@ -704,8 +875,6 @@ impl RemoteOps<'_> {
                         headline,
                         true,
                     );
-                } else if let Some(path) = open_after {
-                    lifecycle.open_file(path, OpenMode::DefaultApplication);
                 } else {
                     let message = gds_i18n::count_untracked("copy-done", report.completed.len());
                     ctx.report_success(message.clone());

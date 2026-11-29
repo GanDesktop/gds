@@ -521,6 +521,7 @@ pub(in crate::pages::workspace) fn render_conflict_dialog(
             action,
             apply_to_all: apply_all.get_untracked(),
         });
+        dispatch_ctx.advance_prompt_queue_if_closed();
     });
 
     let confirm_rename_dispatch = Rc::clone(&dispatch_action);

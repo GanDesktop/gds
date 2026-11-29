@@ -4,9 +4,13 @@ use std::{
     collections::HashSet,
     io,
     path::{Component, Path, PathBuf},
+    sync::{LazyLock, Mutex},
 };
 
-use super::names::{self, NamedTarget};
+use super::{
+    names::{self, NamedTarget},
+    snapshot::Snapshot,
+};
 
 #[cfg(any(target_os = "linux", target_os = "freebsd"))]
 use rustix::{
@@ -38,9 +42,64 @@ pub enum CollisionPolicy {
     /// Fail atomically with [`Error::Conflict`] if the destination already exists.
     #[default]
     Fail,
-    /// Atomically replace an existing non-directory destination (file or symlink).
-    /// Replacing an existing directory is still refused with [`Error::Conflict`].
-    ReplaceNonDirectory,
+    /// Atomically replace an existing non-directory destination (file or symlink) ONLY when it
+    /// still matches the inspected [`Snapshot`] approved by the user. Replacing a directory,
+    /// a concurrently modified target, or a same-inode hard link is refused.
+    ReplaceNonDirectory { expected: Snapshot },
+}
+
+/// Whether a committed destination created a new entry or replaced an approved existing entry.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum CommitDisposition {
+    Created,
+    Replaced,
+}
+
+/// Proof of a committed destination together with its post-commit snapshot.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct CommittedDestination {
+    pub disposition: CommitDisposition,
+    pub snapshot: Option<Snapshot>,
+}
+
+/// Mutually exclusive per-item result of executing a transfer batch.
+#[derive(Debug)]
+pub enum TransferOutcome {
+    /// Destination committed cleanly and (for Move) source was removed.
+    Completed(CommittedDestination),
+    /// Destination committed on disk, but a post-commit step (source removal or staging cleanup)
+    /// failed.
+    CommittedWithPostError {
+        committed: CommittedDestination,
+        error: Error,
+    },
+    /// Move onto another hard link of the same inode: POSIX `rename` would silently no-op, so
+    /// neither link was altered and nothing was claimed as moved.
+    SameInodeNoop,
+    /// Nothing was committed at the destination.
+    Failed(Error),
+}
+
+impl TransferOutcome {
+    pub fn is_ok(&self) -> bool {
+        matches!(self, Self::Completed(_))
+    }
+
+    pub fn was_replaced(&self) -> bool {
+        matches!(
+            self,
+            Self::Completed(CommittedDestination {
+                disposition: CommitDisposition::Replaced,
+                ..
+            }) | Self::CommittedWithPostError {
+                committed: CommittedDestination {
+                    disposition: CommitDisposition::Replaced,
+                    ..
+                },
+                ..
+            }
+        )
+    }
 }
 
 /// One planned transfer entry with an explicit destination directory, target leaf name, and
@@ -286,10 +345,7 @@ impl Batch {
                         source: entry.source,
                         destination,
                         policy: entry.policy,
-                        replaced: false,
-                        destination_committed: false,
-                        committed_snapshot: None,
-                        result: Err(Error::UnsupportedPlatform),
+                        outcome: TransferOutcome::Failed(Error::UnsupportedPlatform),
                     }
                 })
                 .collect();
@@ -313,25 +369,22 @@ impl Batch {
                     source: entry.source,
                     destination,
                     policy: entry.policy,
-                    replaced: false,
-                    destination_committed: false,
-                    committed_snapshot: None,
-                    result: Ok(()),
+                    outcome: TransferOutcome::Failed(Error::Cancelled),
                 };
                 let source_invalidation =
                     (mode == Mode::Move && !cancel.is_cancelled()).then(|| {
                         gds::service::file_inspection::ThumbnailInvalidation::capture(&item.source)
                     });
-                item.result = if cancel.is_cancelled() {
-                    Err(Error::Cancelled)
+                item.outcome = if cancel.is_cancelled() {
+                    TransferOutcome::Failed(Error::Cancelled)
                 } else {
                     item.transfer(mode, buffer_size, &cancel)
                 };
-                if item.result.is_ok() {
+                if item.outcome.is_ok() {
                     if let Some(invalidation) = source_invalidation {
                         invalidation.invalidate();
                     }
-                    if item.replaced {
+                    if item.outcome.was_replaced() {
                         gds::service::file_inspection::invalidate_thumbnail_cache(
                             &item.destination,
                         );
@@ -439,18 +492,21 @@ pub struct Item {
     pub source: PathBuf,
     pub destination: PathBuf,
     pub policy: CollisionPolicy,
-    /// True when an existing non-directory destination was replaced atomically.
-    pub replaced: bool,
-    /// Also true when a later source-removal or staging-cleanup error leaves a complete destination.
-    pub destination_committed: bool,
-    pub committed_snapshot: Option<super::snapshot::Snapshot>,
-    pub result: Result<(), Error>,
+    pub outcome: TransferOutcome,
 }
 
 #[derive(Debug)]
 pub struct Report {
     pub mode: Mode,
     pub items: Vec<Item>,
+}
+
+#[cfg(any(target_os = "linux", target_os = "freebsd"))]
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum DestinationCheck {
+    Absent,
+    SameInode,
+    ReplaceVerified(Snapshot),
 }
 
 #[cfg(any(target_os = "linux", target_os = "freebsd"))]
@@ -526,40 +582,137 @@ impl Prepared {
         rustix::fs::renameat(CWD, source, CWD, destination)
     }
 
+    #[cfg(target_os = "linux")]
+    fn rename_exchange(left: &Path, right: &Path) -> Result<(), Errno> {
+        rustix::fs::renameat_with(CWD, left, CWD, right, RenameFlags::EXCHANGE)
+    }
+
     /// Validates destination according to `policy` before starting a copy or replacing move.
-    /// Returns `Ok(true)` when an existing non-directory destination will be replaced.
     ///
     /// # Errors
-    /// Reports [`Error::Conflict`] when `Fail` encounters an existing path or when
-    /// `ReplaceNonDirectory` encounters a directory or self-overwrite.
-    fn check_destination(&self, policy: CollisionPolicy) -> Result<bool, Error> {
+    /// Reports [`Error::Conflict`] when `Fail` encounters an existing path, when
+    /// `ReplaceNonDirectory` encounters a directory, self-overwrite, or a destination whose
+    /// identity/content/ctime changed since user review.
+    fn check_destination(
+        &self,
+        mode: Mode,
+        policy: CollisionPolicy,
+    ) -> Result<DestinationCheck, Error> {
         if self.source == self.destination {
             return Err(Error::Conflict {
                 path: self.destination.clone(),
             });
         }
         match fs::symlink_metadata(&self.destination) {
-            Ok(existing) => match policy {
-                CollisionPolicy::Fail => Err(Error::Conflict {
-                    path: self.destination.clone(),
-                }),
-                CollisionPolicy::ReplaceNonDirectory => {
-                    if self.metadata.is_dir() || existing.is_dir() {
-                        Err(Error::Conflict {
-                            path: self.destination.clone(),
-                        })
-                    } else {
-                        Ok(true)
+            Ok(existing) => {
+                let same_inode =
+                    self.metadata.dev() == existing.dev() && self.metadata.ino() == existing.ino();
+                match policy {
+                    CollisionPolicy::Fail => Err(Error::Conflict {
+                        path: self.destination.clone(),
+                    }),
+                    CollisionPolicy::ReplaceNonDirectory { expected } => {
+                        if mode == Mode::Move && same_inode {
+                            return Ok(DestinationCheck::SameInode);
+                        }
+                        if self.metadata.is_dir() || existing.is_dir() {
+                            return Err(Error::Conflict {
+                                path: self.destination.clone(),
+                            });
+                        }
+                        let current = Snapshot::from_metadata(&existing);
+                        if current != expected {
+                            return Err(Error::Conflict {
+                                path: self.destination.clone(),
+                            });
+                        }
+                        Ok(DestinationCheck::ReplaceVerified(expected))
                     }
                 }
-            },
-            Err(error) if error.kind() == io::ErrorKind::NotFound => Ok(false),
+            }
+            Err(error) if error.kind() == io::ErrorKind::NotFound => Ok(DestinationCheck::Absent),
             Err(error) => Err(Error::filesystem(
                 "inspect target",
                 &self.destination,
                 error,
             )),
         }
+    }
+
+    /// Re-verify destination immediately before committing a staged payload.
+    ///
+    /// When `expected` is `Some(snapshot)` and the destination still exists, on Linux this uses
+    /// atomic `renameat2(..., RENAME_EXCHANGE)` to swap the old entry into private staging and
+    /// inspects its post-exchange identity/size/mtime before allowing staging cleanup to unlink
+    /// it; if a concurrent writer won the race, the entries are exchanged back and
+    /// [`Error::Conflict`] is returned. If the destination vanished before commit, `NOREPLACE`
+    /// is used so a freshly created file cannot be blindly overwritten.
+    fn commit_staged_payload(
+        &self,
+        staged_payload: &Path,
+        expected_replace: Option<Snapshot>,
+    ) -> Result<CommitDisposition, Error> {
+        let Some(expected) = expected_replace else {
+            Self::rename_no_replace(staged_payload, &self.destination)
+                .map_err(|error| self.rename_error(error))?;
+            return Ok(CommitDisposition::Created);
+        };
+
+        match Snapshot::capture(&self.destination) {
+            Err(error) if error.kind() == io::ErrorKind::NotFound => {
+                Self::rename_no_replace(staged_payload, &self.destination)
+                    .map_err(|err| self.rename_error(err))?;
+                return Ok(CommitDisposition::Created);
+            }
+            Err(error) => {
+                return Err(Error::filesystem(
+                    "recheck replacement target",
+                    &self.destination,
+                    error,
+                ));
+            }
+            Ok(current) if current != expected || current.is_directory() => {
+                return Err(Error::Conflict {
+                    path: self.destination.clone(),
+                });
+            }
+            Ok(_) => {}
+        }
+
+        #[cfg(target_os = "linux")]
+        {
+            match Self::rename_exchange(staged_payload, &self.destination) {
+                Ok(()) => {
+                    let swapped_matches = Snapshot::capture(staged_payload).is_ok_and(|swapped| {
+                        !swapped.is_directory() && expected.matches_after_exchange(&swapped)
+                    });
+                    if swapped_matches {
+                        return Ok(CommitDisposition::Replaced);
+                    }
+                    // Concurrent writer changed destination between pre-check and exchange:
+                    // swap back so the unexpected destination entry is preserved intact.
+                    let _ = Self::rename_exchange(staged_payload, &self.destination);
+                    return Err(Error::Conflict {
+                        path: self.destination.clone(),
+                    });
+                }
+                Err(Errno::NOENT) => {
+                    Self::rename_no_replace(staged_payload, &self.destination)
+                        .map_err(|error| self.rename_error(error))?;
+                    return Ok(CommitDisposition::Created);
+                }
+                Err(Errno::INVAL | Errno::NOSYS | Errno::OPNOTSUPP) => {
+                    // Filesystem does not support RENAME_EXCHANGE; fall through to pre-checked
+                    // POSIX renameat (narrow race between lstat and renameat is unavoidable on
+                    // filesystems without atomic conditional replace).
+                }
+                Err(error) => return Err(self.rename_error(error)),
+            }
+        }
+
+        Self::rename_replace(staged_payload, &self.destination)
+            .map_err(|error| self.rename_error(error))?;
+        Ok(CommitDisposition::Replaced)
     }
 
     fn rename_error(&self, error: Errno) -> Error {
@@ -596,39 +749,41 @@ impl Prepared {
 
 #[cfg(any(target_os = "linux", target_os = "freebsd"))]
 impl Item {
-    /// # Errors
-    /// Retains the source on copy/commit failure; a post-commit failure is accompanied by `destination_committed`.
+    /// Execute one transfer item, returning a mutually exclusive [`TransferOutcome`].
     fn transfer(
         &mut self,
         mode: Mode,
         buffer_size: usize,
         cancel: &tokio_util::sync::CancellationToken,
-    ) -> Result<(), Error> {
-        let prepared = Prepared::new(self)?;
+    ) -> TransferOutcome {
+        let prepared = match Prepared::new(self) {
+            Ok(prepared) => prepared,
+            Err(error) => return TransferOutcome::Failed(error),
+        };
         let policy = self.policy;
-        let will_replace = prepared.check_destination(policy)?;
+        let check = match prepared.check_destination(mode, policy) {
+            Ok(check) => check,
+            Err(error) => return TransferOutcome::Failed(error),
+        };
+        if check == DestinationCheck::SameInode {
+            return TransferOutcome::SameInodeNoop;
+        }
+        let expected_replace = match check {
+            DestinationCheck::ReplaceVerified(expected) => Some(expected),
+            DestinationCheck::Absent | DestinationCheck::SameInode => None,
+        };
+
         if mode == Mode::Move {
-            let rename_result = match policy {
-                CollisionPolicy::Fail => {
-                    Prepared::rename_no_replace(&prepared.source, &prepared.destination)
-                }
-                CollisionPolicy::ReplaceNonDirectory => {
-                    Prepared::rename_replace(&prepared.source, &prepared.destination)
-                }
-            };
-            match rename_result {
-                Ok(()) => {
-                    self.replaced = will_replace || policy == CollisionPolicy::ReplaceNonDirectory;
-                    self.destination_committed = true;
-                    self.committed_snapshot =
-                        super::snapshot::Snapshot::capture(&prepared.destination).ok();
-                    return Ok(());
-                }
-                Err(Errno::XDEV) => {}
-                Err(error) => return Err(prepared.rename_error(error)),
+            match Self::try_same_device_move(&prepared, expected_replace) {
+                SameDeviceMove::Finished(outcome) => return outcome,
+                SameDeviceMove::CrossDevice => {}
             }
         }
-        let stage = Staging::new(&prepared.directory)?;
+
+        let stage = match Staging::new(&prepared.directory) {
+            Ok(stage) => stage,
+            Err(error) => return TransferOutcome::Failed(error),
+        };
         let node = Node {
             source: prepared.source.clone(),
             destination: stage.payload(),
@@ -636,6 +791,7 @@ impl Item {
             buffer_size,
         };
         let mut copied = None;
+        let mut committed: Option<CommittedDestination> = None;
         let result = node.copy_root().and_then(|manifest| {
             if cancel.is_cancelled() {
                 return Err(Error::Cancelled);
@@ -647,28 +803,129 @@ impl Item {
                     path: prepared.source.clone(),
                 });
             }
-            let commit_result = match policy {
-                CollisionPolicy::Fail => {
-                    Prepared::rename_no_replace(&node.destination, &prepared.destination)
-                }
-                CollisionPolicy::ReplaceNonDirectory => {
-                    Prepared::rename_replace(&node.destination, &prepared.destination)
-                }
-            };
-            commit_result.map_err(|error| prepared.rename_error(error))?;
-            self.replaced = will_replace || policy == CollisionPolicy::ReplaceNonDirectory;
-            self.destination_committed = true;
-            self.committed_snapshot =
-                super::snapshot::Snapshot::capture(&prepared.destination).ok();
+            let disposition =
+                prepared.commit_staged_payload(&node.destination, expected_replace)?;
+            committed = Some(CommittedDestination {
+                disposition,
+                snapshot: Snapshot::capture(&prepared.destination).ok(),
+            });
             copied = Some(manifest);
             Ok(())
         });
-        stage.finish(result)?;
-        if mode == Mode::Move {
-            prepared.remove_source(copied.as_ref().expect("successful copy has manifest"))?;
+
+        match (committed, stage.finish(result)) {
+            (Some(committed), Ok(())) => {
+                if mode == Mode::Move
+                    && let Err(error) = prepared
+                        .remove_source(copied.as_ref().expect("successful copy has manifest"))
+                {
+                    return TransferOutcome::CommittedWithPostError { committed, error };
+                }
+                TransferOutcome::Completed(committed)
+            }
+            (Some(committed), Err(error)) => {
+                TransferOutcome::CommittedWithPostError { committed, error }
+            }
+            (None, Err(error)) => TransferOutcome::Failed(error),
+            (None, Ok(())) => unreachable!("Ok copy step always records committed destination"),
         }
-        Ok(())
     }
+
+    fn try_same_device_move(
+        prepared: &Prepared,
+        expected_replace: Option<Snapshot>,
+    ) -> SameDeviceMove {
+        let Some(expected) = expected_replace else {
+            return match Prepared::rename_no_replace(&prepared.source, &prepared.destination) {
+                Ok(()) => {
+                    SameDeviceMove::Finished(TransferOutcome::Completed(CommittedDestination {
+                        disposition: CommitDisposition::Created,
+                        snapshot: Snapshot::capture(&prepared.destination).ok(),
+                    }))
+                }
+                Err(Errno::XDEV) => SameDeviceMove::CrossDevice,
+                Err(error) => {
+                    SameDeviceMove::Finished(TransferOutcome::Failed(prepared.rename_error(error)))
+                }
+            };
+        };
+
+        // Stage the source inside a private 0o700 directory in the destination folder so the
+        // exchanged old destination never appears at `prepared.source`, and abort back to
+        // `prepared.source` if destination verification fails.
+        let stage = match Staging::new(&prepared.directory) {
+            Ok(stage) => stage,
+            Err(error) => return SameDeviceMove::Finished(TransferOutcome::Failed(error)),
+        };
+        let staged_source = stage.payload();
+        match Prepared::rename_no_replace(&prepared.source, &staged_source) {
+            Ok(()) => {}
+            Err(Errno::XDEV) => {
+                let _ = stage.finish(Ok(()));
+                return SameDeviceMove::CrossDevice;
+            }
+            Err(error) => {
+                let err = prepared.rename_error(error);
+                return SameDeviceMove::Finished(TransferOutcome::Failed(
+                    match stage.finish(Err(err)) {
+                        Ok(()) => unreachable!("Err passed into stage.finish cannot return Ok"),
+                        Err(combined) => combined,
+                    },
+                ));
+            }
+        }
+
+        match prepared.commit_staged_payload(&staged_source, Some(expected)) {
+            Ok(disposition) => {
+                let committed = CommittedDestination {
+                    disposition,
+                    snapshot: Snapshot::capture(&prepared.destination).ok(),
+                };
+                match stage.finish(Ok(())) {
+                    Ok(()) => SameDeviceMove::Finished(TransferOutcome::Completed(committed)),
+                    Err(error) => {
+                        SameDeviceMove::Finished(TransferOutcome::CommittedWithPostError {
+                            committed,
+                            error,
+                        })
+                    }
+                }
+            }
+            Err(error) => {
+                // Restore the user's source entry before removing staging. If restoration fails,
+                // preserve the staging directory so the source is never deleted.
+                match Prepared::rename_no_replace(&staged_source, &prepared.source) {
+                    Ok(()) => {
+                        let final_err = match stage.finish(Err(error)) {
+                            Ok(()) => unreachable!("Err passed into stage.finish cannot return Ok"),
+                            Err(combined) => combined,
+                        };
+                        SameDeviceMove::Finished(TransferOutcome::Failed(final_err))
+                    }
+                    Err(restore_err) => {
+                        let kept = stage.keep_path();
+                        tracing::error!(
+                            staged = %kept.display(),
+                            source = %prepared.source.display(),
+                            %restore_err,
+                            "could not restore staged move source after replacement conflict; preserving staged copy"
+                        );
+                        SameDeviceMove::Finished(TransferOutcome::Failed(Error::StagingCleanup {
+                            path: kept,
+                            source: restore_err.into(),
+                            operation: Some(Box::new(error)),
+                        }))
+                    }
+                }
+            }
+        }
+    }
+}
+
+#[cfg(any(target_os = "linux", target_os = "freebsd"))]
+enum SameDeviceMove {
+    Finished(TransferOutcome),
+    CrossDevice,
 }
 
 #[cfg(any(target_os = "linux", target_os = "freebsd"))]
@@ -996,6 +1253,10 @@ impl Staging {
         self.directory.path().join("entry")
     }
 
+    fn keep_path(self) -> PathBuf {
+        self.directory.keep()
+    }
+
     /// # Errors
     /// Propagates the operation error and explicitly reports cleanup failures, retaining both errors when needed.
     fn finish(self, operation: Result<(), Error>) -> Result<(), Error> {
@@ -1030,6 +1291,349 @@ impl Staging {
         }
         Ok(())
     }
+}
+
+/// Process-tracked remote-preview directories created during this session for clean exit removal.
+static SESSION_PREVIEW_DIRS: LazyLock<Mutex<Vec<PathBuf>>> =
+    LazyLock::new(|| Mutex::new(Vec::new()));
+
+/// Managed, private (`0o700`), read-only (`0o400`) cache for remote files opened via desktop
+/// handlers under `$XDG_CACHE_HOME/gds/files/remote-preview/<random-id>/<filename>`.
+#[derive(Clone, Debug)]
+pub(crate) struct RemotePreviewStore {
+    root: PathBuf,
+}
+
+/// Owned per-open preview directory. Dropping before [`Self::seal_and_register`] removes the
+/// directory automatically so failed or cancelled downloads never leave stale copies behind.
+pub(crate) struct PreviewDir {
+    dir: PathBuf,
+    retained: bool,
+}
+
+impl PreviewDir {
+    pub(crate) fn path(&self) -> &Path {
+        &self.dir
+    }
+
+    /// Mark the downloaded regular file read-only (`0o400` on Unix) so edits are not silently lost
+    /// in an un-synced cache file, and register its parent directory for cleanup on normal app exit.
+    ///
+    /// # Errors
+    /// Rejects symlinks or non-regular targets and reports permission failures.
+    pub(crate) fn seal_and_register(mut self, file_path: &Path) -> io::Result<PathBuf> {
+        if file_path.parent() != Some(self.dir.as_path()) {
+            return Err(io::Error::new(
+                io::ErrorKind::InvalidInput,
+                "preview file is outside its allocated preview directory",
+            ));
+        }
+        let meta = std::fs::symlink_metadata(file_path)?;
+        if meta.file_type().is_symlink() || !meta.is_file() {
+            return Err(io::Error::new(
+                io::ErrorKind::InvalidInput,
+                "downloaded remote preview is not a regular file",
+            ));
+        }
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt as _;
+            std::fs::set_permissions(file_path, std::fs::Permissions::from_mode(0o400))?;
+        }
+        #[cfg(not(unix))]
+        {
+            let mut perms = meta.permissions();
+            perms.set_readonly(true);
+            std::fs::set_permissions(file_path, perms)?;
+        }
+        self.retained = true;
+        {
+            let mut tracked = SESSION_PREVIEW_DIRS
+                .lock()
+                .unwrap_or_else(std::sync::PoisonError::into_inner);
+            tracked.push(self.dir.clone());
+        }
+        Ok(file_path.to_path_buf())
+    }
+
+    /// Immediately remove this preview directory (for cancelled or failed downloads).
+    ///
+    /// # Errors
+    /// Reports directory cleanup errors other than `NotFound`.
+    pub(crate) fn cleanup(mut self) -> io::Result<()> {
+        self.retained = true;
+        remove_preview_tree(&self.dir)
+    }
+}
+
+impl Drop for PreviewDir {
+    fn drop(&mut self) {
+        if !self.retained {
+            let _ = remove_preview_tree(&self.dir);
+        }
+    }
+}
+
+impl RemotePreviewStore {
+    /// Resolve the default `$XDG_CACHE_HOME/gds/files/remote-preview` store location.
+    ///
+    /// # Errors
+    /// Returns [`io::ErrorKind::NotFound`] when the user cache directory cannot be determined.
+    pub(crate) fn default_store() -> io::Result<Self> {
+        let base = directories::BaseDirs::new().ok_or_else(|| {
+            io::Error::new(
+                io::ErrorKind::NotFound,
+                "cannot resolve XDG cache directory for remote previews",
+            )
+        })?;
+        Ok(Self::with_root(
+            base.cache_dir()
+                .join("gds")
+                .join("files")
+                .join("remote-preview"),
+        ))
+    }
+
+    pub(crate) fn with_root(root: PathBuf) -> Self {
+        Self { root }
+    }
+
+    /// Ensure the private root directory exists with `0o700` permissions, verified ownership, and
+    /// no symlink components at the root, then allocate a randomized `0o700` per-open subdirectory.
+    ///
+    /// Must run on a supervised blocking worker (never on the UI thread).
+    ///
+    /// # Errors
+    /// Reports directory creation, permission, ownership, or symlink-validation failures.
+    pub(crate) fn allocate(&self) -> io::Result<PreviewDir> {
+        ensure_private_preview_root(&self.root)?;
+        let prefix = format!("p{}-", std::process::id());
+        let tempdir = tempfile::Builder::new()
+            .prefix(&prefix)
+            .rand_bytes(12)
+            .tempdir_in(&self.root)?;
+        let dir = tempdir.keep();
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt as _;
+            std::fs::set_permissions(&dir, std::fs::Permissions::from_mode(0o700))?;
+        }
+        Ok(PreviewDir {
+            dir,
+            retained: false,
+        })
+    }
+
+    /// Spawn a background startup sweep that cleans up stale preview subdirectories left behind
+    /// by prior crashed sessions without disturbing live sibling processes.
+    pub(crate) fn spawn_startup_sweep(tasks: &gds::service::task_manager::Scope) {
+        drop(
+            tasks.spawn_blocking_named("Sweep stale remote previews", || {
+                let store = match Self::default_store() {
+                    Ok(store) => store,
+                    Err(error) => {
+                        tracing::debug!(%error, "skipping remote preview startup sweep");
+                        return;
+                    }
+                };
+                if let Err(error) = store.sweep_stale() {
+                    tracing::warn!(%error, "failed to sweep stale remote preview cache");
+                }
+            }),
+        );
+    }
+
+    /// Remove stale subdirectories left in this store by dead/crashed processes.
+    ///
+    /// # Errors
+    /// Reports root validation or directory enumeration failures.
+    pub(crate) fn sweep_stale(&self) -> io::Result<usize> {
+        match std::fs::symlink_metadata(&self.root) {
+            Ok(meta) => {
+                verify_private_preview_root_metadata(&self.root, &meta)?;
+            }
+            Err(error) if error.kind() == io::ErrorKind::NotFound => return Ok(0),
+            Err(error) => return Err(error),
+        }
+        let tracked: HashSet<PathBuf> = {
+            SESSION_PREVIEW_DIRS
+                .lock()
+                .unwrap_or_else(std::sync::PoisonError::into_inner)
+                .iter()
+                .cloned()
+                .collect()
+        };
+        let current_pid = std::process::id();
+        let mut removed = 0usize;
+        for entry in std::fs::read_dir(&self.root)? {
+            let Ok(entry) = entry else {
+                continue;
+            };
+            let path = entry.path();
+            if tracked.contains(&path) {
+                continue;
+            }
+            let name = entry.file_name();
+            if let Some(pid) = parse_preview_dir_pid(&name.to_string_lossy())
+                && (pid == current_pid || process_is_alive(pid))
+            {
+                continue;
+            }
+            if remove_preview_tree(&path).is_ok() {
+                removed += 1;
+            }
+        }
+        Ok(removed)
+    }
+
+    /// Remove all preview directories created during this process session (called on normal exit).
+    pub(crate) fn cleanup_session() {
+        let dirs: Vec<PathBuf> = {
+            let mut tracked = SESSION_PREVIEW_DIRS
+                .lock()
+                .unwrap_or_else(std::sync::PoisonError::into_inner);
+            std::mem::take(&mut *tracked)
+        };
+        for dir in dirs {
+            if let Err(error) = remove_preview_tree(&dir) {
+                tracing::debug!(path = %dir.display(), %error, "could not remove session remote preview");
+            }
+        }
+    }
+}
+
+fn ensure_private_preview_root(root: &Path) -> io::Result<()> {
+    if let Some(parent) = root.parent() {
+        std::fs::create_dir_all(parent)?;
+    }
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::{DirBuilderExt as _, PermissionsExt as _};
+        match std::fs::DirBuilder::new().mode(0o700).create(root) {
+            Ok(()) => {}
+            Err(error) if error.kind() == io::ErrorKind::AlreadyExists => {}
+            Err(error) => return Err(error),
+        }
+        let meta = std::fs::symlink_metadata(root)?;
+        verify_private_preview_root_metadata(root, &meta)?;
+        if (meta.permissions().mode() & 0o777) != 0o700 {
+            std::fs::set_permissions(root, std::fs::Permissions::from_mode(0o700))?;
+            let recheck = std::fs::symlink_metadata(root)?;
+            verify_private_preview_root_metadata(root, &recheck)?;
+            if (recheck.permissions().mode() & 0o777) != 0o700 {
+                return Err(io::Error::new(
+                    io::ErrorKind::PermissionDenied,
+                    "remote preview cache root could not be restricted to mode 0700",
+                ));
+            }
+        }
+    }
+    #[cfg(not(unix))]
+    {
+        match std::fs::create_dir(root) {
+            Ok(()) => {}
+            Err(error) if error.kind() == io::ErrorKind::AlreadyExists => {}
+            Err(error) => return Err(error),
+        }
+        let meta = std::fs::symlink_metadata(root)?;
+        verify_private_preview_root_metadata(root, &meta)?;
+    }
+    Ok(())
+}
+
+fn verify_private_preview_root_metadata(root: &Path, meta: &std::fs::Metadata) -> io::Result<()> {
+    if meta.file_type().is_symlink() || !meta.is_dir() {
+        return Err(io::Error::new(
+            io::ErrorKind::InvalidInput,
+            format!(
+                "remote preview cache root must be a real directory, not a symlink or file: {}",
+                root.display()
+            ),
+        ));
+    }
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::MetadataExt as _;
+        let expected_uid = nix::unistd::geteuid().as_raw();
+        if meta.uid() != expected_uid {
+            return Err(io::Error::new(
+                io::ErrorKind::PermissionDenied,
+                format!(
+                    "remote preview cache root is not owned by the current user: {}",
+                    root.display()
+                ),
+            ));
+        }
+    }
+    Ok(())
+}
+
+fn parse_preview_dir_pid(name: &str) -> Option<u32> {
+    let rest = name.strip_prefix('p')?;
+    let (pid_text, _) = rest.split_once('-')?;
+    pid_text.parse::<u32>().ok().filter(|pid| *pid > 0)
+}
+
+fn process_is_alive(pid: u32) -> bool {
+    #[cfg(unix)]
+    {
+        let Ok(raw) = i32::try_from(pid) else {
+            return false;
+        };
+        if raw <= 0 {
+            return false;
+        }
+        match nix::sys::signal::kill(nix::unistd::Pid::from_raw(raw), None) {
+            Ok(()) | Err(nix::errno::Errno::EPERM) => true,
+            Err(_) => false,
+        }
+    }
+    #[cfg(not(unix))]
+    {
+        let _ = pid;
+        false
+    }
+}
+
+fn remove_preview_tree(path: &Path) -> io::Result<()> {
+    let meta = match std::fs::symlink_metadata(path) {
+        Ok(meta) => meta,
+        Err(error) if error.kind() == io::ErrorKind::NotFound => return Ok(()),
+        Err(error) => return Err(error),
+    };
+    if !meta.is_dir() || meta.file_type().is_symlink() {
+        return match std::fs::remove_file(path) {
+            Ok(()) => Ok(()),
+            Err(error) if error.kind() == io::ErrorKind::NotFound => Ok(()),
+            Err(error) => Err(error),
+        };
+    }
+    make_preview_tree_removable(path)?;
+    match std::fs::remove_dir_all(path) {
+        Ok(()) => Ok(()),
+        Err(error) if error.kind() == io::ErrorKind::NotFound => Ok(()),
+        Err(error) => Err(error),
+    }
+}
+
+fn make_preview_tree_removable(path: &Path) -> io::Result<()> {
+    let meta = std::fs::symlink_metadata(path)?;
+    if meta.is_dir() && !meta.file_type().is_symlink() {
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt as _;
+            let mode = meta.permissions().mode();
+            if (mode & 0o700) != 0o700 {
+                let _ =
+                    std::fs::set_permissions(path, std::fs::Permissions::from_mode(mode | 0o700));
+            }
+        }
+        for entry in std::fs::read_dir(path)? {
+            let entry = entry?;
+            make_preview_tree_removable(&entry.path())?;
+        }
+    }
+    Ok(())
 }
 
 #[cfg(all(test, any(target_os = "linux", target_os = "freebsd")))]

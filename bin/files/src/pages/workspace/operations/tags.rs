@@ -15,6 +15,12 @@ use super::super::{
 use super::lifecycle::{Lifecycle, preview_slice};
 use crate::{entities::tags, shared::i18n};
 
+struct TagDeleteReport {
+    deleted: usize,
+    failures: Vec<String>,
+    cancelled: bool,
+}
+
 pub(in crate::pages::workspace) struct TagOps<'a>(pub &'a Context);
 
 impl TagOps<'_> {
@@ -52,31 +58,60 @@ impl TagOps<'_> {
         let ctx = self.0.clone();
         self.0
             .confirm_with_options(title, message, primary, options, move || {
-                let Some(_cancel) = Lifecycle(&ctx)
-                    .begin_operation(&gds_i18n::count_untracked("delete-working", count))
+                let Some(lease) = Lifecycle(&ctx)
+                    .acquire_operation(&gds_i18n::count_untracked("delete-working", count))
                 else {
                     return;
                 };
+                let cancel = lease.token().expect("cancellable tag delete lease");
                 let tags_list = tags_to_delete.clone();
                 let existing_backend = backend.clone();
                 let cmds = commands.clone();
                 let (tx, mut rx) = mpsc::unbounded_channel();
                 drop(ctx.scope().spawn_named("Delete file tags", async move {
+                    if cancel.is_cancelled() {
+                        let _ = tx.send(Ok(TagDeleteReport {
+                            deleted: 0,
+                            failures: Vec::new(),
+                            cancelled: true,
+                        }));
+                        return;
+                    }
                     let backend = match existing_backend {
-                        Some(backend) => Ok(backend),
-                        None => tags::connect(&cmds).await,
+                        Some(backend) => Ok(Some(backend)),
+                        None => {
+                            tokio::select! {
+                                biased;
+                                () = cancel.cancelled() => Ok(None),
+                                connected = tags::connect(&cmds) => connected.map(Some),
+                            }
+                        }
                     };
                     let outcome = match backend {
-                        Ok(backend) => {
+                        Ok(None) => Ok(TagDeleteReport {
+                            deleted: 0,
+                            failures: Vec::new(),
+                            cancelled: true,
+                        }),
+                        Ok(Some(backend)) => {
                             let mut deleted = 0usize;
                             let mut failures = Vec::new();
+                            let mut cancelled = false;
                             for tag in tags_list {
+                                if cancel.is_cancelled() {
+                                    cancelled = true;
+                                    break;
+                                }
                                 match backend.delete_tag(&tag).await {
                                     Ok(()) => deleted += 1,
                                     Err(err) => failures.push(format!("{tag}: {err}")),
                                 }
                             }
-                            Ok((deleted, failures))
+                            Ok(TagDeleteReport {
+                                deleted,
+                                failures,
+                                cancelled,
+                            })
                         }
                         Err(err) => Err(err),
                     };
@@ -85,32 +120,39 @@ impl TagOps<'_> {
                 let weak = ctx.downgrade();
                 ctx.0.owner.with(|| {
                     drop(spawn_local(async move {
-                        let Some(outcome) = rx.recv().await else {
+                        let outcome = rx.recv().await;
+                        lease.finish();
+                        let Some(outcome) = outcome else {
                             return;
                         };
                         let Some(ctx) = weak.upgrade() else {
                             return;
                         };
-                        Lifecycle(&ctx).end_operation();
                         Navigator(&ctx).refresh_tag_tabs();
                         match outcome {
-                            Ok((deleted, failures)) => {
-                                if !failures.is_empty() {
+                            Ok(report) if report.cancelled => {
+                                ctx.report_notice(gds::t_untracked!(
+                                    "tags-delete-cancelled",
+                                    deleted = report.deleted as i64
+                                ));
+                            }
+                            Ok(report) => {
+                                if !report.failures.is_empty() {
                                     let headline = gds::t_untracked!(
                                         "delete-partial",
-                                        succeeded = deleted as i64,
-                                        failed = failures.len() as i64
+                                        succeeded = report.deleted as i64,
+                                        failed = report.failures.len() as i64
                                     );
                                     ctx.report_notice(format!(
                                         "{headline}\n{}",
-                                        failures.join("\n")
+                                        report.failures.join("\n")
                                     ));
-                                } else if deleted == 1 {
+                                } else if report.deleted == 1 {
                                     ctx.report_success(i18n::text_untracked("tags-deleted"));
                                 } else {
                                     ctx.report_success(gds_i18n::count_untracked(
                                         "delete-done",
-                                        deleted,
+                                        report.deleted,
                                     ));
                                 }
                             }

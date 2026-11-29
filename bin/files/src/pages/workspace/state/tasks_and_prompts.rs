@@ -1,4 +1,4 @@
-use std::rc::Rc;
+use std::{cell::RefCell, rc::Rc};
 
 use crate::{
     entities::location::volumes,
@@ -12,6 +12,25 @@ pub(in crate::pages::workspace) fn remote_task_key(id: u64) -> String {
     format!("remote-task-{id}")
 }
 
+/// Truthful cancellation capability of a background task shown in the footer Tasks popover.
+#[derive(Clone)]
+pub(in crate::pages::workspace) enum TaskCancellation {
+    /// Atomic single-RPC operation that cannot be interrupted truthfully once dispatched.
+    NonCancellable,
+    /// Cooperative cancellable operation backed by a live token and optional UI abort hook.
+    Cancellable {
+        token: tokio_util::sync::CancellationToken,
+        on_cancel: Option<Rc<dyn Fn()>>,
+    },
+}
+
+/// Outcome of triggering cancellation on one task entry without holding a signal borrow across
+/// the optional UI `on_cancel` callback.
+pub(in crate::pages::workspace) enum CancelTrigger {
+    NotCancellableOrMissing,
+    Cancelled(Option<Rc<dyn Fn()>>),
+}
+
 /// Concurrent window-owned background operation entry shown in the footer `ListTodo` popover.
 #[derive(Clone)]
 pub(in crate::pages::workspace) struct BackgroundTask {
@@ -20,8 +39,7 @@ pub(in crate::pages::workspace) struct BackgroundTask {
     detail: Option<String>,
     #[cfg(test)]
     progress: Option<f32>,
-    cancel: tokio_util::sync::CancellationToken,
-    on_cancel: Option<Rc<dyn Fn()>>,
+    cancellation: TaskCancellation,
 }
 
 impl BackgroundTask {
@@ -36,8 +54,21 @@ impl BackgroundTask {
             detail: None,
             #[cfg(test)]
             progress: None,
-            cancel,
-            on_cancel: None,
+            cancellation: TaskCancellation::Cancellable {
+                token: cancel,
+                on_cancel: None,
+            },
+        }
+    }
+
+    pub fn new_non_cancellable(key: impl Into<String>, label: impl Into<String>) -> Self {
+        Self {
+            key: key.into(),
+            label: label.into(),
+            detail: None,
+            #[cfg(test)]
+            progress: None,
+            cancellation: TaskCancellation::NonCancellable,
         }
     }
 
@@ -58,10 +89,20 @@ impl BackgroundTask {
         self
     }
 
-    #[cfg(test)]
+    #[cfg_attr(not(test), allow(dead_code))]
     pub fn with_on_cancel(mut self, on_cancel: impl Fn() + 'static) -> Self {
-        self.on_cancel = Some(Rc::new(on_cancel));
+        self.set_on_cancel(Some(Rc::new(on_cancel)));
         self
+    }
+
+    pub fn set_on_cancel(&mut self, hook: Option<Rc<dyn Fn()>>) -> bool {
+        match &mut self.cancellation {
+            TaskCancellation::Cancellable { on_cancel, .. } => {
+                *on_cancel = hook;
+                true
+            }
+            TaskCancellation::NonCancellable => false,
+        }
     }
 
     pub fn set_detail(&mut self, detail: Option<String>) -> bool {
@@ -93,15 +134,40 @@ impl BackgroundTask {
             .map(|value| (value.clamp(0.0, 1.0) * 100.0).round() as u8)
     }
 
-    pub fn is_cancelled(&self) -> bool {
-        self.cancel.is_cancelled()
+    pub fn is_cancellable(&self) -> bool {
+        matches!(self.cancellation, TaskCancellation::Cancellable { .. })
     }
 
-    pub fn cancel(&self) {
-        let was_cancelled = self.cancel.is_cancelled();
-        self.cancel.cancel();
-        if !was_cancelled && let Some(callback) = &self.on_cancel {
-            callback();
+    pub fn is_cancelled(&self) -> bool {
+        matches!(
+            &self.cancellation,
+            TaskCancellation::Cancellable { token, .. } if token.is_cancelled()
+        )
+    }
+
+    pub(in crate::pages::workspace) fn trigger_cancel(&self) -> CancelTrigger {
+        match &self.cancellation {
+            TaskCancellation::NonCancellable => CancelTrigger::NotCancellableOrMissing,
+            TaskCancellation::Cancellable { token, on_cancel } => {
+                let was_cancelled = token.is_cancelled();
+                token.cancel();
+                let hook = (!was_cancelled)
+                    .then(|| on_cancel.as_ref().map(Rc::clone))
+                    .flatten();
+                CancelTrigger::Cancelled(hook)
+            }
+        }
+    }
+
+    pub fn cancel(&self) -> bool {
+        match self.trigger_cancel() {
+            CancelTrigger::NotCancellableOrMissing => false,
+            CancelTrigger::Cancelled(hook) => {
+                if let Some(callback) = hook {
+                    callback();
+                }
+                true
+            }
         }
     }
 
@@ -159,6 +225,20 @@ impl BackgroundTasks {
         true
     }
 
+    pub fn begin_non_cancellable(
+        &mut self,
+        key: impl Into<String>,
+        label: impl Into<String>,
+    ) -> bool {
+        let key = key.into();
+        if self.contains(&key) {
+            return false;
+        }
+        self.items
+            .push(BackgroundTask::new_non_cancellable(key, label));
+        true
+    }
+
     #[cfg(test)]
     pub fn upsert(&mut self, task: BackgroundTask) {
         if let Some(existing) = self.items.iter_mut().find(|item| item.key == task.key) {
@@ -173,6 +253,13 @@ impl BackgroundTasks {
             .iter_mut()
             .find(|item| item.key == key)
             .is_some_and(|item| item.set_detail(detail))
+    }
+
+    pub fn set_on_cancel(&mut self, key: &str, hook: Option<Rc<dyn Fn()>>) -> bool {
+        self.items
+            .iter_mut()
+            .find(|item| item.key == key)
+            .is_some_and(|item| item.set_on_cancel(hook))
     }
 
     #[cfg(test)]
@@ -213,17 +300,30 @@ impl BackgroundTasks {
         Some(self.items.remove(index))
     }
 
+    pub(in crate::pages::workspace) fn trigger_cancel(&self, key: &str) -> CancelTrigger {
+        let Some(item) = self.get(key) else {
+            return CancelTrigger::NotCancellableOrMissing;
+        };
+        item.trigger_cancel()
+    }
+
+    #[cfg_attr(not(test), allow(dead_code))]
     pub fn cancel(&self, key: &str) -> bool {
         let Some(item) = self.get(key) else {
             return false;
         };
-        item.cancel();
-        true
+        item.cancel()
     }
 
     pub fn cancel_all(&self) {
+        let mut hooks = Vec::new();
         for item in &self.items {
-            item.cancel();
+            if let CancelTrigger::Cancelled(Some(hook)) = item.trigger_cancel() {
+                hooks.push(hook);
+            }
+        }
+        for hook in hooks {
+            hook();
         }
     }
 }
@@ -266,6 +366,51 @@ pub(in crate::pages::workspace) struct UnlockVolumeRequest {
     pub submit: Rc<dyn Fn(String, bool)>,
 }
 
+struct ConflictSettlementInner {
+    id: u64,
+    on_cancel: RefCell<Option<Box<dyn FnOnce()>>>,
+}
+
+impl Drop for ConflictSettlementInner {
+    fn drop(&mut self) {
+        if let Some(cancel) = self.on_cancel.borrow_mut().take() {
+            cancel();
+        }
+    }
+}
+
+/// Reference-counted RAII settlement handle for an active or queued [`Prompt::Conflict`].
+///
+/// Resolving the conflict calls [`Self::disarm`] so the abort callback is dropped without running.
+/// Cancelling via Escape, dialog dismiss, footer task cancel, or dropping the last reference on
+/// window teardown runs the abort callback at most once, unconditionally settling any held
+/// operation lease, `InhibitGuard`, and external `DropHandle`.
+#[derive(Clone)]
+pub(in crate::pages::workspace) struct ConflictSettlement(Rc<ConflictSettlementInner>);
+
+impl ConflictSettlement {
+    pub fn new(id: u64, on_cancel: impl FnOnce() + 'static) -> Self {
+        Self(Rc::new(ConflictSettlementInner {
+            id,
+            on_cancel: RefCell::new(Some(Box::new(on_cancel))),
+        }))
+    }
+
+    pub fn id(&self) -> u64 {
+        self.0.id
+    }
+
+    pub fn disarm(&self) {
+        let _ = self.0.on_cancel.borrow_mut().take();
+    }
+
+    pub fn cancel(&self) {
+        if let Some(cancel) = self.0.on_cancel.borrow_mut().take() {
+            cancel();
+        }
+    }
+}
+
 #[derive(Clone)]
 pub(in crate::pages::workspace) enum Prompt {
     Closed,
@@ -279,7 +424,7 @@ pub(in crate::pages::workspace) enum Prompt {
         mode: transfer::Mode,
         conflict: paste::PasteConflict,
         resolve: Rc<dyn Fn(paste::ConflictResolution)>,
-        cancel: Option<Rc<dyn Fn()>>,
+        settlement: ConflictSettlement,
     },
     Confirm {
         title: String,

@@ -1,29 +1,104 @@
 //! Cached file clipboard contents for commands, the footer, cut appearance, and unfocused fallback.
 
-use std::{collections::HashSet, path::Path, path::PathBuf, sync::Arc};
+use std::{
+    collections::HashSet,
+    path::{Path, PathBuf},
+    sync::Arc,
+};
 
-use super::{Error, Mode, Snapshot};
+use super::{Error, Mode, Payload, Snapshot};
+
+/// Structured capabilities decoded from a platform clipboard MIME offer.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub(super) struct OfferContents {
+    pub(super) snapshot: Option<Arc<Snapshot>>,
+    pub(super) remote_copy: bool,
+    pub(super) portal_transfer: bool,
+}
+
+impl OfferContents {
+    pub(super) fn from_probe(
+        snapshot: Option<Snapshot>,
+        remote_copy: bool,
+        portal_transfer: bool,
+    ) -> ProbedOffer {
+        if snapshot.is_none() && !remote_copy && !portal_transfer {
+            ProbedOffer::Empty
+        } else {
+            ProbedOffer::Available(Self {
+                snapshot: snapshot.map(Arc::new),
+                remote_copy,
+                portal_transfer,
+            })
+        }
+    }
+
+    fn can_paste(&self) -> bool {
+        self.snapshot.is_some() || self.remote_copy || self.portal_transfer
+    }
+}
+
+/// Typed outcome of inspecting a platform clipboard offer without consuming portal files.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub(super) enum ProbedOffer {
+    Empty,
+    Available(OfferContents),
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+enum FallbackPayload {
+    Local(Arc<Snapshot>),
+    Uris { uris: Vec<String>, copyable: bool },
+}
+
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+enum CacheEntry {
+    #[default]
+    Empty,
+    Platform(OfferContents),
+    LocalFallback {
+        payload: FallbackPayload,
+        baseline_revision: Option<u64>,
+    },
+}
 
 #[derive(Default)]
 pub(super) struct Cache {
-    snapshot: Option<Arc<Snapshot>>,
-    remote_copy: bool,
-    portal_transfer: bool,
+    entry: CacheEntry,
     cut_paths: HashSet<PathBuf>,
     generation: u64,
     refreshing: bool,
-    local_fallback: bool,
-    local_uris: Option<Vec<String>>,
-    fallback_revision: Option<u64>,
 }
 
 impl Cache {
     pub(super) fn current(&self) -> Option<Arc<Snapshot>> {
-        self.snapshot.clone()
+        match &self.entry {
+            CacheEntry::Platform(contents) => contents.snapshot.clone(),
+            CacheEntry::LocalFallback {
+                payload: FallbackPayload::Local(snapshot),
+                ..
+            } => Some(snapshot.clone()),
+            CacheEntry::Empty
+            | CacheEntry::LocalFallback {
+                payload: FallbackPayload::Uris { .. },
+                ..
+            } => None,
+        }
     }
 
     pub(super) fn can_paste(&self) -> bool {
-        self.snapshot.is_some() || self.remote_copy || self.portal_transfer
+        match &self.entry {
+            CacheEntry::Empty => false,
+            CacheEntry::Platform(contents) => contents.can_paste(),
+            CacheEntry::LocalFallback {
+                payload: FallbackPayload::Local(_),
+                ..
+            } => true,
+            CacheEntry::LocalFallback {
+                payload: FallbackPayload::Uris { copyable, .. },
+                ..
+            } => *copyable,
+        }
     }
 
     pub(super) fn is_cut(&self, path: &Path) -> bool {
@@ -31,28 +106,67 @@ impl Cache {
     }
 
     pub(super) fn is_local_fallback(&self) -> bool {
-        self.local_fallback
+        matches!(self.entry, CacheEntry::LocalFallback { .. })
     }
 
     pub(super) fn fallback_revision(&self) -> Option<u64> {
-        self.fallback_revision
+        match self.entry {
+            CacheEntry::LocalFallback {
+                baseline_revision, ..
+            } => baseline_revision,
+            CacheEntry::Empty | CacheEntry::Platform(_) => None,
+        }
     }
 
     pub(super) fn fallback_matches_platform(&self, observed_revision: Option<u64>) -> bool {
-        self.local_fallback && self.fallback_revision == observed_revision
+        matches!(
+            self.entry,
+            CacheEntry::LocalFallback {
+                baseline_revision,
+                ..
+            } if baseline_revision == observed_revision
+        )
     }
 
-    pub(super) fn local_uris(&self) -> Option<Vec<String>> {
-        self.local_uris.clone()
+    pub(super) fn fallback_payload(&self) -> Payload {
+        match &self.entry {
+            CacheEntry::Empty => Payload::Empty,
+            CacheEntry::Platform(contents) => match &contents.snapshot {
+                Some(snapshot) => Payload::Local((**snapshot).clone()),
+                None => Payload::Empty,
+            },
+            CacheEntry::LocalFallback {
+                payload: FallbackPayload::Local(snapshot),
+                ..
+            } => Payload::Local((**snapshot).clone()),
+            CacheEntry::LocalFallback {
+                payload: FallbackPayload::Uris { uris, .. },
+                ..
+            } => Payload::Uris {
+                mode: Mode::Copy,
+                uris: uris.clone(),
+            },
+        }
     }
 
     pub(super) fn record_write(&mut self, written: &Snapshot) {
-        self.replace(Some(written.clone()));
+        self.set_entry(CacheEntry::Platform(OfferContents {
+            snapshot: Some(Arc::new(written.clone())),
+            remote_copy: false,
+            portal_transfer: false,
+        }));
     }
 
     pub(super) fn record_uri_copy(&mut self, copyable: bool) {
-        self.replace(None);
-        self.remote_copy = copyable;
+        if copyable {
+            self.set_entry(CacheEntry::Platform(OfferContents {
+                snapshot: None,
+                remote_copy: true,
+                portal_transfer: false,
+            }));
+        } else {
+            self.set_entry(CacheEntry::Empty);
+        }
     }
 
     pub(super) fn record_local_write(
@@ -60,9 +174,10 @@ impl Cache {
         written: &Snapshot,
         baseline_revision: Option<u64>,
     ) {
-        self.replace(Some(written.clone()));
-        self.local_fallback = true;
-        self.fallback_revision = baseline_revision;
+        self.set_entry(CacheEntry::LocalFallback {
+            payload: FallbackPayload::Local(Arc::new(written.clone())),
+            baseline_revision,
+        });
     }
 
     pub(super) fn record_local_uri_copy(
@@ -71,53 +186,58 @@ impl Cache {
         uris: Vec<String>,
         baseline_revision: Option<u64>,
     ) {
-        self.replace(None);
-        self.remote_copy = copyable;
-        self.local_fallback = true;
-        self.local_uris = Some(uris);
-        self.fallback_revision = baseline_revision;
+        self.set_entry(CacheEntry::LocalFallback {
+            payload: FallbackPayload::Uris { uris, copyable },
+            baseline_revision,
+        });
     }
 
     pub(super) fn clear(&mut self) {
-        self.replace(None);
+        self.set_entry(CacheEntry::Empty);
     }
 
-    fn replace(&mut self, snapshot: Option<Snapshot>) {
-        self.remote_copy = false;
-        self.portal_transfer = false;
-        self.local_fallback = false;
-        self.local_uris = None;
-        self.fallback_revision = None;
+    fn set_entry(&mut self, entry: CacheEntry) {
         self.generation = self.generation.wrapping_add(1);
         self.refreshing = false;
-        self.cut_paths = snapshot
-            .as_ref()
-            .filter(|snapshot| snapshot.mode == Mode::Cut)
-            .map(|snapshot| snapshot.paths.iter().cloned().collect())
-            .unwrap_or_default();
-        self.snapshot = snapshot.map(Arc::new);
+        self.cut_paths = match &entry {
+            CacheEntry::Platform(OfferContents {
+                snapshot: Some(snapshot),
+                ..
+            })
+            | CacheEntry::LocalFallback {
+                payload: FallbackPayload::Local(snapshot),
+                ..
+            } if snapshot.mode == Mode::Cut => snapshot.paths.iter().cloned().collect(),
+            _ => HashSet::new(),
+        };
+        self.entry = entry;
     }
 
     pub(super) fn note_pasted(&mut self, pasted: &Snapshot, succeeded: &[PathBuf]) {
-        let Some(current) = self
-            .snapshot
-            .as_ref()
-            .filter(|current| current.mode == Mode::Cut && current.identity == pasted.identity)
-        else {
-            return;
+        let (current, fallback_baseline) = match &self.entry {
+            CacheEntry::Platform(OfferContents {
+                snapshot: Some(current),
+                ..
+            }) => (current.clone(), None),
+            CacheEntry::LocalFallback {
+                payload: FallbackPayload::Local(current),
+                baseline_revision,
+            } => (current.clone(), Some(*baseline_revision)),
+            _ => return,
         };
-        let was_local = self.local_fallback;
-        let baseline = self.fallback_revision;
+        if current.mode != Mode::Cut || current.identity != pasted.identity {
+            return;
+        }
         let completed: HashSet<_> = succeeded.iter().collect();
         let mut remaining = current.as_ref().clone();
         remaining.paths.retain(|path| !completed.contains(path));
         if remaining.paths.len() != current.paths.len() {
             if remaining.paths.is_empty() {
                 self.clear();
-            } else if was_local {
+            } else if let Some(baseline) = fallback_baseline {
                 self.record_local_write(&remaining, baseline);
             } else {
-                self.replace(Some(remaining));
+                self.record_write(&remaining);
             }
         }
     }
@@ -141,27 +261,23 @@ impl Cache {
     pub(super) fn reconcile(
         &mut self,
         generation: u64,
-        current: Result<Option<Snapshot>, Error>,
-        remote_copy: bool,
-        portal_transfer: bool,
+        probed: Result<ProbedOffer, Error>,
     ) -> bool {
         if generation != self.generation {
             return false;
         }
         self.refreshing = false;
-        let Ok(current) = current else {
+        let Ok(probed) = probed else {
             return false;
         };
-        if self.snapshot.as_deref() == current.as_ref()
-            && self.remote_copy == remote_copy
-            && self.portal_transfer == portal_transfer
-            && !self.local_fallback
-        {
+        let next_entry = match probed {
+            ProbedOffer::Empty => CacheEntry::Empty,
+            ProbedOffer::Available(contents) => CacheEntry::Platform(contents),
+        };
+        if self.entry == next_entry {
             return false;
         }
-        self.replace(current);
-        self.remote_copy = remote_copy;
-        self.portal_transfer = portal_transfer;
+        self.set_entry(next_entry);
         true
     }
 }

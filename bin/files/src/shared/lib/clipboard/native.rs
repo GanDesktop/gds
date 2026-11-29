@@ -20,6 +20,22 @@ use super::{
 const FILE_TYPES: [&str; 4] = [GNOME_FILES, URI_LIST, KDE_CUT, CLIPBOARD_ID];
 const MAX_PORTAL_KEY_BYTES: usize = 4096;
 
+pub(super) struct EncodedSnapshot {
+    pub(super) snapshot: Snapshot,
+    pub(super) entries: Vec<ClipboardMime>,
+}
+
+pub(super) struct EncodedUris {
+    pub(super) uris: Vec<String>,
+    pub(super) copyable: bool,
+    pub(super) entries: Vec<ClipboardMime>,
+}
+
+pub(super) struct DecodedUris {
+    pub(super) mode: Mode,
+    pub(super) uris: Vec<String>,
+}
+
 pub(super) struct NativeClipboard;
 
 impl NativeClipboard {
@@ -99,28 +115,31 @@ impl NativeClipboard {
     ///
     /// # Errors
     /// Reports invalid paths or oversized payloads.
-    pub(super) fn encode_snapshot(
-        snapshot: &Snapshot,
-    ) -> Result<(Snapshot, Vec<ClipboardMime>), Error> {
+    pub(super) fn encode_snapshot(snapshot: &Snapshot) -> Result<EncodedSnapshot, Error> {
         let formats = Formats::encode(snapshot)?;
         let mut written = Formats::decode_uris(&formats.uri_list, snapshot.mode)?;
         written.identity = snapshot.identity.clone();
         let entries = Self::entries(formats, &written.identity);
-        Ok((written, entries))
+        Ok(EncodedSnapshot {
+            snapshot: written,
+            entries,
+        })
     }
 
     /// Encode remote/mixed URIs into atomic multi-MIME clipboard entries.
     ///
     /// # Errors
     /// Reports malformed, empty, password-bearing, or oversized URI lists.
-    pub(super) fn encode_uris(
-        uris: &[String],
-    ) -> Result<(Vec<String>, bool, Vec<ClipboardMime>), Error> {
+    pub(super) fn encode_uris(uris: &[String]) -> Result<EncodedUris, Error> {
         let checked = Formats::parse_uri_list(&uris.join("\n"))?;
         let copyable = Formats::copyable_uris(&checked);
         let formats = Formats::from_remote_uris(&checked)?;
         let entries = Self::entries(formats, &Identity(None));
-        Ok((checked, copyable, entries))
+        Ok(EncodedUris {
+            uris: checked,
+            copyable,
+            entries,
+        })
     }
 
     fn entries(formats: Formats, identity: &Identity) -> Vec<ClipboardMime> {
@@ -172,9 +191,7 @@ impl NativeClipboard {
     ///
     /// # Errors
     /// Rejects malformed copy/cut markers or invalid URI lists.
-    pub(super) fn decode_uris(
-        offer: &ClipboardMimeOffer,
-    ) -> Result<Option<(Mode, Vec<String>)>, Error> {
+    pub(super) fn decode_uris(offer: &ClipboardMimeOffer) -> Result<Option<DecodedUris>, Error> {
         if let Some(bytes) = Self::bytes(offer, GNOME_FILES) {
             let text =
                 std::str::from_utf8(bytes).map_err(|e| Error::InvalidPayload(e.to_string()))?;
@@ -186,7 +203,10 @@ impl NativeClipboard {
                 "cut" => Mode::Cut,
                 _ => return Err(Error::InvalidPayload("invalid copy intent".into())),
             };
-            return Ok(Some((mode, Formats::parse_uri_list(uris)?)));
+            return Ok(Some(DecodedUris {
+                mode,
+                uris: Formats::parse_uri_list(uris)?,
+            }));
         }
         let Some(bytes) = Self::bytes(offer, URI_LIST) else {
             return Ok(None);
@@ -196,6 +216,9 @@ impl NativeClipboard {
             .transpose()?
             .unwrap_or(Mode::Copy);
         let text = std::str::from_utf8(bytes).map_err(|e| Error::InvalidPayload(e.to_string()))?;
-        Ok(Some((mode, Formats::parse_uri_list(text)?)))
+        Ok(Some(DecodedUris {
+            mode,
+            uris: Formats::parse_uri_list(text)?,
+        }))
     }
 }

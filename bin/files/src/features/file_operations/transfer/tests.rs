@@ -1,6 +1,7 @@
 use super::{
-    Batch, CollisionPolicy, DEFAULT_COPY_BUFFER_SIZE, Error, Item, Mode, Node, PlannedEntry,
-    Prepared, remove_empty_dir_if_empty,
+    Batch, CollisionPolicy, CommitDisposition, CommittedDestination, DEFAULT_COPY_BUFFER_SIZE,
+    Error, Item, Mode, Node, PlannedEntry, Prepared, RemotePreviewStore, Snapshot, TransferOutcome,
+    remove_empty_dir_if_empty,
 };
 use std::{ffi::OsString, fs, path::PathBuf};
 use tokio_util::sync::CancellationToken;
@@ -26,10 +27,7 @@ impl CopiedTree {
             source: source.clone(),
             destination: destination.clone(),
             policy: CollisionPolicy::Fail,
-            replaced: false,
-            destination_committed: false,
-            committed_snapshot: None,
-            result: Ok(()),
+            outcome: TransferOutcome::Failed(Error::Cancelled),
         })
         .expect("prepare copy");
         let copied = Node {
@@ -188,10 +186,7 @@ fn preserves_modified_timestamps_on_files_links_and_directories() {
         source: source.clone(),
         destination: destination.clone(),
         policy: CollisionPolicy::Fail,
-        replaced: false,
-        destination_committed: false,
-        committed_snapshot: None,
-        result: Ok(()),
+        outcome: TransferOutcome::Failed(Error::Cancelled),
     })
     .expect("prepare cross-device move fixture");
     let copied = Node {
@@ -233,21 +228,28 @@ fn replace_non_directory_atomically_overwrites_file_and_refuses_directories_or_s
     let dst_file = dst_dir.join("report.txt");
     fs::write(&src_file, b"new-content").expect("write src");
     fs::write(&dst_file, b"old-content").expect("write dst");
+    let expected = Snapshot::capture(&dst_file).expect("capture expected snapshot");
 
-    // 1. Atomic Copy replace overwrites file and marks item.replaced = true.
+    // 1. Atomic Copy replace overwrites file when snapshot matches and marks Replaced.
     let report = Batch::planned(
         Mode::Copy,
         vec![PlannedEntry {
             source: src_file.clone(),
             destination_dir: dst_dir.clone(),
             target_name: OsString::from("report.txt"),
-            policy: CollisionPolicy::ReplaceNonDirectory,
+            policy: CollisionPolicy::ReplaceNonDirectory { expected },
         }],
     )
     .expect("planned batch")
     .execute();
-    assert!(report.items[0].result.is_ok());
-    assert!(report.items[0].replaced);
+    assert!(matches!(
+        report.items[0].outcome,
+        TransferOutcome::Completed(CommittedDestination {
+            disposition: CommitDisposition::Replaced,
+            ..
+        })
+    ));
+    assert!(report.items[0].outcome.was_replaced());
     assert_eq!(fs::read(&dst_file).expect("read replaced"), b"new-content");
     assert_eq!(fs::read(&src_file).expect("source kept"), b"new-content");
 
@@ -255,20 +257,23 @@ fn replace_non_directory_atomically_overwrites_file_and_refuses_directories_or_s
     let existing_subdir = dst_dir.join("folder");
     fs::create_dir_all(&existing_subdir).expect("create existing dir");
     fs::write(existing_subdir.join("keep.txt"), b"important").expect("write keep");
+    let dir_snapshot = Snapshot::capture(&existing_subdir).expect("capture dir snapshot");
     let mismatch_report = Batch::planned(
         Mode::Copy,
         vec![PlannedEntry {
             source: src_file.clone(),
             destination_dir: dst_dir.clone(),
             target_name: OsString::from("folder"),
-            policy: CollisionPolicy::ReplaceNonDirectory,
+            policy: CollisionPolicy::ReplaceNonDirectory {
+                expected: dir_snapshot,
+            },
         }],
     )
     .expect("mismatch batch")
     .execute();
     assert!(matches!(
-        mismatch_report.items[0].result,
-        Err(Error::Conflict { .. })
+        mismatch_report.items[0].outcome,
+        TransferOutcome::Failed(Error::Conflict { .. })
     ));
     assert_eq!(
         fs::read(existing_subdir.join("keep.txt")).expect("dir preserved"),
@@ -276,20 +281,23 @@ fn replace_non_directory_atomically_overwrites_file_and_refuses_directories_or_s
     );
 
     // 3. Replacing a file with itself is refused.
+    let self_snapshot = Snapshot::capture(&src_file).expect("capture self snapshot");
     let self_report = Batch::planned(
         Mode::Copy,
         vec![PlannedEntry {
             source: src_file.clone(),
             destination_dir: src_dir.clone(),
             target_name: OsString::from("report.txt"),
-            policy: CollisionPolicy::ReplaceNonDirectory,
+            policy: CollisionPolicy::ReplaceNonDirectory {
+                expected: self_snapshot,
+            },
         }],
     )
     .expect("self batch")
     .execute();
     assert!(matches!(
-        self_report.items[0].result,
-        Err(Error::Conflict { .. })
+        self_report.items[0].outcome,
+        TransferOutcome::Failed(Error::Conflict { .. })
     ));
     assert_eq!(fs::read(&src_file).expect("self untouched"), b"new-content");
 
@@ -303,4 +311,213 @@ fn replace_non_directory_atomically_overwrites_file_and_refuses_directories_or_s
     assert!(nonempty.exists());
     assert!(remove_empty_dir_if_empty(&empty).expect("remove empty"));
     assert!(!empty.exists());
+}
+
+#[test]
+fn replace_refuses_concurrently_modified_or_retagged_destination_and_handles_vanished_target() {
+    let root = tempfile::tempdir().expect("isolated tempdir");
+    let src_dir = root.path().join("src");
+    let dst_dir = root.path().join("dst");
+    fs::create_dir_all(&src_dir).expect("create src");
+    fs::create_dir_all(&dst_dir).expect("create dst");
+
+    let src_file = src_dir.join("doc.txt");
+    let dst_file = dst_dir.join("doc.txt");
+    fs::write(&src_file, b"incoming-data").expect("write src");
+    fs::write(&dst_file, b"original-data").expect("write dst");
+    let approved = Snapshot::capture(&dst_file).expect("capture approved snapshot");
+
+    // 1. Concurrent content edit changes size/ctime -> Move+Replace refuses without overwriting
+    //    and restores the source file cleanly.
+    fs::write(&dst_file, b"modified-after-approval").expect("concurrent edit");
+    let edited_report = Batch::planned(
+        Mode::Move,
+        vec![PlannedEntry {
+            source: src_file.clone(),
+            destination_dir: dst_dir.clone(),
+            target_name: OsString::from("doc.txt"),
+            policy: CollisionPolicy::ReplaceNonDirectory { expected: approved },
+        }],
+    )
+    .expect("edited batch")
+    .execute();
+    assert!(matches!(
+        edited_report.items[0].outcome,
+        TransferOutcome::Failed(Error::Conflict { .. })
+    ));
+    assert_eq!(
+        fs::read(&dst_file).expect("dst preserved"),
+        b"modified-after-approval"
+    );
+    assert_eq!(
+        fs::read(&src_file).expect("src restored after conflict"),
+        b"incoming-data"
+    );
+
+    // 2. Concurrent xattr/tag change (same size & mtime, bumped ctime) -> Replace refuses.
+    let before_tag = Snapshot::capture(&dst_file).expect("snapshot before tag");
+    if gds::service::file_tags::write(&dst_file, &["review".into()]).is_ok() {
+        let retagged_report = Batch::planned(
+            Mode::Copy,
+            vec![PlannedEntry {
+                source: src_file.clone(),
+                destination_dir: dst_dir.clone(),
+                target_name: OsString::from("doc.txt"),
+                policy: CollisionPolicy::ReplaceNonDirectory {
+                    expected: before_tag,
+                },
+            }],
+        )
+        .expect("retagged batch")
+        .execute();
+        assert!(matches!(
+            retagged_report.items[0].outcome,
+            TransferOutcome::Failed(Error::Conflict { .. })
+        ));
+        assert_eq!(
+            fs::read(&dst_file).expect("retagged dst preserved"),
+            b"modified-after-approval"
+        );
+    }
+
+    // 3. If the approved destination vanishes before commit, Replace commits via NOREPLACE as Created.
+    let vanished_snapshot = Snapshot::capture(&dst_file).expect("snapshot before unlink");
+    fs::remove_file(&dst_file).expect("unlink dst");
+    let created_report = Batch::planned(
+        Mode::Copy,
+        vec![PlannedEntry {
+            source: src_file.clone(),
+            destination_dir: dst_dir.clone(),
+            target_name: OsString::from("doc.txt"),
+            policy: CollisionPolicy::ReplaceNonDirectory {
+                expected: vanished_snapshot,
+            },
+        }],
+    )
+    .expect("vanished batch")
+    .execute();
+    assert!(matches!(
+        created_report.items[0].outcome,
+        TransferOutcome::Completed(CommittedDestination {
+            disposition: CommitDisposition::Created,
+            ..
+        })
+    ));
+    assert_eq!(
+        fs::read(&dst_file).expect("created after vanish"),
+        b"incoming-data"
+    );
+}
+
+#[test]
+fn move_replace_onto_same_inode_hard_link_returns_same_inode_noop() {
+    let root = tempfile::tempdir().expect("isolated tempdir");
+    let src_dir = root.path().join("src");
+    let dst_dir = root.path().join("dst");
+    fs::create_dir_all(&src_dir).expect("create src");
+    fs::create_dir_all(&dst_dir).expect("create dst");
+
+    let src_link = src_dir.join("linked.txt");
+    let dst_link = dst_dir.join("linked.txt");
+    fs::write(&src_link, b"same-inode-bytes").expect("write src");
+    fs::hard_link(&src_link, &dst_link).expect("create hard link");
+    let expected = Snapshot::capture(&dst_link).expect("capture dst snapshot");
+
+    let report = Batch::planned(
+        Mode::Move,
+        vec![PlannedEntry {
+            source: src_link.clone(),
+            destination_dir: dst_dir.clone(),
+            target_name: OsString::from("linked.txt"),
+            policy: CollisionPolicy::ReplaceNonDirectory { expected },
+        }],
+    )
+    .expect("hard link batch")
+    .execute();
+    assert!(matches!(
+        report.items[0].outcome,
+        TransferOutcome::SameInodeNoop
+    ));
+    assert!(src_link.exists());
+    assert!(dst_link.exists());
+    assert_eq!(
+        fs::read(&src_link).expect("read src link"),
+        b"same-inode-bytes"
+    );
+}
+
+#[test]
+fn remote_preview_store_enforces_private_modes_readonly_seal_and_stale_sweeps() {
+    use std::os::unix::fs::{PermissionsExt as _, symlink};
+
+    let root = tempfile::tempdir().expect("isolated tempdir");
+    let preview_root = root.path().join("cache/gds/files/remote-preview");
+    let store = RemotePreviewStore::with_root(preview_root.clone());
+
+    // 1. Allocate creates 0o700 root & 0o700 subdir; drop without sealing cleans up immediately.
+    let transient = store.allocate().expect("allocate transient preview dir");
+    let transient_path = transient.path().to_path_buf();
+    assert_eq!(
+        fs::symlink_metadata(&preview_root)
+            .expect("root meta")
+            .permissions()
+            .mode()
+            & 0o777,
+        0o700
+    );
+    assert_eq!(
+        fs::symlink_metadata(&transient_path)
+            .expect("subdir meta")
+            .permissions()
+            .mode()
+            & 0o777,
+        0o700
+    );
+    drop(transient);
+    assert!(!transient_path.exists());
+
+    // 2. Sealing sets 0o400 read-only on the downloaded file and registers for session cleanup.
+    let active = store.allocate().expect("allocate active preview dir");
+    let active_dir = active.path().to_path_buf();
+    let preview_file = active_dir.join("invoice.pdf");
+    fs::write(&preview_file, b"%PDF-1.7").expect("write downloaded preview");
+    let sealed = active
+        .seal_and_register(&preview_file)
+        .expect("seal downloaded preview");
+    assert_eq!(sealed, preview_file);
+    assert_eq!(
+        fs::symlink_metadata(&sealed)
+            .expect("sealed file meta")
+            .permissions()
+            .mode()
+            & 0o777,
+        0o400
+    );
+
+    // 3. Stale sweep deletes dead-PID dirs (including read-only files inside) while sparing live PID.
+    let dead_dir = preview_root.join("p999999999-stale");
+    fs::create_dir(&dead_dir).expect("create stale dir");
+    fs::write(dead_dir.join("old.txt"), b"stale").expect("write stale file");
+    fs::set_permissions(dead_dir.join("old.txt"), fs::Permissions::from_mode(0o400))
+        .expect("chmod stale file readonly");
+    let live_dir = preview_root.join(format!("p{}-live", std::process::id()));
+    fs::create_dir(&live_dir).expect("create live sibling dir");
+
+    let swept = store.sweep_stale().expect("sweep stale previews");
+    assert_eq!(swept, 1);
+    assert!(!dead_dir.exists());
+    assert!(live_dir.exists());
+    assert!(active_dir.exists());
+
+    // 4. Normal exit cleanup removes session-registered preview dirs (even with 0o400 files inside).
+    RemotePreviewStore::cleanup_session();
+    assert!(!active_dir.exists());
+
+    // 5. Symlinked preview root is rejected.
+    let real_target = root.path().join("real-dir");
+    fs::create_dir(&real_target).expect("create real dir");
+    let symlink_root = root.path().join("symlink-preview-root");
+    symlink(&real_target, &symlink_root).expect("create symlink root");
+    let bad_store = RemotePreviewStore::with_root(symlink_root);
+    assert!(bad_store.allocate().is_err());
 }

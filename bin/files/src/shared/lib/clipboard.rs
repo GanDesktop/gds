@@ -18,10 +18,10 @@ use std::{
 };
 
 use gds::{app::Gds, service::desktop::file_transfer};
-use native::NativeClipboard;
+use native::{DecodedUris, EncodedSnapshot, EncodedUris, NativeClipboard};
 use protocol::Formats;
 use serde::{Deserialize, Serialize};
-use state::Cache;
+use state::{Cache, OfferContents, ProbedOffer};
 use zgui::platform::{ClipboardError, ClipboardMimeOffer};
 use zgui::prelude::{ClipboardKind, LocalStorage, RwSignal, try_use_clipboard};
 use zgui::reactive::{on_cleanup_local, prelude::*, spawn_local};
@@ -182,6 +182,12 @@ pub(crate) enum Payload {
     Uris { mode: Mode, uris: Vec<String> },
 }
 
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum RemovalScope {
+    ExplicitUserRemoval,
+    CompletedCut,
+}
+
 #[derive(Clone)]
 pub(crate) struct Clipboard(Rc<ClipboardState>);
 
@@ -223,12 +229,29 @@ fn select_remaining(
     expected: &Snapshot,
     current: &Snapshot,
     removed: &[PathBuf],
-    explicit: bool,
+    scope: RemovalScope,
 ) -> Option<Vec<PathBuf>> {
-    if explicit {
-        expected.excluding(current, removed)
+    match scope {
+        RemovalScope::ExplicitUserRemoval => expected.excluding(current, removed),
+        RemovalScope::CompletedCut => expected.remaining_after(current, removed),
+    }
+}
+
+async fn check_paths_accessible(paths: Vec<PathBuf>) -> bool {
+    if let Some(scope) = Gds::try_current().and_then(|gds| {
+        gds.tasks()
+            .scope()
+            .has_runtime()
+            .then(|| gds.tasks().scope())
+    }) {
+        scope
+            .spawn_blocking_named("Check clipboard path accessibility", move || {
+                file_transfer::all_paths_accessible(&paths)
+            })
+            .await
+            .unwrap_or(false)
     } else {
-        expected.remaining_after(current, removed)
+        file_transfer::all_paths_accessible(&paths)
     }
 }
 
@@ -313,23 +336,17 @@ impl Clipboard {
                 Ok(opt_offer) => {
                     let observed_rev = opt_offer.as_ref().map(|offer| offer.revision);
                     match opt_offer.as_ref().map(Self::interpret_offer) {
-                        Some(Ok((snapshot, remote, portal)))
-                            if snapshot.is_some() || remote || portal =>
-                        {
-                            clipboard.0.cache.borrow_mut().reconcile(
-                                generation,
-                                Ok(snapshot),
-                                remote,
-                                portal,
-                            )
-                        }
-                        Some(Err(error)) => clipboard.0.cache.borrow_mut().reconcile(
-                            generation,
-                            Err(error),
-                            false,
-                            false,
-                        ),
-                        None | Some(Ok((None, false, false))) => {
+                        Some(Ok(probed @ ProbedOffer::Available(_))) => clipboard
+                            .0
+                            .cache
+                            .borrow_mut()
+                            .reconcile(generation, Ok(probed)),
+                        Some(Err(error)) => clipboard
+                            .0
+                            .cache
+                            .borrow_mut()
+                            .reconcile(generation, Err(error)),
+                        None | Some(Ok(ProbedOffer::Empty)) => {
                             let preserve = clipboard
                                 .0
                                 .cache
@@ -343,23 +360,20 @@ impl Clipboard {
                                     .finish_refresh_unchanged(generation);
                                 false
                             } else {
-                                clipboard.0.cache.borrow_mut().reconcile(
-                                    generation,
-                                    Ok(None),
-                                    false,
-                                    false,
-                                )
+                                clipboard
+                                    .0
+                                    .cache
+                                    .borrow_mut()
+                                    .reconcile(generation, Ok(ProbedOffer::Empty))
                             }
                         }
-                        Some(Ok(_)) => unreachable!(),
                     }
                 }
-                Err(error) => clipboard.0.cache.borrow_mut().reconcile(
-                    generation,
-                    Err(Error::Platform(error)),
-                    false,
-                    false,
-                ),
+                Err(error) => clipboard
+                    .0
+                    .cache
+                    .borrow_mut()
+                    .reconcile(generation, Err(Error::Platform(error))),
             };
             guard.completed = true;
             if changed {
@@ -372,18 +386,18 @@ impl Clipboard {
         };
     }
 
-    fn interpret_offer(
-        offer: &ClipboardMimeOffer,
-    ) -> Result<(Option<Snapshot>, bool, bool), Error> {
+    fn interpret_offer(offer: &ClipboardMimeOffer) -> Result<ProbedOffer, Error> {
         let portal = NativeClipboard::offers_portal_transfer(offer);
-        let remote = NativeClipboard::decode_uris(offer)?
-            .is_some_and(|(mode, uris)| mode == Mode::Copy && Formats::copyable_uris(&uris));
+        let remote =
+            NativeClipboard::decode_uris(offer)?.is_some_and(|DecodedUris { mode, uris }| {
+                mode == Mode::Copy && Formats::copyable_uris(&uris)
+            });
         match NativeClipboard::decode_snapshot(offer) {
-            Ok(snapshot) => Ok((snapshot, remote, portal)),
-            Err(Error::InvalidUri(_)) => Ok((None, remote, portal)),
+            Ok(snapshot) => Ok(OfferContents::from_probe(snapshot, remote, portal)),
+            Err(Error::InvalidUri(_)) => Ok(OfferContents::from_probe(None, remote, portal)),
             Err(error) if portal => {
                 tracing::debug!(%error, "ignoring non-local file offer while portal file transfer is available");
-                Ok((None, remote, true))
+                Ok(OfferContents::from_probe(None, remote, true))
             }
             Err(error) => Err(error),
         }
@@ -393,7 +407,10 @@ impl Clipboard {
     /// Reports invalid selections, encoding limits, or platform clipboard errors.
     pub async fn write(&self, mode: Mode, paths: Vec<PathBuf>) -> Result<Snapshot, Error> {
         let snapshot = Snapshot::new(mode, paths)?;
-        let (written, entries) = NativeClipboard::encode_snapshot(&snapshot)?;
+        let EncodedSnapshot {
+            snapshot: written,
+            entries,
+        } = NativeClipboard::encode_snapshot(&snapshot)?;
         let lazy = NativeClipboard::portal_lazy_providers(written.paths.clone());
         let seq = self.next_write_seq();
         if let Some(clip) = try_use_clipboard() {
@@ -466,17 +483,22 @@ impl Clipboard {
                     let mut deferred_error: Option<Error> = None;
                     match NativeClipboard::decode_snapshot(&offer) {
                         Ok(Some(snapshot)) => {
-                            let directly_usable = snapshot.identity.is_owned()
-                                || !offers_portal
-                                || (!file_transfer::is_sandboxed()
-                                    && file_transfer::all_paths_accessible(&snapshot.paths));
+                            let directly_usable = if snapshot.identity.is_owned() || !offers_portal
+                            {
+                                true
+                            } else if file_transfer::is_sandboxed() {
+                                false
+                            } else {
+                                check_paths_accessible(snapshot.paths.clone()).await
+                            };
                             if directly_usable {
                                 return Ok(Payload::Local(snapshot));
                             }
                         }
                         Ok(None) => {}
                         Err(Error::InvalidUri(_)) => {
-                            if let Some((mode, uris)) = NativeClipboard::decode_uris(&offer)?
+                            if let Some(DecodedUris { mode, uris }) =
+                                NativeClipboard::decode_uris(&offer)?
                                 && (!offers_portal || Formats::copyable_uris(&uris))
                             {
                                 return Ok(Payload::Uris { mode, uris });
@@ -498,21 +520,21 @@ impl Clipboard {
                     }
                     let cache = self.0.cache.borrow();
                     if cache.fallback_matches_platform(Some(offer.revision)) {
-                        return Ok(self.fallback_payload(&cache));
+                        return Ok(cache.fallback_payload());
                     }
                     return Ok(Payload::Empty);
                 }
                 Ok(None) => {
                     let cache = self.0.cache.borrow();
                     if cache.fallback_matches_platform(None) {
-                        return Ok(self.fallback_payload(&cache));
+                        return Ok(cache.fallback_payload());
                     }
                     return Ok(Payload::Empty);
                 }
                 Err(error) if should_use_local_fallback(&error) => {
                     let cache = self.0.cache.borrow();
                     if cache.is_local_fallback() {
-                        return Ok(self.fallback_payload(&cache));
+                        return Ok(cache.fallback_payload());
                     }
                     return Ok(Payload::Empty);
                 }
@@ -520,26 +542,15 @@ impl Clipboard {
             }
         }
         let cache = self.0.cache.borrow();
-        Ok(self.fallback_payload(&cache))
-    }
-
-    fn fallback_payload(&self, cache: &Cache) -> Payload {
-        if let Some(snapshot) = cache.current() {
-            Payload::Local((*snapshot).clone())
-        } else if let Some(uris) = cache.local_uris() {
-            Payload::Uris {
-                mode: Mode::Copy,
-                uris,
-            }
-        } else {
-            Payload::Empty
-        }
+        Ok(cache.fallback_payload())
     }
 
     /// # Errors
     /// Reports invalid remaining paths, encoding failures, or clipboard write errors.
     pub async fn remove(&self, expected: Arc<Snapshot>, paths: Vec<PathBuf>) -> Result<(), Error> {
-        let result = self.remove_paths(expected, paths, true).await;
+        let result = self
+            .remove_paths(expected, paths, RemovalScope::ExplicitUserRemoval)
+            .await;
         self.refresh();
         result
     }
@@ -547,7 +558,11 @@ impl Clipboard {
     /// # Errors
     /// Reports invalid URI lists or clipboard publication failures.
     pub async fn write_uris(&self, uris: Vec<String>) -> Result<(), Error> {
-        let (checked, copyable, entries) = NativeClipboard::encode_uris(&uris)?;
+        let EncodedUris {
+            uris: checked,
+            copyable,
+            entries,
+        } = NativeClipboard::encode_uris(&uris)?;
         let seq = self.next_write_seq();
         if let Some(clip) = try_use_clipboard() {
             match clip
@@ -596,7 +611,7 @@ impl Clipboard {
         let snapshot = expected.clone();
         let removed = succeeded.clone();
         let result = self
-            .remove_paths(Arc::new(expected), succeeded, false)
+            .remove_paths(Arc::new(expected), succeeded, RemovalScope::CompletedCut)
             .await;
         if result.is_ok() {
             self.0.cache.borrow_mut().note_pasted(&snapshot, &removed);
@@ -610,19 +625,19 @@ impl Clipboard {
         &self,
         expected: Arc<Snapshot>,
         removed: Vec<PathBuf>,
-        explicit: bool,
+        scope: RemovalScope,
     ) -> Result<(), Error> {
-        if !explicit && (!expected.can_cancel() || removed.is_empty()) {
+        if scope == RemovalScope::CompletedCut && (!expected.can_cancel() || removed.is_empty()) {
             return Ok(());
         }
         let Some(clip) = try_use_clipboard() else {
-            self.remove_from_local_cache(&expected, &removed, explicit)?;
+            self.remove_from_local_cache(&expected, &removed, scope)?;
             return Ok(());
         };
         match NativeClipboard::read_offer(&clip).await {
             Ok(Some(offer)) => {
                 if let Some(current) = NativeClipboard::decode_snapshot(&offer)? {
-                    let Some(remaining) = select_remaining(&expected, &current, &removed, explicit)
+                    let Some(remaining) = select_remaining(&expected, &current, &removed, scope)
                     else {
                         return Ok(());
                     };
@@ -630,7 +645,10 @@ impl Clipboard {
                         (None, Vec::new(), Vec::new())
                     } else {
                         let next = Snapshot::new(expected.mode, remaining)?;
-                        let (written, entries) = NativeClipboard::encode_snapshot(&next)?;
+                        let EncodedSnapshot {
+                            snapshot: written,
+                            entries,
+                        } = NativeClipboard::encode_snapshot(&next)?;
                         let lazy = NativeClipboard::portal_lazy_providers(written.paths.clone());
                         (Some(written), entries, lazy)
                     };
@@ -666,19 +684,19 @@ impl Clipboard {
                     .borrow()
                     .fallback_matches_platform(Some(offer.revision))
                 {
-                    self.remove_from_local_cache(&expected, &removed, explicit)?;
+                    self.remove_from_local_cache(&expected, &removed, scope)?;
                 }
                 Ok(())
             }
             Ok(None) => {
                 if self.0.cache.borrow().fallback_matches_platform(None) {
-                    self.remove_from_local_cache(&expected, &removed, explicit)?;
+                    self.remove_from_local_cache(&expected, &removed, scope)?;
                 }
                 Ok(())
             }
             Err(error) if should_use_local_fallback(&error) => {
                 if self.0.cache.borrow().is_local_fallback() {
-                    self.remove_from_local_cache(&expected, &removed, explicit)?;
+                    self.remove_from_local_cache(&expected, &removed, scope)?;
                 }
                 Ok(())
             }
@@ -690,13 +708,13 @@ impl Clipboard {
         &self,
         expected: &Snapshot,
         removed: &[PathBuf],
-        explicit: bool,
+        scope: RemovalScope,
     ) -> Result<(), Error> {
         let mut cache = self.0.cache.borrow_mut();
         let Some(current) = cache.current() else {
             return Ok(());
         };
-        let Some(remaining) = select_remaining(expected, &current, removed, explicit) else {
+        let Some(remaining) = select_remaining(expected, &current, removed, scope) else {
             return Ok(());
         };
         let baseline = cache.fallback_revision();
@@ -704,7 +722,9 @@ impl Clipboard {
             cache.clear();
         } else {
             let next = Snapshot::new(expected.mode, remaining)?;
-            let (written, _) = NativeClipboard::encode_snapshot(&next)?;
+            let EncodedSnapshot {
+                snapshot: written, ..
+            } = NativeClipboard::encode_snapshot(&next)?;
             cache.record_local_write(&written, baseline);
         }
         drop(cache);

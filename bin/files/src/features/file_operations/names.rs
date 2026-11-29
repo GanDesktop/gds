@@ -171,6 +171,33 @@ pub fn numbered(original: &OsStr, index: u32) -> OsString {
     }
 }
 
+/// Pick a name free from `reserved` purely in memory (zero filesystem I/O).
+///
+/// The original name is preferred; otherwise ` (2)`, ` (3)`, … are appended.
+/// Suitable for UI-thread name suggestions where creation itself remains authoritative.
+///
+/// # Errors
+/// Rejects an invalid original name or reports exhaustion after [`MAX_NAME_ATTEMPTS`].
+pub fn free_name_in_memory(
+    original: &OsStr,
+    reserved: &HashSet<OsString>,
+) -> Result<OsString, Error> {
+    validate(original)?;
+    if !reserved.contains(original) {
+        return Ok(original.to_owned());
+    }
+    for index in 2..=MAX_NAME_ATTEMPTS {
+        let candidate = numbered(original, index);
+        if !reserved.contains(&candidate) {
+            return Ok(candidate);
+        }
+    }
+    Err(Error::Exhausted {
+        directory: PathBuf::new(),
+        name: original.to_string_lossy().escape_debug().to_string(),
+    })
+}
+
 /// Pick a name in `directory` free both on disk and from `reserved`.
 ///
 /// The original name is preferred; otherwise ` (2)`, ` (3)`, … are appended.
@@ -227,33 +254,4 @@ fn exists(path: PathBuf) -> Result<bool, Error> {
 }
 
 #[cfg(test)]
-mod tests {
-    use std::ffi::{OsStr, OsString};
-
-    use super::numbered;
-
-    #[test]
-    fn numbered_handles_standard_compound_and_dotfile_names() {
-        let cases = [
-            ("report.pdf", "report (2).pdf"),
-            ("docs", "docs (2)"),
-            (".env", ".env (2)"),
-            ("..name", "..name (2)"),
-            ("archive.tar.gz", "archive (2).tar.gz"),
-            ("backup.TAR.ZST", "backup (2).TAR.ZST"),
-            ("release-v1.2.3.tar.xz", "release-v1.2.3 (2).tar.xz"),
-            ("bundle.tar.bz2", "bundle (2).tar.bz2"),
-            ("plain.tar", "plain (2).tar"),
-            (".tar.gz", ".tar.gz (2)"),
-            (".hidden.tar.gz", ".hidden (2).tar.gz"),
-            ("notes.final.txt", "notes.final (2).txt"),
-        ];
-        for (input, expected) in cases {
-            assert_eq!(
-                numbered(OsStr::new(input), 2),
-                OsString::from(expected),
-                "unexpected numbered result for {input:?}"
-            );
-        }
-    }
-}
+mod tests;
