@@ -10,6 +10,7 @@ use md5::{Digest, Md5};
 use super::{Error, Kind, Source};
 pub(super) use cache::GeneratorFingerprint;
 pub use cache::{DEFAULT_MAX_THUMBNAIL_INVALIDATION_PATHS, ThumbnailInvalidation};
+use external::CandidateFilter;
 pub use external::{
     ExternalProbeReport, ExternalThumbnailers, SandboxError, SandboxMode, ThumbnailerInfo,
 };
@@ -89,7 +90,7 @@ impl Source {
                     &mut hasher,
                     self.mime.as_deref(),
                     &self.mime_ancestors,
-                    true,
+                    CandidateFilter::UserOverridesOnly,
                 );
             } else {
                 hasher.update(b"builtin-plus-ext\0");
@@ -98,7 +99,7 @@ impl Source {
                         &mut hasher,
                         self.mime.as_deref(),
                         &self.mime_ancestors,
-                        false,
+                        CandidateFilter::All,
                     );
                 } else {
                     hasher.update(b"none\0");
@@ -147,7 +148,12 @@ impl Source {
             && external.has_user_override(self.mime.as_deref(), &self.mime_ancestors)
         {
             return external
-                .generate(target, options.external_thumbnail_timeout, cancel, true)
+                .generate(
+                    target,
+                    options.external_thumbnail_timeout,
+                    cancel,
+                    CandidateFilter::UserOverridesOnly,
+                )
                 .map(Generated::image_only);
         }
         let builtin = match self.kind {
@@ -174,7 +180,12 @@ impl Source {
                     && external.has_match(self.mime.as_deref(), &self.mime_ancestors)
                 {
                     return external
-                        .generate(target, options.external_thumbnail_timeout, cancel, false)
+                        .generate(
+                            target,
+                            options.external_thumbnail_timeout,
+                            cancel,
+                            CandidateFilter::All,
+                        )
                         .map(Generated::image_only);
                 }
                 Err(err)
@@ -184,7 +195,12 @@ impl Source {
                     && external.has_match(self.mime.as_deref(), &self.mime_ancestors)
                 {
                     return external
-                        .generate(target, options.external_thumbnail_timeout, cancel, false)
+                        .generate(
+                            target,
+                            options.external_thumbnail_timeout,
+                            cancel,
+                            CandidateFilter::All,
+                        )
                         .map(Generated::image_only);
                 }
                 Err(Error::NoCover)

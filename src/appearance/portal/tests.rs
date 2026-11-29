@@ -6,6 +6,7 @@ use std::{
     },
     time::Duration,
 };
+use tokio::sync::Notify;
 use zbus::zvariant::Value;
 
 fn read_store(store: &RwLock<Snapshot>) -> Snapshot {
@@ -22,6 +23,7 @@ struct Portal {
     contrast: Arc<AtomicU32>,
     icon_theme: Arc<Mutex<String>>,
     fail_read_all: Arc<AtomicBool>,
+    read_all_failed: Arc<Notify>,
     omit_appearance_ns: Arc<AtomicBool>,
 }
 
@@ -33,6 +35,7 @@ impl Portal {
             [NAMESPACE, GNOME_INTERFACE_NAMESPACE, KDE_ICONS_NAMESPACE]
         );
         if self.fail_read_all.load(Ordering::SeqCst) {
+            self.read_all_failed.notify_one();
             return Err(zbus::fdo::Error::Failed(
                 "simulated transient portal failure".into(),
             ));
@@ -104,6 +107,7 @@ async fn portal_snapshot_and_live_changes_share_one_subscription() {
     let contrast = Arc::new(AtomicU32::new(0));
     let icon_theme = Arc::new(Mutex::new("Papirus".to_owned()));
     let fail_read_all = Arc::new(AtomicBool::new(false));
+    let read_all_failed = Arc::new(Notify::new());
     let omit_appearance_ns = Arc::new(AtomicBool::new(false));
     let server = zbus::connection::Builder::unix_stream(server_socket)
         .server(zbus::Guid::generate())
@@ -118,6 +122,7 @@ async fn portal_snapshot_and_live_changes_share_one_subscription() {
                 contrast: contrast.clone(),
                 icon_theme: icon_theme.clone(),
                 fail_read_all: fail_read_all.clone(),
+                read_all_failed: read_all_failed.clone(),
                 omit_appearance_ns: omit_appearance_ns.clone(),
             },
         )
@@ -287,7 +292,9 @@ async fn portal_snapshot_and_live_changes_share_one_subscription() {
     )
     .await
     .expect("transient failing signal");
-    tokio::time::sleep(Duration::from_millis(50)).await;
+    tokio::time::timeout(Duration::from_secs(5), read_all_failed.notified())
+        .await
+        .expect("transient ReadAll failure should be observed");
     assert_eq!(read_store(&store).color_scheme, Some(Mode::Light));
 
     fail_read_all.store(false, Ordering::SeqCst);

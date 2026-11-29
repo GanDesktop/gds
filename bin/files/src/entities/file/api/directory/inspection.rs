@@ -1,5 +1,5 @@
 //! Project filesystem entries onto the shared content inspection service.
-use super::{ContentCategory, Entry, EntryKind, content};
+use super::{ContentCategory, DesktopEntryIconInfo, Entry, EntryKind, content};
 use gds::service::file_inspection::{Kind, Source};
 
 impl Entry {
@@ -57,7 +57,14 @@ impl Entry {
         if !info.trust.is_trusted() {
             return None;
         }
-        let icon_path = info.icon_path.as_ref()?;
+        let Some(DesktopEntryIconInfo::Path {
+            path: icon_path,
+            size,
+            modified,
+        }) = info.icon.as_ref()
+        else {
+            return None;
+        };
         let mime = icon_path
             .file_name()
             .and_then(content::detect_from_name)
@@ -67,8 +74,8 @@ impl Entry {
             kind: Kind::Image,
             mime,
             mime_ancestors: Vec::new(),
-            size: info.icon_size,
-            modified: info.icon_modified,
+            size: *size,
+            modified: *modified,
         };
         cache.supports_thumbnail(&source).then_some(source)
     }

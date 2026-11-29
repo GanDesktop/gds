@@ -935,14 +935,14 @@ impl From<FileType> for EntryKind {
 /// entries containing path separators or NUL bytes are ignored.
 pub(super) fn read_hidden_names(directory: &Path) -> HashSet<OsString> {
     let path = directory.join(DOT_HIDDEN_FILE);
-    let Ok((raw, _)) = gds::persistence::regular_file::read_prefix(
+    let Ok(read) = gds::persistence::regular_file::read_prefix(
         &path,
         MAX_DOT_HIDDEN_BYTES,
         gds::persistence::regular_file::SymlinkPolicy::Follow,
     ) else {
         return HashSet::new();
     };
-    parse_hidden_names(&raw)
+    parse_hidden_names(&read.contents)
 }
 
 fn parse_hidden_names(raw: &[u8]) -> HashSet<OsString> {

@@ -238,12 +238,6 @@ impl MenuModel {
     }
 }
 
-/// Compatibility helper wrapping menu state for `bin/files` context popup anchors.
-#[must_use]
-pub fn popup_in(model: MenuModel) -> MenuModel {
-    model
-}
-
 /// Opens the enclosing [`ContextMenuHost`]'s menu at window CSS position `position`.
 ///
 /// Returns `true` when invoked inside a [`ContextMenuHost`] subtree.

@@ -21,8 +21,6 @@ pub use window::{OpenLogs, Options, init, is_enabled, open, store};
 
 use crate::app::Gds;
 use crate::i18n;
-#[cfg(test)]
-use crate::service::logs::Snapshot;
 use crate::service::logs::{Entry, Level, Store};
 use crate::ui::button::{ButtonSize, IconButtonProps};
 use crate::ui::icon::{IconName, IconProps};
@@ -301,28 +299,6 @@ pub(crate) fn toggle_selected_id(current: Option<u64>, clicked: u64) -> Option<u
 
 fn active_store() -> Option<Store> {
     Gds::try_current().and_then(|gds| gds.ui().logs().store())
-}
-
-#[cfg(test)]
-mod test_probe {
-    use super::*;
-    use std::cell::RefCell;
-
-    pub(crate) struct ViewerProbe {
-        pub snapshot: RwSignal<Snapshot, LocalStorage>,
-        pub visible: Memo<Vec<usize>>,
-        pub selected: RwSignal<Option<u64>, LocalStorage>,
-        pub level_key: RwSignal<String, LocalStorage>,
-        pub target_key: RwSignal<String, LocalStorage>,
-        pub query: RwSignal<String, LocalStorage>,
-        pub active_tab: RwSignal<String, LocalStorage>,
-        pub list_ref: NodeRef,
-        pub root_ref: NodeRef,
-    }
-
-    thread_local! {
-        pub(crate) static PROBE: RefCell<Option<ViewerProbe>> = const { RefCell::new(None) };
-    }
 }
 
 /// Secondary diagnostic window root providing log filtering, inspection, and task monitoring.
@@ -816,18 +792,16 @@ pub fn LogViewer() -> impl IntoView {
     };
 
     #[cfg(test)]
-    test_probe::PROBE.with(|slot| {
-        *slot.borrow_mut() = Some(test_probe::ViewerProbe {
-            snapshot,
-            visible,
-            selected,
-            level_key,
-            target_key,
-            query,
-            active_tab,
-            list_ref,
-            root_ref,
-        });
+    tests::record_probe(tests::ViewerProbe {
+        snapshot,
+        visible,
+        selected,
+        level_key,
+        target_key,
+        query,
+        active_tab,
+        list_ref,
+        root_ref,
     });
 
     AnyView::new(view! {

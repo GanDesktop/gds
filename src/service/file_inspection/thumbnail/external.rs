@@ -105,6 +105,29 @@ struct ThumbnailerSpec {
     exec_argv: Vec<String>,
 }
 
+/// Scope of external thumbnailer candidates considered for lookup, fingerprinting, or execution.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(super) enum CandidateFilter {
+    All,
+    UserOverridesOnly,
+}
+
+impl CandidateFilter {
+    const fn matches(self, user_override: bool) -> bool {
+        match self {
+            Self::All => true,
+            Self::UserOverridesOnly => user_override,
+        }
+    }
+
+    const fn fingerprint_tag(self) -> u8 {
+        match self {
+            Self::All => 0,
+            Self::UserOverridesOnly => 1,
+        }
+    }
+}
+
 /// Discovered FreeDesktop `.thumbnailer` registry paired with its execution sandbox mode.
 ///
 /// Sandboxed instances (`SandboxMode::Bwrap`) require passing a live `bwrap` probe (except in
@@ -229,18 +252,18 @@ impl ExternalThumbnailers {
     }
 
     pub fn has_match(&self, mime: Option<&str>, ancestors: &[Arc<str>]) -> bool {
-        self.has_matching_entry(mime, ancestors, false)
+        self.has_matching_entry(mime, ancestors, CandidateFilter::All)
     }
 
     pub fn has_user_override(&self, mime: Option<&str>, ancestors: &[Arc<str>]) -> bool {
-        self.has_matching_entry(mime, ancestors, true)
+        self.has_matching_entry(mime, ancestors, CandidateFilter::UserOverridesOnly)
     }
 
     fn has_matching_entry(
         &self,
         mime: Option<&str>,
         ancestors: &[Arc<str>],
-        user_only: bool,
+        filter: CandidateFilter,
     ) -> bool {
         let Some(mime) = mime else {
             return false;
@@ -252,7 +275,7 @@ impl ExternalThumbnailers {
                 .is_some_and(|indices| {
                     indices
                         .iter()
-                        .any(|&idx| !user_only || self.entries[idx].info.user_override)
+                        .any(|&idx| filter.matches(self.entries[idx].info.user_override))
                 })
         };
         if matches_key(mime) {
@@ -269,7 +292,7 @@ impl ExternalThumbnailers {
                 .is_some_and(|indices| {
                     indices
                         .iter()
-                        .any(|&idx| !user_only || self.entries[idx].info.user_override)
+                        .any(|&idx| filter.matches(self.entries[idx].info.user_override))
                 })
             {
                 return true;
@@ -282,7 +305,7 @@ impl ExternalThumbnailers {
         &self,
         mime: Option<&str>,
         ancestors: &[Arc<str>],
-        user_only: bool,
+        filter: CandidateFilter,
     ) -> Vec<usize> {
         let Some(mime) = mime else {
             return Vec::new();
@@ -292,7 +315,7 @@ impl ExternalThumbnailers {
             let normalized = normalize_mime_key(key);
             if let Some(indices) = self.by_mime.get(normalized.as_ref()) {
                 for &idx in indices {
-                    if user_only && !self.entries[idx].info.user_override {
+                    if !filter.matches(self.entries[idx].info.user_override) {
                         continue;
                     }
                     if !out.contains(&idx) {
@@ -317,7 +340,7 @@ impl ExternalThumbnailers {
         hasher: &mut Md5,
         mime: Option<&str>,
         ancestors: &[Arc<str>],
-        user_only: bool,
+        filter: CandidateFilter,
     ) {
         match &self.sandbox {
             SandboxMode::Bwrap(bwrap) => {
@@ -328,8 +351,8 @@ impl ExternalThumbnailers {
                 hash_str(hasher, "unsandboxed");
             }
         }
-        hasher.update([u8::from(user_only)]);
-        let candidates = self.matching_indices(mime, ancestors, user_only);
+        hasher.update([filter.fingerprint_tag()]);
+        let candidates = self.matching_indices(mime, ancestors, filter);
         hasher.update((candidates.len() as u64).to_le_bytes());
         for idx in candidates {
             let spec = &self.entries[idx];
@@ -353,12 +376,12 @@ impl ExternalThumbnailers {
         target: Target<'_>,
         timeout: Duration,
         cancel: &CancellationToken,
-        user_only: bool,
+        filter: CandidateFilter,
     ) -> Result<RgbaImage, Error> {
         if cancel.is_cancelled() {
             return Err(Error::Io(std::io::ErrorKind::Interrupted.into()));
         }
-        let candidates = self.matching_indices(target.mime, target.mime_ancestors, user_only);
+        let candidates = self.matching_indices(target.mime, target.mime_ancestors, filter);
         if candidates.is_empty() {
             return Err(Error::NoCover);
         }
@@ -709,7 +732,7 @@ fn discover_thumbnailers(search_dirs: &[(PathBuf, bool)]) -> Vec<ThumbnailerSpec
             if !seen_names.insert(file_name) {
                 continue;
             }
-            let Ok((content, _)) = regular_file::read_to_string_bounded(
+            let Ok(read) = regular_file::read_to_string_bounded(
                 &path,
                 MAX_THUMBNAILER_ENTRY_BYTES,
                 SymlinkPolicy::Follow,
@@ -720,7 +743,8 @@ fn discover_thumbnailers(search_dirs: &[(PathBuf, bool)]) -> Vec<ThumbnailerSpec
                 .file_stem()
                 .map(|stem| stem.to_string_lossy().into_owned())
                 .unwrap_or_default();
-            if let Some(spec) = parse_thumbnailer_entry(&id, &path, &content, *user_override) {
+            if let Some(spec) = parse_thumbnailer_entry(&id, &path, &read.contents, *user_override)
+            {
                 specs.push(spec);
             }
         }
@@ -1218,7 +1242,7 @@ fn run_thumbnailer(
 
     if !status.success() || !out_file.is_file() {
         let message = regular_file::read_prefix(&stderr_path, ERROR_BYTES, SymlinkPolicy::Reject)
-            .map(|(bytes, _)| String::from_utf8_lossy(&bytes).into_owned())
+            .map(|read| String::from_utf8_lossy(&read.contents).into_owned())
             .unwrap_or_default();
         let detail = message.trim();
         let text = if detail.is_empty() {
@@ -1236,22 +1260,21 @@ fn run_thumbnailer(
         });
     }
 
-    let (bytes, _) =
-        regular_file::read_bounded(&out_file, MAX_OUTPUT_PNG_BYTES, SymlinkPolicy::Reject)
-            .map_err(|error| match error.kind() {
-                io::ErrorKind::InvalidData => Error::TooLarge,
-                io::ErrorKind::InvalidInput | io::ErrorKind::IsADirectory => Error::ExternalFailed(
-                    format!("{} did not produce a regular file", spec.info.id),
-                ),
-                _ => Error::Io(error),
-            })?;
-    if bytes.is_empty() {
+    let read = regular_file::read_bounded(&out_file, MAX_OUTPUT_PNG_BYTES, SymlinkPolicy::Reject)
+        .map_err(|error| match error.kind() {
+        io::ErrorKind::InvalidData => Error::TooLarge,
+        io::ErrorKind::InvalidInput | io::ErrorKind::IsADirectory => {
+            Error::ExternalFailed(format!("{} did not produce a regular file", spec.info.id))
+        }
+        _ => Error::Io(error),
+    })?;
+    if read.contents.is_empty() {
         return Err(Error::ExternalFailed(format!(
             "{} produced an empty thumbnail",
             spec.info.id
         )));
     }
-    thumb_image::load_png_bounded(&bytes).map_err(|err| match err {
+    thumb_image::load_png_bounded(&read.contents).map_err(|err| match err {
         Error::TooLarge => Error::TooLarge,
         other => Error::ExternalFailed(format!("{} produced invalid PNG: {other}", spec.info.id)),
     })

@@ -1712,14 +1712,16 @@ impl Properties {
             if let Some(comment) = info.comment.as_deref() {
                 rows.push(text_row("details-description", comment.to_owned()));
             }
-            let target_label = match info.kind {
-                directory::DesktopLauncherKind::Application => "details-command",
-                directory::DesktopLauncherKind::Link => "details-target-url",
+            let (target_label, working_dir) = match &info.kind {
+                directory::DesktopLauncherKind::Application { working_dir, .. } => {
+                    ("details-command", working_dir.as_deref())
+                }
+                directory::DesktopLauncherKind::Link => ("details-target-url", None),
             };
             if !info.target_preview.is_empty() {
                 rows.push(text_row(target_label, info.target_preview.to_string()));
             }
-            if let Some(dir) = info.working_dir.as_deref() {
+            if let Some(dir) = working_dir {
                 rows.push(text_row("details-working-dir", dir.display().to_string()));
             }
             rows.push(text_row(

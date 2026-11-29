@@ -1187,9 +1187,8 @@ fn headless_settings_reset_surfaces_validation_error_without_stealing_focus() {
         let mut nodes = HashMap::new();
         let mut root = None;
 
-        // First Tab focuses the reset button for the first modified row (`low`), Enter triggers reset.
-        // Wait: there is a focusable reset_focus target mounted before or after; mount it AFTER so
-        // Tab lands on `low`'s reset button first.
+        // The reset focus target is mounted after the form, so the first Tab lands on `low`'s
+        // reset button and Enter triggers the reset.
         for state in [KeyState::Pressed, KeyState::Released] {
             harness.deliver_to_first(SurfaceEvent::Key {
                 state,

@@ -29,8 +29,8 @@ pub(super) fn bucket_raster_px(logical_size: f32) -> u32 {
 }
 
 fn read_bounded(path: &Path, limit: u64) -> Option<Vec<u8>> {
-    let (bytes, _) = regular_file::read_bounded(path, limit, SymlinkPolicy::Follow).ok()?;
-    (!bytes.is_empty()).then_some(bytes)
+    let read = regular_file::read_bounded(path, limit, SymlinkPolicy::Follow).ok()?;
+    (!read.contents.is_empty()).then_some(read.contents)
 }
 
 pub(super) fn decode_raster_icon(

@@ -29,6 +29,13 @@ pub struct OpenedRegularFile {
     pub metadata: fs::Metadata,
 }
 
+/// Contents read from a verified regular file, paired with its `fstat` metadata.
+#[derive(Debug)]
+pub struct RegularFileRead<T> {
+    pub contents: T,
+    pub metadata: fs::Metadata,
+}
+
 /// Open `path` without blocking on FIFOs or special files and verify that the
 /// opened descriptor is a regular file.
 ///
@@ -94,7 +101,7 @@ pub fn read_bounded(
     path: &Path,
     max_bytes: u64,
     symlinks: SymlinkPolicy,
-) -> io::Result<(Vec<u8>, fs::Metadata)> {
+) -> io::Result<RegularFileRead<Vec<u8>>> {
     let opened = open(path, symlinks)?;
     if opened.metadata.len() > max_bytes {
         return Err(io::Error::new(
@@ -112,7 +119,10 @@ pub fn read_bounded(
             format!("file grew past maximum size of {max_bytes} bytes"),
         ));
     }
-    Ok((bytes, opened.metadata))
+    Ok(RegularFileRead {
+        contents: bytes,
+        metadata: opened.metadata,
+    })
 }
 
 /// Read an UTF-8 regular file whose byte length does not exceed `max_bytes`.
@@ -123,11 +133,14 @@ pub fn read_to_string_bounded(
     path: &Path,
     max_bytes: u64,
     symlinks: SymlinkPolicy,
-) -> io::Result<(String, fs::Metadata)> {
-    let (bytes, metadata) = read_bounded(path, max_bytes, symlinks)?;
-    let text = String::from_utf8(bytes)
+) -> io::Result<RegularFileRead<String>> {
+    let read = read_bounded(path, max_bytes, symlinks)?;
+    let contents = String::from_utf8(read.contents)
         .map_err(|error| io::Error::new(io::ErrorKind::InvalidData, error))?;
-    Ok((text, metadata))
+    Ok(RegularFileRead {
+        contents,
+        metadata: read.metadata,
+    })
 }
 
 /// Read at most the first `max_bytes` of a regular file (for header/magic inspection).
@@ -138,12 +151,15 @@ pub fn read_prefix(
     path: &Path,
     max_bytes: u64,
     symlinks: SymlinkPolicy,
-) -> io::Result<(Vec<u8>, fs::Metadata)> {
+) -> io::Result<RegularFileRead<Vec<u8>>> {
     let opened = open(path, symlinks)?;
     let capacity = usize::try_from(opened.metadata.len().min(max_bytes)).unwrap_or(0);
     let mut bytes = Vec::with_capacity(capacity);
     opened.file.take(max_bytes).read_to_end(&mut bytes)?;
-    Ok((bytes, opened.metadata))
+    Ok(RegularFileRead {
+        contents: bytes,
+        metadata: opened.metadata,
+    })
 }
 
 #[cfg(unix)]

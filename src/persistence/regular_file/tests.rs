@@ -8,16 +8,15 @@ fn reads_regular_file_and_enforces_size_limit() {
     let path = dir.path().join("sample.txt");
     fs::write(&path, b"hello world").expect("write fixture");
 
-    let (bytes, meta) =
-        read_bounded(&path, 32, SymlinkPolicy::Follow).expect("within bounded limit");
-    assert_eq!(bytes, b"hello world");
-    assert_eq!(meta.len(), 11);
+    let read = read_bounded(&path, 32, SymlinkPolicy::Follow).expect("within bounded limit");
+    assert_eq!(read.contents, b"hello world");
+    assert_eq!(read.metadata.len(), 11);
 
     let err = read_bounded(&path, 5, SymlinkPolicy::Follow).expect_err("exceeds bounded limit");
     assert_eq!(err.kind(), ErrorKind::InvalidData);
 
-    let (prefix, _) = read_prefix(&path, 5, SymlinkPolicy::Follow).expect("prefix read succeeds");
-    assert_eq!(prefix, b"hello");
+    let prefix = read_prefix(&path, 5, SymlinkPolicy::Follow).expect("prefix read succeeds");
+    assert_eq!(prefix.contents, b"hello");
 }
 
 #[cfg(unix)]
@@ -54,8 +53,8 @@ fn enforces_symlink_policy_and_rejects_directories() {
     let link = dir.path().join("link.txt");
     symlink(&target, &link).expect("symlink");
 
-    let (bytes, _) = read_bounded(&link, 16, SymlinkPolicy::Follow).expect("follow symlink");
-    assert_eq!(bytes, b"ok");
+    let read = read_bounded(&link, 16, SymlinkPolicy::Follow).expect("follow symlink");
+    assert_eq!(read.contents, b"ok");
 
     let reject_err = open(&link, SymlinkPolicy::Reject).expect_err("reject symlink");
     assert_eq!(reject_err.raw_os_error(), Some(nix::libc::ELOOP));

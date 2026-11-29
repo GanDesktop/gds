@@ -287,7 +287,7 @@ fn EditorFieldRow<T: Model + Serialize + DeserializeOwned>(
     let modified = {
         let field = Rc::clone(&field);
         let defaults = Rc::clone(&defaults);
-        Signal::derive_local(move || state.get().is_modified(&defaults, &field))
+        Signal::derive_local(move || field.is_modified(&state.get(), &defaults))
     };
 
     let reset = {
@@ -345,16 +345,6 @@ fn EditorFieldRow<T: Model + Serialize + DeserializeOwned>(
                 }
             }
         }
-    }
-}
-
-trait FieldModifiedExt<T> {
-    fn is_modified(&self, defaults: &T, field: &Field<T>) -> bool;
-}
-
-impl<T> FieldModifiedExt<T> for T {
-    fn is_modified(&self, defaults: &T, field: &Field<T>) -> bool {
-        field.is_modified(self, defaults)
     }
 }
 

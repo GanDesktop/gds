@@ -11,8 +11,8 @@ use directories::{BaseDirs, UserDirs};
 use gds::ui::{IconCandidates, IconName};
 
 use crate::entities::file::directory::{
-    ContentCategory, ContentType, DesktopEntryInfo, DesktopLauncherKind, Entry, EntryKind,
-    LinkTarget, mime_icon_candidates,
+    ContentCategory, ContentType, DesktopEntryIconInfo, DesktopEntryInfo, DesktopLauncherKind,
+    Entry, EntryKind, LinkTarget, mime_icon_candidates,
 };
 
 /// Icon for one entry: a base icon plus an optional corner badge.
@@ -45,8 +45,8 @@ impl FileIcon {
     }
 
     fn desktop_launcher_icon(info: &DesktopEntryInfo) -> IconName {
-        match info.kind {
-            DesktopLauncherKind::Application => IconName::Play,
+        match &info.kind {
+            DesktopLauncherKind::Application { .. } => IconName::Play,
             DesktopLauncherKind::Link => {
                 if info.target_preview.starts_with("http://")
                     || info.target_preview.starts_with("https://")
@@ -103,8 +103,8 @@ impl FileIcon {
             && info.trust.is_trusted()
         {
             let mut list = IconCandidates::empty();
-            if let Some(name) = info.icon_name.as_deref() {
-                list.push(name.to_owned());
+            if let Some(DesktopEntryIconInfo::Name(name)) = info.icon.as_ref() {
+                list.push(name.as_ref().to_owned());
             }
             return list;
         }

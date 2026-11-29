@@ -48,6 +48,47 @@ impl SmbFailureKind {
     }
 }
 
+struct ClassifiedError {
+    error: Error,
+    kind: SmbFailureKind,
+}
+
+impl ClassifiedError {
+    fn new(error: Error, kind: SmbFailureKind) -> Self {
+        Self { error, kind }
+    }
+
+    fn terminal(error: Error) -> Self {
+        Self {
+            error,
+            kind: SmbFailureKind::Terminal,
+        }
+    }
+
+    fn protocol(operation: &'static str, error: ::smb::Error) -> Self {
+        let kind = classify_smb_error(&error);
+        Self {
+            error: Error::protocol(operation, error),
+            kind,
+        }
+    }
+}
+
+struct ShareUnc {
+    share: String,
+    unc: UncPath,
+}
+
+struct OpenedResource {
+    resource: Resource,
+    generation_id: u64,
+}
+
+struct FinishOutcome<T> {
+    result: Result<T, Error>,
+    should_rotate: bool,
+}
+
 fn classify_smb_error(error: &::smb::Error) -> SmbFailureKind {
     use ::smb::{Error as SmbError, Status, transport::TransportError};
 
@@ -376,7 +417,10 @@ impl<B: SmbBackend> SharePool<B> {
                                     });
                                 }
                                 ConnectSignal::Closed => return Err(closed_session_error()),
-                                _ => continue,
+                                ConnectSignal::Pending
+                                | ConnectSignal::Failed(_)
+                                | ConnectSignal::Rotated
+                                | ConnectSignal::Cancelled => continue,
                             }
                         }
                         Err(error) => {
@@ -428,7 +472,7 @@ impl<B: SmbBackend> SharePool<B> {
                         .collect();
                     (Some(old.client), waiters)
                 }
-                _ => (None, Vec::new()),
+                PoolState::Open(_) | PoolState::Closed => (None, Vec::new()),
             }
         };
         for tx in waiters {
@@ -447,37 +491,37 @@ impl<B: SmbBackend> SharePool<B> {
     ) -> Result<T, Error>
     where
         O: FnMut(Arc<B::Handle>, u64) -> OFut,
-        OFut: Future<Output = Result<T, (Error, SmbFailureKind)>>,
+        OFut: Future<Output = Result<T, ClassifiedError>>,
     {
         let lease = self.acquire_share(share).await?;
         match op(Arc::clone(&lease.client), lease.generation_id).await {
             Ok(value) => Ok(value),
-            Err((first_error, kind)) => {
-                if !kind.should_rotate() {
-                    return Err(first_error);
+            Err(first) => {
+                if !first.kind.should_rotate() {
+                    return Err(first.error);
                 }
                 self.rotate_generation(lease.generation_id).await;
-                if !lease.used_cached || !kind.should_retry(policy) {
-                    return Err(first_error);
+                if !lease.used_cached || !first.kind.should_retry(policy) {
+                    return Err(first.error);
                 }
                 let fresh = match self.acquire_share(share).await {
                     Ok(lease) => lease,
                     Err(reconnect_error) => {
                         return Err(Error::protocol(
                             "SMB reconnect after failure",
-                            anyhow::anyhow!("{first_error}; reconnect failed: {reconnect_error}"),
+                            anyhow::anyhow!("{}; reconnect failed: {reconnect_error}", first.error),
                         ));
                     }
                 };
                 match op(Arc::clone(&fresh.client), fresh.generation_id).await {
                     Ok(value) => Ok(value),
-                    Err((retry_error, retry_kind)) => {
-                        if retry_kind.should_rotate() {
+                    Err(retry) => {
+                        if retry.kind.should_rotate() {
                             self.rotate_generation(fresh.generation_id).await;
                         }
                         Err(Error::protocol(
                             "SMB retry after reconnect",
-                            anyhow::anyhow!("{first_error}; retry failed: {retry_error}"),
+                            anyhow::anyhow!("{}; retry failed: {}", first.error, retry.error),
                         ))
                     }
                 }
@@ -543,13 +587,13 @@ impl Client {
         if address.path() == "/" {
             client.pool.acquire_share("IPC$").await?;
         } else {
-            let (share, _) = client.parse_unc(address)?;
-            client.pool.acquire_share(&share).await?;
+            let target = client.parse_unc(address)?;
+            client.pool.acquire_share(&target.share).await?;
         }
         Ok(client)
     }
 
-    fn parse_unc(&self, address: &Address) -> Result<(String, UncPath), Error> {
+    fn parse_unc(&self, address: &Address) -> Result<ShareUnc, Error> {
         let path = address.path();
         let mut parts = path.trim_start_matches('/').splitn(2, '/');
         let share = parts
@@ -560,7 +604,10 @@ impl Client {
             .and_then(|v| v.with_share(share))
             .map_err(|e| Error::protocol("SMB path", e))?
             .with_path(parts.next().unwrap_or_default());
-        Ok((share.to_owned(), unc))
+        Ok(ShareUnc {
+            share: share.to_owned(),
+            unc,
+        })
     }
 
     async fn create_file_with_retry(
@@ -570,17 +617,17 @@ impl Client {
         operation: &'static str,
         args: &FileCreateArgs,
         policy: RetryPolicy,
-    ) -> Result<(Resource, u64), Error> {
+    ) -> Result<OpenedResource, Error> {
         self.pool
             .execute_with_retry(share, policy, |inner, generation_id| async move {
                 inner
                     .create_file(unc, args)
                     .await
-                    .map(|resource| (resource, generation_id))
-                    .map_err(|error| {
-                        let kind = classify_smb_error(&error);
-                        (Error::protocol(operation, error), kind)
+                    .map(|resource| OpenedResource {
+                        resource,
+                        generation_id,
                     })
+                    .map_err(|error| ClassifiedError::protocol(operation, error))
             })
             .await
     }
@@ -593,26 +640,28 @@ impl Client {
         }
     }
 
-    async fn finish<T>(
-        resource: Resource,
-        result: Result<T, (Error, SmbFailureKind)>,
-    ) -> (Result<T, Error>, bool) {
-        let closed = Self::handle(&resource).close().await.map_err(|error| {
-            let kind = classify_smb_error(&error);
-            (Error::protocol("SMB close", error), kind)
-        });
+    async fn finish<T>(resource: Resource, result: Result<T, ClassifiedError>) -> FinishOutcome<T> {
+        let closed = Self::handle(&resource)
+            .close()
+            .await
+            .map_err(|error| ClassifiedError::protocol("SMB close", error));
         match (result, closed) {
-            (Ok(value), Ok(())) => (Ok(value), false),
-            (Err((error, kind)), Ok(())) | (Ok(_), Err((error, kind))) => {
-                (Err(error), kind.should_rotate())
-            }
-            (Err((error, op_kind)), Err((close, close_kind))) => (
-                Err(Error::protocol(
+            (Ok(value), Ok(())) => FinishOutcome {
+                result: Ok(value),
+                should_rotate: false,
+            },
+            (Err(failure), Ok(())) | (Ok(_), Err(failure)) => FinishOutcome {
+                result: Err(failure.error),
+                should_rotate: failure.kind.should_rotate(),
+            },
+            (Err(op_failure), Err(close_failure)) => FinishOutcome {
+                result: Err(Error::protocol(
                     "SMB operation and close",
-                    anyhow::anyhow!("{error}; {close}"),
+                    anyhow::anyhow!("{}; {}", op_failure.error, close_failure.error),
                 )),
-                op_kind.should_rotate() || close_kind.should_rotate(),
-            ),
+                should_rotate: op_failure.kind.should_rotate()
+                    || close_failure.kind.should_rotate(),
+            },
         }
     }
 
@@ -620,13 +669,13 @@ impl Client {
         &self,
         generation_id: u64,
         resource: Resource,
-        result: Result<T, (Error, SmbFailureKind)>,
+        result: Result<T, ClassifiedError>,
     ) -> Result<T, Error> {
-        let (outcome, should_rotate) = Self::finish(resource, result).await;
-        if should_rotate {
+        let outcome = Self::finish(resource, result).await;
+        if outcome.should_rotate {
             self.pool.rotate_generation(generation_id).await;
         }
-        outcome
+        outcome.result
     }
 
     pub(super) async fn list(&self, address: &Address) -> Result<Vec<Entry>, Error> {
@@ -637,7 +686,7 @@ impl Client {
                 .execute_with_retry("IPC$", RetryPolicy::Idempotent, |inner, _| async move {
                     inner.list_shares(server).await.map_err(|error| {
                         let kind = classify_smb_error(&error);
-                        (Error::ShareList(error.into()), kind)
+                        ClassifiedError::new(Error::ShareList(error.into()), kind)
                     })
                 })
                 .await?;
@@ -656,27 +705,26 @@ impl Client {
                 })
                 .collect();
         }
-        let (share, unc) = self.parse_unc(address)?;
+        let target = self.parse_unc(address)?;
         let args =
             FileCreateArgs::make_open_existing(FileAccessMask::new().with_generic_read(true));
-        let (resource, generation_id) = self
+        let opened = self
             .create_file_with_retry(
-                &share,
-                &unc,
+                &target.share,
+                &target.unc,
                 "SMB list open",
                 &args,
                 RetryPolicy::Idempotent,
             )
             .await?;
-        let Resource::Directory(directory) = resource else {
+        let Resource::Directory(directory) = opened.resource else {
             return self
                 .finish_on_generation(
-                    generation_id,
-                    resource,
-                    Err((
-                        Error::Unsupported("location is not a directory"),
-                        SmbFailureKind::Terminal,
-                    )),
+                    opened.generation_id,
+                    opened.resource,
+                    Err(ClassifiedError::terminal(Error::Unsupported(
+                        "location is not a directory",
+                    ))),
                 )
                 .await;
         };
@@ -685,30 +733,20 @@ impl Client {
             let mut query = std::pin::pin!(
                 Directory::query::<FileDirectoryInformation>(&directory, "*")
                     .await
-                    .map_err(|error| {
-                        let kind = classify_smb_error(&error);
-                        (Error::protocol("SMB directory query", error), kind)
-                    })?
+                    .map_err(|error| ClassifiedError::protocol("SMB directory query", error))?
             );
             let mut entries = Vec::new();
             while let Some(item) = query.next().await {
-                let item = item.map_err(|error| {
-                    let kind = classify_smb_error(&error);
-                    (Error::protocol("SMB directory entry", error), kind)
-                })?;
+                let item =
+                    item.map_err(|error| ClassifiedError::protocol("SMB directory entry", error))?;
                 let name = String::try_from(item.file_name).map_err(|error| {
-                    (
-                        Error::protocol("SMB filename", error),
-                        SmbFailureKind::Terminal,
-                    )
+                    ClassifiedError::terminal(Error::protocol("SMB filename", error))
                 })?;
                 if matches!(name.as_str(), "." | "..") {
                     continue;
                 }
                 let kind = Self::kind(item.file_attributes);
-                let child_address = address
-                    .child(&name)
-                    .map_err(|error| (error, SmbFailureKind::Terminal))?;
+                let child_address = address.child(&name).map_err(ClassifiedError::terminal)?;
                 entries.push(Entry {
                     address: child_address,
                     name,
@@ -723,7 +761,7 @@ impl Client {
         .await;
         let directory = Arc::try_unwrap(directory)
             .map_err(|_| Error::Unsupported("SMB directory is still in use"))?;
-        self.finish_on_generation(generation_id, Resource::Directory(directory), result)
+        self.finish_on_generation(opened.generation_id, Resource::Directory(directory), result)
             .await
     }
 
@@ -742,37 +780,31 @@ impl Client {
     }
 
     pub(super) async fn stat(&self, address: &Address) -> Result<Entry, Error> {
-        let (share, unc) = self.parse_unc(address)?;
+        let target = self.parse_unc(address)?;
         let mut args = FileCreateArgs::make_open_existing(
             FileAccessMask::new().with_file_read_attributes(true),
         );
         args.options = args.options.with_open_reparse_point(true);
-        let (resource, generation_id) = self
+        let opened = self
             .create_file_with_retry(
-                &share,
-                &unc,
+                &target.share,
+                &target.unc,
                 "SMB metadata open",
                 &args,
                 RetryPolicy::Idempotent,
             )
             .await?;
         let result = async {
-            let basic = Self::handle(&resource)
+            let basic = Self::handle(&opened.resource)
                 .query_info::<FileBasicInformation>()
                 .await
-                .map_err(|error| {
-                    let kind = classify_smb_error(&error);
-                    (Error::protocol("SMB metadata", error), kind)
-                })?;
+                .map_err(|error| ClassifiedError::protocol("SMB metadata", error))?;
             let kind = Self::kind(basic.file_attributes);
             let size = if kind == EntryKind::File {
-                let standard = Self::handle(&resource)
+                let standard = Self::handle(&opened.resource)
                     .query_info::<FileStandardInformation>()
                     .await
-                    .map_err(|error| {
-                        let kind = classify_smb_error(&error);
-                        (Error::protocol("SMB size", error), kind)
-                    })?;
+                    .map_err(|error| ClassifiedError::protocol("SMB size", error))?;
                 Self::stat_size(kind, standard.end_of_file)
             } else {
                 None
@@ -786,58 +818,55 @@ impl Client {
             })
         }
         .await;
-        self.finish_on_generation(generation_id, resource, result)
+        self.finish_on_generation(opened.generation_id, opened.resource, result)
             .await
     }
 
     pub(super) async fn mkdir(&self, address: &Address) -> Result<(), Error> {
-        let (share, unc) = self.parse_unc(address)?;
+        let target = self.parse_unc(address)?;
         let args = FileCreateArgs::make_create_new(
             FileAttributes::new().with_directory(true),
             CreateOptions::new().with_directory_file(true),
         );
-        let (resource, generation_id) = self
+        let opened = self
             .create_file_with_retry(
-                &share,
-                &unc,
+                &target.share,
+                &target.unc,
                 "SMB mkdir",
                 &args,
                 RetryPolicy::NonIdempotentCreate,
             )
             .await?;
-        self.finish_on_generation(generation_id, resource, Ok(()))
+        self.finish_on_generation(opened.generation_id, opened.resource, Ok(()))
             .await
     }
 
     pub(super) async fn rename(&self, from: &Address, to: &Address) -> Result<(), Error> {
-        let (share, from) = self.parse_unc(from)?;
-        let (to_share, to) = self.parse_unc(to)?;
-        if share != to_share {
+        let from_target = self.parse_unc(from)?;
+        let to_target = self.parse_unc(to)?;
+        if from_target.share != to_target.share {
             return Err(Error::Unsupported("rename across SMB shares"));
         }
         let mut args = FileCreateArgs::make_open_existing(FileAccessMask::new().with_delete(true));
         args.options = args.options.with_open_reparse_point(true);
-        let (resource, generation_id) = self
+        let opened = self
             .create_file_with_retry(
-                &share,
-                &from,
+                &from_target.share,
+                &from_target.unc,
                 "SMB rename open",
                 &args,
                 RetryPolicy::Idempotent,
             )
             .await?;
-        let result = Self::handle(&resource)
+        let result = Self::handle(&opened.resource)
             .set_info(FileRenameInformation {
                 replace_if_exists: false.into(),
                 root_directory: 0,
-                file_name: to.path().unwrap_or_default().into(),
+                file_name: to_target.unc.path().unwrap_or_default().into(),
             })
             .await
-            .map_err(|error| {
-                let kind = classify_smb_error(&error);
-                (Error::protocol("SMB rename", error), kind)
-            });
-        self.finish_on_generation(generation_id, resource, result)
+            .map_err(|error| ClassifiedError::protocol("SMB rename", error));
+        self.finish_on_generation(opened.generation_id, opened.resource, result)
             .await
     }
 
@@ -853,25 +882,22 @@ impl Client {
     }
 
     pub(super) async fn remove(&self, address: &Address, kind: EntryKind) -> Result<(), Error> {
-        let (share, unc) = self.parse_unc(address)?;
+        let target = self.parse_unc(address)?;
         let args = Self::remove_args(kind);
-        let (resource, generation_id) = self
+        let opened = self
             .create_file_with_retry(
-                &share,
-                &unc,
+                &target.share,
+                &target.unc,
                 "SMB delete open",
                 &args,
                 RetryPolicy::Idempotent,
             )
             .await?;
-        let result = Self::handle(&resource)
+        let result = Self::handle(&opened.resource)
             .set_info(FileDispositionInformation::default())
             .await
-            .map_err(|error| {
-                let kind = classify_smb_error(&error);
-                (Error::protocol("SMB delete", error), kind)
-            });
-        self.finish_on_generation(generation_id, resource, result)
+            .map_err(|error| ClassifiedError::protocol("SMB delete", error));
+        self.finish_on_generation(opened.generation_id, opened.resource, result)
             .await
     }
 
@@ -880,7 +906,7 @@ impl Client {
         address: &Address,
         create: bool,
     ) -> Result<super::Stream, Error> {
-        let (share, unc) = self.parse_unc(address)?;
+        let target = self.parse_unc(address)?;
         let (args, policy) = if create {
             (
                 FileCreateArgs::make_create_new(
@@ -895,19 +921,18 @@ impl Client {
                 RetryPolicy::Idempotent,
             )
         };
-        let (resource, generation_id) = self
-            .create_file_with_retry(&share, &unc, "SMB file open", &args, policy)
+        let opened = self
+            .create_file_with_retry(&target.share, &target.unc, "SMB file open", &args, policy)
             .await?;
-        match resource {
+        match opened.resource {
             Resource::File(file) => Ok(super::Stream::smb(file)),
             other => {
                 self.finish_on_generation(
-                    generation_id,
+                    opened.generation_id,
                     other,
-                    Err((
-                        Error::Unsupported("not a regular file"),
-                        SmbFailureKind::Terminal,
-                    )),
+                    Err(ClassifiedError::terminal(Error::Unsupported(
+                        "not a regular file",
+                    ))),
                 )
                 .await
             }

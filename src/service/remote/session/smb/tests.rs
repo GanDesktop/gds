@@ -259,8 +259,7 @@ async fn terminal_not_found_error_never_retries_or_rotates_generation() {
                 assert_eq!(handle.generation, 0);
                 let err =
                     ::smb::Error::UnexpectedMessageStatus(::smb::Status::U32_OBJECT_NAME_NOT_FOUND);
-                let kind = classify_smb_error(&err);
-                Err((Error::protocol("SMB metadata open", err), kind))
+                Err(ClassifiedError::protocol("SMB metadata open", err))
             }
         })
         .await;
@@ -293,8 +292,7 @@ async fn transport_disconnect_closes_dead_generation_and_retries_once_on_fresh_c
                 seen.lock().expect("seen").push((gen_id, handle.generation));
                 if handle.generation == 0 {
                     let err = ::smb::Error::ConnectionStopped;
-                    let kind = classify_smb_error(&err);
-                    Err((Error::protocol("SMB list open", err), kind))
+                    Err(ClassifiedError::protocol("SMB list open", err))
                 } else {
                     Ok(42)
                 }
@@ -335,8 +333,7 @@ async fn non_idempotent_create_does_not_replay_on_ambiguous_transport_timeout() 
                         std::io::ErrorKind::TimedOut,
                         "mid-flight timeout",
                     ));
-                    let kind = classify_smb_error(&err);
-                    Err::<(), _>((Error::protocol("SMB mkdir", err), kind))
+                    Err::<(), _>(ClassifiedError::protocol("SMB mkdir", err))
                 }
             },
         )
@@ -363,8 +360,7 @@ async fn failed_reconnect_and_failed_retry_preserve_both_initial_and_recovery_er
     let err = pool
         .execute_with_retry("docs", RetryPolicy::Idempotent, |_handle, _gen_id| async {
             let err = ::smb::Error::ConnectionStopped;
-            let kind = classify_smb_error(&err);
-            Err::<(), _>((Error::protocol("SMB list open", err), kind))
+            Err::<(), _>(ClassifiedError::protocol("SMB list open", err))
         })
         .await
         .expect_err("reconnect failure must return combined error");
@@ -390,13 +386,11 @@ async fn failed_reconnect_and_failed_retry_preserve_both_initial_and_recovery_er
                     let err = ::smb::Error::UnexpectedMessageStatus(
                         ::smb::Status::U32_NETWORK_NAME_DELETED,
                     );
-                    let kind = classify_smb_error(&err);
-                    Err::<(), _>((Error::protocol("SMB stat initial", err), kind))
+                    Err::<(), _>(ClassifiedError::protocol("SMB stat initial", err))
                 } else {
                     let err =
                         ::smb::Error::UnexpectedMessageStatus(::smb::Status::U32_ACCESS_DENIED);
-                    let kind = classify_smb_error(&err);
-                    Err::<(), _>((Error::protocol("SMB stat retry", err), kind))
+                    Err::<(), _>(ClassifiedError::protocol("SMB stat retry", err))
                 }
             },
         )

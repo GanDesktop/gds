@@ -396,7 +396,7 @@ async fn launch_desktop_entry_requires_proof_token_and_marks_executable_on_confi
 
     let entry = DesktopEntryFile::from_path_with_context(&launcher, &[], &[])
         .expect("parse untrusted launcher");
-    assert!(!entry.trust.is_trusted());
+    assert!(!entry.trust().is_trusted());
     let untrusted = entry
         .authorize_trusted()
         .expect_err("untrusted launcher must not mint a trusted proof token");

@@ -312,7 +312,7 @@ fn xattr_probes_distinguish_absence_malformed_values_and_io_failures() {
     .unwrap();
     assert!(matches!(
         probe_named_text(&file, ORIGIN_URL_ATTRIBUTE),
-        ProbeOutcome::Malformed("invalid UTF-8")
+        ProbeOutcome::Malformed(MalformedReason::InvalidUtf8)
     ));
 
     rustix::fs::setxattr(
@@ -324,7 +324,7 @@ fn xattr_probes_distinguish_absence_malformed_values_and_io_failures() {
     .unwrap();
     assert!(matches!(
         probe_named_text(&file, ORIGIN_URL_ATTRIBUTE),
-        ProbeOutcome::Malformed("contains control characters")
+        ProbeOutcome::Malformed(MalformedReason::ControlChars)
     ));
 
     rustix::fs::setxattr(
@@ -336,7 +336,7 @@ fn xattr_probes_distinguish_absence_malformed_values_and_io_failures() {
     .unwrap();
     assert!(matches!(
         probe_mime_type(&file),
-        ProbeOutcome::Malformed("invalid MIME syntax")
+        ProbeOutcome::Malformed(MalformedReason::InvalidMime)
     ));
 
     let oversized_mime = format!("application/{}", "a".repeat(300));
@@ -349,7 +349,7 @@ fn xattr_probes_distinguish_absence_malformed_values_and_io_failures() {
     .unwrap();
     assert!(matches!(
         probe_mime_type(&file),
-        ProbeOutcome::Malformed("exceeds 256-byte buffer")
+        ProbeOutcome::Malformed(MalformedReason::TooLong)
     ));
 
     // 3. Missing path reports Failed(NotFound) rather than silent Absent.

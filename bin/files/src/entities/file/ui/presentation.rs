@@ -105,8 +105,10 @@ impl EntryPresentation {
         if let Some(info) = entry.desktop_entry()
             && info.trust.is_trusted()
         {
-            return match info.kind {
-                DesktopLauncherKind::Application => catalog.message("content-application", None),
+            return match &info.kind {
+                DesktopLauncherKind::Application { .. } => {
+                    catalog.message("content-application", None)
+                }
                 DesktopLauncherKind::Link => catalog.message("content-shortcut", None),
             };
         }

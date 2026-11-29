@@ -93,17 +93,36 @@ pub enum EntryKind {
     Link(LinkEntry),
 }
 
+/// How a `Type=Application` desktop entry is launched.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum LaunchTarget {
+    /// Direct process execution via `Exec=`.
+    Exec(String),
+    /// D-Bus activation via `org.freedesktop.Application`, with an optional `Exec=` fallback.
+    Dbus {
+        bus_name: String,
+        fallback_exec: Option<String>,
+    },
+}
+
+impl LaunchTarget {
+    /// `Exec=` command string when present (directly or as a D-Bus fallback).
+    #[must_use]
+    pub fn exec(&self) -> Option<&str> {
+        match self {
+            Self::Exec(exec) => Some(exec.as_str()),
+            Self::Dbus { fallback_exec, .. } => fallback_exec.as_deref(),
+        }
+    }
+}
+
 /// Application launcher fields (`Type=Application`).
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct ApplicationEntry {
-    pub exec: Option<String>,
+    pub launch: LaunchTarget,
     pub try_exec: Option<String>,
     pub working_dir: Option<PathBuf>,
     pub terminal: bool,
-    pub dbus_activatable: bool,
-    /// Validated D-Bus well-known bus name derived from the `.desktop` filename
-    /// when `DBusActivatable=true`.
-    pub dbus_name: Option<String>,
 }
 
 /// Link shortcut fields (`Type=Link`).
@@ -146,7 +165,7 @@ impl TrustStatus {
 
 /// Cryptographic and filesystem identity captured when a `.desktop` file is read from disk.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub struct EntryFingerprint {
+struct EntryFingerprint {
     #[cfg(unix)]
     device: u64,
     #[cfg(unix)]
@@ -234,20 +253,63 @@ pub enum ApprovalOutcome {
 /// Parsed and validated FreeDesktop `.desktop` launcher file.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct DesktopEntryFile {
-    pub path: PathBuf,
-    pub resolved_path: PathBuf,
-    pub name: String,
-    pub comment: Option<String>,
-    pub icon: Option<IconValue>,
-    pub trust: TrustStatus,
-    pub kind: EntryKind,
+    path: PathBuf,
+    resolved_path: PathBuf,
+    name: String,
+    comment: Option<String>,
+    icon: Option<IconValue>,
+    trust: TrustStatus,
+    kind: EntryKind,
     fingerprint: Option<EntryFingerprint>,
 }
 
 impl DesktopEntryFile {
-    /// Filesystem and SHA-256 content identity captured when loaded from disk (`None` for string parses).
+    /// Original path passed when reading this `.desktop` file.
     #[must_use]
-    pub const fn fingerprint(&self) -> Option<EntryFingerprint> {
+    pub fn path(&self) -> &Path {
+        &self.path
+    }
+
+    /// Canonicalized filesystem path resolved when reading this `.desktop` file.
+    #[must_use]
+    pub fn resolved_path(&self) -> &Path {
+        &self.resolved_path
+    }
+
+    /// Localized display `Name` from `[Desktop Entry]`.
+    #[must_use]
+    pub fn name(&self) -> &str {
+        &self.name
+    }
+
+    /// Optional localized `Comment` from `[Desktop Entry]`.
+    #[must_use]
+    pub fn comment(&self) -> Option<&str> {
+        self.comment.as_deref()
+    }
+
+    /// Optional parsed `Icon=` value.
+    #[must_use]
+    pub fn icon(&self) -> Option<&IconValue> {
+        self.icon.as_ref()
+    }
+
+    /// Trust state evaluated when this entry was read from disk.
+    #[must_use]
+    pub const fn trust(&self) -> TrustStatus {
+        self.trust
+    }
+
+    /// Parsed launcher kind (`Application` or `Link`).
+    #[must_use]
+    pub fn kind(&self) -> &EntryKind {
+        &self.kind
+    }
+
+    /// Filesystem and SHA-256 content identity captured when loaded from disk (`None` for string parses).
+    #[cfg(test)]
+    #[must_use]
+    const fn fingerprint(&self) -> Option<EntryFingerprint> {
         self.fingerprint
     }
 
@@ -268,12 +330,12 @@ impl DesktopEntryFile {
     ///
     /// # Errors
     /// Reports I/O, size-limit, UTF-8, syntax, `Hidden=true`, or required-field errors.
-    pub fn from_path_with_context(
+    pub(super) fn from_path_with_context(
         path: &Path,
         locales: &[String],
         trusted_dirs: &[PathBuf],
     ) -> Result<Self, Error> {
-        let (text, metadata) = regular_file::read_to_string_bounded(
+        let read = regular_file::read_to_string_bounded(
             path,
             MAX_DESKTOP_ENTRY_BYTES,
             SymlinkPolicy::Follow,
@@ -283,24 +345,27 @@ impl DesktopEntryFile {
             path: path.to_owned(),
             source,
         })?;
-        let fingerprint = EntryFingerprint::from_metadata_and_bytes(&metadata, text.as_bytes());
-        let trust = evaluate_trust(path, &resolved_path, &metadata, trusted_dirs);
+        let fingerprint =
+            EntryFingerprint::from_metadata_and_bytes(&read.metadata, read.contents.as_bytes());
+        let trust = evaluate_trust(path, &resolved_path, &read.metadata, trusted_dirs);
         Self::parse_str_with_fingerprint(
             path,
             &resolved_path,
-            &text,
+            &read.contents,
             locales,
             trust,
             Some(fingerprint),
         )
     }
 
-    /// Issue an execution proof token directly when this entry is already trusted.
+    /// Issue an execution proof token directly when this entry is already trusted
+    /// and backed by an on-disk fingerprint.
     ///
     /// # Errors
-    /// Returns `Err(self)` when the entry is untrusted and requires explicit user approval.
+    /// Returns `Err(self)` when the entry is untrusted or lacks an on-disk fingerprint
+    /// and therefore requires explicit verification.
     pub fn authorize_trusted(self) -> Result<AuthorizedDesktopEntry, Self> {
-        if self.trust.is_trusted() {
+        if self.trust.is_trusted() && self.fingerprint.is_some() {
             Ok(AuthorizedDesktopEntry {
                 entry: self,
                 marked_executable: false,
@@ -334,7 +399,7 @@ impl DesktopEntryFile {
     ///
     /// # Errors
     /// Reports I/O, non-regular-file, size-limit, UTF-8, or parse failures on the current target.
-    pub fn reverify_approved_with_context(
+    pub(super) fn reverify_approved_with_context(
         &self,
         trust: TrustMutation,
         locales: &[String],
@@ -414,11 +479,12 @@ impl DesktopEntryFile {
         Ok(ApprovalOutcome::Changed(Box::new(fresh)))
     }
 
-    /// Parse a `.desktop` document string into a validated [`DesktopEntryFile`].
+    /// Parse a `.desktop` document string into a validated [`DesktopEntryFile`] for unit tests.
     ///
     /// # Errors
     /// Reports syntax, `Hidden=true`, unsupported `Type=`, or missing required-field errors.
-    pub fn parse_str(
+    #[cfg(test)]
+    fn parse_str(
         path: &Path,
         resolved_path: &Path,
         content: &str,
@@ -479,13 +545,18 @@ impl DesktopEntryFile {
                     .map(str::trim)
                     .filter(|value| !value.is_empty())
                     .map(str::to_owned);
-                let dbus_activatable = parsed.dbus_activatable();
-                let dbus_name = dbus_activatable
+                let dbus_name = parsed
+                    .dbus_activatable()
                     .then(|| derive_dbus_name(path).or_else(|| derive_dbus_name(resolved_path)))
                     .flatten();
-                if exec.is_none() && dbus_name.is_none() {
-                    return Err(Error::MissingExec(path.to_owned()));
-                }
+                let launch = match (dbus_name, exec) {
+                    (Some(bus_name), fallback_exec) => LaunchTarget::Dbus {
+                        bus_name,
+                        fallback_exec,
+                    },
+                    (None, Some(exec)) => LaunchTarget::Exec(exec),
+                    (None, None) => return Err(Error::MissingExec(path.to_owned())),
+                };
                 let try_exec = parsed
                     .try_exec()
                     .map(str::trim)
@@ -497,12 +568,10 @@ impl DesktopEntryFile {
                     .filter(|value| !value.is_empty())
                     .map(PathBuf::from);
                 EntryKind::Application(ApplicationEntry {
-                    exec,
+                    launch,
                     try_exec,
                     working_dir,
                     terminal: parsed.terminal(),
-                    dbus_activatable,
-                    dbus_name,
                 })
             }
             Some("Link") => {
@@ -542,15 +611,17 @@ impl DesktopEntryFile {
     #[must_use]
     pub fn target_preview(&self) -> String {
         match &self.kind {
-            EntryKind::Application(app) => {
-                if let Some(exec) = app.exec.as_deref() {
-                    sanitize_display_text(exec)
-                } else if let Some(bus_name) = app.dbus_name.as_deref() {
-                    format!("dbus://{bus_name}")
-                } else {
-                    String::new()
-                }
-            }
+            EntryKind::Application(app) => match &app.launch {
+                LaunchTarget::Exec(exec)
+                | LaunchTarget::Dbus {
+                    fallback_exec: Some(exec),
+                    ..
+                } => sanitize_display_text(exec),
+                LaunchTarget::Dbus {
+                    bus_name,
+                    fallback_exec: None,
+                } => format!("dbus://{bus_name}"),
+            },
             EntryKind::Link(link) => sanitize_display_text(&link.url),
         }
     }
@@ -564,7 +635,7 @@ impl DesktopEntryFile {
         let EntryKind::Application(app) = &self.kind else {
             return Err(Error::MissingExec(self.path.clone()));
         };
-        let Some(exec) = app.exec.as_deref() else {
+        let Some(exec) = app.launch.exec() else {
             return Err(Error::MissingExec(self.path.clone()));
         };
         let icon = self.icon.as_ref().map(|icon| match icon {
@@ -683,7 +754,7 @@ fn map_regular_file_read_error(path: &Path, source: io::Error) -> Error {
 
 /// Check whether a `TryExec=` executable exists and is executable on this system.
 #[must_use]
-pub fn try_exec_available(program: &str) -> bool {
+pub(super) fn try_exec_available(program: &str) -> bool {
     let candidate = Path::new(program);
     if candidate.is_absolute() || program.contains(std::path::MAIN_SEPARATOR) {
         return is_executable_file(candidate);
@@ -699,7 +770,7 @@ pub fn try_exec_available(program: &str) -> bool {
 /// Convert a D-Bus well-known application bus name into its standard
 /// `org.freedesktop.Application` object path per Desktop Entry Spec 1.5.
 #[must_use]
-pub fn dbus_object_path_for_bus_name(bus_name: &str) -> String {
+pub(super) fn dbus_object_path_for_bus_name(bus_name: &str) -> String {
     let mut path = String::with_capacity(bus_name.len() + 1);
     path.push('/');
     for ch in bus_name.chars() {
@@ -712,45 +783,49 @@ pub fn dbus_object_path_for_bus_name(bus_name: &str) -> String {
     path
 }
 
+#[derive(Default)]
+struct LocaleEnv<'a> {
+    preferred: Option<&'a str>,
+    language: Option<&'a str>,
+    lc_all: Option<&'a str>,
+    lc_messages: Option<&'a str>,
+    lang: Option<&'a str>,
+}
+
 /// Build the FreeDesktop Desktop Entry 1.5 locale preference chain from an
 /// optional highest-priority app locale followed by POSIX environment variables
 /// (`LANGUAGE`, `LC_ALL`, `LC_MESSAGES`, `LANG`).
 #[must_use]
-pub fn preferred_locales(preferred: Option<&str>) -> Vec<String> {
+fn preferred_locales(preferred: Option<&str>) -> Vec<String> {
     let language = env::var("LANGUAGE").ok();
     let lc_all = env::var("LC_ALL").ok();
     let lc_messages = env::var("LC_MESSAGES").ok();
     let lang = env::var("LANG").ok();
-    build_locale_candidates(
+    build_locale_candidates(LocaleEnv {
         preferred,
-        language.as_deref(),
-        lc_all.as_deref(),
-        lc_messages.as_deref(),
-        lang.as_deref(),
-    )
+        language: language.as_deref(),
+        lc_all: lc_all.as_deref(),
+        lc_messages: lc_messages.as_deref(),
+        lang: lang.as_deref(),
+    })
 }
 
-pub(crate) fn build_locale_candidates(
-    preferred: Option<&str>,
-    language: Option<&str>,
-    lc_all: Option<&str>,
-    lc_messages: Option<&str>,
-    lang: Option<&str>,
-) -> Vec<String> {
+fn build_locale_candidates(env: LocaleEnv<'_>) -> Vec<String> {
     let mut result = Vec::new();
     let mut seen = HashSet::new();
 
-    if let Some(app_locale) = preferred {
+    if let Some(app_locale) = env.preferred {
         push_locale_variants(app_locale, &mut result, &mut seen);
     }
 
-    let primary_posix = lc_all
+    let primary_posix = env
+        .lc_all
         .filter(|v| !v.is_empty())
-        .or_else(|| lc_messages.filter(|v| !v.is_empty()))
-        .or_else(|| lang.filter(|v| !v.is_empty()));
+        .or_else(|| env.lc_messages.filter(|v| !v.is_empty()))
+        .or_else(|| env.lang.filter(|v| !v.is_empty()));
     let is_c_locale = primary_posix.is_some_and(|v| matches!(v, "C" | "POSIX"));
 
-    if !is_c_locale && let Some(languages) = language.filter(|v| !v.is_empty()) {
+    if !is_c_locale && let Some(languages) = env.language.filter(|v| !v.is_empty()) {
         for item in languages.split(':') {
             push_locale_variants(item, &mut result, &mut seen);
         }
@@ -814,7 +889,7 @@ fn push_locale_variants(raw: &str, out: &mut Vec<String>, seen: &mut HashSet<Str
 ///    canonical target so symlinked system entries on NixOS/Flatpak stay trusted).
 /// 2. Otherwise trusted if it is a regular file with POSIX execute permission
 ///    bits (`+x`) and not world-writable (`0o002 == 0`).
-pub(crate) fn evaluate_trust(
+fn evaluate_trust(
     original_path: &Path,
     resolved_path: &Path,
     metadata: &fs::Metadata,
@@ -869,7 +944,7 @@ fn is_in_trusted_dirs(
 /// Standard XDG `applications` and `autostart` directories per XDG Base Directory
 /// Specification (ignoring relative environment values).
 #[must_use]
-pub fn standard_trusted_dirs() -> Vec<PathBuf> {
+fn standard_trusted_dirs() -> Vec<PathBuf> {
     let mut dirs = Vec::new();
     let data_home = env::var_os("XDG_DATA_HOME")
         .filter(|v| !v.is_empty())
@@ -1081,13 +1156,13 @@ fn expand_exec(
     let tokens = split_exec_tokens(exec)?;
     let mut argv: Vec<OsString> = Vec::new();
 
-    for (token, quoted) in tokens {
+    for token in tokens {
         // Per Desktop Entry Spec 1.5, field codes must not be used inside quoted arguments.
-        if quoted {
-            argv.push(OsString::from(token));
+        if token.quoted {
+            argv.push(OsString::from(token.value));
             continue;
         }
-        match token.as_str() {
+        match token.value.as_str() {
             "%f" | "%u" => {
                 if let Some(first) = targets.first() {
                     argv.push(OsString::from(first));
@@ -1181,7 +1256,12 @@ fn expand_inline_field_codes(
     }
 }
 
-fn split_exec_tokens(exec: &str) -> Result<Vec<(String, bool)>, String> {
+struct ExecToken {
+    value: String,
+    quoted: bool,
+}
+
+fn split_exec_tokens(exec: &str) -> Result<Vec<ExecToken>, String> {
     let mut tokens = Vec::new();
     let mut current = String::new();
     let mut in_token = false;
@@ -1219,7 +1299,10 @@ fn split_exec_tokens(exec: &str) -> Result<Vec<(String, bool)>, String> {
             }
             c if c.is_ascii_whitespace() => {
                 if in_token {
-                    tokens.push((std::mem::take(&mut current), quoted));
+                    tokens.push(ExecToken {
+                        value: std::mem::take(&mut current),
+                        quoted,
+                    });
                     in_token = false;
                     quoted = false;
                 }
@@ -1232,7 +1315,10 @@ fn split_exec_tokens(exec: &str) -> Result<Vec<(String, bool)>, String> {
     }
 
     if in_token {
-        tokens.push((current, quoted));
+        tokens.push(ExecToken {
+            value: current,
+            quoted,
+        });
     }
 
     Ok(tokens)

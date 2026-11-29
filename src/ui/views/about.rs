@@ -1116,21 +1116,6 @@ pub(crate) fn is_back_key(key: &Key, modifiers: Modifiers) -> bool {
         || (held == Modifiers::ALT && *key == Key::Named(NamedKey::ArrowLeft))
 }
 
-#[cfg(test)]
-pub(crate) mod test_probe {
-    use super::*;
-    use std::cell::RefCell;
-
-    pub(crate) struct AboutProbe {
-        pub section: RwSignal<Section, LocalStorage>,
-        pub root_ref: NodeRef,
-    }
-
-    thread_local! {
-        pub(crate) static PROBE: RefCell<Option<AboutProbe>> = const { RefCell::new(None) };
-    }
-}
-
 /// Shared application About view displaying brand identity, copyable version/build rows,
 /// external Website/Feedback links, Credits, and embedded Apache-2.0 License subpages.
 #[component]
@@ -1144,9 +1129,7 @@ pub fn About(
     let root_ref = NodeRef::new();
 
     #[cfg(test)]
-    test_probe::PROBE.with(|slot| {
-        *slot.borrow_mut() = Some(test_probe::AboutProbe { section, root_ref });
-    });
+    tests::record_probe(section, root_ref);
 
     let capture_back = Attrs::new().listener(
         events::KEY_DOWN,

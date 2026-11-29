@@ -498,7 +498,6 @@ fn multi_window_relative_clock_keeps_ticking_after_first_window_closes() {
     use std::cell::RefCell;
     use std::rc::Rc;
     use std::sync::Arc;
-    use std::sync::atomic::Ordering;
     use std::time::Instant;
 
     use zgui::platform::{AppHandler, PlatformError, Surface};
@@ -508,17 +507,10 @@ fn multi_window_relative_clock_keeps_ticking_after_first_window_closes() {
     use zgui::view;
     use zgui_platform_headless::Harness;
 
-    use super::{TEST_TICK_INTERVAL_MS, TimestampViewProps, tick_signal};
+    use super::{TimestampViewProps, tick_signal};
     use crate::app::Gds;
     use crate::i18n::Language;
     use crate::service::task_manager::Supervisor;
-
-    struct TickOverrideGuard;
-    impl Drop for TickOverrideGuard {
-        fn drop(&mut self) {
-            TEST_TICK_INTERVAL_MS.store(0, Ordering::Relaxed);
-        }
-    }
 
     #[derive(Debug, Default)]
     struct HeadlessSink {
@@ -557,9 +549,6 @@ fn multi_window_relative_clock_keeps_ticking_after_first_window_closes() {
             &mut self.atlas
         }
     }
-
-    TEST_TICK_INTERVAL_MS.store(15, Ordering::Relaxed);
-    let _guard = TickOverrideGuard;
 
     let supervisor = Supervisor::new(false).expect("test Tokio supervisor");
     let scope = supervisor.scope();
@@ -621,6 +610,9 @@ fn multi_window_relative_clock_keeps_ticking_after_first_window_closes() {
         }))
         .with_context(move || {
             let gds = Gds::install(scope.clone());
+            gds.ui()
+                .clock()
+                .set_tick_interval_for_test(Some(Duration::from_millis(15)));
             gds.i18n().install(Language::English).expect("en-US");
             let windows = try_use_windows().expect("windows handle");
             let ts = Some(at(2026, 3, 10, 12, 0));

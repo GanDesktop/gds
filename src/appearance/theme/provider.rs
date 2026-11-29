@@ -75,7 +75,7 @@ impl Source {
 /// Reports inaccessible, oversized, non-regular, or non-UTF-8 theme files with their path.
 fn read(path: &std::path::Path) -> Result<String, Error> {
     regular_file::read_to_string_bounded(path, MAX_THEME_FILE_BYTES, SymlinkPolicy::Follow)
-        .map(|(contents, _)| contents)
+        .map(|read| read.contents)
         .map_err(|source| Error::Read {
             path: path.to_owned(),
             source,

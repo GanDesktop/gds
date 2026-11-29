@@ -11,10 +11,28 @@ use gds::service::desktop::{DesktopEntryFile, DesktopEntryIcon, DesktopEntryKind
 use super::{ChildCount, EntryKind, identity::IdentityCache, permissions::Permissions};
 
 /// Supported FreeDesktop `.desktop` launcher kind for presentation and dispatch.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq)]
 pub enum DesktopLauncherKind {
-    Application,
+    Application {
+        /// Optional `Path=` working directory (`Type=Application`).
+        working_dir: Option<PathBuf>,
+        /// Whether `Terminal=true` (`Type=Application`).
+        terminal: bool,
+    },
     Link,
+}
+
+/// Resolved icon metadata for a `.desktop` entry.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum DesktopEntryIconInfo {
+    /// Existing local absolute path from `Icon=/abs/path/...` per Desktop Entry Spec 1.5.
+    Path {
+        path: PathBuf,
+        size: Option<u64>,
+        modified: Option<SystemTime>,
+    },
+    /// Non-absolute Icon Theme name from `Icon=name` resolved via `gds::ui::ThemedIcon`.
+    Name(Arc<str>),
 }
 
 /// Lightweight parsed summary of a `.desktop` file stored on [`EntryDetails`].
@@ -26,62 +44,47 @@ pub struct DesktopEntryInfo {
     /// Pre-lowercased `localized_name` when non-ASCII, mirroring `EntryData::search_name`.
     pub(super) search_name: Option<Box<str>>,
     pub comment: Option<Arc<str>>,
-    /// Existing local absolute path from `Icon=/abs/path/...` per Desktop Entry Spec 1.5.
-    pub icon_path: Option<PathBuf>,
-    pub icon_size: Option<u64>,
-    pub icon_modified: Option<SystemTime>,
-    /// Non-absolute Icon Theme name from `Icon=name` resolved via `gds::ui::ThemedIcon`.
-    pub icon_name: Option<Arc<str>>,
+    /// Resolved `Icon=` path or Icon Theme name, when valid and present.
+    pub icon: Option<DesktopEntryIconInfo>,
     /// Trust state evaluated per Dolphin / `KDesktopFile::isAuthorizedDesktopFile`.
     pub trust: TrustStatus,
     /// Human-readable `Exec=` or `URL=` preview for dialogs and Properties.
     pub target_preview: Arc<str>,
-    /// Optional `Path=` working directory (`Type=Application`).
-    pub working_dir: Option<PathBuf>,
-    /// Whether `Terminal=true` (`Type=Application`).
-    pub terminal: bool,
 }
 
 impl DesktopEntryInfo {
     pub(super) fn from_parsed(parsed: &DesktopEntryFile) -> Self {
-        let (kind, working_dir, terminal) = match &parsed.kind {
-            DesktopEntryKind::Application(app) => (
-                DesktopLauncherKind::Application,
-                app.working_dir.clone(),
-                app.terminal,
-            ),
-            DesktopEntryKind::Link(_) => (DesktopLauncherKind::Link, None, false),
+        let kind = match parsed.kind() {
+            DesktopEntryKind::Application(app) => DesktopLauncherKind::Application {
+                working_dir: app.working_dir.clone(),
+                terminal: app.terminal,
+            },
+            DesktopEntryKind::Link(_) => DesktopLauncherKind::Link,
         };
-        let (icon_path, icon_size, icon_modified, icon_name) = match &parsed.icon {
+        let icon = match parsed.icon() {
             Some(DesktopEntryIcon::Path(path)) => match fs::metadata(path) {
-                Ok(meta) if meta.is_file() => (
-                    Some(path.clone()),
-                    Some(meta.len()),
-                    meta.modified().ok(),
-                    None,
-                ),
-                _ => (None, None, None, None),
+                Ok(meta) if meta.is_file() => Some(DesktopEntryIconInfo::Path {
+                    path: path.clone(),
+                    size: Some(meta.len()),
+                    modified: meta.modified().ok(),
+                }),
+                _ => None,
             },
             Some(DesktopEntryIcon::Name(name)) => {
-                (None, None, None, Some(Arc::from(name.as_str())))
+                Some(DesktopEntryIconInfo::Name(Arc::from(name.as_str())))
             }
-            None => (None, None, None, None),
+            None => None,
         };
-        let search_name =
-            (!parsed.name.is_ascii()).then(|| parsed.name.to_lowercase().into_boxed_str());
+        let name = parsed.name();
+        let search_name = (!name.is_ascii()).then(|| name.to_lowercase().into_boxed_str());
         Self {
             kind,
-            localized_name: Arc::from(parsed.name.as_str()),
+            localized_name: Arc::from(name),
             search_name,
-            comment: parsed.comment.as_deref().map(Arc::from),
-            icon_path,
-            icon_size,
-            icon_modified,
-            icon_name,
-            trust: parsed.trust,
+            comment: parsed.comment().map(Arc::from),
+            icon,
+            trust: parsed.trust(),
             target_preview: Arc::from(parsed.target_preview()),
-            working_dir,
-            terminal,
         }
     }
 }

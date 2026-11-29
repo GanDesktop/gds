@@ -27,7 +27,7 @@ fn export_files_blocking_rejects_work_on_cancelled_scope() {
     let result = export_files_blocking(
         &scope,
         &[PathBuf::from("/tmp/should-not-run")],
-        true,
+        TransferAccess::Writable,
         DEFAULT_EXPORT_TIMEOUT,
     );
     assert!(result.is_none());
@@ -197,9 +197,13 @@ async fn mock_file_transfer_portal_batches_files_and_dirs_and_rolls_back_on_erro
         paths.push(d);
     }
 
-    let key = unix_portal::export_files_with_proxy(&proxy, &paths, true, true)
-        .await
-        .expect("20 entries exported in two batches");
+    let key = unix_portal::export_files_with_proxy(
+        &proxy,
+        &paths,
+        ExportOptions::new(TransferAccess::Writable),
+    )
+    .await
+    .expect("20 entries exported in two batches");
     assert_eq!(key, "key-1");
 
     let retrieved = unix_portal::retrieve_files_with_proxy(&proxy, &key)
@@ -220,9 +224,13 @@ async fn mock_file_transfer_portal_batches_files_and_dirs_and_rolls_back_on_erro
         guard.batch_sizes.clear();
         guard.fail_on_batch = Some(2);
     }
-    let err = unix_portal::export_files_with_proxy(&proxy, &paths, false, true)
-        .await
-        .expect_err("second batch fails");
+    let err = unix_portal::export_files_with_proxy(
+        &proxy,
+        &paths,
+        ExportOptions::new(TransferAccess::ReadOnly),
+    )
+    .await
+    .expect_err("second batch fails");
     assert!(matches!(err, Error::Portal(_)));
     {
         let guard = state.lock().expect("state lock");

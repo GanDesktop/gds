@@ -1,4 +1,4 @@
-use super::{Error, OpenOutcome, Portal};
+use super::{Error, FileAccess, OpenMode, OpenOutcome, Portal};
 use std::{
     future::ready,
     io::{Read, Seek, SeekFrom, Write},
@@ -13,20 +13,22 @@ fn failed_default_open_offers_the_application_chooser() {
     let outcome = futures_lite::future::block_on(Portal::default_or_choose(
         Path::new("/document"),
         &file,
-        |ask| {
-            requests.push(ask);
-            ready(if ask {
-                Ok(OpenOutcome::Opened)
-            } else {
-                Err(Error::Request {
+        |mode| {
+            requests.push(mode);
+            ready(match mode {
+                OpenMode::ChooseApplication => Ok(OpenOutcome::Opened),
+                OpenMode::DefaultApplication => Err(Error::Request {
                     path: "/document".into(),
                     source: ashpd::Error::NoResponse,
-                })
+                }),
             })
         },
     ))
     .expect("the chosen application opens the document");
-    assert_eq!(requests, [false, true]);
+    assert_eq!(
+        requests,
+        [OpenMode::DefaultApplication, OpenMode::ChooseApplication]
+    );
     assert_eq!(outcome, OpenOutcome::Opened);
 }
 
@@ -38,14 +40,14 @@ fn success_and_cancellation_do_not_reopen_the_chooser() {
         let outcome = futures_lite::future::block_on(Portal::default_or_choose(
             Path::new("/document"),
             &file,
-            |ask| {
-                requests.push(ask);
+            |mode| {
+                requests.push(mode);
                 ready(Ok(response))
             },
         ))
         .expect("a successful portal response");
         assert_eq!(outcome, response);
-        assert_eq!(requests, [false]);
+        assert_eq!(requests, [OpenMode::DefaultApplication]);
     }
 }
 
@@ -55,13 +57,12 @@ fn both_failures_remain_available_to_the_error_report() {
     let error = futures_lite::future::block_on(Portal::default_or_choose(
         Path::new("/document"),
         &file,
-        |ask| {
+        |mode| {
             ready(Err(Error::Request {
                 path: "/document".into(),
-                source: if ask {
-                    ashpd::Error::RequiresVersion(2, 1)
-                } else {
-                    ashpd::Error::NoResponse
+                source: match mode {
+                    OpenMode::ChooseApplication => ashpd::Error::RequiresVersion(2, 1),
+                    OpenMode::DefaultApplication => ashpd::Error::NoResponse,
                 },
             }))
         },
@@ -96,10 +97,10 @@ fn fallback_chooser_rewinds_and_reuses_the_same_open_file() {
     let outcome = futures_lite::future::block_on(Portal::default_or_choose(
         Path::new("/document"),
         &file,
-        |ask| {
+        |mode| {
             observed_fds.push(file.as_raw_fd());
             let mut reader = &file;
-            if !ask {
+            if mode == OpenMode::DefaultApplication {
                 let mut contents = Vec::new();
                 reader.read_to_end(&mut contents).expect("read default fd");
                 assert_eq!(contents, b"document bytes");
@@ -134,7 +135,15 @@ fn build_request_forwards_writable_parent_window_and_activation_token() {
         ),
         activation_token: Some("tok-123".to_owned()),
     };
-    let debug = format!("{:?}", Portal::build_request(None, true, false, &context));
+    let debug = format!(
+        "{:?}",
+        Portal::build_request(
+            None,
+            FileAccess::Writable,
+            OpenMode::DefaultApplication,
+            &context,
+        )
+    );
     assert!(debug.contains("writeable: Some(true)"), "{debug}");
     assert!(debug.contains("ask: Some(false)"), "{debug}");
     assert!(debug.contains("exported-handle"), "{debug}");
@@ -144,7 +153,15 @@ fn build_request_forwards_writable_parent_window_and_activation_token() {
         parent_window: None,
         activation_token: Some(String::new()),
     };
-    let debug_empty = format!("{:?}", Portal::build_request(None, false, true, &empty));
+    let debug_empty = format!(
+        "{:?}",
+        Portal::build_request(
+            None,
+            FileAccess::ReadOnly,
+            OpenMode::ChooseApplication,
+            &empty,
+        )
+    );
     assert!(
         debug_empty.contains("writeable: Some(false)"),
         "{debug_empty}"

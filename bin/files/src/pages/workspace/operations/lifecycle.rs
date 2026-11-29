@@ -334,12 +334,15 @@ impl Lifecycle<'_> {
     }
 
     fn confirm_untrusted_desktop_entry(&self, entry: DesktopEntryFile, new_tab: bool) {
-        let file_name = entry.path.file_name().map_or_else(
-            || entry.path.display().to_string(),
+        let file_name = entry.path().file_name().map_or_else(
+            || entry.path().display().to_string(),
             |name| sanitize_preview_name(&name.to_string_lossy()),
         );
-        let mut items = vec![t!("desktop-entry-confirm-name", name = entry.name.clone())];
-        match &entry.kind {
+        let mut items = vec![t!(
+            "desktop-entry-confirm-name",
+            name = entry.name().to_owned()
+        )];
+        match entry.kind() {
             DesktopEntryKind::Application(app) => {
                 items.push(t!(
                     "desktop-entry-confirm-command",
@@ -409,14 +412,14 @@ impl Lifecycle<'_> {
 
         let scope = self.0.scope();
         let cancel = scope.token();
-        let refresh_path = authorized.entry().path.clone();
+        let refresh_path = authorized.entry().path().to_path_buf();
         let refresh_on_finish = authorized.marked_executable();
 
         self.0.work(
             "Launch desktop entry",
             async move {
                 let desktop = Desktop::new(scope.clone());
-                if let DesktopEntryKind::Link(link) = &authorized.entry().kind {
+                if let DesktopEntryKind::Link(link) = authorized.entry().kind() {
                     let parsed_location = scheme::parse(&link.url).ok();
                     let resolved_action = match parsed_location {
                         Some(Location::Directory(raw_path)) => {

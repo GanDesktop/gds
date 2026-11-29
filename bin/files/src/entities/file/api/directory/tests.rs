@@ -711,12 +711,12 @@ fn desktop_entry_enrichment_filters_both_names_and_guards_untrusted_entries() {
     assert!(trusted.matches_filter("火狐"));
     assert!(trusted.matches_prefix("org."));
     assert!(trusted.matches_prefix("火"));
-    assert_eq!(
+    assert!(matches!(
         trusted
             .desktop_entry()
-            .and_then(|info| info.icon_path.as_deref()),
-        Some(icon_path.as_path())
-    );
+            .and_then(|info| info.icon.as_ref()),
+        Some(DesktopEntryIconInfo::Path { path, .. }) if path == &icon_path
+    ));
 
     // Untrusted launcher MUST NOT spoof its label or match its spoofed Name=.
     let untrusted = enriched

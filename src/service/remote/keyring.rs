@@ -788,34 +788,71 @@ mod platform {
             return Ok(None);
         }
 
+        struct RankedItem<I> {
+            is_legacy: bool,
+            modified: Duration,
+            item: I,
+            attributes: HashMap<String, String>,
+        }
+
         let mut ranked = Vec::with_capacity(items.len());
+        let mut first_attr_error = None;
         for item in items {
-            let is_legacy = item
-                .attributes()
-                .await
-                .ok()
-                .is_some_and(|item_attrs| is_legacy_remote_item(&item_attrs));
-            let modified = item.modified().await.unwrap_or(Duration::ZERO);
-            ranked.push((is_legacy, modified, item));
+            let item_attrs = match item.attributes().await {
+                Ok(item_attrs) => item_attrs,
+                Err(err) => {
+                    tracing::debug!(
+                        path = %item.path(),
+                        error = %err,
+                        "failed to read keyring item attributes during candidate ranking"
+                    );
+                    if first_attr_error.is_none() {
+                        first_attr_error = Some(err);
+                    }
+                    continue;
+                }
+            };
+            let is_legacy = is_legacy_remote_item(&item_attrs);
+            let modified = match item.modified().await {
+                Ok(modified) => modified,
+                Err(err) => {
+                    tracing::debug!(
+                        path = %item.path(),
+                        error = %err,
+                        "failed to read keyring item modification time during candidate ranking"
+                    );
+                    Duration::ZERO
+                }
+            };
+            ranked.push(RankedItem {
+                is_legacy,
+                modified,
+                item,
+                attributes: item_attrs,
+            });
         }
         // Prefer canonical (non-legacy) items over legacy attribute-tagged items, breaking ties
         // by most recent modification timestamp.
-        ranked.sort_by_key(|(is_legacy, modified, _)| (*is_legacy, std::cmp::Reverse(*modified)));
+        ranked.sort_by_key(|entry| (entry.is_legacy, std::cmp::Reverse(entry.modified)));
 
-        for (_, _, item) in ranked {
-            if item.is_locked().await.map_err(map_dbus_error)? {
-                item.unlock(parent_window.map(ParentWindow::to_oo7))
+        for candidate in ranked {
+            if candidate.item.is_locked().await.map_err(map_dbus_error)? {
+                candidate
+                    .item
+                    .unlock(parent_window.map(ParentWindow::to_oo7))
                     .await
                     .map_err(map_dbus_error)?;
-                if item.is_locked().await.map_err(map_dbus_error)? {
+                if candidate.item.is_locked().await.map_err(map_dbus_error)? {
                     return Err(Error::Dismissed);
                 }
             }
-            let item_attrs = item.attributes().await.map_err(map_dbus_error)?;
-            let secret = item.secret().await.map_err(map_dbus_error)?;
-            if let Some(decoded) = decode(&item_attrs, secret.as_bytes()) {
+            let secret = candidate.item.secret().await.map_err(map_dbus_error)?;
+            if let Some(decoded) = decode(&candidate.attributes, secret.as_bytes()) {
                 return Ok(Some(decoded));
             }
+        }
+        if let Some(err) = first_attr_error {
+            return Err(map_dbus_error(err));
         }
         Ok(None)
     }
@@ -843,15 +880,34 @@ mod platform {
                 )
                 .await
                 .map_err(map_keyring_error)?;
-            if cleanup == LegacyCleanup::RemoveLegacyRemoteItems
-                && let Ok(existing) = keyring.search_items(base_attrs).await
-            {
-                for item in existing {
-                    if let Ok(item_attrs) = item.attributes().await
-                        && is_legacy_remote_item(&item_attrs)
-                        && let Err(err) = item.delete().await
-                    {
-                        tracing::debug!("failed to clean up legacy keyring item: {err}");
+            if cleanup == LegacyCleanup::RemoveLegacyRemoteItems {
+                match keyring.search_items(base_attrs).await {
+                    Ok(existing) => {
+                        for item in existing {
+                            match item.attributes().await {
+                                Ok(item_attrs) if is_legacy_remote_item(&item_attrs) => {
+                                    if let Err(err) = item.delete().await {
+                                        tracing::debug!(
+                                            error = %err,
+                                            "failed to clean up legacy keyring item"
+                                        );
+                                    }
+                                }
+                                Ok(_) => {}
+                                Err(err) => {
+                                    tracing::debug!(
+                                        error = %err,
+                                        "failed to read attributes during legacy keyring cleanup"
+                                    );
+                                }
+                            }
+                        }
+                    }
+                    Err(err) => {
+                        tracing::debug!(
+                            error = %err,
+                            "failed to search legacy keyring items for cleanup"
+                        );
                     }
                 }
             }
@@ -883,18 +939,41 @@ mod platform {
             .await
             .map_err(map_dbus_error)?;
 
-        if cleanup == LegacyCleanup::RemoveLegacyRemoteItems
-            && let Ok(existing) = collection.search_items(base_attrs).await
-        {
-            for item in existing {
-                if item.path() == created.path() {
-                    continue;
+        if cleanup == LegacyCleanup::RemoveLegacyRemoteItems {
+            match collection.search_items(base_attrs).await {
+                Ok(existing) => {
+                    for item in existing {
+                        if item.path() == created.path() {
+                            continue;
+                        }
+                        match item.attributes().await {
+                            Ok(item_attrs) if is_legacy_remote_item(&item_attrs) => {
+                                if let Err(err) =
+                                    item.delete(parent_window.map(ParentWindow::to_oo7)).await
+                                {
+                                    tracing::debug!(
+                                        path = %item.path(),
+                                        error = %err,
+                                        "failed to clean up legacy keyring item"
+                                    );
+                                }
+                            }
+                            Ok(_) => {}
+                            Err(err) => {
+                                tracing::debug!(
+                                    path = %item.path(),
+                                    error = %err,
+                                    "failed to read attributes during legacy keyring cleanup"
+                                );
+                            }
+                        }
+                    }
                 }
-                if let Ok(item_attrs) = item.attributes().await
-                    && is_legacy_remote_item(&item_attrs)
-                    && let Err(err) = item.delete(parent_window.map(ParentWindow::to_oo7)).await
-                {
-                    tracing::debug!("failed to clean up legacy keyring item: {err}");
+                Err(err) => {
+                    tracing::debug!(
+                        error = %err,
+                        "failed to search legacy keyring items for cleanup"
+                    );
                 }
             }
         }

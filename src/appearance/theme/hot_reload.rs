@@ -11,6 +11,15 @@ use std::{
 };
 use tokio::sync::mpsc;
 
+/// Which XDG Settings Portal appearance property triggered a live theme refresh.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum PortalRefresh {
+    /// Color scheme or accent changed; only reloads when the active theme follows system mode.
+    ColorScheme,
+    /// High-contrast preference changed; always reloads regardless of source or mode override.
+    Contrast,
+}
+
 enum ReloadEvent {
     FilesChanged,
     Prepared {
@@ -163,11 +172,14 @@ impl HotReload {
         self.0.request();
     }
 
-    pub fn refresh_for_portal(&self, contrast_changed: bool) {
-        let should_reload = contrast_changed || {
-            let appearance = self.0.appearance.borrow();
-            appearance.mode == super::ModePreference::System
-                && appearance.source.uses_platform_mode()
+    pub fn refresh_for_portal(&self, trigger: PortalRefresh) {
+        let should_reload = match trigger {
+            PortalRefresh::Contrast => true,
+            PortalRefresh::ColorScheme => {
+                let appearance = self.0.appearance.borrow();
+                appearance.mode == super::ModePreference::System
+                    && appearance.source.uses_platform_mode()
+            }
         };
         if should_reload {
             self.0.request();

@@ -390,7 +390,8 @@ impl IconThemeRegistry {
                 }
             })
         });
-        if let Some(previous) = self.0.refresh_task.borrow_mut().replace(ui_task) {
+        let previous = self.0.refresh_task.borrow_mut().replace(ui_task);
+        if let Some(previous) = previous {
             previous.cancel();
         }
     }

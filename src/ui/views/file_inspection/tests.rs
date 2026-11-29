@@ -39,7 +39,7 @@ fn drive_until(mut predicate: impl FnMut() -> bool) {
 #[test]
 fn async_worker_decodes_png_thumbnail_and_metadata_for_real_image() {
     install().ok();
-    let supervisor = Supervisor::new(false).expect("start supervisor");
+    let supervisor = Supervisor::new(true).expect("start supervisor");
     let dir = TempDir::new().expect("tempdir");
     let source = write_test_png(dir.path(), "sample.png", [24, 144, 220, 255], 32);
 
@@ -75,7 +75,7 @@ fn async_worker_decodes_png_thumbnail_and_metadata_for_real_image() {
 #[test]
 fn lru_eviction_and_byte_budget_drop_oldest_entries() {
     install().ok();
-    let supervisor = Supervisor::new(false).expect("start supervisor");
+    let supervisor = Supervisor::new(true).expect("start supervisor");
     let dir = TempDir::new().expect("tempdir");
     let src_a = write_test_png(dir.path(), "a.png", [200, 10, 10, 255], 32);
     let src_b = write_test_png(dir.path(), "b.png", [10, 200, 10, 255], 32);
@@ -126,7 +126,7 @@ fn lru_eviction_and_byte_budget_drop_oldest_entries() {
 #[test]
 fn scoped_cache_runs_through_task_manager_supervisor() {
     install().ok();
-    let supervisor = Supervisor::new(false).expect("start supervisor");
+    let supervisor = Supervisor::new(true).expect("start supervisor");
     let dir = TempDir::new().expect("tempdir");
     let source = write_test_png(dir.path(), "scoped.png", [40, 180, 120, 255], 32);
 
@@ -150,7 +150,7 @@ fn scoped_cache_runs_through_task_manager_supervisor() {
 #[test]
 fn oversized_source_reports_too_large_state_and_clear_resets() {
     install().ok();
-    let supervisor = Supervisor::new(false).expect("start supervisor");
+    let supervisor = Supervisor::new(true).expect("start supervisor");
     let dir = TempDir::new().expect("tempdir");
     let source = write_test_png(dir.path(), "large.png", [90, 90, 90, 255], 32);
 
@@ -179,7 +179,7 @@ fn oversized_source_reports_too_large_state_and_clear_resets() {
 #[test]
 fn concurrent_request_upgrade_completes_both_metadata_and_thumbnail() {
     install().ok();
-    let supervisor = Supervisor::new(false).expect("start supervisor");
+    let supervisor = Supervisor::new(true).expect("start supervisor");
     let dir = TempDir::new().expect("tempdir");
     let source = write_test_png(dir.path(), "upgrade.png", [64, 128, 255, 255], 32);
 
@@ -248,7 +248,7 @@ fn transient_external_timeout_auto_retries_once_and_recovers() {
     };
 
     install().ok();
-    let supervisor = Supervisor::new(false).expect("start supervisor");
+    let supervisor = Supervisor::new(true).expect("start supervisor");
     let dir = TempDir::new().expect("tempdir");
     let fixture = write_test_png(dir.path(), "fixture.png", [30, 160, 210, 255], 16);
     let source = write_fake_video_source(dir.path(), "timeout_once.mp4");
@@ -324,7 +324,7 @@ fn repeated_transient_timeouts_settle_failed_and_recover_on_retry_failed_in() {
     };
 
     install().ok();
-    let supervisor = Supervisor::new(false).expect("start supervisor");
+    let supervisor = Supervisor::new(true).expect("start supervisor");
     let dir = TempDir::new().expect("tempdir");
     let fixture = write_test_png(dir.path(), "fixture.png", [210, 120, 40, 255], 16);
     let source = write_fake_video_source(dir.path(), "timeout_twice.mp4");
@@ -418,7 +418,7 @@ fn invalidate_other_path_does_not_strand_unrelated_in_flight_job() {
     };
 
     install().ok();
-    let supervisor = Supervisor::new(false).expect("start supervisor");
+    let supervisor = Supervisor::new(true).expect("start supervisor");
     let dir = TempDir::new().expect("tempdir");
     let fixture = write_test_png(dir.path(), "fixture.png", [60, 200, 90, 255], 16);
     let other = write_test_png(dir.path(), "other.png", [180, 50, 50, 255], 16);
@@ -494,7 +494,7 @@ fn rapid_unwatched_requests_evict_stale_pending_and_stay_bounded() {
     };
 
     install().ok();
-    let supervisor = Supervisor::new(false).expect("start supervisor");
+    let supervisor = Supervisor::new(true).expect("start supervisor");
     let dir = TempDir::new().expect("tempdir");
     let blocker = write_fake_video_source(dir.path(), "slow_0000.mp4");
     let started = dir.path().join("started");
@@ -535,8 +535,8 @@ fn rapid_unwatched_requests_evict_stale_pending_and_stay_bounded() {
         drive_until(|| started.exists());
         assert_eq!(cache.running_count(), 1);
 
-        // Enqueue 1,500 distinct unwatched video sources while the single worker is busy.
-        // Previously trim() skipped all pending entries, causing O(N^3) UI-thread hangs.
+        // Enqueue 1,500 distinct unwatched video sources while the single worker is busy;
+        // `trim()` must bound queued unwatched work in amortized O(1) without stalling the UI thread.
         let started_at = Instant::now();
         for idx in 1..=1_500 {
             let src = fake_video_source_path(dir.path(), &format!("slow_{idx:04}.mp4"));
@@ -580,7 +580,7 @@ fn sliding_viewport_cancels_offscreen_external_thumbnailers_and_completes_visibl
     };
 
     install().ok();
-    let supervisor = Supervisor::new(false).expect("start supervisor");
+    let supervisor = Supervisor::new(true).expect("start supervisor");
     let dir = TempDir::new().expect("tempdir");
     let fixture = write_test_png(dir.path(), "fixture.png", [40, 180, 240, 255], 16);
     let started_log = dir.path().join("started.log");
@@ -702,7 +702,7 @@ fn scroll_back_during_cancellation_re_enqueues_and_completes() {
     };
 
     install().ok();
-    let supervisor = Supervisor::new(false).expect("start supervisor");
+    let supervisor = Supervisor::new(true).expect("start supervisor");
     let dir = TempDir::new().expect("tempdir");
     let fixture = write_test_png(dir.path(), "fixture.png", [120, 210, 60, 255], 16);
     let source = write_fake_video_source(dir.path(), "reenter.mp4");
@@ -780,7 +780,7 @@ fn per_source_subscriptions_and_metadata_triggers_do_not_cross_notify() {
     use zgui::reactive::RenderEffect;
 
     install().ok();
-    let supervisor = Supervisor::new(false).expect("start supervisor");
+    let supervisor = Supervisor::new(true).expect("start supervisor");
     let dir = TempDir::new().expect("tempdir");
     let src_a = write_test_png(dir.path(), "a.png", [220, 40, 40, 255], 16);
     let src_b = write_test_png(dir.path(), "b.png", [40, 220, 40, 255], 16);
@@ -874,7 +874,7 @@ fn metadata_lane_completes_while_external_thumbnailer_occupies_worker() {
     };
 
     install().ok();
-    let supervisor = Supervisor::new(false).expect("start supervisor");
+    let supervisor = Supervisor::new(true).expect("start supervisor");
     let dir = TempDir::new().expect("tempdir");
     let video = write_fake_video_source(dir.path(), "slow_video.mp4");
     let image = write_test_png(dir.path(), "details.png", [150, 90, 210, 255], 24);
@@ -949,7 +949,7 @@ fn clear_retires_cache_and_stops_pumping_pending_external_jobs() {
     };
 
     install().ok();
-    let supervisor = Supervisor::new(false).expect("start supervisor");
+    let supervisor = Supervisor::new(true).expect("start supervisor");
     let dir = TempDir::new().expect("tempdir");
     let spawned_log = dir.path().join("spawned.log");
     let script = write_executable_script(
@@ -1003,10 +1003,9 @@ fn clear_retires_cache_and_stops_pumping_pending_external_jobs() {
         assert_eq!(cache.pending_count(), 0);
         assert_eq!(cache.running_count(), 0);
 
-        for _ in 0..20 {
-            flush();
-            std::thread::sleep(Duration::from_millis(5));
-        }
+        drive_until(|| supervisor.scope().snapshot().tasks.is_empty());
+        flush();
+        assert!(supervisor.scope().snapshot().tasks.is_empty());
 
         let spawned = std::fs::read_to_string(&spawned_log).expect("read spawned log");
         assert_eq!(
@@ -1063,7 +1062,7 @@ fn reconfigure_notifies_subscriptions_and_retire_or_drop_stops_pumping() {
     };
 
     install().ok();
-    let supervisor = Supervisor::new(false).expect("start supervisor");
+    let supervisor = Supervisor::new(true).expect("start supervisor");
     let dir = TempDir::new().expect("tempdir");
     let fixture = write_test_png(dir.path(), "fixture.png", [20, 140, 220, 255], 16);
     let src1 = write_fake_video_source(dir.path(), "first.mp4");
@@ -1163,10 +1162,9 @@ fn reconfigure_notifies_subscriptions_and_retire_or_drop_stops_pumping() {
         assert_eq!(ephemeral.pending_count(), 1);
         drop(ephemeral);
 
-        for _ in 0..20 {
-            flush();
-            std::thread::sleep(Duration::from_millis(15));
-        }
+        drive_until(|| supervisor.scope().snapshot().tasks.is_empty());
+        flush();
+        assert!(supervisor.scope().snapshot().tasks.is_empty());
         let after_drop_count: usize = std::fs::read_to_string(&counter)
             .ok()
             .and_then(|s| s.trim().parse().ok())

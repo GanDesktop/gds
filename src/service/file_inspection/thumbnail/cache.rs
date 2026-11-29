@@ -687,7 +687,7 @@ fn private_directory(path: &Path) -> io::Result<()> {
 fn read_png(path: &Path, edge: u32) -> Result<Option<CachedPng>, CacheError> {
     let bytes = match regular_file::read_bounded(path, MAX_PNG_BYTES as u64, SymlinkPolicy::Follow)
     {
-        Ok((bytes, _)) => bytes,
+        Ok(read) => read.contents,
         Err(error) if error.kind() == io::ErrorKind::NotFound => return Ok(None),
         Err(error) if error.kind() == io::ErrorKind::InvalidData => return Err(CacheError::Size),
         Err(error) => return Err(error.into()),

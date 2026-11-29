@@ -26,7 +26,7 @@ use zgui_platform_headless::{Harness, OffscreenSurface};
 
 use super::{
     ContextMenuHostProps, MenuEntry, MenuModel, PointMenuProps, PopupMenuProps, has_leading_column,
-    popup_in, render_entries,
+    render_entries,
 };
 use crate::app::Gds;
 use crate::service::task_manager::Scope;
@@ -132,7 +132,7 @@ fn menu_entries_reserve_a_leading_column_for_icons() {
         );
         assert!(!has_leading_column(&plain.entries));
 
-        let mut mixed = popup_in(MenuModel::new());
+        let mut mixed = MenuModel::new();
         mixed.item(
             "New tab",
             Some(IconName::Plus),

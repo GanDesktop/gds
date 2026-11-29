@@ -8,8 +8,6 @@ mod timestamp;
 
 use std::cell::{Cell, RefCell};
 use std::rc::Rc;
-#[cfg(test)]
-use std::sync::atomic::{AtomicU64, Ordering};
 use std::time::{Duration, SystemTime};
 
 use serde::{Deserialize, Serialize};
@@ -36,18 +34,8 @@ pub enum Format {
     Relative,
 }
 
-#[cfg(test)]
-static TEST_TICK_INTERVAL_MS: AtomicU64 = AtomicU64::new(0);
-
-fn next_tick_delay_now() -> Duration {
-    #[cfg(test)]
-    {
-        let override_ms = TEST_TICK_INTERVAL_MS.load(Ordering::Relaxed);
-        if override_ms > 0 {
-            return Duration::from_millis(override_ms);
-        }
-    }
-    clock::next_tick_delay(now())
+fn next_tick_delay_now(interval_override: Option<Duration>) -> Duration {
+    interval_override.unwrap_or_else(|| clock::next_tick_delay(now()))
 }
 
 struct WindowFallbackTimer {
@@ -68,6 +56,8 @@ pub(crate) struct ClockState {
     tokio_started: Cell<bool>,
     next_fallback_id: Cell<u64>,
     fallback_timers: Rc<RefCell<Vec<WindowFallbackTimer>>>,
+    #[cfg(test)]
+    tick_interval_override: Cell<Option<Duration>>,
 }
 
 impl ClockState {
@@ -102,10 +92,29 @@ impl ClockState {
             tokio_started: Cell::new(false),
             next_fallback_id: Cell::new(1),
             fallback_timers,
+            #[cfg(test)]
+            tick_interval_override: Cell::new(None),
+        }
+    }
+
+    #[cfg(test)]
+    pub(crate) fn set_tick_interval_for_test(&self, interval: Option<Duration>) {
+        self.tick_interval_override.set(interval);
+    }
+
+    fn tick_interval_override(&self) -> Option<Duration> {
+        #[cfg(test)]
+        {
+            self.tick_interval_override.get()
+        }
+        #[cfg(not(test))]
+        {
+            None
         }
     }
 
     fn start_for_current_context(&self) {
+        let tick_override = self.tick_interval_override();
         if self.tasks.scope().has_runtime() {
             if self.tokio_started.replace(true) {
                 return;
@@ -123,7 +132,7 @@ impl ClockState {
                     .scope()
                     .spawn_cancellable_named("UI relative clock", async move {
                         loop {
-                            let delay = next_tick_delay_now();
+                            let delay = next_tick_delay_now(tick_override);
                             tokio::time::sleep(delay).await;
                             match tx.try_send(()) {
                                 Ok(()) | Err(tokio::sync::mpsc::error::TrySendError::Full(())) => {}
@@ -150,7 +159,13 @@ impl ClockState {
                 self.next_fallback_id.set(id.saturating_add(1));
                 let alive = Rc::new(Cell::new(true));
                 let handle = Rc::new(RefCell::new(None));
-                schedule_window_fallback(timers, self.ticks, Rc::clone(&alive), Rc::clone(&handle));
+                schedule_window_fallback(
+                    timers,
+                    self.ticks,
+                    Rc::clone(&alive),
+                    Rc::clone(&handle),
+                    tick_override,
+                );
                 list.push(WindowFallbackTimer {
                     id,
                     host,
@@ -187,11 +202,12 @@ fn schedule_window_fallback(
     ticks: RwSignal<u64, LocalStorage>,
     alive: Rc<Cell<bool>>,
     slot: Rc<RefCell<Option<TimeoutHandle>>>,
+    interval_override: Option<Duration>,
 ) {
     if !alive.get() {
         return;
     }
-    let delay = next_tick_delay_now();
+    let delay = next_tick_delay_now(interval_override);
     let timers_next = timers.clone();
     let alive_cb = Rc::clone(&alive);
     let slot_cb = Rc::clone(&slot);
@@ -200,7 +216,7 @@ fn schedule_window_fallback(
             return;
         }
         let _ = ticks.try_update(|n| *n = n.wrapping_add(1));
-        schedule_window_fallback(timers_next, ticks, alive_cb, slot_cb);
+        schedule_window_fallback(timers_next, ticks, alive_cb, slot_cb, interval_override);
     });
     *slot.borrow_mut() = Some(handle);
 }
@@ -275,7 +291,13 @@ pub(crate) fn tick_signal() -> RwSignal<u64, LocalStorage> {
     if let Some(timers) = Timers::current() {
         let alive = Rc::new(Cell::new(true));
         let slot = Rc::new(RefCell::new(None));
-        schedule_window_fallback(timers, state.ticks, Rc::clone(&alive), Rc::clone(&slot));
+        schedule_window_fallback(
+            timers,
+            state.ticks,
+            Rc::clone(&alive),
+            Rc::clone(&slot),
+            None,
+        );
         if Owner::current().is_some() {
             on_cleanup_local(move || {
                 alive.set(false);

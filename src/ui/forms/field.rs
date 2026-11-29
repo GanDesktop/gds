@@ -996,6 +996,7 @@ pub fn SearchChoiceField(
     let empty_text = empty_text.unwrap_or_else(|| Signal::derive_local(default_search_empty_text));
     let state = SearchChoiceState::new(value, options, on_change, disabled);
     let surface = state.surface.provide();
+    crate::app::ui::register_transient_overlay(surface);
     let trigger = surface.trigger();
 
     let typed = Binding::controlled(
@@ -1106,6 +1107,7 @@ pub fn SearchChoiceButton(
     install_field_stylesheets();
     let state = SearchChoiceState::new(value, options, None, Signal::stored_local(false));
     let surface = state.surface.provide();
+    crate::app::ui::register_transient_overlay(surface);
     let trigger = surface.trigger();
     let search = NodeRef::new();
     let focus = RenderEffect::new(move |previous: Option<bool>| {

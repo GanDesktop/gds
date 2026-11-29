@@ -243,7 +243,12 @@ exec "$PROG" "$OUT"
     };
     let cancel = CancellationToken::new();
     let img = runner
-        .generate(target, Duration::from_secs(5), &cancel, false)
+        .generate(
+            target,
+            Duration::from_secs(5),
+            &cancel,
+            CandidateFilter::All,
+        )
         .expect("generate thumbnail via mock bwrap");
     assert_eq!(img.width(), 512);
     assert_eq!(img.height(), 256);
@@ -298,7 +303,12 @@ fn unsandboxed_runner_executes_directly_without_shell_and_scales_output() {
     };
     let cancel = CancellationToken::new();
     let img = runner
-        .generate(target, Duration::from_secs(5), &cancel, false)
+        .generate(
+            target,
+            Duration::from_secs(5),
+            &cancel,
+            CandidateFilter::All,
+        )
         .expect("generate video thumbnail directly without shell");
     assert_eq!((img.width(), img.height()), (512, 256));
     assert!(!root.path().join("pwned").exists());
@@ -328,7 +338,12 @@ fn missing_or_unrunnable_helpers_report_tool_unavailable_distinct_from_content_f
         false,
     );
     assert!(matches!(
-        missing_runner.generate(target, Duration::from_secs(5), &cancel, false),
+        missing_runner.generate(
+            target,
+            Duration::from_secs(5),
+            &cancel,
+            CandidateFilter::All
+        ),
         Err(Error::ExternalToolUnavailable(_))
     ));
 
@@ -343,7 +358,12 @@ fn missing_or_unrunnable_helpers_report_tool_unavailable_distinct_from_content_f
         false,
     );
     assert!(matches!(
-        exit_127_runner.generate(target, Duration::from_secs(5), &cancel, false),
+        exit_127_runner.generate(
+            target,
+            Duration::from_secs(5),
+            &cancel,
+            CandidateFilter::All
+        ),
         Err(Error::ExternalToolUnavailable(_))
     ));
 
@@ -358,7 +378,12 @@ fn missing_or_unrunnable_helpers_report_tool_unavailable_distinct_from_content_f
         false,
     );
     assert!(matches!(
-        render_fail_runner.generate(target, Duration::from_secs(5), &cancel, false),
+        render_fail_runner.generate(
+            target,
+            Duration::from_secs(5),
+            &cancel,
+            CandidateFilter::All
+        ),
         Err(Error::ExternalFailed(_))
     ));
 }

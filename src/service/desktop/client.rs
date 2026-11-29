@@ -104,10 +104,15 @@ impl Desktop {
             if self.scope.token().is_cancelled() {
                 return Ok(OpenOutcome::Cancelled);
             }
+            let access = if opened.writable {
+                portal::FileAccess::Writable
+            } else {
+                portal::FileAccess::ReadOnly
+            };
             self.portal
                 .get_or_try_init(portal::Portal::connect)
                 .await?
-                .open_file(&opened.path, &opened.file, opened.writable, mode, &context)
+                .open_file(&opened.path, &opened.file, access, mode, &context)
                 .await
                 .map_err(Error::from)
         }
@@ -216,7 +221,7 @@ impl Desktop {
             return Ok(OpenOutcome::Cancelled);
         }
         let entry = authorized.entry();
-        match &entry.kind {
+        match entry.kind() {
             EntryKind::Link(link) => self.open_uri_with_context(&link.url, context).await,
             EntryKind::Application(app) => {
                 if let Some(try_exec) = app.try_exec.as_deref() {
@@ -232,14 +237,14 @@ impl Desktop {
                         Err(task_manager::Error::Closed(_)) => return Ok(OpenOutcome::Cancelled),
                         Err(source) => {
                             return Err(Error::Io {
-                                path: entry.path.clone(),
+                                path: entry.path().to_path_buf(),
                                 source: std::io::Error::other(source),
                             });
                         }
                     };
                     if !available {
                         return Err(entry::Error::TryExecNotFound {
-                            path: entry.path.clone(),
+                            path: entry.path().to_path_buf(),
                             program: try_exec.to_owned(),
                         }
                         .into());
@@ -251,12 +256,14 @@ impl Desktop {
                 }
 
                 #[cfg(any(target_os = "linux", target_os = "freebsd"))]
-                if app.dbus_activatable
-                    && let Some(bus_name) = app.dbus_name.as_deref()
+                if let entry::LaunchTarget::Dbus {
+                    bus_name,
+                    fallback_exec,
+                } = &app.launch
                 {
-                    match activate_dbus_application(bus_name, &entry.path, &context).await {
+                    match activate_dbus_application(bus_name, entry.path(), &context).await {
                         Ok(()) => return Ok(OpenOutcome::Opened),
-                        Err(error) if app.exec.is_some() => {
+                        Err(error) if fallback_exec.is_some() => {
                             tracing::warn!(
                                 %error,
                                 bus_name,
@@ -269,7 +276,7 @@ impl Desktop {
 
                 let argv = entry.expand_exec_args(&[])?;
                 let explicit_dir = app.working_dir.clone();
-                let resolved_entry_path = entry.resolved_path.clone();
+                let resolved_entry_path = entry.resolved_path().to_path_buf();
                 let working_dir = match self
                     .scope
                     .spawn_blocking_named("Resolve desktop launcher working directory", move || {
@@ -281,7 +288,7 @@ impl Desktop {
                     Err(task_manager::Error::Closed(_)) => return Ok(OpenOutcome::Cancelled),
                     Err(source) => {
                         return Err(Error::Io {
-                            path: entry.path.clone(),
+                            path: entry.path().to_path_buf(),
                             source: std::io::Error::other(source),
                         });
                     }
@@ -347,7 +354,7 @@ impl Desktop {
                 writable,
             });
         }
-        if Self::is_desktop_launcher(path) || Self::is_desktop_launcher(&resolved) {
+        if entry::is_desktop_file(path) || entry::is_desktop_file(&resolved) {
             return Err(Error::RequiresApplication(path.to_owned()));
         }
         #[cfg(unix)]
@@ -686,10 +693,6 @@ impl Desktop {
             );
         }));
         Ok(())
-    }
-
-    fn is_desktop_launcher(path: &Path) -> bool {
-        entry::is_desktop_file(path)
     }
 
     /// # Errors

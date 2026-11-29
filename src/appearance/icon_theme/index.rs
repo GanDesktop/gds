@@ -192,34 +192,39 @@ impl ThemeLayer {
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
+enum PathState {
+    Missing,
+    Present {
+        is_dir: bool,
+        len: u64,
+        modified: Option<SystemTime>,
+        #[cfg(unix)]
+        device: u64,
+        #[cfg(unix)]
+        inode: u64,
+        #[cfg(unix)]
+        ctime: i64,
+        #[cfg(unix)]
+        ctime_nsec: i64,
+    },
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
 struct PathStamp {
     path: PathBuf,
-    exists: bool,
-    is_dir: bool,
-    len: u64,
-    modified: Option<SystemTime>,
-    #[cfg(unix)]
-    device: u64,
-    #[cfg(unix)]
-    inode: u64,
-    #[cfg(unix)]
-    ctime: i64,
-    #[cfg(unix)]
-    ctime_nsec: i64,
+    state: PathState,
 }
 
 impl PathStamp {
     fn capture(path: &Path) -> Self {
-        match fs::metadata(path) {
+        let state = match fs::metadata(path) {
             Ok(meta) => {
                 #[cfg(unix)]
                 let (device, inode, ctime, ctime_nsec) = {
                     use std::os::unix::fs::MetadataExt as _;
                     (meta.dev(), meta.ino(), meta.ctime(), meta.ctime_nsec())
                 };
-                Self {
-                    path: path.to_path_buf(),
-                    exists: true,
+                PathState::Present {
                     is_dir: meta.is_dir(),
                     len: meta.len(),
                     modified: meta.modified().ok(),
@@ -233,23 +238,19 @@ impl PathStamp {
                     ctime_nsec,
                 }
             }
-            Err(_) => Self {
-                path: path.to_path_buf(),
-                exists: false,
-                is_dir: false,
-                len: 0,
-                modified: None,
-                #[cfg(unix)]
-                device: 0,
-                #[cfg(unix)]
-                inode: 0,
-                #[cfg(unix)]
-                ctime: 0,
-                #[cfg(unix)]
-                ctime_nsec: 0,
-            },
+            Err(_) => PathState::Missing,
+        };
+        Self {
+            path: path.to_path_buf(),
+            state,
         }
     }
+}
+
+struct IndexedTheme {
+    layer: ThemeLayer,
+    inherits: Vec<String>,
+    checked_subdirs: Vec<PathBuf>,
 }
 
 #[derive(Clone, Debug)]
@@ -299,10 +300,10 @@ impl IconThemeIndex {
                 continue;
             }
             themes_in_chain.push(current.clone());
-            if let Some((layer, inherits, subdirs)) = index_single_theme(&current, icon_roots) {
-                layers.push(layer);
-                checked_subdirs.extend(subdirs);
-                for parent in inherits {
+            if let Some(indexed) = index_single_theme(&current, icon_roots) {
+                layers.push(indexed.layer);
+                checked_subdirs.extend(indexed.checked_subdirs);
+                for parent in indexed.inherits {
                     if !visited.contains(&parent) {
                         queue.push_back(parent);
                     }
@@ -312,9 +313,9 @@ impl IconThemeIndex {
 
         if !visited.contains(HICOLOR_THEME) {
             themes_in_chain.push(HICOLOR_THEME.to_owned());
-            if let Some((layer, _, subdirs)) = index_single_theme(HICOLOR_THEME, icon_roots) {
-                layers.push(layer);
-                checked_subdirs.extend(subdirs);
+            if let Some(indexed) = index_single_theme(HICOLOR_THEME, icon_roots) {
+                layers.push(indexed.layer);
+                checked_subdirs.extend(indexed.checked_subdirs);
             }
         }
 
@@ -528,7 +529,7 @@ pub fn available_themes_in_roots(icon_roots: &[PathBuf]) -> Vec<IconThemeSummary
                 continue;
             }
             let index_path = path.join("index.theme");
-            let Ok((contents, _)) = crate::persistence::regular_file::read_to_string_bounded(
+            let Ok(read) = crate::persistence::regular_file::read_to_string_bounded(
                 &index_path,
                 MAX_INDEX_THEME_BYTES,
                 crate::persistence::regular_file::SymlinkPolicy::Follow,
@@ -536,7 +537,7 @@ pub fn available_themes_in_roots(icon_roots: &[PathBuf]) -> Vec<IconThemeSummary
                 continue;
             };
             seen.insert(id.clone());
-            let parsed = parse_index_theme(&contents);
+            let parsed = parse_index_theme(&read.contents);
             if parsed.hidden || parsed.dirs.is_empty() {
                 continue;
             }
@@ -642,10 +643,7 @@ fn build_source_snapshot(
     }
 }
 
-fn index_single_theme(
-    theme_name: &str,
-    icon_roots: &[PathBuf],
-) -> Option<(ThemeLayer, Vec<String>, Vec<PathBuf>)> {
+fn index_single_theme(theme_name: &str, icon_roots: &[PathBuf]) -> Option<IndexedTheme> {
     if theme_name.is_empty()
         || theme_name.contains('/')
         || theme_name.contains('\\')
@@ -664,13 +662,13 @@ fn index_single_theme(
             continue;
         }
         if metadata.is_none()
-            && let Ok((contents, _)) = crate::persistence::regular_file::read_to_string_bounded(
+            && let Ok(read) = crate::persistence::regular_file::read_to_string_bounded(
                 &candidate.join("index.theme"),
                 MAX_INDEX_THEME_BYTES,
                 crate::persistence::regular_file::SymlinkPolicy::Follow,
             )
         {
-            metadata = Some(parse_index_theme(&contents));
+            metadata = Some(parse_index_theme(&read.contents));
         }
         if let Ok(rank_u16) = u16::try_from(rank) {
             theme_dirs.push((rank_u16, candidate));
@@ -725,7 +723,11 @@ fn index_single_theme(
         }
     }
 
-    Some((ThemeLayer { dirs, icons }, parsed.inherits, checked_subdirs))
+    Some(IndexedTheme {
+        layer: ThemeLayer { dirs, icons },
+        inherits: parsed.inherits,
+        checked_subdirs,
+    })
 }
 
 fn index_pixmaps(pixmap_roots: &[PathBuf]) -> HashMap<Box<str>, (PathBuf, IconFormat)> {

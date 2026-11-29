@@ -11,7 +11,7 @@ pub mod provider;
 mod tests;
 
 pub use super::mode::{Contrast, Mode};
-pub use hot_reload::HotReload;
+pub use hot_reload::{HotReload, PortalRefresh};
 pub use material::Material;
 pub use palette::Palette as Colors;
 pub use provider::{Source, builtin::Theme as BuiltinTheme};

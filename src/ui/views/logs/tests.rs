@@ -11,7 +11,7 @@ use zgui::vocab::{Key, Modifiers};
 use zgui_platform_headless::Harness;
 
 use super::*;
-use crate::service::logs::Entry;
+use crate::service::logs::{Entry, Snapshot};
 use crate::service::task_manager::Supervisor;
 
 mod navigation;
@@ -80,8 +80,30 @@ pub(super) fn deliver(harness: &mut Harness<Box<dyn AppHandler>>) {
     pump_frames(harness);
 }
 
-pub(super) fn with_viewer_probe<R>(f: impl FnOnce(&test_probe::ViewerProbe) -> R) -> R {
-    test_probe::PROBE.with(|slot| {
+pub(super) struct ViewerProbe {
+    pub snapshot: RwSignal<Snapshot, LocalStorage>,
+    pub visible: Memo<Vec<usize>>,
+    pub selected: RwSignal<Option<u64>, LocalStorage>,
+    pub level_key: RwSignal<String, LocalStorage>,
+    pub target_key: RwSignal<String, LocalStorage>,
+    pub query: RwSignal<String, LocalStorage>,
+    pub active_tab: RwSignal<String, LocalStorage>,
+    pub list_ref: NodeRef,
+    pub root_ref: NodeRef,
+}
+
+thread_local! {
+    static PROBE: RefCell<Option<ViewerProbe>> = const { RefCell::new(None) };
+}
+
+pub(super) fn record_probe(probe: ViewerProbe) {
+    PROBE.with(|slot| {
+        *slot.borrow_mut() = Some(probe);
+    });
+}
+
+pub(super) fn with_viewer_probe<R>(f: impl FnOnce(&ViewerProbe) -> R) -> R {
+    PROBE.with(|slot| {
         let borrowed = slot.borrow();
         let probe = borrowed.as_ref().expect("log viewer probe mounted");
         f(probe)

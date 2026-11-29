@@ -76,29 +76,37 @@ pub(crate) fn snapshot() -> Snapshot {
         .clone()
 }
 
-fn update_appearance(next: Snapshot) -> (bool, bool, bool) {
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+struct SnapshotChanges {
+    appearance: bool,
+    contrast: bool,
+    icon_theme: bool,
+}
+
+fn update_appearance(next: Snapshot) -> SnapshotChanges {
     update_appearance_in(appearance_lock(), next)
 }
 
-fn update_appearance_in(store: &RwLock<Snapshot>, next: Snapshot) -> (bool, bool, bool) {
+fn update_appearance_in(store: &RwLock<Snapshot>, next: Snapshot) -> SnapshotChanges {
     let mut guard = store
         .write()
         .unwrap_or_else(|poisoned| poisoned.into_inner());
-    let (appearance_changed, contrast_changed, icon_theme_changed) = if guard.primed {
-        (
-            guard.color_scheme != next.color_scheme || guard.accent_color != next.accent_color,
-            guard.contrast != next.contrast,
-            guard.icon_theme != next.icon_theme,
-        )
+    let changes = if guard.primed {
+        SnapshotChanges {
+            appearance: guard.color_scheme != next.color_scheme
+                || guard.accent_color != next.accent_color,
+            contrast: guard.contrast != next.contrast,
+            icon_theme: guard.icon_theme != next.icon_theme,
+        }
     } else {
-        (
-            next.color_scheme.is_some() || next.accent_color.is_some(),
-            next.contrast.is_more(),
-            next.icon_theme.is_some(),
-        )
+        SnapshotChanges {
+            appearance: next.color_scheme.is_some() || next.accent_color.is_some(),
+            contrast: next.contrast.is_more(),
+            icon_theme: next.icon_theme.is_some(),
+        }
     };
     *guard = next;
-    (appearance_changed, contrast_changed, icon_theme_changed)
+    changes
 }
 
 /// Prime the initial portal appearance snapshot before synchronous GNOME theme resolution.
@@ -130,7 +138,8 @@ pub(crate) async fn prime() {
 }
 
 thread_local! {
-    static FOLLOWING: Cell<bool> = const { Cell::new(false) };
+    static FOLLOWING: Cell<Option<u64>> = const { Cell::new(None) };
+    static NEXT_FOLLOW_TOKEN: Cell<u64> = const { Cell::new(1) };
 }
 
 pub(crate) fn follow(
@@ -138,10 +147,28 @@ pub(crate) fn follow(
     mut on_update: impl FnMut(PortalState) + 'static,
     on_stopped: impl FnOnce() + 'static,
 ) {
-    if FOLLOWING.with(|following| following.replace(true)) {
+    let Some(token) = FOLLOWING.with(|following| {
+        if following.get().is_some() {
+            return None;
+        }
+        let token = NEXT_FOLLOW_TOKEN.with(|next| {
+            let id = next.get();
+            next.set(id.wrapping_add(1).max(1));
+            id
+        });
+        following.set(Some(token));
+        Some(token)
+    }) else {
         return;
-    }
-    zgui::reactive::on_cleanup_local(|| FOLLOWING.with(|following| following.set(false)));
+    };
+    let release = move || {
+        FOLLOWING.with(|following| {
+            if following.get() == Some(token) {
+                following.set(None);
+            }
+        });
+    };
+    zgui::reactive::on_cleanup_local(release);
     let (sender, mut receiver) = watch::channel(None);
     let cancel = scope.token();
     drop(scope.spawn_named("Watch appearance portal", async move {
@@ -191,7 +218,7 @@ pub(crate) fn follow(
                 on_update(state);
             }
         }
-        FOLLOWING.with(|following| following.set(false));
+        release();
         on_stopped();
     }));
 }
@@ -271,17 +298,16 @@ async fn publish(
         appearance: current.snapshot.clone(),
     };
     let next = read(proxy, &previous).await?;
-    let (appearance_changed, contrast_changed, icon_theme_changed) =
-        update_appearance_in(store, next.appearance.clone());
+    let changes = update_appearance_in(store, next.appearance.clone());
     current.reduced_motion = next.reduced_motion;
     current.snapshot = next.appearance;
-    if appearance_changed {
+    if changes.appearance {
         current.appearance_rev = current.appearance_rev.wrapping_add(1);
     }
-    if contrast_changed {
+    if changes.contrast {
         current.contrast_rev = current.contrast_rev.wrapping_add(1);
     }
-    if icon_theme_changed {
+    if changes.icon_theme {
         current.icon_theme_rev = current.icon_theme_rev.wrapping_add(1);
     }
     sender.send_replace(Some(current.clone()));

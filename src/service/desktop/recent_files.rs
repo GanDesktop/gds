@@ -151,7 +151,7 @@ fn read_xbel_string(xbel_path: &Path) -> io::Result<Option<String>> {
         MAX_XBEL_BYTES,
         crate::persistence::regular_file::SymlinkPolicy::Follow,
     ) {
-        Ok((content, _)) => Ok(Some(content)),
+        Ok(read) => Ok(Some(read.contents)),
         Err(error) if error.kind() == io::ErrorKind::NotFound => Ok(None),
         Err(error) => Err(error),
     }
@@ -777,12 +777,17 @@ fn append_local_namespace_decls(out: &mut String, node: Node<'_, '_>) {
     }
 }
 
+struct ScopedPrefix {
+    prefix: String,
+    decl: String,
+}
+
 fn resolve_scoped_prefix(
     node: Node<'_, '_>,
     target_uri: &str,
     envelope_prefix: &str,
     fallback_base: &str,
-) -> (String, String) {
+) -> ScopedPrefix {
     if let Some(existing) = node
         .namespaces()
         .filter_map(|ns| {
@@ -791,13 +796,19 @@ fn resolve_scoped_prefix(
         })
         .find(|&prefix| node.lookup_namespace_uri(Some(prefix)) == Some(target_uri))
     {
-        return (existing.to_owned(), String::new());
+        return ScopedPrefix {
+            prefix: existing.to_owned(),
+            decl: String::new(),
+        };
     }
     if node
         .lookup_namespace_uri(Some(envelope_prefix))
         .is_none_or(|uri| uri == target_uri)
     {
-        return (envelope_prefix.to_owned(), String::new());
+        return ScopedPrefix {
+            prefix: envelope_prefix.to_owned(),
+            decl: String::new(),
+        };
     }
     let used: HashSet<String> = node
         .namespaces()
@@ -805,7 +816,7 @@ fn resolve_scoped_prefix(
         .collect();
     let prefix = allocate_unused_prefix(&used, fallback_base, fallback_base);
     let decl = format!(" xmlns:{prefix}=\"{target_uri}\"");
-    (prefix, decl)
+    ScopedPrefix { prefix, decl }
 }
 
 fn update_existing_bookmark(
@@ -867,19 +878,18 @@ fn update_existing_bookmark(
     };
 
     if is_self_closing_tag(&raw[..=open_end_rel]) {
-        let (bm, bm_decl) = resolve_scoped_prefix(
+        let bm = resolve_scoped_prefix(
             bookmark,
             BOOKMARK_NS,
             &envelope.bookmark_prefix,
             "gdsbookmark",
         );
-        let (mime_pfx, mime_decl) =
-            resolve_scoped_prefix(bookmark, MIME_NS, &envelope.mime_prefix, "gdsmime");
+        let mime_ns = resolve_scoped_prefix(bookmark, MIME_NS, &envelope.mime_prefix, "gdsmime");
         let ns = ScopedNamespaces {
-            bookmark_prefix: &bm,
-            bookmark_decl: &bm_decl,
-            mime_prefix: &mime_pfx,
-            mime_decl: &mime_decl,
+            bookmark_prefix: &bm.prefix,
+            bookmark_decl: &bm.decl,
+            mime_prefix: &mime_ns.prefix,
+            mime_decl: &mime_ns.decl,
         };
         let info = format_info_block(&ns, mime, &record);
         return format!("{opening}\n    {info}\n  </bookmark>");
@@ -891,7 +901,7 @@ fn update_existing_bookmark(
     // Update or insert our `<bookmark:application>` entry while preserving all other
     // applications, groups, icons, and foreign metadata verbatim.
     if let Some(apps_node) = find_bookmark_applications(bookmark) {
-        let (bm, bm_decl) = resolve_scoped_prefix(
+        let bm = resolve_scoped_prefix(
             apps_node,
             BOOKMARK_NS,
             &envelope.bookmark_prefix,
@@ -909,14 +919,14 @@ fn update_existing_bookmark(
                 .and_then(|c| c.parse::<u64>().ok())
                 .unwrap_or(0)
                 .saturating_add(1);
-            let replacement = format_application_tag(&bm, &bm_decl, &record, count);
+            let replacement = format_application_tag(&bm.prefix, &bm.decl, &record, count);
             let rel_start = app_node.range().start.saturating_sub(base_offset);
             let rel_end = app_node.range().end.saturating_sub(base_offset);
             if rel_start <= rel_end && rel_end <= inner.len() {
                 inner.replace_range(rel_start..rel_end, &replacement);
             }
         } else {
-            let app_tag = format_application_tag(&bm, &bm_decl, &record, 1);
+            let app_tag = format_application_tag(&bm.prefix, &bm.decl, &record, 1);
             insert_child_xml(
                 &mut inner,
                 base_offset,
@@ -925,7 +935,7 @@ fn update_existing_bookmark(
             );
         }
     } else if let Some(meta_node) = find_freedesktop_metadata(bookmark) {
-        let (bm, bm_decl) = resolve_scoped_prefix(
+        let bm = resolve_scoped_prefix(
             meta_node,
             BOOKMARK_NS,
             &envelope.bookmark_prefix,
@@ -933,32 +943,33 @@ fn update_existing_bookmark(
         );
         let mut snippet = String::new();
         if bookmark_mime_type(bookmark).is_none() {
-            let (mime_pfx, mime_decl) =
+            let mime_ns =
                 resolve_scoped_prefix(meta_node, MIME_NS, &envelope.mime_prefix, "gdsmime");
             snippet.push_str(&format!(
-                "  <{mime_pfx}:mime-type{mime_decl} type=\"{}\"/>\n      ",
+                "  <{}:mime-type{} type=\"{}\"/>\n      ",
+                mime_ns.prefix,
+                mime_ns.decl,
                 escape_xml_attr(mime)
             ));
         }
         snippet.push_str(&format!(
             "  {}\n      ",
-            format_applications_block(&bm, &bm_decl, &record)
+            format_applications_block(&bm.prefix, &bm.decl, &record)
         ));
         insert_child_xml(&mut inner, base_offset, meta_node, &snippet);
     } else if let Some(info_node) = find_info(bookmark) {
-        let (bm, bm_decl) = resolve_scoped_prefix(
+        let bm = resolve_scoped_prefix(
             info_node,
             BOOKMARK_NS,
             &envelope.bookmark_prefix,
             "gdsbookmark",
         );
-        let (mime_pfx, mime_decl) =
-            resolve_scoped_prefix(info_node, MIME_NS, &envelope.mime_prefix, "gdsmime");
+        let mime_ns = resolve_scoped_prefix(info_node, MIME_NS, &envelope.mime_prefix, "gdsmime");
         let ns = ScopedNamespaces {
-            bookmark_prefix: &bm,
-            bookmark_decl: &bm_decl,
-            mime_prefix: &mime_pfx,
-            mime_decl: &mime_decl,
+            bookmark_prefix: &bm.prefix,
+            bookmark_decl: &bm.decl,
+            mime_prefix: &mime_ns.prefix,
+            mime_decl: &mime_ns.decl,
         };
         let metadata = format_metadata_block(&ns, mime, &record);
         insert_child_xml(
@@ -968,19 +979,18 @@ fn update_existing_bookmark(
             &format!("  {metadata}\n    "),
         );
     } else if let Some(close_pos) = inner.rfind("</") {
-        let (bm, bm_decl) = resolve_scoped_prefix(
+        let bm = resolve_scoped_prefix(
             bookmark,
             BOOKMARK_NS,
             &envelope.bookmark_prefix,
             "gdsbookmark",
         );
-        let (mime_pfx, mime_decl) =
-            resolve_scoped_prefix(bookmark, MIME_NS, &envelope.mime_prefix, "gdsmime");
+        let mime_ns = resolve_scoped_prefix(bookmark, MIME_NS, &envelope.mime_prefix, "gdsmime");
         let ns = ScopedNamespaces {
-            bookmark_prefix: &bm,
-            bookmark_decl: &bm_decl,
-            mime_prefix: &mime_pfx,
-            mime_decl: &mime_decl,
+            bookmark_prefix: &bm.prefix,
+            bookmark_decl: &bm.decl,
+            mime_prefix: &mime_ns.prefix,
+            mime_decl: &mime_ns.decl,
         };
         let info = format_info_block(&ns, mime, &record);
         inner.insert_str(close_pos, &format!("  {info}\n  "));

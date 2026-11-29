@@ -5,7 +5,7 @@ use std::time::Duration;
 use zgui::app::app;
 use zgui::platform::{AppHandler, PlatformError, Surface, SurfaceEvent};
 use zgui::prelude::*;
-use zgui::reactive::{Mounted, RwSignal, install};
+use zgui::reactive::{LocalStorage, Mounted, RwSignal, install};
 use zgui::view;
 use zgui::vocab::{KeyCode, KeyEvent, KeyState, Modifiers, NamedKey, PhysicalKey, Timestamp};
 use zgui_platform_headless::Harness;
@@ -16,8 +16,23 @@ use crate::service::task_manager::Scope;
 
 use super::{
     APPLICATIONS, AboutDialogProps, AboutProps, AboutViewProps, Application, Section, display_url,
-    is_back_key, is_http_url, localized, open_about_dialog, test_probe,
+    is_back_key, is_http_url, localized, open_about_dialog,
 };
+
+struct AboutProbe {
+    section: RwSignal<Section, LocalStorage>,
+    root_ref: NodeRef,
+}
+
+thread_local! {
+    static PROBE: RefCell<Option<AboutProbe>> = const { RefCell::new(None) };
+}
+
+pub(super) fn record_probe(section: RwSignal<Section, LocalStorage>, root_ref: NodeRef) {
+    PROBE.with(|slot| {
+        *slot.borrow_mut() = Some(AboutProbe { section, root_ref });
+    });
+}
 
 #[derive(Default)]
 struct NullRenderer {
@@ -229,7 +244,7 @@ fn escape_and_alt_left_return_from_subpages_before_dismissing_about_dialog() {
             let open = open_slot.borrow().expect("open signal");
             assert!(open.get_untracked());
 
-            test_probe::PROBE.with(|slot| {
+            PROBE.with(|slot| {
                 let borrowed = slot.borrow();
                 let probe = borrowed.as_ref().expect("about probe");
                 assert_eq!(probe.section.get_untracked(), Section::Overview);
@@ -247,7 +262,7 @@ fn escape_and_alt_left_return_from_subpages_before_dismissing_about_dialog() {
                 Modifiers::NONE,
                 10,
             );
-            test_probe::PROBE.with(|slot| {
+            PROBE.with(|slot| {
                 let borrowed = slot.borrow();
                 let probe = borrowed.as_ref().expect("about probe");
                 assert_eq!(probe.section.get_untracked(), Section::Overview);
@@ -258,7 +273,7 @@ fn escape_and_alt_left_return_from_subpages_before_dismissing_about_dialog() {
             );
 
             // Alt+Left from Credits also returns to Overview while keeping dialog open.
-            test_probe::PROBE.with(|slot| {
+            PROBE.with(|slot| {
                 let borrowed = slot.borrow();
                 let probe = borrowed.as_ref().expect("about probe");
                 probe.section.set(Section::Credits);
@@ -273,7 +288,7 @@ fn escape_and_alt_left_return_from_subpages_before_dismissing_about_dialog() {
                 Modifiers::ALT,
                 30,
             );
-            test_probe::PROBE.with(|slot| {
+            PROBE.with(|slot| {
                 let borrowed = slot.borrow();
                 let probe = borrowed.as_ref().expect("about probe");
                 assert_eq!(probe.section.get_untracked(), Section::Overview);

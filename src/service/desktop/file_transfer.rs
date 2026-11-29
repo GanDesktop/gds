@@ -23,6 +23,39 @@ pub const DEFAULT_EXPORT_TIMEOUT: Duration = Duration::from_secs(4);
 /// Maximum byte length accepted for a decoded transfer key payload.
 const MAX_KEY_BYTES: usize = 4096;
 
+/// File write access granted to recipients of a portal file transfer.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum TransferAccess {
+    ReadOnly,
+    Writable,
+}
+
+impl TransferAccess {
+    #[cfg(any(target_os = "linux", target_os = "freebsd"))]
+    const fn is_writable(self) -> bool {
+        matches!(self, Self::Writable)
+    }
+}
+
+/// Options configuring an exported `org.freedesktop.portal.FileTransfer` session.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct ExportOptions {
+    pub access: TransferAccess,
+    /// Stop the transfer automatically once the receiving peer finishes retrieving files.
+    pub auto_stop: bool,
+}
+
+impl ExportOptions {
+    /// Create export options with `access` and automatic session cleanup enabled.
+    #[must_use]
+    pub const fn new(access: TransferAccess) -> Self {
+        Self {
+            access,
+            auto_stop: true,
+        }
+    }
+}
+
 #[derive(Debug, thiserror::Error)]
 pub enum Error {
     #[error("no file paths were provided for portal file transfer")]
@@ -99,7 +132,7 @@ mod unix_portal {
     };
     use rustix::fs::{Mode, OFlags};
 
-    use super::{ADD_FILES_BATCH_SIZE, Error};
+    use super::{ADD_FILES_BATCH_SIZE, Error, ExportOptions, TransferAccess};
 
     pub(super) fn open_path_fds(paths: &[PathBuf]) -> Result<Vec<OwnedFd>, Error> {
         if paths.is_empty() {
@@ -134,15 +167,14 @@ mod unix_portal {
     pub(super) async fn export_files_with_proxy(
         proxy: &FileTransfer,
         paths: &[PathBuf],
-        writable: bool,
-        auto_stop: bool,
+        options: ExportOptions,
     ) -> Result<String, Error> {
         let fds = open_path_fds(paths)?;
         let key = proxy
             .start_transfer(
                 StartTransferOptions::default()
-                    .set_writeable(writable)
-                    .set_auto_stop(auto_stop),
+                    .set_writeable(options.access.is_writable())
+                    .set_auto_stop(options.auto_stop),
             )
             .await
             .map_err(Error::Portal)?;
@@ -200,18 +232,14 @@ mod unix_portal {
     ///
     /// # Errors
     /// Reports invalid/unopenable paths, D-Bus connection failures, or portal rejections.
-    pub async fn export_files(
-        paths: &[PathBuf],
-        writable: bool,
-        auto_stop: bool,
-    ) -> Result<String, Error> {
+    pub async fn export_files(paths: &[PathBuf], options: ExportOptions) -> Result<String, Error> {
         let connection = zbus::Connection::session()
             .await
             .map_err(Error::Connection)?;
         let proxy = FileTransfer::with_connection(connection)
             .await
             .map_err(Error::Portal)?;
-        export_files_with_proxy(&proxy, paths, writable, auto_stop).await
+        export_files_with_proxy(&proxy, paths, options).await
     }
 
     /// Retrieves exported file paths for a `org.freedesktop.portal.FileTransfer` session `key`.
@@ -235,7 +263,7 @@ mod unix_portal {
     pub fn export_files_blocking(
         scope: &crate::service::task_manager::Scope,
         paths: &[PathBuf],
-        writable: bool,
+        access: TransferAccess,
         timeout: Duration,
     ) -> Option<Vec<u8>> {
         enum ExportEvent {
@@ -244,11 +272,12 @@ mod unix_portal {
         }
 
         let cancel = scope.token();
+        let options = ExportOptions::new(access);
         let result = scope.block_on_named("Export portal file transfer", async {
             let event = tokio::select! {
                 biased;
                 () = cancel.cancelled() => ExportEvent::Cancelled,
-                completed = tokio::time::timeout(timeout, export_files(paths, writable, true)) => {
+                completed = tokio::time::timeout(timeout, export_files(paths, options)) => {
                     ExportEvent::Completed(completed)
                 }
             };
@@ -295,11 +324,7 @@ pub use unix_portal::{all_paths_accessible, export_files, export_files_blocking,
 ///
 /// # Errors
 /// Always returns [`Error::UnsupportedPlatform`].
-pub async fn export_files(
-    _paths: &[PathBuf],
-    _writable: bool,
-    _auto_stop: bool,
-) -> Result<String, Error> {
+pub async fn export_files(_paths: &[PathBuf], _options: ExportOptions) -> Result<String, Error> {
     Err(Error::UnsupportedPlatform)
 }
 
@@ -318,7 +343,7 @@ pub async fn retrieve_files(_key: &str) -> Result<Vec<PathBuf>, Error> {
 pub fn export_files_blocking(
     _scope: &crate::service::task_manager::Scope,
     _paths: &[PathBuf],
-    _writable: bool,
+    _access: TransferAccess,
     _timeout: Duration,
 ) -> Option<Vec<u8>> {
     None

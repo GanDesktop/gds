@@ -325,10 +325,10 @@ impl Theme {
     }
 
     #[cfg(any(target_os = "linux", target_os = "freebsd"))]
-    pub(crate) fn refresh_for_portal(&self, contrast_changed: bool) {
+    pub(crate) fn refresh_for_portal(&self, trigger: theme::PortalRefresh) {
         if let Some(reload) = self.reload.borrow().as_ref() {
-            reload.refresh_for_portal(contrast_changed);
-        } else if contrast_changed {
+            reload.refresh_for_portal(trigger);
+        } else if trigger == theme::PortalRefresh::Contrast {
             let appearance = self.prepared.with_untracked(|p| p.appearance().clone());
             let mode = Self::platform_mode();
             let generation = self.portal_refresh_gen.get().wrapping_add(1);
@@ -520,8 +520,10 @@ impl Motion {
                         let contrast_changed = state.contrast_rev != last_seen.contrast_rev;
                         let icon_theme_changed = state.icon_theme_rev != last_seen.icon_theme_rev;
                         last_seen = state;
-                        if appearance_changed || contrast_changed {
-                            theme.refresh_for_portal(contrast_changed);
+                        if contrast_changed {
+                            theme.refresh_for_portal(theme::PortalRefresh::Contrast);
+                        } else if appearance_changed {
+                            theme.refresh_for_portal(theme::PortalRefresh::ColorScheme);
                         }
                         #[cfg(feature = "ui")]
                         if icon_theme_changed && let Some(gds) = crate::app::Gds::try_current() {

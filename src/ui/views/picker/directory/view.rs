@@ -4,7 +4,7 @@ use std::rc::Rc;
 use zgui::geom::{Css, CssPx, Point, Rect, Size};
 use zgui::prelude::*;
 use zgui::reactive::{LocalStorage, RenderEffect, Signal, UnsyncCallback};
-use zgui::view::{ListenerOptions, events, focus_is_text_entry};
+use zgui::view::{Either, ListenerOptions, events, focus_is_text_entry};
 use zgui::vocab::{Key, NamedKey, PointerButton, Role};
 use zgui::{component, css, view};
 use zgui_ui::{
@@ -640,24 +640,30 @@ pub fn DirectoryPickerView(
                 {move || {
                     let p_act = picker_stop_or_refresh.clone();
                     if any_pending.get() {
-                        AnyView::new(view! {
-                            IconButton(
-                                icon = IconName::X,
-                                label = stop_label,
-                                attr:data-testid = "picker-stop",
-                                on:click = move |_| p_act.cancel_loading(),
-                            )
-                        })
+                        Either::Left(
+                            view! {
+                                IconButton(
+                                    icon = IconName::X,
+                                    label = stop_label,
+                                    attr:data-testid = "picker-stop",
+                                    on:click = move |_| p_act.cancel_loading(),
+                                )
+                            }
+                            .into_view(),
+                        )
                     } else {
-                        AnyView::new(view! {
-                            IconButton(
-                                icon = IconName::RefreshCw,
-                                label = refresh_label,
-                                shortcut = PickerCommand::Refresh.default_stroke(),
-                                attr:data-testid = "picker-refresh",
-                                on:click = move |_| p_act.refresh(),
-                            )
-                        })
+                        Either::Right(
+                            view! {
+                                IconButton(
+                                    icon = IconName::RefreshCw,
+                                    label = refresh_label,
+                                    shortcut = PickerCommand::Refresh.default_stroke(),
+                                    attr:data-testid = "picker-refresh",
+                                    on:click = move |_| p_act.refresh(),
+                                )
+                            }
+                            .into_view(),
+                        )
                     }
                 }}
             }
@@ -714,115 +720,113 @@ pub fn DirectoryPickerView(
             }
 
             PickerContent {
-                {move || {
-                    match phase.get() {
-                        LoadPhase::Loading { request, .. } => {
-                            let target_path = request.path.unwrap_or_default();
-                            let wrapped_target = wrap_tokens(&target_path);
-                            let p_cancel = picker_cancel_load.clone();
-                            AnyView::new(view! {
-                                box(class = "gds-picker-center", attr:data-testid = "picker-loading") {
-                                    Empty {
-                                        Spinner(label = text_or_untracked("picker-loading", "Loading folders…"))
-                                        EmptyHeader {
-                                            EmptyTitle {{loading_label.get()}}
-                                            {(!wrapped_target.is_empty()).then(|| {
-                                                view! {
-                                                    EmptyDescription {{wrapped_target}}
-                                                }
-                                                .into_view()
-                                            })}
-                                        }
-                                        EmptyContent {
-                                            Button(
-                                                variant = ButtonVariant::Outline,
-                                                size = ButtonSize::Sm,
-                                                on:click = move |_| p_cancel.cancel_loading(),
-                                            ) {
-                                                Icon(name = IconName::X, size = 16.0)
-                                                text {{stop_label.get()}}
+                {move || match phase.get() {
+                    LoadPhase::Loading { request, .. } => {
+                        let target_path = request.path.unwrap_or_default();
+                        let wrapped_target = wrap_tokens(&target_path);
+                        let p_cancel = picker_cancel_load.clone();
+                        Either::Left(Either::Left(Either::Left(view! {
+                            box(class = "gds-picker-center", attr:data-testid = "picker-loading") {
+                                Empty {
+                                    Spinner(label = text_or_untracked("picker-loading", "Loading folders…"))
+                                    EmptyHeader {
+                                        EmptyTitle {{loading_label.get()}}
+                                        {(!wrapped_target.is_empty()).then(|| {
+                                            view! {
+                                                EmptyDescription {{wrapped_target}}
                                             }
+                                            .into_view()
+                                        })}
+                                    }
+                                    EmptyContent {
+                                        Button(
+                                            variant = ButtonVariant::Outline,
+                                            size = ButtonSize::Sm,
+                                            on:click = move |_| p_cancel.cancel_loading(),
+                                        ) {
+                                            Icon(name = IconName::X, size = 16.0)
+                                            text {{stop_label.get()}}
                                         }
                                     }
                                 }
-                            })
-                        }
-                        LoadPhase::Failed { error: err_msg, .. } => {
-                            let p_retry = picker_retry.clone();
-                            let wrapped_err = wrap_tokens(&err_msg);
-                            AnyView::new(view! {
-                                box(class = "gds-picker-center", attr:data-testid = "picker-failed") {
-                                    Empty {
-                                        EmptyHeader {
-                                            EmptyTitle {{failed_title.get()}}
-                                            EmptyDescription {{wrapped_err}}
-                                        }
-                                        EmptyContent {
-                                            Button(
-                                                variant = ButtonVariant::Outline,
-                                                size = ButtonSize::Sm,
-                                                attr:data-testid = "picker-retry",
-                                                on:click = move |_| p_retry.refresh(),
-                                            ) {
-                                                Icon(name = IconName::RefreshCw, size = 16.0)
-                                                text {{retry_label.get()}}
-                                            }
+                            }
+                        })))
+                    }
+                    LoadPhase::Failed { error: err_msg, .. } => {
+                        let p_retry = picker_retry.clone();
+                        let wrapped_err = wrap_tokens(&err_msg);
+                        Either::Left(Either::Left(Either::Right(view! {
+                            box(class = "gds-picker-center", attr:data-testid = "picker-failed") {
+                                Empty {
+                                    EmptyHeader {
+                                        EmptyTitle {{failed_title.get()}}
+                                        EmptyDescription {{wrapped_err}}
+                                    }
+                                    EmptyContent {
+                                        Button(
+                                            variant = ButtonVariant::Outline,
+                                            size = ButtonSize::Sm,
+                                            attr:data-testid = "picker-retry",
+                                            on:click = move |_| p_retry.refresh(),
+                                        ) {
+                                            Icon(name = IconName::RefreshCw, size = 16.0)
+                                            text {{retry_label.get()}}
                                         }
                                     }
                                 }
-                            })
-                        }
-                        LoadPhase::Idle => {
-                            let p_reload = picker_retry.clone();
-                            AnyView::new(view! {
-                                box(class = "gds-picker-center", attr:data-testid = "picker-idle") {
+                            }
+                        })))
+                    }
+                    LoadPhase::Idle => {
+                        let p_reload = picker_retry.clone();
+                        Either::Left(Either::Right(view! {
+                            box(class = "gds-picker-center", attr:data-testid = "picker-idle") {
+                                Empty {
+                                    Icon(name = IconName::Folder, size = 24.0)
+                                    EmptyContent {
+                                        Button(
+                                            variant = ButtonVariant::Outline,
+                                            size = ButtonSize::Sm,
+                                            attr:data-testid = "picker-reload",
+                                            on:click = move |_| p_reload.refresh(),
+                                        ) {
+                                            Icon(name = IconName::RefreshCw, size = 16.0)
+                                            text {{refresh_label.get()}}
+                                        }
+                                    }
+                                }
+                            }
+                        }))
+                    }
+                    LoadPhase::Loaded { pagination, .. } => {
+                        let pagination_error = match pagination {
+                            PaginationPhase::Failed { error, .. } => Some(error),
+                            PaginationPhase::Idle | PaginationPhase::LoadingMore { .. } => None,
+                        };
+
+                        if rows.with(DirectoryRows::is_empty) && pagination_error.is_none() {
+                            let msg = if filter_query.get().is_empty() {
+                                empty_title.get()
+                            } else {
+                                no_matches_title.get()
+                            };
+                            Either::Right(Either::Left(view! {
+                                box(class = "gds-picker-center", attr:data-testid = "picker-empty") {
                                     Empty {
                                         Icon(name = IconName::Folder, size = 24.0)
-                                        EmptyContent {
-                                            Button(
-                                                variant = ButtonVariant::Outline,
-                                                size = ButtonSize::Sm,
-                                                attr:data-testid = "picker-reload",
-                                                on:click = move |_| p_reload.refresh(),
-                                            ) {
-                                                Icon(name = IconName::RefreshCw, size = 16.0)
-                                                text {{refresh_label.get()}}
-                                            }
+                                        EmptyHeader {
+                                            EmptyTitle {{msg}}
                                         }
                                     }
                                 }
-                            })
-                        }
-                        LoadPhase::Loaded { pagination, .. } => {
-                            let pagination_error = match pagination {
-                                PaginationPhase::Failed { error, .. } => Some(error),
-                                PaginationPhase::Idle | PaginationPhase::LoadingMore { .. } => None,
-                            };
-
-                            if rows.with(DirectoryRows::is_empty) && pagination_error.is_none() {
-                                let msg = if filter_query.get().is_empty() {
-                                    empty_title.get()
-                                } else {
-                                    no_matches_title.get()
-                                };
-                                return AnyView::new(view! {
-                                    box(class = "gds-picker-center", attr:data-testid = "picker-empty") {
-                                        Empty {
-                                            Icon(name = IconName::Folder, size = 24.0)
-                                            EmptyHeader {
-                                                EmptyTitle {{msg}}
-                                            }
-                                        }
-                                    }
-                                });
-                            }
-
+                            }))
+                        } else {
                             let p_row = picker_row.clone();
                             let p_scroll = picker_scroll.clone();
                             let p_retry_more = picker_retry.clone();
                             let l_ref = list_ref;
                             let blank_attrs = blank_press_attrs.clone();
-                            AnyView::new(view! {
+                            Either::Right(Either::Right(view! {
                                 box(class = "gds-picker-table-host") {
                                     ListSurface(
                                         node_ref = surface_ref,
@@ -856,7 +860,7 @@ pub fn DirectoryPickerView(
                                             row = move |index: usize| {
                                                 let entry = rows.with(|r| r.get(index).cloned());
                                                 let Some(entry) = entry else {
-                                                    return AnyView::new(view! { box() });
+                                                    return AnyView::new(());
                                                 };
                                                 let path = entry.location.path;
                                                 let label = entry.location.label;
@@ -914,7 +918,7 @@ pub fn DirectoryPickerView(
                                         .into_view()
                                     })}
                                 }
-                            })
+                            }))
                         }
                     }
                 }}

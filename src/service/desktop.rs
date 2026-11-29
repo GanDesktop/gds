@@ -25,12 +25,14 @@ pub use crate::service::ParentWindow;
 pub use client::Desktop;
 #[cfg(feature = "desktop")]
 pub use entry::{
-    ApplicationEntry, ApprovalOutcome, AuthorizedDesktopEntry, DesktopEntryFile, EntryFingerprint,
+    ApplicationEntry, ApprovalOutcome, AuthorizedDesktopEntry, DesktopEntryFile,
     EntryKind as DesktopEntryKind, Error as DesktopEntryError, IconValue as DesktopEntryIcon,
-    LinkEntry, TrustMutation, TrustReason, TrustStatus,
+    LaunchTarget, LinkEntry, TrustMutation, TrustReason, TrustStatus,
 };
 #[cfg(feature = "desktop")]
 pub use error::Error;
+#[cfg(feature = "desktop")]
+pub use file_transfer::{ExportOptions as FileTransferExportOptions, TransferAccess};
 
 #[cfg(feature = "desktop")]
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]

@@ -336,7 +336,7 @@ fn read_optional(path: &Path) -> Result<Option<String>, Error> {
         MAX_GTK_FILE_BYTES,
         crate::persistence::regular_file::SymlinkPolicy::Follow,
     ) {
-        Ok((contents, _)) => Ok(Some(contents)),
+        Ok(read) => Ok(Some(read.contents)),
         Err(source) if source.kind() == ErrorKind::NotFound => Ok(None),
         Err(source) => Err(Error::Read {
             path: path.to_owned(),

@@ -14,7 +14,10 @@ Exec=editor --new-window %U
 Path=/tmp
 Terminal=false
 "#;
-    let locales = build_locale_candidates(Some("zh-CN"), None, None, None, None);
+    let locales = build_locale_candidates(LocaleEnv {
+        preferred: Some("zh-CN"),
+        ..LocaleEnv::default()
+    });
     let parsed = DesktopEntryFile::parse_str(
         Path::new("/home/user/Desktop/editor.desktop"),
         Path::new("/home/user/Desktop/editor.desktop"),
@@ -24,17 +27,20 @@ Terminal=false
     )
     .expect("parse valid application entry");
 
-    assert_eq!(parsed.name, "文本编辑器");
-    assert_eq!(parsed.comment.as_deref(), Some("编辑纯文本"));
+    assert_eq!(parsed.name(), "文本编辑器");
+    assert_eq!(parsed.comment(), Some("编辑纯文本"));
     assert_eq!(
-        parsed.icon,
-        Some(IconValue::Path(PathBuf::from("/opt/editor/icon.png")))
+        parsed.icon(),
+        Some(&IconValue::Path(PathBuf::from("/opt/editor/icon.png")))
     );
-    assert!(parsed.trust.is_trusted());
-    let EntryKind::Application(app) = &parsed.kind else {
+    assert!(parsed.trust().is_trusted());
+    let EntryKind::Application(app) = parsed.kind() else {
         panic!("expected Application entry");
     };
-    assert_eq!(app.exec.as_deref(), Some("editor --new-window %U"));
+    assert_eq!(
+        app.launch,
+        LaunchTarget::Exec("editor --new-window %U".to_owned())
+    );
     assert_eq!(app.working_dir.as_deref(), Some(Path::new("/tmp")));
     assert!(!app.terminal);
 }
@@ -150,13 +156,13 @@ Exec="/opt/My App/run.sh" --flag "a \\"quoted\\" arg" %i --title=%c %k %u %F %d 
 
 #[test]
 fn locale_candidates_follow_spec_precedence_and_handle_c_locale() {
-    let candidates = build_locale_candidates(
-        Some("zh-CN"),
-        Some("fr_FR.UTF-8@euro:de"),
-        None,
-        Some("en_US.UTF-8"),
-        Some("ja_JP.UTF-8"),
-    );
+    let candidates = build_locale_candidates(LocaleEnv {
+        preferred: Some("zh-CN"),
+        language: Some("fr_FR.UTF-8@euro:de"),
+        lc_all: None,
+        lc_messages: Some("en_US.UTF-8"),
+        lang: Some("ja_JP.UTF-8"),
+    });
     assert_eq!(
         candidates,
         vec![
@@ -172,7 +178,12 @@ fn locale_candidates_follow_spec_precedence_and_handle_c_locale() {
         ]
     );
 
-    let c_only = build_locale_candidates(None, Some("fr_FR"), Some("C"), None, Some("zh_CN.UTF-8"));
+    let c_only = build_locale_candidates(LocaleEnv {
+        language: Some("fr_FR"),
+        lc_all: Some("C"),
+        lang: Some("zh_CN.UTF-8"),
+        ..LocaleEnv::default()
+    });
     assert!(c_only.is_empty());
 }
 
@@ -275,12 +286,15 @@ fn dbus_activatable_derives_bus_name_and_object_path() {
         TrustStatus::Trusted(TrustReason::StandardLocation),
     )
     .expect("parse dbus-activatable entry without Exec");
-    let EntryKind::Application(app) = &parsed.kind else {
+    let EntryKind::Application(app) = parsed.kind() else {
         panic!("expected Application");
     };
     assert_eq!(
-        app.dbus_name.as_deref(),
-        Some("io.github.GanDesktop.GdsFiles")
+        app.launch,
+        LaunchTarget::Dbus {
+            bus_name: "io.github.GanDesktop.GdsFiles".to_owned(),
+            fallback_exec: None,
+        }
     );
     assert_eq!(
         dbus_object_path_for_bus_name("io.github.GanDesktop.Gds-Files"),
@@ -291,7 +305,8 @@ fn dbus_activatable_derives_bus_name_and_object_path() {
 #[test]
 fn authorize_trusted_only_mints_proof_for_trusted_entries() {
     let content = "[Desktop Entry]\nType=Application\nName=Demo\nExec=true\n";
-    let untrusted = DesktopEntryFile::parse_str(
+    // String-parsed entries lack an on-disk fingerprint and can never mint an authorization proof.
+    let parsed_untrusted = DesktopEntryFile::parse_str(
         Path::new("/tmp/untrusted.desktop"),
         Path::new("/tmp/untrusted.desktop"),
         content,
@@ -299,21 +314,48 @@ fn authorize_trusted_only_mints_proof_for_trusted_entries() {
         TrustStatus::Untrusted,
     )
     .expect("parse untrusted");
-    assert!(untrusted.authorize_trusted().is_err());
+    assert!(parsed_untrusted.authorize_trusted().is_err());
 
-    let trusted = DesktopEntryFile::parse_str(
+    let parsed_without_fingerprint = DesktopEntryFile::parse_str(
         Path::new("/usr/share/applications/trusted.desktop"),
         Path::new("/usr/share/applications/trusted.desktop"),
         content,
         &[],
         TrustStatus::Trusted(TrustReason::StandardLocation),
     )
-    .expect("parse trusted");
+    .expect("parse string entry");
+    assert!(parsed_without_fingerprint.authorize_trusted().is_err());
+
+    // On-disk entries mint a proof only when evaluated as trusted.
+    let root = tempfile::tempdir().expect("tempdir");
+    let apps_dir = root.path().join("applications");
+    fs::create_dir_all(&apps_dir).expect("apps dir");
+    let untrusted_path = root.path().join("untrusted.desktop");
+    let trusted_path = apps_dir.join("trusted.desktop");
+    fs::write(&untrusted_path, content).expect("write untrusted");
+    fs::write(&trusted_path, content).expect("write trusted");
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        fs::set_permissions(&untrusted_path, fs::Permissions::from_mode(0o644)).expect("0644");
+        fs::set_permissions(&trusted_path, fs::Permissions::from_mode(0o644)).expect("0644");
+    }
+
+    let untrusted = DesktopEntryFile::from_path_with_context(
+        &untrusted_path,
+        &[],
+        std::slice::from_ref(&apps_dir),
+    )
+    .expect("load untrusted");
+    assert!(untrusted.authorize_trusted().is_err());
+
+    let trusted = DesktopEntryFile::from_path_with_context(&trusted_path, &[], &[apps_dir])
+        .expect("load trusted");
     let authorized = trusted
         .authorize_trusted()
-        .expect("trusted entry should mint proof token");
+        .expect("trusted on-disk entry should mint proof token");
     assert!(!authorized.marked_executable());
-    assert_eq!(authorized.entry().name, "Demo");
+    assert_eq!(authorized.entry().name(), "Demo");
 }
 
 #[cfg(unix)]

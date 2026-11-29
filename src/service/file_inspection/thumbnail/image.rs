@@ -35,13 +35,14 @@ impl Generated {
 /// Reports unreadable, unsupported or oversized images.
 pub(super) fn load(path: &Path, max_source_bytes: u64) -> Result<Generated, Error> {
     let max_source_bytes = max_source_bytes.max(1);
-    let (bytes, _) = regular_file::read_bounded(path, max_source_bytes, SymlinkPolicy::Follow)
-        .map_err(|error| match error.kind() {
+    let read = regular_file::read_bounded(path, max_source_bytes, SymlinkPolicy::Follow).map_err(
+        |error| match error.kind() {
             io::ErrorKind::InvalidData => Error::TooLarge,
             io::ErrorKind::InvalidInput | io::ErrorKind::IsADirectory => Error::NotFile,
             _ => Error::Io(error),
-        })?;
-    load_bytes(&bytes, Some(path), max_source_bytes)
+        },
+    )?;
+    load_bytes(&read.contents, Some(path), max_source_bytes)
 }
 
 /// # Errors

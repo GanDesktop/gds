@@ -672,7 +672,7 @@ fn try_start_native_file_drag(
                 gds::service::desktop::file_transfer::export_files_blocking(
                     &scope,
                     &export_paths,
-                    true,
+                    gds::service::desktop::file_transfer::TransferAccess::Writable,
                     gds::service::desktop::file_transfer::DEFAULT_EXPORT_TIMEOUT,
                 )
             });

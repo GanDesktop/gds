@@ -454,7 +454,7 @@ fn read_header(path: &Path) -> Option<Vec<u8>> {
         gds::persistence::regular_file::SymlinkPolicy::Follow,
     )
     .ok()
-    .map(|(header, _)| header)
+    .map(|read| read.contents)
 }
 
 fn text_or_binary(header: &[u8]) -> ContentType {

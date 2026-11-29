@@ -96,7 +96,7 @@ impl NativeClipboard {
             file_transfer::export_files_blocking(
                 &scope,
                 &paths,
-                true,
+                file_transfer::TransferAccess::Writable,
                 file_transfer::DEFAULT_EXPORT_TIMEOUT,
             )
         });

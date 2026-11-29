@@ -690,35 +690,3 @@ pub fn ConfirmDialog(
         }
     }
 }
-
-/// Convenience helper returning an [`AnyView`] confirmation dialog prompt controlled by `open`.
-#[allow(clippy::too_many_arguments)]
-#[must_use]
-pub fn confirm(
-    open: impl Into<Binding<bool>>,
-    title: impl Into<String>,
-    description: Option<String>,
-    confirm_label: impl Into<String>,
-    cancel_label: Option<String>,
-    destructive: bool,
-    anchor: Option<DialogAnchor>,
-    on_decision: UnsyncCallback<DialogDecision>,
-) -> AnyView {
-    let open = open.into();
-    let title = title.into();
-    let confirm_label = confirm_label.into();
-    let description = description.map(Signal::stored_local);
-    let cancel_signal = cancel_label.map(Signal::stored_local);
-    AnyView::new(view! {
-        ConfirmDialog(
-            open = open,
-            title = title,
-            description = description,
-            confirm_label = confirm_label,
-            cancel_label = cancel_signal,
-            destructive = destructive,
-            anchor = anchor,
-            on_decision = on_decision,
-        )
-    })
-}

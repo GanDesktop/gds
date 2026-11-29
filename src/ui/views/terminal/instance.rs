@@ -377,7 +377,8 @@ impl Terminal {
     }
 
     pub(super) fn apply_pending_focus(&self) {
-        if let Some((_, target)) = *self.0.focus_target.borrow()
+        let target = self.0.focus_target.borrow().map(|(_, node)| node);
+        if let Some(target) = target
             && target.get_untracked().is_some()
             && self.0.focus_requested.replace(false)
         {

@@ -44,12 +44,12 @@ impl MimeCache {
     /// Load `<mime_dir>/mime.cache` into an owned buffer if present, bounded, and valid v1.2.
     pub(super) fn load(mime_dir: &Path) -> Option<Self> {
         let path = mime_dir.join("mime.cache");
-        let (bytes, _) =
+        let read =
             regular_file::read_bounded(&path, MAX_MIME_CACHE_BYTES, SymlinkPolicy::Follow).ok()?;
-        if bytes.len() < HEADER_LEN {
+        if read.contents.len() < HEADER_LEN {
             return None;
         }
-        Self::from_bytes(bytes)
+        Self::from_bytes(read.contents)
     }
 
     fn from_bytes(bytes: Vec<u8>) -> Option<Self> {

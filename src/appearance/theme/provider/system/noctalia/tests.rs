@@ -413,14 +413,11 @@ fn ipc_rejection_and_cancellation_surface_structured_diagnostics() {
     // Cancellation during render wait must abort promptly instead of blocking for 750ms.
     let slow_socket = sandbox.path().join("noctalia-slow.sock");
     let slow_listener = std::os::unix::net::UnixListener::bind(&slow_socket).expect("bind socket");
+    let cancel = CancellationToken::new();
+    let cancel_after_ipc = cancel.clone();
     let slow_server = std::thread::spawn(move || {
         let _ = accept_ipc_command(&slow_listener);
-    });
-    let cancel = CancellationToken::new();
-    let cancel_trigger = cancel.clone();
-    let trigger_thread = std::thread::spawn(move || {
-        std::thread::sleep(Duration::from_millis(40));
-        cancel_trigger.cancel();
+        cancel_after_ipc.cancel();
     });
 
     let slow_env = noctalia::Environment {
@@ -433,7 +430,6 @@ fn ipc_rejection_and_cancellation_surface_structured_diagnostics() {
         .expect_err("cancelled wait must return Error::Cancelled");
     let elapsed = started.elapsed();
     slow_server.join().expect("slow server");
-    trigger_thread.join().expect("cancel trigger");
     assert!(matches!(cancelled, Error::Cancelled));
     assert!(
         elapsed < Duration::from_millis(400),

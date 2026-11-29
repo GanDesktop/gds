@@ -13,6 +13,14 @@ pub const CHARSET_ATTRIBUTE: &str = "user.charset";
 pub const MIME_TYPE_ATTRIBUTE: &str = "user.mime_type";
 /// Maximum byte length allowed for `user.xdg.comment`.
 pub const MAX_COMMENT_BYTES: usize = 4096;
+/// Maximum byte length accepted for `user.charset`.
+const MAX_CHARSET_BYTES: usize = 128;
+/// Maximum byte length read for text extended attributes (`user.xdg.origin.*`, `user.charset`).
+#[cfg(target_os = "linux")]
+const MAX_TEXT_XATTR_BYTES: usize = 4096;
+/// Stack buffer size for `user.mime_type` (RFC 6838 restricts type/subtype to 127 octets each, 255 bytes max).
+#[cfg(target_os = "linux")]
+const MAX_MIME_TYPE_BYTES: usize = 256;
 #[cfg(target_os = "linux")]
 const MAX_ATTRIBUTE_SIZE: usize = 65536;
 #[cfg(target_os = "linux")]
@@ -400,10 +408,30 @@ pub fn read_extended_metadata(path: &Path) -> ExtendedMetadata {
 
 fn is_valid_charset(value: &str) -> bool {
     !value.is_empty()
-        && value.len() <= 128
+        && value.len() <= MAX_CHARSET_BYTES
         && value
             .bytes()
             .all(|b| b.is_ascii_graphic() && !matches!(b, b'/' | b'\\'))
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[cfg_attr(not(target_os = "linux"), allow(dead_code))]
+enum MalformedReason {
+    InvalidUtf8,
+    ControlChars,
+    InvalidMime,
+    TooLong,
+}
+
+impl MalformedReason {
+    const fn as_str(self) -> &'static str {
+        match self {
+            Self::InvalidUtf8 => "invalid UTF-8",
+            Self::ControlChars => "contains control characters",
+            Self::InvalidMime => "invalid MIME syntax",
+            Self::TooLong => "exceeds maximum byte length",
+        }
+    }
 }
 
 #[derive(Debug)]
@@ -411,7 +439,7 @@ enum ProbeOutcome<T> {
     Present(T),
     Absent,
     Unsupported,
-    Malformed(&'static str),
+    Malformed(MalformedReason),
     Failed(io::Error),
 }
 
@@ -424,7 +452,7 @@ fn into_lookup<T>(path: &Path, attr: &str, outcome: ProbeOutcome<T>) -> XattrLoo
             tracing::debug!(
                 path = %path.display(),
                 attr,
-                reason,
+                reason = reason.as_str(),
                 "ignoring malformed extended attribute"
             );
             XattrLookup::Absent
@@ -453,18 +481,18 @@ fn into_lookup<T>(path: &Path, attr: &str, outcome: ProbeOutcome<T>) -> XattrLoo
 fn probe_named_text(path: &Path, name: &str) -> ProbeOutcome<String> {
     #[cfg(target_os = "linux")]
     {
-        let mut bytes = vec![0; 4096];
+        let mut bytes = vec![0; MAX_TEXT_XATTR_BYTES];
         match rustix::fs::getxattr(path, name, bytes.as_mut_slice()) {
             Ok(count) => {
                 let Ok(text) = std::str::from_utf8(&bytes[..count]) else {
-                    return ProbeOutcome::Malformed("invalid UTF-8");
+                    return ProbeOutcome::Malformed(MalformedReason::InvalidUtf8);
                 };
                 let trimmed = text.trim();
                 if trimmed.is_empty() {
                     return ProbeOutcome::Absent;
                 }
                 if trimmed.chars().any(char::is_control) {
-                    return ProbeOutcome::Malformed("contains control characters");
+                    return ProbeOutcome::Malformed(MalformedReason::ControlChars);
                 }
                 ProbeOutcome::Present(trimmed.to_owned())
             }
@@ -472,7 +500,7 @@ fn probe_named_text(path: &Path, name: &str) -> ProbeOutcome<String> {
             Err(rustix::io::Errno::OPNOTSUPP | rustix::io::Errno::NOSYS) => {
                 ProbeOutcome::Unsupported
             }
-            Err(rustix::io::Errno::RANGE) => ProbeOutcome::Malformed("exceeds 4096-byte buffer"),
+            Err(rustix::io::Errno::RANGE) => ProbeOutcome::Malformed(MalformedReason::TooLong),
             Err(error) => ProbeOutcome::Failed(error.into()),
         }
     }
@@ -501,12 +529,11 @@ pub enum XattrLookup<T> {
 fn probe_mime_type(path: &Path) -> ProbeOutcome<String> {
     #[cfg(target_os = "linux")]
     {
-        // RFC 6838 restricts MIME type/subtype tokens to 127 octets each (255 bytes max).
-        let mut buf = [0u8; 256];
+        let mut buf = [0u8; MAX_MIME_TYPE_BYTES];
         match rustix::fs::getxattr(path, MIME_TYPE_ATTRIBUTE, &mut buf) {
             Ok(count) => {
                 let Ok(raw) = std::str::from_utf8(&buf[..count]) else {
-                    return ProbeOutcome::Malformed("invalid UTF-8");
+                    return ProbeOutcome::Malformed(MalformedReason::InvalidUtf8);
                 };
                 let trimmed = raw.trim();
                 if trimmed.is_empty() {
@@ -514,14 +541,14 @@ fn probe_mime_type(path: &Path) -> ProbeOutcome<String> {
                 }
                 match parse_mime_type(trimmed) {
                     Some(mime) => ProbeOutcome::Present(mime),
-                    None => ProbeOutcome::Malformed("invalid MIME syntax"),
+                    None => ProbeOutcome::Malformed(MalformedReason::InvalidMime),
                 }
             }
             Err(rustix::io::Errno::NODATA) => ProbeOutcome::Absent,
             Err(rustix::io::Errno::OPNOTSUPP | rustix::io::Errno::NOSYS) => {
                 ProbeOutcome::Unsupported
             }
-            Err(rustix::io::Errno::RANGE) => ProbeOutcome::Malformed("exceeds 256-byte buffer"),
+            Err(rustix::io::Errno::RANGE) => ProbeOutcome::Malformed(MalformedReason::TooLong),
             Err(error) => ProbeOutcome::Failed(error.into()),
         }
     }

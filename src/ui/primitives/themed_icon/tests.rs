@@ -252,9 +252,15 @@ fn refresh_rescans_same_theme_name_when_files_change_on_disk() {
                 .is_none()
         );
 
-        // Add a new icon under the exact same theme name; wait briefly so filesystem stamps advance.
-        std::thread::sleep(Duration::from_millis(20));
+        // Add a new icon under the exact same theme name and advance index.theme's mtime
+        // deterministically so the filesystem stamp changes regardless of clock granularity.
         write_test_svg(&apps_dir, "second-icon", "#b16286");
+        std::fs::OpenOptions::new()
+            .write(true)
+            .open(theme_dir.join("index.theme"))
+            .expect("open index.theme to advance mtime")
+            .set_modified(std::time::SystemTime::now() + Duration::from_secs(2))
+            .expect("advance index.theme mtime");
         registry.refresh();
 
         drive_until(|| {

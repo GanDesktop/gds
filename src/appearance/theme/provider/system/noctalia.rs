@@ -204,7 +204,7 @@ pub(super) fn load_with_cancel(
     let first_snapshot =
         regular_file::read_bounded(&output, MAX_NOCTALIA_EXPORT_BYTES, SymlinkPolicy::Follow)
             .ok()
-            .map(|(bytes, _)| bytes);
+            .map(|read| read.contents);
 
     match read(&output).and_then(|contents| parse(&contents, &output, preference)) {
         Ok(parsed) => Ok(Loaded {
@@ -432,10 +432,10 @@ fn wait_for_file(
         if cancel.is_some_and(CancellationToken::is_cancelled) {
             return Err(Error::Cancelled);
         }
-        if let Ok((bytes, _)) =
+        if let Ok(read) =
             regular_file::read_bounded(path, MAX_NOCTALIA_EXPORT_BYTES, SymlinkPolicy::Follow)
-            && !bytes.is_empty()
-            && previous != Some(bytes.as_slice())
+            && !read.contents.is_empty()
+            && previous != Some(read.contents.as_slice())
         {
             return Ok(WaitOutcome::Ready);
         }
