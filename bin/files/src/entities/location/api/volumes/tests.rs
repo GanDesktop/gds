@@ -551,6 +551,64 @@ fn sample_mountable_snapshot(mount_points: Vec<PathBuf>) -> super::Snapshot {
     }
 }
 
+#[derive(Default)]
+struct NotifyWaker {
+    wakes: std::sync::Mutex<u64>,
+    notify: std::sync::Condvar,
+}
+
+impl zgui::reactive::FrameWaker for NotifyWaker {
+    fn wake(&self) {
+        let mut wakes = self
+            .wakes
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        *wakes += 1;
+        self.notify.notify_all();
+    }
+}
+
+impl NotifyWaker {
+    fn wait_for<T>(&self, timeout: std::time::Duration, mut poll: impl FnMut() -> Option<T>) -> T {
+        let deadline = std::time::Instant::now() + timeout;
+        loop {
+            let seen = *self
+                .wakes
+                .lock()
+                .unwrap_or_else(std::sync::PoisonError::into_inner);
+            let outcome = zgui::reactive::flush();
+            if let Some(value) = poll() {
+                return value;
+            }
+            if outcome.needs_another_frame {
+                continue;
+            }
+            let mut wakes = self
+                .wakes
+                .lock()
+                .unwrap_or_else(std::sync::PoisonError::into_inner);
+            while *wakes == seen {
+                let remaining = deadline
+                    .checked_duration_since(std::time::Instant::now())
+                    .expect("UI frame waker timed out waiting for volume operation");
+                let (guard, wait_result) = self
+                    .notify
+                    .wait_timeout(wakes, remaining)
+                    .unwrap_or_else(std::sync::PoisonError::into_inner);
+                wakes = guard;
+                assert!(
+                    !wait_result.timed_out() || *wakes != seen,
+                    "UI frame waker timed out waiting for volume operation"
+                );
+            }
+        }
+    }
+
+    fn wait_until(&self, timeout: std::time::Duration, mut settled: impl FnMut() -> bool) {
+        self.wait_for(timeout, || settled().then_some(()));
+    }
+}
+
 #[test]
 fn operate_keeps_busy_guard_and_publishes_refresh_when_window_receiver_drops() {
     use std::sync::Arc;
@@ -559,12 +617,13 @@ fn operate_keeps_busy_guard_and_publishes_refresh_when_window_receiver_drops() {
     use gds::app::Gds;
     use gds::service::task_manager::Supervisor;
     use tokio::sync::oneshot;
-    use zgui::reactive::{Mounted, Owner, TestWaker, flush, install, set_frame_waker};
+    use zgui::reactive::{FrameWaker, Mounted, Owner, flush, install, set_frame_waker};
 
     use super::{DeviceAction, Error, Observation, OperateOutcome, OperationOutcome, Service};
 
     let _ = install();
-    set_frame_waker(Arc::new(TestWaker::default()));
+    let waker = Arc::new(NotifyWaker::default());
+    set_frame_waker(Arc::clone(&waker) as Arc<dyn FrameWaker>);
     let supervisor = Supervisor::new(false).expect("start supervisor");
     let scope = supervisor.scope();
     let initial = sample_mountable_snapshot(Vec::new());
@@ -624,13 +683,9 @@ fn operate_keeps_busy_guard_and_publishes_refresh_when_window_receiver_drops() {
     // Release the app-scoped operation and verify refreshed state is published and busy clears.
     let _ = release_tx.send(());
     root.with(|| {
-        for _ in 0..50 {
-            flush();
-            if !service.is_busy_untracked(&vol_id) {
-                break;
-            }
-            std::thread::sleep(Duration::from_millis(10));
-        }
+        waker.wait_until(Duration::from_secs(5), || {
+            !service.is_busy_untracked(&vol_id)
+        });
         assert!(
             !service.is_busy_untracked(&vol_id),
             "BusyGuard must release once the app-scoped operation finishes"
@@ -656,7 +711,7 @@ fn operate_preserves_completed_outcome_and_partial_progress_across_refresh_error
 
     use gds::app::Gds;
     use gds::service::task_manager::Supervisor;
-    use zgui::reactive::{Mounted, TestWaker, flush, install, set_frame_waker};
+    use zgui::reactive::{FrameWaker, Mounted, install, set_frame_waker};
 
     use super::{
         CommittedProgress, DeviceAction, Error, Observation, OperateOutcome, OperationOutcome,
@@ -664,7 +719,8 @@ fn operate_preserves_completed_outcome_and_partial_progress_across_refresh_error
     };
 
     let _ = install();
-    set_frame_waker(Arc::new(TestWaker::default()));
+    let waker = Arc::new(NotifyWaker::default());
+    set_frame_waker(Arc::clone(&waker) as Arc<dyn FrameWaker>);
     let supervisor = Supervisor::new(false).expect("start supervisor");
     let scope = supervisor.scope();
     let initial = sample_mountable_snapshot(Vec::new());
@@ -691,16 +747,7 @@ fn operate_preserves_completed_outcome_and_partial_progress_across_refresh_error
             })
             .expect("start op");
 
-        let mut report = None;
-        for _ in 0..50 {
-            flush();
-            if let Ok(done) = rx.try_recv() {
-                report = Some(done);
-                break;
-            }
-            std::thread::sleep(Duration::from_millis(10));
-        }
-        let report = report.expect("completed report");
+        let report = waker.wait_for(Duration::from_secs(5), || rx.try_recv().ok());
         assert!(matches!(
             report.outcome,
             OperationOutcome::Completed(OperateOutcome {
@@ -734,16 +781,7 @@ fn operate_preserves_completed_outcome_and_partial_progress_across_refresh_error
             )
             .expect("start partial op");
 
-        let mut report2 = None;
-        for _ in 0..50 {
-            flush();
-            if let Ok(done) = rx2.try_recv() {
-                report2 = Some(done);
-                break;
-            }
-            std::thread::sleep(Duration::from_millis(10));
-        }
-        let report2 = report2.expect("partial report");
+        let report2 = waker.wait_for(Duration::from_secs(5), || rx2.try_recv().ok());
         assert!(matches!(
             report2.outcome,
             OperationOutcome::Partial { ref progress, .. }

@@ -3,21 +3,67 @@ use std::future::Future;
 use std::path::PathBuf;
 use std::pin::Pin;
 use std::sync::{
-    Arc, Mutex,
+    Arc, Condvar, Mutex, PoisonError,
     atomic::{AtomicUsize, Ordering},
 };
+use std::time::{Duration, Instant};
 
 use gds::app::Gds;
 use gds::service::file_inspection::{ExternalProbeReport, SandboxError};
 use gds::service::task_manager::Supervisor;
 use tokio::sync::oneshot;
 use zgui::prelude::*;
-use zgui::reactive::{Mounted, RwSignal, TestWaker, flush, install, set_frame_waker};
+use zgui::reactive::{FrameWaker, Mounted, RwSignal, TestWaker, flush, install, set_frame_waker};
 
 use super::{Probe, State};
 use crate::entities::preferences::{Preferences, ThumbnailerCommands};
 
 type BoxProbeFuture = Pin<Box<dyn Future<Output = ExternalProbeReport> + Send>>;
+
+#[derive(Default)]
+struct NotifyWaker {
+    wakes: Mutex<u64>,
+    notify: Condvar,
+}
+
+impl FrameWaker for NotifyWaker {
+    fn wake(&self) {
+        let mut wakes = self.wakes.lock().unwrap_or_else(PoisonError::into_inner);
+        *wakes += 1;
+        self.notify.notify_all();
+    }
+}
+
+impl NotifyWaker {
+    fn wait_until(&self, timeout: Duration, mut settled: impl FnMut() -> bool) {
+        let deadline = Instant::now() + timeout;
+        loop {
+            let seen = *self.wakes.lock().unwrap_or_else(PoisonError::into_inner);
+            let outcome = flush();
+            if settled() {
+                return;
+            }
+            if outcome.needs_another_frame {
+                continue;
+            }
+            let mut wakes = self.wakes.lock().unwrap_or_else(PoisonError::into_inner);
+            while *wakes == seen {
+                let remaining = deadline
+                    .checked_duration_since(Instant::now())
+                    .expect("UI frame waker timed out waiting for thumbnailer probe");
+                let (guard, wait_result) = self
+                    .notify
+                    .wait_timeout(wakes, remaining)
+                    .unwrap_or_else(PoisonError::into_inner);
+                wakes = guard;
+                assert!(
+                    !wait_result.timed_out() || *wakes != seen,
+                    "UI frame waker timed out waiting for thumbnailer probe"
+                );
+            }
+        }
+    }
+}
 
 struct DropSignal {
     dropped: Arc<AtomicUsize>,
@@ -36,7 +82,8 @@ impl Drop for DropSignal {
 #[test]
 fn changing_bwrap_command_cancels_stale_inflight_probe_and_ignores_unrelated_edits() {
     let _ = install();
-    set_frame_waker(Arc::new(TestWaker::default()));
+    let waker = Arc::new(NotifyWaker::default());
+    set_frame_waker(Arc::clone(&waker) as Arc<dyn FrameWaker>);
     let supervisor = Supervisor::new(false).expect("start test supervisor");
 
     let started = Arc::new(AtomicUsize::new(0));
@@ -120,13 +167,9 @@ fn changing_bwrap_command_cancels_stale_inflight_probe_and_ignores_unrelated_edi
             .block_on(second_done_rx)
             .expect("second probe done");
 
-        for _ in 0..20 {
-            flush();
-            if !probe.checking_untracked(prefs.read_only()) {
-                break;
-            }
-            std::thread::sleep(std::time::Duration::from_millis(10));
-        }
+        waker.wait_until(Duration::from_secs(5), || {
+            !probe.checking_untracked(prefs.read_only())
+        });
         assert_eq!(
             probe.state.get_untracked(),
             State::Done {

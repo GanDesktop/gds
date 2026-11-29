@@ -17,25 +17,17 @@ pub(super) struct OfferContents {
 }
 
 impl OfferContents {
-    pub(super) fn from_probe(
-        snapshot: Option<Snapshot>,
-        remote_copy: bool,
-        portal_transfer: bool,
-    ) -> ProbedOffer {
-        if snapshot.is_none() && !remote_copy && !portal_transfer {
-            ProbedOffer::Empty
-        } else {
-            ProbedOffer::Available(Self {
-                snapshot: snapshot.map(Arc::new),
-                remote_copy,
-                portal_transfer,
-            })
-        }
-    }
-
     fn can_paste(&self) -> bool {
         self.snapshot.is_some() || self.remote_copy || self.portal_transfer
     }
+}
+
+/// Decoded platform clipboard probe inputs converted into a [`ProbedOffer`].
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub(super) struct OfferProbe {
+    pub(super) snapshot: Option<Snapshot>,
+    pub(super) remote_copy: bool,
+    pub(super) portal_transfer: bool,
 }
 
 /// Typed outcome of inspecting a platform clipboard offer without consuming portal files.
@@ -43,6 +35,25 @@ impl OfferContents {
 pub(super) enum ProbedOffer {
     Empty,
     Available(OfferContents),
+}
+
+impl From<OfferProbe> for ProbedOffer {
+    fn from(probe: OfferProbe) -> Self {
+        let OfferProbe {
+            snapshot,
+            remote_copy,
+            portal_transfer,
+        } = probe;
+        if snapshot.is_none() && !remote_copy && !portal_transfer {
+            Self::Empty
+        } else {
+            Self::Available(OfferContents {
+                snapshot: snapshot.map(Arc::new),
+                remote_copy,
+                portal_transfer,
+            })
+        }
+    }
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]

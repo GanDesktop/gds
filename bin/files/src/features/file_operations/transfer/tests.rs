@@ -521,3 +521,135 @@ fn remote_preview_store_enforces_private_modes_readonly_seal_and_stale_sweeps() 
     let bad_store = RemotePreviewStore::with_root(symlink_root);
     assert!(bad_store.allocate().is_err());
 }
+
+#[cfg(target_os = "linux")]
+#[test]
+fn rename_exchange_rollback_failure_preserves_staging_with_concurrent_writer_file() {
+    use super::{CommitError, SameDeviceMove, Staging};
+    use rustix::io::Errno;
+
+    let root = tempfile::tempdir().expect("isolated tempdir");
+    let src_dir = root.path().join("src");
+    let dst_dir = root.path().join("dst");
+    fs::create_dir_all(&src_dir).expect("create src");
+    fs::create_dir_all(&dst_dir).expect("create dst");
+
+    // 1. Copy-replace commit path: concurrent writer modifies destination between pre-check and
+    //    RENAME_EXCHANGE, and rollback RENAME_EXCHANGE fails -> staging directory is preserved
+    //    with the concurrent writer's file intact and Error::StagingCleanup is returned.
+    let copy_src = src_dir.join("report.txt");
+    let copy_dst = dst_dir.join("report.txt");
+    fs::write(&copy_src, b"incoming-copy").expect("write copy src");
+    fs::write(&copy_dst, b"approved-original").expect("write copy dst");
+    let approved = Snapshot::capture(&copy_dst).expect("capture approved snapshot");
+
+    let prepared = Prepared::new(&Item {
+        source: copy_src.clone(),
+        destination: copy_dst.clone(),
+        policy: CollisionPolicy::ReplaceNonDirectory { expected: approved },
+        outcome: TransferOutcome::Failed(Error::Cancelled),
+    })
+    .expect("prepare copy replace");
+    let stage = Staging::new(&prepared.directory).expect("create copy staging");
+    fs::write(stage.payload(), b"incoming-copy").expect("write staged payload");
+
+    let mut calls = 0usize;
+    let commit_result =
+        prepared.commit_staged_payload_with(&stage.payload(), Some(approved), |left, right| {
+            calls += 1;
+            if calls == 1 {
+                // Simulate concurrent writer modifying destination right before exchange.
+                fs::write(right, b"concurrent-writer-copy-data").expect("simulate concurrent edit");
+                Prepared::rename_exchange(left, right)
+            } else {
+                Err(Errno::ACCESS)
+            }
+        });
+    assert_eq!(calls, 2);
+    let Err(CommitError::RollbackFailed {
+        conflict,
+        rollback_error,
+    }) = commit_result
+    else {
+        panic!("expected RollbackFailed, got {commit_result:?}");
+    };
+    let surfaced =
+        stage.preserve_after_rollback_failure(&prepared.destination, conflict, rollback_error);
+    match surfaced {
+        Error::StagingCleanup {
+            path: kept,
+            source,
+            operation,
+        } => {
+            assert_eq!(source.raw_os_error(), Some(Errno::ACCESS.raw_os_error()));
+            assert!(matches!(
+                operation.as_deref(),
+                Some(Error::Conflict { path }) if path == &prepared.destination
+            ));
+            assert!(
+                kept.exists(),
+                "staging directory must survive rollback failure"
+            );
+            assert_eq!(
+                fs::read(kept.join("entry")).expect("concurrent writer file preserved in staging"),
+                b"concurrent-writer-copy-data"
+            );
+        }
+        other => panic!("expected Error::StagingCleanup, got {other:?}"),
+    }
+
+    // 2. Same-device move-replace path: rollback failure must preserve staging (not restore
+    //    the concurrent writer's file onto source!) and surface Error::StagingCleanup.
+    let move_src = src_dir.join("move.txt");
+    let move_dst = dst_dir.join("move.txt");
+    fs::write(&move_src, b"incoming-move").expect("write move src");
+    fs::write(&move_dst, b"approved-move-original").expect("write move dst");
+    let move_approved = Snapshot::capture(&move_dst).expect("capture move approved snapshot");
+
+    let move_prepared = Prepared::new(&Item {
+        source: move_src.clone(),
+        destination: move_dst.clone(),
+        policy: CollisionPolicy::ReplaceNonDirectory {
+            expected: move_approved,
+        },
+        outcome: TransferOutcome::Failed(Error::Cancelled),
+    })
+    .expect("prepare move replace");
+
+    let mut move_calls = 0usize;
+    let move_result =
+        Item::try_same_device_move_with(&move_prepared, Some(move_approved), |left, right| {
+            move_calls += 1;
+            if move_calls == 1 {
+                fs::write(right, b"concurrent-writer-move-data")
+                    .expect("simulate concurrent move edit");
+                Prepared::rename_exchange(left, right)
+            } else {
+                Err(Errno::IO)
+            }
+        });
+    assert_eq!(move_calls, 2);
+    match move_result {
+        SameDeviceMove::Finished(TransferOutcome::Failed(Error::StagingCleanup {
+            path: kept,
+            source,
+            operation,
+        })) => {
+            assert_eq!(source.raw_os_error(), Some(Errno::IO.raw_os_error()));
+            assert!(matches!(
+                operation.as_deref(),
+                Some(Error::Conflict { path }) if path == &move_prepared.destination
+            ));
+            assert!(kept.exists(), "move staging directory must be preserved");
+            assert_eq!(
+                fs::read(kept.join("entry")).expect("concurrent writer file kept in move staging"),
+                b"concurrent-writer-move-data"
+            );
+            assert!(
+                !move_src.exists(),
+                "concurrent writer file must never be moved back onto source path"
+            );
+        }
+        other => panic!("expected Failed(Error::StagingCleanup), got {other:?}"),
+    }
+}

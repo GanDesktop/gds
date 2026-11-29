@@ -502,6 +502,20 @@ pub struct Report {
 }
 
 #[cfg(any(target_os = "linux", target_os = "freebsd"))]
+#[derive(Debug)]
+enum CommitError {
+    /// Commit failed without leaving a foreign entry stranded in staging.
+    Failed(Error),
+    /// `RENAME_EXCHANGE` moved a concurrently modified destination into staging and swapping it
+    /// back failed; the caller must preserve staging via [`Staging::preserve_after_rollback_failure`].
+    #[cfg(target_os = "linux")]
+    RollbackFailed {
+        conflict: Error,
+        rollback_error: io::Error,
+    },
+}
+
+#[cfg(any(target_os = "linux", target_os = "freebsd"))]
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 enum DestinationCheck {
     Absent,
@@ -645,43 +659,60 @@ impl Prepared {
     /// atomic `renameat2(..., RENAME_EXCHANGE)` to swap the old entry into private staging and
     /// inspects its post-exchange identity/size/mtime before allowing staging cleanup to unlink
     /// it; if a concurrent writer won the race, the entries are exchanged back and
-    /// [`Error::Conflict`] is returned. If the destination vanished before commit, `NOREPLACE`
-    /// is used so a freshly created file cannot be blindly overwritten.
+    /// [`CommitError::Failed`] carrying [`Error::Conflict`] is returned. If the rollback exchange
+    /// itself fails, [`CommitError::RollbackFailed`] is returned so the caller preserves the
+    /// staging directory holding the concurrent writer's entry instead of unlinking it. If the
+    /// destination vanished before commit, `NOREPLACE` is used so a freshly created file cannot be
+    /// blindly overwritten.
     fn commit_staged_payload(
         &self,
         staged_payload: &Path,
         expected_replace: Option<Snapshot>,
-    ) -> Result<CommitDisposition, Error> {
+    ) -> Result<CommitDisposition, CommitError> {
+        self.commit_staged_payload_with(
+            staged_payload,
+            expected_replace,
+            #[cfg(target_os = "linux")]
+            Self::rename_exchange,
+        )
+    }
+
+    fn commit_staged_payload_with(
+        &self,
+        staged_payload: &Path,
+        expected_replace: Option<Snapshot>,
+        #[cfg(target_os = "linux")] mut exchange: impl FnMut(&Path, &Path) -> Result<(), Errno>,
+    ) -> Result<CommitDisposition, CommitError> {
         let Some(expected) = expected_replace else {
             Self::rename_no_replace(staged_payload, &self.destination)
-                .map_err(|error| self.rename_error(error))?;
+                .map_err(|error| CommitError::Failed(self.rename_error(error)))?;
             return Ok(CommitDisposition::Created);
         };
 
         match Snapshot::capture(&self.destination) {
             Err(error) if error.kind() == io::ErrorKind::NotFound => {
                 Self::rename_no_replace(staged_payload, &self.destination)
-                    .map_err(|err| self.rename_error(err))?;
+                    .map_err(|err| CommitError::Failed(self.rename_error(err)))?;
                 return Ok(CommitDisposition::Created);
             }
             Err(error) => {
-                return Err(Error::filesystem(
+                return Err(CommitError::Failed(Error::filesystem(
                     "recheck replacement target",
                     &self.destination,
                     error,
-                ));
+                )));
             }
             Ok(current) if current != expected || current.is_directory() => {
-                return Err(Error::Conflict {
+                return Err(CommitError::Failed(Error::Conflict {
                     path: self.destination.clone(),
-                });
+                }));
             }
             Ok(_) => {}
         }
 
         #[cfg(target_os = "linux")]
         {
-            match Self::rename_exchange(staged_payload, &self.destination) {
+            match exchange(staged_payload, &self.destination) {
                 Ok(()) => {
                     let swapped_matches = Snapshot::capture(staged_payload).is_ok_and(|swapped| {
                         !swapped.is_directory() && expected.matches_after_exchange(&swapped)
@@ -691,14 +722,20 @@ impl Prepared {
                     }
                     // Concurrent writer changed destination between pre-check and exchange:
                     // swap back so the unexpected destination entry is preserved intact.
-                    let _ = Self::rename_exchange(staged_payload, &self.destination);
-                    return Err(Error::Conflict {
+                    let conflict = Error::Conflict {
                         path: self.destination.clone(),
-                    });
+                    };
+                    return match exchange(staged_payload, &self.destination) {
+                        Ok(()) => Err(CommitError::Failed(conflict)),
+                        Err(rollback_err) => Err(CommitError::RollbackFailed {
+                            conflict,
+                            rollback_error: rollback_err.into(),
+                        }),
+                    };
                 }
                 Err(Errno::NOENT) => {
                     Self::rename_no_replace(staged_payload, &self.destination)
-                        .map_err(|error| self.rename_error(error))?;
+                        .map_err(|error| CommitError::Failed(self.rename_error(error)))?;
                     return Ok(CommitDisposition::Created);
                 }
                 Err(Errno::INVAL | Errno::NOSYS | Errno::OPNOTSUPP) => {
@@ -706,12 +743,12 @@ impl Prepared {
                     // POSIX renameat (narrow race between lstat and renameat is unavoidable on
                     // filesystems without atomic conditional replace).
                 }
-                Err(error) => return Err(self.rename_error(error)),
+                Err(error) => return Err(CommitError::Failed(self.rename_error(error))),
             }
         }
 
         Self::rename_replace(staged_payload, &self.destination)
-            .map_err(|error| self.rename_error(error))?;
+            .map_err(|error| CommitError::Failed(self.rename_error(error)))?;
         Ok(CommitDisposition::Replaced)
     }
 
@@ -790,50 +827,71 @@ impl Item {
             cancel: cancel.clone(),
             buffer_size,
         };
-        let mut copied = None;
-        let mut committed: Option<CommittedDestination> = None;
-        let result = node.copy_root().and_then(|manifest| {
-            if cancel.is_cancelled() {
-                return Err(Error::Cancelled);
+        let manifest = match node.copy_root() {
+            Ok(manifest) => manifest,
+            Err(error) => return TransferOutcome::Failed(stage.finish_err(error)),
+        };
+        if cancel.is_cancelled() {
+            return TransferOutcome::Failed(stage.finish_err(Error::Cancelled));
+        }
+        if manifest.metadata.st_dev != prepared.metadata.dev()
+            || manifest.metadata.st_ino != prepared.metadata.ino()
+        {
+            return TransferOutcome::Failed(stage.finish_err(Error::SourceChanged {
+                path: prepared.source.clone(),
+            }));
+        }
+        let disposition = match prepared.commit_staged_payload(&node.destination, expected_replace)
+        {
+            Ok(disposition) => disposition,
+            Err(CommitError::Failed(error)) => {
+                return TransferOutcome::Failed(stage.finish_err(error));
             }
-            if manifest.metadata.st_dev != prepared.metadata.dev()
-                || manifest.metadata.st_ino != prepared.metadata.ino()
-            {
-                return Err(Error::SourceChanged {
-                    path: prepared.source.clone(),
-                });
+            #[cfg(target_os = "linux")]
+            Err(CommitError::RollbackFailed {
+                conflict,
+                rollback_error,
+            }) => {
+                return TransferOutcome::Failed(stage.preserve_after_rollback_failure(
+                    &prepared.destination,
+                    conflict,
+                    rollback_error,
+                ));
             }
-            let disposition =
-                prepared.commit_staged_payload(&node.destination, expected_replace)?;
-            committed = Some(CommittedDestination {
-                disposition,
-                snapshot: Snapshot::capture(&prepared.destination).ok(),
-            });
-            copied = Some(manifest);
-            Ok(())
-        });
-
-        match (committed, stage.finish(result)) {
-            (Some(committed), Ok(())) => {
+        };
+        let committed = CommittedDestination {
+            disposition,
+            snapshot: Snapshot::capture(&prepared.destination).ok(),
+        };
+        match stage.finish_ok() {
+            Ok(()) => {
                 if mode == Mode::Move
-                    && let Err(error) = prepared
-                        .remove_source(copied.as_ref().expect("successful copy has manifest"))
+                    && let Err(error) = prepared.remove_source(&manifest)
                 {
                     return TransferOutcome::CommittedWithPostError { committed, error };
                 }
                 TransferOutcome::Completed(committed)
             }
-            (Some(committed), Err(error)) => {
-                TransferOutcome::CommittedWithPostError { committed, error }
-            }
-            (None, Err(error)) => TransferOutcome::Failed(error),
-            (None, Ok(())) => unreachable!("Ok copy step always records committed destination"),
+            Err(error) => TransferOutcome::CommittedWithPostError { committed, error },
         }
     }
 
     fn try_same_device_move(
         prepared: &Prepared,
         expected_replace: Option<Snapshot>,
+    ) -> SameDeviceMove {
+        Self::try_same_device_move_with(
+            prepared,
+            expected_replace,
+            #[cfg(target_os = "linux")]
+            Prepared::rename_exchange,
+        )
+    }
+
+    fn try_same_device_move_with(
+        prepared: &Prepared,
+        expected_replace: Option<Snapshot>,
+        #[cfg(target_os = "linux")] exchange: impl FnMut(&Path, &Path) -> Result<(), Errno>,
     ) -> SameDeviceMove {
         let Some(expected) = expected_replace else {
             return match Prepared::rename_no_replace(&prepared.source, &prepared.destination) {
@@ -861,27 +919,29 @@ impl Item {
         match Prepared::rename_no_replace(&prepared.source, &staged_source) {
             Ok(()) => {}
             Err(Errno::XDEV) => {
-                let _ = stage.finish(Ok(()));
+                if let Err(cleanup_err) = stage.finish_ok() {
+                    tracing::warn!(%cleanup_err, "failed to clean empty move staging directory before cross-device fallback");
+                }
                 return SameDeviceMove::CrossDevice;
             }
             Err(error) => {
                 let err = prepared.rename_error(error);
-                return SameDeviceMove::Finished(TransferOutcome::Failed(
-                    match stage.finish(Err(err)) {
-                        Ok(()) => unreachable!("Err passed into stage.finish cannot return Ok"),
-                        Err(combined) => combined,
-                    },
-                ));
+                return SameDeviceMove::Finished(TransferOutcome::Failed(stage.finish_err(err)));
             }
         }
 
-        match prepared.commit_staged_payload(&staged_source, Some(expected)) {
+        match prepared.commit_staged_payload_with(
+            &staged_source,
+            Some(expected),
+            #[cfg(target_os = "linux")]
+            exchange,
+        ) {
             Ok(disposition) => {
                 let committed = CommittedDestination {
                     disposition,
                     snapshot: Snapshot::capture(&prepared.destination).ok(),
                 };
-                match stage.finish(Ok(())) {
+                match stage.finish_ok() {
                     Ok(()) => SameDeviceMove::Finished(TransferOutcome::Completed(committed)),
                     Err(error) => {
                         SameDeviceMove::Finished(TransferOutcome::CommittedWithPostError {
@@ -891,16 +951,12 @@ impl Item {
                     }
                 }
             }
-            Err(error) => {
+            Err(CommitError::Failed(error)) => {
                 // Restore the user's source entry before removing staging. If restoration fails,
                 // preserve the staging directory so the source is never deleted.
                 match Prepared::rename_no_replace(&staged_source, &prepared.source) {
                     Ok(()) => {
-                        let final_err = match stage.finish(Err(error)) {
-                            Ok(()) => unreachable!("Err passed into stage.finish cannot return Ok"),
-                            Err(combined) => combined,
-                        };
-                        SameDeviceMove::Finished(TransferOutcome::Failed(final_err))
+                        SameDeviceMove::Finished(TransferOutcome::Failed(stage.finish_err(error)))
                     }
                     Err(restore_err) => {
                         let kept = stage.keep_path();
@@ -918,11 +974,23 @@ impl Item {
                     }
                 }
             }
+            #[cfg(target_os = "linux")]
+            Err(CommitError::RollbackFailed {
+                conflict,
+                rollback_error,
+            }) => SameDeviceMove::Finished(TransferOutcome::Failed(
+                stage.preserve_after_rollback_failure(
+                    &prepared.destination,
+                    conflict,
+                    rollback_error,
+                ),
+            )),
         }
     }
 }
 
 #[cfg(any(target_os = "linux", target_os = "freebsd"))]
+#[derive(Debug)]
 enum SameDeviceMove {
     Finished(TransferOutcome),
     CrossDevice,
@@ -1257,22 +1325,50 @@ impl Staging {
         self.directory.keep()
     }
 
+    #[cfg(target_os = "linux")]
+    fn preserve_after_rollback_failure(
+        self,
+        destination: &Path,
+        conflict: Error,
+        rollback_error: io::Error,
+    ) -> Error {
+        let kept = self.keep_path();
+        tracing::error!(
+            staged = %kept.display(),
+            destination = %destination.display(),
+            %rollback_error,
+            "could not swap back concurrently modified destination after replacement conflict; preserving staged copy"
+        );
+        Error::StagingCleanup {
+            path: kept,
+            source: rollback_error,
+            operation: Some(Box::new(conflict)),
+        }
+    }
+
     /// # Errors
-    /// Propagates the operation error and explicitly reports cleanup failures, retaining both errors when needed.
-    fn finish(self, operation: Result<(), Error>) -> Result<(), Error> {
+    /// Reports staging directory cleanup failures after an otherwise successful commit.
+    fn finish_ok(self) -> Result<(), Error> {
         let path = self.directory.path().to_owned();
-        let cleanup = if operation.is_err() {
-            Self::make_removable(&path).and_then(|()| self.directory.close())
-        } else {
-            self.directory.close()
-        };
-        match cleanup {
-            Ok(()) => operation,
-            Err(source) => Err(Error::StagingCleanup {
+        self.directory
+            .close()
+            .map_err(|source| Error::StagingCleanup {
                 path,
                 source,
-                operation: operation.err().map(Box::new),
-            }),
+                operation: None,
+            })
+    }
+
+    /// Cleans up staging after a failed operation, retaining both errors if cleanup also fails.
+    fn finish_err(self, error: Error) -> Error {
+        let path = self.directory.path().to_owned();
+        match Self::make_removable(&path).and_then(|()| self.directory.close()) {
+            Ok(()) => error,
+            Err(source) => Error::StagingCleanup {
+                path,
+                source,
+                operation: Some(Box::new(error)),
+            },
         }
     }
 

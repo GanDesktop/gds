@@ -1,22 +1,76 @@
 use std::{
     path::PathBuf,
-    sync::atomic::{AtomicBool, Ordering},
+    sync::{
+        Condvar, PoisonError,
+        atomic::{AtomicBool, Ordering},
+    },
+    time::{Duration, Instant},
 };
 
 use gds::{appearance::theme, service::task_manager::Supervisor};
-use zgui::reactive::{Mounted, RenderEffect, flush, install, on_cleanup_local};
+use zgui::reactive::{
+    FrameWaker, Mounted, RenderEffect, flush, install, on_cleanup_local, set_frame_waker,
+};
 
 use super::*;
+
+#[derive(Default)]
+struct NotifyWaker {
+    wakes: Mutex<u64>,
+    notify: Condvar,
+}
+
+impl FrameWaker for NotifyWaker {
+    fn wake(&self) {
+        let mut wakes = self.wakes.lock().unwrap_or_else(PoisonError::into_inner);
+        *wakes += 1;
+        self.notify.notify_all();
+    }
+}
+
+impl NotifyWaker {
+    fn wait_until(&self, timeout: Duration, mut settled: impl FnMut() -> bool) {
+        let deadline = Instant::now() + timeout;
+        loop {
+            let seen = *self.wakes.lock().unwrap_or_else(PoisonError::into_inner);
+            let outcome = flush();
+            if settled() {
+                return;
+            }
+            if outcome.needs_another_frame {
+                continue;
+            }
+            let mut wakes = self.wakes.lock().unwrap_or_else(PoisonError::into_inner);
+            while *wakes == seen {
+                let remaining = deadline
+                    .checked_duration_since(Instant::now())
+                    .expect("UI frame waker timed out waiting for preferences task");
+                let (guard, wait_result) = self
+                    .notify
+                    .wait_timeout(wakes, remaining)
+                    .unwrap_or_else(PoisonError::into_inner);
+                wakes = guard;
+                assert!(
+                    !wait_result.timed_out() || *wakes != seen,
+                    "UI frame waker timed out waiting for preferences task"
+                );
+            }
+        }
+    }
+}
 
 struct Harness {
     root: Option<Mounted>,
     service: Service,
     supervisor: Supervisor,
+    waker: Arc<NotifyWaker>,
 }
 
 impl Harness {
     fn new(path: PathBuf) -> Self {
         let _ = install();
+        let waker = Arc::new(NotifyWaker::default());
+        set_frame_waker(Arc::clone(&waker) as Arc<dyn FrameWaker>);
         let supervisor = Supervisor::new(false).expect("preference test runtime");
         let scope = supervisor.scope();
         let root = Mounted::new();
@@ -37,6 +91,7 @@ impl Harness {
             root: Some(root),
             service,
             supervisor,
+            waker,
         }
     }
 
@@ -296,11 +351,10 @@ fn install_uses_isolated_temp_path_and_persists_without_error() {
 #[test]
 fn async_appearance_and_font_preparation_preserves_concurrent_edits_and_supersedes_stale_requests()
 {
-    use std::time::{Duration, Instant};
-
     let directory = tempfile::tempdir().expect("configuration directory");
     let path = directory.path().join("settings.toml");
     let harness = Harness::new(path.clone());
+    let waker = Arc::clone(&harness.waker);
 
     harness.with(|service| {
         // Trigger an async appearance + font change, then immediately supersede with Light + 16px,
@@ -325,17 +379,10 @@ fn async_appearance_and_font_preparation_preserves_concurrent_edits_and_supersed
             .expect("concurrent non-appearance edit accepted immediately");
         assert!(service.snapshot().files.show_hidden);
 
-        let deadline = Instant::now() + Duration::from_secs(5);
-        while service.snapshot().appearance.mode != theme::ModePreference::Light
-            || (service.snapshot().font.size - 16.0).abs() > f32::EPSILON
-        {
-            assert!(
-                Instant::now() < deadline,
-                "async appearance/font preparation timed out"
-            );
-            flush();
-            std::thread::sleep(Duration::from_millis(5));
-        }
+        waker.wait_until(Duration::from_secs(5), || {
+            service.snapshot().appearance.mode == theme::ModePreference::Light
+                && (service.snapshot().font.size - 16.0).abs() <= f32::EPSILON
+        });
 
         let final_snapshot = service.snapshot();
         assert!(final_snapshot.files.show_hidden);

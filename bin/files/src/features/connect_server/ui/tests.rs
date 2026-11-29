@@ -50,7 +50,7 @@ fn cancel_protocol_switch_and_submit_dispose_secret_signals_without_disposing_wi
             "cancelling Connect Server must immediately dispose the passphrase signal"
         );
         assert_eq!(
-            *connector.0.departing.borrow(),
+            connector.0.departing_view(),
             Some(DepartingView::Form {
                 intent: Intent::Add,
                 protocol: Some(Protocol::Sftp),
@@ -104,6 +104,59 @@ fn cancel_protocol_switch_and_submit_dispose_secret_signals_without_disposing_wi
         );
         connector.cancel();
         assert_eq!(window_signal.try_get_untracked(), Some(7));
+    });
+
+    root.unmount();
+    supervisor.shutdown();
+}
+
+#[test]
+fn stale_overlay_cleanup_does_not_clobber_newly_opened_dialog_departing_snapshot() {
+    let _ = install();
+    set_frame_waker(Arc::new(TestWaker::default()));
+    let supervisor = Supervisor::new(false).expect("start test supervisor");
+    let scope = supervisor.scope();
+    let sftp = Address::parse("sftp://alice@example.com:22/srv").expect("valid sftp address");
+    let smb = Address::parse("smb://bob@nas.local/share").expect("valid smb address");
+
+    let root = Mounted::new();
+    root.with(|| {
+        let _app = Gds::install(scope.clone());
+        let connector = Connector::new(scope.clone());
+
+        // First dialog opens and records mount generation 1, then closes into exit animation.
+        connector.prompt(Some(sftp), Intent::Add, |_| {});
+        let first_generation = connector.0.departing_generation();
+        connector.cancel();
+        assert_eq!(
+            connector.0.departing_view(),
+            Some(DepartingView::Form {
+                intent: Intent::Add,
+                protocol: Some(Protocol::Sftp),
+                error: None,
+            })
+        );
+
+        // Second dialog opens before the outgoing overlay's exit animation unmounts.
+        connector.prompt(Some(smb), Intent::Add, |_| {});
+        let second_generation = connector.0.departing_generation();
+        assert_ne!(first_generation, second_generation);
+
+        // Outgoing overlay cleanup fires with the stale generation and must not clear the new snapshot.
+        connector.0.clear_departing_if_matching(first_generation);
+        assert_eq!(
+            connector.0.departing_view(),
+            Some(DepartingView::Form {
+                intent: Intent::Add,
+                protocol: Some(Protocol::Smb),
+                error: None,
+            })
+        );
+
+        // Matching cleanup after the second dialog closes clears the slot cleanly.
+        connector.cancel();
+        connector.0.clear_departing_if_matching(second_generation);
+        assert_eq!(connector.0.departing_view(), None);
     });
 
     root.unmount();

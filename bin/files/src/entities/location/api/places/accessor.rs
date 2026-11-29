@@ -26,6 +26,12 @@ pub(super) enum TxOutcome<T> {
     NeedsProbe(Vec<PathBuf>),
 }
 
+#[derive(Debug, PartialEq, Eq)]
+pub(super) enum XdgSyncState {
+    Unseeded,
+    Seeded { previous: Option<XdgUserDirs> },
+}
+
 pub(super) struct Accessor<'tx, 'db> {
     tx: &'tx mut Transaction<'db>,
 }
@@ -54,14 +60,15 @@ impl<'tx, 'db> Accessor<'tx, 'db> {
         Ok(())
     }
 
-    pub(super) async fn read_xdg_sync_state(
-        &mut self,
-    ) -> Result<(bool, Option<XdgUserDirs>), Error> {
+    pub(super) async fn read_xdg_sync_state(&mut self) -> Result<XdgSyncState, Error> {
         let seeded = PlacesMeta::filter_by_key(QUICK_ACCESS_SEEDED_KEY.to_owned())
             .first()
             .exec(self.tx)
             .await?
             .is_some();
+        if !seeded {
+            return Ok(XdgSyncState::Unseeded);
+        }
         let previous = match PlacesMeta::filter_by_key(XDG_USER_DIRS_SNAPSHOT_KEY.to_owned())
             .first()
             .exec(self.tx)
@@ -70,7 +77,7 @@ impl<'tx, 'db> Accessor<'tx, 'db> {
             Some(meta) => Some(serde_json::from_str::<XdgUserDirs>(&meta.value)?),
             None => None,
         };
-        Ok((seeded, previous))
+        Ok(XdgSyncState::Seeded { previous })
     }
 
     /// Initialize defaults and seed or reconcile Quick Access entries against

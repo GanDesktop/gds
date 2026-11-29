@@ -21,7 +21,7 @@ use gds::{app::Gds, service::desktop::file_transfer};
 use native::{DecodedUris, EncodedSnapshot, EncodedUris, NativeClipboard};
 use protocol::Formats;
 use serde::{Deserialize, Serialize};
-use state::{Cache, OfferContents, ProbedOffer};
+use state::{Cache, OfferProbe, ProbedOffer};
 use zgui::platform::{ClipboardError, ClipboardMimeOffer};
 use zgui::prelude::{ClipboardKind, LocalStorage, RwSignal, try_use_clipboard};
 use zgui::reactive::{on_cleanup_local, prelude::*, spawn_local};
@@ -387,17 +387,32 @@ impl Clipboard {
     }
 
     fn interpret_offer(offer: &ClipboardMimeOffer) -> Result<ProbedOffer, Error> {
-        let portal = NativeClipboard::offers_portal_transfer(offer);
-        let remote =
+        let portal_transfer = NativeClipboard::offers_portal_transfer(offer);
+        let remote_copy =
             NativeClipboard::decode_uris(offer)?.is_some_and(|DecodedUris { mode, uris }| {
                 mode == Mode::Copy && Formats::copyable_uris(&uris)
             });
         match NativeClipboard::decode_snapshot(offer) {
-            Ok(snapshot) => Ok(OfferContents::from_probe(snapshot, remote, portal)),
-            Err(Error::InvalidUri(_)) => Ok(OfferContents::from_probe(None, remote, portal)),
-            Err(error) if portal => {
+            Ok(snapshot) => Ok(OfferProbe {
+                snapshot,
+                remote_copy,
+                portal_transfer,
+            }
+            .into()),
+            Err(Error::InvalidUri(_)) => Ok(OfferProbe {
+                snapshot: None,
+                remote_copy,
+                portal_transfer,
+            }
+            .into()),
+            Err(error) if portal_transfer => {
                 tracing::debug!(%error, "ignoring non-local file offer while portal file transfer is available");
-                Ok(OfferContents::from_probe(None, remote, true))
+                Ok(OfferProbe {
+                    snapshot: None,
+                    remote_copy,
+                    portal_transfer: true,
+                }
+                .into())
             }
             Err(error) => Err(error),
         }

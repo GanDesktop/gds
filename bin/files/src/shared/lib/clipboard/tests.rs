@@ -5,7 +5,7 @@ use super::{
         CLIPBOARD_ID, GNOME_FILES, KDE_CUT, PORTAL_FILE_TRANSFER, TEXT_PLAIN_MIMES,
         TEXT_PLAIN_UTF8, URI_LIST,
     },
-    state::{Cache, OfferContents, ProbedOffer},
+    state::{Cache, OfferContents, OfferProbe, ProbedOffer},
 };
 use std::{path::PathBuf, sync::Arc};
 use zgui::platform::{ClipboardMime, ClipboardMimeOffer};
@@ -28,19 +28,33 @@ fn stale_cut_validation_cannot_override_a_newer_intent() {
         .begin_refresh()
         .expect("the newer intent validates at once");
 
-    assert!(!cache.reconcile(
-        generation,
-        Ok(OfferContents::from_probe(Some(cut), false, false)),
-    ));
+    assert!(
+        !cache.reconcile(
+            generation,
+            Ok(OfferProbe {
+                snapshot: Some(cut),
+                remote_copy: false,
+                portal_transfer: false,
+            }
+            .into()),
+        )
+    );
     assert!(cache.is_cut(&b) && !cache.is_cut(&a));
     assert!(
         cache.begin_refresh().is_none(),
         "a stale completion must not release the newer read"
     );
-    assert!(!cache.reconcile(
-        validating_generation,
-        Ok(OfferContents::from_probe(Some(newer), false, false)),
-    ));
+    assert!(
+        !cache.reconcile(
+            validating_generation,
+            Ok(OfferProbe {
+                snapshot: Some(newer),
+                remote_copy: false,
+                portal_transfer: false,
+            }
+            .into()),
+        )
+    );
     assert!(cache.is_cut(&b));
 }
 

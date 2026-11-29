@@ -1,6 +1,10 @@
 mod form;
 
-use std::{cell::RefCell, collections::HashMap, rc::Rc};
+use std::{
+    cell::{Cell, RefCell},
+    collections::HashMap,
+    rc::Rc,
+};
 
 use form::{Form, InitialAuth};
 use gds::{
@@ -182,6 +186,12 @@ impl DepartingView {
     }
 }
 
+#[derive(Clone, Debug, PartialEq, Eq)]
+struct DepartingEntry {
+    generation: u64,
+    view: DepartingView,
+}
+
 struct Connection {
     address: Address,
     session: Session,
@@ -191,9 +201,52 @@ struct State {
     tasks: Scope,
     owner: Owner,
     dialog: RwSignal<DialogState, LocalStorage>,
-    departing: RefCell<Option<DepartingView>>,
+    departing_generation: Cell<u64>,
+    departing: RefCell<Option<DepartingEntry>>,
     sessions: RefCell<HashMap<String, Connection>>,
     sessions_revision: RwSignal<u64, LocalStorage>,
+}
+
+impl State {
+    fn departing_generation(&self) -> u64 {
+        self.departing_generation.get()
+    }
+
+    fn advance_departing_generation(&self) {
+        self.departing_generation
+            .set(self.departing_generation.get().wrapping_add(1));
+    }
+
+    fn set_departing(&self, view: DepartingView) {
+        *self.departing.borrow_mut() = Some(DepartingEntry {
+            generation: self.departing_generation.get(),
+            view,
+        });
+    }
+
+    fn departing_view(&self) -> Option<DepartingView> {
+        self.departing
+            .borrow()
+            .as_ref()
+            .map(|entry| entry.view.clone())
+    }
+
+    fn is_departing_host_key(&self) -> bool {
+        self.departing
+            .borrow()
+            .as_ref()
+            .is_some_and(|entry| entry.view.is_host_key())
+    }
+
+    fn clear_departing_if_matching(&self, generation: u64) {
+        let mut departing = self.departing.borrow_mut();
+        if departing
+            .as_ref()
+            .is_some_and(|entry| entry.generation == generation)
+        {
+            *departing = None;
+        }
+    }
 }
 
 #[derive(Clone)]
@@ -205,6 +258,7 @@ impl Connector {
             tasks,
             owner: Owner::current().expect("connector belongs to a window"),
             dialog: RwSignal::new_local(DialogState::Closed),
+            departing_generation: Cell::new(0),
             departing: RefCell::new(None),
             sessions: RefCell::new(HashMap::new()),
             sessions_revision: RwSignal::new_local(0),
@@ -219,11 +273,14 @@ impl Connector {
 
     fn set_dialog(&self, next: DialogState) {
         let current = self.0.dialog.get_untracked();
+        if !current.is_modal_open() && next.is_modal_open() {
+            self.0.advance_departing_generation();
+        }
         if let Some(snapshot) = DepartingView::from_dialog(&current) {
-            *self.0.departing.borrow_mut() = Some(snapshot);
+            self.0.set_departing(snapshot);
         }
         if let Some(snapshot) = DepartingView::from_dialog(&next) {
-            *self.0.departing.borrow_mut() = Some(snapshot);
+            self.0.set_departing(snapshot);
         }
         let leaving_form = match (&current, &next) {
             (DialogState::Form { form: old, .. }, DialogState::Form { form: new, .. }) => {
@@ -446,7 +503,7 @@ impl Connector {
                 challenge.answer(true);
                 let current = self.0.dialog.get_untracked();
                 if let Some(snapshot) = DepartingView::from_dialog(&current) {
-                    *self.0.departing.borrow_mut() = Some(snapshot);
+                    self.0.set_departing(snapshot);
                 }
                 self.0.dialog.update(|dialog| {
                     if let DialogState::Connecting { challenge, .. } = dialog {
@@ -506,6 +563,7 @@ impl Connector {
                     ),
                     answer: Rc::new(RefCell::new(Some(challenge.answer))),
                 };
+                let mut reopening = false;
                 let mut next_snapshot = None;
                 state.dialog.update(|dialog| {
                     if let DialogState::Connecting {
@@ -515,12 +573,16 @@ impl Connector {
                     } = dialog
                         && Rc::ptr_eq(tasks, &challenge_tasks)
                     {
+                        reopening = pending.is_none();
                         *pending = Some(incoming);
                         next_snapshot = DepartingView::from_dialog(dialog);
                     }
                 });
                 if let Some(snapshot) = next_snapshot {
-                    *state.departing.borrow_mut() = Some(snapshot);
+                    if reopening {
+                        state.advance_departing_generation();
+                    }
+                    state.set_departing(snapshot);
                 }
             });
         });
@@ -835,11 +897,7 @@ impl Connector {
             if current.is_modal_open() {
                 current.is_host_key()
             } else {
-                host_key_state
-                    .departing
-                    .borrow()
-                    .as_ref()
-                    .is_some_and(DepartingView::is_host_key)
+                host_key_state.is_departing_host_key()
             }
         });
         let confirm_disabled = Signal::derive_local(move || match dialog_state.get() {
@@ -896,11 +954,12 @@ impl Connector {
                             );
                             *guard_watch.borrow_mut() = guard;
                         });
+                        let mount_generation = state_ref.departing_generation();
                         let departing_cleanup = Rc::clone(&state_ref);
                         on_cleanup_local(move || {
                             drop(attach_fx);
                             drop(guard_slot.borrow_mut().take());
-                            *departing_cleanup.departing.borrow_mut() = None;
+                            departing_cleanup.clear_departing_if_matching(mount_generation);
                         });
                     }
                     view! {
@@ -1010,7 +1069,7 @@ fn render_dialog(
             DialogState::Closed
             | DialogState::Connecting {
                 challenge: None, ..
-            } => match state_ref.departing.borrow().clone() {
+            } => match state_ref.departing_view() {
                 None => AnyView::new(view! { box() }),
                 Some(DepartingView::Form {
                     intent,

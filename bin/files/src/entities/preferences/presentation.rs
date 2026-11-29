@@ -23,8 +23,23 @@ pub enum Error {
     Typography(#[from] typography::Error),
 }
 
+struct AppearanceJob {
+    appearance: theme::Appearance,
+    platform_mode: theme::Mode,
+}
+
+struct PreparedFont {
+    resolved: typography::Resolved,
+    preferences: typography::Preferences,
+}
+
+struct OpacityUpdate {
+    content: f32,
+    sidebar: f32,
+}
+
 pub(super) struct AsyncJob {
-    appearance: Option<(theme::Appearance, theme::Mode)>,
+    appearance: Option<AppearanceJob>,
     font: Option<typography::Preferences>,
 }
 
@@ -43,32 +58,33 @@ impl AsyncJob {
         }
         let theme = self
             .appearance
-            .map(|(appearance, platform_mode)| {
-                appearance.prepare_cancellable(platform_mode, cancel)
-            })
+            .map(
+                |AppearanceJob {
+                     appearance,
+                     platform_mode,
+                 }| { appearance.prepare_cancellable(platform_mode, cancel) },
+            )
             .transpose()?;
-        let (font_resolved, font_prefs) = match self.font {
-            Some(font) => {
+        let font = match self.font {
+            Some(preferences) => {
                 if cancel.is_cancelled() {
                     return Err(theme::Error::Cancelled.into());
                 }
-                let resolved = font.resolve()?;
-                (Some(resolved), Some(font))
+                let resolved = preferences.resolve()?;
+                Some(PreparedFont {
+                    resolved,
+                    preferences,
+                })
             }
-            None => (None, None),
+            None => None,
         };
-        Ok(AsyncPrepared {
-            theme,
-            font_resolved,
-            font_prefs,
-        })
+        Ok(AsyncPrepared { theme, font })
     }
 }
 
 pub(super) struct AsyncPrepared {
     theme: Option<theme::Prepared>,
-    font_resolved: Option<typography::Resolved>,
-    font_prefs: Option<typography::Preferences>,
+    font: Option<PreparedFont>,
 }
 
 impl AsyncPrepared {
@@ -77,7 +93,7 @@ impl AsyncPrepared {
     }
 
     pub(super) fn font(&self) -> Option<&typography::Preferences> {
-        self.font_prefs.as_ref()
+        self.font.as_ref().map(|prepared| &prepared.preferences)
     }
 
     pub(super) fn install(self) {
@@ -89,14 +105,16 @@ impl AsyncPrepared {
                 .install(theme)
                 .expect("prepared theme has valid opacity");
         }
-        if let Some(resolved) = self.font_resolved {
-            gds.appearance().typography().install_resolved(resolved);
+        if let Some(font) = self.font {
+            gds.appearance()
+                .typography()
+                .install_resolved(font.resolved);
         }
     }
 }
 
 pub(super) struct SyncPrepared {
-    opacity: Option<(f32, f32)>,
+    opacity: Option<OpacityUpdate>,
     rounded_corners: Option<bool>,
     icon_theme: Option<icon_theme::Source>,
     language: Option<gds::i18n::Catalog>,
@@ -120,28 +138,27 @@ impl SyncPrepared {
             || preferences.appearance.builtin != previous.appearance.builtin
             || preferences.appearance.mode != previous.appearance.mode;
 
-        let (opacity, rounded_corners, appearance_job) = if needs_theme_prepare {
+        let mut opacity = None;
+        let mut rounded_corners = None;
+        let mut appearance_job = None;
+        if needs_theme_prepare {
             let platform_mode = Gds::current().appearance().theme().mode_untracked();
-            (
-                None,
-                None,
-                Some((preferences.appearance.clone(), platform_mode)),
-            )
+            appearance_job = Some(AppearanceJob {
+                appearance: preferences.appearance.clone(),
+                platform_mode,
+            });
         } else if appearance_changed {
-            let opacity = (preferences.appearance.content_opacity
+            opacity = (preferences.appearance.content_opacity
                 != previous.appearance.content_opacity
                 || preferences.appearance.sidebar_opacity != previous.appearance.sidebar_opacity)
-                .then_some((
-                    preferences.appearance.content_opacity,
-                    preferences.appearance.sidebar_opacity,
-                ));
-            let rounded_corners = (preferences.appearance.rounded_corners
+                .then_some(OpacityUpdate {
+                    content: preferences.appearance.content_opacity,
+                    sidebar: preferences.appearance.sidebar_opacity,
+                });
+            rounded_corners = (preferences.appearance.rounded_corners
                 != previous.appearance.rounded_corners)
                 .then_some(preferences.appearance.rounded_corners);
-            (opacity, rounded_corners, None)
-        } else {
-            (None, None, None)
-        };
+        }
 
         let font_job = font_changed.then(|| preferences.font.clone());
         let icon_theme =
@@ -176,7 +193,7 @@ impl SyncPrepared {
 
     pub(super) fn install_sync(self) {
         let gds = Gds::current();
-        if let Some((content, sidebar)) = self.opacity {
+        if let Some(OpacityUpdate { content, sidebar }) = self.opacity {
             gds.appearance()
                 .theme()
                 .update_opacity(content, sidebar)

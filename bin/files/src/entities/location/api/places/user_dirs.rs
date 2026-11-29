@@ -256,6 +256,13 @@ pub(super) fn reconcile_probe_paths(
     paths
 }
 
+/// Result of loading `user-dirs.dirs`, falling back to standard directory names on I/O error.
+#[derive(Debug)]
+pub(crate) struct LoadedUserDirs {
+    pub(crate) dirs: XdgUserDirs,
+    pub(crate) read_error: Option<std::io::Error>,
+}
+
 /// Concrete home directory and `user-dirs.dirs` configuration file location.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub(crate) struct UserDirsSource {
@@ -292,10 +299,16 @@ impl UserDirsSource {
     /// Read and resolve `user-dirs.dirs`, falling back to standard directory
     /// names on disk if reading fails while returning the original I/O error
     /// for logging. Intended to run inside a supervised blocking task.
-    pub(crate) fn load_or_fallback(&self) -> (XdgUserDirs, Option<std::io::Error>) {
+    pub(crate) fn load_or_fallback(&self) -> LoadedUserDirs {
         match self.load() {
-            Ok(dirs) => (dirs, None),
-            Err(error) => (XdgUserDirs::resolve(&self.home, None), Some(error)),
+            Ok(dirs) => LoadedUserDirs {
+                dirs,
+                read_error: None,
+            },
+            Err(error) => LoadedUserDirs {
+                dirs: XdgUserDirs::resolve(&self.home, None),
+                read_error: Some(error),
+            },
         }
     }
 }

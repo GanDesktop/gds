@@ -11,7 +11,7 @@ use tokio::sync::{mpsc, watch};
 
 use super::{ColumnWidths, Location, ViewScope};
 use super::{
-    api::places::{Store, UserDirsSource, XdgUserDirs},
+    api::places::{LoadedUserDirs, Store, UserDirsSource, XdgUserDirs},
     model::places::{Change, Places as Snapshot},
 };
 use crate::entities::file::x::location::{Layout, Sort, ViewMode};
@@ -223,7 +223,10 @@ impl Storage {
                 match &self.user_dirs_source {
                     Some(source) => {
                         let load_source = source.clone();
-                        let (xdg_dirs, read_error) = tasks
+                        let LoadedUserDirs {
+                            dirs: xdg_dirs,
+                            read_error,
+                        } = tasks
                             .spawn_blocking_named("Load XDG user directories", move || {
                                 load_source.load_or_fallback()
                             })

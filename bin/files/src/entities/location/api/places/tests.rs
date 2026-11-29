@@ -716,3 +716,26 @@ async fn legacy_db_without_xdg_snapshot_migrates_missing_fallback_and_tracks_fut
         ]
     );
 }
+
+#[test]
+fn load_or_fallback_returns_fallback_dirs_and_preserves_read_error() {
+    use user_dirs::XdgUserDirSlot;
+
+    let root = tempfile::tempdir().expect("create fixture directory");
+    let home = root.path().join("home");
+    let downloads = home.join("Downloads");
+    let unreadable_config = root.path().join("config-is-a-directory");
+    std::fs::create_dir_all(&downloads).expect("create fallback Downloads");
+    std::fs::create_dir_all(&unreadable_config).expect("create directory at config_path");
+
+    let source = UserDirsSource {
+        home,
+        config_path: unreadable_config,
+    };
+    let loaded = source.load_or_fallback();
+    assert!(loaded.read_error.is_some());
+    assert_eq!(
+        loaded.dirs.get(XdgUserDirSlot::Downloads),
+        Some(downloads.as_path())
+    );
+}

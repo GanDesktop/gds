@@ -6,11 +6,11 @@ use toasty::models;
 #[cfg(test)]
 use super::super::model::address::Location;
 use super::super::model::places::{Change, Places};
-use accessor::{Accessor, TxOutcome};
+use accessor::{Accessor, TxOutcome, XdgSyncState};
 use record::{PlacesMeta, QuickAccessLocation, SavedLocation, ViewSettings};
 use user_dirs::{DirProbe, reconcile_probe_paths, seed_probe_paths};
 
-pub(crate) use user_dirs::{UserDirsSource, XdgUserDirs};
+pub(crate) use user_dirs::{LoadedUserDirs, UserDirsSource, XdgUserDirs};
 
 mod accessor;
 mod record;
@@ -88,7 +88,10 @@ impl Store {
             return Self::open_at_with_xdg_dirs(tasks, path, None, &XdgUserDirs::default()).await;
         };
         let load_source = source.clone();
-        let (xdg_dirs, read_error) = tasks
+        let LoadedUserDirs {
+            dirs: xdg_dirs,
+            read_error,
+        } = tasks
             .spawn_blocking_named("Load XDG user directories", move || {
                 load_source.load_or_fallback()
             })
@@ -115,13 +118,13 @@ impl Store {
         xdg_dirs: &XdgUserDirs,
     ) -> Result<Self, Error> {
         let mut db = Self::open_database(tasks, path).await?;
-        let (seeded, previous) = {
+        let sync_state = {
             let mut tx = db.transaction().await?;
             let state = Accessor::new(&mut tx).read_xdg_sync_state().await;
             match state {
-                Ok(pair) => {
+                Ok(sync_state) => {
                     tx.commit().await?;
-                    pair
+                    sync_state
                 }
                 Err(error) => {
                     tx.rollback().await?;
@@ -129,12 +132,12 @@ impl Store {
                 }
             }
         };
-        let initial_candidates = if !seeded {
-            seed_probe_paths(xdg_dirs)
-        } else if previous.as_ref() != Some(xdg_dirs) {
-            reconcile_probe_paths(previous.as_ref(), xdg_dirs, home)
-        } else {
-            Vec::new()
+        let initial_candidates = match sync_state {
+            XdgSyncState::Unseeded => seed_probe_paths(xdg_dirs),
+            XdgSyncState::Seeded { previous } if previous.as_ref() != Some(xdg_dirs) => {
+                reconcile_probe_paths(previous.as_ref(), xdg_dirs, home)
+            }
+            XdgSyncState::Seeded { .. } => Vec::new(),
         };
         let mut probe = Self::probe_dirs(tasks, initial_candidates).await?;
 
@@ -222,13 +225,13 @@ impl Store {
         xdg_dirs: &XdgUserDirs,
     ) -> Result<SyncResult, Error> {
         let mut db = self.db.clone();
-        let (seeded, previous) = {
+        let sync_state = {
             let mut tx = db.transaction().await?;
             let state = Accessor::new(&mut tx).read_xdg_sync_state().await;
             match state {
-                Ok(pair) => {
+                Ok(sync_state) => {
                     tx.commit().await?;
-                    pair
+                    sync_state
                 }
                 Err(error) => {
                     tx.rollback().await?;
@@ -236,10 +239,11 @@ impl Store {
                 }
             }
         };
-        let initial_candidates = if seeded && previous.as_ref() != Some(xdg_dirs) {
-            reconcile_probe_paths(previous.as_ref(), xdg_dirs, home)
-        } else {
-            Vec::new()
+        let initial_candidates = match sync_state {
+            XdgSyncState::Seeded { previous } if previous.as_ref() != Some(xdg_dirs) => {
+                reconcile_probe_paths(previous.as_ref(), xdg_dirs, home)
+            }
+            XdgSyncState::Unseeded | XdgSyncState::Seeded { .. } => Vec::new(),
         };
         let mut probe = Self::probe_dirs(&self.tasks, initial_candidates).await?;
 

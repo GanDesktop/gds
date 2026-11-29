@@ -5,10 +5,10 @@
 - **审查范围**：`bin/files/`、`src/service/`（`desktop` / `file_inspection` / `file_tags` / `remote` / `storage` / `window_id`）、`bin/portal/`、`assets/files/`、`packaging/`
 - **审查与整改基线**：基于 `9c30e63` 审计，全部 15 项已有规范缺陷（`D-01` ~ `D-15`）已于 2026-11-28 在 `main` 分支完成修复并验证
 - **归类原则**：本报告将发现严格拆分为两大类，**优先推进通用开放桌面标准**，将特定桌面环境或工具链的**“方言”单独归类**按需选做：
-  1. **通用开放桌面规范（主线优先）**：基于 FreeDesktop / XDG / Wayland / UDisks2 / IETF 等跨桌面正式规范（或跨应用通用草案），不绑定单一桌面环境。共 **15 项已有实现缺陷（`D-01` ~ `D-15`，已全部清零）**、**5 项尚未接入的通用能力（`G-01` ~ `G-05`）**。
+  1. **通用开放桌面规范（主线优先）**：基于 FreeDesktop / XDG / Wayland / UDisks2 / IETF 等跨桌面正式规范（或跨应用通用草案），不绑定单一桌面环境。共 **15 项已有实现缺陷（`D-01` ~ `D-15`，已全部清零）**、**5 项通用标准能力（`G-01` ~ `G-05`：其中 `G-01`、`G-02`、`G-04`、`G-05` 已实现，仅 `G-03` 部分已实现且剩余 Wayland DnD `ASK`）**。
   2. **桌面环境 / 工具链“方言”（单独归类）**：源于 GTK/GNOME/GVfs、KDE/KIO/Dolphin、XFCE 等特定生态的私有格式、非正式惯例或彼此分歧的扩展。共 **5 项（`DE-01` ~ `DE-05`）**。
 
-整体结论：GDS Files 已原生实现大量 Linux 开放桌面核心规范（`org.freedesktop.Application`、`org.freedesktop.FileManager1`、`org.freedesktop.impl.portal.FileChooser`、`shared-mime-info` / `mime.cache` v1.2、FreeDesktop Trash 1.0、Thumbnail Cache & 外部 `.thumbnailer`、`recently-used.xbel`、`org.freedesktop.secrets`、`user.mime_type` / `user.xdg.tags` / `comment` / `origin.url`、`xdg-user-dirs`、`XDG_TEMPLATES_DIR` 等）。通用规范 P1–P3 缺陷均已整改完毕，后续可按需推进通用新能力 `G-01` ~ `G-05`，方言项保持独立 Backlog 选做。
+整体结论：GDS Files 已原生实现大量 Linux 开放桌面核心规范（`org.freedesktop.Application`、`org.freedesktop.FileManager1`、`org.freedesktop.impl.portal.FileChooser`、`shared-mime-info` / `mime.cache` v1.2、FreeDesktop Trash 1.0、Thumbnail Cache & 外部 `.thumbnailer`、`recently-used.xbel`、`org.freedesktop.secrets`、`user.mime_type` / `user.xdg.tags` / `comment` / `origin.url`、`xdg-user-dirs`、`XDG_TEMPLATES_DIR` 等）。通用规范 P1–P3 缺陷均已整改完毕，通用标准能力中 `G-01`、`G-02`、`G-04`、`G-05` 均已实现，仅 `G-03` 剩余 Wayland DnD `ASK` 部分待补齐，方言项保持独立 Backlog 选做。
 
 ---
 
@@ -34,9 +34,9 @@
 | D-14 | **P3** | **已修复**** | AppStream MetaInfo 1.0 | 补齐 `<categories>`、中英文 `<keywords>` 与 `<provides>`（`<binary>`、`<dbus type="user">`），修正 `<developer id="io.github.gandesktop">`，通过 `appstreamcli validate --no-net`（**`<screenshots>` 待托管截图就绪后补入） | [io.github.GanDesktop.GdsFiles.metainfo.xml](../../../../../assets/files/io.github.GanDesktop.GdsFiles.metainfo.xml) |
 | D-15 | **P3** | **已修复** | XDG User Directories (`user-dirs.dirs`) | 实现纯函数 `user-dirs.dirs` 解析、槽位追踪原地迁移（保留用户排序与移除记录）以及 `user-dirs.dirs` 变更实时监听同步 | [user_dirs.rs](../../../../../bin/files/src/entities/location/api/places/user_dirs.rs)、[places.rs](../../../../../bin/files/src/entities/location/api/places.rs)、[accessor.rs](../../../../../bin/files/src/entities/location/api/places/accessor.rs)、[entities/location/places.rs](../../../../../bin/files/src/entities/location/places.rs)、[context.rs](../../../../../bin/files/src/pages/workspace/state/context.rs) |
 
-### 1.2 通用开放桌面规范：尚未接入的标准能力（`G-01` ~ `G-05`）
+### 1.2 通用开放桌面规范：标准能力进展（`G-01` ~ `G-05`：4 项已实现，1 项部分已实现）
 
-| 编号 | 涉及通用规范 | 缺失内容摘要 | 相关模块 |
+| 编号 | 涉及通用规范 | 状态与实现摘要 | 相关模块 |
 | --- | --- | --- | --- |
 | G-01 | Desktop Entry Spec 1.5 (`.desktop`) | **已实现**：基于 `freedesktop-desktop-entry` 解析目录内 `.desktop` 启动器（`Type=Application` / `Type=Link`）；对齐 Dolphin/`KDesktopFile` 信任模型（标准 XDG `applications`/`autostart` 目录或 POSIX `+x`），对受信任条目展示本地化 `Name[locale]=` 与 `Icon=/abs/path/...` 或系统图标主题名，并支持双名称过滤与前缀跳转；未受信任条目保持真实文件名，双击时弹窗展示 `Exec=`/`URL=` 并在确认后自动添加 `+x` 启动（支持字段码展开、`Path=`、`TryExec=`、`Terminal=true` 与 `DBusActivatable=true`）；`.directory` 与 DE 私有信任标记保持在 `DE-02` | [entry.rs](../../../../../src/service/desktop/entry.rs)、[client.rs](../../../../../src/service/desktop/client.rs)、[directory.rs](../../../../../bin/files/src/entities/file/api/directory.rs)、[lifecycle.rs](../../../../../bin/files/src/pages/workspace/operations/lifecycle.rs) |
 | G-02 | Icon Theme & Icon Naming Spec | **已实现**：纯 Rust 实现 FreeDesktop Icon Theme 0.13 引擎（`$HOME/.icons`、`$XDG_DATA_HOME/icons`、`$XDG_DATA_DIRS/icons`、`/usr/share/pixmaps`、`index.theme` 递归 `Inherits=` 与 `hicolor` 兜底、`Fixed`/`Scalable`/`Threshold` 尺寸距离与 HiDPI 缩放匹配），支持 XDG Settings Portal / `kdeglobals` / GTK 3/4 `settings.ini` / Qt5/6ct 系统图标主题探测与热重载，并提供内置 GDS Lucide 单色矢量图标主题（默认）及「设置 → 外观」切换入口（GDS Lucide 内置 / 跟随系统 / 自定义已安装主题）；彩色 SVG/PNG 经独立内存 LRU `ImageBytes` 缓存渲染（不写入 `~/.cache/thumbnails/`），`*-symbolic.svg` 自动规范化为 `currentColor`；覆盖文件列表、网格、集合页、详情/属性、`.desktop` 图标名、UDisks2 `HintIconName` 与侧栏，缺失时自动回退内置 Lucide | [icon_theme.rs](../../../../../src/appearance/icon_theme.rs)、[themed_icon.rs](../../../../../src/ui/primitives/themed_icon.rs)、[appearance.rs](../../../../../src/ui/forms/settings/appearance.rs)、[portal.rs](../../../../../src/appearance/portal.rs)、[icon.rs](../../../../../bin/files/src/entities/file/ui/icon.rs)、[artwork.rs](../../../../../bin/files/src/pages/workspace/panes/inspection/artwork.rs) |
