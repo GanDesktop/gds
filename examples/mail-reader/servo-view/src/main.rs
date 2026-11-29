@@ -3,6 +3,7 @@ mod view_protocol;
 
 use std::{
     cell::Cell,
+    collections::HashMap,
     error::Error,
     io::{self, BufRead, Write},
     rc::Rc,
@@ -237,6 +238,18 @@ fn input(page: u64, view: &WebView, input: Input) {
     }
 }
 
+struct DocumentView {
+    view: WebView,
+    delegate: Rc<Delegate>,
+    context: Rc<SoftwareRenderingContext>,
+}
+
+fn new_context(size: PhysicalSize<u32>) -> Result<Rc<SoftwareRenderingContext>> {
+    SoftwareRenderingContext::new(size)
+        .map(Rc::new)
+        .map_err(|e| format!("Servo rendering context: {e:?}").into())
+}
+
 fn main() -> Result<()> {
     let legacy_path = std::env::args_os().nth(1).map(std::path::PathBuf::from);
     let (tx, rx) = mpsc::channel();
@@ -282,26 +295,23 @@ fn main() -> Result<()> {
         }
         let _ = tx.send(Event::Closed);
     });
-    let context = Rc::new(
-        SoftwareRenderingContext::new(PhysicalSize::new(1, 1))
-            .map_err(|e| format!("Servo rendering context: {e:?}"))?,
-    );
+    let mut spare_context = Some(new_context(PhysicalSize::new(1, 1))?);
     let servo = ServoBuilder::default()
         .event_loop_waker(Box::new(waker))
         .build();
-    let mut current: Option<(WebView, Rc<Delegate>)> = None;
+    let mut documents = HashMap::<u64, DocumentView>::new();
     let mut last_frame = Instant::now();
     loop {
         servo.spin_event_loop();
-        let mut dirty = false;
-        if let Some((view, delegate)) = &current {
-            dirty = delegate.dirty.get();
-            if dirty && last_frame.elapsed() >= Duration::from_millis(16) {
-                delegate.dirty.set(false);
-                paint(delegate.page, view, &context)?;
-                last_frame = Instant::now();
-                dirty = false;
+        let mut dirty = documents.values().any(|doc| doc.delegate.dirty.get());
+        if dirty && last_frame.elapsed() >= Duration::from_millis(16) {
+            for doc in documents.values() {
+                if doc.delegate.dirty.replace(false) {
+                    paint(doc.delegate.page, &doc.view, &doc.context)?;
+                }
             }
+            last_frame = Instant::now();
+            dirty = false;
         }
         let first = if dirty {
             rx.recv_timeout(Duration::from_millis(16).saturating_sub(last_frame.elapsed()))
@@ -329,7 +339,14 @@ fn main() -> Result<()> {
                         document: document.clone(),
                         dirty: Cell::new(false),
                     });
-                    context.resize(PhysicalSize::new(width, height));
+                    let size = PhysicalSize::new(width, height);
+                    let context = match spare_context.take() {
+                        Some(context) => {
+                            context.resize(size);
+                            context
+                        }
+                        None => new_context(size)?,
+                    };
                     let view = WebViewBuilder::new(&servo, context.clone())
                         .url(document)
                         .hidpi_scale_factor(Scale::new(scale))
@@ -337,21 +354,35 @@ fn main() -> Result<()> {
                         .build();
                     view.show();
                     view.set_focused(true);
-                    current = Some((view, delegate));
+                    documents.insert(
+                        command.page,
+                        DocumentView {
+                            view,
+                            delegate,
+                            context,
+                        },
+                    );
                 }
                 Command::Input(event) => {
-                    if let Some((view, delegate)) = &current
-                        && delegate.page == command.page
-                    {
-                        input(command.page, view, event);
+                    if let Some(doc) = documents.get(&command.page) {
+                        if matches!(
+                            event,
+                            Input::Key { .. }
+                                | Input::Pointer {
+                                    action: Pointer::Down,
+                                    ..
+                                }
+                        ) {
+                            doc.view.set_focused(true);
+                        }
+                        input(command.page, &doc.view, event);
                     }
                 }
                 Command::Close => {
-                    if current
-                        .as_ref()
-                        .is_some_and(|(_, d)| d.page == command.page)
+                    if let Some(doc) = documents.remove(&command.page)
+                        && spare_context.is_none()
                     {
-                        current = None;
+                        spare_context = Some(doc.context);
                     }
                 }
             }

@@ -52,9 +52,9 @@ pub(super) struct Mailbox {
 }
 
 impl Mailbox {
-    fn new(messages: Rc<Vec<Message>>) -> Self {
+    fn new(messages: Rc<Vec<Message>>, renderer: Renderer) -> Self {
         Self {
-            renderer: StoredValue::new_local(Renderer::default()),
+            renderer: StoredValue::new_local(renderer),
             messages: RwSignal::new_local(messages),
             revision: RwSignal::new(0),
             selected: RwSignal::new(0),
@@ -307,8 +307,8 @@ fn subject(message: &Message) -> String {
     }
 }
 
-pub fn workspace(messages: Rc<Vec<Message>>, start_inbox: bool) -> AnyView {
-    let mail = Mailbox::new(messages);
+pub fn workspace(messages: Rc<Vec<Message>>, start_inbox: bool, renderer: Renderer) -> AnyView {
+    let mail = Mailbox::new(messages, renderer);
     if start_inbox {
         mail.receive();
     }

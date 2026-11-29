@@ -140,6 +140,12 @@ fn main() -> anyhow::Result<()> {
         .to_owned();
     let supervisor = Supervisor::new(false)?;
     let tasks = supervisor.scope();
+    let renderer = engine::Renderer::default();
+    // Spawn the child now. Its Servo initialization overlaps the first window and IMAP fetch.
+    if let Err(error) = supervisor.block_on_named("Start mail renderer", renderer.warm_up())? {
+        eprintln!("{error:#}");
+    }
+    let window_renderer = renderer.clone();
     let result = zgui::app()
         .with_application_id("io.github.GanDesktop.MailReaderDemo")
         .with_title(title.as_str())
@@ -152,7 +158,8 @@ fn main() -> anyhow::Result<()> {
                 eprintln!("{error}");
             }
         })
-        .run(move || mailbox::workspace(messages.clone(), start_inbox));
+        .run(move || mailbox::workspace(messages.clone(), start_inbox, window_renderer.clone()));
     supervisor.shutdown();
+    drop(renderer);
     result.map_err(|error| anyhow::anyhow!(error.to_string()))
 }

@@ -189,3 +189,92 @@ async fn replacing_a_message_reuses_servo_and_routes_only_the_current_document()
         }
     }).await.expect("Servo failed to switch documents");
 }
+
+#[tokio::test]
+#[ignore = "requires the offscreen renderer (set GDS_MAIL_SERVO_VIEW)"]
+async fn application_owns_servo_before_during_and_after_overlapping_readers() {
+    use super::{
+        engine::{Renderer, Update},
+        view_protocol::Input,
+    };
+    use std::{path::PathBuf, time::Duration};
+    use tokio::sync::mpsc;
+
+    fn open(
+        renderer: &Renderer,
+        color: &str,
+        width: u32,
+    ) -> (
+        mpsc::UnboundedSender<Input>,
+        mpsc::Receiver<Update>,
+        tokio::task::JoinHandle<anyhow::Result<()>>,
+    ) {
+        let renderer = renderer.clone();
+        let (input, rx) = mpsc::unbounded_channel();
+        let (tx, updates) = mpsc::channel(2);
+        let raw = format!(
+            "Content-Type: text/html; charset=utf-8\n\n<body style='margin:0;background:{color}'><p>{color}</p></body>"
+        );
+        let task = tokio::spawn(async move { renderer.read(raw.as_bytes(), false, rx, tx).await });
+        input
+            .send(Input::Resize {
+                width,
+                height: 160,
+                scale: 1.,
+            })
+            .unwrap();
+        (input, updates, task)
+    }
+
+    async fn frame(updates: &mut mpsc::Receiver<Update>, width: u32, rgb: [u8; 4]) {
+        loop {
+            if let Update::Frame(image) = updates.recv().await.unwrap() {
+                assert_eq!(image.dimensions(), (width, 160));
+                let pixel = image.get_pixel(80, 90).0;
+                if pixel == rgb {
+                    break;
+                }
+                assert!(
+                    !matches!(pixel, [255, 0, 0, 255] | [0, 0, 255, 255]),
+                    "received the other document's frame"
+                );
+            }
+        }
+    }
+
+    tokio::time::timeout(Duration::from_secs(30), async {
+        let app = Renderer::default();
+        app.warm_up().await.unwrap();
+        let pid = app.pid().await.unwrap();
+        let process = PathBuf::from(format!("/proc/{pid}"));
+        assert!(process.exists());
+        let (first, mut one, task_one) = open(&app, "red", 320);
+        let (second, mut two, task_two) = open(&app, "blue", 400);
+        tokio::join!(
+            frame(&mut one, 320, [255, 0, 0, 255]),
+            frame(&mut two, 400, [0, 0, 255, 255])
+        );
+        drop(first);
+        drop(one);
+        task_one.await.unwrap().unwrap();
+        second.send(Input::SelectAll).unwrap();
+        second.send(Input::Copy).unwrap();
+        loop {
+            if let Update::Selection(text) = two.recv().await.unwrap() {
+                assert_eq!(text.trim(), "blue");
+                break;
+            }
+        }
+        drop(second);
+        drop(two);
+        task_two.await.unwrap().unwrap();
+        assert_eq!(app.pid().await, Some(pid));
+        assert!(process.exists());
+        drop(app);
+        while process.exists() {
+            tokio::time::sleep(Duration::from_millis(20)).await;
+        }
+    })
+    .await
+    .expect("Servo failed to serve independent readers or shut down");
+}

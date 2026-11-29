@@ -1,12 +1,19 @@
-//! One Servo engine per mailbox window. Each mounted document has its own
+//! One Servo engine per GUI application. Each mounted document has its own
 //! WebView and event generation, even when the user switches during a frame.
-use std::{ffi::OsString, fs, os::unix::fs::PermissionsExt, process::Stdio, sync::Arc};
+use std::{
+    collections::HashMap,
+    ffi::OsString,
+    fs,
+    os::unix::fs::PermissionsExt,
+    process::Stdio,
+    sync::{Arc, Mutex as StdMutex, PoisonError},
+};
 
-use anyhow::{Context, Result, ensure};
+use anyhow::{Context, Result, bail, ensure};
 use tokio::{
     io::{AsyncBufReadExt, AsyncReadExt, AsyncWriteExt, BufReader},
     process::{Child, ChildStdout},
-    sync::{Mutex, mpsc},
+    sync::{Mutex, mpsc, watch},
 };
 
 use crate::view_protocol::{Command, Input, Output, PageEvent};
@@ -41,16 +48,19 @@ fn private_dir() -> Result<tempfile::TempDir> {
 #[derive(Clone, Default)]
 pub(super) struct Renderer(Arc<Mutex<Option<Worker>>>);
 
-struct Packet {
-    header: PageEvent<Output>,
-    bytes: Vec<u8>,
+// Each reader consumes its own events. A slow reader may skip intermediate
+// frames, but cannot block another reader or lose a link/selection event.
+struct Destination {
+    frames: watch::Sender<Arc<Vec<u8>>>,
+    events: mpsc::UnboundedSender<Result<Output>>,
 }
+type Destinations = Arc<StdMutex<HashMap<u64, Destination>>>;
 
 struct Worker {
     child: Child,
     _profile: tempfile::TempDir,
     commands: mpsc::UnboundedSender<PageEvent<Command>>,
-    replies: mpsc::Receiver<Result<Packet>>,
+    destinations: Destinations,
     next_page: u64,
 }
 
@@ -77,7 +87,8 @@ impl Worker {
         let mut stdin = child.stdin.take().context("missing renderer input")?;
         let stdout = child.stdout.take().context("missing renderer output")?;
         let (commands, mut input) = mpsc::unbounded_channel::<PageEvent<Command>>();
-        let (output, replies) = mpsc::channel(2);
+        let destinations = Destinations::default();
+        let outputs = destinations.clone();
         // Pipe I/O belongs to the process. A document can be dropped halfway through a PNG.
         tokio::spawn(async move {
             let write = async {
@@ -90,23 +101,30 @@ impl Worker {
             };
             let result = tokio::select! {
                 result = write => result,
-                result = read_packets(stdout, &output) => result,
+                result = read_packets(stdout, &outputs) => result,
             };
+            drop(input);
             if let Err(error) = result {
-                let _ = output.send(Err(error)).await;
+                for (_, destination) in outputs
+                    .lock()
+                    .unwrap_or_else(PoisonError::into_inner)
+                    .drain()
+                {
+                    let _ = destination.events.send(Err(anyhow::anyhow!("{error:#}")));
+                }
             }
         });
         Ok(Self {
             child,
             _profile: profile,
             commands,
-            replies,
+            destinations,
             next_page: 1,
         })
     }
 }
 
-async fn read_packets(stdout: ChildStdout, output: &mpsc::Sender<Result<Packet>>) -> Result<()> {
+async fn read_packets(stdout: ChildStdout, outputs: &Destinations) -> Result<()> {
     let mut stdout = BufReader::new(stdout);
     let mut line = String::new();
     loop {
@@ -115,25 +133,62 @@ async fn read_packets(stdout: ChildStdout, output: &mpsc::Sender<Result<Packet>>
             stdout.read_line(&mut line).await? != 0,
             "Servo viewer closed"
         );
-        let header: PageEvent<Output> = serde_json::from_str(&line)?;
-        let mut bytes = Vec::new();
-        if let Output::Frame { length } = header.event {
+        let PageEvent { page, event } = serde_json::from_str(&line)?;
+        if let Output::Frame { length } = event {
             ensure!(length <= 128 * 1024 * 1024, "Invalid Servo frame length");
-            bytes.resize(length, 0);
+            let mut bytes = vec![0; length];
             stdout.read_exact(&mut bytes).await?;
-        }
-        if output.send(Ok(Packet { header, bytes })).await.is_err() {
-            return Ok(());
+            if let Some(destination) = outputs
+                .lock()
+                .unwrap_or_else(PoisonError::into_inner)
+                .get(&page)
+            {
+                destination.frames.send_replace(Arc::new(bytes));
+            }
+        } else if let Some(destination) = outputs
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .get(&page)
+        {
+            let _ = destination.events.send(Ok(event));
         }
     }
 }
 
-struct Page<'a> {
+struct Page {
     id: u64,
-    commands: &'a mpsc::UnboundedSender<PageEvent<Command>>,
+    commands: mpsc::UnboundedSender<PageEvent<Command>>,
+    destinations: Destinations,
+    frames: watch::Receiver<Arc<Vec<u8>>>,
+    events: mpsc::UnboundedReceiver<Result<Output>>,
 }
 
-impl Page<'_> {
+impl Page {
+    fn new(worker: &mut Worker) -> Self {
+        let id = worker.next_page;
+        worker.next_page += 1;
+        let (frames_tx, frames) = watch::channel(Arc::default());
+        let (events_tx, events) = mpsc::unbounded_channel();
+        worker
+            .destinations
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .insert(
+                id,
+                Destination {
+                    frames: frames_tx,
+                    events: events_tx,
+                },
+            );
+        Self {
+            id,
+            frames,
+            events,
+            commands: worker.commands.clone(),
+            destinations: worker.destinations.clone(),
+        }
+    }
+
     fn send(&self, event: Command) -> Result<()> {
         self.commands
             .send(PageEvent {
@@ -144,13 +199,34 @@ impl Page<'_> {
     }
 }
 
-impl Drop for Page<'_> {
+impl Drop for Page {
     fn drop(&mut self) {
+        self.destinations
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .remove(&self.id);
         let _ = self.send(Command::Close);
     }
 }
 
 impl Renderer {
+    fn worker(slot: &mut Option<Worker>) -> Result<&mut Worker> {
+        if let Some(worker) = slot
+            && (worker.commands.is_closed() || worker.child.try_wait()?.is_some())
+        {
+            *slot = None;
+        }
+        match slot {
+            Some(worker) => Ok(worker),
+            None => Ok(slot.insert(Worker::start()?)),
+        }
+    }
+
+    pub(super) async fn warm_up(&self) -> Result<()> {
+        Self::worker(&mut *self.0.lock().await)?;
+        Ok(())
+    }
+
     pub(super) async fn read(
         &self,
         message: &[u8],
@@ -173,21 +249,7 @@ impl Renderer {
         let directory = private_dir()?;
         let path = directory.path().join("message.html");
         fs::write(&path, document)?;
-        let mut slot = self.0.lock().await;
-        if let Some(worker) = slot.as_mut()
-            && (worker.commands.is_closed() || worker.child.try_wait()?.is_some())
-        {
-            *slot = None;
-        }
-        let worker = match &mut *slot {
-            Some(worker) => worker,
-            None => slot.insert(Worker::start()?),
-        };
-        let page = Page {
-            id: worker.next_page,
-            commands: &worker.commands,
-        };
-        worker.next_page += 1;
+        let mut page = Page::new(Self::worker(&mut *self.0.lock().await)?);
         page.send(Command::Open {
             path,
             width,
@@ -195,37 +257,34 @@ impl Renderer {
             scale,
         })?;
         loop {
-            let packet = tokio::select! {
+            let update = tokio::select! {
                 _ = updates.closed() => break,
                 input = inputs.recv() => {
                     let Some(event) = input else { break };
                     page.send(Command::Input(event))?;
                     continue;
                 }
-                packet = worker.replies.recv() => packet.context("Servo viewer closed")??,
-            };
-            if packet.header.page != page.id {
-                continue;
-            }
-            let update = match packet.header.event {
-                Output::Frame { .. } => {
+                changed = page.frames.changed() => {
+                    changed.context("Servo viewer closed")?;
+                    let bytes = Arc::clone(&page.frames.borrow_and_update());
                     let image = tokio::task::spawn_blocking(move || {
-                        image::load_from_memory_with_format(&packet.bytes, image::ImageFormat::Png)
+                        image::load_from_memory_with_format(&bytes, image::ImageFormat::Png)
                             .map(image::DynamicImage::into_rgba8)
-                    })
-                    .await?
-                    .context("Invalid Servo frame")?;
+                    }).await?.context("Invalid Servo frame")?;
                     Update::Frame(image)
                 }
-                Output::Link { index } => {
-                    let Some(url) = targets.get(index) else {
-                        continue;
-                    };
-                    Update::Link(url.clone())
-                }
-                Output::Selection { text } => Update::Selection(text),
-                Output::TabLinks { next, previous } => Update::TabLinks { next, previous },
-                Output::Cursor { pointer, text } => Update::Cursor { pointer, text },
+                event = page.events.recv() => match event.context("Servo viewer closed")?? {
+                    Output::Frame { .. } => bail!("Unexpected frame on Servo event queue"),
+                    Output::Link { index } => {
+                        let Some(url) = targets.get(index) else {
+                            continue;
+                        };
+                        Update::Link(url.clone())
+                    }
+                    Output::Selection { text } => Update::Selection(text),
+                    Output::TabLinks { next, previous } => Update::TabLinks { next, previous },
+                    Output::Cursor { pointer, text } => Update::Cursor { pointer, text },
+                },
             };
             if updates.send(update).await.is_err() {
                 break;
