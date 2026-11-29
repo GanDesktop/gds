@@ -2,6 +2,8 @@
 
 A Linux desktop mail prototype with a native Rust/zgui inbox and composer, real IMAP and SMTP, and Servo 0.8.0 for HTML messages. The example has its own Cargo feature and runtime. The embedded viewer has been tested on x86-64 Linux.
 
+[中文技术验证总结](technical-findings.zh-CN.md)
+
 ## Try the complete flow
 
 Run from the GDS worktree with Nix available.
@@ -27,7 +29,7 @@ The application currently supports one password-authenticated account, explicit 
 
 The same MIME receipt, newsletter and technical reply were rendered in GDS, Thunderbird, Evolution and KMail at two message widths. The [measurement report and reproduction commands](parity/README.md) record layout, MIME images and remote-image behavior. [Compare the four 360 CSS px renderings](parity/comparison-360.png).
 
-The comparison uses the pinned standalone Servo distribution. The running inbox builds its own WebView helper from the Servo Rust crate in the dedicated `servo-view` Cargo workspace. On this x86-64 Linux machine the helper measured 201,412,984 bytes after stripping symbols from the dev build. This counts the executable alone. For comparison, the standalone shell used for the earlier parity measurements had a 49,428,700-byte download, a 135,541,833-byte executable and a roughly 1.0 GiB Nix closure including shared libraries.
+The comparison uses the pinned standalone Servo distribution. The running inbox builds its own WebView helper from the Servo Rust crate in the dedicated `servo-view` Cargo workspace. On this x86-64 Linux machine the helper at `01e05e2` measured 201,462,328 bytes after stripping symbols from the dev build. This counts the executable alone. For comparison, the standalone shell used for the earlier parity measurements had a 49,428,700-byte download, a 135,541,833-byte executable and a roughly 1.0 GiB Nix closure including shared libraries.
 
 ## Reproduce the checks
 
