@@ -284,6 +284,14 @@ impl Mailbox {
                     column(class = "mail-document-header") {
                         PageTitle(class = "mail-subject") {{title}}
                         text(class = "mail-sender") {{sender}}
+                        {address.clone().map(|value|view!{text(class="mail-address") {{value}}})}
+                        {sent_at.map(|date|Timestamp::new(Some(date)).format(Format::Absolute).into_view())}
+                        row(class="mail-document-tools") {
+                            IconButton(icon=IconName::ChevronUp,size=ButtonSize::IconSm,label=text("mail-previous"),disabled=Signal::derive_local(move || previous.get().is_none()),
+                                on:click=move |_| { if let Some(i)=previous.get_untracked(){self.open_neighbor(i);} })
+                            IconButton(icon=IconName::ChevronDown,size=ButtonSize::IconSm,label=text("mail-next"),disabled=Signal::derive_local(move || next.get().is_none()),
+                                on:click=move |_| { if let Some(i)=next.get_untracked(){self.open_neighbor(i);} })
+                        }
                     }
                     column(class = "mail-download-body") {
                         text(class = "mail-status") {{text("mail-body-uncached")}}
@@ -386,10 +394,10 @@ impl Mailbox {
                         box(class = "mail-reader-spacer") {}
                         IconButton(icon = IconName::ChevronUp, size = ButtonSize::IconSm, label = text("mail-previous"),
                             disabled = Signal::derive_local(move || previous.get().is_none()),
-                            on:click = move |_| { if let Some(i) = previous.get_untracked() { self.open_message(i); } })
+                            on:click = move |_| { if let Some(i) = previous.get_untracked() { self.open_neighbor(i); } })
                         IconButton(icon = IconName::ChevronDown, size = ButtonSize::IconSm, label = text("mail-next"),
                             disabled = Signal::derive_local(move || next.get().is_none()),
-                            on:click = move |_| { if let Some(i) = next.get_untracked() { self.open_message(i); } }) {}
+                            on:click = move |_| { if let Some(i) = next.get_untracked() { self.open_neighbor(i); } }) {}
                         {(!only_files).then(|| AnyView::new(view! {
                             IconButton(node_ref=find.launcher,icon=IconName::Search,size=ButtonSize::IconSm,label=text("mail-find-in-document"),on:click=move |_|find.show())
                         }))}

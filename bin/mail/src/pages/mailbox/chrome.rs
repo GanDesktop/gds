@@ -45,6 +45,7 @@ impl Mailbox {
         self.search.leave();
         self.draft.visible.set(false);
         self.showing_reader.set(false);
+        self.restore_list();
         self.target.set(None);
     }
 

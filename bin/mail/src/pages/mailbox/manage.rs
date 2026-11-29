@@ -86,16 +86,18 @@ impl FolderTools {
 
     fn clear(self, mail: Mailbox, folder: String) {
         let target = folder.clone();
-        let history = mail.history.get_untracked();
-        let cursor = history.last().copied().flatten();
-        let online = !mail.offline.get_untracked();
+        let position = mail.current_position();
+        let order = mail.listing.order.get_untracked();
         let request = mail.request.get_untracked();
         let account = mail.account.get_value();
         mail.run_blocking(
             "Remove downloaded bodies",
             move || {
                 let count = transport::clear_bodies(&account, &target)?;
-                Ok((count, transport::page(&account, &target, cursor, online)?))
+                Ok((
+                    count,
+                    transport::ordered_page(&account, &target, order, position)?,
+                ))
             },
             move |result| match result {
                 Err(error) => mail
@@ -106,8 +108,8 @@ impl FolderTools {
                     if mail.active_folder.get_untracked() == folder
                         && mail.request.get_untracked() == request
                     {
-                        if let Some(page) = page {
-                            mail.apply_page(page, history, true);
+                        if let Some((page, range)) = page {
+                            mail.apply_page(page, range, true);
                         }
                         mail.status.set(gds::t_untracked!(
                             "mail-evict-complete",

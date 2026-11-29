@@ -141,10 +141,8 @@ impl Panel {
             }
         }));
     }
-    pub(super) fn request(self, mail: Mailbox, history: Vec<Option<u32>>) {
-        let before = history.last().copied().flatten();
+    pub(super) fn request(self, mail: Mailbox, before: Option<u32>) {
         let folder = mail.active_folder.get_untracked();
-        mail.history.set(history);
         mail.request_id();
         mail.status.set(text("mail-receiving"));
         let result = self

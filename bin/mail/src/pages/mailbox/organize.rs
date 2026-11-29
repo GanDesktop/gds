@@ -256,7 +256,7 @@ impl Organize {
                     Ok((entries, flush, batch)) => {
                         if mail.active_folder.get_untracked() == folder {
                             self.reset();
-                            mail.load_cached(mail.history.get_untracked(), online);
+                            mail.reload_list(online);
                         }
                         mail.sync_revision.update(|v| *v += 1);
                         self.display(mail, entries, &batch);
@@ -287,7 +287,7 @@ impl Organize {
                 match result {
                     Ok(entries) => {
                         self.display(mail, entries, &[id]);
-                        mail.load_cached(mail.history.get_untracked(), true);
+                        mail.reload_list(true);
                     }
                     Err(e) => self.error(mail, e),
                 }

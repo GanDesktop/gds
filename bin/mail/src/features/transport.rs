@@ -26,8 +26,8 @@ pub(crate) mod monitor;
 pub(crate) mod quota;
 pub(crate) mod roles;
 pub(crate) use cache::{
-    Page, body, clear_bodies, containing_page, folders, page, purge_received, refresh_folder,
-    set_subscription,
+    PAGE_SIZE, Page, body, clear_bodies, folders, ordered_page, page, purge_received,
+    refresh_folder, set_subscription,
 };
 #[cfg(test)]
 mod tests;

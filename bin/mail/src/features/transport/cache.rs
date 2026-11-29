@@ -12,13 +12,16 @@ use std::{
 use super::{Account, Protocol, worker};
 use crate::{
     entities::{
-        inbox::{Folder, Store},
+        inbox::{
+            CachedPage, Folder, Store,
+            listing::{Order, Position, Range},
+        },
         message::Message,
     },
     shared::data::database_path,
 };
 
-const PAGE_SIZE: usize = 20;
+pub(crate) const PAGE_SIZE: usize = 20;
 
 pub(crate) struct Page {
     pub messages: Vec<Message>,
@@ -115,6 +118,22 @@ pub(crate) fn page(
         .last()
         .filter(|_| can_continue)
         .map(|m| m.uid);
+    Ok(Some(decode_page(snapshot, next_before)))
+}
+
+pub(crate) fn ordered_page(
+    connection: &Account,
+    folder: &str,
+    order: Order,
+    position: Position,
+) -> Result<Option<(Page, Range)>> {
+    let account = connection.incoming_key()?;
+    Ok(Store::open(&database_path()?)?
+        .ordered_page(&account, folder, order, position, PAGE_SIZE)?
+        .map(|(page, range)| (decode_page(page, None), range)))
+}
+
+fn decode_page(snapshot: CachedPage, next_before: Option<u32>) -> Page {
     let mut skipped = 0;
     let messages = snapshot
         .items
@@ -133,14 +152,14 @@ pub(crate) fn page(
             }
         })
         .collect();
-    Ok(Some(Page {
+    Page {
         messages,
         next_before,
         uid_validity: snapshot.epoch,
         mailbox_count: snapshot.count,
         skipped,
         unavailable_pins: Vec::new(),
-    }))
+    }
 }
 
 pub(crate) fn refresh_folder(
@@ -204,29 +223,6 @@ pub(crate) fn body(
     store.save_body(&account, folder, epoch, uid, &raw)?;
     super::download::clean_locked(connection, &account, &mut store)?;
     Ok(raw)
-}
-
-pub(crate) fn containing_page(
-    connection: &Account,
-    folder: &str,
-    epoch: u32,
-    uid: u32,
-) -> Result<(Page, Vec<Option<u32>>)> {
-    let path = database_path()?;
-    let account = connection.incoming_key()?;
-    let store = Store::open(&path)?;
-    let history = store.containing_history(&account, folder, epoch, uid, PAGE_SIZE)?;
-    let cursor = history.last().copied().flatten();
-    let page = page(connection, folder, cursor, false)?.context("Missing cached mailbox")?;
-    ensure!(
-        page.uid_validity == epoch
-            && page
-                .messages
-                .iter()
-                .any(|m| m.remote_id == Some((epoch, uid))),
-        "The cached message or mailbox generation has changed"
-    );
-    Ok((page, history))
 }
 
 pub(crate) fn set_subscription(

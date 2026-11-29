@@ -188,7 +188,7 @@ impl Downloads {
                         ),
                     });
                     mail.sync_revision.update(|v| *v += 1);
-                    mail.load_cached(mail.history.get_untracked(), false);
+                    mail.reload_list(false);
                 }
                 Err(e) => self.apply(Err(e)),
             },

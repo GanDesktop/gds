@@ -330,6 +330,7 @@ impl Store {
         Ok(())
     }
 
+    #[cfg(test)]
     pub(crate) fn containing_history(
         &self,
         account: &str,

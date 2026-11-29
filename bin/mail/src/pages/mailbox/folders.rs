@@ -1,5 +1,7 @@
 //! Network work is scoped to the active folder and navigation request.
-use super::{Mailbox, text, transport};
+use super::{Mailbox, list_navigation::AfterPage, text, transport};
+use crate::entities::inbox::listing::{Position, Range};
+use anyhow::Context;
 use std::rc::Rc;
 use zgui::prelude::*;
 
@@ -45,6 +47,10 @@ impl Mailbox {
     }
 
     pub(super) fn switch_folder(self, folder: String) {
+        let changed = self.active_folder.get_untracked() != folder;
+        if changed {
+            self.remember_folder();
+        }
         self.archive.close();
         self.conversations.close();
         self.profiles.previous_search.set(None);
@@ -52,11 +58,24 @@ impl Mailbox {
         self.search.leave();
         self.draft.visible.set(false);
         self.showing_reader.set(false);
-        if self.active_folder.get_untracked() == folder {
+        if !changed {
+            self.restore_list();
             return;
         }
+        let bookmark = self.bookmark(&folder);
         self.reset_folder(folder);
-        self.load_cached(vec![None], !self.offline.get_untracked());
+        let sync_after = !self.offline.get_untracked();
+        if let Some(bookmark) = bookmark {
+            self.listing.order.set(bookmark.order);
+            self.read_position(
+                bookmark.position,
+                sync_after,
+                None,
+                AfterPage::Restore(bookmark),
+            );
+        } else {
+            self.reload_list(sync_after);
+        }
     }
 
     fn reset_folder(self, folder: String) {
@@ -66,8 +85,8 @@ impl Mailbox {
         self.epoch.set(None);
         self.messages.set(Rc::new(Vec::new()));
         self.revision.update(|r| *r += 1);
-        self.history.set(vec![None]);
-        self.next_before.set(None);
+        self.listing.range.set(Range::default());
+        self.listing.reset_scroll();
         self.filter.set(String::new());
         self.select(0);
     }
@@ -91,71 +110,85 @@ impl Mailbox {
             return;
         }
         self.discover_folders();
-        self.sync_page(vec![None]);
+        self.sync.request(self, None);
     }
 
-    fn sync_page(self, history: Vec<Option<u32>>) {
-        self.sync.request(self, history);
+    pub(super) fn reload_list(self, sync_after: bool) {
+        self.read_position(self.current_position(), sync_after, None, AfterPage::Keep);
     }
-
-    pub(super) fn load_cached(self, history: Vec<Option<u32>>, sync_after: bool) {
-        self.read_page(history, sync_after, None);
+    pub(super) fn refreshed_page(self, unavailable: Vec<String>) {
+        self.read_position(
+            self.current_position(),
+            false,
+            Some(unavailable),
+            AfterPage::Keep,
+        );
     }
-
-    pub(super) fn refreshed_page(self, unavailable_pins: Vec<String>) {
-        self.read_page(self.history.get_untracked(), false, Some(unavailable_pins));
-    }
-
-    fn read_page(
+    pub(super) fn read_position(
         self,
-        history: Vec<Option<u32>>,
+        position: Position,
         sync_after: bool,
         refreshed: Option<Vec<String>>,
+        after: AfterPage,
     ) {
         let id = self.request_id();
         let folder = self.active_folder.get_untracked();
-        let before = history.last().copied().flatten();
-        let online = !self.offline.get_untracked();
         let account = self.account.get_value();
+        let order = self.listing.order.get_untracked();
+        let intent = self.selection_intent.get_untracked();
         self.run_blocking(
-            "Read saved mailbox",
-            move || transport::page(&account, &folder, before, online),
+            "Read sorted mailbox",
+            move || transport::ordered_page(&account, &folder, order, position),
             move |result| {
                 if self.request.get_untracked() != id {
                     return;
                 }
                 self.fetching.set(false);
                 match result {
-                    Ok(Some(page))
-                        if before.is_some()
-                            && self.epoch.get_untracked() != Some(page.uid_validity) =>
-                    {
-                        self.load_cached(vec![None], sync_after);
-                        return;
-                    }
-                    Ok(Some(mut page)) if !page.messages.is_empty() || before.is_none() => {
+                    Ok(Some((mut page, range))) => {
                         let cached = refreshed.is_none();
                         page.unavailable_pins = refreshed.unwrap_or_default();
-                        self.apply_page(page, history.clone(), cached);
+                        if position.anchor.is_some()
+                            && self.selection_intent.get_untracked() != intent
+                        {
+                            // A click while the worker was ranking headers takes precedence.
+                            self.reload_list(sync_after);
+                            return;
+                        }
+                        let previous = self.selected.get_untracked();
+                        let previous_start = self.listing.range.get_untracked().start;
+                        self.apply_page(page, range, cached);
+                        let selected = self.selected.get_untracked();
+                        if position.anchor.is_some()
+                            && (selected != previous || range.start != previous_start)
+                        {
+                            self.listing.reveal_row(selected);
+                        }
+                        if let AfterPage::Restore(bookmark) = after {
+                            self.restore_bookmark(bookmark);
+                        }
+                        if let AfterPage::OpenEdge(next) = after
+                            && self.selection_intent.get_untracked() == intent
+                        {
+                            let len = self.messages.with_untracked(|m| m.len());
+                            if len > 0 {
+                                let i = if next { 0 } else { len - 1 };
+                                self.open_message(i);
+                                self.listing.reveal_row(i);
+                            }
+                        }
                     }
-                    Ok(Some(_)) if before.is_some() && refreshed.is_some() => {
-                        let mut previous = history;
-                        previous.pop();
-                        self.read_page(previous, false, refreshed);
-                        return;
-                    }
-                    Ok(_) => self.status.set(text("mail-no-cache")),
-                    Err(error) => self
+                    Ok(None) => self.status.set(text("mail-no-cache")),
+                    Err(e) => self
                         .status
-                        .set(format!("{} · {error:#}", text("mail-cache-error"))),
+                        .set(format!("{} · {e:#}", text("mail-cache-error"))),
                 }
                 if sync_after {
-                    self.sync_page(history);
+                    self.sync.request(self, None);
                 }
             },
         );
     }
-
     pub(super) fn download_selected(self) {
         let Some((epoch, uid)) = self.messages.with_untracked(|ms| {
             ms.get(self.selected.get_untracked())
@@ -170,16 +203,16 @@ impl Mailbox {
         }
         let folder = self.active_folder.get_untracked();
         let request = self.request.get_untracked();
-        let history = self.history.get_untracked();
-        let before = history.last().copied().flatten();
+        let position = self.current_position();
+        let order = self.listing.order.get_untracked();
         self.status.set(text("mail-body-loading"));
         let account = self.account.get_value();
         self.run_blocking(
             "Download original message",
             move || {
                 let raw = transport::body(&account, &folder, epoch, uid, true)?;
-                let mut page = transport::page(&account, &folder, before, true)?;
-                if let Some(current) = &mut page {
+                let mut page = transport::ordered_page(&account, &folder, order, position)?;
+                if let Some((current, _)) = &mut page {
                     current.display_original(epoch, uid, &raw)?;
                 }
                 Ok(page)
@@ -197,8 +230,8 @@ impl Mailbox {
                     return;
                 }
                 match result {
-                    Ok(Some(page)) => {
-                        self.apply_page(page, history, true);
+                    Ok(Some((page, range))) => {
+                        self.apply_page(page, range, true);
                     }
                     Ok(None) => self.status.set(text("mail-no-cache")),
                     Err(error) => self
@@ -251,12 +284,25 @@ impl Mailbox {
         self.archive.close();
         let id = self.request_id();
         let target = folder.clone();
+        let order = self.listing.order.get_untracked();
         let selection_intent = self.selection_intent.get_untracked();
         let was_composing = self.draft.visible.get_untracked();
         let account = self.account.get_value();
         self.run_blocking(
             "Open cached search result",
-            move || transport::containing_page(&account, &target, epoch, uid),
+            move || {
+                transport::ordered_page(
+                    &account,
+                    &target,
+                    order,
+                    Position {
+                        start: 0,
+                        anchor: Some((epoch, uid)),
+                        require_anchor: true,
+                    },
+                )?
+                .context("Missing cached folder")
+            },
             move |result| {
                 if self.request.get_untracked() != id {
                     return;
@@ -268,7 +314,7 @@ impl Mailbox {
                     return;
                 }
                 match result {
-                    Ok((page, history)) => {
+                    Ok((page, range)) => {
                         let Some(index) = page
                             .messages
                             .iter()
@@ -276,10 +322,14 @@ impl Mailbox {
                         else {
                             return;
                         };
+                        if folder != self.active_folder.get_untracked() {
+                            self.remember_folder();
+                        }
                         self.reset_folder(folder);
                         self.draft.visible.set(false);
-                        self.apply_page(page, history, true);
+                        self.apply_page(page, range, true);
                         self.open_message(index);
+                        self.listing.reveal_row(index);
                     }
                     Err(error) => self
                         .status

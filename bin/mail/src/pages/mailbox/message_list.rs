@@ -1,6 +1,7 @@
 //! Messages on the current cached page, with a local sender/subject filter.
+use super::transport::PAGE_SIZE;
 use super::{Mailbox, subject};
-use crate::entities::message::Message;
+use crate::entities::{inbox::listing::Column, message::Message};
 use gds::{
     i18n::text_untracked as text,
     ui::{
@@ -37,15 +38,45 @@ fn excerpt(body: &str) -> String {
     snippet
 }
 
+#[derive(Clone, Copy)]
+pub(super) enum Neighbor {
+    Row(usize),
+    Page(bool),
+}
+
 impl Mailbox {
     pub(super) fn matching_indices(self, messages: &[Message], query: &str) -> Vec<usize> {
         let query = query.trim().to_lowercase();
-        messages
+        let mut rows: Vec<_> = messages
             .iter()
             .enumerate()
             .filter(|(_, m)| matches(m, &query))
             .map(|(i, _)| i)
-            .collect()
+            .collect();
+        if !rows.is_empty() && messages[rows[0]].remote_id.is_none() {
+            let order = self.listing.order.get();
+            match order.column {
+                Column::Date => rows.sort_by_key(|&i| (messages[i].sent_at, i)),
+                Column::Subject => {
+                    rows.sort_by_cached_key(|&i| (messages[i].subject.trim().to_lowercase(), i))
+                }
+                Column::Sender => rows.sort_by_cached_key(|&i| {
+                    (
+                        messages[i].sender_label.to_lowercase(),
+                        messages[i]
+                            .sender_address
+                            .as_deref()
+                            .unwrap_or_default()
+                            .to_lowercase(),
+                        i,
+                    )
+                }),
+            }
+            if order.descending {
+                rows.reverse();
+            }
+        }
+        rows
     }
 
     pub(super) fn has_matches(self) -> bool {
@@ -65,21 +96,45 @@ impl Mailbox {
         }
     }
 
-    pub(super) fn neighbor(self, next: bool) -> Signal<Option<usize>, LocalStorage> {
+    pub(super) fn neighbor(self, next: bool) -> Signal<Option<Neighbor>, LocalStorage> {
         Signal::derive_local(move || {
-            let ids = self.matching_indices(&self.messages.get(), &self.filter.get());
+            let filter = self.filter.get();
+            let ids = self.matching_indices(&self.messages.get(), &filter);
             let selected = self.selected.get();
             let position = ids.iter().position(|&i| i == selected)?;
             let adjacent = if next {
-                position.checked_add(1)?
+                ids.get(position + 1)
             } else {
-                position.checked_sub(1)?
+                position.checked_sub(1).and_then(|i| ids.get(i))
             };
-            ids.get(adjacent).copied()
+            adjacent.copied().map(Neighbor::Row).or_else(|| {
+                let range = self.listing.range.get();
+                (filter.trim().is_empty()
+                    && !self.fetching.get()
+                    && if next {
+                        range.start + PAGE_SIZE < range.total
+                    } else {
+                        range.start > 0
+                    })
+                .then_some(Neighbor::Page(next))
+            })
         })
     }
 
+    pub(super) fn open_neighbor(self, target: Neighbor) {
+        match target {
+            Neighbor::Row(i) => {
+                self.open_message(i);
+                self.listing.reveal_row(i);
+            }
+            Neighbor::Page(next) => self.step_page(next, true),
+        }
+    }
+
     pub(super) fn open_message(self, index: usize) {
+        if !self.single_pane.get_untracked() || !self.showing_reader.get_untracked() {
+            self.listing.capture();
+        }
         self.selection_intent.update(|version| *version += 1);
         if self.selected.get_untracked() != index {
             self.select(index);
@@ -90,6 +145,7 @@ impl Mailbox {
     }
 
     fn entry(self, index: usize, message: &Message) -> AnyView {
+        let row_ref = self.listing.row_ref(index);
         let title = subject(message);
         let sender = if message.sender_label.is_empty() {
             text("mail-unknown-sender")
@@ -111,7 +167,9 @@ impl Mailbox {
             .iter()
             .any(|f| f.eq_ignore_ascii_case(r"\Flagged"));
         let accessible = [
-            Some(sender.clone()),
+            Some(message.from.clone())
+                .filter(|s| !s.is_empty())
+                .or_else(|| Some(sender.clone())),
             Some(title.clone()),
             unread.then(|| text("mail-org-unread-label")),
             starred.then(|| text("mail-org-starred-label")),
@@ -132,7 +190,7 @@ impl Mailbox {
             .map(|date| Timestamp::new(Some(date)).into_view())
             .unwrap_or_else(|| AnyView::new(view! { text { "—" } }));
         AnyView::new(view! {
-            row(class = "mail-list-row", class:mail-picked = move || picked.get(), class:mail-org-unread = unread,
+            row(node_ref=row_ref, class = "mail-list-row", class:mail-picked = move || picked.get(), class:mail-org-unread = unread,
                 tabindex = Focus::Sequential, a11y:role = zgui::vocab::Role::ListBoxOption,
                 a11y:label = accessible, a11y:selected = move || picked.get(),
                 on:click = move |ev: &mut EventCx<'_, events::Click>| self.organize.click(self,index,ev.modifiers),
@@ -183,7 +241,14 @@ impl Mailbox {
             column(class = "mail-folder-header") {
                 PageHeader(class = "mail-folder-heading") {
                     PageTitle {{move || self.folder_name(local)}}
-                    text(class = "mail-folder-total") {{move || gds::t!("mail-visible-count", count = self.matching_indices(&self.messages.get(), &self.filter.get()).len() as i64)}}
+                    text(class = "mail-folder-total") {{move || {
+                        if local || !self.filter.with(|f| f.trim().is_empty()) {
+                            let count = self.matching_indices(&self.messages.get(), &self.filter.get()).len();
+                            gds::t!("mail-visible-count", count = count as i64)
+                        } else {
+                            gds::t!("mail-list-count", count = self.listing.range.get().total as i64)
+                        }
+                    }}}
                     box(class = "mail-list-spacer") {}
                     {account_search.then(||self.organize.tools(self))}
                     {account_search.then(|| view! {
@@ -214,18 +279,38 @@ impl Mailbox {
         })
     }
 
+    fn sort_column(self, column: Column, label: &'static str, local: bool) -> AnyView {
+        AnyView::new(view! {
+            Button(size=ButtonSize::Sm, variant=ButtonVariant::Ghost,
+                on:click=move |_| self.change_order(column,local)) {
+                {text(label)}
+                {move || {
+                    let order = self.listing.order.get();
+                    (order.column == column).then(|| {
+                        let (icon, direction) = if order.descending {
+                            (IconName::ChevronDown, "mail-list-descending")
+                        } else {
+                            (IconName::ChevronUp, "mail-list-ascending")
+                        };
+                        view! {Icon(name=icon, size=12., label=text(direction))}.into_view()
+                    })
+                }}
+            }
+        })
+    }
+
     pub(super) fn list(self, local: bool) -> AnyView {
+        self.listing.observe_viewport();
         AnyView::new(view! {
             column(class = "mail-list-pane", a11y:label=move||self.folder_name(local)) {
-                row(class = "mail-column-head", a11y:hidden = true) {
-                    box(class = "mail-row-state") {}
-                    row(class = "mail-column-names") {
-                        text(class = "mail-column-subject") {{text("mail-subject")}}
-                        text(class = "mail-column-from") {{text("mail-from")}}
+                row(class = "mail-column-head") {
+                    row(class="mail-sort-names") {
+                        box(class="mail-sort-subject") {{self.sort_column(Column::Subject,"mail-subject",local)}}
+                        box(class="mail-sort-sender") {{self.sort_column(Column::Sender,"mail-from",local)}}
                     }
-                    text(class = "mail-row-date") {{text("mail-column-date")}}
+                    {self.sort_column(Column::Date,"mail-column-date",local)}
                 }
-                scroll(class = "mail-list-scroll") {
+                scroll(class = "mail-list-scroll",node_ref=self.listing.viewport) {
                     column(class = "mail-list-items", a11y:role=zgui::vocab::Role::ListBox, a11y:label=move||self.folder_name(local)) {
                         {move || {
                             let messages = self.messages.get();
@@ -246,16 +331,21 @@ impl Mailbox {
                         }}
                     }
                 }
-                {move || (self.history.with(|h| h.len() > 1) || self.next_before.get().is_some()).then(|| view! {
-                    row(class = "mail-pagination") {
-                        IconButton(icon = IconName::ArrowLeft, label = text("mail-newer"),
-                            disabled = Signal::derive_local(move || self.fetching.get() || self.history.with(|h| h.len() <= 1)),
-                            on:click = move |_| self.newer())
-                        IconButton(icon = IconName::ArrowRight, label = text("mail-older"),
-                            disabled = Signal::derive_local(move || self.fetching.get() || self.next_before.get().is_none()),
-                            on:click = move |_| self.older())
-                    }
-                })}
+                {move || {
+                    let r=self.listing.range.get();
+                    (r.total>PAGE_SIZE || r.remote_before.is_some()).then(|| view! {
+                        row(class = "mail-pagination") {
+                            text(class="mail-page-range") {{gds::t!("mail-list-range",first=(r.start+1) as i64,last=(r.start+PAGE_SIZE).min(r.total) as i64)}}
+                            {r.remote_before.map(|before|view! {
+                                Button(size=ButtonSize::Sm,variant=ButtonVariant::Ghost,disabled=Signal::derive_local(move||self.offline.get() || self.fetching.get()),
+                                    on:click=move |_|self.sync.request(self,Some(before))) {{text("mail-list-remote-history")}}
+                            }.into_view())}
+                            box(class="mail-list-spacer") {}
+                            IconButton(icon=IconName::ArrowLeft,label=text("mail-list-previous-page"),disabled=Signal::derive_local(move||self.fetching.get() || r.start==0),on:click=move |_|self.step_page(false,false))
+                            IconButton(icon=IconName::ArrowRight,label=text("mail-list-next-page"),disabled=Signal::derive_local(move||self.fetching.get() || r.start+PAGE_SIZE>=r.total),on:click=move |_|self.step_page(true,false))
+                        }
+                    })
+                }}
             }
         })
     }

@@ -17,6 +17,7 @@ mod conversations;
 mod document;
 mod download;
 mod folders;
+mod list_navigation;
 mod manage;
 mod message_list;
 mod migration;
@@ -100,8 +101,7 @@ pub(super) struct Mailbox {
     selection_intent: RwSignal<u64>,
     offline: RwSignal<bool>,
     fetching: RwSignal<bool>,
-    history: RwSignal<Vec<Option<u32>>>,
-    next_before: RwSignal<Option<u32>>,
+    listing: list_navigation::Navigation,
     epoch: RwSignal<Option<u32>>,
     pub status: RwSignal<String>,
     render_notice: RwSignal<Option<String>>,
@@ -158,8 +158,7 @@ impl Mailbox {
             selection_intent: RwSignal::new(0),
             offline: RwSignal::new(offline),
             fetching: RwSignal::new(false),
-            history: RwSignal::new(vec![None]),
-            next_before: RwSignal::new(None),
+            listing: list_navigation::Navigation::new(),
             epoch: RwSignal::new(None),
             status,
             render_notice: RwSignal::new(None),
@@ -201,7 +200,12 @@ impl Mailbox {
         self.status.set(String::new());
     }
 
-    fn apply_page(self, page: transport::Page, history: Vec<Option<u32>>, cached: bool) {
+    fn apply_page(
+        self,
+        page: transport::Page,
+        range: crate::entities::inbox::listing::Range,
+        cached: bool,
+    ) {
         let old = self.messages.get_untracked();
         let current = old.get(self.selected.get_untracked());
         let keep = current
@@ -222,8 +226,7 @@ impl Mailbox {
         }
         self.messages.set(Rc::new(page.messages));
         self.organize.constrain(self.organize.visible(self));
-        self.history.set(history);
-        self.next_before.set(page.next_before);
+        self.listing.range.set(range);
         self.epoch.set(Some(page.uid_validity));
         self.reconcile_filter();
         let count = i64::from(page.mailbox_count);
@@ -245,22 +248,6 @@ impl Mailbox {
             ));
         }
         self.status.set(label);
-    }
-
-    fn older(self) {
-        if let Some(uid) = self.next_before.get_untracked() {
-            let mut history = self.history.get_untracked();
-            history.push(Some(uid));
-            self.load_cached(history, !self.offline.get_untracked());
-        }
-    }
-
-    fn newer(self) {
-        let mut history = self.history.get_untracked();
-        if history.len() > 1 {
-            history.pop();
-            self.load_cached(history, false);
-        }
     }
 
     fn toggle_theme(self) {
@@ -417,7 +404,7 @@ pub fn workspace(
                     if let Some((folder,epoch,uid)) = profiles.take_target() {
                         mail.open_cached_hit(folder,epoch,uid);
                     } else {
-                        mail.load_cached(vec![None], false);
+                        mail.reload_list(false);
                     }
                 }
                 chrome::window(mail, local, width, split, can_split)
