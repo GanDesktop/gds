@@ -25,6 +25,10 @@ icon = "assets/files/icon-solid.svg"
 name = "GDS Images"
 icon = "assets/images/icon-solid.svg"
 
+[package.metadata.gds.about.applications.gds-mail]
+name = "GDS Mail"
+icon = "assets/mail/icon-solid.svg"
+
 [workspace]
 members = ["macros/gds-settings-derive"]
 resolver = "3"

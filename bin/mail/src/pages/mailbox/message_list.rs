@@ -1,0 +1,162 @@
+//! Messages on the current cached page, with a local sender/subject filter.
+use super::{Mailbox, subject};
+use crate::entities::message::Message;
+use gds::{
+    i18n::text_untracked as text,
+    ui::{IconButtonProps, IconName, field::InputFieldProps, time::Timestamp},
+};
+use zgui::prelude::*;
+use zgui_ui_primitives::Binding;
+
+fn matches(message: &Message, query: &str) -> bool {
+    query.is_empty()
+        || message.subject.to_lowercase().contains(query)
+        || message.from.to_lowercase().contains(query)
+}
+
+fn excerpt(body: &str) -> String {
+    let mut snippet = String::new();
+    let mut space = false;
+    for ch in body.trim_start().chars().take(120) {
+        if ch.is_whitespace() {
+            space = true;
+        } else {
+            if space {
+                snippet.push(' ');
+            }
+            space = false;
+            snippet.push(ch);
+        }
+    }
+    snippet
+}
+
+impl Mailbox {
+    fn matching_indices(self, messages: &[Message], query: &str) -> Vec<usize> {
+        let query = query.trim().to_lowercase();
+        messages
+            .iter()
+            .enumerate()
+            .filter(|(_, m)| matches(m, &query))
+            .map(|(i, _)| i)
+            .collect()
+    }
+
+    pub(super) fn has_matches(self) -> bool {
+        let query = self.filter.get().trim().to_lowercase();
+        self.messages
+            .with(|messages| messages.iter().any(|m| matches(m, &query)))
+    }
+
+    pub(super) fn reconcile_filter(self) {
+        let messages = self.messages.get_untracked();
+        let query = self.filter.get_untracked().trim().to_lowercase();
+        let selected = self.selected.get_untracked();
+        if !messages.get(selected).is_some_and(|m| matches(m, &query))
+            && let Some(first) = messages.iter().position(|m| matches(m, &query))
+        {
+            self.select(first);
+        }
+    }
+
+    pub(super) fn neighbor(self, next: bool) -> Signal<Option<usize>, LocalStorage> {
+        Signal::derive_local(move || {
+            let ids = self.matching_indices(&self.messages.get(), &self.filter.get());
+            let selected = self.selected.get();
+            let position = ids.iter().position(|&i| i == selected)?;
+            let adjacent = if next {
+                position.checked_add(1)?
+            } else {
+                position.checked_sub(1)?
+            };
+            ids.get(adjacent).copied()
+        })
+    }
+
+    pub(super) fn open_message(self, index: usize) {
+        if self.selected.get_untracked() != index {
+            self.select(index);
+        }
+        self.showing_reader.set(true);
+        self.draft.visible.set(false);
+    }
+
+    fn entry(self, index: usize, message: &Message) -> AnyView {
+        let title = subject(message);
+        let sender = if message.sender_label.is_empty() {
+            text("mail-unknown-sender")
+        } else {
+            message.sender_label.clone()
+        };
+        let description = excerpt(&message.text);
+        let accessible = format!("{sender} · {title}");
+        let sent = message
+            .sent_at
+            .map(|date| Timestamp::new(Some(date)).into_view());
+        AnyView::new(view! {
+            column(class = "mail-list-row", class:mail-picked = move || self.selected.get() == index,
+                tabindex = Focus::Sequential, a11y:role = zgui::vocab::Role::Button,
+                a11y:label = accessible, a11y:selected = move || self.selected.get() == index,
+                on:click = move |_| self.open_message(index),
+                on:key_down = move |ev: &mut EventCx<'_, events::KeyDown>| {
+                    if ev.modifiers.is_empty() && (ev.key == Key::Named(NamedKey::Enter) || ev.key.as_str() == Some(" ")) {
+                        ev.prevent_default(); self.open_message(index);
+                    }
+                }) {
+                row(class = "mail-list-byline") {
+                    text(class = "mail-list-from") {{sender}}
+                    {sent}
+                }
+                text(class = "mail-list-subject") {{title}}
+                text(class = "mail-list-excerpt") {{description}}
+            }
+        })
+    }
+
+    pub(super) fn list(self, local: bool) -> AnyView {
+        let binding = Binding::controlled(
+            Signal::derive_local(move || self.filter.get()),
+            move |value| {
+                self.filter.set(value);
+                self.reconcile_filter();
+            },
+        );
+        AnyView::new(view! {
+            column(class = "mail-list-pane", a11y:label = text("mail-inbox")) {
+                column(class = "mail-list-header") {
+                    row(class = "mail-list-title-row") {
+                        text(class = "mail-list-title") {{move || self.folder_name(local)}}
+                        text(class = "mail-list-count") {{move || self.matching_indices(&self.messages.get(), &self.filter.get()).len().to_string()}}
+                    }
+                    InputField(class = "mail-list-filter", value = binding, leading_icon = IconName::Search,
+                        label = text("mail-filter"), placeholder = text("mail-filter"),
+                        on_clear = zgui::reactive::UnsyncCallback::new(move |_| self.filter.set(String::new())))
+                }
+                scroll(class = "mail-list-scroll") {
+                    column(class = "mail-list-items") {
+                        {move || {
+                            let messages = self.messages.get();
+                            let indices = self.matching_indices(&messages, &self.filter.get());
+                            if indices.is_empty() {
+                                let label = text(if self.filter.with(|f| f.trim().is_empty()) { "mail-empty" } else { "mail-no-match" });
+                                vec![AnyView::new(view! { text(class = "mail-list-empty") {{label}} })]
+                            } else {
+                                indices.into_iter().map(|i| self.entry(i, &messages[i])).collect()
+                            }
+                        }}
+                    }
+                }
+                {move || (self.history.with(|h| h.len() > 1) || self.next_before.get().is_some()).then(|| view! {
+                    row(class = "mail-pagination") {
+                        IconButton(icon = IconName::ArrowLeft, label = text("mail-newer"),
+                            disabled = Signal::derive_local(move || self.fetching.get() || self.history.with(|h| h.len() <= 1)),
+                            on:click = move |_| self.newer())
+                        IconButton(icon = IconName::ArrowRight, label = text("mail-older"),
+                            disabled = Signal::derive_local(move || self.fetching.get() || self.next_before.get().is_none()),
+                            on:click = move |_| self.older())
+                    }
+                })}
+            }
+        })
+    }
+}

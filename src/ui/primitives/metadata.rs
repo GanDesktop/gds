@@ -94,6 +94,9 @@ impl Application {
             b"assets/images/icon-solid.svg" => {
                 Some(include_str!("../../../assets/images/icon-solid.svg"))
             }
+            b"assets/mail/icon-solid.svg" => {
+                Some(include_str!("../../../assets/mail/icon-solid.svg"))
+            }
             _ => None,
         }
     }

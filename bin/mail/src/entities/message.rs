@@ -1,4 +1,11 @@
-use std::{collections::HashMap, fs::File, io::Read, path::Path, sync::Arc};
+use std::{
+    collections::HashMap,
+    fs::File,
+    io::Read,
+    path::Path,
+    sync::Arc,
+    time::{Duration, SystemTime, UNIX_EPOCH},
+};
 
 use anyhow::{Context, Result, bail};
 use mailparse::{DispositionType, MailHeaderMap, ParsedMail};
@@ -14,6 +21,9 @@ pub struct Message {
     pub reply_to: String,
     pub subject: String,
     pub from: String,
+    pub sender_label: String,
+    pub sender_address: Option<String>,
+    pub sent_at: Option<SystemTime>,
     pub html: Option<Document>,
     pub text: String,
     pub has_plain_part: bool,
@@ -104,6 +114,37 @@ impl Message {
         let text = plain
             .or_else(|| html.as_ref().map(Document::plain))
             .context("EML has no displayable text/html or text/plain MIME body")?;
+        let from = mail.headers.get_first_value("From").unwrap_or_default();
+        let (sender_label, sender_address) = mail
+            .headers
+            .get_first_header("From")
+            .and_then(|h| mailparse::addrparse_header(h).ok())
+            .and_then(|list| match &list[..] {
+                [mailparse::MailAddr::Single(sender)] => Some(
+                    match sender
+                        .display_name
+                        .as_ref()
+                        .filter(|n| !n.is_empty() && *n != &sender.addr)
+                    {
+                        Some(name) => (name.clone(), Some(sender.addr.clone())),
+                        None => (sender.addr.clone(), None),
+                    },
+                ),
+                _ => None,
+            })
+            .unwrap_or_else(|| (from.clone(), None));
+        let sent_at = mail
+            .headers
+            .get_first_value("Date")
+            .and_then(|date| mailparse::dateparse(&date).ok())
+            .and_then(|seconds| {
+                let offset = Duration::from_secs(seconds.unsigned_abs());
+                if seconds < 0 {
+                    UNIX_EPOCH.checked_sub(offset)
+                } else {
+                    UNIX_EPOCH.checked_add(offset)
+                }
+            });
         Ok(Self {
             raw: Arc::from(bytes),
             remote_id: None,
@@ -114,7 +155,10 @@ impl Message {
                 .or_else(|| mail.headers.get_first_value("From"))
                 .unwrap_or_default(),
             subject: mail.headers.get_first_value("Subject").unwrap_or_default(),
-            from: mail.headers.get_first_value("From").unwrap_or_default(),
+            from,
+            sender_label,
+            sender_address,
+            sent_at,
             html,
             text,
             has_plain_part,

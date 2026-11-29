@@ -1,6 +1,17 @@
 use crate::entities::message::{self as html, Document, Message, Node};
 
 #[test]
+fn mailbox_row_preserves_quoted_sender_and_only_dates_known_messages() {
+    let mail = Message::parse(b"From: \"Smith, Jane\" <jane@example.net>\r\nDate: Thu, 1 Jan 1970 00:00:00 +0000\r\n\r\nHello").unwrap();
+    assert_eq!(mail.sender_label, "Smith, Jane");
+    assert_eq!(mail.sender_address.as_deref(), Some("jane@example.net"));
+    assert_eq!(mail.sent_at, Some(std::time::UNIX_EPOCH));
+    let no_date = Message::parse(b"From: jane@example.net\r\n\r\nHello").unwrap();
+    assert_eq!(no_date.sender_label, "jane@example.net");
+    assert_eq!((no_date.sender_address, no_date.sent_at), (None, None));
+}
+
+#[test]
 fn invoice_preserves_totals_and_selects_the_real_plain_alternative() {
     let m = Message::parse(include_bytes!(concat!(
         env!("CARGO_MANIFEST_DIR"),

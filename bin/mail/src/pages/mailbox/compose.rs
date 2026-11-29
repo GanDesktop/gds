@@ -5,8 +5,12 @@ use gds::{
     app::Gds,
     i18n::text_untracked as text,
     ui::{
-        button::{ButtonProps, ButtonSize, ButtonVariant},
-        field::{InputFieldProps, TextareaFieldProps},
+        button::{ButtonProps, ButtonSize, IconButtonProps},
+        field::{FieldLabelProps, InputFieldProps, TextareaFieldProps},
+        icon::IconName,
+        page::{
+            ContentPageProps, PageActionsProps, PageHeaderProps, PageNoticeProps, PageTitleProps,
+        },
     },
 };
 use zgui::prelude::*;
@@ -303,37 +307,76 @@ impl Draft {
         );
     }
 
+    pub fn has_content(self) -> bool {
+        [self.to, self.cc, self.bcc, self.subject, self.body]
+            .into_iter()
+            .any(|field| field.with(|value| !value.is_empty()))
+    }
+
     pub fn view(self, mail: Mailbox) -> AnyView {
         let disabled = Signal::derive_local(move || self.loading.get());
-        let send_disabled = Signal::derive_local(move || self.loading.get() || self.sending.get());
         let from = ["GDS_MAIL_FROM", "GDS_MAIL_SMTP_USER", "GDS_MAIL_USER"]
             .into_iter()
             .find_map(|key| std::env::var(key).ok().filter(|value| !value.is_empty()));
-        let from = from.map(|address| {
-            let label = format!("{} · {address}", text("mail-from"));
-            AnyView::new(view! { text(class = "mail-status") {{label}} })
-        });
+        let headers: Vec<_> = [
+            ("mail-to", self.to),
+            ("mail-cc", self.cc),
+            ("mail-bcc", self.bcc),
+            ("mail-subject", self.subject),
+        ]
+        .into_iter()
+        .map(|(key, field)| {
+            let label = NodeRef::new();
+            let input = NodeRef::new();
+            view! {
+                row(class = "mail-compose-row") {
+                    FieldLabel(node_ref = label, class = "mail-compose-label", on:click = move |_| input.focus()) {{text(key)}}
+                    InputField(
+                        class = "mail-compose-input",
+                        compact = true,
+                        value = self.binding(field),
+                        labelled_by = label,
+                        node_ref = input,
+                        disabled = disabled,
+                    )
+                }
+            }
+        })
+        .collect();
+        let body_label = NodeRef::new();
+        let body_input = NodeRef::new();
         AnyView::new(view! {
-            column(class = "mail-scroll") {
-                column(class = "mail-page mail-compose") {
-                    text(class = "mail-subject") {{text("mail-compose")}}
-                    {from}
-                    {move || self.loading.get().then(|| view! { text(class = "mail-status") {{text("mail-draft-loading")}} })}
-                    {move || self.error.get().map(|msg| view! { text(class = "mail-status") {{msg}} })}
-                    text(class = "mail-field-label") {{text("mail-to")}}
-                    InputField(value = self.binding(self.to), label = text("mail-to"), disabled = disabled)
-                    text(class = "mail-field-label") {{text("mail-cc")}}
-                    InputField(value = self.binding(self.cc), label = text("mail-cc"), disabled = disabled)
-                    text(class = "mail-field-label") {{text("mail-bcc")}}
-                    InputField(value = self.binding(self.bcc), label = text("mail-bcc"), disabled = disabled)
-                    text(class = "mail-field-label") {{text("mail-subject")}}
-                    InputField(value = self.binding(self.subject), label = text("mail-subject"), disabled = disabled)
-                    text(class = "mail-field-label") {{text("mail-message")}}
-                    TextareaField(class = "mail-draft-body", value = self.binding(self.body), label = text("mail-message"), disabled = disabled)
-                    row(class = "mail-actions") {
-                        Button(size = ButtonSize::Sm, disabled = send_disabled, on:click = move |_| self.send(mail)) {{text("mail-send")}}
-                        Button(size = ButtonSize::Sm, variant = ButtonVariant::Ghost,
-                            on:click = move |_| self.visible.set(false)) {{text("mail-back")}}
+            ContentPage(class = "mail-compose-page") {
+                PageHeader(class = "mail-compose-header") {
+                    IconButton(icon = IconName::ArrowLeft, label = text("mail-back"), on:click = move |_| self.visible.set(false))
+                    PageTitle() {{text("mail-compose")}}
+                    PageActions() {
+                        Button(icon = IconName::Send, size = ButtonSize::Sm, disabled = disabled,
+                            loading = Signal::derive_local(move || self.sending.get()),
+                            on:click = move |_| self.send(mail)) {{text("mail-send")}}
+                    }
+                }
+                {move || self.loading.get().then(|| AnyView::new(view! {
+                    PageNotice(a11y:role = Role::Status) {{text("mail-draft-loading")}}
+                }))}
+                {move || self.error.get().map(|msg| AnyView::new(view! {
+                    PageNotice(a11y:role = Role::Alert) {{msg}}
+                }))}
+                column(class = "mail-compose-sheet") {
+                    column(class = "mail-compose-fields") {
+                        {from.map(|address| view! {
+                            row(class = "mail-compose-row mail-compose-identity") {
+                                text(class = "mail-compose-label") {{text("mail-from")}}
+                                text(class = "mail-compose-address") {{address}}
+                            }
+                        })}
+                        {headers}
+                    }
+                    column(class = "mail-compose-body") {
+                        FieldLabel(node_ref = body_label, class = "mail-compose-body-label",
+                            on:click = move |_| body_input.focus()) {{text("mail-message")}}
+                        TextareaField(class = "mail-compose-editor", value = self.binding(self.body),
+                            labelled_by = body_label, node_ref = body_input, disabled = disabled)
                     }
                 }
             }

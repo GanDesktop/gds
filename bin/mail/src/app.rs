@@ -8,7 +8,6 @@ use crate::{
         transport,
     },
     pages::mailbox,
-    shared::theme::theme,
 };
 use anyhow::{Context, Result};
 use clap::{Parser, Subcommand};
@@ -147,12 +146,30 @@ pub(crate) fn run(samples: &[&[u8]]) -> Result<()> {
     let result = zgui::app()
         .with_application_id("io.github.GanDesktop.Mail")
         .with_title(title.as_str())
-        .with_size(1040., 740.)
-        .with_stylesheet(include_str!("pages/mailbox/reader.css"))
+        .with_size(
+            gds::ui::window::INITIAL_WIDTH,
+            gds::ui::window::INITIAL_HEIGHT,
+        )
+        // All three sheets are loaded together so hidden panes stay hidden during view switches.
+        .with_stylesheet(concat!(
+            include_str!("pages/mailbox/document.css"),
+            "\n",
+            include_str!("pages/mailbox/compose.css"),
+            "\n",
+            include_str!("pages/mailbox/chrome.css")
+        ))
         .with_context(move || {
             let gds = Gds::install_process(tasks);
             gds.i18n().install_catalog(catalog);
-            if let Err(error) = gds.appearance().theme().apply(&theme(false)) {
+            let appearance = gds::appearance::theme::Appearance::default();
+            if let Err(error) = gds.appearance().theme().apply(&appearance).or_else(|_| {
+                gds.appearance()
+                    .theme()
+                    .apply(&appearance.builtin_fallback())
+            }) {
+                eprintln!("{error}");
+            }
+            if let Err(error) = gds.appearance().typography().apply(&Default::default()) {
                 eprintln!("{error}");
             }
         })
