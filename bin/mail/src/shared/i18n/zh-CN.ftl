@@ -73,7 +73,7 @@ mail-message-actions = 更多邮件操作
 mail-page-total = 本页 { $count } 封邮件
 mail-sync-complete = 已同步 · 此文件夹共 { $count } 封邮件
 mail-sync-cached = 离线缓存 · 上次同步时有 { $count } 封邮件
-mail-search-title = 搜索离线邮件
+mail-search-title = 搜索邮件
 mail-search-phrase = 输入发件人、主题或正文
 mail-search-action = 搜索
 mail-search-all-folders = 单一账户的全部文件夹
@@ -81,7 +81,7 @@ mail-search-rebuild = 从缓存重建搜索索引
 mail-search-progress = 正在索引邮件 · { $done } / { $total }
 mail-search-working = 正在搜索已下载的邮件…
 mail-search-error = 无法搜索离线邮件
-mail-search-empty = 此范围内没有匹配的已下载邮件
+mail-search-empty = 当前范围内没有找到匹配的邮件
 mail-search-range = 正在显示第 { $first } 至 { $last } 条结果
 
 mail-body-offline = 这封邮件的正文尚未缓存在本机。
@@ -199,7 +199,7 @@ mail-zoom-in = 放大正文
 mail-zoom-out = 缩小正文
 mail-zoom-reset = 恢复 100%
 
-mail-search-missing-bodies = { $count } 封仅能搜索邮件头
+mail-search-missing-bodies = 本地缓存中有 { $count } 封仅包含邮件头
 mail-search-missing-headers = 上次同步时另有 { $count } 封尚未缓存邮件头
 mail-search-unvisited = { $count } 个文件夹尚未同步
 
@@ -219,3 +219,17 @@ mail-visible-count = { $count } 封
 mail-split-reader = 并排阅读
 mail-column-date = 日期
 mail-clear-page-filter = 清除筛选
+
+mail-search-server = 搜索服务器
+mail-search-cache-only = 仅查本地
+mail-search-server-working = 同时搜索本地邮件和 IMAP 服务器…
+mail-search-local-range = 范围为本地缓存
+mail-search-offline-range = 离线 · 仅查本地缓存，重新收取后将查询服务器
+mail-search-server-range = 已搜索本地缓存和 { $count } 个服务器文件夹
+mail-search-server-error = 未能搜索全部服务器文件夹 · 同时显示本地命中
+mail-search-unsupported-files = 附件筛选仅覆盖已缓存的 MIME 内容
+mail-search-server-truncated = 另有 { $count } 个服务器候选摘要尚未加载
+mail-search-server-hit = 服务器命中
+mail-search-server-more = 加载更多服务器结果
+mail-search-no-servers = 无法访问服务器账户 · 仅查本地缓存
+mail-search-server-ready = 输入筛选条件可搜索服务器和本地缓存

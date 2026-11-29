@@ -1,3 +1,4 @@
+pub(crate) mod server;
 use anyhow::Result;
 use std::collections::HashMap;
 
@@ -73,6 +74,26 @@ pub(crate) fn page(
     rebuild: bool,
     progress: impl FnMut(Progress) -> bool,
 ) -> Result<Results> {
+    page_with_server(
+        definition,
+        unified,
+        limit,
+        offset,
+        rebuild,
+        &server::Snapshot::default(),
+        progress,
+    )
+}
+
+pub(crate) fn page_with_server(
+    definition: &Definition,
+    unified: bool,
+    limit: usize,
+    offset: usize,
+    rebuild: bool,
+    snapshot: &server::Snapshot,
+    progress: impl FnMut(Progress) -> bool,
+) -> Result<Results> {
     let available = sources()?;
     let names = labels(&available);
     let scope = scope(definition, &available, unified)?;
@@ -88,7 +109,13 @@ pub(crate) fn page(
         ),
     };
     let mut store = Store::open(&database_path()?)?;
-    let hits = store.find(&definition.phrase, &scope, limit, offset, rebuild, progress)?;
+    let hits = if snapshot.keys.is_empty() {
+        store.find(&definition.phrase, &scope, limit, offset, rebuild, progress)?
+    } else if store.index_search(&scope, rebuild, progress)? {
+        store.search_with_server(&scope, &definition.phrase, limit, offset, &snapshot.keys)?
+    } else {
+        Vec::new()
+    };
     let unread = if unified {
         store.inbox_unread(accounts)?
     } else {

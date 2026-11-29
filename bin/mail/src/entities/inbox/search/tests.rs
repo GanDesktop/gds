@@ -295,3 +295,134 @@ fn cache_coverage_counts_only_the_selected_accounts_and_folders() -> anyhow::Res
     assert_eq!(store.search_coverage(&scope)?, super::Coverage::default());
     Ok(())
 }
+
+#[test]
+fn server_matches_merge_by_account_folder_generation_uid_before_pagination() {
+    use super::ServerKeys;
+    use crate::entities::inbox::SearchBatch;
+    let dir = tempfile::tempdir().unwrap();
+    let mut store = Store::open(&dir.path().join("mail")).unwrap();
+    for (account, folder) in [
+        ("work", "INBOX"),
+        ("personal", "INBOX"),
+        ("work", "Archive"),
+    ] {
+        store
+            .apply_page(account, folder, 4, 1, &[mail(9, "Summary", "unrelated")])
+            .unwrap();
+    }
+    store
+        .apply_page(
+            "work",
+            "INBOX",
+            4,
+            2,
+            &[
+                mail(9, "Summary", "irrelevant"),
+                mail(10, "Cached needle", "cached body"),
+            ],
+        )
+        .unwrap();
+    let scope = Scope::default();
+    let keys = |account: &str, folder: &str, epoch, uids: Vec<u32>| ServerKeys {
+        account: account.into(),
+        folder: folder.into(),
+        epoch,
+        uids,
+    };
+    let live = vec![
+        keys("personal", "INBOX", 3, vec![9]),
+        keys("work", "Archive", 4, vec![9]),
+        keys("work", "INBOX", 4, vec![10, 10]),
+    ];
+    store.index_search(&scope, false, |_| true).unwrap();
+    let results = store
+        .search_with_server(&scope, "needle", 10, 0, &live)
+        .unwrap();
+    assert_eq!(results.len(), 2);
+    assert!(
+        results
+            .iter()
+            .all(|r| r.server_match && r.account == "work")
+    );
+    assert_eq!(
+        store
+            .search_with_server(&scope, "needle", 1, 1, &live)
+            .unwrap()[0]
+            .uid,
+        10
+    );
+    let only_remote = vec![keys("work", "Archive", 4, vec![9])];
+    let both = store
+        .search_with_server(&scope, "needle", 10, 0, &only_remote)
+        .unwrap();
+    assert_eq!(both.iter().filter(|r| r.server_match).count(), 1);
+    assert_eq!(both.iter().filter(|r| !r.server_match).count(), 1);
+    assert_eq!(store.search(&scope, "needle", 10, 0).unwrap().len(), 1);
+
+    let batch: SearchBatch = serde_json::from_value(serde_json::json!({
+    "epoch":5,"count":5,"matched":1,"truncated":0,"headers":[
+       {"uid":1,"header":"U3ViamVjdDogMQ0KDQo=","size":25,"flags":[]}
+    ]}))
+    .unwrap();
+    store.save_search_batch("work", "Archive", batch).unwrap();
+    store.index_search(&scope, false, |_| true).unwrap();
+    assert_eq!(
+        store
+            .search_with_server(&scope, "needle", 10, 0, &only_remote)
+            .unwrap()
+            .len(),
+        1
+    );
+}
+
+#[test]
+fn sparse_server_hit_does_not_skip_ordinary_history_after_rename() -> anyhow::Result<()> {
+    use crate::entities::inbox::{
+        SearchBatch, Update,
+        actions::Renamed,
+        listing::{Order, Position},
+    };
+    let dir = tempfile::tempdir()?;
+    let mut store = Store::open(&dir.path().join("mail"))?;
+    let search: SearchBatch = serde_json::from_value(
+        serde_json::json!({"epoch":5,"count":40,"matched":1,"truncated":0,
+        "headers":[{"uid":1,"header":"U3ViamVjdDogMQ0KDQo=","size":30,"flags":[]}]}),
+    )?;
+    store.save_search_batch("work", "Old", search)?;
+    let header =
+        |uid| serde_json::json!({"uid":uid,"header":"U3ViamVjdDogMg0KDQo=","size":30,"flags":[]});
+    let window = |uid| -> anyhow::Result<Update> {
+        Ok(serde_json::from_value(
+            serde_json::json!({"epoch":5,"count":40,"older":true,
+        "page_uids":[uid],"checkpoint":null,"catch_up":null,"flags":{},"deleted":[],"headers":[header(uid)],"bodies":[]}),
+        )?)
+    };
+    store.apply_update("work", "Old", &window(21)?)?;
+    let before = |store: &mut Store, folder: &str| -> anyhow::Result<Option<u32>> {
+        Ok(store
+            .ordered_page("work", folder, Order::default(), Position::default(), 5)?
+            .unwrap()
+            .1
+            .remote_before)
+    };
+    assert_eq!(before(&mut store, "Old")?, Some(21));
+    store.record_renames(
+        "work",
+        &[Renamed {
+            old: "Old".into(),
+            new: "New".into(),
+            epoch: 5,
+        }],
+    )?;
+    assert_eq!(before(&mut store, "New")?, Some(21));
+    store.apply_update("work", "New", &window(1)?)?;
+    assert_eq!(
+        store
+            .db
+            .query_row("SELECT count(*) FROM imap_search_sparse", [], |row| row
+                .get::<_, i64>(0))?,
+        0
+    );
+    Ok(())
+}

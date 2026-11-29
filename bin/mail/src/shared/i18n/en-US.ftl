@@ -73,7 +73,7 @@ mail-message-actions = More message actions
 mail-page-total = Messages on this page: { $count }
 mail-sync-complete = Folder synced · Server total: { $count }
 mail-sync-cached = Saved folder · Server total at last sync: { $count }
-mail-search-title = Search offline mail
+mail-search-title = Search mail
 mail-search-phrase = Search sender, subject or body
 mail-search-action = Search
 mail-search-all-folders = All folders in one account
@@ -81,7 +81,7 @@ mail-search-rebuild = Rebuild search index from cached mail
 mail-search-progress = Indexing mail · { $done } / { $total }
 mail-search-working = Searching downloaded mail…
 mail-search-error = Could not search offline mail
-mail-search-empty = No matching downloaded mail in this scope
+mail-search-empty = No matching mail in this scope
 mail-search-range = Showing results { $first }–{ $last }
 
 mail-body-offline = This message body is not saved on this device.
@@ -207,7 +207,7 @@ mail-zoom-in = Zoom in
 mail-zoom-out = Zoom out
 mail-zoom-reset = Reset zoom to 100%
 
-mail-search-missing-bodies = Only headers are searchable for { $count } messages
+mail-search-missing-bodies = Messages with only locally cached headers: { $count }
 mail-search-missing-headers = { $count } message headers were still missing at the last sync
 mail-search-unvisited = { $count } folders have not been synced
 
@@ -230,3 +230,20 @@ mail-visible-count = { $count ->
 mail-split-reader = Side-by-side reading
 mail-column-date = Date
 mail-clear-page-filter = Clear filter
+
+mail-search-server = Search server
+mail-search-cache-only = Use cache only
+mail-search-server-working = Searching the cache and IMAP server…
+mail-search-local-range = Scope: local cache
+mail-search-offline-range = Offline · Local cache only. Receive mail to reconnect and search the server.
+mail-search-server-range = Searched the local cache and { $count } IMAP { $count ->
+    [one] folder
+   *[other] folders
+    }
+mail-search-server-error = Some server folders could not be searched · Cached matches included
+mail-search-unsupported-files = The attachment filter covers cached MIME only
+mail-search-server-truncated = { $count } additional server candidates have not been loaded
+mail-search-server-hit = Server match
+mail-search-server-more = Load more server results
+mail-search-no-servers = No available server accounts · Local cache only
+mail-search-server-ready = Enter a phrase or filter to search the server and local cache

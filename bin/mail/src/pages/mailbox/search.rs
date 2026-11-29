@@ -1,6 +1,7 @@
 //! Browse and search cached mail across enabled accounts, retaining its source identity.
 mod filters;
 mod library;
+mod server;
 use crate::entities::saved_search::{Definition, Origin, Saved};
 use library::Library;
 use std::{
@@ -48,6 +49,7 @@ pub(super) struct Bookmark {
     range: Range,
     criteria: Criteria,
     unified: bool,
+    server_limit: Option<usize>,
     offset: usize,
 }
 
@@ -70,6 +72,8 @@ pub(super) struct Search {
     offset: RwSignal<usize>,
     more: RwSignal<bool>,
     busy: RwSignal<bool>,
+    server_limit: RwSignal<Option<usize>>,
+    snapshot: RwSignal<Arc<search::server::Snapshot>, LocalStorage>,
     notice: RwSignal<String>,
     request: StoredValue<Arc<AtomicU64>, LocalStorage>,
 }
@@ -94,6 +98,8 @@ impl Search {
             offset: RwSignal::new(0),
             more: RwSignal::new(false),
             busy: RwSignal::new(false),
+            server_limit: RwSignal::new(None),
+            snapshot: RwSignal::new_local(Arc::default()),
             notice: RwSignal::new(String::new()),
             request: StoredValue::new_local(Arc::default()),
         }
@@ -105,6 +111,7 @@ impl Search {
         self.library.active.set(None);
         self.unified.set(false);
         self.range.set(Range::Account);
+        self.server_limit.set(None);
         self.criteria.set(Criteria::default());
         self.advanced.set(false);
         self.query.set(String::new());
@@ -126,6 +133,7 @@ impl Search {
             range: self.range.get_untracked(),
             criteria: self.criteria.get_untracked(),
             unified: self.unified.get_untracked(),
+            server_limit: self.server_limit.get_untracked(),
             offset: self.offset.get_untracked(),
         }
     }
@@ -136,6 +144,7 @@ impl Search {
         self.query.set(state.query);
         self.criteria.set(state.criteria);
         self.range.set(state.range);
+        self.server_limit.set(state.server_limit);
         self.unified.set(state.unified);
         self.advanced.set(false);
         mail.conversations.close();
@@ -189,6 +198,7 @@ impl Search {
                 range: Range::All,
                 criteria: Criteria::default(),
                 unified: true,
+                server_limit: None,
                 offset: 0,
             },
         );
@@ -315,7 +325,16 @@ impl Search {
     }
 
     fn run(self, mail: Mailbox, offset: usize, rebuild: bool) {
+        self.run_page(mail, offset, rebuild, false)
+    }
+    fn run_page(self, mail: Mailbox, offset: usize, rebuild: bool, reuse: bool) {
+        let previous = self.snapshot.get_untracked();
+        let server_limit = self.server_limit.get_untracked();
+        let offline = mail.offline.get_untracked();
         self.reset();
+        if !reuse {
+            self.snapshot.set(Arc::default())
+        }
         let query = self.query.get_untracked();
         let unified = self.unified.get_untracked();
         let filters = match self.criteria.get_untracked().filters() {
@@ -338,7 +357,11 @@ impl Search {
         let current = self.request.get_value();
         let generation = current.load(Ordering::Relaxed);
         self.busy.set(true);
-        self.notice.set(text("mail-search-working"));
+        self.notice.set(text(if server_limit.is_some() && !offline {
+            "mail-search-server-working"
+        } else {
+            "mail-search-working"
+        }));
         let (tx, mut rx) = tokio::sync::watch::channel(None::<Progress>);
         // Only the newest progress snapshot reaches the GUI if indexing runs ahead of a frame.
         mail.window_owner.with_value(|owner| {
@@ -365,17 +388,33 @@ impl Search {
         mail.run_blocking(
             "Search saved mail",
             move || {
-                search::page(
+                let snapshot = if let Some(limit) = server_limit {
+                    if reuse && previous.reusable(&definition, offline, limit) {
+                        previous
+                    } else {
+                        Arc::new(search::server::collect(
+                            &definition,
+                            offline,
+                            limit,
+                            || current.load(Ordering::Relaxed) == generation,
+                        )?)
+                    }
+                } else {
+                    Arc::default()
+                };
+                let page = search::page_with_server(
                     &definition,
                     unified,
                     PAGE_SIZE + 1,
                     offset,
                     rebuild,
+                    &snapshot,
                     |progress| {
                         tx.send_replace(Some(progress));
                         current.load(Ordering::Relaxed) == generation
                     },
-                )
+                )?;
+                Ok((page, snapshot))
             },
             move |result| {
                 if self.request.with_value(|r| r.load(Ordering::Relaxed)) != generation {
@@ -386,7 +425,8 @@ impl Search {
                     Err(error) => self
                         .notice
                         .set(format!("{} · {error:#}", text("mail-search-error"))),
-                    Ok(page) => {
+                    Ok((page, snapshot)) => {
+                        self.snapshot.set(snapshot);
                         let search::Results {
                             mut hits,
                             names,
@@ -456,6 +496,7 @@ impl Search {
                             disabled = Signal::derive_local(move || self.query.with(|q| q.trim().is_empty()) || self.busy.get()),
                             on:click = move |_| self.run(mail, 0, true))
                     }
+                    {move || (!self.unified.get()).then(|| self.server_controls(mail))}
                     {move || (self.range.get()!=Range::All).then(|| {
                         let origin=self.origin.get();
                         let account=self.scoped_account.get().unwrap_or_else(|| {
@@ -498,7 +539,8 @@ impl Search {
                                 let unread = hit.unread;
                                 let flag = unread.then(|| view! { text(class="mail-hit-unread") {{text("mail-search-unread")}} });
 
-                                let snippet = if hit.body_cached { hit.excerpt.clone() } else { text("mail-search-header-only") };
+                                let mut snippet = if hit.body_cached { hit.excerpt.clone() } else { text("mail-search-header-only") };
+                                if hit.server_match {snippet=format!("{} · {snippet}",text("mail-search-server-hit"));}
                                 let open = move || {
                                     mail.profiles.previous_search.set(Some(self.bookmark()));
                                     self.close();
@@ -528,10 +570,10 @@ impl Search {
                     row(class = "mail-search-pagination") {
                         IconButton(icon = IconName::ArrowLeft, label = text("mail-newer"),
                             disabled = Signal::derive_local(move || self.offset.get() == 0 || self.busy.get()),
-                            on:click = move |_| self.run(mail, self.offset.get_untracked().saturating_sub(PAGE_SIZE), false))
+                            on:click = move |_| self.run_page(mail, self.offset.get_untracked().saturating_sub(PAGE_SIZE), false,true))
                         IconButton(icon = IconName::ArrowRight, label = text("mail-older"),
                             disabled = Signal::derive_local(move || !self.more.get() || self.busy.get()),
-                            on:click = move |_| self.run(mail, self.offset.get_untracked() + PAGE_SIZE, false))
+                            on:click = move |_| self.run_page(mail, self.offset.get_untracked() + PAGE_SIZE, false,true))
                     }
                 }
             }

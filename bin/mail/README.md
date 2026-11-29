@@ -106,6 +106,10 @@ gds-mail actions apply trash --folder INBOX --epoch 42 --uid 11 --to Trash
 
 在顶部输入关键词并按回车，或留空后按回车设置字段筛选。范围可以选当前文件夹、当前账户或全部已启用账户。发件人、收件人、主题、日期、未读和附件条件可以叠加。开始时间包含端点，截止时间排除端点；日期用 UTC 零点，带时间可指定时区。附件筛选只计普通 MIME 附件，只有头部且尚未确定附件状态的邮件会留待正文下载后再判定。书签按钮把条件和账户范围保存到侧栏。结果页会显示当前范围内只有邮件头的数量及上次同步时的缓存缺口。重新打开会按当前缓存重新计算结果，修改后可再次保存，也可以用旁边的移除按钮删除该查询。
 
+点结果页的「搜索服务器」会把 IMAP `UID SEARCH` 的命中与缓存结果合并。选择账户或全部账户时会查询相应账户上可选的文件夹，包括未订阅的目录。关键词可匹配服务器索引的信头或正文，也可按发件人、收件人、主题、未读和发件时间筛选。中文查询使用 UTF-8，实际可搜的正文由服务器决定。附件条件只检查本地已解析的 MIME。结果按账户、文件夹、UIDVALIDITY 和 UID 去重，命中行标有「服务器命中」。搜索只下载摘要，点开时才按需取原文。[IMAP 搜索与 UID](https://www.rfc-editor.org/rfc/rfc3501.html#section-6.4.8)
+
+每个文件夹默认取最新 200 个候选 UID 的摘要。「加载更多服务器结果」可逐步增加到每文件夹 2,000 个。仍超出时会显示省略数，可缩小范围继续检索。离线或服务器拒绝查询时保留本地结果，页面列明范围和失败的文件夹。离线时点收信，恢复连接后会用原条件再查。CLI 默认输出本地结果数组，加 `--server` 后输出含 `hits` 及 `server` 的 JSON 对象，`server.searched`、`failures` 和 `truncated` 记录实际查询范围、失败与截断。
+
 数据默认保存在 `$XDG_DATA_HOME/gds-mail/`，典型路径是 `~/.local/share/gds-mail/`。收件缓存位于 `inbox.sqlite3`，草稿在独立的 `drafts/` 下。账户密码不参与缓存或草稿的标识。
 
 ```sh
@@ -116,6 +120,8 @@ bin/mail/run.sh search 报销 --folder INBOX --rebuild
 bin/mail/run.sh unified
 bin/mail/run.sh search --all-accounts --recipient finance --unread --has-attachment
 bin/mail/run.sh search 报销 --since 2026-11-01 --before 2026-12-01
+bin/mail/run.sh search 报销 --server --folder INBOX --server-limit 500
+bin/mail/run.sh search 报销 --server --cached
 bin/mail/run.sh receive > newest.eml
 bin/mail/run.sh receive --cached > saved.eml
 bin/mail/run.sh folders --cached

@@ -63,6 +63,7 @@ impl Library {
                 range,
                 criteria: query.criteria,
                 unified: false,
+                server_limit: None,
                 offset: 0,
             },
         );

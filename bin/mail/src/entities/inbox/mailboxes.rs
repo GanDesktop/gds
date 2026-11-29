@@ -55,6 +55,16 @@ pub(crate) struct Update {
     bodies: Vec<Body>,
 }
 
+/// Read-only server search snapshots carry no checkpoint or deletion claims.
+#[derive(Deserialize)]
+pub(crate) struct SearchBatch {
+    pub epoch: u32,
+    pub count: u32,
+    pub matched: usize,
+    pub truncated: usize,
+    headers: Vec<Header>,
+}
+
 impl Update {
     pub(crate) fn preserve_history_cursor(&mut self) {
         self.older = true;
@@ -189,6 +199,41 @@ impl Store {
         folder: &str,
         update: &Update,
     ) -> Result<()> {
+        self.commit_update(account, folder, update, false)
+    }
+
+    pub(crate) fn save_search_batch(
+        &mut self,
+        account: &str,
+        folder: &str,
+        batch: SearchBatch,
+    ) -> Result<Vec<u32>> {
+        let uids = batch.headers.iter().map(|h| h.uid).collect();
+        let update = Update {
+            epoch: batch.epoch,
+            count: batch.count,
+            headers: batch.headers,
+            older: true,
+            page_uids: Vec::new(),
+            checkpoint: None,
+            catch_up: None,
+            deleted: Vec::new(),
+            bodies: Vec::new(),
+            flags: HashMap::new(),
+            label_policy: None,
+            gmail: Default::default(),
+        };
+        self.commit_update(account, folder, &update, true)?;
+        Ok(uids)
+    }
+
+    fn commit_update(
+        &mut self,
+        account: &str,
+        folder: &str,
+        update: &Update,
+        sparse: bool,
+    ) -> Result<()> {
         let folder = normalized_folder(account, folder)?;
         ensure!(update.epoch != 0, "Missing IMAP UIDVALIDITY");
         let epoch = update.epoch;
@@ -231,9 +276,22 @@ impl Store {
                 params![account, folder, epoch, uid, flags])?;
         }
         for header in &update.headers {
+            let isolated = sparse && !tx.query_row(
+                "SELECT EXISTS(SELECT 1 FROM imap_headers WHERE account=? AND folder=? AND uid_validity=? AND uid=?)",
+                params![account,folder,epoch,header.uid], |r| r.get::<_,bool>(0))?;
             tx.execute("INSERT INTO imap_headers VALUES(?,?,?,?,?,?,?) ON CONFLICT(account,folder,uid_validity,uid)
                 DO UPDATE SET header=excluded.header, size=excluded.size, flags=excluded.flags",
                 params![account, folder, epoch, header.uid, header.header, header.size, serde_json::to_string(&header.flags)?])?;
+            if isolated {
+                tx.execute(
+                    "INSERT INTO imap_search_sparse VALUES(?,?,?,?)",
+                    params![account, folder, epoch, header.uid],
+                )?;
+            }
+        }
+        for uid in &update.page_uids {
+            tx.execute("DELETE FROM imap_search_sparse WHERE account=? AND folder=? AND uid_validity=? AND uid=?",
+                params![account,folder,epoch,uid])?;
         }
         super::labels::ingest(
             &tx,

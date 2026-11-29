@@ -104,6 +104,15 @@ enum Operation {
         limit: u16,
         #[arg(long, default_value_t = 0)]
         offset: usize,
+        /// Add live IMAP results, reporting the folders searched and any cache fallback.
+        #[arg(long)]
+        server: bool,
+        /// Return the cache fallback of --server without opening a connection.
+        #[arg(long, requires = "server")]
+        cached: bool,
+        /// Maximum number of matching summaries fetched per server folder, newest UID first.
+        #[arg(long, default_value_t=200, value_parser=clap::value_parser!(u16).range(1..=2000))]
+        server_limit: u16,
         /// Regenerate the selected scope's index from the saved MIME first.
         #[arg(long)]
         rebuild: bool,
@@ -212,17 +221,62 @@ fn operate(operation: Operation, account: &transport::Account) -> Result<()> {
             filters,
             folder,
             all_accounts,
+            server,
+            cached,
+            server_limit,
             limit,
             offset,
             rebuild,
         } => {
             use crate::features::search::{Scope, find};
+            let criteria = filters.criteria();
+            let folder = folder.map(|name| {
+                if name.eq_ignore_ascii_case("INBOX") {
+                    "INBOX".into()
+                } else {
+                    name
+                }
+            });
+            if server {
+                use crate::entities::saved_search::{Definition, Origin};
+                use crate::features::search::{page_with_server, server};
+                let origin = if all_accounts {
+                    Origin::All { folder }
+                } else {
+                    Origin::Account {
+                        profile: account.profile_key()?,
+                        folder,
+                    }
+                };
+                let query = Definition {
+                    origin,
+                    criteria,
+                    phrase,
+                };
+                let snapshot = server::collect(&query, cached, server_limit.into(), || true)?;
+                let page = page_with_server(
+                    &query,
+                    false,
+                    limit.into(),
+                    offset,
+                    rebuild,
+                    &snapshot,
+                    |_| true,
+                )?;
+                let mut out = std::io::stdout().lock();
+                serde_json::to_writer(
+                    &mut out,
+                    &serde_json::json!({"hits":page.hits,"server":snapshot}),
+                )?;
+                writeln!(out)?;
+                return Ok(());
+            }
             let scope = Scope {
                 accounts: (!all_accounts)
                     .then(|| account.incoming_key().map(|key| vec![key]))
                     .transpose()?,
                 folder,
-                filters: filters.criteria().filters()?,
+                filters: criteria.filters()?,
                 list: false,
             };
             let hits = find(&phrase, &scope, limit.into(), offset, rebuild, |p| {

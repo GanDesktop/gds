@@ -171,11 +171,13 @@ impl Store {
                 |r| r.get::<_, i64>(0),
             )?)?;
             let lowest: Option<u32> = tx.query_row(
-                "SELECT MIN(uid) FROM imap_headers WHERE account=? AND folder=? AND uid_validity=?",
+                "SELECT MIN(h.uid) FROM imap_headers h LEFT JOIN imap_search_sparse s
+                   USING(account,folder,uid_validity,uid) WHERE h.account=? AND h.folder=? AND h.uid_validity=? AND s.uid IS NULL",
                 scope,
                 |r| r.get(0),
             )?;
             let remote_before = lowest
+                .or(Some(u32::MAX))
                 .filter(|low| total < count as usize && earliest.is_none_or(|first| *low > first));
             let key = order.key();
             let cmp = if order.descending { ">" } else { "<" };

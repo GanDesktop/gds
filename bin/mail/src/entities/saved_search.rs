@@ -7,7 +7,7 @@ use uuid::Uuid;
 
 use super::inbox::search::Criteria;
 
-#[derive(Clone, Debug, Serialize, Deserialize)]
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub(crate) enum Origin {
     All {
         folder: Option<String>,
@@ -17,7 +17,7 @@ pub(crate) enum Origin {
         folder: Option<String>,
     },
 }
-#[derive(Clone, Debug, Serialize, Deserialize)]
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub(crate) struct Definition {
     pub phrase: String,
     pub criteria: Criteria,

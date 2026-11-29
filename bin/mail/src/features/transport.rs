@@ -25,6 +25,7 @@ pub(crate) mod download;
 pub(crate) mod monitor;
 pub(crate) mod quota;
 pub(crate) mod roles;
+pub(crate) mod server_search;
 pub(crate) use cache::{
     PAGE_SIZE, Page, body, clear_bodies, folders, ordered_page, page, purge_received,
     refresh_folder, set_subscription,
@@ -135,7 +136,14 @@ pub(super) fn worker_command(
     operation: &str,
     input: &[u8],
 ) -> Result<Vec<u8>> {
-    let script = if matches!(operation, "action" | "folder-action") {
+    let script = if operation == "server-search" {
+        concat!(
+            "__name__='gds_server_search'\n",
+            include_str!("transport/mail_worker.py"),
+            "\n",
+            include_str!("transport/server_search_worker.py")
+        )
+    } else if matches!(operation, "action" | "folder-action") {
         concat!(
             "__name__='gds_mail_actions'\n",
             include_str!("transport/mail_worker.py"),

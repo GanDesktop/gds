@@ -146,6 +146,11 @@ impl Store {
             tx.execute("INSERT OR IGNORE INTO imap_headers SELECT account,?3,uid_validity,uid,header,size,flags
                 FROM imap_headers WHERE account=?1 AND folder=?2 AND uid_validity=?4",args)?;
             tx.execute(
+                "INSERT OR IGNORE INTO imap_search_sparse SELECT account,?3,uid_validity,uid
+                FROM imap_search_sparse WHERE account=?1 AND folder=?2 AND uid_validity=?4",
+                args,
+            )?;
+            tx.execute(
                 "INSERT OR IGNORE INTO imap_messages SELECT account,?3,uid_validity,uid,raw
                 FROM imap_messages WHERE account=?1 AND folder=?2 AND uid_validity=?4",
                 args,

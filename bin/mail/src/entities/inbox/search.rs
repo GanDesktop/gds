@@ -37,6 +37,13 @@ pub(crate) struct Filters {
 }
 
 #[derive(Clone, Debug, Serialize)]
+pub(crate) struct ServerKeys {
+    pub account: String,
+    pub folder: String,
+    pub epoch: u32,
+    pub uids: Vec<u32>,
+}
+#[derive(Clone, Debug, Serialize)]
 pub(crate) struct Hit {
     pub account: String,
     pub folder: String,
@@ -46,6 +53,8 @@ pub(crate) struct Hit {
     pub subject: String,
     pub excerpt: String,
     pub labels: Vec<super::labels::Tag>,
+    #[serde(skip_serializing_if = "std::ops::Not::not")]
+    pub server_match: bool,
     pub body_cached: bool,
     pub unread: bool,
     pub sent_at: Option<i64>,
@@ -260,6 +269,17 @@ impl Store {
         limit: usize,
         offset: usize,
     ) -> Result<Vec<Hit>> {
+        self.search_with_server(scope, query, limit, offset, &[])
+    }
+
+    pub(crate) fn search_with_server(
+        &self,
+        scope: &Scope,
+        query: &str,
+        limit: usize,
+        offset: usize,
+        remote: &[ServerKeys],
+    ) -> Result<Vec<Hit>> {
         let query = query.trim();
         ensure!(
             (!query.is_empty() || scope.list || scope.filters != Filters::default())
@@ -306,11 +326,22 @@ impl Store {
             .as_ref()
             .map(serde_json::to_string)
             .transpose()?;
+        let predicate = if remote.is_empty() {
+            predicate.to_owned()
+        } else {
+            format!(
+                "k.id IN (SELECT rowid FROM mail_search_text WHERE {predicate} UNION ALL SELECT id FROM remote)"
+            )
+        };
         let f = &scope.filters;
         let mut stmt = self.db.prepare(&format!(
-            "SELECT k.account, k.folder, k.uid_validity, k.uid, sender, subject, mail_excerpt(body,:phrase),
+            "WITH remote(id) AS MATERIALIZED (
+                SELECT rk.id FROM json_each(:remote) f JOIN json_each(f.value,'$.uids') u
+                JOIN mail_search_keys rk ON rk.account=json_extract(f.value,'$.account') AND rk.folder=json_extract(f.value,'$.folder')
+                  AND rk.uid_validity=json_extract(f.value,'$.epoch') AND rk.uid=u.value
+             ) SELECT k.account, k.folder, k.uid_validity, k.uid, sender, subject, mail_excerpt(body,:phrase),
                 EXISTS (SELECT 1 FROM imap_messages m WHERE (m.account,m.folder,m.uid_validity,m.uid) = (k.account,k.folder,k.uid_validity,k.uid)),
-                NOT EXISTS(SELECT 1 FROM json_each(h.flags) WHERE lower(value)='\\seen') AS is_unread, k.sent_at, props.attachment
+                NOT EXISTS(SELECT 1 FROM json_each(h.flags) WHERE lower(value)='\\seen') AS is_unread, k.sent_at, props.attachment, k.id IN remote
              FROM mail_search_keys k JOIN mail_search_text ON mail_search_text.rowid = k.id
              JOIN mail_search_properties props ON props.id=k.id
              LEFT JOIN imap_effective_headers h USING(account,folder,uid_validity,uid)
@@ -324,12 +355,13 @@ impl Store {
              ORDER BY k.sent_at DESC, k.account, k.folder, k.uid DESC LIMIT :limit OFFSET :offset"
         ))?;
         let mut rows:Vec<Hit> = stmt.query_map(named_params! {
+            ":remote": if remote.is_empty(){None}else{Some(serde_json::to_string(remote)?)},
             ":accounts": accounts, ":folder": scope.folder, ":pattern": pattern,
             ":sender":f.sender.trim().to_lowercase(), ":recipient":f.recipient.trim().to_lowercase(), ":subject":f.subject.trim().to_lowercase(),
             ":since":f.since, ":before":f.before, ":unread":f.unread, ":attached":f.attachments,
             ":phrase": query, ":limit": i64::try_from(limit)?, ":offset": i64::try_from(offset)?
         }, |r| Ok(Hit {
-            labels:vec![],account: r.get(0)?, folder: r.get(1)?, uid_validity: r.get(2)?, uid: r.get(3)?,
+            server_match:r.get(11)?, labels:vec![],account: r.get(0)?, folder: r.get(1)?, uid_validity: r.get(2)?, uid: r.get(3)?,
             sender: r.get(4)?, subject: r.get(5)?, excerpt: r.get(6)?, body_cached: r.get(7)?, unread:r.get(8)?, sent_at:r.get(9)?, has_attachment:r.get(10)?,
         }))?.collect::<rusqlite::Result<_>>()?;
         for row in &mut rows {
