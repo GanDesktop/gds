@@ -107,3 +107,32 @@ fn legacy_sort_and_layout_deserialize_into_canonical_kebab_case() {
         r#"["name","modified","detailed-type","permissions"]"#
     );
 }
+
+#[test]
+fn canonical_sort_matches_only_ascending_name_and_utf8_raw_labels() {
+    assert!(Sort::default().is_canonical());
+    assert!(
+        !Sort {
+            key: Key::Name,
+            direction: Direction::Descending,
+        }
+        .is_canonical()
+    );
+    assert!(
+        !Sort {
+            key: Key::Size,
+            direction: Direction::Ascending,
+        }
+        .is_canonical()
+    );
+
+    let utf8_entry = entry("alpha.txt", "/tmp/alpha.txt");
+    assert!(utf8_entry.label_matches_name());
+
+    #[cfg(unix)]
+    {
+        use std::os::unix::ffi::OsStringExt;
+        let non_utf8 = entry(OsString::from_vec(b"bad\xff".to_vec()), "/tmp/bad");
+        assert!(!non_utf8.label_matches_name());
+    }
+}

@@ -691,6 +691,7 @@ impl Navigator<'_> {
 
         self.cancel_open_connector_if_owned(outcome.had_connect_prompt);
         rows::clear_place_entries(self.0, outcome.removed_id);
+        rows::invalidate_sort_cache(self.0, outcome.removed_id);
         let _ = self
             .0
             .finish_background_task(&remote_task_key(outcome.removed_id));
@@ -1152,10 +1153,6 @@ impl Navigator<'_> {
             (scope, cancel)
         };
         self.0.changed();
-        enum DirLoadMsg {
-            Partial(Arc<directory::DirectorySnapshot>),
-            Done(Result<Option<Arc<directory::DirectorySnapshot>>, directory::Error>),
-        }
         let (tx, mut rx) = mpsc::unbounded_channel();
         let req = request.clone();
         drop(scope.spawn_blocking_named("Read directory", move || {
@@ -1169,7 +1166,8 @@ impl Navigator<'_> {
         let weak = self.0.downgrade();
         self.0.0.owner.with(|| {
             drop(spawn_local(async move {
-                while let Some(msg) = rx.recv().await {
+                while let Some(raw_msg) = rx.recv().await {
+                    let msg = coalesce_dir_load_msg(raw_msg, &mut rx);
                     let Some(ctx) = weak.upgrade() else {
                         break;
                     };
@@ -1202,10 +1200,12 @@ impl Navigator<'_> {
                             let rows = Rows(&ctx);
                             match outcome {
                                 PartialLoadOutcome::FirstCommit => {
+                                    rows::invalidate_sort_cache(&ctx, id);
                                     rows.apply_location_view_settings(id, request.location());
                                     rows.reproject(id);
                                 }
                                 PartialLoadOutcome::Updated => {
+                                    rows::invalidate_sort_cache(&ctx, id);
                                     rows.reproject(id);
                                 }
                                 PartialLoadOutcome::Stale => break,
@@ -1267,6 +1267,7 @@ impl Navigator<'_> {
                                     if need_save {
                                         ctx.save_places();
                                     }
+                                    rows::invalidate_sort_cache(&ctx, id);
                                     rows.apply_location_view_settings(id, &loc);
                                     rows.reproject(id);
                                     Navigator(&ctx).start_watch(id);
@@ -1274,6 +1275,7 @@ impl Navigator<'_> {
                                     rows.restore_active_scroll();
                                 }
                                 Some(Err(())) => {
+                                    rows::invalidate_sort_cache(&ctx, id);
                                     rows.apply_location_view_settings(id, request.location());
                                     ctx.changed();
                                     ctx.update_selection(|_| {});
@@ -1402,6 +1404,7 @@ impl Navigator<'_> {
                     });
                     match outcome {
                         DirectoryWatchOutcome::Applied => {
+                            rows::invalidate_sort_cache(&ctx, id);
                             Rows(&ctx).reproject(id);
                             EnrichmentRunner(&ctx).enrich_directory(id);
                         }
@@ -1651,6 +1654,29 @@ impl Navigator<'_> {
     }
 }
 
+pub(super) enum DirLoadMsg {
+    Partial(Arc<directory::DirectorySnapshot>),
+    Done(Result<Option<Arc<directory::DirectorySnapshot>>, directory::Error>),
+}
+
+/// Drain immediately queued cumulative partial snapshots so only the newest partial is
+/// projected, promoting an already-queued terminal [`DirLoadMsg::Done`] without dropping it.
+pub(super) fn coalesce_dir_load_msg(
+    first: DirLoadMsg,
+    rx: &mut mpsc::UnboundedReceiver<DirLoadMsg>,
+) -> DirLoadMsg {
+    let DirLoadMsg::Partial(mut latest) = first else {
+        return first;
+    };
+    while let Ok(next) = rx.try_recv() {
+        match next {
+            DirLoadMsg::Partial(newer) => latest = newer,
+            done @ DirLoadMsg::Done(_) => return done,
+        }
+    }
+    DirLoadMsg::Partial(latest)
+}
+
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(super) enum DirectoryWatchOutcome {
     Applied,
@@ -1671,6 +1697,9 @@ pub(super) fn apply_directory_watch_reconcile(
     match result {
         Ok(Ok(Some(updated))) => {
             if tab.navigation.update_directory(revision, updated) {
+                // Invalidate completed/in-flight enrichment coverage for this revision so newly
+                // added or modified entries are probed while unchanged entries reuse their probes.
+                tab.enrichment = None;
                 DirectoryWatchOutcome::Applied
             } else {
                 DirectoryWatchOutcome::NoChange

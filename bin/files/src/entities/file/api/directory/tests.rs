@@ -268,6 +268,105 @@ fn a_completed_enrichment_pass_covers_smaller_probe_budgets() {
 }
 
 #[test]
+fn raising_child_count_limit_invalidates_coverage_and_reprobes_truncated_directories() {
+    let root = tempfile::tempdir().expect("create fixture directory");
+    let three_children = root.path().join("three-children");
+    let empty_dir = root.path().join("empty-dir");
+    fs::create_dir(&three_children).expect("create three-children");
+    fs::create_dir(&empty_dir).expect("create empty-dir");
+    for idx in 0..3 {
+        fs::write(three_children.join(format!("child-{idx}.txt")), "x").expect("write child");
+    }
+
+    let cancel = CancellationToken::new();
+    let base = Arc::new(
+        read_directory_base(root.path(), ReadOptions::default(), &cancel)
+            .expect("read base snapshot"),
+    );
+
+    let limit_one = EnrichmentNeed {
+        children: true,
+        child_count_limit: 1,
+        budget: ProbeBudget::Bounded(256),
+        ..EnrichmentNeed::default()
+    };
+    let limit_four = EnrichmentNeed {
+        child_count_limit: 4,
+        ..limit_one
+    };
+    assert!(limit_one.is_satisfied_by(limit_four));
+    assert!(!limit_four.is_satisfied_by(limit_one));
+    assert!(!limit_four.dimensions_satisfied_by(limit_one));
+
+    // Union preserves the child_count_limit from the side that actually probed children.
+    let content_only = EnrichmentNeed {
+        content: true,
+        children: false,
+        child_count_limit: DEFAULT_CHILD_COUNT_LIMIT,
+        budget: ProbeBudget::Bounded(256),
+        ..EnrichmentNeed::default()
+    };
+    let combined = limit_one.union(content_only);
+    assert!(combined.children);
+    assert!(combined.content);
+    assert_eq!(combined.child_count_limit, 1);
+    assert!(!limit_four.is_satisfied_by(combined));
+
+    let probed_one = probe_batch_with_limit(&base.entries, limit_one, 1, None, &cancel)
+        .expect("probe with limit 1");
+    let (after_one, changed_one) = merge_enriched(&base, &probed_one).expect("merge limit 1");
+    assert!(changed_one);
+
+    let trunc_entry = after_one
+        .entry_for_path(&three_children)
+        .expect("three-children entry");
+    assert_eq!(
+        trunc_entry.details.children,
+        Some(ChildCount {
+            count: 1,
+            truncated: true,
+        })
+    );
+    assert!(!trunc_entry.needs_enrichment(limit_one));
+    assert!(trunc_entry.needs_enrichment(limit_four));
+
+    let empty_entry = after_one
+        .entry_for_path(&empty_dir)
+        .expect("empty-dir entry");
+    assert_eq!(
+        empty_entry.details.children,
+        Some(ChildCount {
+            count: 0,
+            truncated: false,
+        })
+    );
+    assert!(!empty_entry.needs_enrichment(limit_four));
+
+    let probed_four = probe_batch_with_limit(&after_one.entries, limit_four, 4, None, &cancel)
+        .expect("re-probe with limit 4");
+    assert_eq!(probed_four.len(), 1);
+    assert_eq!(probed_four[0].path, three_children);
+
+    let (after_four, changed_four) = merge_enriched(&after_one, &probed_four).expect("merge 4");
+    assert!(changed_four);
+    let exact_entry = after_four
+        .entry_for_path(&three_children)
+        .expect("re-probed three-children");
+    assert_eq!(
+        exact_entry.details.children,
+        Some(ChildCount {
+            count: 3,
+            truncated: false,
+        })
+    );
+    assert!(!exact_entry.needs_enrichment(limit_four));
+    assert!(!exact_entry.needs_enrichment(EnrichmentNeed {
+        child_count_limit: 10,
+        ..limit_four
+    }));
+}
+
+#[test]
 fn child_count_probes_merge_results_and_mark_vanished_directories_complete() {
     let root = tempfile::tempdir().expect("create fixture directory");
     let populated = root.path().join("populated");

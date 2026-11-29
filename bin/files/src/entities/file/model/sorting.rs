@@ -36,7 +36,28 @@ pub struct Sort {
     pub direction: Direction,
 }
 
+#[cfg(test)]
+std::thread_local! {
+    static SORT_INVOCATIONS: std::cell::Cell<(usize, usize)> = const { std::cell::Cell::new((0, 0)) };
+}
+
+#[cfg(test)]
+pub(crate) fn reset_sort_invocation_stats() {
+    SORT_INVOCATIONS.with(|slot| slot.set((0, 0)));
+}
+
+#[cfg(test)]
+pub(crate) fn sort_invocation_stats() -> (usize, usize) {
+    SORT_INVOCATIONS.with(std::cell::Cell::get)
+}
+
 impl Sort {
+    /// Whether this sort matches the canonical directories-first, ascending-name order
+    /// maintained by [`super::super::directory::DirectorySnapshot`].
+    pub const fn is_canonical(self) -> bool {
+        matches!(self.key, Key::Name) && matches!(self.direction, Direction::Ascending)
+    }
+
     pub fn next(self, key: Key) -> Self {
         Self {
             key,
@@ -51,6 +72,11 @@ impl Sort {
     /// Reorder valid entry indices without changing entries or their path identities.
     /// Directories and available metadata retain their priority in both directions.
     pub fn sort_indices(&self, entries: &[Entry], visible: &mut [usize]) {
+        #[cfg(test)]
+        SORT_INVOCATIONS.with(|slot| {
+            let (calls, items) = slot.get();
+            slot.set((calls + 1, items + visible.len()));
+        });
         if self.key == Key::DetailedType {
             let labels: Vec<Option<String>> = entries
                 .iter()

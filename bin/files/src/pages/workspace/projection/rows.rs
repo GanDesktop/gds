@@ -53,22 +53,35 @@ pub(in crate::pages::workspace) enum Loaded {
     Volumes,
 }
 
+struct CachedSortOrder {
+    revision: u64,
+    entries_ptr: usize,
+    entries_len: usize,
+    sort: Sort,
+    indices: Vec<usize>,
+}
+
 thread_local! {
     static PLACE_ENTRIES: RefCell<HashMap<(usize, u64), HashMap<PathBuf, directory::Entry>>> =
         RefCell::new(HashMap::new());
-    static PLACE_CLEANUP_WINDOWS: RefCell<HashSet<usize>> = RefCell::new(HashSet::new());
+    static SORT_CACHE: RefCell<HashMap<(usize, u64), CachedSortOrder>> =
+        RefCell::new(HashMap::new());
+    static WINDOW_CLEANUP_WINDOWS: RefCell<HashSet<usize>> = RefCell::new(HashSet::new());
 }
 
-fn ensure_place_cleanup(ctx: &Context) {
+fn ensure_window_cache_cleanup(ctx: &Context) {
     let window_key = Rc::as_ptr(&ctx.0) as usize;
-    let needs_cleanup = PLACE_CLEANUP_WINDOWS.with(|slot| slot.borrow_mut().insert(window_key));
+    let needs_cleanup = WINDOW_CLEANUP_WINDOWS.with(|slot| slot.borrow_mut().insert(window_key));
     if needs_cleanup {
         ctx.0.owner.with(|| {
             on_cleanup_local(move || {
                 PLACE_ENTRIES.with(|slot| {
                     slot.borrow_mut().retain(|(win, _), _| *win != window_key);
                 });
-                PLACE_CLEANUP_WINDOWS.with(|slot| {
+                SORT_CACHE.with(|slot| {
+                    slot.borrow_mut().retain(|(win, _), _| *win != window_key);
+                });
+                WINDOW_CLEANUP_WINDOWS.with(|slot| {
                     slot.borrow_mut().remove(&window_key);
                 });
             });
@@ -81,7 +94,7 @@ pub(in crate::pages::workspace) fn set_place_entries(
     id: u64,
     entries: HashMap<PathBuf, directory::Entry>,
 ) {
-    ensure_place_cleanup(ctx);
+    ensure_window_cache_cleanup(ctx);
     let key = (Rc::as_ptr(&ctx.0) as usize, id);
     PLACE_ENTRIES.with(|slot| {
         slot.borrow_mut().insert(key, entries);
@@ -93,6 +106,16 @@ pub(in crate::pages::workspace) fn clear_place_entries(ctx: &Context, id: u64) {
     PLACE_ENTRIES.with(|slot| {
         slot.borrow_mut().remove(&key);
     });
+}
+
+fn invalidate_sort_cache_key(key: (usize, u64)) {
+    SORT_CACHE.with(|slot| {
+        slot.borrow_mut().remove(&key);
+    });
+}
+
+pub(in crate::pages::workspace) fn invalidate_sort_cache(ctx: &Context, id: u64) {
+    invalidate_sort_cache_key((Rc::as_ptr(&ctx.0) as usize, id));
 }
 
 pub(in crate::pages::workspace) struct Rows<'a>(pub &'a Context);
@@ -246,6 +269,8 @@ impl Rows<'_> {
     }
 
     pub(in crate::pages::workspace) fn reproject(&self, id: u64) {
+        ensure_window_cache_cleanup(self.0);
+        let cache_key = (Rc::as_ptr(&self.0.0) as usize, id);
         let volumes_snapshot = self.0.0.volumes.snapshot_untracked().volumes;
         let pref_show_hidden = self.0.0.preferences.snapshot().files.show_hidden;
         let reveal_scroll_idx = {
@@ -262,33 +287,82 @@ impl Rows<'_> {
             let show_hidden = pref_show_hidden || tab.reveal_hidden;
             let filter_lower = tab.navigation.view().filter.trim().to_lowercase();
             let sort = tab.sort;
+            if !matches!(tab.contents, Contents::Directory) {
+                invalidate_sort_cache_key(cache_key);
+            }
             let rows: Vec<Row> = match &tab.contents {
                 Contents::Directory => {
                     let Some(entries) = tab.navigation.directory_entries() else {
+                        invalidate_sort_cache_key(cache_key);
                         tab.rows.clear();
                         tab.backing = SelectionBacking::from_items(std::iter::empty());
                         return;
                     };
-                    let mut indices: Vec<usize> = entries
-                        .iter()
-                        .enumerate()
-                        .filter_map(|(idx, entry)| {
-                            if let Some(projection) = picker_projection.as_ref()
-                                && !projection.keeps(entry)
-                            {
-                                return None;
-                            }
-                            if !filter_lower.is_empty() && !entry.matches_filter(&filter_lower) {
-                                return None;
-                            }
-                            Some(idx)
-                        })
-                        .collect();
-                    sort.sort_indices(entries, &mut indices);
-                    indices
-                        .into_iter()
-                        .map(|idx| Row::File(entries[idx].clone()))
-                        .collect()
+                    let keep_entry = |entry: &directory::Entry| -> bool {
+                        if let Some(projection) = picker_projection.as_ref()
+                            && !projection.keeps(entry)
+                        {
+                            return false;
+                        }
+                        filter_lower.is_empty() || entry.matches_filter(&filter_lower)
+                    };
+                    if entries.is_empty() {
+                        invalidate_sort_cache_key(cache_key);
+                        Vec::new()
+                    } else if sort.is_canonical()
+                        && entries.iter().all(directory::Entry::label_matches_name)
+                    {
+                        invalidate_sort_cache_key(cache_key);
+                        entries
+                            .iter()
+                            .filter(|entry| keep_entry(entry))
+                            .cloned()
+                            .map(Row::File)
+                            .collect()
+                    } else {
+                        let revision = tab.navigation.revision();
+                        let entries_ptr = entries.as_ptr() as usize;
+                        let entries_len = entries.len();
+                        let project_from = |indices: &[usize]| -> Vec<Row> {
+                            indices
+                                .iter()
+                                .filter_map(|&idx| {
+                                    let entry = &entries[idx];
+                                    keep_entry(entry).then(|| Row::File(entry.clone()))
+                                })
+                                .collect()
+                        };
+                        let cached_rows = SORT_CACHE.with(|slot| {
+                            let cache = slot.borrow();
+                            cache.get(&cache_key).and_then(|cached| {
+                                (cached.revision == revision
+                                    && cached.entries_ptr == entries_ptr
+                                    && cached.entries_len == entries_len
+                                    && cached.sort == sort)
+                                    .then(|| project_from(&cached.indices))
+                            })
+                        });
+                        if let Some(rows) = cached_rows {
+                            rows
+                        } else {
+                            let mut indices: Vec<usize> = (0..entries_len).collect();
+                            sort.sort_indices(entries, &mut indices);
+                            let rows = project_from(&indices);
+                            SORT_CACHE.with(|slot| {
+                                slot.borrow_mut().insert(
+                                    cache_key,
+                                    CachedSortOrder {
+                                        revision,
+                                        entries_ptr,
+                                        entries_len,
+                                        sort,
+                                        indices,
+                                    },
+                                );
+                            });
+                            rows
+                        }
+                    }
                 }
                 Contents::Tags {
                     listing, entries, ..
@@ -402,43 +476,45 @@ impl Rows<'_> {
             tab.rows = rows;
 
             let mut scroll_to_reveal = None;
-            if !tab.reveal.is_empty() {
-                let mut revealed_keys = Vec::new();
-                for (row_idx, row) in tab.rows.iter().enumerate() {
-                    if let Some(path) = row.path()
-                        && tab.reveal.iter().any(|target| target == path)
-                    {
-                        if scroll_to_reveal.is_none() {
-                            scroll_to_reveal = Some(row_idx);
+            if !tab.navigation.is_loading() {
+                if !tab.reveal.is_empty() {
+                    let mut revealed_keys = Vec::new();
+                    for (row_idx, row) in tab.rows.iter().enumerate() {
+                        if let Some(path) = row.path()
+                            && tab.reveal.iter().any(|target| target == path)
+                        {
+                            if scroll_to_reveal.is_none() {
+                                scroll_to_reveal = Some(row_idx);
+                            }
+                            revealed_keys.push(row.key());
                         }
-                        revealed_keys.push(row.key());
+                    }
+                    if !revealed_keys.is_empty() {
+                        let first = revealed_keys[0].clone();
+                        let view = tab.navigation.view_mut();
+                        view.selection.replace(revealed_keys);
+                        view.anchor = Some(first.clone());
+                        view.cursor = Some(first);
+                        tab.reveal.clear();
                     }
                 }
-                if !revealed_keys.is_empty() {
-                    let first = revealed_keys[0].clone();
-                    let view = tab.navigation.view_mut();
-                    view.selection.replace(revealed_keys);
-                    view.anchor = Some(first.clone());
-                    view.cursor = Some(first);
-                    tab.reveal.clear();
+                let backing = Arc::clone(&tab.backing);
+                let view = tab.navigation.view_mut();
+                view.selection.retain(|key| backing.position(key).is_some());
+                if view
+                    .cursor
+                    .as_ref()
+                    .is_some_and(|cursor| backing.position(cursor).is_none())
+                {
+                    view.cursor = None;
                 }
-            }
-            let backing = Arc::clone(&tab.backing);
-            let view = tab.navigation.view_mut();
-            view.selection.retain(|key| backing.position(key).is_some());
-            if view
-                .cursor
-                .as_ref()
-                .is_some_and(|cursor| backing.position(cursor).is_none())
-            {
-                view.cursor = None;
-            }
-            if view
-                .anchor
-                .as_ref()
-                .is_some_and(|anchor| backing.position(anchor).is_none())
-            {
-                view.anchor = None;
+                if view
+                    .anchor
+                    .as_ref()
+                    .is_some_and(|anchor| backing.position(anchor).is_none())
+                {
+                    view.anchor = None;
+                }
             }
             if is_active { scroll_to_reveal } else { None }
         };

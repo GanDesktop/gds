@@ -60,17 +60,40 @@ impl ProbeBudget {
             (Self::Bounded(needed), Self::Bounded(done)) => needed <= done,
         }
     }
+
+    pub const fn union(self, other: Self) -> Self {
+        match (self, other) {
+            (Self::Full, _) | (_, Self::Full) => Self::Full,
+            (Self::Bounded(left), Self::Bounded(right)) => {
+                Self::Bounded(if left > right { left } else { right })
+            }
+        }
+    }
 }
 
 /// Secondary metadata dimensions required by the active view, visible columns,
 /// sort key, or file-picker filter.
-#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct EnrichmentNeed {
     pub children: bool,
     pub content: bool,
     pub symlinks: bool,
     pub desktop_entries: bool,
+    pub child_count_limit: u32,
     pub budget: ProbeBudget,
+}
+
+impl Default for EnrichmentNeed {
+    fn default() -> Self {
+        Self {
+            children: false,
+            content: false,
+            symlinks: false,
+            desktop_entries: false,
+            child_count_limit: super::DEFAULT_CHILD_COUNT_LIMIT,
+            budget: ProbeBudget::default(),
+        }
+    }
 }
 
 impl EnrichmentNeed {
@@ -82,17 +105,67 @@ impl EnrichmentNeed {
         self.budget.is_full()
     }
 
+    pub const fn normalized_child_count_limit(self) -> u32 {
+        if self.child_count_limit == 0 {
+            1
+        } else {
+            self.child_count_limit
+        }
+    }
+
     /// Whether a previously completed enrichment pass with `covered` already
     /// satisfies `self`.
     pub const fn is_satisfied_by(self, covered: Self) -> bool {
         if self.is_empty() {
             return true;
         }
-        (!self.children || covered.children)
+        (!self.children
+            || (covered.children
+                && self.normalized_child_count_limit() <= covered.normalized_child_count_limit()))
             && (!self.content || covered.content)
             && (!self.symlinks || covered.symlinks)
             && (!self.desktop_entries || covered.desktop_entries)
             && self.budget.is_satisfied_by(covered.budget)
+    }
+
+    /// Whether `covered` already satisfies all non-budget metadata dimensions (including
+    /// `child_count_limit`) required by `self`.
+    pub const fn dimensions_satisfied_by(self, covered: Self) -> bool {
+        if self.is_empty() {
+            return true;
+        }
+        (!self.children
+            || (covered.children
+                && self.normalized_child_count_limit() <= covered.normalized_child_count_limit()))
+            && (!self.content || covered.content)
+            && (!self.symlinks || covered.symlinks)
+            && (!self.desktop_entries || covered.desktop_entries)
+    }
+
+    /// Combine two coverage needs, preserving the highest child-count limit actually probed
+    /// and the widest probe budget across both passes.
+    pub const fn union(self, other: Self) -> Self {
+        let self_limit = self.normalized_child_count_limit();
+        let other_limit = other.normalized_child_count_limit();
+        let child_count_limit = match (self.children, other.children) {
+            (true, true) | (false, false) => {
+                if self_limit > other_limit {
+                    self_limit
+                } else {
+                    other_limit
+                }
+            }
+            (true, false) => self_limit,
+            (false, true) => other_limit,
+        };
+        Self {
+            children: self.children || other.children,
+            content: self.content || other.content,
+            symlinks: self.symlinks || other.symlinks,
+            desktop_entries: self.desktop_entries || other.desktop_entries,
+            child_count_limit,
+            budget: self.budget.union(other.budget),
+        }
     }
 }
 
@@ -100,7 +173,7 @@ impl Entry {
     /// Whether this entry still requires secondary I/O to satisfy `need`.
     pub fn needs_enrichment(&self, need: EnrichmentNeed) -> bool {
         match self.kind {
-            EntryKind::Directory => need.children && !self.children_probed,
+            EntryKind::Directory => self.needs_child_count_enrichment(need),
             EntryKind::File => {
                 (need.content && !self.content_probed)
                     || (need.desktop_entries && !self.desktop_probed)
@@ -112,6 +185,19 @@ impl Entry {
             }
             EntryKind::Other | EntryKind::Unknown => false,
         }
+    }
+
+    fn needs_child_count_enrichment(&self, need: EnrichmentNeed) -> bool {
+        if self.kind != EntryKind::Directory || !need.children {
+            return false;
+        }
+        if !self.children_probed {
+            return true;
+        }
+        let limit = need.normalized_child_count_limit();
+        self.details
+            .children
+            .is_some_and(|children| children.truncated && children.count < limit)
     }
 }
 
@@ -158,18 +244,22 @@ pub fn probe_batch_with_limit(
         return Err(Error::Cancelled);
     }
     let child_count_limit = child_count_limit.max(1);
+    let effective_need = EnrichmentNeed {
+        child_count_limit,
+        ..need
+    };
     let mut updated = Vec::with_capacity(entries.len());
     for entry in entries {
         if cancel.is_cancelled() {
             return Err(Error::Cancelled);
         }
-        if !entry.needs_enrichment(need) {
+        if !entry.needs_enrichment(effective_need) {
             continue;
         }
         let mut data = EntryData::clone(&entry.0);
         match data.kind {
             EntryKind::Directory => {
-                if need.children && !data.children_probed {
+                if entry.needs_child_count_enrichment(effective_need) {
                     data.details.children =
                         ChildCount::from_path_with_limit(&data.path, child_count_limit);
                     data.children_probed = true;

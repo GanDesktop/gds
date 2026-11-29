@@ -23,7 +23,11 @@ pub(in crate::pages::workspace) enum Enrichment {
     Running {
         worker_id: u64,
         revision: u64,
+        /// Coverage already satisfied or actively being satisfied by this worker
+        /// (retains completed offscreen coverage across viewport-only scroll passes).
         need: EnrichmentNeed,
+        /// Coverage already finished by prior completed passes on this revision.
+        completed: Option<EnrichmentNeed>,
         _work: TaskOwner,
         queue: Arc<Mutex<EnrichQueue>>,
     },
@@ -34,21 +38,6 @@ pub(in crate::pages::workspace) enum Enrichment {
 }
 
 impl Enrichment {
-    pub(in crate::pages::workspace) fn coverage(&self, revision: u64) -> Option<EnrichmentNeed> {
-        match self {
-            Self::Running {
-                revision: current,
-                need,
-                ..
-            }
-            | Self::Complete {
-                revision: current,
-                need,
-            } if *current == revision => Some(*need),
-            _ => None,
-        }
-    }
-
     pub(in crate::pages::workspace) fn is_running_worker(
         &self,
         revision: u64,
@@ -62,6 +51,24 @@ impl Enrichment {
                 ..
             } if *active_worker == worker_id && *active_revision == revision
         )
+    }
+
+    pub(in crate::pages::workspace) fn running_queue_has_pending(
+        &self,
+        revision: u64,
+        worker_id: u64,
+    ) -> bool {
+        match self {
+            Self::Running {
+                worker_id: active_worker,
+                revision: active_revision,
+                queue,
+                ..
+            } if *active_worker == worker_id && *active_revision == revision => {
+                queue.lock().is_ok_and(|guard| !guard.is_empty())
+            }
+            _ => false,
+        }
     }
 }
 
@@ -144,6 +151,20 @@ impl EnrichQueue {
 
     pub(in crate::pages::workspace) fn is_empty(&self) -> bool {
         self.priority.is_empty() && self.backlog.is_empty()
+    }
+
+    pub(in crate::pages::workspace) fn set_limits(
+        &mut self,
+        priority_limit: usize,
+        batch_size: usize,
+    ) {
+        self.priority_limit = priority_limit;
+        self.batch_size = batch_size.max(1);
+    }
+
+    #[cfg(test)]
+    pub(in crate::pages::workspace) fn counts(&self) -> (usize, usize) {
+        (self.priority.len(), self.backlog.len())
     }
 
     pub(in crate::pages::workspace) fn prioritize_viewport(

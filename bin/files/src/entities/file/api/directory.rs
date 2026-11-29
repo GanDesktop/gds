@@ -101,6 +101,8 @@ pub struct EntryData {
     pub details: EntryDetails,
     /// Pre-lowercased display name for non-ASCII entries so filter matching avoids allocations.
     search_name: Option<Box<str>>,
+    /// Whether `name` is valid UTF-8 so `display_name` ordering matches canonical raw-name order.
+    name_is_utf8: bool,
     children_probed: bool,
     content_probed: bool,
     target_probed: bool,
@@ -414,6 +416,18 @@ impl Entry {
         &self.display_name
     }
 
+    /// Whether [`Self::label`] matches the raw OS `name` bytes so `DirectorySnapshot`'s
+    /// canonical directories-first ascending-name order matches ascending `Key::Name` sorting.
+    #[must_use]
+    pub fn label_matches_name(&self) -> bool {
+        self.name_is_utf8
+            && self
+                .details
+                .desktop_entry
+                .as_ref()
+                .is_none_or(|info| !info.trust.is_trusted())
+    }
+
     /// Parsed `.desktop` metadata when this entry is a valid `.desktop` launcher.
     #[must_use]
     pub fn desktop_entry(&self) -> Option<&DesktopEntryInfo> {
@@ -517,7 +531,10 @@ impl Entry {
         target_probed: bool,
         desktop_probed: bool,
     ) -> Self {
-        let display_name = name.to_string_lossy().into_owned();
+        let (display_name, name_is_utf8) = match name.to_str() {
+            Some(valid) => (valid.to_owned(), true),
+            None => (name.to_string_lossy().into_owned(), false),
+        };
         let search_name =
             (!display_name.is_ascii()).then(|| display_name.to_lowercase().into_boxed_str());
         let is_hidden = name.as_encoded_bytes().starts_with(b".");
@@ -531,6 +548,7 @@ impl Entry {
             is_hidden,
             details,
             search_name,
+            name_is_utf8,
             children_probed,
             content_probed,
             target_probed,
