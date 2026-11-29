@@ -156,7 +156,7 @@ impl Options {
     }
 
     pub fn valid_name(name: &std::ffi::OsStr) -> bool {
-        crate::features::file_operations::names::validate(name).is_ok()
+        crate::entities::file::names::validate(name).is_ok()
     }
 
     pub(crate) fn mode(&self) -> PickerMode<'_> {

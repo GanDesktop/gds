@@ -1,10 +1,11 @@
 //! Shared MIME database backend preferring binary `mime.cache` with plain-text fallback.
 //!
 //! Loads XDG MIME directories in specification precedence order
-//! (`$XDG_DATA_HOME/mime`, then `$XDG_DATA_DIRS/*/mime`), using `mmap`ed
-//! `mime.cache` v1.2 when available and falling back to plain-text index files
-//! (`globs2`, `aliases`, `subclasses`, `XMLnamespaces`, `icons`, `generic-icons`,
-//! `magic`) otherwise.
+//! (`$XDG_DATA_HOME/mime`, then `$XDG_DATA_DIRS/*/mime`), reading
+//! precompiled `mime.cache` v1.2 into an owned buffer when available and
+//! falling back to plain-text index files (`globs2`, `aliases`,
+//! `subclasses`, `XMLnamespaces`, `icons`, `generic-icons`, `magic`)
+//! otherwise.
 
 mod cache;
 mod text;
@@ -446,3 +447,6 @@ fn matches_supertype(mime: &str, ancestor: &str) -> bool {
         .strip_suffix("/*")
         .is_some_and(|prefix| mime.split_once('/').is_some_and(|(top, _)| top == prefix))
 }
+
+#[cfg(test)]
+mod tests;

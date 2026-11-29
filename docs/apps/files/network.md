@@ -18,7 +18,7 @@ smb://user@host/share/folder
 
 Remote directories support back/forward/parent navigation, refresh, name filtering, hidden-item toggle, bookmarking, new folders, renaming, permanent deletion (no remote trash), and recursive copy/paste across local-to-remote, remote-to-local, and connected remote-to-remote endpoints.
 
-Transfers stream into exclusive temporary entries, close them, and publish without overwriting existing targets—cleaning up temporary entries automatically upon cancellation or conflict. Opening a remote file downloads a copy to a user-chosen local folder before launching the desktop handler (local edits are not re-uploaded automatically).
+Transfers stream into exclusive temporary entries, close them, and publish without overwriting existing targets—cleaning up temporary entries automatically upon cancellation or conflict. Opening a remote file streams a read-only (`0o400`) preview copy into a private (`0o700`), lifecycle-managed directory under `$XDG_CACHE_HOME/gds/files/remote-preview` before launching the desktop handler, without recording temporary paths in recent history (local edits are not re-uploaded automatically; explicit Download prompts for a user-chosen local folder).
 
 ## Current Boundaries
 
@@ -34,6 +34,6 @@ Transfers stream into exclusive temporary entries, close them, and publish witho
 | [`bin/files/src/entities/location.rs`](../../../bin/files/src/entities/location.rs) | Remote URI identity, history, favorites, and SQLite view settings |
 | [`bin/files/src/features/connect_server.rs`](../../../bin/files/src/features/connect_server.rs) | Step-by-step connection/auth dialogs, host-key prompts, and session reuse |
 | [`bin/files/src/features/file_operations/remote.rs`](../../../bin/files/src/features/file_operations/remote.rs) | Recursive transfers, deletion, progress, and temporary-file cleanup |
-| [`bin/files/src/widgets/remote_browser.rs`](../../../bin/files/src/widgets/remote_browser.rs) | Network page tables and server actions |
+| [`bin/files/src/pages/workspace/shell/collections/network.rs`](../../../bin/files/src/pages/workspace/shell/collections/network.rs) | Network page tables and server actions |
 
 Dependency version constraints (`smb = 0.10.2`) are documented in [Upstream Patches & Dependency Pins](../../decisions/upstream-patches.md).

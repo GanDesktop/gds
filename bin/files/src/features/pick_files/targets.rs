@@ -1,5 +1,5 @@
 //! Resolve save destinations without replacing an existing item.
-use crate::features::file_operations::names;
+use crate::entities::file::names;
 use std::{
     collections::HashSet,
     ffi::OsString,

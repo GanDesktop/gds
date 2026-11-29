@@ -1,35 +1,22 @@
-//! Precompiled freedesktop `mime.cache` (v1.2) reader backed by `mmap`.
+//! Precompiled freedesktop `mime.cache` (v1.2) reader backed by an owned byte buffer.
 //!
 //! Aligns MIME index lookups with GNOME (GIO) and KDE (Qt): aliases, parents,
 //! literals, and generic icons use `O(log N)` binary search, and extensions use
 //! the precompiled reverse-suffix tree rather than scanning all globs linearly.
 //! Spec: <https://specifications.freedesktop.org/shared-mime-info/latest-single/>
 
-use std::{cmp::Ordering, fs::File, path::Path};
+use std::{cmp::Ordering, path::Path};
 
+use gds::persistence::regular_file::{self, SymlinkPolicy};
 use globset::{Glob, GlobMatcher};
-use memmap2::Mmap;
 
 use super::{GlobMatch, NOGLOBS_SENTINEL};
 
 const HEADER_LEN: usize = 40;
+pub(super) const MAX_MIME_CACHE_BYTES: u64 = 16 * 1024 * 1024;
 const SUPPORTED_MAJOR: u16 = 1;
 const SUPPORTED_MINOR: u16 = 2;
 const CASE_SENSITIVE_FLAG: u32 = 0x100;
-
-enum CacheBytes {
-    Mapped(Mmap),
-    Owned(Vec<u8>),
-}
-
-impl CacheBytes {
-    fn as_slice(&self) -> &[u8] {
-        match self {
-            Self::Mapped(map) => map,
-            Self::Owned(bytes) => bytes,
-        }
-    }
-}
 
 struct CompiledGlob {
     matcher: GlobMatcher,
@@ -40,7 +27,7 @@ struct CompiledGlob {
 }
 
 pub(super) struct MimeCache {
-    bytes: CacheBytes,
+    bytes: Vec<u8>,
     alias_list_offset: usize,
     parent_list_offset: usize,
     literal_list_offset: usize,
@@ -54,24 +41,18 @@ pub(super) struct MimeCache {
 }
 
 impl MimeCache {
-    /// Load `<mime_dir>/mime.cache` if present and valid v1.2 format.
+    /// Load `<mime_dir>/mime.cache` into an owned buffer if present, bounded, and valid v1.2.
     pub(super) fn load(mime_dir: &Path) -> Option<Self> {
         let path = mime_dir.join("mime.cache");
-        let file = File::open(&path).ok()?;
-        let len = file.metadata().ok()?.len();
-        if len < HEADER_LEN as u64 {
+        let (bytes, _) =
+            regular_file::read_bounded(&path, MAX_MIME_CACHE_BYTES, SymlinkPolicy::Follow).ok()?;
+        if bytes.len() < HEADER_LEN {
             return None;
         }
-        // SAFETY: `update-mime-database` updates `mime.cache` atomically via
-        // write-and-rename; we only perform read-only bounds-checked indexing.
-        let bytes = match unsafe { Mmap::map(&file) } {
-            Ok(map) => CacheBytes::Mapped(map),
-            Err(_) => CacheBytes::Owned(std::fs::read(&path).ok()?),
-        };
         Self::from_bytes(bytes)
     }
 
-    fn from_bytes(bytes: CacheBytes) -> Option<Self> {
+    fn from_bytes(bytes: Vec<u8>) -> Option<Self> {
         let data = bytes.as_slice();
         if data.len() < HEADER_LEN {
             return None;
@@ -110,7 +91,7 @@ impl MimeCache {
     }
 
     fn data(&self) -> &[u8] {
-        self.bytes.as_slice()
+        &self.bytes
     }
 
     pub(super) fn unalias(&self, mime: &str) -> Option<&str> {

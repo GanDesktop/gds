@@ -51,7 +51,7 @@ Shared layout constants live in [`src/appearance/tokens.rs`](../../src/appearanc
 
 ### Window Sizing & Orthogonal `3 × 2` Responsive Breakpoints
 
-- **Initial, minimum & reading-width bounds** ([`src/ui/window.rs`](../../src/ui/window.rs)): Workspaces open at **`1240 × 760`** logical pixels (clamped to `85%` of the primary display work area) with a **`460 × 360`** minimum size. Form and reading views (`Settings`, `Help`, `Network` card groups) cap inner content columns at **`max-width: 880 px`** on wide/2K/4K displays, while data tables and grids remain fluid.
+- **Initial, minimum & reading-width bounds** ([`src/ui/layout/window.rs`](../../src/ui/layout/window.rs)): Workspaces open at **`1240 × 760`** logical pixels (clamped to `85%` of the primary display work area) with a **`460 × 360`** minimum size. Form and reading views (`Settings`, `Help`, `Network` card groups) cap inner content columns at **`max-width: 880 px`** on wide/2K/4K displays, while data tables and grids remain fluid.
 - **Orthogonal viewport clamping (`WidthTier × HeightTier`)**: Width (`600 / 1200 px`) and height (`520 px`) evaluate independently to handle both narrow-tall tiling columns and wide-short horizontal splits without overwriting persisted user preferences:
 
 | Axis & Tier | Viewport Range | Layout & Interaction Contract |

@@ -26,7 +26,7 @@ Thirteen of the 17 individually checked library configurations passed `cargo che
 | Compiled with a runtime limitation | `file-tags` passed the target check. Reading tags in the guest returned `Unsupported`. |
 | Failed to compile | `app`, `appearance`, `ui`, and `terminal`. |
 
-GDS also has its own platform gates. On Redox, the tested Files code rejects local copy and move operations and renames that must preserve an existing destination. It disables the trash backend. These behaviors were identified in the source. [Transfers](../../../bin/files/src/features/file_operations/api/transfer.rs) · [Rename](../../../bin/files/src/features/file_operations/api/rename.rs) · [Trash](../../../bin/files/src/features/file_operations/recycle.rs) · [File tags](../../../src/service/file_tags.rs)
+GDS also has its own platform gates. On Redox, the tested Files code rejects local copy and move operations and renames that must preserve an existing destination. It disables the trash backend. These behaviors were identified in the source. [Transfers](../../../bin/files/src/features/file_operations/transfer.rs) · [Rename](../../../bin/files/src/features/file_operations/api/rename.rs) · [Trash](../../../bin/files/src/features/file_operations/recycle.rs) · [File tags](../../../src/service/file_tags.rs)
 
 ## Guest and local evidence
 

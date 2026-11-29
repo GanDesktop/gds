@@ -1,361 +1,253 @@
 //! URI schemes own address and navigation semantics, independently of query backends.
+
 pub(crate) use crate::entities::location::model::address::{TagAddress, TagAddressError};
 use crate::entities::location::{AddressError, Location, VolumeIdentity};
+use gds::service::remote::Protocol;
 use percent_encoding::percent_decode_str;
 use std::{ffi::OsString, path::Path};
 use url::Url;
 
-pub trait Scheme: Sync {
-    fn name(&self) -> &'static str;
-    fn aliases(&self) -> &'static [&'static str] {
-        &[]
-    }
-    fn matches(&self, name: &str) -> bool {
-        self.name().eq_ignore_ascii_case(name)
-            || self
-                .aliases()
-                .iter()
-                .any(|alias| alias.eq_ignore_ascii_case(name))
-    }
-    /// # Errors
-    /// Rejects malformed addresses or URIs that do not belong to this scheme.
-    fn parse(&self, input: &str) -> Result<Location, AddressError>;
-    fn parent(&self, address: &Location) -> Option<Location>;
-    fn browse<'a>(&self, _: &'a Location) -> Browse<'a> {
-        Browse::Location
-    }
-}
-
 /// Navigation chooses a content source; providers implement loading separately.
 /// A virtual tag address cannot accidentally enter a filesystem directory read.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Browse<'a> {
     Location,
     Tags,
     Remote(&'a gds::service::remote::Address),
 }
 
-struct LocationScheme;
-struct RootVirtualScheme {
-    name: &'static str,
-    aliases: &'static [&'static str],
-    make: fn() -> Location,
-}
-struct TagsScheme;
-struct FileScheme;
-struct RemoteScheme {
-    name: &'static str,
-    protocol: gds::service::remote::Protocol,
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum Scheme {
+    Location,
+    Trash,
+    Recent,
+    Network,
+    Computer,
+    Starred,
+    Tags,
+    File,
+    Remote(Protocol),
 }
 
-static LOCATION: LocationScheme = LocationScheme;
-static TRASH: RootVirtualScheme = RootVirtualScheme {
-    name: "trash",
-    aliases: &[],
-    make: || Location::Trash,
-};
-static RECENT: RootVirtualScheme = RootVirtualScheme {
-    name: "recent",
-    aliases: &["recentlyused"],
-    make: || Location::Recent,
-};
-static NETWORK: RootVirtualScheme = RootVirtualScheme {
-    name: "network",
-    aliases: &["remote"],
-    make: || Location::Network,
-};
-static COMPUTER: RootVirtualScheme = RootVirtualScheme {
-    name: "computer",
-    aliases: &[],
-    make: || Location::Volumes,
-};
-static STARRED: RootVirtualScheme = RootVirtualScheme {
-    name: "starred",
-    aliases: &[],
-    make: || Location::Favorites,
-};
-static TAGS: TagsScheme = TagsScheme;
-static FILE: FileScheme = FileScheme;
-static SFTP: RemoteScheme = RemoteScheme {
-    name: "sftp",
-    protocol: gds::service::remote::Protocol::Sftp,
-};
-static SMB: RemoteScheme = RemoteScheme {
-    name: "smb",
-    protocol: gds::service::remote::Protocol::Smb,
-};
+impl Scheme {
+    fn from_name(name: &str) -> Option<Self> {
+        if name.eq_ignore_ascii_case("location") {
+            Some(Self::Location)
+        } else if name.eq_ignore_ascii_case("trash") {
+            Some(Self::Trash)
+        } else if name.eq_ignore_ascii_case("recent") || name.eq_ignore_ascii_case("recentlyused") {
+            Some(Self::Recent)
+        } else if name.eq_ignore_ascii_case("network") || name.eq_ignore_ascii_case("remote") {
+            Some(Self::Network)
+        } else if name.eq_ignore_ascii_case("computer") {
+            Some(Self::Computer)
+        } else if name.eq_ignore_ascii_case("starred") {
+            Some(Self::Starred)
+        } else if name.eq_ignore_ascii_case("tags") || name.eq_ignore_ascii_case("tag") {
+            Some(Self::Tags)
+        } else if name.eq_ignore_ascii_case("file") {
+            Some(Self::File)
+        } else if name.eq_ignore_ascii_case("sftp") {
+            Some(Self::Remote(Protocol::Sftp))
+        } else if name.eq_ignore_ascii_case("smb") {
+            Some(Self::Remote(Protocol::Smb))
+        } else {
+            None
+        }
+    }
 
-pub fn registry() -> [&'static dyn Scheme; 10] {
-    [
-        &LOCATION, &TRASH, &RECENT, &NETWORK, &COMPUTER, &STARRED, &TAGS, &FILE, &SFTP, &SMB,
-    ]
+    fn parse(self, input: &str, rest: &str) -> Result<Location, AddressError> {
+        match self {
+            Self::Location => parse_location(input, rest),
+            Self::Trash => parse_root_virtual(input, rest, Location::Trash),
+            Self::Recent => parse_root_virtual(input, rest, Location::Recent),
+            Self::Network => parse_root_virtual(input, rest, Location::Network),
+            Self::Computer => parse_root_virtual(input, rest, Location::Volumes),
+            Self::Starred => parse_root_virtual(input, rest, Location::Favorites),
+            Self::Tags => parse_tags(input, rest),
+            Self::File => {
+                parse_file_with_host(input, gds::service::desktop::recent_files::local_hostname())
+            }
+            Self::Remote(protocol) => parse_remote(input, protocol),
+        }
+    }
 }
 
 pub fn recognizes(input: &str) -> bool {
     input
         .split_once(':')
-        .is_some_and(|(name, _)| registry().iter().any(|scheme| scheme.matches(name)))
+        .is_some_and(|(name, _)| Scheme::from_name(name).is_some())
 }
 
-/// Parse a URI using the registered scheme provider for its prefix.
+/// Parse a URI using the closed scheme set for its prefix.
 ///
 /// # Errors
 /// Rejects unrecognized schemes and invalid scheme-specific URI syntax.
 pub fn parse(input: &str) -> Result<Location, AddressError> {
-    let name = input.split_once(':').map(|(s, _)| s).unwrap_or_default();
-    registry()
-        .into_iter()
-        .find(|scheme| scheme.matches(name))
-        .ok_or_else(|| AddressError::Invalid(input.into()))?
-        .parse(input)
-}
-
-fn provider(address: &Location) -> &'static dyn Scheme {
-    match address {
-        Location::Trash => &TRASH,
-        Location::Recent => &RECENT,
-        Location::Network => &NETWORK,
-        Location::Tags(_) => &TAGS,
-        Location::Directory(_) => &FILE,
-        Location::Remote(remote) => match remote.protocol() {
-            gds::service::remote::Protocol::Sftp => &SFTP,
-            gds::service::remote::Protocol::Smb => &SMB,
-        },
-        Location::Favorites | Location::Volumes | Location::Volume { .. } => &LOCATION,
-    }
+    let Some((name, rest)) = input.split_once(':') else {
+        return Err(AddressError::Invalid(input.into()));
+    };
+    let scheme = Scheme::from_name(name).ok_or_else(|| AddressError::Invalid(input.into()))?;
+    scheme.parse(input, rest)
 }
 
 pub fn parent(address: &Location) -> Option<Location> {
-    provider(address).parent(address)
+    match address {
+        Location::Directory(path) => Path::new(path).parent().map(Location::from),
+        Location::Tags(tag) => tag.parent().map(Location::Tags),
+        Location::Remote(remote) => remote.parent().map(Location::Remote),
+        Location::Recent
+        | Location::Favorites
+        | Location::Network
+        | Location::Trash
+        | Location::Volumes
+        | Location::Volume { .. } => None,
+    }
 }
 
 pub fn browse(address: &Location) -> Browse<'_> {
-    provider(address).browse(address)
+    match address {
+        Location::Tags(_) => Browse::Tags,
+        Location::Remote(remote) => Browse::Remote(remote),
+        Location::Directory(_)
+        | Location::Recent
+        | Location::Favorites
+        | Location::Network
+        | Location::Trash
+        | Location::Volumes
+        | Location::Volume { .. } => Browse::Location,
+    }
 }
 
-impl LocationScheme {
-    fn parse_volume(url: &Url) -> Result<Location, AddressError> {
-        let invalid = || AddressError::Invalid(url.to_string());
-        if !url.username().is_empty()
-            || url.password().is_some()
-            || url.port().is_some()
-            || url.fragment().is_some()
-        {
-            return Err(invalid());
-        }
-        let mut segments = url.path_segments().ok_or_else(invalid)?;
-        if segments.next() != Some("volume") {
-            return Err(invalid());
-        }
-        let kind = segments.next().ok_or_else(invalid)?;
-        let id = percent_decode_str(segments.next().ok_or_else(invalid)?)
+fn parse_location(input: &str, rest: &str) -> Result<Location, AddressError> {
+    if let Some(location) = Location::from_virtual_uri(input) {
+        return Ok(location);
+    }
+    let url = Url::parse(input)?;
+    if url.scheme() == "location" && url.host_str().is_none() && rest.starts_with("/volume/") {
+        parse_volume(&url)
+    } else {
+        Err(AddressError::Invalid(input.to_owned()))
+    }
+}
+
+fn parse_volume(url: &Url) -> Result<Location, AddressError> {
+    let invalid = || AddressError::Invalid(url.to_string());
+    if !url.username().is_empty()
+        || url.password().is_some()
+        || url.port().is_some()
+        || url.fragment().is_some()
+    {
+        return Err(invalid());
+    }
+    let mut segments = url.path_segments().ok_or_else(invalid)?;
+    if segments.next() != Some("volume") {
+        return Err(invalid());
+    }
+    let kind = segments.next().ok_or_else(invalid)?;
+    let id = percent_decode_str(segments.next().ok_or_else(invalid)?)
+        .decode_utf8()
+        .map_err(|_| invalid())?
+        .into_owned();
+    if id.is_empty() || segments.next().is_some() {
+        return Err(invalid());
+    }
+    let identity = match kind {
+        "stable" => VolumeIdentity::Stable(id),
+        "attachment" => VolumeIdentity::Attachment(id),
+        _ => return Err(invalid()),
+    };
+    let path = url
+        .query()
+        .and_then(|query| query.strip_prefix("path="))
+        .ok_or_else(invalid)?;
+    #[cfg(unix)]
+    let relative = {
+        use std::os::unix::ffi::OsStringExt;
+        OsString::from_vec(percent_decode_str(path).collect())
+    };
+    #[cfg(not(unix))]
+    let relative = OsString::from(
+        percent_decode_str(path)
             .decode_utf8()
             .map_err(|_| invalid())?
-            .into_owned();
-        if id.is_empty() || segments.next().is_some() {
-            return Err(invalid());
-        }
-        let identity = match kind {
-            "stable" => VolumeIdentity::Stable(id),
-            "attachment" => VolumeIdentity::Attachment(id),
-            _ => return Err(invalid()),
-        };
-        let path = url
-            .query()
-            .and_then(|query| query.strip_prefix("path="))
-            .ok_or_else(invalid)?;
-        #[cfg(unix)]
-        let relative = {
-            use std::os::unix::ffi::OsStringExt;
-            OsString::from_vec(percent_decode_str(path).collect())
-        };
-        #[cfg(not(unix))]
-        let relative = OsString::from(
-            percent_decode_str(path)
-                .decode_utf8()
-                .map_err(|_| invalid())?
-                .into_owned(),
-        );
-        if Path::new(&relative).components().any(|component| {
-            matches!(
-                component,
-                std::path::Component::ParentDir
-                    | std::path::Component::RootDir
-                    | std::path::Component::Prefix(_)
-            )
-        }) {
-            return Err(invalid());
-        }
-        Ok(Location::Volume { identity, relative })
-    }
-}
-
-impl Scheme for LocationScheme {
-    fn name(&self) -> &'static str {
-        "location"
-    }
-
-    fn parse(&self, input: &str) -> Result<Location, AddressError> {
-        if let Some(location) = Location::from_virtual_uri(input) {
-            return Ok(location);
-        }
-        let url = Url::parse(input)?;
-        if url.scheme() == "location"
-            && url.host_str().is_none()
-            && input
-                .split_once(':')
-                .is_some_and(|(_, path)| path.starts_with("/volume/"))
-        {
-            Self::parse_volume(&url)
-        } else {
-            Err(AddressError::Invalid(input.to_owned()))
-        }
-    }
-
-    fn parent(&self, _: &Location) -> Option<Location> {
-        None
-    }
-}
-
-impl Scheme for RootVirtualScheme {
-    fn name(&self) -> &'static str {
-        self.name
-    }
-
-    fn aliases(&self) -> &'static [&'static str] {
-        self.aliases
-    }
-
-    fn parse(&self, input: &str) -> Result<Location, AddressError> {
-        let (scheme, rest) = input
-            .split_once(':')
-            .ok_or_else(|| AddressError::Invalid(input.into()))?;
-        if !self.matches(scheme) {
-            return Err(AddressError::Invalid(input.into()));
-        }
-        // Accept both RFC 3986 path-absolute (`scheme:/`) and empty-authority root (`scheme:///`),
-        // while rejecting non-empty authorities (`scheme://host`) and subpaths/queries/fragments.
-        match rest {
-            "/" | "///" => Ok((self.make)()),
-            _ => Err(AddressError::Invalid(input.into())),
-        }
-    }
-
-    fn parent(&self, _: &Location) -> Option<Location> {
-        None
-    }
-}
-
-impl FileScheme {
-    fn parse_with_host(
-        input: &str,
-        local_hostname: Option<&str>,
-    ) -> Result<Location, AddressError> {
-        gds::service::desktop::recent_files::parse_strict_local_file_url_with_host(
-            input,
-            local_hostname,
+            .into_owned(),
+    );
+    if Path::new(&relative).components().any(|component| {
+        matches!(
+            component,
+            std::path::Component::ParentDir
+                | std::path::Component::RootDir
+                | std::path::Component::Prefix(_)
         )
-        .map(|path| Location::from(&path))
-        .ok_or_else(|| AddressError::Invalid(input.to_owned()))
+    }) {
+        return Err(invalid());
+    }
+    Ok(Location::Volume { identity, relative })
+}
+
+fn parse_root_virtual(
+    input: &str,
+    rest: &str,
+    location: Location,
+) -> Result<Location, AddressError> {
+    // Accept both RFC 3986 path-absolute (`scheme:/`) and empty-authority root (`scheme:///`),
+    // while rejecting non-empty authorities (`scheme://host`) and subpaths/queries/fragments.
+    match rest {
+        "/" | "///" => Ok(location),
+        _ => Err(AddressError::Invalid(input.into())),
     }
 }
 
-impl Scheme for FileScheme {
-    fn name(&self) -> &'static str {
-        "file"
-    }
-
-    fn parse(&self, input: &str) -> Result<Location, AddressError> {
-        Self::parse_with_host(input, gds::service::desktop::recent_files::local_hostname())
-    }
-
-    fn parent(&self, address: &Location) -> Option<Location> {
-        address.local_path()?.parent().map(Location::from)
-    }
+fn parse_file_with_host(
+    input: &str,
+    local_hostname: Option<&str>,
+) -> Result<Location, AddressError> {
+    gds::service::desktop::recent_files::parse_strict_local_file_url_with_host(
+        input,
+        local_hostname,
+    )
+    .map(|path| Location::from(&path))
+    .ok_or_else(|| AddressError::Invalid(input.to_owned()))
 }
 
-impl Scheme for RemoteScheme {
-    fn browse<'a>(&self, address: &'a Location) -> Browse<'a> {
-        match address {
-            Location::Remote(remote) => Browse::Remote(remote),
-            _ => Browse::Location,
-        }
+fn parse_remote(input: &str, expected: Protocol) -> Result<Location, AddressError> {
+    let address = gds::service::remote::Address::parse(input)?;
+    if address.protocol() != expected {
+        return Err(AddressError::Invalid(input.to_owned()));
     }
-
-    fn name(&self) -> &'static str {
-        self.name
-    }
-
-    fn parse(&self, input: &str) -> Result<Location, AddressError> {
-        let address = gds::service::remote::Address::parse(input)?;
-        if address.protocol() != self.protocol {
-            return Err(AddressError::Invalid(input.to_owned()));
-        }
-        Ok(Location::Remote(address))
-    }
-
-    fn parent(&self, address: &Location) -> Option<Location> {
-        if let Location::Remote(remote) = address {
-            remote.parent().map(Location::Remote)
-        } else {
-            None
-        }
-    }
+    Ok(Location::Remote(address))
 }
 
-impl Scheme for TagsScheme {
-    fn browse<'a>(&self, address: &'a Location) -> Browse<'a> {
-        match address {
-            Location::Tags(_) => Browse::Tags,
-            _ => Browse::Location,
-        }
+fn parse_tags(input: &str, raw_path: &str) -> Result<Location, AddressError> {
+    // Accept empty-authority `tags:///...` alongside canonical `tags:/...`, while still
+    // rejecting non-empty authorities like `tags://host/path`.
+    let path = raw_path
+        .strip_prefix("//")
+        .filter(|rest| rest.starts_with('/'))
+        .unwrap_or(raw_path);
+    let Some(encoded) = path.strip_prefix('/') else {
+        return Err(AddressError::Invalid(input.into()));
+    };
+    if encoded.starts_with('/') || encoded.contains(['?', '#']) {
+        return Err(AddressError::Invalid(input.into()));
     }
-
-    fn name(&self) -> &'static str {
-        "tags"
-    }
-
-    fn aliases(&self) -> &'static [&'static str] {
-        &["tag"]
-    }
-
-    fn parse(&self, input: &str) -> Result<Location, AddressError> {
-        let (_, raw_path) = input
-            .split_once(':')
-            .ok_or_else(|| AddressError::Invalid(input.into()))?;
-        // Accept empty-authority `tags:///...` alongside canonical `tags:/...`, while still
-        // rejecting non-empty authorities like `tags://host/path`.
-        let path = raw_path
-            .strip_prefix("//")
-            .filter(|rest| rest.starts_with('/'))
-            .unwrap_or(raw_path);
-        if !path.starts_with('/') || path.starts_with("//") || path.contains(['?', '#']) {
+    for (index, byte) in encoded.bytes().enumerate() {
+        if byte == b'%'
+            && !encoded
+                .as_bytes()
+                .get(index + 1..index + 3)
+                .is_some_and(|s| s.iter().all(u8::is_ascii_hexdigit))
+        {
             return Err(AddressError::Invalid(input.into()));
         }
-        for (index, byte) in path.bytes().enumerate() {
-            if byte == b'%'
-                && !path
-                    .as_bytes()
-                    .get(index + 1..index + 3)
-                    .is_some_and(|s| s.iter().all(u8::is_ascii_hexdigit))
-            {
-                return Err(AddressError::Invalid(input.into()));
-            }
-        }
-        // Decode exactly once; '#' and '?' in names must be percent encoded.
-        let decoded = percent_decode_str(&path[1..])
-            .decode_utf8()
-            .map_err(|_| AddressError::Invalid(input.into()))?;
-        let tag = TagAddress::new(&decoded).map_err(|_| AddressError::Invalid(input.into()))?;
-        Ok(Location::Tags(tag))
     }
-
-    fn parent(&self, address: &Location) -> Option<Location> {
-        if let Location::Tags(tag) = address {
-            tag.parent().map(Location::Tags)
-        } else {
-            None
-        }
-    }
+    // Decode exactly once; '#' and '?' in names must be percent encoded.
+    let decoded = percent_decode_str(encoded)
+        .decode_utf8()
+        .map_err(|_| AddressError::Invalid(input.into()))?;
+    let tag = TagAddress::new(&decoded).map_err(|_| AddressError::Invalid(input.into()))?;
+    Ok(Location::Tags(tag))
 }
 
 #[cfg(test)]

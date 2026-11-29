@@ -31,21 +31,21 @@ FreeBSD, [`GanDesktop/rustix` @ `gds-1.1.5`](https://github.com/GanDesktop/rusti
 wired via `[patch.crates-io]`) binds `renameat2(2)` with `AT_RENAME_NOREPLACE`
 through `weakcall!`, returning `ENOSYS` on pre-14.3/15.1 systems without link
 failures. [Rename implementation](../../../bin/files/src/features/file_operations/api/rename.rs#L155-L169) ·
-[Context menu gate](../../../bin/files/src/pages/workspace/menus.rs#L1581-L1588)
+[Context menu gate](../../../bin/files/src/pages/workspace/panes/menus/entries.rs)
 
 **Local transfers.** `Batch::execute` runs the staged copy/move executor on
 Linux and FreeBSD: files and directories are copied via `openat` + `O_NOFOLLOW`
 into a `.gds-transfer-*` sibling directory, checked for `st_dev`/`st_ino` and
 timestamp stability, stamped with `futimens` / `utimensat` and widened `u16`
 `mode_t` permissions, and committed atomically without replacing existing
-destinations. [Transfer implementation](../../../bin/files/src/features/file_operations/api/transfer.rs#L229-L261) ·
+destinations. [Transfer implementation](../../../bin/files/src/features/file_operations/transfer.rs) ·
 [Undo directory check (`EMLINK` / `ELOOP`)](../../../bin/files/src/features/file_operations/history.rs#L150-L207)
 
 **Trash.** `recycle::supported()` is enabled on Linux and FreeBSD, using
 `trash` 5.3.0's `getmntinfo`-backed Freedesktop Trash 1.0 implementation for
 deletion and `.trashinfo` enumeration while retaining GDS's frozen-identity
 restore and purge checks. [Trash backend](../../../bin/files/src/features/file_operations/recycle.rs#L28-L31) ·
-[Delete action](../../../bin/files/src/pages/workspace/operations.rs#L795-L796)
+[Delete action](../../../bin/files/src/pages/workspace/operations/local.rs)
 
 **Directory refresh.** Files subscribes to the open directory with
 `RecursiveMode::NonRecursive`. [`GanDesktop/notify` @ `gds-8.2.0`](https://github.com/GanDesktop/notify/tree/gds-8.2.0)
