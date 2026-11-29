@@ -13,6 +13,7 @@ import smtplib
 import ssl
 import struct
 import sys
+from urllib.parse import urlsplit
 from email.headerregistry import HeaderRegistry
 from email.message import EmailMessage
 from email.policy import SMTP
@@ -404,6 +405,31 @@ def addresses(value, name):
         raise MailError(f"Enter valid {name} addresses including their domains.") from None
 
 
+def plain_alternative(text):
+    # PRE preserves spaces, tabs and blank lines even in email clients that strip CSS;
+    # SPAN before the text prevents the HTML parser consuming a leading newline.
+    parts = ['<pre style="white-space:pre-wrap;overflow-wrap:anywhere;font:inherit"><span>']
+    end = 0
+    for match in re.finditer(r"""https?://[^\s<>"'，。！？；、（）《》「」]+""", text, re.I):
+        candidate = match[0].rstrip(".,!?;:")
+        closing = len(candidate) - len(candidate.rstrip(")"))
+        surplus = min(closing, candidate.count(")") - candidate.count("("))
+        if surplus > 0:
+            candidate = candidate[:-surplus]
+        try:
+            host = urlsplit(candidate).hostname
+        except ValueError:
+            host = None
+        if not host:
+            continue
+        parts.append(html.escape(text[end:match.start()]))
+        safe = html.escape(candidate, quote=True)
+        parts.append(f'<a href="{safe}">{safe}</a>')
+        end = match.start() + len(candidate)
+    parts.extend([html.escape(text[end:]), "</span></pre>"])
+    return "".join(parts)
+
+
 def compose(draft, sender):
     to = addresses(draft.get("to", ""), "To")
     cc = addresses(draft.get("cc", ""), "Cc")
@@ -421,8 +447,11 @@ def compose(draft, sender):
         raise MailError("The subject must fit on one line.")
     if not plain.strip() and not draft.get("attachments"):
         raise MailError("Enter a plain-text message body.")
+    # The email package folds Unicode line separators when encoding text/plain.
+    # Normalize both parts together so they retain identical logical lines.
+    plain = re.sub(r"\r\n|[\r\v\f\x1c-\x1e\x85\u2028\u2029]", "\n", plain)
     if alternative is None:
-        alternative = "<p>" + "<br>\n".join(html.escape(plain).splitlines()) + "</p>"
+        alternative = plain_alternative(plain)
     msg = EmailMessage(policy=SMTP)
     msg["From"], msg["Subject"] = sender, subject
     if to:

@@ -73,7 +73,7 @@ def fixture_certificate(directory):
 
 
 @contextlib.contextmanager
-def local_server(check):
+def local_server(check, *, extra_users=()):
     jar = greenmail_jar()
     password = secrets.token_hex(18)
     protocols = ["smtp", "imap", "smtps", "imaps"] if check else ["smtp", "imap"]
@@ -87,7 +87,8 @@ def local_server(check):
         ports = free_ports(protocols)
         for protocol, port in ports.items():
             options.extend([f"-Dgreenmail.{protocol}.hostname=127.0.0.1", f"-Dgreenmail.{protocol}.port={port}"])
-        options.extend(["-Dgreenmail.users.login=email", f"-Dgreenmail.users=reader:{password}@localhost"])
+        users = ",".join(f"{login}:{password}@localhost" for login in ("reader", *extra_users))
+        options.extend(["-Dgreenmail.users.login=email", f"-Dgreenmail.users={users}"])
         server = subprocess.Popen(["java", *options, "-jar", jar], stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
         try:
             deadline = time.monotonic() + 15

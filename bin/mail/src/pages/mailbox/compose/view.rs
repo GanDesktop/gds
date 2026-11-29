@@ -48,18 +48,23 @@ impl Draft {
         let expanded = RwSignal::new(
             self.cc.with_untracked(|v| !v.is_empty()) || self.bcc.with_untracked(|v| !v.is_empty()),
         );
+        // The native editor paints each IME candidate and reports that provisional
+        // string as an Input. Keep it in the editor until a commit or settled Change.
+        let provisional = zgui::reactive::StoredValue::new_local(false);
         let header_field = move |key: &'static str,
                                  field: RwSignal<String, LocalStorage>,
                                  toggle: bool| {
             let label = NodeRef::new();
             let input = NodeRef::new();
+            let value = self.binding(field);
             view! {
                 row(class = "mail-compose-row") {
                     FieldLabel(node_ref = label, class = "mail-compose-label", on:click = move |_| input.focus()) {{text(key)}}
                     InputField(
                         class = "mail-compose-input",
                         compact = true,
-                        value = self.binding(field),
+                        value = value,
+                        on:change = move |event| value.write(event.value.to_string()),
                         labelled_by = label,
                         node_ref = input,
                         disabled = disabled,
@@ -74,6 +79,7 @@ impl Draft {
         let drop_attrs = self.drop_attrs();
         let body_label = NodeRef::new();
         let body_input = NodeRef::new();
+        let body = self.binding(self.body);
         AnyView::new(view! {
             ContentPage(class = "mail-compose-page", {..drop_attrs}) {
                 PageHeader(class = "mail-compose-header") {
@@ -103,7 +109,14 @@ impl Draft {
                         Button(size=ButtonSize::Sm, variant=gds::ui::button::ButtonVariant::Ghost,on:click=move |_| self.confirm.set(None)) {{text("mail-compose-continue")}}
                     }})
                 })}
-                column(class = "mail-compose-sheet") {
+                column(class = "mail-compose-sheet",
+                    on:ime_preedit = move |_| provisional.set_value(true),
+                    on:input:capture = move |event| {
+                        if provisional.get_value() {
+                            provisional.set_value(false);
+                            event.stop_propagation();
+                        }
+                    }) {
                     column(class = "mail-compose-fields") {
                         {from.map(|address| view! {
                             row(class = "mail-compose-row mail-compose-identity") {
@@ -122,7 +135,8 @@ impl Draft {
                     column(class = "mail-compose-body") {
                         FieldLabel(node_ref = body_label, class = "mail-compose-body-label",
                             on:click = move |_| body_input.focus()) {{text("mail-message")}}
-                        TextareaField(class = "mail-compose-editor", value = self.binding(self.body),
+                        TextareaField(class = "mail-compose-editor", value = body,
+                            on:change = move |event| body.write(event.value.to_string()),
                             labelled_by = body_label, node_ref = body_input, disabled = disabled)
                     }
                 }

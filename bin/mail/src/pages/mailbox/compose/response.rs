@@ -53,7 +53,7 @@ pub(super) fn create(
     forward_label: &str,
 ) -> Result<Fields> {
     let headers = parse_headers(&message.raw).map(|v| v.0).unwrap_or_default();
-    let original = message.text.trim_end();
+    let original = message.text.as_str();
     if mode == Response::ForwardAsAttachment {
         let name = format!(
             "{}.eml",
@@ -216,6 +216,20 @@ mod tests {
                 && !forward.body.contains("hidden@example.test")
         );
     }
+    #[test]
+    fn replies_preserve_nested_quotes_indentation_and_final_empty_lines() {
+        let source = "From: Lin <lin@localhost>\r\nContent-Type: text/plain; charset=utf-8\r\n\r\n  原信  \r\n\r\n> 引用\r\n> > 更早的信\r\n \t\r\n\r\n";
+        let message = Message::parse(source.as_bytes()).unwrap();
+        let fields = create(&message, Response::Reply, &[], "写道", "转发").unwrap();
+        assert!(
+            fields
+                .body
+                .ends_with(">   原信  \n> \n> > 引用\n> > > 更早的信\n>  \t\n> "),
+            "{:?}",
+            fields.body
+        );
+    }
+
     #[test]
     fn forward_as_attachment_preserves_the_whole_message() {
         let message = Message::parse(SOURCE).expect("local input");
