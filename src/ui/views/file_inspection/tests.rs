@@ -454,3 +454,538 @@ fn invalidate_other_path_does_not_strand_unrelated_in_flight_job() {
     scope.unmount();
     invalidate_thumbnail_cache(&source.path);
 }
+
+#[cfg(unix)]
+fn fake_video_source_path(dir: &Path, name: &str) -> Source {
+    Source {
+        path: dir.join(name),
+        kind: Kind::Video,
+        mime: Some(std::sync::Arc::from("video/mp4")),
+        mime_ancestors: Vec::new(),
+        size: Some(64),
+        modified: None,
+    }
+}
+
+#[cfg(unix)]
+#[test]
+fn rapid_unwatched_requests_evict_stale_pending_and_stay_bounded() {
+    use std::sync::Arc;
+
+    use crate::service::file_inspection::{
+        ExternalThumbnailers, SandboxMode, invalidate_thumbnail_cache,
+    };
+
+    install().ok();
+    let dir = TempDir::new().expect("tempdir");
+    let blocker = write_fake_video_source(dir.path(), "slow_0000.mp4");
+    let started = dir.path().join("started");
+    let script = write_executable_script(
+        dir.path(),
+        "block-forever.sh",
+        &format!(
+            "#!/bin/sh\necho started > \"{}\"\nexec sleep 30\n",
+            started.display()
+        ),
+    );
+    let external = ExternalThumbnailers::from_specs_for_test(
+        SandboxMode::Unsandboxed,
+        "block-forever",
+        script.clone(),
+        vec![
+            script.display().to_string(),
+            "%i".to_owned(),
+            "%o".to_owned(),
+        ],
+        vec!["video/mp4".to_owned()],
+        false,
+    );
+
+    let scope = Mounted::new();
+    scope.with(|| {
+        let capacity = 64;
+        let mut opts = Options {
+            capacity,
+            workers: 1,
+            ..Options::default()
+        };
+        opts.inspection.external_thumbnail_timeout = Duration::from_secs(30);
+        opts.inspection.external_thumbnailers = Some(Arc::new(external));
+        let cache = Cache::new(opts);
+
+        let _ = cache.request(&blocker, Request::Thumbnail);
+        drive_until(|| started.exists());
+        assert_eq!(cache.running_count(), 1);
+
+        // Enqueue 1,500 distinct unwatched video sources while the single worker is busy.
+        // Previously trim() skipped all pending entries, causing O(N^3) UI-thread hangs.
+        let started_at = Instant::now();
+        for idx in 1..=1_500 {
+            let src = fake_video_source_path(dir.path(), &format!("slow_{idx:04}.mp4"));
+            let _ = cache.request(&src, Request::Thumbnail);
+        }
+        let elapsed = started_at.elapsed();
+
+        assert!(
+            cache.entry_count() <= capacity,
+            "entry count {} exceeded capacity {capacity}",
+            cache.entry_count()
+        );
+        assert!(
+            cache.pending_count() <= capacity,
+            "pending count {} exceeded capacity {capacity}",
+            cache.pending_count()
+        );
+        assert_eq!(cache.running_count(), 1);
+        assert!(
+            elapsed < Duration::from_secs(2),
+            "enqueueing 1,500 requests took {elapsed:?}; expected amortized O(1)"
+        );
+
+        cache.clear();
+        assert_eq!(cache.entry_count(), 0);
+        assert_eq!(cache.pending_count(), 0);
+        assert_eq!(cache.running_count(), 0);
+    });
+    scope.unmount();
+    invalidate_thumbnail_cache(&blocker.path);
+}
+
+#[cfg(unix)]
+#[test]
+fn sliding_viewport_cancels_offscreen_external_thumbnailers_and_completes_visible() {
+    use std::sync::Arc;
+
+    use crate::service::file_inspection::{
+        ExternalThumbnailers, SandboxMode, invalidate_thumbnail_cache,
+    };
+
+    install().ok();
+    let dir = TempDir::new().expect("tempdir");
+    let fixture = write_test_png(dir.path(), "fixture.png", [40, 180, 240, 255], 16);
+    let started_log = dir.path().join("started.log");
+    let script = write_executable_script(
+        dir.path(),
+        "viewport-thumb.sh",
+        &format!(
+            "#!/bin/sh\nbase=$(basename \"$1\")\ncase \"$base\" in\n  visible_*)\n    cp \"{}\" \"$2\"\n    ;;\n  *)\n    echo \"$base\" >> \"{}\"\n    exec sleep 30\n    ;;\nesac\n",
+            fixture.path.display(),
+            started_log.display(),
+        ),
+    );
+    let external = ExternalThumbnailers::from_specs_for_test(
+        SandboxMode::Unsandboxed,
+        "viewport-thumb",
+        script.clone(),
+        vec![
+            script.display().to_string(),
+            "%i".to_owned(),
+            "%o".to_owned(),
+        ],
+        vec!["video/mp4".to_owned()],
+        false,
+    );
+
+    let initial_slow: Vec<Source> = (0..16)
+        .map(|i| write_fake_video_source(dir.path(), &format!("slow_{i:04}.mp4")))
+        .collect();
+    let visible: Vec<Source> = (0..16)
+        .map(|i| write_fake_video_source(dir.path(), &format!("visible_{i:04}.mp4")))
+        .collect();
+
+    let scope = Mounted::new();
+    scope.with(|| {
+        let mut opts = Options {
+            capacity: 64,
+            workers: 2,
+            ..Options::default()
+        };
+        opts.inspection.external_thumbnail_timeout = Duration::from_secs(30);
+        opts.inspection.external_thumbnailers = Some(Arc::new(external));
+        let cache = Cache::new(opts);
+
+        // Mount initial viewport full of slow external thumbnailers.
+        let mut mounted: Vec<_> = initial_slow
+            .iter()
+            .map(|src| {
+                let sub = cache.subscribe(src.clone(), Request::Thumbnail);
+                let _ = sub.snapshot();
+                sub
+            })
+            .collect();
+
+        drive_until(|| {
+            std::fs::read_to_string(&started_log)
+                .map(|body| body.lines().count() >= 2)
+                .unwrap_or(false)
+        });
+        assert_eq!(cache.running_count(), 2);
+        assert_eq!(cache.pending_count(), 14);
+
+        // Rapidly scroll past hundreds of off-screen tiles, dropping old subscriptions as we go.
+        for window_start in (16..400).step_by(16) {
+            mounted.clear();
+            mounted = (window_start..window_start + 16)
+                .map(|i| {
+                    let src = fake_video_source_path(dir.path(), &format!("slow_{i:04}.mp4"));
+                    let sub = cache.subscribe(src, Request::Thumbnail);
+                    let _ = sub.snapshot();
+                    sub
+                })
+                .collect();
+        }
+
+        // Land on the visible tiles at the bottom of the directory.
+        mounted.clear();
+        mounted = visible
+            .iter()
+            .map(|src| {
+                let sub = cache.subscribe(src.clone(), Request::Thumbnail);
+                let _ = sub.snapshot();
+                sub
+            })
+            .collect();
+
+        assert!(
+            cache.pending_count() <= visible.len(),
+            "off-screen slow jobs should be pruned from pending, got {}",
+            cache.pending_count()
+        );
+
+        // All visible tiles must complete promptly without waiting 30s for cancelled slow jobs.
+        drive_until(|| {
+            visible.iter().all(|src| {
+                matches!(
+                    cache.peek(src),
+                    Some(ref snap) if matches!(snap.thumbnail, State::Ready(_))
+                )
+            })
+        });
+        assert_eq!(cache.running_count(), 0);
+        assert_eq!(cache.pending_count(), 0);
+        drop(mounted);
+    });
+    scope.unmount();
+    for src in initial_slow.iter().chain(&visible) {
+        invalidate_thumbnail_cache(&src.path);
+    }
+}
+
+#[cfg(unix)]
+#[test]
+fn scroll_back_during_cancellation_re_enqueues_and_completes() {
+    use std::sync::Arc;
+
+    use crate::service::file_inspection::{
+        ExternalThumbnailers, SandboxMode, invalidate_thumbnail_cache,
+    };
+
+    install().ok();
+    let dir = TempDir::new().expect("tempdir");
+    let fixture = write_test_png(dir.path(), "fixture.png", [120, 210, 60, 255], 16);
+    let source = write_fake_video_source(dir.path(), "reenter.mp4");
+    let counter = dir.path().join("attempts");
+    let started = dir.path().join("first_started");
+    let script = write_executable_script(
+        dir.path(),
+        "reenter-thumb.sh",
+        &format!(
+            "#!/bin/sh\ncount=0\nif [ -f \"{}\" ]; then count=$(cat \"{}\"); fi\ncount=$((count + 1))\necho \"$count\" > \"{}\"\nif [ \"$count\" -eq 1 ]; then echo started > \"{}\"; exec sleep 30; fi\ncp \"{}\" \"$2\"\n",
+            counter.display(),
+            counter.display(),
+            counter.display(),
+            started.display(),
+            fixture.path.display(),
+        ),
+    );
+    let external = ExternalThumbnailers::from_specs_for_test(
+        SandboxMode::Unsandboxed,
+        "reenter-thumb",
+        script.clone(),
+        vec![
+            script.display().to_string(),
+            "%i".to_owned(),
+            "%o".to_owned(),
+        ],
+        vec!["video/mp4".to_owned()],
+        false,
+    );
+
+    let scope = Mounted::new();
+    scope.with(|| {
+        let mut opts = Options {
+            workers: 1,
+            ..Options::default()
+        };
+        opts.inspection.external_thumbnail_timeout = Duration::from_secs(30);
+        opts.inspection.external_thumbnailers = Some(Arc::new(external));
+        let cache = Cache::new(opts);
+
+        let sub1 = cache.subscribe(source.clone(), Request::Thumbnail);
+        assert!(matches!(sub1.snapshot().thumbnail, State::Loading));
+        drive_until(|| started.exists());
+        assert_eq!(cache.running_count(), 1);
+
+        // Unmount (cancels running external helper) and immediately scroll back before reaping finishes.
+        drop(sub1);
+        let sub2 = cache.subscribe(source.clone(), Request::Thumbnail);
+        assert!(matches!(sub2.snapshot().thumbnail, State::Loading));
+
+        drive_until(|| {
+            matches!(
+                cache.peek(&source),
+                Some(ref snap) if matches!(snap.thumbnail, State::Ready(_))
+            )
+        });
+        assert_eq!(
+            std::fs::read_to_string(&counter)
+                .expect("read attempts")
+                .trim(),
+            "2"
+        );
+        drop(sub2);
+    });
+    scope.unmount();
+    invalidate_thumbnail_cache(&source.path);
+}
+
+#[test]
+fn per_source_subscriptions_and_metadata_triggers_do_not_cross_notify() {
+    use std::cell::Cell;
+    use std::rc::Rc;
+
+    use zgui::reactive::RenderEffect;
+
+    install().ok();
+    let dir = TempDir::new().expect("tempdir");
+    let src_a = write_test_png(dir.path(), "a.png", [220, 40, 40, 255], 16);
+    let src_b = write_test_png(dir.path(), "b.png", [40, 220, 40, 255], 16);
+    let src_c = write_test_png(dir.path(), "c.png", [40, 40, 220, 255], 16);
+
+    let scope = Mounted::new();
+    scope.with(|| {
+        let cache = Cache::new(Options {
+            workers: 2,
+            ..Options::default()
+        });
+
+        let runs_a = Rc::new(Cell::new(0usize));
+        let runs_b = Rc::new(Cell::new(0usize));
+        let runs_c = Rc::new(Cell::new(0usize));
+
+        let sub_b = cache.subscribe(src_b.clone(), Request::Thumbnail);
+        let runs_b_fx = Rc::clone(&runs_b);
+        let _fx_b = RenderEffect::new(move |_| {
+            runs_b_fx.set(runs_b_fx.get() + 1);
+            let _ = sub_b.snapshot();
+        });
+
+        let cache_c = cache.clone();
+        let src_c_fx = src_c.clone();
+        let runs_c_fx = Rc::clone(&runs_c);
+        let _fx_c = RenderEffect::new(move |_| {
+            runs_c_fx.set(runs_c_fx.get() + 1);
+            let _ = cache_c.request(&src_c_fx, Request::Metadata);
+        });
+
+        drive_until(|| {
+            matches!(
+                cache.peek(&src_b),
+                Some(ref snap) if matches!(snap.thumbnail, State::Ready(_))
+            ) && matches!(
+                cache.peek(&src_c),
+                Some(ref snap) if matches!(snap.metadata, State::Ready(_))
+            )
+        });
+        flush();
+        let b_settled = runs_b.get();
+        let c_settled = runs_c.get();
+
+        // Now subscribe to an unrelated thumbnail source A and let it finish.
+        let sub_a = cache.subscribe(src_a.clone(), Request::Thumbnail);
+        let runs_a_fx = Rc::clone(&runs_a);
+        let _fx_a = RenderEffect::new(move |_| {
+            runs_a_fx.set(runs_a_fx.get() + 1);
+            let _ = sub_a.snapshot();
+        });
+
+        drive_until(|| {
+            matches!(
+                cache.peek(&src_a),
+                Some(ref snap) if matches!(snap.thumbnail, State::Ready(_))
+            )
+        });
+        flush();
+
+        assert!(
+            runs_a.get() >= 2,
+            "observer A should re-run on Ready, got {}",
+            runs_a.get()
+        );
+        assert_eq!(
+            runs_b.get(),
+            b_settled,
+            "unrelated thumbnail observer B must not re-run when A completes"
+        );
+        assert_eq!(
+            runs_c.get(),
+            c_settled,
+            "metadata-only observer C must not re-run when thumbnail A completes"
+        );
+    });
+    scope.unmount();
+}
+
+#[cfg(unix)]
+#[test]
+fn metadata_lane_completes_while_external_thumbnailer_occupies_worker() {
+    use std::sync::Arc;
+
+    use crate::service::file_inspection::{
+        ExternalThumbnailers, SandboxMode, invalidate_thumbnail_cache,
+    };
+
+    install().ok();
+    let dir = TempDir::new().expect("tempdir");
+    let video = write_fake_video_source(dir.path(), "slow_video.mp4");
+    let image = write_test_png(dir.path(), "details.png", [150, 90, 210, 255], 24);
+    let started = dir.path().join("video_started");
+    let script = write_executable_script(
+        dir.path(),
+        "hang-video.sh",
+        &format!(
+            "#!/bin/sh\necho started > \"{}\"\nexec sleep 30\n",
+            started.display()
+        ),
+    );
+    let external = ExternalThumbnailers::from_specs_for_test(
+        SandboxMode::Unsandboxed,
+        "hang-video",
+        script.clone(),
+        vec![
+            script.display().to_string(),
+            "%i".to_owned(),
+            "%o".to_owned(),
+        ],
+        vec!["video/mp4".to_owned()],
+        false,
+    );
+
+    let scope = Mounted::new();
+    scope.with(|| {
+        let mut opts = Options {
+            workers: 1,
+            ..Options::default()
+        };
+        opts.inspection.external_thumbnail_timeout = Duration::from_secs(30);
+        opts.inspection.external_thumbnailers = Some(Arc::new(external));
+        let cache = Cache::new(opts);
+
+        let sub = cache.subscribe(video.clone(), Request::Thumbnail);
+        assert!(matches!(sub.snapshot().thumbnail, State::Loading));
+        drive_until(|| started.exists());
+        assert_eq!(cache.running_count(), 1);
+
+        // Request pure metadata while the sole thumbnail worker is blocked on the external helper.
+        let _ = cache.request(&image, Request::Metadata);
+        drive_until(|| {
+            matches!(
+                cache.peek(&image),
+                Some(ref snap) if matches!(snap.metadata, State::Ready(_))
+            )
+        });
+        assert!(
+            matches!(
+                cache.peek(&video),
+                Some(ref snap) if matches!(snap.thumbnail, State::Loading)
+            ),
+            "video thumbnail worker should still be running while metadata completed in fast lane"
+        );
+
+        drop(sub);
+        drive_until(|| cache.running_count() == 0);
+    });
+    scope.unmount();
+    invalidate_thumbnail_cache(&video.path);
+}
+
+#[cfg(unix)]
+#[test]
+fn clear_retires_cache_and_stops_pumping_pending_external_jobs() {
+    use std::sync::Arc;
+
+    use crate::service::file_inspection::{
+        ExternalThumbnailers, SandboxMode, invalidate_thumbnail_cache,
+    };
+
+    install().ok();
+    let dir = TempDir::new().expect("tempdir");
+    let spawned_log = dir.path().join("spawned.log");
+    let script = write_executable_script(
+        dir.path(),
+        "log-and-sleep.sh",
+        &format!(
+            "#!/bin/sh\necho \"$1\" >> \"{}\"\nexec sleep 30\n",
+            spawned_log.display()
+        ),
+    );
+    let external = ExternalThumbnailers::from_specs_for_test(
+        SandboxMode::Unsandboxed,
+        "log-and-sleep",
+        script.clone(),
+        vec![
+            script.display().to_string(),
+            "%i".to_owned(),
+            "%o".to_owned(),
+        ],
+        vec!["video/mp4".to_owned()],
+        false,
+    );
+
+    let sources: Vec<Source> = (0..8)
+        .map(|i| write_fake_video_source(dir.path(), &format!("queued_{i}.mp4")))
+        .collect();
+
+    let scope = Mounted::new();
+    scope.with(|| {
+        let mut opts = Options {
+            workers: 1,
+            ..Options::default()
+        };
+        opts.inspection.external_thumbnail_timeout = Duration::from_secs(30);
+        opts.inspection.external_thumbnailers = Some(Arc::new(external));
+        let cache = Cache::new(opts);
+
+        for src in &sources {
+            let _ = cache.request(src, Request::Thumbnail);
+        }
+        drive_until(|| {
+            std::fs::read_to_string(&spawned_log)
+                .map(|body| !body.trim().is_empty())
+                .unwrap_or(false)
+        });
+        assert_eq!(cache.running_count(), 1);
+        assert_eq!(cache.pending_count(), 7);
+
+        cache.clear();
+        assert_eq!(cache.entry_count(), 0);
+        assert_eq!(cache.pending_count(), 0);
+        assert_eq!(cache.running_count(), 0);
+
+        for _ in 0..20 {
+            flush();
+            std::thread::sleep(Duration::from_millis(5));
+        }
+
+        let spawned = std::fs::read_to_string(&spawned_log).expect("read spawned log");
+        assert_eq!(
+            spawned.lines().count(),
+            1,
+            "clear() must cancel the running job without pumping queued items"
+        );
+    });
+    scope.unmount();
+    for src in &sources {
+        invalidate_thumbnail_cache(&src.path);
+    }
+}

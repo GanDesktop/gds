@@ -154,7 +154,6 @@ impl Source {
                     Field::Unavailable
                 }
             } else {
-                let fingerprint = self.generator_fingerprint(&options);
                 let thumbnail = if self.kind == Kind::Audio
                     && request.metadata()
                     && !options.external_thumbnailers.as_deref().is_some_and(|ext| {
@@ -162,20 +161,26 @@ impl Source {
                     }) {
                     // The generator runs only on a disk-cache miss. Reuse its parse for
                     // metadata; on a cache hit the later metadata read skips artwork.
-                    thumbnail::load_with(self.thumbnail_target(), &fingerprint, || {
-                        let file = audio::read(&self.path, lofty::config::ParseOptions::new())?;
-                        result.metadata = Field::Available(Metadata::File(FileFacts::Audio(
-                            audio::Metadata::from_file(&file).into(),
-                        )));
-                        if cancel.is_cancelled() {
-                            return Err(Error::Io(std::io::ErrorKind::Interrupted.into()));
-                        }
-                        thumbnail::cover(&file, options.max_thumbnail_source_bytes)
-                    })
+                    thumbnail::load_with_lazy_fingerprint(
+                        self.thumbnail_target(),
+                        || self.generator_fingerprint(&options),
+                        || {
+                            let file = audio::read(&self.path, lofty::config::ParseOptions::new())?;
+                            result.metadata = Field::Available(Metadata::File(FileFacts::Audio(
+                                audio::Metadata::from_file(&file).into(),
+                            )));
+                            if cancel.is_cancelled() {
+                                return Err(Error::Io(std::io::ErrorKind::Interrupted.into()));
+                            }
+                            thumbnail::cover(&file, options.max_thumbnail_source_bytes)
+                        },
+                    )
                 } else {
-                    thumbnail::load_with(self.thumbnail_target(), &fingerprint, || {
-                        self.generate_cancellable_with_options(&options, cancel)
-                    })
+                    thumbnail::load_with_lazy_fingerprint(
+                        self.thumbnail_target(),
+                        || self.generator_fingerprint(&options),
+                        || self.generate_cancellable_with_options(&options, cancel),
+                    )
                 };
                 match thumbnail {
                     Ok(thumbnail) => Field::Available(thumbnail),

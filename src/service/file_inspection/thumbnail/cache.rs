@@ -1,6 +1,7 @@
 //! The per-user freedesktop thumbnail cache and read-only shared thumbnail repositories.
 //! https://specifications.freedesktop.org/thumbnail/latest-single/
 use std::{
+    cell::OnceCell,
     collections::{HashMap, VecDeque},
     fs::{self, Metadata},
     io::{self, Cursor, Write},
@@ -171,10 +172,22 @@ fn open_regular_source(path: &Path) -> Result<OpenedRegularFile, Error> {
 
 /// # Errors
 /// Reports source access and generation failures; cache I/O is diagnosed separately.
+#[cfg(test)]
 pub(super) fn load_with(
     target: Target<'_>,
     generator: &GeneratorFingerprint,
     cache: Option<&Cache>,
+    generate: impl FnOnce() -> Result<Generated, Error>,
+) -> Result<Thumbnail, Error> {
+    load_with_lazy_fingerprint(target, cache, || generator.clone(), generate)
+}
+
+/// # Errors
+/// Reports source access and generation failures; cache I/O is diagnosed separately.
+pub(super) fn load_with_lazy_fingerprint(
+    target: Target<'_>,
+    cache: Option<&Cache>,
+    generator: impl FnOnce() -> GeneratorFingerprint,
     generate: impl FnOnce() -> Result<Generated, Error>,
 ) -> Result<Thumbnail, Error> {
     // A cached preview must not bypass the original file's read permissions.
@@ -190,6 +203,15 @@ pub(super) fn load_with(
     let is_thumbnail_file =
         is_in_shared_thumbnail_dir(target.path) || cache.is_some_and(|c| c.contains(target.path));
     let cache = if is_thumbnail_file { None } else { cache };
+    let mut generator_fn = Some(generator);
+    let fingerprint: OnceCell<GeneratorFingerprint> = OnceCell::new();
+    let mut resolve_fingerprint = || {
+        fingerprint.get_or_init(|| {
+            generator_fn
+                .take()
+                .expect("lazy generator fingerprint initialized once")()
+        })
+    };
     if !is_thumbnail_file && let Some(identity) = identity.as_ref() {
         // 1. Prefer high-resolution user cache entries (>= EDGE) so GDS never
         // upscales a low-res user-cache preview when it can generate a crisp one.
@@ -206,7 +228,7 @@ pub(super) fn load_with(
         // current generator policy unless another application already populated a
         // valid smaller interoperable user-cache flavor.
         if let Some(cache) = cache
-            && cache.has_failure_marker(identity, generator)
+            && cache.has_failure_marker_with(identity, &mut resolve_fingerprint)
         {
             if let Some(thumbnail) = cache.lookup_fallback(identity) {
                 return Ok(thumbnail);
@@ -249,7 +271,7 @@ pub(super) fn load_with(
                     error,
                     Error::Image(_) | Error::Svg(_) | Error::ExternalFailed(_)
                 ) && identity.unchanged(target.path)
-                    && let Err(cache_error) = cache.store_failure(identity, generator)
+                    && let Err(cache_error) = cache.store_failure(identity, resolve_fingerprint())
                 {
                     tracing::warn!(%cache_error, "cannot save thumbnail failure marker");
                 }
@@ -415,7 +437,11 @@ impl Cache {
         None
     }
 
-    fn has_failure_marker(&self, identity: &Identity, generator: &GeneratorFingerprint) -> bool {
+    fn has_failure_marker_with<'a>(
+        &self,
+        identity: &Identity,
+        generator: &mut impl FnMut() -> &'a GeneratorFingerprint,
+    ) -> bool {
         let Some(png) = read_cached_png(&self.failure_path(identity), 1) else {
             return false;
         };
@@ -425,7 +451,7 @@ impl Cache {
                 .get("X-GDS::Failure")
                 .is_none_or(|value| !matches!(value.as_str(), "too-large" | "no-cover"))
             && png.attributes.get("X-GDS::Generator").map(String::as_str)
-                == Some(generator.as_str())
+                == Some(generator().as_str())
     }
 
     /// # Errors

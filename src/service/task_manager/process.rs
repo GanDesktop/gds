@@ -101,6 +101,7 @@ impl ChildGuard {
             return Ok(status);
         }
         let start = Instant::now();
+        let mut poll_ms = 2u64;
         loop {
             if let Some(status) = self.try_finish()? {
                 return Ok(status);
@@ -111,7 +112,8 @@ impl ChildGuard {
             if start.elapsed() >= timeout {
                 return Err(io::ErrorKind::TimedOut.into());
             }
-            std::thread::sleep(Duration::from_millis(25));
+            std::thread::sleep(Duration::from_millis(poll_ms));
+            poll_ms = (poll_ms * 2).min(10);
         }
     }
 

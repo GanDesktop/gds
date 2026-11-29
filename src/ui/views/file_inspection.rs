@@ -13,7 +13,7 @@ use std::time::{Duration, Instant};
 use image::ImageEncoder;
 use image::codecs::png::{CompressionType, FilterType, PngEncoder};
 use tokio_util::sync::CancellationToken;
-use zgui::reactive::{LocalStorage, Owner, RwSignal, Task, is_ui_thread, prelude::*, spawn_local};
+use zgui::reactive::{ArcTrigger, Owner, Task, is_ui_thread, prelude::*, spawn_local};
 use zgui_image::ImageBytes;
 
 use crate::app::Gds;
@@ -26,6 +26,8 @@ pub const DEFAULT_WORKERS: usize = 2;
 
 const MAX_TRANSIENT_RETRIES: u8 = 1;
 const TRANSIENT_RETRY_COOLDOWN: Duration = Duration::from_secs(30);
+const COMPACT_MIN_LEN: usize = 64;
+const COMPACT_FACTOR: usize = 4;
 
 /// Configurable cache bounds and worker options for [`Cache`].
 #[derive(Clone, Debug, Eq, PartialEq)]
@@ -70,10 +72,19 @@ pub struct Snapshot {
 struct CacheEntry {
     snapshot: Snapshot,
     bytes: usize,
+    lru_seq: u64,
+    unwatched_thumb_requested: bool,
     transient_meta_retries: u8,
     transient_thumb_retries: u8,
     meta_retry_after: Option<Instant>,
     thumb_retry_after: Option<Instant>,
+}
+
+impl CacheEntry {
+    fn is_empty(&self) -> bool {
+        matches!(self.snapshot.metadata, State::NotRequested)
+            && matches!(self.snapshot.thumbnail, State::NotRequested)
+    }
 }
 
 struct PendingJob {
@@ -81,9 +92,224 @@ struct PendingJob {
     request: Request,
 }
 
+#[derive(Clone, Copy)]
+struct PendingEntry {
+    request: Request,
+    generation: u64,
+    low_priority: bool,
+}
+
+/// Amortized O(1) prioritized pending queue with O(1) lookup, deduplication, and removal.
+///
+/// Pure `Request::Metadata` jobs run in a dedicated high-priority lane so Details inspection
+/// is never starved behind slow external thumbnailers. Active thumbnail requests pop LIFO so
+/// newly scrolled-into-view tiles run before older ones, while transient retries wait FIFO
+/// at the lowest priority.
+#[derive(Default)]
+struct PendingQueue {
+    jobs: HashMap<Source, PendingEntry>,
+    metadata_only: Vec<(u64, Source)>,
+    high: Vec<(u64, Source)>,
+    low: VecDeque<(u64, Source)>,
+    next_gen: u64,
+}
+
+impl PendingQueue {
+    fn len(&self) -> usize {
+        self.jobs.len()
+    }
+
+    fn contains(&self, source: &Source) -> bool {
+        self.jobs.contains_key(source)
+    }
+
+    fn clear(&mut self) {
+        self.jobs.clear();
+        self.metadata_only.clear();
+        self.high.clear();
+        self.low.clear();
+    }
+
+    fn remove(&mut self, source: &Source) -> Option<Request> {
+        let removed = self.jobs.remove(source).map(|entry| entry.request);
+        self.maybe_compact();
+        removed
+    }
+
+    fn strip_thumbnail(&mut self, source: &Source) {
+        let Some(existing) = self.jobs.get(source).copied() else {
+            return;
+        };
+        if !existing.request.thumbnail() {
+            return;
+        }
+        self.jobs.remove(source);
+        if existing.request.metadata() {
+            self.enqueue_lifo(source.clone(), Request::Metadata);
+        } else {
+            self.maybe_compact();
+        }
+    }
+
+    fn retain_path_ne(&mut self, path: &Path) {
+        self.jobs.retain(|source, _| source.path != path);
+        self.maybe_compact();
+    }
+
+    fn enqueue_lifo(&mut self, source: Source, request: Request) {
+        let merged = match self.jobs.get(&source) {
+            Some(existing) => combine_requests(existing.request, request),
+            None => request,
+        };
+        self.next_gen = self.next_gen.wrapping_add(1);
+        let generation = self.next_gen;
+        self.jobs.insert(
+            source.clone(),
+            PendingEntry {
+                request: merged,
+                generation,
+                low_priority: false,
+            },
+        );
+        if is_metadata_only(merged) {
+            self.metadata_only.push((generation, source));
+        } else {
+            self.high.push((generation, source));
+        }
+        self.maybe_compact();
+    }
+
+    fn enqueue_low_priority(&mut self, source: Source, request: Request) {
+        if let Some(existing) = self.jobs.get(&source).copied() {
+            let merged = combine_requests(existing.request, request);
+            if !existing.low_priority {
+                self.enqueue_lifo(source, merged);
+                return;
+            }
+            self.next_gen = self.next_gen.wrapping_add(1);
+            let generation = self.next_gen;
+            self.jobs.insert(
+                source.clone(),
+                PendingEntry {
+                    request: merged,
+                    generation,
+                    low_priority: true,
+                },
+            );
+            self.low.push_back((generation, source));
+            self.maybe_compact();
+            return;
+        }
+        self.next_gen = self.next_gen.wrapping_add(1);
+        let generation = self.next_gen;
+        self.jobs.insert(
+            source.clone(),
+            PendingEntry {
+                request,
+                generation,
+                low_priority: true,
+            },
+        );
+        self.low.push_back((generation, source));
+        self.maybe_compact();
+    }
+
+    fn pop_metadata_only(&mut self) -> Option<PendingJob> {
+        while let Some((generation, source)) = self.metadata_only.pop() {
+            if self
+                .jobs
+                .get(&source)
+                .is_some_and(|entry| entry.generation == generation)
+            {
+                let entry = self
+                    .jobs
+                    .remove(&source)
+                    .expect("generation match guarantees pending job presence");
+                return Some(PendingJob {
+                    source,
+                    request: entry.request,
+                });
+            }
+        }
+        None
+    }
+
+    fn pop_any(&mut self) -> Option<PendingJob> {
+        if let Some(job) = self.pop_metadata_only() {
+            return Some(job);
+        }
+        while let Some((generation, source)) = self.high.pop() {
+            if self
+                .jobs
+                .get(&source)
+                .is_some_and(|entry| entry.generation == generation)
+            {
+                let entry = self
+                    .jobs
+                    .remove(&source)
+                    .expect("generation match guarantees pending job presence");
+                return Some(PendingJob {
+                    source,
+                    request: entry.request,
+                });
+            }
+        }
+        while let Some((generation, source)) = self.low.pop_front() {
+            if self
+                .jobs
+                .get(&source)
+                .is_some_and(|entry| entry.generation == generation)
+            {
+                let entry = self
+                    .jobs
+                    .remove(&source)
+                    .expect("generation match guarantees pending job presence");
+                return Some(PendingJob {
+                    source,
+                    request: entry.request,
+                });
+            }
+        }
+        None
+    }
+
+    fn maybe_compact(&mut self) {
+        let limit = self.jobs.len().max(COMPACT_MIN_LEN) * COMPACT_FACTOR;
+        if self.metadata_only.len() > limit {
+            self.metadata_only.retain(|(generation, source)| {
+                self.jobs
+                    .get(source)
+                    .is_some_and(|entry| entry.generation == *generation)
+            });
+        }
+        if self.high.len() > limit {
+            self.high.retain(|(generation, source)| {
+                self.jobs
+                    .get(source)
+                    .is_some_and(|entry| entry.generation == *generation)
+            });
+        }
+        if self.low.len() > limit {
+            self.low.retain(|(generation, source)| {
+                self.jobs
+                    .get(source)
+                    .is_some_and(|entry| entry.generation == *generation)
+            });
+        }
+    }
+}
+
 struct RunningJob {
     id: u64,
+    request: Request,
     cancel: CancellationToken,
+}
+
+#[derive(Clone)]
+struct Subscriber {
+    id: u64,
+    request: Request,
+    trigger: ArcTrigger,
 }
 
 enum MetadataOutcome {
@@ -113,77 +339,247 @@ struct Contents {
     options: Options,
     scope: Option<Scope>,
     owner: Option<Owner>,
-    revision: Option<RwSignal<u64, LocalStorage>>,
+    meta_trigger: ArcTrigger,
+    thumb_trigger: ArcTrigger,
+    subscribers: HashMap<Source, Vec<Subscriber>>,
     entries: HashMap<Source, CacheEntry>,
-    lru: VecDeque<Source>,
-    pending: Vec<PendingJob>,
+    lru: VecDeque<(u64, Source)>,
+    lru_clock: u64,
+    pending: PendingQueue,
     running: HashMap<Source, RunningJob>,
     tasks: HashMap<Source, Task>,
     bytes: usize,
     generation: u64,
     next_run_id: u64,
+    next_sub_id: u64,
 }
 
 impl Contents {
-    fn new(
-        options: Options,
-        scope: Option<Scope>,
-        owner: Option<Owner>,
-        revision: Option<RwSignal<u64, LocalStorage>>,
-    ) -> Self {
+    fn new(options: Options, scope: Option<Scope>, owner: Option<Owner>) -> Self {
         Self {
             options,
             scope,
             owner,
-            revision,
+            meta_trigger: ArcTrigger::new(),
+            thumb_trigger: ArcTrigger::new(),
+            subscribers: HashMap::new(),
             entries: HashMap::new(),
             lru: VecDeque::new(),
-            pending: Vec::new(),
+            lru_clock: 0,
+            pending: PendingQueue::default(),
             running: HashMap::new(),
             tasks: HashMap::new(),
             bytes: 0,
             generation: 0,
             next_run_id: 0,
+            next_sub_id: 0,
         }
+    }
+
+    fn is_pinned(&self, source: &Source) -> bool {
+        self.running.contains_key(source) || self.subscribers.contains_key(source)
+    }
+
+    fn has_thumbnail_watcher(&self, source: &Source) -> bool {
+        self.subscribers
+            .get(source)
+            .is_some_and(|subs| subs.iter().any(|sub| sub.request.thumbnail()))
     }
 
     fn touch_lru(&mut self, source: &Source) {
-        if let Some(pos) = self.lru.iter().position(|existing| existing == source) {
-            self.lru.remove(pos);
+        let Some(entry) = self.entries.get_mut(source) else {
+            return;
+        };
+        self.lru_clock = self.lru_clock.wrapping_add(1);
+        let seq = self.lru_clock;
+        entry.lru_seq = seq;
+        self.lru.push_back((seq, source.clone()));
+        let limit = self.entries.len().max(COMPACT_MIN_LEN) * COMPACT_FACTOR;
+        if self.lru.len() > limit {
+            self.lru.retain(|(recorded, key)| {
+                self.entries
+                    .get(key)
+                    .is_some_and(|existing| existing.lru_seq == *recorded)
+            });
         }
-        self.lru.push_back(source.clone());
     }
 
+    /// Evicts oldest unpinned entries (including unstarted unwatched pending jobs)
+    /// in amortized O(1) time per insertion so rapid scrolling never exceeds `capacity`.
+    ///
+    /// Pinned tokens (currently running jobs or actively subscribed on-screen views)
+    /// are dropped from the eviction queue while pinned and re-inserted via `touch_lru`
+    /// as soon as they finish running or unmount.
     fn trim(&mut self, protect: Option<&Source>) {
+        let mut protected_token: Option<(u64, Source)> = None;
         while self.entries.len() > self.options.capacity || self.bytes > self.options.byte_budget {
-            let candidate = self.lru.iter().position(|key| {
-                !self.running.contains_key(key)
-                    && !self.pending.iter().any(|job| job.source == *key)
-                    && protect.is_none_or(|p| p != key)
-            });
-            let Some(pos) = candidate else {
+            let Some((seq, key)) = self.lru.pop_front() else {
                 break;
             };
-            let Some(evict_key) = self.lru.remove(pos) else {
-                break;
-            };
-            if let Some(removed) = self.entries.remove(&evict_key) {
+            let is_current = self
+                .entries
+                .get(&key)
+                .is_some_and(|entry| entry.lru_seq == seq);
+            if !is_current {
+                continue;
+            }
+            if protect.is_some_and(|p| p == &key) {
+                protected_token = Some((seq, key));
+                continue;
+            }
+            if self.is_pinned(&key) {
+                continue;
+            }
+            if let Some(removed) = self.entries.remove(&key) {
                 self.bytes = self.bytes.saturating_sub(removed.bytes);
             }
+            let _ = self.pending.remove(&key);
+        }
+        if let Some(token) = protected_token {
+            self.lru.push_back(token);
         }
     }
 
-    fn ensure_revision(&mut self) -> Option<RwSignal<u64, LocalStorage>> {
-        if self.revision.is_none() && is_ui_thread() {
-            if self.owner.is_none() {
-                self.owner = Owner::current();
+    fn triggers_for_source(
+        &self,
+        source: &Source,
+        metadata: bool,
+        thumbnail: bool,
+    ) -> Vec<ArcTrigger> {
+        let mut out = Vec::new();
+        if let Some(subs) = self.subscribers.get(source) {
+            for sub in subs {
+                if (metadata && sub.request.metadata()) || (thumbnail && sub.request.thumbnail()) {
+                    out.push(sub.trigger.clone());
+                }
             }
-            self.revision = Some(match &self.owner {
-                Some(owner) => owner.with(|| RwSignal::new_local(0)),
-                None => RwSignal::new_local(0),
-            });
         }
-        self.revision
+        if metadata {
+            out.push(self.meta_trigger.clone());
+        }
+        if thumbnail {
+            out.push(self.thumb_trigger.clone());
+        }
+        out
+    }
+
+    fn all_triggers(&self) -> Vec<ArcTrigger> {
+        let mut out = Vec::with_capacity(self.subscribers.len() + 2);
+        for subs in self.subscribers.values() {
+            for sub in subs {
+                out.push(sub.trigger.clone());
+            }
+        }
+        out.push(self.meta_trigger.clone());
+        out.push(self.thumb_trigger.clone());
+        out
+    }
+
+    fn triggers_for_path(&self, path: &Path) -> Vec<ArcTrigger> {
+        let mut out = Vec::new();
+        for (source, subs) in &self.subscribers {
+            if source.path == path {
+                for sub in subs {
+                    out.push(sub.trigger.clone());
+                }
+            }
+        }
+        out.push(self.meta_trigger.clone());
+        out.push(self.thumb_trigger.clone());
+        out
+    }
+}
+
+/// Active reactive subscription for one [`Source`] in [`Cache`].
+///
+/// Subscribes only to updates for its bound source via a reference-counted [`ArcTrigger`]
+/// (zero reactive-arena footprint) and cancels or prunes off-screen thumbnail work when
+/// the last live subscriber for that source drops on unmount.
+pub struct Subscription {
+    inner: Weak<RefCell<Contents>>,
+    source: Source,
+    request: Request,
+    id: u64,
+    trigger: ArcTrigger,
+}
+
+impl Subscription {
+    /// Returns the source bound to this subscription.
+    #[must_use]
+    pub fn source(&self) -> &Source {
+        &self.source
+    }
+
+    /// Reads the current [`Snapshot`] for this subscription's source, subscribing the active
+    /// reactive observer only to updates for this source and scheduling background work when needed.
+    #[must_use]
+    pub fn snapshot(&self) -> Snapshot {
+        self.trigger.track();
+        let Some(inner) = self.inner.upgrade() else {
+            return Snapshot::default();
+        };
+        let cache = Cache { inner };
+        cache.request_inner(&self.source, self.request, false)
+    }
+}
+
+impl Drop for Subscription {
+    fn drop(&mut self) {
+        let Some(inner) = self.inner.upgrade() else {
+            return;
+        };
+        let cancel = {
+            let Ok(mut contents) = inner.try_borrow_mut() else {
+                return;
+            };
+            if let Some(subs) = contents.subscribers.get_mut(&self.source) {
+                subs.retain(|sub| sub.id != self.id);
+                if subs.is_empty() {
+                    contents.subscribers.remove(&self.source);
+                }
+            }
+
+            let mut cancel_running: Option<CancellationToken> = None;
+            if self.request.thumbnail() && !contents.has_thumbnail_watcher(&self.source) {
+                let can_cancel_thumb = contents
+                    .entries
+                    .get(&self.source)
+                    .is_some_and(|entry| !entry.unwatched_thumb_requested);
+                if can_cancel_thumb {
+                    contents.pending.strip_thumbnail(&self.source);
+                    if let Some(job) = contents.running.get(&self.source)
+                        && !job.request.metadata()
+                    {
+                        // Keep the running slot occupied until the worker finishes reaping its
+                        // child process so rapid scrolling never over-spawns external helpers.
+                        cancel_running = Some(job.cancel.clone());
+                    }
+                    let is_running = contents.running.contains_key(&self.source);
+                    let is_pending = contents.pending.contains(&self.source);
+                    let should_remove = if let Some(entry) = contents.entries.get_mut(&self.source)
+                    {
+                        if matches!(entry.snapshot.thumbnail, State::Loading) && !is_running {
+                            entry.snapshot.thumbnail = State::NotRequested;
+                        }
+                        entry.is_empty() && !is_running && !is_pending
+                    } else {
+                        false
+                    };
+                    if should_remove && let Some(removed) = contents.entries.remove(&self.source) {
+                        contents.bytes = contents.bytes.saturating_sub(removed.bytes);
+                    }
+                }
+            }
+
+            if !contents.is_pinned(&self.source) && contents.entries.contains_key(&self.source) {
+                contents.touch_lru(&self.source);
+                contents.trim(None);
+            }
+            cancel_running
+        };
+        if let Some(token) = cancel {
+            token.cancel();
+        }
     }
 }
 
@@ -197,12 +593,7 @@ impl Default for Cache {
     fn default() -> Self {
         let owner = is_ui_thread().then(Owner::current).flatten();
         Self {
-            inner: Rc::new(RefCell::new(Contents::new(
-                Options::default(),
-                None,
-                owner,
-                None,
-            ))),
+            inner: Rc::new(RefCell::new(Contents::new(Options::default(), None, owner))),
         }
     }
 }
@@ -212,12 +603,8 @@ impl Cache {
     #[must_use]
     pub fn new(options: Options) -> Self {
         let owner = is_ui_thread().then(Owner::current).flatten();
-        let revision = is_ui_thread().then(|| match &owner {
-            Some(o) => o.with(|| RwSignal::new_local(0)),
-            None => RwSignal::new_local(0),
-        });
         Self {
-            inner: Rc::new(RefCell::new(Contents::new(options, None, owner, revision))),
+            inner: Rc::new(RefCell::new(Contents::new(options, None, owner))),
         }
     }
 
@@ -225,17 +612,8 @@ impl Cache {
     #[must_use]
     pub fn with_scope(scope: Scope, options: Options) -> Self {
         let owner = is_ui_thread().then(Owner::current).flatten();
-        let revision = is_ui_thread().then(|| match &owner {
-            Some(o) => o.with(|| RwSignal::new_local(0)),
-            None => RwSignal::new_local(0),
-        });
         Self {
-            inner: Rc::new(RefCell::new(Contents::new(
-                options,
-                Some(scope),
-                owner,
-                revision,
-            ))),
+            inner: Rc::new(RefCell::new(Contents::new(options, Some(scope), owner))),
         }
     }
 
@@ -245,33 +623,78 @@ impl Cache {
         self.inner.borrow().options.clone()
     }
 
+    /// Returns whether external FreeDesktop thumbnailers are active on this cache.
+    #[must_use]
+    pub fn has_external_thumbnailers(&self) -> bool {
+        self.inner
+            .borrow()
+            .options
+            .inspection
+            .external_thumbnailers
+            .is_some()
+    }
+
     /// Updates cache options, trims excess cached entries, and schedules queued jobs if needed.
     pub fn set_options(&self, options: Options) {
-        let revision = {
+        let triggers = {
             let mut contents = self.inner.borrow_mut();
             contents.options = options;
             contents.trim(None);
-            contents.ensure_revision()
+            contents.all_triggers()
         };
-        Self::notify(revision);
+        Self::notify_all(triggers);
         self.pump();
+    }
+
+    /// Creates a per-source reactive [`Subscription`] that notifies only when `source` updates
+    /// and cancels/prunes off-screen thumbnail work when dropped.
+    #[must_use]
+    pub fn subscribe(&self, source: Source, request: Request) -> Subscription {
+        let trigger = ArcTrigger::new();
+        let id = {
+            let mut contents = self.inner.borrow_mut();
+            let id = contents.next_sub_id;
+            contents.next_sub_id = id.wrapping_add(1);
+            contents
+                .subscribers
+                .entry(source.clone())
+                .or_default()
+                .push(Subscriber {
+                    id,
+                    request,
+                    trigger: trigger.clone(),
+                });
+            id
+        };
+        Subscription {
+            inner: Rc::downgrade(&self.inner),
+            source,
+            request,
+            id,
+            trigger,
+        }
     }
 
     /// Returns a cached snapshot for `source` without enqueueing new inspection work.
     #[must_use]
     pub fn peek(&self, source: &Source) -> Option<Snapshot> {
-        let revision = self.inner.borrow_mut().ensure_revision();
-        if let Some(rev) = revision {
-            rev.track();
-        }
-        let mut contents = self.inner.borrow_mut();
-        let snap = contents
-            .entries
-            .get(source)
-            .map(|entry| entry.snapshot.clone());
-        if snap.is_some() {
-            contents.touch_lru(source);
-        }
+        let (meta_trigger, thumb_trigger, snap) = {
+            let mut contents = self.inner.borrow_mut();
+            let snap = contents
+                .entries
+                .get(source)
+                .map(|entry| entry.snapshot.clone());
+            if snap.is_some() {
+                contents.touch_lru(source);
+            }
+            (
+                contents.meta_trigger.clone(),
+                contents.thumb_trigger.clone(),
+                snap,
+            )
+        };
+        meta_trigger.track();
+        thumb_trigger.track();
         snap
     }
 
@@ -292,11 +715,23 @@ impl Cache {
     /// Requests inspection/thumbnail fields for `source` and returns its reactive [`Snapshot`].
     #[must_use]
     pub fn request(&self, source: &Source, request: Request) -> Snapshot {
-        let revision = self.inner.borrow_mut().ensure_revision();
-        if let Some(rev) = revision {
-            rev.track();
+        let (meta_trigger, thumb_trigger) = {
+            let contents = self.inner.borrow();
+            (
+                request.metadata().then(|| contents.meta_trigger.clone()),
+                request.thumbnail().then(|| contents.thumb_trigger.clone()),
+            )
+        };
+        if let Some(trigger) = meta_trigger {
+            trigger.track();
         }
+        if let Some(trigger) = thumb_trigger {
+            trigger.track();
+        }
+        self.request_inner(source, request, true)
+    }
 
+    fn request_inner(&self, source: &Source, request: Request, mark_unwatched: bool) -> Snapshot {
         let (snapshot, need_pump) = {
             let mut contents = self.inner.borrow_mut();
             if contents.options.capacity == 0 || contents.options.workers == 0 {
@@ -345,6 +780,9 @@ impl Cache {
                 }
                 let entry = contents.entries.entry(source.clone()).or_default();
                 entry.snapshot = next_snapshot.clone();
+                if mark_unwatched && missing_thumb {
+                    entry.unwatched_thumb_requested = true;
+                }
                 if retry_meta {
                     entry.meta_retry_after = None;
                 }
@@ -355,10 +793,16 @@ impl Cache {
                 contents.trim(Some(source));
 
                 if !contents.running.contains_key(source) {
-                    enqueue_lifo(&mut contents.pending, source.clone(), needed);
+                    contents.pending.enqueue_lifo(source.clone(), needed);
                 }
                 (next_snapshot, true)
             } else {
+                if mark_unwatched
+                    && request.thumbnail()
+                    && let Some(entry) = contents.entries.get_mut(source)
+                {
+                    entry.unwatched_thumb_requested = true;
+                }
                 if contents.entries.contains_key(source) {
                     contents.touch_lru(source);
                 }
@@ -374,9 +818,9 @@ impl Cache {
 
     /// Invalidates all cached entries for `path`.
     pub fn invalidate(&self, path: &Path) {
-        let (revision, cancelled_tasks) = {
+        let (triggers, cancelled_tasks) = {
             let mut contents = self.inner.borrow_mut();
-            contents.pending.retain(|job| job.source.path != path);
+            contents.pending.retain_path_ne(path);
 
             let matching_keys: Vec<Source> = contents
                 .entries
@@ -389,7 +833,6 @@ impl Cache {
                     contents.bytes = contents.bytes.saturating_sub(entry.bytes);
                 }
             }
-            contents.lru.retain(|key| key.path != path);
 
             let mut tasks = Vec::new();
             let running_keys: Vec<Source> = contents
@@ -407,12 +850,16 @@ impl Cache {
                 }
             }
 
-            (contents.revision, tasks)
+            (contents.triggers_for_path(path), tasks)
         };
+        let had_cancelled = !cancelled_tasks.is_empty();
         for task in cancelled_tasks {
             task.cancel();
         }
-        Self::notify(revision);
+        Self::notify_all(triggers);
+        if had_cancelled {
+            self.pump();
+        }
     }
 
     /// Resets all cached failed snapshots so visible consumers retry them on next read.
@@ -426,41 +873,45 @@ impl Cache {
     }
 
     fn retry_failed_matching(&self, predicate: impl Fn(&Source) -> bool) {
-        let revision = {
+        let triggers = {
             let mut contents = self.inner.borrow_mut();
-            let mut changed = false;
+            let mut changed_meta = false;
+            let mut changed_thumb = false;
             let mut empty_keys = Vec::new();
-            let pending_keys: Vec<Source> = contents
-                .pending
-                .iter()
-                .map(|job| job.source.clone())
-                .collect();
-            let running_keys: Vec<Source> = contents.running.keys().cloned().collect();
+            let mut changed_sources = Vec::new();
 
-            for (source, entry) in &mut contents.entries {
-                if !predicate(source) || running_keys.contains(source) {
+            let candidates: Vec<Source> = contents
+                .entries
+                .keys()
+                .filter(|source| predicate(source) && !contents.running.contains_key(*source))
+                .cloned()
+                .collect();
+
+            for source in candidates {
+                let is_pending = contents.pending.contains(&source);
+                let Some(entry) = contents.entries.get_mut(&source) else {
                     continue;
-                }
-                let mut entry_changed = false;
+                };
+                let mut entry_meta = false;
+                let mut entry_thumb = false;
                 if matches!(entry.snapshot.thumbnail, State::Failed(_)) {
                     entry.snapshot.thumbnail = State::NotRequested;
                     entry.transient_thumb_retries = 0;
                     entry.thumb_retry_after = None;
-                    entry_changed = true;
+                    entry_thumb = true;
                 }
                 if matches!(entry.snapshot.metadata, State::Failed(_)) {
                     entry.snapshot.metadata = State::NotRequested;
                     entry.transient_meta_retries = 0;
                     entry.meta_retry_after = None;
-                    entry_changed = true;
+                    entry_meta = true;
                 }
-                if entry_changed {
-                    changed = true;
-                    if matches!(entry.snapshot.metadata, State::NotRequested)
-                        && matches!(entry.snapshot.thumbnail, State::NotRequested)
-                        && !pending_keys.contains(source)
-                    {
-                        empty_keys.push(source.clone());
+                if entry_meta || entry_thumb {
+                    changed_meta |= entry_meta;
+                    changed_thumb |= entry_thumb;
+                    changed_sources.push((source.clone(), entry_meta, entry_thumb));
+                    if entry.is_empty() && !is_pending {
+                        empty_keys.push(source);
                     }
                 }
             }
@@ -470,18 +921,37 @@ impl Cache {
                     contents.bytes = contents.bytes.saturating_sub(removed.bytes);
                 }
             }
-            if !empty_keys.is_empty() {
-                contents.lru.retain(|key| !empty_keys.contains(key));
-            }
 
-            changed.then_some(contents.revision).flatten()
+            if changed_meta || changed_thumb {
+                let mut out = Vec::new();
+                for (source, meta, thumb) in &changed_sources {
+                    if let Some(subs) = contents.subscribers.get(source) {
+                        for sub in subs {
+                            if (*meta && sub.request.metadata())
+                                || (*thumb && sub.request.thumbnail())
+                            {
+                                out.push(sub.trigger.clone());
+                            }
+                        }
+                    }
+                }
+                if changed_meta {
+                    out.push(contents.meta_trigger.clone());
+                }
+                if changed_thumb {
+                    out.push(contents.thumb_trigger.clone());
+                }
+                out
+            } else {
+                Vec::new()
+            }
         };
-        Self::notify(revision);
+        Self::notify_all(triggers);
     }
 
     /// Clears all cached entries and cancels in-flight background work.
     pub fn clear(&self) {
-        let (revision, cancelled_tasks) = {
+        let (triggers, cancelled_tasks) = {
             let mut contents = self.inner.borrow_mut();
             contents.generation = contents.generation.saturating_add(1);
             contents.pending.clear();
@@ -493,12 +963,12 @@ impl Cache {
                 job.cancel.cancel();
             }
             let tasks: Vec<Task> = contents.tasks.drain().map(|(_, task)| task).collect();
-            (contents.revision, tasks)
+            (contents.all_triggers(), tasks)
         };
         for task in cancelled_tasks {
             task.cancel();
         }
-        Self::notify(revision);
+        Self::notify_all(triggers);
     }
 
     /// Number of entries currently resident in the cache.
@@ -525,9 +995,9 @@ impl Cache {
         self.inner.borrow().running.len()
     }
 
-    fn notify(revision: Option<RwSignal<u64, LocalStorage>>) {
-        if let Some(rev) = revision {
-            let _ = rev.try_update(|count| *count = count.saturating_add(1));
+    fn notify_all(triggers: Vec<ArcTrigger>) {
+        for trigger in triggers {
+            trigger.notify();
         }
     }
 
@@ -561,6 +1031,9 @@ impl Cache {
                             entry.snapshot.thumbnail = State::NotRequested;
                         }
                     }
+                    if !contents.is_pinned(&key) && contents.entries.contains_key(&key) {
+                        contents.touch_lru(&key);
+                    }
                 }
             }
         }
@@ -571,30 +1044,48 @@ impl Cache {
                 if contents.owner.is_none() && is_ui_thread() {
                     contents.owner = Owner::current();
                 }
-                if contents.running.len() >= contents.options.workers {
+                if contents.options.workers == 0 || contents.options.capacity == 0 {
                     None
-                } else if let Some(job) = contents.pending.pop() {
-                    let run_id = contents.next_run_id;
-                    contents.next_run_id = contents.next_run_id.wrapping_add(1);
-                    let token = CancellationToken::new();
-                    contents.running.insert(
-                        job.source.clone(),
-                        RunningJob {
-                            id: run_id,
-                            cancel: token.clone(),
-                        },
-                    );
-                    Some((
-                        job,
-                        run_id,
-                        token,
-                        contents.options.inspection.clone(),
-                        contents.scope.clone(),
-                        contents.owner.clone(),
-                        contents.generation,
-                    ))
                 } else {
-                    None
+                    let running_meta_only = contents
+                        .running
+                        .values()
+                        .filter(|job| is_metadata_only(job.request))
+                        .count();
+                    let next_job = if contents.running.len() < contents.options.workers {
+                        contents.pending.pop_any()
+                    } else if running_meta_only == 0 {
+                        // Reserve one fast header-probe slot for pure metadata inspection so the
+                        // Details panel stays responsive even when external thumbnailers saturate
+                        // all preview workers.
+                        contents.pending.pop_metadata_only()
+                    } else {
+                        None
+                    };
+                    if let Some(job) = next_job {
+                        let run_id = contents.next_run_id;
+                        contents.next_run_id = contents.next_run_id.wrapping_add(1);
+                        let token = CancellationToken::new();
+                        contents.running.insert(
+                            job.source.clone(),
+                            RunningJob {
+                                id: run_id,
+                                request: job.request,
+                                cancel: token.clone(),
+                            },
+                        );
+                        Some((
+                            job,
+                            run_id,
+                            token,
+                            contents.options.inspection.clone(),
+                            contents.scope.clone(),
+                            contents.owner.clone(),
+                            contents.generation,
+                        ))
+                    } else {
+                        None
+                    }
                 }
             };
 
@@ -618,7 +1109,6 @@ impl Cache {
             let worker_request = job.request;
             let worker_cancel = cancel.clone();
             let weak_inner: Weak<RefCell<Contents>> = Rc::downgrade(&self.inner);
-            let cache_clone = self.clone();
 
             let spawn_job = move || {
                 spawn_local(async move {
@@ -644,7 +1134,7 @@ impl Cache {
                         return;
                     };
 
-                    let revision = {
+                    let (triggers, should_pump) = {
                         let mut contents = inner.borrow_mut();
                         let is_current = contents
                             .running
@@ -661,15 +1151,68 @@ impl Cache {
                             || contents.generation != job_gen
                             || contents.options.capacity == 0
                         {
-                            if is_current && let Some(entry) = contents.entries.get_mut(&key) {
-                                if matches!(entry.snapshot.metadata, State::Loading) {
-                                    entry.snapshot.metadata = State::NotRequested;
+                            let mut wake_subscribers = Vec::new();
+                            let active_gen =
+                                contents.generation == job_gen && contents.options.capacity > 0;
+                            if is_current && active_gen {
+                                let sub_wants_meta =
+                                    contents.subscribers.get(&key).is_some_and(|subs| {
+                                        subs.iter().any(|sub| sub.request.metadata())
+                                    });
+                                let sub_wants_thumb = contents.has_thumbnail_watcher(&key);
+                                let is_pending = contents.pending.contains(&key);
+                                let mut follow_up: Option<Request> = None;
+                                let mut had_entry = false;
+                                let should_remove = if let Some(entry) =
+                                    contents.entries.get_mut(&key)
+                                {
+                                    had_entry = true;
+                                    let mut still_meta = false;
+                                    if matches!(entry.snapshot.metadata, State::Loading) {
+                                        if !worker_request.metadata() || sub_wants_meta {
+                                            still_meta = true;
+                                        } else {
+                                            entry.snapshot.metadata = State::NotRequested;
+                                        }
+                                    }
+                                    let mut still_thumb = false;
+                                    if matches!(entry.snapshot.thumbnail, State::Loading) {
+                                        if !worker_request.thumbnail()
+                                            || sub_wants_thumb
+                                            || entry.unwatched_thumb_requested
+                                        {
+                                            still_thumb = true;
+                                        } else {
+                                            entry.snapshot.thumbnail = State::NotRequested;
+                                        }
+                                    }
+                                    follow_up = combine_missing_request(still_meta, still_thumb);
+                                    follow_up.is_none() && entry.is_empty() && !is_pending
+                                } else {
+                                    false
+                                };
+                                if let Some(req) = follow_up {
+                                    // A live subscriber scrolled back or another field (e.g. Details
+                                    // metadata) arrived while this cancelled job was reaping; re-enqueue
+                                    // immediately without tearing down Loading state.
+                                    contents.pending.enqueue_lifo(key.clone(), req);
+                                } else if should_remove
+                                    && let Some(removed) = contents.entries.remove(&key)
+                                {
+                                    contents.bytes = contents.bytes.saturating_sub(removed.bytes);
+                                } else if !contents.is_pinned(&key)
+                                    && contents.entries.contains_key(&key)
+                                {
+                                    contents.touch_lru(&key);
+                                    contents.trim(None);
                                 }
-                                if matches!(entry.snapshot.thumbnail, State::Loading) {
-                                    entry.snapshot.thumbnail = State::NotRequested;
+                                if !had_entry && let Some(subs) = contents.subscribers.get(&key) {
+                                    for sub in subs {
+                                        wake_subscribers.push(sub.trigger.clone());
+                                    }
                                 }
                             }
-                            None
+                            (wake_subscribers, active_gen)
                         } else if let Some(outcome) = outcome {
                             let retries =
                                 apply_outcome(&mut contents, &key, worker_request, outcome);
@@ -677,7 +1220,9 @@ impl Cache {
                                 retries.retry_metadata,
                                 retries.retry_thumbnail,
                             ) {
-                                enqueue_low_priority(&mut contents.pending, key.clone(), retry_req);
+                                contents
+                                    .pending
+                                    .enqueue_low_priority(key.clone(), retry_req);
                             }
                             if let Some(entry) = contents.entries.get(&key) {
                                 let still_meta = matches!(entry.snapshot.metadata, State::Loading)
@@ -688,22 +1233,33 @@ impl Cache {
                                 if let Some(follow_up) =
                                     combine_missing_request(still_meta, still_thumb)
                                 {
-                                    enqueue_lifo(&mut contents.pending, key.clone(), follow_up);
+                                    contents.pending.enqueue_lifo(key.clone(), follow_up);
                                 }
                             }
                             contents.trim(Some(&key));
-                            contents.revision
+                            let triggers = contents.triggers_for_source(
+                                &key,
+                                worker_request.metadata(),
+                                worker_request.thumbnail(),
+                            );
+                            (triggers, true)
                         } else {
                             if let Some(removed) = contents.entries.remove(&key) {
                                 contents.bytes = contents.bytes.saturating_sub(removed.bytes);
                             }
-                            contents.lru.retain(|existing| existing != &key);
-                            contents.revision
+                            let triggers = contents.triggers_for_source(
+                                &key,
+                                worker_request.metadata(),
+                                worker_request.thumbnail(),
+                            );
+                            (triggers, true)
                         }
                     };
 
-                    Self::notify(revision);
-                    cache_clone.pump();
+                    Self::notify_all(triggers);
+                    if should_pump {
+                        Cache { inner }.pump();
+                    }
                 })
             };
 
@@ -760,6 +1316,10 @@ async fn run_blocking_inspection(
     rx.await.ok()
 }
 
+fn is_metadata_only(request: Request) -> bool {
+    request.metadata() && !request.thumbnail()
+}
+
 fn combine_missing_request(meta: bool, thumb: bool) -> Option<Request> {
     match (meta, thumb) {
         (true, true) => Some(Request::Both),
@@ -774,24 +1334,6 @@ fn combine_requests(a: Request, b: Request) -> Request {
         (true, true) => Request::Both,
         (true, false) => Request::Metadata,
         (false, true) | (false, false) => Request::Thumbnail,
-    }
-}
-
-fn enqueue_lifo(pending: &mut Vec<PendingJob>, source: Source, request: Request) {
-    if let Some(pos) = pending.iter().position(|job| job.source == source) {
-        let mut existing = pending.remove(pos);
-        existing.request = combine_requests(existing.request, request);
-        pending.push(existing);
-    } else {
-        pending.push(PendingJob { source, request });
-    }
-}
-
-fn enqueue_low_priority(pending: &mut Vec<PendingJob>, source: Source, request: Request) {
-    if let Some(pos) = pending.iter().position(|job| job.source == source) {
-        pending[pos].request = combine_requests(pending[pos].request, request);
-    } else {
-        pending.insert(0, PendingJob { source, request });
     }
 }
 
@@ -892,6 +1434,7 @@ fn apply_outcome(
             match outcome.thumbnail {
                 EncodedThumbnail::NotRequested => {
                     entry.snapshot.thumbnail = State::NotRequested;
+                    entry.unwatched_thumb_requested = false;
                     entry.transient_thumb_retries = 0;
                     entry.thumb_retry_after = None;
                     entry.bytes = 0;
@@ -900,18 +1443,21 @@ fn apply_outcome(
                     let size = png_bytes.len();
                     let registered = ImageBytes::new(png_bytes);
                     entry.snapshot.thumbnail = State::Ready(Arc::new(registered));
+                    entry.unwatched_thumb_requested = false;
                     entry.transient_thumb_retries = 0;
                     entry.thumb_retry_after = None;
                     entry.bytes = size;
                 }
                 EncodedThumbnail::Unavailable => {
                     entry.snapshot.thumbnail = State::Unavailable;
+                    entry.unwatched_thumb_requested = false;
                     entry.transient_thumb_retries = 0;
                     entry.thumb_retry_after = None;
                     entry.bytes = 0;
                 }
                 EncodedThumbnail::TooLarge => {
                     entry.snapshot.thumbnail = State::TooLarge;
+                    entry.unwatched_thumb_requested = false;
                     entry.transient_thumb_retries = 0;
                     entry.thumb_retry_after = None;
                     entry.bytes = 0;
@@ -924,6 +1470,7 @@ fn apply_outcome(
                         follow_up.retry_thumbnail = true;
                     } else {
                         entry.snapshot.thumbnail = State::Failed(message);
+                        entry.unwatched_thumb_requested = false;
                         entry.thumb_retry_after =
                             transient.then(|| Instant::now() + TRANSIENT_RETRY_COOLDOWN);
                     }

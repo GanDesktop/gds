@@ -1047,6 +1047,11 @@ fn create_cache_in_owner(owner: Option<&Owner>, scope: Scope, options: Options) 
     }
 }
 
+fn replace_inspection_cache(slot: &RwSignal<Cache, LocalStorage>, next_cache: Cache) {
+    let _ = slot.try_with_untracked(Cache::clear);
+    let _ = slot.try_set(next_cache);
+}
+
 #[derive(Clone)]
 pub(crate) struct Properties(Rc<PropertiesInner>);
 
@@ -1105,8 +1110,10 @@ impl Properties {
         let generation: Rc<Cell<u64>> = Rc::new(Cell::new(0));
 
         let in_flight_cleanup = Rc::clone(&in_flight);
+        let cache_cleanup = self.0.cache;
         on_cleanup_local(move || {
             drop(in_flight_cleanup.borrow_mut().take());
+            let _ = cache_cleanup.try_with_untracked(Cache::clear);
         });
 
         let sync_external = {
@@ -1133,7 +1140,7 @@ impl Properties {
                             inner.scope.clone(),
                             prefs.files.preview.cache_options_with(None),
                         );
-                        let _ = inner.cache.try_set(next_cache);
+                        replace_inspection_cache(&inner.cache, next_cache);
                     }
                     return;
                 }
@@ -1176,7 +1183,7 @@ impl Properties {
                                 inner.scope.clone(),
                                 live_prefs.files.preview.cache_options_with(next),
                             );
-                            let _ = inner.cache.try_set(next_cache);
+                            replace_inspection_cache(&inner.cache, next_cache);
                         }
                     }));
                 };
@@ -1209,7 +1216,7 @@ impl Properties {
                     inner.scope.clone(),
                     current.files.preview.cache_options_with(external),
                 );
-                let _ = inner.cache.try_set(next_cache);
+                replace_inspection_cache(&inner.cache, next_cache);
             }
         });
         on_cleanup_local(move || drop(pref_fx));
@@ -1789,7 +1796,6 @@ impl Properties {
                             .desktop_icon_source(&cache)
                             .or_else(|| entry.thumbnail_source(&cache))
                         {
-                            let _ = cache.request(&thumb_src, Request::Thumbnail);
                             details_stage_media_view(
                                 cache,
                                 thumb_src,

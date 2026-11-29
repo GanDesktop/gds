@@ -6,6 +6,7 @@
 //! group for reliable timeout/cancellation cleanup, caps concurrency, and bounds PNG decoding.
 
 use std::{
+    borrow::Cow,
     collections::{HashMap, HashSet},
     env,
     ffi::{OsStr, OsString},
@@ -228,11 +229,53 @@ impl ExternalThumbnailers {
     }
 
     pub fn has_match(&self, mime: Option<&str>, ancestors: &[Arc<str>]) -> bool {
-        !self.matching_indices(mime, ancestors, false).is_empty()
+        self.has_matching_entry(mime, ancestors, false)
     }
 
     pub fn has_user_override(&self, mime: Option<&str>, ancestors: &[Arc<str>]) -> bool {
-        !self.matching_indices(mime, ancestors, true).is_empty()
+        self.has_matching_entry(mime, ancestors, true)
+    }
+
+    fn has_matching_entry(
+        &self,
+        mime: Option<&str>,
+        ancestors: &[Arc<str>],
+        user_only: bool,
+    ) -> bool {
+        let Some(mime) = mime else {
+            return false;
+        };
+        let matches_key = |key: &str| {
+            let normalized = normalize_mime_key(key);
+            self.by_mime
+                .get(normalized.as_ref())
+                .is_some_and(|indices| {
+                    indices
+                        .iter()
+                        .any(|&idx| !user_only || self.entries[idx].info.user_override)
+                })
+        };
+        if matches_key(mime) {
+            return true;
+        }
+        for ancestor in ancestors {
+            let normalized = normalize_mime_key(ancestor);
+            if IGNORED_ANCESTOR_MIMES.contains(&normalized.as_ref()) {
+                continue;
+            }
+            if self
+                .by_mime
+                .get(normalized.as_ref())
+                .is_some_and(|indices| {
+                    indices
+                        .iter()
+                        .any(|&idx| !user_only || self.entries[idx].info.user_override)
+                })
+            {
+                return true;
+            }
+        }
+        false
     }
 
     fn matching_indices(
@@ -246,8 +289,8 @@ impl ExternalThumbnailers {
         };
         let mut out = Vec::new();
         let mut push_for = |key: &str| {
-            let normalized = key.trim().to_ascii_lowercase();
-            if let Some(indices) = self.by_mime.get(&normalized) {
+            let normalized = normalize_mime_key(key);
+            if let Some(indices) = self.by_mime.get(normalized.as_ref()) {
                 for &idx in indices {
                     if user_only && !self.entries[idx].info.user_override {
                         continue;
@@ -260,11 +303,11 @@ impl ExternalThumbnailers {
         };
         push_for(mime);
         for ancestor in ancestors {
-            let lower = ancestor.trim().to_ascii_lowercase();
-            if IGNORED_ANCESTOR_MIMES.contains(&lower.as_str()) {
+            let normalized = normalize_mime_key(ancestor);
+            if IGNORED_ANCESTOR_MIMES.contains(&normalized.as_ref()) {
                 continue;
             }
-            push_for(&lower);
+            push_for(normalized.as_ref());
         }
         out
     }
@@ -376,6 +419,15 @@ impl ExternalThumbnailers {
     }
 }
 
+fn normalize_mime_key(key: &str) -> Cow<'_, str> {
+    let trimmed = key.trim();
+    if trimmed.bytes().all(|byte| !byte.is_ascii_uppercase()) {
+        Cow::Borrowed(trimmed)
+    } else {
+        Cow::Owned(trimmed.to_ascii_lowercase())
+    }
+}
+
 fn hash_bytes(hasher: &mut Md5, bytes: &[u8]) {
     hasher.update((bytes.len() as u64).to_le_bytes());
     hasher.update(bytes);
@@ -463,7 +515,7 @@ impl ExternalPermit {
             }
             let (next, _) = sem
                 .ready
-                .wait_timeout(guard, Duration::from_millis(25))
+                .wait_timeout(guard, Duration::from_millis(10))
                 .unwrap_or_else(std::sync::PoisonError::into_inner);
             guard = next;
         }

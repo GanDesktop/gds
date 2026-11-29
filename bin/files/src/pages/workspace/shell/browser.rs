@@ -312,6 +312,10 @@ impl Browser {
                 browser.0.alive.set(false);
                 *browser.0.pending_focus.borrow_mut() = None;
                 *browser.0.external_thumbnailer_probe.borrow_mut() = None;
+                browser
+                    .0
+                    .inspections
+                    .with_untracked(gds::ui::file_inspection::Cache::clear);
                 browser.0.drag_sources.clear();
                 browser
                     .0
@@ -368,6 +372,13 @@ impl Browser {
         browser
     }
 
+    fn replace_inspections(&self, next_cache: gds::ui::file_inspection::Cache) {
+        self.0
+            .inspections
+            .with_untracked(gds::ui::file_inspection::Cache::clear);
+        self.0.inspections.set(next_cache);
+    }
+
     fn sync_external_thumbnailers(&self, preferences: &preferences::Preferences) {
         let probe_gen = self.0.external_thumbnailer_gen.get().wrapping_add(1);
         self.0.external_thumbnailer_gen.set(probe_gen);
@@ -382,7 +393,7 @@ impl Browser {
                         preferences.files.preview.cache_options_with(None),
                     )
                 });
-                self.0.inspections.set(next_cache);
+                self.replace_inspections(next_cache);
                 self.bump_details_revision();
                 self.changed();
             }
@@ -427,7 +438,7 @@ impl Browser {
                             prefs.files.preview.cache_options_with(next),
                         )
                     });
-                    browser.0.inspections.set(next_cache);
+                    browser.replace_inspections(next_cache);
                     browser.bump_details_revision();
                     browser.changed();
                 }
@@ -456,7 +467,7 @@ impl Browser {
                         preferences.files.preview.cache_options_with(external),
                     )
                 });
-                browser.0.inspections.set(next_cache);
+                browser.replace_inspections(next_cache);
                 browser.bump_details_revision();
                 browser.changed();
             }

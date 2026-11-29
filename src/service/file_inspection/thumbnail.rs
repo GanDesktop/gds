@@ -200,15 +200,15 @@ pub fn invalidate_thumbnail_cache(path: &Path) {
 
 /// # Errors
 /// Reports thumbnail cache and generation failures.
-pub(super) fn load_with(
+pub(super) fn load_with_lazy_fingerprint(
     target: Target<'_>,
-    generator: &GeneratorFingerprint,
+    generator: impl FnOnce() -> GeneratorFingerprint,
     generate: impl FnOnce() -> Result<Generated, Error>,
 ) -> Result<Thumbnail, Error> {
-    cache::load_with(
+    cache::load_with_lazy_fingerprint(
         target,
-        generator,
         cache::Cache::for_user().as_ref(),
+        generator,
         generate,
     )
 }

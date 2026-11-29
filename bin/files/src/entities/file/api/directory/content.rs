@@ -17,11 +17,12 @@ mod mime_db;
 
 use std::{
     borrow::Cow,
+    collections::HashMap,
     ffi::OsStr,
     fs::File,
     io::Read,
     path::Path,
-    sync::{Arc, LazyLock},
+    sync::{Arc, LazyLock, RwLock},
 };
 
 use super::details::{ContentCategory, ContentType, DetectionSource};
@@ -118,25 +119,45 @@ pub(crate) fn detect_from_name(name: &OsStr) -> Option<ContentType> {
     classify_filename_with_database(&MIME_DB, name).into_content()
 }
 
+/// Maximum cached MIME-to-ancestor mappings retained in memory (well above `shared-mime-info` size).
+const MAX_CACHED_MIME_ANCESTORS: usize = 2048;
+
+static MIME_ANCESTORS_CACHE: LazyLock<RwLock<HashMap<Box<str>, Vec<Arc<str>>>>> =
+    LazyLock::new(|| RwLock::new(HashMap::new()));
+
 /// Breadth-first MIME superclasses from `shared-mime-info` for external thumbnailer matching.
 pub(super) fn mime_ancestors(mime: &str) -> Vec<Arc<str>> {
+    if let Some(cached) = MIME_ANCESTORS_CACHE
+        .read()
+        .unwrap_or_else(std::sync::PoisonError::into_inner)
+        .get(mime)
+    {
+        return cached.clone();
+    }
     let mut visited = std::collections::HashSet::new();
     let mut queue = std::collections::VecDeque::new();
     let mut ancestors = Vec::new();
     let canonical = MIME_DB.unalias(mime).into_owned();
     visited.insert(canonical.clone());
     queue.push_back(canonical);
-    while let Some(current) = queue.pop_front() {
+    'bfs: while let Some(current) = queue.pop_front() {
         for parent in MIME_DB.direct_parents(&current) {
             if visited.insert(parent.clone()) {
                 ancestors.push(Arc::from(parent.as_str()));
                 if ancestors.len() >= 8 {
-                    return ancestors;
+                    break 'bfs;
                 }
                 queue.push_back(parent);
             }
         }
     }
+    let mut cache = MIME_ANCESTORS_CACHE
+        .write()
+        .unwrap_or_else(std::sync::PoisonError::into_inner);
+    if cache.len() >= MAX_CACHED_MIME_ANCESTORS {
+        cache.clear();
+    }
+    cache.insert(Box::from(mime), ancestors.clone());
     ancestors
 }
 

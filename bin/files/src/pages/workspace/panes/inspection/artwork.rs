@@ -3,7 +3,6 @@
 use std::ffi::OsStr;
 
 use gds::appearance::icon_theme::IconStyle;
-use gds::service::file_inspection::Request;
 use gds::ui::thumbnail::{ThumbnailProps, ViewFn};
 use gds::ui::{IconCandidates, IconName, IconProps, ThemedIconProps};
 use zgui::prelude::*;
@@ -212,7 +211,6 @@ impl Inspection<'_> {
                 .or_else(|| entry.thumbnail_source(&cache))
             {
                 let icon = FileIcon::for_entry(entry);
-                let _ = cache.request(&source, Request::Thumbnail);
                 let badge_overlay = icon
                     .badge()
                     .map(|badge_icon| badge_pill_view(badge_icon, icon_size));
@@ -286,7 +284,6 @@ impl Inspection<'_> {
                         .then(|| entry.thumbnail_source(&cache))
                         .flatten()
                 }) {
-                    let _ = cache.request(&source, Request::Thumbnail);
                     let badge_overlay = icon
                         .badge()
                         .map(|badge_icon| badge_pill_view(badge_icon, size));

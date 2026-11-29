@@ -1,11 +1,14 @@
 //! Reusable still preview backed by the shared file inspection cache and icon fallback.
 
+use std::cell::RefCell;
+use std::rc::Rc;
+
 use zgui::prelude::*;
-use zgui::reactive::LocalStorage;
+use zgui::reactive::{LocalStorage, on_cleanup_local};
 use zgui::view::ChildrenFn;
 use zgui::{component, css, view};
 
-use super::file_inspection::{Cache, State};
+use super::file_inspection::{Cache, State, Subscription};
 use crate::app::Gds;
 use crate::service::file_inspection::{Kind, Request, Source};
 use crate::ui::icon::{IconName, IconProps};
@@ -120,11 +123,31 @@ pub fn Thumbnail(
         zgui::view::install_stylesheet("gds-ui-thumbnail", SHEET);
     }
 
+    let subscription: Rc<RefCell<Option<Subscription>>> = Rc::new(RefCell::new(None));
+    let cleanup_subscription = Rc::clone(&subscription);
+    on_cleanup_local(move || {
+        let prev = cleanup_subscription.borrow_mut().take();
+        drop(prev);
+    });
+
     view! {
         box(class = "gds-thumbnail", class = class, {..attrs}) {
             {move || {
                 let src = source.get();
-                let snap = cache.snapshot(&src, Request::Thumbnail);
+                let prev = {
+                    let mut slot = subscription.borrow_mut();
+                    if slot.as_ref().is_none_or(|active| active.source() != &src) {
+                        slot.replace(cache.subscribe(src.clone(), Request::Thumbnail))
+                    } else {
+                        None
+                    }
+                };
+                drop(prev);
+                let snap = subscription
+                    .borrow()
+                    .as_ref()
+                    .expect("thumbnail subscription was just initialized")
+                    .snapshot();
                 if let State::Ready(bytes) = snap.thumbnail {
                     return AnyView::new(view! {
                         image(class = "gds-thumbnail__img", src = {Some(bytes.url())})

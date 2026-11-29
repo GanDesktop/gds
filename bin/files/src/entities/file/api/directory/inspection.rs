@@ -3,8 +3,8 @@ use super::{ContentCategory, Entry, EntryKind, content};
 use gds::service::file_inspection::{Kind, Source};
 
 impl Entry {
-    pub fn inspection_source(&self) -> Source {
-        let kind = match self.kind {
+    fn inspection_kind(&self) -> Kind {
+        match self.kind {
             EntryKind::Directory => Kind::Directory,
             EntryKind::SymbolicLink => Kind::Symlink,
             _ => match self.details.content.as_ref() {
@@ -14,7 +14,11 @@ impl Entry {
                 Some(content) if content.text_previewable => Kind::Text,
                 _ => Kind::Other,
             },
-        };
+        }
+    }
+
+    pub fn inspection_source(&self) -> Source {
+        let kind = self.inspection_kind();
         let mime = self
             .details
             .content
@@ -36,6 +40,10 @@ impl Entry {
 
     pub fn thumbnail_source(&self, cache: &gds::ui::file_inspection::Cache) -> Option<Source> {
         if self.kind != EntryKind::File {
+            return None;
+        }
+        let kind = self.inspection_kind();
+        if !kind.supports_thumbnail() && !cache.has_external_thumbnailers() {
             return None;
         }
         let source = self.inspection_source();
