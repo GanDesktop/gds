@@ -1,0 +1,453 @@
+//! Mailbox-scoped presentation for UID-based message and folder operations.
+mod dialogs;
+mod menu;
+mod selection;
+
+use super::{Mailbox, text};
+use crate::{
+    entities::{
+        folder_roles::{self, Mappings, Role},
+        inbox::Folder,
+    },
+    features::transport::actions::{self, Action, Entry, State},
+    shared::data::data_dir,
+};
+use selection::Selection;
+use zgui::prelude::*;
+
+#[derive(Clone)]
+pub(super) struct Targets {
+    folder: String,
+    epoch: u32,
+    uids: Vec<u32>,
+}
+#[derive(Clone)]
+enum Dialog {
+    Manage,
+    Pick(Purpose),
+    Name(Option<String>, Option<Purpose>),
+    History,
+}
+#[derive(Clone)]
+enum Purpose {
+    Move(Targets, bool),
+    Map(Role, Option<Targets>),
+}
+#[derive(Clone)]
+struct Removal {
+    target: Targets,
+    whole: bool,
+}
+#[derive(Clone, Copy)]
+pub(super) struct Organize {
+    selection: RwSignal<Selection, LocalStorage>,
+    mapped: RwSignal<Mappings, LocalStorage>,
+    mappings_loaded: RwSignal<bool>,
+    journal: RwSignal<Vec<Entry>, LocalStorage>,
+    dialog: RwSignal<Option<Dialog>, LocalStorage>,
+    removal: RwSignal<Option<Removal>, LocalStorage>,
+    name: RwSignal<String, LocalStorage>,
+    notice: RwSignal<String>,
+    busy: RwSignal<bool>,
+}
+impl Organize {
+    pub(super) fn new() -> Self {
+        Self {
+            selection: RwSignal::new_local(Selection::default()),
+            mapped: RwSignal::new_local(Mappings::default()),
+            mappings_loaded: RwSignal::new(false),
+            journal: RwSignal::new_local(Vec::new()),
+            dialog: RwSignal::new_local(None),
+            removal: RwSignal::new_local(None),
+            name: RwSignal::new_local(String::new()),
+            notice: RwSignal::new(String::new()),
+            busy: RwSignal::new(false),
+        }
+    }
+    pub(super) fn initialize(self, mail: Mailbox) {
+        if !mail.account.with_value(|a| a.has_incoming()) {
+            return;
+        }
+        let account = mail.account.get_value();
+        mail.run_blocking(
+            "Load special mailbox settings",
+            move || folder_roles::Store::open(&data_dir()?)?.load(&account.incoming_key()?),
+            move |result| match result {
+                Ok(roles) => {
+                    self.mapped.set(roles);
+                    self.mappings_loaded.set(true);
+                }
+                Err(e) => mail.status.set(e.to_string()),
+            },
+        );
+        self.refresh(mail);
+    }
+    pub(super) fn reset(self) {
+        self.selection.set(Selection::default());
+    }
+    pub(super) fn constrain(self, uids: Vec<u32>) {
+        self.selection.update(|s| s.constrain(&uids));
+    }
+    pub(super) fn in_selection(self) -> bool {
+        self.selection.with(|s| s.active)
+    }
+    pub(super) fn picked(self, uid: u32) -> bool {
+        self.selection.with(|s| s.chosen.contains(&uid))
+    }
+    pub(super) fn visible(self, mail: Mailbox) -> Vec<u32> {
+        let messages = mail.messages.get_untracked();
+        let visible = mail.matching_indices(&messages, &mail.filter.get_untracked());
+        visible
+            .into_iter()
+            .filter_map(|idx| messages[idx].remote_id.map(|(_, u)| u))
+            .collect()
+    }
+    pub(super) fn click(self, mail: Mailbox, index: usize, modifiers: Modifiers) {
+        let id = mail
+            .messages
+            .with_untracked(|m| m.get(index).and_then(|m| m.remote_id));
+        if let Some((_, uid)) = id {
+            if modifiers.shift()
+                || modifiers.control()
+                || self.selection.with_untracked(|s| s.active)
+            {
+                let visible = self.visible(mail);
+                let current = mail.messages.with_untracked(|m| {
+                    m.get(mail.selected.get_untracked())
+                        .and_then(|m| m.remote_id)
+                        .map(|(_, u)| u)
+                });
+                self.selection.update(|s| {
+                    s.initial_anchor(current);
+                    s.pick(&visible, uid, modifiers.shift(), modifiers.control());
+                });
+                return;
+            }
+            self.selection.update(|s| s.remember(uid));
+        }
+        mail.open_message(index);
+    }
+    pub(super) fn select_page(self, mail: Mailbox) {
+        let visible = self.visible(mail);
+        self.selection.update(|s| {
+            s.active = true;
+            s.chosen = visible.into_iter().collect();
+        });
+    }
+    fn targets(self, mail: Mailbox, single: bool) -> Option<Targets> {
+        let epoch = mail.epoch.get()?;
+        let chosen = self.selection.get();
+        let uids = if !single && chosen.active {
+            chosen.chosen.into_iter().collect()
+        } else {
+            let messages = mail.messages.get();
+            vec![
+                messages
+                    .get(mail.selected.get())?
+                    .remote_id
+                    .filter(|(e, _)| *e == epoch)?
+                    .1,
+            ]
+        };
+        (!uids.is_empty()).then(|| Targets {
+            folder: mail.active_folder.get(),
+            epoch,
+            uids,
+        })
+    }
+    fn resolve(self, folders: &[Folder], role: Role) -> Option<String> {
+        self.mapped.with(|m| Self::destination(m, folders, role))
+    }
+    fn destination(mapped: &Mappings, folders: &[Folder], role: Role) -> Option<String> {
+        if let Some(configured) = mapped.get(&role).cloned() {
+            return folders
+                .iter()
+                .any(|f| f.selectable && f.name == configured)
+                .then_some(configured);
+        }
+        actions::special_folder(folders, role.flag())
+    }
+    fn special(self, mail: Mailbox, role: Role, targets: Targets) {
+        let folders = mail.folders.get_untracked();
+        if let Some(folder) = self
+            .mapped
+            .with_untracked(|m| Self::destination(m, &folders, role))
+        {
+            self.apply_role(mail, role, folder, targets);
+        } else {
+            self.show(Dialog::Pick(Purpose::Map(role, Some(targets))));
+        }
+    }
+    fn apply_role(self, mail: Mailbox, role: Role, folder: String, targets: Targets) {
+        if folder == targets.folder {
+            mail.status.set(text("mail-org-same-folder"));
+            return;
+        }
+        let action = if role == Role::Trash {
+            Action::Trash(folder)
+        } else {
+            Action::Move(folder)
+        };
+        self.submit(mail, targets, action);
+    }
+    fn show(self, dialog: Dialog) {
+        self.notice.set(String::new());
+        self.dialog.set(Some(dialog));
+    }
+    fn error(self, mail: Mailbox, e: anyhow::Error) {
+        let detail = format!("{e:#}");
+        self.notice.set(detail.clone());
+        mail.status.set(detail);
+    }
+    fn display(self, mail: Mailbox, entries: Vec<Entry>, batch: &[i64]) {
+        let mut pending = 0i64;
+        let mut failed = 0i64;
+        for entry in entries.iter().filter(|entry| batch.contains(&entry.id)) {
+            match entry.state {
+                State::Pending => pending += 1,
+                State::Failed | State::Conflict | State::Uncertain => failed += 1,
+                State::Applied => {}
+            }
+        }
+        self.journal.set(entries);
+        if !batch.is_empty() {
+            mail.status
+                .set(gds::t_untracked!("mail-org-result", pending, failed));
+            if failed > 0 {
+                self.show(Dialog::History);
+            }
+        }
+    }
+    pub(super) fn refresh(self, mail: Mailbox) {
+        let account = mail.account.get_value();
+        mail.run_blocking(
+            "Read mailbox action history",
+            move || actions::action_list(&account),
+            move |result| match result {
+                Ok(entries) => self.journal.set(entries),
+                Err(e) => self.error(mail, e),
+            },
+        );
+    }
+    fn submit(self, mail: Mailbox, target: Targets, action: Action) {
+        if self.busy.get_untracked() {
+            return;
+        }
+        self.busy.set(true);
+        self.dialog.set(None);
+        self.notice.set(String::new());
+        let account = mail.account.get_value();
+        let online = !mail.offline.get_untracked();
+        let folder = target.folder.clone();
+        mail.run_blocking(
+            "Change selected IMAP messages",
+            move || {
+                let batch = actions::queue_actions(
+                    &account,
+                    &target.folder,
+                    target.epoch,
+                    &target.uids,
+                    &action,
+                )?;
+                let flush = if online {
+                    actions::flush_actions(&account).map(|_| ())
+                } else {
+                    Ok(())
+                };
+                Ok((
+                    actions::action_list(&account)?,
+                    flush,
+                    batch.into_iter().map(|e| e.id).collect::<Vec<_>>(),
+                ))
+            },
+            move |result| {
+                self.busy.set(false);
+                match result {
+                    Ok((entries, flush, batch)) => {
+                        if mail.active_folder.get_untracked() == folder {
+                            self.reset();
+                            mail.load_cached(mail.history.get_untracked(), online);
+                        }
+                        mail.sync_revision.update(|v| *v += 1);
+                        self.display(mail, entries, &batch);
+                        if let Err(e) = flush {
+                            self.error(mail, e);
+                            self.dialog.set(Some(Dialog::History));
+                        }
+                    }
+                    Err(e) => self.error(mail, e),
+                }
+            },
+        );
+    }
+    fn retry(self, mail: Mailbox, id: i64) {
+        if self.busy.get_untracked() || mail.offline.get_untracked() {
+            return;
+        }
+        self.busy.set(true);
+        let account = mail.account.get_value();
+        mail.run_blocking(
+            "Retry one mailbox change",
+            move || {
+                actions::retry_action(&account, id)?;
+                actions::action_list(&account)
+            },
+            move |result| {
+                self.busy.set(false);
+                match result {
+                    Ok(entries) => {
+                        self.display(mail, entries, &[id]);
+                        mail.load_cached(mail.history.get_untracked(), true);
+                    }
+                    Err(e) => self.error(mail, e),
+                }
+            },
+        );
+    }
+    fn acknowledge(self, mail: Mailbox, id: i64) {
+        if self.busy.get_untracked() {
+            return;
+        }
+        self.busy.set(true);
+        let account = mail.account.get_value();
+        mail.run_blocking(
+            "Record manual review of a mailbox change",
+            move || {
+                actions::acknowledge_action(&account, id)?;
+                actions::action_list(&account)
+            },
+            move |result| {
+                self.busy.set(false);
+                match result {
+                    Ok(entries) => self.journal.set(entries),
+                    Err(e) => self.error(mail, e),
+                }
+            },
+        );
+    }
+    fn change_mapping(
+        self,
+        mail: Mailbox,
+        role: Role,
+        folder: Option<String>,
+        targets: Option<Targets>,
+    ) {
+        if self.busy.get_untracked() {
+            return;
+        }
+        self.busy.set(true);
+        let account = mail.account.get_value();
+        let value = folder.clone();
+        mail.run_blocking(
+            "Save special mailbox mapping",
+            move || {
+                folder_roles::Store::open(&data_dir()?)?.set(
+                    &account.incoming_key()?,
+                    role,
+                    value.as_deref(),
+                )
+            },
+            move |result| {
+                self.busy.set(false);
+                match result {
+                    Ok(mapped) => {
+                        self.mapped.set(mapped);
+                        if let (Some(target), Some(folder)) = (targets, folder) {
+                            self.apply_role(mail, role, folder, target);
+                        } else {
+                            self.show(Dialog::Manage);
+                        }
+                    }
+                    Err(e) => self.error(mail, e),
+                }
+            },
+        );
+    }
+    fn empty_trash(self, mail: Mailbox, folder: String) {
+        if self.busy.get_untracked() || mail.offline.get_untracked() {
+            return;
+        }
+        self.busy.set(true);
+        let account = mail.account.get_value();
+        let name = folder.clone();
+        mail.run_blocking(
+            "Snapshot this account's Trash UIDs",
+            move || actions::trash_contents(&account, &name),
+            move |result| {
+                self.busy.set(false);
+                match result {
+                    Ok((epoch, uids)) if !uids.is_empty() => {
+                        self.dialog.set(None);
+                        self.removal.set(Some(Removal {
+                            target: Targets {
+                                folder,
+                                epoch,
+                                uids,
+                            },
+                            whole: true,
+                        }));
+                    }
+                    Ok(_) => self.notice.set(text("mail-org-trash-empty")),
+                    Err(e) => self.error(mail, e),
+                }
+            },
+        );
+    }
+    fn folder_edit(self, mail: Mailbox, old: Option<String>, new: String, after: Option<Purpose>) {
+        if self.busy.get_untracked() || mail.offline.get_untracked() || new.trim().is_empty() {
+            return;
+        }
+        self.busy.set(true);
+        let account = mail.account.get_value();
+        let old_name = old.clone();
+        let new_name = new.clone();
+        let delimiter = mail.folders.with_untracked(|fs| {
+            fs.iter()
+                .find(|f| Some(&f.name) == old.as_ref())
+                .and_then(|f| f.delimiter.clone())
+        });
+        let hierarchy = delimiter.clone();
+        mail.run_blocking(
+            "Edit server mailbox",
+            move || {
+                let folders = if let Some(old) = old_name {
+                    actions::rename_folder(&account, &old, &new_name)?
+                } else {
+                    actions::create_folder(&account, &new_name)?
+                };
+                let mapped = (|| {
+                    let store = folder_roles::Store::open(&data_dir()?)?;
+                    let key = account.incoming_key()?;
+                    if let Some(old) = old.as_deref() {
+                        store.renamed(&key, old, &new_name, hierarchy.as_deref())
+                    } else {
+                        store.load(&key)
+                    }
+                })();
+                Ok((folders, mapped, old))
+            },
+            move |result| {
+                self.busy.set(false);
+                match result {
+                    Ok((folders, mapped, old)) => {
+                        mail.folders.set(folders);
+                        let active = mail.active_folder.get_untracked();
+                        if let Some(old) = old
+                            && (active == old
+                                || delimiter
+                                    .is_some_and(|d| active.starts_with(&format!("{old}{d}"))))
+                        {
+                            mail.switch_folder(format!("{new}{}", &active[old.len()..]));
+                        }
+                        self.show(after.map_or(Dialog::Manage, Dialog::Pick));
+                        match mapped {
+                            Ok(mapped) => self.mapped.set(mapped),
+                            Err(e) => self.error(mail, e),
+                        }
+                    }
+                    Err(e) => self.error(mail, e),
+                }
+            },
+        );
+    }
+}

@@ -158,3 +158,49 @@ mail-welcome-account = Add an account
 mail-detected-type = Declared { $declared }, detected { $actual }
 mail-preview-previous = Previous page
 mail-preview-next = Next page
+
+mail-unified = Unified inbox
+mail-unified-unread = { $count } unread in cached inboxes
+mail-results-back = Back to results
+mail-search-scope = Search scope
+mail-search-current-folder = Current folder
+mail-search-all-accounts = All enabled accounts
+mail-search-filters = Filters
+mail-search-unread = Unread
+mail-search-with-files = Has attachments
+mail-search-since = From (inclusive)
+mail-search-before = Until (exclusive)
+mail-search-date-format = Use YYYY-MM-DD for UTC midnight, or include a time and UTC offset.
+mail-search-clear = Clear filters
+mail-search-apply = Apply filters
+
+mail-watched-entry = Watched conversations
+
+mail-view-conversation = View conversation
+mail-conversation = Conversation
+mail-conversation-back = Back
+mail-conversation-loading = Reading conversation headers…
+mail-conversation-counts = { $count } messages · { $unread } unread · { $fresh } new since last visit
+mail-thread-watch = Watch conversation
+mail-thread-unwatch = Stop watching
+mail-thread-mute = Mute conversation
+mail-thread-unmute = Unmute conversation
+mail-thread-expand = Expand replies
+mail-thread-collapse = Collapse replies
+mail-thread-parent-missing = Earlier message unavailable in this account’s cache
+mail-thread-new = New
+mail-thread-muted = Muted
+mail-thread-none-watched = Open a message and choose Watch conversation to follow its replies here.
+
+mail-saved-searches = Saved searches
+mail-save-search = Save search
+mail-remove-search = Remove saved search
+mail-saved-name = Search name
+mail-thread-notification =
+    { $count ->
+        [one] New reply in a watched conversation
+       *[other] New replies in { $count } watched conversations
+    }
+mail-thread-show-more = Show more messages
+
+mail-unified-updated = Mail in this scope is up to date.

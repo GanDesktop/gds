@@ -32,7 +32,7 @@ fn excerpt(body: &str) -> String {
 }
 
 impl Mailbox {
-    fn matching_indices(self, messages: &[Message], query: &str) -> Vec<usize> {
+    pub(super) fn matching_indices(self, messages: &[Message], query: &str) -> Vec<usize> {
         let query = query.trim().to_lowercase();
         messages
             .iter()
@@ -100,18 +100,46 @@ impl Mailbox {
         let has_files = message.attachments.iter().any(|a| !a.inline);
         let preview = (!description.is_empty())
             .then(|| view! { text(class = "mail-list-excerpt") {{description}} });
-        let accessible = format!("{sender} · {title}");
+        let remote = message.remote_id.map(|(_, uid)| uid);
+        let unread = remote.is_some()
+            && !message
+                .flags
+                .iter()
+                .any(|f| f.eq_ignore_ascii_case(r"\Seen"));
+        let starred = message
+            .flags
+            .iter()
+            .any(|f| f.eq_ignore_ascii_case(r"\Flagged"));
+        let accessible = [
+            Some(sender.clone()),
+            Some(title.clone()),
+            unread.then(|| text("mail-org-unread-label")),
+            starred.then(|| text("mail-org-starred-label")),
+        ]
+        .into_iter()
+        .flatten()
+        .collect::<Vec<_>>()
+        .join(" · ");
+        let picked = Signal::derive_local(move || {
+            if self.organize.in_selection() {
+                remote.is_some_and(|uid| self.organize.picked(uid))
+            } else {
+                self.selected.get() == index
+            }
+        });
         let sent = message
             .sent_at
             .map(|date| Timestamp::new(Some(date)).into_view());
         AnyView::new(view! {
-            row(class = "mail-list-row", class:mail-picked = move || self.selected.get() == index,
-                tabindex = Focus::Sequential, a11y:role = zgui::vocab::Role::Button,
-                a11y:label = accessible, a11y:selected = move || self.selected.get() == index,
-                on:click = move |_| self.open_message(index),
+            row(class = "mail-list-row", class:mail-picked = move || picked.get(), class:mail-org-unread = unread,
+                tabindex = Focus::Sequential, a11y:role = zgui::vocab::Role::ListBoxOption,
+                a11y:label = accessible, a11y:selected = move || picked.get(),
+                on:click = move |ev: &mut EventCx<'_, events::Click>| self.organize.click(self,index,ev.modifiers),
                 on:key_down = move |ev: &mut EventCx<'_, events::KeyDown>| {
-                    if ev.modifiers.is_empty() && (ev.key == Key::Named(NamedKey::Enter) || ev.key.as_str() == Some(" ")) {
-                        ev.prevent_default(); self.open_message(index);
+                    if remote.is_some() && ev.modifiers.control() && ev.key.as_str().is_some_and(|k|k.eq_ignore_ascii_case("a")) {
+                        ev.prevent_default();self.organize.select_page(self);
+                    }else if ev.key == Key::Named(NamedKey::Enter) || ev.key.as_str() == Some(" ") {
+                        ev.prevent_default(); self.organize.click(self,index,ev.modifiers);
                     }
                 }) {
                 box(class = "mail-monogram") { text {{monogram}} }
@@ -121,6 +149,8 @@ impl Mailbox {
                         {sent}
                     }
                     row(class = "mail-list-subject-line") {
+                        {unread.then(||view!{Icon(name=IconName::Circle,class="mail-org-indicator",size=8.,a11y:label=text("mail-org-unread-label"))}.into_view())}
+                        {starred.then(||view!{Icon(name=IconName::Star,class="mail-org-indicator",size=12.,a11y:label=text("mail-org-starred-label"))}.into_view())}
                         text(class = "mail-list-subject") {{title}}
                         {has_files.then(|| view! { Icon(name = IconName::Files, size = 13., a11y:label = text("mail-attached-file")) }.into_view())}
                     }
@@ -139,15 +169,17 @@ impl Mailbox {
             move |value| {
                 self.filter.set(value);
                 self.reconcile_filter();
+                self.organize.constrain(self.organize.visible(self));
             },
         );
         AnyView::new(view! {
-            column(class = "mail-list-pane", a11y:label = text("mail-inbox")) {
+            column(class = "mail-list-pane", a11y:label=move||self.folder_name(local)) {
                 column(class = "mail-list-header") {
                     row(class = "mail-list-title-row") {
                         text(class = "mail-list-title") {{move || self.folder_name(local)}}
                         text(class = "mail-list-count") {{move || self.matching_indices(&self.messages.get(), &self.filter.get()).len().to_string()}}
                         box(class = "mail-list-spacer") {}
+                        {account_search.then(||self.organize.tools(self))}
                         {account_search.then(|| view! {
                             IconButton(icon = IconName::ListFilter, label = text("mail-filter"),
                                 toggled = Signal::derive_local(move || filtering.get()),
@@ -163,7 +195,7 @@ impl Mailbox {
                     }
                 }
                 scroll(class = "mail-list-scroll") {
-                    column(class = "mail-list-items") {
+                    column(class = "mail-list-items", a11y:role=zgui::vocab::Role::ListBox, a11y:label=move||self.folder_name(local)) {
                         {move || {
                             let messages = self.messages.get();
                             let indices = self.matching_indices(&messages, &self.filter.get());

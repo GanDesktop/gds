@@ -3,27 +3,50 @@ use super::{Store, normalized_folder};
 use anyhow::{Context, Result};
 use rusqlite::{TransactionBehavior, params};
 
-fn retained_headers(raw: &[u8]) -> Result<Vec<u8>> {
-    let (headers, _) = mailparse::parse_headers(raw)?;
+fn retained_headers(raw: &[u8], previous: &[u8]) -> Result<Vec<u8>> {
+    let source = match mailparse::parse_headers(raw) {
+        Ok((headers, _)) => headers,
+        Err(_) if !previous.is_empty() => return Ok(previous.to_vec()),
+        Err(error) => return Err(error.into()),
+    };
+    let fields = [
+        "Date",
+        "From",
+        "To",
+        "Cc",
+        "Subject",
+        "Reply-To",
+        "Message-ID",
+        "References",
+        "In-Reply-To",
+    ];
+    let mut kept: Vec<_> = source
+        .into_iter()
+        .filter(|h| {
+            fields
+                .iter()
+                .any(|name| h.get_key_raw().eq_ignore_ascii_case(name.as_bytes()))
+        })
+        .collect();
+    if !previous.is_empty()
+        && let Ok((saved, _)) = mailparse::parse_headers(previous)
+    {
+        let extra: Vec<_> = saved
+            .into_iter()
+            .filter(|h| {
+                !kept
+                    .iter()
+                    .any(|r| r.get_key_raw().eq_ignore_ascii_case(h.get_key_raw()))
+            })
+            .collect();
+        kept.extend(extra);
+    }
     let mut envelope = Vec::new();
-    for header in headers {
-        if [
-            "Date",
-            "From",
-            "To",
-            "Cc",
-            "Subject",
-            "Reply-To",
-            "Message-ID",
-        ]
-        .iter()
-        .any(|name| header.get_key_raw().eq_ignore_ascii_case(name.as_bytes()))
-        {
-            envelope.extend_from_slice(header.get_key_raw());
-            envelope.extend_from_slice(b": ");
-            envelope.extend_from_slice(header.get_value_raw());
-            envelope.extend_from_slice(b"\r\n");
-        }
+    for header in kept {
+        envelope.extend_from_slice(header.get_key_raw());
+        envelope.extend_from_slice(b": ");
+        envelope.extend_from_slice(header.get_value_raw());
+        envelope.extend_from_slice(b"\r\n");
     }
     envelope.extend_from_slice(b"\r\n");
     Ok(envelope)
@@ -34,6 +57,8 @@ impl Store {
         let tx = self
             .db
             .transaction_with_behavior(TransactionBehavior::Immediate)?;
+        super::conversation::purge(&tx, account)?;
+        tx.execute("DELETE FROM imap_actions WHERE account=?1", [account])?;
         tx.execute("DELETE FROM imap_folders WHERE account=?1", [account])?;
         tx.execute("DELETE FROM imap_mailboxes WHERE account=?1", [account])?;
         tx.commit()?;
@@ -45,23 +70,31 @@ impl Store {
         let tx = self
             .db
             .transaction_with_behavior(TransactionBehavior::Immediate)?;
-        // Version-1 mail kept the envelope only inside the MIME. Read these messages
-        // individually to avoid loading the entire archive into memory.
+        // Version 1 stored its entire envelope inside the MIME. Older header subsets
+        // also omitted References and In-Reply-To. Recover these before evicting bodies.
         let legacy = tx.prepare(
             "SELECT h.uid FROM imap_headers h JOIN imap_messages m USING(account,folder,uid_validity,uid)
-             WHERE h.account=? AND h.folder=? AND length(h.header)=0 ORDER BY h.uid"
+             WHERE h.account=? AND h.folder=? AND (
+                length(h.header)=0 OR EXISTS (
+                    SELECT 1 FROM (SELECT 'references:' AS field UNION ALL SELECT 'in-reply-to:') fields
+                    WHERE instr(lower(CAST(substr(m.raw,1,131072) AS TEXT)), fields.field)>0
+                      AND instr(lower(CAST(h.header AS TEXT)), fields.field)=0
+                )
+             ) ORDER BY h.uid"
         )?.query_map(params![account,folder], |r|r.get(0))?.collect::<rusqlite::Result<Vec<u32>>>()?;
         for uid in legacy {
-            let envelope = tx
+            let (raw,previous) = tx
                 .query_row(
-                    "SELECT raw FROM imap_messages WHERE account=? AND folder=? AND uid=?",
+                    "SELECT CASE WHEN length(header)=0 THEN raw ELSE substr(raw,1,131072) END, header
+                     FROM imap_messages JOIN imap_headers USING(account,folder,uid_validity,uid)
+                     WHERE account=? AND folder=? AND uid=?",
                     params![account, folder, uid],
-                    |r| r.get::<_, Vec<u8>>(0),
+                    |r| Ok((r.get::<_, Vec<u8>>(0)?,r.get::<_,Vec<u8>>(1)?)),
                 )
                 .with_context(|| {
                     format!("Original message {uid} needed to recover saved headers")
                 })?;
-            let envelope = retained_headers(&envelope)
+            let envelope = retained_headers(&raw, &previous)
                 .with_context(|| format!("Could not retain headers for UID {uid}"))?;
             tx.execute(
                 "UPDATE imap_headers SET header=? WHERE account=? AND folder=? AND uid=?",

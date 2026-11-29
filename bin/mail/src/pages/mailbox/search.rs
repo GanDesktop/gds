@@ -1,5 +1,10 @@
-//! Search the current account's offline cache without disturbing its open document.
+//! Browse and search cached mail across enabled accounts, retaining its source identity.
+mod filters;
+mod library;
+use crate::entities::saved_search::{Definition, Origin, Saved};
+use library::Library;
 use std::{
+    collections::HashMap,
     rc::Rc,
     sync::{
         Arc,
@@ -23,16 +28,42 @@ use zgui::{
 use zgui_ui_primitives::Binding;
 
 use super::Mailbox;
-use crate::features::search::{self, Hit, Progress, Scope};
+use crate::features::search::{self, Criteria, Hit, Progress};
 
 const PAGE_SIZE: usize = 20;
 
+#[derive(Clone, Copy, Default, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+pub(super) enum Range {
+    #[default]
+    Account,
+    Folder,
+    All,
+}
+
+#[derive(Clone)]
+pub(super) struct Bookmark {
+    origin: Option<Origin>,
+    saved: Option<Saved>,
+    query: String,
+    range: Range,
+    criteria: Criteria,
+    unified: bool,
+    offset: usize,
+}
+
 #[derive(Clone, Copy)]
 pub(super) struct Search {
+    pub(super) library: Library,
+    origin: RwSignal<Option<Origin>, LocalStorage>,
     field: NodeRef,
     open: RwSignal<bool>,
     query: RwSignal<String>,
-    folder_only: RwSignal<bool>,
+    range: RwSignal<Range>,
+    unified: RwSignal<bool>,
+    advanced: RwSignal<bool>,
+    criteria: RwSignal<Criteria, LocalStorage>,
+    names: RwSignal<HashMap<String, String>, LocalStorage>,
+    unread: RwSignal<u64>,
     found: RwSignal<Rc<Vec<Hit>>, LocalStorage>,
     offset: RwSignal<usize>,
     more: RwSignal<bool>,
@@ -44,10 +75,17 @@ pub(super) struct Search {
 impl Search {
     pub(super) fn new() -> Self {
         Self {
+            library: Library::new(),
+            origin: RwSignal::new_local(None),
             field: NodeRef::new(),
             open: RwSignal::new(false),
             query: RwSignal::new(String::new()),
-            folder_only: RwSignal::new(false),
+            range: RwSignal::new(Range::Account),
+            unified: RwSignal::new(false),
+            advanced: RwSignal::new(false),
+            criteria: RwSignal::new_local(Criteria::default()),
+            names: RwSignal::new_local(HashMap::new()),
+            unread: RwSignal::new(0),
             found: RwSignal::new_local(Rc::default()),
             offset: RwSignal::new(0),
             more: RwSignal::new(false),
@@ -57,16 +95,137 @@ impl Search {
         }
     }
 
+    pub(super) fn leave(self) {
+        self.close();
+        self.origin.set(None);
+        self.library.active.set(None);
+        self.unified.set(false);
+        self.range.set(Range::Account);
+        self.criteria.set(Criteria::default());
+        self.advanced.set(false);
+        self.query.set(String::new());
+    }
+
     pub(super) fn focus(self) {
         self.field.focus();
         self.field.select_all();
     }
-    fn submit(self, mail: Mailbox) {
-        if !self.query.with_untracked(|q| q.trim().is_empty()) {
-            mail.profiles.close();
-            self.open.set(true);
-            self.run(mail, 0, false);
+    pub(super) fn is_unified(self) -> bool {
+        self.is_open() && self.unified.get()
+    }
+
+    fn bookmark(self) -> Bookmark {
+        Bookmark {
+            origin: self.origin.get_untracked(),
+            saved: self.library.active.get_untracked(),
+            query: self.query.get_untracked(),
+            range: self.range.get_untracked(),
+            criteria: self.criteria.get_untracked(),
+            unified: self.unified.get_untracked(),
+            offset: self.offset.get_untracked(),
         }
+    }
+    pub(super) fn restore(self, mail: Mailbox, state: Bookmark) {
+        self.origin.set(state.origin);
+        self.library.active.set(state.saved);
+        self.query.set(state.query);
+        self.criteria.set(state.criteria);
+        self.range.set(state.range);
+        self.unified.set(state.unified);
+        self.advanced.set(false);
+        mail.conversations.close();
+        mail.profiles.close();
+        mail.draft.visible.set(false);
+        self.open.set(true);
+        self.run(mail, state.offset, false);
+    }
+    pub(super) fn refresh_scope(self, mail: Mailbox) {
+        if mail.fetching.get_untracked() {
+            return;
+        }
+        let definition = match self.definition(mail) {
+            Ok(definition) => definition,
+            Err(error) => {
+                mail.status.set(error.to_string());
+                return;
+            }
+        };
+        let request = mail.request_id();
+        mail.status.set(text("mail-receiving"));
+        mail.run_blocking(
+            "Refresh searched mail folders",
+            move || search::refresh(&definition),
+            move |result| {
+                mail.sync_revision.update(|v| *v += 1);
+                if mail.request.get_untracked() != request {
+                    return;
+                }
+                mail.fetching.set(false);
+                match result {
+                    Ok(failures) if failures.is_empty() => {
+                        mail.status.set(text("mail-unified-updated"));
+                        mail.conversations.notify_new(mail);
+                    }
+                    Ok(failures) => mail.status.set(failures.join(" · ")),
+                    Err(error) => mail.status.set(error.to_string()),
+                }
+            },
+        );
+    }
+
+    pub(super) fn unified(self, mail: Mailbox) {
+        self.restore(
+            mail,
+            Bookmark {
+                origin: None,
+                saved: None,
+                query: String::new(),
+                range: Range::All,
+                criteria: Criteria::default(),
+                unified: true,
+                offset: 0,
+            },
+        );
+    }
+    fn definition(self, mail: Mailbox) -> anyhow::Result<Definition> {
+        let range = self.range.get_untracked();
+        let origin = if let Some(pinned) = self.origin.get_untracked() {
+            pinned
+        } else if self.unified.get_untracked() {
+            Origin::All {
+                folder: Some("INBOX".into()),
+            }
+        } else if range == Range::All {
+            Origin::All { folder: None }
+        } else {
+            Origin::Account {
+                profile: mail.account.with_value(|a| a.profile_key())?,
+                folder: (range == Range::Folder).then(|| mail.active_folder.get_untracked()),
+            }
+        };
+        Ok(Definition {
+            phrase: self.query.get_untracked(),
+            criteria: self.criteria.get_untracked(),
+            origin,
+        })
+    }
+
+    fn submit(self, mail: Mailbox) {
+        mail.conversations.close();
+        mail.profiles.close();
+        if !self.open.get_untracked() {
+            self.library.active.set(None);
+            self.origin.set(None);
+        }
+        if self.unified.get_untracked() {
+            self.range.set(Range::All);
+        }
+        self.unified.set(false);
+        self.open.set(true);
+        if self.query.with_untracked(|q| q.trim().is_empty()) {
+            self.advanced.set(true);
+        }
+        self.run(mail, 0, false);
     }
 
     pub(super) fn bar(self, mail: Mailbox, local: bool) -> AnyView {
@@ -87,7 +246,7 @@ impl Search {
                     let empty = value.trim().is_empty();
                     self.query.set(value);
                     self.reset();
-                    if empty {
+                    if empty && self.criteria.get_untracked() == Criteria::default() {
                         self.close();
                     }
                 }
@@ -100,7 +259,6 @@ impl Search {
         });
         let submit = (!local).then(|| AnyView::new(view! {
             IconButton(size = ButtonSize::IconSm, icon = IconName::ArrowRight, label = text("mail-search-action"),
-                disabled = Signal::derive_local(move || self.query.with(|q| q.trim().is_empty())),
                 on:click = move |_| self.submit(mail))
         }));
         AnyView::new(view! {
@@ -147,22 +305,23 @@ impl Search {
     fn run(self, mail: Mailbox, offset: usize, rebuild: bool) {
         self.reset();
         let query = self.query.get_untracked();
-        if query.trim().is_empty() {
-            return;
-        }
-        let account = match mail.account.with_value(|a| a.incoming_key()) {
-            Ok(account) => account,
+        let unified = self.unified.get_untracked();
+        let filters = match self.criteria.get_untracked().filters() {
+            Ok(filters) => filters,
             Err(error) => {
                 self.notice.set(error.to_string());
                 return;
             }
         };
-        let scope = Scope {
-            account: Some(account),
-            folder: self
-                .folder_only
-                .get_untracked()
-                .then(|| mail.active_folder.get_untracked()),
+        if !unified && query.trim().is_empty() && filters == Default::default() {
+            return;
+        }
+        let definition = match self.definition(mail) {
+            Ok(query) => query,
+            Err(error) => {
+                self.notice.set(error.to_string());
+                return;
+            }
         };
         let current = self.request.get_value();
         let generation = current.load(Ordering::Relaxed);
@@ -194,10 +353,20 @@ impl Search {
         mail.run_blocking(
             "Search saved mail",
             move || {
-                search::find(&query, &scope, PAGE_SIZE + 1, offset, rebuild, |progress| {
-                    tx.send_replace(Some(progress));
-                    current.load(Ordering::Relaxed) == generation
-                })
+                let available = search::sources()?;
+                let names = search::labels(&available);
+                let scope = search::scope(&definition, &available, unified)?;
+                let total = if unified {
+                    search::unread_total(scope.accounts.as_deref().unwrap_or_default())?
+                } else {
+                    0
+                };
+                let hits =
+                    search::find(&query, &scope, PAGE_SIZE + 1, offset, rebuild, |progress| {
+                        tx.send_replace(Some(progress));
+                        current.load(Ordering::Relaxed) == generation
+                    })?;
+                Ok((hits, names, total))
             },
             move |result| {
                 if self.request.with_value(|r| r.load(Ordering::Relaxed)) != generation {
@@ -208,7 +377,9 @@ impl Search {
                     Err(error) => self
                         .notice
                         .set(format!("{} · {error:#}", text("mail-search-error"))),
-                    Ok(mut hits) => {
+                    Ok((mut hits, names, total)) => {
+                        self.names.set(names);
+                        self.unread.set(total);
                         self.offset.set(offset);
                         self.more.set(hits.len() > PAGE_SIZE);
                         hits.truncate(PAGE_SIZE);
@@ -237,7 +408,9 @@ impl Search {
             let now = (self.open.get(), mail.sync_revision.get());
             if now.0
                 && before.is_some_and(|p| p.0 && p.1 != now.1)
-                && !self.query.get_untracked().trim().is_empty()
+                && (self.unified.get_untracked()
+                    || !self.query.get_untracked().trim().is_empty()
+                    || self.criteria.get_untracked() != Criteria::default())
             {
                 self.run(mail, 0, false);
             }
@@ -253,19 +426,19 @@ impl Search {
                 }) {
                     PageHeader {
                         IconButton(icon = IconName::ArrowLeft, label = text("mail-back"), on:click = move |_| self.close())
-                        PageTitle {{text("mail-search-title")}}
+                        PageTitle {{move || self.library.active.with(|v|v.as_ref().map(|s|s.name.clone())).unwrap_or_else(||text(if self.unified.get() { "mail-unified" } else { "mail-search-title" }))}}
+                        {move || self.unified.get().then(|| view!{text(class="mail-search-status") {{move || gds::t!("mail-unified-unread",count=self.unread.get() as i64)}}})}
                     }
                     row(class = "mail-search-scopes") {
-                        Button(size = ButtonSize::Sm, variant = ButtonVariant::Outline, icon = IconName::FolderOpen,
-                            on:click = move |_| { self.folder_only.update(|v| *v = !*v); self.run(mail, 0, false); }) {
-                            {move || if self.folder_only.get() {
-                                gds::t!("mail-search-folder", folder = mail.active_folder.get())
-                            } else { text("mail-search-all-folders") }}
-                        }
+                        {self.scope_controls(mail)}
+                        {self.library.actions(self)}
+                        Button(size=ButtonSize::Sm,variant=ButtonVariant::Outline,icon=IconName::ListFilter,
+                            on:click=move |_|self.advanced.update(|v| *v = !*v)) {{text("mail-search-filters")}}
                         IconButton(size = ButtonSize::IconSm, icon = IconName::RotateCw, label = text("mail-search-rebuild"),
                             disabled = Signal::derive_local(move || self.query.with(|q| q.trim().is_empty()) || self.busy.get()),
                             on:click = move |_| self.run(mail, 0, true))
                     }
+                    {move || self.advanced.get().then(|| self.filter_panel(mail))}
                     text(class = "mail-search-status", a11y:role = zgui::vocab::Role::Status) {{move || self.notice.get()}}
                     scroll(class = "mail-search-scroll") {
                         column(class = "mail-search-results") {
@@ -274,11 +447,17 @@ impl Search {
                                 let epoch = hit.uid_validity;
                                 let uid = hit.uid;
                                 let heading = if hit.subject.is_empty() { text("mail-no-subject") } else { hit.subject.clone() };
-                                let address = format!("{} · {}", hit.folder, hit.sender);
+                                let name = self.names.with(|labels|labels.get(&hit.account).cloned()).unwrap_or_default();
+                                let address = format!("{name} · {} · {}",hit.folder,hit.sender);
+                                let account = hit.account.clone();
+                                let unread = hit.unread;
+                                let flag = unread.then(|| view! { text(class="mail-hit-unread") {{text("mail-search-unread")}} });
+
                                 let snippet = if hit.body_cached { hit.excerpt.clone() } else { text("mail-search-header-only") };
                                 let open = move || {
+                                    mail.profiles.previous_search.set(Some(self.bookmark()));
                                     self.close();
-                                    mail.open_cached_hit(folder.clone(), epoch, uid);
+                                    mail.locate_message(account.clone(),folder.clone(), epoch, uid);
                                 };
                                 view! {
                                     column(class = "mail-search-result", tabindex = Focus::Sequential,
@@ -289,7 +468,10 @@ impl Search {
                                                 ev.prevent_default(); open();
                                             }
                                         }) {
-                                        text(class = "mail-list-subject") {{heading}}
+                                        row(class="mail-hit-heading") {
+                                            {flag}
+                                            text(class = "mail-list-subject") {{heading}}
+                                        }
                                         text(class = "mail-list-from") {{address}}
                                         text(class = "mail-list-excerpt") {{snippet}}
                                     }

@@ -45,8 +45,10 @@ impl Mailbox {
     }
 
     pub(super) fn switch_folder(self, folder: String) {
+        self.conversations.close();
+        self.profiles.previous_search.set(None);
         self.profiles.close();
-        self.search.close();
+        self.search.leave();
         self.draft.visible.set(false);
         self.showing_reader.set(false);
         if self.active_folder.get_untracked() == folder {
@@ -57,6 +59,7 @@ impl Mailbox {
     }
 
     fn reset_folder(self, folder: String) {
+        self.organize.reset();
         self.active_folder.set(folder);
         self.request.update(|r| *r += 1);
         self.epoch.set(None);
@@ -68,7 +71,7 @@ impl Mailbox {
         self.select(0);
     }
 
-    fn request_id(self) -> u64 {
+    pub(super) fn request_id(self) -> u64 {
         let id = self.request.get_untracked() + 1;
         self.request.set(id);
         self.fetching.set(true);
@@ -82,6 +85,10 @@ impl Mailbox {
             return;
         }
         self.offline.set(false);
+        if self.search.is_open() {
+            self.search.refresh_scope(self);
+            return;
+        }
         self.discover_folders();
         self.sync_page(vec![None]);
     }
@@ -90,6 +97,7 @@ impl Mailbox {
         let id = self.request_id();
         let before = history.last().copied().flatten();
         let folder = self.active_folder.get_untracked();
+        let check_watched = before.is_none() && folder.eq_ignore_ascii_case("INBOX");
         self.status.set(text("mail-receiving"));
         let account = self.account.get_value();
         self.run_blocking(
@@ -97,6 +105,9 @@ impl Mailbox {
             move || transport::refresh_folder(&account, &folder, before),
             move |result| {
                 if result.is_ok() {
+                    if check_watched {
+                        self.conversations.notify_new(self);
+                    }
                     self.sync_revision.update(|v| *v += 1);
                 }
                 if self.request.get_untracked() != id {
@@ -208,6 +219,42 @@ impl Mailbox {
                     Err(error) => self
                         .status
                         .set(format!("{} · {error:#}", text("mail-body-error"))),
+                }
+            },
+        );
+    }
+
+    pub(super) fn locate_message(self, key: String, folder: String, epoch: u32, uid: u32) {
+        if self
+            .account
+            .with_value(|account| account.incoming_key().is_ok_and(|k| k == key))
+        {
+            self.open_cached_hit(folder, epoch, uid);
+            return;
+        }
+        let request = self.request_id();
+        let intent = self.selection_intent.get_untracked();
+        let composing = self.draft.visible.get_untracked();
+        self.run_blocking(
+            "Resolve source account",
+            move || {
+                crate::features::search::sources()?
+                    .remove(&key)
+                    .ok_or_else(|| anyhow::anyhow!("The source account is no longer enabled"))
+            },
+            move |result| {
+                if self.request.get_untracked() != request {
+                    return;
+                }
+                self.fetching.set(false);
+                if self.selection_intent.get_untracked() != intent
+                    || self.draft.visible.get_untracked() != composing
+                {
+                    return;
+                }
+                match result {
+                    Ok(account) => self.profiles.navigate(account, folder, epoch, uid),
+                    Err(e) => self.status.set(e.to_string()),
                 }
             },
         );

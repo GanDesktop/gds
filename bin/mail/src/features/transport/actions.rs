@@ -1,0 +1,178 @@
+//! Mutations run under the same per-account lock as synchronization. The GUI,
+//! reconnect path and CLI all replay from the same durable operation journal.
+use super::{Account, Protocol, cache::account_lock, worker, worker_command};
+pub(crate) use crate::entities::inbox::actions::{Action, Entry, State};
+use crate::{
+    entities::inbox::{
+        Folder, Store,
+        actions::{Outcome, Renamed},
+    },
+    shared::data::database_path,
+};
+use anyhow::{Context, Result, ensure};
+use serde::Deserialize;
+use serde_json::{Value, json};
+use std::{env, process::Command};
+
+pub(crate) fn queue_actions(
+    account: &Account,
+    folder: &str,
+    epoch: u32,
+    uids: &[u32],
+    action: &Action,
+) -> Result<Vec<Entry>> {
+    let key = account.incoming_key()?;
+    let path = database_path()?;
+    let _lock = account_lock(&path, &key)?;
+    Store::open(&path)?.enqueue(&key, folder, epoch, uids, action)
+}
+
+pub(crate) fn action_list(account: &Account) -> Result<Vec<Entry>> {
+    let key = account.incoming_key()?;
+    let path = database_path()?;
+    let _lock = account_lock(&path, &key)?;
+    let store = Store::open(&path)?;
+    store.recover_actions(&key)?;
+    store.actions(&key)
+}
+pub(crate) fn flush_actions(account: &Account) -> Result<Vec<Entry>> {
+    replay(account, None)
+}
+pub(crate) fn acknowledge_action(account: &Account, id: i64) -> Result<Entry> {
+    let key = account.incoming_key()?;
+    let path = database_path()?;
+    let _lock = account_lock(&path, &key)?;
+    let store = Store::open(&path)?;
+    store.recover_actions(&key)?;
+    store.acknowledge_action(&key, id)
+}
+pub(crate) fn retry_action(account: &Account, id: i64) -> Result<Vec<Entry>> {
+    replay(account, Some(id))
+}
+fn replay(account: &Account, id: Option<i64>) -> Result<Vec<Entry>> {
+    let key = account.incoming_key()?;
+    let path = database_path()?;
+    let _lock = account_lock(&path, &key)?;
+    let mut store = Store::open(&path)?;
+    store.recover_actions(&key)?;
+    if let Some(id) = id {
+        store.retry_action(&key, id)?;
+    }
+    flush_locked(account, &key, &mut store, id)?;
+    if let Some(id) = id {
+        Ok(vec![store.action(&key, id)?])
+    } else {
+        store.actions(&key)
+    }
+}
+
+pub(super) fn flush_locked(
+    account: &Account,
+    key: &str,
+    store: &mut Store,
+    only: Option<i64>,
+) -> Result<()> {
+    store.recover_actions(key)?;
+    for entry in store.pending_actions(key)? {
+        if only.is_some_and(|id| id != entry.id) {
+            continue;
+        }
+        // A locked keyring or stale profile cannot have transmitted an IMAP command.
+        let mut cmd =
+            Command::new(env::var_os("GDS_MAIL_PYTHON").unwrap_or_else(|| "python3".into()));
+        account.configure_worker(&mut cmd, Protocol::Imap)?;
+        if !store.begin_action(key, entry.id)? {
+            continue;
+        }
+        let desired = match entry.action {
+            Action::Seen(v) | Action::Star(v) => Some(v),
+            _ => None,
+        };
+        let request = json!({"kind":entry.action.kind(),"desired":desired,"folder":entry.folder,"epoch":entry.epoch,"uid":entry.uid,
+            "target":entry.target,"target_epoch":entry.target_epoch});
+        let result = worker_command(cmd, "action", &serde_json::to_vec(&request)?)
+            .and_then(|bytes| Ok(serde_json::from_slice::<Outcome>(&bytes)?));
+        let result = result.unwrap_or_else(|_| Outcome {
+            state: if desired.is_some() {
+                State::Pending
+            } else {
+                State::Uncertain
+            },
+            detail: "No acknowledgement was received from the IMAP worker".into(),
+            flags: None,
+            target_epoch: None,
+            target_uid: None,
+            target_count: None,
+        });
+        store.finish_action(key, &entry, &result)?;
+        if result.state == State::Pending {
+            break;
+        } // A disconnected account should not reconnect once per UID.
+    }
+    Ok(())
+}
+
+pub(crate) fn special_folder(folders: &[Folder], flag: &str) -> Option<String> {
+    let mut matching = folders
+        .iter()
+        .filter(|item| item.selectable && item.flags.iter().any(|f| f.eq_ignore_ascii_case(flag)));
+    let first = matching.next()?;
+    matching.next().is_none().then(|| first.name.clone())
+}
+
+#[derive(Deserialize)]
+struct FolderResult {
+    folders: Vec<Folder>,
+    renamed: Vec<Renamed>,
+}
+fn change_folder(account: &Account, request: &mut Value) -> Result<Vec<Folder>> {
+    let key = account.incoming_key()?;
+    let path = database_path()?;
+    let _lock = account_lock(&path, &key)?;
+    let mut store = Store::open(&path)?;
+    if request["operation"] == "rename" {
+        request["cached"] = json!(store.cached_names(&key)?);
+    }
+    let bytes = worker(
+        account,
+        Protocol::Imap,
+        "folder-action",
+        &serde_json::to_vec(request)?,
+    )?;
+    let result: FolderResult = serde_json::from_slice(&bytes)?;
+    store.record_renames(&key, &result.renamed)?;
+    store.replace_catalog(&key, &result.folders)?;
+    Ok(result.folders)
+}
+
+pub(crate) fn create_folder(account: &Account, name: &str) -> Result<Vec<Folder>> {
+    change_folder(account, &mut json!({"operation":"create","name":name}))
+}
+pub(crate) fn rename_folder(account: &Account, old: &str, new: &str) -> Result<Vec<Folder>> {
+    change_folder(
+        account,
+        &mut json!({"operation":"rename","name":old,"new":new}),
+    )
+}
+pub(crate) fn trash_contents(account: &Account, folder: &str) -> Result<(u32, Vec<u32>)> {
+    #[derive(Deserialize)]
+    struct Snapshot {
+        epoch: u32,
+        uids: Vec<u32>,
+    }
+    let key = account.incoming_key()?;
+    let path = database_path()?;
+    let _lock = account_lock(&path, &key)?;
+    let events = worker(
+        account,
+        Protocol::Imap,
+        "folder-action",
+        &serde_json::to_vec(&json!({"operation":"snapshot","name":folder}))?,
+    )?;
+    let snapshot: Snapshot = serde_json::from_slice(&events).context("Invalid mailbox snapshot")?;
+    ensure!(
+        snapshot.epoch != 0 && !snapshot.uids.contains(&0),
+        "Invalid mailbox identities"
+    );
+    Ok((snapshot.epoch, snapshot.uids))
+}

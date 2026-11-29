@@ -66,3 +66,12 @@
 .mail-welcome-title { font-size: var(--gds-text-xl, 22px); font-weight: 600; }
 .mail-welcome-hint { color: var(--gds-muted-foreground); font-size: var(--gds-text-sm); text-align: center; }
 .mail-welcome-actions { flex-wrap: wrap; justify-content: center; gap: 8px; }
+
+.mail-search-scopes,.mail-search-filter-line { flex-wrap: wrap; }
+.mail-search-filter-line,.mail-hit-heading { display:flex; flex-direction:row; min-width:0; align-items:center; gap:7px; }
+.mail-search-scope { min-width: 145px; }
+.mail-search-filters { width:100%; flex:none; gap:6px; padding:4px 0; }
+.mail-search-field { flex:1 1 120px; min-width:100px; gap:2px; }
+.mail-search-field .gds-input-field { width:100%; }
+.mail-hit-unread { flex:none; font-size:var(--gds-text-xs); color: var(--gds-primary); }
+.mail-hit-heading .mail-list-subject { flex:0 1 auto; }

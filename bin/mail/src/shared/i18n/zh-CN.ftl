@@ -154,3 +154,45 @@ mail-welcome-account = 添加账户
 mail-detected-type = 声明为 { $declared }，内容为 { $actual }
 mail-preview-previous = 上一页
 mail-preview-next = 下一页
+
+mail-unified = 统一收件箱
+mail-unified-unread = 已缓存收件箱中有 { $count } 封未读
+mail-results-back = 返回结果列表
+mail-search-scope = 搜索范围
+mail-search-current-folder = 当前文件夹
+mail-search-all-accounts = 全部已启用账户
+mail-search-filters = 筛选条件
+mail-search-unread = 未读
+mail-search-with-files = 有附件
+mail-search-since = 开始（含）
+mail-search-before = 截止（不含）
+mail-search-date-format = 日期按 UTC 零点计算，也可输入时间和时区偏移。
+mail-search-clear = 清除条件
+mail-search-apply = 应用筛选
+
+mail-watched-entry = 关注的会话
+
+mail-view-conversation = 查看会话
+mail-conversation = 会话
+mail-conversation-back = 返回
+mail-conversation-loading = 正在读取会话邮件头…
+mail-conversation-counts = 共 { $count } 封 · { $unread } 封未读 · 距上次查看新增 { $fresh } 封
+mail-thread-watch = 关注会话
+mail-thread-unwatch = 取消关注
+mail-thread-mute = 静音会话
+mail-thread-unmute = 取消静音
+mail-thread-expand = 展开回复
+mail-thread-collapse = 折叠回复
+mail-thread-parent-missing = 本账户的缓存中没有较早的邮件
+mail-thread-new = 新增
+mail-thread-muted = 已静音
+mail-thread-none-watched = 打开一封邮件并选择「关注会话」，即可在此查看后续回复。
+
+mail-saved-searches = 已保存搜索
+mail-save-search = 保存搜索
+mail-remove-search = 移除已保存搜索
+mail-saved-name = 搜索名称
+mail-thread-notification = { $count } 个关注的会话收到新回复
+
+mail-unified-updated = 已刷新此范围内的邮件。
+mail-thread-show-more = 显示更多邮件

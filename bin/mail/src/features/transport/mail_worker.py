@@ -296,7 +296,7 @@ def header_page(client, request):
     for uid in uids:
         if uid in skip_headers or (uid in flags and (not prefetch or uid in have_body)):
             continue
-        query = "(UID FLAGS RFC822.SIZE BODY.PEEK[HEADER.FIELDS (DATE FROM TO CC SUBJECT REPLY-TO MESSAGE-ID)])"
+        query = "(UID FLAGS RFC822.SIZE BODY.PEEK[HEADER.FIELDS (DATE FROM TO CC SUBJECT REPLY-TO MESSAGE-ID REFERENCES IN-REPLY-TO)])"
         parts = checked(client.uid("FETCH", str(uid), query))
         for index, part in enumerate(parts):
             if not isinstance(part, tuple) or b"BODY[HEADER.FIELDS" not in part[0].upper():

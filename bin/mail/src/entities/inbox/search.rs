@@ -3,17 +3,35 @@
 use anyhow::{Result, ensure};
 use mailparse::MailHeaderMap;
 use rusqlite::{TransactionBehavior, functions::FunctionFlags, named_params, params};
-use serde::Serialize;
+use serde::{Deserialize, Serialize};
 
 use super::Store;
 use crate::entities::message::{Document, decoded_body, mime};
+
+mod criteria;
+pub(crate) use criteria::Criteria;
 
 const INDEX_BATCH: usize = 12;
 
 #[derive(Clone, Debug, Default)]
 pub(crate) struct Scope {
-    pub account: Option<String>,
+    /// None includes retained caches. A present, empty list matches no accounts.
+    pub accounts: Option<Vec<String>>,
     pub folder: Option<String>,
+    pub filters: Filters,
+    pub list: bool,
+}
+
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(default)]
+pub(crate) struct Filters {
+    pub sender: String,
+    pub recipient: String,
+    pub subject: String,
+    pub since: Option<i64>,
+    pub before: Option<i64>,
+    pub unread: bool,
+    pub attachments: bool,
 }
 
 #[derive(Clone, Debug, Serialize)]
@@ -26,6 +44,9 @@ pub(crate) struct Hit {
     pub subject: String,
     pub excerpt: String,
     pub body_cached: bool,
+    pub unread: bool,
+    pub sent_at: Option<i64>,
+    pub has_attachment: Option<bool>,
 }
 
 #[derive(Clone, Copy)]
@@ -35,6 +56,8 @@ pub(crate) struct Progress {
 }
 
 struct Fields {
+    recipients: String,
+    attachment: bool,
     sender: String,
     subject: String,
     text: String,
@@ -53,6 +76,19 @@ fn fields(raw: &[u8]) -> Fields {
             })
     });
     Fields {
+        recipients: decoded
+            .as_ref()
+            .map(|mail| {
+                ["To", "Cc", "Bcc"]
+                    .into_iter()
+                    .flat_map(|name| mail.headers.get_all_values(name))
+                    .collect::<Vec<_>>()
+                    .join(", ")
+            })
+            .unwrap_or_default(),
+        attachment: decoded
+            .as_ref()
+            .is_some_and(crate::entities::message::has_file),
         sender: get("From").unwrap_or_default(),
         subject: get("Subject").unwrap_or_default(),
         sent_at: get("Date").and_then(|s| mailparse::dateparse(&s).ok()),
@@ -95,15 +131,25 @@ fn excerpt(body: &str, query: &str) -> String {
 
 impl Store {
     fn prepare_search(&mut self) -> Result<()> {
-        if !self.db.table_exists(None, "mail_search_keys")? {
-            let tx = self
-                .db
-                .transaction_with_behavior(TransactionBehavior::Immediate)?;
-            if !tx.table_exists(None, "mail_search_keys")? {
-                tx.execute_batch(include_str!("search.sql"))?;
-            }
-            tx.commit()?;
+        if self.db.table_exists(None, "mail_search_properties")? {
+            return Ok(());
         }
+        let tx = self
+            .db
+            .transaction_with_behavior(TransactionBehavior::Immediate)?;
+        if !tx.table_exists(None, "mail_search_keys")? {
+            tx.execute_batch(include_str!("search.sql"))?;
+        }
+        if !tx.table_exists(None, "mail_search_properties")? {
+            tx.execute_batch(
+                "CREATE TABLE mail_search_properties(
+                id INTEGER PRIMARY KEY REFERENCES mail_search_keys(id) ON DELETE CASCADE,
+                recipients TEXT NOT NULL, attachment INTEGER
+            );
+            UPDATE mail_search_keys SET indexed = 0 WHERE indexed = 1;",
+            )?;
+        }
+        tx.commit()?;
         Ok(())
     }
 
@@ -116,9 +162,13 @@ impl Store {
         mut progress: impl FnMut(Progress) -> bool,
     ) -> Result<bool> {
         self.prepare_search()?;
-        let filter =
-            "(:account IS NULL OR account = :account) AND (:folder IS NULL OR folder = :folder)";
-        let args = named_params! { ":account": scope.account, ":folder": scope.folder };
+        let filter = "(:accounts IS NULL OR account IN (SELECT value FROM json_each(:accounts))) AND (:folder IS NULL OR folder = :folder)";
+        let accounts = scope
+            .accounts
+            .as_ref()
+            .map(serde_json::to_string)
+            .transpose()?;
+        let args = named_params! { ":accounts": accounts, ":folder": scope.folder };
         if rebuild {
             self.db.execute(
                 &format!("UPDATE mail_search_keys SET indexed = 0 WHERE indexed = 1 AND {filter}"),
@@ -148,7 +198,7 @@ impl Store {
                 return Ok(true);
             }
             {
-                let mut raw = tx.prepare_cached("SELECT coalesce(m.raw,h.header) FROM mail_search_keys k
+                let mut raw = tx.prepare_cached("SELECT coalesce(m.raw,h.header),m.uid IS NOT NULL FROM mail_search_keys k
                     LEFT JOIN imap_messages m USING(account,folder,uid_validity,uid)
                     LEFT JOIN imap_headers h USING(account,folder,uid_validity,uid) WHERE k.id = ?1")?;
                 let mut insert = tx.prepare_cached(
@@ -157,8 +207,15 @@ impl Store {
                 let mut finish = tx.prepare_cached(
                     "UPDATE mail_search_keys SET indexed = 1,sent_at = ?2 WHERE id = ?1",
                 )?;
+                let mut properties = tx.prepare_cached("INSERT INTO mail_search_properties(id,recipients,attachment)
+                    VALUES(?1,?2,?3) ON CONFLICT(id) DO UPDATE SET recipients=excluded.recipients,attachment=excluded.attachment")?;
                 for id in &batch {
-                    let document = raw.query_row([id], |r| Ok(fields(r.get_ref(0)?.as_blob()?)))?;
+                    let (document, complete) = raw.query_row([id], |r| {
+                        Ok((fields(r.get_ref(0)?.as_blob()?), r.get::<_, bool>(1)?))
+                    })?;
+                    let attachment =
+                        (complete || document.attachment).then_some(document.attachment);
+                    properties.execute(params![id, document.recipients, attachment])?;
                     insert.execute(params![
                         id,
                         document.sender,
@@ -173,6 +230,17 @@ impl Store {
         }
     }
 
+    pub(crate) fn inbox_unread(&self, accounts: &[String]) -> Result<u64> {
+        let count: i64 = self.db.query_row(
+            "SELECT count(*) FROM imap_effective_headers h WHERE h.folder='INBOX'
+            AND h.account IN (SELECT value FROM json_each(?1)) AND NOT EXISTS
+                (SELECT 1 FROM json_each(h.flags) WHERE lower(value)='\\seen')",
+            [serde_json::to_string(accounts)?],
+            |row| row.get(0),
+        )?;
+        Ok(count.try_into()?)
+    }
+
     pub(crate) fn search(
         &self,
         scope: &Scope,
@@ -182,7 +250,8 @@ impl Store {
     ) -> Result<Vec<Hit>> {
         let query = query.trim();
         ensure!(
-            !query.is_empty() && !query.contains('\0'),
+            (!query.is_empty() || scope.list || scope.filters != Filters::default())
+                && !query.contains('\0'),
             "Enter a search phrase"
         );
         ensure!(
@@ -202,7 +271,9 @@ impl Store {
             })?;
         // FTS5 trigram MATCH accepts phrases of three or more code points. For one or two
         // characters (e.g. 报销) search the decoded fields directly, never the encoded EML.
-        let (predicate, pattern) = if query.chars().count() >= 3 {
+        let (predicate, pattern) = if query.is_empty() {
+            (":pattern = ''", String::new())
+        } else if query.chars().count() >= 3 {
             (
                 "mail_search_text MATCH :pattern",
                 format!("\"{}\"", query.replace('"', "\"\"")),
@@ -218,20 +289,36 @@ impl Store {
                 query.to_lowercase(),
             )
         };
+        let accounts = scope
+            .accounts
+            .as_ref()
+            .map(serde_json::to_string)
+            .transpose()?;
+        let f = &scope.filters;
         let mut stmt = self.db.prepare(&format!(
             "SELECT k.account, k.folder, k.uid_validity, k.uid, sender, subject, mail_excerpt(body,:phrase),
-                EXISTS (SELECT 1 FROM imap_messages m WHERE (m.account,m.folder,m.uid_validity,m.uid) = (k.account,k.folder,k.uid_validity,k.uid))
+                EXISTS (SELECT 1 FROM imap_messages m WHERE (m.account,m.folder,m.uid_validity,m.uid) = (k.account,k.folder,k.uid_validity,k.uid)),
+                NOT EXISTS(SELECT 1 FROM json_each(h.flags) WHERE lower(value)='\\seen') AS is_unread, k.sent_at, props.attachment
              FROM mail_search_keys k JOIN mail_search_text ON mail_search_text.rowid = k.id
-             WHERE k.indexed = 1 AND (:account IS NULL OR k.account = :account)
-             AND (:folder IS NULL OR k.folder = :folder) AND {predicate}
+             JOIN mail_search_properties props ON props.id=k.id
+             LEFT JOIN imap_effective_headers h USING(account,folder,uid_validity,uid)
+             WHERE k.indexed=1 AND (:accounts IS NULL OR k.account IN (SELECT value FROM json_each(:accounts)))
+               AND (:folder IS NULL OR k.folder=:folder) AND {predicate}
+               AND (:sender='' OR mail_contains(sender,:sender))
+               AND (:recipient='' OR mail_contains(props.recipients,:recipient))
+               AND (:subject='' OR mail_contains(subject,:subject))
+               AND (:since IS NULL OR k.sent_at>=:since) AND (:before IS NULL OR k.sent_at<:before)
+               AND (NOT :unread OR is_unread) AND (NOT :attached OR props.attachment=1)
              ORDER BY k.sent_at DESC, k.account, k.folder, k.uid DESC LIMIT :limit OFFSET :offset"
         ))?;
         let rows = stmt.query_map(named_params! {
-            ":account": scope.account, ":folder": scope.folder, ":pattern": pattern,
+            ":accounts": accounts, ":folder": scope.folder, ":pattern": pattern,
+            ":sender":f.sender.trim().to_lowercase(), ":recipient":f.recipient.trim().to_lowercase(), ":subject":f.subject.trim().to_lowercase(),
+            ":since":f.since, ":before":f.before, ":unread":f.unread, ":attached":f.attachments,
             ":phrase": query, ":limit": i64::try_from(limit)?, ":offset": i64::try_from(offset)?
         }, |r| Ok(Hit {
             account: r.get(0)?, folder: r.get(1)?, uid_validity: r.get(2)?, uid: r.get(3)?,
-            sender: r.get(4)?, subject: r.get(5)?, excerpt: r.get(6)?, body_cached: r.get(7)?,
+            sender: r.get(4)?, subject: r.get(5)?, excerpt: r.get(6)?, body_cached: r.get(7)?, unread:r.get(8)?, sent_at:r.get(9)?, has_attachment:r.get(10)?,
         }))?.collect::<rusqlite::Result<_>>()?;
         Ok(rows)
     }

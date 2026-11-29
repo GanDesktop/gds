@@ -55,6 +55,7 @@ pub(crate) struct CachedItem {
     pub uid: u32,
     pub raw: Vec<u8>,
     pub complete: bool,
+    pub flags: Vec<String>,
 }
 
 pub(crate) struct CachedPage {
@@ -259,11 +260,22 @@ impl Store {
         let Some((epoch, count, earliest)) = meta else {
             return Ok(None);
         };
-        let mut items = tx.prepare("SELECT h.uid,COALESCE(m.raw,h.header), m.uid IS NOT NULL FROM imap_headers h
+        let items = tx.prepare("SELECT h.uid,COALESCE(m.raw,h.header), m.uid IS NOT NULL,h.flags FROM imap_effective_headers h
             LEFT JOIN imap_messages m USING(account,folder,uid_validity,uid) WHERE h.account=? AND h.folder=?
             AND h.uid < ? ORDER BY h.uid DESC LIMIT ?")?.query_map(params![account,folder,upper,i64::try_from(limit)?.checked_add(1).context("Invalid page size")?], |r| {
-            Ok(CachedItem{uid:r.get(0)?,raw:r.get(1)?,complete:r.get(2)?})
+            Ok((r.get(0)?,r.get(1)?,r.get(2)?,r.get::<_,String>(3)?))
         })?.collect::<rusqlite::Result<Vec<_>>>()?;
+        let mut items = items
+            .into_iter()
+            .map(|(uid, raw, complete, flags)| {
+                Ok(CachedItem {
+                    uid,
+                    raw,
+                    complete,
+                    flags: serde_json::from_str(&flags)?,
+                })
+            })
+            .collect::<Result<Vec<_>>>()?;
         let older_local = items.len() > limit;
         items.truncate(limit);
         let older_remote = items

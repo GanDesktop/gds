@@ -1,5 +1,7 @@
 pub(crate) mod accounts;
 pub(crate) mod attachment;
+pub(crate) mod folder_roles;
 pub(crate) mod inbox;
 pub(crate) mod message;
 pub(crate) mod outbox;
+pub(crate) mod saved_search;

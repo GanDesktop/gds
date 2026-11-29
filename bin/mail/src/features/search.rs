@@ -1,6 +1,10 @@
-use anyhow::{Result, ensure};
+use anyhow::Result;
+use std::collections::HashMap;
 
-pub(crate) use crate::entities::inbox::search::{Hit, Progress, Scope};
+use super::transport::Account;
+use crate::entities::saved_search::{Definition, Origin};
+
+pub(crate) use crate::entities::inbox::search::{Criteria, Hit, Progress, Scope};
 use crate::{entities::inbox::Store, shared::data::database_path};
 
 pub(crate) fn find(
@@ -11,13 +15,123 @@ pub(crate) fn find(
     rebuild: bool,
     progress: impl FnMut(Progress) -> bool,
 ) -> Result<Vec<Hit>> {
-    ensure!(
-        !query.trim().is_empty() && !query.contains('\0'),
-        "Enter a search phrase"
-    );
     let mut store = Store::open(&database_path()?)?;
     if !store.index_search(scope, rebuild, progress)? {
         return Ok(Vec::new());
     }
     store.search(scope, query, limit, offset)
+}
+
+/// Maps current incoming endpoints to their profile without accessing the keyring.
+pub(crate) fn sources() -> Result<HashMap<String, Account>> {
+    let mut available: Vec<Account> = super::accounts::registry()?
+        .list()?
+        .into_iter()
+        .filter(|p| p.enabled)
+        .map(|p| Account::Saved(p.into()))
+        .collect();
+    if Account::Environment.has_incoming() {
+        available.push(Account::Environment);
+    }
+    available
+        .into_iter()
+        .map(|account| Ok((account.incoming_key()?, account)))
+        .collect()
+}
+
+pub(crate) fn labels(accounts: &HashMap<String, Account>) -> HashMap<String, String> {
+    let mut counts = HashMap::<String, usize>::new();
+    for name in accounts.values().filter_map(Account::identity) {
+        *counts.entry(name).or_default() += 1;
+    }
+    accounts
+        .iter()
+        .map(|(key, account)| {
+            let mut name = account.identity().unwrap_or_default();
+            if counts.get(&name).copied().unwrap_or(0) > 1 {
+                match account {
+                    Account::Environment => name.push_str(" (env)"),
+                    Account::Saved(profile) => {
+                        name.push_str(&format!(" ({})", &profile.id.to_string()[..8]))
+                    }
+                }
+            }
+            (key.clone(), name)
+        })
+        .collect()
+}
+
+pub(crate) fn unread_total(accounts: &[String]) -> Result<u64> {
+    Store::open(&database_path()?)?.inbox_unread(accounts)
+}
+
+pub(crate) fn library() -> Result<crate::entities::saved_search::Library> {
+    crate::entities::saved_search::Library::open(
+        &crate::shared::data::data_dir()?.join("saved-searches.sqlite3"),
+    )
+}
+
+pub(crate) fn scope(
+    query: &Definition,
+    available: &HashMap<String, Account>,
+    list: bool,
+) -> Result<Scope> {
+    let (accounts, folder) = match &query.origin {
+        Origin::All { folder } => (available.keys().cloned().collect(), folder.clone()),
+        Origin::Account { profile, folder } => {
+            let mut keys = Vec::new();
+            for (key, account) in available {
+                if account.profile_key()? == *profile {
+                    keys.push(key.clone());
+                }
+            }
+            (keys, folder.clone())
+        }
+    };
+    Ok(Scope {
+        accounts: Some(accounts),
+        folder,
+        filters: query.criteria.filters()?,
+        list,
+    })
+}
+
+/// An explicit refresh covers the enabled sources and subscribed folders of this search.
+pub(crate) fn refresh(query: &Definition) -> Result<Vec<String>> {
+    let accounts = sources()?;
+    let labels = labels(&accounts);
+    let scope = scope(query, &accounts, false)?;
+    let mut failures = Vec::new();
+    for key in scope.accounts.unwrap_or_default() {
+        let account = &accounts[&key];
+        let folders = match &scope.folder {
+            Some(folder) => vec![folder.clone()],
+            None => match super::transport::folders(account, true) {
+                Ok(catalog) => {
+                    let mut names = vec!["INBOX".to_owned()];
+                    names.extend(
+                        catalog
+                            .into_iter()
+                            .filter(|folder| {
+                                folder.selectable
+                                    && folder.subscribed != Some(false)
+                                    && !folder.name.eq_ignore_ascii_case("INBOX")
+                            })
+                            .map(|folder| folder.name),
+                    );
+                    names
+                }
+                Err(error) => {
+                    failures.push(format!("{} · {error:#}", labels[&key]));
+                    vec!["INBOX".into()]
+                }
+            },
+        };
+        for folder in folders {
+            if let Err(error) = super::transport::refresh_folder(account, &folder, None) {
+                failures.push(format!("{} · {folder} · {error:#}", labels[&key]));
+            }
+        }
+    }
+    Ok(failures)
 }

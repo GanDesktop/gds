@@ -1,4 +1,6 @@
 mod accounts;
+mod actions;
+mod search;
 #[cfg(test)]
 mod tests;
 
@@ -47,14 +49,27 @@ enum Operation {
     /// Manage saved mail accounts and their desktop keyring credentials.
     #[command(subcommand)]
     Accounts(accounts::Action),
+    /// Queue and replay mailbox actions, or manage server folders.
+    #[command(subcommand)]
+    Actions(actions::Command),
     /// Inspect, retry, or reconcile durable outgoing mail.
     Outbox {
         #[command(subcommand)]
         command: outbox::Command,
     },
+    /// List cached inboxes for enabled accounts with their source identities and unread count.
+    Unified {
+        #[arg(long,default_value_t=30,value_parser=clap::value_parser!(u16).range(1..=200))]
+        limit: u16,
+        #[arg(long, default_value_t = 0)]
+        offset: usize,
+    },
     /// Search decoded senders, subjects and bodies in the offline mail cache.
     Search {
+        #[arg(default_value = "")]
         phrase: String,
+        #[command(flatten)]
+        filters: search::Fields,
         /// Limit the search to this mailbox name.
         #[arg(long)]
         folder: Option<String>,
@@ -138,9 +153,31 @@ enum Operation {
 fn operate(operation: Operation, account: &transport::Account) -> Result<()> {
     match operation {
         Operation::Accounts(action) => accounts::run(action)?,
+        Operation::Actions(command) => actions::run(account, command)?,
         Operation::Outbox { command } => outbox::run(account, command)?,
+        Operation::Unified { limit, offset } => {
+            use crate::features::search;
+            let sources = search::sources()?;
+            let labels = search::labels(&sources);
+            let keys: Vec<_> = sources.into_keys().collect();
+            let unread = search::unread_total(&keys)?;
+            let scope = search::Scope {
+                accounts: Some(keys),
+                folder: Some("INBOX".into()),
+                list: true,
+                ..Default::default()
+            };
+            let hits = search::find("", &scope, limit.into(), offset, false, |_| true)?;
+            let mut out = std::io::stdout().lock();
+            serde_json::to_writer(
+                &mut out,
+                &serde_json::json!({"unread":unread,"sources":labels,"messages":hits}),
+            )?;
+            writeln!(out)?;
+        }
         Operation::Search {
             phrase,
+            filters,
             folder,
             all_accounts,
             limit,
@@ -149,10 +186,12 @@ fn operate(operation: Operation, account: &transport::Account) -> Result<()> {
         } => {
             use crate::features::search::{Scope, find};
             let scope = Scope {
-                account: (!all_accounts)
-                    .then(|| account.incoming_key())
+                accounts: (!all_accounts)
+                    .then(|| account.incoming_key().map(|key| vec![key]))
                     .transpose()?,
                 folder,
+                filters: filters.criteria().filters()?,
+                list: false,
             };
             let hits = find(&phrase, &scope, limit.into(), offset, rebuild, |p| {
                 if rebuild {
@@ -191,7 +230,7 @@ fn operate(operation: Operation, account: &transport::Account) -> Result<()> {
                 transport::refresh_folder(account, &folder, before)?
             };
             let messages:Vec<_>=page.messages.iter().map(|m| serde_json::json!({
-                "uid":m.remote_id.map(|(_,u)|u), "from":m.from,"subject":m.subject,"body_cached":m.body_cached
+                "uid":m.remote_id.map(|(_,u)|u), "from":m.from,"subject":m.subject,"body_cached":m.body_cached,"flags":m.flags
             })).collect();
             serde_json::to_writer_pretty(
                 std::io::stdout().lock(),
@@ -314,14 +353,18 @@ pub(crate) fn run(samples: &[&[u8]]) -> Result<()> {
             "\n",
             include_str!("shared/i18n/compose-en.ftl"),
             "\n",
-            include_str!("shared/i18n/accounts-en.ftl")
+            include_str!("shared/i18n/accounts-en.ftl"),
+            "\n",
+            include_str!("shared/i18n/organize-en.ftl")
         ),
         Language::Chinese => concat!(
             include_str!("shared/i18n/zh-CN.ftl"),
             "\n",
             include_str!("shared/i18n/compose-zh.ftl"),
             "\n",
-            include_str!("shared/i18n/accounts-zh.ftl")
+            include_str!("shared/i18n/accounts-zh.ftl"),
+            "\n",
+            include_str!("shared/i18n/organize-zh.ftl")
         ),
     };
     let catalog = Catalog::new(language, &[resource])?;
@@ -349,7 +392,11 @@ pub(crate) fn run(samples: &[&[u8]]) -> Result<()> {
             "\n",
             include_str!("pages/mailbox/chrome.css"),
             "\n",
-            include_str!("pages/mailbox/accounts.css")
+            include_str!("pages/mailbox/conversations.css"),
+            "\n",
+            include_str!("pages/mailbox/accounts.css"),
+            "\n",
+            include_str!("pages/mailbox/organize.css")
         ))
         .with_context(move || {
             let gds = Gds::install_process(tasks);

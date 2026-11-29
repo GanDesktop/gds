@@ -14,12 +14,13 @@ use zgui_image::ImageBytes;
 mod attachment;
 pub(crate) mod mime;
 pub(crate) mod raster;
-pub(crate) use attachment::{ReceivedAttachment, filename::safe_name};
+pub(crate) use attachment::{ReceivedAttachment, filename::safe_name, has_file};
 mod html;
 pub(crate) use html::{Align, Cell, Document, Group, Node};
 
 pub struct Message {
     pub body_cached: bool,
+    pub flags: Vec<String>,
     pub issues: Vec<mime::Issue>,
     pub nesting: u8,
     pub raw: Arc<[u8]>,
@@ -207,6 +208,7 @@ impl Message {
             });
         Ok(Self {
             body_cached: true,
+            flags: vec![],
             raw: Arc::from(bytes),
             header_bytes: header_len,
             issues,

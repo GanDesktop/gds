@@ -11,8 +11,9 @@ fn decoded_short_chinese_phrase_across_folders_with_epoch_and_deletion() {
     let path = dir.path().join("mail.db");
     let mut store = Store::open(&path).unwrap();
     let scope = Scope {
-        account: Some("work".into()),
+        accounts: Some(vec!["work".into()]),
         folder: None,
+        ..Scope::default()
     };
     // This message predates creation of the search index.
     store
@@ -40,8 +41,9 @@ fn decoded_short_chinese_phrase_across_folders_with_epoch_and_deletion() {
         1
     );
     let folder = Scope {
-        account: Some("work".into()),
+        accounts: Some(vec!["work".into()]),
         folder: Some("项目".into()),
+        ..Scope::default()
     };
     assert_eq!(
         offline.search(&folder, "报销", 10, 0).unwrap()[0].subject,
@@ -148,4 +150,108 @@ fn headers_are_searchable_before_download_and_after_body_eviction() {
         .execute("DELETE FROM imap_headers WHERE account='a'", [])
         .unwrap();
     assert!(store.search(&scope, "Unfetched", 10, 0).unwrap().is_empty());
+}
+
+#[test]
+fn structured_filters_combine_decoded_recipient_utc_window_attachment_and_effective_flags() {
+    use super::Criteria;
+    let dir = tempfile::tempdir().unwrap();
+    let mut store = Store::open(&dir.path().join("inbox")).unwrap();
+    let fixture = |uid: u32, date: &str, disp: &str| {
+        RawMessage{uid,raw:format!(
+        "From: Finance <billing@example.org>\r\nCc: =?utf-8?B?5Lya6K6h?= <office@example.org>\r\nSubject: Journal\r\nDate: {date}\r\nContent-Type: multipart/mixed; boundary=a\r\n\r\n--a\r\nContent-Type: text/plain\r\n\r\nreport\r\n--a\r\nContent-Type: image/png\r\nContent-Disposition: {disp}; filename=chart.png\r\n\r\nchart\r\n--a--\r\n"
+    ).into_bytes()}
+    };
+    let inside = "Mon, 30 Nov 2026 00:45:00 +0800";
+    let after = "Mon, 30 Nov 2026 01:00:00 +0800";
+    store
+        .apply_page(
+            "office",
+            "INBOX",
+            1,
+            4,
+            &[
+                fixture(1, inside, "attachment"),
+                fixture(2, inside, "inline"),
+                fixture(3, after, "attachment"),
+                fixture(4, inside, "attachment"),
+            ],
+        )
+        .unwrap();
+    store
+        .db
+        .execute(
+            "UPDATE imap_headers SET flags=? WHERE uid=4",
+            [r#"["\\Seen"]"#],
+        )
+        .unwrap();
+    store
+        .apply_page("paused", "INBOX", 1, 1, &[fixture(1, inside, "attachment")])
+        .unwrap();
+    store
+        .index_search(&Scope::default(), false, |_| true)
+        .unwrap();
+    let scope = Scope {
+        accounts: Some(vec!["office".into()]),
+        folder: None,
+        list: false,
+        filters: Criteria {
+            sender: "FINANCE".into(),
+            recipient: "会计".into(),
+            subject: "jour".into(),
+            since: "2026-11-29T16:30:00Z".into(),
+            before: "2026-11-29T12:00:00-05:00".into(),
+            unread: true,
+            attachments: true,
+        }
+        .filters()
+        .unwrap(),
+    };
+    let rows = store.search(&scope, "", 20, 0).unwrap();
+    assert_eq!(rows.iter().map(|r| r.uid).collect::<Vec<_>>(), vec![1]);
+    assert_eq!(rows[0].has_attachment, Some(true));
+    assert_eq!(store.inbox_unread(&["office".into()]).unwrap(), 3);
+    assert!(
+        store
+            .search(
+                &Scope {
+                    accounts: Some(vec![]),
+                    ..scope
+                },
+                "",
+                20,
+                0
+            )
+            .unwrap()
+            .is_empty()
+    );
+}
+
+#[test]
+fn upgrading_a_populated_search_index_backfills_properties_without_redownloading() {
+    let dir = tempfile::tempdir().unwrap();
+    let mut store = Store::open(&dir.path().join("mail.sqlite3")).unwrap();
+    store
+        .apply_page(
+            "old",
+            "INBOX",
+            9,
+            1,
+            &[mail(1, "Receipt", "Saved before upgrade")],
+        )
+        .unwrap();
+    store
+        .db
+        .execute_batch(include_str!("../search.sql"))
+        .unwrap();
+    store.db.execute_batch("INSERT INTO mail_search_text(rowid,sender,subject,body) SELECT id,'Lin','Receipt','Old projection' FROM mail_search_keys;
+        UPDATE mail_search_keys SET indexed=1;").unwrap();
+    store
+        .index_search(&Scope::default(), false, |_| true)
+        .unwrap();
+    let rows = store
+        .search(&Scope::default(), "before upgrade", 10, 0)
+        .unwrap();
+    assert_eq!(rows.len(), 1);
+    assert_eq!(rows[0].has_attachment, Some(false));
 }

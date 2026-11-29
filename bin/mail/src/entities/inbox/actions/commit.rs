@@ -1,0 +1,124 @@
+use super::*;
+
+impl Store {
+    pub(crate) fn finish_action(
+        &mut self,
+        account: &str,
+        entry: &Entry,
+        result: &Outcome,
+    ) -> Result<()> {
+        let tx = self
+            .db
+            .transaction_with_behavior(TransactionBehavior::Immediate)?;
+        if result.state == State::Applied {
+            match &entry.action {
+                Action::Seen(_) | Action::Star(_) => {
+                    let flags = result
+                        .flags
+                        .as_ref()
+                        .context("Missing acknowledged IMAP flags")?;
+                    tx.execute("UPDATE imap_headers SET flags=? WHERE account=? AND folder=? AND uid_validity=? AND uid=?",
+                        params![serde_json::to_string(flags)?,account,entry.folder,entry.epoch,entry.uid])?;
+                }
+                _ => {
+                    if !matches!(entry.action, Action::Purge | Action::EmptyTrash) {
+                        let target = entry
+                            .target
+                            .as_ref()
+                            .context("Missing destination folder")?;
+                        let epoch = result.target_epoch.context("Missing COPYUID generation")?;
+                        let uid = result
+                            .target_uid
+                            .context("Missing COPYUID message identity")?;
+                        let count = result.target_count.context("Missing destination count")?;
+                        tx.execute("DELETE FROM imap_folders WHERE account=? AND folder=? AND uid_validity<>?",params![account,target,epoch])?;
+                        tx.execute("INSERT INTO imap_folders(account,folder,uid_validity,server_count) VALUES(?,?,?,?)
+                            ON CONFLICT(account,folder) DO UPDATE SET server_count=excluded.server_count",params![account,target,epoch,count])?;
+                        // Preserve only bytes the client already held for this exact source.
+                        tx.execute("INSERT OR IGNORE INTO imap_headers SELECT account,?1,?2,?3,header,size,flags FROM imap_headers
+                            WHERE account=?4 AND folder=?5 AND uid_validity=?6 AND uid=?7",
+                            params![target,epoch,uid,account,entry.folder,entry.epoch,entry.uid])?;
+                        if let Some(flags) = &result.flags {
+                            tx.execute("UPDATE imap_headers SET flags=? WHERE account=? AND folder=? AND uid_validity=? AND uid=?",
+                                params![serde_json::to_string(flags)?,account,target,epoch,uid])?;
+                        }
+                        tx.execute("INSERT OR IGNORE INTO imap_messages SELECT account,?1,?2,?3,raw FROM imap_messages
+                            WHERE account=?4 AND folder=?5 AND uid_validity=?6 AND uid=?7",
+                            params![target,epoch,uid,account,entry.folder,entry.epoch,entry.uid])?;
+                    }
+                    if !matches!(entry.action, Action::Copy(_)) {
+                        let args = params![account, entry.folder, entry.epoch, entry.uid];
+                        tx.execute("DELETE FROM imap_messages WHERE account=? AND folder=? AND uid_validity=? AND uid=?",args)?;
+                        let removed=tx.execute("DELETE FROM imap_headers WHERE account=? AND folder=? AND uid_validity=? AND uid=?",args)?;
+                        if removed != 0 {
+                            tx.execute("UPDATE imap_folders SET server_count=max(server_count-1,0) WHERE account=? AND folder=? AND uid_validity=?",
+                                params![account,entry.folder,entry.epoch])?;
+                        }
+                    }
+                }
+            }
+        }
+        ensure!(tx.execute("UPDATE imap_actions SET state=?,detail=?,target_epoch=coalesce(?,target_epoch),target_uid=?
+            WHERE id=? AND account=? AND state='dispatching'",params![result.state.name(),result.detail,result.target_epoch,result.target_uid,entry.id,account])?==1,
+            "Mail action changed before its acknowledgement");
+        tx.commit()?;
+        Ok(())
+    }
+}
+
+#[derive(Deserialize)]
+pub(crate) struct Renamed {
+    pub old: String,
+    pub new: String,
+    pub epoch: u32,
+}
+
+impl Store {
+    /// IMAP RENAME preserves cached originals only when the server confirms the
+    /// exact previous generation at the new path. This also covers renamed children.
+    pub(crate) fn record_renames(&mut self, account: &str, changed: &[Renamed]) -> Result<()> {
+        let tx = self
+            .db
+            .transaction_with_behavior(TransactionBehavior::Immediate)?;
+        for name in changed {
+            let args = params![account, name.old, name.new, name.epoch];
+            let known:bool=tx.query_row("SELECT EXISTS(SELECT 1 FROM imap_folders WHERE account=?1 AND folder=?2 AND uid_validity=?4)",
+                args,|r|r.get(0))?;
+            // An unvisited folder may only be known by name when it was queued.
+            // A confirmed rename supplies its generation as well as its current path.
+            tx.execute(
+                "UPDATE imap_actions SET target=?3,target_epoch=?4 WHERE account=?1 AND target=?2
+                AND target_epoch IS NULL AND state IN ('pending','failed')",
+                args,
+            )?;
+            if !known {
+                continue;
+            }
+            tx.execute(
+                "DELETE FROM imap_folders WHERE account=?1 AND folder=?3 AND uid_validity<>?4",
+                args,
+            )?;
+            tx.execute("INSERT OR IGNORE INTO imap_folders(account,folder,uid_validity,server_count,earliest_uid,synced_through_uid)
+                SELECT account,?3,uid_validity,server_count,earliest_uid,synced_through_uid FROM imap_folders
+                WHERE account=?1 AND folder=?2 AND uid_validity=?4",args)?;
+            tx.execute("INSERT OR IGNORE INTO imap_headers SELECT account,?3,uid_validity,uid,header,size,flags
+                FROM imap_headers WHERE account=?1 AND folder=?2 AND uid_validity=?4",args)?;
+            tx.execute(
+                "INSERT OR IGNORE INTO imap_messages SELECT account,?3,uid_validity,uid,raw
+                FROM imap_messages WHERE account=?1 AND folder=?2 AND uid_validity=?4",
+                args,
+            )?;
+            tx.execute(
+                "UPDATE imap_actions SET folder=?3 WHERE account=?1 AND folder=?2 AND epoch=?4",
+                args,
+            )?;
+            tx.execute("UPDATE imap_actions SET target=?3 WHERE account=?1 AND target=?2 AND target_epoch=?4",args)?;
+            tx.execute(
+                "DELETE FROM imap_folders WHERE account=?1 AND folder=?2 AND uid_validity=?4",
+                args,
+            )?;
+        }
+        tx.commit()?;
+        Ok(())
+    }
+}

@@ -11,6 +11,7 @@ use anyhow::{Context, Result, bail, ensure};
 use serde::Serialize;
 
 mod account;
+pub(crate) mod actions;
 pub(crate) use account::Account;
 mod outbox;
 pub(crate) use outbox::{
@@ -128,13 +129,18 @@ pub(super) fn worker_command(
     operation: &str,
     input: &[u8],
 ) -> Result<Vec<u8>> {
-    let mut child = command
-        .args([
-            "-I",
-            "-c",
+    let script = if matches!(operation, "action" | "folder-action") {
+        concat!(
+            "__name__='gds_mail_actions'\n",
             include_str!("transport/mail_worker.py"),
-            operation,
-        ])
+            "\n",
+            include_str!("transport/actions_worker.py")
+        )
+    } else {
+        include_str!("transport/mail_worker.py")
+    };
+    let mut child = command
+        .args(["-I", "-c", script, operation])
         .stdin(Stdio::piped())
         .stdout(Stdio::piped())
         .stderr(Stdio::piped())

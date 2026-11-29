@@ -5,13 +5,15 @@ use std::{path::Path, time::Duration};
 use anyhow::{Context, Result, ensure};
 use rusqlite::{Connection, TransactionBehavior};
 
+pub(crate) mod conversation;
 pub(crate) mod search;
 
+pub(crate) mod actions;
 mod evict;
 mod mailboxes;
 pub(crate) use mailboxes::{Folder, Update};
 
-const SCHEMA_VERSION: i32 = 4;
+const SCHEMA_VERSION: i32 = 5;
 
 #[cfg(test)]
 pub(crate) use mailboxes::test_support::{RawMessage, Snapshot};
@@ -44,6 +46,9 @@ impl Store {
             }
             if version < 4 {
                 tx.execute_batch(include_str!("inbox/v4.sql"))?;
+            }
+            if version < 5 {
+                tx.execute_batch(include_str!("inbox/v5.sql"))?;
                 tx.pragma_update(None, "user_version", SCHEMA_VERSION)?;
             }
             tx.commit()?;

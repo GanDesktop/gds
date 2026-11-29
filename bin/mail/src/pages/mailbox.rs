@@ -11,10 +11,12 @@ use zgui::{
 mod accounts;
 mod chrome;
 mod compose;
+mod conversations;
 mod document;
 mod folders;
 mod manage;
 mod message_list;
+mod organize;
 mod profiles;
 mod reader;
 mod search;
@@ -65,6 +67,8 @@ pub(super) struct Mailbox {
     target: reader::LinkTarget,
     active_folder: RwSignal<String, LocalStorage>,
     folder_tools: manage::FolderTools,
+    conversations: conversations::Conversations,
+    organize: organize::Organize,
     folders: RwSignal<Vec<crate::entities::inbox::Folder>, LocalStorage>,
     sync_revision: RwSignal<u64>,
     request: RwSignal<u64>,
@@ -111,6 +115,8 @@ impl Mailbox {
             target: RwSignal::new(None),
             active_folder: RwSignal::new_local("INBOX".into()),
             folder_tools: manage::FolderTools::new(),
+            conversations: conversations::Conversations::new(),
+            organize: organize::Organize::new(),
             folders: RwSignal::new_local(Vec::new()),
             sync_revision: RwSignal::new(0),
             request: RwSignal::new(0),
@@ -176,7 +182,11 @@ impl Mailbox {
             self.select(keep.unwrap_or(0));
             self.revision.update(|generation| *generation += 1);
         }
+        if self.epoch.get_untracked() != Some(page.uid_validity) {
+            self.organize.reset();
+        }
         self.messages.set(Rc::new(page.messages));
+        self.organize.constrain(self.organize.visible(self));
         self.history.set(history);
         self.next_before.set(page.next_before);
         self.epoch.set(Some(page.uid_validity));
@@ -235,6 +245,7 @@ impl Mailbox {
     pub fn original_visible(self) -> bool {
         self.mode.get() == Mode::Original
             && !self.profiles.open.get()
+            && !self.conversations.is_open()
             && !self.search.is_open()
             && !self.draft.visible.get()
             && (!self.single_pane.get() || self.showing_reader.get())
@@ -300,8 +311,14 @@ pub fn workspace(
                 mail.showing_reader.set(local && initial.len() == 1);
                 if offline { mail.draft.queue.restore_offline(mail); } else { mail.draft.queue.reconnect(mail); }
                 if !local && profiles.current().has_incoming() {
+                    mail.organize.initialize(mail);
+                    mail.search.library.reload(mail);
                     mail.load_folders(!offline);
-                    mail.load_cached(vec![None], !offline);
+                    if let Some((folder,epoch,uid)) = profiles.take_target() {
+                        mail.open_cached_hit(folder,epoch,uid);
+                    } else {
+                        mail.load_cached(vec![None], !offline);
+                    }
                 }
                 chrome::window(mail, local, width)
             })}

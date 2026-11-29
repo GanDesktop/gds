@@ -154,6 +154,36 @@ def exercise(binary):
             cli("--account", first, "headers", "--cached", ok=False)
             cli("--account", first, "headers")
             assert cached_senders(first) == cached_senders(second)
+            epoch = json.loads(cli("--account", first, "headers", "--cached"))["uid_validity"]
+            pending = json.loads(cli("--account", first, "actions", "apply", "star", "--folder", "INBOX",
+                                     "--epoch", str(epoch), "--uid", "1", "--queue"))
+            assert pending[0]["state"] == "pending"
+            assert json.loads(cli("--account", second, "actions", "list")) == []
+            # The same login, source folder, epoch and UID must not allow the second
+            # profile's refresh to replay the first profile's offline change.
+            assert "\\Flagged" not in json.loads(cli("--account", second, "headers"))["messages"][0]["flags"]
+            assert "\\Flagged" in cached_senders(first)[0]["flags"]
+            assert json.loads(cli("--account", first, "actions", "flush"))[0]["state"] == "applied"
+            assert "\\Flagged" in json.loads(cli("--account", second, "headers"))["messages"][0]["flags"]
+
+            # A whole-folder permanent deletion also belongs to the profile that
+            # approved its UID snapshot, even when another profile has the same login.
+            review_folder = "Profile confirmation"
+            cli("--account", first, "actions", "create", review_folder)
+            with imaplib.IMAP4("127.0.0.1", ports["imap"], timeout=5) as observer:
+                observer.login(fixture["GDS_MAIL_USER"], password)
+                def add(subject):
+                    wire = f"Subject: {subject}\r\n\r\nScoped approval.".encode()
+                    assert observer.append('"Profile confirmation"', None, None, wire)[0] == "OK"
+                add("first"); add("second")
+                approval = json.loads(cli("--account", first, "actions", "snapshot", review_folder))
+                add("new arrival")
+                cli("--account", first, "actions", "apply", "empty-trash", "--folder", review_folder,
+                    "--epoch", str(approval["epoch"]), "--uid", ",".join(map(str, approval["uids"])), "--queue", "--confirm")
+                assert json.loads(cli("--account", second, "actions", "flush")) == []
+                assert json.loads(cli("--account", second, "actions", "snapshot", review_folder))["uids"] == [1, 2, 3]
+                cli("--account", first, "actions", "flush")
+                assert json.loads(cli("--account", second, "actions", "snapshot", review_folder))["uids"] == [3]
 
             test_body = root / "body.txt"
             test_body.write_text("Only delivered to the loopback GreenMail fixture.")
@@ -195,7 +225,7 @@ def exercise(binary):
             with imaplib.IMAP4("127.0.0.1", ports["imap"], timeout=5) as imap:
                 imap.login(fixture["GDS_MAIL_USER"], password)
                 assert imap.select("INBOX", readonly=True)[1] == [b"2"]
-    print("PASS saved multi-account isolation, real keyring rotation/lock/reopen/removal, separate "
+    print("PASS saved multi-account isolation including independent offline actions, real keyring rotation/lock/reopen/removal, separate "
           "IMAP/SMTP authentication, SMTP delivery, selective cache/FTS purge and outbox retention")
 
 

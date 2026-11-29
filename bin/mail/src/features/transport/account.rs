@@ -42,6 +42,13 @@ impl Account {
             Self::Saved(p) => p.enabled,
         }
     }
+    /// Saved searches follow an edited profile; environment accounts retain their endpoint identity.
+    pub(crate) fn profile_key(&self) -> Result<String> {
+        match self {
+            Self::Saved(p) => Ok(p.id.to_string()),
+            Self::Environment => self.incoming_key(),
+        }
+    }
     pub(crate) fn incoming_key(&self) -> Result<String> {
         match self {
             Self::Environment => super::configured_account_key(),

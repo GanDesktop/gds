@@ -70,6 +70,25 @@ impl Mailbox {
                 ("mail-allow-remote", IconName::Image)
             };
             let mut menu = MenuModel::new();
+            if self.messages.with_untracked(|messages| {
+                messages
+                    .get(self.selected.get_untracked())
+                    .is_some_and(|m| m.remote_id.is_some())
+            }) {
+                menu.item(
+                    text("mail-view-conversation"),
+                    Some(IconName::MessagesSquare),
+                    None,
+                    false,
+                    false,
+                    UnsyncCallback::new(move |_| {
+                        open.set(false);
+                        self.conversations.show_current(self);
+                    }),
+                );
+            }
+
+            self.organize.reader_menu(self, &mut menu, open);
             for (label, icon, response) in [
                 (
                     "mail-reply-all",
@@ -212,6 +231,7 @@ impl Mailbox {
                         text(class = "mail-status") {{text("mail-body-uncached")}}
                         Button(size = ButtonSize::Sm, icon = IconName::Download,
                             on:click = move |_| self.download_selected()) {{text("mail-download-body")}}
+                        Button(size=ButtonSize::Sm,variant=ButtonVariant::Ghost,on:click=move |_|self.conversations.show_current(self)) {{text("mail-view-conversation")}}
                     }
                 }
             });

@@ -21,7 +21,37 @@ pub(super) fn collect<'a>(
     bodies: [Option<&'a ParsedMail<'a>>; 2],
 ) -> Vec<ReceivedAttachment> {
     let mut result = Vec::new();
-    visit(root, "1", false, bodies, &mut result);
+    visit(
+        root,
+        "1",
+        false,
+        bodies,
+        &mut |part, id, filename, inline| {
+            let extension = match part.ctype.mimetype.as_str() {
+                "image/png" => "png",
+                "image/jpeg" => "jpg",
+                "image/gif" => "gif",
+                "image/webp" => "webp",
+                "application/pdf" => "pdf",
+                "message/rfc822" | "message/global" => "eml",
+                "text/plain" => "txt",
+                "text/html" => "html",
+                _ => "bin",
+            };
+            let fallback = format!("part-{id}.{extension}");
+            let name = filename::safe_name(filename.as_deref().unwrap_or(""), &fallback);
+            result.push(ReceivedAttachment {
+                part: id.to_owned(),
+                name,
+                mime: part.ctype.mimetype.clone(),
+                inline,
+                bytes: super::mime::attachment_bytes(part)
+                    .map(Arc::from)
+                    .map_err(|e| e.to_string()),
+            });
+            false
+        },
+    );
     result
 }
 
@@ -29,19 +59,26 @@ pub(super) fn named(part: &ParsedMail<'_>) -> bool {
     filename::declared(part).is_some()
 }
 
+/// Inspect MIME metadata without decoding attached files while indexing mail.
+pub(crate) fn has_file(root: &ParsedMail<'_>) -> bool {
+    visit(root, "1", false, [None, None], &mut |_, _, _, inline| {
+        !inline
+    })
+}
+
 fn visit<'a>(
     part: &'a ParsedMail<'a>,
     id: &str,
     related_resource: bool,
     bodies: [Option<&'a ParsedMail<'a>>; 2],
-    out: &mut Vec<ReceivedAttachment>,
-) {
+    found: &mut impl FnMut(&ParsedMail<'_>, &str, Option<String>, bool) -> bool,
+) -> bool {
     if bodies
         .into_iter()
         .flatten()
         .any(|body| std::ptr::eq(body, part))
     {
-        return;
+        return false;
     }
     let disposition = part.get_content_disposition();
     let explicit = disposition.disposition == DispositionType::Attachment;
@@ -68,40 +105,22 @@ fn visit<'a>(
                     None => i != 0,
                 };
             // PGP/S/MIME signatures are MIME parts too and remain available as files.
-            visit(
+            if visit(
                 child,
                 &format!("{id}.{}", i + 1),
                 related_resource || related,
                 bodies,
-                out,
-            );
+                found,
+            ) {
+                return true;
+            }
         }
     } else if explicit
         || filename.is_some()
         || inline
         || !matches!(mime.as_str(), "text/plain" | "text/html")
     {
-        let extension = match mime.as_str() {
-            "image/png" => "png",
-            "image/jpeg" => "jpg",
-            "image/gif" => "gif",
-            "image/webp" => "webp",
-            "application/pdf" => "pdf",
-            "message/rfc822" | "message/global" => "eml",
-            "text/plain" => "txt",
-            "text/html" => "html",
-            _ => "bin",
-        };
-        let fallback = format!("part-{id}.{extension}");
-        let name = filename::safe_name(filename.as_deref().unwrap_or(""), &fallback);
-        out.push(ReceivedAttachment {
-            part: id.to_owned(),
-            name,
-            mime: mime.clone(),
-            inline,
-            bytes: super::mime::attachment_bytes(part)
-                .map(Arc::from)
-                .map_err(|e| e.to_string()),
-        });
+        return found(part, id, filename, inline);
     }
+    false
 }

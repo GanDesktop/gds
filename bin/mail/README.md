@@ -44,6 +44,24 @@ gds-mail accounts enable <UUID>
 
 `accounts remove <UUID>` 删除账户设置及密钥环凭据。加 `--clear-received-cache` 会一并删除此账户的本地已收邮件、头部与搜索记录。两种选择均保留本地草稿、发件箱和服务器端邮件。若删除时未能解锁密钥环，可在解锁后运行 `accounts cleanup`。已保留的收件缓存可随后执行 `accounts cleanup --clear-received-cache <已移除账户的 UUID>` 清理。
 
+### IMAP 整理与断线恢复
+
+从 `gds-mail headers --folder INBOX` 取得本次选中的 `uid_validity` 和各封信的 UID。下面的 `42` 是示例代际，应替换为该文件夹实际返回的值。
+
+```sh
+gds-mail actions apply read --folder INBOX --epoch 42 --uid 7,11 --queue
+gds-mail actions list
+gds-mail actions flush
+gds-mail actions create "项目"
+gds-mail actions apply copy --folder INBOX --epoch 42 --uid 7 --to "项目"
+gds-mail actions rename "项目" "项目归档"
+gds-mail actions apply trash --folder INBOX --epoch 42 --uid 11 --to Trash
+```
+
+已读、未读、星标和取消星标可离线排队。普通收信会重放该账户的待办；`actions list` 保留逐封结果。移动或复制会记录目标文件夹新的 UID。要还原本客户端移入回收站的邮件，请对当前回收站内的代际和 UID 执行 `actions apply restore`。遇到文件夹重建或其他客户端移走邮件，记录会显示冲突。服务器明确拒绝后可用 `actions retry <操作号>` 重试；传输结果不明时需先在源、目标两处核对，再用 `actions acknowledge <操作号>` 确认检查结果，允许后续针对该 UID 的动作继续。
+
+移动要求服务器支持 MOVE，复制和精确定向清除要求 UIDPLUS，IMAP4rev2 也可提供这些能力。`actions snapshot <回收站名称>` 可取得整箱的代际和确切 UID。永久清除要求显式的 `--confirm`，例如 `actions apply purge --folder Trash --epoch 42 --uid 3,8 --confirm`。服务器只会清除这两个指定 UID。对整箱快照使用 `actions apply empty-trash` 并显式提供该快照的代际、UID 和 `--confirm`，操作记录会保留整箱清空这一原因。普通回收和恢复均通过文件夹移动完成。[IMAP MOVE](https://www.rfc-editor.org/rfc/rfc6851.html) · [IMAP UIDPLUS](https://www.rfc-editor.org/rfc/rfc4315.html)
+
 ## 已经接通的功能
 
 - **邮箱窗口**。窗口沿用 GDS 文件与 GDS 图片的侧栏和工具栏。侧栏顶部写信，中部切换收件箱、草稿、发件箱和服务器文件夹，底部切换与管理账户。宽窗并排显示列表和正文，窄窗点邮件进入正文，点顶部返回键回到列表。列表标题旁的筛选按钮只筛当前页。
@@ -56,6 +74,12 @@ gds-mail accounts enable <UUID>
 - **发送**。桌面正文会生成纯文本和 HTML 两种 MIME 表达；命令行也接受单独提供的 HTML。SMTP 信封包含密送地址，邮件头只包含公开的收件人和抄送。服务器确认整封提交后清除该版本草稿，后续编辑保留。提交状态不明或部分收件人遭拒时，界面给出反馈，草稿可重新编辑。
 - **阅读**。原文使用应用生命周期内的 Servo，支持内嵌图片、文本选择与复制。辅助程序异常退出时自动切到简版，在邮件的「更多邮件操作」→「阅读模式」中选「原文」可重新启动阅读器。这里也可切换简版和文本。HTTP(S) 链接交给默认浏览器，mailto 链接打开撰写区。远程图片按封授权。[渲染样本与竞品实测](../../examples/mail-reader/parity/README.md)
 
+### 统一收件箱和已保存搜索
+
+侧栏的「统一收件箱」按日期合并所有已启用账户的已缓存收件箱。每行显示账户、真实文件夹和发件人。点击后可在所属账户回复、移动或归档，顶部的「返回结果列表」会恢复原来的范围和页码。点击右上角的收信按钮会刷新当前范围。
+
+在顶部输入关键词并按回车，或留空后按回车设置字段筛选。范围可以选当前文件夹、当前账户或全部已启用账户。发件人、收件人、主题、日期、未读和附件条件可以叠加。开始时间包含端点，截止时间排除端点；日期用 UTC 零点，带时间可指定时区。附件筛选只计普通 MIME 附件，只有头部且尚未确定附件状态的邮件会留待正文下载后再判定。书签按钮把条件和账户范围保存到侧栏。重新打开会按当前缓存重新计算结果，修改后可再次保存，也可以用旁边的移除按钮删除该查询。
+
 数据默认保存在 `$XDG_DATA_HOME/gds-mail/`，典型路径是 `~/.local/share/gds-mail/`。收件缓存位于 `inbox.sqlite3`，草稿在独立的 `drafts/` 下。账户密码不参与缓存或草稿的标识。
 
 ```sh
@@ -63,6 +87,9 @@ bin/mail/run.sh path/to/message.eml
 bin/mail/run.sh --offline
 bin/mail/run.sh search 报销
 bin/mail/run.sh search 报销 --folder INBOX --rebuild
+bin/mail/run.sh unified
+bin/mail/run.sh search --all-accounts --recipient finance --unread --has-attachment
+bin/mail/run.sh search 报销 --since 2026-11-01 --before 2026-12-01
 bin/mail/run.sh receive > newest.eml
 bin/mail/run.sh receive --cached > saved.eml
 bin/mail/run.sh folders --cached
@@ -76,6 +103,14 @@ bin/mail/run.sh receive --folder Archive --uid-validity 42 --uid 113 > archived.
 bin/mail/run.sh send --to 'first@example.org, second@example.org' \
   --cc copy@example.org --bcc private@example.org --subject '周报' --body-file report.txt
 ```
+
+## 文件夹与邮件整理
+
+列表标题的选择按钮进入多选模式。按 Ctrl 点击可增减单封，按 Shift 点击可选中两个位置之间当前可见的邮件，在列表行上按 Ctrl+A 可选中本页筛选结果。标题的更多按钮可批量设为已读、未读、加星、移动、复制、归档、标为垃圾或移到回收站。阅读区的更多菜单提供相同的单封操作。离线修改会保留到下次收信。打开「邮箱操作记录」可核对每个原始 UID，以及失败、冲突和未取得明确回执的操作；已确定失败的项目可以单独重试。
+
+应用菜单的「管理文件夹」可以新建文件夹、重命名当前文件夹，及指定本账户的归档、垃圾邮件和回收站。默认采用服务器声明的特殊用途，服务器没有给出唯一文件夹时可手动选择。垃圾邮件可以移回收件箱；客户端曾移入回收站的邮件可根据已确认的来源恢复到原文件夹。若是其他客户端移入且没有来源记录，可选择目标文件夹移回。
+
+回收站内可以永久删除选中邮件，也可在「管理文件夹」选择清空。清空需要联网读取当前回收站的全部 UID；确认框会列出账户、文件夹和固定的邮件数量，之后到达的邮件会保留。回收站保留期限由服务器决定。逐封永久删除需要服务器支持 UIDPLUS 或 IMAP4rev2 的按 UID 清除。
 
 ## 发件箱与已发送副本
 
@@ -119,6 +154,7 @@ nix develop --impure --expr 'import ./bin/mail/servo-view/shell.nix' -c bash -c 
 examples/mail-reader/transport/local-demo.sh --check -- bin/mail/run.sh
 # 与上面的回环验证一样，需要 Java 运行本机临时 GreenMail。
 python3 bin/mail/tests/imap_folders.py target/debug/gds-mail
+python3 bin/mail/tests/imap_actions.py target/debug/gds-mail
 python3 bin/mail/tests/outbox.py target/debug/gds-mail
 # 同时需要 dbus-run-session、gdbus 和 gnome-keyring-daemon。使用独立临时会话和密钥环。
 python3 bin/mail/tests/accounts.py target/debug/gds-mail

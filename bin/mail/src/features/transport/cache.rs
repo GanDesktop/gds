@@ -28,7 +28,7 @@ pub(crate) struct Page {
     pub skipped: usize,
 }
 
-fn account_lock(path: &Path, account: &str) -> Result<File> {
+pub(super) fn account_lock(path: &Path, account: &str) -> Result<File> {
     // CLI and GUI share this lock, including LIST, UIDVALIDITY checks and the final commit.
     let name = format!("sync-{:x}.lock", Sha256::digest(account.as_bytes()));
     let lock = OpenOptions::new()
@@ -90,6 +90,7 @@ pub(crate) fn page(
             Ok(mut message) => {
                 message.remote_id = Some((snapshot.epoch, item.uid));
                 message.body_cached = item.complete;
+                message.flags = item.flags;
                 Some(message)
             }
             Err(_) => {
@@ -116,6 +117,7 @@ pub(crate) fn refresh_folder(
     let path = database_path()?;
     let _guard = account_lock(&path, &account)?;
     let mut store = Store::open(&path)?;
+    super::actions::flush_locked(connection, &account, &mut store, None)?;
     let cursor = sync::sync_pages(&mut store, &account, folder, before, |request| {
         worker(connection, Protocol::Imap, "sync", request)
     })?;

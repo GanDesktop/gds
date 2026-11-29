@@ -1,0 +1,11 @@
+.mail-conversations-page { flex: 1; min-width: 0; min-height: 0; padding: 12px 18px; gap: 8px; }
+.mail-conversations-heading { display: flex; flex-direction: row; align-items: center; justify-content: space-between; gap: 12px; }
+.mail-thread-scroll { flex: 1; min-height: 0; width: 100%; overflow-y: auto; }
+.mail-thread-content { width: 100%; min-width: 0; gap: 6px; }
+.mail-thread-title, .mail-thread-sender { font-weight: 600; color: var(--gds-foreground); }
+.mail-thread-title { font-size: var(--gds-text-lg); }
+.mail-thread-row { width: 100%; min-width: 0; align-items: flex-start; gap: 4px; padding: 9px 0; border-top: 1px solid var(--gds-border); }
+.mail-thread-tools, .mail-thread-byline { display: flex; flex-direction: row; align-items: center; flex-wrap: wrap; gap: 5px; }
+.mail-thread-subject, .mail-thread-sender { font-size: var(--gds-text-sm); }
+.mail-thread-meta, .mail-thread-marker { font-size: var(--gds-text-xs); color: var(--gds-muted-foreground); }
+.mail-thread-marker { color: var(--gds-primary); }
