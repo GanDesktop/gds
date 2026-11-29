@@ -6,6 +6,7 @@ mod outbox;
 mod preflight;
 mod recipients;
 mod response;
+mod snippets;
 mod view;
 
 use anyhow::Result;

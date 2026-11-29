@@ -72,3 +72,16 @@
 .mail-identity-field .mail-compose-label { flex: none; }
 .mail-identity-signature { min-height: 84px; }
 .mail-identity-actions { align-items: center; flex-wrap: wrap; gap: 8px; }
+
+.mail-template-sheet, .mail-template-pane, .mail-template-field { width: 100%; min-width: 0; gap: 8px; }
+.mail-template-pane { max-height: 62vh; overflow-y: auto; align-items: flex-start; }
+.mail-template-field { gap: 3px; }
+.mail-template-pane .gds-input-field, .mail-template-field .gds-input-field { width: 100%; }
+.mail-template-entry.gds-button { width: 100%; justify-content: flex-start; }
+.mail-template-preview { width: 100%; padding: 9px 0; white-space: pre-wrap; overflow-wrap: anywhere; }
+.mail-template-editor { height: 140px; width: 100%; }
+.mail-template-heading { font-weight: 600; }
+.mail-template-actions { flex-wrap: wrap; gap: 5px; align-items: center; }
+
+.mail-schedule-panel { flex: none; gap: 5px; padding: 8px 18px; border-top: 1px solid var(--gds-border); }
+.mail-schedule-actions { gap: 8px; align-items: center; flex-wrap: wrap; }

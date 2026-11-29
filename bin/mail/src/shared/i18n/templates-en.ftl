@@ -1,0 +1,14 @@
+mail-templates = Templates and snippets
+mail-template-empty = This account has no saved templates.
+mail-template-new = New template
+mail-template-name = Template name
+mail-template-text = Template text
+mail-template-edit-hint = Use named placeholders such as { "{{name}}" } for text that changes with each insertion.
+mail-template-fill-hint = Fill the placeholders here or edit them in the message after inserting.
+mail-template-save = Save template
+mail-template-edit = Edit template
+mail-template-insert = Insert in message
+mail-template-delete = Delete template
+mail-template-back = Back to templates
+mail-template-remove-confirm = Delete “{ $name }”? Text already inserted in drafts will be kept.
+mail-template-error = Template operation failed

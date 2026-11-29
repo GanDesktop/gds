@@ -39,6 +39,7 @@ impl Draft {
         let drop_attrs = self.drop_attrs();
 
         let body = self.binding(self.body);
+        let snippets = super::snippets::Picker::new(self, mail);
         AnyView::new(view! {
             ContentPage(class = "mail-compose-page", {..drop_attrs}) {
                 PageHeader(class = "mail-compose-header") {
@@ -92,7 +93,8 @@ impl Draft {
                     }
                     {self.attachment_list()}
                     column(class = "mail-compose-body") {
-                        TextareaField(class="mail-compose-editor",value=body,label=text("mail-message"),
+                        TextareaField(node_ref=snippets.editor,class="mail-compose-editor",value=body,label=text("mail-message"),
+                            on:key_down:capture=move |ev|snippets.key(ev),
                             placeholder=text("mail-compose-body-placeholder"),disabled=disabled,
                             on:focus_in=move |_|completion.close(),on:change=move |event| body.write(event.value.to_string())) {}
                         {move || self.selected_identity.get().filter(|item| !item.signature.is_empty()).map(|item| view! {
@@ -112,9 +114,11 @@ impl Draft {
                     Button(icon=IconName::Files,size=ButtonSize::Sm,variant=ButtonVariant::Ghost,
                         disabled=Signal::derive_local(move||self.loading.get() || self.importing.get().is_some() || self.sending.get()),
                         on:click=move |_|self.choose_files()) {{text("mail-compose-attach")}}
+                    {snippets.launcher()}
                     Button(icon=IconName::Users,size=ButtonSize::Sm,variant=ButtonVariant::Ghost,
                         on:click=move |_|{completion.close();mail.contacts.show(mail);}) {{text("mail-contacts")}}
                 }
+                {snippets.dialog()}
             }
         })
     }
