@@ -354,28 +354,69 @@ fn sidebar_gap_drop_attrs(
                 drop_coord.clear_sidebar_gap();
                 clear_pending_drag_rejection();
                 let handle = ev.take_drop_handle();
-                let all_dirs = !ev.paths.is_empty() && ev.paths.iter().all(|path| path.is_dir());
-                let gap =
-                    drop_coord.resolve_sidebar_gap(&drop_ctx, section, pos, all_dirs || was_active);
-                let Some(gap) = gap.filter(|_| all_dirs) else {
+                if ev.paths.is_empty() {
+                    if let Some(handle) = handle {
+                        handle.reject();
+                    }
+                    ev.stop_propagation();
+                    return;
+                }
+                if let Some(all_dirs) =
+                    super::coordinator::FileDrag::active_sources_all_directories_for(&ev.paths)
+                {
+                    let gap = drop_coord.resolve_sidebar_gap(
+                        &drop_ctx,
+                        section,
+                        pos,
+                        all_dirs || was_active,
+                    );
+                    let Some(gap) = gap.filter(|_| all_dirs) else {
+                        if let Some(handle) = handle {
+                            handle.reject();
+                        }
+                        ev.stop_propagation();
+                        return;
+                    };
+                    let succeeded = match gap.section {
+                        SidebarGapSection::QuickAccess => QuickAccess(&drop_ctx)
+                            .insert_quick_access_directories(ev.paths.clone(), gap.index),
+                        SidebarGapSection::Tabs => Navigator(&drop_ctx)
+                            .open_new_tabs_at_directories(ev.paths.clone(), gap.index),
+                    };
+                    if let Some(handle) = handle {
+                        if succeeded {
+                            handle.complete();
+                        } else {
+                            handle.reject();
+                        }
+                    }
+                    ev.prevent_default();
+                    ev.stop_propagation();
+                    return;
+                }
+                let allow_edge = was_active || can_drop_directories_on_gap(ev);
+                let Some(gap) = drop_coord.resolve_sidebar_gap(&drop_ctx, section, pos, allow_edge)
+                else {
                     if let Some(handle) = handle {
                         handle.reject();
                     }
                     ev.stop_propagation();
                     return;
                 };
-                let succeeded = match gap.section {
-                    SidebarGapSection::QuickAccess => QuickAccess(&drop_ctx)
-                        .insert_quick_access_paths(ev.paths.clone(), gap.index),
-                    SidebarGapSection::Tabs => {
-                        Navigator(&drop_ctx).open_new_tabs_at(ev.paths.clone(), gap.index)
+                let settle = move |succeeded: bool| {
+                    if let Some(handle) = handle {
+                        if succeeded {
+                            handle.complete();
+                        } else {
+                            handle.reject();
+                        }
                     }
                 };
-                if let Some(handle) = handle {
-                    if succeeded {
-                        handle.complete();
-                    } else {
-                        handle.reject();
+                match gap.section {
+                    SidebarGapSection::QuickAccess => QuickAccess(&drop_ctx)
+                        .insert_quick_access_paths(ev.paths.clone(), gap.index, settle),
+                    SidebarGapSection::Tabs => {
+                        Navigator(&drop_ctx).open_new_tabs_at(ev.paths.clone(), gap.index, settle)
                     }
                 }
                 ev.prevent_default();

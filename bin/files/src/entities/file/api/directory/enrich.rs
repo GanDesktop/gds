@@ -106,7 +106,7 @@ impl Entry {
                     || (need.desktop_entries && !self.desktop_probed)
             }
             EntryKind::SymbolicLink => {
-                (!self.target_probed && (need.symlinks || need.content))
+                (!self.target_probed && (need.symlinks || need.content || need.desktop_entries))
                     || (need.content && !self.content_probed)
                     || (need.desktop_entries && !self.desktop_probed)
             }
@@ -190,7 +190,7 @@ pub fn probe_batch_with_limit(
                 }
             }
             EntryKind::SymbolicLink => {
-                if !data.target_probed && (need.symlinks || need.content) {
+                if !data.target_probed && (need.symlinks || need.content || need.desktop_entries) {
                     if need.content {
                         data.details.target = Some(LinkTarget::from_path(&data.path));
                         data.target_probed = true;
@@ -217,7 +217,7 @@ pub fn probe_batch_with_limit(
                     data.content_probed = true;
                 }
                 if need.desktop_entries && !data.desktop_probed {
-                    if gds::service::desktop::entry::is_desktop_file(&data.path) {
+                    if super::is_desktop_symlink_target(&data.path, data.details.target.as_ref()) {
                         data.details.desktop_entry =
                             super::probe_desktop_entry(&data.path, preferred_locale);
                     }

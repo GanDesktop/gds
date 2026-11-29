@@ -119,7 +119,7 @@ fn special_actions(ctx: &Context) -> Option<Vec<Action>> {
         let tab = state.tab();
         let loading = tab.navigation.is_loading();
         let contents_loaded = match tab.contents {
-            Contents::LoadingCollection | Contents::Unavailable(_) => false,
+            Contents::EmptyRemote | Contents::Unavailable(_) => false,
             Contents::Remote { .. } => true,
             _ => !matches!(tab.navigation.location(), Location::Remote(_)),
         };

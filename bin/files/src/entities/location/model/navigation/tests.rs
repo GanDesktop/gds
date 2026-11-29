@@ -212,12 +212,21 @@ fn progressive_partial_loads_commit_route_once_and_keep_loading_until_finish() {
     assert_eq!(navigation.location(), &start_loc);
     assert!(!navigation.had_partial_commit(&request));
 
-    // First partial commits the history entry once while keeping `is_loading()` true.
+    // First partial commits the history entry once while keeping `is_loading()` true
+    // and transitioning `load_phase()` from `PendingInitial` to `StreamingPartial`.
+    assert_eq!(
+        navigation.load_phase(),
+        LoadPhase::PendingInitial(slow_loc.clone())
+    );
     assert_eq!(
         navigation.apply_partial_load(&request, Arc::clone(&partials[0])),
         PartialLoadOutcome::FirstCommit
     );
     assert!(navigation.is_loading());
+    assert_eq!(
+        navigation.load_phase(),
+        LoadPhase::StreamingPartial(slow_loc.clone())
+    );
     assert!(navigation.had_partial_commit(&request));
     assert_eq!(navigation.location(), &slow_loc);
     assert_eq!(navigation.history_len(), 2);
@@ -232,6 +241,10 @@ fn progressive_partial_loads_commit_route_once_and_keep_loading_until_finish() {
         PartialLoadOutcome::Updated
     );
     assert!(navigation.is_loading());
+    assert_eq!(
+        navigation.load_phase(),
+        LoadPhase::StreamingPartial(slow_loc.clone())
+    );
     assert_eq!(navigation.history_len(), 2);
     assert_eq!(
         navigation.directory_entry_count(),
@@ -246,7 +259,30 @@ fn progressive_partial_loads_commit_route_once_and_keep_loading_until_finish() {
         LoadOutcome::Applied
     );
     assert!(!navigation.is_loading());
+    assert_eq!(navigation.load_phase(), LoadPhase::Idle);
     assert!(!navigation.had_partial_commit(&request));
     assert_eq!(navigation.history_len(), 2);
     assert_eq!(navigation.directory_entry_count(), Some(6));
+
+    // Cancelling during `StreamingPartial` returns to `Idle` while keeping streamed rows.
+    let cancel_req = navigation.prepare_refresh(Some(slow_dir), ReadOptions::default());
+    assert_eq!(
+        navigation.load_phase(),
+        LoadPhase::PendingInitial(slow_loc.clone())
+    );
+    assert_eq!(
+        navigation.apply_partial_load(&cancel_req, Arc::clone(&partials[0])),
+        PartialLoadOutcome::FirstCommit
+    );
+    assert_eq!(
+        navigation.load_phase(),
+        LoadPhase::StreamingPartial(slow_loc)
+    );
+    navigation.cancel_pending();
+    assert_eq!(navigation.load_phase(), LoadPhase::Idle);
+    assert!(!navigation.is_loading());
+    assert_eq!(
+        navigation.directory_entry_count(),
+        Some(partials[0].entries.len())
+    );
 }

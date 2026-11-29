@@ -20,7 +20,7 @@ impl UiState<'_> {
             match tab.contents {
                 Contents::Directory | Contents::Places(_) | Contents::Recent(_) => true,
                 Contents::Tags { .. } => !tab.is_pure_tag_catalogue(),
-                Contents::LoadingCollection
+                Contents::EmptyRemote
                 | Contents::Unavailable(_)
                 | Contents::Network { .. }
                 | Contents::Trash(_)

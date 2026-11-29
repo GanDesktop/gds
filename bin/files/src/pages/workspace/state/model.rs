@@ -1,9 +1,15 @@
 use std::{
     path::{Path, PathBuf},
-    sync::Arc,
+    sync::{
+        Arc,
+        atomic::{AtomicU64, Ordering},
+    },
 };
 
 use gds::service::{remote, task_manager::Owner as TaskOwner};
+
+static NEXT_WATCH_GENERATION: AtomicU64 = AtomicU64::new(1);
+static NEXT_PLACE_INSPECTION_GENERATION: AtomicU64 = AtomicU64::new(1);
 
 pub(in crate::pages::workspace) use super::tasks_and_prompts::*;
 
@@ -29,8 +35,8 @@ pub(in crate::pages::workspace) struct Visit {
 }
 
 pub(in crate::pages::workspace) enum Contents {
-    LoadingCollection,
     Unavailable(String),
+    EmptyRemote,
     Directory,
     Recent(Vec<directory::Entry>),
     Places(Vec<Location>),
@@ -175,6 +181,85 @@ pub(in crate::pages::workspace) enum InitialVisit {
     Explicit,
 }
 
+pub(in crate::pages::workspace) struct ActiveLoad {
+    request_id: u64,
+    work: TaskOwner,
+}
+
+impl ActiveLoad {
+    pub fn new(request_id: u64, work: TaskOwner) -> Self {
+        Self { request_id, work }
+    }
+
+    pub fn request_id(&self) -> u64 {
+        self.request_id
+    }
+
+    pub fn cancel(self) {
+        self.work.cancel();
+    }
+}
+
+pub(in crate::pages::workspace) struct ActivePlaceInspection {
+    generation: u64,
+    work: TaskOwner,
+}
+
+impl ActivePlaceInspection {
+    pub fn new(work: TaskOwner) -> Self {
+        Self {
+            generation: NEXT_PLACE_INSPECTION_GENERATION.fetch_add(1, Ordering::Relaxed),
+            work,
+        }
+    }
+
+    pub fn generation(&self) -> u64 {
+        self.generation
+    }
+
+    pub fn cancel(self) {
+        self.work.cancel();
+    }
+}
+
+pub(in crate::pages::workspace) enum TabWork {
+    Loading(ActiveLoad),
+    AwaitingConnect { request_id: u64 },
+    InspectingPlaces(ActivePlaceInspection),
+}
+
+impl TabWork {
+    pub fn cancel(self) {
+        match self {
+            Self::Loading(load) => load.cancel(),
+            Self::AwaitingConnect { .. } => {}
+            Self::InspectingPlaces(inspection) => inspection.cancel(),
+        }
+    }
+}
+
+pub(in crate::pages::workspace) struct ActiveWatch {
+    generation: u64,
+    work: TaskOwner,
+}
+
+impl ActiveWatch {
+    pub fn new(work: TaskOwner) -> Self {
+        Self {
+            generation: NEXT_WATCH_GENERATION.fetch_add(1, Ordering::Relaxed),
+            work,
+        }
+    }
+
+    pub fn generation(&self) -> u64 {
+        self.generation
+    }
+
+    pub fn cancel(self) {
+        self.work.cancel();
+    }
+}
+
 pub(in crate::pages::workspace) struct Tab {
     pub id: u64,
     pub navigation: Navigation<Visit>,
@@ -186,7 +271,8 @@ pub(in crate::pages::workspace) struct Tab {
     pub columns: columns::Layout,
     pub pinned: bool,
     pub initial: InitialVisit,
-    pub work: Option<TaskOwner>,
+    pub work: Option<TabWork>,
+    pub watch: Option<ActiveWatch>,
     pub enrichment: Option<super::enrichment::Enrichment>,
     pub reveal: Vec<PathBuf>,
     pub reveal_hidden: bool,
@@ -195,18 +281,33 @@ pub(in crate::pages::workspace) struct Tab {
 impl Tab {
     pub fn new(id: u64, location: Location, places: &Places, pinned: bool) -> Self {
         let path = location.local_path().map(Path::to_owned);
+        let contents = match &location {
+            Location::Directory(_) | Location::Volume { .. } | Location::Tags(_) => {
+                Contents::Directory
+            }
+            Location::Recent => Contents::Recent(Vec::new()),
+            Location::Favorites => Contents::Places(places.favorites.clone()),
+            Location::Network => Contents::Network {
+                mounts: Vec::new(),
+                error: None,
+            },
+            Location::Trash => Contents::Trash(Vec::new()),
+            Location::Volumes => Contents::Volumes,
+            Location::Remote(_) => Contents::EmptyRemote,
+        };
         Self {
             id,
             mode: places.effective_view_mode(location.clone()),
             sort: places.effective_sort(location.clone()),
             columns: places.effective_columns(location.clone()).clone(),
             navigation: Navigation::new(location, path),
-            contents: Contents::Directory,
+            contents,
             rows: Vec::new(),
             backing: SelectionBacking::from_items(std::iter::empty()),
             pinned,
             initial: InitialVisit::Explicit,
             work: None,
+            watch: None,
             enrichment: None,
             reveal: Vec::new(),
             reveal_hidden: false,
@@ -218,11 +319,92 @@ impl Tab {
         self
     }
 
+    pub fn set_load_work(&mut self, request_id: u64, work: TaskOwner) {
+        self.cancel_work();
+        self.work = Some(TabWork::Loading(ActiveLoad::new(request_id, work)));
+    }
+
+    pub fn set_awaiting_connect(&mut self, request_id: u64) {
+        self.cancel_work();
+        self.work = Some(TabWork::AwaitingConnect { request_id });
+    }
+
+    pub fn set_place_inspection(&mut self, work: TaskOwner) -> u64 {
+        self.cancel_work();
+        let inspection = ActivePlaceInspection::new(work);
+        let generation = inspection.generation();
+        self.work = Some(TabWork::InspectingPlaces(inspection));
+        generation
+    }
+
+    pub fn clear_load_work(&mut self, request_id: u64) {
+        let matches = match self.work.as_ref() {
+            Some(TabWork::Loading(active)) => active.request_id() == request_id,
+            Some(TabWork::AwaitingConnect { request_id: active }) => *active == request_id,
+            Some(TabWork::InspectingPlaces(_)) | None => false,
+        };
+        if matches {
+            self.cancel_work();
+        }
+    }
+
+    pub fn is_place_inspection_current(&self, generation: u64) -> bool {
+        matches!(
+            self.work.as_ref(),
+            Some(TabWork::InspectingPlaces(active)) if active.generation() == generation
+        )
+    }
+
+    pub fn clear_place_inspection(&mut self, generation: u64) {
+        if self.is_place_inspection_current(generation) {
+            self.cancel_work();
+        }
+    }
+
+    pub fn awaiting_connect_request(&self) -> Option<u64> {
+        match self.work.as_ref() {
+            Some(TabWork::AwaitingConnect { request_id }) => Some(*request_id),
+            _ => None,
+        }
+    }
+
+    pub fn has_active_load(&self) -> bool {
+        matches!(
+            self.work.as_ref(),
+            Some(TabWork::Loading(_) | TabWork::AwaitingConnect { .. })
+        )
+    }
+
+    pub fn cancel_work(&mut self) {
+        if let Some(work) = self.work.take() {
+            work.cancel();
+        }
+    }
+
+    pub fn set_watch(&mut self, work: TaskOwner) -> u64 {
+        self.clear_watch();
+        let watch = ActiveWatch::new(work);
+        let generation = watch.generation();
+        self.watch = Some(watch);
+        generation
+    }
+
+    pub fn clear_watch(&mut self) {
+        if let Some(watch) = self.watch.take() {
+            watch.cancel();
+        }
+    }
+
+    pub fn is_watch_current(&self, generation: u64) -> bool {
+        self.watch
+            .as_ref()
+            .is_some_and(|watch| watch.generation() == generation)
+    }
+
     pub fn cancel(&mut self) {
         self.enrichment = None;
-        if let Some(scope) = self.work.take() {
-            scope.cancel();
-        }
+        self.clear_watch();
+        self.cancel_work();
     }
 
     pub fn selected(&self) -> Vec<Row> {

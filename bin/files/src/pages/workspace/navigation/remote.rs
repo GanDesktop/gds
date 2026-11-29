@@ -6,7 +6,10 @@ use zgui::reactive::spawn_local;
 
 use super::super::{
     projection::rows::{Loaded, Rows, sync_pinned_navigation},
-    state::{context::Context, model::Contents},
+    state::{
+        context::Context,
+        model::{Contents, Tab},
+    },
 };
 use crate::{
     entities::location::{
@@ -16,6 +19,31 @@ use crate::{
     features::connect_server::Intent,
     shared::i18n,
 };
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(super) enum RemotePromptCancelAction {
+    Stale,
+    Cancelled,
+    FallbackNetwork,
+}
+
+pub(super) fn apply_remote_prompt_cancelled(
+    tab: &mut Tab,
+    request: &LoadRequest,
+) -> RemotePromptCancelAction {
+    if !tab.navigation.is_current_request(request) {
+        return RemotePromptCancelAction::Stale;
+    }
+    tab.navigation.cancel_pending();
+    tab.clear_load_work(request.id());
+    let unopened_remote = matches!(tab.navigation.location(), Location::Remote(_))
+        && !matches!(tab.contents, Contents::Remote { .. });
+    if unopened_remote {
+        RemotePromptCancelAction::FallbackNetwork
+    } else {
+        RemotePromptCancelAction::Cancelled
+    }
+}
 
 pub(in crate::pages::workspace) struct RemoteLoader<'a>(pub &'a Context);
 
@@ -28,78 +56,73 @@ impl RemoteLoader<'_> {
         on_fallback_network: fn(&Context, u64),
     ) {
         if self.0.read_untracked(|state| state.picker.is_some()) {
-            self.0.update(|state| {
-                if let Some(tab) = state.tab_by_id(id) {
-                    if tab.navigation.is_current_request(&request) {
-                        tab.navigation.cancel_pending();
-                    }
-                    tab.work = None;
+            let applied = self.0.update(|state| {
+                let Some(tab) = state.tab_by_id(id) else {
+                    return false;
+                };
+                if !tab.navigation.is_current_request(&request) {
+                    return false;
                 }
+                tab.navigation.cancel_pending();
+                tab.clear_load_work(request.id());
+                true
             });
-            self.0
-                .report_notice(i18n::text_untracked("remote-picker-local"));
-            Rows(self.0).sync_address();
+            if applied {
+                self.0
+                    .report_notice(i18n::text_untracked("remote-picker-local"));
+                Rows(self.0).sync_address();
+                self.0.changed();
+            }
             return;
         }
 
         let Some(session) = self.0.0.connector.session(&address) else {
-            let prompt_ctx = self.0.clone();
+            let armed = self.0.update(|state| {
+                let Some(tab) = state.tab_by_id(id) else {
+                    return false;
+                };
+                if !tab.navigation.is_current_request(&request) {
+                    return false;
+                }
+                tab.set_awaiting_connect(request.id());
+                true
+            });
+            if !armed {
+                return;
+            }
+            self.0.changed();
+            let weak = self.0.downgrade();
             let prompt_request = request.clone();
             self.0
                 .0
                 .connector
-                .prompt(Some(address), Intent::Open, move |result| match result {
-                    Ok(connected) => {
-                        RemoteLoader(&prompt_ctx).load_remote(
-                            id,
-                            prompt_request.clone(),
-                            connected,
-                            on_fallback_network,
-                        );
-                    }
-                    Err(error) if error.is_empty() => {
-                        let unopened_remote = prompt_ctx.update(|state| {
-                            let Some(tab) = state.tab_by_id(id) else {
-                                return false;
-                            };
-                            if tab.navigation.is_current_request(&prompt_request) {
-                                tab.navigation.cancel_pending();
-                            }
-                            tab.work = None;
-                            matches!(tab.navigation.location(), Location::Remote(_))
-                                && !matches!(tab.contents, Contents::Remote { .. })
-                        });
-                        if unopened_remote {
-                            on_fallback_network(&prompt_ctx, id);
-                        } else {
-                            Rows(&prompt_ctx).sync_address();
-                            prompt_ctx.changed();
-                        }
-                    }
-                    Err(error) => {
-                        Rows(&prompt_ctx).finish_collection_load(
-                            id,
-                            &prompt_request,
-                            Loaded::Unavailable(error),
-                        );
-                    }
+                .prompt(Some(address), Intent::Open, move |result| {
+                    let Some(ctx) = weak.upgrade() else {
+                        return;
+                    };
+                    RemoteLoader(&ctx).handle_prompt_result(
+                        id,
+                        &prompt_request,
+                        result,
+                        on_fallback_network,
+                    );
                 });
             return;
         };
 
-        let work = self.0.0.tasks.named_child("Load remote folder");
-        let scope = (*work).clone();
-        {
+        let scope = {
             let mut state = self.0.0.state.borrow_mut();
             let Some(tab) = state.tab_by_id(id) else {
                 return;
             };
-            if !matches!(tab.contents, Contents::Remote { .. }) {
-                tab.contents = Contents::LoadingCollection;
-                tab.rows.clear();
+            if !tab.navigation.is_current_request(&request) {
+                return;
             }
-            tab.work = Some(work);
-        }
+            let work = self.0.0.tasks.named_child("Load remote folder");
+            let scope = (*work).clone();
+            tab.set_load_work(request.id(), work);
+            scope
+        };
         self.0.changed();
 
         let (tx, mut rx) = mpsc::unbounded_channel();
@@ -127,7 +150,7 @@ impl RemoteLoader<'_> {
                             let prior_pin = tab.pinned.then(|| tab.navigation.location().clone());
                             match tab.navigation.finish_load(&request, Ok(None)) {
                                 Ok(LoadOutcome::Applied) => {
-                                    tab.work = None;
+                                    tab.clear_load_work(request.id());
                                     tab.enrichment = None;
                                     tab.contents = Contents::Remote { listing, session };
                                     let loc = Location::Remote(address);
@@ -165,5 +188,48 @@ impl RemoteLoader<'_> {
                 }
             }));
         });
+    }
+
+    pub(super) fn handle_prompt_result(
+        &self,
+        id: u64,
+        request: &LoadRequest,
+        result: Result<remote::Address, String>,
+        on_fallback_network: fn(&Context, u64),
+    ) {
+        match result {
+            Ok(connected) => {
+                let still_current = self.0.read_untracked(|state| {
+                    state
+                        .tabs
+                        .iter()
+                        .find(|tab| tab.id == id)
+                        .is_some_and(|tab| tab.navigation.is_current_request(request))
+                });
+                if !still_current {
+                    return;
+                }
+                self.load_remote(id, request.clone(), connected, on_fallback_network);
+            }
+            Err(error) if error.is_empty() => {
+                let action = self.0.update(|state| {
+                    let Some(tab) = state.tab_by_id(id) else {
+                        return RemotePromptCancelAction::Stale;
+                    };
+                    apply_remote_prompt_cancelled(tab, request)
+                });
+                match action {
+                    RemotePromptCancelAction::Stale => {}
+                    RemotePromptCancelAction::FallbackNetwork => on_fallback_network(self.0, id),
+                    RemotePromptCancelAction::Cancelled => {
+                        Rows(self.0).sync_address();
+                        self.0.changed();
+                    }
+                }
+            }
+            Err(error) => {
+                Rows(self.0).finish_collection_load(id, request, Loaded::Unavailable(error));
+            }
+        }
     }
 }

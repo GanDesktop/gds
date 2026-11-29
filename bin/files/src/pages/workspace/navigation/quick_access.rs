@@ -3,6 +3,7 @@
 use std::path::{Path, PathBuf};
 
 use zgui::prelude::*;
+use zgui::reactive::spawn_local;
 
 use super::super::state::{
     context::Context,
@@ -63,12 +64,12 @@ impl QuickAccess<'_> {
         added
     }
 
-    pub(in crate::pages::workspace) fn insert_quick_access_paths(
+    pub(in crate::pages::workspace) fn insert_quick_access_directories(
         &self,
         paths: Vec<PathBuf>,
         index: usize,
     ) -> bool {
-        if paths.is_empty() || !paths.iter().all(|path| path.is_dir()) {
+        if paths.is_empty() {
             return false;
         }
         let mut locations = Vec::with_capacity(paths.len());
@@ -114,6 +115,41 @@ impl QuickAccess<'_> {
         }
         self.reveal_quick_access();
         true
+    }
+
+    pub(in crate::pages::workspace) fn insert_quick_access_paths(
+        &self,
+        paths: Vec<PathBuf>,
+        index: usize,
+        on_done: impl FnOnce(bool) + 'static,
+    ) {
+        if paths.is_empty() {
+            on_done(false);
+            return;
+        }
+        let weak = self.0.downgrade();
+        let task =
+            self.0
+                .0
+                .tasks
+                .spawn_blocking_named("Validate folders for Quick Access", move || {
+                    let all_dirs = paths.iter().all(|path| path.is_dir());
+                    (paths, all_dirs)
+                });
+        self.0.0.owner.with(|| {
+            drop(spawn_local(async move {
+                let Ok((paths, true)) = task.await else {
+                    on_done(false);
+                    return;
+                };
+                let Some(ctx) = weak.upgrade() else {
+                    on_done(false);
+                    return;
+                };
+                let succeeded = QuickAccess(&ctx).insert_quick_access_directories(paths, index);
+                on_done(succeeded);
+            }));
+        });
     }
 
     fn reveal_quick_access(&self) {
@@ -212,19 +248,52 @@ impl QuickAccess<'_> {
     }
 
     pub(in crate::pages::workspace) fn open_quick_access(&self, path: &Path, in_new_tab: bool) {
-        if !path.is_dir() {
-            self.0.report_notice(gds::t!(
-                "quick-access-missing",
-                path = path.display().to_string()
-            ));
-            return;
-        }
-        let navigator = Navigator(self.0);
-        if in_new_tab {
-            navigator.new_tab(Some(Location::from(path)));
-        } else {
-            navigator.open(Location::from(path));
-        }
-        self.0.focus_content_after_mount();
+        let target = path.to_path_buf();
+        let origin = (!in_new_tab).then(|| {
+            self.0
+                .read_untracked(|state| (state.tab().id, state.tab().navigation.revision()))
+        });
+        let weak = self.0.downgrade();
+        let task = self
+            .0
+            .0
+            .tasks
+            .spawn_blocking_named("Check Quick Access folder", move || {
+                let exists_dir = target.is_dir();
+                (target, exists_dir)
+            });
+        self.0.0.owner.with(|| {
+            drop(spawn_local(async move {
+                let Ok((path, exists_dir)) = task.await else {
+                    return;
+                };
+                let Some(ctx) = weak.upgrade() else {
+                    return;
+                };
+                if let Some((tab_id, revision)) = origin {
+                    let still_on_origin = ctx.read_untracked(|state| {
+                        let tab = state.tab();
+                        tab.id == tab_id && tab.navigation.revision() == revision
+                    });
+                    if !still_on_origin {
+                        return;
+                    }
+                }
+                if !exists_dir {
+                    ctx.report_notice(gds::t!(
+                        "quick-access-missing",
+                        path = path.display().to_string()
+                    ));
+                    return;
+                }
+                let navigator = Navigator(&ctx);
+                if in_new_tab {
+                    navigator.new_tab(Some(Location::from(path.as_path())));
+                } else {
+                    navigator.open(Location::from(path.as_path()));
+                }
+                ctx.focus_content_after_mount();
+            }));
+        });
     }
 }

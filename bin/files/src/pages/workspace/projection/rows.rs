@@ -395,7 +395,7 @@ impl Rows<'_> {
                     .cloned()
                     .map(Row::Volume)
                     .collect(),
-                Contents::LoadingCollection | Contents::Unavailable(_) => Vec::new(),
+                Contents::EmptyRemote | Contents::Unavailable(_) => Vec::new(),
             };
 
             tab.backing = SelectionBacking::from_items(rows.iter().map(Row::key));
@@ -535,7 +535,7 @@ impl Rows<'_> {
                 Ok(LoadOutcome::Stale) | Err(_) => return,
                 Ok(LoadOutcome::Applied) => {}
             }
-            tab.work = None;
+            tab.clear_load_work(request.id());
             tab.enrichment = None;
             let prior_mounts = match &tab.contents {
                 Contents::Network { mounts, .. } => mounts.clone(),
@@ -817,7 +817,7 @@ pub(in crate::pages::workspace) fn sortable_columns_for(state: &State) -> Vec<Co
         | Contents::Network { .. }
         | Contents::Tags { .. }
         | Contents::Volumes
-        | Contents::LoadingCollection
+        | Contents::EmptyRemote
         | Contents::Unavailable(_) => Vec::new(),
     }
 }

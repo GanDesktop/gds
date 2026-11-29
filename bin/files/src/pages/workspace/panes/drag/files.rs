@@ -251,13 +251,10 @@ pub(super) fn render_file_drag_card(
 }
 
 pub(super) fn can_drop_directories_on_gap(ev: &zgui::vocab::DropEvent) -> bool {
-    if !ev.paths.is_empty() {
-        return ev.paths.iter().all(|path| path.is_dir());
-    }
     if FileDrag::has_active_sources() {
         return FileDrag::all_sources_are_directories();
     }
-    ev.offers_mime("text/uri-list")
+    !ev.paths.is_empty() || ev.offers_mime("text/uri-list")
 }
 
 fn report_drop_rejection(ctx: &Context, reason: DragRejectReason, rejection: FileDropRejection) {
@@ -694,7 +691,7 @@ fn try_start_native_file_drag(
         Ok(session) => {
             clear_pending_drag_rejection();
             let _ = ctx.0.terminals.cancel_drag_hover();
-            coord.begin_native_drag(ctx, session, paths.to_vec());
+            coord.begin_native_drag(ctx, session, paths.to_vec(), drag.all_directories());
             true
         }
         Err(error) => {
@@ -708,11 +705,11 @@ fn deliver_internal_file_drop(ctx: &Context, outcome: FileDropOutcome) {
     let paths = outcome.drag.paths();
     match outcome.kind {
         TargetKind::QuickAccessGap(index) => {
-            let _ = QuickAccess(ctx).insert_quick_access_paths(paths, index);
+            let _ = QuickAccess(ctx).insert_quick_access_directories(paths, index);
             return;
         }
         TargetKind::TabGap(index) => {
-            let _ = Navigator(ctx).open_new_tabs_at(paths, index);
+            let _ = Navigator(ctx).open_new_tabs_at_directories(paths, index);
             return;
         }
         _ => {}

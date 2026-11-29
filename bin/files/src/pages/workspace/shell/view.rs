@@ -23,8 +23,8 @@ use gds::ui::interaction::{
     region::{is_focus_visible, surface_with_shortcut, use_keyboard_modality},
 };
 use gds::ui::page::{
-    ContentPageProps, PageActionsProps, PageContentProps, PageHeaderProps, PageTableAreaProps,
-    PageTitleProps,
+    ContentPageProps, PageActionsProps, PageContentProps, PageHeaderProps, PageNoticeProps,
+    PageTableAreaProps, PageTitleProps,
 };
 use gds::ui::window::{HeightTier, WindowControlsProps};
 use zgui::prelude::*;
@@ -41,7 +41,10 @@ use super::{
     keyboard::Keyboard,
 };
 use crate::{
-    entities::{file::ViewMode, location::Location},
+    entities::{
+        file::ViewMode,
+        location::{Location, navigation::LoadPhase},
+    },
     pages::workspace::{
         navigation::Navigator,
         panes::{DragHost, Inspection, MenuHost, PickerView, StatusBar, TerminalDock},
@@ -1055,7 +1058,7 @@ impl WorkspaceView<'_> {
                                             }
                                         }}
                                     }
-                                    {move || Collections(&notice_ctx).collection_notice()}
+                                    {move || WorkspaceView(&notice_ctx).page_notice()}
                                     PageContent {
                                         {{move || {
                                             let current = body.get();
@@ -1091,15 +1094,66 @@ impl WorkspaceView<'_> {
         })
     }
 
-    fn file_body(&self) -> FileBody {
+    #[cfg(test)]
+    pub(in crate::pages::workspace) fn is_body_loading(&self) -> bool {
+        matches!(self.file_body(), FileBody::Loading(_))
+    }
+
+    #[cfg(test)]
+    pub(in crate::pages::workspace) fn is_body_list(&self) -> bool {
+        matches!(self.file_body(), FileBody::List)
+    }
+
+    #[cfg(test)]
+    pub(in crate::pages::workspace) fn has_page_notice(&self) -> bool {
+        self.page_notice().is_some()
+    }
+
+    fn page_notice(&self) -> Option<AnyView> {
+        let filter_empty = self.0.0.filter.with(String::is_empty);
         if let Some(location) = self.0.read(|state| {
             let tab = state.tab();
-            tab.navigation.is_loading().then(|| {
-                tab.navigation
-                    .pending_location()
-                    .unwrap_or_else(|| tab.navigation.location())
-                    .clone()
-            })
+            match tab.navigation.load_phase() {
+                LoadPhase::StreamingPartial(location) if !tab.rows.is_empty() || !filter_empty => {
+                    Some(location)
+                }
+                _ => None,
+            }
+        }) {
+            return Some(self.streaming_notice(&location));
+        }
+        Collections(self.0).collection_notice()
+    }
+
+    fn streaming_notice(&self, location: &Location) -> AnyView {
+        Collections::install_surfaces_stylesheet();
+        let message = self.loading_label(location);
+        let cancel = self.0.clone();
+        AnyView::new(view! {
+            PageNotice(class = "gds-files-collection-notice") {
+                row(class = "gds-files-collection-notice__lead") {
+                    Spinner(label = message.clone())
+                    text(class = "gds-files-collection-notice__text") {{message}}
+                }
+                Button(
+                    variant = ButtonVariant::Outline,
+                    on:click = move |_| Navigator(&cancel).cancel_location_load(),
+                ) {{i18n::text("operation-cancel")}}
+            }
+        })
+    }
+
+    fn file_body(&self) -> FileBody {
+        let filter_empty = self.0.0.filter.with(String::is_empty);
+        if let Some(location) = self.0.read(|state| {
+            let tab = state.tab();
+            match tab.navigation.load_phase() {
+                LoadPhase::PendingInitial(location) => Some(location),
+                LoadPhase::StreamingPartial(location) if tab.rows.is_empty() && filter_empty => {
+                    Some(location)
+                }
+                LoadPhase::StreamingPartial(_) | LoadPhase::Idle => None,
+            }
         }) {
             return FileBody::Loading(location);
         }
@@ -1109,13 +1163,10 @@ impl WorkspaceView<'_> {
         self.0.read(|state| {
             let tab = state.tab();
             match &tab.contents {
-                Contents::Remote { .. } if tab.rows.is_empty() && tab.navigation.is_loading() => {
-                    FileBody::Loading(tab.navigation.location().clone())
-                }
                 Contents::Network { .. } => FileBody::Network,
                 _ => {
                     if tab.rows.is_empty() {
-                        FileBody::Empty(if self.0.0.filter.with(String::is_empty) {
+                        FileBody::Empty(if filter_empty {
                             "empty-directory"
                         } else {
                             "empty-filter"
@@ -1145,16 +1196,24 @@ impl WorkspaceView<'_> {
         }
     }
 
-    fn location_loading(&self, location: &Location) -> AnyView {
-        let message = match location {
+    fn loading_label(&self, location: &Location) -> String {
+        match location {
             Location::Volume { identity, .. } => {
                 let label = Rows(self.0)
                     .volume_at_location(identity)
                     .map_or_else(|| location.label(), |volume| volume.name);
                 gds::t!("loading-volume", name = label)
             }
+            Location::Trash => i18n::text("recycle-loading"),
+            Location::Network => i18n::text("network-loading"),
+            Location::Volumes => i18n::text("device-discovering"),
+            Location::Tags(_) => i18n::text("tags-loading"),
             _ => i18n::text("loading"),
-        };
+        }
+    }
+
+    fn location_loading(&self, location: &Location) -> AnyView {
+        let message = self.loading_label(location);
         let cancel = self.0.clone();
         AnyView::new(view! {
             column(class = "gds-files-state-center") {
@@ -1276,8 +1335,16 @@ impl WorkspaceView<'_> {
         let filter = self.0.0.filter.get();
         self.0.read(|state| {
             let tab = state.tab();
-            if tab.navigation.is_loading() || matches!(tab.contents, Contents::LoadingCollection) {
-                return i18n::text("loading");
+            match tab.navigation.load_phase() {
+                LoadPhase::PendingInitial(_) => return i18n::text("loading"),
+                LoadPhase::StreamingPartial(_) => {
+                    return format!(
+                        "{} · {}",
+                        i18n::text("loading"),
+                        i18n::count("item-count", tab.rows.len())
+                    );
+                }
+                LoadPhase::Idle => {}
             }
             if matches!(tab.navigation.location(), Location::Volumes)
                 || matches!(tab.contents, Contents::Volumes)

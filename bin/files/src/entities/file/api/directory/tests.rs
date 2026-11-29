@@ -633,3 +633,92 @@ fn desktop_entry_enrichment_filters_both_names_and_guards_untrusted_entries() {
             .is_trusted()
     );
 }
+
+#[cfg(unix)]
+#[test]
+fn desktop_symlink_alias_without_suffix_matches_between_full_and_incremental_scans() {
+    use std::os::unix::fs::{PermissionsExt, symlink};
+
+    let root = tempfile::tempdir().expect("create fixture directory");
+    let target_desktop = root.path().join("org.mozilla.firefox.desktop");
+    fs::write(
+        &target_desktop,
+        "[Desktop Entry]\nType=Application\nName=Firefox\nName[zh_CN]=火狐浏览器\nExec=firefox %u\n",
+    )
+    .expect("write target desktop entry");
+    fs::set_permissions(&target_desktop, fs::Permissions::from_mode(0o755)).expect("0755");
+
+    let subdir = root.path().join("subdir");
+    fs::create_dir(&subdir).expect("create subdir");
+    let readme = root.path().join("readme.txt");
+    fs::write(&readme, "plain text").expect("write readme");
+
+    // Symlink without `.desktop` suffix pointing to a `.desktop` regular file.
+    let alias_path = root.path().join("firefox-alias");
+    symlink(&target_desktop, &alias_path).expect("create desktop alias symlink");
+    // Symlink with `.desktop` suffix pointing to a directory (not a regular `.desktop` file).
+    let dir_link_path = root.path().join("dir-link.desktop");
+    symlink(&subdir, &dir_link_path).expect("create directory symlink with .desktop suffix");
+    // Symlink without `.desktop` suffix pointing to a regular non-desktop file.
+    let readme_link_path = root.path().join("readme-alias");
+    symlink(&readme, &readme_link_path).expect("create readme alias symlink");
+
+    // Full scan (`Entry::inspect_with_locale` / `read_directory`).
+    let inspected_alias =
+        Entry::inspect_with_locale(&alias_path, Some("zh-CN")).expect("inspect alias");
+    let inspected_dir_link =
+        Entry::inspect_with_locale(&dir_link_path, Some("zh-CN")).expect("inspect dir link");
+    let inspected_readme_link =
+        Entry::inspect_with_locale(&readme_link_path, Some("zh-CN")).expect("inspect readme link");
+
+    assert!(inspected_alias.is_desktop_file());
+    assert_eq!(inspected_alias.label(), "火狐浏览器");
+    assert!(inspected_alias.desktop_entry().is_some());
+    assert!(!inspected_dir_link.is_desktop_file());
+    assert!(inspected_dir_link.desktop_entry().is_none());
+    assert!(!inspected_readme_link.is_desktop_file());
+    assert!(inspected_readme_link.desktop_entry().is_none());
+
+    // Incremental base scan + enrichment (`need.desktop_entries` only) must match identically.
+    let cancel = CancellationToken::new();
+    let base = read_directory_base(root.path(), ReadOptions::default(), &cancel)
+        .expect("read base snapshot");
+    let need = EnrichmentNeed {
+        desktop_entries: true,
+        ..EnrichmentNeed::default()
+    };
+    assert!(
+        base.entry_for_path(&alias_path)
+            .expect("base alias entry")
+            .needs_enrichment(need)
+    );
+    let updates = probe_batch_with_limit(&base.entries, need, 32, Some("zh-CN"), &cancel)
+        .expect("enrich desktop symlink aliases");
+    let mut enriched = Arc::new(base);
+    assert_eq!(merge_enriched_in_place(&mut enriched, &updates), Some(true));
+
+    let enriched_alias = enriched
+        .entry_for_path(&alias_path)
+        .expect("enriched alias entry");
+    assert!(enriched_alias.is_desktop_file());
+    assert_eq!(enriched_alias.label(), inspected_alias.label());
+    assert_eq!(
+        enriched_alias.desktop_entry(),
+        inspected_alias.desktop_entry()
+    );
+    assert!(!enriched_alias.needs_enrichment(need));
+
+    let enriched_dir_link = enriched
+        .entry_for_path(&dir_link_path)
+        .expect("enriched dir link");
+    assert!(!enriched_dir_link.is_desktop_file());
+    assert!(enriched_dir_link.desktop_entry().is_none());
+    assert!(!enriched_dir_link.needs_enrichment(need));
+
+    let enriched_readme_link = enriched
+        .entry_for_path(&readme_link_path)
+        .expect("enriched readme link");
+    assert!(!enriched_readme_link.is_desktop_file());
+    assert!(enriched_readme_link.desktop_entry().is_none());
+    assert!(!enriched_readme_link.needs_enrichment(need));
+}

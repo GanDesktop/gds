@@ -3,15 +3,25 @@
 use std::{
     collections::{HashSet, VecDeque},
     path::PathBuf,
-    sync::{Arc, Mutex},
+    sync::{
+        Arc, Mutex,
+        atomic::{AtomicU64, Ordering},
+    },
 };
 
 use gds::service::task_manager::Owner as TaskOwner;
 
 use crate::entities::file::directory::{self, EnrichmentNeed, Entry};
 
+static NEXT_ENRICH_WORKER_ID: AtomicU64 = AtomicU64::new(1);
+
+pub(in crate::pages::workspace) fn next_worker_id() -> u64 {
+    NEXT_ENRICH_WORKER_ID.fetch_add(1, Ordering::Relaxed)
+}
+
 pub(in crate::pages::workspace) enum Enrichment {
     Running {
+        worker_id: u64,
         revision: u64,
         need: EnrichmentNeed,
         _work: TaskOwner,
@@ -37,6 +47,21 @@ impl Enrichment {
             } if *current == revision => Some(*need),
             _ => None,
         }
+    }
+
+    pub(in crate::pages::workspace) fn is_running_worker(
+        &self,
+        revision: u64,
+        worker_id: u64,
+    ) -> bool {
+        matches!(
+            self,
+            Self::Running {
+                worker_id: active_worker,
+                revision: active_revision,
+                ..
+            } if *active_worker == worker_id && *active_revision == revision
+        )
     }
 }
 

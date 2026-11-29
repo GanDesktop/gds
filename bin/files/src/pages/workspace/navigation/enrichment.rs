@@ -19,7 +19,7 @@ use super::super::{
     },
     state::{
         context::Context,
-        enrichment::{EnrichQueue, Enrichment},
+        enrichment::{EnrichQueue, Enrichment, next_worker_id},
         model::{Contents, Row, Tab},
     },
 };
@@ -32,16 +32,20 @@ use crate::entities::file::{
 
 enum EnrichMessage {
     Batch {
+        worker_id: u64,
+        revision: u64,
         updates: Vec<Entry>,
         reorder_relevant: bool,
     },
     Done {
+        worker_id: u64,
         revision: u64,
         need: EnrichmentNeed,
     },
 }
 
 struct EnrichPlan {
+    worker_id: u64,
     revision: u64,
     need: EnrichmentNeed,
     queue: Arc<Mutex<EnrichQueue>>,
@@ -52,6 +56,63 @@ struct EnrichPlan {
     reorder_coalesce_ms: u64,
     coalesce_max_updates: usize,
     sort_depends_on_metadata: bool,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(super) enum EnrichmentBatchOutcome {
+    Stale,
+    NoChange,
+    Changed,
+    Reproject,
+}
+
+pub(super) fn apply_enrichment_batch(
+    tab: &mut Tab,
+    worker_id: u64,
+    revision: u64,
+    updates: &[Entry],
+    reorder_relevant: bool,
+) -> EnrichmentBatchOutcome {
+    if !matches!(tab.contents, Contents::Directory)
+        || tab.navigation.revision() != revision
+        || !tab
+            .enrichment
+            .as_ref()
+            .is_some_and(|active| active.is_running_worker(revision, worker_id))
+    {
+        return EnrichmentBatchOutcome::Stale;
+    }
+    let merged = tab.navigation.mutate_directory(revision, |snapshot| {
+        directory::merge_enriched_in_place(snapshot, updates)
+    });
+    match merged {
+        Some(Some(visible_changed)) => {
+            if reorder_relevant || visible_changed {
+                EnrichmentBatchOutcome::Reproject
+            } else {
+                EnrichmentBatchOutcome::Changed
+            }
+        }
+        _ => EnrichmentBatchOutcome::NoChange,
+    }
+}
+
+pub(super) fn apply_enrichment_done(
+    tab: &mut Tab,
+    worker_id: u64,
+    revision: u64,
+    need: EnrichmentNeed,
+) -> bool {
+    if tab.navigation.revision() != revision
+        || !tab
+            .enrichment
+            .as_ref()
+            .is_some_and(|active| active.is_running_worker(revision, worker_id))
+    {
+        return false;
+    }
+    tab.enrichment = Some(Enrichment::Complete { revision, need });
+    true
 }
 
 pub(in crate::pages::workspace) struct EnrichmentRunner<'a>(pub &'a Context);
@@ -96,7 +157,7 @@ impl EnrichmentRunner<'_> {
         if missing.is_empty() {
             return;
         }
-        let ctx = self.0.clone();
+        let weak = self.0.downgrade();
         let task = self
             .0
             .0
@@ -104,23 +165,28 @@ impl EnrichmentRunner<'_> {
             .spawn_blocking_named("Load MIME descriptions", move || {
                 directory::mime_descriptions::preload_mimes(missing)
             });
-        drop(spawn_local(async move {
-            let Ok(true) = task.await else {
-                return;
-            };
-            let sort_by_detailed_type = ctx.read_untracked(|state| {
-                state
-                    .tabs
-                    .iter()
-                    .find(|tab| tab.id == id)
-                    .is_some_and(|tab| tab.sort.key == sorting::Key::DetailedType)
-            });
-            if sort_by_detailed_type {
-                Rows(&ctx).reproject(id);
-            } else {
-                ctx.changed();
-            }
-        }));
+        self.0.0.owner.with(|| {
+            drop(spawn_local(async move {
+                let Ok(true) = task.await else {
+                    return;
+                };
+                let Some(ctx) = weak.upgrade() else {
+                    return;
+                };
+                let sort_by_detailed_type = ctx.read_untracked(|state| {
+                    state
+                        .tabs
+                        .iter()
+                        .find(|tab| tab.id == id)
+                        .is_some_and(|tab| tab.sort.key == sorting::Key::DetailedType)
+                });
+                if sort_by_detailed_type {
+                    Rows(&ctx).reproject(id);
+                } else {
+                    ctx.changed();
+                }
+            }));
+        });
     }
 
     pub(in crate::pages::workspace) fn viewport_changed(
@@ -153,7 +219,7 @@ impl EnrichmentRunner<'_> {
                 return;
             };
             tab.navigation.view_mut().scroll = top;
-            if !matches!(tab.contents, Contents::Directory) {
+            if !matches!(tab.contents, Contents::Directory) || tab.navigation.is_loading() {
                 return;
             }
             let revision = tab.navigation.revision();
@@ -248,7 +314,7 @@ impl EnrichmentRunner<'_> {
             let Some(tab) = state.tab_by_id(id) else {
                 return;
             };
-            if !matches!(tab.contents, Contents::Directory) {
+            if !matches!(tab.contents, Contents::Directory) || tab.navigation.is_loading() {
                 tab.enrichment = None;
                 return;
             }
@@ -293,10 +359,12 @@ impl EnrichmentRunner<'_> {
                 return;
             }
             let work = self.0.0.tasks.named_child("Enrich directory metadata");
+            let worker_id = next_worker_id();
             let queue = Arc::new(Mutex::new(queue));
             let preferred_locale =
                 gds::app::Gds::try_current().map(|gds| gds.i18n().language().locale());
             let plan = EnrichPlan {
+                worker_id,
                 revision,
                 need,
                 queue: Arc::clone(&queue),
@@ -309,6 +377,7 @@ impl EnrichmentRunner<'_> {
                 sort_depends_on_metadata,
             };
             tab.enrichment = Some(Enrichment::Running {
+                worker_id,
                 revision,
                 need,
                 _work: work,
@@ -322,9 +391,15 @@ impl EnrichmentRunner<'_> {
             let Some(tab) = state.tabs.iter().find(|tab| tab.id == id) else {
                 return;
             };
-            let Some(Enrichment::Running { _work, .. }) = tab.enrichment.as_ref() else {
+            let Some(Enrichment::Running {
+                worker_id, _work, ..
+            }) = tab.enrichment.as_ref()
+            else {
                 return;
             };
+            if *worker_id != plan.worker_id {
+                return;
+            }
             ((**_work).clone(), _work.token())
         };
 
@@ -356,6 +431,7 @@ impl EnrichmentRunner<'_> {
                     }
                     if batches.is_empty() {
                         let _ = tx.send(EnrichMessage::Done {
+                            worker_id: plan.worker_id,
                             revision: plan.revision,
                             need: plan.need,
                         });
@@ -437,6 +513,8 @@ impl EnrichmentRunner<'_> {
                     if !merged.is_empty()
                         && tx
                             .send(EnrichMessage::Batch {
+                                worker_id: plan.worker_id,
+                                revision: plan.revision,
                                 updates: merged,
                                 reorder_relevant: plan.sort_depends_on_metadata,
                             })
@@ -449,7 +527,6 @@ impl EnrichmentRunner<'_> {
         );
 
         let weak = self.0.downgrade();
-        let revision = plan.revision;
         self.0.0.owner.with(|| {
             drop(spawn_local(async move {
                 while let Some(msg) = rx.recv().await {
@@ -458,49 +535,41 @@ impl EnrichmentRunner<'_> {
                     };
                     match msg {
                         EnrichMessage::Batch {
+                            worker_id,
+                            revision,
                             updates,
                             reorder_relevant,
                         } => {
-                            let mut should_reproject = false;
-                            let mut changed_rows = false;
-                            {
+                            let outcome = {
                                 let mut state = ctx.0.state.borrow_mut();
                                 let Some(tab) = state.tab_by_id(id) else {
                                     break;
                                 };
-                                if !matches!(tab.contents, Contents::Directory)
-                                    || tab.navigation.revision() != revision
-                                {
-                                    break;
-                                }
-                                let merged =
-                                    tab.navigation.mutate_directory(revision, |snapshot| {
-                                        directory::merge_enriched_in_place(snapshot, &updates)
-                                    });
-                                if let Some(Some(visible_changed)) = merged {
-                                    changed_rows = visible_changed;
-                                    should_reproject = reorder_relevant || visible_changed;
-                                }
-                            }
-                            if should_reproject {
-                                Rows(&ctx).reproject(id);
-                            } else if changed_rows {
-                                ctx.changed();
+                                apply_enrichment_batch(
+                                    tab,
+                                    worker_id,
+                                    revision,
+                                    &updates,
+                                    reorder_relevant,
+                                )
+                            };
+                            match outcome {
+                                EnrichmentBatchOutcome::Stale => break,
+                                EnrichmentBatchOutcome::Reproject => Rows(&ctx).reproject(id),
+                                EnrichmentBatchOutcome::Changed => ctx.changed(),
+                                EnrichmentBatchOutcome::NoChange => {}
                             }
                         }
-                        EnrichMessage::Done { revision, need } => {
+                        EnrichMessage::Done {
+                            worker_id,
+                            revision,
+                            need,
+                        } => {
                             let mut state = ctx.0.state.borrow_mut();
                             let Some(tab) = state.tab_by_id(id) else {
                                 break;
                             };
-                            if matches!(
-                                tab.enrichment,
-                                Some(Enrichment::Running {
-                                    revision: current, ..
-                                }) if current == revision
-                            ) {
-                                tab.enrichment = Some(Enrichment::Complete { revision, need });
-                            }
+                            let _ = apply_enrichment_done(tab, worker_id, revision, need);
                             break;
                         }
                     }

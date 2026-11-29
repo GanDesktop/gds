@@ -467,14 +467,12 @@ pub(super) fn network_content(ctx: &Context) -> AnyView {
                 .collect()
         };
         let tab = state.tab();
-        let (mounts, error, loading_contents) = match &tab.contents {
-            Contents::Network { mounts, error } => (mounts.clone(), error.clone(), false),
-            Contents::LoadingCollection => (Vec::new(), None, true),
-            Contents::Unavailable(err) => (Vec::new(), Some(err.clone()), false),
-            _ => (Vec::new(), None, false),
+        let (mounts, error) = match &tab.contents {
+            Contents::Network { mounts, error } => (mounts.clone(), error.clone()),
+            Contents::Unavailable(err) => (Vec::new(), Some(err.clone())),
+            _ => (Vec::new(), None),
         };
-        let discovery_loading =
-            loading_contents || tab.work.is_some() || tab.navigation.is_loading();
+        let discovery_loading = tab.has_active_load() || tab.navigation.is_loading();
         (in_picker, saved, mounts, error, discovery_loading)
     });
 

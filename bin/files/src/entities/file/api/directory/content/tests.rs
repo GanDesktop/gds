@@ -1182,3 +1182,28 @@ fn desktop_launchers_shortcuts_and_disk_images_receive_dedicated_categories() {
         );
     }
 }
+
+#[cfg(unix)]
+#[test]
+fn read_header_and_probe_content_reject_unix_fifos_without_blocking() {
+    use std::os::unix::fs::symlink;
+
+    let (_db_dir, db) = text_fixture_database();
+    let root = tempfile::tempdir().expect("create fixture directory");
+    let fifo = root.path().join("unopened-fifo");
+    nix::unistd::mkfifo(&fifo, nix::sys::stat::Mode::from_bits_truncate(0o600))
+        .expect("create unix fifo");
+    let fifo_link = root.path().join("fifo-link");
+    symlink(&fifo, &fifo_link).expect("create symlink to fifo");
+
+    assert_eq!(read_header(&fifo), None);
+    assert_eq!(read_header(&fifo_link), None);
+    assert_eq!(
+        probe_content_with_database(&db, OsStr::new("unopened-fifo"), &fifo),
+        None
+    );
+    assert_eq!(
+        detect_with_database(&db, OsStr::new("fifo-link"), &fifo_link),
+        None
+    );
+}

@@ -1,15 +1,28 @@
 use std::path::PathBuf;
 use std::time::{Duration, UNIX_EPOCH};
 
-use gds::service::remote::{Address, Entry as RemoteEntry, EntryKind as RemoteKind};
+use gds::service::{
+    remote::{Address, Entry as RemoteEntry, EntryKind as RemoteKind},
+    task_manager::Scope as TaskScope,
+};
 
-use super::tabs::{apply_reorder_tab, apply_toggle_pin, toggle_tab_or_selected_favorite};
+use super::{
+    enrichment::{EnrichmentBatchOutcome, apply_enrichment_batch, apply_enrichment_done},
+    remote::{RemotePromptCancelAction, apply_remote_prompt_cancelled},
+    tabs::{
+        DirectoryWatchOutcome, apply_directory_watch_reconcile, apply_reorder_tab,
+        apply_toggle_pin, should_refresh_collection_watch, toggle_tab_or_selected_favorite,
+    },
+};
 use crate::entities::{
     file::{
         columns::Column,
+        directory::{
+            DirectorySnapshot, EnrichmentNeed, Entry, EntryDetails, EntryKind, ReadOptions,
+        },
         sorting::{Direction, Key, Sort},
     },
-    location::{Location, places::Places, scheme::TagAddress},
+    location::{Location, navigation::LoadPhase, places::Places, scheme::TagAddress},
 };
 use crate::features::file_operations::history::History;
 use crate::pages::workspace::{
@@ -17,7 +30,10 @@ use crate::pages::workspace::{
         filter_remote_entries, location_supports_grid, pinned_tab_locations, sort_remote_entries,
         sortable_columns_for, sync_pinned_navigation,
     },
-    state::model::{Contents, Operation, Row, State, Tab},
+    state::{
+        enrichment::{EnrichQueue, Enrichment, next_worker_id},
+        model::{Contents, Operation, Row, State, Tab},
+    },
 };
 
 fn remote_item(name: &str, kind: RemoteKind, size: Option<u64>, secs: u64) -> RemoteEntry {
@@ -278,4 +294,492 @@ fn grid_mode_is_supported_on_places_tags_and_remote_but_disabled_on_trash_volume
     assert!(!location_supports_grid(&Location::Trash));
     assert!(!location_supports_grid(&Location::Volumes));
     assert!(!location_supports_grid(&Location::Network));
+}
+
+#[test]
+fn stale_remote_prompt_cancel_ignores_superseded_navigation_and_preserves_active_work() {
+    let places = Places::default();
+    let local_dir = PathBuf::from("/tmp/local-folder");
+    let local_loc = Location::from(local_dir.as_path());
+    let remote_a = Location::Remote(
+        Address::parse("sftp://user@example.com/a").expect("valid remote address A"),
+    );
+    let remote_b = Location::Remote(
+        Address::parse("sftp://user@example.com/b").expect("valid remote address B"),
+    );
+
+    let mut tab = Tab::new(1, local_loc.clone(), &places, false);
+    tab.rows = vec![Row::File(Entry::new(
+        local_dir.join("notes.txt"),
+        "notes.txt".into(),
+        EntryKind::File,
+        Some(12),
+        None,
+        EntryDetails::default(),
+    ))];
+
+    // 1. Start remote prompt for A, then supersede with a new load for B.
+    let req_a = tab
+        .navigation
+        .prepare_open(remote_a, None, ReadOptions::default());
+    tab.set_awaiting_connect(req_a.id());
+    let req_b = tab
+        .navigation
+        .prepare_open(remote_b.clone(), None, ReadOptions::default());
+    let work_b = TaskScope::default().named_child("Load remote B");
+    let token_b = work_b.token();
+    tab.set_load_work(req_b.id(), work_b);
+
+    // Delayed cancellation from A's prompt MUST be ignored and leave B's load intact.
+    assert_eq!(
+        apply_remote_prompt_cancelled(&mut tab, &req_a),
+        RemotePromptCancelAction::Stale
+    );
+    assert!(tab.navigation.is_current_request(&req_b));
+    assert_eq!(
+        tab.navigation.load_phase(),
+        LoadPhase::PendingInitial(remote_b)
+    );
+    assert!(tab.has_active_load());
+    assert!(!token_b.is_cancelled());
+    assert!(matches!(tab.contents, Contents::Directory));
+    assert_eq!(tab.rows.len(), 1);
+
+    // 2. Cancelling the current remote request on a tab with prior committed local content
+    // returns Cancelled (not FallbackNetwork) and leaves committed contents/rows intact.
+    assert_eq!(
+        apply_remote_prompt_cancelled(&mut tab, &req_b),
+        RemotePromptCancelAction::Cancelled
+    );
+    assert_eq!(tab.navigation.load_phase(), LoadPhase::Idle);
+    assert!(!tab.has_active_load());
+    assert!(token_b.is_cancelled());
+    assert_eq!(tab.navigation.location(), &local_loc);
+    assert!(matches!(tab.contents, Contents::Directory));
+    assert_eq!(tab.rows.len(), 1);
+
+    // 3. Cancelling a brand-new unauthenticated remote tab (`Contents::EmptyRemote`)
+    // triggers explicit fallback to Location::Network.
+    let fresh_remote = Location::Remote(
+        Address::parse("sftp://user@example.com/fresh").expect("valid fresh remote"),
+    );
+    let mut remote_tab = Tab::new(2, fresh_remote, &places, false);
+    assert!(matches!(remote_tab.contents, Contents::EmptyRemote));
+    let req_fresh = remote_tab
+        .navigation
+        .prepare_initial(None, ReadOptions::default(), true);
+    remote_tab.set_awaiting_connect(req_fresh.id());
+    assert_eq!(
+        apply_remote_prompt_cancelled(&mut remote_tab, &req_fresh),
+        RemotePromptCancelAction::FallbackNetwork
+    );
+    assert_eq!(remote_tab.navigation.load_phase(), LoadPhase::Idle);
+    assert!(!remote_tab.has_active_load());
+}
+
+#[test]
+fn retired_watchers_never_trigger_refresh_on_replacement_route() {
+    let places = Places::default();
+    let dir_a = PathBuf::from("/tmp/watch-a");
+    let mut tab = Tab::new(1, Location::from(dir_a.as_path()), &places, false);
+    let scope = TaskScope::default();
+
+    let watch_1 = scope.named_child("Watch A");
+    let token_1 = watch_1.token();
+    let gen_1 = tab.set_watch(watch_1);
+
+    let watch_2 = scope.named_child("Watch B");
+    let token_2 = watch_2.token();
+    let gen_2 = tab.set_watch(watch_2);
+
+    assert!(token_1.is_cancelled());
+    assert!(!token_2.is_cancelled());
+    assert!(!tab.is_watch_current(gen_1));
+    assert!(tab.is_watch_current(gen_2));
+
+    let rev = tab.navigation.revision();
+    // A closed-scope error (`Err(())`) from retired watcher gen_1 MUST be ignored instead of
+    // refreshing the replacement route.
+    assert_eq!(
+        apply_directory_watch_reconcile(&mut tab, gen_1, rev, Err(())),
+        DirectoryWatchOutcome::IgnoreStale
+    );
+    // The active watcher gen_2 still escalates real reconciliation errors to RefreshTab.
+    assert_eq!(
+        apply_directory_watch_reconcile(&mut tab, gen_2, rev, Err(())),
+        DirectoryWatchOutcome::RefreshTab
+    );
+
+    // Collection watchers (Recent / Trash) likewise reject retired generations even if the
+    // tab navigates back to the same collection location.
+    let mut recent_tab = Tab::new(2, Location::Recent, &places, false);
+    let r1 = recent_tab.set_watch(scope.named_child("Recent watch 1"));
+    let r2 = recent_tab.set_watch(scope.named_child("Recent watch 2"));
+    assert!(!should_refresh_collection_watch(
+        &recent_tab,
+        r1,
+        &Location::Recent
+    ));
+    assert!(should_refresh_collection_watch(
+        &recent_tab,
+        r2,
+        &Location::Recent
+    ));
+    recent_tab.clear_watch();
+    assert!(!should_refresh_collection_watch(
+        &recent_tab,
+        r2,
+        &Location::Recent
+    ));
+}
+
+#[test]
+fn superseded_enrichment_worker_for_same_revision_does_not_clobber_replacement() {
+    use std::sync::{Arc, Mutex};
+
+    let root = tempfile::tempdir().expect("tempdir");
+    let file_path = root.path().join("alpha.txt");
+    std::fs::write(&file_path, "hello").expect("write alpha.txt");
+
+    let places = Places::default();
+    let loc = Location::from(root.path());
+    let mut tab = Tab::new(1, loc, &places, false);
+    let req = tab.navigation.prepare_initial(
+        Some(root.path().to_path_buf()),
+        ReadOptions::default(),
+        true,
+    );
+    let snapshot = Arc::new(DirectorySnapshot {
+        path: root.path().to_path_buf(),
+        entries: Arc::from([Entry::new(
+            file_path,
+            "alpha.txt".into(),
+            EntryKind::File,
+            Some(5),
+            None,
+            EntryDetails::default(),
+        )]),
+        warnings: Vec::new(),
+        options: ReadOptions::default(),
+    });
+    tab.navigation
+        .finish_load(&req, Ok(Some(snapshot)))
+        .expect("commit directory snapshot");
+    let revision = tab.navigation.revision();
+
+    let scope = TaskScope::default();
+    let narrow_need = EnrichmentNeed {
+        children: true,
+        ..EnrichmentNeed::default()
+    };
+    let wide_need = EnrichmentNeed {
+        children: true,
+        content: true,
+        symlinks: true,
+        ..EnrichmentNeed::default()
+    };
+
+    let worker_1 = next_worker_id();
+    let owner_1 = scope.named_child("Enrich worker 1");
+    let token_1 = owner_1.token();
+    tab.enrichment = Some(Enrichment::Running {
+        worker_id: worker_1,
+        revision,
+        need: narrow_need,
+        _work: owner_1,
+        queue: Arc::new(Mutex::new(EnrichQueue::default())),
+    });
+
+    // Replace worker 1 with worker 2 on the SAME directory revision.
+    let worker_2 = next_worker_id();
+    let owner_2 = scope.named_child("Enrich worker 2");
+    let token_2 = owner_2.token();
+    tab.enrichment = Some(Enrichment::Running {
+        worker_id: worker_2,
+        revision,
+        need: wide_need,
+        _work: owner_2,
+        queue: Arc::new(Mutex::new(EnrichQueue::default())),
+    });
+    assert!(token_1.is_cancelled());
+    assert!(!token_2.is_cancelled());
+
+    // Buffered Batch and Done from worker 1 for the SAME revision MUST be rejected and MUST NOT
+    // overwrite worker 2 or cancel worker 2's TaskOwner.
+    assert_eq!(
+        apply_enrichment_batch(&mut tab, worker_1, revision, &[], true),
+        EnrichmentBatchOutcome::Stale
+    );
+    assert!(!apply_enrichment_done(
+        &mut tab,
+        worker_1,
+        revision,
+        narrow_need
+    ));
+    assert!(!token_2.is_cancelled());
+    assert!(
+        tab.enrichment
+            .as_ref()
+            .is_some_and(|active| active.is_running_worker(revision, worker_2))
+    );
+
+    // Worker 2's own Done transitions enrichment to Complete cleanly.
+    assert!(apply_enrichment_done(
+        &mut tab, worker_2, revision, wide_need
+    ));
+    assert!(matches!(
+        tab.enrichment,
+        Some(Enrichment::Complete {
+            revision: done_rev,
+            need: done_need,
+        }) if done_rev == revision && done_need == wide_need
+    ));
+}
+
+#[test]
+fn streaming_partial_rows_stay_visible_and_cancel_preserves_committed_contents() {
+    use std::cell::RefCell;
+    use std::rc::Rc;
+    use std::sync::Arc;
+    use std::time::Instant;
+
+    use gds::app::Gds;
+    use gds::i18n::Language;
+    use gds::service::task_manager::Supervisor;
+    use tokio_util::sync::CancellationToken;
+    use zgui::{
+        app::Fonts,
+        geom::{DevicePx, Size},
+        platform::{AppHandler, PlatformError, Surface, SurfaceEvent},
+        runtime::AppError,
+    };
+    use zgui_platform_headless::Harness;
+
+    use crate::entities::file::directory;
+    use crate::entities::location::volumes;
+    use crate::entities::preferences;
+    use crate::pages::workspace::{
+        navigation::Navigator,
+        projection::Rows,
+        shell::{Browser, view::WorkspaceView},
+        state::LaunchOptions,
+    };
+    use crate::shared::i18n as files_i18n;
+
+    #[derive(Default)]
+    struct Sink {
+        atlas: zgui::atlas::MemorySink,
+        target: Option<zgui::render::RenderTarget>,
+    }
+    impl zgui::render::Renderer for Sink {
+        fn capabilities(&self) -> zgui::render::RenderCapabilities {
+            zgui::render::RenderCapabilities::MINIMAL
+        }
+        fn configure(&mut self, target: zgui::render::RenderTarget) {
+            self.target = Some(target);
+        }
+        fn target(&self) -> Option<zgui::render::RenderTarget> {
+            self.target
+        }
+        fn register_external(
+            &mut self,
+            _: zgui::render::ExternalTexture,
+        ) -> zgui::render::TextureHandle {
+            zgui::render::TextureHandle(0)
+        }
+        fn release_external(&mut self, _: zgui::render::TextureHandle) {}
+        fn memory(&self) -> zgui::render::MemoryReport {
+            zgui::render::MemoryReport::default()
+        }
+        fn draw(
+            &mut self,
+            _: &zgui::scene::Scene,
+            _: &zgui::bits::DamageSet,
+        ) -> zgui::render::FrameOutcome {
+            zgui::render::FrameOutcome::Presented(zgui::render::FrameStats::default())
+        }
+        fn texture_sink(&mut self) -> &mut dyn zgui::atlas::TextureSink {
+            &mut self.atlas
+        }
+    }
+
+    let temp = tempfile::tempdir().expect("tempdir");
+    let home = temp.path().join("home");
+    let slow_dir = home.join("slow");
+    std::fs::create_dir_all(&slow_dir).expect("create slow dir");
+    std::fs::write(home.join("stay.txt"), "home").expect("write stay.txt");
+    for idx in 0..4 {
+        std::fs::write(slow_dir.join(format!("item-{idx:02}.txt")), "x").expect("write slow item");
+    }
+
+    let supervisor = Supervisor::new(false).expect("tokio supervisor");
+    let bg_scope = supervisor.scope();
+    let browser_slot: Rc<RefCell<Option<Browser>>> = Rc::new(RefCell::new(None));
+    let slot_for_view = Rc::clone(&browser_slot);
+    let start = home.clone();
+
+    let driver = move |handler: Box<dyn AppHandler>| -> Result<(), PlatformError> {
+        let mut harness = Harness::new(handler);
+        harness.deliver_to_first(SurfaceEvent::Resized(Size::new(
+            DevicePx(960.0),
+            DevicePx(640.0),
+        )));
+        harness.settle(12);
+
+        let browser = browser_slot.borrow().clone().expect("browser constructed");
+        let deadline = Instant::now() + Duration::from_secs(3);
+        while browser.read_untracked(|state| {
+            state.tab().navigation.is_loading() || state.tab().rows.is_empty()
+        }) {
+            assert!(Instant::now() < deadline, "timed out loading initial home");
+            harness.advance(Duration::from_millis(20));
+            harness.pump();
+            std::thread::sleep(Duration::from_millis(5));
+        }
+        harness.settle(4);
+
+        let initial_rows = browser.read_untracked(|state| state.tab().rows.len());
+        assert!(initial_rows >= 2);
+
+        // 1. L65: Prepare a pending Trash load and cancel it before completion -> committed
+        // directory contents and rows stay intact (never stranded on an indefinite spinner).
+        let trash_req = browser.update(|state| {
+            state
+                .tab_mut()
+                .navigation
+                .prepare_open(Location::Trash, None, ReadOptions::default())
+        });
+        browser.changed();
+        harness.settle(2);
+        assert!(WorkspaceView(&browser).is_body_loading());
+        assert!(
+            browser.read_untracked(|state| state.tab().navigation.is_current_request(&trash_req))
+        );
+
+        Navigator(&browser).cancel_location_load();
+        harness.settle(4);
+        assert!(!WorkspaceView(&browser).is_body_loading());
+        assert!(WorkspaceView(&browser).is_body_list());
+        assert_eq!(
+            browser.read_untracked(|state| {
+                let tab = state.tab();
+                (
+                    tab.navigation.load_phase(),
+                    matches!(tab.contents, Contents::Directory),
+                    tab.rows.len(),
+                )
+            }),
+            (LoadPhase::Idle, true, initial_rows)
+        );
+
+        // 2. L66: PendingInitial shows loading spinner; once apply_partial_load commits partial
+        // rows, WorkspaceView renders the live List with a streaming PageNotice instead of hiding
+        // results behind the full-pane spinner.
+        let cancel = CancellationToken::new();
+        let mut partials = Vec::new();
+        let slow_loc = Location::from(slow_dir.as_path());
+        let (tab_id, stream_req) = browser.update(|state| {
+            let tab = state.tab_mut();
+            let req = tab.navigation.prepare_open(
+                slow_loc.clone(),
+                Some(slow_dir.clone()),
+                ReadOptions::default(),
+            );
+            (tab.id, req)
+        });
+        let final_snap = stream_req
+            .load_base_streaming(
+                directory::StreamOptions {
+                    initial_delay: Duration::ZERO,
+                    interval: Duration::ZERO,
+                    min_entries: 2,
+                },
+                &cancel,
+                |snap| partials.push(snap),
+            )
+            .expect("stream slow dir")
+            .expect("local snapshot");
+        assert!(!partials.is_empty());
+
+        browser.changed();
+        harness.settle(2);
+        assert!(WorkspaceView(&browser).is_body_loading());
+
+        browser.update(|state| {
+            let tab = state.tab_mut();
+            let outcome = tab
+                .navigation
+                .apply_partial_load(&stream_req, Arc::clone(&partials[0]));
+            assert_eq!(
+                outcome,
+                crate::entities::location::navigation::PartialLoadOutcome::FirstCommit
+            );
+            tab.contents = Contents::Directory;
+        });
+        Rows(&browser).reproject(tab_id);
+        harness.settle(4);
+
+        assert!(!WorkspaceView(&browser).is_body_loading());
+        assert!(WorkspaceView(&browser).is_body_list());
+        assert!(WorkspaceView(&browser).has_page_notice());
+        assert_eq!(
+            browser.read_untracked(|state| state.tab().rows.len()),
+            partials[0].entries.len()
+        );
+
+        // Finishing the load clears the streaming notice and projects the full snapshot.
+        browser.update(|state| {
+            let outcome = state
+                .tab_mut()
+                .navigation
+                .finish_load(&stream_req, Ok(Some(final_snap)))
+                .expect("finish streamed load");
+            assert_eq!(
+                outcome,
+                crate::entities::location::navigation::LoadOutcome::Applied
+            );
+        });
+        Rows(&browser).reproject(tab_id);
+        harness.settle(4);
+
+        assert!(!WorkspaceView(&browser).is_body_loading());
+        assert!(WorkspaceView(&browser).is_body_list());
+        assert!(!WorkspaceView(&browser).has_page_notice());
+        assert_eq!(browser.read_untracked(|state| state.tab().rows.len()), 4);
+
+        harness.shut_down();
+        Ok(())
+    };
+
+    zgui::app()
+        .with_fonts(Fonts::shipped_only())
+        .with_size(960.0, 640.0)
+        .with_renderer(Box::new(|_: &Arc<dyn Surface>, target| {
+            let mut sink = Sink::default();
+            zgui::render::Renderer::configure(&mut sink, target);
+            Ok::<_, AppError>(Box::new(sink) as Box<dyn zgui::render::Renderer>)
+        }))
+        .run_on(driver, move || {
+            let scope = bg_scope.clone();
+            let app = Gds::install(scope.clone());
+            app.appearance().motion().set_enabled(false);
+            let _ = app.appearance().install_window_sheet();
+            app.i18n()
+                .install_catalog(files_i18n::prepare(Language::English).expect("English catalog"));
+            let _prefs = preferences::Service::install(preferences::Preferences::default(), &scope)
+                .expect("preferences service");
+            let browser = Browser::new(
+                LaunchOptions {
+                    places: Ok(Places::default()),
+                    start: start.clone(),
+                    home: start.clone(),
+                    picker: None,
+                },
+                volumes::Service::new(scope),
+                Rc::new(|_| {}),
+            );
+            *slot_for_view.borrow_mut() = Some(browser.clone());
+            browser.view()
+        })
+        .expect("streaming partial + cancel preservation test ran");
 }

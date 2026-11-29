@@ -56,6 +56,79 @@ fn drag_for_row_defers_selection_materialization_until_drag_starts() {
 }
 
 #[test]
+fn file_drag_all_directories_uses_in_memory_entry_metadata_without_fs_probes() {
+    use crate::entities::file::directory::LinkTarget;
+
+    // Deliberately use nonexistent paths so any filesystem `path.is_dir()` probe would return false.
+    let dir_a = Entry::new(
+        PathBuf::from("/nonexistent-drag-probe/FolderA"),
+        "FolderA".into(),
+        EntryKind::Directory,
+        None,
+        None,
+        EntryDetails::default(),
+    );
+    let dir_link_details = EntryDetails {
+        target: Some(LinkTarget::Resolved {
+            kind: EntryKind::Directory,
+            content: None,
+        }),
+        ..EntryDetails::default()
+    };
+    let dir_link = Entry::new(
+        PathBuf::from("/nonexistent-drag-probe/FolderLink"),
+        "FolderLink".into(),
+        EntryKind::SymbolicLink,
+        None,
+        None,
+        dir_link_details,
+    );
+    let plain_file = Entry::new(
+        PathBuf::from("/nonexistent-drag-probe/file.txt"),
+        "file.txt".into(),
+        EntryKind::File,
+        Some(16),
+        None,
+        EntryDetails::default(),
+    );
+
+    let rows: Arc<[Entry]> = Arc::from([dir_a.clone(), dir_link.clone(), plain_file.clone()]);
+
+    let single_snapshot = DragSnapshot::new(&rows, &Selection::default());
+    assert!(
+        single_snapshot
+            .drag_for_row(&dir_a, false)
+            .all_directories()
+    );
+    assert!(
+        single_snapshot
+            .drag_for_row(&dir_link, false)
+            .all_directories()
+    );
+    assert!(
+        !single_snapshot
+            .drag_for_row(&plain_file, false)
+            .all_directories()
+    );
+
+    let dirs_only_sel: Selection<PathBuf> = [dir_a.path.clone(), dir_link.path.clone()]
+        .into_iter()
+        .collect();
+    let dirs_only_snapshot = DragSnapshot::new(&rows, &dirs_only_sel);
+    assert!(
+        dirs_only_snapshot
+            .drag_for_row(&dir_a, true)
+            .all_directories()
+    );
+
+    let mixed_sel: Selection<PathBuf> = [dir_a.path.clone(), plain_file.path.clone()]
+        .into_iter()
+        .collect();
+    let mixed_snapshot = DragSnapshot::new(&rows, &mixed_sel);
+    assert!(!mixed_snapshot.drag_for_row(&dir_a, true).all_directories());
+}
+
+#[test]
 fn active_drag_sources_track_and_clear_ghosted_paths() {
     let alpha = PathBuf::from("/tmp/drag-source-alpha.txt");
     let beta = PathBuf::from("/tmp/drag-source-beta.txt");
@@ -503,7 +576,7 @@ fn native_wayland_hover_reject_then_cancel_reports_into_self_notice() {
         let offer_self = DragOfferId::new(20);
         clear_pending_drag_rejection();
         browser.0.notice.set(None);
-        coord.begin_native_drag(&browser, session_self, vec![folder_a.clone()]);
+        coord.begin_native_drag(&browser, session_self, vec![folder_a.clone()], true);
         assert!(browser.0.native_drag_active.get());
 
         harness.deliver_to_first(SurfaceEvent::Drag(DragEvent::Entered {
@@ -534,7 +607,7 @@ fn native_wayland_hover_reject_then_cancel_reports_into_self_notice() {
         let offer_1 = DragOfferId::new(21);
         clear_pending_drag_rejection();
         browser.0.notice.set(None);
-        coord.begin_native_drag(&browser, session_1, vec![folder_a.clone()]);
+        coord.begin_native_drag(&browser, session_1, vec![folder_a.clone()], true);
 
         harness.deliver_to_first(SurfaceEvent::Drag(DragEvent::Entered {
             offer: offer_1,
@@ -566,7 +639,7 @@ fn native_wayland_hover_reject_then_cancel_reports_into_self_notice() {
         let session_2 = DragSessionId::new(12);
         let offer_2 = DragOfferId::new(22);
         browser.0.notice.set(None);
-        coord.begin_native_drag(&browser, session_2, vec![folder_a.clone()]);
+        coord.begin_native_drag(&browser, session_2, vec![folder_a.clone()], true);
 
         harness.deliver_to_first(SurfaceEvent::Drag(DragEvent::Entered {
             offer: offer_2,
@@ -595,7 +668,7 @@ fn native_wayland_hover_reject_then_cancel_reports_into_self_notice() {
         let session_3 = DragSessionId::new(13);
         let offer_3 = DragOfferId::new(23);
         browser.0.notice.set(None);
-        coord.begin_native_drag(&browser, session_3, vec![note.clone()]);
+        coord.begin_native_drag(&browser, session_3, vec![note.clone()], false);
         let bg_point = Point::new(CssPx(700.0), CssPx(520.0));
         harness.deliver_to_first(SurfaceEvent::Drag(DragEvent::Entered {
             offer: offer_3,
@@ -1024,9 +1097,25 @@ fn sidebar_gap_drops_add_quick_access_open_tabs_and_reject_non_directories() {
             CssPx((qa0.bottom() + qa1.top) * 0.5),
         );
 
+        let wait_settled =
+            |harness: &mut Harness<Box<dyn AppHandler>>, settled: &Arc<AtomicU8>| -> u8 {
+                let deadline = std::time::Instant::now() + std::time::Duration::from_secs(3);
+                while settled.load(Ordering::Relaxed) == 0 {
+                    assert!(
+                        std::time::Instant::now() < deadline,
+                        "timed out waiting for async drop validation to settle"
+                    );
+                    harness.advance(std::time::Duration::from_millis(10));
+                    harness.pump();
+                    std::thread::sleep(std::time::Duration::from_millis(5));
+                }
+                harness.settle(4);
+                settled.load(Ordering::Relaxed)
+            };
+
         let s1 = DragSessionId::new(101);
         let o1 = DragOfferId::new(201);
-        coord.begin_native_drag(&browser, s1, vec![dir_c.clone()]);
+        coord.begin_native_drag(&browser, s1, vec![dir_c.clone()], true);
         harness.deliver_to_first(SurfaceEvent::Drag(DragEvent::Entered {
             offer: o1,
             mime_types: vec!["text/uri-list".to_owned()],
@@ -1095,7 +1184,7 @@ fn sidebar_gap_drops_add_quick_access_open_tabs_and_reject_non_directories() {
 
         let s2 = DragSessionId::new(102);
         let o2 = DragOfferId::new(202);
-        coord.begin_native_drag(&browser, s2, vec![note.clone()]);
+        coord.begin_native_drag(&browser, s2, vec![note.clone()], false);
         harness.deliver_to_first(SurfaceEvent::Drag(DragEvent::Entered {
             offer: o2,
             mime_types: vec!["text/uri-list".to_owned()],
@@ -1144,8 +1233,7 @@ fn sidebar_gap_drops_add_quick_access_open_tabs_and_reject_non_directories() {
             position: qa_gap,
             handle,
         }));
-        harness.settle(4);
-        assert_eq!(settled.load(Ordering::Relaxed), 2);
+        assert_eq!(wait_settled(&mut harness, &settled), 2);
         assert_eq!(
             QuickAccess(&browser).quick_access_paths_untracked(),
             vec![dir_a.clone(), dir_c.clone(), dir_b.clone()]
@@ -1169,7 +1257,7 @@ fn sidebar_gap_drops_add_quick_access_open_tabs_and_reject_non_directories() {
 
         let s3_file = DragSessionId::new(103);
         let o3_file = DragOfferId::new(204);
-        coord.begin_native_drag(&browser, s3_file, vec![note.clone()]);
+        coord.begin_native_drag(&browser, s3_file, vec![note.clone()], false);
         harness.deliver_to_first(SurfaceEvent::Drag(DragEvent::Entered {
             offer: o3_file,
             mime_types: vec!["text/uri-list".to_owned()],
@@ -1191,7 +1279,7 @@ fn sidebar_gap_drops_add_quick_access_open_tabs_and_reject_non_directories() {
 
         let s3_dir = DragSessionId::new(104);
         let o3_dir = DragOfferId::new(205);
-        coord.begin_native_drag(&browser, s3_dir, vec![dir_c.clone()]);
+        coord.begin_native_drag(&browser, s3_dir, vec![dir_c.clone()], true);
         harness.deliver_to_first(SurfaceEvent::Drag(DragEvent::Entered {
             offer: o3_dir,
             mime_types: vec!["text/uri-list".to_owned()],
@@ -1253,7 +1341,7 @@ fn sidebar_gap_drops_add_quick_access_open_tabs_and_reject_non_directories() {
 
         let s4 = DragSessionId::new(105);
         let o4 = DragOfferId::new(206);
-        coord.begin_native_drag(&browser, s4, vec![dir_d.clone()]);
+        coord.begin_native_drag(&browser, s4, vec![dir_d.clone()], true);
         harness.deliver_to_first(SurfaceEvent::Drag(DragEvent::Entered {
             offer: o4,
             mime_types: vec!["text/uri-list".to_owned()],
@@ -1325,7 +1413,7 @@ fn sidebar_gap_drops_add_quick_access_open_tabs_and_reject_non_directories() {
         );
         let s5 = DragSessionId::new(106);
         let o5 = DragOfferId::new(207);
-        coord.begin_native_drag(&browser, s5, vec![dir_b.clone()]);
+        coord.begin_native_drag(&browser, s5, vec![dir_b.clone()], true);
         harness.deliver_to_first(SurfaceEvent::Drag(DragEvent::Entered {
             offer: o5,
             mime_types: vec!["text/uri-list".to_owned()],
@@ -1392,7 +1480,7 @@ fn sidebar_gap_drops_add_quick_access_open_tabs_and_reject_non_directories() {
 
         let s6 = DragSessionId::new(107);
         let o6 = DragOfferId::new(208);
-        coord.begin_native_drag(&browser, s6, vec![note.clone()]);
+        coord.begin_native_drag(&browser, s6, vec![note.clone()], false);
         harness.deliver_to_first(SurfaceEvent::Drag(DragEvent::Entered {
             offer: o6,
             mime_types: vec!["text/uri-list".to_owned()],
@@ -1484,11 +1572,47 @@ fn sidebar_gap_drops_add_quick_access_open_tabs_and_reject_non_directories() {
             position: tab1_top_edge,
             handle,
         }));
-        harness.settle(4);
-        assert_eq!(settled.load(Ordering::Relaxed), 2);
+        assert_eq!(wait_settled(&mut harness, &settled), 2);
         assert_eq!(browser.read_untracked(|state| state.tabs.len()), 4);
         assert!(note.exists());
         assert!(!dir_b.join("note.txt").exists());
+
+        // 8. External directory drop (no in-process drag session) accepts hover tentatively without
+        // UI-thread stat probes, validates asynchronously on drop, adds Quick Access, and completes.
+        let o8 = DragOfferId::new(210);
+        harness.deliver_to_first(SurfaceEvent::Drag(DragEvent::Entered {
+            offer: o8,
+            mime_types: vec!["text/uri-list".to_owned()],
+            source_actions: DragActions::COPY,
+            action: Some(DragAction::Copy),
+            paths: vec![dir_d.clone()],
+            position: qa_empty_center,
+        }));
+        harness.settle(4);
+        assert_eq!(
+            surface.take_drag_responses(),
+            vec![(
+                o8,
+                DragDecision::accept("text/uri-list", DragActions::COPY, Some(DragAction::Copy)),
+            )]
+        );
+        let (settled, handle) = make_handle();
+        harness.deliver_to_first(SurfaceEvent::Drag(DragEvent::Dropped {
+            offer: o8,
+            mime_types: vec!["text/uri-list".to_owned()],
+            source_actions: DragActions::COPY,
+            action: Some(DragAction::Copy),
+            paths: vec![dir_d.clone()],
+            payload: None,
+            position: qa_empty_center,
+            handle,
+        }));
+        assert_eq!(wait_settled(&mut harness, &settled), 1);
+        assert!(
+            QuickAccess(&browser)
+                .quick_access_paths_untracked()
+                .contains(&dir_d)
+        );
 
         harness.shut_down();
         Ok(())
@@ -1723,6 +1847,7 @@ fn offscreen_file_drag_card_renders_fixed_width_single_three_and_overflow_varian
             None,
             EntryDetails::default(),
         )),
+        is_directory: kind == EntryKind::Directory,
     };
 
     let driver = move |handler: Box<dyn AppHandler>| -> Result<(), PlatformError> {

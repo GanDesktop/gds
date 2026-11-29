@@ -1,19 +1,16 @@
 //! Tab navigation, history traversal, directory/collection loading, watching, and tab lifecycle.
 
 use std::{
-    cell::RefCell,
-    collections::{HashMap, HashSet},
+    collections::HashMap,
     path::{Path, PathBuf},
-    rc::Rc,
     sync::Arc,
     time::Duration,
 };
 
-use gds::service::task_manager::Owner as TaskOwner;
 use gds::ui::IconName;
 use tokio::sync::mpsc;
 use zgui::prelude::*;
-use zgui::reactive::{on_cleanup_local, spawn_local};
+use zgui::reactive::spawn_local;
 
 use super::super::{
     projection::rows::{
@@ -98,33 +95,40 @@ impl Navigator<'_> {
             Standard(LoadRequest),
             UnavailableVolume { is_active: bool },
         }
-        let dispatch = {
+        let (had_connect_prompt, dispatch) = {
             let mut state = self.0.0.state.borrow_mut();
             let options = directory::ReadOptions { show_hidden };
             let is_active = state.tabs.get(state.active).is_some_and(|tab| tab.id == id);
             let Some(tab) = state.tab_by_id(id) else {
                 return;
             };
-            tab.work = None;
+            let had_connect_prompt = tab.awaiting_connect_request().is_some();
+            tab.cancel_work();
             tab.enrichment = None;
             tab.reveal_hidden = false;
-            tab.initial = InitialVisit::Explicit;
             if matches!(location, Location::Volume { .. }) && resolved.is_none() {
+                tab.initial = InitialVisit::Explicit;
                 tab.navigation.cancel_pending();
                 tab.contents = Contents::Unavailable(i18n::text_untracked("device-not-mounted"));
                 tab.rows.clear();
                 tab.backing = SelectionBacking::from_items(std::iter::empty());
-                Dispatch::UnavailableVolume { is_active }
+                (
+                    had_connect_prompt,
+                    Dispatch::UnavailableVolume { is_active },
+                )
             } else {
+                tab.initial = InitialVisit::Restored;
                 let request = tab
                     .navigation
                     .prepare_open(location.clone(), resolved, options);
-                match scheme::browse(&location) {
+                let dispatch = match scheme::browse(&location) {
                     scheme::Browse::Remote(address) => Dispatch::Remote(request, address.clone()),
                     scheme::Browse::Location | scheme::Browse::Tags => Dispatch::Standard(request),
-                }
+                };
+                (had_connect_prompt, dispatch)
             }
         };
+        self.cancel_open_connector_if_owned(had_connect_prompt);
         match dispatch {
             Dispatch::UnavailableVolume { is_active } => {
                 self.clear_watch(id);
@@ -221,7 +225,7 @@ impl Navigator<'_> {
             Standard(LoadRequest),
             UnavailableVolume,
         }
-        let dispatch = {
+        let (had_connect_prompt, dispatch) = {
             let mut state = self.0.0.state.borrow_mut();
             let Some(tab) = state.tab_by_id(id) else {
                 return;
@@ -229,31 +233,30 @@ impl Navigator<'_> {
             let options = directory::ReadOptions {
                 show_hidden: pref_show_hidden || tab.reveal_hidden,
             };
-            tab.work = None;
+            let had_connect_prompt = tab.awaiting_connect_request().is_some();
+            tab.cancel_work();
             tab.enrichment = None;
             if matches!(location, Location::Volume { .. }) && resolved.is_none() {
                 tab.navigation.cancel_pending();
                 tab.contents = Contents::Unavailable(i18n::text_untracked("device-not-mounted"));
                 tab.rows.clear();
                 tab.backing = SelectionBacking::from_items(std::iter::empty());
-                Dispatch::UnavailableVolume
+                (had_connect_prompt, Dispatch::UnavailableVolume)
             } else {
-                let request = if matches!(tab.initial, InitialVisit::Explicit)
-                    && !tab.navigation.has_directory()
-                    && tab.rows.is_empty()
-                    && matches!(tab.contents, Contents::Directory)
-                {
+                let request = if matches!(tab.initial, InitialVisit::Explicit) {
                     tab.initial = InitialVisit::Restored;
                     tab.navigation.prepare_initial(resolved, options, true)
                 } else {
                     tab.navigation.prepare_refresh(resolved, options)
                 };
-                match scheme::browse(&location) {
+                let dispatch = match scheme::browse(&location) {
                     scheme::Browse::Remote(address) => Dispatch::Remote(request, address.clone()),
                     scheme::Browse::Location | scheme::Browse::Tags => Dispatch::Standard(request),
-                }
+                };
+                (had_connect_prompt, dispatch)
             }
         };
+        self.cancel_open_connector_if_owned(had_connect_prompt);
         match dispatch {
             Dispatch::UnavailableVolume => {
                 self.clear_watch(id);
@@ -358,7 +361,7 @@ impl Navigator<'_> {
             UnavailableVolume,
             Noop,
         }
-        let dispatch = {
+        let (had_connect_prompt, dispatch) = {
             let mut state = self.0.0.state.borrow_mut();
             let Some(tab) = state.tab_by_id(id) else {
                 return;
@@ -367,24 +370,28 @@ impl Navigator<'_> {
                 show_hidden: pref_show_hidden || tab.reveal_hidden,
             };
             if matches!(location, Location::Volume { .. }) && resolved.is_none() {
-                tab.work = None;
+                let had_connect_prompt = tab.awaiting_connect_request().is_some();
+                tab.cancel_work();
                 tab.enrichment = None;
                 tab.navigation.cancel_pending();
                 tab.contents = Contents::Unavailable(i18n::text_untracked("device-not-mounted"));
                 tab.rows.clear();
                 tab.backing = SelectionBacking::from_items(std::iter::empty());
-                Dispatch::UnavailableVolume
+                (had_connect_prompt, Dispatch::UnavailableVolume)
             } else if let Some(request) = tab.navigation.prepare_history(index, resolved, options) {
-                tab.work = None;
+                let had_connect_prompt = tab.awaiting_connect_request().is_some();
+                tab.cancel_work();
                 tab.enrichment = None;
-                match scheme::browse(location) {
+                let dispatch = match scheme::browse(location) {
                     scheme::Browse::Remote(address) => Dispatch::Remote(request, address.clone()),
                     scheme::Browse::Location | scheme::Browse::Tags => Dispatch::Standard(request),
-                }
+                };
+                (had_connect_prompt, dispatch)
             } else {
-                Dispatch::Noop
+                (false, Dispatch::Noop)
             }
         };
+        self.cancel_open_connector_if_owned(had_connect_prompt);
         match dispatch {
             Dispatch::Noop => {}
             Dispatch::UnavailableVolume => {
@@ -401,28 +408,34 @@ impl Navigator<'_> {
     }
 
     pub(in crate::pages::workspace) fn cancel_location_load(&self) {
-        let (tab_id, unopened_remote) = self.0.update(|state| {
+        let (tab_id, had_connect_prompt, unopened_remote) = self.0.update(|state| {
             let tab = state.tab_mut();
+            let had_connect_prompt = tab.awaiting_connect_request().is_some();
             tab.navigation.cancel_pending();
-            tab.work = None;
+            tab.cancel_work();
             let unopened_remote = matches!(tab.navigation.location(), Location::Remote(_))
                 && !matches!(tab.contents, Contents::Remote { .. });
-            (tab.id, unopened_remote)
+            (tab.id, had_connect_prompt, unopened_remote)
         });
-        if self
-            .0
-            .0
-            .connector
-            .pending_untracked()
-            .is_some_and(|(_, intent)| intent == Intent::Open)
-        {
-            self.0.0.connector.cancel();
-        }
+        self.cancel_open_connector_if_owned(had_connect_prompt);
         if unopened_remote {
             self.open_in_tab(tab_id, Location::Network);
         } else {
             Rows(self.0).sync_address();
             self.0.changed();
+        }
+    }
+
+    fn cancel_open_connector_if_owned(&self, owned: bool) {
+        if owned
+            && self
+                .0
+                .0
+                .connector
+                .pending_untracked()
+                .is_some_and(|(_, intent)| intent == Intent::Open)
+        {
+            self.0.0.connector.cancel();
         }
     }
 
@@ -467,12 +480,12 @@ impl Navigator<'_> {
         self.0.focus_content();
     }
 
-    pub(in crate::pages::workspace) fn open_new_tabs_at(
+    pub(in crate::pages::workspace) fn open_new_tabs_at_directories(
         &self,
         paths: Vec<PathBuf>,
         index: usize,
     ) -> bool {
-        if paths.is_empty() || !paths.iter().all(|path| path.is_dir()) {
+        if paths.is_empty() {
             return false;
         }
         let mut unique = Vec::with_capacity(paths.len());
@@ -512,6 +525,41 @@ impl Navigator<'_> {
         }
         self.0.focus_content();
         true
+    }
+
+    pub(in crate::pages::workspace) fn open_new_tabs_at(
+        &self,
+        paths: Vec<PathBuf>,
+        index: usize,
+        on_done: impl FnOnce(bool) + 'static,
+    ) {
+        if paths.is_empty() {
+            on_done(false);
+            return;
+        }
+        let weak = self.0.downgrade();
+        let task =
+            self.0
+                .0
+                .tasks
+                .spawn_blocking_named("Validate folders for new tabs", move || {
+                    let all_dirs = paths.iter().all(|path| path.is_dir());
+                    (paths, all_dirs)
+                });
+        self.0.0.owner.with(|| {
+            drop(spawn_local(async move {
+                let Ok((paths, true)) = task.await else {
+                    on_done(false);
+                    return;
+                };
+                let Some(ctx) = weak.upgrade() else {
+                    on_done(false);
+                    return;
+                };
+                let succeeded = Navigator(&ctx).open_new_tabs_at_directories(paths, index);
+                on_done(succeeded);
+            }));
+        });
     }
 
     pub(in crate::pages::workspace) fn select_tab(&self, index: usize) {
@@ -576,10 +624,12 @@ impl Navigator<'_> {
                 items: Vec::new(),
                 overflow_count: 0,
             };
-            let ctx = self.0.clone();
+            let weak = self.0.downgrade();
             self.0
                 .confirm_with_options(confirm_title, message, primary, options, move || {
-                    Navigator(&ctx).close_tab_approved(id);
+                    if let Some(ctx) = weak.upgrade() {
+                        Navigator(&ctx).close_tab_approved(id);
+                    }
                 });
         } else {
             self.close_tab_approved(id);
@@ -589,6 +639,7 @@ impl Navigator<'_> {
     fn close_tab_approved(&self, id: u64) {
         struct RemovedOutcome {
             removed_id: u64,
+            had_connect_prompt: bool,
             need_save_pins: bool,
             reopened_home_id: Option<u64>,
         }
@@ -598,6 +649,7 @@ impl Navigator<'_> {
                 return;
             };
             let removed = state.tabs.remove(index);
+            let had_connect_prompt = removed.awaiting_connect_request().is_some();
             let removed_loc = removed.navigation.location().clone();
             let was_pinned = removed.pinned;
             if was_pinned {
@@ -631,12 +683,14 @@ impl Navigator<'_> {
 
             RemovedOutcome {
                 removed_id: removed.id,
+                had_connect_prompt,
                 need_save_pins: was_pinned,
                 reopened_home_id,
             }
         };
 
-        self.clear_watch(outcome.removed_id);
+        self.cancel_open_connector_if_owned(outcome.had_connect_prompt);
+        rows::clear_place_entries(self.0, outcome.removed_id);
         let _ = self
             .0
             .finish_background_task(&remote_task_key(outcome.removed_id));
@@ -787,14 +841,13 @@ impl Navigator<'_> {
         let work = self.0.0.tasks.named_child("Inspect place metadata");
         let scope = (*work).clone();
         let cancel = work.token();
-        {
+        let generation = {
             let mut state = self.0.0.state.borrow_mut();
-            if let Some(tab) = state.tab_by_id(id) {
-                tab.work = Some(work);
-            } else {
+            let Some(tab) = state.tab_by_id(id) else {
                 return;
-            }
-        }
+            };
+            tab.set_place_inspection(work)
+        };
         let (tx, mut rx) = mpsc::unbounded_channel();
         drop(
             scope.spawn_blocking_named("Inspect place entries", move || {
@@ -819,20 +872,23 @@ impl Navigator<'_> {
                 let Some(ctx) = weak.upgrade() else {
                     return;
                 };
-                let still_places = ctx.read_untracked(|state| {
+                let still_current = ctx.read_untracked(|state| {
                     state
                         .tabs
                         .iter()
                         .find(|tab| tab.id == id)
-                        .is_some_and(|tab| matches!(tab.contents, Contents::Places(_)))
+                        .is_some_and(|tab| {
+                            tab.is_place_inspection_current(generation)
+                                && matches!(tab.contents, Contents::Places(_))
+                        })
                 });
-                if !still_places {
+                if !still_current {
                     return;
                 }
                 rows::set_place_entries(&ctx, id, entries);
                 ctx.update(|state| {
                     if let Some(tab) = state.tab_by_id(id) {
-                        tab.work = None;
+                        tab.clear_place_inspection(generation);
                     }
                 });
                 ctx.changed();
@@ -850,19 +906,20 @@ impl Navigator<'_> {
         match location {
             Location::Recent => {
                 const RECENT_DISPLAY_LIMIT: usize = 200;
-                let work = self.0.0.tasks.named_child("Load recent files");
-                let scope = (*work).clone();
-                let cancel = work.token();
-                {
+                let (scope, cancel) = {
                     let mut state = self.0.0.state.borrow_mut();
-                    if let Some(tab) = state.tab_by_id(id) {
-                        if !matches!(tab.contents, Contents::Recent(_)) {
-                            tab.contents = Contents::LoadingCollection;
-                            tab.rows.clear();
-                        }
-                        tab.work = Some(work);
+                    let Some(tab) = state.tab_by_id(id) else {
+                        return;
+                    };
+                    if !tab.navigation.is_current_request(&request) {
+                        return;
                     }
-                }
+                    let work = self.0.0.tasks.named_child("Load recent files");
+                    let scope = (*work).clone();
+                    let cancel = work.token();
+                    tab.set_load_work(request.id(), work);
+                    (scope, cancel)
+                };
                 self.0.changed();
                 let (tx, mut rx) = mpsc::unbounded_channel();
                 drop(
@@ -917,19 +974,20 @@ impl Navigator<'_> {
                 Rows(self.0).finish_collection_load(id, &request, Loaded::Volumes);
             }
             Location::Network => {
-                let work = self.0.0.tasks.named_child("Load network mounts");
-                let scope = (*work).clone();
-                let is_active = self.0.read_untracked(|state| state.tab().id == id);
-                {
+                let (scope, is_active) = {
                     let mut state = self.0.0.state.borrow_mut();
-                    if let Some(tab) = state.tab_by_id(id) {
-                        if !matches!(tab.contents, Contents::Network { .. }) {
-                            tab.contents = Contents::LoadingCollection;
-                            tab.rows.clear();
-                        }
-                        tab.work = Some(work);
+                    let is_active = state.tabs.get(state.active).is_some_and(|tab| tab.id == id);
+                    let Some(tab) = state.tab_by_id(id) else {
+                        return;
+                    };
+                    if !tab.navigation.is_current_request(&request) {
+                        return;
                     }
-                }
+                    let work = self.0.0.tasks.named_child("Load network mounts");
+                    let scope = (*work).clone();
+                    tab.set_load_work(request.id(), work);
+                    (scope, is_active)
+                };
                 if is_active {
                     Rows(self.0).sync_address();
                 }
@@ -953,18 +1011,19 @@ impl Navigator<'_> {
                 });
             }
             Location::Trash => {
-                let work = self.0.0.tasks.named_child("Load Trash");
-                let scope = (*work).clone();
-                {
+                let scope = {
                     let mut state = self.0.0.state.borrow_mut();
-                    if let Some(tab) = state.tab_by_id(id) {
-                        if !matches!(tab.contents, Contents::Trash(_)) {
-                            tab.contents = Contents::LoadingCollection;
-                            tab.rows.clear();
-                        }
-                        tab.work = Some(work);
+                    let Some(tab) = state.tab_by_id(id) else {
+                        return;
+                    };
+                    if !tab.navigation.is_current_request(&request) {
+                        return;
                     }
-                }
+                    let work = self.0.0.tasks.named_child("Load Trash");
+                    let scope = (*work).clone();
+                    tab.set_load_work(request.id(), work);
+                    scope
+                };
                 self.0.changed();
                 let (tx, mut rx) = mpsc::unbounded_channel();
                 drop(scope.spawn_blocking_named("List Trash", move || {
@@ -998,19 +1057,20 @@ impl Navigator<'_> {
                     );
                     return;
                 }
-                let work = self.0.0.tasks.named_child("Load tags");
-                let scope = (*work).clone();
-                let cancel = work.token();
-                {
+                let (scope, cancel) = {
                     let mut state = self.0.0.state.borrow_mut();
-                    if let Some(tab) = state.tab_by_id(id) {
-                        if !matches!(tab.contents, Contents::Tags { .. }) {
-                            tab.contents = Contents::LoadingCollection;
-                            tab.rows.clear();
-                        }
-                        tab.work = Some(work);
+                    let Some(tab) = state.tab_by_id(id) else {
+                        return;
+                    };
+                    if !tab.navigation.is_current_request(&request) {
+                        return;
                     }
-                }
+                    let work = self.0.0.tasks.named_child("Load tags");
+                    let scope = (*work).clone();
+                    let cancel = work.token();
+                    tab.set_load_work(request.id(), work);
+                    (scope, cancel)
+                };
                 self.0.changed();
                 let (tx, mut rx) = mpsc::unbounded_channel();
                 let tag = tag_addr.tag().to_owned();
@@ -1082,12 +1142,16 @@ impl Navigator<'_> {
             let Some(tab) = state.tab_by_id(id) else {
                 return;
             };
+            if !tab.navigation.is_current_request(&request) {
+                return;
+            }
             let work = self.0.0.tasks.named_child("Load directory");
             let scope = (*work).clone();
             let cancel = work.token();
-            tab.work = Some(work);
+            tab.set_load_work(request.id(), work);
             (scope, cancel)
         };
+        self.0.changed();
         enum DirLoadMsg {
             Partial(Arc<directory::DirectorySnapshot>),
             Done(Result<Option<Arc<directory::DirectorySnapshot>>, directory::Error>),
@@ -1168,7 +1232,7 @@ impl Navigator<'_> {
                                                 "directory scan entry warning"
                                             );
                                         }
-                                        tab.work = None;
+                                        tab.clear_load_work(request.id());
                                         tab.contents = Contents::Directory;
                                         let loc = tab.navigation.location().clone();
                                         if request.records_recent() {
@@ -1183,11 +1247,10 @@ impl Navigator<'_> {
                                         Some(Ok(loc))
                                     }
                                     Err(error) => {
+                                        tab.clear_load_work(request.id());
                                         if error.is_cancelled() {
-                                            tab.work = None;
                                             None
                                         } else {
-                                            tab.work = None;
                                             tab.contents = Contents::Unavailable(error.to_string());
                                             tab.rows.clear();
                                             tab.backing =
@@ -1225,27 +1288,30 @@ impl Navigator<'_> {
     }
 
     fn start_watch(&self, id: u64) {
-        let key = (Rc::as_ptr(&self.0.0) as usize, id);
         let watch_prefs = self.0.0.preferences.snapshot().files.watching;
-        let path = self.0.read_untracked(|state| {
-            let tab = state.tabs.iter().find(|tab| tab.id == id)?;
-            if !matches!(tab.contents, Contents::Directory) {
-                return None;
+        let setup = {
+            let mut state = self.0.0.state.borrow_mut();
+            let Some(tab) = state.tab_by_id(id) else {
+                return;
+            };
+            if !matches!(tab.contents, Contents::Directory) || tab.navigation.is_loading() {
+                tab.clear_watch();
+                None
+            } else if let Some(path) = tab.navigation.path().map(Path::to_path_buf) {
+                let owner = self.0.0.tasks.named_child("Watch directory");
+                let scope = (*owner).clone();
+                let cancel = owner.token();
+                let generation = tab.set_watch(owner);
+                Some((path, scope, cancel, generation))
+            } else {
+                tab.clear_watch();
+                None
             }
-            tab.navigation.path().map(Path::to_path_buf)
-        });
-        let Some(path) = path else {
-            self.clear_watch(id);
+        };
+        let Some((path, scope, cancel, generation)) = setup else {
+            rows::clear_place_entries(self.0, id);
             return;
         };
-
-        ensure_watch_cleanup(self.0);
-        let owner = self.0.0.tasks.named_child("Watch directory");
-        let scope = (*owner).clone();
-        let cancel = owner.token();
-        WATCHES.with(|slot| {
-            slot.borrow_mut().insert(key, owner);
-        });
 
         let (tx, mut rx) = mpsc::unbounded_channel();
         let debounce = Duration::from_millis(watch_prefs.debounce_ms);
@@ -1294,12 +1360,24 @@ impl Navigator<'_> {
                     };
                     let target = ctx.read_untracked(|state| {
                         let tab = state.tabs.iter().find(|tab| tab.id == id)?;
-                        if !matches!(tab.contents, Contents::Directory) {
+                        if !tab.is_watch_current(generation)
+                            || !matches!(tab.contents, Contents::Directory)
+                        {
                             return None;
                         }
                         tab.navigation.directory_revision_snapshot()
                     });
                     let Some((revision, snapshot)) = target else {
+                        let still_current = ctx.read_untracked(|state| {
+                            state
+                                .tabs
+                                .iter()
+                                .find(|tab| tab.id == id)
+                                .is_some_and(|tab| tab.is_watch_current(generation))
+                        });
+                        if !still_current {
+                            break;
+                        }
                         continue;
                     };
                     let cancel = blocking_scope.token();
@@ -1311,24 +1389,27 @@ impl Navigator<'_> {
                     let Some(ctx) = weak.upgrade() else {
                         break;
                     };
-                    match result {
-                        Ok(Ok(Some(updated))) => {
-                            let applied = ctx.update(|state| {
-                                let Some(tab) = state.tab_by_id(id) else {
-                                    return false;
-                                };
-                                tab.navigation.update_directory(revision, updated)
-                            });
-                            if applied {
-                                Rows(&ctx).reproject(id);
-                                EnrichmentRunner(&ctx).enrich_directory(id);
-                            }
+                    let outcome = ctx.update(|state| {
+                        let Some(tab) = state.tab_by_id(id) else {
+                            return DirectoryWatchOutcome::IgnoreStale;
+                        };
+                        apply_directory_watch_reconcile(
+                            tab,
+                            generation,
+                            revision,
+                            result.map_err(|_| ()),
+                        )
+                    });
+                    match outcome {
+                        DirectoryWatchOutcome::Applied => {
+                            Rows(&ctx).reproject(id);
+                            EnrichmentRunner(&ctx).enrich_directory(id);
                         }
-                        Ok(Ok(None)) => {}
-                        Ok(Err(error)) if error.is_cancelled() => {}
-                        Ok(Err(_)) | Err(_) => {
+                        DirectoryWatchOutcome::NoChange => {}
+                        DirectoryWatchOutcome::RefreshTab => {
                             Navigator(&ctx).refresh_tab(id);
                         }
+                        DirectoryWatchOutcome::IgnoreStale => break,
                     }
                 }
             }));
@@ -1336,9 +1417,10 @@ impl Navigator<'_> {
     }
 
     fn clear_watch(&self, id: u64) {
-        let key = (Rc::as_ptr(&self.0.0) as usize, id);
-        WATCHES.with(|slot| {
-            slot.borrow_mut().remove(&key);
+        self.0.update(|state| {
+            if let Some(tab) = state.tab_by_id(id) {
+                tab.clear_watch();
+            }
         });
         rows::clear_place_entries(self.0, id);
     }
@@ -1347,25 +1429,22 @@ impl Navigator<'_> {
         let Some(xbel_path) = gds::service::desktop::recent_files::default_path() else {
             return;
         };
-        let is_recent = self.0.read_untracked(|state| {
-            state
-                .tabs
-                .iter()
-                .find(|tab| tab.id == id)
-                .is_some_and(|tab| matches!(tab.navigation.location(), Location::Recent))
-        });
-        if !is_recent {
-            return;
-        }
-
-        ensure_watch_cleanup(self.0);
-        let key = (Rc::as_ptr(&self.0.0) as usize, id);
-        let owner = self.0.0.tasks.named_child("Watch recently-used.xbel");
-        let scope = (*owner).clone();
-        let cancel = owner.token();
-        WATCHES.with(|slot| {
-            slot.borrow_mut().insert(key, owner);
-        });
+        let setup = {
+            let mut state = self.0.0.state.borrow_mut();
+            let Some(tab) = state.tab_by_id(id) else {
+                return;
+            };
+            if !matches!(tab.navigation.location(), Location::Recent) || tab.navigation.is_loading()
+            {
+                return;
+            }
+            let owner = self.0.0.tasks.named_child("Watch recently-used.xbel");
+            let scope = (*owner).clone();
+            let cancel = owner.token();
+            let generation = tab.set_watch(owner);
+            (scope, cancel, generation)
+        };
+        let (scope, cancel, generation) = setup;
 
         let (tx, mut rx) = mpsc::unbounded_channel();
         drop(scope.spawn_named("Recent files watcher", async move {
@@ -1409,17 +1488,19 @@ impl Navigator<'_> {
                     let Some(ctx) = weak.upgrade() else {
                         break;
                     };
-                    let still_recent = ctx.read_untracked(|state| {
+                    let should_refresh = ctx.read_untracked(|state| {
                         state
                             .tabs
                             .iter()
                             .find(|tab| tab.id == id)
                             .is_some_and(|tab| {
-                                matches!(tab.navigation.location(), Location::Recent)
+                                should_refresh_collection_watch(tab, generation, &Location::Recent)
                             })
                     });
-                    if still_recent {
+                    if should_refresh {
                         Navigator(&ctx).refresh_tab(id);
+                    } else {
+                        break;
                     }
                 }
             }));
@@ -1436,34 +1517,30 @@ impl Navigator<'_> {
             if !recycle::supported() {
                 return;
             }
-            let extra_dirs = self.0.read_untracked(|state| {
-                let tab = state.tabs.iter().find(|tab| tab.id == id)?;
+            let setup = {
+                let mut state = self.0.0.state.borrow_mut();
+                let Some(tab) = state.tab_by_id(id) else {
+                    return;
+                };
                 if !matches!(tab.navigation.location(), Location::Trash)
                     || tab.navigation.is_loading()
                 {
-                    return None;
+                    return;
                 }
-                let dirs = match &tab.contents {
+                let dirs: Vec<PathBuf> = match &tab.contents {
                     Contents::Trash(entries) => entries
                         .iter()
                         .filter_map(|entry| entry.info_directory().map(Path::to_path_buf))
                         .collect(),
                     _ => Vec::new(),
                 };
-                Some(dirs)
-            });
-            let Some(extra_dirs) = extra_dirs else {
-                return;
+                let owner = self.0.0.tasks.named_child("Watch Trash");
+                let scope = (*owner).clone();
+                let cancel = owner.token();
+                let generation = tab.set_watch(owner);
+                (dirs, scope, cancel, generation)
             };
-
-            ensure_watch_cleanup(self.0);
-            let key = (Rc::as_ptr(&self.0.0) as usize, id);
-            let owner = self.0.0.tasks.named_child("Watch Trash");
-            let scope = (*owner).clone();
-            let cancel = owner.token();
-            WATCHES.with(|slot| {
-                slot.borrow_mut().insert(key, owner);
-            });
+            let (extra_dirs, scope, cancel, generation) = setup;
 
             let (tx, mut rx) = mpsc::unbounded_channel();
             let blocking_scope = scope.clone();
@@ -1549,16 +1626,20 @@ impl Navigator<'_> {
                         let Some(ctx) = weak.upgrade() else {
                             break;
                         };
-                        let still_trash = ctx.read_untracked(|state| {
+                        let should_refresh = ctx.read_untracked(|state| {
                             state
                                 .tabs
                                 .iter()
                                 .find(|tab| tab.id == id)
                                 .is_some_and(|tab| {
-                                    matches!(tab.navigation.location(), Location::Trash)
+                                    should_refresh_collection_watch(
+                                        tab,
+                                        generation,
+                                        &Location::Trash,
+                                    )
                                 })
                         });
-                        if still_trash {
+                        if should_refresh {
                             Navigator(&ctx).refresh_tab(id);
                         } else {
                             break;
@@ -1570,26 +1651,43 @@ impl Navigator<'_> {
     }
 }
 
-thread_local! {
-    static WATCHES: RefCell<HashMap<(usize, u64), TaskOwner>> = RefCell::new(HashMap::new());
-    static WATCH_CLEANUP_WINDOWS: RefCell<HashSet<usize>> = RefCell::new(HashSet::new());
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(super) enum DirectoryWatchOutcome {
+    Applied,
+    NoChange,
+    RefreshTab,
+    IgnoreStale,
 }
 
-fn ensure_watch_cleanup(ctx: &Context) {
-    let window_key = Rc::as_ptr(&ctx.0) as usize;
-    let needs_cleanup = WATCH_CLEANUP_WINDOWS.with(|slot| slot.borrow_mut().insert(window_key));
-    if needs_cleanup {
-        ctx.0.owner.with(|| {
-            on_cleanup_local(move || {
-                WATCHES.with(|slot| {
-                    slot.borrow_mut().retain(|(win, _), _| *win != window_key);
-                });
-                WATCH_CLEANUP_WINDOWS.with(|slot| {
-                    slot.borrow_mut().remove(&window_key);
-                });
-            });
-        });
+pub(super) fn apply_directory_watch_reconcile(
+    tab: &mut Tab,
+    generation: u64,
+    revision: u64,
+    result: Result<Result<Option<Arc<directory::DirectorySnapshot>>, directory::Error>, ()>,
+) -> DirectoryWatchOutcome {
+    if !tab.is_watch_current(generation) {
+        return DirectoryWatchOutcome::IgnoreStale;
     }
+    match result {
+        Ok(Ok(Some(updated))) => {
+            if tab.navigation.update_directory(revision, updated) {
+                DirectoryWatchOutcome::Applied
+            } else {
+                DirectoryWatchOutcome::NoChange
+            }
+        }
+        Ok(Ok(None)) => DirectoryWatchOutcome::NoChange,
+        Ok(Err(error)) if error.is_cancelled() => DirectoryWatchOutcome::NoChange,
+        Ok(Err(_)) | Err(()) => DirectoryWatchOutcome::RefreshTab,
+    }
+}
+
+pub(super) fn should_refresh_collection_watch(
+    tab: &Tab,
+    generation: u64,
+    expected: &Location,
+) -> bool {
+    tab.is_watch_current(generation) && tab.navigation.location() == expected
 }
 
 pub(super) fn apply_toggle_pin(

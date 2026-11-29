@@ -19,8 +19,6 @@ use std::{
     borrow::Cow,
     collections::HashMap,
     ffi::OsStr,
-    fs::File,
-    io::Read,
     path::Path,
     sync::{Arc, LazyLock, RwLock},
 };
@@ -450,11 +448,13 @@ fn category_for_mime(db: &MimeDatabase, mime: &str, name: Option<&OsStr>) -> Con
 }
 
 fn read_header(path: &Path) -> Option<Vec<u8>> {
-    let file = File::open(path).ok()?;
-    let mut header = Vec::new();
-    let mut reader = file.take(HEADER_LEN);
-    reader.read_to_end(&mut header).ok()?;
-    Some(header)
+    gds::persistence::regular_file::read_prefix(
+        path,
+        HEADER_LEN,
+        gds::persistence::regular_file::SymlinkPolicy::Follow,
+    )
+    .ok()
+    .map(|(header, _)| header)
 }
 
 fn text_or_binary(header: &[u8]) -> ContentType {

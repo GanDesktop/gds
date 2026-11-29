@@ -402,41 +402,16 @@ pub(super) struct CollectionBodyState {
 
 impl CollectionBodyState {
     fn for_context(ctx: &Context) -> Option<Self> {
-        let (location, is_loading, unavailable, is_volumes, empty_rows) = ctx.read(|state| {
+        let (location, unavailable, is_volumes, empty_rows) = ctx.read(|state| {
             let tab = state.tab();
             let location = tab.navigation.location().clone();
-            let (is_loading, unavailable, is_volumes) = match &tab.contents {
-                Contents::LoadingCollection => (true, None, false),
-                Contents::Unavailable(msg) => (false, Some(msg.clone()), false),
-                Contents::Volumes => (false, None, true),
-                _ => (false, None, false),
+            let (unavailable, is_volumes) = match &tab.contents {
+                Contents::Unavailable(msg) => (Some(msg.clone()), false),
+                Contents::Volumes => (None, true),
+                _ => (None, false),
             };
-            (
-                location,
-                is_loading,
-                unavailable,
-                is_volumes,
-                tab.rows.is_empty(),
-            )
+            (location, unavailable, is_volumes, tab.rows.is_empty())
         });
-
-        if is_loading {
-            let title = match &location {
-                Location::Trash => i18n::text("recycle-loading"),
-                Location::Network => i18n::text("network-loading"),
-                Location::Volumes => i18n::text("device-discovering"),
-                Location::Tags(_) => i18n::text("tags-loading"),
-                _ => i18n::text("loading"),
-            };
-            return Some(Self {
-                icon: None,
-                title,
-                detail: None,
-                retry: false,
-                loading: true,
-                reconnect: false,
-            });
-        }
 
         if let Some(error) = unavailable {
             return Some(match &location {
@@ -1073,7 +1048,7 @@ fn collection_columns(ctx: &Context) -> Option<Vec<(&'static str, f32)>> {
             ])
         }
         Contents::Directory
-        | Contents::LoadingCollection
+        | Contents::EmptyRemote
         | Contents::Unavailable(_)
         | Contents::Network { .. } => None,
     }
@@ -1448,6 +1423,10 @@ fn collection_cells(ctx: &Context, row: &Row, selected: Binding<bool>) -> Option
 pub(in crate::pages::workspace) struct Collections<'a>(pub &'a Context);
 
 impl Collections<'_> {
+    pub(super) fn install_surfaces_stylesheet() {
+        install_surfaces_stylesheet();
+    }
+
     pub(super) fn network_content(&self) -> AnyView {
         network::network_content(self.0)
     }
@@ -1478,9 +1457,7 @@ impl Collections<'_> {
                 Contents::Remote { .. } => Some("empty-directory"),
                 Contents::Volumes => Some("device-none"),
                 Contents::Network { .. } => Some("network-empty"),
-                Contents::Directory | Contents::LoadingCollection | Contents::Unavailable(_) => {
-                    None
-                }
+                Contents::Directory | Contents::EmptyRemote | Contents::Unavailable(_) => None,
             }
         })
     }
@@ -1514,7 +1491,7 @@ impl Collections<'_> {
                     "volume-default-mount",
                 ]),
                 Contents::Directory
-                | Contents::LoadingCollection
+                | Contents::EmptyRemote
                 | Contents::Unavailable(_)
                 | Contents::Network { .. } => None,
             }

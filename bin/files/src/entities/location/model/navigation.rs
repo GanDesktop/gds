@@ -18,14 +18,36 @@ struct Visit<V> {
     view: V,
 }
 
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum LoadPhase {
+    Idle,
+    PendingInitial(Location),
+    StreamingPartial(Location),
+}
+
+#[derive(Debug, Clone)]
+enum PendingLoad {
+    Idle,
+    PendingInitial(LoadRequest),
+    StreamingPartial(LoadRequest),
+}
+
+impl PendingLoad {
+    fn request(&self) -> Option<&LoadRequest> {
+        match self {
+            Self::Idle => None,
+            Self::PendingInitial(request) | Self::StreamingPartial(request) => Some(request),
+        }
+    }
+}
+
 #[derive(Debug)]
 pub struct Navigation<V> {
     directory: Option<Arc<DirectorySnapshot>>,
     path: Option<PathBuf>,
     history: Vec<Visit<V>>,
     history_index: usize,
-    pending: Option<LoadRequest>,
-    pending_committed: bool,
+    pending: PendingLoad,
     revision: u64,
 }
 
@@ -47,6 +69,9 @@ pub struct LoadRequest {
 }
 
 impl LoadRequest {
+    pub fn id(&self) -> u64 {
+        self.id
+    }
     pub fn path(&self) -> Option<&Path> {
         self.path.as_deref()
     }
@@ -225,8 +250,7 @@ impl<V: Default> Navigation<V> {
                 view: V::default(),
             }],
             history_index: 0,
-            pending: None,
-            pending_committed: false,
+            pending: PendingLoad::Idle,
             revision: 0,
         }
     }
@@ -241,7 +265,7 @@ impl<V: Default> Navigation<V> {
         snapshot: impl Into<Arc<DirectorySnapshot>>,
     ) -> bool {
         let snapshot = snapshot.into();
-        if self.pending.is_some()
+        if self.is_loading()
             || self.revision != revision
             || self.path() != Some(snapshot.path.as_path())
         {
@@ -258,7 +282,7 @@ impl<V: Default> Navigation<V> {
         revision: u64,
         f: impl FnOnce(&mut Arc<DirectorySnapshot>) -> R,
     ) -> Option<R> {
-        if self.pending.is_some() || self.revision != revision {
+        if self.is_loading() || self.revision != revision {
             return None;
         }
         let snapshot = self.directory.as_mut()?;
@@ -327,14 +351,25 @@ impl<V: Default> Navigation<V> {
     pub fn history_len(&self) -> usize {
         self.history.len()
     }
+    pub fn load_phase(&self) -> LoadPhase {
+        match &self.pending {
+            PendingLoad::Idle => LoadPhase::Idle,
+            PendingLoad::PendingInitial(request) => {
+                LoadPhase::PendingInitial(request.location.clone())
+            }
+            PendingLoad::StreamingPartial(request) => {
+                LoadPhase::StreamingPartial(request.location.clone())
+            }
+        }
+    }
     pub fn is_loading(&self) -> bool {
-        self.pending.is_some()
+        !matches!(self.pending, PendingLoad::Idle)
     }
     pub fn pending_location(&self) -> Option<&Location> {
-        self.pending.as_ref().map(LoadRequest::location)
+        self.pending.request().map(LoadRequest::location)
     }
     pub fn pending_path(&self) -> Option<&Path> {
-        self.pending.as_ref().and_then(LoadRequest::path)
+        self.pending.request().and_then(LoadRequest::path)
     }
 
     pub fn prepare_open(
@@ -382,7 +417,7 @@ impl<V: Default> Navigation<V> {
         // load of the same location before it commits (e.g. desktop reveal requests).
         let record_recent = self
             .pending
-            .as_ref()
+            .request()
             .is_some_and(|pending| pending.record_recent && pending.location == *self.location());
         self.begin(
             self.location().clone(),
@@ -393,17 +428,19 @@ impl<V: Default> Navigation<V> {
         )
     }
     pub fn cancel_pending(&mut self) {
-        self.pending = None;
-        self.pending_committed = false;
+        self.pending = PendingLoad::Idle;
     }
     pub fn is_current_request(&self, request: &LoadRequest) -> bool {
         self.pending
-            .as_ref()
+            .request()
             .is_some_and(|pending| pending.id == request.id)
     }
     #[cfg(test)]
     pub fn had_partial_commit(&self, request: &LoadRequest) -> bool {
-        self.is_current_request(request) && self.pending_committed
+        matches!(
+            &self.pending,
+            PendingLoad::StreamingPartial(pending) if pending.id == request.id
+        )
     }
     /// Apply an intermediate progressive snapshot for an in-flight local directory scan
     /// while keeping [`Self::is_loading`] active until [`Self::finish_load`] completes.
@@ -415,11 +452,16 @@ impl<V: Default> Navigation<V> {
         if !self.is_current_request(request) || Some(snapshot.path.as_path()) != request.path() {
             return PartialLoadOutcome::Stale;
         }
-        let first = !self.pending_committed;
-        if first {
-            self.commit_destination(request);
-            self.pending_committed = true;
-        }
+        let first = match &self.pending {
+            PendingLoad::PendingInitial(pending) => {
+                let pending = pending.clone();
+                self.commit_destination(request);
+                self.pending = PendingLoad::StreamingPartial(pending);
+                true
+            }
+            PendingLoad::StreamingPartial(_) => false,
+            PendingLoad::Idle => return PartialLoadOutcome::Stale,
+        };
         self.directory = Some(snapshot);
         if first {
             PartialLoadOutcome::FirstCommit
@@ -437,9 +479,8 @@ impl<V: Default> Navigation<V> {
         if !self.is_current_request(request) {
             return Ok(LoadOutcome::Stale);
         }
-        let already_committed = self.pending_committed;
-        self.pending = None;
-        self.pending_committed = false;
+        let previous = std::mem::replace(&mut self.pending, PendingLoad::Idle);
+        let already_committed = matches!(previous, PendingLoad::StreamingPartial(_));
         let directory = result?;
         if directory.as_ref().map(|directory| directory.path.as_path()) != request.path() {
             return Err(Error::UnexpectedSnapshot);
@@ -489,8 +530,7 @@ impl<V: Default> Navigation<V> {
             record_recent,
         };
         self.revision = request.id;
-        self.pending = Some(request.clone());
-        self.pending_committed = false;
+        self.pending = PendingLoad::PendingInitial(request.clone());
         request
     }
 }

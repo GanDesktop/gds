@@ -20,7 +20,10 @@ use zgui::view::{EventCx, ListenerGuard, ListenerOptions, TimeoutHandle, Timers,
 use zgui::vocab::{Key, NamedKey, PointerButton};
 
 use crate::{
-    entities::file::{directory::Entry, ui::FileIcon},
+    entities::file::{
+        directory::{Entry, EntryKind, LinkTarget},
+        ui::FileIcon,
+    },
     pages::workspace::{
         navigation::Navigator,
         operations::Lifecycle,
@@ -166,13 +169,23 @@ pub(super) struct ActiveDragBatch {
 }
 
 impl ActiveDragBatch {
-    pub(super) fn from_paths(paths: &[PathBuf]) -> Self {
-        let all_directories = !paths.is_empty() && paths.iter().all(|path| path.is_dir());
+    pub(super) fn new(paths: &[PathBuf], all_directories: bool) -> Self {
         Self {
             paths: paths.iter().cloned().collect(),
-            all_directories,
+            all_directories: !paths.is_empty() && all_directories,
         }
     }
+}
+
+fn entry_is_directory(entry: &Entry) -> bool {
+    entry.kind == EntryKind::Directory
+        || matches!(
+            entry.details.target,
+            Some(LinkTarget::Resolved {
+                kind: EntryKind::Directory,
+                ..
+            })
+        )
 }
 
 #[derive(Clone, Debug)]
@@ -180,6 +193,7 @@ pub(super) struct DragItem {
     pub(super) path: PathBuf,
     pub(super) name: String,
     pub(super) icon: FileIcon,
+    pub(super) is_directory: bool,
 }
 
 impl From<&Entry> for DragItem {
@@ -188,6 +202,7 @@ impl From<&Entry> for DragItem {
             path: entry.path.clone(),
             name: entry.display_name.clone(),
             icon: FileIcon::for_entry(entry),
+            is_directory: entry_is_directory(entry),
         }
     }
 }
@@ -325,9 +340,27 @@ impl FileDrag {
         Self::is_source(destination) || Self::is_strict_descendant_of_source(destination)
     }
 
+    pub(super) fn active_sources_all_directories_for(paths: &[PathBuf]) -> Option<bool> {
+        if paths.is_empty() {
+            return None;
+        }
+        ACTIVE_DRAG_SOURCES.with(|slot| {
+            slot.borrow().values().find_map(|batch| {
+                (batch.paths.len() == paths.len()
+                    && paths.iter().all(|path| batch.paths.contains(path)))
+                .then_some(batch.all_directories)
+            })
+        })
+    }
+
     pub(super) fn all_directories(&self) -> bool {
-        let paths = self.paths();
-        !paths.is_empty() && paths.iter().all(|path| path.is_dir())
+        match &self.payload {
+            DragPayload::Single(entry) => entry_is_directory(entry),
+            DragPayload::Selection(inner) => {
+                let entries = inner.entries();
+                !entries.is_empty() && entries.iter().all(|item| item.is_directory)
+            }
+        }
     }
 
     pub(in crate::pages::workspace) fn paths(&self) -> Vec<PathBuf> {
@@ -952,8 +985,9 @@ impl DragCoordinator {
         ctx: &Context,
         session: DragSessionId,
         paths: Vec<PathBuf>,
+        all_directories: bool,
     ) {
-        set_active_drag_sources(ctx, paths.clone());
+        set_active_drag_sources(ctx, paths.clone(), all_directories);
         self.native_drag_session.set(Some(session));
         ctx.0.native_drag_active.set(true);
         *self.native_drag_paths.borrow_mut() = paths;
@@ -1402,7 +1436,7 @@ impl DragCoordinator {
             if try_native(&drag, &paths) {
                 return;
             }
-            set_active_drag_sources(ctx, paths);
+            set_active_drag_sources(ctx, paths, drag.all_directories());
             ev.capture_pointer();
             self.overlay
                 .begin(WindowDragPayload::Files(drag), pos.0, pos.1);
@@ -1578,9 +1612,9 @@ fn report_drag_rejection(
     }
 }
 
-fn set_active_drag_sources(ctx: &Context, paths: Vec<PathBuf>) {
+fn set_active_drag_sources(ctx: &Context, paths: Vec<PathBuf>, all_directories: bool) {
     let window_key = Rc::as_ptr(&ctx.0) as usize;
-    let batch = ActiveDragBatch::from_paths(&paths);
+    let batch = ActiveDragBatch::new(&paths, all_directories);
     ACTIVE_DRAG_SOURCES.with(|slot| {
         slot.borrow_mut().insert(window_key, batch);
     });

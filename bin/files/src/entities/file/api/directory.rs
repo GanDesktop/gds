@@ -22,7 +22,7 @@ use std::{
     collections::HashSet,
     ffi::{OsStr, OsString},
     fs::{self, DirEntry, FileType},
-    io::{self, Read},
+    io,
     ops::Deref,
     path::{Path, PathBuf},
     sync::Arc,
@@ -420,7 +420,7 @@ impl Entry {
         self.details.desktop_entry.as_ref()
     }
 
-    /// Whether this entry (or its symlink target) has a `.desktop` filename extension.
+    /// Whether this entry (or its symlink target) represents a `.desktop` launcher file.
     #[must_use]
     pub fn is_desktop_file(&self) -> bool {
         if self.details.desktop_entry.is_some() {
@@ -428,16 +428,19 @@ impl Entry {
         }
         match self.kind {
             EntryKind::File => gds::service::desktop::entry::is_desktop_file(&self.path),
-            EntryKind::SymbolicLink => {
-                gds::service::desktop::entry::is_desktop_file(&self.path)
-                    || matches!(
-                        self.details.target.as_ref(),
-                        Some(LinkTarget::Resolved {
-                            kind: EntryKind::File,
-                            content: Some(content),
-                        }) if content.mime.as_deref() == Some("application/x-desktop")
-                    )
-            }
+            EntryKind::SymbolicLink => match self.details.target.as_ref() {
+                Some(LinkTarget::Resolved {
+                    kind: EntryKind::File,
+                    content,
+                }) => {
+                    gds::service::desktop::entry::is_desktop_file(&self.path)
+                        || content
+                            .as_ref()
+                            .is_some_and(|ct| ct.mime.as_deref() == Some("application/x-desktop"))
+                }
+                Some(_) => false,
+                None => gds::service::desktop::entry::is_desktop_file(&self.path),
+            },
             _ => false,
         }
     }
@@ -748,17 +751,7 @@ impl Entry {
             }
             EntryKind::SymbolicLink => {
                 let target = LinkTarget::from_path(path);
-                let is_desktop_target = matches!(
-                    &target,
-                    LinkTarget::Resolved {
-                        kind: EntryKind::File,
-                        ..
-                    }
-                ) && (gds::service::desktop::entry::is_desktop_file(path)
-                    || fs::canonicalize(path).is_ok_and(|resolved| {
-                        gds::service::desktop::entry::is_desktop_file(&resolved)
-                    }));
-                if is_desktop_target {
+                if is_desktop_symlink_target(path, Some(&target)) {
                     details.desktop_entry = probe_desktop_entry(path, preferred_locale);
                 }
                 details.target = Some(target);
@@ -797,7 +790,7 @@ impl Entry {
         details.content = content;
         let desktop_probed = match kind {
             EntryKind::File => !gds::service::desktop::entry::is_desktop_file(path),
-            EntryKind::SymbolicLink => !gds::service::desktop::entry::is_desktop_file(path),
+            EntryKind::SymbolicLink => false,
             _ => true,
         };
         Self::from_parts(
@@ -813,6 +806,20 @@ impl Entry {
             desktop_probed,
         )
     }
+}
+
+/// Whether a symlink at `path` resolves to a regular `.desktop` launcher file
+/// (either via its own `.desktop` link name or its canonical target's `.desktop` name).
+pub(super) fn is_desktop_symlink_target(path: &Path, target: Option<&LinkTarget>) -> bool {
+    matches!(
+        target,
+        Some(LinkTarget::Resolved {
+            kind: EntryKind::File,
+            ..
+        })
+    ) && (gds::service::desktop::entry::is_desktop_file(path)
+        || fs::canonicalize(path)
+            .is_ok_and(|resolved| gds::service::desktop::entry::is_desktop_file(&resolved)))
 }
 
 pub(super) fn probe_desktop_entry(
@@ -910,23 +917,13 @@ impl From<FileType> for EntryKind {
 /// entries containing path separators or NUL bytes are ignored.
 pub(super) fn read_hidden_names(directory: &Path) -> HashSet<OsString> {
     let path = directory.join(DOT_HIDDEN_FILE);
-    let Ok(metadata) = fs::metadata(&path) else {
+    let Ok((raw, _)) = gds::persistence::regular_file::read_prefix(
+        &path,
+        MAX_DOT_HIDDEN_BYTES,
+        gds::persistence::regular_file::SymlinkPolicy::Follow,
+    ) else {
         return HashSet::new();
     };
-    if !metadata.is_file() {
-        return HashSet::new();
-    }
-    let Ok(file) = fs::File::open(&path) else {
-        return HashSet::new();
-    };
-    let mut raw = Vec::new();
-    if file
-        .take(MAX_DOT_HIDDEN_BYTES)
-        .read_to_end(&mut raw)
-        .is_err()
-    {
-        return HashSet::new();
-    }
     parse_hidden_names(&raw)
 }
 
