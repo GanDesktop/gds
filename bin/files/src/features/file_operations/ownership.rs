@@ -198,28 +198,30 @@ pub(crate) fn read(path: &Path) -> Result<Loaded, Error> {
     })
 }
 
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub(crate) struct OwnershipChange {
+    pub uid: Option<u32>,
+    pub gid: Option<u32>,
+    pub expected: Option<FileIdentity>,
+}
+
 /// Update owner/group on a descriptor opened without following symbolic links,
-/// optionally checking that `(st_dev, st_ino)` still matches `expected`.
+/// optionally checking that `(st_dev, st_ino)` still matches `change.expected`.
 ///
 /// # Errors
 /// Rejects symbolic links, identity mismatches, invalid IDs (`u32::MAX`), and OS ownership errors.
-pub(crate) fn save(
-    path: &Path,
-    uid: Option<u32>,
-    gid: Option<u32>,
-    expected: Option<FileIdentity>,
-) -> Result<(), Error> {
+pub(crate) fn save(path: &Path, change: OwnershipChange) -> Result<(), Error> {
     use rustix::{
         fs::{CWD, FileType, Gid, Mode, OFlags, Uid, fstat, openat},
         io::Errno,
     };
 
-    let owner = match uid {
+    let owner = match change.uid {
         Some(raw) if raw == u32::MAX => return Err(Error::InvalidId),
         Some(raw) => Some(Uid::from_raw(raw)),
         None => None,
     };
-    let group = match gid {
+    let group = match change.gid {
         Some(raw) if raw == u32::MAX => return Err(Error::InvalidId),
         Some(raw) => Some(Gid::from_raw(raw)),
         None => None,
@@ -242,7 +244,7 @@ pub(crate) fn save(
     if FileType::from_raw_mode(stat.st_mode) == FileType::Symlink {
         return Err(Error::Symlink);
     }
-    if let Some(expected) = expected {
+    if let Some(expected) = change.expected {
         let actual = FileIdentity {
             dev: stat.st_dev,
             ino: stat.st_ino,

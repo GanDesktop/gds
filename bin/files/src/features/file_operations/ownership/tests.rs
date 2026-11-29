@@ -13,7 +13,14 @@ fn read_and_save_reject_symlinks_without_modifying_target() {
     let target_info = read(&target).expect("read target ownership");
     assert!(matches!(read(&link), Err(Error::Symlink)));
     assert!(matches!(
-        save(&link, Some(target_info.uid), Some(target_info.gid), None),
+        save(
+            &link,
+            OwnershipChange {
+                uid: Some(target_info.uid),
+                gid: Some(target_info.gid),
+                expected: None,
+            },
+        ),
         Err(Error::Symlink)
     ));
 }
@@ -32,9 +39,11 @@ fn save_rejects_symlink_swap_after_load_without_following_link() {
 
     let err = save(
         &original,
-        Some(loaded.uid),
-        Some(loaded.gid),
-        Some(loaded.identity),
+        OwnershipChange {
+            uid: Some(loaded.uid),
+            gid: Some(loaded.gid),
+            expected: Some(loaded.identity),
+        },
     )
     .expect_err("symlink replacement must be rejected");
     assert!(matches!(err, Error::Symlink));
@@ -53,9 +62,11 @@ fn save_rejects_path_replaced_by_different_regular_file() {
 
     let err = save(
         &path,
-        Some(loaded.uid),
-        Some(loaded.gid),
-        Some(loaded.identity),
+        OwnershipChange {
+            uid: Some(loaded.uid),
+            gid: Some(loaded.gid),
+            expected: Some(loaded.identity),
+        },
     )
     .expect_err("replaced inode must be rejected");
     assert!(matches!(err, Error::IdentityChanged));
@@ -70,9 +81,11 @@ fn save_succeeds_for_unchanged_regular_file_identity() {
 
     save(
         &path,
-        Some(loaded.uid),
-        Some(loaded.gid),
-        Some(loaded.identity),
+        OwnershipChange {
+            uid: Some(loaded.uid),
+            gid: Some(loaded.gid),
+            expected: Some(loaded.identity),
+        },
     )
     .expect("no-op ownership update for matching identity must succeed");
 }

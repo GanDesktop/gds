@@ -62,7 +62,7 @@ pub(in crate::pages::workspace) fn render_name_form(
     ctx: &Context,
     generation: u64,
     submit: Rc<dyn Fn(OsString)>,
-    decision_slot: &PromptDecisionSlot,
+    decision_slot: Option<&PromptDecisionSlot>,
 ) -> AnyView {
     if zgui::view::current_host().is_some() {
         install_stylesheet(NAME_FORM_SHEET, NAME_FORM_CSS);
@@ -75,18 +75,20 @@ pub(in crate::pages::workspace) fn render_name_form(
     let settled = Rc::new(Cell::new(false));
     let input_node = NodeRef::new();
 
-    let initial_text = presentation.initial_text;
-    let initial_selection = presentation.initial_selection;
-    let focus_effect = RenderEffect::new(move |mounted_before: Option<bool>| {
-        let mounted = input_node.get().is_some();
-        if mounted && mounted_before != Some(true) {
-            input_node.focus();
-            input_node.set_value(&initial_text);
-            input_node.set_selection(initial_selection.clone());
-        }
-        mounted
-    });
-    on_cleanup_local(move || drop(focus_effect));
+    if decision_slot.is_some() {
+        let initial_text = presentation.initial_text;
+        let initial_selection = presentation.initial_selection;
+        let focus_effect = RenderEffect::new(move |mounted_before: Option<bool>| {
+            let mounted = input_node.get().is_some();
+            if mounted && mounted_before != Some(true) {
+                input_node.focus();
+                input_node.set_value(&initial_text);
+                input_node.set_selection(initial_selection.clone());
+            }
+            mounted
+        });
+        on_cleanup_local(move || drop(focus_effect));
+    }
 
     let clear_error_effect = RenderEffect::new(move |prev: Option<String>| {
         let current = value.get();
@@ -163,7 +165,9 @@ pub(in crate::pages::workspace) fn render_name_form(
         }
     });
 
-    decision_slot.register(false, Some(Rc::clone(&composing)), decision_cb);
+    if let Some(slot) = decision_slot {
+        slot.register(false, Some(Rc::clone(&composing)), decision_cb);
+    }
 
     let key_submit = submit_action;
     let key_cancel = Rc::clone(&cancel_action);

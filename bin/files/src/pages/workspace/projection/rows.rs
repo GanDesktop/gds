@@ -1,23 +1,20 @@
 //! Pure row projection, location/volume resolution, scroll, and sort/column configuration.
 
 use std::{
-    cell::RefCell,
-    collections::{HashMap, HashSet},
+    collections::HashMap,
     ffi::OsStr,
     path::{Path, PathBuf},
-    rc::Rc,
     sync::Arc,
 };
 
 use zgui::geom::{DevicePx, Point};
 use zgui::prelude::*;
-use zgui::reactive::on_cleanup_local;
 use zgui::view::{ScrollBehavior, ScrollTarget};
 
 use super::super::state::{
     context::Context,
     menus::{ColumnScope, Surface},
-    model::{Contents, Row, State, Tab},
+    model::{CachedSortOrder, Contents, Row, State, Tab},
 };
 use super::geometry::Geometry;
 use crate::{
@@ -53,69 +50,26 @@ pub(in crate::pages::workspace) enum Loaded {
     Volumes,
 }
 
-struct CachedSortOrder {
-    revision: u64,
-    entries_ptr: usize,
-    entries_len: usize,
-    sort: Sort,
-    indices: Vec<usize>,
-}
-
-thread_local! {
-    static PLACE_ENTRIES: RefCell<HashMap<(usize, u64), HashMap<PathBuf, directory::Entry>>> =
-        RefCell::new(HashMap::new());
-    static SORT_CACHE: RefCell<HashMap<(usize, u64), CachedSortOrder>> =
-        RefCell::new(HashMap::new());
-    static WINDOW_CLEANUP_WINDOWS: RefCell<HashSet<usize>> = RefCell::new(HashSet::new());
-}
-
-fn ensure_window_cache_cleanup(ctx: &Context) {
-    let window_key = Rc::as_ptr(&ctx.0) as usize;
-    let needs_cleanup = WINDOW_CLEANUP_WINDOWS.with(|slot| slot.borrow_mut().insert(window_key));
-    if needs_cleanup {
-        ctx.0.owner.with(|| {
-            on_cleanup_local(move || {
-                PLACE_ENTRIES.with(|slot| {
-                    slot.borrow_mut().retain(|(win, _), _| *win != window_key);
-                });
-                SORT_CACHE.with(|slot| {
-                    slot.borrow_mut().retain(|(win, _), _| *win != window_key);
-                });
-                WINDOW_CLEANUP_WINDOWS.with(|slot| {
-                    slot.borrow_mut().remove(&window_key);
-                });
-            });
-        });
-    }
-}
-
 pub(in crate::pages::workspace) fn set_place_entries(
     ctx: &Context,
     id: u64,
     entries: HashMap<PathBuf, directory::Entry>,
 ) {
-    ensure_window_cache_cleanup(ctx);
-    let key = (Rc::as_ptr(&ctx.0) as usize, id);
-    PLACE_ENTRIES.with(|slot| {
-        slot.borrow_mut().insert(key, entries);
-    });
+    if let Some(tab) = ctx.0.state.borrow_mut().tab_by_id(id) {
+        tab.place_entries = entries;
+    }
 }
 
 pub(in crate::pages::workspace) fn clear_place_entries(ctx: &Context, id: u64) {
-    let key = (Rc::as_ptr(&ctx.0) as usize, id);
-    PLACE_ENTRIES.with(|slot| {
-        slot.borrow_mut().remove(&key);
-    });
-}
-
-fn invalidate_sort_cache_key(key: (usize, u64)) {
-    SORT_CACHE.with(|slot| {
-        slot.borrow_mut().remove(&key);
-    });
+    if let Some(tab) = ctx.0.state.borrow_mut().tab_by_id(id) {
+        tab.place_entries.clear();
+    }
 }
 
 pub(in crate::pages::workspace) fn invalidate_sort_cache(ctx: &Context, id: u64) {
-    invalidate_sort_cache_key((Rc::as_ptr(&ctx.0) as usize, id));
+    if let Some(tab) = ctx.0.state.borrow_mut().tab_by_id(id) {
+        tab.sort_cache = None;
+    }
 }
 
 pub(in crate::pages::workspace) struct Rows<'a>(pub &'a Context);
@@ -230,26 +184,15 @@ impl Rows<'_> {
         location: &Location,
     ) -> Option<directory::Entry> {
         let path = self.resolve_path(location)?;
-        let tab_id = self.0.read(|state| {
+        self.0.read(|state| {
             let tab = state.tab();
             if let Contents::Tags { entries, .. } = &tab.contents
                 && let Some(found) = entries.iter().find(|entry| entry.path == path)
             {
-                return Err(found.clone());
+                return Some(found.clone());
             }
-            Ok(tab.id)
-        });
-        match tab_id {
-            Err(entry) => Some(entry),
-            Ok(id) => {
-                let key = (Rc::as_ptr(&self.0.0) as usize, id);
-                PLACE_ENTRIES.with(|slot| {
-                    slot.borrow()
-                        .get(&key)
-                        .and_then(|map| map.get(&path).cloned())
-                })
-            }
-        }
+            tab.place_entries.get(&path).cloned()
+        })
     }
 
     pub(in crate::pages::workspace) fn sortable_columns(&self) -> Vec<Column> {
@@ -269,8 +212,6 @@ impl Rows<'_> {
     }
 
     pub(in crate::pages::workspace) fn reproject(&self, id: u64) {
-        ensure_window_cache_cleanup(self.0);
-        let cache_key = (Rc::as_ptr(&self.0.0) as usize, id);
         let volumes_snapshot = self.0.0.volumes.snapshot_untracked().volumes;
         let pref_show_hidden = self.0.0.preferences.snapshot().files.show_hidden;
         let reveal_scroll_idx = {
@@ -288,12 +229,12 @@ impl Rows<'_> {
             let filter_lower = tab.navigation.view().filter.trim().to_lowercase();
             let sort = tab.sort;
             if !matches!(tab.contents, Contents::Directory) {
-                invalidate_sort_cache_key(cache_key);
+                tab.sort_cache = None;
             }
             let rows: Vec<Row> = match &tab.contents {
                 Contents::Directory => {
                     let Some(entries) = tab.navigation.directory_entries() else {
-                        invalidate_sort_cache_key(cache_key);
+                        tab.sort_cache = None;
                         tab.rows.clear();
                         tab.backing = SelectionBacking::from_items(std::iter::empty());
                         return;
@@ -307,12 +248,12 @@ impl Rows<'_> {
                         filter_lower.is_empty() || entry.matches_filter(&filter_lower)
                     };
                     if entries.is_empty() {
-                        invalidate_sort_cache_key(cache_key);
+                        tab.sort_cache = None;
                         Vec::new()
                     } else if sort.is_canonical()
                         && entries.iter().all(directory::Entry::label_matches_name)
                     {
-                        invalidate_sort_cache_key(cache_key);
+                        tab.sort_cache = None;
                         entries
                             .iter()
                             .filter(|entry| keep_entry(entry))
@@ -321,7 +262,7 @@ impl Rows<'_> {
                             .collect()
                     } else {
                         let revision = tab.navigation.revision();
-                        let entries_ptr = entries.as_ptr() as usize;
+                        let loading = tab.navigation.is_loading();
                         let entries_len = entries.len();
                         let project_from = |indices: &[usize]| -> Vec<Row> {
                             indices
@@ -332,33 +273,22 @@ impl Rows<'_> {
                                 })
                                 .collect()
                         };
-                        let cached_rows = SORT_CACHE.with(|slot| {
-                            let cache = slot.borrow();
-                            cache.get(&cache_key).and_then(|cached| {
-                                (cached.revision == revision
-                                    && cached.entries_ptr == entries_ptr
-                                    && cached.entries_len == entries_len
-                                    && cached.sort == sort)
-                                    .then(|| project_from(&cached.indices))
-                            })
-                        });
-                        if let Some(rows) = cached_rows {
-                            rows
+                        if let Some(cached) = tab
+                            .sort_cache
+                            .as_ref()
+                            .filter(|cached| cached.matches(revision, loading, entries_len, sort))
+                        {
+                            project_from(&cached.indices)
                         } else {
                             let mut indices: Vec<usize> = (0..entries_len).collect();
                             sort.sort_indices(entries, &mut indices);
                             let rows = project_from(&indices);
-                            SORT_CACHE.with(|slot| {
-                                slot.borrow_mut().insert(
-                                    cache_key,
-                                    CachedSortOrder {
-                                        revision,
-                                        entries_ptr,
-                                        entries_len,
-                                        sort,
-                                        indices,
-                                    },
-                                );
+                            tab.sort_cache = Some(CachedSortOrder {
+                                revision,
+                                loading,
+                                entries_len,
+                                sort,
+                                indices,
                             });
                             rows
                         }

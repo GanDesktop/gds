@@ -330,7 +330,7 @@ pub(in crate::pages::workspace) fn render_conflict_dialog(
     mode: transfer::Mode,
     conflict: PasteConflict,
     resolve: Rc<dyn Fn(ConflictResolution)>,
-    decision_slot: &PromptDecisionSlot,
+    decision_slot: Option<&PromptDecisionSlot>,
 ) -> AnyView {
     if zgui::view::current_host().is_some() {
         install_stylesheet(CONFLICT_DIALOG_SHEET, CONFLICT_DIALOG_CSS);
@@ -388,42 +388,44 @@ pub(in crate::pages::workspace) fn render_conflict_dialog(
     let reset_reference = initial_display.clone();
     let rename_modified = Signal::derive_local(move || rename_value.get() != reset_reference);
 
-    // Focus dialog body on initial mount when rename starts collapsed so Escape works immediately
-    // without putting a distracting cursor in a hidden or secondary text field.
-    let initial_body_focus = !can_return_from_rename;
-    let body_focus_effect = RenderEffect::new(move |mounted_before: Option<bool>| {
-        let mounted = body_node.get().is_some();
-        if !initial_body_focus && mounted && mounted_before != Some(true) {
-            body_node.focus();
-        }
-        mounted
-    });
-    on_cleanup_local(move || drop(body_focus_effect));
+    if decision_slot.is_some() {
+        // Focus dialog body on initial mount when rename starts collapsed so Escape works immediately
+        // without putting a distracting cursor in a hidden or secondary text field.
+        let initial_body_focus = !can_return_from_rename;
+        let body_focus_effect = RenderEffect::new(move |mounted_before: Option<bool>| {
+            let mounted = body_node.get().is_some();
+            if !initial_body_focus && mounted && mounted_before != Some(true) {
+                body_node.focus();
+            }
+            mounted
+        });
+        on_cleanup_local(move || drop(body_focus_effect));
 
-    // Whenever the inline rename input mounts (either on TypeMismatch open or after clicking
-    // "Rename…"), focus it and select the suggested filename stem.
-    let focus_text = initial_display.clone();
-    let input_focus_effect = RenderEffect::new(move |mounted_before: Option<bool>| {
-        let mounted = rename_mode.get() && !apply_all.get() && input_node.get().is_some();
-        if mounted && mounted_before != Some(true) {
-            input_node.focus();
-            let current = rename_value.get_untracked();
-            let text_to_select = if current == focus_text {
-                &focus_text
-            } else {
-                &current
-            };
-            input_node.set_value(text_to_select);
-            let end = if current == focus_text {
-                selection_end
-            } else {
-                text_to_select.len()
-            };
-            input_node.set_selection(0..end);
-        }
-        mounted
-    });
-    on_cleanup_local(move || drop(input_focus_effect));
+        // Whenever the inline rename input mounts (either on TypeMismatch open or after clicking
+        // "Rename…"), focus it and select the suggested filename stem.
+        let focus_text = initial_display.clone();
+        let input_focus_effect = RenderEffect::new(move |mounted_before: Option<bool>| {
+            let mounted = rename_mode.get() && !apply_all.get() && input_node.get().is_some();
+            if mounted && mounted_before != Some(true) {
+                input_node.focus();
+                let current = rename_value.get_untracked();
+                let text_to_select = if current == focus_text {
+                    &focus_text
+                } else {
+                    &current
+                };
+                input_node.set_value(text_to_select);
+                let end = if current == focus_text {
+                    selection_end
+                } else {
+                    text_to_select.len()
+                };
+                input_node.set_selection(0..end);
+            }
+            mounted
+        });
+        on_cleanup_local(move || drop(input_focus_effect));
+    }
 
     let title = match kind {
         ConflictKind::DirectoryIntoDirectory => {
@@ -575,31 +577,33 @@ pub(in crate::pages::workspace) fn render_conflict_dialog(
     });
 
     #[cfg(test)]
-    LAST_CONFLICT_ACTIONS.with(|slot| {
-        *slot.borrow_mut() = Some(ConflictTestHooks {
-            kind,
-            relative_dir: conflict.relative_dir.clone(),
-            remaining_after_current: conflict.remaining_after_current,
-            has_apply_all: conflict.has_more_conflicts_possible,
-            apply_all,
-            rename_mode,
-            rename_value,
-            rename_invalid,
-            #[cfg(feature = "files-e2e")]
-            body_node,
-            #[cfg(feature = "files-e2e")]
-            batch_node,
-            #[cfg(feature = "files-e2e")]
-            footer_row_node,
-            enter_or_auto_rename: Rc::clone(&enter_or_auto_rename_action),
-            exit_rename: exit_rename_action.clone(),
-            confirm_rename: Rc::clone(&confirm_rename_action),
-            replace: replace_action.clone(),
-            merge: merge_action.clone(),
-            skip: Rc::clone(&skip_action),
-            abort: Rc::clone(&abort_action),
+    if decision_slot.is_some() {
+        LAST_CONFLICT_ACTIONS.with(|slot| {
+            *slot.borrow_mut() = Some(ConflictTestHooks {
+                kind,
+                relative_dir: conflict.relative_dir.clone(),
+                remaining_after_current: conflict.remaining_after_current,
+                has_apply_all: conflict.has_more_conflicts_possible,
+                apply_all,
+                rename_mode,
+                rename_value,
+                rename_invalid,
+                #[cfg(feature = "files-e2e")]
+                body_node,
+                #[cfg(feature = "files-e2e")]
+                batch_node,
+                #[cfg(feature = "files-e2e")]
+                footer_row_node,
+                enter_or_auto_rename: Rc::clone(&enter_or_auto_rename_action),
+                exit_rename: exit_rename_action.clone(),
+                confirm_rename: Rc::clone(&confirm_rename_action),
+                replace: replace_action.clone(),
+                merge: merge_action.clone(),
+                skip: Rc::clone(&skip_action),
+                abort: Rc::clone(&abort_action),
+            });
         });
-    });
+    }
 
     // Escape in Rename mode cleanly returns to the main decision choices when applicable; a second
     // Escape (or Escape in State 1 / TypeMismatch) aborts the batch.
@@ -643,7 +647,9 @@ pub(in crate::pages::workspace) fn render_conflict_dialog(
             DialogDecision::Dismiss => decision_abort(),
         }
     });
-    decision_slot.register(false, Some(Rc::clone(&composing)), decision_cb);
+    if let Some(slot) = decision_slot {
+        slot.register(false, Some(Rc::clone(&composing)), decision_cb);
+    }
 
     let dialog_escape = Rc::clone(&handle_escape);
     let dialog_composing = Rc::clone(&composing);

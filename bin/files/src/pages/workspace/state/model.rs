@@ -1,4 +1,5 @@
 use std::{
+    collections::HashMap,
     path::{Path, PathBuf},
     sync::{
         Arc,
@@ -283,6 +284,29 @@ impl ActiveWatch {
     }
 }
 
+pub(in crate::pages::workspace) struct CachedSortOrder {
+    pub revision: u64,
+    pub loading: bool,
+    pub entries_len: usize,
+    pub sort: sorting::Sort,
+    pub indices: Vec<usize>,
+}
+
+impl CachedSortOrder {
+    pub fn matches(
+        &self,
+        revision: u64,
+        loading: bool,
+        entries_len: usize,
+        sort: sorting::Sort,
+    ) -> bool {
+        self.revision == revision
+            && self.loading == loading
+            && self.entries_len == entries_len
+            && self.sort == sort
+    }
+}
+
 pub(in crate::pages::workspace) struct Tab {
     pub id: u64,
     pub navigation: Navigation<Visit>,
@@ -291,6 +315,8 @@ pub(in crate::pages::workspace) struct Tab {
     pub backing: Arc<SelectionBacking<RowKey>>,
     pub mode: ViewMode,
     pub sort: sorting::Sort,
+    pub sort_cache: Option<CachedSortOrder>,
+    pub place_entries: HashMap<PathBuf, directory::Entry>,
     pub columns: columns::Layout,
     pub pinned: bool,
     pub initial: InitialVisit,
@@ -322,6 +348,8 @@ impl Tab {
             id,
             mode: places.effective_view_mode(location.clone()),
             sort: places.effective_sort(location.clone()),
+            sort_cache: None,
+            place_entries: HashMap::new(),
             columns: places.effective_columns(location.clone()).clone(),
             navigation: Navigation::new(location, path),
             contents,

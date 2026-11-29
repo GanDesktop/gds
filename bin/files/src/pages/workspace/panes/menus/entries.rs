@@ -22,7 +22,7 @@ use crate::{
     },
     pages::workspace::{
         navigation::{Navigator, QuickAccess},
-        operations::{DeviceOps, Dispatch, Lifecycle, LocalOps, RemoteOps, TagOps},
+        operations::{DeviceOps, Dispatch, Lifecycle, LocalOps, PostUnlock, RemoteOps, TagOps},
         projection::Rows,
         state::{
             context::Context,
@@ -450,7 +450,7 @@ fn volume_entries(ctx: &Context, volume: &volumes::Volume) -> Vec<MenuEntry> {
             Some(IconName::Lock),
             None,
             busy,
-            move |c| DeviceOps(c).unlock_volume(unlock.clone(), true, false),
+            move |c| DeviceOps(c).unlock_volume(unlock.clone(), PostUnlock::OpenCurrentTab),
         ));
     } else if volume.mount_points.is_empty() {
         let id = volume.id.clone();

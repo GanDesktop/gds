@@ -5,7 +5,7 @@ use std::collections::HashSet;
 use std::{
     cell::{Cell, RefCell},
     collections::HashMap,
-    path::PathBuf,
+    path::{Path, PathBuf},
     rc::{Rc, Weak},
     sync::{
         Arc,
@@ -771,7 +771,40 @@ fn static_row_details(ctx: &Context, row: &Row) -> AnyView {
     }
 }
 
-type CachedDetailsEntry = (PathBuf, Option<(i64, i64)>, bool, u64, Properties);
+#[derive(Clone, Copy, PartialEq, Eq)]
+struct ChangedStamp {
+    seconds: i64,
+    nanos: i64,
+}
+
+impl From<(i64, i64)> for ChangedStamp {
+    fn from((seconds, nanos): (i64, i64)) -> Self {
+        Self { seconds, nanos }
+    }
+}
+
+struct CachedDetailsEntry {
+    path: PathBuf,
+    changed: Option<ChangedStamp>,
+    tags_enabled: bool,
+    details_revision: u64,
+    properties: Properties,
+}
+
+impl CachedDetailsEntry {
+    fn matches(
+        &self,
+        path: &Path,
+        changed: Option<ChangedStamp>,
+        tags_enabled: bool,
+        details_revision: u64,
+    ) -> bool {
+        self.path == path
+            && self.changed == changed
+            && self.tags_enabled == tags_enabled
+            && self.details_revision == details_revision
+    }
+}
 
 fn replace_cached_details(
     slot: &RefCell<Option<CachedDetailsEntry>>,
@@ -780,8 +813,8 @@ fn replace_cached_details(
     // Explicitly dispose the outgoing selection's child `Owner` outside any `Arena` lock so
     // unmounting the departed view never triggers a re-entrant `Arena::with_mut` deadlock.
     let previous = std::mem::replace(&mut *slot.borrow_mut(), next);
-    if let Some((_, _, _, _, props)) = previous {
-        props.dispose();
+    if let Some(entry) = previous {
+        entry.properties.dispose();
     }
 }
 
@@ -983,21 +1016,23 @@ impl Inspection<'_> {
                                 "Calculate selected directory sizes",
                                 move || measure_local_directories(&dirs_for_task, &cancel_for_task),
                             );
-                            drop(spawn_local(async move {
-                                let outcome = task.await;
-                                if job_ref.borrow().generation != my_gen {
-                                    return;
-                                }
-                                let next_state = match outcome {
-                                    Ok(Some(measurement)) => {
-                                        MultiDirSizeState::Measured(measurement)
+                            ctx.0.owner.with(|| {
+                                drop(spawn_local(async move {
+                                    let outcome = task.await;
+                                    if job_ref.borrow().generation != my_gen {
+                                        return;
                                     }
-                                    Ok(None) | Err(_) => MultiDirSizeState::Measured(
-                                        DirectoryMeasurement::Unavailable,
-                                    ),
-                                };
-                                let _ = sig.try_set(next_state);
-                            }));
+                                    let next_state = match outcome {
+                                        Ok(Some(measurement)) => {
+                                            MultiDirSizeState::Measured(measurement)
+                                        }
+                                        Ok(None) | Err(_) => MultiDirSizeState::Measured(
+                                            DirectoryMeasurement::Unavailable,
+                                        ),
+                                    };
+                                    let _ = sig.try_set(next_state);
+                                }));
+                            });
                         }
                         metadata_row(
                             "size",
@@ -1080,13 +1115,8 @@ impl Inspection<'_> {
                         let cache_hit = cached_entry
                             .borrow()
                             .as_ref()
-                            .filter(|(p, changed, enabled, cached_rev, _)| {
-                                *p == path_buf
-                                    && changed.is_none()
-                                    && *enabled == tags_enabled
-                                    && *cached_rev == rev
-                            })
-                            .map(|(_, _, _, _, props)| props.clone());
+                            .filter(|cached| cached.matches(&path_buf, None, tags_enabled, rev))
+                            .map(|cached| cached.properties.clone());
                         if let Some(hit) = cache_hit {
                             hit
                         } else {
@@ -1106,7 +1136,13 @@ impl Inspection<'_> {
                             );
                             replace_cached_details(
                                 &cached_entry,
-                                Some((path_buf, None, tags_enabled, rev, created.clone())),
+                                Some(CachedDetailsEntry {
+                                    path: path_buf,
+                                    changed: None,
+                                    tags_enabled,
+                                    details_revision: rev,
+                                    properties: created.clone(),
+                                }),
                             );
                             created
                         }
@@ -1117,17 +1153,13 @@ impl Inspection<'_> {
             };
 
             if let Some(entry) = local_entry_or_place {
+                let changed = entry.details.changed.map(ChangedStamp::from);
                 let props = {
                     let cache_hit = cached_entry
                         .borrow()
                         .as_ref()
-                        .filter(|(p, changed, enabled, cached_rev, _)| {
-                            *p == entry.path
-                                && *changed == entry.details.changed
-                                && *enabled == tags_enabled
-                                && *cached_rev == rev
-                        })
-                        .map(|(_, _, _, _, props)| props.clone());
+                        .filter(|cached| cached.matches(&entry.path, changed, tags_enabled, rev))
+                        .map(|cached| cached.properties.clone());
                     if let Some(hit) = cache_hit {
                         hit
                     } else {
@@ -1143,13 +1175,13 @@ impl Inspection<'_> {
                         );
                         replace_cached_details(
                             &cached_entry,
-                            Some((
-                                entry.path.clone(),
-                                entry.details.changed,
+                            Some(CachedDetailsEntry {
+                                path: entry.path.clone(),
+                                changed,
                                 tags_enabled,
-                                rev,
-                                created.clone(),
-                            )),
+                                details_revision: rev,
+                                properties: created.clone(),
+                            }),
                         );
                         created
                     }
@@ -1542,35 +1574,37 @@ impl Properties {
             .spawn_blocking_named("Inspect item properties", move || {
                 Entry::inspect_with_locale(&path, preferred_locale).map_err(|err| err.to_string())
             });
-        drop(spawn_local(async move {
-            let result = task
-                .await
-                .map_err(|err| err.to_string())
-                .and_then(std::convert::identity);
-            let Some(inner) = weak.upgrade() else {
-                return;
-            };
-            let target = Self(inner);
-            match result {
-                Ok(entry) => {
-                    let is_file = entry.kind == EntryKind::File;
-                    let is_symlink = entry.kind == EntryKind::SymbolicLink;
-                    let _ = target.0.entry.try_set(EntryState::Ready(entry));
-                    if is_file {
-                        target.load_extended_metadata();
+        self.0.owner.with(|| {
+            drop(spawn_local(async move {
+                let result = task
+                    .await
+                    .map_err(|err| err.to_string())
+                    .and_then(std::convert::identity);
+                let Some(inner) = weak.upgrade() else {
+                    return;
+                };
+                let target = Self(inner);
+                match result {
+                    Ok(entry) => {
+                        let is_file = entry.kind == EntryKind::File;
+                        let is_symlink = entry.kind == EntryKind::SymbolicLink;
+                        let _ = target.0.entry.try_set(EntryState::Ready(entry));
+                        if is_file {
+                            target.load_extended_metadata();
+                        }
+                        if cfg!(target_os = "linux") && !is_symlink {
+                            target.load_comment();
+                        }
+                        if target.0.tags_enabled {
+                            target.load_tags();
+                        }
                     }
-                    if cfg!(target_os = "linux") && !is_symlink {
-                        target.load_comment();
-                    }
-                    if target.0.tags_enabled {
-                        target.load_tags();
+                    Err(message) => {
+                        let _ = target.0.entry.try_set(EntryState::Failed(message));
                     }
                 }
-                Err(message) => {
-                    let _ = target.0.entry.try_set(EntryState::Failed(message));
-                }
-            }
-        }));
+            }));
+        });
     }
 
     fn load_extended_metadata(&self) {
@@ -1582,15 +1616,17 @@ impl Properties {
             .spawn_blocking_named("Read file extended metadata", move || {
                 file_tags::read_extended_metadata(&path)
             });
-        drop(spawn_local(async move {
-            let Ok(metadata) = task.await else {
-                return;
-            };
-            let Some(inner) = weak.upgrade() else {
-                return;
-            };
-            let _ = inner.extended_metadata.try_set(metadata);
-        }));
+        self.0.owner.with(|| {
+            drop(spawn_local(async move {
+                let Ok(metadata) = task.await else {
+                    return;
+                };
+                let Some(inner) = weak.upgrade() else {
+                    return;
+                };
+                let _ = inner.extended_metadata.try_set(metadata);
+            }));
+        });
     }
 
     fn load_comment(&self) {
@@ -1602,16 +1638,18 @@ impl Properties {
             .spawn_blocking_named("Read file comment", move || {
                 file_tags::read_comment(&path).map_err(|err| err.to_string())
             });
-        drop(spawn_local(async move {
-            let result = task
-                .await
-                .map_err(|err| err.to_string())
-                .and_then(std::convert::identity);
-            let Some(inner) = weak.upgrade() else {
-                return;
-            };
-            let _ = inner.comment.try_set(Some(result));
-        }));
+        self.0.owner.with(|| {
+            drop(spawn_local(async move {
+                let result = task
+                    .await
+                    .map_err(|err| err.to_string())
+                    .and_then(std::convert::identity);
+                let Some(inner) = weak.upgrade() else {
+                    return;
+                };
+                let _ = inner.comment.try_set(Some(result));
+            }));
+        });
     }
 
     fn load_tags(&self) {
@@ -1623,16 +1661,18 @@ impl Properties {
             .spawn_blocking_named("Read properties tags", move || {
                 file_tags::read(&path).map_err(|err| err.to_string())
             });
-        drop(spawn_local(async move {
-            let result = task
-                .await
-                .map_err(|err| err.to_string())
-                .and_then(std::convert::identity);
-            let Some(inner) = weak.upgrade() else {
-                return;
-            };
-            let _ = inner.tags.try_set(Some(result));
-        }));
+        self.0.owner.with(|| {
+            drop(spawn_local(async move {
+                let result = task
+                    .await
+                    .map_err(|err| err.to_string())
+                    .and_then(std::convert::identity);
+                let Some(inner) = weak.upgrade() else {
+                    return;
+                };
+                let _ = inner.tags.try_set(Some(result));
+            }));
+        });
     }
 
     fn load_description(&self, mime: Arc<str>) {
@@ -1643,17 +1683,19 @@ impl Properties {
             .spawn_blocking_named("Load MIME description", move || {
                 directory::mime_descriptions::preload_mime(&mime)
             });
-        drop(spawn_local(async move {
-            let Ok(true) = task.await else {
-                return;
-            };
-            let Some(inner) = weak.upgrade() else {
-                return;
-            };
-            let _ = inner
-                .description_version
-                .try_update(|version| *version = version.wrapping_add(1));
-        }));
+        self.0.owner.with(|| {
+            drop(spawn_local(async move {
+                let Ok(true) = task.await else {
+                    return;
+                };
+                let Some(inner) = weak.upgrade() else {
+                    return;
+                };
+                let _ = inner
+                    .description_version
+                    .try_update(|version| *version = version.wrapping_add(1));
+            }));
+        });
     }
 
     fn format_label(entry: &Entry) -> Option<String> {

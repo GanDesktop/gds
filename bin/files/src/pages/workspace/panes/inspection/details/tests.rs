@@ -271,6 +271,98 @@ fn properties_child_owner_disposes_selection_signals_without_disposing_parent() 
 }
 
 #[test]
+fn properties_reload_survives_transient_hole_owner_cleanup() {
+    use std::sync::{Condvar, PoisonError};
+    use std::time::Instant;
+    use zgui::reactive::FrameWaker;
+
+    #[derive(Default)]
+    struct NotifyWaker {
+        wakes: Mutex<u64>,
+        notify: Condvar,
+    }
+
+    impl FrameWaker for NotifyWaker {
+        fn wake(&self) {
+            let mut wakes = self.wakes.lock().unwrap_or_else(PoisonError::into_inner);
+            *wakes += 1;
+            self.notify.notify_all();
+        }
+    }
+
+    impl NotifyWaker {
+        fn wait_until(&self, timeout: Duration, mut settled: impl FnMut() -> bool) {
+            let deadline = Instant::now() + timeout;
+            loop {
+                let seen = *self.wakes.lock().unwrap_or_else(PoisonError::into_inner);
+                let outcome = flush();
+                if settled() {
+                    return;
+                }
+                if outcome.needs_another_frame {
+                    continue;
+                }
+                let mut wakes = self.wakes.lock().unwrap_or_else(PoisonError::into_inner);
+                while *wakes == seen {
+                    let remaining = deadline
+                        .checked_duration_since(Instant::now())
+                        .expect("timed out waiting for Properties::reload");
+                    let (guard, wait_result) = self
+                        .notify
+                        .wait_timeout(wakes, remaining)
+                        .unwrap_or_else(PoisonError::into_inner);
+                    wakes = guard;
+                    assert!(
+                        !wait_result.timed_out() || *wakes != seen,
+                        "timed out waiting for Properties::reload"
+                    );
+                }
+            }
+        }
+    }
+
+    let _ = install();
+    let waker = Arc::new(NotifyWaker::default());
+    set_frame_waker(Arc::clone(&waker) as Arc<dyn FrameWaker>);
+    let supervisor = Supervisor::new(false).expect("start test supervisor");
+    let scope = supervisor.scope();
+    let temp = tempfile::tempdir().expect("tempdir");
+    let file_path = temp.path().join("stable-owner.txt");
+    std::fs::write(&file_path, b"hello").expect("write item");
+
+    let parent_owner = Owner::new();
+    let shared_cache = parent_owner.with(|| Cache::with_scope(scope.clone(), Options::default()));
+
+    // Construct cached `Properties` while a transient `{move || ...}` hole Owner is current,
+    // then immediately dispose the transient hole Owner. Its reload task must stay attached to
+    // `props`'s own child Owner (parented to `parent_owner`) and still reach `EntryState::Ready`.
+    let transient_hole_owner = parent_owner.child();
+    let props = transient_hole_owner.with(|| {
+        let child_owner = parent_owner.child();
+        Properties::new_with_cache(
+            child_owner,
+            file_path.clone(),
+            shared_cache,
+            scope,
+            false,
+            false,
+        )
+    });
+    transient_hole_owner.cleanup();
+
+    waker.wait_until(Duration::from_secs(5), || {
+        matches!(
+            props.0.entry.try_get_untracked(),
+            Some(super::EntryState::Ready(_))
+        )
+    });
+
+    drop(props);
+    parent_owner.cleanup();
+    supervisor.shutdown();
+}
+
+#[test]
 fn measure_local_directories_reports_exact_for_readable_tree() {
     let temp = tempfile::tempdir().expect("tempdir");
     let sub = temp.path().join("sub");

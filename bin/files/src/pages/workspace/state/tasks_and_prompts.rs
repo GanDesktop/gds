@@ -358,12 +358,18 @@ pub(in crate::pages::workspace) struct ConfirmOptions {
     pub overflow_count: usize,
 }
 
+/// User submission from [`Prompt::UnlockVolume`].
+pub(in crate::pages::workspace) struct UnlockSubmission {
+    pub passphrase: String,
+    pub remember_in_keyring: bool,
+}
+
 /// Request payload for [`Prompt::UnlockVolume`].
 #[derive(Clone)]
 pub(in crate::pages::workspace) struct UnlockVolumeRequest {
     pub volume: volumes::Volume,
     pub initial_error: Option<String>,
-    pub submit: Rc<dyn Fn(String, bool)>,
+    pub submit: Rc<dyn Fn(UnlockSubmission)>,
 }
 
 struct ConflictSettlementInner {
@@ -430,6 +436,7 @@ pub(in crate::pages::workspace) enum Prompt {
         title: String,
         message: String,
         primary: String,
+        options: ConfirmOptions,
         accept: Rc<dyn Fn()>,
     },
 }

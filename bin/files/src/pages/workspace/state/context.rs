@@ -31,6 +31,7 @@ use super::{
     model::{
         AddressPresentation, BackgroundTask, BackgroundTasks, CancelTrigger, ConfirmOptions,
         ConflictSettlement, FILES_TASK_KEY, Operation, Pages, Pane, Prompt, State,
+        UnlockSubmission, UnlockVolumeRequest,
     },
     name_form::{NameForm, NamePurpose, PromptDecisionSlot},
     typeahead::TypeAhead,
@@ -271,7 +272,7 @@ pub(in crate::pages::workspace) struct Workspace {
     pub notice: RwSignal<Option<String>, LocalStorage>,
     pub prompt: RwSignal<Prompt, LocalStorage>,
     pub prompt_generation: RwSignal<u64, LocalStorage>,
-    pub confirm_options: RwSignal<ConfirmOptions, LocalStorage>,
+    pub prompt_queue: RefCell<VecDeque<Prompt>>,
     pub prompt_decisions: PromptDecisionSlot,
     pub address: RwSignal<String, LocalStorage>,
     pub filter: RwSignal<String, LocalStorage>,
@@ -396,22 +397,6 @@ impl Drop for TaskLease {
     fn drop(&mut self) {
         self.release();
     }
-}
-
-struct QueuedPrompt {
-    prompt: Prompt,
-    options: ConfirmOptions,
-    is_valid: Option<Box<dyn Fn(&Context) -> bool>>,
-}
-
-#[derive(Default)]
-struct WindowPromptQueue {
-    pending: VecDeque<QueuedPrompt>,
-    cleanup_registered: bool,
-}
-
-thread_local! {
-    static PROMPT_QUEUES: RefCell<HashMap<usize, WindowPromptQueue>> = RefCell::new(HashMap::new());
 }
 
 static NEXT_CONFLICT_PROMPT_ID: AtomicU64 = AtomicU64::new(1);
@@ -756,81 +741,51 @@ impl Context {
         }
     }
 
-    fn window_key(&self) -> usize {
-        Rc::as_ptr(&self.0) as usize
-    }
-
-    fn ensure_prompt_queue_cleanup(&self) {
-        let key = self.window_key();
-        let needs_registration = PROMPT_QUEUES.with(|queues| {
-            let mut queues = queues.borrow_mut();
-            let entry = queues.entry(key).or_default();
-            if entry.cleanup_registered {
-                false
-            } else {
-                entry.cleanup_registered = true;
-                true
-            }
-        });
-        if needs_registration {
-            self.0.owner.with(|| {
-                on_cleanup_local(move || {
-                    let drained = PROMPT_QUEUES
-                        .with(|queues| queues.borrow_mut().remove(&key))
-                        .map(|queue| queue.pending)
-                        .unwrap_or_default();
-                    for item in drained {
-                        cancel_prompt_settlement(item.prompt);
-                    }
-                });
-            });
+    pub(in crate::pages::workspace) fn drain_prompt_queue(&self) {
+        let drained = std::mem::take(&mut *self.0.prompt_queue.borrow_mut());
+        for prompt in drained {
+            cancel_prompt_settlement(prompt);
         }
     }
 
-    fn present_prompt_now(&self, prompt: Prompt, options: ConfirmOptions) {
+    fn is_prompt_still_valid(&self, prompt: &Prompt) -> bool {
+        match prompt {
+            Prompt::UnlockVolume(request) => self
+                .0
+                .volumes
+                .snapshot_untracked()
+                .volumes
+                .iter()
+                .any(|candidate| candidate.id == request.volume.id && candidate.locked),
+            Prompt::Closed
+            | Prompt::About
+            | Prompt::Name { .. }
+            | Prompt::Conflict { .. }
+            | Prompt::Confirm { .. } => true,
+        }
+    }
+
+    fn present_prompt_now(&self, prompt: Prompt) {
         debug_assert!(!matches!(prompt, Prompt::Closed));
         self.0.menus.close();
-        self.0.confirm_options.set(options);
         self.0.prompt.set(prompt);
         self.0
             .prompt_generation
             .update(|generation| *generation = generation.wrapping_add(1));
     }
 
-    fn enqueue_prompt(
-        &self,
-        prompt: Prompt,
-        options: ConfirmOptions,
-        is_valid: Option<Box<dyn Fn(&Context) -> bool>>,
-    ) {
+    fn enqueue_prompt(&self, prompt: Prompt) {
         debug_assert!(!matches!(prompt, Prompt::Closed));
-        self.ensure_prompt_queue_cleanup();
-        let queue_empty = PROMPT_QUEUES.with(|queues| {
-            queues
-                .borrow()
-                .get(&self.window_key())
-                .is_none_or(|queue| queue.pending.is_empty())
-        });
+        let queue_empty = self.0.prompt_queue.borrow().is_empty();
         if matches!(self.0.prompt.get_untracked(), Prompt::Closed) && queue_empty {
-            if is_valid.as_ref().is_none_or(|check| check(self)) {
-                self.present_prompt_now(prompt, options);
+            if self.is_prompt_still_valid(&prompt) {
+                self.present_prompt_now(prompt);
             } else {
                 cancel_prompt_settlement(prompt);
             }
             return;
         }
-        PROMPT_QUEUES.with(|queues| {
-            queues
-                .borrow_mut()
-                .entry(self.window_key())
-                .or_default()
-                .pending
-                .push_back(QueuedPrompt {
-                    prompt,
-                    options,
-                    is_valid,
-                });
-        });
+        self.0.prompt_queue.borrow_mut().push_back(prompt);
     }
 
     pub(in crate::pages::workspace) fn advance_prompt_queue_if_closed(&self) {
@@ -838,29 +793,20 @@ impl Context {
             return;
         }
         loop {
-            let next = PROMPT_QUEUES.with(|queues| {
-                queues
-                    .borrow_mut()
-                    .get_mut(&self.window_key())
-                    .and_then(|queue| queue.pending.pop_front())
-            });
-            let Some(item) = next else {
+            let next = self.0.prompt_queue.borrow_mut().pop_front();
+            let Some(prompt) = next else {
                 return;
             };
-            if item.is_valid.as_ref().is_none_or(|check| check(self)) {
-                self.present_prompt_now(item.prompt, item.options);
+            if self.is_prompt_still_valid(&prompt) {
+                self.present_prompt_now(prompt);
                 return;
             }
-            cancel_prompt_settlement(item.prompt);
+            cancel_prompt_settlement(prompt);
         }
     }
 
     pub(in crate::pages::workspace) fn open_prompt(&self, prompt: Prompt) {
-        self.open_prompt_with_options(prompt, ConfirmOptions::default());
-    }
-
-    fn open_prompt_with_options(&self, prompt: Prompt, options: ConfirmOptions) {
-        self.enqueue_prompt(prompt, options, None);
+        self.enqueue_prompt(prompt);
     }
 
     pub(in crate::pages::workspace) fn confirm_with_options(
@@ -871,15 +817,13 @@ impl Context {
         options: ConfirmOptions,
         accept: impl Fn() + 'static,
     ) {
-        self.open_prompt_with_options(
-            Prompt::Confirm {
-                title,
-                message,
-                primary,
-                accept: Rc::new(accept),
-            },
+        self.open_prompt(Prompt::Confirm {
+            title,
+            message,
+            primary,
             options,
-        );
+            accept: Rc::new(accept),
+        });
     }
 
     pub(in crate::pages::workspace) fn prompt_name(
@@ -920,29 +864,20 @@ impl Context {
         &self,
         volume: volumes::Volume,
         initial_error: Option<String>,
-        submit: impl Fn(String, bool) + 'static,
+        submit: impl Fn(UnlockSubmission) + 'static,
     ) {
         let weak = self.downgrade();
-        let volume_id = volume.id.clone();
-        let prompt = Prompt::UnlockVolume(super::model::UnlockVolumeRequest {
+        let prompt = Prompt::UnlockVolume(UnlockVolumeRequest {
             volume,
             initial_error,
-            submit: Rc::new(move |passphrase, remember| {
-                submit(passphrase, remember);
+            submit: Rc::new(move |submission| {
+                submit(submission);
                 if let Some(ctx) = weak.upgrade() {
                     ctx.advance_prompt_queue_if_closed();
                 }
             }),
         });
-        let is_valid: Box<dyn Fn(&Context) -> bool> = Box::new(move |ctx| {
-            ctx.0
-                .volumes
-                .snapshot_untracked()
-                .volumes
-                .iter()
-                .any(|candidate| candidate.id == volume_id && candidate.locked)
-        });
-        self.enqueue_prompt(prompt, ConfirmOptions::default(), Some(is_valid));
+        self.enqueue_prompt(prompt);
     }
 
     pub(in crate::pages::workspace) fn conflict_prompt(
@@ -983,19 +918,18 @@ impl Context {
             self.advance_prompt_queue_if_closed();
             return true;
         }
-        let queued = PROMPT_QUEUES.with(|queues| {
-            let mut queues = queues.borrow_mut();
-            let queue = queues.get_mut(&self.window_key())?;
-            let index = queue.pending.iter().position(|item| {
+        let queued = {
+            let mut queue = self.0.prompt_queue.borrow_mut();
+            let index = queue.iter().position(|prompt| {
                 matches!(
-                    &item.prompt,
+                    prompt,
                     Prompt::Conflict { settlement, .. } if settlement.id() == conflict_id
                 )
-            })?;
-            queue.pending.remove(index)
-        });
-        if let Some(item) = queued {
-            cancel_prompt_settlement(item.prompt);
+            });
+            index.and_then(|idx| queue.remove(idx))
+        };
+        if let Some(prompt) = queued {
+            cancel_prompt_settlement(prompt);
             return true;
         }
         false
@@ -1015,12 +949,7 @@ impl Context {
 
     #[cfg(test)]
     pub(in crate::pages::workspace) fn queued_prompt_count(&self) -> usize {
-        PROMPT_QUEUES.with(|queues| {
-            queues
-                .borrow()
-                .get(&self.window_key())
-                .map_or(0, |queue| queue.pending.len())
-        })
+        self.0.prompt_queue.borrow().len()
     }
 
     pub(in crate::pages::workspace) fn column_widths_map(

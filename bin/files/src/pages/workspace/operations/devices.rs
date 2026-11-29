@@ -51,6 +51,26 @@ thread_local! {
     static UNLOCK_LOOKUP_IN_FLIGHT: RefCell<HashSet<volumes::VolumeId>> = RefCell::new(HashSet::new());
 }
 
+struct UnlockLookupGuard {
+    volume_id: volumes::VolumeId,
+}
+
+impl UnlockLookupGuard {
+    fn try_acquire(volume_id: volumes::VolumeId) -> Option<Self> {
+        let inserted =
+            UNLOCK_LOOKUP_IN_FLIGHT.with(|slot| slot.borrow_mut().insert(volume_id.clone()));
+        inserted.then_some(Self { volume_id })
+    }
+}
+
+impl Drop for UnlockLookupGuard {
+    fn drop(&mut self) {
+        UNLOCK_LOOKUP_IN_FLIGHT.with(|slot| {
+            slot.borrow_mut().remove(&self.volume_id);
+        });
+    }
+}
+
 fn ensure_device_drain_observer(ctx: &Context) {
     let window_key = Rc::as_ptr(&ctx.0) as usize;
     let first_time = DEVICE_DRAIN_WINDOWS.with(|slot| slot.borrow_mut().insert(window_key));
@@ -108,22 +128,24 @@ enum UnlockSource {
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
-enum PostUnlock {
+pub(in crate::pages::workspace) enum PostUnlock {
+    #[allow(dead_code)]
     Stay,
-    Open { new_tab: bool },
+    OpenCurrentTab,
+    OpenNewTab,
 }
 
 impl PostUnlock {
-    fn from_flags(mount_after: bool, new_tab: bool) -> Self {
-        if mount_after {
-            Self::Open { new_tab }
-        } else {
-            Self::Stay
-        }
+    fn mount_after(self) -> bool {
+        matches!(self, Self::OpenCurrentTab | Self::OpenNewTab)
     }
 
-    fn mount_after(self) -> bool {
-        matches!(self, Self::Open { .. })
+    fn open_new_tab(self) -> Option<bool> {
+        match self {
+            Self::Stay => None,
+            Self::OpenCurrentTab => Some(false),
+            Self::OpenNewTab => Some(true),
+        }
     }
 }
 
@@ -362,7 +384,12 @@ impl DeviceOps<'_> {
             return;
         }
         if volume.locked {
-            self.unlock_volume(volume, true, new_tab);
+            let post_unlock = if new_tab {
+                PostUnlock::OpenNewTab
+            } else {
+                PostUnlock::OpenCurrentTab
+            };
+            self.unlock_volume(volume, post_unlock);
             return;
         }
         if !volume.mountable {
@@ -445,10 +472,8 @@ impl DeviceOps<'_> {
     pub(in crate::pages::workspace) fn unlock_volume(
         &self,
         volume: volumes::Volume,
-        mount_after: bool,
-        new_tab: bool,
+        post_unlock: PostUnlock,
     ) {
-        let post_unlock = PostUnlock::from_flags(mount_after, new_tab);
         if !volume.locked || self.device_is_busy_untracked(&volume.id) {
             return;
         }
@@ -456,57 +481,53 @@ impl DeviceOps<'_> {
             self.show_unlock_prompt(volume, post_unlock, None);
             return;
         };
-        let inserted =
-            UNLOCK_LOOKUP_IN_FLIGHT.with(|slot| slot.borrow_mut().insert(volume.id.clone()));
-        if !inserted {
+        let Some(lookup_guard) = UnlockLookupGuard::try_acquire(volume.id.clone()) else {
             return;
-        }
+        };
+        let task = self.0.scope().spawn_cancellable_named(
+            "Lookup encrypted volume passphrase",
+            async move {
+                match keyring::has_saved_volume_passphrase(&crypto_uuid).await {
+                    Ok(true) => keyring::lookup_volume_passphrase(&crypto_uuid)
+                        .await
+                        .ok()
+                        .flatten(),
+                    _ => None,
+                }
+            },
+        );
         let weak = self.0.downgrade();
-        let volume_id = volume.id.clone();
-        Gds::current().with(|| {
-            Gds::current().tasks().spawn_ui(
-                "Lookup encrypted volume passphrase",
-                async move {
-                    match keyring::has_saved_volume_passphrase(&crypto_uuid).await {
-                        Ok(true) => keyring::lookup_volume_passphrase(&crypto_uuid)
-                            .await
-                            .ok()
-                            .flatten(),
-                        _ => None,
+        self.0.0.owner.with(|| {
+            drop(spawn_local(async move {
+                let result = task.await;
+                drop(lookup_guard);
+                let Some(ctx) = weak.upgrade() else {
+                    return;
+                };
+                let current = ctx
+                    .0
+                    .volumes
+                    .snapshot_untracked()
+                    .volume(&volume.id)
+                    .cloned()
+                    .unwrap_or(volume);
+                if !current.locked {
+                    if let Some(new_tab) = post_unlock.open_new_tab() {
+                        DeviceOps(&ctx).open_volume(&current.id, new_tab);
                     }
-                },
-                move |result| {
-                    UNLOCK_LOOKUP_IN_FLIGHT.with(|slot| {
-                        slot.borrow_mut().remove(&volume_id);
-                    });
-                    let Some(ctx) = weak.upgrade() else {
-                        return;
-                    };
-                    let current = ctx
-                        .0
-                        .volumes
-                        .snapshot_untracked()
-                        .volume(&volume.id)
-                        .cloned()
-                        .unwrap_or(volume);
-                    if !current.locked {
-                        if let PostUnlock::Open { new_tab } = post_unlock {
-                            DeviceOps(&ctx).open_volume(&current.id, new_tab);
-                        }
-                        return;
-                    }
-                    if let Ok(Some(saved_passphrase)) = result {
-                        DeviceOps(&ctx).submit_volume_unlock(
-                            current,
-                            saved_passphrase,
-                            UnlockSource::Keyring,
-                            post_unlock,
-                        );
-                    } else {
-                        DeviceOps(&ctx).show_unlock_prompt(current, post_unlock, None);
-                    }
-                },
-            );
+                    return;
+                }
+                if let Ok(Some(saved_passphrase)) = result {
+                    DeviceOps(&ctx).submit_volume_unlock(
+                        current,
+                        saved_passphrase,
+                        UnlockSource::Keyring,
+                        post_unlock,
+                    );
+                } else {
+                    DeviceOps(&ctx).show_unlock_prompt(current, post_unlock, None);
+                }
+            }));
         });
     }
 
@@ -519,11 +540,13 @@ impl DeviceOps<'_> {
         let ctx = self.0.clone();
         let target_volume = volume.clone();
         self.0
-            .unlock_volume_prompt(volume, initial_error, move |passphrase, remember| {
+            .unlock_volume_prompt(volume, initial_error, move |submission| {
                 DeviceOps(&ctx).submit_volume_unlock(
                     target_volume.clone(),
-                    passphrase,
-                    UnlockSource::Prompt { remember },
+                    submission.passphrase,
+                    UnlockSource::Prompt {
+                        remember: submission.remember_in_keyring,
+                    },
                     post_unlock,
                 );
             });
@@ -568,7 +591,7 @@ impl DeviceOps<'_> {
                         if let (Some(uuid), Some(secret)) = (crypto_uuid, passphrase_to_save) {
                             devices.save_volume_passphrase(uuid, volume_name, secret);
                         }
-                        if let PostUnlock::Open { new_tab } = post_unlock
+                        if let Some(new_tab) = post_unlock.open_new_tab()
                             && let Some(unlocked) =
                                 outcome.unlocked_object.as_deref().and_then(|object| {
                                     ctx.0

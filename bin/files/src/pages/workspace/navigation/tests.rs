@@ -710,8 +710,8 @@ fn streaming_partial_rows_stay_visible_and_cancel_preserves_committed_contents()
         let initial_rows = browser.read_untracked(|state| state.tab().rows.len());
         assert!(initial_rows >= 2);
 
-        // 1. L65: Prepare a pending Trash load and cancel it before completion -> committed
-        // directory contents and rows stay intact (never stranded on an indefinite spinner).
+        // 1. Cancelling a pending Trash load before completion preserves the committed
+        // directory contents and rows instead of stranding the view on an indefinite spinner.
         let trash_req = browser.update(|state| {
             state
                 .tab_mut()
@@ -741,7 +741,7 @@ fn streaming_partial_rows_stay_visible_and_cancel_preserves_committed_contents()
             (LoadPhase::Idle, true, initial_rows)
         );
 
-        // 2. L66: PendingInitial shows loading spinner; once apply_partial_load commits partial
+        // 2. PendingInitial shows the loading spinner; once apply_partial_load commits partial
         // rows, WorkspaceView renders the live List with a streaming PageNotice instead of hiding
         // results behind the full-pane spinner.
         let cancel = CancellationToken::new();

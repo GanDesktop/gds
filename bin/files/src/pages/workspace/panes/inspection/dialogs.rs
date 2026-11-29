@@ -114,7 +114,7 @@ impl Inspection<'_> {
         let slots = dialog_slots(self.0);
         if let Some(editor) = slots.editor.get_untracked() {
             if !editor.is_saving_untracked() {
-                slots.editor.set(None);
+                replace_editor(slots.editor, None);
             }
             return true;
         }

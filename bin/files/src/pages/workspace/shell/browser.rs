@@ -2,6 +2,7 @@
 
 use std::{
     cell::{Cell, RefCell},
+    collections::VecDeque,
     ops::Deref,
     path::PathBuf,
     rc::Rc,
@@ -31,8 +32,7 @@ use super::super::{
         dock::Dock,
         menus::Menus,
         model::{
-            AddressPresentation, BackgroundTasks, ConfirmOptions, Contents, Operation, Pages,
-            Prompt, State, Tab,
+            AddressPresentation, BackgroundTasks, Contents, Operation, Pages, Prompt, State, Tab,
         },
         name_form::PromptDecisionSlot,
         ui_flags::{AccordionSelection, OpenPickerWindow},
@@ -253,7 +253,7 @@ impl Browser {
             notice,
             prompt: RwSignal::new_local(Prompt::Closed),
             prompt_generation: RwSignal::new_local(0),
-            confirm_options: RwSignal::new_local(ConfirmOptions::default()),
+            prompt_queue: RefCell::new(VecDeque::new()),
             prompt_decisions: PromptDecisionSlot::default(),
             address: RwSignal::new_local(location.display_address()),
             filter: RwSignal::new_local(String::new()),
@@ -305,6 +305,7 @@ impl Browser {
         on_cleanup_local(move || {
             if let Some(browser) = weak.upgrade() {
                 browser.0.alive.set(false);
+                browser.drain_prompt_queue();
                 *browser.0.pending_focus.borrow_mut() = None;
                 *browser.0.external_thumbnailer_probe.borrow_mut() = None;
                 browser.0.drag_sources.clear();

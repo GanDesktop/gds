@@ -277,12 +277,18 @@ const fn should_collapse_status_badge(window_compact: bool, active_controls: usi
     window_compact || active_controls > 1
 }
 
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum TaskCancelState {
+    NonCancellable,
+    Cancellable,
+    Cancelling,
+}
+
 enum Entry {
     Task {
         key: String,
         label: String,
-        cancellable: bool,
-        cancelled: bool,
+        cancel_state: TaskCancelState,
     },
     Selection {
         tab: u64,
@@ -727,11 +733,19 @@ impl StatusBar<'_> {
                 .0
                 .background_task_list()
                 .into_iter()
-                .map(|task| Entry::Task {
-                    key: task.key.clone(),
-                    label: task.display_label(),
-                    cancellable: task.is_cancellable(),
-                    cancelled: task.is_cancelled(),
+                .map(|task| {
+                    let cancel_state = if !task.is_cancellable() {
+                        TaskCancelState::NonCancellable
+                    } else if task.is_cancelled() {
+                        TaskCancelState::Cancelling
+                    } else {
+                        TaskCancelState::Cancellable
+                    };
+                    Entry::Task {
+                        key: task.key.clone(),
+                        label: task.display_label(),
+                        cancel_state,
+                    }
                 })
                 .collect(),
             Kind::Selection => {
@@ -805,32 +819,31 @@ impl StatusBar<'_> {
             Entry::Task {
                 key,
                 label,
-                cancellable,
-                cancelled,
+                cancel_state,
             } => {
                 let ctx = self.0.clone();
                 let task_key = key.clone();
-                let is_cancellable = *cancellable;
-                let is_cancelled = is_cancellable && *cancelled;
-                let display_label = if is_cancelled {
-                    format!("{label} — {}", i18n::text_untracked("tasks-cancelling"))
-                } else {
-                    label.clone()
+                let display_label = match cancel_state {
+                    TaskCancelState::Cancelling => {
+                        format!("{label} — {}", i18n::text_untracked("tasks-cancelling"))
+                    }
+                    TaskCancelState::NonCancellable | TaskCancelState::Cancellable => label.clone(),
                 };
-                let action = if is_cancellable {
-                    AnyView::new(view! {
-                        IconButton(
-                            icon = IconName::X,
-                            label = Signal::derive_local(|| i18n::text("operation-cancel")),
-                            size = ButtonSize::IconXs,
-                            disabled = Signal::stored_local(is_cancelled),
-                            on:click = move |_| {
-                                ctx.cancel_background_task(&task_key);
-                            }
-                        )
-                    })
-                } else {
-                    AnyView::new(())
+                let action = match cancel_state {
+                    TaskCancelState::NonCancellable => AnyView::new(()),
+                    TaskCancelState::Cancellable | TaskCancelState::Cancelling => {
+                        AnyView::new(view! {
+                            IconButton(
+                                icon = IconName::X,
+                                label = Signal::derive_local(|| i18n::text("operation-cancel")),
+                                size = ButtonSize::IconXs,
+                                disabled = Signal::stored_local(*cancel_state == TaskCancelState::Cancelling),
+                                on:click = move |_| {
+                                    ctx.cancel_background_task(&task_key);
+                                }
+                            )
+                        })
+                    }
                 };
                 self.status_row(
                     FileIcon::plain(IconName::ListTodo),

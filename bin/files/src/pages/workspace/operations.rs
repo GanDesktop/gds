@@ -9,7 +9,7 @@ pub(in crate::pages::workspace) mod picker;
 mod remote;
 mod tags;
 
-pub(in crate::pages::workspace) use devices::DeviceOps;
+pub(in crate::pages::workspace) use devices::{DeviceOps, PostUnlock};
 pub(in crate::pages::workspace) use dispatch::Dispatch;
 pub(in crate::pages::workspace) use lifecycle::Lifecycle;
 pub(in crate::pages::workspace) use local::LocalOps;

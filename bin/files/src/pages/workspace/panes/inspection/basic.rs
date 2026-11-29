@@ -22,7 +22,9 @@ use zgui_ui_primitives::Binding;
 use crate::entities::file::directory::Entry;
 use crate::entities::location::Location;
 #[cfg(unix)]
-use crate::features::file_operations::ownership::{self, FileIdentity, IdentityOption};
+use crate::features::file_operations::ownership::{
+    self, FileIdentity, IdentityOption, OwnershipChange,
+};
 use crate::features::file_operations::{history, rename};
 
 use super::editor::{BasicSaveOutcome, CommittedRename, OwnershipOutcome, TabPhase};
@@ -654,8 +656,14 @@ impl BasicEditor {
 
                 #[cfg(unix)]
                 if (target_uid.is_some() || target_gid.is_some())
-                    && let Err(err) =
-                        ownership::save(&active_path, target_uid, target_gid, active_identity)
+                    && let Err(err) = ownership::save(
+                        &active_path,
+                        OwnershipChange {
+                            uid: target_uid,
+                            gid: target_gid,
+                            expected: active_identity,
+                        },
+                    )
                 {
                     let identity_lost = err.is_identity_failure();
                     return Ok(BasicWorkResult {

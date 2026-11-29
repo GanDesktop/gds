@@ -1002,7 +1002,10 @@ fn desktop_entry_launch_prompts_when_untrusted_and_navigates_trusted_link() {
             !marker_check.exists(),
             "script must not execute before confirmation"
         );
-        let confirm_items = browser.0.confirm_options.get_untracked().items;
+        let confirm_items = match browser.0.prompt.get_untracked() {
+            Prompt::Confirm { options, .. } => options.items,
+            _ => panic!("expected active confirmation prompt"),
+        };
         assert!(
             confirm_items
                 .iter()
@@ -1373,4 +1376,107 @@ fn system_icon_theme_renders_and_falls_back_cleanly_in_live_workspace() {
             browser.view()
         })
         .expect("system icon theme live GUI test harness");
+}
+
+#[test]
+fn queued_confirm_survives_exiting_name_prompt_retained_render() {
+    use std::cell::Cell;
+
+    use crate::pages::workspace::state::model::ConfirmOptions;
+
+    let temp = tempfile::tempdir().expect("tempdir");
+    let supervisor = Supervisor::new(false).expect("tokio supervisor");
+    let bg_scope = supervisor.scope();
+    let start = temp.path().to_path_buf();
+    let browser_slot: Rc<RefCell<Option<Browser>>> = Rc::new(RefCell::new(None));
+    let slot_for_view = Rc::clone(&browser_slot);
+    let slot_for_driver = Rc::clone(&browser_slot);
+    let accepted = Rc::new(Cell::new(false));
+    let accepted_cb = Rc::clone(&accepted);
+    let accepted_check = Rc::clone(&accepted);
+
+    let driver = move |handler: Box<dyn AppHandler>| -> Result<(), PlatformError> {
+        let mut harness = Harness::new(handler);
+        harness.deliver_to_first(SurfaceEvent::Resized(Size::new(
+            DevicePx(1280.0),
+            DevicePx(800.0),
+        )));
+        harness.settle(16);
+        let browser = slot_for_driver
+            .borrow()
+            .as_ref()
+            .expect("browser mounted")
+            .clone();
+
+        // Open `Prompt::Name` and queue `Prompt::Confirm` behind it.
+        browser.prompt_name("Rename item".to_owned(), "before.txt".to_owned(), |_| {});
+        browser.confirm_with_options(
+            "Confirm action".to_owned(),
+            "Proceed with queued confirmation?".to_owned(),
+            "Proceed".to_owned(),
+            ConfirmOptions::default(),
+            move || accepted_cb.set(true),
+        );
+        zgui::reactive::flush();
+        harness.settle(6);
+        assert!(matches!(
+            browser.0.prompt.get_untracked(),
+            Prompt::Name { .. }
+        ));
+        assert_eq!(browser.queued_prompt_count(), 1);
+
+        // Cancel `Prompt::Name`: `Confirm` becomes active and increments `prompt_generation`
+        // while `Name`'s outgoing `ModalDialog` renders its `retained_name` exit snapshot.
+        // That retained render must NOT overwrite `PromptDecisionSlot` for `Confirm`.
+        browser.cancel_prompt();
+        zgui::reactive::flush();
+        harness.settle(4);
+        assert!(matches!(
+            browser.0.prompt.get_untracked(),
+            Prompt::Confirm { .. }
+        ));
+        assert_eq!(browser.queued_prompt_count(), 0);
+
+        send_key_chord(&mut harness, KeyEvent::character("a"), Modifiers::ALT);
+        zgui::reactive::flush();
+        harness.settle(4);
+        assert!(
+            accepted_check.get(),
+            "Alt+A must confirm the queued Confirm dialog instead of being clobbered by the exiting Name modal"
+        );
+        assert!(matches!(browser.0.prompt.get_untracked(), Prompt::Closed));
+
+        harness.shut_down();
+        Ok(())
+    };
+
+    zgui::app()
+        .with_fonts(Fonts::shipped_only())
+        .with_renderer(Box::new(noop_renderer))
+        .with_size(1280.0, 800.0)
+        .run_on(driver, move || {
+            let scope: Scope = bg_scope.clone();
+            let app = Gds::install(scope.clone());
+            // Keep motion enabled so the outgoing `Name` modal stays mounted during its exit
+            // animation while the queued `Confirm` dialog mounts and increments `prompt_generation`.
+            app.appearance().motion().set_enabled(true);
+            let _ = app.appearance().install_window_sheet();
+            app.i18n()
+                .install_catalog(files_i18n::prepare(Language::English).expect("English catalog"));
+            let _prefs = preferences::Service::install(preferences::Preferences::default(), &scope)
+                .expect("preferences service");
+            let browser = Browser::new(
+                LaunchOptions {
+                    places: Ok(Places::default()),
+                    start: start.clone(),
+                    home: start.clone(),
+                    picker: None,
+                },
+                volumes::Service::with_snapshot(scope, volumes::Snapshot::default()),
+                Rc::new(|_| {}),
+            );
+            *slot_for_view.borrow_mut() = Some(browser.clone());
+            browser.view()
+        })
+        .expect("queued prompt transition GUI test harness");
 }

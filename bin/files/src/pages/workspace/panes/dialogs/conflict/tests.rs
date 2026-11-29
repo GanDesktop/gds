@@ -455,7 +455,7 @@ fn conflict_dialog_gpu_layout_keeps_footer_single_row_across_states() {
                             mode,
                             conflict,
                             resolve,
-                            &snap_browser.0.prompt_decisions,
+                            Some(&snap_browser.0.prompt_decisions),
                         );
                         if let Some(snap_hooks) = take_conflict_test_hooks() {
                             if check_apply_all {

@@ -2,7 +2,6 @@
 
 use std::{cell::Cell, rc::Rc};
 
-use gds::app::Gds;
 use gds::service::remote::keyring;
 use gds::t;
 use gds::ui::feedback::dialog::{
@@ -11,7 +10,9 @@ use gds::ui::feedback::dialog::{
 };
 use gds::ui::{IconName, IconProps};
 use zgui::prelude::*;
-use zgui::reactive::{RenderEffect, RwSignal, Signal, UnsyncCallback, on_cleanup_local};
+use zgui::reactive::{
+    RenderEffect, RwSignal, Signal, UnsyncCallback, on_cleanup_local, spawn_local,
+};
 use zgui::view::install_stylesheet;
 use zgui::vocab::{ImeEvent, Key, NamedKey, Role};
 use zgui::{css, view};
@@ -20,7 +21,7 @@ use zgui_ui_primitives::Binding;
 
 use crate::pages::workspace::state::{
     context::Context,
-    model::{Prompt, UnlockVolumeRequest},
+    model::{Prompt, UnlockSubmission, UnlockVolumeRequest},
     name_form::PromptDecisionSlot,
 };
 use crate::shared::i18n;
@@ -86,7 +87,7 @@ pub(in crate::pages::workspace) fn render_unlock_volume_dialog(
     request: UnlockVolumeRequest,
     ctx: &Context,
     generation: u64,
-    decision_slot: &PromptDecisionSlot,
+    decision_slot: Option<&PromptDecisionSlot>,
 ) -> AnyView {
     if zgui::view::current_host().is_some() {
         install_stylesheet(UNLOCK_VOLUME_SHEET, UNLOCK_VOLUME_CSS);
@@ -109,35 +110,38 @@ pub(in crate::pages::workspace) fn render_unlock_volume_dialog(
         on_cleanup_local(move || alive_cleanup.set(false));
     }
 
-    if has_uuid {
+    if has_uuid && decision_slot.is_some() {
+        let probe_owner = ctx.scope().named_child("Check system keyring availability");
+        let task = probe_owner
+            .spawn_cancellable_named("Check system keyring availability", async {
+                keyring::is_available().await
+            });
         let alive_probe = Rc::clone(&alive);
-        Gds::current().with(|| {
-            Gds::current().tasks().spawn_ui(
-                "Check system keyring availability",
-                async { keyring::is_available().await },
-                move |result| {
-                    if !alive_probe.get() {
-                        return;
-                    }
-                    if let Ok(available) = result {
-                        keyring_available.set(Some(available));
-                        if !available {
-                            remember.set(false);
-                        }
-                    }
-                },
-            );
-        });
+        drop(spawn_local(async move {
+            let result = task.await;
+            if !alive_probe.get() {
+                return;
+            }
+            if let Ok(available) = result {
+                keyring_available.set(Some(available));
+                if !available {
+                    remember.set(false);
+                }
+            }
+        }));
+        on_cleanup_local(move || drop(probe_owner));
     }
 
-    let focus_effect = RenderEffect::new(move |mounted_before: Option<bool>| {
-        let mounted = input_node.get().is_some();
-        if mounted && mounted_before != Some(true) {
-            input_node.focus();
-        }
-        mounted
-    });
-    on_cleanup_local(move || drop(focus_effect));
+    if decision_slot.is_some() {
+        let focus_effect = RenderEffect::new(move |mounted_before: Option<bool>| {
+            let mounted = input_node.get().is_some();
+            if mounted && mounted_before != Some(true) {
+                input_node.focus();
+            }
+            mounted
+        });
+        on_cleanup_local(move || drop(focus_effect));
+    }
 
     let clear_error_effect = RenderEffect::new(move |prev: Option<String>| {
         let current = passphrase.get();
@@ -195,7 +199,10 @@ pub(in crate::pages::workspace) fn render_unlock_volume_dialog(
         error.set(None);
         passphrase.set(String::new());
         ctx_submit.0.prompt.set(Prompt::Closed);
-        submit_fn(secret, save);
+        submit_fn(UnlockSubmission {
+            passphrase: secret,
+            remember_in_keyring: save,
+        });
     });
 
     let ctx_cancel = ctx.clone();
@@ -225,7 +232,9 @@ pub(in crate::pages::workspace) fn render_unlock_volume_dialog(
         }
     });
 
-    decision_slot.register(false, Some(Rc::clone(&composing)), decision_cb);
+    if let Some(slot) = decision_slot {
+        slot.register(false, Some(Rc::clone(&composing)), decision_cb);
+    }
 
     let key_submit = submit_action;
     let key_cancel = Rc::clone(&cancel_action);
