@@ -20,6 +20,8 @@ pub enum Error {
     NotFile,
     #[error("external thumbnailers require the Bubblewrap (bwrap) sandbox")]
     SandboxUnavailable,
+    #[error("external thumbnailer is unavailable: {0}")]
+    ExternalToolUnavailable(String),
     #[error("external thumbnailer timed out")]
     ExternalTimeout,
     #[error("external thumbnailer failed: {0}")]

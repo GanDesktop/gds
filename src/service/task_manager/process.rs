@@ -6,9 +6,54 @@ use std::{
 };
 use tokio_util::sync::CancellationToken;
 
+#[derive(Clone, Copy)]
+enum ChildState {
+    Running,
+    Reaped(ExitStatus),
+}
+
 pub struct ChildGuard {
     child: Child,
     process_group: bool,
+    state: ChildState,
+}
+
+#[cfg(unix)]
+fn kill_process_group(pid: u32) {
+    if let Ok(raw) = i32::try_from(pid) {
+        let _ = nix::sys::signal::killpg(
+            nix::unistd::Pid::from_raw(raw),
+            nix::sys::signal::Signal::SIGKILL,
+        );
+    }
+}
+
+#[cfg(any(
+    target_os = "android",
+    target_os = "freebsd",
+    target_os = "haiku",
+    all(target_os = "linux", not(target_env = "uclibc")),
+))]
+fn poll_exited_without_reaping(pid: u32) -> io::Result<bool> {
+    use nix::{
+        errno::Errno,
+        sys::wait::{Id, WaitPidFlag, WaitStatus, waitid},
+        unistd::Pid,
+    };
+
+    let raw = i32::try_from(pid)
+        .map_err(|_| io::Error::new(io::ErrorKind::InvalidInput, "process ID out of range"))?;
+    loop {
+        match waitid(
+            Id::Pid(Pid::from_raw(raw)),
+            WaitPidFlag::WEXITED | WaitPidFlag::WNOWAIT | WaitPidFlag::WNOHANG,
+        ) {
+            Ok(WaitStatus::StillAlive) => return Ok(false),
+            Ok(_) => return Ok(true),
+            Err(Errno::EINTR) => continue,
+            Err(error) => return Err(error.into()),
+        }
+    }
 }
 
 impl ChildGuard {
@@ -16,6 +61,7 @@ impl ChildGuard {
         Self {
             child,
             process_group: false,
+            state: ChildState::Running,
         }
     }
 
@@ -34,9 +80,16 @@ impl ChildGuard {
         Ok(Self {
             child,
             process_group: true,
+            state: ChildState::Running,
         })
     }
 
+    /// Wait for the child to exit while honoring cancellation and timeout.
+    ///
+    /// When spawned in its own process group, the direct child stays un-reaped
+    /// until process-group cleanup runs so its PGID cannot be recycled before
+    /// `killpg` terminates lingering descendants.
+    ///
     /// # Errors
     /// Reports wait I/O failures, cancellation (`ErrorKind::Interrupted`), or timeout (`ErrorKind::TimedOut`).
     pub fn wait(
@@ -44,9 +97,12 @@ impl ChildGuard {
         cancel: &CancellationToken,
         timeout: Duration,
     ) -> io::Result<ExitStatus> {
+        if let ChildState::Reaped(status) = self.state {
+            return Ok(status);
+        }
         let start = Instant::now();
         loop {
-            if let Some(status) = self.child.try_wait()? {
+            if let Some(status) = self.try_finish()? {
                 return Ok(status);
             }
             if cancel.is_cancelled() {
@@ -58,26 +114,61 @@ impl ChildGuard {
             std::thread::sleep(Duration::from_millis(25));
         }
     }
+
+    fn try_finish(&mut self) -> io::Result<Option<ExitStatus>> {
+        #[cfg(any(
+            target_os = "android",
+            target_os = "freebsd",
+            target_os = "haiku",
+            all(target_os = "linux", not(target_env = "uclibc")),
+        ))]
+        if self.process_group {
+            let pid = self.child.id();
+            if poll_exited_without_reaping(pid)? {
+                // Leader PID is still pinned as an un-reaped zombie, so `killpg` is PID-reuse-safe.
+                kill_process_group(pid);
+                let status = self.child.wait()?;
+                self.state = ChildState::Reaped(status);
+                return Ok(Some(status));
+            }
+            return Ok(None);
+        }
+
+        if let Some(status) = self.child.try_wait()? {
+            self.state = ChildState::Reaped(status);
+            return Ok(Some(status));
+        }
+        Ok(None)
+    }
 }
 
 impl Drop for ChildGuard {
     fn drop(&mut self) {
-        if matches!(self.child.try_wait(), Ok(Some(_))) {
+        if matches!(self.state, ChildState::Reaped(_)) {
             return;
         }
         #[cfg(unix)]
         if self.process_group {
-            let pid = self.child.id();
-            let _ = nix::sys::signal::killpg(
-                nix::unistd::Pid::from_raw(pid as i32),
-                nix::sys::signal::Signal::SIGKILL,
-            );
+            // Even if the direct child already exited, it has not been reaped yet,
+            // so its PID/PGID remains pinned and safe to signal before reaping.
+            kill_process_group(self.child.id());
+            let _ = self.child.kill();
+            match self.child.wait() {
+                Ok(status) => self.state = ChildState::Reaped(status),
+                Err(error) => eprintln!("Cannot reap child during cleanup: {error}"),
+            }
+            return;
+        }
+        if let Ok(Some(status)) = self.child.try_wait() {
+            self.state = ChildState::Reaped(status);
+            return;
         }
         if let Err(error) = self.child.kill() {
             eprintln!("Cannot stop child during cleanup: {error}");
         }
-        if let Err(error) = self.child.wait() {
-            eprintln!("Cannot reap child during cleanup: {error}");
+        match self.child.wait() {
+            Ok(status) => self.state = ChildState::Reaped(status),
+            Err(error) => eprintln!("Cannot reap child during cleanup: {error}"),
         }
     }
 }
@@ -101,23 +192,56 @@ async fn read_bounded<R: tokio::io::AsyncRead + Unpin>(
     Ok(buf)
 }
 
-async fn terminate_child(child: &mut tokio::process::Child) -> io::Result<()> {
-    #[cfg(unix)]
-    if let Some(pid) = child.id() {
-        // Tokio clears id after reaping; never signal an already-reaped PID.
-        let _ = nix::sys::signal::killpg(
-            nix::unistd::Pid::from_raw(pid as i32),
-            nix::sys::signal::Signal::SIGKILL,
-        );
+struct AsyncProcessGroup {
+    child: tokio::process::Child,
+}
+
+impl AsyncProcessGroup {
+    async fn terminate(&mut self) -> io::Result<()> {
+        #[cfg(unix)]
+        if let Some(pid) = self.child.id() {
+            // The direct child has not been reaped yet, so `pid` (its PGID) cannot be recycled.
+            kill_process_group(pid);
+        }
+        if let Err(error) = self.child.start_kill()
+            && error.kind() != io::ErrorKind::InvalidInput
+        {
+            return Err(error);
+        }
+        self.child.wait().await?;
+        Ok(())
     }
-    child.start_kill()?;
-    child.wait().await?;
-    Ok(())
+}
+
+impl Drop for AsyncProcessGroup {
+    fn drop(&mut self) {
+        #[cfg(unix)]
+        if let Some(pid) = self.child.id() {
+            kill_process_group(pid);
+        }
+    }
+}
+
+enum CaptureEvent {
+    Stdout(io::Result<Vec<u8>>),
+    Stderr(io::Result<Vec<u8>>),
+    Cancelled,
+    TimedOut,
+}
+
+enum WaitEvent {
+    Exited(io::Result<ExitStatus>),
+    Cancelled,
+    TimedOut,
 }
 
 /// Capture a child and reap it on cancellation or timeout. On Unix, its process
 /// group is terminated together. Call inside a tracked task; do not abort that
 /// task while it is terminating the child.
+///
+/// The direct child is kept un-reaped until stdout/stderr reach EOF so its
+/// process-group ID stays pinned in the process table if it exits before a
+/// pipe-holding descendant.
 ///
 /// # Errors
 /// Reports process spawn or pipe I/O failures, cancellation (`ErrorKind::Interrupted`), or timeout (`ErrorKind::TimedOut`).
@@ -139,170 +263,69 @@ pub async fn output(
         .spawn()?;
     let stdout = child.stdout.take().expect("stdout was configured as piped");
     let stderr = child.stderr.take().expect("stderr was configured as piped");
+    let mut process = AsyncProcessGroup { child };
     let read_out = read_bounded(stdout, MAX_OUTPUT_BYTES);
     let read_err = read_bounded(stderr, MAX_OUTPUT_BYTES);
     tokio::pin!(read_out, read_err);
 
-    let mut status: Option<ExitStatus> = None;
     let mut out_result: Option<io::Result<Vec<u8>>> = None;
     let mut err_result: Option<io::Result<Vec<u8>>> = None;
 
     let deadline = tokio::time::sleep(timeout);
     tokio::pin!(deadline);
 
-    while status.is_none() || out_result.is_none() || err_result.is_none() {
+    while out_result.is_none() || err_result.is_none() {
         if cancel.is_cancelled() {
-            if status.is_none() {
-                terminate_child(&mut child).await?;
-            }
+            process.terminate().await?;
             return Err(io::ErrorKind::Interrupted.into());
         }
-        tokio::select! {
-            res = child.wait(), if status.is_none() => {
-                status = Some(res?);
-            }
-            res = &mut read_out, if out_result.is_none() => {
-                out_result = Some(res);
-            }
-            res = &mut read_err, if err_result.is_none() => {
-                err_result = Some(res);
-            }
-            _ = cancel.cancelled() => {
-                if status.is_none() {
-                    terminate_child(&mut child).await?;
-                }
+        let event = tokio::select! {
+            res = &mut read_out, if out_result.is_none() => CaptureEvent::Stdout(res),
+            res = &mut read_err, if err_result.is_none() => CaptureEvent::Stderr(res),
+            _ = cancel.cancelled() => CaptureEvent::Cancelled,
+            _ = &mut deadline => CaptureEvent::TimedOut,
+        };
+        match event {
+            CaptureEvent::Stdout(res) => out_result = Some(res),
+            CaptureEvent::Stderr(res) => err_result = Some(res),
+            CaptureEvent::Cancelled => {
+                process.terminate().await?;
                 return Err(io::ErrorKind::Interrupted.into());
             }
-            _ = &mut deadline => {
-                if status.is_none() {
-                    terminate_child(&mut child).await?;
-                }
+            CaptureEvent::TimedOut => {
+                process.terminate().await?;
                 return Err(io::ErrorKind::TimedOut.into());
             }
         }
     }
 
+    if cancel.is_cancelled() {
+        process.terminate().await?;
+        return Err(io::ErrorKind::Interrupted.into());
+    }
+    let wait_event = tokio::select! {
+        res = process.child.wait() => WaitEvent::Exited(res),
+        _ = cancel.cancelled() => WaitEvent::Cancelled,
+        _ = &mut deadline => WaitEvent::TimedOut,
+    };
+    let status = match wait_event {
+        WaitEvent::Exited(res) => res?,
+        WaitEvent::Cancelled => {
+            process.terminate().await?;
+            return Err(io::ErrorKind::Interrupted.into());
+        }
+        WaitEvent::TimedOut => {
+            process.terminate().await?;
+            return Err(io::ErrorKind::TimedOut.into());
+        }
+    };
+
     Ok(std::process::Output {
-        status: status.expect("loop exits only once status is collected"),
+        status,
         stdout: out_result.expect("loop exits only once stdout is collected")?,
         stderr: err_result.expect("loop exits only once stderr is collected")?,
     })
 }
 
 #[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[cfg(target_os = "linux")]
-    fn cleanup_pid_file(path: &std::path::Path) {
-        if let Ok(text) = std::fs::read_to_string(path)
-            && let Ok(pid) = text.trim().parse::<i32>()
-        {
-            let _ = nix::sys::signal::kill(
-                nix::unistd::Pid::from_raw(pid),
-                nix::sys::signal::Signal::SIGKILL,
-            );
-        }
-    }
-
-    #[cfg(target_os = "linux")]
-    #[tokio::test]
-    async fn output_timeout_returns_promptly_when_setsid_grandchild_holds_stdout() {
-        let dir = tempfile::tempdir().expect("tempdir");
-        let pid_file = dir.path().join("grandchild.pid");
-        let mut command = tokio::process::Command::new("sh");
-        command.args([
-            "-c",
-            "setsid sh -c 'echo $$ > \"$1\"; exec sleep 30' _ \"$1\" & exec sleep 30",
-            "_",
-            pid_file.to_str().expect("utf8 path"),
-        ]);
-
-        let started = Instant::now();
-        let result = output(
-            &mut command,
-            &CancellationToken::new(),
-            Duration::from_millis(150),
-        )
-        .await;
-        let elapsed = started.elapsed();
-        cleanup_pid_file(&pid_file);
-
-        assert_eq!(
-            result.expect_err("expected timeout").kind(),
-            io::ErrorKind::TimedOut
-        );
-        assert!(
-            elapsed < Duration::from_secs(2),
-            "timed out command hung for {elapsed:?}"
-        );
-    }
-
-    #[cfg(target_os = "linux")]
-    #[tokio::test]
-    async fn output_cancel_returns_promptly_when_setsid_grandchild_holds_stdout() {
-        let dir = tempfile::tempdir().expect("tempdir");
-        let pid_file = dir.path().join("grandchild.pid");
-        let cancel = CancellationToken::new();
-        let child_cancel = cancel.clone();
-        let pid_arg = pid_file.to_str().expect("utf8 path").to_owned();
-
-        let task = tokio::spawn(async move {
-            let mut command = tokio::process::Command::new("sh");
-            command.args([
-                "-c",
-                "setsid sh -c 'echo $$ > \"$1\"; exec sleep 30' _ \"$1\" & exec sleep 30",
-                "_",
-                &pid_arg,
-            ]);
-            output(&mut command, &child_cancel, Duration::from_secs(30)).await
-        });
-
-        tokio::time::timeout(Duration::from_secs(5), async {
-            while std::fs::read_to_string(&pid_file)
-                .ok()
-                .and_then(|s| s.trim().parse::<i32>().ok())
-                .is_none()
-            {
-                tokio::time::sleep(Duration::from_millis(10)).await;
-            }
-        })
-        .await
-        .expect("grandchild pid should appear");
-
-        let started = Instant::now();
-        cancel.cancel();
-        let result = tokio::time::timeout(Duration::from_secs(2), task)
-            .await
-            .expect("cancelled output should return promptly")
-            .expect("join task");
-        let elapsed = started.elapsed();
-        cleanup_pid_file(&pid_file);
-
-        assert_eq!(
-            result.expect_err("expected interruption").kind(),
-            io::ErrorKind::Interrupted
-        );
-        assert!(
-            elapsed < Duration::from_secs(2),
-            "cancelled command hung for {elapsed:?}"
-        );
-    }
-
-    #[cfg(unix)]
-    #[tokio::test]
-    async fn output_caps_oversized_stdout_cleanly() {
-        let mut command = tokio::process::Command::new("sh");
-        command.args(["-c", "dd if=/dev/zero bs=65536 count=272 2>/dev/null"]);
-        let out = output(
-            &mut command,
-            &CancellationToken::new(),
-            Duration::from_secs(10),
-        )
-        .await
-        .expect("oversized stdout should succeed cleanly");
-        assert!(out.status.success());
-        assert_eq!(out.stdout.len(), MAX_OUTPUT_BYTES as usize);
-        assert!(out.stderr.is_empty());
-    }
-}
+mod tests;

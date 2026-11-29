@@ -11,11 +11,13 @@
 //! page, PDF trailers, ZIP central directories) stay `None`.
 
 use std::{
-    fs::{self, File},
+    fs,
     io::{self, BufReader, Cursor, Read, Seek, SeekFrom},
     path::{Path, PathBuf},
     time::Duration,
 };
+
+use crate::persistence::regular_file::{self, SymlinkPolicy};
 
 use image::{ExtendedColorType, ImageDecoder, ImageReader, Limits};
 use mp4_atom::{
@@ -286,16 +288,9 @@ pub struct SymlinkFacts {
 /// # Errors
 /// Returns the I/O error when the path is not a regular file or cannot be read.
 pub(super) fn probe_path(path: &Path, size: Option<u64>, hint: ProbeHint) -> io::Result<Metadata> {
-    let metadata = fs::metadata(path)?;
-    if !metadata.is_file() {
-        return Err(io::Error::new(
-            io::ErrorKind::InvalidInput,
-            "not a regular file",
-        ));
-    }
-    let file_len = metadata.len();
-    let file = File::open(path)?;
-    let mut reader = BufReader::new(file);
+    let opened = regular_file::open(path, SymlinkPolicy::Follow)?;
+    let file_len = opened.metadata.len();
+    let mut reader = BufReader::new(opened.file);
     let mut prefix = Vec::with_capacity(file_len.min(PREFIX_BYTES as u64) as usize);
     reader
         .by_ref()

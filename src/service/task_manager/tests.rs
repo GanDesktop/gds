@@ -183,3 +183,28 @@ async fn retained_disposable_task_does_not_prevent_shutdown() {
     root.shutdown().await;
     assert!(matches!(task.await, Err(Error::Closed(_))));
 }
+
+#[tokio::test]
+async fn group_and_task_preserve_no_executor_and_closed_errors() {
+    let unbound = Scope::default();
+    assert!(matches!(
+        unbound.spawn(async { 1 }).await,
+        Err(Error::NoExecutor)
+    ));
+
+    let mut unbound_group: Group<u32> = Group::new(unbound);
+    assert!(matches!(
+        unbound_group.spawn(async { 1 }),
+        Err(Error::NoExecutor)
+    ));
+
+    let bound = Scope::with_handle(tokio::runtime::Handle::current(), false);
+    let mut group: Group<u32> = Group::new(bound.clone());
+    group
+        .spawn_named("compute", async { 7 })
+        .expect("admit task");
+    assert_eq!(group.join_next().await.expect("one task").expect("join"), 7);
+
+    bound.cancel();
+    assert!(matches!(group.spawn(async { 2 }), Err(Error::Closed(_))));
+}

@@ -16,54 +16,70 @@ pub enum Error {
     Join(#[from] tokio::task::JoinError),
 }
 
+enum State<T> {
+    Running(tokio::task::JoinHandle<Result<T, Error>>),
+    Rejected(Error),
+    Done,
+}
+
 /// Dropping detaches registered work unless `cancel_on_drop` was selected.
 pub struct Task<T> {
-    task: Option<tokio::task::JoinHandle<Result<T, Error>>>,
-    error: Option<Error>,
+    state: State<T>,
     abort_on_drop: bool,
 }
 
 impl<T> Task<T> {
     pub(super) fn running(task: tokio::task::JoinHandle<Result<T, Error>>) -> Self {
         Self {
-            task: Some(task),
-            error: None,
+            state: State::Running(task),
             abort_on_drop: false,
         }
     }
+
     pub(super) fn rejected(error: Error) -> Self {
         Self {
-            task: None,
-            error: Some(error),
+            state: State::Rejected(error),
             abort_on_drop: false,
         }
     }
+
     /// Use only for disposable work whose future owns all cleanup through RAII.
     pub fn cancel_on_drop(mut self) -> Self {
         self.abort_on_drop = true;
         self
     }
+
     pub fn abort(&self) {
-        if let Some(task) = &self.task {
+        if let State::Running(task) = &self.state {
             task.abort();
         }
     }
 }
+
 impl<T> Future for Task<T> {
     type Output = Result<T, Error>;
-    fn poll(mut self: Pin<&mut Self>, cx: &mut Context<'_>) -> Poll<Self::Output> {
-        if let Some(error) = self.error.take() {
-            return Poll::Ready(Err(error));
+
+    fn poll(self: Pin<&mut Self>, cx: &mut Context<'_>) -> Poll<Self::Output> {
+        let this = self.get_mut();
+        match &mut this.state {
+            State::Running(task) => match Pin::new(task).poll(cx) {
+                Poll::Pending => Poll::Pending,
+                Poll::Ready(result) => {
+                    this.state = State::Done;
+                    Poll::Ready(result.map_err(Error::from).and_then(std::convert::identity))
+                }
+            },
+            State::Rejected(_) => match std::mem::replace(&mut this.state, State::Done) {
+                State::Rejected(error) => Poll::Ready(Err(error)),
+                State::Running(_) | State::Done => {
+                    unreachable!("state was just matched as Rejected")
+                }
+            },
+            State::Done => panic!("completed task must not be polled again"),
         }
-        Pin::new(
-            self.task
-                .as_mut()
-                .expect("completed task must not be polled again"),
-        )
-        .poll(cx)
-        .map(|result| result.map_err(Error::from).and_then(std::convert::identity))
     }
 }
+
 impl<T> Drop for Task<T> {
     fn drop(&mut self) {
         if self.abort_on_drop {

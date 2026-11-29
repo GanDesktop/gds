@@ -1,7 +1,7 @@
 use super::*;
-use crate::service::file_inspection::{Kind, Source};
+use crate::service::file_inspection::{Kind, Options, Source};
 use image::{Rgb, RgbImage, Rgba};
-use std::time::Duration;
+use std::{fs::File, time::Duration};
 
 struct Fixture {
     _directory: tempfile::TempDir,
@@ -52,9 +52,13 @@ impl Fixture {
 
     fn load(&self) -> Result<Thumbnail, Error> {
         let source = self.source();
-        load_with(source.thumbnail_target(), Some(&self.cache), || {
-            source.generate()
-        })
+        let fingerprint = source.generator_fingerprint(&Options::default());
+        load_with(
+            source.thumbnail_target(),
+            &fingerprint,
+            Some(&self.cache),
+            || source.generate(),
+        )
     }
 
     fn cached(&self) -> PathBuf {
@@ -355,9 +359,13 @@ fn cache_writes_optional_mimetype_and_dimensions_and_invalidates_stale_entries()
     fixture.image([120, 40, 200], UNIX_EPOCH + Duration::from_secs(10));
     let mut source = fixture.source();
     source.mime = Some(std::sync::Arc::from("image/bmp"));
-    let thumb = load_with(source.thumbnail_target(), Some(&fixture.cache), || {
-        source.generate()
-    })
+    let fingerprint = source.generator_fingerprint(&Options::default());
+    let thumb = load_with(
+        source.thumbnail_target(),
+        &fingerprint,
+        Some(&fixture.cache),
+        || source.generate(),
+    )
     .expect("generated thumbnail");
     assert_eq!((thumb.width(), thumb.height()), (512, 256));
 
@@ -444,8 +452,10 @@ fn missing_external_thumbnailer_and_no_cover_do_not_persist_failure_markers() {
         modified: None,
     };
 
+    let video_fp = video_source.generator_fingerprint(&Options::default());
     let err = load_with(
         video_source.thumbnail_target(),
+        &video_fp,
         Some(&fixture.cache),
         || video_source.generate(),
     );
@@ -468,7 +478,10 @@ fn missing_external_thumbnailer_and_no_cover_do_not_persist_failure_markers() {
         &RgbaImage::new(1, 1),
         Some(&video_identity),
         ExtraMeta::default(),
-        Some("no-cover"),
+        Some(FailureMarker {
+            reason: "no-cover",
+            generator: None,
+        }),
     )
     .expect("encode legacy no-cover marker");
     fixture
@@ -482,6 +495,7 @@ fn missing_external_thumbnailer_and_no_cover_do_not_persist_failure_markers() {
 
     let generated = load_with(
         video_source.thumbnail_target(),
+        &video_fp,
         Some(&fixture.cache),
         || {
             Ok(Generated::image_only(RgbaImage::from_pixel(
@@ -529,7 +543,8 @@ fn cache_contains_detects_symlinked_cache_root_via_real_target_path() {
         size: None,
         modified: None,
     };
-    load_with(source.thumbnail_target(), Some(&cache), || {
+    let source_fp = source.generator_fingerprint(&Options::default());
+    load_with(source.thumbnail_target(), &source_fp, Some(&cache), || {
         source.generate()
     })
     .expect("display cached thumbnail via real path directly");
@@ -597,17 +612,30 @@ fn directory_invalidation_cascades_to_descendants_without_following_symlinks() {
         size: None,
         modified: None,
     };
-    load_with(first_src.thumbnail_target(), Some(&cache), || {
-        first_src.generate()
-    })
+    let default_options = Options::default();
+    let first_fp = first_src.generator_fingerprint(&default_options);
+    let second_fp = second_src.generator_fingerprint(&default_options);
+    let external_fp = external_src.generator_fingerprint(&default_options);
+    load_with(
+        first_src.thumbnail_target(),
+        &first_fp,
+        Some(&cache),
+        || first_src.generate(),
+    )
     .expect("cache first");
-    load_with(second_src.thumbnail_target(), Some(&cache), || {
-        second_src.generate()
-    })
+    load_with(
+        second_src.thumbnail_target(),
+        &second_fp,
+        Some(&cache),
+        || second_src.generate(),
+    )
     .expect("cache second");
-    load_with(external_src.thumbnail_target(), Some(&cache), || {
-        external_src.generate()
-    })
+    load_with(
+        external_src.thumbnail_target(),
+        &external_fp,
+        Some(&cache),
+        || external_src.generate(),
+    )
     .expect("cache external");
 
     let first_cached = cache.root.join(WRITE_FLAVOR).join(
@@ -685,7 +713,8 @@ fn shared_thumbnail_repository_loads_readonly_entries_and_validates_metadata() {
         size: None,
         modified: None,
     };
-    let loaded = load_with(source.thumbnail_target(), Some(&cache), || {
+    let source_fp = source.generator_fingerprint(&Options::default());
+    let loaded = load_with(source.thumbnail_target(), &source_fp, Some(&cache), || {
         panic!("shared repository hit must not invoke generator")
     })
     .expect("load shared large thumbnail");
@@ -706,7 +735,7 @@ fn shared_thumbnail_repository_loads_readonly_entries_and_validates_metadata() {
         ),
     )
     .expect("write shared x-large entry");
-    let loaded_hi = load_with(source.thumbnail_target(), Some(&cache), || {
+    let loaded_hi = load_with(source.thumbnail_target(), &source_fp, Some(&cache), || {
         panic!("shared x-large hit must not invoke generator")
     })
     .expect("load shared x-large thumbnail");
@@ -725,7 +754,7 @@ fn shared_thumbnail_repository_loads_readonly_entries_and_validates_metadata() {
         ),
     )
     .expect("write mismatched shared x-large entry");
-    let fell_through = load_with(source.thumbnail_target(), Some(&cache), || {
+    let fell_through = load_with(source.thumbnail_target(), &source_fp, Some(&cache), || {
         panic!("valid shared large entry should still match")
     })
     .expect("fallback to valid shared large");
@@ -738,7 +767,7 @@ fn shared_thumbnail_repository_loads_readonly_entries_and_validates_metadata() {
         shared_png(256, 128, [0, 180, 90, 255], identity.mtime - 1, None),
     )
     .expect("write stale shared large entry");
-    let regenerated = load_with(source.thumbnail_target(), Some(&cache), || {
+    let regenerated = load_with(source.thumbnail_target(), &source_fp, Some(&cache), || {
         source.generate()
     })
     .expect("regenerate after stale shared mtime");
@@ -756,9 +785,13 @@ fn shared_thumbnail_repository_loads_readonly_entries_and_validates_metadata() {
     let fresh_cache = Cache {
         root: directory.path().join("fresh-user-cache"),
     };
-    load_with(inside_shared.thumbnail_target(), Some(&fresh_cache), || {
-        inside_shared.generate()
-    })
+    let inside_fp = inside_shared.generator_fingerprint(&Options::default());
+    load_with(
+        inside_shared.thumbnail_target(),
+        &inside_fp,
+        Some(&fresh_cache),
+        || inside_shared.generate(),
+    )
     .expect("display file inside .sh_thumbnails directly");
     assert!(!fresh_cache.root.exists());
 
@@ -833,8 +866,11 @@ fn smaller_user_cache_flavors_are_not_upscaled_but_serve_as_generation_fallback(
             &large_bytes,
         )
         .expect("write large user cache entry");
+    let source = fixture.source();
+    let fingerprint = source.generator_fingerprint(&Options::default());
     let fallback = load_with(
-        fixture.source().thumbnail_target(),
+        source.thumbnail_target(),
+        &fingerprint,
         Some(&fixture.cache),
         || Err(Error::NoCover),
     )
@@ -842,4 +878,187 @@ fn smaller_user_cache_flavors_are_not_upscaled_but_serve_as_generation_fallback(
     assert_eq!((fallback.width(), fallback.height()), (256, 128));
     assert_eq!(color(&fallback), [30, 190, 70, 255]);
     assert!(!fixture.cache.failure_path(&identity).exists());
+}
+
+#[cfg(unix)]
+#[test]
+fn failure_markers_bypass_when_helper_or_policy_changes_and_skip_tool_unavailable() {
+    use std::os::unix::fs::PermissionsExt as _;
+    use std::sync::Arc;
+    use tokio_util::sync::CancellationToken;
+
+    let fixture = Fixture::new();
+    let video = fixture.path.with_extension("mp4");
+    fs::write(&video, b"dummy video").expect("write dummy video");
+    let source = Source {
+        path: video.clone(),
+        kind: Kind::Video,
+        mime: Some(Arc::from("video/mp4")),
+        mime_ancestors: Vec::new(),
+        size: None,
+        modified: None,
+    };
+    let identity =
+        Identity::new(&video, &fs::metadata(&video).expect("video meta")).expect("video id");
+    let fail_path = fixture.cache.failure_path(&identity);
+
+    // 1. Missing/unavailable helper tool must NOT persist a failure marker.
+    let missing_bin = fixture._directory.path().join("missing-helper");
+    let missing_opts = Options {
+        external_thumbnailers: Some(Arc::new(
+            crate::service::file_inspection::ExternalThumbnailers::from_specs_for_test(
+                crate::service::file_inspection::SandboxMode::Unsandboxed,
+                "video-thumb",
+                missing_bin.clone(),
+                vec![missing_bin.display().to_string(), "%i".into(), "%o".into()],
+                vec!["video/mp4".into()],
+                false,
+            ),
+        )),
+        ..Options::default()
+    };
+    let missing_fp = source.generator_fingerprint(&missing_opts);
+    let cancel = CancellationToken::new();
+    let err = load_with(
+        source.thumbnail_target(),
+        &missing_fp,
+        Some(&fixture.cache),
+        || source.generate_cancellable_with_options(&missing_opts, &cancel),
+    );
+    assert!(matches!(err, Err(Error::ExternalToolUnavailable(_))));
+    assert!(
+        !fail_path.exists(),
+        "ExternalToolUnavailable must not persist an on-disk failure marker"
+    );
+
+    // 2. A failing helper writes a fingerprinted failure marker that blocks identical retries.
+    let helper = fixture._directory.path().join("video-thumb");
+    fs::write(&helper, "#!/bin/sh\nexit 1\n").expect("write failing helper");
+    fs::set_permissions(&helper, fs::Permissions::from_mode(0o755)).expect("chmod failing helper");
+    let failing_opts = Options {
+        external_thumbnailers: Some(Arc::new(
+            crate::service::file_inspection::ExternalThumbnailers::from_specs_for_test(
+                crate::service::file_inspection::SandboxMode::Unsandboxed,
+                "video-thumb",
+                helper.clone(),
+                vec![helper.display().to_string(), "%i".into(), "%o".into()],
+                vec!["video/mp4".into()],
+                false,
+            ),
+        )),
+        ..Options::default()
+    };
+    let failing_fp = source.generator_fingerprint(&failing_opts);
+    let err = load_with(
+        source.thumbnail_target(),
+        &failing_fp,
+        Some(&fixture.cache),
+        || source.generate_cancellable_with_options(&failing_opts, &cancel),
+    );
+    assert!(matches!(err, Err(Error::ExternalFailed(_))));
+    assert!(fail_path.is_file());
+    let marker = read_png(&fail_path, 1)
+        .expect("read failure marker")
+        .expect("marker PNG");
+    assert_eq!(marker.attributes.get("Thumb::URI"), Some(&identity.uri));
+    assert_eq!(
+        marker
+            .attributes
+            .get("X-GDS::Generator")
+            .map(String::as_str),
+        Some(failing_fp.as_str())
+    );
+    assert!(matches!(
+        load_with(
+            source.thumbnail_target(),
+            &failing_fp,
+            Some(&fixture.cache),
+            || panic!("matching generator fingerprint should hit cached failure marker"),
+        ),
+        Err(Error::CachedFailure)
+    ));
+
+    // 3. Updating the helper binary changes the fingerprint and immediately regenerates.
+    let rendered_png = fixture._directory.path().join("frame.png");
+    RgbaImage::from_pixel(64, 32, Rgba([40, 200, 110, 255]))
+        .save(&rendered_png)
+        .expect("save frame png");
+    fs::write(
+        &helper,
+        format!("#!/bin/sh\ncp '{}' \"$2\"\n", rendered_png.display()),
+    )
+    .expect("upgrade helper script");
+    let upgraded_fp = source.generator_fingerprint(&failing_opts);
+    assert_ne!(upgraded_fp, failing_fp);
+    let regenerated = load_with(
+        source.thumbnail_target(),
+        &upgraded_fp,
+        Some(&fixture.cache),
+        || source.generate_cancellable_with_options(&failing_opts, &cancel),
+    )
+    .expect("upgraded helper must bypass stale failure marker");
+    assert_eq!(color(&regenerated), [40, 200, 110, 255]);
+    assert!(!fail_path.exists());
+
+    // 4. Changing sandbox policy (Unsandboxed <-> Bwrap) or exec_argv changes the fingerprint too.
+    let bwrap_opts = Options {
+        external_thumbnailers: Some(Arc::new(
+            crate::service::file_inspection::ExternalThumbnailers::from_specs_for_test(
+                crate::service::file_inspection::SandboxMode::Bwrap(PathBuf::from(
+                    "/usr/bin/bwrap",
+                )),
+                "video-thumb",
+                helper.clone(),
+                vec![helper.display().to_string(), "%i".into(), "%o".into()],
+                vec!["video/mp4".into()],
+                false,
+            ),
+        )),
+        ..Options::default()
+    };
+    assert_ne!(source.generator_fingerprint(&bwrap_opts), upgraded_fp);
+}
+
+#[cfg(unix)]
+#[test]
+fn fifo_sources_and_cached_entries_are_rejected_without_blocking() {
+    use std::os::unix::fs::symlink;
+
+    let fixture = Fixture::new();
+    let fifo = fixture._directory.path().join("source.fifo");
+    nix::unistd::mkfifo(
+        &fifo,
+        nix::sys::stat::Mode::S_IRUSR | nix::sys::stat::Mode::S_IWUSR,
+    )
+    .expect("mkfifo source");
+    let link = fixture._directory.path().join("link-to-fifo.png");
+    symlink(&fifo, &link).expect("symlink to fifo");
+
+    let fifo_source = Source {
+        path: link,
+        kind: Kind::Image,
+        mime: None,
+        mime_ancestors: Vec::new(),
+        size: None,
+        modified: None,
+    };
+    let fp = fifo_source.generator_fingerprint(&Options::default());
+    assert!(matches!(
+        load_with(
+            fifo_source.thumbnail_target(),
+            &fp,
+            Some(&fixture.cache),
+            || { panic!("FIFO target must fail before invoking generator") }
+        ),
+        Err(Error::NotFile)
+    ));
+
+    // A FIFO placed in the cache PNG path must not block `read_png`.
+    let cache_fifo = fixture._directory.path().join("cached.png");
+    nix::unistd::mkfifo(
+        &cache_fifo,
+        nix::sys::stat::Mode::S_IRUSR | nix::sys::stat::Mode::S_IWUSR,
+    )
+    .expect("mkfifo cache entry");
+    assert!(read_png(&cache_fifo, EDGE).is_err());
 }

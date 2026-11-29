@@ -338,6 +338,10 @@ impl ExtendedMetadata {
 }
 
 /// Read a file's FreeDesktop download origin URL (`user.xdg.origin.url`), when present.
+///
+/// Malformed values and unexpected filesystem errors are diagnosed via `tracing` without
+/// interrupting metadata inspection.
+#[must_use]
 pub fn read_origin_url(path: &Path) -> Option<String> {
     match lookup_named_text(path, ORIGIN_URL_ATTRIBUTE) {
         XattrLookup::Present(value) => Some(value),
@@ -373,7 +377,16 @@ pub fn read_extended_metadata(path: &Path) -> ExtendedMetadata {
     };
     let charset = match lookup_named_text(path, CHARSET_ATTRIBUTE) {
         XattrLookup::Present(value) if is_valid_charset(&value) => Some(value),
-        XattrLookup::Present(_) | XattrLookup::Absent | XattrLookup::Unsupported => None,
+        XattrLookup::Present(_) => {
+            tracing::debug!(
+                path = %path.display(),
+                attr = CHARSET_ATTRIBUTE,
+                reason = "invalid charset token",
+                "ignoring malformed extended attribute"
+            );
+            None
+        }
+        XattrLookup::Absent | XattrLookup::Unsupported => None,
     };
     ExtendedMetadata {
         origin_url,
@@ -393,32 +406,85 @@ fn is_valid_charset(value: &str) -> bool {
             .all(|b| b.is_ascii_graphic() && !matches!(b, b'/' | b'\\'))
 }
 
-fn lookup_named_text(path: &Path, name: &str) -> XattrLookup<String> {
+#[derive(Debug)]
+enum ProbeOutcome<T> {
+    Present(T),
+    Absent,
+    Unsupported,
+    Malformed(&'static str),
+    Failed(io::Error),
+}
+
+fn into_lookup<T>(path: &Path, attr: &str, outcome: ProbeOutcome<T>) -> XattrLookup<T> {
+    match outcome {
+        ProbeOutcome::Present(value) => XattrLookup::Present(value),
+        ProbeOutcome::Absent => XattrLookup::Absent,
+        ProbeOutcome::Unsupported => XattrLookup::Unsupported,
+        ProbeOutcome::Malformed(reason) => {
+            tracing::debug!(
+                path = %path.display(),
+                attr,
+                reason,
+                "ignoring malformed extended attribute"
+            );
+            XattrLookup::Absent
+        }
+        ProbeOutcome::Failed(error) if error.kind() == io::ErrorKind::NotFound => {
+            tracing::debug!(
+                path = %path.display(),
+                attr,
+                %error,
+                "extended attribute target vanished"
+            );
+            XattrLookup::Absent
+        }
+        ProbeOutcome::Failed(error) => {
+            tracing::warn!(
+                path = %path.display(),
+                attr,
+                %error,
+                "failed to read extended attribute"
+            );
+            XattrLookup::Absent
+        }
+    }
+}
+
+fn probe_named_text(path: &Path, name: &str) -> ProbeOutcome<String> {
     #[cfg(target_os = "linux")]
     {
         let mut bytes = vec![0; 4096];
         match rustix::fs::getxattr(path, name, bytes.as_mut_slice()) {
             Ok(count) => {
                 let Ok(text) = std::str::from_utf8(&bytes[..count]) else {
-                    return XattrLookup::Absent;
+                    return ProbeOutcome::Malformed("invalid UTF-8");
                 };
                 let trimmed = text.trim();
-                if trimmed.is_empty() || trimmed.chars().any(char::is_control) {
-                    return XattrLookup::Absent;
+                if trimmed.is_empty() {
+                    return ProbeOutcome::Absent;
                 }
-                XattrLookup::Present(trimmed.to_owned())
+                if trimmed.chars().any(char::is_control) {
+                    return ProbeOutcome::Malformed("contains control characters");
+                }
+                ProbeOutcome::Present(trimmed.to_owned())
             }
+            Err(rustix::io::Errno::NODATA) => ProbeOutcome::Absent,
             Err(rustix::io::Errno::OPNOTSUPP | rustix::io::Errno::NOSYS) => {
-                XattrLookup::Unsupported
+                ProbeOutcome::Unsupported
             }
-            Err(_) => XattrLookup::Absent,
+            Err(rustix::io::Errno::RANGE) => ProbeOutcome::Malformed("exceeds 4096-byte buffer"),
+            Err(error) => ProbeOutcome::Failed(error.into()),
         }
     }
     #[cfg(not(target_os = "linux"))]
     {
         let _ = (path, name);
-        XattrLookup::Unsupported
+        ProbeOutcome::Unsupported
     }
+}
+
+fn lookup_named_text(path: &Path, name: &str) -> XattrLookup<String> {
+    into_lookup(path, name, probe_named_text(path, name))
 }
 
 /// Outcome of probing a filesystem extended attribute on one path.
@@ -426,40 +492,60 @@ fn lookup_named_text(path: &Path, name: &str) -> XattrLookup<String> {
 pub enum XattrLookup<T> {
     /// Attribute was present and syntactically valid.
     Present(T),
-    /// Attribute was absent, invalid, or inaccessible on a filesystem that supports xattrs.
+    /// Attribute was absent, or ignored after diagnostic logging due to malformed data or read failure.
     Absent,
     /// The underlying filesystem or platform does not support extended attributes.
     Unsupported,
 }
 
-/// Read an explicit FreeDesktop MIME override (`user.mime_type`) using a stack buffer so
-/// directory scans can probe without heap allocations and short-circuit on filesystems without
-/// extended-attribute support.
-pub fn lookup_mime_type(path: &Path) -> XattrLookup<String> {
+fn probe_mime_type(path: &Path) -> ProbeOutcome<String> {
     #[cfg(target_os = "linux")]
     {
         // RFC 6838 restricts MIME type/subtype tokens to 127 octets each (255 bytes max).
         let mut buf = [0u8; 256];
         match rustix::fs::getxattr(path, MIME_TYPE_ATTRIBUTE, &mut buf) {
-            Ok(count) => match parse_mime_type(&buf[..count]) {
-                Some(mime) => XattrLookup::Present(mime),
-                None => XattrLookup::Absent,
-            },
-            Err(rustix::io::Errno::OPNOTSUPP | rustix::io::Errno::NOSYS) => {
-                XattrLookup::Unsupported
+            Ok(count) => {
+                let Ok(raw) = std::str::from_utf8(&buf[..count]) else {
+                    return ProbeOutcome::Malformed("invalid UTF-8");
+                };
+                let trimmed = raw.trim();
+                if trimmed.is_empty() {
+                    return ProbeOutcome::Absent;
+                }
+                match parse_mime_type(trimmed) {
+                    Some(mime) => ProbeOutcome::Present(mime),
+                    None => ProbeOutcome::Malformed("invalid MIME syntax"),
+                }
             }
-            Err(_) => XattrLookup::Absent,
+            Err(rustix::io::Errno::NODATA) => ProbeOutcome::Absent,
+            Err(rustix::io::Errno::OPNOTSUPP | rustix::io::Errno::NOSYS) => {
+                ProbeOutcome::Unsupported
+            }
+            Err(rustix::io::Errno::RANGE) => ProbeOutcome::Malformed("exceeds 256-byte buffer"),
+            Err(error) => ProbeOutcome::Failed(error.into()),
         }
     }
     #[cfg(not(target_os = "linux"))]
     {
         let _ = path;
-        XattrLookup::Unsupported
+        ProbeOutcome::Unsupported
     }
+}
+
+/// Read an explicit FreeDesktop MIME override (`user.mime_type`) using a stack buffer so
+/// directory scans can probe without heap allocations and short-circuit on filesystems without
+/// extended-attribute support.
+///
+/// Genuine absence (`ENODATA`) and unsupported filesystems (`EOPNOTSUPP`/`ENOSYS`) remain quiet;
+/// malformed values and unexpected I/O errors are diagnosed via `tracing`.
+#[must_use]
+pub fn lookup_mime_type(path: &Path) -> XattrLookup<String> {
+    into_lookup(path, MIME_TYPE_ATTRIBUTE, probe_mime_type(path))
 }
 
 /// Read an explicit FreeDesktop MIME override (`user.mime_type`), when present and syntactically
 /// valid (`type/subtype`).
+#[must_use]
 pub fn read_mime_type(path: &Path) -> Option<String> {
     match lookup_mime_type(path) {
         XattrLookup::Present(mime) => Some(mime),
@@ -468,8 +554,7 @@ pub fn read_mime_type(path: &Path) -> Option<String> {
 }
 
 #[cfg(target_os = "linux")]
-fn parse_mime_type(raw: &[u8]) -> Option<String> {
-    let text = std::str::from_utf8(raw).ok()?.trim();
+fn parse_mime_type(text: &str) -> Option<String> {
     let (top, sub) = text.split_once('/')?;
     if top.is_empty() || sub.is_empty() || sub.contains('/') {
         return None;

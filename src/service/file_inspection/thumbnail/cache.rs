@@ -2,8 +2,8 @@
 //! https://specifications.freedesktop.org/thumbnail/latest-single/
 use std::{
     collections::{HashMap, VecDeque},
-    fs::{self, File, Metadata},
-    io::{self, Cursor, Read, Write},
+    fs::{self, Metadata},
+    io::{self, Cursor, Write},
     path::{Path, PathBuf},
     time::{SystemTime, UNIX_EPOCH},
 };
@@ -11,6 +11,8 @@ use std::{
 use directories::BaseDirs;
 use image::RgbaImage;
 use md5::{Digest, Md5};
+
+use crate::persistence::regular_file::{self, OpenedRegularFile, SymlinkPolicy};
 
 use super::{EDGE, Error, Generated, Target, Thumbnail};
 
@@ -130,19 +132,54 @@ struct ExtraMeta<'a> {
     dimensions: Option<(u32, u32)>,
 }
 
+/// Stable fingerprint of the active thumbnail generator and sandbox policy.
+///
+/// Stored in `X-GDS::Generator` on failure markers so installing, replacing, or
+/// reconfiguring a thumbnailer automatically invalidates stale failure markers
+/// without affecting FreeDesktop `Thumb::URI` / `Thumb::MTime` interoperability.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub(in crate::service::file_inspection) struct GeneratorFingerprint(String);
+
+impl GeneratorFingerprint {
+    pub(super) fn from_digest(digest: impl std::fmt::LowerHex) -> Self {
+        Self(format!("v1:{digest:x}"))
+    }
+
+    pub(super) fn as_str(&self) -> &str {
+        &self.0
+    }
+}
+
+#[derive(Clone, Copy)]
+struct FailureMarker<'a> {
+    reason: &'a str,
+    generator: Option<&'a GeneratorFingerprint>,
+}
+
+fn open_regular_source(path: &Path) -> Result<OpenedRegularFile, Error> {
+    regular_file::open(path, SymlinkPolicy::Follow).map_err(|error| {
+        if matches!(
+            error.kind(),
+            io::ErrorKind::InvalidInput | io::ErrorKind::IsADirectory
+        ) {
+            Error::NotFile
+        } else {
+            Error::Io(error)
+        }
+    })
+}
+
 /// # Errors
 /// Reports source access and generation failures; cache I/O is diagnosed separately.
 pub(super) fn load_with(
     target: Target<'_>,
+    generator: &GeneratorFingerprint,
     cache: Option<&Cache>,
     generate: impl FnOnce() -> Result<Generated, Error>,
 ) -> Result<Thumbnail, Error> {
     // A cached preview must not bypass the original file's read permissions.
-    let file = File::open(target.path)?;
-    let metadata = file.metadata()?;
-    if !metadata.is_file() {
-        return Err(Error::NotFile);
-    }
+    let opened = open_regular_source(target.path)?;
+    let metadata = opened.metadata;
     let identity = match Identity::new(target.path, &metadata) {
         Ok(identity) => Some(identity),
         Err(error) => {
@@ -165,10 +202,11 @@ pub(super) fn load_with(
         if let Some(thumbnail) = lookup_shared(identity) {
             return Ok(thumbnail);
         }
-        // 3. Respect per-application content/decoder failure markers unless another
-        // application already populated a valid smaller interoperable user-cache flavor.
+        // 3. Respect per-application content/decoder failure markers matching the
+        // current generator policy unless another application already populated a
+        // valid smaller interoperable user-cache flavor.
         if let Some(cache) = cache
-            && cache.has_failure_marker(identity)
+            && cache.has_failure_marker(identity, generator)
         {
             if let Some(thumbnail) = cache.lookup_fallback(identity) {
                 return Ok(thumbnail);
@@ -203,15 +241,15 @@ pub(super) fn load_with(
                 if let Some(thumbnail) = cache.lookup_fallback(identity) {
                     return Ok(thumbnail);
                 }
-                // Missing tools, missing external thumbnailers, absent embedded cover art,
-                // timeouts, and I/O failures can resolve without the document changing.
-                // Size limits are policy, not corrupt content. Persist only content/decoder
-                // failures per the FreeDesktop Thumbnail Managing Standard.
+                // Missing tools, unavailable external helpers, sandbox failures, absent
+                // embedded cover art, timeouts, and I/O failures can resolve without the
+                // document changing. Size limits are policy, not corrupt content. Persist
+                // only content/decoder failures per the FreeDesktop Thumbnail Managing Standard.
                 if matches!(
                     error,
                     Error::Image(_) | Error::Svg(_) | Error::ExternalFailed(_)
                 ) && identity.unchanged(target.path)
-                    && let Err(cache_error) = cache.store_failure(identity)
+                    && let Err(cache_error) = cache.store_failure(identity, generator)
                 {
                     tracing::warn!(%cache_error, "cannot save thumbnail failure marker");
                 }
@@ -231,12 +269,8 @@ pub(super) fn lookup_shared_for_target(target: Target<'_>) -> Option<Thumbnail> 
     if !abs.parent()?.join(SHARED_DIR_NAME).is_dir() {
         return None;
     }
-    let file = File::open(target.path).ok()?;
-    let metadata = file.metadata().ok()?;
-    if !metadata.is_file() {
-        return None;
-    }
-    let identity = Identity::new(target.path, &metadata).ok()?;
+    let opened = regular_file::open(target.path, SymlinkPolicy::Follow).ok()?;
+    let identity = Identity::new(target.path, &opened.metadata).ok()?;
     lookup_shared(&identity)
 }
 
@@ -381,7 +415,7 @@ impl Cache {
         None
     }
 
-    fn has_failure_marker(&self, identity: &Identity) -> bool {
+    fn has_failure_marker(&self, identity: &Identity, generator: &GeneratorFingerprint) -> bool {
         let Some(png) = read_cached_png(&self.failure_path(identity), 1) else {
             return false;
         };
@@ -390,6 +424,8 @@ impl Cache {
                 .attributes
                 .get("X-GDS::Failure")
                 .is_none_or(|value| !matches!(value.as_str(), "too-large" | "no-cover"))
+            && png.attributes.get("X-GDS::Generator").map(String::as_str)
+                == Some(generator.as_str())
     }
 
     /// # Errors
@@ -451,12 +487,19 @@ impl Cache {
 
     /// # Errors
     /// Reports marker encoding and atomic write failures.
-    fn store_failure(&self, identity: &Identity) -> Result<(), CacheError> {
+    fn store_failure(
+        &self,
+        identity: &Identity,
+        generator: &GeneratorFingerprint,
+    ) -> Result<(), CacheError> {
         let bytes = encode(
             &RgbaImage::new(1, 1),
             Some(identity),
             ExtraMeta::default(),
-            Some("decode"),
+            Some(FailureMarker {
+                reason: "decode",
+                generator: Some(generator),
+            }),
         )?;
         private_directory(&self.root)?;
         private_directory(&self.root.join("fail"))?;
@@ -616,20 +659,13 @@ fn private_directory(path: &Path) -> io::Result<()> {
 /// # Errors
 /// Reports malformed, incomplete, or excessively large cached PNGs.
 fn read_png(path: &Path, edge: u32) -> Result<Option<CachedPng>, CacheError> {
-    let file = match File::open(path) {
-        Ok(file) => file,
+    let bytes = match regular_file::read_bounded(path, MAX_PNG_BYTES as u64, SymlinkPolicy::Follow)
+    {
+        Ok((bytes, _)) => bytes,
         Err(error) if error.kind() == io::ErrorKind::NotFound => return Ok(None),
+        Err(error) if error.kind() == io::ErrorKind::InvalidData => return Err(CacheError::Size),
         Err(error) => return Err(error.into()),
     };
-    if file.metadata()?.len() > MAX_PNG_BYTES as u64 {
-        return Err(CacheError::Size);
-    }
-    let mut bytes = Vec::new();
-    file.take(MAX_PNG_BYTES as u64 + 1)
-        .read_to_end(&mut bytes)?;
-    if bytes.len() > MAX_PNG_BYTES {
-        return Err(CacheError::Size);
-    }
     let mut decoder = png::Decoder::new_with_limits(
         Cursor::new(&bytes),
         png::Limits {
@@ -736,6 +772,7 @@ fn relevant(key: &str) -> bool {
             | "Software"
             | "X-GDS::MTimeNS"
             | "X-GDS::Failure"
+            | "X-GDS::Generator"
     )
 }
 
@@ -745,7 +782,7 @@ fn encode(
     image: &RgbaImage,
     identity: Option<&Identity>,
     extra: ExtraMeta<'_>,
-    failure: Option<&str>,
+    failure: Option<FailureMarker<'_>>,
 ) -> Result<Vec<u8>, png::EncodingError> {
     let mut bytes = Vec::new();
     let mut encoder = png::Encoder::new(&mut bytes, image.width(), image.height());
@@ -770,7 +807,10 @@ fn encode(
         encoder.add_text_chunk("Thumb::Image::Height".into(), height.to_string())?;
     }
     if let Some(failure) = failure {
-        encoder.add_text_chunk("X-GDS::Failure".into(), failure.into())?;
+        encoder.add_text_chunk("X-GDS::Failure".into(), failure.reason.into())?;
+        if let Some(generator) = failure.generator {
+            encoder.add_text_chunk("X-GDS::Generator".into(), generator.as_str().into())?;
+        }
     }
     let mut writer = encoder.write_header()?;
     writer.write_image_data(image.as_raw())?;

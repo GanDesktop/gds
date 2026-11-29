@@ -1,9 +1,10 @@
 use std::{
-    fs::File,
-    io::{Cursor, Read},
+    io::{self, Cursor},
     path::Path,
     sync::{Arc, OnceLock},
 };
+
+use crate::persistence::regular_file::{self, SymlinkPolicy};
 
 use image::{
     DynamicImage, ImageDecoder, ImageFormat, ImageReader, Limits, RgbaImage, metadata::Orientation,
@@ -34,15 +35,12 @@ impl Generated {
 /// Reports unreadable, unsupported or oversized images.
 pub(super) fn load(path: &Path, max_source_bytes: u64) -> Result<Generated, Error> {
     let max_source_bytes = max_source_bytes.max(1);
-    let file = File::open(path)?;
-    if file.metadata()?.len() > max_source_bytes {
-        return Err(Error::TooLarge);
-    }
-    let mut bytes = Vec::new();
-    file.take(max_source_bytes + 1).read_to_end(&mut bytes)?;
-    if bytes.len() as u64 > max_source_bytes {
-        return Err(Error::TooLarge);
-    }
+    let (bytes, _) = regular_file::read_bounded(path, max_source_bytes, SymlinkPolicy::Follow)
+        .map_err(|error| match error.kind() {
+            io::ErrorKind::InvalidData => Error::TooLarge,
+            io::ErrorKind::InvalidInput | io::ErrorKind::IsADirectory => Error::NotFile,
+            _ => Error::Io(error),
+        })?;
     load_bytes(&bytes, Some(path), max_source_bytes)
 }
 

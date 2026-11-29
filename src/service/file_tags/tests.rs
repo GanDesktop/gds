@@ -287,3 +287,79 @@ fn extended_metadata_reads_referrer_email_and_charset_and_filters_invalid_values
     assert_eq!(filtered.referrer_url, None);
     assert_eq!(filtered.charset, None);
 }
+
+#[test]
+#[cfg(target_os = "linux")]
+fn xattr_probes_distinguish_absence_malformed_values_and_io_failures() {
+    let dir = tempfile::tempdir().unwrap();
+    let file = dir.path().join("probe.bin");
+    std::fs::write(&file, b"data").unwrap();
+
+    // 1. Genuine absence (ENODATA) reports Absent, not Malformed or Failed.
+    assert!(matches!(
+        probe_named_text(&file, ORIGIN_URL_ATTRIBUTE),
+        ProbeOutcome::Absent
+    ));
+    assert!(matches!(probe_mime_type(&file), ProbeOutcome::Absent));
+
+    // 2. Non-UTF-8 bytes, control characters, bad MIME syntax, and ERANGE report Malformed.
+    rustix::fs::setxattr(
+        &file,
+        ORIGIN_URL_ATTRIBUTE,
+        &[0xff, 0xfe],
+        rustix::fs::XattrFlags::empty(),
+    )
+    .unwrap();
+    assert!(matches!(
+        probe_named_text(&file, ORIGIN_URL_ATTRIBUTE),
+        ProbeOutcome::Malformed("invalid UTF-8")
+    ));
+
+    rustix::fs::setxattr(
+        &file,
+        ORIGIN_URL_ATTRIBUTE,
+        b"https://example.com/\x07bell",
+        rustix::fs::XattrFlags::empty(),
+    )
+    .unwrap();
+    assert!(matches!(
+        probe_named_text(&file, ORIGIN_URL_ATTRIBUTE),
+        ProbeOutcome::Malformed("contains control characters")
+    ));
+
+    rustix::fs::setxattr(
+        &file,
+        MIME_TYPE_ATTRIBUTE,
+        b"not a valid mime",
+        rustix::fs::XattrFlags::empty(),
+    )
+    .unwrap();
+    assert!(matches!(
+        probe_mime_type(&file),
+        ProbeOutcome::Malformed("invalid MIME syntax")
+    ));
+
+    let oversized_mime = format!("application/{}", "a".repeat(300));
+    rustix::fs::setxattr(
+        &file,
+        MIME_TYPE_ATTRIBUTE,
+        oversized_mime.as_bytes(),
+        rustix::fs::XattrFlags::empty(),
+    )
+    .unwrap();
+    assert!(matches!(
+        probe_mime_type(&file),
+        ProbeOutcome::Malformed("exceeds 256-byte buffer")
+    ));
+
+    // 3. Missing path reports Failed(NotFound) rather than silent Absent.
+    let missing = dir.path().join("does-not-exist");
+    assert!(matches!(
+        probe_mime_type(&missing),
+        ProbeOutcome::Failed(ref err) if err.kind() == io::ErrorKind::NotFound
+    ));
+    assert!(matches!(
+        probe_named_text(&missing, ORIGIN_URL_ATTRIBUTE),
+        ProbeOutcome::Failed(ref err) if err.kind() == io::ErrorKind::NotFound
+    ));
+}

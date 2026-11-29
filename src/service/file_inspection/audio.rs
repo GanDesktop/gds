@@ -1,5 +1,11 @@
 //! Audio tags, stream properties and embedded artwork, without decoding audio.
-use std::{path::Path, time::Duration};
+use std::{
+    io::{self, BufReader},
+    path::Path,
+    time::Duration,
+};
+
+use crate::persistence::regular_file::{self, SymlinkPolicy};
 
 use lofty::{
     config::ParseOptions,
@@ -114,11 +120,20 @@ pub(super) fn picture(file: &TaggedFile) -> Option<&lofty::picture::Picture> {
 /// # Errors
 /// Reports non-regular files, I/O failures and metadata parsing failures.
 pub(super) fn read(path: &Path, options: ParseOptions) -> Result<TaggedFile, Error> {
-    if !path.metadata()?.is_file() {
-        return Err(Error::NotFile);
-    }
-    Ok(Probe::open(path)?
-        .guess_file_type()?
-        .options(options)
-        .read()?)
+    let opened = regular_file::open(path, SymlinkPolicy::Follow).map_err(|error| {
+        if matches!(
+            error.kind(),
+            io::ErrorKind::InvalidInput | io::ErrorKind::IsADirectory
+        ) {
+            Error::NotFile
+        } else {
+            Error::Io(error)
+        }
+    })?;
+    let reader = BufReader::new(opened.file);
+    let probe = match FileType::from_path(path) {
+        Some(file_type) => Probe::with_file_type(reader, file_type),
+        None => Probe::new(reader),
+    };
+    Ok(probe.guess_file_type()?.options(options).read()?)
 }

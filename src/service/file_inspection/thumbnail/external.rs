@@ -10,22 +10,26 @@ use std::{
     env,
     ffi::{OsStr, OsString},
     fs::{self, File},
-    io::Read,
+    io,
     path::{Path, PathBuf},
     process::{Command, Stdio},
     sync::{Arc, Condvar, Mutex, OnceLock},
-    time::Duration,
+    time::{Duration, UNIX_EPOCH},
 };
 
 use directories::BaseDirs;
 use image::RgbaImage;
+use md5::{Digest, Md5};
 use tokio_util::sync::CancellationToken;
+
+use crate::persistence::regular_file::{self, SymlinkPolicy};
 
 use super::{EDGE, Error, Target, cache, image as thumb_image};
 
 const PROBE_TIMEOUT: Duration = Duration::from_secs(4);
 const ERROR_BYTES: u64 = 4 * 1024;
 const MAX_OUTPUT_PNG_BYTES: u64 = 8 * 1024 * 1024;
+const MAX_THUMBNAILER_ENTRY_BYTES: u64 = 64 * 1024;
 const MAX_CONCURRENT_EXTERNAL: usize = 2;
 
 /// Read-only host roots exposed inside the `bwrap` sandbox via `--ro-bind-try`.
@@ -265,6 +269,38 @@ impl ExternalThumbnailers {
         out
     }
 
+    pub(super) fn write_fingerprint(
+        &self,
+        hasher: &mut Md5,
+        mime: Option<&str>,
+        ancestors: &[Arc<str>],
+        user_only: bool,
+    ) {
+        match &self.sandbox {
+            SandboxMode::Bwrap(bwrap) => {
+                hash_str(hasher, "bwrap");
+                hash_path_stamp(hasher, bwrap);
+            }
+            SandboxMode::Unsandboxed => {
+                hash_str(hasher, "unsandboxed");
+            }
+        }
+        hasher.update([u8::from(user_only)]);
+        let candidates = self.matching_indices(mime, ancestors, user_only);
+        hasher.update((candidates.len() as u64).to_le_bytes());
+        for idx in candidates {
+            let spec = &self.entries[idx];
+            hash_str(hasher, &spec.info.id);
+            hasher.update([u8::from(spec.info.user_override)]);
+            hash_path_stamp(hasher, &spec.info.path);
+            hash_path_stamp(hasher, &spec.info.executable);
+            hasher.update((spec.exec_argv.len() as u64).to_le_bytes());
+            for arg in &spec.exec_argv {
+                hash_str(hasher, arg);
+            }
+        }
+    }
+
     /// Execute matching external thumbnailer(s) and decode the bounded PNG output.
     ///
     /// # Errors
@@ -287,6 +323,7 @@ impl ExternalThumbnailers {
         let _permit = ExternalPermit::acquire(cancel)?;
         let timeout = timeout.max(Duration::from_secs(1));
         let mut last_error: Option<Error> = None;
+        let mut unavailable_error: Option<Error> = None;
 
         for idx in candidates {
             if cancel.is_cancelled() {
@@ -312,6 +349,15 @@ impl ExternalThumbnailers {
                     }
                     return Err(err);
                 }
+                Err(err @ Error::ExternalToolUnavailable(_)) => {
+                    tracing::warn!(
+                        thumbnailer = %spec.info.id,
+                        path = %target.path.display(),
+                        %err,
+                        "external thumbnailer candidate unavailable"
+                    );
+                    unavailable_error = Some(err);
+                }
                 Err(err) => {
                     tracing::debug!(
                         thumbnailer = %spec.info.id,
@@ -324,7 +370,56 @@ impl ExternalThumbnailers {
             }
         }
 
-        Err(last_error.unwrap_or(Error::NoCover))
+        // Prefer surfacing an environment/tool failure over a content failure so a
+        // missing fallback helper never causes a permanent on-disk failure marker.
+        Err(unavailable_error.or(last_error).unwrap_or(Error::NoCover))
+    }
+}
+
+fn hash_bytes(hasher: &mut Md5, bytes: &[u8]) {
+    hasher.update((bytes.len() as u64).to_le_bytes());
+    hasher.update(bytes);
+}
+
+fn hash_str(hasher: &mut Md5, value: &str) {
+    hash_bytes(hasher, value.as_bytes());
+}
+
+fn hash_path_stamp(hasher: &mut Md5, path: &Path) {
+    #[cfg(unix)]
+    {
+        use std::os::unix::ffi::OsStrExt as _;
+        hash_bytes(hasher, path.as_os_str().as_bytes());
+    }
+    #[cfg(not(unix))]
+    {
+        hash_str(hasher, &path.to_string_lossy());
+    }
+    match fs::metadata(path) {
+        Ok(meta) => {
+            hasher.update([1u8]);
+            hasher.update(meta.len().to_le_bytes());
+            if let Ok(modified) = meta.modified() {
+                let nanos: i128 = match modified.duration_since(UNIX_EPOCH) {
+                    Ok(duration) => duration.as_nanos() as i128,
+                    Err(error) => -(error.duration().as_nanos() as i128),
+                };
+                hasher.update([1u8]);
+                hasher.update(nanos.to_le_bytes());
+            } else {
+                hasher.update([0u8]);
+            }
+            #[cfg(unix)]
+            {
+                use std::os::unix::fs::MetadataExt as _;
+                hasher.update(meta.dev().to_le_bytes());
+                hasher.update(meta.ino().to_le_bytes());
+                hasher.update(meta.mode().to_le_bytes());
+            }
+        }
+        Err(_) => {
+            hasher.update([0u8]);
+        }
     }
 }
 
@@ -562,7 +657,11 @@ fn discover_thumbnailers(search_dirs: &[(PathBuf, bool)]) -> Vec<ThumbnailerSpec
             if !seen_names.insert(file_name) {
                 continue;
             }
-            let Ok(content) = fs::read_to_string(&path) else {
+            let Ok((content, _)) = regular_file::read_to_string_bounded(
+                &path,
+                MAX_THUMBNAILER_ENTRY_BYTES,
+                SymlinkPolicy::Follow,
+            ) else {
                 continue;
             };
             let id = path
@@ -900,8 +999,9 @@ fn build_bwrap_thumbnailer_args(
     let sandbox_name = sanitized_sandbox_filename(host_input);
     let sandbox_input = PathBuf::from("/tmp/gds-in").join(&sandbox_name);
     let sandbox_output = PathBuf::from("/tmp/gds-out/thumb.png");
-    let sandbox_input_uri = cache::file_uri(&sandbox_input)
-        .map_err(|err| Error::ExternalFailed(format!("invalid sandbox input URI: {err}")))?;
+    let sandbox_input_uri = cache::file_uri(&sandbox_input).map_err(|err| {
+        Error::ExternalToolUnavailable(format!("invalid sandbox input URI: {err}"))
+    })?;
     let lang = env::var("LANG")
         .ok()
         .filter(|value| value.to_ascii_lowercase().contains("utf"))
@@ -1008,8 +1108,9 @@ fn run_thumbnailer(
             cmd
         }
         SandboxMode::Unsandboxed => {
-            let input_uri = cache::file_uri(host_input)
-                .map_err(|err| Error::ExternalFailed(format!("invalid input URI: {err}")))?;
+            let input_uri = cache::file_uri(host_input).map_err(|err| {
+                Error::ExternalToolUnavailable(format!("invalid input URI: {err}"))
+            })?;
             let argv = expand_exec_argv(
                 &spec.exec_argv,
                 &spec.info.executable,
@@ -1019,7 +1120,7 @@ fn run_thumbnailer(
                 EDGE,
             );
             let Some((program, rest)) = argv.split_first() else {
-                return Err(Error::ExternalFailed(format!(
+                return Err(Error::ExternalToolUnavailable(format!(
                     "{} has empty Exec command",
                     spec.info.id
                 )));
@@ -1038,20 +1139,25 @@ fn run_thumbnailer(
 
     let mut child =
         crate::service::task_manager::process::ChildGuard::spawn_in_process_group(&mut cmd)
-            .map_err(|error| {
-                if error.kind() == std::io::ErrorKind::NotFound {
-                    match sandbox {
-                        SandboxMode::Bwrap(_) => Error::SandboxUnavailable,
-                        SandboxMode::Unsandboxed => {
-                            Error::ExternalFailed(format!("{} executable not found", spec.info.id))
-                        }
-                    }
-                } else {
-                    Error::Io(error)
-                }
+            .map_err(|error| match error.kind() {
+                io::ErrorKind::NotFound => match sandbox {
+                    SandboxMode::Bwrap(_) => Error::SandboxUnavailable,
+                    SandboxMode::Unsandboxed => Error::ExternalToolUnavailable(format!(
+                        "{} executable not found",
+                        spec.info.id
+                    )),
+                },
+                io::ErrorKind::PermissionDenied => match sandbox {
+                    SandboxMode::Bwrap(_) => Error::SandboxUnavailable,
+                    SandboxMode::Unsandboxed => Error::ExternalToolUnavailable(format!(
+                        "{} executable is not runnable: {error}",
+                        spec.info.id
+                    )),
+                },
+                _ => Error::Io(error),
             })?;
     let status = child.wait(cancel, timeout).map_err(|error| {
-        if error.kind() == std::io::ErrorKind::TimedOut {
+        if error.kind() == io::ErrorKind::TimedOut {
             Error::ExternalTimeout
         } else {
             Error::Io(error)
@@ -1059,396 +1165,45 @@ fn run_thumbnailer(
     })?;
 
     if !status.success() || !out_file.is_file() {
-        let mut message = String::new();
-        let _ = File::open(&stderr_path)
-            .and_then(|file| file.take(ERROR_BYTES).read_to_string(&mut message));
+        let message = regular_file::read_prefix(&stderr_path, ERROR_BYTES, SymlinkPolicy::Reject)
+            .map(|(bytes, _)| String::from_utf8_lossy(&bytes).into_owned())
+            .unwrap_or_default();
         let detail = message.trim();
         let text = if detail.is_empty() {
             format!("{} exited with {status}", spec.info.id)
         } else {
             format!("{} ({status}): {detail}", spec.info.id)
         };
-        return Err(Error::ExternalFailed(text));
+        let tool_error = matches!(status.code(), Some(126 | 127))
+            || status.code().is_none()
+            || (matches!(sandbox, SandboxMode::Bwrap(_)) && detail.starts_with("bwrap:"));
+        return Err(if tool_error {
+            Error::ExternalToolUnavailable(text)
+        } else {
+            Error::ExternalFailed(text)
+        });
     }
 
-    let meta = fs::metadata(&out_file)?;
-    if meta.len() == 0 {
+    let (bytes, _) =
+        regular_file::read_bounded(&out_file, MAX_OUTPUT_PNG_BYTES, SymlinkPolicy::Reject)
+            .map_err(|error| match error.kind() {
+                io::ErrorKind::InvalidData => Error::TooLarge,
+                io::ErrorKind::InvalidInput | io::ErrorKind::IsADirectory => Error::ExternalFailed(
+                    format!("{} did not produce a regular file", spec.info.id),
+                ),
+                _ => Error::Io(error),
+            })?;
+    if bytes.is_empty() {
         return Err(Error::ExternalFailed(format!(
             "{} produced an empty thumbnail",
             spec.info.id
         )));
     }
-    if meta.len() > MAX_OUTPUT_PNG_BYTES {
-        return Err(Error::TooLarge);
-    }
-    let bytes = fs::read(&out_file)?;
-    thumb_image::load_png_bounded(&bytes).map_err(|err| {
-        Error::ExternalFailed(format!("{} produced invalid PNG: {err}", spec.info.id))
+    thumb_image::load_png_bounded(&bytes).map_err(|err| match err {
+        Error::TooLarge => Error::TooLarge,
+        other => Error::ExternalFailed(format!("{} produced invalid PNG: {other}", spec.info.id)),
     })
 }
 
 #[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[cfg(unix)]
-    fn write_executable(dir: &Path, name: &str, body: &str) -> PathBuf {
-        use std::os::unix::fs::PermissionsExt as _;
-        let path = dir.join(name);
-        fs::write(&path, body).expect("write script");
-        fs::set_permissions(&path, fs::Permissions::from_mode(0o755)).expect("chmod +x");
-        path
-    }
-
-    #[test]
-    fn parse_exec_argv_handles_quotes_escapes_and_embedded_placeholders() {
-        let argv = parse_exec_argv(
-            r#"/usr/bin/my-thumb --title="a \"b\" c" '--opt=%s' --in=%i --out=%o 100%%"#,
-        )
-        .expect("parse valid Exec");
-        assert_eq!(
-            argv,
-            vec![
-                "/usr/bin/my-thumb",
-                "--title=a \"b\" c",
-                "--opt=%s",
-                "--in=%i",
-                "--out=%o",
-                "100%%",
-            ]
-        );
-        assert!(parse_exec_argv("unterminated 'quote").is_err());
-
-        let expanded = expand_exec_argv(
-            &argv,
-            Path::new("/resolved/my-thumb"),
-            Path::new("/tmp/gds-in/a; rm -rf.pdf"),
-            "file:///tmp/gds-in/a%3B%20rm%20-rf.pdf",
-            Path::new("/tmp/gds-out/thumb.png"),
-            512,
-        );
-        assert_eq!(expanded[0], OsString::from("/resolved/my-thumb"));
-        assert_eq!(expanded[2], OsString::from("--opt=512"));
-        assert_eq!(
-            expanded[3],
-            OsString::from("--in=/tmp/gds-in/a; rm -rf.pdf")
-        );
-        assert_eq!(expanded[4], OsString::from("--out=/tmp/gds-out/thumb.png"));
-        assert_eq!(expanded[5], OsString::from("100%"));
-    }
-
-    #[cfg(unix)]
-    #[test]
-    fn discovery_respects_user_overrides_disabling_and_semicolon_mime_lists() {
-        let root = tempfile::tempdir().expect("tempdir");
-        let bin = root.path().join("bin");
-        let user_dir = root.path().join("user");
-        let sys_dir = root.path().join("sys");
-        for dir in [&bin, &user_dir, &sys_dir] {
-            fs::create_dir_all(dir).expect("create dir");
-        }
-        let pdf_bin = write_executable(&bin, "pdf-thumb", "#!/bin/sh\nexit 0\n");
-        let custom_bin = write_executable(&bin, "custom-pdf", "#!/bin/sh\nexit 0\n");
-        let font_bin = write_executable(&bin, "font-thumb", "#!/bin/sh\nexit 0\n");
-
-        // System has pdf.thumbnailer, disabled.thumbnailer, font.thumbnailer.
-        fs::write(
-            sys_dir.join("pdf.thumbnailer"),
-            format!(
-                "# comment\n[Thumbnailer Entry]\nTryExec={}\nExec={} -s %s %i %o\nMimeType=application/pdf;application/x-bzpdf;\n",
-                pdf_bin.display(),
-                pdf_bin.display()
-            ),
-        )
-        .expect("write sys pdf");
-        fs::write(
-            sys_dir.join("disabled.thumbnailer"),
-            format!(
-                "[Thumbnailer Entry]\nExec={} %i %o\nMimeType=model/stl;\n",
-                font_bin.display()
-            ),
-        )
-        .expect("write sys disabled");
-        fs::write(
-            sys_dir.join("font.thumbnailer"),
-            format!(
-                "[Thumbnailer Entry]\nExec={} -s %s %u %o\nMimeType=font/ttf;font/otf;\n",
-                font_bin.display()
-            ),
-        )
-        .expect("write sys font");
-
-        // User overrides pdf.thumbnailer and blanks out disabled.thumbnailer.
-        fs::write(
-            user_dir.join("pdf.thumbnailer"),
-            format!(
-                "[Thumbnailer Entry]\nExec={} -s %s %i %o\nMimeType=application/pdf;\n",
-                custom_bin.display()
-            ),
-        )
-        .expect("write user pdf");
-        fs::write(
-            user_dir.join("disabled.thumbnailer"),
-            "[Thumbnailer Entry]\n",
-        )
-        .expect("write user disable");
-
-        let specs = discover_thumbnailers(&[(user_dir, true), (sys_dir, false)]);
-        let registry = ExternalThumbnailers::from_parts(
-            SandboxMode::Bwrap(PathBuf::from("/usr/bin/bwrap")),
-            specs,
-        );
-
-        assert_eq!(registry.entry_count(), 2);
-        assert!(registry.has_user_override(Some("application/pdf"), &[]));
-        assert!(!registry.has_match(Some("model/stl"), &[]));
-        assert!(registry.has_match(Some("font/otf"), &[]));
-        assert!(!registry.has_user_override(Some("font/otf"), &[]));
-        // Ancestor matching works for specialized PDFs, but generic octet-stream is ignored.
-        assert!(registry.has_match(
-            Some("application/x-gzpdf"),
-            &[
-                Arc::from("application/pdf"),
-                Arc::from("application/octet-stream")
-            ]
-        ));
-        assert!(!registry.has_match(
-            Some("application/x-unknown"),
-            &[Arc::from("application/octet-stream")]
-        ));
-    }
-
-    #[cfg(unix)]
-    #[test]
-    fn bwrap_args_enforce_isolation_nix_roots_and_preserve_input_extension() {
-        let spec = ThumbnailerSpec {
-            info: ThumbnailerInfo {
-                id: "pdf".into(),
-                path: PathBuf::from("/usr/share/thumbnailers/pdf.thumbnailer"),
-                executable: PathBuf::from("/opt/custom/bin/pdf-thumb"),
-                mime_types: vec!["application/pdf".into()],
-                user_override: false,
-            },
-            exec_argv: vec![
-                "/opt/custom/bin/pdf-thumb".into(),
-                "-s".into(),
-                "%s".into(),
-                "%i".into(),
-                "%o".into(),
-            ],
-        };
-        let args = build_bwrap_thumbnailer_args(
-            &spec,
-            Path::new("/home/atlas/secret/report.pdf"),
-            Path::new("/tmp/host-out"),
-            512,
-        )
-        .expect("build bwrap args");
-        let strings: Vec<String> = args
-            .iter()
-            .map(|a| a.to_string_lossy().into_owned())
-            .collect();
-
-        assert!(strings.contains(&"--unshare-all".to_owned()));
-        assert!(strings.contains(&"--die-with-parent".to_owned()));
-        assert!(strings.contains(&"--clearenv".to_owned()));
-        assert!(strings.contains(&"/nix/store".to_owned()));
-        assert!(strings.contains(&"/etc/static".to_owned()));
-        // Input is bound under /tmp/gds-in/report.pdf preserving extension without leaking parent dir.
-        assert!(strings.contains(&"/tmp/gds-in/report.pdf".to_owned()));
-        assert!(strings.contains(&"/tmp/gds-out/thumb.png".to_owned()));
-        // Custom executable outside system roots is explicitly ro-bound.
-        assert!(strings.windows(3).any(|w| w[0] == "--ro-bind"
-            && w[1] == "/opt/custom/bin/pdf-thumb"
-            && w[2] == "/opt/custom/bin/pdf-thumb"));
-    }
-
-    #[cfg(unix)]
-    #[test]
-    fn sandboxed_runner_generates_scaled_png_and_caches_failure_distinctions() {
-        let root = tempfile::tempdir().expect("tempdir");
-        let input = root.path().join("sample.pdf");
-        fs::write(&input, b"%PDF-1.7\n").expect("write dummy pdf");
-
-        // Write a tiny valid 600x300 PNG fixture that our mock thumbnailer will copy to %o.
-        let fixture_png = root.path().join("fixture.png");
-        let big = RgbaImage::from_pixel(600, 300, image::Rgba([24, 140, 220, 255]));
-        big.save(&fixture_png).expect("save fixture png");
-
-        // Mock bwrap script: skips sandbox flags up to `--`, remaps /tmp/gds-out/thumb.png to host out dir.
-        let mock_bwrap = write_executable(
-            root.path(),
-            "mock-bwrap",
-            r#"#!/bin/sh
-HOST_OUT=""
-while [ $# -gt 0 ]; do
-  if [ "$1" = "--bind" ]; then
-    HOST_OUT="$2"
-    shift 3
-    continue
-  fi
-  if [ "$1" = "--" ]; then
-    shift
-    break
-  fi
-  shift
-done
-PROG="$1"
-shift
-# Replace /tmp/gds-out/thumb.png with $HOST_OUT/thumb.png
-OUT=""
-for arg in "$@"; do
-  if [ "$arg" = "/tmp/gds-out/thumb.png" ]; then
-    OUT="$HOST_OUT/thumb.png"
-  fi
-done
-exec "$PROG" "$OUT"
-"#,
-        );
-        let mock_thumb = write_executable(
-            root.path(),
-            "mock-thumb",
-            &format!("#!/bin/sh\ncp '{}' \"$1\"\n", fixture_png.display()),
-        );
-        let spec = ThumbnailerSpec {
-            info: ThumbnailerInfo {
-                id: "mock-pdf".into(),
-                path: root.path().join("mock-pdf.thumbnailer"),
-                executable: mock_thumb.clone(),
-                mime_types: vec!["application/pdf".into()],
-                user_override: false,
-            },
-            exec_argv: vec![
-                mock_thumb.display().to_string(),
-                "-s".into(),
-                "%s".into(),
-                "%i".into(),
-                "%o".into(),
-            ],
-        };
-        let runner = ExternalThumbnailers::from_parts(SandboxMode::Bwrap(mock_bwrap), vec![spec]);
-        let target = Target {
-            path: &input,
-            mime: Some("application/pdf"),
-            mime_ancestors: &[],
-        };
-        let cancel = CancellationToken::new();
-        let img = runner
-            .generate(target, Duration::from_secs(5), &cancel, false)
-            .expect("generate thumbnail via mock bwrap");
-        assert_eq!(img.width(), 512);
-        assert_eq!(img.height(), 256);
-    }
-
-    #[cfg(unix)]
-    #[test]
-    fn unsandboxed_runner_executes_directly_without_shell_and_scales_output() {
-        let root = tempfile::tempdir().expect("tempdir");
-        // Include spaces and shell metacharacters to prove execve avoids shell interpolation.
-        let input = root.path().join("视频; $(touch pwned) [one].mp4");
-        fs::write(&input, b"fake video bytes").expect("write dummy video");
-
-        let fixture_png = root.path().join("frame.png");
-        let big = RgbaImage::from_pixel(800, 400, image::Rgba([40, 180, 90, 255]));
-        big.save(&fixture_png).expect("save fixture png");
-
-        let mock_thumb = write_executable(
-            root.path(),
-            "mock-video-thumb",
-            &format!(
-                "#!/bin/sh\n# Expect: -s 512 -i <input> -o <output>\n[ \"$1\" = \"-s\" ] && [ \"$2\" = \"512\" ] && [ \"$3\" = \"-i\" ] && [ -f \"$4\" ] && [ \"$5\" = \"-o\" ] || exit 2\ncp '{}' \"$6\"\n",
-                fixture_png.display()
-            ),
-        );
-        let spec = ThumbnailerSpec {
-            info: ThumbnailerInfo {
-                id: "ffmpegthumbnailer".into(),
-                path: root.path().join("ffmpegthumbnailer.thumbnailer"),
-                executable: mock_thumb.clone(),
-                mime_types: vec!["video/mp4".into()],
-                user_override: false,
-            },
-            exec_argv: vec![
-                mock_thumb.display().to_string(),
-                "-s".into(),
-                "%s".into(),
-                "-i".into(),
-                "%i".into(),
-                "-o".into(),
-                "%o".into(),
-            ],
-        };
-        let runner = ExternalThumbnailers::from_parts(SandboxMode::Unsandboxed, vec![spec]);
-        assert!(!runner.is_sandboxed());
-        assert!(runner.bwrap_path().is_none());
-
-        let target = Target {
-            path: &input,
-            mime: Some("video/mp4"),
-            mime_ancestors: &[],
-        };
-        let cancel = CancellationToken::new();
-        let img = runner
-            .generate(target, Duration::from_secs(5), &cancel, false)
-            .expect("generate video thumbnail directly without shell");
-        assert_eq!((img.width(), img.height()), (512, 256));
-        assert!(!root.path().join("pwned").exists());
-    }
-
-    #[cfg(unix)]
-    #[test]
-    fn resolve_thumbnailer_dirs_ignores_relative_xdg_paths_and_falls_back() {
-        let fallback = Path::new("/home/tester/.local/share");
-
-        // Relative XDG_DATA_HOME and relative-only XDG_DATA_DIRS fall back to spec defaults.
-        let dirs = resolve_thumbnailer_dirs(
-            Some(OsStr::new("relative/data")),
-            Some(OsStr::new("rel/one:./rel/two")),
-            Some(fallback),
-        );
-        assert_eq!(
-            dirs,
-            vec![
-                (
-                    PathBuf::from("/home/tester/.local/share/thumbnailers"),
-                    true
-                ),
-                (PathBuf::from("/usr/local/share/thumbnailers"), false),
-                (PathBuf::from("/usr/share/thumbnailers"), false),
-            ]
-        );
-
-        // Empty XDG_DATA_HOME / XDG_DATA_DIRS also fall back cleanly.
-        let dirs =
-            resolve_thumbnailer_dirs(Some(OsStr::new("")), Some(OsStr::new("")), Some(fallback));
-        assert_eq!(
-            dirs,
-            vec![
-                (
-                    PathBuf::from("/home/tester/.local/share/thumbnailers"),
-                    true
-                ),
-                (PathBuf::from("/usr/local/share/thumbnailers"), false),
-                (PathBuf::from("/usr/share/thumbnailers"), false),
-            ]
-        );
-
-        // Mixed XDG_DATA_DIRS drops relative segments while retaining absolute ones in order,
-        // and deduplicates a system entry already claimed by XDG_DATA_HOME.
-        let dirs = resolve_thumbnailer_dirs(
-            Some(OsStr::new("/custom/data")),
-            Some(OsStr::new(
-                "relative/ignored:/opt/share:./also-relative:/custom/data:/usr/share",
-            )),
-            Some(fallback),
-        );
-        assert_eq!(
-            dirs,
-            vec![
-                (PathBuf::from("/custom/data/thumbnailers"), true),
-                (PathBuf::from("/opt/share/thumbnailers"), false),
-                (PathBuf::from("/usr/share/thumbnailers"), false),
-            ]
-        );
-    }
-}
+mod tests;

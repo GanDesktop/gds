@@ -5,7 +5,10 @@ mod image;
 
 use std::{path::Path, sync::Arc};
 
+use md5::{Digest, Md5};
+
 use super::{Error, Kind, Source};
+pub(super) use cache::GeneratorFingerprint;
 pub use cache::{DEFAULT_MAX_THUMBNAIL_INVALIDATION_PATHS, ThumbnailInvalidation};
 pub use external::{
     ExternalProbeReport, ExternalThumbnailers, SandboxError, SandboxMode, ThumbnailerInfo,
@@ -61,14 +64,63 @@ impl Source {
         }
     }
 
+    /// Compute a stable fingerprint of the active thumbnail generator and policy
+    /// for this source so failure markers are bypassed automatically whenever the
+    /// helper binary, `.thumbnailer` entry, or sandbox mode changes.
+    pub(super) fn generator_fingerprint(&self, options: &super::Options) -> GeneratorFingerprint {
+        let mut hasher = Md5::new();
+        hasher.update(b"gds-thumb-gen-v1\0");
+        let kind_tag = match self.kind {
+            Kind::Image => b"image".as_slice(),
+            Kind::Video => b"video".as_slice(),
+            Kind::Audio => b"audio".as_slice(),
+            Kind::Text => b"text".as_slice(),
+            Kind::Other => b"other".as_slice(),
+            Kind::Directory => b"directory".as_slice(),
+            Kind::Symlink => b"symlink".as_slice(),
+        };
+        hasher.update(kind_tag);
+        hasher.update(b"\0");
+
+        if let Some(external) = options.external_thumbnailers.as_deref() {
+            if external.has_user_override(self.mime.as_deref(), &self.mime_ancestors) {
+                hasher.update(b"ext-override\0");
+                external.write_fingerprint(
+                    &mut hasher,
+                    self.mime.as_deref(),
+                    &self.mime_ancestors,
+                    true,
+                );
+            } else {
+                hasher.update(b"builtin-plus-ext\0");
+                if external.has_match(self.mime.as_deref(), &self.mime_ancestors) {
+                    external.write_fingerprint(
+                        &mut hasher,
+                        self.mime.as_deref(),
+                        &self.mime_ancestors,
+                        false,
+                    );
+                } else {
+                    hasher.update(b"none\0");
+                }
+            }
+        } else {
+            hasher.update(b"builtin-only\0");
+        }
+        GeneratorFingerprint::from_digest(hasher.finalize())
+    }
+
     /// Load a valid desktop thumbnail, or generate and cache a bounded PNG.
     ///
     /// # Errors
     /// Reports unreadable or unsupported media, image limits and thumbnail generation failures.
     #[cfg(test)]
     pub(super) fn thumbnail(&self) -> Result<Thumbnail, Error> {
+        let options = super::Options::default();
+        let fingerprint = self.generator_fingerprint(&options);
         cache::load_with(
             self.thumbnail_target(),
+            &fingerprint,
             cache::Cache::for_user().as_ref(),
             || self.generate(),
         )
@@ -150,9 +202,15 @@ pub fn invalidate_thumbnail_cache(path: &Path) {
 /// Reports thumbnail cache and generation failures.
 pub(super) fn load_with(
     target: Target<'_>,
+    generator: &GeneratorFingerprint,
     generate: impl FnOnce() -> Result<Generated, Error>,
 ) -> Result<Thumbnail, Error> {
-    cache::load_with(target, cache::Cache::for_user().as_ref(), generate)
+    cache::load_with(
+        target,
+        generator,
+        cache::Cache::for_user().as_ref(),
+        generate,
+    )
 }
 
 /// Best-effort read-only lookup in a FreeDesktop shared `.sh_thumbnails/` repository.
