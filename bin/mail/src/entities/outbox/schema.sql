@@ -1,0 +1,50 @@
+CREATE TABLE IF NOT EXISTS messages (
+    id TEXT PRIMARY KEY,
+    account TEXT NOT NULL,
+    archive_account TEXT,
+    source TEXT,
+    subject TEXT NOT NULL,
+    message_id TEXT NOT NULL,
+    sender TEXT NOT NULL,
+    mime BLOB NOT NULL,
+    created INTEGER NOT NULL DEFAULT (unixepoch()),
+    delivery TEXT NOT NULL DEFAULT 'queued',
+    archive TEXT NOT NULL DEFAULT 'waiting',
+    policy TEXT NOT NULL,
+    folder TEXT,
+    detail TEXT NOT NULL DEFAULT '',
+    archive_detail TEXT NOT NULL DEFAULT '',
+    UNIQUE(account, source)
+);
+CREATE INDEX IF NOT EXISTS outbox_account ON messages(account, created DESC);
+CREATE TABLE IF NOT EXISTS recipients (
+    item TEXT NOT NULL REFERENCES messages(id) ON DELETE CASCADE,
+    seq INTEGER NOT NULL,
+    address TEXT NOT NULL,
+    state TEXT NOT NULL DEFAULT 'queued',
+    code INTEGER,
+    PRIMARY KEY(item, address)
+);
+CREATE TABLE IF NOT EXISTS attempts (
+    item TEXT NOT NULL REFERENCES messages(id) ON DELETE CASCADE,
+    id INTEGER PRIMARY KEY,
+    started INTEGER NOT NULL DEFAULT (unixepoch()),
+    operation TEXT NOT NULL,
+    result TEXT NOT NULL,
+    detail TEXT NOT NULL DEFAULT ''
+);
+CREATE TABLE IF NOT EXISTS attempt_recipients (
+    attempt INTEGER NOT NULL REFERENCES attempts(id) ON DELETE CASCADE,
+    address TEXT NOT NULL,
+    state TEXT NOT NULL,
+    code INTEGER,
+    PRIMARY KEY(attempt, address)
+);
+-- Retain each original RCPT reply independently of DATA's final disposition.
+CREATE TABLE IF NOT EXISTS envelope_replies (
+    attempt INTEGER NOT NULL REFERENCES attempts(id) ON DELETE CASCADE,
+    address TEXT NOT NULL,
+    state TEXT NOT NULL,
+    code INTEGER NOT NULL,
+    PRIMARY KEY(attempt,address)
+);

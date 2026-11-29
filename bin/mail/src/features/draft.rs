@@ -255,6 +255,43 @@ impl Store {
             .collect()
     }
 
+    pub fn source(id: Uuid, fields: &Fields) -> Result<String> {
+        Ok(format!(
+            "{id}:{:x}",
+            Sha256::digest(serde_json::to_vec(fields)?)
+        ))
+    }
+    /// Startup/reconnect can complete a queued draft after the edit window has closed.
+    /// Compare its actual persisted contents before deleting; a new revision is independent.
+    pub fn acknowledge_source(&self, source: &str) -> Result<bool> {
+        let Some((id, digest)) = source.split_once(':') else {
+            return Ok(false);
+        };
+        let id = Uuid::parse_str(id)?;
+        let revision = {
+            let disk = self.disk.lock().expect("draft store poisoned");
+            let stored: Option<String> = disk
+                .db
+                .query_row(
+                    "SELECT fields FROM drafts WHERE id=?",
+                    [id.to_string()],
+                    |r| r.get(0),
+                )
+                .optional()?;
+            let Some(fields) = stored else {
+                return Ok(false);
+            };
+            if format!("{:x}", Sha256::digest(fields.as_bytes())) != digest {
+                return Ok(false);
+            }
+            let Some((revision, _)) = disk.versions.get(&id) else {
+                return Ok(false);
+            };
+            *revision
+        };
+        self.sent(id, revision)?;
+        Ok(true)
+    }
     pub fn sent(&self, id: Uuid, revision: u64) -> Result<()> {
         let mut disk = self.disk.lock().expect("draft store poisoned");
         let Some(&(local, version)) = disk.versions.get(&id) else {

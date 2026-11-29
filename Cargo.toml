@@ -106,6 +106,7 @@ required-features = ["mail-reader-demo"]
 default = []
 mail-reader-demo = ["mail"]
 mail = [
+    "dep:oo7",
     "dep:uuid", "ashpd/file_chooser",
     "dep:rusqlite", "dep:encoding_rs",
     "ui", "desktop", "dep:html5ever", "dep:markup5ever_rcdom", "dep:cssparser", "dep:mailparse",

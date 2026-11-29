@@ -72,12 +72,34 @@ impl Worker {
     fn start(tasks: &Scope) -> Result<Self> {
         let profile = private_dir()?;
         let mut cmd = tokio::process::Command::new(program());
-        for (key, _) in std::env::vars_os() {
-            if key.as_encoded_bytes().starts_with(b"GDS_MAIL_") {
-                cmd.env_remove(key);
+        cmd.env_clear();
+        // Only graphics, fonts, locale and runtime lookup reach the document process.
+        for key in [
+            "PATH",
+            "LD_LIBRARY_PATH",
+            "LIBGL_DRIVERS_PATH",
+            "__EGL_VENDOR_LIBRARY_FILENAMES",
+            "LIBGL_ALWAYS_SOFTWARE",
+            "MESA_LOADER_DRIVER_OVERRIDE",
+            "EGL_PLATFORM",
+            "FONTCONFIG_PATH",
+            "FONTCONFIG_FILE",
+            "XDG_DATA_DIRS",
+            "XDG_RUNTIME_DIR",
+            "WAYLAND_DISPLAY",
+            "DISPLAY",
+            "LANG",
+            "LANGUAGE",
+            "LC_ALL",
+            "LC_CTYPE",
+            "TZ",
+        ] {
+            if let Some(value) = std::env::var_os(key) {
+                cmd.env(key, value);
             }
         }
         let mut child = cmd
+            .env("HOME", profile.path())
             .env("XDG_CACHE_HOME", profile.path())
             .env("XDG_CONFIG_HOME", profile.path())
             .env("XDG_DATA_HOME", profile.path())

@@ -54,6 +54,20 @@ pub(super) fn create(
 ) -> Result<Fields> {
     let headers = parse_headers(&message.raw).map(|v| v.0).unwrap_or_default();
     let original = message.text.trim_end();
+    if mode == Response::ForwardAsAttachment {
+        let name = format!(
+            "{}.eml",
+            crate::entities::message::safe_name(&message.subject, "message")
+        );
+        let mut attachment =
+            crate::entities::attachment::Attachment::from_bytes(name, message.raw.clone());
+        attachment.mime = Some("message/rfc822".into());
+        return Ok(Fields {
+            subject: prefix("Fwd:", &message.subject),
+            attachments: vec![attachment],
+            ..Fields::default()
+        });
+    }
     if mode == Response::Forward {
         let mut details = vec![forward_label.to_owned()];
         for name in ["From", "Date", "Subject", "To", "Cc"] {
@@ -201,5 +215,23 @@ mod tests {
                 && forward.body.contains("From: Author")
                 && !forward.body.contains("hidden@example.test")
         );
+    }
+    #[test]
+    fn forward_as_attachment_preserves_the_whole_message() {
+        let message = Message::parse(SOURCE).expect("local input");
+        let fields = create(
+            &message,
+            Response::ForwardAsAttachment,
+            &[],
+            "wrote",
+            "forwarded",
+        )
+        .expect("EML attachment");
+        assert!(fields.to.is_empty() && fields.cc.is_empty() && fields.body.is_empty());
+        assert_eq!(fields.attachments.len(), 1);
+        let part = &fields.attachments[0];
+        assert_eq!(part.mime.as_deref(), Some("message/rfc822"));
+        assert_eq!(part.name, "Field notes.eml");
+        assert_eq!(part.bytes.as_deref(), Some(SOURCE));
     }
 }

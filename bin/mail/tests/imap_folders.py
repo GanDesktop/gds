@@ -97,6 +97,23 @@ def exercise(binary):
                 assert not db.execute("SELECT 1 FROM imap_headers WHERE folder=? AND uid IN(3,18)", [name]).fetchall()
             assert b"keep inbox" in cli("receive", cached=True)
 
+            # The app is disconnected while 45 more messages arrive. The next fetch
+            # should leave every intervening header available without a network request.
+            for number in range(28, 73):
+                mail(server, name, f"missed arrival {number}")
+            after_gap = headers(name)
+            assert after_gap["total"] == 70 and after_gap["messages"][0]["uid"] == 72
+            all_cached = []
+            page = headers(name, cached=True)
+            while True:
+                all_cached.extend(page["messages"])
+                if page["before"] is None:
+                    break
+                page = headers(name, page["before"], cached=True)
+            assert [m["uid"] for m in all_cached] == [u for u in range(72,0,-1) if u not in (3,18)]
+            assert all(not m["body_cached"] for m in all_cached if 28 <= m["uid"] <= 52)
+            with sqlite3.connect(dbpath) as db:
+                assert db.execute("SELECT synced_through_uid FROM imap_folders WHERE folder=?", [name]).fetchone() == (72,)
             # Some servers base UIDVALIDITY on seconds. Crossing a second boundary makes the
             # recreated folder's independent UID namespace unambiguous for this fixture.
             time.sleep(1.1)
@@ -113,7 +130,7 @@ def exercise(binary):
             assert name not in [f["name"] for f in json.loads(cli("folders"))]
             cli("headers", "--folder", name, cached=True, ok=False)
             assert b"keep inbox" in cli("receive", cached=True)
-    print("IMAP LIST/LSUB, subscription changes, UTF-7 folder, history headers, body eviction/search/redownload, flags/expunges with constant server count, UIDVALIDITY and offline reads passed")
+    print("IMAP LIST/LSUB, subscription changes, UTF-7 folder, history headers, body eviction/search/redownload, flags/expunges with constant server count, 45 offline arrivals across three committed windows, UIDVALIDITY and offline reads passed")
 
 
 if __name__ == "__main__":

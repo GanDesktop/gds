@@ -1,0 +1,149 @@
+//! A task keeps its connection settings across folder, account and window switches.
+//! The renderer and the parent process never receive a saved profile's passwords.
+use super::Protocol;
+use crate::{entities::accounts::Profile, features::accounts};
+use anyhow::{Context, Result, ensure};
+use std::{env, process::Command, sync::Arc};
+use uuid::Uuid;
+
+#[derive(Clone, Default)]
+pub(crate) enum Account {
+    #[default]
+    Environment,
+    Saved(Arc<Profile>),
+}
+
+impl Account {
+    pub(crate) fn start(requested: Option<Uuid>) -> Result<Self> {
+        if requested.is_none() && (super::incoming_configured() || super::outgoing_configured()) {
+            return Ok(Self::Environment);
+        }
+        let store = accounts::registry()?;
+        let Some(id) = requested.or(store.active()?) else {
+            return Ok(Self::Environment);
+        };
+        let config = store
+            .list()?
+            .into_iter()
+            .find(|p| p.id == id && p.enabled)
+            .context("Account is missing or disabled")?;
+        Ok(Self::Saved(Arc::new(config)))
+    }
+
+    pub(crate) fn has_incoming(&self) -> bool {
+        match self {
+            Self::Environment => super::incoming_configured(),
+            Self::Saved(p) => p.enabled,
+        }
+    }
+    pub(crate) fn has_outgoing(&self) -> bool {
+        match self {
+            Self::Environment => super::outgoing_configured(),
+            Self::Saved(p) => p.enabled,
+        }
+    }
+    pub(crate) fn incoming_key(&self) -> Result<String> {
+        match self {
+            Self::Environment => super::configured_account_key(),
+            Self::Saved(p) => Ok(p.storage_key(true)),
+        }
+    }
+    pub(crate) fn sender_key(&self) -> Result<String> {
+        match self {
+            Self::Environment => super::configured_sender_key(),
+            Self::Saved(p) => Ok(p.storage_key(false)),
+        }
+    }
+    pub(crate) fn sender_address(&self) -> Option<String> {
+        match self {
+            Self::Saved(p) => Some(p.settings.from.clone()),
+            Self::Environment => ["GDS_MAIL_FROM", "GDS_MAIL_SMTP_USER", "GDS_MAIL_USER"]
+                .into_iter()
+                .find_map(|key| env::var(key).ok().filter(|v| !v.is_empty())),
+        }
+    }
+    pub(crate) fn identity(&self) -> Option<String> {
+        match self {
+            Self::Saved(p) => Some(p.settings.name.clone()),
+            Self::Environment => [
+                "GDS_MAIL_IMAP_USER",
+                "GDS_MAIL_USER",
+                "GDS_MAIL_SMTP_USER",
+                "GDS_MAIL_FROM",
+            ]
+            .into_iter()
+            .find_map(|key| env::var(key).ok().filter(|v| !v.is_empty())),
+        }
+    }
+    pub(crate) fn addresses(&self) -> Vec<String> {
+        match self {
+            Self::Saved(p) => vec![
+                p.settings.from.clone(),
+                p.settings.imap.user.clone(),
+                p.settings.smtp.user.clone(),
+            ],
+            Self::Environment => [
+                "GDS_MAIL_FROM",
+                "GDS_MAIL_USER",
+                "GDS_MAIL_SMTP_USER",
+                "GDS_MAIL_IMAP_USER",
+            ]
+            .into_iter()
+            .filter_map(|k| env::var(k).ok())
+            .collect(),
+        }
+    }
+
+    pub(crate) fn sent_copy_settings(&self) -> (Option<String>, Option<String>) {
+        match self {
+            Self::Saved(p) => (p.settings.sent_mode.clone(), p.settings.sent_folder.clone()),
+            Self::Environment => (
+                env::var("GDS_MAIL_SENT_MODE").ok(),
+                env::var("GDS_MAIL_SENT_FOLDER").ok(),
+            ),
+        }
+    }
+
+    pub(crate) fn configure_worker(&self, cmd: &mut Command, protocol: Protocol) -> Result<()> {
+        let Self::Saved(profile) = self else {
+            return Ok(());
+        };
+        let current = accounts::registry()?
+            .list()?
+            .into_iter()
+            .find(|p| p.id == profile.id)
+            .context("Account has been removed")?;
+        ensure!(
+            current.enabled && current.revision == profile.revision,
+            "Account settings changed. Reopen this account before connecting"
+        );
+        let password = accounts::passwords(&current)?;
+        let (endpoint, secret) = match protocol {
+            Protocol::Imap => (&current.settings.imap, password.imap),
+            Protocol::Smtp => (&current.settings.smtp, password.smtp),
+        };
+        Self::set_worker(cmd, protocol, endpoint, secret, &current.settings.from);
+        Ok(())
+    }
+
+    pub(crate) fn set_worker(
+        cmd: &mut Command,
+        protocol: Protocol,
+        endpoint: &crate::entities::accounts::Endpoint,
+        secret: String,
+        from: &str,
+    ) {
+        for (k, _) in env::vars_os() {
+            if k.as_encoded_bytes().starts_with(b"GDS_MAIL_") {
+                cmd.env_remove(k);
+            }
+        }
+        let prefix = format!("GDS_MAIL_{}", protocol.name());
+        cmd.env(format!("{prefix}_HOST"), &endpoint.host)
+            .env(format!("{prefix}_PORT"), endpoint.port.to_string())
+            .env(format!("{prefix}_SECURITY"), endpoint.security.wire())
+            .env(format!("{prefix}_USER"), &endpoint.user)
+            .env(format!("{prefix}_PASSWORD"), secret)
+            .env("GDS_MAIL_FROM", from);
+    }
+}

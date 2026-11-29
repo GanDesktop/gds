@@ -9,7 +9,9 @@ use gds::ui::{
 impl Draft {
     pub(in crate::pages::mailbox) fn view(self, mail: Mailbox) -> AnyView {
         AnyView::new(move || {
-            if self.folder.get() {
+            if self.queue.open.get() {
+                self.queue.view(mail)
+            } else if self.folder.get() {
                 self.folder_view()
             } else {
                 let _id = self.active.get();
@@ -22,7 +24,6 @@ impl Draft {
             ContentPage(class="mail-compose-page"){
                 PageHeader(class="mail-compose-header"){
                     PageTitle() {{text("mail-drafts")}}
-                    Button(size=ButtonSize::Sm,icon=IconName::Pencil,on:click=move |_|self.new_message()) {{text("mail-compose")}}
                 }
                 column(class="mail-compose-drafts"){
                     {move || self.entries.with(|entries|{
@@ -43,17 +44,13 @@ impl Draft {
     }
     fn editor_view(self, mail: Mailbox) -> AnyView {
         let disabled = Signal::derive_local(move || self.loading.get());
-        let from = ["GDS_MAIL_FROM", "GDS_MAIL_SMTP_USER", "GDS_MAIL_USER"]
-            .into_iter()
-            .find_map(|key| std::env::var(key).ok().filter(|value| !value.is_empty()));
-        let headers: Vec<_> = [
-            ("mail-to", self.to),
-            ("mail-cc", self.cc),
-            ("mail-bcc", self.bcc),
-            ("mail-subject", self.subject),
-        ]
-        .into_iter()
-        .map(|(key, field)| {
+        let from = self.account.with_value(|account| account.sender_address());
+        let expanded = RwSignal::new(
+            self.cc.with_untracked(|v| !v.is_empty()) || self.bcc.with_untracked(|v| !v.is_empty()),
+        );
+        let header_field = move |key: &'static str,
+                                 field: RwSignal<String, LocalStorage>,
+                                 toggle: bool| {
             let label = NodeRef::new();
             let input = NodeRef::new();
             view! {
@@ -66,11 +63,14 @@ impl Draft {
                         labelled_by = label,
                         node_ref = input,
                         disabled = disabled,
-                    )
+                    ) {}
+                    {toggle.then(||AnyView::new(view!{
+                        Button(size=ButtonSize::Sm,variant=gds::ui::button::ButtonVariant::Ghost,
+                            a11y:expanded=move || expanded.get(),on:click=move |_|expanded.update(|v| *v = !*v)) {{text("mail-compose-cc-bcc")}}
+                    }))}
                 }
             }
-        })
-        .collect();
+        };
         let drop_attrs = self.drop_attrs();
         let body_label = NodeRef::new();
         let body_input = NodeRef::new();
@@ -111,7 +111,12 @@ impl Draft {
                                 text(class = "mail-compose-address") {{address}}
                             }
                         })}
-                        {headers}
+                        {header_field("mail-to",self.to,true)}
+                        {move||expanded.get().then(||view!{column(class="mail-compose-copies"){
+                            {header_field("mail-cc",self.cc,false)}
+                            {header_field("mail-bcc",self.bcc,false)}
+                        }})}
+                        {header_field("mail-subject",self.subject,false)}
                     }
                     {self.attachment_list()}
                     column(class = "mail-compose-body") {

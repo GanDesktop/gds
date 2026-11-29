@@ -46,3 +46,22 @@ fn a_viewer_reuses_exact_copies_and_preserves_an_edit() {
     assert_eq!(fs::read(original).expect("edited file"), b"annotation");
     assert_eq!(fs::read(reopened).expect("new file"), &*part.bytes);
 }
+
+#[test]
+fn old_viewer_copies_are_retired_without_deleting_user_edits() {
+    use std::time::{Duration, SystemTime};
+    let cache = tempfile::tempdir().expect("cache");
+    let file = Export {
+        name: "原件.pdf".into(),
+        bytes: Arc::from(&b"data"[..]),
+    };
+    let first = file.viewer_copy(cache.path()).expect("first copy");
+    fs::write(&first, b"edit").expect("annotation");
+    let next = file.viewer_copy(cache.path()).expect("pristine copy");
+    super::retention::sweep(
+        &cache.path().join("gds-mail/attachments"),
+        SystemTime::now() + Duration::from_secs(8 * 86400),
+    );
+    assert!(first.is_file());
+    assert!(!next.exists());
+}

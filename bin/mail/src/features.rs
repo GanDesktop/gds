@@ -1,3 +1,5 @@
+pub(crate) mod accounts;
+pub(crate) mod attachment_preview;
 pub(crate) mod draft;
 pub(crate) mod message_files;
 pub(crate) mod render;

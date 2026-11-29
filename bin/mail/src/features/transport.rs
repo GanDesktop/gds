@@ -10,9 +10,18 @@ use std::{
 use anyhow::{Context, Result, bail, ensure};
 use serde::Serialize;
 
+mod account;
+pub(crate) use account::Account;
+mod outbox;
+pub(crate) use outbox::{
+    flush_outbox, outbox_attempts, outbox_items, queue_message, reconcile_delivery, retry_archive,
+    retry_delivery, submit_queued,
+};
+
 mod cache;
 pub(crate) use cache::{
-    Page, body, clear_bodies, containing_page, folders, page, refresh_folder, set_subscription,
+    Page, body, clear_bodies, containing_page, folders, page, purge_received, refresh_folder,
+    set_subscription,
 };
 #[cfg(test)]
 mod tests;
@@ -30,7 +39,7 @@ pub struct Outgoing {
 }
 
 #[derive(Clone, Copy)]
-enum Protocol {
+pub(crate) enum Protocol {
     Imap,
     Smtp,
 }
@@ -107,20 +116,30 @@ pub fn configured_sender_key() -> Result<String> {
     Protocol::Smtp.account_key()
 }
 
-fn worker(operation: &str, input: &[u8]) -> Result<Vec<u8>> {
-    let mut child =
-        Command::new(env::var_os("GDS_MAIL_PYTHON").unwrap_or_else(|| "python3".into()))
-            .args([
-                "-I",
-                "-c",
-                include_str!("transport/mail_worker.py"),
-                operation,
-            ])
-            .stdin(Stdio::piped())
-            .stdout(Stdio::piped())
-            .stderr(Stdio::piped())
-            .spawn()
-            .context("Could not start Python 3 for the mailbox connection")?;
+fn worker(account: &Account, protocol: Protocol, operation: &str, input: &[u8]) -> Result<Vec<u8>> {
+    let mut command =
+        Command::new(env::var_os("GDS_MAIL_PYTHON").unwrap_or_else(|| "python3".into()));
+    account.configure_worker(&mut command, protocol)?;
+    worker_command(command, operation, input)
+}
+
+pub(super) fn worker_command(
+    mut command: Command,
+    operation: &str,
+    input: &[u8],
+) -> Result<Vec<u8>> {
+    let mut child = command
+        .args([
+            "-I",
+            "-c",
+            include_str!("transport/mail_worker.py"),
+            operation,
+        ])
+        .stdin(Stdio::piped())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped())
+        .spawn()
+        .context("Could not start Python 3 for the mailbox connection")?;
     let input_result = child
         .stdin
         .take()
@@ -146,6 +165,10 @@ fn worker(operation: &str, input: &[u8]) -> Result<Vec<u8>> {
 ///
 /// # Errors
 /// Reports invalid fields, authentication, rejected recipients or uncertain delivery.
-pub fn send_message(message: &Outgoing) -> Result<()> {
-    worker("send", &serde_json::to_vec(message)?).map(|_| ())
+pub fn send_message(
+    account: &Account,
+    message: &Outgoing,
+) -> Result<crate::entities::outbox::Item> {
+    let queued = queue_message(account, message, None)?;
+    submit_queued(account, queued.id)
 }

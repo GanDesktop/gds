@@ -1,0 +1,65 @@
+use crate::{
+    entities::outbox::Item,
+    features::transport::{self, Account},
+};
+use anyhow::{Result, bail};
+use clap::Subcommand;
+use uuid::Uuid;
+
+#[derive(Subcommand)]
+pub(super) enum Command {
+    /// Show outgoing snapshots for this account.
+    List,
+    /// Show per-recipient outcomes and the delivery and archive attempt history.
+    Show { id: Uuid },
+    /// Process safely queued messages and pending sent copies.
+    Flush,
+    /// Try a queued message once.
+    Submit { id: Uuid },
+    /// Retry only addresses with a known negative result.
+    Retry { id: Uuid },
+    /// Recheck the sent mailbox and append only if the saved policy allows it.
+    Archive { id: Uuid },
+    /// Look for the exact Message-ID after a missing final acknowledgement.
+    Check { id: Uuid },
+}
+pub(super) fn run(account: &Account, command: Command) -> Result<()> {
+    let value = match command {
+        Command::List => serde_json::to_value(transport::outbox_items(account)?)?,
+        Command::Show { id } => {
+            let items = transport::outbox_items(account)?;
+            let item = items
+                .into_iter()
+                .find(|r| r.id == id)
+                .ok_or_else(|| anyhow::anyhow!("No outgoing message with that ID"))?;
+            serde_json::json!({"message":item,"attempts":transport::outbox_attempts(account,id)?})
+        }
+        Command::Flush => serde_json::to_value(transport::flush_outbox(account)?)?,
+        Command::Submit { id } => serde_json::to_value(transport::submit_queued(account, id)?)?,
+        Command::Retry { id } => serde_json::to_value(transport::retry_delivery(account, id)?)?,
+        Command::Archive { id } => serde_json::to_value(transport::retry_archive(account, id)?)?,
+        Command::Check { id } => serde_json::to_value(transport::reconcile_delivery(account, id)?)?,
+    };
+    println!("{}", serde_json::to_string(&value)?);
+    Ok(())
+}
+pub(super) fn submitted(item: &Item) -> Result<()> {
+    println!("{}", serde_json::to_string(item)?);
+    if item.delivery != "accepted" {
+        let recipients = item
+            .recipients
+            .iter()
+            .filter(|r| r.state != "accepted")
+            .map(|r| format!("{} ({})", r.address, r.state))
+            .collect::<Vec<_>>()
+            .join(", ");
+        bail!(
+            "Outbox {}: {}. {} {}",
+            item.id,
+            item.delivery,
+            item.detail,
+            recipients
+        );
+    }
+    Ok(())
+}

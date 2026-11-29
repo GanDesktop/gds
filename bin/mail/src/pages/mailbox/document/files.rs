@@ -176,7 +176,6 @@ impl Mailbox {
         files.choosing.set(true);
         let title = text("mail-open-eml");
         let scope = Gds::current().tasks().scope();
-        let renderer = self.renderer.get_value();
         files.run(
             "Open EML document",
             async move {
@@ -196,15 +195,29 @@ impl Mailbox {
                     files.status.set(text("mail-file-cancelled"));
                     return;
                 };
-                let options =
-                    gds::ui::window::workspace_options(super::super::subject(&message), None);
-                let messages = std::rc::Rc::new(vec![message]);
-                windows.open(options, move || {
-                    Gds::current().appearance().install_window_sheet();
-                    super::super::workspace(messages.clone(), false, true, renderer.clone())
-                });
+                self.open_document(windows, message);
                 files.status.set(text("mail-file-opened"));
             },
         );
+    }
+    pub(super) fn open_document(
+        self,
+        windows: Windows,
+        message: crate::entities::message::Message,
+    ) {
+        let options = gds::ui::window::workspace_options(super::super::subject(&message), None);
+        let renderer = self.renderer.get_value();
+        let account = self.account.get_value();
+        let messages = std::rc::Rc::new(vec![message]);
+        windows.open(options, move || {
+            Gds::current().appearance().install_window_sheet();
+            super::super::workspace(
+                messages.clone(),
+                false,
+                true,
+                renderer.clone(),
+                account.clone(),
+            )
+        });
     }
 }

@@ -21,7 +21,7 @@
     width: 100%;
     min-width: 0;
     gap: 10px;
-    padding: 18px 24px 14px;
+    padding: 18px 22px 8px;
     border-bottom: 1px solid var(--gds-border);
 }
 .mail-document-header .mail-subject {
@@ -30,8 +30,8 @@
     overflow: visible;
     width: 100%;
     min-width: 0;
-    font-size: var(--gds-text-lg);
-    line-height: 1.2;
+    font-size: var(--gds-text-xl, 22px);
+    line-height: 1.25;
     color: var(--gds-foreground);
     overflow-wrap: anywhere;
 }
@@ -60,10 +60,11 @@
 }
 .mail-document-tools {
     flex: none;
-    gap: 5px;
+    width: 100%;
+    min-width: 0;
+    gap: 3px;
     align-items: center;
 }
-.mail-mode-select { width: auto; min-width: 76px; }
 .mail-document-notice, .mail-link-list {
     flex: none;
     padding: 6px 24px;
@@ -165,3 +166,5 @@
 .mail-source-panel { width: 100%; min-width: 0; gap: 10px; }
 .mail-source-tools { align-items: center; flex-wrap: wrap; gap: 6px; }
 .mail-source-text { width: 100%; height: min(46vh, 360px); font-family: var(--gds-font-mono); color: var(--gds-foreground); }
+
+.mail-preview-image { width: 100%; height: min(50vh, 480px); object-fit: contain; }

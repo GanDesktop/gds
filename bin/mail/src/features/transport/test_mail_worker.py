@@ -65,6 +65,28 @@ class EnvelopeTests(unittest.TestCase):
         self.assertEqual(envelope, ["hidden@example.test"])
         self.assertIsNone(parsed["Bcc"])
 
+    def test_forward_as_attachment_keeps_exact_mime_octets(self):
+        import base64
+        from email.policy import SMTP
+        cases = [(b"Subject: Exact\r\nX-Repeat: 1\r\nX-Repeat: 2\r\n\r\nhello", "rfc822"),
+                 (b"Subject: ASCII\r\n\r\nbody\r\n", "rfc822"),
+                 ("Subject: 中文\n\n消息\n".encode(), "global")]
+        for source, typ in cases:
+            with self.subTest(typ=typ):
+                d = DRAFT | {"to": "r@example.test", "attachments": [
+                    {"name": "original.eml", "mime": "message/rfc822",
+                     "content": base64.b64encode(source).decode()}]}
+                message, _, _ = worker.compose(d, SENDER)
+                wire = message.as_bytes(policy=SMTP)
+                boundary = b"--" + message.get_boundary().encode()
+                parts = wire.split(boundary)
+                headers, body = parts[-2].lstrip(b"\r\n").split(b"\r\n\r\n", 1)
+                self.assertIn(("Content-Type: message/" + typ).encode(), headers)
+                # The CRLF before the next MIME boundary belongs to that boundary.
+                body = body.removesuffix(b"\r\n")
+                recovered = base64.b64decode(body) if typ == "global" else body
+                self.assertEqual(recovered, source)
+
     def test_smtp_size_refusal_is_reported_as_a_limit(self):
         connection = MagicMock()
         connection.send_message.side_effect = worker.smtplib.SMTPDataError(552, b"too large")

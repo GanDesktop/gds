@@ -315,3 +315,19 @@ async fn application_owns_servo_before_during_and_after_overlapping_readers() {
     .await
     .expect("Servo failed to serve independent readers or shut down");
 }
+
+#[test]
+fn account_selection_before_and_after_headers_chooses_the_same_cli_operation() {
+    use super::{Arguments, Operation};
+    use clap::Parser;
+    let id = uuid::Uuid::new_v4().to_string();
+    for args in [
+        ["gds-mail", "--account", &id, "headers"],
+        ["gds-mail", "headers", "--account", &id],
+    ] {
+        let parsed = Arguments::try_parse_from(args).unwrap();
+        assert_eq!(parsed.account.unwrap().to_string(), id);
+        assert!(matches!(parsed.operation, Some(Operation::Headers { .. })));
+        assert!(parsed.files.is_empty());
+    }
+}

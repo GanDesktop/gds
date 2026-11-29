@@ -3,7 +3,7 @@ use super::{Mailbox, subject};
 use crate::entities::message::Message;
 use gds::{
     i18n::text_untracked as text,
-    ui::{IconButtonProps, IconName, field::InputFieldProps, time::Timestamp},
+    ui::{IconButtonProps, IconName, IconProps, field::InputFieldProps, time::Timestamp},
 };
 use zgui::prelude::*;
 use zgui_ui_primitives::Binding;
@@ -91,12 +91,21 @@ impl Mailbox {
             message.sender_label.clone()
         };
         let description = excerpt(&message.text);
+        let monogram = sender
+            .split_whitespace()
+            .filter_map(|word| word.chars().next())
+            .take(2)
+            .collect::<String>()
+            .to_uppercase();
+        let has_files = message.attachments.iter().any(|a| !a.inline);
+        let preview = (!description.is_empty())
+            .then(|| view! { text(class = "mail-list-excerpt") {{description}} });
         let accessible = format!("{sender} · {title}");
         let sent = message
             .sent_at
             .map(|date| Timestamp::new(Some(date)).into_view());
         AnyView::new(view! {
-            column(class = "mail-list-row", class:mail-picked = move || self.selected.get() == index,
+            row(class = "mail-list-row", class:mail-picked = move || self.selected.get() == index,
                 tabindex = Focus::Sequential, a11y:role = zgui::vocab::Role::Button,
                 a11y:label = accessible, a11y:selected = move || self.selected.get() == index,
                 on:click = move |_| self.open_message(index),
@@ -105,17 +114,26 @@ impl Mailbox {
                         ev.prevent_default(); self.open_message(index);
                     }
                 }) {
-                row(class = "mail-list-byline") {
-                    text(class = "mail-list-from") {{sender}}
-                    {sent}
+                box(class = "mail-monogram") { text {{monogram}} }
+                column(class = "mail-list-summary") {
+                    row(class = "mail-list-byline") {
+                        text(class = "mail-list-from") {{sender}}
+                        {sent}
+                    }
+                    row(class = "mail-list-subject-line") {
+                        text(class = "mail-list-subject") {{title}}
+                        {has_files.then(|| view! { Icon(name = IconName::Files, size = 13., a11y:label = text("mail-attached-file")) }.into_view())}
+                    }
+                    {preview}
                 }
-                text(class = "mail-list-subject") {{title}}
-                text(class = "mail-list-excerpt") {{description}}
             }
         })
     }
 
     pub(super) fn list(self, local: bool) -> AnyView {
+        let filtering = RwSignal::new(false);
+        let account_search = !local && self.account.with_value(|a| a.has_incoming());
+        let input = NodeRef::new();
         let binding = Binding::controlled(
             Signal::derive_local(move || self.filter.get()),
             move |value| {
@@ -129,10 +147,20 @@ impl Mailbox {
                     row(class = "mail-list-title-row") {
                         text(class = "mail-list-title") {{move || self.folder_name(local)}}
                         text(class = "mail-list-count") {{move || self.matching_indices(&self.messages.get(), &self.filter.get()).len().to_string()}}
+                        box(class = "mail-list-spacer") {}
+                        {account_search.then(|| view! {
+                            IconButton(icon = IconName::ListFilter, label = text("mail-filter"),
+                                toggled = Signal::derive_local(move || filtering.get()),
+                                on:click = move |_| {
+                                    filtering.update(|show| *show = !*show);
+                                    if filtering.get_untracked() { input.focus(); } else { self.filter.set(String::new()); }
+                                })
+                        }.into_view())}
                     }
-                    InputField(class = "mail-list-filter", value = binding, leading_icon = IconName::Search,
-                        label = text("mail-filter"), placeholder = text("mail-filter"),
-                        on_clear = zgui::reactive::UnsyncCallback::new(move |_| self.filter.set(String::new())))
+                    box(class = "mail-list-filter-slot", class:mail-hidden = move || !filtering.get()) {
+                        InputField(node_ref = input, class = "mail-list-filter", compact = true, value = binding, clearable = true,
+                            leading_icon = IconName::ListFilter, label = text("mail-filter"), placeholder = text("mail-filter"))
+                    }
                 }
                 scroll(class = "mail-list-scroll") {
                     column(class = "mail-list-items") {

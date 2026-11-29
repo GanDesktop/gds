@@ -1,0 +1,320 @@
+//! Named IMAP/SMTP profiles. This database contains connection metadata and keyring
+//! references. Mail received with different profiles keeps distinct storage identities.
+use std::{net::IpAddr, path::Path, time::Duration};
+
+use anyhow::{Context, Result, ensure};
+use rusqlite::{Connection, OptionalExtension, TransactionBehavior, params};
+use serde::{Deserialize, Serialize};
+use uuid::Uuid;
+
+#[derive(Clone, Copy, Debug, Eq, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "kebab-case")]
+pub(crate) enum Security {
+    Tls,
+    Starttls,
+    PlainLocal,
+}
+
+impl Security {
+    pub fn wire(self) -> &'static str {
+        match self {
+            Self::Tls => "tls",
+            Self::Starttls => "starttls",
+            Self::PlainLocal => "plain-local",
+        }
+    }
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub(crate) struct Endpoint {
+    pub host: String,
+    pub port: u16,
+    pub security: Security,
+    pub user: String,
+}
+
+impl Endpoint {
+    pub(crate) fn normalize(&mut self) -> Result<()> {
+        self.host = self.host.trim().trim_end_matches('.').to_ascii_lowercase();
+        self.user = self.user.trim().to_owned();
+        ensure!(
+            self.port > 0
+                && !self.host.is_empty()
+                && !self
+                    .host
+                    .chars()
+                    .any(|c| c.is_control() || c.is_whitespace() || "/@?#".contains(c)),
+            "Enter a server hostname and a port between 1 and 65535"
+        );
+        ensure!(
+            !self.user.is_empty() && !self.user.chars().any(char::is_control),
+            "Enter a mailbox username"
+        );
+        if let Ok(ip) = self.host.parse::<IpAddr>() {
+            self.host = ip.to_string();
+        }
+        if self.security == Security::PlainLocal {
+            ensure!(
+                self.host == "localhost"
+                    || self.host.parse::<IpAddr>().is_ok_and(|ip| ip.is_loopback()),
+                "Plaintext connections are available only for a local test server"
+            );
+        }
+        Ok(())
+    }
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub(crate) struct Settings {
+    pub name: String,
+    pub from: String,
+    pub imap: Endpoint,
+    pub smtp: Endpoint,
+    #[serde(default)]
+    pub sent_mode: Option<String>,
+    #[serde(default)]
+    pub sent_folder: Option<String>,
+}
+
+impl Settings {
+    pub fn normalize(&mut self) -> Result<()> {
+        self.name = self.name.trim().to_string();
+        self.from = self.from.trim().to_string();
+        ensure!(
+            !self.name.is_empty() && !self.name.chars().any(char::is_control),
+            "Enter an account name"
+        );
+        ensure!(
+            !self.from.chars().any(char::is_control),
+            "Enter one email address for the sender"
+        );
+        let addresses = mailparse::addrparse(&self.from).context("Invalid sender address")?;
+        ensure!(
+            matches!(&addresses[..], [mailparse::MailAddr::Single(address)] if address.addr.contains('@')),
+            "Enter one email address for the sender"
+        );
+        self.imap.normalize()?;
+        ensure!(
+            matches!(self.sent_mode.as_deref(), None | Some("server" | "append")),
+            "Invalid sent-copy mode"
+        );
+        if let Some(folder) = &self.sent_folder {
+            ensure!(
+                !folder.trim().is_empty() && !folder.chars().any(char::is_control),
+                "Invalid Sent folder name"
+            );
+        }
+        self.smtp.normalize()
+    }
+}
+
+#[derive(Clone, Debug, Serialize)]
+pub(crate) struct Profile {
+    pub id: Uuid,
+    pub revision: i64,
+    pub enabled: bool,
+    pub settings: Settings,
+    #[serde(skip)]
+    pub credential: Uuid,
+}
+
+impl Profile {
+    pub fn storage_key(&self, incoming: bool) -> String {
+        let (protocol, e) = if incoming {
+            ("IMAP", &self.settings.imap)
+        } else {
+            ("SMTP", &self.settings.smtp)
+        };
+        serde_json::to_string(&("gds-profile", self.id, protocol, &e.host, e.port, &e.user))
+            .expect("account storage identity is serializable")
+    }
+}
+
+pub(crate) struct Profiles(Connection);
+
+impl Profiles {
+    pub fn open(dir: &Path) -> Result<Self> {
+        let mut db = Connection::open(dir.join("accounts.sqlite3"))?;
+        db.busy_timeout(Duration::from_secs(5))?;
+        db.pragma_update(None, "foreign_keys", true)?;
+        let version: i64 = db.pragma_query_value(None, "user_version", |r| r.get(0))?;
+        ensure!(
+            version <= 1,
+            "This account profile database requires a newer GDS Mail"
+        );
+        if version == 0 {
+            let tx = db.transaction_with_behavior(TransactionBehavior::Immediate)?;
+            let current: i64 = tx.pragma_query_value(None, "user_version", |r| r.get(0))?;
+            ensure!(
+                (0..=1).contains(&current),
+                "This account profile database requires a newer GDS Mail"
+            );
+            if current == 0 {
+                tx.execute_batch(include_str!("accounts/schema.sql"))?;
+            }
+            tx.commit()?;
+        }
+        Ok(Self(db))
+    }
+
+    pub fn list(&self) -> Result<Vec<Profile>> {
+        let mut stmt = self.0.prepare(
+            "SELECT id,revision,enabled,settings,credential FROM profiles ORDER BY rowid",
+        )?;
+        let mut rows = stmt.query([])?;
+        let mut profiles = Vec::new();
+        while let Some(row) = rows.next()? {
+            profiles.push(Profile {
+                id: Uuid::parse_str(&row.get::<_, String>(0)?)?,
+                revision: row.get(1)?,
+                enabled: row.get(2)?,
+                settings: serde_json::from_str(&row.get::<_, String>(3)?)?,
+                credential: Uuid::parse_str(&row.get::<_, String>(4)?)?,
+            });
+        }
+        Ok(profiles)
+    }
+
+    pub fn get(&self, id: Uuid) -> Result<Profile> {
+        self.list()?
+            .into_iter()
+            .find(|profile| profile.id == id)
+            .context("Account was not found")
+    }
+
+    pub fn active(&self) -> Result<Option<Uuid>> {
+        let id: Option<String> = self
+            .0
+            .query_row("SELECT profile FROM selected WHERE slot=1", [], |r| {
+                r.get(0)
+            })
+            .optional()?;
+        id.map(|id| Uuid::parse_str(&id))
+            .transpose()
+            .map_err(Into::into)
+    }
+
+    pub fn select(&self, id: Uuid) -> Result<()> {
+        ensure!(self.0.execute("INSERT INTO selected(slot,profile) SELECT 1,id FROM profiles WHERE id=?1 AND enabled=1
+            ON CONFLICT(slot) DO UPDATE SET profile=excluded.profile", [id.to_string()])? == 1,
+            "This account is missing or disabled");
+        Ok(())
+    }
+
+    /// Optimistic updates ensure a stale preferences window cannot overwrite a password
+    /// replacement made by another window or process.
+    pub fn save(&mut self, profile: &Profile) -> Result<()> {
+        let mut settings = profile.settings.clone();
+        settings.normalize()?;
+        let encoded = serde_json::to_string(&settings)?;
+        let tx = self
+            .0
+            .transaction_with_behavior(TransactionBehavior::Immediate)?;
+        tx.execute("INSERT OR IGNORE INTO retired_credentials(id,profile) SELECT credential,id FROM profiles
+            WHERE id=?1 AND credential<>?2", params![profile.id.to_string(),profile.credential.to_string()])?;
+        let args = params![
+            profile.id.to_string(),
+            profile.enabled,
+            encoded,
+            profile.credential.to_string(),
+            profile.revision
+        ];
+        let count = tx.execute("INSERT INTO profiles(id,revision,enabled,settings,credential)
+            SELECT ?1,1,?2,?3,?4 WHERE ?5=0 OR EXISTS(SELECT 1 FROM profiles WHERE id=?1 AND revision=?5)
+            ON CONFLICT(id) DO UPDATE SET revision=profiles.revision+1,enabled=excluded.enabled,
+            settings=excluded.settings,credential=excluded.credential WHERE profiles.revision=?5", args)?;
+        ensure!(
+            count == 1,
+            "The account was edited elsewhere. Reload before saving"
+        );
+        tx.execute(
+            "DELETE FROM retired_credentials WHERE id=?1",
+            [profile.credential.to_string()],
+        )?;
+        let normalized = Profile {
+            settings,
+            ..profile.clone()
+        };
+        tx.execute(
+            "INSERT OR IGNORE INTO account_storage VALUES (?1,?2,?3)",
+            params![
+                profile.id.to_string(),
+                normalized.storage_key(true),
+                normalized.storage_key(false)
+            ],
+        )?;
+        if !profile.enabled {
+            tx.execute(
+                "DELETE FROM selected WHERE profile=?1",
+                [profile.id.to_string()],
+            )?;
+        } else {
+            tx.execute(
+                "INSERT OR IGNORE INTO selected(slot,profile) VALUES (1,?1)",
+                [profile.id.to_string()],
+            )?;
+        }
+        tx.commit()?;
+        Ok(())
+    }
+
+    pub fn remove(&mut self, id: Uuid, revision: i64) -> Result<()> {
+        let tx = self
+            .0
+            .transaction_with_behavior(TransactionBehavior::Immediate)?;
+        tx.execute("INSERT OR IGNORE INTO retired_credentials(id,profile) SELECT credential,id FROM profiles WHERE id=?1", [id.to_string()])?;
+        ensure!(
+            tx.execute(
+                "DELETE FROM profiles WHERE id=? AND revision=?",
+                params![id.to_string(), revision]
+            )? == 1,
+            "The account changed before removal"
+        );
+        tx.commit()?;
+        Ok(())
+    }
+
+    /// A crash before committing new settings leaves this reference available for cleanup.
+    pub fn stage_credential(&self, profile: &Profile) -> Result<()> {
+        self.0.execute(
+            "INSERT INTO retired_credentials(id,profile) VALUES (?,?)",
+            params![profile.credential.to_string(), profile.id.to_string()],
+        )?;
+        Ok(())
+    }
+
+    pub fn forget_storage(&self, profile: Uuid) -> Result<()> {
+        self.0.execute(
+            "DELETE FROM account_storage WHERE profile=?1",
+            [profile.to_string()],
+        )?;
+        Ok(())
+    }
+
+    pub fn retired(&self) -> Result<Vec<(String, String)>> {
+        Ok(self
+            .0
+            .prepare("SELECT profile,id FROM retired_credentials")?
+            .query_map([], |r| Ok((r.get(0)?, r.get(1)?)))?
+            .collect::<rusqlite::Result<_>>()?)
+    }
+
+    pub fn clear_retired(&self, credential: &str) -> Result<()> {
+        self.0
+            .execute("DELETE FROM retired_credentials WHERE id=?1", [credential])?;
+        Ok(())
+    }
+
+    pub fn storage(&self, profile: Uuid) -> Result<Vec<(String, String)>> {
+        Ok(self
+            .0
+            .prepare("SELECT incoming,sender FROM account_storage WHERE profile=?1")?
+            .query_map([profile.to_string()], |r| Ok((r.get(0)?, r.get(1)?)))?
+            .collect::<rusqlite::Result<_>>()?)
+    }
+}
+
+#[cfg(test)]
+mod tests;

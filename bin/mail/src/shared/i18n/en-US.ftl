@@ -31,8 +31,8 @@ mail-required = Enter a recipient and a message
 mail-sending = Submitting message…
 mail-receiving = Reading messages…
 mail-skipped = Skipped
-mail-config-imap = Set GDS_MAIL_IMAP_HOST to connect an inbox.
-mail-config-smtp = Set GDS_MAIL_SMTP_HOST to send mail.
+mail-config-imap = Open Accounts in the sidebar to set up incoming mail.
+mail-config-smtp = Open Accounts in the sidebar to set up outgoing mail.
 mail-empty = No displayable messages in this folder
 mail-rendering = Rendering with Servo…
 mail-original = Original
@@ -56,7 +56,7 @@ mail-no-cache = This folder has no cached messages yet
 mail-cache-error = Could not read the saved folder
 mail-newer = Newer
 mail-older = Older
-mail-render-fallback = Switched to simplified view. Select Original to retry.
+mail-render-fallback = Switched to simplified view. Choose Original under More message actions → Reading mode to retry.
 mail-folders = Folders
 mail-drafts = Drafts
 mail-local-files = Local messages
@@ -132,5 +132,29 @@ mail-folder-done = Done
 mail-evict-title = Clear downloaded bodies…
 mail-evict-description = Remove downloaded message bodies from “{ $folder }” on this device? Its headers stay available offline. Open a message online to download it again.
 mail-evict-confirm = Clear bodies
-mail-evict-complete = Removed { $count } downloaded bodies.
+mail-evict-complete =
+    { $count ->
+        [one] Removed one downloaded message body.
+       *[other] Removed { $count } downloaded message bodies.
+    }
 mail-evict-error = Could not clear downloaded bodies
+
+mail-forward-as-attachment = Forward as EML attachment
+mail-preview-attachment = Preview { $name } (part { $part })
+mail-preview-loading = Preparing preview…
+mail-preview-failed = Preview unavailable
+mail-mime-invalid = A MIME part is malformed. The original message is available.
+mail-mime-structure = This message exceeded the MIME structure limit. Open the source for the remaining parts.
+mail-mime-text-limit = A text part exceeds the 2 MiB display limit.
+mail-mime-transfer = The transfer encoding of one body part is damaged.
+mail-mime-charset = The character encoding is unknown or contains invalid bytes. Some text may be replaced.
+mail-mime-image = An embedded image is invalid or exceeds the display limit.
+
+mail-sidebar-mailboxes = Mailboxes
+mail-account-settings = Accounts
+mail-welcome-title = Connect your mailbox
+mail-welcome-hint = Add an account to read and send mail, or open a message saved on this device.
+mail-welcome-account = Add an account
+mail-detected-type = Declared { $declared }, detected { $actual }
+mail-preview-previous = Previous page
+mail-preview-next = Next page

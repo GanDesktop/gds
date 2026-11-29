@@ -104,14 +104,14 @@ def uid_number(value):
     return int(value)
 
 
-def fetch_literal(parts, requested_uid):
+def fetch_literal(parts, requested_uid, section=rb"BODY\[\]"):
     # The UID can appear before the literal or in the same FETCH response's
     # trailing attributes. Ignore unsolicited flag updates for other messages.
     for index, part in enumerate(parts):
         if not isinstance(part, tuple):
             continue
         prefix, payload = part
-        if not re.search(rb"\bBODY\[\](?:<0>)?\s+\{\d+\}$", prefix, re.I):
+        if not re.search(rb"\b" + section + rb"(?:<0>)?\s+\{\d+\}$", prefix, re.I):
             continue
         suffix = parts[index + 1] if index + 1 < len(parts) else None
         attributes = prefix
@@ -219,34 +219,82 @@ def cached_flags(client, uids):
     return result
 
 
+def sequence_before(client, count, before):
+    # Find the last sequence position with UID < before. A numeric UID gap can
+    # represent an expunge; it must not turn into a range of guessed identities.
+    lo, hi = 0, count + 1
+    while hi - lo > 1:
+        mid = (lo + hi) // 2
+        found = uid_list(client, str(mid))
+        if found and found[0] < before:
+            lo = mid
+        else:
+            hi = mid
+    return lo
+
+
+def sequence_window(client, first, last):
+    if first > last:
+        return []
+    uids = sorted(uid_list(client, f"{first}:{last}"), reverse=True)
+    if not uids:
+        raise MailError("Mailbox changed while locating messages. Refresh the folder.")
+    return uids
+
+
 def header_page(client, request):
     epoch, count = select_mailbox(client, request["folder"])
     same_epoch = request.get("epoch") == epoch
     known = request.get("known", []) if same_epoch else []
     before = request.get("before") if same_epoch or request.get("epoch") is None else None
+    after = request.get("after") if same_epoch else None
+    high = request.get("high") if same_epoch else None
     flags = cached_flags(client, known) if count else {}
-    end = count
-    if before and count:
-        # Sequence numbers are used only to locate a bounded page. All persisted identities
-        # and subsequent data requests are UIDs, including when other clients expunge mail.
-        lo, hi = 0, count + 1
-        while hi - lo > 1:
-            mid = (lo + hi) // 2
-            found = uid_list(client, str(mid))
-            if found and found[0] < before:
-                lo = mid
+    checkpoint = catch_up = None
+    skip_headers = set()
+    if after is not None:
+        # Reconnect with more than one window of arrivals. Each worker extracts
+        # only a bounded page, with the enclosing SQLite commit saving its cursor.
+        target = request["target"]
+        first = sequence_before(client, count, after + 1) + 1
+        end = min(count, first + WINDOW - 1)
+        found = sequence_window(client, first, end)
+        if found and max(found) <= after:
+            raise MailError("Mailbox changed while locating new messages. Refresh the folder.")
+        uids = [uid for uid in found if after < uid <= target]
+        # EXPUNGE can renumber positions between SEARCH commands. Verify any
+        # apparent gap at the boundary by stable UID before advancing past it.
+        gap_end = min(target, min(found, default=target + 1) - 1)
+        if after < gap_end and uid_list(client, "UID", f"{after + 1}:{gap_end}"):
+            raise MailError("Mailbox changed while locating new messages. Refresh the folder.")
+        if end == count or not uids or max(found) >= target:
+            last = max(found, default=after)
+            if found and last < target and uid_list(client, "UID", f"{last + 1}:{target}"):
+                raise MailError("Mailbox changed while locating new messages. Refresh the folder.")
+            checkpoint = target
+        else:
+            checkpoint, catch_up = max(uids), target
+        older = True  # The new-arrival scan makes no claim about the first historical UID.
+        skip_headers = set(request["skip"])
+    else:
+        end = sequence_before(client, count, before) if before is not None else count
+        uids = sequence_window(client, max(1, end - WINDOW + 1), end)
+        if before is not None:
+            uids = [uid for uid in uids if uid < before]
+        else:
+            newest = max(uids, default=0)
+            if high is None or count <= WINDOW or not uids or min(uids) <= high + 1:
+                checkpoint = max(high or 0, newest)
             else:
-                hi = mid
-        end = lo
-    uids = sorted(uid_list(client, f"{max(1, end - WINDOW + 1)}:{end}"), reverse=True) if end else []
-    if before:
-        uids = [uid for uid in uids if uid < before]
+                checkpoint, catch_up = high, newest
+        older = end > WINDOW
+    prefetch = before is None and after is None
     headers = []
     bodies = []
     remaining = MAX_BATCH
     have_body = set(request.get("bodies", [])) if same_epoch else set()
     for uid in uids:
-        if uid in flags and (before or uid in have_body):
+        if uid in skip_headers or (uid in flags and (not prefetch or uid in have_body)):
             continue
         query = "(UID FLAGS RFC822.SIZE BODY.PEEK[HEADER.FIELDS (DATE FROM TO CC SUBJECT REPLY-TO MESSAGE-ID)])"
         parts = checked(client.uid("FETCH", str(uid), query))
@@ -265,13 +313,19 @@ def header_page(client, request):
             size = int(size[1])
             headers.append(dict(uid=uid, header=base64.b64encode(literal).decode("ascii"), size=size,
                                 flags=fl[1].decode("ascii").split()))
-            if not before and uid not in have_body and 0 < size <= min(remaining, MAX_MESSAGE):
+            if prefetch and uid not in have_body and 0 < size <= min(remaining, MAX_MESSAGE):
                 raw = fetch_literal(checked(client.uid("FETCH", str(uid), "(UID BODY.PEEK[])")), uid)
                 if raw and len(raw) <= min(remaining, MAX_MESSAGE):
                     bodies.append(dict(uid=uid, raw=base64.b64encode(raw).decode("ascii")))
                     remaining -= len(raw)
             break
-    return dict(epoch=epoch, count=count, older=end > WINDOW, page_uids=uids, flags=flags,
+        else:
+            # A server may expunge the UID between SEARCH and FETCH. Only advance
+            # past an omitted header once the UID is confirmed to have disappeared.
+            if uid in uid_list(client, "UID", str(uid)):
+                raise MailError("Missing headers for an existing IMAP message. Refresh the folder.")
+    return dict(epoch=epoch, count=count, older=older, page_uids=uids, flags=flags,
+                checkpoint=checkpoint, catch_up=catch_up,
                 deleted=sorted(set(known) - set(flags)), headers=headers, bodies=bodies)
 
 
@@ -397,13 +451,22 @@ def compose(draft, sender):
         if not re.fullmatch(r"[a-zA-Z0-9!#$&^_.+~-]+/[a-zA-Z0-9!#$&^_.+~-]+", mime):
             mime = "application/octet-stream"
         main, sub = mime.split("/", 1)
-        msg.add_attachment(payload, maintype=main, subtype=sub, filename=name)
+        if (main, sub) == ("message", "rfc822"):
+            # RFC 2046 permits 7bit encapsulation. RFC 6532 message/global also
+            # permits Base64, preserving an arbitrary saved EML including its line endings.
+            lines = payload.split(b"\r\n")
+            canonical = all(line.isascii() and len(line) <= 998
+                            and not any(c in line for c in (b"\x00", b"\r", b"\n")) for line in lines)
+            msg.add_attachment(payload, maintype="message", subtype="rfc822" if canonical else "global",
+                               cte="7bit" if canonical else "base64", filename=name)
+        else:
+            msg.add_attachment(payload, maintype=main, subtype=sub, filename=name)
     return msg, sender.addr_spec, envelope
 
 
-def send(draft):
+@contextlib.contextmanager
+def authenticated_smtp():
     host, port, mode, user, password = settings("SMTP")
-    msg, sender, recipients = compose(draft, os.environ.get("GDS_MAIL_FROM", user))
     if mode == "tls":
         smtp = smtplib.SMTP_SSL(host, port, timeout=TIMEOUT, context=ssl.create_default_context())
     else:
@@ -412,12 +475,19 @@ def send(draft):
         if mode == "starttls":
             smtp.starttls(context=ssl.create_default_context())
         smtp.login(user, password)
-        submit(smtp, msg, sender, recipients)
+        yield smtp
     finally:
         # A missing QUIT response cannot reverse a successful SMTP DATA acknowledgement.
         with contextlib.suppress(smtplib.SMTPException, OSError):
             smtp.quit()
         smtp.close()
+
+
+def send(draft):
+    _, _, _, user, _ = settings("SMTP")
+    msg, sender, recipients = compose(draft, os.environ.get("GDS_MAIL_FROM", user))
+    with authenticated_smtp() as smtp:
+        submit(smtp, msg, sender, recipients)
 
 
 def submit(smtp, msg, sender, recipients):
@@ -475,6 +545,13 @@ def run():
                 else:
                     value = header_page(client, request)
                 json.dump(value, sys.stdout, separators=(",", ":"))
+    elif operation == "test-imap":
+        with mailbox_connection() as client:
+            checked(client.noop())
+    elif operation == "test-smtp":
+        with authenticated_smtp() as smtp:
+            if smtp.noop()[0] != 250:
+                raise MailError("SMTP did not confirm the authenticated session.")
     elif operation == "send":
         send(json.load(sys.stdin.buffer))
     else:

@@ -11,7 +11,7 @@ mod evict;
 mod mailboxes;
 pub(crate) use mailboxes::{Folder, Update};
 
-const SCHEMA_VERSION: i32 = 3;
+const SCHEMA_VERSION: i32 = 4;
 
 #[cfg(test)]
 pub(crate) use mailboxes::test_support::{RawMessage, Snapshot};
@@ -41,6 +41,9 @@ impl Store {
             }
             if version < 3 {
                 tx.execute_batch(include_str!("inbox/v3.sql"))?;
+            }
+            if version < 4 {
+                tx.execute_batch(include_str!("inbox/v4.sql"))?;
                 tx.pragma_update(None, "user_version", SCHEMA_VERSION)?;
             }
             tx.commit()?;

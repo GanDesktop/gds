@@ -41,9 +41,10 @@ impl FolderTools {
         }
         self.busy.set(true);
         self.notice.set(String::new());
+        let account = mail.account.get_value();
         mail.run_blocking(
             "Change IMAP subscription",
-            move || transport::set_subscription(&folder, subscribed),
+            move || transport::set_subscription(&account, &folder, subscribed),
             move |result| {
                 self.busy.set(false);
                 match result {
@@ -89,11 +90,12 @@ impl FolderTools {
         let cursor = history.last().copied().flatten();
         let online = !mail.offline.get_untracked();
         let request = mail.request.get_untracked();
+        let account = mail.account.get_value();
         mail.run_blocking(
             "Remove downloaded bodies",
             move || {
-                let count = transport::clear_bodies(&target)?;
-                Ok((count, transport::page(&target, cursor, online)?))
+                let count = transport::clear_bodies(&account, &target)?;
+                Ok((count, transport::page(&account, &target, cursor, online)?))
             },
             move |result| match result {
                 Err(error) => mail

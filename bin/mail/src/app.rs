@@ -1,6 +1,8 @@
+mod accounts;
 #[cfg(test)]
 mod tests;
 
+mod outbox;
 use crate::{
     entities::message::Message,
     features::{
@@ -21,9 +23,12 @@ use std::{io::Write, path::PathBuf, rc::Rc};
 #[derive(Parser)]
 #[command(
     about = "GDS Mail desktop client",
-    args_conflicts_with_subcommands = true
+    subcommand_precedence_over_arg = true
 )]
 struct Arguments {
+    /// Use this saved account profile.
+    #[arg(long, global = true, value_name = "PROFILE_ID")]
+    account: Option<uuid::Uuid>,
     /// Write an inert HTML copy of a local message to stdout.
     #[arg(long, value_name = "FILE.eml", conflicts_with = "files")]
     export_html: Option<PathBuf>,
@@ -39,6 +44,14 @@ struct Arguments {
 
 #[derive(Subcommand)]
 enum Operation {
+    /// Manage saved mail accounts and their desktop keyring credentials.
+    #[command(subcommand)]
+    Accounts(accounts::Action),
+    /// Inspect, retry, or reconcile durable outgoing mail.
+    Outbox {
+        #[command(subcommand)]
+        command: outbox::Command,
+    },
     /// Search decoded senders, subjects and bodies in the offline mail cache.
     Search {
         phrase: String,
@@ -101,6 +114,12 @@ enum Operation {
     },
     /// Submit a message through the configured SMTP account.
     Send {
+        /// Persist an immutable snapshot without contacting the server.
+        #[arg(long)]
+        queue: bool,
+        /// Attach a file (repeat for multiple files).
+        #[arg(long = "attach", value_name = "FILE")]
+        attachments: Vec<PathBuf>,
         #[arg(long, default_value = "")]
         to: String,
         #[arg(long, default_value = "")]
@@ -116,8 +135,10 @@ enum Operation {
     },
 }
 
-fn operate(operation: Operation) -> Result<()> {
+fn operate(operation: Operation, account: &transport::Account) -> Result<()> {
     match operation {
+        Operation::Accounts(action) => accounts::run(action)?,
+        Operation::Outbox { command } => outbox::run(account, command)?,
         Operation::Search {
             phrase,
             folder,
@@ -129,7 +150,7 @@ fn operate(operation: Operation) -> Result<()> {
             use crate::features::search::{Scope, find};
             let scope = Scope {
                 account: (!all_accounts)
-                    .then(transport::configured_account_key)
+                    .then(|| account.incoming_key())
                     .transpose()?,
                 folder,
             };
@@ -144,16 +165,19 @@ fn operate(operation: Operation) -> Result<()> {
             writeln!(out)?;
         }
         Operation::Folders { cached } => {
-            serde_json::to_writer_pretty(std::io::stdout().lock(), &transport::folders(!cached)?)?;
+            serde_json::to_writer_pretty(
+                std::io::stdout().lock(),
+                &transport::folders(account, !cached)?,
+            )?;
         }
         Operation::Subscribe { folder } => {
-            transport::set_subscription(&folder, true)?;
+            transport::set_subscription(account, &folder, true)?;
         }
         Operation::Unsubscribe { folder } => {
-            transport::set_subscription(&folder, false)?;
+            transport::set_subscription(account, &folder, false)?;
         }
         Operation::ClearBodies { folder } => {
-            println!("{}", transport::clear_bodies(&folder)?);
+            println!("{}", transport::clear_bodies(account, &folder)?);
         }
         Operation::Headers {
             folder,
@@ -161,10 +185,10 @@ fn operate(operation: Operation) -> Result<()> {
             cached,
         } => {
             let page = if cached {
-                transport::page(&folder, before, false)?
+                transport::page(account, &folder, before, false)?
                     .context("No saved mailbox for this account")?
             } else {
-                transport::refresh_folder(&folder, before)?
+                transport::refresh_folder(account, &folder, before)?
             };
             let messages:Vec<_>=page.messages.iter().map(|m| serde_json::json!({
                 "uid":m.remote_id.map(|(_,u)|u), "from":m.from,"subject":m.subject,"body_cached":m.body_cached
@@ -185,13 +209,13 @@ fn operate(operation: Operation) -> Result<()> {
         } => {
             let raw = if let Some(uid) = uid {
                 let epoch = uid_validity.context("--uid requires --uid-validity")?;
-                transport::body(&folder, epoch, uid, !cached)?
+                transport::body(account, &folder, epoch, uid, !cached)?
             } else {
                 let page = if cached {
-                    transport::page(&folder, None, false)?
+                    transport::page(account, &folder, None, false)?
                         .context("No saved mailbox for this account")?
                 } else {
-                    transport::refresh_folder(&folder, None)?
+                    transport::refresh_folder(account, &folder, None)?
                 };
                 page.messages
                     .into_iter()
@@ -203,6 +227,8 @@ fn operate(operation: Operation) -> Result<()> {
             std::io::stdout().lock().write_all(&raw)?;
         }
         Operation::Send {
+            queue,
+            attachments,
             to,
             cc,
             bcc,
@@ -212,16 +238,37 @@ fn operate(operation: Operation) -> Result<()> {
         } => {
             let plain = std::fs::read_to_string(body_file)?;
             let html = html_file.map(std::fs::read_to_string).transpose()?;
-            transport::send_message(&transport::Outgoing {
+            let attachments = attachments
+                .iter()
+                .map(|path| {
+                    use base64::Engine;
+                    let a = crate::entities::attachment::Attachment::snapshot(path, |_, _| {})?;
+                    Ok::<_, anyhow::Error>(crate::entities::attachment::OutgoingAttachment {
+                        name: a.name,
+                        mime: a.mime,
+                        content: base64::engine::general_purpose::STANDARD
+                            .encode(a.bytes.as_deref().context("Missing attachment bytes")?),
+                    })
+                })
+                .collect::<Result<Vec<_>>>()?;
+            let message = transport::Outgoing {
                 to,
                 cc,
                 bcc,
                 subject,
                 plain,
                 html,
-                attachments: Vec::new(),
+                attachments,
                 thread: Default::default(),
-            })?;
+            };
+            if queue {
+                println!(
+                    "{}",
+                    serde_json::to_string(&transport::queue_message(account, &message, None)?)?
+                );
+            } else {
+                outbox::submitted(&transport::send_message(account, &message)?)?;
+            }
         }
     }
     Ok(())
@@ -229,17 +276,26 @@ fn operate(operation: Operation) -> Result<()> {
 
 pub(crate) fn run(samples: &[&[u8]]) -> Result<()> {
     let args = Arguments::parse();
+    anyhow::ensure!(
+        args.operation.is_none()
+            || (args.files.is_empty() && args.export_html.is_none() && !args.offline),
+        "Use a subcommand on its own, or open EML files and the desktop with its startup options"
+    );
     if let Some(path) = args.export_html {
         let message = Message::load(&path)?;
         let doc = render::document(&message.raw, false)?;
         std::io::stdout().lock().write_all(doc.as_bytes())?;
         return Ok(());
     }
+    if let Some(Operation::Accounts(action)) = args.operation {
+        return accounts::run(action);
+    }
+    let account = transport::Account::start(args.account)?;
     if let Some(operation) = args.operation {
-        return operate(operation);
+        return operate(operation, &account);
     }
 
-    let account_view = args.files.is_empty() && transport::incoming_configured();
+    let account_view = args.files.is_empty() && account.has_incoming();
     let local: Vec<Message> = if args.files.is_empty() && !account_view {
         samples
             .iter()
@@ -256,12 +312,16 @@ pub(crate) fn run(samples: &[&[u8]]) -> Result<()> {
         Language::English => concat!(
             include_str!("shared/i18n/en-US.ftl"),
             "\n",
-            include_str!("shared/i18n/compose-en.ftl")
+            include_str!("shared/i18n/compose-en.ftl"),
+            "\n",
+            include_str!("shared/i18n/accounts-en.ftl")
         ),
         Language::Chinese => concat!(
             include_str!("shared/i18n/zh-CN.ftl"),
             "\n",
-            include_str!("shared/i18n/compose-zh.ftl")
+            include_str!("shared/i18n/compose-zh.ftl"),
+            "\n",
+            include_str!("shared/i18n/accounts-zh.ftl")
         ),
     };
     let catalog = Catalog::new(language, &[resource])?;
@@ -287,7 +347,9 @@ pub(crate) fn run(samples: &[&[u8]]) -> Result<()> {
             "\n",
             include_str!("pages/mailbox/compose.css"),
             "\n",
-            include_str!("pages/mailbox/chrome.css")
+            include_str!("pages/mailbox/chrome.css"),
+            "\n",
+            include_str!("pages/mailbox/accounts.css")
         ))
         .with_context(move || {
             let gds = Gds::install_process(tasks);
@@ -310,6 +372,7 @@ pub(crate) fn run(samples: &[&[u8]]) -> Result<()> {
                 account_view,
                 args.offline,
                 window_renderer.clone(),
+                account.clone(),
             )
         });
     drop(renderer);

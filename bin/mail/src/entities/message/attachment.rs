@@ -87,7 +87,7 @@ fn visit<'a>(
             "image/gif" => "gif",
             "image/webp" => "webp",
             "application/pdf" => "pdf",
-            "message/rfc822" => "eml",
+            "message/rfc822" | "message/global" => "eml",
             "text/plain" => "txt",
             "text/html" => "html",
             _ => "bin",
@@ -99,8 +99,7 @@ fn visit<'a>(
             name,
             mime: mime.clone(),
             inline,
-            bytes: part
-                .get_body_raw()
+            bytes: super::mime::attachment_bytes(part)
                 .map(Arc::from)
                 .map_err(|e| e.to_string()),
         });

@@ -1,0 +1,378 @@
+//! Queued SMTP submissions and IMAP sent-copy checks share an immutable message.
+//! Network entry points run on the caller's blocking task, with its own captured account.
+use super::{Account, Outgoing, Protocol};
+use crate::{
+    entities::outbox::{Attempt, Final, Frozen, Item, Policy, Recipient, Store},
+    shared::data::data_dir,
+};
+use anyhow::{Context, Result, bail, ensure};
+use base64::{Engine, engine::general_purpose::STANDARD};
+use serde::Deserialize;
+use serde_json::{Value, json};
+use std::{
+    io::{BufRead, BufReader, Write},
+    process::{Command, Stdio},
+};
+use uuid::Uuid;
+
+const SCRIPT: &str = concat!(
+    "__name__ = 'gds_outbox'\n",
+    include_str!("mail_worker.py"),
+    "\n",
+    include_str!("outbox_worker.py")
+);
+
+#[derive(Deserialize)]
+#[serde(tag = "event", rename_all = "lowercase")]
+enum Event {
+    Frozen {
+        sender: String,
+        recipients: Vec<String>,
+        message_id: String,
+        mime: String,
+    },
+    Envelope {
+        recipients: Vec<Recipient>,
+        will_send: bool,
+    },
+    Result {
+        state: String,
+        code: i64,
+        detail: String,
+    },
+    Append {
+        folder: String,
+    },
+    Archive {
+        state: String,
+        folder: Option<String>,
+        detail: String,
+    },
+}
+fn conversation(
+    account: &Account,
+    proto: Option<Protocol>,
+    operation: &str,
+    request: &Value,
+    mut gate: impl FnMut(&Event) -> Result<()>,
+) -> Result<Event> {
+    let python = std::env::var_os("GDS_MAIL_PYTHON").unwrap_or_else(|| "python3".into());
+    let mut cmd = Command::new(python);
+    cmd.args(["-I", "-c", SCRIPT, operation])
+        .stdin(Stdio::piped())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped());
+    if let Some(proto) = proto {
+        account.configure_worker(&mut cmd, proto)?;
+    }
+    let mut child = cmd
+        .spawn()
+        .context("Could not start the mail outbox worker")?;
+    let result = (|| -> Result<Option<Event>> {
+        let mut stdin = child.stdin.take().context("Missing outbox input")?;
+        serde_json::to_writer(&mut stdin, request)?;
+        stdin.write_all(b"\n")?;
+        stdin.flush()?;
+        let mut stdout = BufReader::new(child.stdout.take().context("Missing outbox output")?);
+        loop {
+            let mut line = String::new();
+            if stdout.read_line(&mut line)? == 0 {
+                return Ok(None);
+            }
+            let event: Event = serde_json::from_str(&line)?;
+            match event {
+                Event::Envelope { .. } | Event::Append { .. } => {
+                    gate(&event)?;
+                    stdin.write_all(b"continue\n")?;
+                    stdin.flush()?;
+                }
+                _ => return Ok(Some(event)),
+            }
+        }
+    })();
+    if result.is_err() {
+        let _ = child.kill();
+    }
+    let exit = child.wait_with_output()?;
+    if let Some(event) = result? {
+        return Ok(event);
+    }
+    let reason = String::from_utf8_lossy(&exit.stderr);
+    bail!(
+        "{}",
+        if reason.trim().is_empty() {
+            "Outbox worker exited before the operation completed"
+        } else {
+            reason.trim()
+        }
+    )
+}
+fn store(account: &Account) -> Result<Store> {
+    Store::open(&data_dir()?, &account.sender_key()?)
+}
+fn freeze(account: &Account, message: &Outgoing) -> Result<Frozen> {
+    let sender = account
+        .sender_address()
+        .context("Set the sender address before queueing a message")?;
+    let event = conversation(
+        account,
+        None,
+        "freeze",
+        &json!({"draft":message,"sender":sender}),
+        |_| bail!("Unexpected MIME worker request"),
+    )?;
+    let Event::Frozen {
+        sender,
+        recipients,
+        message_id,
+        mime,
+    } = event
+    else {
+        bail!("Invalid frozen message")
+    };
+    Ok(Frozen {
+        subject: message.subject.clone(),
+        sender,
+        recipients,
+        message_id,
+        mime: STANDARD.decode(mime)?,
+    })
+}
+pub(crate) fn queue_message(
+    account: &Account,
+    message: &Outgoing,
+    source: Option<&str>,
+) -> Result<Item> {
+    let snapshot = freeze(account, message)?;
+    let (mode, folder) = account.sent_copy_settings();
+    let mut db = store(account)?;
+    let id = db.enqueue(
+        snapshot,
+        source,
+        account.incoming_key().ok().as_deref(),
+        Policy::parse(mode.as_deref().unwrap_or(""))?,
+        folder.as_deref(),
+    )?;
+    db.item(id)
+}
+pub(crate) fn outbox_items(account: &Account) -> Result<Vec<Item>> {
+    let mut db = store(account)?;
+    db.ids()?
+        .into_iter()
+        .map(|id| {
+            let _lease = db.acquire(id)?;
+            db.item(id)
+        })
+        .collect()
+}
+pub(crate) fn outbox_attempts(account: &Account, id: Uuid) -> Result<Vec<Attempt>> {
+    store(account)?.attempts(id)
+}
+fn submit(
+    account: &Account,
+    db: &mut Store,
+    lease: &crate::entities::outbox::Lease,
+    id: Uuid,
+) -> Result<()> {
+    let payload = db.payload(id)?;
+    let attempt = db.begin_smtp(lease)?;
+    let mut crossed = false;
+    let request = json!({"sender":payload.sender,"recipients":payload.recipients,"mime":STANDARD.encode(payload.mime)});
+    let result = conversation(account, Some(Protocol::Smtp), "submit", &request, |event| {
+        let Event::Envelope {
+            recipients,
+            will_send,
+        } = event
+        else {
+            bail!("Unexpected SMTP operation")
+        };
+        ensure!(!crossed, "Repeated SMTP DATA");
+        db.envelope(lease, attempt, *will_send, recipients)?;
+        crossed = *will_send;
+        Ok(())
+    });
+    match result {
+        Ok(Event::Result {
+            state,
+            code,
+            detail,
+        }) => {
+            let outcome = match state.as_str() {
+                "accepted" if crossed => Final::Accepted(code),
+                "rejected" => Final::Rejected(code),
+                "no_recipients" if !crossed => Final::NoRecipients,
+                "deferred" => Final::Deferred(code),
+                "unknown" if crossed => Final::Unknown,
+                "postponed" if !crossed => return db.postpone(lease, attempt, &detail),
+                _ => bail!("Invalid SMTP final reply"),
+            };
+            db.end_smtp(lease, attempt, outcome, &detail)
+        }
+        Ok(_) => bail!("Unexpected SMTP result"),
+        Err(error) if crossed => db.end_smtp(lease, attempt, Final::Unknown, &error.to_string()),
+        Err(error) => db.postpone(lease, attempt, &error.to_string()),
+    }
+}
+fn archive(
+    account: &Account,
+    db: &mut Store,
+    lease: &crate::entities::outbox::Lease,
+    id: Uuid,
+    check_delivery: bool,
+) -> Result<()> {
+    let mut item = db.item(id)?;
+    if item.policy == Policy::Unconfigured {
+        let (mode, folder) = account.sent_copy_settings();
+        if let Some(mode) = mode {
+            let policy = match Policy::parse(&mode) {
+                Ok(policy) => policy,
+                Err(err) => {
+                    let attempt = db.begin_archive(lease)?;
+                    return db.archive_result(
+                        lease,
+                        attempt,
+                        &item.archive,
+                        None,
+                        &err.to_string(),
+                    );
+                }
+            };
+            if policy != Policy::Unconfigured {
+                db.set_policy(
+                    lease,
+                    policy,
+                    folder.as_deref(),
+                    account.incoming_key().ok().as_deref(),
+                )?;
+                item = db.item(id)?;
+            }
+        }
+    }
+    if !check_delivery && (item.archive == "complete" || item.archive == "waiting") {
+        return Ok(());
+    }
+    if item.policy == Policy::Unconfigured {
+        return Ok(());
+    }
+    let payload = db.payload(id)?;
+    let attempt = db.begin_archive(lease)?;
+    if !account
+        .incoming_key()
+        .is_ok_and(|key| payload.archive_account.as_deref() == Some(&key))
+    {
+        return db.archive_result(
+            lease,
+            attempt,
+            &item.archive,
+            None,
+            "Set the original IMAP account before checking its sent mailbox",
+        );
+    }
+    let may_append = !check_delivery && item.policy == Policy::Append && item.archive == "pending";
+    let request = json!({"starting":item.archive,"folder":item.folder,"message_id":payload.message_id,"allow_append":may_append,"mime":if may_append{STANDARD.encode(payload.mime)}else{String::new()}});
+    let mut crossed = false;
+    let result = conversation(
+        account,
+        Some(Protocol::Imap),
+        "archive",
+        &request,
+        |event| {
+            let Event::Append { folder } = event else {
+                bail!("Unexpected IMAP operation")
+            };
+            ensure!(may_append && !crossed, "Unexpected APPEND");
+            db.allow_append(lease, folder)?;
+            crossed = true;
+            Ok(())
+        },
+    );
+    match result {
+        Ok(Event::Archive {
+            state,
+            folder,
+            detail,
+        }) => {
+            if check_delivery
+                && state == "complete"
+                && item.delivery == "unknown"
+                && item.policy == Policy::Server
+                && !item
+                    .recipients
+                    .iter()
+                    .any(|r| matches!(r.state.as_str(), "accepted" | "observed"))
+            {
+                db.mark_observed(lease,"Server retained a message with this exact Message-ID; final SMTP reply unavailable")?;
+            }
+            db.archive_result(lease, attempt, &state, folder.as_deref(), &detail)
+        }
+        Ok(_) => bail!("Invalid IMAP result"),
+        Err(e) => db.archive_result(
+            lease,
+            attempt,
+            if crossed { "unknown" } else { &item.archive },
+            None,
+            &e.to_string(),
+        ),
+    }
+}
+pub(crate) fn submit_queued(account: &Account, id: Uuid) -> Result<Item> {
+    let mut db = store(account)?;
+    if let Some(lease) = db.acquire(id)? {
+        if db.item(id)?.delivery == "queued" {
+            submit(account, &mut db, &lease, id)?;
+        }
+        let row = db.item(id)?;
+        if row.archive == "pending" {
+            archive(account, &mut db, &lease, id, false)?;
+        }
+    }
+    db.item(id)
+}
+pub(crate) fn retry_delivery(account: &Account, id: Uuid) -> Result<Item> {
+    let mut db = store(account)?;
+    let lease = db.acquire(id)?.context("Outbox operation in progress")?;
+    db.retry_recipients(&lease, true)?;
+    submit(account, &mut db, &lease, id)?;
+    if db.item(id)?.archive == "pending" {
+        archive(account, &mut db, &lease, id, false)?;
+    }
+    db.item(id)
+}
+pub(crate) fn retry_archive(account: &Account, id: Uuid) -> Result<Item> {
+    let mut db = store(account)?;
+    let lease = db.acquire(id)?.context("Outbox operation in progress")?;
+    archive(account, &mut db, &lease, id, false)?;
+    db.item(id)
+}
+pub(crate) fn reconcile_delivery(account: &Account, id: Uuid) -> Result<Item> {
+    let mut db = store(account)?;
+    let lease = db.acquire(id)?.context("Outbox operation in progress")?;
+    let row = db.item(id)?;
+    ensure!(
+        row.delivery == "unknown" || row.archive == "unknown",
+        "No uncertain result to reconcile"
+    );
+    archive(account, &mut db, &lease, id, true)?;
+    db.item(id)
+}
+pub(crate) fn flush_outbox(account: &Account) -> Result<Vec<Item>> {
+    let mut db = store(account)?;
+    let mut out = Vec::new();
+    for id in db.ids()?.into_iter().rev() {
+        let Some(lease) = db.acquire(id)? else {
+            continue;
+        };
+        let row = db.item(id)?;
+        if row.delivery != "unknown" && row.recipients.iter().any(|r| r.state == "deferred") {
+            db.retry_recipients(&lease, false)?;
+        }
+        if db.item(id)?.delivery == "queued" {
+            submit(account, &mut db, &lease, id)?;
+        }
+        if db.item(id)?.archive == "pending" {
+            archive(account, &mut db, &lease, id, false)?;
+        }
+        out.push(db.item(id)?);
+    }
+    Ok(out)
+}

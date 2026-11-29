@@ -1,0 +1,273 @@
+//! Keep named profiles in SQLite and put their independent IMAP and SMTP passwords
+//! in a versioned Secret Service item. Reading metadata never prompts for a password.
+use std::{
+    fs::{File, OpenOptions},
+    future::Future,
+    os::unix::fs::OpenOptionsExt,
+    process::Command,
+};
+
+use anyhow::{Context, Result, ensure};
+use serde::{Deserialize, Serialize};
+use uuid::Uuid;
+
+use crate::{
+    entities::accounts::{Profile, Profiles, Settings},
+    features::transport::{self, Account, Protocol},
+    shared::data::data_dir,
+};
+
+#[derive(Default, Serialize, Deserialize)]
+#[serde(default, deny_unknown_fields)]
+pub(crate) struct Passwords {
+    pub imap: String,
+    pub smtp: String,
+}
+
+const SCHEMA: &str = "io.github.GanDesktop.Mail.Account";
+fn attributes<'a>(profile: &'a str, credential: &'a str) -> [(&'static str, &'a str); 3] {
+    [
+        ("xdg:schema", SCHEMA),
+        ("profile", profile),
+        ("credential", credential),
+    ]
+}
+
+// All callers are either a blocking application task or a synchronous CLI command.
+fn keyring_operation<T>(action: impl Future<Output = Result<T>>) -> Result<T> {
+    if let Ok(handle) = tokio::runtime::Handle::try_current() {
+        return handle.block_on(action);
+    }
+    tokio::runtime::Builder::new_current_thread()
+        .enable_all()
+        .build()?
+        .block_on(action)
+}
+
+async fn keyring() -> Result<oo7::Keyring> {
+    let keyring = oo7::Keyring::new()
+        .await
+        .context("Open the desktop Secret Service keyring")?;
+    keyring
+        .unlock()
+        .await
+        .context("Unlock the desktop keyring to use this account")?;
+    Ok(keyring)
+}
+
+pub(crate) fn passwords(profile: &Profile) -> Result<Passwords> {
+    let profile_id = profile.id.to_string();
+    let credential = profile.credential.to_string();
+    keyring_operation(async {
+        let ring = keyring().await?;
+        let items = ring
+            .search_items(&attributes(&profile_id, &credential))
+            .await?;
+        let item = items
+            .first()
+            .context("No keyring credentials for this account. Edit the account to replace them")?;
+        item.unlock().await?;
+        let secret = item.secret().await?;
+        serde_json::from_slice(secret.as_bytes())
+            .context("Unreadable account credentials in the keyring")
+    })
+}
+
+fn put(profile: &Profile, password: &Passwords) -> Result<()> {
+    let profile_id = profile.id.to_string();
+    let credential = profile.credential.to_string();
+    keyring_operation(async {
+        let ring = keyring().await?;
+        ring.create_item(
+            &format!("GDS Mail · {}", profile.settings.name),
+            &attributes(&profile_id, &credential),
+            oo7::Secret::blob(serde_json::to_vec(password)?),
+            false,
+        )
+        .await?;
+        Ok(())
+    })
+}
+
+fn erase(profile: &str, credential: &str) -> Result<()> {
+    keyring_operation(async {
+        let ring = keyring().await?;
+        ring.delete(&attributes(profile, credential)).await?;
+        Ok(())
+    })
+}
+
+fn clean_retired(store: &Profiles) -> Result<()> {
+    for (profile, credential) in store.retired()? {
+        erase(&profile, &credential)?;
+        store.clear_retired(&credential)?;
+    }
+    Ok(())
+}
+
+fn mutation_lock() -> Result<File> {
+    let lock = OpenOptions::new()
+        .create(true)
+        .truncate(false)
+        .read(true)
+        .write(true)
+        .mode(0o600)
+        .open(data_dir()?.join("accounts.lock"))?;
+    lock.lock().context("Could not lock account settings")?;
+    Ok(lock)
+}
+
+pub(crate) fn registry() -> Result<Profiles> {
+    Profiles::open(&data_dir()?)
+}
+
+pub(crate) fn save(
+    previous: Option<&Profile>,
+    mut settings: Settings,
+    mut replacement: Passwords,
+) -> Result<Profile> {
+    settings.normalize()?;
+    let needs_new =
+        previous.is_none() || !replacement.imap.is_empty() || !replacement.smtp.is_empty();
+    if let Some(old) = previous {
+        for (old_endpoint, new_endpoint, given) in [
+            (&old.settings.imap, &settings.imap, &replacement.imap),
+            (&old.settings.smtp, &settings.smtp, &replacement.smtp),
+        ] {
+            ensure!(
+                old_endpoint == new_endpoint || !given.is_empty(),
+                "Enter the password again for the changed server or login"
+            );
+        }
+        if needs_new && (replacement.imap.is_empty() || replacement.smtp.is_empty()) {
+            let saved = passwords(old)?;
+            if replacement.imap.is_empty() {
+                replacement.imap = saved.imap;
+            }
+            if replacement.smtp.is_empty() {
+                replacement.smtp = saved.smtp;
+            }
+        }
+    }
+    let mut profile = Profile {
+        id: previous.map_or_else(Uuid::new_v4, |p| p.id),
+        revision: previous.map_or(0, |p| p.revision),
+        enabled: previous.is_none_or(|p| p.enabled),
+        credential: previous
+            .filter(|_| !needs_new)
+            .map_or_else(Uuid::new_v4, |p| p.credential),
+        settings,
+    };
+    if needs_new {
+        ensure!(
+            !replacement.imap.is_empty() && !replacement.smtp.is_empty(),
+            "Enter both IMAP and SMTP passwords"
+        );
+        ensure!(
+            !replacement
+                .imap
+                .chars()
+                .chain(replacement.smtp.chars())
+                .any(|c| matches!(c, '\0' | '\r' | '\n')),
+            "Passwords may not contain control characters"
+        );
+    }
+    let _lock = mutation_lock()?;
+    let mut store = registry()?;
+    clean_retired(&store)?;
+    if needs_new {
+        store.stage_credential(&profile)?;
+        put(&profile, &replacement)?;
+    }
+    if let Err(error) = store.save(&profile) {
+        if needs_new {
+            clean_retired(&store)?;
+        }
+        return Err(error);
+    }
+    profile.revision += 1;
+    clean_retired(&store).context("Account saved; previous keyring entry still needs cleanup")?;
+    Ok(profile)
+}
+
+pub(crate) fn set_enabled(previous: &Profile, enabled: bool) -> Result<Profile> {
+    let _lock = mutation_lock()?;
+    let mut profile = previous.clone();
+    profile.enabled = enabled;
+    registry()?.save(&profile)?;
+    profile.revision += 1;
+    Ok(profile)
+}
+
+pub(crate) fn remove_with_cache(profile: &Profile, clear_received_cache: bool) -> Result<()> {
+    let _lock = mutation_lock()?;
+    let mut store = registry()?;
+    store.remove(profile.id, profile.revision)?;
+    if clear_received_cache {
+        clear_removed(&store, profile.id)?;
+    }
+    clean_retired(&store)
+        .context("Account removed; unlock the keyring to finish deleting credentials")
+}
+
+fn clear_removed(store: &Profiles, id: Uuid) -> Result<()> {
+    ensure!(
+        !store.list()?.iter().any(|p| p.id == id),
+        "Remove the account before clearing its received data"
+    );
+    for (incoming, _) in store.storage(id)? {
+        transport::purge_received(&incoming)?;
+    }
+    store.forget_storage(id)
+}
+
+pub(crate) fn cleanup_credentials(clear_received: Option<Uuid>) -> Result<()> {
+    let _lock = mutation_lock()?;
+    let store = registry()?;
+    if let Some(id) = clear_received {
+        clear_removed(&store, id)?;
+    }
+    clean_retired(&store)
+}
+
+/// Authenticate only the selected endpoint. A saved password is only reusable with
+/// its original hostname, port, encryption mode and username.
+pub(crate) fn test_connection(
+    previous: Option<&Profile>,
+    settings: &Settings,
+    replacement: &Passwords,
+    protocol: Protocol,
+) -> Result<()> {
+    let (mut endpoint, given, operation) = match protocol {
+        Protocol::Imap => (settings.imap.clone(), &replacement.imap, "test-imap"),
+        Protocol::Smtp => (settings.smtp.clone(), &replacement.smtp, "test-smtp"),
+    };
+    endpoint.normalize()?;
+    let secret = if given.is_empty() {
+        let prior = previous.context("Enter the password to test this connection")?;
+        let saved_endpoint = match protocol {
+            Protocol::Imap => &prior.settings.imap,
+            Protocol::Smtp => &prior.settings.smtp,
+        };
+        ensure!(
+            saved_endpoint == &endpoint,
+            "Enter the password again for the changed server or login"
+        );
+        let saved = passwords(prior)?;
+        match protocol {
+            Protocol::Imap => saved.imap,
+            Protocol::Smtp => saved.smtp,
+        }
+    } else {
+        ensure!(
+            !given.chars().any(|c| matches!(c, '\r' | '\n' | '\0')),
+            "Invalid password"
+        );
+        given.to_owned()
+    };
+    let mut cmd =
+        Command::new(std::env::var_os("GDS_MAIL_PYTHON").unwrap_or_else(|| "python3".into()));
+    Account::set_worker(&mut cmd, protocol, &endpoint, secret, &settings.from);
+    transport::worker_command(cmd, operation, b"")?;
+    Ok(())
+}

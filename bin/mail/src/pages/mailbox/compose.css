@@ -95,3 +95,9 @@
 .mail-compose-hint { color: var(--gds-muted-foreground); font-size: var(--gds-text-xs); }
 .mail-compose-attachments { align-self: center; width: 100%; max-width: 880px; padding-top: 6px; flex: none; }
 .mail-compose-file-name { flex: 1 1 100px; min-width: 0; overflow-wrap: anywhere; }
+.mail-queue-entry { flex: none; min-width: 0; border-bottom: 1px solid var(--gds-border); }
+.mail-queue-info { gap: 5px; min-width: 0; padding: 4px 12px 12px; overflow-wrap: anywhere; }
+
+.mail-compose-copies { min-width: 0; gap: 6px; }
+
+.mail-queue-actions { align-items: center; gap: 8px; flex-wrap: wrap; }

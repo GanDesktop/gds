@@ -50,7 +50,7 @@ impl Draft {
                         Err(e) => Err(e.into()),
                     }
                 });
-        Gds::current().with(|| {
+        self.with_owner(|| {
             drop(zgui::task::spawn_local(async move {
                 match task.await.map_err(anyhow::Error::from).and_then(|r| r) {
                     Ok(paths) => self.import_files(id, paths),
@@ -102,7 +102,7 @@ impl Draft {
                 (added, failures)
             },
         );
-        Gds::current().with(|| {
+        self.with_owner(|| {
             drop(zgui::task::spawn_local(async move {
                 while rx.changed().await.is_ok() {
                     self.progress.set(rx.borrow_and_update().clone());

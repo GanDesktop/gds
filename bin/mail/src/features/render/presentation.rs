@@ -11,7 +11,7 @@ use html5ever::tendril::TendrilSink;
 use markup5ever_rcdom::RcDom;
 use url::Url;
 
-use crate::entities::message::body;
+use crate::entities::message::{decoded_body, mime};
 use resources::Images;
 
 /// Decode the chosen MIME body and prepare its document for the isolated viewer.
@@ -38,17 +38,16 @@ fn prepare(
     remote_images: bool,
     link_base: Option<&Url>,
 ) -> Result<(String, Vec<String>)> {
-    let mail = mailparse::parse_mail(bytes)?;
-    if let Some(selected) = body(&mail, "text/html", None) {
+    let mut parsed = mime::parse(bytes)?;
+    let mail = &parsed.root;
+    if let Some((selected, html)) = decoded_body(mail, "text/html", &mut parsed.issues) {
         let images = Images::new(selected.related, remote_images);
-        let dom = html5ever::parse_document(RcDom::default(), Default::default())
-            .one(selected.part.get_body()?);
+        let dom = html5ever::parse_document(RcDom::default(), Default::default()).one(html);
         return Ok(markup::render(&dom.document, &images, link_base));
     }
-    let text = body(&mail, "text/plain", None)
-        .context("EML has no displayable text/html or text/plain MIME body")?
-        .part
-        .get_body()?;
+    let text = decoded_body(mail, "text/plain", &mut parsed.issues)
+        .map(|(_, s)| s)
+        .context("EML has no displayable text/html or text/plain MIME body")?;
     Ok((markup::plain(&text), Vec::new()))
 }
 
@@ -57,11 +56,11 @@ fn prepare(
 /// # Errors
 /// Returns an error when the MIME body cannot be decoded.
 pub fn links(bytes: &[u8]) -> Result<Vec<String>> {
-    let mail = mailparse::parse_mail(bytes)?;
-    let Some(selected) = body(&mail, "text/html", None) else {
+    let mut parsed = mime::parse(bytes)?;
+    let mail = &parsed.root;
+    let Some((_, html)) = decoded_body(mail, "text/html", &mut parsed.issues) else {
         return Ok(Vec::new());
     };
-    let dom = html5ever::parse_document(RcDom::default(), Default::default())
-        .one(selected.part.get_body()?);
+    let dom = html5ever::parse_document(RcDom::default(), Default::default()).one(html);
     Ok(markup::links(&dom.document))
 }

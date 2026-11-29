@@ -23,15 +23,13 @@ use zgui::{
 use zgui_ui_primitives::Binding;
 
 use super::Mailbox;
-use crate::features::{
-    search::{self, Hit, Progress, Scope},
-    transport,
-};
+use crate::features::search::{self, Hit, Progress, Scope};
 
 const PAGE_SIZE: usize = 20;
 
 #[derive(Clone, Copy)]
 pub(super) struct Search {
+    field: NodeRef,
     open: RwSignal<bool>,
     query: RwSignal<String>,
     folder_only: RwSignal<bool>,
@@ -46,6 +44,7 @@ pub(super) struct Search {
 impl Search {
     pub(super) fn new() -> Self {
         Self {
+            field: NodeRef::new(),
             open: RwSignal::new(false),
             query: RwSignal::new(String::new()),
             folder_only: RwSignal::new(false),
@@ -58,8 +57,68 @@ impl Search {
         }
     }
 
-    pub(super) fn show(self) {
-        self.open.set(true);
+    pub(super) fn focus(self) {
+        self.field.focus();
+        self.field.select_all();
+    }
+    fn submit(self, mail: Mailbox) {
+        if !self.query.with_untracked(|q| q.trim().is_empty()) {
+            mail.profiles.close();
+            self.open.set(true);
+            self.run(mail, 0, false);
+        }
+    }
+
+    pub(super) fn bar(self, mail: Mailbox, local: bool) -> AnyView {
+        let local = local || !mail.account.with_value(|a| a.has_incoming());
+        let phrase = Binding::controlled(
+            Signal::derive_local(move || {
+                if local {
+                    mail.filter.get()
+                } else {
+                    self.query.get()
+                }
+            }),
+            move |value| {
+                if local {
+                    mail.filter.set(value);
+                    mail.reconcile_filter();
+                } else {
+                    let empty = value.trim().is_empty();
+                    self.query.set(value);
+                    self.reset();
+                    if empty {
+                        self.close();
+                    }
+                }
+            },
+        );
+        let label = text(if local {
+            "mail-filter"
+        } else {
+            "mail-search-phrase"
+        });
+        let submit = (!local).then(|| AnyView::new(view! {
+            IconButton(size = ButtonSize::IconSm, icon = IconName::ArrowRight, label = text("mail-search-action"),
+                disabled = Signal::derive_local(move || self.query.with(|q| q.trim().is_empty())),
+                on:click = move |_| self.submit(mail))
+        }));
+        AnyView::new(view! {
+            row(class = "mail-toolbar-search", on:key_down = move |ev: &mut EventCx<'_, events::KeyDown>| {
+                if ev.modifiers.is_empty() {
+                    if ev.key == Key::Named(NamedKey::Enter) && !local {
+                        ev.prevent_default(); self.submit(mail);
+                    } else if ev.key == Key::Named(NamedKey::Escape) && self.is_open() {
+                        ev.prevent_default(); self.close();
+                    }
+                }
+            }) {
+                InputField(node_ref = self.field, class = "mail-search-phrase", compact = true,
+                    clearable = true, leading_icon = IconName::Search,
+                    value = phrase, label = label.clone(), placeholder = label) {}
+                {submit}
+            }
+        })
     }
 
     fn invalidate(self) {
@@ -91,7 +150,7 @@ impl Search {
         if query.trim().is_empty() {
             return;
         }
-        let account = match transport::configured_account_key() {
+        let account = match mail.account.with_value(|a| a.incoming_key()) {
             Ok(account) => account,
             Err(error) => {
                 self.notice.set(error.to_string());
@@ -170,35 +229,21 @@ impl Search {
     }
 
     pub(super) fn view(self, mail: Mailbox) -> AnyView {
-        let input = NodeRef::new();
         let cancellation = self.request.get_value();
         on_cleanup_local(move || {
             cancellation.fetch_add(1, Ordering::Relaxed);
         });
-        let focus = RenderEffect::new(move |before: Option<bool>| {
-            let ready = self.open.get() && input.get().is_some();
-            if ready && before != Some(true) {
-                input.focus();
-                input.select_all();
-            }
-            ready
-        });
         let refresh = RenderEffect::new(move |before: Option<(bool, u64)>| {
             let now = (self.open.get(), mail.sync_revision.get());
             if now.0
-                && before.is_some_and(|p| !p.0 || p.1 != now.1)
+                && before.is_some_and(|p| p.0 && p.1 != now.1)
                 && !self.query.get_untracked().trim().is_empty()
             {
                 self.run(mail, 0, false);
             }
             now
         });
-        on_cleanup_local(move || drop((focus, refresh)));
-        let phrase =
-            Binding::controlled(Signal::derive_local(move || self.query.get()), move |q| {
-                self.query.set(q);
-                self.reset();
-            });
+        on_cleanup_local(move || drop(refresh));
         AnyView::new(view! {
             for _search in move || self.open.get().then_some(()), key = |_: &()| () {
                 column(class = "mail-search-content", on:key_down = move |ev: &mut EventCx<'_, events::KeyDown>| {
@@ -209,16 +254,6 @@ impl Search {
                     PageHeader {
                         IconButton(icon = IconName::ArrowLeft, label = text("mail-back"), on:click = move |_| self.close())
                         PageTitle {{text("mail-search-title")}}
-                    }
-                    row(class = "mail-search-bar", on:key_down = move |ev: &mut EventCx<'_, events::KeyDown>| {
-                        if ev.modifiers.is_empty() && ev.key == Key::Named(NamedKey::Enter) {
-                            ev.prevent_default(); self.run(mail, 0, false);
-                        }
-                    }) {
-                        InputField(node_ref = input, class = "mail-search-phrase", leading_icon = IconName::Search, clearable = true,
-                            value = phrase, label = text("mail-search-phrase"), placeholder = text("mail-search-phrase"))
-                        Button(size = ButtonSize::Sm, disabled = Signal::derive_local(move || self.query.with(|q| q.trim().is_empty())),
-                            on:click = move |_| self.run(mail, 0, false)) {{text("mail-search-action")}}
                     }
                     row(class = "mail-search-scopes") {
                         Button(size = ButtonSize::Sm, variant = ButtonVariant::Outline, icon = IconName::FolderOpen,

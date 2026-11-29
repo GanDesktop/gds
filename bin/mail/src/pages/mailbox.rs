@@ -2,17 +2,20 @@ use anyhow::{Result, anyhow};
 use gds::{app::Gds, i18n::text_untracked as text};
 use std::rc::Rc;
 use url::Url;
+use zgui::view::Scoped;
 use zgui::{
     prelude::*,
     reactive::{Owner, StoredValue},
 };
 
+mod accounts;
 mod chrome;
 mod compose;
 mod document;
 mod folders;
 mod manage;
 mod message_list;
+mod profiles;
 mod reader;
 mod search;
 mod webview;
@@ -46,6 +49,8 @@ enum Selection {
 #[derive(Clone, Copy)]
 pub(super) struct Mailbox {
     window_owner: StoredValue<Owner, LocalStorage>,
+    profiles: profiles::Profiles,
+    pub account: StoredValue<transport::Account, LocalStorage>,
     pub renderer: StoredValue<Renderer, LocalStorage>,
     messages: RwSignal<Rc<Vec<Message>>, LocalStorage>,
     revision: RwSignal<u64>,
@@ -82,9 +87,13 @@ impl Mailbox {
         renderer: Renderer,
         single_pane: Signal<bool, LocalStorage>,
         offline: bool,
+        profiles: profiles::Profiles,
     ) -> Self {
+        let account = profiles.current();
         let status = RwSignal::new(String::new());
         Self {
+            profiles,
+            account: StoredValue::new_local(account.clone()),
             window_owner: StoredValue::new_local(
                 Owner::current().expect("mail workspace has a window owner"),
             ),
@@ -113,7 +122,7 @@ impl Mailbox {
             epoch: RwSignal::new(None),
             status,
             render_notice: RwSignal::new(None),
-            draft: Draft::new(status),
+            draft: Draft::new(status, account),
             files: document::FileActions::new(status),
             search: search::Search::new(),
         }
@@ -225,6 +234,7 @@ impl Mailbox {
 
     pub fn original_visible(self) -> bool {
         self.mode.get() == Mode::Original
+            && !self.profiles.open.get()
             && !self.search.is_open()
             && !self.draft.visible.get()
             && (!self.single_pane.get() || self.showing_reader.get())
@@ -270,6 +280,7 @@ pub fn workspace(
     start_inbox: bool,
     offline: bool,
     renderer: Renderer,
+    account: transport::Account,
 ) -> AnyView {
     let local_files = !start_inbox && !messages.is_empty();
     let screen = try_use_window().map(|window| window.size());
@@ -277,12 +288,23 @@ pub fn workspace(
         screen.map_or(gds::ui::window::INITIAL_WIDTH, |size| size.get().width.0)
     });
     let single_pane = Signal::derive_local(move || width.get() > 0. && width.get() < 760.);
-    let single_document = local_files && messages.len() == 1;
-    let mail = Mailbox::new(messages, renderer, single_pane, offline);
-    mail.showing_reader.set(single_document);
-    if start_inbox {
-        mail.load_folders(!offline);
-        mail.load_cached(vec![None], !offline);
-    }
-    chrome::window(mail, local_files, width)
+    let profiles = profiles::Profiles::new(account);
+    let initial_messages = StoredValue::new_local(messages);
+    let renderer = StoredValue::new_local(renderer);
+    AnyView::new(view! {
+        for version in move || [profiles.generation.get()], key = |version: &u64| *version {
+            {Scoped::new(move || {
+                let local = version == 0 && local_files;
+                let initial = if local { initial_messages.get_value() } else { Rc::default() };
+                let mail = Mailbox::new(initial.clone(), renderer.get_value(), single_pane, offline, profiles);
+                mail.showing_reader.set(local && initial.len() == 1);
+                if offline { mail.draft.queue.restore_offline(mail); } else { mail.draft.queue.reconnect(mail); }
+                if !local && profiles.current().has_incoming() {
+                    mail.load_folders(!offline);
+                    mail.load_cached(vec![None], !offline);
+                }
+                chrome::window(mail, local, width)
+            })}
+        }
+    })
 }

@@ -1,6 +1,7 @@
 //! Reading pane and message-scoped commands.
 mod attachments;
 mod files;
+mod preview;
 mod source;
 pub(super) use files::FileActions;
 
@@ -11,7 +12,7 @@ use gds::{
     ui::{
         IconButtonProps, IconName,
         button::{ButtonProps, ButtonSize, ButtonVariant},
-        menu::{AnchoredMenuProps, MenuModel, render_entries},
+        menu::{AnchoredMenuProps, MenuEntry, MenuModel, render_entries},
         page::PageTitleProps,
         time::{Format, Timestamp},
     },
@@ -20,11 +21,7 @@ use zgui::{
     prelude::*,
     reactive::{Memo, UnsyncCallback},
 };
-use zgui_ui::{
-    SelectContentProps, SelectItemProps, SelectProps, SelectTriggerProps, SelectTriggerSize,
-    SelectValueProps,
-};
-use zgui_ui_primitives::{Align, Binding, Placement, Side};
+use zgui_ui_primitives::{Align, Placement, Side};
 
 use super::compose::Response;
 use super::{Mailbox, Mode, PageKey, reader, subject, webview::MailWebViewProps};
@@ -53,32 +50,6 @@ impl Mailbox {
         }
     }
 
-    fn modes(self) -> AnyView {
-        let selected = Binding::controlled(
-            Signal::derive_local(move || self.mode.get().label().to_owned()),
-            move |value| {
-                if let Some(mode) = Mode::ALL.into_iter().find(|mode| mode.label() == value) {
-                    self.render_notice.set(None);
-                    self.mode.set(mode);
-                }
-            },
-        );
-        AnyView::new(view! {
-            Select(value = selected) {
-                SelectTrigger(class = "mail-mode-select", size = SelectTriggerSize::Sm,
-                    label = text("mail-reading-mode")) {
-                    SelectValue()
-                }
-                SelectContent {
-                    {Mode::ALL.map(|mode| {
-                        let label = text(mode.label());
-                        view! { SelectItem(value = mode.label(), text = label.clone()) {{label}} }.into_view()
-                    }).into_iter().collect::<Vec<_>>()}
-                }
-            }
-        })
-    }
-
     fn message_actions(
         self,
         key: PageKey,
@@ -105,7 +76,11 @@ impl Mailbox {
                     IconName::MessagesSquare,
                     Response::ReplyAll,
                 ),
-                ("mail-forward", IconName::Redo2, Response::Forward),
+                (
+                    "mail-forward-as-attachment",
+                    IconName::FileText,
+                    Response::ForwardAsAttachment,
+                ),
             ] {
                 menu.item(
                     text(label),
@@ -120,6 +95,24 @@ impl Mailbox {
                 );
             }
             menu.separator();
+            let mut reading = MenuModel::new();
+            for mode in Mode::ALL {
+                reading.checkbox(
+                    text(mode.label()),
+                    self.mode.get() == mode,
+                    false,
+                    UnsyncCallback::new(move |_| {
+                        open.set(false);
+                        self.render_notice.set(None);
+                        self.mode.set(mode);
+                    }),
+                );
+            }
+            menu.push(MenuEntry::Submenu {
+                label: text("mail-reading-mode"),
+                icon: Some(IconName::BookOpen),
+                entries: reading.entries,
+            });
             menu.item(
                 text(width_label),
                 Some(width_icon),
@@ -206,6 +199,8 @@ impl Mailbox {
                 gds::t_untracked!("mail-header-reply-to", address = message.reply_to.as_str())
             });
         let sent_at = message.sent_at;
+        let previous = self.neighbor(false);
+        let next = self.neighbor(true);
         if !message.body_cached {
             return AnyView::new(view! {
                 column(class = "mail-document") {
@@ -223,7 +218,27 @@ impl Mailbox {
         }
         let source = source::Source::new(Arc::clone(&raw), message.headers().len(), &title);
         let source_handle = StoredValue::new_local(source.clone());
-        let attachment_list = attachments::list(&message.attachments, self.files);
+        let preview = preview::Preview::new(self);
+        let attachment_list =
+            attachments::list(&message.attachments, self.files, preview, message.nesting);
+        let notices = message
+            .issues
+            .iter()
+            .map(|issue| {
+                use crate::entities::message::mime::Issue;
+                text(match issue {
+                    Issue::InvalidPart => "mail-mime-invalid",
+                    Issue::StructureLimit => "mail-mime-structure",
+                    Issue::TextLimit => "mail-mime-text-limit",
+                    Issue::InvalidText => "mail-mime-transfer",
+                    Issue::Charset => "mail-mime-charset",
+                    Issue::ImageLimit => "mail-mime-image",
+                })
+            })
+            .collect::<Vec<_>>()
+            .join(" ");
+        let inspected = (!notices.is_empty()).then_some(notices);
+
         let only_files = !message.has_plain_part && message.html.is_none();
         // Mount lazily, then keep the same Servo session alive across mode changes and replies.
         let opened = Memo::new(move |previous: Option<&bool>| {
@@ -267,15 +282,24 @@ impl Mailbox {
                                     box(class = "mail-date") {{Timestamp::new(Some(value)).format(Format::Absolute)}}
                                 })}
                             }
-                            row(class = "mail-document-tools") {
+                        }
+                        row(class = "mail-document-tools") {
                                 Button(class = "mail-reply", icon = IconName::Undo2, size = ButtonSize::Sm,
                                     variant = ButtonVariant::Outline, on:click = move |_| self.respond_current(key, Response::Reply)) {{text("mail-reply")}}
-                                {self.modes()}
+                                Button(icon = IconName::Redo2, size = ButtonSize::Sm, variant = ButtonVariant::Ghost,
+                                    on:click = move |_| self.respond_current(key, Response::Forward)) {{text("mail-forward")}}
+                                box(class = "mail-reader-spacer") {}
+                                IconButton(icon = IconName::ChevronUp, size = ButtonSize::IconSm, label = text("mail-previous"),
+                                    disabled = Signal::derive_local(move || previous.get().is_none()),
+                                    on:click = move |_| { if let Some(i) = previous.get_untracked() { self.open_message(i); } })
+                                IconButton(icon = IconName::ChevronDown, size = ButtonSize::IconSm, label = text("mail-next"),
+                                    disabled = Signal::derive_local(move || next.get().is_none()),
+                                    on:click = move |_| { if let Some(i) = next.get_untracked() { self.open_message(i); } }) {}
                                 {self.message_actions(key, copy, source_handle)}
-                            }
                         }
                     }
                     {attachment_list}
+                    {inspected.map(|notice| view! {text(class="mail-status mail-document-notice") {{notice}}})}
                     {move || (self.mode.get() == Mode::Simple).then(|| self.render_notice.get()).flatten().map(|notice| view! {
                         text(class = "mail-status mail-document-notice") {{notice}}
                     })}
@@ -285,6 +309,7 @@ impl Mailbox {
                     }
                     {body}
                     {source.view(self.files, self.status)}
+                    {preview.view()}
                 }
             }
         })

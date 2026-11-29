@@ -1,6 +1,7 @@
 use std::sync::Arc;
 use uuid::Uuid;
 mod attachments;
+mod outbox;
 mod preflight;
 mod response;
 mod view;
@@ -70,6 +71,7 @@ pub(super) enum Response {
     Reply,
     ReplyAll,
     Forward,
+    ForwardAsAttachment,
 }
 #[derive(Clone, Copy, PartialEq, Eq)]
 enum Confirm {
@@ -79,8 +81,11 @@ enum Confirm {
 
 #[derive(Clone, Copy)]
 pub(super) struct Draft {
+    owner: zgui::reactive::StoredValue<zgui::reactive::Owner, LocalStorage>,
+    account: zgui::reactive::StoredValue<transport::Account, LocalStorage>,
     pub visible: RwSignal<bool>,
     pub sending: RwSignal<bool>,
+    pub(in crate::pages::mailbox) queue: outbox::QueueView,
     to: RwSignal<String, LocalStorage>,
     cc: RwSignal<String, LocalStorage>,
     bcc: RwSignal<String, LocalStorage>,
@@ -103,10 +108,15 @@ pub(super) struct Draft {
 }
 
 impl Draft {
-    pub fn new(status: RwSignal<String>) -> Self {
+    pub fn new(status: RwSignal<String>, account: transport::Account) -> Self {
         let draft = Self {
+            owner: zgui::reactive::StoredValue::new_local(
+                zgui::reactive::Owner::current().expect("compose requires a workspace owner"),
+            ),
+            account: zgui::reactive::StoredValue::new_local(account.clone()),
             visible: RwSignal::new(false),
             sending: RwSignal::new(false),
+            queue: outbox::QueueView::new(),
             to: RwSignal::new_local(String::new()),
             cc: RwSignal::new_local(String::new()),
             bcc: RwSignal::new_local(String::new()),
@@ -129,17 +139,19 @@ impl Draft {
         };
         let task = Gds::current().tasks().scope().spawn_blocking_named(
             "Restore compose draft",
-            || -> Result<_> {
-                let imap = transport::incoming_configured()
-                    .then(transport::configured_account_key)
+            move || -> Result<_> {
+                let imap = account
+                    .has_incoming()
+                    .then(|| account.incoming_key())
                     .transpose()?;
-                let smtp = transport::outgoing_configured()
-                    .then(transport::configured_sender_key)
+                let smtp = account
+                    .has_outgoing()
+                    .then(|| account.sender_key())
                     .transpose()?;
                 Store::open(&data_dir()?, imap.as_deref(), smtp.as_deref())
             },
         );
-        Gds::current().with(|| {
+        draft.with_owner(|| {
             drop(zgui::task::spawn_local(async move {
                 match task
                     .await
@@ -149,6 +161,7 @@ impl Draft {
                     Ok((store, entries)) => {
                         draft.store.set(Some(Arc::new(store)));
                         draft.entries.set(entries);
+                        draft.remove_sources(&draft.queue.accepted_sources());
                     }
                     Err(error) => draft.disk_error(&error),
                 }
@@ -160,6 +173,10 @@ impl Draft {
             }));
         });
         draft
+    }
+
+    fn with_owner(self, f: impl FnOnce()) {
+        self.owner.with_value(|owner| owner.with(f));
     }
 
     fn disk_error(self, error: &anyhow::Error) {
@@ -226,7 +243,7 @@ impl Draft {
                 .tasks()
                 .scope()
                 .spawn_blocking_named("Save compose draft", move || store.drain());
-            Gds::current().with(|| {
+            self.with_owner(|| {
                 drop(zgui::task::spawn_local(async move {
                     match task
                         .await
@@ -251,6 +268,7 @@ impl Draft {
     }
 
     fn activate(self, id: Uuid, fields: Fields) {
+        self.queue.open.set(false);
         self.active.set(id);
         self.confirm.set(None);
         self.install(fields);
@@ -261,6 +279,7 @@ impl Draft {
         self.activate(Uuid::new_v4(), Fields::default());
     }
     pub fn open_folder(self) {
+        self.queue.open.set(false);
         self.folder.set(true);
         self.visible.set(true);
     }
@@ -285,15 +304,7 @@ impl Draft {
         });
     }
     pub fn respond(self, message: &Message, response: Response) {
-        let own = [
-            "GDS_MAIL_FROM",
-            "GDS_MAIL_USER",
-            "GDS_MAIL_SMTP_USER",
-            "GDS_MAIL_IMAP_USER",
-        ]
-        .into_iter()
-        .filter_map(|k| std::env::var(k).ok())
-        .collect::<Vec<_>>();
+        let own = self.account.with_value(|account| account.addresses());
         match response::create(
             message,
             response,
@@ -321,7 +332,9 @@ impl Draft {
         {
             return;
         }
-        if !transport::outgoing_configured() {
+        let account = mail.account.get_value();
+        let offline = mail.offline.get_untracked();
+        if !account.has_outgoing() {
             mail.status.set(text("mail-config-smtp"));
             return;
         }
@@ -355,6 +368,7 @@ impl Draft {
             move || {
                 store.save(&entry)?;
                 let attachments = store.attachments(&entry)?;
+                let source = Store::source(id, &entry.fields)?;
                 let fields = entry.fields;
                 let message = Outgoing {
                     to: fields.to,
@@ -366,14 +380,44 @@ impl Draft {
                     attachments,
                     thread: fields.thread,
                 };
-                transport::send_message(&message)?;
+                let queued = transport::queue_message(&account, &message, Some(&source))?;
+                let item = if offline {
+                    queued
+                } else {
+                    transport::submit_queued(&account, queued.id)?
+                };
                 // Persist the acknowledgement here even if the window has already closed.
-                Ok(store.sent(id, revision))
+                Ok((
+                    if item.delivery == "accepted" {
+                        store.sent(id, revision)
+                    } else {
+                        Ok(())
+                    },
+                    item,
+                ))
             },
             move |result| {
                 self.sending.set(false);
                 match result {
-                    Ok(cleanup) => {
+                    Ok((cleanup, item)) => {
+                        if item.delivery != "accepted" {
+                            let state = outbox::describe(&item);
+                            mail.status.set(if item.detail.is_empty() {
+                                state
+                            } else {
+                                format!("{state} · {}", item.detail)
+                            });
+                            if self.visible.get_untracked()
+                                && self.active.get_untracked() == id
+                                && matches!(
+                                    item.delivery.as_str(),
+                                    "queued" | "partial" | "unknown"
+                                )
+                            {
+                                self.queue.show_item(mail, Some(item.id));
+                            }
+                            return;
+                        }
                         let has_edits = self.entries.with_untracked(|items| {
                             items.iter().any(|e| e.id == id && e.revision > revision)
                         });
@@ -383,7 +427,7 @@ impl Draft {
                                     "Release sent attachment snapshots",
                                     move || store.release_sent(id),
                                 );
-                                Gds::current().with(|| {
+                                self.with_owner(|| {
                                     drop(zgui::task::spawn_local(async move {
                                         let _ = cleanup.await;
                                     }))
@@ -411,8 +455,25 @@ impl Draft {
         );
     }
 
-    pub fn has_content(self) -> bool {
-        self.entries.with(|e| !e.is_empty())
+    fn remove_sources(self, sources: &[String]) {
+        if sources.is_empty() {
+            return;
+        }
+        let removed_current = self.entries.with_untracked(|entries| {
+            entries
+                .iter()
+                .find(|e| e.id == self.active.get_untracked())
+                .is_some_and(|e| Store::source(e.id, &e.fields).is_ok_and(|s| sources.contains(&s)))
+        });
+        self.entries.update(|entries| {
+            entries.retain(|e| !Store::source(e.id, &e.fields).is_ok_and(|s| sources.contains(&s)))
+        });
+        if removed_current {
+            self.install(Fields::default());
+            if self.visible.get_untracked() && !self.queue.open.get_untracked() {
+                self.open_folder();
+            }
+        }
     }
 }
 

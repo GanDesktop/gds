@@ -6,7 +6,7 @@ use rusqlite::{TransactionBehavior, functions::FunctionFlags, named_params, para
 use serde::Serialize;
 
 use super::Store;
-use crate::entities::message::{Document, body};
+use crate::entities::message::{Document, decoded_body, mime};
 
 const INDEX_BATCH: usize = 12;
 
@@ -42,13 +42,13 @@ struct Fields {
 }
 
 fn fields(raw: &[u8]) -> Fields {
-    let decoded = mailparse::parse_mail(raw).ok();
+    let decoded = mime::parse(raw).ok().map(|p| p.root);
     let get = |name| decoded.as_ref()?.headers.get_first_value(name);
     let text = decoded.as_ref().and_then(|mail| {
-        body(mail, "text/plain", None)
-            .and_then(|b| b.part.get_body().ok())
+        decoded_body(mail, "text/plain", &mut Vec::new())
+            .map(|(_, text)| text)
             .or_else(|| {
-                let html = body(mail, "text/html", None)?.part.get_body().ok()?;
+                let html = decoded_body(mail, "text/html", &mut Vec::new())?.1;
                 Some(Document::parse(&html).plain())
             })
     });

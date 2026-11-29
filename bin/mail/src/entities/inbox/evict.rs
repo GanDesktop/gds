@@ -30,6 +30,16 @@ fn retained_headers(raw: &[u8]) -> Result<Vec<u8>> {
 }
 
 impl Store {
+    pub(crate) fn purge_received(&mut self, account: &str) -> Result<()> {
+        let tx = self
+            .db
+            .transaction_with_behavior(TransactionBehavior::Immediate)?;
+        tx.execute("DELETE FROM imap_folders WHERE account=?1", [account])?;
+        tx.execute("DELETE FROM imap_mailboxes WHERE account=?1", [account])?;
+        tx.commit()?;
+        Ok(())
+    }
+
     pub(crate) fn evict_bodies(&mut self, account: &str, folder: &str) -> Result<usize> {
         let folder = normalized_folder(account, folder)?;
         let tx = self

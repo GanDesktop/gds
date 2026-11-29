@@ -5,9 +5,10 @@ use zgui::prelude::*;
 
 impl Mailbox {
     pub(super) fn load_folders(self, online: bool) {
+        let account = self.account.get_value();
         self.run_blocking(
             "Read saved IMAP folders",
-            || transport::folders(false),
+            move || transport::folders(&account, false),
             move |result| {
                 if let Ok(folders) = result {
                     self.folders.set(folders);
@@ -20,9 +21,10 @@ impl Mailbox {
     }
 
     fn discover_folders(self) {
+        let account = self.account.get_value();
         self.run_blocking(
             "Discover IMAP folders",
-            || transport::folders(true),
+            move || transport::folders(&account, true),
             move |result| match result {
                 Ok(folders) => {
                     let active = self.active_folder.get_untracked();
@@ -43,6 +45,7 @@ impl Mailbox {
     }
 
     pub(super) fn switch_folder(self, folder: String) {
+        self.profiles.close();
         self.search.close();
         self.draft.visible.set(false);
         self.showing_reader.set(false);
@@ -73,7 +76,8 @@ impl Mailbox {
     }
 
     pub(super) fn receive(self) {
-        if !transport::incoming_configured() {
+        self.draft.queue.reconnect(self);
+        if !self.account.with_value(|account| account.has_incoming()) {
             self.status.set(text("mail-config-imap"));
             return;
         }
@@ -87,9 +91,10 @@ impl Mailbox {
         let before = history.last().copied().flatten();
         let folder = self.active_folder.get_untracked();
         self.status.set(text("mail-receiving"));
+        let account = self.account.get_value();
         self.run_blocking(
             "Synchronize IMAP folder",
-            move || transport::refresh_folder(&folder, before),
+            move || transport::refresh_folder(&account, &folder, before),
             move |result| {
                 if result.is_ok() {
                     self.sync_revision.update(|v| *v += 1);
@@ -127,9 +132,10 @@ impl Mailbox {
         let folder = self.active_folder.get_untracked();
         let before = history.last().copied().flatten();
         let online = !self.offline.get_untracked();
+        let account = self.account.get_value();
         self.run_blocking(
             "Read saved mailbox",
-            move || transport::page(&folder, before, online),
+            move || transport::page(&account, &folder, before, online),
             move |result| {
                 if self.request.get_untracked() != id {
                     return;
@@ -175,11 +181,12 @@ impl Mailbox {
         let history = self.history.get_untracked();
         let before = history.last().copied().flatten();
         self.status.set(text("mail-body-loading"));
+        let account = self.account.get_value();
         self.run_blocking(
             "Download original message",
             move || {
-                transport::body(&folder, epoch, uid, true)?;
-                transport::page(&folder, before, true)
+                transport::body(&account, &folder, epoch, uid, true)?;
+                transport::page(&account, &folder, before, true)
             },
             move |result| {
                 if matches!(&result, Ok(Some(_))) {
@@ -211,9 +218,10 @@ impl Mailbox {
         let target = folder.clone();
         let selection_intent = self.selection_intent.get_untracked();
         let was_composing = self.draft.visible.get_untracked();
+        let account = self.account.get_value();
         self.run_blocking(
             "Open cached search result",
-            move || transport::containing_page(&target, epoch, uid),
+            move || transport::containing_page(&account, &target, epoch, uid),
             move |result| {
                 if self.request.get_untracked() != id {
                     return;

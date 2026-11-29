@@ -51,6 +51,8 @@ impl Store {
                 epoch,
                 count,
                 older: true,
+                checkpoint: None,
+                catch_up: None,
                 page_uids: vec![],
                 flags: Default::default(),
                 deleted: vec![],

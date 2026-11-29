@@ -1,4 +1,6 @@
 //! Folder identity, remote UID reconciliation and bounded offline pages.
+mod sync;
+
 use anyhow::{Context, Result, ensure};
 use serde_json::json;
 use sha2::{Digest, Sha256};
@@ -7,10 +9,10 @@ use std::{
     path::Path,
 };
 
-use super::{configured_account_key, worker};
+use super::{Account, Protocol, worker};
 use crate::{
     entities::{
-        inbox::{Folder, Store, Update},
+        inbox::{Folder, Store},
         message::Message,
     },
     shared::data::database_path,
@@ -40,13 +42,23 @@ fn account_lock(path: &Path, account: &str) -> Result<File> {
     Ok(lock)
 }
 
-pub(crate) fn folders(remote: bool) -> Result<Vec<Folder>> {
+pub(crate) fn purge_received(account: &str) -> Result<()> {
     let path = database_path()?;
-    let account = configured_account_key()?;
+    let _guard = account_lock(&path, account)?;
+    if path.exists() {
+        Store::open(&path)?.purge_received(account)?;
+    }
+    Ok(())
+}
+
+pub(crate) fn folders(connection: &Account, remote: bool) -> Result<Vec<Folder>> {
+    let path = database_path()?;
+    let account = connection.incoming_key()?;
     let mut store = Store::open(&path)?;
     if remote {
         let _guard = account_lock(&path, &account)?;
-        let folders: Vec<Folder> = serde_json::from_slice(&worker("folders", b"{}")?)?;
+        let folders: Vec<Folder> =
+            serde_json::from_slice(&worker(connection, Protocol::Imap, "folders", b"{}")?)?;
         store.replace_catalog(&account, &folders)?;
         return Ok(folders);
     }
@@ -54,11 +66,12 @@ pub(crate) fn folders(remote: bool) -> Result<Vec<Folder>> {
 }
 
 pub(crate) fn page(
+    connection: &Account,
     folder: &str,
     before: Option<u32>,
     show_remote_history: bool,
 ) -> Result<Option<Page>> {
-    let account = configured_account_key()?;
+    let account = connection.incoming_key()?;
     let store = Store::open(&database_path()?)?;
     let Some(snapshot) = store.cached_page(&account, folder, before, PAGE_SIZE)? else {
         return Ok(None);
@@ -94,22 +107,29 @@ pub(crate) fn page(
     }))
 }
 
-pub(crate) fn refresh_folder(folder: &str, before: Option<u32>) -> Result<Page> {
-    let account = configured_account_key()?;
+pub(crate) fn refresh_folder(
+    connection: &Account,
+    folder: &str,
+    before: Option<u32>,
+) -> Result<Page> {
+    let account = connection.incoming_key()?;
     let path = database_path()?;
     let _guard = account_lock(&path, &account)?;
     let mut store = Store::open(&path)?;
-    let known = store.known(&account, folder)?;
-    let request = json!({"folder":folder,"before":before,"epoch":known.epoch,"known":known.known,"bodies":known.bodies});
-    let response = worker("sync", &serde_json::to_vec(&request)?)?;
-    let update: Update = serde_json::from_slice(&response)?;
-    store.apply_update(&account, folder, &update)?;
-    let cursor = before.filter(|_| known.epoch.is_none_or(|epoch| epoch == update.epoch));
-    page(folder, cursor, true)?.context("Mailbox missing after synchronization")
+    let cursor = sync::sync_pages(&mut store, &account, folder, before, |request| {
+        worker(connection, Protocol::Imap, "sync", request)
+    })?;
+    page(connection, folder, cursor, true)?.context("Mailbox missing after synchronization")
 }
 
-pub(crate) fn body(folder: &str, epoch: u32, uid: u32, remote: bool) -> Result<Vec<u8>> {
-    let account = configured_account_key()?;
+pub(crate) fn body(
+    connection: &Account,
+    folder: &str,
+    epoch: u32,
+    uid: u32,
+    remote: bool,
+) -> Result<Vec<u8>> {
+    let account = connection.incoming_key()?;
     let path = database_path()?;
     let mut store = Store::open(&path)?;
     if let Some(raw) = store.raw_body(&account, folder, epoch, uid)? {
@@ -121,6 +141,8 @@ pub(crate) fn body(folder: &str, epoch: u32, uid: u32, remote: bool) -> Result<V
         return Ok(raw);
     }
     let raw = worker(
+        connection,
+        Protocol::Imap,
         "body",
         &serde_json::to_vec(&json!({"folder":folder,"epoch":epoch,"uid":uid}))?,
     )?;
@@ -129,16 +151,17 @@ pub(crate) fn body(folder: &str, epoch: u32, uid: u32, remote: bool) -> Result<V
 }
 
 pub(crate) fn containing_page(
+    connection: &Account,
     folder: &str,
     epoch: u32,
     uid: u32,
 ) -> Result<(Page, Vec<Option<u32>>)> {
     let path = database_path()?;
-    let account = configured_account_key()?;
+    let account = connection.incoming_key()?;
     let store = Store::open(&path)?;
     let history = store.containing_history(&account, folder, epoch, uid, PAGE_SIZE)?;
     let cursor = history.last().copied().flatten();
-    let page = page(folder, cursor, false)?.context("Missing cached mailbox")?;
+    let page = page(connection, folder, cursor, false)?.context("Missing cached mailbox")?;
     ensure!(
         page.uid_validity == epoch
             && page
@@ -150,9 +173,13 @@ pub(crate) fn containing_page(
     Ok((page, history))
 }
 
-pub(crate) fn set_subscription(folder: &str, subscribed: bool) -> Result<Vec<Folder>> {
+pub(crate) fn set_subscription(
+    connection: &Account,
+    folder: &str,
+    subscribed: bool,
+) -> Result<Vec<Folder>> {
     let path = database_path()?;
-    let account = configured_account_key()?;
+    let account = connection.incoming_key()?;
     let _guard = account_lock(&path, &account)?;
     let name = if folder.eq_ignore_ascii_case("INBOX") {
         "INBOX"
@@ -160,7 +187,12 @@ pub(crate) fn set_subscription(folder: &str, subscribed: bool) -> Result<Vec<Fol
         folder
     };
     let request = serde_json::to_vec(&json!({"folder":name,"subscribed":subscribed}))?;
-    let folders: Vec<Folder> = serde_json::from_slice(&worker("subscription", &request)?)?;
+    let folders: Vec<Folder> = serde_json::from_slice(&worker(
+        connection,
+        Protocol::Imap,
+        "subscription",
+        &request,
+    )?)?;
     let confirmed = folders
         .iter()
         .any(|item| item.name == name && item.subscribed == Some(subscribed));
@@ -172,9 +204,9 @@ pub(crate) fn set_subscription(folder: &str, subscribed: bool) -> Result<Vec<Fol
     Ok(folders)
 }
 
-pub(crate) fn clear_bodies(folder: &str) -> Result<usize> {
+pub(crate) fn clear_bodies(connection: &Account, folder: &str) -> Result<usize> {
     let path = database_path()?;
-    let account = configured_account_key()?;
+    let account = connection.incoming_key()?;
     let _guard = account_lock(&path, &account)?;
     Store::open(&path)?.evict_bodies(&account, folder)
 }

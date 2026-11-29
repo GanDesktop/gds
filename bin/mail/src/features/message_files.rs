@@ -1,4 +1,5 @@
 //! File portal requests and exact-byte exports of message documents.
+mod retention;
 use anyhow::{Context, Result};
 use ashpd::desktop::{
     ResponseError,
@@ -84,7 +85,11 @@ impl Export {
     /// A desktop application can keep this local file after the message closes.
     pub(crate) fn external_path(&self) -> Result<PathBuf> {
         let dirs = BaseDirs::new().context("Missing user cache directory")?;
-        self.viewer_copy(dirs.cache_dir())
+        let path = self.viewer_copy(dirs.cache_dir())?;
+        let now = std::time::SystemTime::now();
+        fs::File::open(&path)?.set_modified(now)?;
+        retention::sweep(&dirs.cache_dir().join("gds-mail/attachments"), now);
+        Ok(path)
     }
 
     fn viewer_copy(&self, cache: &Path) -> Result<PathBuf> {

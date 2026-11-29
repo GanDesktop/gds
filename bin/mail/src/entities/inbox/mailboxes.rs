@@ -42,7 +42,9 @@ pub(crate) struct Update {
     pub epoch: u32,
     pub count: u32,
     older: bool,
-    page_uids: Vec<u32>,
+    pub page_uids: Vec<u32>,
+    pub checkpoint: Option<u32>,
+    pub catch_up: Option<u32>,
     flags: HashMap<u32, Vec<String>>,
     deleted: Vec<u32>,
     headers: Vec<Header>,
@@ -66,6 +68,7 @@ pub(crate) struct CachedPage {
 #[derive(Default, Serialize)]
 pub(crate) struct Known {
     pub epoch: Option<u32>,
+    pub checkpoint: Option<u32>,
     pub known: Vec<u32>,
     pub bodies: Vec<u32>,
 }
@@ -138,15 +141,13 @@ impl Store {
     pub(crate) fn known(&self, account: &str, folder: &str) -> Result<Known> {
         let folder = normalized_folder(account, folder)?;
         let tx = self.db.unchecked_transaction()?;
-        let epoch = tx
-            .query_row(
-                "SELECT uid_validity FROM imap_folders WHERE account=? AND folder=?",
-                params![account, folder],
-                |r| r.get(0),
-            )
-            .optional()?;
+        let metadata = tx.query_row(
+            "SELECT uid_validity,synced_through_uid FROM imap_folders WHERE account=? AND folder=?",
+            params![account,folder], |r| Ok((r.get::<_,u32>(0)?,r.get::<_,Option<u32>>(1)?))
+        ).optional()?;
         let mut result = Known {
-            epoch,
+            epoch: metadata.map(|(epoch, _)| epoch),
+            checkpoint: metadata.and_then(|(_, checkpoint)| checkpoint),
             ..Known::default()
         };
         let mut q = tx.prepare(
@@ -231,6 +232,12 @@ impl Store {
                     SELECT min(uid) FROM imap_headers WHERE account=?1 AND folder=?2
                  )) WHERE account=?1 AND folder=?2",
                 params![account, folder, update.page_uids.iter().min()],
+            )?;
+        }
+        if let Some(checkpoint) = update.checkpoint {
+            tx.execute(
+                "UPDATE imap_folders SET synced_through_uid=? WHERE account=? AND folder=?",
+                params![checkpoint, account, folder],
             )?;
         }
         tx.commit()?;
