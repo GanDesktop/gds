@@ -282,6 +282,10 @@ pub struct SidebarPreferences {
     pub show_volumes: bool,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub tabs_height: Option<f32>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub quick_access_height: Option<f32>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub volumes_height: Option<f32>,
     pub quick_access_collapsed: bool,
     pub volumes_collapsed: bool,
     pub locations_collapsed: bool,
@@ -293,6 +297,8 @@ impl Default for SidebarPreferences {
             show_quick_access: true,
             show_volumes: false,
             tabs_height: None,
+            quick_access_height: None,
+            volumes_height: None,
             quick_access_collapsed: false,
             volumes_collapsed: false,
             locations_collapsed: false,

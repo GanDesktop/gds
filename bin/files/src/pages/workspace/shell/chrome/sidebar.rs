@@ -1,5 +1,6 @@
 //! Sidebar layout, collapsible section accordion allocation, and section headers.
 
+use std::cell::Cell;
 use std::path::{Path, PathBuf};
 use std::rc::Rc;
 
@@ -19,16 +20,17 @@ use gds::ui::sidebar::{
     SideBarFooterProps, SideBarProps, SideBarSectionContentProps, SideBarSectionHeaderProps,
     SideBarSectionProps, SideBarSectionTitleProps, SidebarPresentation,
 };
+use gds::ui::split::{SplitDividerProps, SplitRange};
 use gds::ui::window::HeightTier;
 use zgui::prelude::*;
-use zgui::reactive::{RenderEffect, RwSignal, on_cleanup_local};
+use zgui::reactive::{RenderEffect, RwSignal, UnsyncCallback, on_cleanup_local};
 use zgui::view::{Scoped, events, install_stylesheet as install_sheet};
 use zgui::vocab::{Key, Modifiers, NamedKey, Role, SharedString};
 use zgui::{css, view};
 use zgui_ui::{TooltipContentProps, TooltipProps, TooltipTriggerProps};
 use zgui_ui_primitives::Binding;
 
-use super::{Chrome, install_chrome_stylesheets, node_contains_focus};
+use super::{Chrome, install_chrome_stylesheets, node_contains_focus, track_language};
 use crate::entities::location::{Collection, Location, LocationTarget};
 use crate::pages::workspace::{
     navigation::{Navigator, QuickAccess},
@@ -64,6 +66,8 @@ const COMPACT_CAPACITY_THRESHOLD: f32 = 120.0;
 const ACCORDION_THRESHOLD_TWO_SECTIONS: f32 = 540.0;
 const ACCORDION_THRESHOLD_THREE_SECTIONS: f32 = 680.0;
 const TABS_COMFORT_FRACTION: f32 = 0.24;
+const MIN_RESIZABLE_BODY_HEIGHT: f32 = SIDEBAR_ITEM_HEIGHT;
+const MAX_RESIZABLE_BODY_HEIGHT: f32 = 2400.0;
 
 const SIDEBAR_SHEET: &str = "gds-files-chrome-sidebar";
 
@@ -89,11 +93,23 @@ const SIDEBAR_CSS: &str = css!(
         width: 100%;
         min-width: 0px;
         min-height: 0px;
-        padding-top: 6px;
+        padding-top: 0px;
         padding-bottom: var(--gds-sidebar-padding, 10px);
-        gap: 6px;
+        gap: 0px;
         box-sizing: border-box;
-        overflow: hidden;
+        overflow: visible;
+    }
+
+    .gds-files-sidebar-split-gap.gds-files-sidebar-split-gap {
+        position: relative;
+        display: flex;
+        align-items: center;
+        flex: 0 0 6px;
+        width: 100%;
+        height: 6px;
+        min-width: 0px;
+        overflow: visible;
+        z-index: 10;
     }
 
     .gds-files-sidebar-collapsible-section.gds-files-sidebar-collapsible-section {
@@ -597,6 +613,68 @@ fn sidebar_scoped(ctx: &Context) -> AnyView {
         WORKSPACE_DURATION_MS,
     );
 
+    let qa_height_override = RwSignal::new_local(
+        ctx.0
+            .preferences
+            .state()
+            .with_untracked(|p| p.files.sidebar.quick_access_height),
+    );
+    let vol_height_override = RwSignal::new_local(
+        ctx.0
+            .preferences
+            .state()
+            .with_untracked(|p| p.files.sidebar.volumes_height),
+    );
+    let dragging_split = Rc::new(Cell::new(false));
+    let sync_prefs_fx = RenderEffect::new({
+        let c = ctx.clone();
+        let dragging = Rc::clone(&dragging_split);
+        move |_| {
+            let (pref_qa, pref_vol) = c.0.preferences.state().with(|p| {
+                (
+                    p.files.sidebar.quick_access_height,
+                    p.files.sidebar.volumes_height,
+                )
+            });
+            if !dragging.get() {
+                if qa_height_override.get_untracked() != pref_qa {
+                    qa_height_override.set(pref_qa);
+                }
+                if vol_height_override.get_untracked() != pref_vol {
+                    vol_height_override.set(pref_vol);
+                }
+            }
+        }
+    });
+    on_cleanup_local(move || drop(sync_prefs_fx));
+
+    let legacy_tabs_height = local_memo({
+        let c = ctx.clone();
+        move || {
+            c.0.preferences
+                .state()
+                .with(|p| p.files.sidebar.tabs_height)
+        }
+    });
+
+    let stack_overhead_sig = Signal::derive_local(move || {
+        let show_qa = show_quick_access_sig.get();
+        let show_vol = show_volumes_sig.get();
+        let qa_p = if show_qa { qa_progress.get() } else { 0.0 };
+        let vol_p = if show_vol { vol_progress.get() } else { 0.0 };
+        let loc_p = loc_progress.get();
+        let visible_count = visible_collapsible_count.get();
+        visible_count as f32 * COLLAPSIBLE_HEADER_HEIGHT
+            + visible_count.saturating_sub(1) as f32 * SECTION_STACK_GAP
+            + SECTION_STACK_GAP
+            + SIDEBAR_PADDING
+            + (qa_p + vol_p + loc_p) * ROW_GAP
+    });
+
+    let full_budget = Signal::derive_local(move || {
+        (sidebar_height.get() - MIN_TABS_HEIGHT - stack_overhead_sig.get()).max(0.0)
+    });
+
     let allocated_heights = Signal::derive_local(move || {
         let show_qa = show_quick_access_sig.get();
         let show_vol = show_volumes_sig.get();
@@ -615,24 +693,181 @@ fn sidebar_scoped(ctx: &Context) -> AnyView {
         let loc_natural =
             (locations_count.get() as f32 * (SIDEBAR_ITEM_HEIGHT + ROW_GAP) - ROW_GAP).max(0.0);
 
-        let visible_count = visible_collapsible_count.get();
-        let stack_overhead = visible_count as f32 * COLLAPSIBLE_HEADER_HEIGHT
-            + visible_count.saturating_sub(1) as f32 * SECTION_STACK_GAP
-            + SECTION_STACK_GAP
-            + SIDEBAR_PADDING
-            + (qa_p + vol_p + loc_p) * ROW_GAP;
+        let stack_overhead = stack_overhead_sig.get();
         let total_h = sidebar_height.get();
-        let tabs_reserve = if transient_mode.get() {
+        if transient_mode.get() {
+            let budget = (total_h - MIN_TABS_HEIGHT - stack_overhead).max(0.0);
+            return allocate_collapsible_heights(
+                budget,
+                [qa_natural * qa_p, vol_natural * vol_p, loc_natural * loc_p],
+            );
+        }
+
+        let qa_override = qa_height_override.get().filter(|v| v.is_finite());
+        let vol_override = vol_height_override.get().filter(|v| v.is_finite());
+        let legacy_tabs = legacy_tabs_height.get().filter(|v| v.is_finite());
+
+        let tabs_reserve = if qa_override.is_some() || vol_override.is_some() {
             MIN_TABS_HEIGHT
+        } else if let Some(th) = legacy_tabs {
+            th.max(MIN_TABS_HEIGHT)
         } else {
             (total_h * TABS_COMFORT_FRACTION).max(MIN_TABS_HEIGHT)
         };
         let budget = (total_h - tabs_reserve - stack_overhead).max(0.0);
+        let qa_desired = qa_override.map_or(qa_natural, |h| {
+            h.clamp(MIN_RESIZABLE_BODY_HEIGHT, MAX_RESIZABLE_BODY_HEIGHT)
+        });
+        let vol_desired = vol_override.map_or(vol_natural, |h| {
+            h.clamp(MIN_RESIZABLE_BODY_HEIGHT, MAX_RESIZABLE_BODY_HEIGHT)
+        });
         allocate_collapsible_heights(
             budget,
-            [qa_natural * qa_p, vol_natural * vol_p, loc_natural * loc_p],
+            [qa_desired * qa_p, vol_desired * vol_p, loc_natural * loc_p],
         )
     });
+
+    let resize_label = Signal::derive_local(|| {
+        track_language();
+        i18n::text("sidebar-resize")
+    });
+
+    let show_top_divider = Signal::derive_local(move || {
+        !transient_mode.get()
+            && ((show_quick_access_sig.get() && qa_progress.get() > 1e-4)
+                || (show_volumes_sig.get() && vol_progress.get() > 1e-4))
+    });
+    let top_targets_qa =
+        Signal::derive_local(move || show_quick_access_sig.get() && qa_expanded.get());
+    let top_resizable = Signal::derive_local(move || {
+        !transient_mode.get()
+            && if top_targets_qa.get() {
+                qa_progress.get() >= 0.999
+            } else {
+                show_volumes_sig.get() && vol_progress.get() >= 0.999
+            }
+    });
+    let top_value = Signal::derive_local(move || {
+        let heights = allocated_heights.get();
+        if top_targets_qa.get() {
+            heights[0]
+        } else {
+            heights[1]
+        }
+    });
+    let top_range = Signal::derive_local(move || {
+        let heights = allocated_heights.get();
+        let sibling_sum = if top_targets_qa.get() {
+            heights[1] + heights[2]
+        } else {
+            heights[0] + heights[2]
+        };
+        let hi = (full_budget.get() - sibling_sum).max(MIN_RESIZABLE_BODY_HEIGHT);
+        SplitRange::new(MIN_RESIZABLE_BODY_HEIGHT, hi)
+    });
+
+    let show_qa_vol_divider = Signal::derive_local(move || {
+        !transient_mode.get()
+            && show_quick_access_sig.get()
+            && show_volumes_sig.get()
+            && qa_progress.get() > 1e-4
+            && vol_progress.get() > 1e-4
+    });
+    let qa_vol_resizable = Signal::derive_local(move || {
+        !transient_mode.get()
+            && show_quick_access_sig.get()
+            && show_volumes_sig.get()
+            && qa_progress.get() >= 0.999
+            && vol_progress.get() >= 0.999
+    });
+    let qa_vol_value = Signal::derive_local(move || allocated_heights.get()[1]);
+    let qa_vol_range = Signal::derive_local(move || {
+        let loc_h = allocated_heights.get()[2];
+        let hi =
+            (full_budget.get() - loc_h - MIN_RESIZABLE_BODY_HEIGHT).max(MIN_RESIZABLE_BODY_HEIGHT);
+        SplitRange::new(MIN_RESIZABLE_BODY_HEIGHT, hi)
+    });
+
+    let persist_heights = {
+        let c = ctx.clone();
+        move || {
+            let qa_h = qa_height_override.get_untracked();
+            let vol_h = vol_height_override.get_untracked();
+            c.edit_preferences(move |p| {
+                p.files.sidebar.quick_access_height = qa_h;
+                p.files.sidebar.volumes_height = vol_h;
+                p.files.sidebar.tabs_height = None;
+            });
+        }
+    };
+
+    let on_top_drag_start = {
+        let dragging = Rc::clone(&dragging_split);
+        UnsyncCallback::new(move |()| {
+            dragging.set(true);
+            if top_targets_qa.get_untracked()
+                && vol_expanded.get_untracked()
+                && vol_height_override.get_untracked().is_none()
+            {
+                vol_height_override.set(Some(
+                    allocated_heights.get_untracked()[1].max(MIN_RESIZABLE_BODY_HEIGHT),
+                ));
+            }
+        })
+    };
+    let on_top_change = UnsyncCallback::new(move |next: f32| {
+        if top_targets_qa.get_untracked() {
+            if vol_expanded.get_untracked() && vol_height_override.get_untracked().is_none() {
+                vol_height_override.set(Some(
+                    allocated_heights.get_untracked()[1].max(MIN_RESIZABLE_BODY_HEIGHT),
+                ));
+            }
+            qa_height_override.set(Some(next));
+        } else {
+            vol_height_override.set(Some(next));
+        }
+    });
+    let on_top_commit = {
+        let dragging = Rc::clone(&dragging_split);
+        let save = persist_heights.clone();
+        UnsyncCallback::new(move |_: f32| {
+            dragging.set(false);
+            save();
+        })
+    };
+
+    let pair_start: Rc<Cell<Option<f32>>> = Rc::new(Cell::new(None));
+    let on_qa_vol_drag_start = {
+        let dragging = Rc::clone(&dragging_split);
+        let pair = Rc::clone(&pair_start);
+        UnsyncCallback::new(move |()| {
+            dragging.set(true);
+            let h = allocated_heights.get_untracked();
+            pair.set(Some(h[0] + h[1]));
+        })
+    };
+    let on_qa_vol_change = {
+        let pair = Rc::clone(&pair_start);
+        UnsyncCallback::new(move |next_vol: f32| {
+            let total_pair = pair.get().unwrap_or_else(|| {
+                let h = allocated_heights.get_untracked();
+                h[0] + h[1]
+            });
+            let next_qa = (total_pair - next_vol).max(MIN_RESIZABLE_BODY_HEIGHT);
+            qa_height_override.set(Some(next_qa));
+            vol_height_override.set(Some(next_vol));
+        })
+    };
+    let on_qa_vol_commit = {
+        let dragging = Rc::clone(&dragging_split);
+        let pair = Rc::clone(&pair_start);
+        let save = persist_heights;
+        UnsyncCallback::new(move |_: f32| {
+            pair.set(None);
+            dragging.set(false);
+            save();
+        })
+    };
 
     let tabs_region_ref = NodeRef::new();
     let quick_access_region_ref = NodeRef::new();
@@ -1060,9 +1295,43 @@ fn sidebar_scoped(ctx: &Context) -> AnyView {
                         {tabs_section()}
                     }
 
+                    box(class = "gds-files-sidebar-split-gap") {
+                        Show(when = move || show_top_divider.get()) {
+                            SplitDivider(
+                                value = top_value,
+                                range = top_range,
+                                resizable = top_resizable,
+                                label = resize_label,
+                                on_drag_start = Some(on_top_drag_start),
+                                on_change = on_top_change,
+                                on_commit = Some(on_top_commit),
+                                attr:data-testid = "sidebar-split-top"
+                            )
+                        }
+                    }
+
                     SideBarFooter(class = "gds-files-sidebar-collapsible-stack") {
                         {move || show_quick_access_sig.get().then(&quick_access_section)}
+                        Show(when = move || show_quick_access_sig.get() && show_volumes_sig.get()) {
+                            box(class = "gds-files-sidebar-split-gap") {
+                                Show(when = move || show_qa_vol_divider.get()) {
+                                    SplitDivider(
+                                        value = qa_vol_value,
+                                        range = qa_vol_range,
+                                        resizable = qa_vol_resizable,
+                                        label = resize_label,
+                                        on_drag_start = Some(on_qa_vol_drag_start),
+                                        on_change = on_qa_vol_change,
+                                        on_commit = Some(on_qa_vol_commit),
+                                        attr:data-testid = "sidebar-split-qa-volumes"
+                                    )
+                                }
+                            }
+                        }
                         {move || show_volumes_sig.get().then(&volumes_section)}
+                        Show(when = move || show_quick_access_sig.get() || show_volumes_sig.get()) {
+                            box(class = "gds-files-sidebar-split-gap", a11y:hidden = true) {}
+                        }
                         column(
                             node_ref = locations_region_ref,
                             style:display = "flex",

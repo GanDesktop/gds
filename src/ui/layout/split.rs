@@ -5,8 +5,8 @@ mod state;
 #[cfg(test)]
 mod tests;
 
-pub use handle::{SplitHandle, SplitHandleProps};
-pub use state::{Options, State, constrained_height};
+pub use handle::{SplitDivider, SplitDividerProps, SplitHandle, SplitHandleProps};
+pub use state::{Options, SplitRange, State, constrained_height};
 
 use zgui::prelude::*;
 use zgui::reactive::{LocalStorage, UnsyncCallback};
