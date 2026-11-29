@@ -1,5 +1,7 @@
 //! Atomic application-owned files. Schemas and migrations stay with each application.
 
+pub mod regular_file;
+
 use std::{
     fs::{self, OpenOptions},
     io::{self, Write},

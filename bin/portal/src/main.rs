@@ -20,7 +20,7 @@ struct Args {
 
 /// # Errors
 /// Reports unavailable D-Bus connections, name ownership or signal handling.
-// Standalone headless D-Bus daemon (does not run GPUI or `Supervisor`).
+// Standalone headless D-Bus daemon (enters Tokio at the binary boundary without `zgui` or `Supervisor`).
 #[allow(clippy::disallowed_methods)]
 #[cfg(any(target_os = "linux", target_os = "freebsd"))]
 #[tokio::main]

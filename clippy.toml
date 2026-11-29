@@ -1,11 +1,10 @@
-# Allow unwrap() and dbg!() in test targets (agents.md §Testing Philosophy).
+# Allow concise unwrap() in #[cfg(test)] targets while dbg!() stays denied everywhere (agents.md §Async, Concurrency & Error Handling).
 allow-unwrap-in-tests = true
-allow-dbg-in-tests = true
 
-# Fold long parameter lists into named structs (agents.md §Module Layout & Exports).
+# Fold long parameter lists into named structs (agents.md §Module Architecture & Organization).
 too-many-arguments-threshold = 7
 
-# Accommodate standard GPUI callback signatures (e.g. Box<dyn Fn(..., &mut Window, &mut App)>) while catching extreme nesting.
+# Accommodate boxed UI/reactive callback signatures while catching extreme nesting.
 type-complexity-threshold = 600
 
 # Tokio runtime ownership and task spawning boundaries (agents.md §Dependencies & Runtime Boundaries).
