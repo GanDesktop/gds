@@ -23,7 +23,8 @@ pub(crate) use account::Account;
 mod outbox;
 pub(crate) mod pop3;
 pub(crate) use outbox::schedule::{
-    cancel_scheduled, queue_with_choice, send_scheduled_now, service_schedules,
+    cancel_scheduled, queue_clouds_with_choice, queue_with_choice, send_scheduled_now,
+    service_schedules,
 };
 pub(crate) use outbox::{
     flush_outbox, outbox_attempts, outbox_items, queue_message, reconcile_delivery, retry_archive,
@@ -31,6 +32,7 @@ pub(crate) use outbox::{
 };
 
 mod cache;
+pub(crate) mod cloud;
 pub(crate) mod download;
 pub(crate) mod draft_replica;
 pub(crate) mod monitor;

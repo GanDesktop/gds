@@ -4,10 +4,13 @@ use gds::ui::Shortcut;
 #[derive(Clone, Copy, Eq, PartialEq)]
 pub(super) enum Command {
     Help,
+    Quit,
     New,
     Search,
     FocusList,
     Find,
+    ReadPassages,
+    Receive,
     PreviousRow,
     NextRow,
     Open,
@@ -48,6 +51,8 @@ pub(super) const SECTIONS: &[(&str, &[Binding])] = &[
             Binding::new(New, "mail-compose", "Ctrl+N"),
             Binding::new(Search, "mail-keys-search", "Ctrl+K"),
             Binding::new(FocusList, "mail-keys-focus", "F6"),
+            Binding::new(Quit, "mail-work-quit", "Ctrl+Q"),
+            Binding::new(Receive, "mail-receive", "F5"),
         ],
     ),
     (
@@ -60,6 +65,7 @@ pub(super) const SECTIONS: &[(&str, &[Binding])] = &[
             Binding::new(PreviousMessage, "mail-previous", "Alt+Up"),
             Binding::new(NextMessage, "mail-next", "Alt+Down"),
             Binding::new(Find, "mail-find-in-document", "Ctrl+F"),
+            Binding::new(ReadPassages, "mail-read-passages", "F7"),
             Binding::new(Reply, "mail-reply", "Ctrl+R"),
             Binding::new(ReplyAll, "mail-reply-all", "Ctrl+Shift+R"),
             Binding::new(Archive, "mail-org-archive", "A"),

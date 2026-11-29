@@ -150,7 +150,7 @@ pub(super) fn MailWebView(
     };
     view! {
         box(class = "mail-webview", class:mail-hidden = move || !mail.original_visible(), node_ref = surface, tabindex = Focus::Sequential,
-            a11y:label = text("mail-original"), class:mail-pointing = move || cursor.get().0,
+            a11y:role = Role::Document, a11y:label = text("mail-original"), a11y:description=text("mail-read-hint"), class:mail-pointing = move || cursor.get().0,
             class:mail-selecting = move || cursor.get().1,
             on:pointer_down = move |ev: &mut EventCx<'_,events::PointerDown>| {
                 if ev.button == Some(PointerButton::Primary) {

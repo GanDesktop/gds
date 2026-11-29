@@ -1,4 +1,5 @@
 //! Public connection policy and the shared entry point for isolated network workers.
+pub(crate) mod dav;
 use anyhow::{Result, ensure};
 use serde::{Deserialize, Serialize};
 use std::{path::PathBuf, process::Command};

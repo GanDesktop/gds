@@ -6,7 +6,10 @@ pub(super) fn missing_required(fields: &Fields) -> Option<&'static str> {
         .all(|address| address.trim().is_empty())
     {
         Some("mail-compose-no-recipient")
-    } else if fields.body.trim().is_empty() && fields.attachments.is_empty() {
+    } else if fields.body.trim().is_empty()
+        && fields.attachments.is_empty()
+        && fields.clouds.is_empty()
+    {
         Some("mail-compose-no-message")
     } else {
         None
@@ -34,7 +37,7 @@ pub(super) fn warnings(fields: &Fields) -> Vec<&'static str> {
                 .iter()
                 .any(|term| line.contains(term))
         });
-    if fields.attachments.is_empty() && mentions_file {
+    if fields.attachments.is_empty() && fields.clouds.is_empty() && mentions_file {
         hints.push("mail-compose-missing-attachment");
     }
     hints

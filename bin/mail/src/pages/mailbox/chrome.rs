@@ -213,6 +213,21 @@ impl Mailbox {
                     about.set(true);
                 }),
             );
+            if let Some(host) = zgui::reactive::use_local_context::<super::desktop::Host>() {
+                model.item(
+                    text("mail-work-quit"),
+                    None,
+                    gds::ui::Shortcut::parse("Ctrl+Q"),
+                    false,
+                    false,
+                    UnsyncCallback::new(move |_| {
+                        open.set(false);
+                        if let Err(error) = host.quit() {
+                            self.status.set(error.to_string());
+                        }
+                    }),
+                );
+            }
             render_entries(model.entries)
         };
         AnyView::new(view! {
@@ -390,7 +405,7 @@ pub(super) fn window(
                                 class:mail-hidden = move || welcome || mail.draft.visible.get()) {
                                 ResizablePanel(default_size = f64::from(mail.workspace.layout.get_untracked().pane), min_size = 32., max_size = 56., class = "mail-list-slot",
                                     class:mail-hidden = move || reading_alone.get()) {
-                                    for table in move || [mail.single_pane.get() && can_split.get()], key = |table: &bool| *table {
+                                    for table in move || (!reading_alone.get()).then(|| mail.single_pane.get() && can_split.get()), key = |table: &bool| *table {
                                         column(class = if table {"mail-list-surface mail-list-table"} else {"mail-list-surface"}) {
                                             {mail.folder_header(local)}
                                             {mail.list(local,table)}
@@ -401,8 +416,11 @@ pub(super) fn window(
                                     class:mail-hidden = move || standalone_list.get())
                                 ResizablePanel(default_size = f64::from(100-mail.workspace.layout.get_untracked().pane), class = "mail-reading-slot",
                                     class:mail-hidden = move || !mail.has_matches() || (mail.single_pane.get() && !mail.showing_reader.get())) {
-                                    for key in move || mail.has_matches().then(|| active.get()), key = |key: &super::PageKey| *key {
-                                        {mail.page(key, active)}
+                                    column(class="mail-reader-content",node_ref=mail.keys.reader,tabindex=Focus::Programmatic,
+                                        a11y:role=Role::Region,a11y:label=text("mail-keys-reader"),a11y:description=text("mail-read-hint")) {
+                                        for key in move || mail.has_matches().then(|| active.get()), key = |key: &super::PageKey| *key {
+                                            {mail.page(key, active)}
+                                        }
                                     }
                                 }
                             }

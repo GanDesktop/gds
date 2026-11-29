@@ -29,6 +29,11 @@ enum Source {
         uid: u32,
     },
 }
+#[derive(Clone)]
+struct OpenLetter {
+    id: String,
+    items: Rc<Vec<Message>>,
+}
 #[derive(Clone, Copy)]
 pub(super) struct LocalFolders {
     pub(super) open: RwSignal<bool>,
@@ -37,7 +42,8 @@ pub(super) struct LocalFolders {
     letters: RwSignal<Vec<Letter>, LocalStorage>,
     offset: RwSignal<usize>,
     more: RwSignal<bool>,
-    document: RwSignal<Option<Rc<Vec<Message>>>, LocalStorage>,
+    document: RwSignal<Option<OpenLetter>, LocalStorage>,
+    restore_focus: StoredValue<Option<String>, LocalStorage>,
     request: RwSignal<u64>,
     source: RwSignal<Option<Source>, LocalStorage>,
     name: RwSignal<String, LocalStorage>,
@@ -60,6 +66,7 @@ impl LocalFolders {
             offset: RwSignal::new(0),
             more: RwSignal::new(false),
             document: RwSignal::new_local(None),
+            restore_focus: StoredValue::new_local(None),
             request: RwSignal::new(0),
             source: RwSignal::new_local(None),
             name: RwSignal::new_local(String::new()),
@@ -72,6 +79,7 @@ impl LocalFolders {
     }
     pub(super) fn close(self) {
         self.open.set(false);
+        self.restore_focus.set_value(None);
         self.loading.set(false);
         self.source.set(None);
         self.document.set(None);
@@ -95,6 +103,7 @@ impl LocalFolders {
         mail.draft.visible.set(false);
         mail.target.set(None);
         self.open.set(true);
+        self.restore_focus.set_value(None);
         self.document.set(None);
         self.source.set(None);
         self.reload(mail, self.selected.get_untracked(), 0);
@@ -180,6 +189,7 @@ impl LocalFolders {
     }
     fn read(self, mail: Mailbox, id: String) {
         let version = self.next();
+        let origin = id.clone();
         mail.run_blocking(
             "Open local mail",
             move || archive::read(&id),
@@ -188,11 +198,23 @@ impl LocalFolders {
                     return;
                 }
                 match result {
-                    Ok(message) => self.document.set(Some(Rc::new(vec![message]))),
+                    Ok(message) => {
+                        self.document.set(Some(OpenLetter {
+                            id: origin,
+                            items: Rc::new(vec![message]),
+                        }));
+                    }
                     Err(e) => self.notice.set(format!("{e:#}")),
                 }
             },
         );
+    }
+    fn back_to_letter(self) {
+        self.restore_focus.set_value(
+            self.document
+                .with_untracked(|doc| doc.as_ref().map(|letter| letter.id.clone())),
+        );
+        self.document.set(None);
     }
     fn job(
         self,

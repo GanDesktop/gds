@@ -1,28 +1,11 @@
 //! Describe concrete discrepancies in a displayed link before handing it to the browser.
-use crate::entities::message::{Document, Node};
+use crate::entities::message::{Document, Node, caption};
 use url::Url;
 
 pub(crate) enum Notice {
     DifferentHost(String),
     UserInfo,
     InternationalDomain,
-}
-
-fn caption(nodes: &[Node], value: &mut String) {
-    for node in nodes {
-        match node {
-            Node::Text(label) => value.push_str(label),
-            Node::Image { alt, .. } => value.push_str(alt),
-            Node::Group(_, _, children) | Node::Link(_, children) => caption(children, value),
-            Node::Break => value.push(' '),
-            Node::Table { cells, .. } => {
-                for cell in cells {
-                    caption(&cell.nodes, value);
-                    value.push(' ');
-                }
-            }
-        }
-    }
 }
 
 fn named_host(label: &str) -> Option<String> {

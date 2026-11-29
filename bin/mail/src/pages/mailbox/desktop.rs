@@ -1,9 +1,12 @@
 //! Dispatch desktop opens to the current account workspace or a separate local document.
+mod lifecycle;
 use super::*;
 use crate::entities::{
     desktop::{Request, Target},
     mailto::Mailto,
 };
+use crate::features::draft::checkpoints::Checkpoints;
+use std::cell::Cell;
 use std::cell::RefCell;
 use tokio::sync::mpsc;
 
@@ -11,6 +14,15 @@ use tokio::sync::mpsc;
 pub(crate) struct Host(Rc<HostState>);
 struct HostState {
     windows: Windows,
+    service: sync::Shared,
+    checkpoints: Checkpoints,
+    online: Cell<bool>,
+    inbox_started: Cell<bool>,
+    notices: tokio_util::sync::CancellationToken,
+    capable: bool,
+    stopping: Cell<bool>,
+    window_count: Cell<usize>,
+    background: tokio::sync::watch::Sender<bool>,
     main: RefCell<Option<(Mailbox, WindowHandle)>>,
     waiting: RefCell<Vec<Mailto>>,
     pending_error: RefCell<Option<String>>,
@@ -18,8 +30,7 @@ struct HostState {
     opening: std::cell::Cell<bool>,
     token: RefCell<String>,
     renderer: Renderer,
-    account: transport::Account,
-    offline: bool,
+    account: RefCell<transport::Account>,
     title: String,
 }
 impl Host {
@@ -28,8 +39,20 @@ impl Host {
         renderer: Renderer,
         account: transport::Account,
         offline: bool,
+        capable: bool,
+        checkpoints: Checkpoints,
     ) -> Self {
-        Self(Rc::new(HostState {
+        let (background, changes) = tokio::sync::watch::channel(false);
+        let host = Self(Rc::new(HostState {
+            service: sync::service(),
+            checkpoints,
+            online: Cell::new(!offline),
+            inbox_started: Cell::new(false),
+            notices: tokio_util::sync::CancellationToken::new(),
+            capable,
+            stopping: Cell::new(false),
+            window_count: Cell::new(0),
+            background,
             windows: use_windows(),
             main: RefCell::default(),
             waiting: RefCell::default(),
@@ -38,22 +61,24 @@ impl Host {
             opening: std::cell::Cell::new(false),
             token: RefCell::default(),
             renderer,
-            account,
-            offline,
+            account: RefCell::new(account),
             title,
-        }))
+        }));
+        host.bind_lifecycle(changes);
+        host
     }
     fn current(&self) -> Option<(Mailbox, WindowHandle)> {
         self.0
             .main
             .borrow()
             .clone()
-            .filter(|(mail, _)| mail.status.try_get_untracked().is_some())
+            .filter(|(mail, window)| window.is_open() && mail.status.try_get_untracked().is_some())
     }
     pub(super) fn attach(&self, mail: Mailbox) {
         let Some(window) = try_use_window() else {
             return;
         };
+        *self.0.account.borrow_mut() = mail.account.get_value();
         *self.0.main.borrow_mut() = Some((mail, window.clone()));
         self.0.opening.set(false);
         for fields in self.0.waiting.take() {
@@ -75,6 +100,9 @@ impl Host {
         mail.draft.open_mailto(fields);
     }
     fn activate(&self, fields: Vec<Mailto>, token: String) {
+        if self.0.stopping.get() {
+            return;
+        }
         if let Some((mail, window)) = self.current() {
             for f in fields {
                 Self::compose(mail, f);
@@ -93,7 +121,8 @@ impl Host {
         if self.0.opening.replace(true) {
             return;
         }
-        let host = self.clone();
+        self.start_inbox();
+        let host = self.opening_window();
         self.0.windows.open(
             gds::ui::window::workspace_options(
                 self.0.title.clone(),
@@ -101,20 +130,25 @@ impl Host {
             ),
             move || {
                 Gds::current().appearance().install_window_sheet();
+                host.track_window(true);
+                let account = host.0.account.borrow().clone();
                 workspace_with_desktop(
                     Rc::default(),
                     true,
-                    host.0.offline,
+                    !host.0.online.get(),
                     host.0.renderer.clone(),
-                    host.0.account.clone(),
+                    account,
                     Some(host.clone()),
                 )
             },
         );
     }
     fn documents(&self, messages: Rc<Vec<Message>>, token: String) {
+        if self.0.stopping.get() {
+            return;
+        }
         let account = self.current().map_or_else(
-            || self.0.account.clone(),
+            || self.0.account.borrow().clone(),
             |(mail, _)| mail.account.get_value(),
         );
         let title = if messages.len() == 1 {
@@ -123,10 +157,12 @@ impl Host {
             self.0.title.clone()
         };
         let renderer = self.0.renderer.clone();
+        let host = self.opening_window();
         self.0.windows.open(
             gds::ui::window::workspace_options(title, Some("io.github.GanDesktop.Mail")),
             move || {
                 Gds::current().appearance().install_window_sheet();
+                host.track_window(false);
                 if !token.is_empty()
                     && let Some(w) = try_use_window()
                 {
@@ -144,7 +180,7 @@ impl Host {
     }
     pub(super) fn listen_for_arrivals(&self, hub: &crate::features::transport::monitor::Hub) {
         use crate::features::notifications::{self, Captions};
-        let cancel = tokio_util::sync::CancellationToken::new();
+        let cancel = self.0.notices.clone();
         let (open, mut actions) = mpsc::channel(16);
         let labels = |translate: fn(&str) -> String| Captions {
             new_mail: translate("mail-desktop-new"),
@@ -260,7 +296,10 @@ impl Host {
         receiver: Option<mpsc::Receiver<Request>>,
         samples: Rc<Vec<Message>>,
     ) {
-        if !samples.is_empty() && first.targets.is_empty() && !self.0.account.has_incoming() {
+        if !samples.is_empty()
+            && first.targets.is_empty()
+            && !self.0.account.borrow().has_incoming()
+        {
             self.documents(samples, first.token);
             return;
         }

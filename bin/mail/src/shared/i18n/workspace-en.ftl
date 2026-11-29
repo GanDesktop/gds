@@ -38,3 +38,6 @@ mail-display-font = Interface text size
 mail-display-zone = Display time zone
 mail-display-zone-example = System default, or e.g. America/New_York
 mail-display-zone-invalid = Enter an IANA time zone such as America/New_York, or clear the field to use the system time zone.
+mail-work-background = Keep checking mail with all windows closed
+mail-work-background-unavailable = This standalone window exits when closed.
+mail-work-quit = Quit GDS Mail

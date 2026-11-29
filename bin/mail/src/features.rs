@@ -30,4 +30,5 @@ pub(crate) mod diagnostics;
 
 pub(crate) mod workspace;
 
+pub(crate) mod lifecycle;
 pub(crate) mod notifications;

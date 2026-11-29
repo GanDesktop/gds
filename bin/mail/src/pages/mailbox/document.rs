@@ -32,18 +32,39 @@ use super::{Mailbox, Mode, PageKey, reader, subject, webview::MailWebViewProps};
 use crate::features::render;
 
 impl Mode {
-    const ALL: [Self; 3] = [Self::Original, Self::Simple, Self::Text];
+    const ALL: [Self; 4] = [Self::Original, Self::Simple, Self::Text, Self::Passages];
 
     fn label(self) -> &'static str {
         match self {
             Self::Original => "mail-original",
             Self::Simple => "mail-simple",
             Self::Text => "mail-text",
+            Self::Passages => "mail-read-passages",
         }
     }
 }
 
 impl Mailbox {
+    pub(super) fn open_passages(self) {
+        let intent = self.selection_intent.get_untracked();
+        let read = move || {
+            if self.selection_intent.get_untracked() != intent || !self.reader_present() {
+                return;
+            }
+            if self.mode.get_untracked() != Mode::Passages {
+                self.mode.set(Mode::Passages);
+            }
+            self.keys.passage_focus.set(true);
+        };
+        if self.messages.with_untracked(|ms| {
+            ms.get(self.selected.get_untracked())
+                .is_some_and(|m| m.body_cached)
+        }) {
+            read();
+        } else {
+            self.download_then(read);
+        }
+    }
     pub(super) fn adjust_zoom(self, direction: i8) {
         let value = self.zoom.get_untracked();
         let next = match direction {
@@ -177,6 +198,9 @@ impl Mailbox {
                         open.set(false);
                         self.render_notice.set(None);
                         self.mode.set(mode);
+                        if mode == Mode::Passages {
+                            self.keys.passage_focus.set(true);
+                        }
                     }),
                 );
             }
@@ -381,12 +405,18 @@ impl Mailbox {
         let native_messages = Rc::clone(&messages);
         let body = move || {
             let mode = self.mode.get();
-            if mode == Mode::Original || only_files {
+            if mode == Mode::Original || (only_files && mode != Mode::Passages) {
                 return None;
             }
             let (revision, query, ordinal) = find.request();
             let marks = crate::widgets::message_body::Marks::new(&query, ordinal);
             let content = match mode {
+                Mode::Passages => crate::widgets::message_body::read_passages(
+                    &native_messages[index],
+                    &marks,
+                    self.keys.passage_focus,
+                    move |href| self.open_link(href),
+                ),
                 Mode::Simple => {
                     reader::simplified(&native_messages[index], &marks, picture, move |link| {
                         self.open_link(link)
@@ -423,6 +453,9 @@ impl Mailbox {
         });
         AnyView::new(view! {
             column(class = "mail-document-scroll",on:key_down=move|ev:&mut EventCx<'_,events::KeyDown>| {
+                if !self.keys.composing.get_untracked() && !zgui::view::focus_is_text_entry() && ev.modifiers.is_empty() && ev.key==Key::Named(NamedKey::F7) {
+                    ev.prevent_default();ev.stop_propagation();self.open_passages();return;
+                }
                 if !self.keys.composing.get_untracked() && (ev.modifiers.held() == Modifiers::CONTROL || ev.modifiers.held() == Modifiers::META) && ev.key.as_str().is_some_and(|key|key.eq_ignore_ascii_case("f")) && !only_files {
                     ev.prevent_default();ev.stop_propagation();find.show();
                 }

@@ -10,7 +10,9 @@ GDS Mail 是 Linux 上的原生 Rust/zgui 邮件客户端。收件箱、写信�
 
 ### 用键盘收发邮件
 
-按 **F6** 将焦点移到当前邮件行，上下键只移动选择，**Enter** 在当前窗口打开，**Esc** 回到刚读的那一行。用 **Alt+↑ / Alt+↓** 直接读上一封或下一封。**Ctrl+K** 聚焦邮箱搜索，按 Enter 搜索，再按 F6 聚焦首条结果。从结果阅读后按 Esc 可回到同一条结果。**Ctrl+F** 查找当前正文。
+按 **F5** 收信。按 **F6** 将焦点移到当前邮件行，上下键只移动选择，**Enter** 在当前窗口打开，**Esc** 回到刚读的那一行。用 **Alt+↑ / Alt+↓** 直接读上一封或下一封。**Ctrl+K** 聚焦邮箱搜索，按 Enter 搜索，再按 F6 聚焦首条结果。从结果阅读后按 Esc 可回到同一条结果。**Ctrl+F** 查找当前正文。
+
+在阅读区按 **F7** 可逐段阅读。包含 HTML 的邮件会按原文顺序提供标题、段落、表格内容、引文、图片替代文字及链接目的地。纯文本邮件按行阅读。**↑ / ↓** 移动，**Home / End** 到首段或末段，**Enter** 打开当前链接。**F6** 返回当前邮件行。从本地文件夹打开的邮件也支持逐段阅读，**F6** 或 **Esc** 回到原档案行。也可以在阅读器的「更多 → 阅读模式」或工作区的默认阅读模式中选择「逐段阅读」。
 
 按 **Ctrl+N** 写新邮件，**Ctrl+R** 回复，**Ctrl+Shift+R** 全部回复。**Ctrl+Enter** 会走与「立即发送」相同的检查和投递流程。列表或阅读区有焦点时，**A** 归档，**Delete** 移入映射的废纸篓。在编辑框中，Delete 编辑文字。可以在应用菜单打开「键盘快捷键」，也可以按 **F1** 查看。
 
@@ -21,11 +23,18 @@ nix develop --impure --expr 'import ./bin/mail/tests/desktop-shell.nix' -c \
   bash -c '"$GDS_MAIL_FIXTURE_PYTHON" -B bin/mail/tests/desktop_open.py target/debug/gds-mail --keyboard'
 ```
 
+用 Orca 在私有桌面复验读信、打开链接、回复和投递。运行时会启动独立的语音服务，声音输出到虚拟设备。
+
+```sh
+nix develop --impure --expr 'import ./bin/mail/tests/accessibility-shell.nix' -c \
+  bash -c '"$GDS_MAIL_FIXTURE_PYTHON" -B bin/mail/tests/screen_reader.py target/debug/gds-mail'
+```
+
 ### 工作区设置
 
 左上角邮件菜单中的「工作区设置」可选择「随窗口调整」「全宽列表」或「列表与正文并排」。自动布局从 1200 像素起并排阅读，820 至 1199 像素使用全宽表格。宽度至少 820 像素时，也可以通过顶栏右侧按钮指定布局。已有账户沿用之前保存的选择。全宽表格可调节主题与发件人占用的比例和日期列宽，点击列头排序，再点可反转顺序。并排模式可拖动分隔线，也可聚焦后按左右方向键调整栏宽，重启后恢复比例。
 
-默认阅读模式可选原文、简版或文本，原文缩放沿用阅读器的 50% 至 300% 范围。默认手动标记已读。也可以在明确打开正文时立即标记，或连续停留 1 至 300 秒后标记。自动同步、预取正文、只让列表行获得焦点和启动时自动选中的邮件均不会触发自动已读。打开另一封信或返回列表会取消上一封的等待。到期时若有应用内模态对话框覆盖正文，该信会保持未读，可关闭弹窗后重新打开邮件。只切换桌面工作区且邮件仍打开时，计时会继续。离线阅读已缓存的正文时，已读操作先进入当前账号的持久队列，重连后以文件夹代际和 UID 核对并同步。
+默认阅读模式可选原文、简版、文本或逐段阅读，原文缩放沿用阅读器的 50% 至 300% 范围。默认手动标记已读。也可以在明确打开正文时立即标记，或连续停留 1 至 300 秒后标记。自动同步、预取正文、只让列表行获得焦点和启动时自动选中的邮件均不会触发自动已读。打开另一封信或返回列表会取消上一封的等待。到期时若有应用内模态对话框覆盖正文，该信会保持未读，可关闭弹窗后重新打开邮件。只切换桌面工作区且邮件仍打开时，计时会继续。离线阅读已缓存的正文时，已读操作先进入当前账号的持久队列，重连后以文件夹代际和 UID 核对并同步。
 
 「本账户的通知」可分别开关新邮件的桌面通知，以及关注会话回复和邮件提醒的应用内通知。关闭通知仍会收信和更新提醒列表，再开启后从后续事件开始提示。工作区布局、列宽和阅读偏好在同一设备上的各账号共用。
 
@@ -49,6 +58,19 @@ nix develop --impure --expr 'import ./bin/mail/tests/desktop-shell.nix' -c \
 ```sh
 nix develop --impure --expr 'import ./bin/mail/tests/notification-shell.nix' -c \
   bash -c '"$GDS_MAIL_NOTIFICATION_PYTHON" -B bin/mail/tests/notifications.py target/native-mail/debug/gds-mail'
+```
+
+### 关闭窗口、后台收信与退出
+
+默认关闭最后一个窗口会退出 GDS 邮件。在「应用菜单 → 工作区设置」打开「关闭最后一个窗口后继续收信」，主实例会在零窗口时继续按原账户的同步与通知偏好检查 IMAP 收件箱，发送到期的定时邮件；手动离线时暂停网络工作。点击新邮件通知可重开阅读窗口，运行应用启动器可回到邮箱。只有持有桌面 D-Bus 应用名称并已打开邮箱的实例才可留在后台。单独打开本地 EML 或用 `--new-instance` 启动的独立进程会在最后一个窗口关闭时退出。
+
+选择「应用菜单 → 退出 GDS 邮件」或按 `Ctrl+Q` 会结束本次运行。关闭窗口及退出前，客户端会等待已排队的本地草稿写入。写入错误会显示在窗口中，仍可修正后再关窗。发件箱的 MIME 和投递状态都保存在 SQLite 中，下次在线启动时继续处理。XDG Inhibit v3 发出注销查询时，应用保存草稿并应答；只有进入结束状态才退出。后台进程也处理桌面发送的终止和挂断信号。若合成器直接断开 Wayland，平台会记录连接中断；邮件在运行循环返回时再次等待本地写入完成。客户端随当前桌面会话结束，后台选项不会设置下次登录自启。[XDG 会话监控协议](https://flatpak.github.io/xdg-desktop-portal/docs/doc-org.freedesktop.portal.Inhibit.html#statechanged)
+
+运行下列命令可在独立的 Sway、Mako、D-Bus 和回环 GreenMail 中复测。环境变量 `J23_EVIDENCE` 可指定截图与测试日志目录。
+
+```sh
+nix develop --impure --expr 'import ./bin/mail/tests/notification-shell.nix' -c \
+  bash -c '"$GDS_MAIL_NOTIFICATION_PYTHON" -B bin/mail/tests/lifecycle.py target/native-mail/debug/gds-mail'
 ```
 
 ### 外观、语言与显示时区
@@ -271,7 +293,7 @@ gds-mail actions apply trash --folder INBOX --epoch 42 --uid 11 --to Trash
 
 改期邀请沿用原日历。客户端以 UID 及单次会议的 RECURRENCE-ID 区分事件，按 SEQUENCE 和 DTSTAMP 判断修订先后；旧版本或内容冲突会提示。同一版本重复选择相同答复只会引用已保存的结果。收到取消通知后点「应用会议取消」，保留上次已知的时间和地点并标为已取消。取消操作和单纯阅读均不会投递邮件。离线答复保存在发件箱，可在恢复后点「发送待投递回复」。结果未知时先在发件箱核对服务器状态。[iTIP 修订次序](https://www.rfc-editor.org/rfc/rfc5546.html#section-2.1.5) · [iMIP 邮件封装](https://www.rfc-editor.org/rfc/rfc6047.html#section-2.4)
 
-只有从当前收件账户打开、含匹配 MIME 方法、组织者地址与唯一 From 地址相符，且能匹配本账户获邀身份的 REQUEST 或 CANCEL 才提供操作。省略 ATTENDEE 的取消通知可匹配已有事件。这里的地址比对不提供密码学身份验证。独立 EML、转交他人代办的邀请和不支持的范围更新仍可预览或保存原件。日历记录保存在本机；CalDAV、自动展开重复规则、系列未来实例范围改写和系统提醒另列于 H03a。
+只有从当前收件账户打开、含匹配 MIME 方法、组织者地址与唯一 From 地址相符，且能匹配本账户获邀身份的 REQUEST 或 CANCEL 才提供操作。省略 ATTENDEE 的取消通知可匹配已有事件。这里的地址比对不提供密码学身份验证。独立 EML、转交他人代办的邀请和不支持的范围更新仍可预览或保存原件。RSVP 保存在选定的本地日历。下面的服务器日历另行连接，双方不会自动复制会议邀请。
 
 ```sh
 gds-mail headers --folder INBOX
@@ -287,6 +309,25 @@ nix develop --impure --expr 'import ./bin/mail/tests/desktop-shell.nix' -c \
   bash -c '"$GDS_MAIL_FIXTURE_PYTHON" -B bin/mail/tests/meetings.py target/native-mail/debug/gds-mail'
 nix develop --impure --expr 'import ./bin/mail/tests/desktop-shell.nix' -c \
   bash -c '"$GDS_MAIL_FIXTURE_PYTHON" -B bin/mail/tests/desktop_open.py target/native-mail/debug/gds-mail --meetings'
+```
+
+### 在日程中连接 CalDAV 日历
+
+从侧栏打开「本地日历」，选择「服务器日历 → 连接日历」。输入供自己识别的名称、服务商提供的具体日历集合 URL、用户名和密码。团队日历和个人日历可以分别连接。每个集合归属于当前收件账户，密码保存在桌面密钥环。使用 HTTPS；回环测试服务可用 HTTP。服务器可通过账户已配置的代理和证书信任设置连接。
+
+打开一个日历可浏览未来 90 天的日程，也保留前一天供错过的提醒使用。「编辑本次日程」可调整开始时间、设置提前 0 至 10080 分钟的显示提醒，或确认取消选中的一次。对于有时区的日程，编辑框使用带 UTC 偏移的时间。对于全天日程，输入日期。服务器上的重复规则、原始单次标识和相邻日期保留。多人会议由组织者及邮件邀请流程处理；针对「本次及所有后续」的系列在此只读。遇到其他客户端已修改的版本，请先刷新核对，再提交自己的修改。[CalDAV 条件写入](https://www.rfc-editor.org/rfc/rfc4791.html#section-5.3.4) · [iCalendar 单次标识](https://www.rfc-editor.org/rfc/rfc5545.html#section-3.8.4.4)
+
+收件工作区打开且在线时，日历约每五分钟同步一次，也可用「刷新」立即查看变更。失去写权限后仍可读，失去读权限时保留上次快照、暂停同步与提醒。恢复读权限后点击刷新，密码有变动时选「更新密码」。断开日历会移除本机缓存与凭据，服务器保留原记录。离线模式可阅览缓存。
+
+到期时，在线客户端先核对服务器，避免为其他设备刚取消的日程提醒；暂时连不上时稍后重试。显式离线时按最近缓存提醒。相同发生时间的提醒跨窗口和重启最多提示一次，最长补发过去 24 小时。「工作区设置」中的提醒开关控制显示。桌面守护进程收到通用的日程提醒，具体名称只出现在应用内。退出所有邮件窗口后不运行后台提醒服务。[iCalendar 显示提醒](https://www.rfc-editor.org/rfc/rfc5545.html#section-3.6.6)
+
+命令行入口为 `gds-mail meetings calendars --help`，可用 `list` 查看已连接集合，`events ID` 查阅缓存，`sync ID` 立即同步。`add` 和 `reconnect` 从标准输入读取密码。以下回归只使用临时用户目录与私有桌面会话，图形测试沿用上文的本地 GreenMail 夹具。
+
+```sh
+nix develop --impure --expr 'import ./bin/mail/tests/desktop-shell.nix' -c \
+  python3 -B bin/mail/tests/caldav.py target/native-mail/debug/gds-mail
+nix develop --impure --expr 'import ./bin/mail/tests/notification-shell.nix' -c \
+  python3 -B bin/mail/tests/caldav_gui.py target/native-mail/debug/gds-mail
 ```
 
 ### 统一收件箱和已保存搜索
@@ -478,6 +519,25 @@ gds-mail server-drafts sync
 展开格式工具后按 Ctrl+V，或点「粘贴格式化内容」，可从系统剪贴板导入网页文字、强调、列表和链接。仅将直接声明的粗体与斜体转为编辑器格式，其余样式、脚本、表单及本机链接会被过滤，外图只保留替代文字。点「插入内嵌图片」选取本地 PNG、JPEG、GIF 或 WebP，每张最多 4 MiB、约 840 万像素，任一边最长 8192 像素。正文用方括号中的文件名标出图片位置，预览显示实际图片；图片行可替换或移除。草稿保存图片原始字节，移动源文件后可继续编辑和投递。
 
 收件方的纯文本版本包含可读列表、图像替代文字和链接目的地。HTML 版本将正文与 CID 图像放在同一个 multipart/related 中，普通附件另外保存在 multipart/mixed 中。发件箱冻结整封 MIME，重试沿用当时保存的图片及文字。[MIME 备选正文](https://www.rfc-editor.org/rfc/rfc2046.html#section-5.1.4) · [相关 MIME 部分](https://www.rfc-editor.org/rfc/rfc2387.html) · [Content-ID 链接](https://www.rfc-editor.org/rfc/rfc2392.html)
+
+## 大附件与 Nextcloud 云链接
+
+在「写信 → 更多草稿操作 → 云附件」填入自己的 Nextcloud 服务网址、用户 ID 和 Nextcloud 应用密码。应用密码存入系统密钥环，由该邮件账户单独使用。服务须使用 HTTPS，本机回环测试也可使用 HTTP。授权多个服务后可选择本次上传的服务。
+
+选择将来的到期日，再选择本地文件。默认的只读链接可由任何持有人打开；要限制访问，请先填写访问密码，通过其他渠道交给收件人。上传前检查文件、访问范围和到期日，点「上传或重试」可查看已上传字节数或取消。Nextcloud 开启联邦共享时，核对结果会注明接收方可以将只读链接添加到其他 Nextcloud 账户。文件上限由所选服务、反向代理和剩余配额决定。上传过程中需保留所选文件，重试从文件开头重新上传，完成后可移走本地原件。
+
+新建、重试和定时投递都会在联系 SMTP 前从 Nextcloud 核对共享 ID、远端文件 ID、ETag、大小、权限和到期日，并从收件人一侧验证只读访问。受密码保护的共享以密钥环里的原访问密码核对，更换密码后会拦截投递。未上传、无法核对或权限变更时，草稿或待发记录保留。邮件正文携带链接，富文本邮件会同时写入纯文本与 HTML 版本，访问密码和文件内容不会进入该链接邮件。仅同步了 IMAP 草稿的其他设备要回到原设备发送，或移除引用并重新选择、授权文件。
+
+「从草稿移除」保留既有共享。如要阻止后续访问，在云附件中点「撤销链接」；已发送的链接可在「显示或隐藏其他云附件」中找到。撤销经过 Nextcloud 确认，服务端私人文件保留；收件人已保存的副本仍由收件人持有。CLI 的相同操作见 `gds-mail cloud --help`，应用密码及访问密码均通过标准输入提供。服务接口见 [Nextcloud WebDAV](https://docs.nextcloud.com/server/stable/developer_manual/client_apis/WebDAV/basic.html) 和 [Nextcloud OCS Share API](https://docs.nextcloud.com/server/stable/developer_manual/client_apis/OCS/ocs-share-api.html)。
+
+以下夹具各自创建本机 Nextcloud 34、SQLite、GreenMail 和私有密钥环。第二项另启无屏幕 Sway、独立会话总线和测试文件选择器。使用已构建的正式二进制运行：
+
+```sh
+nix develop --impure --expr 'import ./bin/mail/tests/cloud-shell.nix' -c \
+  bash -c '"$GDS_MAIL_FIXTURE_PYTHON" -B bin/mail/tests/cloud_files.py target/native-mail/debug/gds-mail'
+nix develop --impure --expr 'import ./bin/mail/tests/cloud-shell.nix' -c \
+  bash -c '"$GDS_MAIL_FIXTURE_PYTHON" -B bin/mail/tests/cloud_files_gui.py target/native-mail/debug/gds-mail'
+```
 
 ## 拼写检查与写信模板
 

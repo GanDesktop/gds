@@ -1,6 +1,7 @@
 use std::sync::Arc;
 use uuid::Uuid;
 mod attachments;
+mod cloud;
 mod editor;
 mod identities;
 mod outbox;
@@ -58,6 +59,8 @@ enum Pending {
 #[derive(Clone, Copy)]
 pub(super) struct Draft {
     server: replica::Panel,
+    cloud: cloud::Panel,
+    clouds: RwSignal<Vec<crate::entities::cloud::Reference>, LocalStorage>,
     owner: zgui::reactive::StoredValue<zgui::reactive::Owner, LocalStorage>,
     account: zgui::reactive::StoredValue<transport::Account, LocalStorage>,
     pub visible: RwSignal<bool>,
@@ -106,6 +109,8 @@ impl Draft {
     ) -> Self {
         let draft = Self {
             server: replica::Panel::new(offline),
+            cloud: cloud::Panel::new(),
+            clouds: RwSignal::new_local(vec![]),
             owner: zgui::reactive::StoredValue::new_local(
                 zgui::reactive::Owner::current().expect("compose requires a workspace owner"),
             ),
@@ -165,6 +170,8 @@ impl Draft {
                 Ok((store, entries, identities, conflicts, managed))
             },
         );
+        let checkpoints =
+            zgui::reactive::use_context::<crate::features::draft::checkpoints::Checkpoints>();
         draft.with_owner(|| {
             drop(zgui::task::spawn_local(async move {
                 match task
@@ -177,7 +184,11 @@ impl Draft {
                             Ok(items) => draft.identities.set(items),
                             Err(error) => draft.disk_error(&error),
                         }
-                        draft.store.set(Some(Arc::new(store)));
+                        let store = Arc::new(store);
+                        if let Some(checkpoints) = &checkpoints {
+                            checkpoints.register(&store);
+                        }
+                        draft.store.set(Some(store));
                         draft.entries.set(entries);
                         draft.server.conflicts.set(conflicts);
                         draft.server.managed.set(managed);
@@ -224,6 +235,7 @@ impl Draft {
             body: self.body.get_untracked(),
             format: self.format.get_untracked(),
             attachments: self.attachments.get_untracked(),
+            clouds: self.clouds.get_untracked(),
             thread: self.thread.get_untracked(),
             identity: self.selected_identity.get_untracked(),
         }
@@ -239,6 +251,7 @@ impl Draft {
         self.body.set(fields.body);
         self.format.set(fields.format);
         self.attachments.set(fields.attachments);
+        self.clouds.set(fields.clouds);
         self.thread.set(fields.thread);
     }
 
@@ -487,6 +500,7 @@ impl Draft {
                 let attachments = store.attachments(&entry)?;
                 let source = Store::source(id, &entry.fields)?;
                 let fields = entry.fields;
+                let clouds = transport::cloud::seal(&account, id, &fields.clouds)?;
                 let (plain, html) = fields.alternatives();
                 let message = Outgoing {
                     identity: sender,
@@ -499,8 +513,13 @@ impl Draft {
                     attachments,
                     thread: fields.thread,
                 };
-                let queued =
-                    transport::queue_with_choice(&account, &message, Some(&source), choice)?;
+                let queued = transport::queue_clouds_with_choice(
+                    &account,
+                    &message,
+                    Some(&source),
+                    choice,
+                    clouds,
+                )?;
                 let item = if offline || held {
                     queued
                 } else {

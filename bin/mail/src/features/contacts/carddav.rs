@@ -1,6 +1,7 @@
 //! Merge complete CardDAV snapshots with local edits. A collection lock serializes independent windows.
 mod wire;
 use super::book;
+use crate::shared::network::dav::collection_url;
 use crate::{
     entities::contacts::{
         Book,
@@ -18,7 +19,6 @@ use std::{
     os::unix::fs::OpenOptionsExt,
     process::Command,
 };
-use url::{Host, Url};
 use uuid::Uuid;
 pub(crate) use wire::status as http_status;
 
@@ -87,28 +87,6 @@ fn find(db: &Book, owner: &str, id: &str) -> Result<Source> {
         .into_iter()
         .find(|s| s.id == id)
         .context("Directory is unavailable for this account")
-}
-fn collection_url(value: &str) -> Result<String> {
-    let mut url = Url::parse(value.trim())?;
-    let local = matches!(url.host(),Some(Host::Ipv4(ip)) if ip.is_loopback())
-        || matches!(url.host(),Some(Host::Ipv6(ip)) if ip.is_loopback());
-    ensure!(
-        url.host().is_some() && (url.scheme() == "https" || url.scheme() == "http" && local),
-        "Use HTTPS or a loopback test server"
-    );
-    ensure!(
-        url.username().is_empty()
-            && url.password().is_none()
-            && url.query().is_none()
-            && url.fragment().is_none(),
-        "Enter credentials separately from the collection URL"
-    );
-    if !url.path().ends_with('/') {
-        url.path_segments_mut()
-            .map_err(|_| anyhow::anyhow!("Invalid collection URL"))?
-            .push("");
-    }
-    Ok(url.into())
 }
 pub(crate) fn add(
     owner: &str,

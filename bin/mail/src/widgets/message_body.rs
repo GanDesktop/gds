@@ -1,5 +1,7 @@
 mod marks;
+mod passages;
 pub(crate) use marks::Marks;
+pub(crate) use passages::read_passages;
 use std::{collections::HashMap, sync::Arc};
 
 use gds::i18n::text_untracked as text;
@@ -7,7 +9,7 @@ use zgui::prelude::*;
 use zgui_image::ImageBytes;
 use zgui_ui::TextareaProps;
 
-use crate::entities::message::{Align, Cell, Document, Group, Message, Node};
+use crate::entities::message::{Align, Cell, Document, Group, Message, Node, caption};
 
 fn image_id(source: &str) -> Option<std::borrow::Cow<'_, str>> {
     let (scheme, id) = source.split_once(':')?;
@@ -80,6 +82,17 @@ impl<F: Fn(&str) + Copy + 'static> Renderer<'_, F> {
             }
             Node::Link(url, nodes) => {
                 let href = url.to_string();
+                let mut name = String::new();
+                caption(nodes, &mut name);
+                let name = match name.trim() {
+                    "" => href.clone(),
+                    name if name == href => href.clone(),
+                    name => gds::t_untracked!(
+                        "mail-read-destination",
+                        name = name,
+                        destination = href.as_str()
+                    ),
+                };
                 let keyboard_href = href.clone();
                 let open_link = self.open_link;
                 let children = if nodes.is_empty() {
@@ -89,11 +102,12 @@ impl<F: Fn(&str) + Copy + 'static> Renderer<'_, F> {
                 };
                 AnyView::new(view! {
                     box(class = "mail-inline mail-link", tabindex = Focus::Sequential,
-                        a11y:role = zgui::vocab::Role::Link, a11y:label = url.to_string(),
+                        a11y:role = zgui::vocab::Role::Link, a11y:label = name,
                         on:click = move |_| open_link(&href),
                         on:key_down = move |event: &mut EventCx<'_, events::KeyDown>| {
                             if event.key == Key::Named(NamedKey::Enter) && event.modifiers.is_empty() {
                                 event.prevent_default();
+                                event.stop_propagation();
                                 open_link(&keyboard_href);
                             }
                         }) {{children}}

@@ -52,7 +52,7 @@ impl Scope {
     }
 }
 pub(crate) const COLORS: [&str; 7] = ["gray", "red", "orange", "yellow", "green", "blue", "purple"];
-#[derive(Clone, Debug, Serialize)]
+#[derive(Clone, Debug, PartialEq, Serialize)]
 pub(crate) struct Tag {
     pub scope: Scope,
     pub name: String,

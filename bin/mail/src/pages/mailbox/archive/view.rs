@@ -3,7 +3,27 @@ use gds::ui::{
     IconName,
     button::{ButtonProps, ButtonSize, ButtonVariant},
 };
-use zgui::{reactive::Memo, view::Scoped};
+use zgui::{
+    reactive::{Memo, RenderEffect},
+    view::{Scoped, focus_is_text_entry},
+};
+
+fn focus_when_visible(node: NodeRef, after: impl Fn() + 'static) {
+    let size = node.observe_border_size();
+    let effect = RenderEffect::new(move |done| {
+        if done == Some(true) {
+            return true;
+        }
+        if size.get().is_some_and(|b| b.height.0 > 0.) {
+            node.focus();
+            node.scroll_to(ScrollTarget::IntoView, ScrollBehavior::Instant);
+            after();
+            return true;
+        }
+        false
+    });
+    on_cleanup_local(move || drop(effect));
+}
 
 impl LocalFolders {
     fn reading(self, mail: Mailbox, items: Rc<Vec<Message>>) -> AnyView {
@@ -25,11 +45,27 @@ impl LocalFolders {
         reader.local_original = true;
         reader.showing_reader.set(true);
         let active = Memo::new(move |_| reader.key());
-        AnyView::new(view! {column(class="mail-reading-slot"){
-            row(class="mail-local-back"){Button(size=ButtonSize::Sm,variant=ButtonVariant::Ghost,icon=IconName::ArrowLeft,on:click=move |_|self.document.set(None)) {{text("mail-local-back")}}}
-            {move || reader.target.get().map(|url|AnyView::new(super::super::reader::link_bar(reader,reader.target,url)))}
-            for key in move || [active.get()],key=|key:&super::super::PageKey|*key {{reader.page(key,active)}}
-        }})
+        let region = reader.keys.reader;
+        focus_when_visible(region, || {});
+        AnyView::new(
+            view! {column(class="mail-reading-slot",node_ref=region,tabindex=Focus::Programmatic,
+                a11y:role=Role::Region,a11y:label=text("mail-keys-reader"),a11y:description=text("mail-read-hint"),
+                on:key_down=move|ev:&mut EventCx<'_,events::KeyDown>|{
+                    if !ev.modifiers.is_empty() || reader.keys.composing.get_untracked()
+                        || gds::ui::keytips::has_active_modal_scope() || focus_is_text_entry(){return}
+                    match ev.key {
+                        Key::Named(NamedKey::F7)=>reader.open_passages(),
+                        Key::Named(NamedKey::F6|NamedKey::Escape)=>self.back_to_letter(),
+                        _=>return,
+                    }
+                    ev.prevent_default();
+                    ev.stop_propagation();
+                }){
+                row(class="mail-local-back"){Button(size=ButtonSize::Sm,variant=ButtonVariant::Ghost,icon=IconName::ArrowLeft,on:click=move |_|self.back_to_letter()) {{text("mail-local-back")}}}
+                {move || reader.target.get().map(|url|AnyView::new(super::super::reader::link_bar(reader,reader.target,url)))}
+                for key in move || [active.get()],key=|key:&super::super::PageKey|*key {{reader.page(key,active)}}
+            }},
+        )
     }
     fn letter(self, mail: Mailbox, letter: Letter) -> AnyView {
         let origin = text(if letter.from_pop3 {
@@ -49,6 +85,13 @@ impl LocalFolders {
             .filter(|part| !part.is_empty())
             .collect::<Vec<_>>()
             .join(" · ");
+        let row = NodeRef::new();
+        if self
+            .restore_focus
+            .with_value(|target| target.as_ref() == Some(&letter.id))
+        {
+            focus_when_visible(row, move || self.restore_focus.set_value(None));
+        }
         let open = move || {
             if !self.loading.get_untracked() {
                 self.read(mail, letter.id.clone());
@@ -56,7 +99,7 @@ impl LocalFolders {
         };
         let click = open.clone();
         AnyView::new(view! {
-            row(class="mail-list-row mail-local-letter",tabindex=Focus::Sequential,a11y:role=zgui::vocab::Role::Button,
+            row(node_ref=row,class="mail-list-row mail-local-letter",tabindex=Focus::Sequential,a11y:role=zgui::vocab::Role::Button,
                 a11y:label=subject.clone(),a11y:description=description.clone(),
                 on:click=move |_|click(),
                 on:key_down=move |ev: &mut EventCx<'_,events::KeyDown>|{
@@ -108,7 +151,7 @@ impl LocalFolders {
         AnyView::new(view! {
             for _visible in move ||self.active(mail).then_some(()),key=|_:&()|() {
                 {Scoped::new(move || {move || match self.document.get(){
-                    Some(items)=>self.reading(mail,items),
+                    Some(letter)=>self.reading(mail,letter.items),
                     None=>self.library(mail)
                 }})}
             }

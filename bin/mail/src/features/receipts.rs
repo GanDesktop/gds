@@ -143,6 +143,7 @@ impl Prompt {
         );
         // RFC 8098 3: the From header identifies the reader, but SMTP MAIL FROM must be <>.
         Frozen {
+            clouds: vec![],
             subject: subject.into(),
             sender: String::new(),
             recipients: self.request.destinations.clone(),

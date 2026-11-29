@@ -20,6 +20,7 @@ fn uncertain_smtp_must_be_reconciled_before_changing_participation() -> Result<(
         attendee: "reader@example.test",
         response: answer,
         reply: Some(Frozen {
+            clouds: vec![],
             subject: answer.into(),
             sender: "reader@example.test".into(),
             recipients: vec![meeting.organizer.clone()],

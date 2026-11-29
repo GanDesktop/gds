@@ -167,6 +167,7 @@ impl Panel {
                 (Mode::Original, "mail-original"),
                 (Mode::Simple, "mail-simple"),
                 (Mode::Text, "mail-text"),
+                (Mode::Passages, "mail-read-passages"),
             ]
             .map(|(v, k)| {
                 option(
@@ -213,6 +214,15 @@ impl Panel {
             .into_iter()
             .collect::<Vec<_>>()
         };
+        let background = move || {
+            zgui::reactive::use_local_context::<super::desktop::Host>().map(|host|{
+            if host.can_background() {
+                option("mail-work-background",move||self.layout.get().background,move||self.change(mail,Change::Background(!self.layout.get_untracked().background)))
+            } else {
+                AnyView::new(view!{text(class="mail-org-help"){{text("mail-work-background-unavailable")}}})
+            }
+        })
+        };
         AnyView::new(
             view! {ModalDialog(open=self.open,size=DialogSize::Md){column(class="mail-folder-dialog"){
                 DialogTitle{{text("mail-workspace-title")}}
@@ -233,7 +243,10 @@ impl Panel {
                     {account.clone().map(|who|view!{column(class="mail-org-dialog-content"){text{{format!("{} · {who}",text("mail-work-notices"))}}row(class="mail-org-controls"){{notices()}}}})}
                 }}
                 {move||(!self.error.get().is_empty()).then(||view!{text(a11y:role=Role::Status){{move||self.error.get()}}})}
-                Button(size=ButtonSize::Sm,variant=ButtonVariant::Ghost,on:click=move |_|self.open.set(false)){{text("mail-folder-done")}}
+                row(class="mail-org-controls"){
+                    {background()}
+                    Button(size=ButtonSize::Sm,variant=ButtonVariant::Ghost,on:click=move |_|self.open.set(false)){{text("mail-folder-done")}}
+                }
             }}},
         )
     }

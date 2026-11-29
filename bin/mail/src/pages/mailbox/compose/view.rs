@@ -118,6 +118,11 @@ impl Draft {
                     }
                     {rich.toolbar()}
                     {self.attachment_list()}
+                    {move||(!self.clouds.with(Vec::is_empty)).then(||AnyView::new(view!{
+                        Button(variant=ButtonVariant::Outline,size=ButtonSize::Sm,on:click=move |_|self.cloud.show(mail)){{
+                            move||format!("{} ({})",text("mail-cloud-title"),self.clouds.with(Vec::len))
+                        }}
+                    }))}
                     column(class = "mail-compose-body") {
                         TextareaField(node_ref=editor.node,class="mail-compose-editor",value=body,label=text("mail-message"),
                             on:key_down:capture=move |ev|{if !rich.paste_key(ev){editor.key(ev);}},
@@ -134,6 +139,7 @@ impl Draft {
                 {rich.dialogs()}
                 {snippets.dialog()}
                 {spelling.dialog()}
+                {self.cloud.dialog(self,mail)}
             }
         })
     }

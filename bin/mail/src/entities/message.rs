@@ -17,7 +17,8 @@ pub(crate) mod raster;
 pub(crate) mod tnef;
 pub(crate) use attachment::{ReceivedAttachment, filename::safe_name, has_file, wire_bytes};
 mod html;
-pub(crate) use html::{Align, Cell, Document, Group, Node};
+pub(crate) mod passages;
+pub(crate) use html::{Align, Cell, Document, Group, Node, caption};
 
 pub struct Message {
     pub(crate) receipt: Option<super::receipts::Receipt>,

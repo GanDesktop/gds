@@ -1,6 +1,7 @@
 pub(crate) mod accounts;
 pub(crate) mod attachment;
 pub(crate) mod calendar;
+pub(crate) mod cloud;
 pub(crate) mod folder_roles;
 pub(crate) mod identity;
 pub(crate) mod inbox;

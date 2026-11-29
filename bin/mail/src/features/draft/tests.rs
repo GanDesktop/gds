@@ -21,6 +21,54 @@ fn open(dir: &Path) -> (Store, Vec<Entry>) {
 }
 
 #[test]
+fn session_checkpoint_waits_for_an_inflight_writer_and_retries_failed_edits() {
+    use std::sync::{Arc, mpsc};
+    let dir = tempdir().unwrap();
+    let store = Arc::new(open(dir.path()).0);
+    let checks = checkpoints::Checkpoints::default();
+    checks.register(&store);
+    let first = Uuid::new_v4();
+    let disk = store.disk.lock().unwrap();
+    assert!(store.queue(entry(first, 1, "before window close")));
+    std::thread::scope(|scope| {
+        let writer = scope.spawn(|| store.drain().unwrap());
+        // At this point the writer has taken a batch and still owns its pending write.
+        while !store.pending.lock().unwrap().latest.is_empty() {
+            std::thread::yield_now();
+        }
+        let (tx, rx) = mpsc::channel();
+        let flush = &checks;
+        scope.spawn(move || {
+            flush.flush().unwrap();
+            tx.send(()).unwrap();
+        });
+        assert!(rx.recv_timeout(Duration::from_millis(30)).is_err());
+        drop(disk);
+        writer.join().unwrap();
+        rx.recv_timeout(Duration::from_secs(2)).unwrap();
+    });
+    assert_eq!(open(dir.path()).1[0].fields.body, "before window close");
+    store.disk.lock().unwrap().db.execute_batch("CREATE TRIGGER simulate_disk_error BEFORE INSERT ON drafts BEGIN SELECT RAISE(ABORT,'cannot save'); END").unwrap();
+    let next = Uuid::new_v4();
+    assert!(store.queue(entry(next, 1, "retry me")));
+    assert!(checks.flush().is_err());
+    store
+        .disk
+        .lock()
+        .unwrap()
+        .db
+        .execute_batch("DROP TRIGGER simulate_disk_error")
+        .unwrap();
+    checks.flush().unwrap();
+    assert!(
+        open(dir.path())
+            .1
+            .iter()
+            .any(|row| row.id == next && row.fields.body == "retry me")
+    );
+}
+
+#[test]
 fn two_drafts_reopen_with_stable_ids_and_account_scoped_fields() {
     let dir = tempdir().unwrap();
     let (store, _) = open(dir.path());
@@ -289,6 +337,7 @@ fn a_full_filesystem_preserves_confirmed_draft_and_queued_attachment() -> Result
     let mut queue = outbox::Store::open(root, "SMTP")?;
     let id = queue.enqueue(
         outbox::Frozen {
+            clouds: vec![],
             subject: "Retain".into(),
             sender: "a@test.invalid".into(),
             recipients: vec!["b@test.invalid".into()],

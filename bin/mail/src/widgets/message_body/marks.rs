@@ -47,6 +47,16 @@ impl Marks {
         }
     }
 
+    pub(super) fn index_passages<'a>(&self, labels: impl Iterator<Item = &'a str>) {
+        if self.active() {
+            let mut plan = Plan::new(self);
+            for label in labels {
+                plan.push(label);
+                plan.finish();
+            }
+        }
+    }
+
     pub(super) fn index_document(
         &self,
         nodes: &[Node],

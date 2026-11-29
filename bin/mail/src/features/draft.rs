@@ -1,4 +1,5 @@
 //! Account-scoped draft records and their immutable attachment bytes.
+pub(crate) mod checkpoints;
 pub(crate) mod replica;
 pub(crate) mod text;
 
@@ -35,6 +36,8 @@ pub(crate) struct Fields {
     )]
     pub format: crate::entities::rich_body::Format,
     pub attachments: Vec<Attachment>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub clouds: Vec<crate::entities::cloud::Reference>,
     pub thread: ThreadHeaders,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub identity: Option<crate::entities::identity::Identity>,
@@ -77,6 +80,7 @@ impl Fields {
             && self.subject.is_empty()
             && self.body.is_empty()
             && self.attachments.is_empty()
+            && self.clouds.is_empty()
     }
 }
 
@@ -106,6 +110,7 @@ pub(crate) struct Store {
     lock_path: std::path::PathBuf,
     disk: Mutex<Disk>,
     pending: Mutex<Pending>,
+    writer: Mutex<()>,
 }
 
 impl Store {
@@ -184,6 +189,7 @@ impl Store {
                 lock_path: path.with_extension("sync-lock"),
                 disk: Mutex::new(Disk { db, versions }),
                 pending: Mutex::default(),
+                writer: Mutex::default(),
             },
             entries,
         ))
@@ -197,19 +203,31 @@ impl Store {
     }
 
     pub fn drain(&self) -> Result<()> {
-        let mut result = Ok(());
+        // A close or logout waits for a writer that already took the pending batch.
+        let _writer = self.writer.lock().expect("draft writer poisoned");
+        let mut failed = HashMap::new();
         loop {
             let batch = {
                 let mut pending = self.pending.lock().expect("draft queue poisoned");
                 if pending.latest.is_empty() {
                     pending.writing = false;
-                    return result;
+                    let mut error = None;
+                    for (id, (entry, failure)) in failed {
+                        pending.latest.insert(id, entry);
+                        error.get_or_insert(failure);
+                    }
+                    return error.map_or(Ok(()), Err);
                 }
                 std::mem::take(&mut pending.latest)
             };
-            for entry in batch.into_values() {
-                if let Err(e) = self.save(&entry) {
-                    result = Err(e);
+            for (id, entry) in batch {
+                match self.save(&entry) {
+                    Ok(()) => {
+                        failed.remove(&id);
+                    }
+                    Err(error) => {
+                        failed.insert(id, (entry, error));
+                    }
                 }
             }
         }

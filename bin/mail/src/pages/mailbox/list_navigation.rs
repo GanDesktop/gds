@@ -84,14 +84,26 @@ impl Navigation {
         self.focus.set(Some(index));
     }
 
+    pub(super) fn row_focused(self, index: usize) {
+        if self.focus.get_untracked() == Some(index) {
+            self.focus.set(None);
+        }
+    }
+
     pub(super) fn row_ref(self, index: usize) -> NodeRef {
         let row = NodeRef::new();
         let size = row.observe_border_size();
         let effect = RenderEffect::new(move |_| {
             if self.focus.get() == Some(index) && size.get().is_some_and(|s| s.height.0 > 0.) {
-                row.focus();
+                if row
+                    .get()
+                    .is_some_and(|id| Some(id) == zgui::view::focused_node().get_untracked())
+                {
+                    self.row_focused(index);
+                } else {
+                    row.focus();
+                }
                 row.scroll_to(ScrollTarget::IntoView, ScrollBehavior::Instant);
-                self.focus.set(None);
             }
             if self.reveal.get() == Some(index) && size.get().is_some_and(|s| s.height.0 > 0.) {
                 row.scroll_to(ScrollTarget::IntoView, ScrollBehavior::Instant);

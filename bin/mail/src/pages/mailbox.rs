@@ -440,10 +440,10 @@ fn workspace_with_desktop(
     let can_split = workspace.can_split;
     let single_pane = Signal::derive_local(move || !split.get());
     let profiles = profiles::Profiles::new(account);
-    let service = sync::service();
-    if !local_files && let Some(host) = desktop.get_value() {
-        host.listen_for_arrivals(&service.get_value());
-    }
+    let service = desktop.with_value(|host| {
+        host.as_ref()
+            .map_or_else(sync::service, desktop::Host::service)
+    });
     let initial_messages = StoredValue::new_local(messages);
     let renderer = StoredValue::new_local(renderer);
     AnyView::new(view! {

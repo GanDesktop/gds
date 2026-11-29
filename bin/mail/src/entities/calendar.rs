@@ -1,5 +1,6 @@
 //! Read-only RFC 5545 metadata. The original MIME payload is kept separately for exact export.
 mod dates;
+pub(crate) mod dav;
 pub(crate) mod scheduling;
 #[cfg(test)]
 mod tests;

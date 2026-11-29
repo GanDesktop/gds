@@ -38,3 +38,6 @@ mail-display-font = 界面字号
 mail-display-zone = 显示时区
 mail-display-zone-example = 留空跟随系统，例如 Asia/Shanghai
 mail-display-zone-invalid = 请输入有效的 IANA 时区，例如 Asia/Shanghai，或清空以跟随系统。
+mail-work-background = 关闭最后一个窗口后继续收信
+mail-work-background-unavailable = 此独立窗口关闭后将退出。
+mail-work-quit = 退出 GDS 邮件

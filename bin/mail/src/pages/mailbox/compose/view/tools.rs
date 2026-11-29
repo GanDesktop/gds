@@ -40,6 +40,18 @@ impl Draft {
                     }),
                 );
             }
+            menu.item(
+                text("mail-cloud-title"),
+                None,
+                None,
+                self.sending.get(),
+                false,
+                UnsyncCallback::new(move |_| {
+                    open.set(false);
+                    completion.close();
+                    self.cloud.show(mail);
+                }),
+            );
             menu.separator();
             menu.item(
                 text("mail-compose-discard"),

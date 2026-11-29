@@ -173,6 +173,7 @@ pub(crate) fn run(account: &Account, cmd: Command) -> Result<()> {
             let (plain, html) = entry.fields.alternatives();
             let attachments = db.attachments(&entry)?;
             let source = Store::source(id, &entry.fields)?;
+            let clouds = transport::cloud::seal(account, id, &entry.fields.clouds)?;
             let sender = entry.fields.delivery_identity(
                 &crate::features::identities::book(account)?.list()?,
                 account.sender_address().as_deref(),
@@ -189,7 +190,13 @@ pub(crate) fn run(account: &Account, cmd: Command) -> Result<()> {
                 thread: f.thread,
                 identity: sender,
             };
-            let queued = transport::queue_message(account, &msg, Some(&source))?;
+            let queued = transport::queue_clouds_with_choice(
+                account,
+                &msg,
+                Some(&source),
+                crate::entities::outbox::schedule::Choice::Now,
+                clouds,
+            )?;
             let item = transport::submit_queued(account, queued.id)?;
             if item.delivery == "accepted" {
                 db.sent(id, entry.revision)?;

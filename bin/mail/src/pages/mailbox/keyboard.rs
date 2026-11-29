@@ -28,6 +28,7 @@ pub(super) struct Keyboard {
     pub reader: NodeRef,
     pub recipient: NodeRef,
     reader_focus: RwSignal<bool>,
+    pub passage_focus: RwSignal<bool>,
     editor_focus: RwSignal<Option<EditorFocus>>,
     pub composing: RwSignal<bool>,
     pub help: RwSignal<bool, LocalStorage>,
@@ -50,6 +51,7 @@ impl Keyboard {
             reader: NodeRef::new(),
             recipient: NodeRef::new(),
             reader_focus: RwSignal::new(false),
+            passage_focus: RwSignal::new(false),
             editor_focus: RwSignal::new(None),
             composing: RwSignal::new(false),
             help: RwSignal::new_local(false),
@@ -168,6 +170,34 @@ impl Keyboard {
         let in_reader = folder && focus.is_some_and(|id| self.reader.contains(id));
         let mail_focus = folder && !text_entry && (in_list || in_reader || focus.is_none());
         match command {
+            Command::Receive
+                if folder
+                    && mail.account.with_value(|a| a.has_incoming())
+                    && !mail.offline.get_untracked() =>
+            {
+                mail.receive()
+            }
+            Command::ReadPassages if folder && !text_entry && mail.reader_present() => {
+                mail.open_passages()
+            }
+            // A sync or window layout change can remove the focused row between key events.
+            // Enter on the empty focus path belongs to the visible folder's selection.
+            Command::Open
+                if folder
+                    && focus.is_none()
+                    && !mail.showing_reader.get_untracked()
+                    && !mail.organize.in_selection()
+                    && mail.has_matches() =>
+            {
+                self.open_row(mail, mail.selected.get_untracked(), event.modifiers);
+            }
+            Command::Quit => {
+                if let Some(host) = zgui::reactive::use_local_context::<super::desktop::Host>()
+                    && let Err(error) = host.quit()
+                {
+                    mail.status.set(error.to_string());
+                }
+            }
             Command::Help => self.help.set(true),
             Command::Search if mail.search.can_focus() => mail.search.focus(),
             Command::Find if mail.reader_present() && !text_entry => {
@@ -241,7 +271,7 @@ impl Keyboard {
     }
 }
 impl Mailbox {
-    fn reader_present(self) -> bool {
+    pub(super) fn reader_present(self) -> bool {
         !self.draft.visible.get_untracked()
             && !self.search.is_open_untracked()
             && !self.profiles.open.get_untracked()

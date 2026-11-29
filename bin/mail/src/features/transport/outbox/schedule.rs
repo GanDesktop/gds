@@ -8,10 +8,19 @@ pub(crate) fn queue_with_choice(
     source: Option<&str>,
     choice: Choice,
 ) -> Result<Item> {
+    queue_clouds_with_choice(account, message, source, choice, vec![])
+}
+pub(crate) fn queue_clouds_with_choice(
+    account: &Account,
+    message: &Outgoing,
+    source: Option<&str>,
+    choice: Choice,
+    clouds: Vec<crate::entities::cloud::Seal>,
+) -> Result<Item> {
     if let Choice::At(plan) = &choice {
         plan.future()?;
     }
-    let snapshot = freeze(account, message)?;
+    let snapshot = freeze(account, message, clouds)?;
     let (mode, folder) = account.sent_copy_settings();
     let mut db = store(account)?;
     let id = db.enqueue_choice(

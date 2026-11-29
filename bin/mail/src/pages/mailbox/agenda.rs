@@ -1,4 +1,5 @@
 //! A local agenda opens beside the message so users can compare changes and return to their mail.
+mod dav;
 use super::Mailbox;
 use crate::{
     entities::{calendar::scheduling::Meeting, outbox::meetings::Record},
@@ -20,15 +21,16 @@ pub(super) fn show(mail: Mailbox) {
         return;
     };
     let account = mail.account.get_value();
+    let offline = mail.offline;
     windows.open(
         gds::ui::window::workspace_options(text("mail-meeting-agenda"), None),
         move || {
-            let view = agenda(account.clone());
+            let view = agenda(account.clone(), offline);
             AnyView::new(view! {Frame(without_sidebar=true){{view}}})
         },
     );
 }
-fn agenda(account: Account) -> AnyView {
+fn agenda(account: Account, offline: RwSignal<bool>) -> AnyView {
     let account = StoredValue::new_local(account);
     let rows = RwSignal::new(Vec::<Record>::new());
     let notice = RwSignal::new(String::new());
@@ -71,6 +73,7 @@ fn agenda(account: Account) -> AnyView {
     AnyView::new(view! {column(class="mail-agenda"){
         row(class="mail-agenda-bar"){
             text(class="mail-agenda-title"){{text("mail-meeting-agenda")}}
+            Button(size=ButtonSize::Sm,variant=ButtonVariant::Outline,on:click=move |_|dav::show(account.get_value(),offline)){{text("mail-caldav-title")}}
             Button(size=ButtonSize::Sm,variant=ButtonVariant::Outline,disabled=Signal::derive_local(move||busy.get()),on:click=move |_|refresh()){{text("mail-meeting-refresh")}}
             Button(size=ButtonSize::Sm,variant=ButtonVariant::Ghost,on:click=move |_|{if let Some(w)=&window{w.close()}}){{text("mail-meeting-close")}}
         }
@@ -126,4 +129,62 @@ fn local(raw: &str) -> String {
     NaiveDate::parse_from_str(raw, "%Y%m%d")
         .map(|d| d.to_string())
         .unwrap_or_default()
+}
+
+/// Each workspace claims due display alarms. Linked calendars refresh while online.
+pub(super) fn start_reminders(mail: Mailbox) {
+    use gds::ui::notifications::{Level, Report};
+    let account = mail.account.get_value();
+    if !account.has_incoming() {
+        return;
+    }
+    let busy = RwSignal::new(false);
+    let tick = move || {
+        if busy.get_untracked() {
+            return;
+        }
+        let a = account.clone();
+        let online = !mail.offline.get_untracked();
+        busy.set(true);
+        mail.run_blocking(
+            "Check calendar display reminders",
+            move || {
+                let notices = crate::features::calendar::dav::due(&a, online)?;
+                Ok(
+                    if notices.is_empty()
+                        || !crate::features::workspace::allows(
+                            &a.incoming_key()?,
+                            crate::features::workspace::Notice::Reminders,
+                        )
+                    {
+                        Vec::new()
+                    } else {
+                        notices
+                    },
+                )
+            },
+            move |result| {
+                if busy.try_get_untracked().is_none() {
+                    return;
+                }
+                busy.set(false);
+                if let Ok(notices) = result
+                    && !notices.is_empty()
+                {
+                    let title = text("mail-caldav-notification");
+                    let banner = Gds::current().tasks().scope().spawn_named(
+                        "Publish calendar reminder",
+                        crate::features::calendar::dav::banner::show(title.clone()),
+                    );
+                    drop(zgui::task::spawn_local(async move {
+                        let _ = banner.await;
+                    }));
+                    Report::new(Level::Info, title).details(notices).show();
+                }
+            },
+        );
+    };
+    tick();
+    let timer = zgui::view::time::set_interval(std::time::Duration::from_secs(30), tick);
+    zgui::reactive::on_cleanup_local(move || drop(timer));
 }

@@ -202,6 +202,7 @@ impl Panel {
         self.wake.set(0);
     }
     pub(super) fn start(self, mail: Mailbox) {
+        super::agenda::start_reminders(mail);
         let working = RwSignal::new(false);
         let tick = move || {
             let now = Utc::now().timestamp();

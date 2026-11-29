@@ -14,6 +14,7 @@ pub(crate) enum Mode {
     Original,
     Simple,
     Text,
+    Passages,
 }
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "kebab-case")]
@@ -28,6 +29,7 @@ pub(crate) enum Timing {
 pub(crate) struct Layout {
     /// None follows the window size. Previously saved boolean choices remain explicit.
     pub split: Option<bool>,
+    pub background: bool,
     pub pane: u16,
     pub subject: u16,
     pub date: u16,
@@ -40,6 +42,7 @@ impl Default for Layout {
     fn default() -> Self {
         Self {
             split: None,
+            background: false,
             pane: 36,
             subject: 67,
             date: 120,
@@ -53,6 +56,7 @@ impl Default for Layout {
 #[derive(Clone, Copy)]
 pub(crate) enum Change {
     Split(Option<bool>),
+    Background(bool),
     Pane(u16),
     Subject(u16),
     Date(u16),
@@ -65,6 +69,7 @@ impl Layout {
     fn change(&mut self, c: Change) -> Result<()> {
         match c {
             Change::Split(v) => self.split = v,
+            Change::Background(v) => self.background = v,
             Change::Pane(v) => {
                 ensure!((32..=56).contains(&v), "Invalid reading pane size");
                 self.pane = v;

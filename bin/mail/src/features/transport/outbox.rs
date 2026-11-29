@@ -117,7 +117,28 @@ fn conversation(
 fn store(account: &Account) -> Result<Store> {
     Store::open(&data_dir()?, &account.sender_key()?)
 }
-fn freeze(account: &Account, message: &Outgoing) -> Result<Frozen> {
+fn freeze(
+    account: &Account,
+    message: &Outgoing,
+    clouds: Vec<crate::entities::cloud::Seal>,
+) -> Result<Frozen> {
+    let mut draft = serde_json::to_value(message)?;
+    if !clouds.is_empty() {
+        let mut plain = message.plain.clone();
+        let mut html = message.html.clone();
+        for share in &clouds {
+            plain.push_str(&format!("\n\n{}\n{}", share.name, share.grant.url));
+            if let Some(body) = html.as_mut() {
+                let name = crate::entities::rich_body::escape(&share.name);
+                let url = crate::entities::rich_body::escape(&share.grant.url);
+                let link = format!("<p><a href=\"{url}\">{name}</a></p>");
+                let end = body.rfind("</body>").unwrap_or(body.len());
+                body.insert_str(end, &link);
+            }
+        }
+        draft["plain"] = json!(plain);
+        draft["html"] = json!(html);
+    }
     let sender = account
         .sender_address()
         .context("Set the sender address before queueing a message")?;
@@ -125,7 +146,7 @@ fn freeze(account: &Account, message: &Outgoing) -> Result<Frozen> {
         account,
         None,
         "freeze",
-        &json!({"draft":message,"sender":sender}),
+        &json!({"draft":draft,"sender":sender}),
         |_| bail!("Unexpected MIME worker request"),
     )?;
     let Event::Frozen {
@@ -138,6 +159,7 @@ fn freeze(account: &Account, message: &Outgoing) -> Result<Frozen> {
         bail!("Invalid frozen message")
     };
     Ok(Frozen {
+        clouds,
         subject: message.subject.clone(),
         sender,
         recipients,
@@ -184,6 +206,12 @@ fn submit(
 ) -> Result<()> {
     let payload = db.payload(id)?;
     let attempt = db.begin_smtp(lease)?;
+    let _cloud_guards = match super::cloud::verify(account, &db.cloud_links(id)?) {
+        Ok(guards) => guards,
+        Err(error) => {
+            return db.postpone(lease, attempt, &format!("Cloud attachment check: {error}"));
+        }
+    };
     let mut crossed = false;
     let request = json!({"sender":payload.sender,"recipients":payload.recipients,"mime":STANDARD.encode(payload.mime)});
     let result = conversation(account, Some(Protocol::Smtp), "submit", &request, |event| {

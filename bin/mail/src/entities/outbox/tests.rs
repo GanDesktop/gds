@@ -3,6 +3,7 @@ use tempfile::tempdir;
 
 pub(super) fn frozen() -> Frozen {
     Frozen {
+        clouds: vec![],
         subject: "中文".into(),
         sender: "me@example.test".into(),
         recipients: vec!["one@local".into(), "hidden@local".into()],

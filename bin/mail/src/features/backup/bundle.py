@@ -14,7 +14,7 @@ import zipfile
 MANIFEST = "manifest.json"
 FORMAT = "org.gandesktop.mail.profile"
 VERSIONS = {
-    "accounts": 1, "contacts": 0, "diagnostics": 0, "folder-roles": 0,
+    "cloud": 0, "accounts": 1, "calendars": 0, "contacts": 0, "diagnostics": 0, "folder-roles": 0,
     "identities": 0, "inbox": int(sys.argv[4]), "local-mail": 1, "pop3": 1,
     "privacy": 0, "saved-searches": 0, "sieve": 0, "snippets": 0,
     "spelling": 0, "workspace": 0, "outbox/queue": 0,
@@ -191,10 +191,15 @@ def protect(db, name):
             db.execute("DELETE FROM selected")
             if "retired_credentials" in tables:
                 db.execute("DELETE FROM retired_credentials")
+        if name == "cloud.sqlite3" and "sites" in tables:
+            db.execute("UPDATE sites SET slot=?", (str(uuid.UUID(int=0)),))
         if name == "pop3.sqlite3" and "sources" in tables:
             db.execute("UPDATE sources SET credential=?,revision=revision+1", (str(uuid.UUID(int=0)),))
             db.execute("DELETE FROM previews")
             db.execute("DELETE FROM retired")
+        if name == "calendars.sqlite3" and "calendars" in tables:
+            db.executemany("UPDATE calendars SET denied=2,credential=? WHERE id=?",
+                           [(str(uuid.uuid4()), key) for key, in db.execute("SELECT id FROM calendars")])
         if name == "contacts.sqlite3" and "dav_books" in tables:
             db.execute("UPDATE dav_books SET blocked=1")
             db.execute("CREATE TABLE IF NOT EXISTS dav_credential_slots(book TEXT PRIMARY KEY REFERENCES dav_books(id) ON DELETE CASCADE,slot TEXT NOT NULL)")

@@ -366,3 +366,20 @@ fn plain(nodes: &[Node], out: &mut String, pre: bool) {
         }
     }
 }
+
+pub(crate) fn caption(nodes: &[Node], value: &mut String) {
+    for node in nodes {
+        match node {
+            Node::Text(label) => value.push_str(label),
+            Node::Image { alt, .. } => value.push_str(alt),
+            Node::Group(_, _, children) | Node::Link(_, children) => caption(children, value),
+            Node::Break => value.push(' '),
+            Node::Table { cells, .. } => {
+                for cell in cells {
+                    caption(&cell.nodes, value);
+                    value.push(' ');
+                }
+            }
+        }
+    }
+}

@@ -1,4 +1,5 @@
 //! Messages on the current cached page, with a local sender/subject filter.
+mod row;
 mod sort;
 
 use super::transport::PAGE_SIZE;
@@ -10,9 +11,7 @@ use gds::{
         IconButtonProps, IconName, IconProps,
         button::{ButtonProps, ButtonSize, ButtonVariant},
         field::InputFieldProps,
-        list::ListRowProps,
         page::{PageHeaderProps, PageTableAreaProps, PageTitleProps},
-        time::Timestamp,
     },
 };
 use zgui::prelude::*;
@@ -178,98 +177,6 @@ impl Mailbox {
         }
     }
 
-    fn entry(self, index: usize, message: &Message, table: bool) -> AnyView {
-        let row_ref = self.listing.row_ref(index);
-        let tags = super::organize::chips(&message.labels, false);
-        let title = subject(message);
-        let sender = if message.sender_label.is_empty() {
-            text("mail-unknown-sender")
-        } else {
-            message.sender_label.clone()
-        };
-        let has_files = message.attachments.iter().any(|a| !a.inline);
-        let remote = message.remote_id.map(|(_, uid)| uid);
-        let unread = remote.is_some()
-            && !message
-                .flags
-                .iter()
-                .any(|f| f.eq_ignore_ascii_case(r"\Seen"));
-        let starred = message
-            .flags
-            .iter()
-            .any(|f| f.eq_ignore_ascii_case(r"\Flagged"));
-        let accessible = [
-            Some(message.from.clone())
-                .filter(|s| !s.is_empty())
-                .or_else(|| Some(sender.clone())),
-            Some(title.clone()),
-            unread.then(|| text("mail-org-unread-label")),
-            starred.then(|| text("mail-org-starred-label")),
-        ]
-        .into_iter()
-        .flatten()
-        .collect::<Vec<_>>()
-        .join(" · ");
-        let picked = Signal::derive_local(move || {
-            if self.organize.in_selection() {
-                remote.is_some_and(|uid| self.organize.picked(uid))
-            } else {
-                self.selected.get() == index
-            }
-        });
-        let sent = message
-            .sent_at
-            .map(|date| Timestamp::new(Some(date)).into_view());
-        let topic = view! {
-            column(class="mail-row-topic", style:flex=move || self.workspace.flex(true)) {
-                row(class="mail-list-subject-line") {
-                    text(class="mail-list-subject") {{title}}
-                    {starred.then(||view!{Icon(name=IconName::Star,class="mail-org-indicator",size=12.,label=text("mail-org-starred-label"))}.into_view())}
-                    {has_files.then(||view!{Icon(name=IconName::Files,size=12.,label=text("mail-attached-file"))}.into_view())}
-                }
-                {tags}
-            }
-        };
-        let fields = if table {
-            AnyView::new(view! {row(class="mail-row-fields mail-inbox-fields") {
-                {topic}
-                text(class="mail-list-from",style:flex=move || self.workspace.flex(false)) {{sender}}
-                box(class="mail-row-date",style:width=move || self.workspace.date_width()) {{sent}}
-            }})
-        } else {
-            let description = excerpt(&message.text);
-            AnyView::new(
-                view! {column(class="mail-row-fields mail-inbox-fields mail-preview-fields") {
-                    row(class="mail-preview-byline") {
-                        text(class="mail-list-from") {{sender}}
-                        box(class="mail-row-date") {{sent}}
-                    }
-                    {topic}
-                    {(!description.is_empty()).then(||view!{text(class="mail-list-excerpt"){{description}}})}
-                }},
-            )
-        };
-        AnyView::new(view! {
-            ListRow(node_ref=row_ref, index=index, selected=picked, class = "mail-list-row mail-inbox-row", class:mail-org-unread = unread,
-                attr:tabindex = move || Some(if self.selected.get()==index {"0"} else {"-1"}.to_owned()), a11y:role = zgui::vocab::Role::ListBoxOption,
-                a11y:label = accessible,
-                on:click = move |ev: &mut EventCx<'_, events::Click>| self.organize.click(self,index,ev.modifiers),
-                on:key_down = move |ev: &mut EventCx<'_, events::KeyDown>| {
-                    if self.keys.composing.get_untracked(){return;}
-                    if remote.is_some() && ev.modifiers.held()==Modifiers::CONTROL && ev.key.as_str().is_some_and(|k|k.eq_ignore_ascii_case("a")) {
-                        ev.prevent_default();ev.stop_propagation();self.organize.select_page(self);
-                    }else if !(ev.modifiers.alt() || ev.modifiers.meta()) && (ev.key == Key::Named(NamedKey::Enter) || ev.key.as_str() == Some(" ")) {
-                        ev.prevent_default(); ev.stop_propagation(); self.keys.open_row(self,index,ev.modifiers);
-                    }
-                }) {
-                box(class = "mail-row-state") {
-                    {unread.then(||view!{box(class="mail-unread-dot",a11y:hidden=true){}})}
-                }
-                {fields}
-            }
-        })
-    }
-
     pub(super) fn folder_header(self, local: bool) -> AnyView {
         let filtering = RwSignal::new(false);
         let account_search = !local && self.account.with_value(|a| a.has_incoming());
@@ -347,6 +254,13 @@ impl Mailbox {
 
     pub(super) fn list(self, local: bool, table: bool) -> AnyView {
         self.listing.observe_viewport();
+        let entries = zgui::reactive::Memo::new(move |_| {
+            let messages = self.messages.get();
+            self.matching_indices(&messages, &self.filter.get())
+                .into_iter()
+                .map(|index| (index, messages[index].remote_id))
+                .collect::<Vec<_>>()
+        });
         AnyView::new(view! {
             PageTableArea(class = "mail-list-pane mail-inbox-table-area", a11y:label=move||self.folder_name(local)) {
                 row(class = "mail-column-head") {
@@ -358,23 +272,20 @@ impl Mailbox {
                 }
                 scroll(class = "mail-list-scroll",node_ref=self.listing.viewport) {
                     column(class = "mail-list-items", a11y:role=zgui::vocab::Role::ListBox, a11y:label=move||self.folder_name(local)) {
-                        {move || {
-                            let messages = self.messages.get();
-                            let indices = self.matching_indices(&messages, &self.filter.get());
-                            if indices.is_empty() {
-                                let filtered = self.filter.with(|f| !f.trim().is_empty());
-                                let label = if filtered { "mail-no-match" } else if self.fetching.get() { "mail-receiving" } else { "mail-empty" };
-                                vec![AnyView::new(view! { column(class = "mail-list-empty") {
-                                    text(a11y:role=zgui::vocab::Role::Status) {{text(label)}}
-                                    {filtered.then(|| view! { Button(size=ButtonSize::Sm, variant=ButtonVariant::Outline, on:click=move |_| {
-                                        self.filter.set(String::new());
-                                        self.reconcile_filter();
-                                    }) {{text("mail-clear-page-filter")}} }.into_view())}
-                                } })]
-                            } else {
-                                indices.into_iter().map(|i| self.entry(i, &messages[i], table)).collect()
-                            }
-                        }}
+                        for entry in move || entries.get(), key=|e:&(usize, Option<(u32,u32)>)| *e {
+                            {self.entry(entry.0,entry.1.map(|(_,uid)|uid),table)}
+                        }
+                        {move || entries.with(Vec::is_empty).then(|| {
+                            let filtered = self.filter.with(|f| !f.trim().is_empty());
+                            let label = if filtered { "mail-no-match" } else if self.fetching.get() { "mail-receiving" } else { "mail-empty" };
+                            AnyView::new(view! { column(class = "mail-list-empty") {
+                                text(a11y:role=zgui::vocab::Role::Status) {{text(label)}}
+                                {filtered.then(|| view! { Button(size=ButtonSize::Sm, variant=ButtonVariant::Outline, on:click=move |_| {
+                                    self.filter.set(String::new());
+                                    self.reconcile_filter();
+                                }) {{text("mail-clear-page-filter")}} }.into_view())}
+                            } })
+                        })}
                     }
                 }
                 {move || {

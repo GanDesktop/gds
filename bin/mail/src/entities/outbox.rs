@@ -40,6 +40,7 @@ mod receipts;
 pub(crate) mod schedule;
 pub(crate) use receipts::Decision;
 pub struct Frozen {
+    pub(crate) clouds: Vec<crate::entities::cloud::Seal>,
     pub subject: String,
     pub sender: String,
     pub recipients: Vec<String>,
@@ -190,6 +191,12 @@ impl Store {
                 |r| r.get::<_, String>(0),
             )?;
             return Ok(Uuid::parse_str(&found)?);
+        }
+        if !raw.clouds.is_empty() {
+            tx.execute(
+                "INSERT INTO cloud_links VALUES(?,?)",
+                params![id.to_string(), serde_json::to_string(&raw.clouds)?],
+            )?;
         }
         for (index, addr) in raw.recipients.into_iter().enumerate() {
             tx.execute(
@@ -356,6 +363,14 @@ impl Store {
         }
         tx.commit()?;
         Ok(())
+    }
+    pub(crate) fn cloud_links(&self, id: Uuid) -> Result<Vec<crate::entities::cloud::Seal>> {
+        use rusqlite::OptionalExtension;
+        let json:Option<String>=self.db.query_row("SELECT c.seals FROM cloud_links c JOIN messages m ON m.id=c.item WHERE c.item=? AND m.account=?",params![id.to_string(),self.account],|r|r.get(0)).optional()?;
+        Ok(json
+            .map(|v| serde_json::from_str(&v))
+            .transpose()?
+            .unwrap_or_default())
     }
     pub fn payload(&self, id: Uuid) -> Result<Payload> {
         let item = self.item(id)?;

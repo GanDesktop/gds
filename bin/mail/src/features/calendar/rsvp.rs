@@ -237,6 +237,7 @@ fn freeze(e: &Meeting, identity: &Identity, from: &str, action: Action) -> Resul
     };
     let mime=format!("From: <{from}>\r\nTo: <{}>\r\nDate: {}\r\nMessage-ID: {message_id}\r\nSubject: {subject}\r\nMIME-Version: 1.0\r\nContent-Type: text/calendar; charset=utf-8; method=REPLY\r\nContent-Transfer-Encoding: base64\r\n\r\n{encoded}\r\n",e.organizer,now.to_rfc2822()).into_bytes();
     Ok(Frozen {
+        clouds: vec![],
         subject,
         sender: envelope,
         recipients: vec![e.organizer.clone()],

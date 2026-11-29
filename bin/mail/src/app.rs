@@ -2,6 +2,7 @@ mod accounts;
 mod actions;
 mod archive;
 mod backup;
+mod cloud;
 mod contacts;
 mod desktop;
 mod diagnostics;
@@ -62,6 +63,9 @@ struct Arguments {
 
 #[derive(Subcommand)]
 enum Operation {
+    /// Manage authorized Nextcloud file services and draft share links.
+    #[command(subcommand)]
+    Cloud(cloud::Command),
     /// Review local calendar events and respond to an invitation in the selected mailbox.
     #[command(subcommand)]
     Meetings(meetings::Command),
@@ -234,6 +238,7 @@ enum Operation {
 
 fn operate(operation: Operation, account: &transport::Account, offline: bool) -> Result<()> {
     match operation {
+        Operation::Cloud(command) => return cloud::run(account, command),
         Operation::Backup(command) => return backup::run(command),
         Operation::Meetings(command) => meetings::run(account, command, offline)?,
         Operation::Diagnostics(command) => diagnostics::run(command, || Ok(account.clone()))?,
@@ -563,8 +568,12 @@ pub(crate) fn run(samples: &[&[u8]]) -> Result<()> {
             .collect::<Result<Vec<_>>>()?,
     );
     let window_renderer = renderer.clone();
+    // The Wayland backend can return an error when its compositor exits before delivering hooks.
+    let checkpoints = crate::features::draft::checkpoints::Checkpoints::default();
+    let app_checkpoints = checkpoints.clone();
     let result = zgui::app()
         .without_primary_window()
+        .with_exit_policy(zgui::runtime::ExitPolicy::Explicit)
         .with_application_id("io.github.GanDesktop.Mail")
         .with_stylesheet(concat!(
             include_str!("pages/mailbox/document.css"),
@@ -598,11 +607,20 @@ pub(crate) fn run(samples: &[&[u8]]) -> Result<()> {
                 eprintln!("{error:#}");
             }
             gds.appearance().motion().follow_system();
-            let host = mailbox::desktop::Host::new(title, window_renderer, account, args.offline);
+            let host = mailbox::desktop::Host::new(
+                title,
+                window_renderer,
+                account,
+                args.offline,
+                receiver.is_some(),
+                app_checkpoints,
+            );
             host.start(request, receiver, local);
         })
         .run(|| ());
+    let saved = checkpoints.flush();
     drop(renderer);
     supervisor.shutdown();
+    saved?;
     result.map_err(|error| anyhow::anyhow!(error.to_string()))
 }
