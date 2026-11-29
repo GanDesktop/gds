@@ -31,8 +31,19 @@ fn tasks_show_cancellation_until_cleanup_and_preserve_log_state() {
             .register_named("PTY cleanup", Execution::GpuiBackground)
             .expect("register test background task");
         let snapshot = root.snapshot();
-        let task_id = snapshot.tasks[0].id;
-        let scope_id = snapshot.scopes[1].id;
+        let baseline_scopes = snapshot.scopes.len();
+        let task_id = snapshot
+            .tasks
+            .iter()
+            .find(|t| t.name == "PTY cleanup")
+            .expect("PTY cleanup task registered")
+            .id;
+        let scope_id = snapshot
+            .scopes
+            .iter()
+            .find(|s| s.name == "Terminal")
+            .expect("Terminal scope registered")
+            .id;
 
         let log_id = store.record(Level::Info, "test", "matching entry");
         deliver(harness);
@@ -48,7 +59,7 @@ fn tasks_show_cancellation_until_cleanup_and_preserve_log_state() {
             let snap = probe.snapshot.get_untracked();
             assert!(snap.scopes.iter().any(|s| s.id == scope_id));
             assert!(snap.tasks.iter().any(|t| t.id == task_id && !t.cancelling));
-            assert_eq!(probe.row_count.get_untracked(), 3);
+            assert_eq!(probe.row_count.get_untracked(), baseline_scopes + 1);
 
             probe.collapsed.update(|hidden| {
                 hidden.insert(scope_id);
@@ -57,7 +68,7 @@ fn tasks_show_cancellation_until_cleanup_and_preserve_log_state() {
         pump_frames(harness);
 
         with_task_probe(|probe| {
-            assert_eq!(probe.row_count.get_untracked(), 2);
+            assert_eq!(probe.row_count.get_untracked(), baseline_scopes);
             probe.collapsed.update(|hidden| {
                 hidden.remove(&scope_id);
             });
@@ -77,7 +88,7 @@ fn tasks_show_cancellation_until_cleanup_and_preserve_log_state() {
         drop(completion);
         tick_tasks(harness);
         with_task_probe(|probe| {
-            assert_eq!(probe.row_count.get_untracked(), 1);
+            assert_eq!(probe.row_count.get_untracked(), baseline_scopes - 1);
             assert!(
                 probe.tasks_empty.get_untracked(),
                 "logs-tasks-empty must show whenever snapshot.tasks is empty, even with active scopes"
