@@ -83,6 +83,15 @@ pub(crate) fn purge_received(account: &str) -> Result<()> {
     let path = database_path()?;
     let _guard = account_lock(&path, account)?;
     super::sieve::clear(account)?;
+    let mirror = super::jmap::mirror_path(account)?;
+    if mirror.try_exists()? {
+        // Queued or uncertain sends retain their server object references.
+        let mut db = rusqlite::Connection::open(mirror)?;
+        let tx = db.transaction_with_behavior(rusqlite::TransactionBehavior::Immediate)?;
+        tx.execute_batch("DROP TABLE IF EXISTS emails; DROP TABLE IF EXISTS members; DROP TABLE IF EXISTS boxes;")?;
+        tx.execute("DELETE FROM meta WHERE k IN ('state','syncMode')", [])?;
+        tx.commit()?;
+    }
     if path.exists() {
         Store::open(&path)?.purge_received(account)?;
     }
@@ -274,7 +283,7 @@ pub(crate) fn body_transfer(
     if let Some(raw) = store.raw_body(&account, folder, epoch, uid)? {
         return Ok(raw);
     }
-    let raw = if let Some(control) = progress {
+    let raw = if let Some(control) = progress.filter(|_| connection.jmap().is_none()) {
         let letter = super::attachments::Letter {
             account: connection.clone(),
             folder: folder.to_owned(),
@@ -292,6 +301,11 @@ pub(crate) fn body_transfer(
             &serde_json::to_vec(&json!({"folder":folder,"epoch":epoch,"uid":uid}))?,
         )?
     };
+    if connection.jmap().is_some()
+        && let Some(control) = progress
+    {
+        control.commit()?;
+    }
     store.save_body(&account, folder, epoch, uid, &raw)?;
     super::download::clean_locked(connection, &account, &mut store)?;
     Ok(raw)

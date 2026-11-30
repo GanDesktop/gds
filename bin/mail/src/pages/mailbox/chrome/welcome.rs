@@ -1,46 +1,46 @@
-//! Accounts and local mail use the same page and action rows as GDS settings.
+//! Account setup and local messages share the suite's empty-workspace layout.
 use super::Mailbox;
 use gds::{
     i18n::text_untracked as text,
     ui::{
         IconName,
+        about::Application,
         button::{ButtonProps, ButtonSize, ButtonVariant},
-        page::{ContentPageProps, PageHeaderProps, PageTitleProps},
-        settings::{
-            SettingActionsProps, SettingDescriptionProps, SettingLabelProps, SettingRowProps,
-        },
+        page::ContentPageProps,
     },
 };
 use zgui::prelude::*;
+use zgui_ui::{
+    EmptyContentProps, EmptyDescriptionProps, EmptyHeaderProps, EmptyProps, EmptyTitleProps,
+};
 
 pub(super) fn page(mail: Mailbox) -> AnyView {
-    let row = move |title, description, action, icon, variant, activate: fn(Mailbox)| {
-        AnyView::new(view! {
-            SettingRow {
-                SettingLabel {
-                    text {{text(title)}}
-                    SettingDescription {{text(description)}}
-                }
-                SettingActions {
-                    Button(icon=icon, size=ButtonSize::Sm, variant=variant,
-                        on:click=move |_| activate(mail)) {{text(action)}}
-                }
-            }
-        })
-    };
     AnyView::new(view! {
         ContentPage {
-            PageHeader { PageTitle {{text("mail-nav-home")}} }
             scroll(class="mail-start-content") {
-                column(class="mail-start-rows") {
-                    {row("mail-start-account","mail-start-account-hint","mail-welcome-account",
-                        IconName::User,ButtonVariant::Default,|mail| mail.profiles.show(true))}
-                    {row("mail-local-files","mail-start-file-hint","mail-open-eml",
-                        IconName::FolderOpen,ButtonVariant::Outline,Mailbox::open_eml)}
-                    {row("mail-migration-title","mail-start-import-hint","mail-start-import",
-                        IconName::FolderInput,ButtonVariant::Outline,|mail| mail.migration.show(mail))}
-                    {row("mail-guide-title","mail-guide-welcome-hint","mail-guide-open",
-                        IconName::BookOpen,ButtonVariant::Ghost,|mail|mail.guide.show(None))}
+                column(class="mail-start-center") {
+                    Empty {
+                        {Application::cargo("gds-mail").artwork_svg().map(|svg| view! {
+                            vector(class="mail-start-icon", prop:svg=zgui::vocab::PropValue::from(svg), a11y:hidden=true)
+                        })}
+                        EmptyHeader {
+                            EmptyTitle {{text("mail-title")}}
+                            EmptyDescription {{text("mail-start-account-hint")}}
+                        }
+                        EmptyContent {
+                            row(class="mail-start-actions") {
+                                Button(icon=IconName::User, on:click=move |_| mail.profiles.show(true)) {{text("mail-welcome-account")}}
+                                Button(icon=IconName::FolderOpen, variant=ButtonVariant::Outline,
+                                    on:click=move |_| mail.open_eml()) {{text("mail-open-eml")}}
+                            }
+                            row(class="mail-start-actions") {
+                                Button(size=ButtonSize::Sm, variant=ButtonVariant::Ghost,
+                                    on:click=move |_| mail.migration.show(mail)) {{text("mail-migration-title")}}
+                                Button(size=ButtonSize::Sm, variant=ButtonVariant::Ghost,
+                                    on:click=move |_| mail.guide.show(None)) {{text("mail-guide-open")}}
+                            }
+                        }
+                    }
                 }
             }
         }

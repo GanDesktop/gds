@@ -3,7 +3,6 @@ mail-guide-topics = 所有帮助主题
 mail-guide-getting-started = 使用邮件
 mail-guide-problems = 按症状排查
 mail-guide-providers = 服务商登录与设置
-mail-guide-welcome-hint = 添加邮箱、准备离线阅读，或排查收发失败。
 mail-guide-open = 打开帮助
 mail-guide-diagnosis = 连接故障帮助
 mail-guide-account-title = 添加第一个账户

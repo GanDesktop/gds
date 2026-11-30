@@ -63,7 +63,11 @@ fn conversation(
     cmd.args([
         "-I",
         "-c",
-        &crate::shared::network::python(SCRIPT),
+        &crate::shared::network::python(if proto.is_some() && account.jmap().is_some() {
+            super::jmap::SCRIPT
+        } else {
+            SCRIPT
+        }),
         operation,
     ])
     .stdin(Stdio::piped())
@@ -158,13 +162,31 @@ fn freeze(
     else {
         bail!("Invalid frozen message")
     };
+    let mime = if message.protection.enabled() {
+        let author = message
+            .identity
+            .as_ref()
+            .map(|id| id.from.clone())
+            .or_else(|| account.sender_address())
+            .context("Select a sender identity")?;
+        crate::features::protection::seal(
+            account,
+            message.protection,
+            &author,
+            &recipients,
+            &message.bcc,
+            STANDARD.decode(mime)?,
+        )?
+    } else {
+        STANDARD.decode(mime)?
+    };
     Ok(Frozen {
         clouds,
         subject: message.subject.clone(),
         sender,
         recipients,
         message_id,
-        mime: STANDARD.decode(mime)?,
+        mime,
     })
 }
 pub(crate) fn queue_message(

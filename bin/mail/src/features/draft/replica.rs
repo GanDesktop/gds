@@ -230,6 +230,7 @@ impl Store {
             .db
             .transaction_with_behavior(TransactionBehavior::Immediate)?;
         let mut source = BTreeMap::new();
+        let mut private = Vec::new();
         let mut stmt = tx.prepare("SELECT id FROM drafts UNION SELECT id FROM server_drafts")?;
         let ids = stmt
             .query_map([], |r| r.get::<_, String>(0))?
@@ -238,6 +239,12 @@ impl Store {
         for key in ids {
             let id = Uuid::parse_str(&key)?;
             let fields = field_json(&tx, id)?;
+            if let Some(raw) = &fields
+                && serde_json::from_str::<Fields>(raw)?.protection.enabled()
+            {
+                private.push(id);
+                continue;
+            }
             let hash = fields.as_deref().map(digest);
             let (base, conflict, choice, intent) = tx
                 .query_row(
@@ -281,6 +288,7 @@ impl Store {
         }
         tx.commit()?;
         Ok(Request {
+            private,
             local: source,
             protected,
         })

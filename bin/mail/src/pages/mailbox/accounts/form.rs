@@ -44,6 +44,9 @@ struct Form {
     name: RwSignal<String>,
     from: RwSignal<String>,
     tab: RwSignal<String>,
+    jmap_url: RwSignal<String>,
+    jmap_bearer: RwSignal<bool>,
+    jmap_account: RwSignal<String>,
     imap: Server,
     smtp: Server,
     review: RwSignal<Option<Review>>,
@@ -163,7 +166,11 @@ impl Form {
     fn passwords(self) -> Passwords {
         Passwords {
             imap: self.imap.password.get_untracked(),
-            smtp: self.smtp.password.get_untracked(),
+            smtp: if self.jmap_url.with_untracked(|s| s.trim().is_empty()) {
+                self.smtp.password.get_untracked()
+            } else {
+                self.imap.password.get_untracked()
+            },
             proxy: self.network.login(),
         }
     }
@@ -179,15 +186,31 @@ impl Form {
                 .map(|p| (p.settings.sent_mode.clone(), p.settings.sent_folder.clone()))
                 .unwrap_or_default()
         });
+        let jmap = self
+            .jmap_url
+            .with_untracked(|s| !s.trim().is_empty())
+            .then(|| crate::entities::accounts::jmap::Jmap {
+                bearer: self.jmap_bearer.get_untracked(),
+                session_url: self.jmap_url.get_untracked().trim().into(),
+                user: self.imap.user.get_untracked().trim().into(),
+                account_id: Some(self.jmap_account.get_untracked().trim().to_owned())
+                    .filter(|s| !s.is_empty()),
+            });
+        let endpoint = jmap.as_ref().map(|j| j.endpoint()).transpose()?;
         Ok(Settings {
+            jmap,
             name: self.name.get_untracked(),
             from: self.from.get_untracked(),
-            imap: if matches!(testing, Some(Protocol::Smtp)) {
+            imap: if let Some(e) = endpoint.clone() {
+                e
+            } else if matches!(testing, Some(Protocol::Smtp)) {
                 unused()
             } else {
                 self.imap.endpoint()?
             },
-            smtp: if matches!(testing, Some(Protocol::Imap)) {
+            smtp: if let Some(e) = endpoint {
+                e
+            } else if matches!(testing, Some(Protocol::Imap)) {
                 unused()
             } else {
                 self.smtp.endpoint()?
@@ -203,13 +226,18 @@ impl Form {
     fn test(self, page: Page, protocol: Protocol, settings: Settings) {
         let prior = self.previous.get_value();
         let password = self.passwords();
+        let jmap = settings.jmap.is_some();
         page.task(
             "Test mail server authentication",
             move || accounts::test_connection(prior.as_ref(), &settings, &password, protocol),
             move |()| {
-                page.notice.set(text(match protocol {
-                    Protocol::Imap => "mail-account-imap-ok",
-                    Protocol::Smtp => "mail-account-smtp-ok",
+                page.notice.set(text(if jmap {
+                    "mail-account-jmap-ok"
+                } else {
+                    match protocol {
+                        Protocol::Imap => "mail-account-imap-ok",
+                        Protocol::Smtp => "mail-account-smtp-ok",
+                    }
                 }))
             },
         );
@@ -247,8 +275,27 @@ pub(super) fn view(page: Page, previous: Option<Profile>) -> AnyView {
         browser: oauth::Browser::new(prior.and_then(|p| p.oauth.as_ref())),
         name: RwSignal::new(prior.map(|p| p.name.clone()).unwrap_or_default()),
         from: RwSignal::new(prior.map(|p| p.from.clone()).unwrap_or_default()),
+        jmap_bearer: RwSignal::new(
+            prior
+                .and_then(|s| s.jmap.as_ref())
+                .is_some_and(|j| j.bearer),
+        ),
+        jmap_url: RwSignal::new(
+            prior
+                .and_then(|s| s.jmap.as_ref())
+                .map(|j| j.session_url.clone())
+                .unwrap_or_default(),
+        ),
+        jmap_account: RwSignal::new(
+            prior
+                .and_then(|s| s.jmap.as_ref())
+                .and_then(|j| j.account_id.clone())
+                .unwrap_or_default(),
+        ),
         tab: RwSignal::new(
-            if prior.is_some_and(|p| p.oauth.is_some()) {
+            if prior.is_some_and(|p| p.jmap.is_some()) {
+                "jmap"
+            } else if prior.is_some_and(|p| p.oauth.is_some()) {
                 "oauth"
             } else {
                 "imap"
@@ -294,11 +341,24 @@ fn fields(page: Page, form: Form, editing: bool) -> AnyView {
             }
             Tabs(value=tab,class="mail-account-tabs"){
                 TabsList(variant=TabsListVariant::Line,class="mail-account-tab-list"){
+                    TabsTrigger(value="jmap"){{"JMAP"}}
                     TabsTrigger(value="oauth"){{text("mail-oauth-tab")}}
                     TabsTrigger(value="imap"){{text("mail-account-incoming")}}
                     TabsTrigger(value="smtp"){{text("mail-account-outgoing")}}
                     TabsTrigger(value="network"){{text("mail-network-tab")}}
                 }
+                TabsContent(value="jmap",class="mail-account-tab-panel"){column(class="mail-account-section-box"){
+                    text(class="mail-account-secondary") {{text("mail-account-jmap-hint")}}
+                    {field("mail-account-jmap-url",form.jmap_url,false)}
+                    {field("mail-account-username",form.imap.user,false)}
+                    Button(size=ButtonSize::Sm,variant=ButtonVariant::Outline,on:click=move |_|form.jmap_bearer.update(|b| *b = !*b)) {{move||text(if form.jmap_bearer.get(){"mail-account-jmap-bearer"}else{"mail-account-jmap-basic"})}}
+                    {field("mail-account-jmap-secret",form.imap.password,true)}
+                    {field("mail-account-jmap-account",form.jmap_account,false)}
+                    row(class="mail-accounts-actions"){
+                        Button(size=ButtonSize::Sm,variant=ButtonVariant::Outline,disabled=busy,on:click=move |_|form.request(page,Use::Test(Protocol::Imap))) {{text("mail-account-jmap-mail")}}
+                        Button(size=ButtonSize::Sm,variant=ButtonVariant::Outline,disabled=busy,on:click=move |_|form.request(page,Use::Test(Protocol::Smtp))) {{text("mail-account-jmap-submit")}}
+                    }
+                }}
                 TabsContent(value="oauth",class="mail-account-tab-panel"){{form.browser.view(page,form)}}
                 TabsContent(value="imap",class="mail-account-tab-panel"){{form.imap.section(form,page,Protocol::Imap)}}
                 TabsContent(value="network",class="mail-account-tab-panel"){{form.network.view(page)}}

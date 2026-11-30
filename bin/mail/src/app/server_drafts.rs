@@ -180,6 +180,7 @@ pub(crate) fn run(account: &Account, cmd: Command) -> Result<()> {
             )?;
             let f = entry.fields;
             let msg = transport::Outgoing {
+                protection: f.protection,
                 plain,
                 html,
                 attachments,

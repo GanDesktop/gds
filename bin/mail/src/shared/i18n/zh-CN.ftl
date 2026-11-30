@@ -32,7 +32,7 @@ mail-skipped = 已跳过
 mail-config-imap = 请在侧栏底部的账户设置中配置收信服务器。
 mail-config-smtp = 请在侧栏底部的账户设置中配置发信服务器。
 mail-empty = 此文件夹暂无可显示的邮件
-mail-rendering = Servo 正在排版…
+mail-rendering = 正在打开邮件…
 mail-original = 原文
 mail-simple = 简版
 mail-allow-remote = 加载此信外部图片
@@ -260,11 +260,7 @@ mail-reminder-reschedule = 改期
 mail-reminder-done = 完成
 mail-reminder-empty = 没有邮件提醒
 
-mail-start-account = 邮件账户
 mail-start-account-hint = 连接邮箱以收信和发信。
-mail-start-file-hint = 在阅读器中打开电脑上的 .eml 邮件。
-mail-start-import-hint = 从其他客户端导入邮件和联系人。
-mail-start-import = 导入
 
 mail-keys-title = 键盘快捷键
 mail-keys-workspace = 邮件工作区

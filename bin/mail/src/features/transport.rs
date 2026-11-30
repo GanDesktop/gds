@@ -12,6 +12,7 @@ use serde::Serialize;
 
 mod account;
 mod diagnostics;
+pub(crate) mod jmap;
 pub(crate) use diagnostics::diagnostic_probe;
 pub(crate) mod actions;
 pub(crate) mod archive_body;
@@ -48,6 +49,8 @@ mod tests;
 
 #[derive(Serialize)]
 pub struct Outgoing {
+    #[serde(skip)]
+    pub(crate) protection: crate::entities::protection::Protection,
     pub identity: Option<crate::entities::identity::Identity>,
     pub attachments: Vec<crate::entities::attachment::OutgoingAttachment>,
     pub thread: crate::entities::attachment::ThreadHeaders,
@@ -114,11 +117,13 @@ impl Protocol {
 }
 
 pub fn incoming_configured() -> bool {
-    env::var_os("GDS_MAIL_IMAP_HOST").is_some_and(|host| !host.is_empty())
+    jmap::environment().is_some()
+        || env::var_os("GDS_MAIL_IMAP_HOST").is_some_and(|host| !host.is_empty())
 }
 
 pub fn outgoing_configured() -> bool {
-    env::var_os("GDS_MAIL_SMTP_HOST").is_some_and(|host| !host.is_empty())
+    jmap::environment().is_some()
+        || env::var_os("GDS_MAIL_SMTP_HOST").is_some_and(|host| !host.is_empty())
 }
 
 /// Identify the incoming account using the server, effective port and login name.
@@ -126,6 +131,9 @@ pub fn outgoing_configured() -> bool {
 /// # Errors
 /// Returns an error for an incomplete or invalid endpoint or username.
 pub fn configured_account_key() -> Result<String> {
+    if let Some(j) = jmap::environment() {
+        return jmap::key(&j, Protocol::Imap);
+    }
     Protocol::Imap.account_key()
 }
 
@@ -134,6 +142,9 @@ pub fn configured_account_key() -> Result<String> {
 /// # Errors
 /// Returns an error for an incomplete or invalid endpoint or username.
 pub fn configured_sender_key() -> Result<String> {
+    if let Some(j) = jmap::environment() {
+        return jmap::key(&j, Protocol::Smtp);
+    }
     Protocol::Smtp.account_key()
 }
 
@@ -180,7 +191,9 @@ pub(super) fn worker_command(command: Command, operation: &str, input: &[u8]) ->
 }
 
 fn run_worker(mut command: Command, operation: &str, input: &[u8]) -> Result<Vec<u8>> {
-    let script = if operation == "sieve" {
+    let script = if jmap::configured(&command) {
+        jmap::SCRIPT
+    } else if operation == "sieve" {
         concat!(
             "__name__='gds_sieve'\n",
             include_str!("transport/mail_worker.py"),

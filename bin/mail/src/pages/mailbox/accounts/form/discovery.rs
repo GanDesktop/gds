@@ -165,10 +165,15 @@ impl Form {
             }
         };
         let known = self.previous.with_value(|old| {
-            old.as_ref().is_some_and(|p| match action {
-                Use::Save => p.settings.imap == settings.imap && p.settings.smtp == settings.smtp,
-                Use::Test(Protocol::Imap) => p.settings.imap == settings.imap,
-                Use::Test(Protocol::Smtp) => p.settings.smtp == settings.smtp,
+            old.as_ref().is_some_and(|p| {
+                p.settings.jmap == settings.jmap
+                    && match action {
+                        Use::Save => {
+                            p.settings.imap == settings.imap && p.settings.smtp == settings.smtp
+                        }
+                        Use::Test(Protocol::Imap) => p.settings.imap == settings.imap,
+                        Use::Test(Protocol::Smtp) => p.settings.smtp == settings.smtp,
+                    }
             })
         });
         page.notice.set(String::new());
@@ -207,7 +212,13 @@ impl Form {
         } else {
             "mail-account-confirm-test"
         });
-        let incoming = endpoint("IMAP", &review.settings.imap);
+        let jmap = review.settings.jmap.as_ref();
+        let incoming = jmap.map_or_else(
+            || endpoint("IMAP", &review.settings.imap),
+            |j| format!("JMAP · {} · {}", j.session_url, j.user),
+        );
+        let inbound = inbound || jmap.is_some();
+        let outbound = outbound && jmap.is_none();
         let outgoing = endpoint("SMTP", &review.settings.smtp);
         let stored = StoredValue::new_local(review);
         let action = AnyView::new(

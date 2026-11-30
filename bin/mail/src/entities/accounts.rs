@@ -1,5 +1,6 @@
 //! Named IMAP/SMTP profiles. This database contains connection metadata and keyring
 //! references. Mail received with different profiles keeps distinct storage identities.
+pub(crate) mod jmap;
 pub(crate) mod oauth;
 use std::{net::IpAddr, path::Path, time::Duration};
 
@@ -71,7 +72,11 @@ impl Endpoint {
 pub(crate) struct Settings {
     pub name: String,
     pub from: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub jmap: Option<jmap::Jmap>,
+    #[serde(default = "unused_endpoint")]
     pub imap: Endpoint,
+    #[serde(default = "unused_endpoint")]
     pub smtp: Endpoint,
     #[serde(default)]
     pub sent_mode: Option<String>,
@@ -84,6 +89,15 @@ pub(crate) struct Settings {
         skip_serializing_if = "crate::shared::network::Network::is_default"
     )]
     pub network: crate::shared::network::Network,
+}
+
+fn unused_endpoint() -> Endpoint {
+    Endpoint {
+        host: String::new(),
+        port: 0,
+        security: Security::Tls,
+        user: String::new(),
+    }
 }
 
 impl Settings {
@@ -104,6 +118,19 @@ impl Settings {
             matches!(&addresses[..], [mailparse::MailAddr::Single(address)] if address.addr.contains('@')),
             "Enter one email address for the sender"
         );
+        if let Some(jmap) = &mut self.jmap {
+            ensure!(
+                self.oauth.is_none(),
+                "For JMAP, enter a password or a JMAP access token instead of an IMAP OAuth registration"
+            );
+            let endpoint = jmap.endpoint()?;
+            jmap.session_url = url::Url::parse(jmap.session_url.trim())?.to_string();
+            jmap.user.clone_from(&endpoint.user);
+            self.imap = endpoint.clone();
+            self.smtp = endpoint;
+            self.sent_mode = Some("server".into());
+            self.sent_folder = None;
+        }
         self.imap.normalize()?;
         ensure!(
             matches!(self.sent_mode.as_deref(), None | Some("server" | "append")),
@@ -131,6 +158,21 @@ pub(crate) struct Profile {
 
 impl Profile {
     pub fn storage_key(&self, incoming: bool) -> String {
+        if let Some(j) = &self.settings.jmap {
+            return serde_json::to_string(&(
+                "gds-profile",
+                self.id,
+                if incoming {
+                    "JMAP Mail"
+                } else {
+                    "JMAP Submission"
+                },
+                &j.session_url,
+                &j.user,
+                &j.account_id,
+            ))
+            .expect("account identity");
+        }
         let (protocol, e) = if incoming {
             ("IMAP", &self.settings.imap)
         } else {

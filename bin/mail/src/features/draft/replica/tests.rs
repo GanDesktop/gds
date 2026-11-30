@@ -116,3 +116,37 @@ fn pending_and_open_editor_survive_a_remote_deletion_during_network_io() {
         "another local edit"
     );
 }
+
+#[test]
+fn protected_draft_retains_policy_on_restart_and_omits_bytes_from_imap_sync() {
+    use crate::entities::protection::Protection;
+    let dir = tempdir().unwrap();
+    let (db, _) = Store::open(dir.path(), Some("a"), Some("b")).unwrap();
+    let id = Uuid::new_v4();
+    let mut row = entry(id, 1, "prior unprotected draft");
+    db.save(&row).unwrap();
+    let hash = digest(
+        &field_json(&db.disk.lock().unwrap().db, id)
+            .unwrap()
+            .unwrap(),
+    );
+    db.apply_remote(accepted(id, hash)).unwrap();
+    row.revision = 2;
+    row.fields.body = "protected content marker".into();
+    row.fields.protection = Protection {
+        encrypt: true,
+        ..Default::default()
+    };
+    db.save(&row).unwrap();
+    drop(db);
+    let (db, rows) = Store::open(dir.path(), Some("a"), Some("b")).unwrap();
+    assert!(rows[0].fields.protection.encrypt);
+    let request = db.request(None).unwrap();
+    assert_eq!(request.private, vec![id]);
+    assert!(!request.local.contains_key(&id));
+    assert!(
+        !serde_json::to_string(&request)
+            .unwrap()
+            .contains("protected content marker")
+    );
+}

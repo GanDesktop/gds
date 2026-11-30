@@ -11,10 +11,12 @@ mod identities;
 mod junk;
 mod meetings;
 mod migrate;
+mod protection;
 mod rules;
 mod search;
 mod server_drafts;
 mod sieve;
+mod smime;
 mod storage;
 mod sync;
 #[cfg(test)]
@@ -63,6 +65,14 @@ struct Arguments {
 
 #[derive(Subcommand)]
 enum Operation {
+    /// Show the selected JMAP account’s Mail and Submission capabilities without sending.
+    JmapSession,
+    /// Protect or inspect MIME and manage OpenPGP keys.
+    #[command(subcommand)]
+    Protection(protection::Command),
+    /// Manage this account’s S/MIME certificates.
+    #[command(subcommand)]
+    Smime(smime::Command),
     /// Manage authorized Nextcloud file services and draft share links.
     #[command(subcommand)]
     Cloud(cloud::Command),
@@ -218,6 +228,12 @@ enum Operation {
         /// Wait ten seconds before SMTP submission, with cancellation available in the outbox.
         #[arg(long, conflicts_with = "queue")]
         undo: bool,
+        #[arg(long, value_enum, default_value = "open-pgp")]
+        scheme: crate::entities::protection::Scheme,
+        #[arg(long)]
+        sign: bool,
+        #[arg(long)]
+        encrypt: bool,
         /// Attach a file (repeat for multiple files).
         #[arg(long = "attach", value_name = "FILE")]
         attachments: Vec<PathBuf>,
@@ -238,6 +254,8 @@ enum Operation {
 
 fn operate(operation: Operation, account: &transport::Account, offline: bool) -> Result<()> {
     match operation {
+        Operation::Protection(command) => return protection::run(account, command),
+        Operation::Smime(command) => return smime::run(account, command),
         Operation::Cloud(command) => return cloud::run(account, command),
         Operation::Backup(command) => return backup::run(command),
         Operation::Meetings(command) => meetings::run(account, command, offline)?,
@@ -247,6 +265,10 @@ fn operate(operation: Operation, account: &transport::Account, offline: bool) ->
         Operation::Archive(command) => archive::run(command, || Ok(account.clone()))?,
         Operation::Pop3(command) => pop3::run(command)?,
         Operation::Identities(command) => identities::run(account, command)?,
+        Operation::JmapSession => println!(
+            "{}",
+            serde_json::to_string_pretty(&transport::jmap::session(account)?)?
+        ),
         Operation::Accounts(action) => accounts::run(action)?,
         Operation::Sync(command) => sync::run(account, command)?,
         Operation::Storage(command) => storage::run(account, command)?,
@@ -412,6 +434,9 @@ fn operate(operation: Operation, account: &transport::Account, offline: bool) ->
             std::io::stdout().lock().write_all(&raw)?;
         }
         Operation::Send {
+            scheme,
+            sign,
+            encrypt,
             identity,
             queue,
             send_at,
@@ -447,6 +472,11 @@ fn operate(operation: Operation, account: &transport::Account, offline: bool) ->
                 .find(|i| i.id == identity.unwrap_or_default())
                 .context("Unknown sender identity")?;
             let message = transport::Outgoing {
+                protection: crate::entities::protection::Protection {
+                    scheme,
+                    sign,
+                    encrypt,
+                },
                 identity: Some(identity),
                 to,
                 cc,

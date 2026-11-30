@@ -57,6 +57,7 @@ pub(crate) struct Local {
 }
 #[derive(Debug, Serialize)]
 pub(crate) struct Request {
+    pub private: Vec<Uuid>,
     pub local: BTreeMap<Uuid, Local>,
     pub protected: Option<Uuid>,
 }

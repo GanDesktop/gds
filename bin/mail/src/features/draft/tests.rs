@@ -473,6 +473,7 @@ fn rich_draft_restores_both_formats_and_freezes_related_bytes() {
         let account = transport::Account::Environment;
         assert_eq!(std::env::var("GDS_MAIL_SMTP_HOST").unwrap(), "127.0.0.1");
         let outgoing = transport::Outgoing {
+            protection: Default::default(),
             identity: None,
             attachments,
             thread: Default::default(),

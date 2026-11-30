@@ -14,12 +14,13 @@ import zipfile
 MANIFEST = "manifest.json"
 FORMAT = "org.gandesktop.mail.profile"
 VERSIONS = {
-    "cloud": 0, "accounts": 1, "calendars": 0, "contacts": 0, "diagnostics": 0, "folder-roles": 0,
+    "smime": 0, "cloud": 0, "accounts": 1, "calendars": 0, "contacts": 0, "diagnostics": 0, "folder-roles": 0,
     "identities": 0, "inbox": int(sys.argv[4]), "local-mail": 1, "pop3": 1,
     "privacy": 0, "saved-searches": 0, "sieve": 0, "snippets": 0,
     "spelling": 0, "workspace": 0, "outbox/queue": 0,
 }
 STORES = {f"{key}.sqlite3": version for key, version in VERSIONS.items()}
+JMAP = re.compile(r"jmap-[0-9a-f]{64}\.sqlite3\Z")
 DRAFT = re.compile(r"drafts/[0-9a-f]{64}\.(sqlite3|json)\Z")
 CHUNK = 1024 * 1024
 
@@ -54,7 +55,11 @@ def discover(root):
                 ensure(file.is_file() and not file.is_symlink(), "Invalid draft file")
                 names.add(relative)
     # Refuse to silently omit a new top-level store from a later application.
-    ensure(not (set(p.name for p in root.glob("*.sqlite3")) - STORES.keys()),
+    for file in root.glob("jmap-*.sqlite3"):
+        if JMAP.fullmatch(file.name):
+            ensure(file.is_file() and not file.is_symlink(), "Invalid JMAP state store")
+            names.add(file.name)
+    ensure(not (set(p.name for p in root.glob("*.sqlite3")) - names),
            "Profile contains an unrecognized database; use a newer GDS Mail")
     return names
 
@@ -139,7 +144,7 @@ def catalog(bundle):
     expected = set()
     for e in entries:
         name = e["path"]
-        ensure(name in STORES or DRAFT.fullmatch(name), "Unrecognized mail backup store")
+        ensure(name in STORES or DRAFT.fullmatch(name) or JMAP.fullmatch(name), "Unrecognized mail backup store")
         ensure(name not in expected, "Duplicate manifest entry")
         expected.add(name)
         info = bundle.getinfo(name)

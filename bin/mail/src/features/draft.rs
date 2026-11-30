@@ -23,6 +23,8 @@ use uuid::Uuid;
 #[derive(Clone, Debug, Default, Serialize, Deserialize)]
 #[serde(default)]
 pub(crate) struct Fields {
+    #[serde(skip_serializing_if = "crate::entities::protection::Protection::is_default")]
+    pub protection: crate::entities::protection::Protection,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub sender_hint: Option<String>,
     pub to: String,

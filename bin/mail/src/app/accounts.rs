@@ -237,6 +237,14 @@ pub(crate) fn run(action: Action) -> Result<()> {
                 Probe::Both => &[(Protocol::Imap, "IMAP"), (Protocol::Smtp, "SMTP")],
             };
             for &(endpoint, name) in selected {
+                let name = if profile.settings.jmap.is_some() {
+                    match endpoint {
+                        Protocol::Imap => "JMAP Mail",
+                        Protocol::Smtp => "JMAP Submission",
+                    }
+                } else {
+                    name
+                };
                 accounts::test_connection(
                     Some(&profile),
                     &profile.settings,

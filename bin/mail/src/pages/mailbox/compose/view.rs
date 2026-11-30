@@ -67,6 +67,7 @@ impl Draft {
                         {self.editor_options(mail,completion)}
                     }
                 }
+                {self.protection_row(mail)}
                 {move || self.scheduling.get().then(||self.timing(mail))}
                 {move || self.loading.get().then(|| AnyView::new(view! {
                     PageNotice(a11y:role = Role::Status) {{text("mail-draft-loading")}}

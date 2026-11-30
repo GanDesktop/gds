@@ -8,6 +8,7 @@ pub(crate) mod inbox;
 pub(crate) mod mailing_list;
 pub(crate) mod message;
 pub(crate) mod outbox;
+pub(crate) mod protection;
 pub(crate) mod saved_search;
 pub(crate) mod snippet;
 pub(crate) mod spelling;

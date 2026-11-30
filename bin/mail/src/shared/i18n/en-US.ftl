@@ -32,7 +32,7 @@ mail-skipped = Skipped
 mail-config-imap = Open Accounts in the sidebar to set up incoming mail.
 mail-config-smtp = Open Accounts in the sidebar to set up outgoing mail.
 mail-empty = No displayable messages in this folder
-mail-rendering = Rendering with Servo…
+mail-rendering = Opening message…
 mail-original = Original
 mail-simple = Simplified
 mail-allow-remote = Load external images for this message
@@ -274,11 +274,7 @@ mail-reminder-reschedule = Reschedule
 mail-reminder-done = Complete
 mail-reminder-empty = No mail reminders
 
-mail-start-account = Mail accounts
 mail-start-account-hint = Connect an account to receive and send mail.
-mail-start-file-hint = Open an .eml file from your computer in the reader.
-mail-start-import-hint = Import mail and contacts from another client.
-mail-start-import = Import
 
 mail-keys-title = Keyboard shortcuts
 mail-keys-workspace = Workspace

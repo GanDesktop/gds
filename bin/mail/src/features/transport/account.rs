@@ -30,6 +30,12 @@ impl Account {
         Ok(Self::Saved(Arc::new(config)))
     }
 
+    pub(crate) fn jmap(&self) -> Option<crate::entities::accounts::jmap::Jmap> {
+        match self {
+            Self::Saved(p) => p.settings.jmap.clone(),
+            Self::Environment => super::jmap::environment(),
+        }
+    }
     pub(crate) fn has_incoming(&self) -> bool {
         match self {
             Self::Environment => super::incoming_configured(),
@@ -64,15 +70,21 @@ impl Account {
     pub(crate) fn sender_address(&self) -> Option<String> {
         match self {
             Self::Saved(p) => Some(p.settings.from.clone()),
-            Self::Environment => ["GDS_MAIL_FROM", "GDS_MAIL_SMTP_USER", "GDS_MAIL_USER"]
-                .into_iter()
-                .find_map(|key| env::var(key).ok().filter(|v| !v.is_empty())),
+            Self::Environment => [
+                "GDS_MAIL_FROM",
+                "GDS_MAIL_JMAP_USER",
+                "GDS_MAIL_SMTP_USER",
+                "GDS_MAIL_USER",
+            ]
+            .into_iter()
+            .find_map(|key| env::var(key).ok().filter(|v| !v.is_empty())),
         }
     }
     pub(crate) fn identity(&self) -> Option<String> {
         match self {
             Self::Saved(p) => Some(p.settings.name.clone()),
             Self::Environment => [
+                "GDS_MAIL_JMAP_USER",
                 "GDS_MAIL_IMAP_USER",
                 "GDS_MAIL_USER",
                 "GDS_MAIL_SMTP_USER",
@@ -102,6 +114,9 @@ impl Account {
     }
 
     pub(crate) fn sent_copy_settings(&self) -> (Option<String>, Option<String>) {
+        if self.jmap().is_some() {
+            return (Some("server".into()), None);
+        }
         match self {
             Self::Saved(p) => (p.settings.sent_mode.clone(), p.settings.sent_folder.clone()),
             Self::Environment => (
@@ -129,6 +144,12 @@ impl Account {
     }
     pub(crate) fn configure_worker(&self, cmd: &mut Command, protocol: Protocol) -> Result<()> {
         let Self::Saved(profile) = self else {
+            if let Some(j) = self.jmap() {
+                let secret = env::var("GDS_MAIL_JMAP_PASSWORD")
+                    .or_else(|_| env::var("GDS_MAIL_PASSWORD"))
+                    .context("Enter a JMAP password")?;
+                super::jmap::configure(cmd, &j, &secret, &self.incoming_key()?)?;
+            }
             return self.configure_network(cmd);
         };
         let current = accounts::registry()?
@@ -159,7 +180,11 @@ impl Account {
                 &format!("Cannot use the saved account credentials: {e}"),
             )
         })?;
-        Self::set_worker(cmd, protocol, endpoint, secret, &current.settings.from);
+        if let Some(j) = &current.settings.jmap {
+            super::jmap::configure(cmd, j, &secret, &current.storage_key(true))?;
+        } else {
+            Self::set_worker(cmd, protocol, endpoint, secret, &current.settings.from);
+        }
         accounts::route(Some(&current), &current.settings.network, None)?.configure(cmd)?;
         if oauth {
             cmd.env(format!("GDS_MAIL_{}_AUTH", protocol.name()), "xoauth2");
@@ -186,5 +211,15 @@ impl Account {
             .env(format!("{prefix}_USER"), &endpoint.user)
             .env(format!("{prefix}_PASSWORD"), secret)
             .env("GDS_MAIL_FROM", from);
+    }
+}
+
+impl crate::features::protection::AccountScope for Account {
+    fn protection_scope(&self) -> Result<String> {
+        if !self.has_incoming() && !self.has_outgoing() {
+            Ok("standalone-document".to_owned())
+        } else {
+            self.profile_key().or_else(|_| self.sender_key())
+        }
     }
 }

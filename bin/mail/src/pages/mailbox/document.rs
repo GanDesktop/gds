@@ -6,6 +6,7 @@ mod files;
 pub(super) mod find;
 mod mailing_list;
 pub(super) mod preview;
+mod protection;
 mod receipts;
 mod source;
 pub(super) use files::FileActions;
@@ -378,8 +379,13 @@ impl Mailbox {
         let tools_width = tools.observe_border_size();
         let invitation = calendar::view(self, message);
         let receipt = receipts::view(self, message);
+        let protection = protection::view(self, message);
         let list_controls = mailing_list::view(self, message);
-        let attachment_list = attachments::list(message, self.files, preview);
+        // Protocol envelope parts are represented by the protection card. Real attachments
+        // become available with the verified or decrypted content.
+        let attachment_list = protection
+            .is_none()
+            .then(|| attachments::list(message, self.files, preview));
         let notices = message
             .issues
             .iter()
@@ -498,6 +504,7 @@ impl Mailbox {
                     }
                     {invitation}
                     {receipt}
+                    {protection}
                     {attachment_list}
                     {inspected.map(|notice| view! {text(class="mail-status mail-document-notice") {{notice}}})}
                     {move || (self.mode.get() == Mode::Simple).then(|| self.render_notice.get()).flatten().map(|notice| view! {

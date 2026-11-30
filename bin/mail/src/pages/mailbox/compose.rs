@@ -6,6 +6,7 @@ mod editor;
 mod identities;
 mod outbox;
 mod preflight;
+mod protection;
 mod recipients;
 mod replica;
 mod response;
@@ -58,6 +59,7 @@ enum Pending {
 
 #[derive(Clone, Copy)]
 pub(super) struct Draft {
+    protection: RwSignal<crate::entities::protection::Protection>,
     server: replica::Panel,
     cloud: cloud::Panel,
     clouds: RwSignal<Vec<crate::entities::cloud::Reference>, LocalStorage>,
@@ -108,6 +110,7 @@ impl Draft {
         offline: RwSignal<bool>,
     ) -> Self {
         let draft = Self {
+            protection: RwSignal::new(Default::default()),
             server: replica::Panel::new(offline),
             cloud: cloud::Panel::new(),
             clouds: RwSignal::new_local(vec![]),
@@ -235,6 +238,7 @@ impl Draft {
             body: self.body.get_untracked(),
             format: self.format.get_untracked(),
             attachments: self.attachments.get_untracked(),
+            protection: self.protection.get_untracked(),
             clouds: self.clouds.get_untracked(),
             thread: self.thread.get_untracked(),
             identity: self.selected_identity.get_untracked(),
@@ -251,6 +255,7 @@ impl Draft {
         self.body.set(fields.body);
         self.format.set(fields.format);
         self.attachments.set(fields.attachments);
+        self.protection.set(fields.protection);
         self.clouds.set(fields.clouds);
         self.thread.set(fields.thread);
     }
@@ -503,6 +508,7 @@ impl Draft {
                 let clouds = transport::cloud::seal(&account, id, &fields.clouds)?;
                 let (plain, html) = fields.alternatives();
                 let message = Outgoing {
+                    protection: fields.protection,
                     identity: sender,
                     to: fields.to,
                     cc: fields.cc,
@@ -589,7 +595,13 @@ impl Draft {
                                 .status
                                 .set(format!("{} · {error}", text("mail-sent-cleanup-error"))),
                             Ok(()) if has_edits => mail.status.set(text("mail-sent-draft-kept")),
-                            Ok(()) => mail.status.set(text("mail-sent")),
+                            Ok(()) => mail.status.set(text(
+                                if mail.account.get_value().jmap().is_some() {
+                                    "mail-account-jmap-sent"
+                                } else {
+                                    "mail-sent"
+                                },
+                            )),
                         }
                     }
                     Err(error) => mail.status.set(error.to_string()),

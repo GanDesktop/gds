@@ -202,7 +202,8 @@ def sync_server(req):
         mail=DraftMailbox(client,candidates[0],req["account"])
         index=mail.entries()
         output,errors=[],[]
-        for key in sorted(set(local)|set(index)):
+        private=set(req["request"].get("private",[]))
+        for key in sorted((set(local)|set(index))-private):
             try:
                 rec=local.get(key,{})
                 change=reconcile(mail,key,rec,index.get(key,[]),req["request"].get("protected"),req.get("sender"))

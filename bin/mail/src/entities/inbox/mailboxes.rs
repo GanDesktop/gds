@@ -18,6 +18,9 @@ pub(crate) struct Folder {
 
 #[derive(Deserialize)]
 pub(crate) struct Header {
+    /// JMAP Email.id is shared by every membership of an account.
+    #[serde(default)]
+    object_identity: Option<String>,
     uid: u32,
     #[serde(deserialize_with = "bytes")]
     header: Vec<u8>,
@@ -293,6 +296,10 @@ impl Store {
             tx.execute("INSERT INTO imap_headers VALUES(?,?,?,?,?,?,?) ON CONFLICT(account,folder,uid_validity,uid)
                 DO UPDATE SET header=excluded.header, size=excluded.size, flags=excluded.flags",
                 params![account, folder, epoch, header.uid, header.header, header.size, serde_json::to_string(&header.flags)?])?;
+            if let Some(object) = &header.object_identity {
+                tx.execute("UPDATE imap_memberships SET local_id=?5 WHERE account=?1 AND folder=?2 AND uid_validity=?3 AND uid=?4 AND local_id<>?5",
+                    params![account,folder,epoch,header.uid,object])?;
+            }
             if isolated {
                 tx.execute(
                     "INSERT INTO imap_search_sparse VALUES(?,?,?,?)",

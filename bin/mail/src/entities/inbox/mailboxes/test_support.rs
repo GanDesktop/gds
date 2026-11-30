@@ -32,6 +32,7 @@ impl Store {
             .iter()
             .map(|m| Header {
                 uid: m.uid,
+                object_identity: None,
                 header: Vec::new(),
                 size: m.raw.len() as u32,
                 flags: vec![],

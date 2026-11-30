@@ -17,6 +17,7 @@ fn settings() -> Settings {
         },
         sent_mode: None,
         sent_folder: None,
+        jmap: None,
         oauth: None,
         network: Default::default(),
     }

@@ -3,7 +3,6 @@ mail-guide-topics = All help topics
 mail-guide-getting-started = Using Mail
 mail-guide-problems = Troubleshoot by symptom
 mail-guide-providers = Provider sign-in and settings
-mail-guide-welcome-hint = Set up an account, prepare for offline reading or diagnose a connection.
 mail-guide-open = Open help
 mail-guide-diagnosis = Connection help
 mail-guide-account-title = Add your first account

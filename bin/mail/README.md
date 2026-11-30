@@ -100,6 +100,14 @@ examples/mail-reader/transport/local-demo.sh -- bin/mail/run.sh --new-instance
 
 连接自己的账户时，可以在账户设置中添加多个配置，分别填写 IMAP 和 SMTP 的主机、端口、TLS 模式、登录名和密码。各配置拥有独立的收信缓存、发件身份和草稿。密码交给桌面的 Secret Service，应用配置库只保存密钥环引用。已配置的环境变量仍可启动临时邮箱；显式传入 `--account <UUID>` 可选择某个已保存账户。[账户环境变量及本地协议验证](../../examples/mail-reader/transport/README.md)
 
+### JMAP 收件与发件
+
+在「账户 → 添加账户 → JMAP」填写会话网址、用户名和口令。使用已有访问令牌时，将验证方式切换成「访问令牌」。秘密保存在系统密钥环。共享邮箱可另填服务器给出的 accountId；留空使用此用户的主邮箱。表单可分别测试收信和提交权限。连接使用 HTTPS；隔离测试可用数字回环地址的 HTTP。会话、API 和文件服务目前须同源。[JMAP Core](https://www.rfc-editor.org/rfc/rfc8620.html) · [JMAP Mail 与 Submission](https://www.rfc-editor.org/rfc/rfc8621.html)
+
+`gds-mail --account <UUID> jmap-session` 输出选中的服务器账户、有效只读状态和提交能力。`folders`、`headers`、`receive`、`send`、`actions apply move` 与原生窗口使用同一套收件缓存和发件队列。同步用不透明的 Email/changes 游标；游标被拒绝时重新分页枚举，保留幸存对象身份。复制或移动只修改这封邮件的指定成员关系。同一封信在多个邮箱中拥有相同的本机身份。后台按间隔轮询；阅读使用服务器的原始 MIME。完整源文件的单次读取上限为 64 MiB。
+
+发件先检查 Submission、邮箱写权限和发件人 Identity，把现有草稿冻结成 MIME，再上传、导入并提交；需要可写的 Drafts 和 Sent 邮箱。提交请求丢失应答时，发件箱保留「结果未知」。Sent 中的原始 Email 对象和 Message-ID 用来核对副本。IMAP IDLE、服务端草稿副本及 IMAP 服务器搜索沿用各自的协议范围。临时账号可设置 `GDS_MAIL_JMAP_URL`、`GDS_MAIL_JMAP_USER`、`GDS_MAIL_JMAP_PASSWORD`、`GDS_MAIL_FROM`；令牌模式另设 `GDS_MAIL_JMAP_AUTH=bearer`，共享邮箱另设 `GDS_MAIL_JMAP_ACCOUNT`。[双账户 Stalwart 验收](tests/jmap.py) · [过期游标与中断回归](tests/jmap_changes.py)
+
 ### 在系统浏览器登录
 
 在「账户 → 添加账户」填写邮箱地址，打开「浏览器登录」，选择服务商，填写应用注册的桌面客户端 ID。点击「用浏览器登录」，在系统默认浏览器核对账号和授权范围。GDS 邮件收到回调后，以该邮箱登录 IMAP 再保存账户。可以在浏览器拒绝，也可以在邮件窗口取消。已配置账户可以从「编辑账户」再次登录或断开授权。
@@ -544,6 +552,38 @@ nix develop --impure --expr 'import ./bin/mail/tests/cloud-shell.nix' -c \
 写信窗口工具栏中的「拼写检查」用本机 Enchant 2 检查当前正文。在「词典语言」中选择已安装的语言，逐处查看上下文和建议，也可输入自己的替换词。点「替换这处」只修改当前一处。「加入个人词典」和「始终忽略此词」按语言保存在本机，可在「个人词典」中移除。默认跳过以 `>` 开头的引用、行内反引号代码、缩进和围栏代码块。需要一并校对时可以分别关闭这两个选项。如果缺少系统词典，可关闭提示继续写信，安装 Enchant 2 和所需的语言词典后再点「重新检查」。
 
 在写信或回复窗口点「模板与片段」。可把正文选区保存为模板，或新建空白模板。在模板中使用 `{{称呼}}`、`{{项目}}` 等命名占位符，插入前可填写并预览，同名位置会一起替换。留空的占位符可以继续在草稿中编辑。插入覆盖当前选区，Ctrl+Z 撤销，Ctrl+Shift+Z 重做。库按账户保存，模板更名或删除后，已有草稿仍保留插入时的文字。
+
+## OpenPGP 密钥、签名和加密
+
+写信时从「邮件保护」选择 OpenPGP 的签名、加密或两者，再打开「OpenPGP 密钥」。在当前账户生成受口令保护的身份密钥，或恢复自己已有的加密备份。选中密钥、填写发件地址，点「绑定为我的发件身份」。与联系人通过其他渠道核对完整指纹，再导入其公钥并授权给对应地址。可导出公钥、移除联系人信任或确认吊销自己生成的密钥。吊销后应向联系人分发更新的公钥，收件人导入更新后才能识别吊销。GnuPG 工作进程使用账户专属密钥环并关闭自动取钥。[OpenPGP/MIME 标准](https://www.rfc-editor.org/rfc/rfc3156.html) · [GnuPG 密钥管理](https://www.gnupg.org/documentation/manuals/gnupg/OpenPGP-Key-Management.html)
+
+签名覆盖正文、附件及其 MIME 内容头。主题和投递地址可见。加密要求发件人和全部收件人（含抄送、密送）都有可用绑定，队列和已发送副本均保留封装后的邮件。写信时输入的本地草稿可以含明文；选择保护后此草稿暂停服务器同步，更早已上传的版本仍按服务器保留策略处理。普通资料备份可含本地草稿；私钥另用「保存加密的私钥备份」导出。恢复私钥后重新核对并绑定地址。
+
+阅读密件时点「解密或验签」，在窗口中查看正文并按需另存附件。解密后的内容不进入收件缓存、检索索引或网页引擎。默认显示一分钟，点击时限可改为五分钟或离开邮件时清除。也可立即清除。签名有效时会核对原信 From 与绑定，界面区分未导入公钥、未授权身份、已过期、已吊销和签名不符。命令行可用 `gds-mail protection --help` 管理密钥或验签，只有显式传入 `--save-content 文件` 才会把 MIME 明文写入所选文件。
+
+从仓库根目录可在隔离环境运行独立 NeoMutt/GPGME 的双向 SMTP/IMAP 回归与正式窗口验收：
+
+```sh
+nix develop --impure --expr 'import ./bin/mail/tests/openpgp-shell.nix' -c python3 -B bin/mail/tests/openpgp.py target/native-mail/debug/gds-mail
+nix develop --impure --expr 'import ./bin/mail/tests/openpgp-shell.nix' -c sh -c 'export TMPDIR=/tmp; exec "$GDS_MAIL_FIXTURE_PYTHON" -B bin/mail/tests/openpgp_gui.py target/native-mail/debug/gds-mail'
+```
+
+## S/MIME 证书、签名和加密
+
+写信时在「邮件保护」选择 S/MIME 签名、加密或两者，并从旁边的「S/MIME 证书」管理当前账户的证书。导入个人 PKCS#12 身份后，可以选择某个地址使用的签名证书和加密证书。为联系人导入带邮箱地址的证书后，可指定向该地址加密时使用哪一张。发送密件时，每位收件人和发件人自己都需要合适的证书，以便发件人将来读取已发送副本。
+
+组织发证支持 PKCS#10。点击「向组织申请证书」，填写邮箱地址，把生成的公开申请交给组织。收到签发件时选「导入已签发或续签的证书」。更新签名和加密两项选择后，新的邮件使用新证书，旧私钥保留用于历史邮件。组织根证书需要单独导入并核对 SHA-256 指纹；PKCS#12 或来信附带的证书链不会自动取得根信任。可导入组织中间 CA、导入颁发者签发的 CRL 或停止信任某个根。证书链和 CRL 均在本机核验，产品不会自动联系组织的 OCSP 或 CRL 服务。
+
+阅读器根据签名内容、当前证书有效期、受信证书链、证书用途及发件地址给出结果。密码学签名有效但所属根未获信任、证书过期、已有 CRL 确认吊销、正文被改动和发件地址不符均分别显示。收到加密邮件后，点「解密或验签」才读取私钥和显示明文。新建密件使用 AES-256-GCM，外层收发地址、主题与时间仍可见。支持分离及封装签名，也可读取常见的 CMS EnvelopedData。
+
+账户证书库保存公证书、指纹和使用选择，私钥放在系统密钥环。需要备份私钥时，在证书详情选择「导出加密的 PKCS#12」，输入新的导出密码并选择新文件。整机邮件备份可以恢复公证书与选择，换设备后仍需导入原 PKCS#12 才能解历史邮件。CLI 提供相同的申请、导入、选择、撤销信任和导出操作，见 `gds-mail smime --help`。协议依据见 [S/MIME 消息规范 RFC 8551](https://www.rfc-editor.org/rfc/rfc8551) 与 [证书处理规范 RFC 8550](https://www.rfc-editor.org/rfc/rfc8550)。
+
+```sh
+nix develop --impure --expr 'import ./bin/mail/tests/desktop-shell.nix' -c \
+  bash -c '"$GDS_MAIL_SMIME_PYTHON" -B bin/mail/tests/smime.py target/native-mail/debug/gds-mail'
+nix develop --impure --expr 'import ./bin/mail/tests/smime-shell.nix' -c \
+  bash -c '"$GDS_MAIL_FIXTURE_PYTHON" -B bin/mail/tests/smime_gui.py target/native-mail/debug/gds-mail'
+```
 
 ## 发件箱与已发送副本
 

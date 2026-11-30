@@ -167,7 +167,7 @@ def main():
                 verify_client(env, command)
             verify_starttls(env, free_ports(["smtp", "imap"]), cert, command)
             return 0
-        return subprocess.run(command or [str(EXAMPLE / "run.sh")], env=env).returncode
+        return subprocess.run(command or [str(EXAMPLE.parents[1] / "bin/mail/run.sh")], env=env).returncode
 
 
 if __name__ == "__main__":
