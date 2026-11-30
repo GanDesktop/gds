@@ -1,3 +1,4 @@
+ARG DESKTOP_BASE=protocols
 FROM debian:trixie-slim AS protocols
 RUN apt-get update && apt-get install -y --no-install-recommends \
     ca-certificates curl default-jre-headless openssl python3 zstd \
@@ -18,8 +19,12 @@ RUN cd /tmp && XDG_CACHE_HOME=/tmp/greenmail-cache python3 -Bc \
     && rm -rf /tmp/greenmail-cache /tmp/local_demo.py
 ENV GDS_MAIL_GREENMAIL_JAR=/opt/greenmail.jar
 
-FROM protocols AS packaged
+FROM ${DESKTOP_BASE} AS packaged
+COPY --from=protocols /opt/greenmail.jar /opt/greenmail.jar
+COPY --from=protocols /usr/local/bin/maddy /usr/local/bin/maddy
+ENV GDS_MAIL_GREENMAIL_JAR=/opt/greenmail.jar
 RUN --mount=type=bind,source=client.deb,target=/tmp/client.deb \
     test "$(dpkg-deb -f /tmp/client.deb Package)" = gds-mail \
     && apt-get update && apt-get install -y --no-install-recommends /tmp/client.deb \
+        sway grim wtype dbus-daemon python3-pil mesa-vulkan-drivers libgl1-mesa-dri fonts-dejavu-core \
     && rm -rf /var/lib/apt/lists/*

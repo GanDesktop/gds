@@ -1,0 +1,74 @@
+name: Mail native package regression
+
+on:
+  pull_request:
+    paths: &delivery-paths
+      - '.github/workflows/mail-native.yml'
+      - '.github/workflows/mail-protocol.yml'
+      - 'bin/mail/**'
+      - '!bin/mail/**/*.md'
+      - 'examples/mail-reader/**'
+      - 'src/**'
+      - 'macros/**'
+      - 'assets/**'
+      - 'build.rs'
+      - 'Cargo.toml'
+      - 'Cargo.lock'
+      - 'packaging/debian/**'
+      - 'packaging/linux/**'
+      - 'scripts/build-linux-package.py'
+  push:
+    branches: [main]
+    paths: *delivery-paths
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: mail-native-${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  build:
+    name: Build mail and Servo from the checked-out revision
+    # Pull requests always use a fresh GitHub-hosted VM. Trusted pushes and
+    # manual runs can select a larger or dedicated runner with local Docker.
+    runs-on: ${{ github.event_name != 'pull_request' && vars.GDS_MAIL_BUILD_RUNNER || 'ubuntu-24.04' }}
+    timeout-minutes: 350
+    env:
+      CARGO_BUILD_JOBS: '2'
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - name: Make room for the two Rust builds on the ephemeral VM
+        if: runner.environment == 'github-hosted'
+        run: |
+          sudo rm -rf /usr/local/lib/android /usr/share/dotnet /usr/local/.ghcup /opt/ghc
+      - name: Build the standalone Debian 13 package
+        shell: bash
+        run: |
+          cache="$RUNNER_TEMP/gds-mail-build"
+          mkdir -p "$cache"
+          df -h "$cache"
+          if (( $(df -Pk "$cache" | awk 'NR==2 {print $4}') < 30*1024*1024 )); then
+            echo '::warning::Limited free space for a cold Mail and Servo build. If the build exhausts the disk, rerun on a larger trusted runner.'
+          fi
+          python3 scripts/build-linux-package.py debian --release trixie --component mail \
+            --profile release --engine docker --cache-dir "$cache" --package-release "$GITHUB_RUN_NUMBER"
+      - name: Transfer the exact candidate to the clean runtime job
+        uses: actions/upload-artifact@v4
+        with:
+          name: gds-mail-native-debian13
+          path: target/deb/debian-trixie-mail/gds-mail_*_amd64.deb
+          if-no-files-found: error
+          overwrite: true
+          retention-days: 3
+
+  installed:
+    name: Verify the installed candidate
+    needs: build
+    uses: ./.github/workflows/mail-protocol.yml
+    with:
+      debian-package-artifact: gds-mail-native-debian13
