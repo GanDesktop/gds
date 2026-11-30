@@ -419,6 +419,35 @@ async fn rejects_dangling_and_non_directory_ancestor_symlinks() {
 
 #[cfg(unix)]
 #[tokio::test]
+async fn rechecks_the_current_sidecar_after_sqlite_unlinks_the_observed_file() {
+    use std::os::unix::fs::{MetadataExt, OpenOptionsExt};
+
+    let root = tempfile::tempdir().expect("fixture");
+    let sidecar = root.path().join("app.sqlite-wal");
+    let original = std::fs::OpenOptions::new()
+        .write(true)
+        .create_new(true)
+        .mode(0o600)
+        .open(&sidecar)
+        .expect("create private WAL");
+    std::fs::remove_file(&sidecar).expect("unlink WAL");
+    let observed = original.metadata().expect("metadata of unlinked WAL");
+    assert_eq!(observed.nlink(), 0);
+
+    paths::check_sidecar(&sidecar, Ok(observed.clone()))
+        .await
+        .expect("SQLite may remove its WAL while opening another connection");
+
+    let replacement = tempfile::NamedTempFile::new_in(root.path()).expect("replacement");
+    std::fs::hard_link(replacement.path(), &sidecar).expect("second name for replacement");
+    let error = paths::check_sidecar(&sidecar, Ok(observed))
+        .await
+        .expect_err("a replacement with multiple links must still be rejected");
+    assert!(matches!(error, Error::Io(e) if e.kind() == std::io::ErrorKind::PermissionDenied));
+}
+
+#[cfg(unix)]
+#[tokio::test]
 async fn rejects_symlinked_leaf_directory_database_sidecars_and_lock() {
     use std::io::ErrorKind;
     use std::os::fd::AsFd;

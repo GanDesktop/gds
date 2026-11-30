@@ -12,7 +12,7 @@ jobs:
     steps:
       - uses: actions/checkout@v4
         with:
-          ref: ff1f73104d28cf2518b861a089c0e3a56f2dbcd6
+          ref: e36db32ed05a9a8623ae1558696725f2e8a3109d
           persist-credentials: false
       - uses: cachix/install-nix-action@v31
         with:
@@ -28,3 +28,164 @@ jobs:
       - name: Build Files and standalone portal
         run: nix-build packaging/nix/nur.nix -A gds-files -A xdg-desktop-portal-gds --no-out-link
 
+  build:
+    name: Build ${{ matrix.target }} (x86_64)
+    runs-on: ubuntu-24.04
+    timeout-minutes: 180
+    strategy:
+      fail-fast: false
+      matrix:
+        target: [arch, debian-13, ubuntu-24.04, ubuntu-26.04, fedora-43, fedora-44]
+    env:
+      CARGO_BUILD_JOBS: '2'
+      GDS_BUILD_TAG: e36db32ed05a9a8623ae1558696725f2e8a3109d
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: e36db32ed05a9a8623ae1558696725f2e8a3109d
+          fetch-depth: 0
+          persist-credentials: false
+      - name: Build native packages from the candidate revision
+        env:
+          TARGET: ${{ matrix.target }}
+          RELEASE_TAG: v0.0.6
+        run: |
+          case "$TARGET" in
+            arch)
+              git archive --format=tar.gz --prefix=gds-0.0.6/ -o "$RUNNER_TEMP/gds-0.0.6.tar.gz" HEAD
+              python3 scripts/build-linux-package.py arch --engine docker --profile release --package-release 1 --source-archive "$RUNNER_TEMP/gds-0.0.6.tar.gz"
+              ;;
+            debian-13)
+              python3 scripts/build-linux-package.py debian --release trixie --engine docker --profile release --package-release 1
+              ;;
+            ubuntu-24.04)
+              python3 scripts/build-linux-package.py ubuntu --release noble --engine docker --profile release --package-release 1
+              ;;
+            ubuntu-26.04)
+              python3 scripts/build-linux-package.py ubuntu --release resolute --engine docker --profile release --package-release 1
+              ;;
+            fedora-43)
+              python3 scripts/build-rpm.py --fedora 43 --engine docker --profile release --package-release 1
+              ;;
+            fedora-44)
+              python3 scripts/build-rpm.py --fedora 44 --engine docker --profile release --package-release 1
+              ;;
+          esac
+      - name: Collect Files and Portal packages
+        env:
+          TARGET: ${{ matrix.target }}
+          RELEASE_TAG: v0.0.6
+        run: |
+          mkdir -p dist
+          version=${RELEASE_TAG#v}
+          case "$TARGET" in
+            arch) dir=target/arch/arch-latest; suffix="-$version-1-x86_64.pkg.tar.zst" ;;
+            debian-13) dir=target/deb/debian-trixie; suffix="_${version}-1~debian13_amd64.deb" ;;
+            ubuntu-24.04) dir=target/deb/ubuntu-noble; suffix="_${version}-1~ubuntu24.04_amd64.deb" ;;
+            ubuntu-26.04) dir=target/deb/ubuntu-resolute; suffix="_${version}-1~ubuntu26.04_amd64.deb" ;;
+            fedora-*) dir="target/rpm/$TARGET/x86_64"; suffix="-$version-1.fc${TARGET#fedora-}.x86_64.rpm" ;;
+            *) exit 1 ;;
+          esac
+          cp "$dir/gds-files$suffix" "$dir/xdg-desktop-portal-gds$suffix" dist/
+      - uses: actions/upload-artifact@v4
+        with:
+          name: packages-${{ matrix.target }}
+          path: dist/*
+          if-no-files-found: error
+          retention-days: 7
+      - name: Save the candidate Arch recipe
+        if: matrix.target == 'arch'
+        uses: actions/upload-artifact@v4
+        with:
+          name: candidate-arch-recipe
+          path: target/arch/arch-latest/candidate/
+          include-hidden-files: true
+          if-no-files-found: error
+          retention-days: 7
+
+  smoke-native:
+    name: Smoke test ${{ matrix.target }} clean container
+    needs: build
+    runs-on: ubuntu-24.04
+    timeout-minutes: 45
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - target: arch
+            image: archlinux:latest
+            distro: arch
+          - target: debian-13
+            image: debian:trixie-slim
+            distro: debian
+          - target: ubuntu-24.04
+            image: ubuntu:24.04
+            distro: ubuntu
+          - target: ubuntu-26.04
+            image: ubuntu:26.04
+            distro: ubuntu
+          - target: fedora-43
+            image: registry.fedoraproject.org/fedora:43
+            distro: fedora
+          - target: fedora-44
+            image: registry.fedoraproject.org/fedora:44
+            distro: fedora
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: e36db32ed05a9a8623ae1558696725f2e8a3109d
+          persist-credentials: false
+      - uses: actions/download-artifact@v4
+        with:
+          name: packages-${{ matrix.target }}
+          path: smoke-repo/releases/v0.0.6
+      - name: Generate smoke repository manifest
+        env:
+          RELEASE_TAG: v0.0.6
+        run: |
+          mkdir -p smoke-repo/channels
+          python3 scripts/generate-release-manifest.py \
+            --tag "$RELEASE_TAG" \
+            --dir "smoke-repo/releases/$RELEASE_TAG"
+          printf '%s\n' "$RELEASE_TAG" > smoke-repo/channels/stable
+      - name: Verify fresh install, idempotency, CLI check, and uninstall
+        env:
+          IMAGE: ${{ matrix.image }}
+          DISTRO: ${{ matrix.distro }}
+        run: |
+          docker run --rm \
+            -v "$PWD/smoke-repo:/repo:ro" \
+            -v "$PWD/scripts/install.sh:/install.sh:ro" \
+            -e GDS_ALLOW_FILE_URL=1 \
+            -e GDS_DIST_URL=file:///repo \
+            -e DISTRO="$DISTRO" \
+            "$IMAGE" \
+            bash -euo pipefail -c '
+              case "$DISTRO" in
+                debian|ubuntu)
+                  export DEBIAN_FRONTEND=noninteractive
+                  apt-get update
+                  apt-get install -y --no-install-recommends curl ca-certificates desktop-file-utils
+                  portal_bin=/usr/libexec/xdg-desktop-portal-gds
+                  ;;
+                fedora)
+                  dnf install -y curl ca-certificates desktop-file-utils
+                  portal_bin=/usr/libexec/xdg-desktop-portal-gds
+                  ;;
+                arch)
+                  pacman -Syu --noconfirm curl ca-certificates desktop-file-utils
+                  portal_bin=/usr/lib/xdg-desktop-portal-gds
+                  ;;
+              esac
+              bash /install.sh --yes --with-portal
+              gds-files --help >/dev/null
+              "$portal_bin" --help >/dev/null
+              desktop-file-validate /usr/share/applications/io.github.GanDesktop.GdsFiles.desktop
+              bash /install.sh --yes --with-portal
+              bash /install.sh --yes --uninstall
+              hash -r
+              if command -v gds-files >/dev/null || test -e "$portal_bin"; then
+                echo "Uninstall left a release binary behind" >&2
+                exit 1
+              fi
+            '

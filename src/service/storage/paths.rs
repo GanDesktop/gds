@@ -55,12 +55,13 @@ pub(super) async fn prepare(path: &Path, private_directory: bool) -> Result<(), 
             return Err(private());
         }
     }
-    check_file(path).await?;
+    check_file(tokio::fs::symlink_metadata(path).await)?;
     // SQLite opens these itself; reject preexisting nonprivate files/symlinks.
     for suffix in ["-journal", "-wal", "-shm"] {
         let mut name = path.as_os_str().to_owned();
         name.push(suffix);
-        check_file(Path::new(&name)).await?;
+        let sidecar = Path::new(&name);
+        check_sidecar(sidecar, tokio::fs::symlink_metadata(sidecar).await).await?;
     }
     let mut open = tokio::fs::OpenOptions::new();
     open.write(true).create(true).truncate(false);
@@ -103,8 +104,28 @@ fn map_open_error(error: io::Error) -> Error {
     error.into()
 }
 
-async fn check_file(path: &Path) -> Result<(), Error> {
-    match tokio::fs::symlink_metadata(path).await {
+pub(super) async fn check_sidecar(
+    path: &Path,
+    observed: io::Result<std::fs::Metadata>,
+) -> Result<(), Error> {
+    let removed = match &observed {
+        #[cfg(unix)]
+        Ok(file) => {
+            use std::os::unix::fs::MetadataExt;
+            file.is_file() && file.mode() & 0o077 == 0 && file.nlink() == 0
+        }
+        _ => false,
+    };
+    if removed {
+        // The last SQLite connection can unlink its journal, WAL or SHM during
+        // stat. Validate the current directory entry, including any replacement.
+        return check_file(tokio::fs::symlink_metadata(path).await);
+    }
+    check_file(observed)
+}
+
+fn check_file(observed: io::Result<std::fs::Metadata>) -> Result<(), Error> {
+    match observed {
         Ok(info) => {
             if !info.is_file() || info.file_type().is_symlink() {
                 return Err(private());
@@ -159,7 +180,7 @@ pub(super) async fn lock(
     let mut name = path.as_os_str().to_owned();
     name.push(".lock");
     let path = Path::new(&name);
-    check_file(path).await?;
+    check_file(tokio::fs::symlink_metadata(path).await)?;
     let mut open = tokio::fs::OpenOptions::new();
     open.read(true).write(true).create(true).truncate(false);
     #[cfg(unix)]
