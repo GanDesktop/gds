@@ -2,10 +2,10 @@ use std::collections::VecDeque;
 use std::future::Future;
 use std::pin::Pin;
 use std::sync::{
-    Arc, Mutex,
+    Arc, Condvar, Mutex, PoisonError,
     atomic::{AtomicBool, AtomicUsize, Ordering},
 };
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 use gds::app::Gds;
 use gds::appearance::theme;
@@ -14,7 +14,7 @@ use gds::service::task_manager::Supervisor;
 use gds::ui::file_inspection::{Cache, Options};
 use tokio::sync::oneshot;
 use zgui::prelude::*;
-use zgui::reactive::{Mounted, Owner, TestWaker, flush, install, set_frame_waker};
+use zgui::reactive::{FrameWaker, Mounted, Owner, TestWaker, flush, install, set_frame_waker};
 
 use super::{
     DirectoryMeasurement, MultiDirSizeState, Properties, format_multi_dir_size,
@@ -24,6 +24,55 @@ use crate::entities::file::ui::{EntryPresentation, UNKNOWN_VALUE};
 use crate::entities::preferences::{Preferences, Service as PreferencesService};
 
 type BoxThumbFuture = Pin<Box<dyn Future<Output = Option<ExternalThumbnailers>> + Send>>;
+
+#[derive(Default)]
+struct NotifyWaker {
+    wakes: Mutex<u64>,
+    notify: Condvar,
+}
+
+impl FrameWaker for NotifyWaker {
+    fn wake(&self) {
+        let mut wakes = self.wakes.lock().unwrap_or_else(PoisonError::into_inner);
+        *wakes += 1;
+        self.notify.notify_all();
+    }
+}
+
+impl NotifyWaker {
+    fn wait_until(&self, timeout: Duration, mut settled: impl FnMut() -> bool) {
+        let deadline = Instant::now() + timeout;
+        loop {
+            let seen = *self.wakes.lock().unwrap_or_else(PoisonError::into_inner);
+            let outcome = flush();
+            if settled() {
+                return;
+            }
+            assert!(
+                Instant::now() < deadline,
+                "timed out waiting for Properties state"
+            );
+            if outcome.needs_another_frame {
+                continue;
+            }
+            let mut wakes = self.wakes.lock().unwrap_or_else(PoisonError::into_inner);
+            while *wakes == seen {
+                let remaining = deadline
+                    .checked_duration_since(Instant::now())
+                    .expect("timed out waiting for Properties state");
+                let (guard, wait_result) = self
+                    .notify
+                    .wait_timeout(wakes, remaining)
+                    .unwrap_or_else(PoisonError::into_inner);
+                wakes = guard;
+                assert!(
+                    !wait_result.timed_out() || *wakes != seen,
+                    "timed out waiting for Properties state"
+                );
+            }
+        }
+    }
+}
 
 struct DropSignal {
     dropped: Arc<AtomicUsize>,
@@ -42,7 +91,8 @@ impl Drop for DropSignal {
 #[test]
 fn standalone_properties_reconfigures_cache_in_place_and_retires_on_unmount() {
     let _ = install();
-    set_frame_waker(Arc::new(TestWaker::default()));
+    let waker = Arc::new(NotifyWaker::default());
+    set_frame_waker(waker.clone());
     let supervisor = Supervisor::new(false).expect("start test supervisor");
     let scope = supervisor.scope();
     let temp = tempfile::tempdir().expect("tempdir");
@@ -146,18 +196,13 @@ fn standalone_properties_reconfigures_cache_in_place_and_retires_on_unmount() {
 
     root.with(|| {
         let (props, prefs, initial_cache) = props_slot.borrow().clone().expect("props initialized");
-        for _ in 0..40 {
-            flush();
-            if initial_cache
+        waker.wait_until(Duration::from_secs(5), || {
+            initial_cache
                 .options()
                 .inspection
                 .external_thumbnailers
                 .is_some()
-            {
-                break;
-            }
-            std::thread::sleep(Duration::from_millis(10));
-        }
+        });
 
         let loaded_opts = initial_cache.options();
         assert_eq!(loaded_opts.capacity, 77);
@@ -276,55 +321,6 @@ fn properties_child_owner_disposes_selection_signals_without_disposing_parent() 
 
 #[test]
 fn properties_reload_survives_transient_hole_owner_cleanup() {
-    use std::sync::{Condvar, PoisonError};
-    use std::time::Instant;
-    use zgui::reactive::FrameWaker;
-
-    #[derive(Default)]
-    struct NotifyWaker {
-        wakes: Mutex<u64>,
-        notify: Condvar,
-    }
-
-    impl FrameWaker for NotifyWaker {
-        fn wake(&self) {
-            let mut wakes = self.wakes.lock().unwrap_or_else(PoisonError::into_inner);
-            *wakes += 1;
-            self.notify.notify_all();
-        }
-    }
-
-    impl NotifyWaker {
-        fn wait_until(&self, timeout: Duration, mut settled: impl FnMut() -> bool) {
-            let deadline = Instant::now() + timeout;
-            loop {
-                let seen = *self.wakes.lock().unwrap_or_else(PoisonError::into_inner);
-                let outcome = flush();
-                if settled() {
-                    return;
-                }
-                if outcome.needs_another_frame {
-                    continue;
-                }
-                let mut wakes = self.wakes.lock().unwrap_or_else(PoisonError::into_inner);
-                while *wakes == seen {
-                    let remaining = deadline
-                        .checked_duration_since(Instant::now())
-                        .expect("timed out waiting for Properties::reload");
-                    let (guard, wait_result) = self
-                        .notify
-                        .wait_timeout(wakes, remaining)
-                        .unwrap_or_else(PoisonError::into_inner);
-                    wakes = guard;
-                    assert!(
-                        !wait_result.timed_out() || *wakes != seen,
-                        "timed out waiting for Properties::reload"
-                    );
-                }
-            }
-        }
-    }
-
     let _ = install();
     let waker = Arc::new(NotifyWaker::default());
     set_frame_waker(Arc::clone(&waker) as Arc<dyn FrameWaker>);

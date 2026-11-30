@@ -57,6 +57,31 @@ pub(in crate::pages::workspace) fn wait_for_ui(
     }
 }
 
+/// For UI timers such as animation or deferred resize, visit the deadlines the
+/// runtime requested. Background I/O uses wait_for_ui with a stationary clock.
+#[track_caller]
+pub(in crate::pages::workspace) fn drive_ui_deadlines_until(
+    harness: &mut Harness<Box<dyn AppHandler>>,
+    description: &str,
+    ready: impl Fn() -> bool,
+) {
+    let watchdog = Instant::now() + Duration::from_secs(10);
+    loop {
+        harness.settle(32);
+        if ready() {
+            return;
+        }
+        assert!(
+            Instant::now() < watchdog,
+            "timed out waiting for {description}"
+        );
+        let deadline = harness
+            .parked_deadline()
+            .unwrap_or_else(|| panic!("no UI timer pending for {description}"));
+        harness.advance(deadline.saturating_duration_since(harness.now()));
+    }
+}
+
 thread_local! {
     static HEADER_CELL_NODES: RefCell<HashMap<Column, NodeRef>> = RefCell::new(HashMap::new());
     static ROW_CELL_NODES: RefCell<HashMap<(usize, Column), NodeRef>> = RefCell::new(HashMap::new());

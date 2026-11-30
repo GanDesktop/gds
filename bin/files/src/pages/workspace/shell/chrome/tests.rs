@@ -4,7 +4,6 @@ use std::{
     path::Path,
     rc::Rc,
     sync::Arc,
-    time::Duration,
 };
 
 use gds::{
@@ -14,7 +13,7 @@ use zgui::{
     app::Fonts,
     atlas::{SinkError, TextureFormat, TextureId, TextureSink},
     geom::{CssPx, Device, DevicePx, Point, Rect, Size},
-    platform::{AppHandler, PlatformError, Surface, SurfaceEvent},
+    platform::{AppHandler, Clock, PlatformError, Surface, SurfaceEvent},
     prelude::*,
     render::{
         ExternalTexture, FrameOutcome, FrameStats, MemoryReport, RenderCapabilities, RenderTarget,
@@ -22,7 +21,7 @@ use zgui::{
     },
     runtime::AppError,
     view,
-    vocab::{Modifiers, PointerAction, PointerButton, PointerEvent, Role, Timestamp},
+    vocab::{Modifiers, PointerAction, PointerButton, PointerEvent, Role},
 };
 use zgui_platform_headless::{Harness, OffscreenSurface};
 
@@ -283,14 +282,13 @@ fn click_at_with_modifiers(
     y: f32,
     button: PointerButton,
     modifiers: Modifiers,
-    ms: u64,
 ) {
     let mut ev = PointerEvent::mouse(Point::new(CssPx(x), CssPx(y)));
     harness.deliver_to_first(SurfaceEvent::Pointer {
         action: PointerAction::Moved,
         event: ev,
         modifiers,
-        timestamp: Timestamp::from_origin(Duration::from_millis(ms)),
+        timestamp: harness.platform().virtual_clock().timestamp(),
     });
     harness.pump();
     ev.button = Some(button);
@@ -298,20 +296,24 @@ fn click_at_with_modifiers(
         action: PointerAction::Pressed,
         event: ev,
         modifiers,
-        timestamp: Timestamp::from_origin(Duration::from_millis(ms)),
+        timestamp: harness.platform().virtual_clock().timestamp(),
     });
     harness.pump();
     harness.deliver_to_first(SurfaceEvent::Pointer {
         action: PointerAction::Released,
         event: ev,
         modifiers,
-        timestamp: Timestamp::from_origin(Duration::from_millis(ms + 50)),
+        timestamp: harness.platform().virtual_clock().timestamp(),
     });
     harness.settle(16);
 }
 
-fn click_at(harness: &mut Harness<Box<dyn AppHandler>>, x: f32, y: f32, ms: u64) {
-    click_at_with_modifiers(harness, x, y, PointerButton::Primary, Modifiers::NONE, ms);
+pub(in crate::pages::workspace) fn click_at(
+    harness: &mut Harness<Box<dyn AppHandler>>,
+    x: f32,
+    y: f32,
+) {
+    click_at_with_modifiers(harness, x, y, PointerButton::Primary, Modifiers::NONE);
 }
 
 pub(in crate::pages::workspace) fn click_button(
@@ -321,11 +323,27 @@ pub(in crate::pages::workspace) fn click_button(
     let buttons = collect_live_buttons(&harness.platform().offscreens()[0]);
     let button =
         find_button_by_label(&buttons, label).unwrap_or_else(|| panic!("missing button {label:?}"));
-    click_at(
+    click_at(harness, button.center_x() as f32, button.center_y() as f32);
+}
+
+fn resize_browser(
+    harness: &mut Harness<Box<dyn AppHandler>>,
+    browser: &Browser,
+    width: f32,
+    height: f32,
+) {
+    let scale = browser.0.root_focus.scale();
+    harness.deliver_to_first(SurfaceEvent::Resized(Size::new(
+        DevicePx(width * scale),
+        DevicePx(height * scale),
+    )));
+    crate::pages::workspace::shell::view::tests::drive_ui_deadlines_until(
         harness,
-        button.center_x() as f32,
-        button.center_y() as f32,
-        100,
+        "workspace resize",
+        || {
+            browser.0.window_width.get_untracked() == width
+                && browser.0.window_height.get_untracked() == height
+        },
     );
 }
 

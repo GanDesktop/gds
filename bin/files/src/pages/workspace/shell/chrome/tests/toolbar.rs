@@ -1,4 +1,5 @@
-use std::{cell::RefCell, path::Path, rc::Rc, time::Duration};
+use crate::pages::workspace::shell::view::tests::wait_for_ui;
+use std::{cell::RefCell, path::Path, rc::Rc};
 
 use gds::{
     app::Gds,
@@ -9,7 +10,7 @@ use gds::{
 use zgui::{
     app::Fonts,
     geom::{DevicePx, Size},
-    platform::{AppHandler, PlatformError, SurfaceEvent},
+    platform::{AppHandler, Clock, PlatformError, SurfaceEvent},
     prelude::*,
     reactive::{Mounted, flush, install},
     view,
@@ -284,12 +285,7 @@ fn clicking_outside_address_bar_exits_edit_mode() {
         };
 
         // 1. Click Edit location button (press & release in separate frames like a real user).
-        click_at(
-            &mut harness,
-            edit.center_x() as f32,
-            edit.center_y() as f32,
-            100,
-        );
+        click_at(&mut harness, edit.center_x() as f32, edit.center_y() as f32);
         assert_editing_and_focused(&browser, "after clicking Edit location");
 
         // 2. Clicking inside the address input itself keeps edit mode open.
@@ -297,12 +293,11 @@ fn clicking_outside_address_bar_exits_edit_mode() {
             &mut harness,
             (edit.x0 - 40.0) as f32,
             edit.center_y() as f32,
-            250,
         );
         assert_editing_and_focused(&browser, "after clicking inside address input");
 
         // 3. Click outside onto the blank file-list / marquee area.
-        click_at(&mut harness, 700.0, 500.0, 400);
+        click_at(&mut harness, 700.0, 500.0);
         assert!(
             matches!(
                 browser.0.address_presentation.get_untracked(),
@@ -316,12 +311,11 @@ fn clicking_outside_address_bar_exits_edit_mode() {
             &mut harness,
             (edit.x0 - 30.0) as f32,
             edit.center_y() as f32,
-            600,
         );
         assert_editing_and_focused(&browser, "after clicking address bar blank area");
 
         // 5. Click outside onto the sidebar blank area.
-        click_at(&mut harness, 80.0, 500.0, 800);
+        click_at(&mut harness, 80.0, 500.0);
         assert!(
             matches!(
                 browser.0.address_presentation.get_untracked(),
@@ -331,15 +325,10 @@ fn clicking_outside_address_bar_exits_edit_mode() {
         );
 
         // 6. Click current leaf breadcrumb to enter edit mode, then click toolbar drag strip.
-        click_at(
-            &mut harness,
-            leaf.center_x() as f32,
-            leaf.center_y() as f32,
-            1000,
-        );
+        click_at(&mut harness, leaf.center_x() as f32, leaf.center_y() as f32);
         assert_editing_and_focused(&browser, "after clicking current leaf breadcrumb");
 
-        click_at(&mut harness, 100.0, edit.center_y() as f32, 1200);
+        click_at(&mut harness, 100.0, edit.center_y() as f32);
         assert!(
             matches!(
                 browser.0.address_presentation.get_untracked(),
@@ -412,7 +401,7 @@ fn dragging_across_files_top_bar_controls_suppresses_clicks_while_editing_stays_
             let drag_from =
                 |harness: &mut Harness<Box<dyn AppHandler>>, x: f32, y: f32, dx: f32, dy: f32| {
                     use zgui::geom::{CssPx, Point};
-                    use zgui::vocab::{PointerAction, PointerButton, PointerEvent, Timestamp};
+                    use zgui::vocab::{PointerAction, PointerButton, PointerEvent};
 
                     let start_pt = Point::new(CssPx(x), CssPx(y));
                     let end_pt = Point::new(CssPx(x + dx), CssPx(y + dy));
@@ -420,27 +409,27 @@ fn dragging_across_files_top_bar_controls_suppresses_clicks_while_editing_stays_
                         action: PointerAction::Moved,
                         event: PointerEvent::mouse(start_pt),
                         modifiers: Modifiers::NONE,
-                        timestamp: Timestamp::from_origin(Duration::from_millis(100)),
+                        timestamp: harness.platform().virtual_clock().timestamp(),
                     });
                     harness.deliver_to_first(SurfaceEvent::Pointer {
                         action: PointerAction::Pressed,
                         event: PointerEvent::mouse(start_pt).with_button(PointerButton::Primary),
                         modifiers: Modifiers::NONE,
-                        timestamp: Timestamp::from_origin(Duration::from_millis(100)),
+                        timestamp: harness.platform().virtual_clock().timestamp(),
                     });
                     harness.settle(6);
                     harness.deliver_to_first(SurfaceEvent::Pointer {
                         action: PointerAction::Moved,
                         event: PointerEvent::mouse(end_pt),
                         modifiers: Modifiers::NONE,
-                        timestamp: Timestamp::from_origin(Duration::from_millis(120)),
+                        timestamp: harness.platform().virtual_clock().timestamp(),
                     });
                     harness.settle(6);
                     harness.deliver_to_first(SurfaceEvent::Pointer {
                         action: PointerAction::Released,
                         event: PointerEvent::mouse(end_pt).with_button(PointerButton::Primary),
                         modifiers: Modifiers::NONE,
-                        timestamp: Timestamp::from_origin(Duration::from_millis(140)),
+                        timestamp: harness.platform().virtual_clock().timestamp(),
                     });
                     harness.settle(12);
                 };
@@ -512,7 +501,6 @@ fn dragging_across_files_top_bar_controls_suppresses_clicks_while_editing_stays_
                 harness,
                 (edit_btn.x0 - 40.0) as f32,
                 edit_btn.center_y() as f32,
-                300,
             );
             assert!(
                 matches!(
@@ -555,15 +543,9 @@ fn orthogonal_responsive_tiers_and_proportional_list_scaling_contracts() {
         |browser| AnyView::new(browser.view()),
         |harness, browser| {
             let surface = harness.platform().offscreens()[0].clone();
-            let deadline = std::time::Instant::now() + Duration::from_secs(3);
-            while browser.read_untracked(|ws| ws.tab().rows.len() < 2) {
-                assert!(
-                    std::time::Instant::now() < deadline,
-                    "timed out loading fixture rows"
-                );
-                harness.advance(Duration::from_millis(25));
-                harness.pump();
-            }
+            wait_for_ui(harness, "both fixture rows", |_| {
+                browser.read_untracked(|ws| ws.tab().rows.len() >= 2)
+            });
             harness.settle(8);
 
             // 1. Wide x Normal (1240 x 760): Details toggles cleanly; Locations starts expanded.
@@ -587,12 +569,7 @@ fn orthogonal_responsive_tiers_and_proportional_list_scaling_contracts() {
             assert!(loc_bounds_normal.size.height.0 > 60.0);
 
             // 2. Compact x Normal (960 x 760): Details is suppressed while Sidebar stays toggleable.
-            harness.deliver_to_first(SurfaceEvent::Resized(Size::new(
-                DevicePx(960.0),
-                DevicePx(760.0),
-            )));
-            harness.advance(Duration::from_millis(25));
-            harness.settle(12);
+            super::resize_browser(harness, browser, 960.0, 760.0);
             assert_eq!(
                 Geometry(browser).width_tier_untracked(),
                 gds::ui::window::WidthTier::Compact
@@ -614,12 +591,7 @@ fn orthogonal_responsive_tiers_and_proportional_list_scaling_contracts() {
             // 3. Compact x Micro (960 x 440): Locations auto-collapses without mutating preferences,
             //    toolbar exposes `page-actions` (`...`), and Ctrl+F opens + Esc collapses the 24px
             //    footer filter.
-            harness.deliver_to_first(SurfaceEvent::Resized(Size::new(
-                DevicePx(960.0),
-                DevicePx(440.0),
-            )));
-            harness.advance(Duration::from_millis(25));
-            harness.settle(12);
+            super::resize_browser(harness, browser, 960.0, 440.0);
             assert_eq!(
                 Geometry(browser).height_tier_untracked(),
                 gds::ui::window::HeightTier::Micro
@@ -678,7 +650,6 @@ fn orthogonal_responsive_tiers_and_proportional_list_scaling_contracts() {
                 DevicePx(1240.0),
                 DevicePx(760.0),
             )));
-            harness.advance(Duration::from_millis(25));
             browser.0.owner.with(|| {
                 Gds::current()
                     .appearance()
@@ -773,19 +744,13 @@ fn volumes_page_saves_and_displays_the_selected_mount_point() {
                 harness,
                 trigger.center_x() as f32,
                 trigger.center_y() as f32,
-                100,
             );
             let items = collect_live_role(&surface, Role::MenuItemCheckBox);
             let (choice, _) = items
                 .iter()
                 .find(|(item, _)| item.label == secondary.to_string_lossy())
                 .expect("alternate mount in menu");
-            click_at(
-                harness,
-                choice.center_x() as f32,
-                choice.center_y() as f32,
-                200,
-            );
+            click_at(harness, choice.center_x() as f32, choice.center_y() as f32);
             assert_eq!(
                 browser
                     .0
@@ -842,12 +807,7 @@ fn extensions_page_discloses_thumbnailers_and_warns_when_unsandboxed() {
             let closed = disclosure();
             assert_eq!(closed.expanded, Some(false));
             assert!(!shows_text("test-image-thumbnailer"));
-            click_at(
-                harness,
-                closed.center_x() as f32,
-                closed.center_y() as f32,
-                100,
-            );
+            click_at(harness, closed.center_x() as f32, closed.center_y() as f32);
             assert_eq!(disclosure().expanded, Some(true));
             assert!(shows_text("test-image-thumbnailer"));
             assert!(shows_text("AVIF"));
@@ -956,18 +916,9 @@ fn enabling_external_thumbnailers_refreshes_video_thumbnails_in_grid_and_details
 
         let browser = browser_slot.borrow().clone().expect("browser constructed");
         // Wait for directory load so clip.mp4 is listed.
-        let load_deadline = std::time::Instant::now() + Duration::from_secs(5);
-        while browser.read_untracked(|state| state.tab().rows.is_empty()) {
-            assert!(
-                std::time::Instant::now() < load_deadline,
-                "timed out waiting for temp dir listing"
-            );
-            harness.advance(Duration::from_millis(20));
-            harness.pump();
-            flush();
-            harness.settle(4);
-            std::thread::sleep(Duration::from_millis(10));
-        }
+        wait_for_ui(&mut harness, "clip.mp4 directory row", |_| {
+            browser.read_untracked(|ws| ws.tab().rows.iter().any(|row| row.label() == "clip.mp4"))
+        });
 
         crate::pages::workspace::panes::inspection::tests::clear_recorded_artwork_nodes();
         Navigator(&browser).toggle_view();
@@ -994,44 +945,27 @@ fn enabling_external_thumbnailers_refreshes_video_thumbnails_in_grid_and_details
         let surface = harness.platform().offscreens()[0].clone();
         let ext_label = gds::i18n::text_untracked("settings-extensions");
         click_button(&mut harness, &ext_label);
-        let probe_deadline = std::time::Instant::now() + Duration::from_secs(5);
-        let mut clicked_switch = false;
-        while std::time::Instant::now() < probe_deadline {
-            harness.advance(Duration::from_millis(30));
-            harness.pump();
-            flush();
-            harness.settle(8);
+        let enabled_switch = || {
             let buttons = collect_live_buttons(&surface);
-            let tags_btn =
-                find_button_by_label(&buttons, &gds::i18n::text_untracked("tags-detect"));
-            let thumb_btn =
-                find_button_by_label(&buttons, &gds::i18n::text_untracked("thumbnailers-detect"));
-            if let (Some(tags_btn), Some(thumb_btn)) = (tags_btn, thumb_btn) {
-                let switches = collect_live_role(&surface, Role::Switch);
-                let mut candidates: Vec<_> = switches
-                    .into_iter()
-                    .filter(|(sw, disabled)| {
-                        !disabled && sw.y0 > tags_btn.y1 && sw.y1 < thumb_btn.y0
-                    })
-                    .collect();
-                candidates.sort_by(|a, b| a.0.y0.total_cmp(&b.0.y0));
-                if let Some((enable_sw, _)) = candidates.first() {
-                    click_at(
-                        &mut harness,
-                        enable_sw.center_x() as f32,
-                        enable_sw.center_y() as f32,
-                        100,
-                    );
-                    harness.settle(12);
-                    clicked_switch = true;
-                    break;
-                }
-            }
-            std::thread::sleep(Duration::from_millis(15));
-        }
-        assert!(
-            clicked_switch,
-            "enable external thumbnailers switch must become enabled after bwrap probe"
+            let tags = find_button_by_label(&buttons, &gds::i18n::text_untracked("tags-detect"))?;
+            let thumbnails =
+                find_button_by_label(&buttons, &gds::i18n::text_untracked("thumbnailers-detect"))?;
+            collect_live_role(&surface, Role::Switch)
+                .into_iter()
+                .filter(|(item, disabled)| {
+                    !disabled && item.y0 > tags.y1 && item.y1 < thumbnails.y0
+                })
+                .map(|(item, _)| item)
+                .min_by(|a, b| a.y0.total_cmp(&b.y0))
+        };
+        wait_for_ui(&mut harness, "enabled external thumbnailers switch", |_| {
+            enabled_switch().is_some()
+        });
+        let switch = enabled_switch().expect("enabled external thumbnailers switch");
+        click_at(
+            &mut harness,
+            switch.center_x() as f32,
+            switch.center_y() as f32,
         );
         assert!(
             browser.0.preferences.snapshot().thumbnailers.enabled,
@@ -1060,64 +994,24 @@ fn enabling_external_thumbnailers_refreshes_video_thumbnails_in_grid_and_details
                 .expect("clip.mp4 row present")
         });
 
-        let thumb_deadline = std::time::Instant::now() + Duration::from_secs(10);
-        let mut ready = false;
-        while std::time::Instant::now() < thumb_deadline {
-            harness.advance(Duration::from_millis(30));
-            harness.pump();
-            flush();
-            harness.settle(6);
+        let thumbnail_ready = Signal::derive_local({
             let cache = browser.0.inspections.get_untracked();
-            let peek_ready = Signal::derive_local({
-                let cache = cache.clone();
-                let clip_source = clip_source.clone();
-                move || {
-                    cache
-                        .peek(&clip_source)
-                        .is_some_and(|snap| matches!(snap.thumbnail, InspectionState::Ready(_)))
-                }
-            })
-            .get_untracked();
-            if peek_ready
-                && crate::pages::workspace::panes::inspection::tests::tile_thumb_node("clip.mp4")
-                    .is_some()
-                && crate::pages::workspace::panes::inspection::tests::details_thumb_node().is_some()
-                && crate::pages::workspace::panes::inspection::tests::details_fallback_node()
-                    .is_none()
-            {
-                ready = true;
-                break;
+            move || {
+                cache
+                    .peek(&clip_source)
+                    .is_some_and(|snap| matches!(snap.thumbnail, InspectionState::Ready(_)))
             }
-            std::thread::sleep(Duration::from_millis(20));
-        }
-        assert!(
-            ready,
-            "enabling external thumbnailers must generate and display clip.mp4 thumbnail in both Grid view and Details panel (external={:?}, tile={:?}, details={:?}, details_fallback={:?}, thumb_state={:?})",
-            browser
-                .0
-                .external_thumbnailers
-                .borrow()
-                .as_ref()
-                .map(|e| e.entry_count()),
-            crate::pages::workspace::panes::inspection::tests::tile_thumb_node("clip.mp4")
-                .is_some(),
-            crate::pages::workspace::panes::inspection::tests::details_thumb_node().is_some(),
-            crate::pages::workspace::panes::inspection::tests::details_fallback_node().is_some(),
-            Signal::derive_local({
-                let cache = browser.0.inspections.get_untracked();
-                let clip_source = clip_source.clone();
-                move || {
-                    cache.peek(&clip_source).map(|snap| match snap.thumbnail {
-                        InspectionState::NotRequested => "NotRequested".to_owned(),
-                        InspectionState::Loading => "Loading".to_owned(),
-                        InspectionState::Ready(_) => "Ready".to_owned(),
-                        InspectionState::Unavailable => "Unavailable".to_owned(),
-                        InspectionState::TooLarge => "TooLarge".to_owned(),
-                        InspectionState::Failed(err) => format!("Failed({err})"),
-                    })
-                }
-            })
-            .get_untracked(),
+        });
+        wait_for_ui(
+            &mut harness,
+            "clip.mp4 thumbnail in Grid and Details",
+            |_| {
+                use crate::pages::workspace::panes::inspection::tests as artwork;
+                thumbnail_ready.get_untracked()
+                    && artwork::tile_thumb_node("clip.mp4").is_some()
+                    && artwork::details_thumb_node().is_some()
+                    && artwork::details_fallback_node().is_none()
+            },
         );
 
         gds::service::file_inspection::invalidate_thumbnail_cache(&start_driver.join("clip.mp4"));
