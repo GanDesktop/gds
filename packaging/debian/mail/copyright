@@ -1,0 +1,15 @@
+Format: https://www.debian.org/doc/packaging-manuals/copyright-format/1.0/
+Upstream-Name: GDS Mail
+Source: https://github.com/GanDesktop/gds
+
+Comment: /usr/share/doc/gds-mail/third-party.json lists the crates compiled for
+ both executables, their declared licenses, authors, sources and notices.
+ Its relative paths refer to texts in /usr/share/doc/gds-mail/licenses/.
+ The two Cargo lockfiles identify source revisions and registry checksums.
+ System library licenses are installed with their Debian packages.
+
+Files: *
+Copyright: GDS contributors
+License: Apache-2.0
+ On Debian systems, the complete text of the Apache License, Version 2.0
+ is in /usr/share/common-licenses/Apache-2.0.

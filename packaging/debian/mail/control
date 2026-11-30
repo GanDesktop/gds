@@ -1,0 +1,27 @@
+Source: gds-mail
+Section: mail
+Priority: optional
+Maintainer: GDS contributors <u4t145@163.com>
+Build-Depends: debhelper-compat (= 13), cargo, clang, llvm, libclang-dev, pkg-config,
+ libwayland-dev, libxkbcommon-dev, libxkbcommon-x11-dev, libfontconfig1-dev,
+ libfreetype-dev, libxcb1-dev, libvulkan-dev, libssl-dev, libglib2.0-dev,
+ zlib1g-dev, python3, python3-setuptools, perl, m4, unzip, desktop-file-utils
+Standards-Version: 4.7.2
+Rules-Requires-Root: no
+Homepage: https://github.com/GanDesktop/gds
+
+Package: gds-mail
+Architecture: any
+Depends: ${shlibs:Depends}, ${misc:Depends}, python3, ca-certificates,
+ libwayland-client0, libxkbcommon0, libxkbcommon-x11-0, libfontconfig1,
+ libegl1, libgl1, libvulkan1, dbus-user-session, xdg-desktop-portal,
+ shared-mime-info, libglib2.0-bin, glib-networking, gsettings-desktop-schemas,
+ python3-icalendar, python3-recurring-ical-events, python3-authres, python3-dkim,
+ python3-cryptography, python3-asn1crypto,
+ poppler-utils, bubblewrap, weasyprint, enchant-2, gnupg, gpgsm, openssl
+Recommends: default-dbus-session-bus | dbus-daemon, gnome-keyring | org.freedesktop.secrets,
+ mesa-vulkan-drivers | vulkan-icd, fonts-noto-core, hunspell-en-us | hunspell-dictionary
+Suggests: fonts-noto-cjk
+Description: GDS desktop mail client with an embedded Servo HTML reader
+ Read, search, compose and submit mail in the native GDS workspace.
+ The package includes the matching Servo reader and its built-in resources.

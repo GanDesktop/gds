@@ -1,0 +1,32 @@
+#!/usr/bin/make -f
+export GDS_PROFILE ?= release
+export GDS_SOURCE ?= $(CURDIR)
+export CARGO_TARGET_DIR ?= $(CURDIR)/target
+export MOZJS_FROM_SOURCE = 1
+binary_profile = $(if $(filter dev,$(GDS_PROFILE)),debug,$(GDS_PROFILE))
+native = $(CARGO_TARGET_DIR)/$(binary_profile)
+diagnostics = --message-format=json-render-diagnostics
+docs = debian/gds-mail/usr/share/doc/gds-mail
+
+%:
+	dh $@
+
+override_dh_auto_configure:
+
+override_dh_auto_build:
+	cd $(GDS_SOURCE) && cargo build --locked --profile $(GDS_PROFILE) --manifest-path bin/mail/servo-view/Cargo.toml $(diagnostics) > $(CURDIR)/servo.artifacts
+	cd $(GDS_SOURCE) && cargo build --locked --profile $(GDS_PROFILE) --features mail --bin gds-mail $(diagnostics) > $(CURDIR)/mail.artifacts
+
+override_dh_auto_test:
+	$(native)/gds-mail --help >/dev/null
+
+override_dh_auto_install:
+	python3 $(GDS_SOURCE)/packaging/linux/install.py debian/gds-mail $(native) --component mail
+	desktop-file-validate debian/gds-mail/usr/share/applications/io.github.GanDesktop.Mail.desktop
+	install -d $(docs)
+	install -m644 $(GDS_SOURCE)/Cargo.lock $(docs)/mail.Cargo.lock
+	install -m644 $(GDS_SOURCE)/bin/mail/servo-view/Cargo.lock $(docs)/servo.Cargo.lock
+	python3 debian/licenses.py $(docs) mail.artifacts servo.artifacts
+
+override_dh_compress:
+	dh_compress -X/licenses/ -Xthird-party.json

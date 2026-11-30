@@ -1,0 +1,22 @@
+FROM debian:trixie-slim AS pointer
+WORKDIR /pointer
+COPY desktop_pointer.c .
+RUN sed -i 's/^Types: deb$/Types: deb deb-src/' /etc/apt/sources.list.d/debian.sources \
+    && apt-get update && apt-get install -y --no-install-recommends gcc libc6-dev linux-libc-dev libwayland-dev libwayland-bin dpkg-dev pkg-config \
+    && apt-get source wlrctl \
+    && xml=$(find . -name wlr-virtual-pointer-unstable-v1.xml -print -quit) \
+    && wayland-scanner client-header "$xml" pointer.h && wayland-scanner private-code "$xml" pointer.c \
+    && cc -O2 desktop_pointer.c pointer.c $(pkg-config --cflags --libs wayland-client) -o /pointer/mail-test-pointer
+
+FROM debian:trixie-slim
+ENV DEBIAN_FRONTEND=noninteractive
+COPY candidate.deb /tmp/candidate.deb
+RUN apt-get update && apt-get install -y --no-install-recommends /tmp/candidate.deb \
+    && dpkg-query -W -f='${binary:Package}\t${Version}\t${Installed-Size}\n' >/installed-runtime.tsv \
+    && rm -f /tmp/candidate.deb
+RUN apt-get install -y --no-install-recommends sway wtype grim wf-recorder ffmpeg \
+    dbus-daemon default-jre-headless python3-pil mesa-vulkan-drivers libgl1-mesa-dri \
+    fonts-dejavu-core fonts-noto-core fonts-noto-cjk \
+    && useradd --create-home --shell /bin/sh mailqa && rm -rf /var/lib/apt/lists/*
+COPY --from=pointer /pointer/mail-test-pointer /usr/local/bin/mail-test-pointer
+RUN apt-get update && apt-get install -y --no-install-recommends wl-clipboard && rm -rf /var/lib/apt/lists/*

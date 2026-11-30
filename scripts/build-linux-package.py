@@ -37,12 +37,24 @@ def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument('target', choices=['arch', 'debian', 'ubuntu'])
     parser.add_argument('--release', help='Debian/Ubuntu container release (default: trixie/noble)')
-    parser.add_argument('--profile', choices=['dev', 'release'], default='dev')
+    parser.add_argument('--component', choices=['suite', 'mail'], default='suite')
+    parser.add_argument('--cache-dir', type=Path, help='Dedicated container build cache directory')
+    parser.add_argument('--offline-cargo-cache', type=Path, metavar='CARGO_HOME',
+                        help='Use an existing Cargo registry and Git checkout cache read-only for an offline build')
+    parser.add_argument('--profile', choices=['dev', 'release'])
     parser.add_argument('--package-release', type=int, help='Package revision for releases (default: timestamp)')
     parser.add_argument('--release-tag', help='Arch: build the published tag from its downloaded source archive')
     parser.add_argument('--engine', choices=['docker', 'podman'],
                         default='docker' if shutil.which('docker') else 'podman')
     args = parser.parse_args()
+    if args.offline_cargo_cache:
+        args.offline_cargo_cache = args.offline_cargo_cache.resolve()
+        if not all((args.offline_cargo_cache / child).is_dir() for child in ("registry", "git")):
+            parser.error("--offline-cargo-cache requires registry and git directories")
+    mail = args.component == 'mail'
+    if mail and args.target == 'arch':
+        parser.error('The Mail package uses the Debian or Ubuntu packaging recipe')
+    args.profile = args.profile or ('release' if mail else 'dev')
     if args.package_release is not None and args.package_release < 1:
         parser.error('--package-release must be positive')
     if not shutil.which(args.engine):
@@ -56,8 +68,8 @@ def main():
         parser.error('release must be a container tag such as trixie or noble')
     project = Path(__file__).resolve().parent.parent
     packaging = 'arch' if args.target == 'arch' else 'debian'
-    label = f'{args.target}-{release}'
-    cache = project / 'target' / label
+    label = f'{args.target}-{release}' + ('-mail' if mail else '')
+    cache = args.cache_dir.resolve() if args.cache_dir else project / 'target' / label
     output = project / 'target' / ('arch' if packaging == 'arch' else 'deb') / label
     work = cache / 'package'
     work.mkdir(parents=True, exist_ok=True)
@@ -74,13 +86,20 @@ def main():
             cwd=project, text=True).strip()
         if tag_revision != revision:
             parser.error('HEAD must match --release-tag')
-    image = f'gds-{packaging}-builder:{label}'
+    image = f'gds-{packaging}-builder:{args.target}-{release}'
     build = [args.engine, 'build', '-t', image, '-f',
              str(project / 'packaging' / packaging / 'Containerfile')]
     if packaging == 'debian':
         build += ['--build-arg', f'BASE_IMAGE={args.target}:{release}']
     build += ['--build-arg', f'BUILD_UID={os.getuid()}', str(project / 'packaging' / packaging)]
     subprocess.run(build, check=True)
+
+    if mail:
+        base_image = image
+        image = f'gds-mail-builder:{args.target}-{release}'
+        recipe = project / 'packaging/debian/mail/Containerfile'
+        subprocess.run([args.engine, 'build', '-f', str(recipe), '-t', image,
+                        '--build-arg', f'BASE_IMAGE={base_image}', str(recipe.parent)], check=True)
 
     if packaging == 'arch':
         for stale in output.glob('*.pkg.tar.zst'):
@@ -114,12 +133,15 @@ def main():
             entry = ['bash', '-ec', 'makepkg --noextract --nodeps --force; '
                      'makepkg --printsrcinfo > /output/.SRCINFO']
     else:
-        for directory in (output, cache):
+        for directory in (() if mail else (output, cache)):
             for pattern in ('*.deb', '*.buildinfo', '*.changes'):
                 for stale in directory.glob(pattern):
                     stale.unlink()
-        shutil.copytree(project / 'packaging/debian', work / 'debian', dirs_exist_ok=True,
-                        ignore=shutil.ignore_patterns('Containerfile'))
+        recipe = project / 'packaging/debian'
+        if mail:
+            recipe = recipe / 'mail'
+        shutil.copytree(recipe, work / 'debian', dirs_exist_ok=True,
+                        ignore=shutil.ignore_patterns('Containerfile', 'mail'))
         if args.package_release is not None:
             distro_version = resolve_deb_version_suffix(args.target, release)
             if distro_version is None:
@@ -128,10 +150,21 @@ def main():
         else:
             package_release = f'0.{stamp}'
         (work / 'debian/changelog').write_text(
-            f'gds ({version}-{package_release}) unstable; urgency=medium\n\n'
+            f'{"gds-mail" if mail else "gds"} ({version}-{package_release}) unstable; urgency=medium\n\n'
             f'  * Local {args.target} {release} build of {revision}.\n\n'
             f' -- 4t145 <u4t145@163.com>  {format_datetime(now)}\n')
-        entry = ['bash', '-c', 'dpkg-buildpackage -b -us -uc -d && cp /cache/*.deb /cache/*.buildinfo /cache/*.changes /output/']
+        if mail:
+            entry = ['bash', '-ec', """
+                dpkg-buildpackage -b -us -uc -d
+                arch=$(dpkg-architecture -qDEB_HOST_ARCH)
+                version=$(dpkg-parsechangelog -S Version)
+                name="gds-mail_${version}_${arch}"
+                cp "/cache/$name.deb" "/cache/$name.buildinfo" "/cache/$name.changes" /output/
+                debug="/cache/gds-mail-dbgsym_${version}_${arch}.deb"
+                if test -f "$debug"; then cp "$debug" /output/; fi
+            """]
+        else:
+            entry = ['bash', '-c', 'dpkg-buildpackage -b -us -uc -d && cp /cache/*.deb /cache/*.buildinfo /cache/*.changes /output/']
 
     command = [args.engine, 'run', '--rm', '--user', f'{os.getuid()}:{os.getgid()}']
     if args.engine == 'podman':
@@ -146,6 +179,13 @@ def main():
         'PKGDEST': '/output', 'CARGO_NET_GIT_FETCH_WITH_CLI': 'true',
         'GIT_CONFIG_COUNT': '1', 'GIT_CONFIG_KEY_0': 'safe.directory', 'GIT_CONFIG_VALUE_0': '/source',
     }
+    if args.offline_cargo_cache:
+        for child in ('registry', 'git'):
+            source = args.offline_cargo_cache / child
+            command += ['--mount', f'type=bind,source={source},target=/cache/cargo/{child},readonly']
+        environment['CARGO_NET_OFFLINE'] = 'true'
+    if mail:
+        environment['MOZJS_FROM_SOURCE'] = '1'
     for name in ['CARGO_BUILD_JOBS']:
         if name in os.environ:
             environment[name] = os.environ[name]
