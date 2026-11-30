@@ -11,7 +11,7 @@ python3 scripts/build-linux-package.py debian --component mail --package-release
 sudo apt install ./target/deb/debian-trixie-mail/gds-mail_0.0.5-4~debian13_amd64.deb
 ```
 
-The revision must increase for upgrades of the same application version. A new upstream version takes precedence over the package revision. The output directory retains earlier revisions so two packages can be compared. The debug-symbol package is optional. For a prepared Cargo cache, pass `--offline-cargo-cache /path/to/cargo-home`. Only its registry and Git sources are mounted in the builder. Use `--cache-dir /path/to/dedicated-build-cache` to share compiler outputs between checkouts on the same host.
+The revision must increase for upgrades of the same application version. A new upstream version takes precedence over the package revision. The output directory retains earlier revisions so two packages can be compared. The debug-symbol package is optional. For a prepared Cargo cache, pass `--offline-cargo-cache /path/to/cargo-home`. Only its registry and Git sources are mounted in the builder. Use `--cache-dir /path/to/build-caches` to share compiler outputs between checkouts on the same host. Each target gets its own subdirectory.
 
 ## Dependencies and licenses
 

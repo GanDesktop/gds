@@ -38,7 +38,7 @@ def main():
     parser.add_argument('target', choices=['arch', 'debian', 'ubuntu'])
     parser.add_argument('--release', help='Debian/Ubuntu container release (default: trixie/noble)')
     parser.add_argument('--component', choices=['suite', 'mail'], default='suite')
-    parser.add_argument('--cache-dir', type=Path, help='Dedicated container build cache directory')
+    parser.add_argument('--cache-dir', type=Path, help='Parent directory for per-target container build caches')
     parser.add_argument('--offline-cargo-cache', type=Path, metavar='CARGO_HOME',
                         help='Use an existing Cargo registry and Git checkout cache read-only for an offline build')
     parser.add_argument('--profile', choices=['dev', 'release'])
@@ -69,7 +69,8 @@ def main():
     project = Path(__file__).resolve().parent.parent
     packaging = 'arch' if args.target == 'arch' else 'debian'
     label = f'{args.target}-{release}' + ('-mail' if mail else '')
-    cache = args.cache_dir.resolve() if args.cache_dir else project / 'target' / label
+    cache_root = args.cache_dir.resolve() if args.cache_dir else project / 'target'
+    cache = cache_root / label
     output = project / 'target' / ('arch' if packaging == 'arch' else 'deb') / label
     work = cache / 'package'
     work.mkdir(parents=True, exist_ok=True)
