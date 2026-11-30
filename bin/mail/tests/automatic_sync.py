@@ -14,7 +14,7 @@ import sys
 import threading
 import time
 
-from accounts import isolated, keyring, local_demo
+from accounts import isolated, is_locked, keyring, local_demo
 from sync_proxy import Proxy
 
 
@@ -59,7 +59,14 @@ class Watch:
                 raise AssertionError(("monitor stopped", self.p.stderr.read()))
             self.latest = {(r["account"], r["folder"]): r for r in rows}
             self.seen.extend(rows)
-        raise AssertionError(("no expected state", label, folder, self.latest))
+        diagnostic = {}
+        if any(row["phase"] == "authentication" for row in self.latest.values()):
+            # Only query after failure so measuring service readiness cannot hide a restart race.
+            try:
+                diagnostic["private_login_collection_locked"] = is_locked()
+            except (OSError, subprocess.SubprocessError) as exc:
+                diagnostic["private_collection_probe"] = type(exc).__name__
+        raise AssertionError(("no expected state", label, folder, self.latest, diagnostic))
 
     def close(self):
         if self.p.poll() is None:
@@ -106,9 +113,11 @@ with tempfile.TemporaryFile() as f:
 
     with (
         local_demo.local_server(False, extra_users=["second"]) as (fixture, ports, _),
-        keyring(secrets.token_hex(20)),
+        contextlib.ExitStack() as credentials,
         contextlib.closing(Proxy(ports["imap"])) as proxy,
     ):
+        keyring_password = secrets.token_hex(20)
+        credentials.enter_context(keyring(keyring_password))
         password = fixture["GDS_MAIL_PASSWORD"]
 
         def profile(name, user, port):
@@ -259,9 +268,23 @@ with tempfile.TemporaryFile() as f:
         with contextlib.closing(Watch(binary, client, first)) as restarted:
             assert restarted.wait("Office", match=state("polling"))["arrivals"] == 0
             assert restarted.wait("Home", match=state("idle"))["arrivals"] == 0
+        # Exercise the separately reported restart failure on a real missing service.
+        # The isolated bus cannot activate a replacement daemon. The same stored
+        # collection is reopened, without resetting the mailbox or its watermark.
+        credentials.close()
+        with contextlib.closing(Watch(binary, client, first)) as unavailable:
+            for label in ("Office", "Home"):
+                failure = unavailable.wait(label, match=state("authentication"))
+                assert failure["next_retry"] is None
+                assert "keyring" in failure["detail"].lower(), failure
+            credentials.enter_context(keyring(keyring_password))
+            unavailable.command("retry", key)
+            unavailable.command("retry", home["key"])
+            assert unavailable.wait("Office", match=state("polling"))["arrivals"] == 0
+            assert unavailable.wait("Home", match=state("idle"))["arrivals"] == 0
     print(
         "PASS IDLE arrival, polling fallback, persistent no-repeat notifications, offline backoff, automatic reconnect, "
-        "independent second account, folder-only network cancellation and authenticated cursor recovery 21 → 65"
+        "independent second account, folder-only network cancellation, authenticated cursor recovery 21 → 65, and two-account Secret Service restart recovery"
     )
 
 

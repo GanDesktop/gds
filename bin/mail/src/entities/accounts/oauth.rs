@@ -106,11 +106,17 @@ impl Registration {
             settings.sent_mode = Some("server".into());
             return Ok(());
         }
+        let consumer =
+            matches!(&self.service, Provider::Microsoft { tenant } if tenant == "consumers");
         let (imap, smtp, port, security) = match self.service {
             Provider::Google => ("imap.gmail.com", "smtp.gmail.com", 465, Security::Tls),
             Provider::Microsoft { .. } => (
                 "outlook.office365.com",
-                "smtp.office365.com",
+                if consumer {
+                    "smtp-mail.outlook.com"
+                } else {
+                    "smtp.office365.com"
+                },
                 587,
                 Security::Starttls,
             ),
@@ -127,7 +133,19 @@ impl Registration {
             user: address.addr.clone(),
         };
         settings.imap = endpoint(imap, 993, Security::Tls);
-        settings.smtp = endpoint(smtp, port, security);
+        if consumer && !settings.smtp.host.trim().is_empty() {
+            let host = settings.smtp.host.trim().trim_end_matches('.');
+            ensure!(
+                host.eq_ignore_ascii_case("smtp-mail.outlook.com")
+                    || host.eq_ignore_ascii_case("smtp.office365.com"),
+                "Choose the Outlook.com submission server before signing in with a Microsoft personal account"
+            );
+            if settings.smtp.user.trim().is_empty() {
+                settings.smtp.user.clone_from(&address.addr);
+            }
+        } else {
+            settings.smtp = endpoint(smtp, port, security);
+        }
         Ok(())
     }
 }
@@ -156,6 +174,47 @@ mod tests {
             }
             .callback_path()
         );
+    }
+
+    #[test]
+    fn microsoft_consumer_submission_preset_preserves_an_explicit_server() -> Result<()> {
+        let settings: Settings =
+            serde_json::from_str(r#"{"name":"Test","from":"person@example.test"}"#)?;
+        let registration = |tenant: &str| Registration {
+            client_id: "desktop".into(),
+            service: Provider::Microsoft {
+                tenant: tenant.into(),
+            },
+        };
+        for (tenant, smtp) in [
+            ("consumers", "smtp-mail.outlook.com"),
+            ("common", "smtp.office365.com"),
+            ("organizations", "smtp.office365.com"),
+            ("d73ad4ce-455d-4582-8e9a-f77bf274082e", "smtp.office365.com"),
+        ] {
+            let mut result = settings.clone();
+            registration(tenant).mailbox(&mut result)?;
+            assert_eq!(result.imap.host, "outlook.office365.com");
+            assert_eq!(result.smtp.host, smtp);
+            assert_eq!(
+                (result.smtp.port, result.smtp.security),
+                (587, Security::Starttls)
+            );
+        }
+        let mut manual = settings;
+        manual.smtp = Endpoint {
+            host: "smtp.office365.com".into(),
+            port: 465,
+            security: Security::Tls,
+            user: "alias@example.test".into(),
+        };
+        let supplied = manual.smtp.clone();
+        registration("consumers").mailbox(&mut manual)?;
+        assert_eq!(manual.smtp, supplied);
+        manual.smtp.host = "relay.example.test".into();
+        assert!(registration("consumers").mailbox(&mut manual).is_err());
+        assert_eq!(manual.smtp.host, "relay.example.test");
+        Ok(())
     }
 
     #[test]
