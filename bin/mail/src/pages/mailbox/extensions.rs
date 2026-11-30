@@ -27,9 +27,7 @@ pub(super) fn headers(m: &Message) -> Headers {
         subject: m.subject.clone(),
         from: m.from.clone(),
         address: one.then(|| m.sender_address.clone()).flatten(),
-        id: h
-            .and_then(|h| h.get_first_value("Message-ID"))
-            .unwrap_or_default(),
+        id: m.message_id.clone().unwrap_or_default(),
     }
 }
 #[derive(Clone)]

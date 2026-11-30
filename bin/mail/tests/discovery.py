@@ -175,6 +175,7 @@ def fixture(directory):
 def exercise(binary, directory):
     cert, wire = fixture(directory)
     env = dict(os.environ, SSL_CERT_FILE=str(cert), GDS_MAIL_PYTHON=sys.executable,
+               NO_PROXY="*", no_proxy="*",
                XDG_DATA_HOME=str(directory / "data"), GDS_MAIL_IMAP_PASSWORD=PASSWORD,
                GDS_MAIL_SMTP_PASSWORD=PASSWORD)
 
@@ -193,6 +194,15 @@ def exercise(binary, directory):
     assert srv["imap"][0]["source"] == "_imaps._tcp.srv.example.test" and srv["imap"][0]["endpoint"]["port"] == IMAP
     assert srv["smtp"][0]["source"] == "_submission._tcp.srv.example.test" and srv["smtp"][0]["endpoint"]["port"] == SMTP
     assert cli("discover", "qa@absent.example.test") == {"imap": [], "smtp": []}
+    for domain in ("qq.com", "163.com", "126.com"):
+        preset = cli("discover", "MailQA@" + domain.upper())
+        for protocol, port in (("imap", 993), ("smtp", 465)):
+            assert preset[protocol] == [{
+                "endpoint": {"host": protocol + "." + domain, "port": port,
+                             "security": "tls", "user": "MailQA@" + domain},
+                "source": "ISPDB · https://autoconfig.thunderbird.net/v1.1/" + domain,
+            }]
+    assert cli("discover", "qa@qq.com.example.test") == {"imap": [], "smtp": []}
     fingerprint = hashlib.sha256(ssl.PEM_cert_to_DER_cert(cert.read_text())).hexdigest().upper()
     for proto,port,flags in [("imap",IMAP,[]),("smtp",SMTP,["--starttls"])]:
         result = cli("certificate",proto,MAIL,str(port),*flags)

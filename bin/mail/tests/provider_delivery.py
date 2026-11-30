@@ -1,0 +1,158 @@
+"""Observe an existing GDS Mail submission in two explicitly selected test mailboxes."""
+import argparse
+from datetime import datetime, timezone
+from email import policy
+from email.parser import BytesHeaderParser
+from hashlib import sha256
+import json
+import os
+from pathlib import Path
+import subprocess
+import sys
+from uuid import UUID
+
+
+class ObservationError(Exception):
+    pass
+
+
+def inspect_profile(profile):
+    settings = profile["settings"]
+    oauth = settings.get("oauth", {})
+    if ews := settings.get("ews"):
+        return {"protocol": "ews", "authentication": "basic", "transport": ews["url"].split(":", 1)[0]}
+    if jmap := settings.get("jmap"):
+        return {"protocol": "jmap", "authentication": "bearer" if jmap.get("bearer") else "basic", "transport": jmap["session_url"].split(":", 1)[0]}
+    if oauth.get("provider") == "microsoft-graph":
+        return {"protocol": "graph", "authentication": "oauth2",
+                "transport": "https" if not oauth.get("test_origin") else oauth["test_origin"].split(":", 1)[0]}
+    return {"protocol": "imap-smtp", "authentication": oauth.get("provider", "password"),
+            "incoming_transport": settings["imap"]["security"], "outgoing_transport": settings["smtp"]["security"]}
+
+
+def mailbox_address(profile):
+    settings = profile["settings"]
+    for spec in (settings.get("ews"), settings.get("oauth")):
+        if spec and spec.get("mailbox"):
+            return spec["mailbox"].casefold()
+    return settings["from"].casefold()
+
+
+def copies(call, account, folder, expected):
+    def page(before=None):
+        args = ["headers", "--folder", folder]
+        if before is not None:
+            args.extend(["--before", str(before)])
+        return json.loads(call("--account", account, *args))
+
+    first = data = page()
+    epoch, total = first["uid_validity"], first["total"]
+    matched = []
+    scanned = 0
+    last = None
+    while True:
+        if (data["uid_validity"], data["total"]) != (epoch, total):
+            raise ObservationError("folder-changed-during-observation")
+        for row in data["messages"]:
+            uid = row["uid"]
+            if not isinstance(uid, int) or (last is not None and uid >= last):
+                raise ObservationError("inconsistent-uid-order")
+            if "message_id" not in row:
+                raise ObservationError("client-does-not-expose-message-id")
+            if row["message_id"] == expected:
+                matched.append(uid)
+            scanned += 1
+            last = uid
+        before = data["before"]
+        if before is None:
+            break
+        if not data["messages"] or before != last:
+            raise ObservationError("inconsistent-page-cursor")
+        data = page(before)
+    if scanned != total:
+        raise ObservationError("incomplete-folder-enumeration")
+    parser = BytesHeaderParser(policy=policy.default)
+    for uid in matched:
+        raw = call("--account", account, "receive", "--folder", folder, "--uid", str(uid),
+                   "--uid-validity", str(epoch))
+        ids = parser.parsebytes(raw).get_all("Message-ID", [])
+        if [str(value).strip() for value in ids] != [expected]:
+            raise ObservationError("original-message-id-mismatch")
+    if first["before"] is not None:
+        now = page()
+        if (epoch, total, first["messages"][0]["uid"]) != (
+                now["uid_validity"], now["total"], next((m["uid"] for m in now["messages"]), None)):
+            raise ObservationError("folder-changed-during-observation")
+    return len(matched)
+
+
+def observe(args, report):
+    env = dict(os.environ, XDG_DATA_HOME=str(args.data_home.resolve()))
+    def call(*command):
+        p = subprocess.run([args.binary, *map(str, command)], env=env, stdin=subprocess.DEVNULL,
+                           capture_output=True, timeout=120)
+        if p.returncode:
+            raise ObservationError("client-command-failed")
+        return p.stdout
+
+    if not (args.data_home / "gds-mail" / "accounts.sqlite3").is_file():
+        raise ObservationError("test-profile-registry-missing")
+    report["client"] = call("--version").decode().strip()
+    profiles = {p["id"]: p for p in json.loads(call("accounts", "list"))["accounts"] if p["enabled"]}
+    sender, recipient = (profiles.get(str(profile)) for profile in (args.sender, args.recipient))
+    if not sender or not recipient or mailbox_address(sender) == mailbox_address(recipient):
+        raise ObservationError("select-two-distinct-enabled-test-mailboxes")
+    if args.sent_folder.casefold() == "inbox":
+        raise ObservationError("choose-the-senders-sent-folder")
+    report["sender"], report["recipient"] = map(inspect_profile, (sender, recipient))
+    report["stage"] = "outbox"
+    item = json.loads(call("--account", args.sender, "outbox", "show", args.item))["message"]
+    if mailbox_address(recipient) not in {r["address"].casefold() for r in item["recipients"]}:
+        raise ObservationError("recipient-does-not-match-the-submission")
+    expected = item["message_id"]
+    report.update(message_id_sha256=sha256(expected.encode()).hexdigest(), delivery=item["delivery"],
+                  sent_policy=item["policy"], archive=item["archive"])
+    report["stage"] = "sent-folder-selection"
+    catalog = json.loads(call("--account", args.sender, "folders"))
+    selectable = [f for f in catalog if f["selectable"]]
+    if not any(f["name"] == args.sent_folder for f in selectable):
+        raise ObservationError("sent-folder-not-selectable")
+    mapping = sender["settings"].get("sent_folder")
+    flagged = {f["name"] for f in selectable if any(v.casefold() == r"\sent" for v in f["flags"])}
+    if mapping and args.sent_folder != mapping:
+        raise ObservationError("sent-folder-disagrees-with-saved-mapping")
+    if not mapping and flagged and args.sent_folder not in flagged:
+        raise ObservationError("sent-folder-disagrees-with-server-role")
+    report["sent_folder_source"] = "account-mapping" if mapping else ("special-use" if flagged else "operator")
+    report["stage"] = "recipient-inbox"
+    report["inbox_copies"] = copies(call, args.recipient, "INBOX", expected)
+    report["stage"] = "sender-sent"
+    report["sent_copies"] = copies(call, args.sender, args.sent_folder, expected)
+    if item["delivery"] != "accepted" or report["inbox_copies"] != 1 or report["sent_copies"] != 1:
+        raise ObservationError("delivery-or-copy-count-not-confirmed")
+    report.update(stage="finished", result="pass")
+
+
+def main():
+    ap = argparse.ArgumentParser(description=__doc__)
+    ap.add_argument("binary", type=Path)
+    ap.add_argument("--data-home", type=Path, required=True, help="XDG data directory for the authorized test accounts")
+    ap.add_argument("--sender", type=UUID, required=True, help="Saved sender profile UUID")
+    ap.add_argument("--recipient", type=UUID, required=True, help="Saved recipient profile UUID")
+    ap.add_argument("--item", type=UUID, required=True, help="Existing sender outbox item UUID")
+    ap.add_argument("--sent-folder", required=True, help="Exact server name of the sender's Sent folder")
+    args = ap.parse_args()
+    args.binary = args.binary.resolve()
+    report = {"observed_utc": datetime.now(timezone.utc).isoformat(), "stage": "profiles", "result": "unverified"}
+    try:
+        observe(args, report)
+    except ObservationError as error:
+        report["reason"] = str(error)
+    except (OSError, subprocess.TimeoutExpired, ValueError, KeyError) as error:
+        report["reason"] = type(error).__name__
+    print(json.dumps(report, indent=2))
+    return int(report["result"] != "pass")
+
+
+if __name__ == "__main__":
+    sys.exit(main())

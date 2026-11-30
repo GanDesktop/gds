@@ -37,6 +37,8 @@ pub struct Message {
     /// IMAP generation and UID within the active account and folder.
     pub remote_id: Option<(u32, u32)>,
     pub local_id: Option<String>,
+    /// RFC message identity, shared by a submission and its delivered copies.
+    pub message_id: Option<String>,
     pub reply_to: String,
     pub to: String,
     pub subject: String,
@@ -244,6 +246,7 @@ impl Message {
             attachments,
             remote_id: None,
             local_id: None,
+            message_id: mail.headers.get_first_value("Message-ID"),
             to: mail.headers.get_all_values("To").join(", "),
             reply_to: mail
                 .headers

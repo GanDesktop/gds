@@ -40,7 +40,10 @@ use std::{io::Write, path::PathBuf, rc::Rc};
 
 #[derive(Parser)]
 #[command(
+    name = "gds-mail",
     about = "GDS Mail desktop client",
+    version,
+    long_version = concat!(env!("CARGO_PKG_VERSION"), " (", env!("GDS_BUILD_TAG"), ")"),
     subcommand_precedence_over_arg = true
 )]
 struct Arguments {
@@ -409,9 +412,22 @@ fn operate(operation: Operation, account: &transport::Account, offline: bool) ->
             } else {
                 transport::refresh_folder(account, &folder, before)?
             };
-            let messages:Vec<_>=page.messages.iter().map(|m| serde_json::json!({
-                "uid":m.remote_id.map(|(_,u)|u), "local_id":m.local_id, "from":m.from,"subject":m.subject,"body_cached":m.body_cached,"flags":m.flags,"labels":m.labels
-            })).collect();
+            let messages: Vec<_> = page
+                .messages
+                .iter()
+                .map(|m| {
+                    serde_json::json!({
+                        "uid": m.remote_id.map(|(_, uid)| uid),
+                        "local_id": m.local_id,
+                        "message_id": m.message_id,
+                        "from": m.from,
+                        "subject": m.subject,
+                        "body_cached": m.body_cached,
+                        "flags": m.flags,
+                        "labels": m.labels,
+                    })
+                })
+                .collect();
             serde_json::to_writer_pretty(
                 std::io::stdout().lock(),
                 &serde_json::json!({
