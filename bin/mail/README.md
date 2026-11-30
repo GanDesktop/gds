@@ -1,6 +1,6 @@
 # GDS 邮件
 
-[Debian 安装、升级、卸载和发行包验收](../../docs/apps/mail/release.md)
+[Debian 安装、升级、卸载和发行包验收](../../docs/apps/mail/release.md) · [服务商互操作、已发送副本及复验](../../docs/apps/mail/i18n/zh-CN/providers.md)
 
 启动自己的邮箱用 `bin/mail/run.sh`。想先看界面，可运行 `examples/mail-reader/transport/local-demo.sh`。它在独立的正式客户端窗口打开临时邮箱，内含五封通过本机 SMTP 投递的示例邮件，可直接读信、回复和搜索。
 

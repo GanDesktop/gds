@@ -1,0 +1,46 @@
+# Mail provider interoperability
+
+[简体中文](i18n/zh-CN/providers.md)
+
+Reviewed on 2026-11-30 for **GDS Mail 0.0.5 on Linux**. GreenMail, maddy and Stalwart ran locally with disposable mailboxes. For hosted providers, the table records client presets, provider guidance and local test coverage. External accounts still require an authorized test. SMTP acceptance, delivery to the recipient and a single copy in Sent are separate checks.
+
+| Service and environment | Authentication | Receiving and sending | Sent copy | Limits and evidence |
+| --- | --- | --- | --- | --- |
+| GreenMail 2.1.15, local server | Test mailbox password, IMAP and SMTP over implicit TLS | GDS sent Chinese subjects and plain-text/HTML alternatives. IMAP returned the message, and the client reopened its original MIME offline. | With client-side filing enabled, an independent IMAP session compared the single Sent copy byte for byte. Losing the APPEND reply and reconciling still left one copy. | Both protocols rejected expired and wrong-host certificates before authentication. GreenMail's SMTP behavior with an empty envelope sender is covered separately by the receipts fixture. [Transport tests](../../../examples/mail-reader/transport/README.md) · [Sent tests](../../../bin/mail/tests/outbox.py) |
+| maddy 0.9.6, local server | IMAP LOGIN and SMTP AUTH after STARTTLS | GDS submitted a message, retrieved it over IMAP and reopened the same MIME offline. | The test left filing unconfigured. SMTP returned 250 and the archive operation stayed pending. | This run covered STARTTLS. A separate loopback fixture checked refusal when a required upgrade was unavailable. [maddy fixture](../../../examples/mail-reader/transport/starttls.py) |
+| Stalwart 0.15.5, local server | Two private accounts using JMAP Session and HTTP Basic on loopback | One account submitted via EmailSubmission/set and the other received the original MIME. A read-only shared mailbox permitted reading and rejected submission. | Checked the original Email object and Message-ID in Sent after submission. GDS uses the JMAP mailbox roles. | Tested multiple mailbox memberships, expired cursor recovery and cached offline reads. Production HTTPS, bearer issuance and cross-origin endpoints were outside this run. [Stalwart fixture](../../../bin/mail/tests/jmap.py) |
+| Gmail personal / Google Workspace, production unverified | Desktop OAuth registration, XOAUTH2 and the mail scope. App passwords require two-step verification and an eligible account. | Google preset available. A private issuer and GreenMail exercised browser authorization, token rotation and delivery. A local emulator exercised Gmail labels. | Google documents that Gmail SMTP saves a copy automatically. Use server-managed Sent and verify the count on the target account. | Workspace administrators can restrict access. Personal and managed accounts need separate results. [Google XOAUTH2](https://developers.google.com/workspace/gmail/imap/xoauth2-protocol) · [Sent behavior](https://support.google.com/mail/answer/78892) · [App-password eligibility](https://support.google.com/accounts/answer/185833) |
+| Outlook.com personal, production unverified | Public desktop client, consumers tenant and OAuth2. Enable IMAP in Outlook.com settings. | The preset uses outlook.office365.com:993 with TLS and smtp-mail.outlook.com:587 with STARTTLS. The host selection has a unit test. | Automatic filing, the folder name and the copy count still require a real mailbox. | Microsoft documents a distinct submission host for personal accounts. Authentication, receipt and submission still need a personal-account test. [Outlook.com settings](https://support.microsoft.com/en-us/outlook/pop-imap-and-smtp-settings-for-outlook-com) |
+| Microsoft 365 / Exchange Online organization, production unverified | Organizations or tenant UUID, delegated IMAP/SMTP OAuth. Tenant and mailbox policy govern SMTP AUTH. | Organizational SMTP preset uses smtp.office365.com:587 with STARTTLS. A private Graph v1.0 emulator verified read/send, throttling, shared mailboxes and delegated submission. | Production SMTP filing is unverified. The Graph fixture checked acceptance and the Sent copy. Shared mailbox copy ownership still needs a tenant test. | Graph 202 reports acceptance. Delivery requires a check at the recipient. The GDS Graph transport targets the global commercial cloud. On-premises Exchange remains unverified. [Protocol permissions](https://learn.microsoft.com/en-us/exchange/client-developer/legacy-protocols/how-to-authenticate-an-imap-pop-smtp-application-by-using-oauth) · [SMTP AUTH policy](https://learn.microsoft.com/en-us/exchange/clients-and-mobile-in-exchange-online/authenticated-client-smtp-submission) · [Graph sendMail](https://learn.microsoft.com/en-us/graph/api/user-sendmail?view=graph-rest-1.0) |
+| QQ personal mail, production unverified | Enable third-party access in webmail and enter a QQ authorization code. | Generic IMAP/SMTP. Code acceptance and actual delivery in both directions are unverified. | Sent mapping, automatic filing and copy count are unverified. | GDS includes setup and expired-code help. This row covers personal QQ mail. [QQ Mail help](https://service.mail.qq.com/detail/0/75) · [Third-party client setup](https://consumer.huawei.com/cn/support/content/zh-cn16108643/) |
+| NetEase 163 personal, production unverified | Enable client protocols and generate a client authorization password in webmail. | Generic IMAP/SMTP. Sign-in, sending, receiving and account-specific restrictions require a 163 account. | Mapping and actual copy count are unverified. | Use the official settings for the account's domain. [Client settings](https://help.mail.126.com/faq.do?categoryID=90&m=list) · [Authorization passwords](https://help.mail.126.com/faqDetail.do?code=d7a5dc8471cd0c0e8b4b8f4f8e49998b374173cfe9171305fa1ce630d7f67ac286624f309a1a7089) |
+| NetEase 126 personal, production unverified | Use the client authorization password for the 126 account. | Generic IMAP/SMTP. Actual receipt and submission require a separate 126 test. | Mapping and actual copy count are unverified. | Select server settings for the 126 domain and record its results separately from 163. [Client settings](https://help.mail.126.com/faq.do?categoryID=90&m=list) |
+
+## Reproduce the local tests
+
+From the repository root, open the mail desktop fixture shell. These commands use temporary accounts and loopback servers. Set `GDS_MAIL_GREENMAIL_JAR` to reuse an existing GreenMail 2.1.15 download. On a distribution with the test dependencies, `client` can also point to the installed executable.
+
+```sh
+nix develop --impure --expr 'import ./bin/mail/tests/desktop-shell.nix'
+cargo build --locked --features mail --bin gds-mail
+client="$(realpath "${CARGO_TARGET_DIR:-target}/debug/gds-mail")"
+
+examples/mail-reader/transport/local-demo.sh --check -- "$client"
+"$GDS_MAIL_FIXTURE_PYTHON" -B bin/mail/tests/outbox.py "$client"
+"$GDS_MAIL_FIXTURE_PYTHON" -B bin/mail/tests/automatic_sync.py "$client"
+
+# Put Stalwart 0.15.5 on PATH or set STALWART_BIN to its executable.
+"$GDS_MAIL_FIXTURE_PYTHON" -B bin/mail/tests/jmap.py "$client"
+```
+
+The automatic sync test disconnects one account while the other continues receiving. It checks IDLE-to-poll fallback, backoff and notification deduplication after reconnect. Cancelling a slow folder leaves its cursor at UID 21. Re-authentication fills the gap through UID 65. With the private Secret Service stopped, both accounts pause for authentication on restart. Reopening the same keyring and retrying recovers both without duplicate notifications. The packaged Servo reader has its own GUI regression. [Sync test](../../../bin/mail/tests/automatic_sync.py) · [Packaged reader measurements](performance.md)
+
+The following local emulators run in the same shell with Firefox available. They do not log in to Google or Microsoft.
+
+```sh
+"$GDS_MAIL_FIXTURE_PYTHON" -B bin/mail/tests/oauth.py "$client"
+"$GDS_MAIL_FIXTURE_PYTHON" -B bin/mail/tests/labels.py "$client"
+"$GDS_MAIL_FIXTURE_PYTHON" -B bin/mail/tests/graph.py "$client"
+```
+
+For an authorized hosted mailbox, record the client version, account type, authentication and TLS mode, matching Message-ID at both ends, number of copies in webmail Sent and the step at which any failure occurred. Omit addresses and credentials from public records.
