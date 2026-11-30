@@ -17,6 +17,7 @@ mail-diag-working = 正在检查…
 mail-diag-local-error = 无法访问本机诊断设置或记录。
 mail-diag-ok = 正常
 mail-diag-auth = 认证或密钥环错误
+mail-diag-smtp-auth-disabled = 服务器已禁用 SMTP AUTH。Microsoft 365 工作邮箱请管理员核对组织策略和此邮箱的「经过身份验证的 SMTP」设置。其他邮箱请联系服务商。恢复发信后可在发件箱重试。
 mail-diag-network = 连接不可用
 mail-diag-tls = TLS 失败
 mail-diag-quota = 存储配额已达上限

@@ -153,6 +153,7 @@ impl Account {
     }
     pub(crate) fn configure_worker(&self, cmd: &mut Command, protocol: Protocol) -> Result<()> {
         let Self::Saved(profile) = self else {
+            cmd.env("GDS_MAIL_BUILD_VERSION", env!("CARGO_PKG_VERSION"));
             if let Some(j) = self.jmap() {
                 let secret = env::var("GDS_MAIL_JMAP_PASSWORD")
                     .or_else(|_| env::var("GDS_MAIL_PASSWORD"))
@@ -227,6 +228,7 @@ impl Account {
                 cmd.env_remove(k);
             }
         }
+        cmd.env("GDS_MAIL_BUILD_VERSION", env!("CARGO_PKG_VERSION"));
         let prefix = format!("GDS_MAIL_{}", protocol.name());
         cmd.env(format!("{prefix}_HOST"), &endpoint.host)
             .env(format!("{prefix}_PORT"), endpoint.port.to_string())

@@ -119,3 +119,5 @@ mail-ews-send-on = 允许通过 EWS 发件
 mail-ews-check = 检查 EWS 邮箱访问
 mail-ews-check-ok = 已验证 EWS 收件箱访问。代理发件权限由 Exchange 在提交时核对。
 mail-ews-sent = Exchange 已接受邮件
+mail-oauth-google-owner = 使用 Gmail 或 Workspace 的主地址登录，并在桌面客户端的 Google Cloud 项目中启用 Gmail API。发件别名可在「发件身份」中添加。
+mail-oauth-microsoft-owner = 使用个人账户的主登录名或组织 UPN 登录。访问共享邮箱请选 Microsoft Graph。

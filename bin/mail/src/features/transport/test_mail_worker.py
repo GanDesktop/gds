@@ -1,4 +1,5 @@
 """Wire-format and SMTP envelope checks. Run with python3 -B test_mail_worker.py."""
+import imaplib
 import unittest
 from unittest.mock import MagicMock
 
@@ -103,6 +104,15 @@ class EnvelopeTests(unittest.TestCase):
         connection.send_message.assert_called_once()
 
 
+def selected_mailbox(count, epoch):
+    client = MagicMock(spec=imaplib.IMAP4)
+    client.capability.return_value = ("OK", [b"IMAP4rev1"])
+    client.select.return_value = ("OK", [str(count).encode("ascii")])
+    codes = {"UIDVALIDITY": str(epoch).encode("ascii"), "PERMANENTFLAGS": b"(\\Seen)"}
+    client.response.side_effect = lambda code: (code, [codes[code]])
+    return client
+
+
 class MailboxTests(unittest.TestCase):
     def test_folder_wire_names(self):
         self.assertEqual(worker.quoted_folder("~peter/mail/台北/日本語"),
@@ -112,27 +122,32 @@ class MailboxTests(unittest.TestCase):
             worker.quoted_folder("Bad\nName")
 
     def test_incremental_refresh_only_requests_existing_flags_and_window_identities(self):
-        client = MagicMock()
-        client.select.return_value = ("OK", [b"2"])
-        client.response.return_value = ("UIDVALIDITY", [b"4"])
+        client = selected_mailbox(count=2, epoch=4)
         client.uid.side_effect = [
             ("OK", [b"1 (UID 1 FLAGS ())", b"2 (UID 9 FLAGS (\\Seen))"]),
             ("OK", [b"1 9"]),
         ]
         result = worker.header_page(client, {"folder": "Archive", "epoch": 4,
                                              "known": [1, 3, 9], "bodies": [1, 3, 9]})
+        self.assertEqual((result["epoch"], result["checkpoint"]), (4, 9))
         self.assertEqual(result["deleted"], [3])
         self.assertEqual(result["flags"][9], ["\\Seen"])
         self.assertEqual((result["headers"], result["bodies"]), ([], []))
         self.assertEqual([c.args[0] for c in client.uid.call_args_list], ["FETCH", "SEARCH"])
 
     def test_failed_flag_reconciliation_does_not_produce_deletions(self):
-        client = MagicMock()
-        client.select.return_value = ("OK", [b"4"])
-        client.response.return_value = ("UIDVALIDITY", [b"2"])
-        client.uid.return_value = ("NO", [b"temporary failure"])
-        with self.assertRaisesRegex(worker.MailError, "rejected"):
-            worker.header_page(client, {"folder": "INBOX", "epoch": 2, "known": [12]})
+        for disconnect in (False, True):
+            with self.subTest(disconnect=disconnect):
+                client = selected_mailbox(count=4, epoch=2)
+                if disconnect:
+                    client.uid.side_effect = imaplib.IMAP4.abort("connection closed")
+                    failure = self.assertRaisesRegex(imaplib.IMAP4.abort, "closed")
+                else:
+                    client.uid.return_value = ("NO", [b"temporary failure"])
+                    failure = self.assertRaisesRegex(worker.MailError, "rejected")
+                with failure:
+                    worker.header_page(client, {"folder": "INBOX", "epoch": 2, "known": [12]})
+                client.uid.assert_called_once_with("FETCH", "12", "(UID FLAGS)")
 
     def test_catalog_honors_hierarchy_quoted_names_and_literals(self):
         client = MagicMock()

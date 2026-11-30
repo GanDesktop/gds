@@ -77,7 +77,9 @@ def smtp_snapshot(request):
     except AuthenticationFailure as error:
         emit("result", state="rejected", code=535, detail=str(error))
     except smtplib.SMTPAuthenticationError as error:
-        emit("result", state="rejected", code=error.smtp_code, detail=("SMTP OAuth sign-in failed. Check submission permissions or sign in again." if os.environ.get("GDS_MAIL_SMTP_AUTH") == "xoauth2" else "SMTP sign-in failed. Check the mailbox credentials."))
+        exit_code, detail = smtp_auth_failure(error)
+        emit("result", state="deferred" if 400 <= error.smtp_code < 500 else "rejected",
+             code=error.smtp_code, detail=detail, smtp_auth_disabled=exit_code == 82)
     except (OSError, smtplib.SMTPException) as error:
         if after_data:
             emit("result", state="unknown", code=0, detail="SMTP DATA confirmation missing; check the sent mailbox")

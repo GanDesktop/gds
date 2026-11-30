@@ -119,3 +119,5 @@ mail-ews-send-on = Allow EWS submission
 mail-ews-check = Check EWS mailbox access
 mail-ews-check-ok = EWS Inbox access verified. Exchange checks delegated sending rights at submission.
 mail-ews-sent = Exchange accepted the message
+mail-oauth-google-owner = Sign in with the primary Gmail or Workspace address. Enable the Gmail API in the desktop client’s Google Cloud project. Add sending aliases in Sender identities.
+mail-oauth-microsoft-owner = Sign in with the primary Microsoft sign-in name or organizational UPN. Choose Microsoft Graph to access a shared mailbox.

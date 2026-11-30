@@ -238,6 +238,11 @@ impl Browser {
                 let uri=format!("http://127.0.0.1{}",provider.callback_path());
                 Some(AnyView::new(view!{text(class="mail-account-secondary"){{gds::t_untracked!("mail-oauth-return",uri=uri)}}}))
             }}
+            {move||match self.kind.get().as_str(){
+                "google"=>Some("mail-oauth-google-owner"),
+                "microsoft"=>Some("mail-oauth-microsoft-owner"),
+                _=>None,
+            }.map(|key|AnyView::new(view!{text(class="mail-account-secondary"){{text(key)}}}))}
             {field("mail-oauth-client",self.id,false)}
             {move||(self.kind.get()=="microsoft").then(||field("mail-oauth-tenant",self.tenant,false))}
             {move||(self.kind.get()=="graph").then(||AnyView::new(view!{column(class="mail-account-section-box"){

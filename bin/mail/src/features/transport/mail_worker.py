@@ -135,6 +135,32 @@ def fetch_literal(parts, requested_uid, section=rb"BODY\[\]"):
     return None
 
 
+def identify_client(client):
+    """RFC 2971. NetEase's IMAP guidance sends ID after successful authentication."""
+    try:
+        # IMAP capabilities may change across STARTTLS or authentication. A tagged
+        # [CAPABILITY ...] on LOGIN/AUTHENTICATE saves one server round trip.
+        _, capabilities = client.response("CAPABILITY")
+        if not capabilities or capabilities == [None]:
+            status, capabilities = client.capability()
+            if status != "OK":
+                return
+        if not any(isinstance(row, bytes) and b"ID" in row.upper().split() for row in capabilities):
+            return
+        fields = '"name" "GDS Mail"'
+        version = os.environ.get("GDS_MAIL_BUILD_VERSION", "")
+        if re.fullmatch(r"[0-9A-Za-z.+-]{1,128}", version):
+            fields += f' "version" "{version}"'
+        # xatom returns tagged NO and raises IMAP4.error on tagged BAD.
+        client.xatom("ID", "(" + fields + ")")
+        client.response("ID")
+    except imaplib.IMAP4.abort:
+        raise
+    except imaplib.IMAP4.error:
+        # A server can refuse this optional command and still serve the mailbox.
+        pass
+
+
 @contextlib.contextmanager
 def mailbox_connection():
     host, port, mode, user, password = settings("IMAP")
@@ -165,6 +191,7 @@ def mailbox_connection():
             raise
         except imaplib.IMAP4.error:
             raise AuthenticationFailure("IMAP sign-in failed. Check the mailbox credentials.") from None
+        identify_client(client)
         yield client
 
 
@@ -644,6 +671,22 @@ def compose(draft, sender):
     return msg, return_path.addr_spec, envelope
 
 
+def smtp_auth_failure(error):
+    """Classify an AUTH reply without disclosing any server-supplied text."""
+    if 400 <= error.smtp_code < 500:
+        return 1, "The SMTP server temporarily could not authenticate this session. Try again later."
+    if error.smtp_code == 535 and re.search(
+        rb"\b(?:smtpclientauthentication|smtp auth) is disabled\b", error.smtp_error, re.I
+    ):
+        return 82, ("The server reports that SMTP AUTH is disabled. For a Microsoft 365 work mailbox, ask your "
+                    "administrator to check the organization's SMTP AUTH policy and Authenticated SMTP "
+                    "under Users > Active users > Mail > Manage email apps. For other mailboxes, "
+                    "contact the provider. Retry sending from the outbox after submission is available.")
+    if os.environ.get("GDS_MAIL_SMTP_AUTH") == "xoauth2":
+        return 76, "SMTP OAuth sign-in failed. Check submission permissions or sign in again."
+    return 76, "SMTP sign-in failed. Check the mailbox credentials."
+
+
 def smtp_login(smtp, user, secret):
     if os.environ.get("GDS_MAIL_SMTP_AUTH") != "xoauth2":
         smtp.login(user, secret)
@@ -656,7 +699,7 @@ def smtp_login(smtp, user, secret):
     if code == 334:
         code, response = smtp.docmd("")
     if code != 235:
-        raise smtplib.SMTPAuthenticationError(code, b"SMTP OAuth sign-in failed. Check submission permissions or sign in again.")
+        raise smtplib.SMTPAuthenticationError(code, response)
 
 
 @contextlib.contextmanager
@@ -813,9 +856,10 @@ if __name__ == "__main__":
     except (TimeoutError,imaplib.IMAP4.abort):
         print("Mailbox connection interrupted or timed out.",file=sys.stderr)
         sys.exit(75)
-    except smtplib.SMTPAuthenticationError:
-        print("SMTP sign-in failed. Check the mailbox credentials.",file=sys.stderr)
-        sys.exit(76)
+    except smtplib.SMTPAuthenticationError as error:
+        exit_code, detail = smtp_auth_failure(error)
+        print(detail, file=sys.stderr)
+        sys.exit(exit_code)
     except smtplib.SMTPRecipientsRefused:
         sys.exit("The SMTP server rejected the recipient.")
     except smtplib.SMTPNotSupportedError:

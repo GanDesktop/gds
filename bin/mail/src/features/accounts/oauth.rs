@@ -1,6 +1,7 @@
 //! Native authorization-code flow. A unique loopback listener and PKCE verifier stay
 //! with the request until consent finishes, is cancelled, or its window closes.
 mod callback;
+mod identity;
 mod provider;
 use super::{clean_retired, mutation_lock, put, registry, stored};
 use crate::entities::accounts::{
@@ -17,6 +18,7 @@ use uuid::Uuid;
 
 pub(crate) struct Flow {
     callback: Callback,
+    identity_nonce: String,
     endpoints: Endpoints,
     url: Url,
     settings: Settings,
@@ -36,6 +38,10 @@ impl Flow {
                 "Use a public desktop registration with delegated Graph permissions"
             );
         }
+        ensure!(
+            settings.ews.is_none() && settings.jmap.is_none(),
+            "Choose a separate profile for OAuth, EWS or JMAP"
+        );
         client.mailbox(&mut settings)?;
         if settings.name.trim().is_empty() {
             settings.name = settings.from.clone();
@@ -43,6 +49,7 @@ impl Flow {
         settings.normalize()?;
         let (endpoints, scope) = Endpoints::load(&client, &route)?;
         let callback = Callback::bind(&client.service.callback_path())?;
+        let identity_nonce = callback::nonce()?;
         let mut url = endpoints.authorization_endpoint.clone();
         {
             let mut query = url.query_pairs_mut();
@@ -55,6 +62,9 @@ impl Flow {
                 .append_pair("code_challenge", &callback.challenge())
                 .append_pair("code_challenge_method", "S256")
                 .append_pair("login_hint", &settings.imap.user);
+            if matches!(client.service, Provider::Microsoft { .. }) {
+                query.append_pair("nonce", &identity_nonce);
+            }
             if matches!(client.service, Provider::Google) {
                 query
                     .append_pair("access_type", "offline")
@@ -64,6 +74,7 @@ impl Flow {
         settings.oauth = Some(client);
         Ok(Self {
             callback,
+            identity_nonce,
             endpoints,
             url,
             settings,
@@ -103,7 +114,7 @@ impl Flow {
         } else {
             self.client_secret
         };
-        let grant = Grant::exchange(
+        let mut grant = Grant::exchange(
             self.endpoints,
             client,
             secret,
@@ -113,6 +124,30 @@ impl Flow {
             &self.route,
         )?;
         ensure!(!cancel.load(Ordering::Acquire), "Authorization cancelled");
+        identity::verify(
+            &self.settings,
+            &mut grant,
+            &self.identity_nonce,
+            &self.route,
+        )?;
+        if let Some(principal) = &grant.principal
+            && let Some(old) = previous.filter(|p| {
+                !p.credential.is_nil()
+                    && p.settings.oauth.as_ref().is_some_and(|old| {
+                        old.client_id == client.client_id
+                            && matches!(old.service, Provider::Microsoft { .. })
+                    })
+            })
+        {
+            let previous_grant: Grant = stored(old)?;
+            ensure!(
+                previous_grant
+                    .principal
+                    .as_ref()
+                    .is_none_or(|prior| prior == principal),
+                "Microsoft authorized a different organizational or personal account. The existing profile was kept."
+            );
+        }
         // The provider's login_hint is advisory. Bind the grant to the mailbox
         // through a mailbox request before replacing the old credentials.
         verify_mailbox(&self.settings, &grant.access_token, &self.route)
@@ -173,26 +208,46 @@ pub(crate) fn access(profile: &Profile) -> Result<(String, Option<String>)> {
         .oauth
         .as_ref()
         .context("Missing OAuth registration")?;
-    let grant: Grant = stored(&current)?;
-    if !grant.stale() {
-        return Ok((grant.access_token, grant.scope));
-    }
+    let mut grant: Grant = stored(&current)?;
+    ensure!(
+        !matches!(client.service, Provider::Microsoft { .. }) || grant.principal.is_some(),
+        "Sign in again in Account settings to verify the Microsoft identity of this older profile"
+    );
     let route = crate::shared::network::Route {
         network: current.settings.network.clone(),
         login: grant.proxy.clone(),
     };
-    let next = match grant.refresh(client, &route) {
-        Err(error) if error.is::<provider::InvalidGrant>() => {
-            current.enabled = false;
-            current.credential = Uuid::nil();
-            store.save(&current)?;
-            clean_retired(&store)?;
-            return Err(error);
+    let verify_google = matches!(client.service, Provider::Google)
+        && !grant
+            .google_mailbox
+            .as_ref()
+            .is_some_and(|m| m.eq_ignore_ascii_case(&current.settings.imap.user));
+    if !grant.stale() && !verify_google {
+        return Ok((grant.access_token, grant.scope));
+    }
+    if grant.stale() {
+        let next = match grant.refresh(client, &route) {
+            Err(error) if error.is::<provider::InvalidGrant>() => {
+                current.enabled = false;
+                current.credential = Uuid::nil();
+                store.save(&current)?;
+                clean_retired(&store)?;
+                return Err(error);
+            }
+            result => result?,
+        };
+        // A migrated grant remains unusable for mail until its owner is
+        // verified. Keep a rotated refresh token if the profile API is offline.
+        if verify_google && grant.refresh_token != next.refresh_token {
+            put(&current, &next, true)?;
         }
-        result => result?,
-    };
-    put(&current, &next, true)?;
-    Ok((next.access_token, next.scope))
+        grant = next;
+    }
+    if verify_google {
+        identity::verify_google(&mut grant, &current.settings.imap.user, &route)?;
+    }
+    put(&current, &grant, true)?;
+    Ok((grant.access_token, grant.scope))
 }
 
 #[derive(Clone, Copy)]

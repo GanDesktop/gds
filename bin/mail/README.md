@@ -136,12 +136,12 @@ examples/mail-reader/transport/local-demo.sh -- bin/mail/run.sh --new-instance
 
 ### 在系统浏览器登录
 
-在「账户 → 添加账户」填写邮箱地址，打开「浏览器登录」，选择服务商，填写应用注册的桌面客户端 ID。点击「用浏览器登录」，在系统默认浏览器核对账号和授权范围。GDS 邮件收到回调后，以该邮箱登录 IMAP 再保存账户。可以在浏览器拒绝，也可以在邮件窗口取消。已配置账户可以从「编辑账户」再次登录或断开授权。
+在「账户 → 添加账户」填写邮箱地址，打开「浏览器登录」，选择服务商，填写应用注册的桌面客户端 ID。点击「用浏览器登录」，在系统默认浏览器核对账号和授权范围。GDS 邮件收到回调后核对授权人，再验证配置的收件箱。通过后才保存账号。可以在浏览器拒绝，也可以在邮件窗口取消。已配置账户可以从「编辑账户」再次登录或断开授权。
 
 | 服务 | 注册及权限 |
 | --- | --- |
-| Gmail / Google Workspace | 在 Google Cloud 创建桌面应用类型的 OAuth 客户端，配置同意屏幕、测试用户和邮件访问权限 `https://mail.google.com/`。注册若附带客户端密钥，在表单的专用字段填写。返回路径为 `/`。组织可限制受限权限。 [Google 桌面 OAuth](https://developers.google.com/identity/protocols/oauth2/native-app) · [Gmail XOAUTH2](https://developers.google.com/workspace/gmail/imap/xoauth2-protocol) |
-| Microsoft 365 / Outlook.com | 注册公共桌面客户端，配置账户类型及表单显示的回环返回地址。租户可填 `consumers`（个人）、`organizations`（工作或学校）、`common` 或租户 UUID。委托权限使用 Outlook 的 `IMAP.AccessAsUser.All`、`SMTP.Send` 和 `offline_access`。可在收信、发信页分别测试。SMTP AUTH 仍受租户和邮箱策略控制。 [Microsoft 协议权限](https://learn.microsoft.com/en-us/exchange/client-developer/legacy-protocols/how-to-authenticate-an-imap-pop-smtp-application-by-using-oauth) · [租户及登录范围](https://learn.microsoft.com/en-us/entra/identity-platform/v2-protocols-oidc) |
+| Gmail / Google Workspace | 在 Google Cloud 项目中启用 Gmail API，创建桌面应用类型的 OAuth 客户端，配置同意屏幕、测试用户和邮件访问权限 `https://mail.google.com/`。注册若附带客户端密钥，在表单的专用字段填写。返回路径为 `/`。客户端使用同一权限向 users/me/profile 核对主邮箱地址，发件别名可单独配置。组织可限制受限权限。[Google 邮箱资料](https://developers.google.com/workspace/gmail/api/reference/rest/v1/users/getProfile) · [Google 桌面 OAuth](https://developers.google.com/identity/protocols/oauth2/native-app) · [Gmail XOAUTH2](https://developers.google.com/workspace/gmail/imap/xoauth2-protocol) |
+| Microsoft 365 / Outlook.com | 注册公共桌面客户端，配置账户类型及表单显示的回环返回地址。租户可填 `consumers`（个人）、`organizations`（工作或学校）、`common` 或租户 UUID。委托权限使用 Outlook 的 `IMAP.AccessAsUser.All`、`SMTP.Send` 和 `offline_access`。登录申请 `openid profile`，校验登录 UPN、租户和主体；旧版尚未绑定主体的 Microsoft IMAP 资料需重新授权一次。可在收信、发信页分别测试。SMTP AUTH 仍受租户和邮箱策略控制。 [Microsoft 协议权限](https://learn.microsoft.com/en-us/exchange/client-developer/legacy-protocols/how-to-authenticate-an-imap-pop-smtp-application-by-using-oauth) · [租户及登录范围](https://learn.microsoft.com/en-us/entra/identity-platform/v2-protocols-oidc) |
 | 自定义签发服务 | 填写 issuer 和服务商要求的 scope，并在 IMAP/SMTP 页填写对应服务器和登录名。程序从 issuer 的 `/.well-known/openid-configuration` 读取端点。客户端注册须允许界面显示的回环路径及动态端口。生产使用 HTTPS，本地测试支持字面回环 IP 上的 HTTP。 |
 
 账户库只存公开注册资料和密钥环引用。访问令牌、刷新令牌及可选注册密钥由 Secret Service 保存。应用按有效期刷新令牌，刷新授权已经失效时会停用该账户，回到账户设置再次登录即可恢复。断开会停用账户并清理本机令牌，保留邮件和草稿。Google 和提供撤销端点的签发服务会收到撤销请求。Microsoft 需在服务商的应用权限页面撤回同意。界面分别显示「服务商已接受」「仅本机断开」或「服务商尚未确认」。[原生应用授权](https://www.rfc-editor.org/rfc/rfc8252) · [PKCE](https://www.rfc-editor.org/rfc/rfc7636) · [令牌撤销](https://www.rfc-editor.org/rfc/rfc7009)
@@ -230,6 +230,8 @@ nix develop --impure --expr 'import ./bin/mail/tests/desktop-shell.nix' -c \
 ```
 
 ### 从邮箱地址查找服务器
+
+QQ、网易 163 和 126 的个人邮箱地址可直接查到隐式 TLS 设置。收信端口为 993，发信端口为 465，登录名使用完整邮箱地址。客户端内置这三个完整域名的配置，界面显示相应的 Thunderbird ISPDB 来源，仍可手动修改。其他域名按以下方式查找。[QQ 配置](https://autoconfig.thunderbird.net/v1.1/qq.com) · [163 配置](https://autoconfig.thunderbird.net/v1.1/163.com) · [126 配置](https://autoconfig.thunderbird.net/v1.1/126.com)
 
 在添加账户页面填写发件地址，点击「查找此地址的服务器」。收信和发信各有候选列表，显示配置来源。选择候选会填入主机、端口、TLS 模式和登录名，各字段均可手动修改。某一侧没有候选时可直接手填。点击「查看证书」会校验证书链和主机名并显示主体、签发者、到期时间、TLS 版本和 SHA-256 指纹。独立测试或保存新的登录端点时，窗口会列出主机、端口、加密方式和登录名供确认。
 

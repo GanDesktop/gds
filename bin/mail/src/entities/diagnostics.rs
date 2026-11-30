@@ -26,6 +26,7 @@ pub(crate) enum Check {
 pub(crate) enum Outcome {
     Ok,
     Authentication,
+    SmtpAuthDisabled,
     Connection,
     Dns,
     ProxyAuthentication,

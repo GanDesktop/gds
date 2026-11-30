@@ -17,6 +17,7 @@ mail-diag-working = Checking…
 mail-diag-local-error = Could not access local diagnostic settings or history.
 mail-diag-ok = OK
 mail-diag-auth = Authentication or keyring error
+mail-diag-smtp-auth-disabled = The server disabled SMTP AUTH. For a Microsoft 365 work mailbox, ask your administrator to check both the organization policy and the mailbox’s Authenticated SMTP setting. For other mailboxes, contact the provider. Retry in the outbox after sending is available.
 mail-diag-network = Connection unavailable
 mail-diag-tls = TLS failed
 mail-diag-quota = Storage quota reached

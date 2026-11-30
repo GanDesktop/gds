@@ -154,7 +154,7 @@ def bridge(client, upstream):
 
 
 @contextlib.contextmanager
-def gateway(issuer, protocol, port, password):
+def gateway(issuer, protocol, port, password, *, smtp_auth_reply=None):
     class Gateway(socketserver.StreamRequestHandler):
         def handle(self):
             c = self.connection
@@ -189,6 +189,9 @@ def gateway(issuer, protocol, port, password):
                     login = self.rfile.readline().strip().split()
                     if len(login) != 3 or login[:2] != [b"AUTH", b"XOAUTH2"] or not issuer.bearer(login[2], protocol):
                         c.sendall(b"535 OAuth authentication failed\r\n")
+                        return
+                    if smtp_auth_reply and (reply := smtp_auth_reply()):
+                        c.sendall(reply + b"\r\n")
                         return
                     plain = base64.b64encode(b"\0reader@localhost\0" + password.encode())
                     upstream.sendall(b"AUTH PLAIN " + plain + b"\r\n")

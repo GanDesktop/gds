@@ -127,7 +127,7 @@ impl Diagnostics {
                             text {{text("mail-diag-current")}}
                             text(class="mail-status") {{text("mail-diag-probe-help")}}
                             for check in move||self.checks.get(),key=|e:&Event|e.check as u8{
-                                text {{describe(check)}}
+                                text(a11y:role=zgui::vocab::Role::Status,a11y:label=describe(check)) {{describe(check)}}
                             }
                             row(class="mail-source-tools"){
                                 Button(size=ButtonSize::Sm,variant=ButtonVariant::Outline,disabled=Signal::derive_local(move||self.busy.get()||mail.offline.get()),on:click=move |_|self.probe(mail)){{text("mail-diag-probe")}}
@@ -156,6 +156,7 @@ fn describe(e: Event) -> String {
     let key = match e.outcome {
         Outcome::Ok => "mail-diag-ok",
         Outcome::Authentication => "mail-diag-auth",
+        Outcome::SmtpAuthDisabled => "mail-diag-smtp-auth-disabled",
         Outcome::Dns => "mail-network-dns",
         Outcome::ProxyAuthentication => "mail-network-proxy-auth",
         Outcome::Proxy => "mail-network-proxy-failed",

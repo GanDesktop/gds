@@ -56,6 +56,29 @@ def exercise(binary):
             return cli("accounts", "authorize", "--settings", p)["id"]
 
         profile = authorize("Shared", SHARED, True)
+        original_key = accounts.stored(profile)
+        peer.browser_mail = OTHER
+        peer.browser_upn = "guest@organization.invalid"
+        requests = len(peer.requests)
+        changed = run(
+            "accounts",
+            "authorize",
+            "--id",
+            profile,
+            "--settings",
+            home / "Shared.json",
+            ok=False,
+        )
+        assert (
+            b"accountMismatch" in changed.stderr
+            and accounts.stored(profile) == original_key
+        )
+        assert peer.requests[requests:] == [("GET", "/v1.0/me")]
+        # User/mail and the sign-in UPN may legitimately differ in an organization.
+        peer.browser_upn = OWNER.upper()
+        assert cli("--account", profile, "graph-session")["mailbox"] == SHARED
+        peer.browser_mail = OWNER
+        peer.browser_upn = OWNER
 
         def selected(*args):
             return cli("--account", profile, *args)

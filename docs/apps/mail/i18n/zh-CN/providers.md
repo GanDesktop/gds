@@ -13,9 +13,19 @@
 | Outlook.com 个人，待生产验收 | Microsoft 公共桌面客户端，选择 consumers；OAuth2。需在网页开启 IMAP | 预设 IMAP 为 outlook.office365.com:993（TLS），SMTP 为 smtp-mail.outlook.com:587（STARTTLS）；主机选择已做单测 | 实际 SMTP 发送后的自动保存及文件夹名称待核 | 官方将个人邮箱与组织邮箱的 SMTP 主机分开列出，登录、收信、发信需在个人账号分别验收。[Outlook.com 官方设置](https://support.microsoft.com/en-us/outlook/pop-imap-and-smtp-settings-for-outlook-com) |
 | Microsoft 365 / Exchange Online 组织，待生产验收 | organizations 或租户 UUID。IMAP/SMTP OAuth 使用委托权限，SMTP AUTH 还受租户及邮箱策略控制 | 组织 SMTP 预设为 smtp.office365.com:587（STARTTLS）。另有 Graph v1.0 通道，收发、限流、共享邮箱及委托发送只在本地协议模拟器验证 | SMTP 实际副本待核；Graph 夹具已验证 202 与已发送副本，实际租户的共享邮箱副本归属待核 | Graph 202 表示请求已接受；最终投递要在收件端核对。GDS 当前 Graph 通道面向全球商业云，未验证本地 Exchange。[协议权限](https://learn.microsoft.com/en-us/exchange/client-developer/legacy-protocols/how-to-authenticate-an-imap-pop-smtp-application-by-using-oauth) · [SMTP AUTH 策略](https://learn.microsoft.com/en-us/exchange/clients-and-mobile-in-exchange-online/authenticated-client-smtp-submission) · [Graph 发信](https://learn.microsoft.com/en-us/graph/api/user-sendmail?view=graph-rest-1.0) |
 | 本地 Exchange Server Subscription Edition，待生产验收 | 管理员已启用 IIS Basic 的 HTTPS EWS 端点 | 私有 SOAP 服务与正式窗口验证个人及共享文件夹、按文件夹增量同步、原始 MIME、已读状态和代理发送 | 私有服务验证 SendAndSaveCopy 后有一份已发送副本，独立收件端收到邮件 | 当前支持上述 Basic 配置。Windows 集成认证和混合现代认证待接入，目标服务器仍需实测委托权限与收发。[EWS 配置与验收](../../../../../bin/mail/README.md#本地-exchange-server-与-ews) |
-| QQ 个人邮箱，待生产验收 | 在网页版开启第三方客户端协议，生成并填写 QQ 邮箱授权码 | 通用 IMAP/SMTP；授权码登录、双向实际投递均待核 | 文件夹映射、是否自动保存和副本数待核 | 已提供配置帮助及失效授权码排障；本次范围为个人 QQ 邮箱。[QQ 邮箱帮助](https://service.mail.qq.com/detail/0/75) · [第三方客户端配置示例](https://consumer.huawei.com/cn/support/content/zh-cn16108643/) |
-| 网易 163 个人邮箱，待生产验收 | 在网页设置开启协议并获取客户端授权密码 | 通用 IMAP/SMTP；163 账号的实际登录、收发及登录限制待核 | 文件夹映射和实际副本数待核 | 按 163 账号对应的官方服务器参数配置。[网易客户端设置](https://help.mail.126.com/faq.do?categoryID=90&m=list) · [授权密码](https://help.mail.126.com/faqDetail.do?code=d7a5dc8471cd0c0e8b4b8f4f8e49998b374173cfe9171305fa1ce630d7f67ac286624f309a1a7089) |
-| 网易 126 个人邮箱，待生产验收 | 同一客户端授权密码机制，使用 126 账号 | 通用 IMAP/SMTP；126 账号单独进行实际收发验收 | 文件夹映射和实际副本数待核 | 切换邮箱域名时按对应服务器参数配置。163 和 126 各自保留验收记录。[网易客户端设置](https://help.mail.126.com/faq.do?categoryID=90&m=list) |
+| QQ 个人邮箱，待生产验收 | 在网页版开启第三方客户端协议，生成并填写 QQ 邮箱授权码 | 内置 imap.qq.com:993 与 smtp.qq.com:465，均为隐式 TLS。公网证书检查通过，账号投递待核。 | 文件夹映射、是否自动保存和副本数待核 | 已提供配置帮助及失效授权码排障；本次范围为个人 QQ 邮箱。[QQ 邮箱帮助](https://service.mail.qq.com/detail/0/75) · [第三方客户端配置示例](https://consumer.huawei.com/cn/support/content/zh-cn16108643/) · [预设来源](https://autoconfig.thunderbird.net/v1.1/qq.com) |
+| 网易 163 个人邮箱，待生产验收 | 在网页设置开启协议并获取客户端授权密码 | 内置 imap.163.com:993 与 smtp.163.com:465，均为隐式 TLS。公网证书检查通过，账号投递待核。 | 文件夹映射和实际副本数待核 | 按 163 账号对应的官方服务器参数配置。[网易客户端设置](https://help.mail.126.com/faq.do?categoryID=90&m=list) · [授权密码](https://help.mail.126.com/faqDetail.do?code=d7a5dc8471cd0c0e8b4b8f4f8e49998b374173cfe9171305fa1ce630d7f67ac286624f309a1a7089) · [预设来源](https://autoconfig.thunderbird.net/v1.1/163.com) |
+| 网易 126 个人邮箱，待生产验收 | 同一客户端授权密码机制，使用 126 账号 | 内置 imap.126.com:993 与 smtp.126.com:465，均为隐式 TLS。公网证书检查通过，账号投递待核。 | 文件夹映射和实际副本数待核 | 切换邮箱域名时按对应服务器参数配置。163 和 126 各自保留验收记录。[网易客户端设置](https://help.mail.126.com/faq.do?categoryID=90&m=list) · [预设来源](https://autoconfig.thunderbird.net/v1.1/126.com) |
+
+## 公网端点与账号授权的验证范围
+
+2026-11-30，正式客户端在 QQ、网易 163 和 126 的六个 IMAP/SMTP 端点完成 TLS 1.3 握手、证书链与主机名校验，过程无需账号。使用的端口见表。原有 HTTPS 配置和 DNS 发现从本机网络未获得这三个域的候选，新增的本地预设可直接给出邮箱地址对应的服务器。
+
+同一网络下，Gmail 和 Outlook 的 IMAP 端点也通过 TLS 1.3 校验。Gmail 的 SMTP 465 端口、Microsoft 个人与组织邮箱的 SMTP 587 端口各尝试两次，均在验证 TLS 会话前超时。这是本次网络的观测结果，账户认证和租户策略仍待单独测试。
+
+网易文档的示例在登录后用 IMAP ID 声明客户端。当服务端宣告 ID 时，GDS 发送产品名称与编译版本。在私有协议服务上验证了认证先后、TLS、能力变化、ID 被拒后继续读信，以及连接中断的处理。网易 163 和 126 仍需各自登录并核对收发。[网易客户端示例](https://help.mail.126.com/faqDetail.do?code=d7a5dc8471cd0c0e8b4b8f4f8e49998b374173cfe9171305fa1ce630d7f67ac2eda07326646e6eb0) · [RFC 2971](https://www.rfc-editor.org/rfc/rfc2971.txt)
+
+Google 的主邮箱身份现在通过同一邮件访问权限核对，注册项目需要启用 Gmail API。Microsoft IMAP 登录会核对授权人、租户、nonce 和应用。已经保存过授权的账号还要匹配原主体。私有浏览器验证包含错选有委托权限的账号，以及选错后原登录仍可用。SMTP 专项测试验证组织或邮箱禁发时 IMAP 仍可读，草稿保留，策略恢复后只投递一次。[Google 资料接口](https://developers.google.com/workspace/gmail/api/reference/rest/v1/users/getProfile) · [Microsoft 身份声明](https://learn.microsoft.com/en-us/entra/identity-platform/id-token-claims-reference) · [账号绑定测试](../../../../../bin/mail/tests/oauth_binding.py) · [SMTP 策略测试](../../../../../bin/mail/tests/smtp_policy.py)
 
 ## 复跑本机组合
 
@@ -40,8 +50,22 @@ examples/mail-reader/transport/local-demo.sh --check -- "$client"
 
 ```sh
 "$GDS_MAIL_FIXTURE_PYTHON" -B bin/mail/tests/oauth.py "$client"
+"$GDS_MAIL_FIXTURE_PYTHON" -B bin/mail/tests/oauth_binding.py "$client"
+"$GDS_MAIL_FIXTURE_PYTHON" -B bin/mail/tests/smtp_policy.py "$client"
+"$GDS_MAIL_FIXTURE_PYTHON" -B bin/mail/tests/imap_id.py "$client"
+"$GDS_MAIL_FIXTURE_PYTHON" -B bin/mail/tests/provider_delivery_fixture.py "$client"
 "$GDS_MAIL_FIXTURE_PYTHON" -B bin/mail/tests/labels.py "$client"
 "$GDS_MAIL_FIXTURE_PYTHON" -B bin/mail/tests/graph.py "$client"
 ```
 
 生产验收使用单独获准的测试邮箱。每一行记录客户端版本、账号类型、认证及 TLS 模式、收发两端的同一 Message-ID、网页端已发送目录中的副本数和失败发生的步骤。公开记录省略邮箱地址及凭据。
+
+## 核对专用测试邮箱中的一次投递
+
+从发件箱选取已经提交的测试项，记下它的 UUID。使用两个已获授权且启用的测试资料，指定发件账号实际的已发送文件夹。命令分别分页核对收件方 INBOX 和发件方的已发送目录，以队列内的 Message-ID 匹配，再读取原始 MIME 校验。可重复执行，命令只读取远端邮件，报告省略邮箱地址、主题、原文和凭据。账号登录、撤权、网页端已发送目录和共享邮箱副本归属单独核对。
+
+```sh
+python3 -B bin/mail/tests/provider_delivery.py "$client" --data-home "$TEST_XDG_DATA_HOME" \
+  --sender "$SENDER_UUID" --recipient "$RECIPIENT_UUID" --item "$OUTBOX_UUID" \
+  --sent-folder "$SENT_FOLDER"
+```

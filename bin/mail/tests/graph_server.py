@@ -23,6 +23,8 @@ BOXES = ["inbox", "sentitems", "drafts", "deleteditems", "junkemail", "archive"]
 
 class Fixture:
     def __init__(self):
+        self.browser_mail = OWNER
+        self.browser_upn = OWNER
         self.codes = {}
         self.tokens = {}
         self.refresh = {}
@@ -216,8 +218,8 @@ class Fixture:
                         200,
                         {
                             "id": "private-reader-object",
-                            "mail": OWNER,
-                            "userPrincipalName": OWNER,
+                            "mail": fixture.browser_mail,
+                            "userPrincipalName": fixture.browser_upn,
                         },
                     )
                 records = fixture.records[target]

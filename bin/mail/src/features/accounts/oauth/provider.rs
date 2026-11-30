@@ -31,6 +31,27 @@ impl std::fmt::Display for InvalidGrant {
 impl std::error::Error for InvalidGrant {}
 
 fn request(url: &Url, form: Option<&Value>, revoke: bool, route: &Route) -> Result<Value> {
+    call(url, form, revoke, None, route)
+}
+
+pub(super) fn google_profile(token: &str, route: &Route) -> Result<String> {
+    let url =
+        Url::parse("https://gmail.googleapis.com/gmail/v1/users/me/profile?fields=emailAddress")?;
+    let profile=call(&url,None,false,Some(token),route).context("Could not verify the signed-in Gmail mailbox. Enable the Gmail API in the desktop registration's Google Cloud project.")?;
+    Ok(profile["emailAddress"]
+        .as_str()
+        .filter(|s| !s.is_empty())
+        .context("Google did not return the signed-in mailbox")?
+        .to_owned())
+}
+
+fn call(
+    url: &Url,
+    form: Option<&Value>,
+    revoke: bool,
+    bearer: Option<&str>,
+    route: &Route,
+) -> Result<Value> {
     let executable = std::env::var_os("GDS_MAIL_PYTHON").unwrap_or_else(|| "python3".into());
     let mut command = Command::new(executable);
     command.env_clear();
@@ -49,7 +70,7 @@ fn request(url: &Url, form: Option<&Value>, revoke: bool, route: &Route) -> Resu
         .stderr(Stdio::null())
         .spawn()
         .context("Start OAuth connection")?;
-    let payload = json!({"url":url,"form":form,"revoke":revoke});
+    let payload = json!({"url":url,"form":form,"revoke":revoke,"bearer":bearer});
     child
         .stdin
         .take()
@@ -120,7 +141,7 @@ impl Endpoints {
                 let base = format!("https://login.microsoftonline.com/{tenant}");
                 (Self{issuer:format!("{base}/v2.0"),authorization_response_iss_parameter_supported:false,authorization_endpoint:Url::parse(&format!("{base}/oauth2/v2.0/authorize"))?,
                     token_endpoint:Url::parse(&format!("{base}/oauth2/v2.0/token"))?,revocation_endpoint:None},
-                    "offline_access https://outlook.office.com/IMAP.AccessAsUser.All https://outlook.office.com/SMTP.Send".into())
+                    "openid profile offline_access https://outlook.office.com/IMAP.AccessAsUser.All https://outlook.office.com/SMTP.Send".into())
             }
             Provider::Custom { issuer, scope } => {
                 let metadata = Url::parse(&format!(
@@ -160,6 +181,12 @@ impl Endpoints {
 pub(super) struct Grant {
     pub endpoints: Endpoints,
     pub access_token: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub principal: Option<super::identity::Principal>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub google_mailbox: Option<String>,
+    #[serde(skip)]
+    pub id_token: Option<String>,
     #[serde(default)]
     pub scope: Option<String>,
     pub refresh_token: String,
@@ -169,7 +196,7 @@ pub(super) struct Grant {
     pub proxy: Option<ProxyLogin>,
 }
 
-fn now() -> u64 {
+pub(super) fn now() -> u64 {
     SystemTime::now()
         .duration_since(UNIX_EPOCH)
         .unwrap_or_default()
@@ -212,6 +239,12 @@ impl Grant {
         Ok(Self {
             endpoints,
             access_token: access.into(),
+            principal: None,
+            google_mailbox: None,
+            id_token: tokens["id_token"]
+                .as_str()
+                .filter(|s| valid(s))
+                .map(str::to_owned),
             scope: tokens["scope"].as_str().map(str::to_owned),
             refresh_token: refresh.into(),
             expires_at,
@@ -231,6 +264,8 @@ impl Grant {
             Some(&self.refresh_token),
             route,
         )?;
+        next.principal.clone_from(&self.principal);
+        next.google_mailbox.clone_from(&self.google_mailbox);
         if next.scope.is_none() {
             next.scope.clone_from(&self.scope);
         }

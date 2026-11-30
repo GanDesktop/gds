@@ -99,6 +99,9 @@ pub(super) struct Guide {
 }
 
 fn diagnosis(checks: &[Event]) -> Option<Topic> {
+    if checks.iter().any(|e| e.outcome == Outcome::SmtpAuthDisabled) {
+        return Some(Smtp);
+    }
     if checks.iter().any(|e| e.outcome == Outcome::Tls) {
         return Some(Tls);
     }

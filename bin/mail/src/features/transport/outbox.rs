@@ -41,6 +41,8 @@ enum Event {
         state: String,
         code: i64,
         detail: String,
+        #[serde(default)]
+        smtp_auth_disabled: bool,
     },
     Append {
         folder: String,
@@ -256,9 +258,14 @@ fn submit(
     use crate::entities::diagnostics::{Check, Outcome};
     let diagnostic = match &result {
         Ok(Event::Result {
+            smtp_auth_disabled: true,
+            ..
+        }) => Outcome::SmtpAuthDisabled,
+        Ok(Event::Result {
             state,
             code,
             detail,
+            ..
         }) => match (*code, state.as_str()) {
             (530 | 534 | 535 | 538, _) => Outcome::Authentication,
             (_, _)
@@ -282,6 +289,7 @@ fn submit(
             state,
             code,
             detail,
+            ..
         }) => {
             let outcome = match state.as_str() {
                 "accepted" if crossed => Final::Accepted(code),
