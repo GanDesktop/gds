@@ -4,16 +4,24 @@ All notable changes to officially released GDS packages (**GDS Files** and **GDS
 
 ## [0.0.6] - 2026-11-30
 
-### Added
-
-- Files supports native Wayland drag and drop, desktop icon themes, and a Quick access sidebar. Enable Quick access in Settings → File browsing or reveal it in the current window with Alt+Q.
-- Files uses installed external thumbnailers by default for video, PDF, and other previews. You can turn them off in Settings → Extensions.
-- Files can unlock encrypted volumes, remember remote credentials in the desktop keyring, and edit tags, permissions, and comments from the properties window.
-
 ### Changed
 
-- Large folders load and update incrementally. Refreshing reloads MIME rules for open Files windows, including pickers and properties.
-- The diagnostics window shows tasks by ownership. Desktop appearance recovers after Portal reconnection, and Files previews follow the system font selection.
+- GDS Files and the shared GDS interface moved from GPUI and gpui-kit to zgui. The file picker opened by GDS Portal uses the same new interface. The Portal service remains a separate, UI-independent executable.
+- Video previews now use installed FreeDesktop `.thumbnailer` providers such as `ffmpegthumbnailer`. In 0.0.5, Files called `ffmpeg` directly. Providers are enabled by default, also support formats such as PDF, and run in a Bubblewrap sandbox by default on Linux. Common images and embedded audio covers still use built-in decoders.
+- The Recent view now reads desktop history from `recently-used.xbel`. Files uses the desktop MIME database for localized type descriptions and icon hints, and refreshing a folder reloads its rules for open Files windows.
+- Properties brings tag and permission editing into one window and adds editable file comments. Copy and move conflicts offer Skip, Replace, and Keep both, with recursive merging for folders.
+- Files now groups process-wide services under the application and releases window-owned resources when their window closes. Startup logs show the resource hierarchy.
+
+### Added
+
+- A Quick access sidebar group lets you pin folders separately from open tabs and volumes. Enable it in **Settings → File browsing** or reveal it in the current window with `Alt+Q`. On first use, Files pins existing Desktop, Downloads, Pictures, and Videos directories from the user's XDG configuration.
+- Files can exchange files with other Wayland applications through drag and drop, including clipboard and drag transfers through the XDG FileTransfer portal for sandboxed applications.
+- Files can unlock LUKS volumes and optionally remember passphrases in the desktop keyring. SFTP and SMB connections can also save credentials through the desktop Secret Service.
+- Files can use an installed FreeDesktop icon theme. The desktop Settings portal's high-contrast preference now applies across themes.
+
+### Fixed
+
+- When another file manager already owns `org.freedesktop.FileManager1`, Files logs a warning and continues startup without displaying an error to the user.
 
 ## [0.0.5] - 2026-11-17
 
