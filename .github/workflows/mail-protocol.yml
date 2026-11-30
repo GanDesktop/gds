@@ -1,0 +1,54 @@
+name: Mail protocol interoperability
+
+on:
+  pull_request:
+    paths:
+      - '.github/workflows/mail-protocol.yml'
+      - 'bin/mail/**'
+      - 'examples/mail-reader/**'
+      - 'Cargo.toml'
+      - 'Cargo.lock'
+  workflow_dispatch:
+  workflow_call:
+    inputs:
+      debian-package-artifact:
+        description: 'Optional artifact from this run containing one gds-mail Debian 13 amd64 package'
+        type: string
+        required: false
+
+permissions:
+  contents: read
+
+jobs:
+  protocol:
+    name: GreenMail, maddy and mail worker
+    runs-on: ubuntu-24.04
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - name: Check the local runner
+        run: |
+          bash -n bin/mail/tests/ci/protocol.sh
+          shellcheck bin/mail/tests/ci/protocol.sh
+      - name: Download the caller's Debian package
+        if: inputs.debian-package-artifact != ''
+        uses: actions/download-artifact@v4
+        with:
+          name: ${{ inputs.debian-package-artifact }}
+          path: ${{ runner.temp }}/mail-protocol-package
+      - name: Run isolated SMTP and IMAP tests
+        shell: bash
+        env:
+          PACKAGE_ARTIFACT: ${{ inputs.debian-package-artifact }}
+        run: |
+          packages=()
+          if [[ -n $PACKAGE_ARTIFACT ]]; then
+            mapfile -d '' -t packages < <(find "$RUNNER_TEMP/mail-protocol-package" -type f -name 'gds-mail_*_amd64.deb' -print0)
+            if (( ${#packages[@]} != 1 )); then
+              echo 'Expected one Debian 13 amd64 gds-mail package in the artifact.' >&2
+              exit 1
+            fi
+          fi
+          bash bin/mail/tests/ci/protocol.sh "${packages[@]}"

@@ -29,6 +29,8 @@ Google sign-in verifies the primary address with the existing mail scope. Enable
 
 ## Reproduce the local tests
 
+Mail-related pull requests run the isolated protocol tests. The default job runs the mail worker with pinned GreenMail and maddy. A calling workflow can also supply a matching Debian 13 amd64 client artifact to run the native IMAP ID, delivery and offline-read regressions. Locally use `bash bin/mail/tests/ci/protocol.sh`, optionally followed by the path to the matching .deb. [Workflow](../../../.github/workflows/mail-protocol.yml) · [Runner](../../../bin/mail/tests/ci/protocol.sh)
+
 From the repository root, open the mail desktop fixture shell. These commands use temporary accounts and loopback servers. Set `GDS_MAIL_GREENMAIL_JAR` to reuse an existing GreenMail 2.1.15 download. On a distribution with the test dependencies, `client` can also point to the installed executable.
 
 ```sh
