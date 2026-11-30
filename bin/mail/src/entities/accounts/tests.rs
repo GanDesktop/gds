@@ -24,6 +24,48 @@ fn settings() -> Settings {
     }
 }
 
+fn netease_settings() -> Settings {
+    Settings {
+        imap: Endpoint {
+            host: "imap.126.com".into(),
+            user: "Reader@126.com".into(),
+            security: Security::Tls,
+            port: 993,
+        },
+        smtp: Endpoint {
+            port: 465,
+            ..unused_endpoint()
+        },
+        ..settings()
+    }
+}
+
+#[test]
+fn netease_submission_uses_the_matching_tls_server_and_mailbox() {
+    let mut account = netease_settings();
+    assert!(account.complete_netease_smtp());
+    assert_eq!(account.smtp.host, "smtp.126.com");
+    assert_eq!(account.smtp.user, "Reader@126.com");
+    assert!(account.complete_netease_smtp());
+}
+
+#[test]
+fn netease_code_is_bound_to_both_servers_transport_and_mailbox() {
+    let refuses = |edit: fn(&mut Settings)| {
+        let mut account = netease_settings();
+        edit(&mut account);
+        let original = account.smtp.clone();
+        assert!(!account.complete_netease_smtp());
+        assert_eq!(account.smtp, original);
+    };
+    refuses(|p| p.smtp.host = "smtp.126.com.example.org".into());
+    refuses(|p| p.imap.host = "imap.163.com".into());
+    refuses(|p| p.smtp.user = "Other@126.com".into());
+    refuses(|p| p.smtp.security = Security::Starttls);
+    refuses(|p| p.smtp.port = 2465);
+    refuses(|p| p.imap.user = "Reader@example.org".into());
+}
+
 #[test]
 fn profiles_with_identical_logins_do_not_share_cache_or_credentials() {
     let dir = tempfile::tempdir().unwrap();

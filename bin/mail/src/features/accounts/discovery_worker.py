@@ -134,11 +134,14 @@ def locate(address):
     domain = hostname(domain)
     if "." not in domain:
         raise ValueError("Enter an email address with a fully qualified domain")
-    if domain in {"qq.com", "163.com", "126.com"}:
-        # These consumer domains publish the same implicit TLS ports in Thunderbird's ISPDB.
-        # Only the exact listed domains use the bundled settings. Custom mail domains use DNS/HTTPS below.
-        source = "ISPDB · https://autoconfig.thunderbird.net/v1.1/" + domain
-        return {protocol: [candidate(protocol + "." + domain, port, "tls", local + "@" + domain, source)]
+    if domain in {"gmail.com", "googlemail.com", "qq.com", "163.com", "126.com"}:
+        server_domain = domain
+        if domain in {"gmail.com", "googlemail.com"}:
+            server_domain = "gmail.com"
+            source = "Google · https://developers.google.com/workspace/gmail/imap/imap-smtp"
+        else:
+            source = "ISPDB · https://autoconfig.thunderbird.net/v1.1/" + domain
+        return {protocol: [candidate(protocol + "." + server_domain, port, "tls", local + "@" + domain, source)]
                 for protocol, port in (("imap", 993), ("smtp", 465))}
     found = {"imap": [], "smtp": []}
     for host, path in [("autoconfig." + domain, "/mail/config-v1.1.xml"),

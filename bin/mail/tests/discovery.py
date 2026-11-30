@@ -203,6 +203,14 @@ def exercise(binary, directory):
                 "source": "ISPDB · https://autoconfig.thunderbird.net/v1.1/" + domain,
             }]
     assert cli("discover", "qa@qq.com.example.test") == {"imap": [], "smtp": []}
+    for domain in ("gmail.com", "googlemail.com"):
+        preset = cli("discover", "MailQA@" + domain.upper())
+        for protocol, port in (("imap", 993), ("smtp", 465)):
+            assert preset[protocol][0]["endpoint"] == {
+                "host": protocol + ".gmail.com", "port": port,
+                "security": "tls", "user": "MailQA@" + domain,
+            }
+    assert cli("discover", "qa@gmail.com.example.test") == {"imap": [], "smtp": []}
     fingerprint = hashlib.sha256(ssl.PEM_cert_to_DER_cert(cert.read_text())).hexdigest().upper()
     for proto,port,flags in [("imap",IMAP,[]),("smtp",SMTP,["--starttls"])]:
         result = cli("certificate",proto,MAIL,str(port),*flags)

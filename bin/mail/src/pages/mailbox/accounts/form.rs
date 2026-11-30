@@ -126,6 +126,14 @@ impl Server {
             },
         );
         let busy = Signal::derive_local(move || page.busy.get());
+        let password_login = form
+            .previous
+            .with_value(|p| p.as_ref().is_none_or(|p| p.settings.oauth.is_none()));
+        let gmail_host = if incoming {
+            "imap.gmail.com"
+        } else {
+            "smtp.gmail.com"
+        };
         AnyView::new(view! {
             column(class="mail-account-section-box") {
                 {self.choices(form,protocol)}
@@ -146,7 +154,9 @@ impl Server {
                     }
                 }
                 {field("mail-account-username",self.user,false)}
-                {form.previous.with_value(|p|p.as_ref().is_none_or(|p|p.settings.oauth.is_none())).then(||field("mail-account-password",self.password,true))}
+                {password_login.then(||field("mail-account-password",self.password,true))}
+                {move || (password_login && self.host.with(|host| host.trim().trim_end_matches('.').eq_ignore_ascii_case(gmail_host)))
+                    .then(||view!{text(class="mail-account-secondary"){{text("mail-account-google-app-password")}}})}
                 {form.previous.with_value(|p|p.as_ref().is_some_and(|p|p.settings.oauth.is_none())).then(||view!{text(class="mail-account-secondary"){{text("mail-account-keep-secret")}}})}
                 row(class="mail-accounts-actions") {
                     Button(size=ButtonSize::Sm,variant=ButtonVariant::Outline,disabled=busy,on:click=move |_|form.request(page,Use::Test(protocol))) {{text(if incoming {"mail-account-test-imap"}else{"mail-account-test-smtp"})}}
@@ -263,9 +273,12 @@ impl Form {
             },
         );
     }
-    fn save(self, page: Page, settings: Settings) {
+    fn save(self, page: Page, settings: Settings, use_incoming_code: bool) {
         let prior = self.previous.get_value();
-        let password = self.passwords();
+        let mut password = self.passwords();
+        if use_incoming_code {
+            password.smtp.clone_from(&password.imap);
+        }
         page.task(
             "Save mail account",
             move || {

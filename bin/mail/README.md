@@ -243,7 +243,11 @@ nix develop --impure --expr 'import ./bin/mail/tests/desktop-shell.nix' -c \
 
 ### 从邮箱地址查找服务器
 
-QQ、网易 163 和 126 的个人邮箱地址可直接查到隐式 TLS 设置。收信端口为 993，发信端口为 465，登录名使用完整邮箱地址。客户端内置这三个完整域名的配置，界面显示相应的 Thunderbird ISPDB 来源，仍可手动修改。其他域名按以下方式查找。[QQ 配置](https://autoconfig.thunderbird.net/v1.1/qq.com) · [163 配置](https://autoconfig.thunderbird.net/v1.1/163.com) · [126 配置](https://autoconfig.thunderbird.net/v1.1/126.com)
+个人 Gmail 可用应用专用密码直接登录 IMAP。在「账户 → 添加账户」填入完整邮箱地址，点「查找此地址的服务器」。`gmail.com` 和 `googlemail.com` 均会填入 `imap.gmail.com:993` 和 `smtp.gmail.com:465`，使用隐式 TLS。在「收信 · IMAP」填入 Google 生成的 16 位应用专用密码，去掉分组空格，点「测试 IMAP 连接」并确认。单独测试收信只需填收信密码。要保存账户，再填账户名称，并在「发信 · SMTP」填入应用专用密码。生成密码需要先启用 Google 两步验证，部分组织账户或启用高级保护的账户无法使用此方式。[Google 应用专用密码](https://support.google.com/accounts/answer/185833) · [Gmail 服务器设置](https://developers.google.com/workspace/gmail/imap/imap-smtp)
+
+QQ、网易 163 和 126 的个人邮箱地址也可直接查到隐式 TLS 设置。收信端口为 993，发信端口为 465，登录名使用完整邮箱地址。这三个域名的配置来源于 Thunderbird ISPDB，仍可手动修改。其他域名按以下方式查找。[QQ 配置](https://autoconfig.thunderbird.net/v1.1/qq.com) · [163 配置](https://autoconfig.thunderbird.net/v1.1/163.com) · [126 配置](https://autoconfig.thunderbird.net/v1.1/126.com)
+
+新建网易 163 或 126 账户时，按完整邮箱地址和上述 TLS 设置测试收信后，可以直接保存。确认页会显示对应的 SMTP 主机、端口和登录名；发信密码留空时，可在此确认使用同一个网易授权码。自定义发信服务器或使用其他登录名时，请在「发信 · SMTP」填写对应凭据。
 
 在添加账户页面填写发件地址，点击「查找此地址的服务器」。收信和发信各有候选列表，显示配置来源。选择候选会填入主机、端口、TLS 模式和登录名，各字段均可手动修改。某一侧没有候选时可直接手填。点击「查看证书」会校验证书链和主机名并显示主体、签发者、到期时间、TLS 版本和 SHA-256 指纹。独立测试或保存新的登录端点时，窗口会列出主机、端口、加密方式和登录名供确认。
 

@@ -11,6 +11,7 @@ pub(super) enum Use {
 pub(super) struct Review {
     action: Use,
     settings: Settings,
+    use_incoming_code: bool,
 }
 
 impl Server {
@@ -145,28 +146,48 @@ impl Form {
         );
     }
     pub(super) fn request(self, page: Page, action: Use) {
-        let settings = (|| -> Result<Settings> {
+        let review = (|| -> Result<Review> {
             let mut s = self.settings(match action {
                 Use::Test(p) => Some(p),
                 Use::Save => None,
             })?;
+            let mut use_incoming_code = false;
+            if matches!(action, Use::Save) && self.previous.with_value(Option::is_none) {
+                let shared_login = s.complete_netease_smtp();
+                use_incoming_code = shared_login
+                    && self.smtp.password.with_untracked(String::is_empty)
+                    && self.imap.password.with_untracked(|p| !p.is_empty());
+            }
+            if !matches!(action, Use::Test(Protocol::Smtp)) && !s.imap.has_valid_server() {
+                self.tab.set("imap".into());
+                anyhow::bail!(text("mail-account-invalid-imap-server"));
+            }
+            if !matches!(action, Use::Test(Protocol::Imap)) && !s.smtp.has_valid_server() {
+                self.tab.set("smtp".into());
+                anyhow::bail!(text("mail-account-invalid-smtp-server"));
+            }
             match action {
                 Use::Test(Protocol::Imap) => s.imap.normalize()?,
                 Use::Test(Protocol::Smtp) => s.smtp.normalize()?,
                 Use::Save => s.normalize()?,
             };
-            Ok(s)
+            Ok(Review {
+                action,
+                settings: s,
+                use_incoming_code,
+            })
         })();
-        let settings = match settings {
+        let review = match review {
             Ok(v) => v,
             Err(e) => {
                 page.notice.set(e.to_string());
                 return;
             }
         };
+        let settings = &review.settings;
         let known = self.previous.with_value(|old| {
             old.as_ref().is_some_and(|p| {
-                p.settings.same_ews_destination(&settings)
+                p.settings.same_ews_destination(settings)
                     && p.settings.jmap == settings.jmap
                     && match action {
                         Use::Save => {
@@ -178,7 +199,6 @@ impl Form {
             })
         });
         page.notice.set(String::new());
-        let review = Review { action, settings };
         if known {
             self.execute(page, review);
         } else {
@@ -188,7 +208,7 @@ impl Form {
     fn execute(self, page: Page, review: Review) {
         self.review.set(None);
         match review.action {
-            Use::Save => self.save(page, review.settings),
+            Use::Save => self.save(page, review.settings, review.use_incoming_code),
             Use::Test(p) => self.test(page, p, review.settings),
         }
     }
@@ -232,6 +252,7 @@ impl Form {
         let inbound = inbound || jmap.is_some() || ews.is_some();
         let outbound = outbound && jmap.is_none() && ews.is_none();
         let outgoing = endpoint("SMTP", &review.settings.smtp);
+        let use_incoming_code = review.use_incoming_code;
         let stored = StoredValue::new_local(review);
         let action = AnyView::new(
             view! {Button(size=ButtonSize::Sm,on:click=move |_|self.execute(page,stored.get_value())) {{confirm}}},
@@ -240,6 +261,7 @@ impl Form {
             text(class="mail-accounts-notice") {{text("mail-account-review-hint")}}
             {inbound.then(||view!{text(class="mail-account-endpoint") {{incoming}}})}
             {outbound.then(||view!{text(class="mail-account-endpoint") {{outgoing}}})}
+            {use_incoming_code.then(||view!{text(class="mail-accounts-notice") {{text("mail-account-netease-smtp-code")}}})}
         }});
         page.screen(
             text("mail-account-review"),

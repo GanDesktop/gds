@@ -39,16 +39,20 @@ pub(crate) struct Endpoint {
 }
 
 impl Endpoint {
+    pub(crate) fn has_valid_server(&self) -> bool {
+        let host = self.host.trim().trim_end_matches('.');
+        self.port > 0
+            && !host.is_empty()
+            && !host
+                .chars()
+                .any(|c| c.is_control() || c.is_whitespace() || "/@?#".contains(c))
+    }
+
     pub(crate) fn normalize(&mut self) -> Result<()> {
         self.host = self.host.trim().trim_end_matches('.').to_ascii_lowercase();
         self.user = self.user.trim().to_owned();
         ensure!(
-            self.port > 0
-                && !self.host.is_empty()
-                && !self
-                    .host
-                    .chars()
-                    .any(|c| c.is_control() || c.is_whitespace() || "/@?#".contains(c)),
+            self.has_valid_server(),
             "Enter a server hostname and a port between 1 and 65535"
         );
         ensure!(
@@ -105,6 +109,48 @@ fn unused_endpoint() -> Endpoint {
 }
 
 impl Settings {
+    /// Fill missing submission fields for a new NetEase password account. The
+    /// same client code can be offered only for this exact pair of TLS endpoints and login.
+    pub(crate) fn complete_netease_smtp(&mut self) -> bool {
+        if self.oauth.is_some()
+            || self.jmap.is_some()
+            || self.ews.is_some()
+            || self.imap.security != Security::Tls
+            || self.imap.port != 993
+            || self.smtp.security != Security::Tls
+            || self.smtp.port != 465
+        {
+            return false;
+        }
+        let login = self.imap.user.trim();
+        let Some((local, domain)) = login.split_once('@') else {
+            return false;
+        };
+        let Some(domain) = ["163.com", "126.com"]
+            .into_iter()
+            .find(|d| domain.eq_ignore_ascii_case(d))
+        else {
+            return false;
+        };
+        let outgoing = format!("smtp.{domain}");
+        let host = self.smtp.host.trim().trim_end_matches('.');
+        if local.is_empty()
+            || !self
+                .imap
+                .host
+                .trim()
+                .trim_end_matches('.')
+                .eq_ignore_ascii_case(&format!("imap.{domain}"))
+            || (!self.smtp.host.trim().is_empty() && !host.eq_ignore_ascii_case(&outgoing))
+            || (!self.smtp.user.trim().is_empty() && self.smtp.user.trim() != login)
+        {
+            return false;
+        }
+        self.smtp.host = outgoing;
+        self.smtp.user = login.to_owned();
+        true
+    }
+
     pub fn graph(&self) -> Option<&graph::Graph> {
         match &self.oauth.as_ref()?.service {
             oauth::Provider::MicrosoftGraph(g) => Some(g),
