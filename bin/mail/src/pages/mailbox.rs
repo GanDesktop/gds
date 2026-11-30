@@ -392,10 +392,10 @@ impl Mailbox {
     }
 
     fn render_failed(self, reason: String) {
+        eprintln!("Failed to render original message: {reason}");
         if self.mode.get_untracked() == Mode::Original {
             self.mode.set(Mode::Simple);
-            self.render_notice
-                .set(Some(format!("{} · {reason}", text("mail-render-fallback"))));
+            self.render_notice.set(Some(text("mail-render-fallback")));
         }
         // The next click on Original mounts a new session. Hidden and superseded pages
         // must never switch the active message or lose an open draft.

@@ -128,7 +128,7 @@ impl Worker {
             .stdout(Stdio::piped())
             .kill_on_drop(true)
             .spawn()
-            .context("Cannot start the Servo mail viewer. Launch via bin/mail/run.sh")?;
+            .context("Cannot start the Servo mail viewer")?;
         let mut stdin = child.stdin.take().context("missing renderer input")?;
         let stdout = child.stdout.take().context("missing renderer output")?;
         let (commands, mut input) = mpsc::unbounded_channel::<PageEvent<Command>>();
