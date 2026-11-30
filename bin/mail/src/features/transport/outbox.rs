@@ -405,7 +405,10 @@ fn archive(
                     .iter()
                     .any(|r| matches!(r.state.as_str(), "accepted" | "observed"))
             {
-                db.mark_observed(lease,"Server retained a message with this exact Message-ID; final SMTP reply unavailable")?;
+                db.mark_observed(
+                    lease,
+                    "The server retained a message with this exact Message-ID. The final submission reply is unavailable.",
+                )?;
             }
             db.archive_result(lease, attempt, &state, folder.as_deref(), &detail)
         }

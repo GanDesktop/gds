@@ -166,7 +166,7 @@ def action_graph(delta, req):
             "conflict"
             if e.status in (404, 409, 412)
             else "pending"
-            if e.status == 429
+            if e.status == 429 or (e.status == 503 and not sent)
             else "uncertain"
             if sent and e.status >= 500
             else "failed"

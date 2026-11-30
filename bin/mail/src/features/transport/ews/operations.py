@@ -16,22 +16,6 @@ def retry_window(path, seconds=None):
     return max(0, until - time.time())
 
 
-def header_delay(raw):
-    try:
-        return max(1, int(raw))
-    except ValueError:
-        try:
-            return max(
-                1,
-                (
-                    email.utils.parsedate_to_datetime(raw)
-                    - datetime.datetime.now(datetime.timezone.utc)
-                ).total_seconds(),
-            )
-        except (TypeError, ValueError, OverflowError):
-            return 30
-
-
 def event(name, **fields):
     print(json.dumps(dict(event=name, **fields)), flush=True)
 

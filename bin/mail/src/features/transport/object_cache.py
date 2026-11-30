@@ -1,6 +1,8 @@
 """Stable native mailbox identities and MIME summaries for object-based mail services."""
 
 import base64
+import datetime
+import email.utils
 import hashlib
 import json
 import os
@@ -12,6 +14,22 @@ class MailServiceError(Exception):
     def __init__(self, kind, detail=""):
         self.kind = kind
         super().__init__(kind + (": " + str(detail)[:300] if detail else ""))
+
+
+def retry_after_seconds(raw):
+    try:
+        return max(1, int(raw))
+    except ValueError:
+        try:
+            return max(
+                1,
+                (
+                    email.utils.parsedate_to_datetime(raw)
+                    - datetime.datetime.now(datetime.timezone.utc)
+                ).total_seconds(),
+            )
+        except (TypeError, ValueError, OverflowError):
+            return 30
 
 
 def box_paths(boxes):
@@ -187,8 +205,6 @@ class ObjectMirror:
             bodies=[],
         )
         if req.get("download"):
-            import datetime
-
             through = req.get("through", 0) if req.get("epoch") == epoch else 0
             before = req.get("before")
             days = req.get("days")

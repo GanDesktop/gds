@@ -1,8 +1,6 @@
 """Exchange Server EWS SOAP 1.1. Only the configured origin receives the account password."""
 
 import base64
-import datetime
-import email.utils
 import http.client
 import json
 import os
@@ -15,6 +13,7 @@ from urllib.parse import urlsplit
 S = "http://schemas.xmlsoap.org/soap/envelope/"
 M = "http://schemas.microsoft.com/exchange/services/2006/messages"
 T = "http://schemas.microsoft.com/exchange/services/2006/types"
+E = "http://schemas.microsoft.com/exchange/services/2006/errors"
 for prefix, namespace in [("s", S), ("m", M), ("t", T)]:
     ET.register_namespace(prefix, namespace)
 
@@ -111,7 +110,7 @@ class Exchange:
             if reply.status in (429, 503) and (
                 reply.status == 429 or reply.getheader("Retry-After")
             ):
-                self.wait(header_delay(reply.getheader("Retry-After", "")))
+                self.wait(retry_after_seconds(reply.getheader("Retry-After", "")))
                 raise EwsError("ErrorServerBusy", "The EWS endpoint requested backoff")
             if reply.status not in (200, 500):
                 raise EwsError("UnexpectedHTTP", f"HTTP {reply.status}")
@@ -141,12 +140,14 @@ class Exchange:
 
     def failure(self, reply):
         code = (
-            reply.findtext(".//" + tag(M, "ResponseCode"))
+            reply.findtext("detail/" + tag(E, "ResponseCode"))
+            or reply.findtext(".//" + tag(M, "ResponseCode"))
             or reply.findtext(".//" + tag(T, "ResponseCode"))
             or "SoapFault"
         )
         detail = (
-            reply.findtext(".//" + tag(M, "MessageText"))
+            reply.findtext("detail/" + tag(E, "Message"))
+            or reply.findtext(".//" + tag(M, "MessageText"))
             or reply.findtext("faultstring")
             or ""
         )

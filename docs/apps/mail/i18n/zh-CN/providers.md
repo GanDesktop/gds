@@ -27,6 +27,8 @@
 
 Google 的主邮箱身份现在通过同一邮件访问权限核对，注册项目需要启用 Gmail API。Microsoft IMAP 登录会核对授权人、租户、nonce 和应用。已经保存过授权的账号还要匹配原主体。私有浏览器验证包含错选有委托权限的账号，以及选错后原登录仍可用。SMTP 专项测试验证组织或邮箱禁发时 IMAP 仍可读，草稿保留，策略恢复后只投递一次。[Google 资料接口](https://developers.google.com/workspace/gmail/api/reference/rest/v1/users/getProfile) · [Microsoft 身份声明](https://learn.microsoft.com/en-us/entra/identity-platform/id-token-claims-reference) · [账号绑定测试](../../../../../bin/mail/tests/oauth_binding.py) · [SMTP 策略测试](../../../../../bin/mail/tests/smtp_policy.py)
 
+私有 Exchange 测试分别复现了两种故障。Graph 在提交后遇到 HTTP 503 时按 Retry-After 等待，重启仍遵守期限。到期后按已发送副本核对，独立收件端只收到一次。EWS 同时识别 HTTP 500 SOAP Fault 和常规响应里的错误码，服务器忙时等待，明确拒绝代发时发件箱保留失败原因。[Graph 服务不可用](https://learn.microsoft.com/en-us/graph/best-practices-concept) · [EWS 流量控制](https://learn.microsoft.com/en-us/exchange/client-developer/exchange-web-services/ews-throttling-in-exchange)
+
 ## 复跑本机组合
 
 邮件相关 PR 触发独立协议回归，使用固定版本的 GreenMail 和 maddy。可复用的流水线还能接收与源码配套的 Debian 13 amd64 制品，运行正式客户端的 IMAP ID、特殊文件夹映射、Gmail 归档、收发和离线读取回归。本地运行 `bash bin/mail/tests/ci/protocol.sh`，可在命令末尾追加同版 .deb 的路径。[工作流](../../../../../.github/workflows/mail-protocol.yml) · [本地入口](../../../../../bin/mail/tests/ci/protocol.sh)

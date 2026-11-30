@@ -19,14 +19,17 @@ def exercise(binary):
     assert str(home.parent) in os.environ["DBUS_SESSION_BUS_ADDRESS"]
     env = dict(os.environ, GDS_MAIL_PYTHON=sys.executable)
 
-    def run(*args, secret=None, ok=True):
-        result = subprocess.run(
+    def invoke(*args, secret=None):
+        return subprocess.run(
             [binary, *map(str, args)],
             input=json.dumps({"imap": secret}).encode() if secret is not None else None,
             capture_output=True,
             timeout=35,
             env=env,
         )
+
+    def run(*args, secret=None, ok=True):
+        result = invoke(*args, secret=secret)
         assert (result.returncode == 0) == ok, (
             args,
             result.stdout[-600:],
@@ -152,6 +155,66 @@ def exercise(binary):
         assert (
             b"ErrorSendAsDenied" in raw(*outgoing, ok=False)
             and len(peer.sends) == deliveries
+        )
+        denied = selected("send", "--queue", *outgoing[1:])
+        named_denial = "Cannot submit on behalf of the shared mailbox."
+        peer.faults["CreateItem"] = ("ErrorSendAsDenied", named_denial)
+        selected("outbox", "flush")
+        refused = selected("outbox", "show", denied["id"])
+        delay_ms = 2500
+        peer.faults["GetFolder"] = (
+            "ErrorServerBusy",
+            "Mailbox concurrency budget exhausted.",
+            delay_ms,
+        )
+        busy_error = raw("headers", ok=False).decode()
+        count = len(peer.calls)
+        probe = invoke("--account", profile, "headers")
+        print(
+            f"Immediate retry in a new CLI process: exit={probe.returncode}, HTTPS requests={len(peer.calls) - count}."
+        )
+        print(
+            f"HTTP 500 CreateItem: {refused['message']['delivery']} / {refused['message']['detail']}; "
+            f"HTTP 500 GetFolder: {busy_error.strip()}",
+            flush=True,
+        )
+        assert (
+            refused["message"]["delivery"] == "rejected"
+            and "ErrorSendAsDenied" in refused["message"]["detail"]
+        )
+        assert (
+            named_denial in refused["message"]["detail"]
+            and len(peer.sends) == deliveries
+        )
+        assert (
+            "ErrorServerBusy" in busy_error
+            and "Mailbox concurrency budget exhausted" in busy_error
+        )
+        assert (
+            probe.returncode != 0
+            and b"Retry after" in probe.stderr
+            and len(peer.calls) == count
+        )
+        time.sleep(delay_ms / 2000)
+        assert b"Retry after" in raw("headers", ok=False) and len(peer.calls) == count
+        time.sleep(delay_ms / 2000 + 0.1)
+        assert selected("headers")["messages"] and len(peer.calls) > count
+        creates = peer.calls.count("CreateItem")
+        selected("outbox", "flush")
+        assert (
+            peer.calls.count("CreateItem") == creates and len(peer.sends) == deliveries
+        )
+        attempts = [
+            (x["operation"], x["result"])
+            for x in selected("outbox", "show", denied["id"])["attempts"]
+        ]
+        assert (
+            attempts.count(("smtp", "rejected")) == 1
+            and sum(op == "smtp" for op, _ in attempts) == 1
+        ), attempts
+        print(
+            "PASS persisted HTTP 500 SOAP backoff across CLI processes and resumed after the supplied interval; "
+            "Send As denial recorded one rejected attempt and sent no message."
         )
         peer.write = False
         assert not selected("ews-session")["write"]

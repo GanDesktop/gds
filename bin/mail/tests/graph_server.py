@@ -3,6 +3,8 @@ All addresses are fixture identities. No Microsoft services or external SMTP are
 """
 
 import base64
+import datetime
+from email.utils import format_datetime
 import contextlib
 import hashlib
 import http.server
@@ -35,7 +37,8 @@ class Fixture:
         self.submitted = []
         self.send_as = True
         self.delay_sent = False
-        self.throttle = False
+        self.busy_status = None
+        self.busy_after_delivery = False
         self.expired = False
         self.force_readonly = False
         self.lifetime = 120
@@ -196,13 +199,10 @@ class Fixture:
                         },
                     )
                 assert self.headers["Prefer"] == 'IdType="ImmutableId"'
-                if fixture.throttle:
-                    fixture.throttle = False
-                    return self.reply(
-                        429,
-                        {"error": {"code": "TooManyRequests"}},
-                        **{"Retry-After": "2"},
-                    )
+                if fixture.busy_status:
+                    status = fixture.busy_status
+                    fixture.busy_status = None
+                    return self.reply(status, **{"Retry-After": "2"})
                 target = OWNER
                 parts = path.removeprefix("/v1.0/").split("/")
                 if parts[0] == "me":
@@ -346,6 +346,15 @@ class Fixture:
                     del msg["Bcc"]
                     for addr in recipients:
                         fixture.add(addr, raw=msg.as_bytes(policy=policy.SMTP))
+                    if fixture.busy_after_delivery:
+                        fixture.busy_after_delivery = False
+                        deadline = datetime.datetime.now(
+                            datetime.timezone.utc
+                        ) + datetime.timedelta(seconds=3)
+                        return self.reply(
+                            503,
+                            **{"Retry-After": format_datetime(deadline, usegmt=True)},
+                        )
                     return self.reply(202)
                 self.reply(404, {"error": {"code": "ErrorItemNotFound"}})
 

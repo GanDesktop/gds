@@ -114,7 +114,7 @@ examples/mail-reader/transport/local-demo.sh -- bin/mail/run.sh --new-instance
 | 以自己的邮箱发件 | 申请 `Mail.Send`；使用 `/me/sendMail` 提交包含附件的 MIME，将密送地址补入提交副本。HTTP 202 表示服务器接受处理，发件箱随后通过 Sent Items 独立核对。应答不明时保留「结果未知」。[sendMail](https://learn.microsoft.com/en-us/graph/api/user-sendmail?view=graph-rest-1.0) |
 | 对共享邮箱操作 | 使用 `/users/{UPN}`，按需申请 `Mail.Send.Shared`。管理员还需授予相应的邮箱权限，此提交路径需要 Full Access 以及 Send As 或 Send on Behalf。发送效果由 Exchange 的实际委托决定。Graph 无法枚举登录人对其他邮箱的代发权，账户页显示获授应用范围，提交时呈现服务器拒绝原因。[共享邮箱与代理发件](https://learn.microsoft.com/en-us/graph/outlook-send-mail-from-other-user) |
 
-使用 `gds-mail --account <UUID> graph-session` 检查已验证的邮箱、读写与发件授权范围。正式窗口、`folders`、`headers`、`receive`、`actions`、`send` 和发件箱复用同一份配置。账户会记住 HTTP 429 的 Retry-After，进程重启仍遵守等待时间；已下载的原文在断网或授权失效时仍可阅读。重新授权可在账户设置完成。[Graph 请求限流](https://learn.microsoft.com/en-us/graph/throttling)
+使用 `gds-mail --account <UUID> graph-session` 检查已验证的邮箱、读写与发件授权范围。正式窗口、`folders`、`headers`、`receive`、`actions`、`send` 和发件箱复用同一份配置。Graph 返回 HTTP 429 或 503 时，同一账户各进程都按 Retry-After 等待，支持秒数与 HTTP 日期。若 sendMail 已经发出而网关返回 503，发件箱保留为结果待核对。待服务恢复，可点「核对已发送邮箱」按 Message-ID 查证。已下载的原文在断网或授权失效时仍可阅读。重新授权可在账户设置完成。[Graph 请求限流](https://learn.microsoft.com/en-us/graph/throttling) · [Graph 错误与恢复](https://learn.microsoft.com/en-us/graph/best-practices-concept#handling-expected-errors)
 
 本机实测使用私有 HTTP 合同服务、系统 Firefox、密钥环和无头 Sway，涵盖共享邮箱差量、授权缩减与撤销、服务端拒绝代理发件及正式窗口收发。真实 Microsoft 365 租户仍待授权验证。此 Graph 通道尚未接入主权云、仅应用令牌、联机存档及大附件分段上传。微软已于 2023 年 7 月停止通过混合 REST 访问本地邮箱。[微软的部署说明](https://learn.microsoft.com/en-us/graph/hybrid-rest-support) · [可复跑验证](tests/graph.py)
 

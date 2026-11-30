@@ -15,6 +15,7 @@ from uuid import uuid4
 
 NS = {
     "s": "http://schemas.xmlsoap.org/soap/envelope/",
+    "e": "http://schemas.microsoft.com/exchange/services/2006/errors",
     "m": "http://schemas.microsoft.com/exchange/services/2006/messages",
     "t": "http://schemas.microsoft.com/exchange/services/2006/types",
 }
@@ -42,6 +43,26 @@ def node(parent, key, val=None, **attrs):
     return obj
 
 
+def soap_fault(code, message, backoff_ms=None):
+    # Exchange SOAP 1.1 puts its structured error under the unqualified detail.
+    env = X.Element(S + "Envelope")
+    fault = node(node(env, S + "Body"), S + "Fault")
+    node(fault, "faultcode", "a:" + code, **{"xmlns:a": NS["t"]})
+    node(fault, "faultstring", "The EWS request failed.")
+    detail = node(fault, "detail")
+    error = "{" + NS["e"] + "}"
+    node(detail, error + "ResponseCode", code)
+    node(detail, error + "Message", message)
+    if backoff_ms is not None:
+        node(
+            node(detail, P + "MessageXml"),
+            P + "Value",
+            backoff_ms,
+            Name="BackOffMilliseconds",
+        )
+    return X.tostring(env, encoding="utf-8", xml_declaration=True)
+
+
 class Service:
     def __init__(self, root):
         self.root = root
@@ -52,6 +73,7 @@ class Service:
         self.sends = []
         self.generation = 1
         self.busy = False
+        self.faults = {}
         self.write = True
         self.delegate = True
         self.revoked = False
@@ -113,8 +135,13 @@ class Service:
                 )
                 assert doc.find("s:Header/t:ExchangeImpersonation", NS) is None
                 fixture.calls.append(name)
-                xml = fixture.respond(name, op)
-                self.send_response(200)
+                fault = fixture.faults.pop(name, None)
+                if fault:
+                    xml = soap_fault(*fault)
+                    self.send_response(500)
+                else:
+                    xml = fixture.respond(name, op)
+                    self.send_response(200)
                 self.send_header("Content-Type", "text/xml; charset=utf-8")
                 self.send_header("Content-Length", str(len(xml)))
                 self.end_headers()

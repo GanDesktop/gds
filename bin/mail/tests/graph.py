@@ -11,6 +11,7 @@ import sys
 import time
 
 import accounts
+from desktop_open import wait
 from oauth import install_browser
 from object_mail_window import window
 from graph_server import Fixture, OWNER, SHARED, OTHER, TENANT
@@ -28,7 +29,7 @@ def exercise(binary):
         )
         if ok and p.returncode:
             raise AssertionError((args, p.stdout[-400:], p.stderr[-800:]))
-        if not ok:
+        if ok is False:
             assert p.returncode, (args, p.stdout)
         return p
 
@@ -129,16 +130,24 @@ def exercise(binary):
         )
         peer.expired = True
         assert selected("headers")["uid_validity"] == epoch and not peer.expired
-        called = len(peer.requests)
-        peer.throttle = True
-        assert b"Retry after" in run("--account", profile, "headers", ok=False).stderr
-        count = len(peer.requests)
-        assert count == called + 1
-        assert (
-            b"Retry after" in run("--account", profile, "headers", ok=False).stderr
-            and len(peer.requests) == count
-        )
-        time.sleep(2.1)
+
+        def backoff(status):
+            count = len(peer.requests)
+            peer.busy_status = status
+            error = run("--account", profile, "headers", ok=False).stderr
+            assert b"Retry after" in error, (status, error)
+            assert len(peer.requests) == count + 1
+            assert (
+                b"Retry after" in run("--account", profile, "headers", ok=False).stderr
+            )
+            assert len(peer.requests) == count + 1
+            wait(
+                lambda: run("--account", profile, "headers", ok=None).returncode == 0,
+                f"Graph headers recover after HTTP {status}",
+            )
+
+        backoff(429)
+        backoff(503)
         assert selected("headers")["total"] == 2
         selected(
             "actions",
@@ -209,6 +218,28 @@ def exercise(binary):
                     for o, _ in peer.records[OTHER].values()
                 ),
             )
+        peer.busy_after_delivery = True
+        ambiguous = json.loads(run(*outgoing, ok=False).stdout)
+        assert ambiguous["delivery"] == "unknown" and not peer.busy_after_delivery
+        request_count, delivery_count = len(peer.requests), len(peer.submitted)
+        selected("outbox", "flush")
+        assert selected("outbox", "check", ambiguous["id"])["delivery"] == "unknown"
+        assert len(peer.requests) == request_count
+        wait(
+            lambda: (
+                selected("outbox", "check", ambiguous["id"])["delivery"] == "observed"
+            ),
+            "confirm ambiguous Graph send through the exact Sent copy",
+        )
+        selected("outbox", "flush")
+        assert len(peer.submitted) == delivery_count
+        assert (
+            sum(
+                o["internetMessageId"] == ambiguous["message_id"]
+                for o, _ in peer.records[OTHER].values()
+            )
+            == 1
+        )
         submissions = len(peer.submitted)
         peer.send_as = False
         denied = run(*outgoing, ok=False)
@@ -270,7 +301,7 @@ def exercise(binary):
         )
         print(
             "PASS private Graph v1.0 fixture, system-browser PKCE, saved credentials, dated/deleted headers, delta paging and HTTP 410 recovery, "
-            "cross-process Retry-After, shared immutable MOVE, MIME and hidden recipients, 202/Sent, Send As denial, reduced grant, revoked token and offline reading"
+            "cross-process HTTP 429/503 Retry-After, ambiguous 503 submission reconciled with one delivered copy, shared immutable MOVE, MIME and hidden recipients, 202/Sent, Send As denial, reduced grant, revoked token and offline reading"
         )
 
 

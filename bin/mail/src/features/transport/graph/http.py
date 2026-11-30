@@ -2,8 +2,6 @@
 
 import base64
 import fcntl
-import datetime
-import email.utils
 import http.client
 import os
 import sqlite3
@@ -120,23 +118,11 @@ class Graph:
                 },
             )
             res = con.getresponse()
-            if res.status == 429:
-                after = res.getheader("Retry-After", "")
-                try:
-                    delay = max(1, int(after))
-                except ValueError:
-                    try:
-                        delay = max(
-                            1,
-                            (
-                                email.utils.parsedate_to_datetime(after)
-                                - datetime.datetime.now(datetime.timezone.utc)
-                            ).total_seconds(),
-                        )
-                    except (ValueError, TypeError, OverflowError):
-                        delay = 30
+            if res.status in (429, 503):
+                delay = retry_after_seconds(res.getheader("Retry-After", ""))
                 self.holdoff(delay)
-                raise GraphError(429, "throttled", f"Retry after {int(delay)} seconds")
+                code = "throttled" if res.status == 429 else "serviceUnavailable"
+                raise GraphError(res.status, code, f"Retry after {int(delay)} seconds")
             if res.status >= 300:
                 try:
                     error = json.loads(res.read(32768)).get("error", {})
