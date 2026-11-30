@@ -109,7 +109,10 @@ impl Registration {
         let consumer =
             matches!(&self.service, Provider::Microsoft { tenant } if tenant == "consumers");
         let (imap, smtp, port, security) = match self.service {
-            Provider::Google => ("imap.gmail.com", "smtp.gmail.com", 465, Security::Tls),
+            Provider::Google => {
+                settings.sent_mode.get_or_insert_with(|| "server".into());
+                ("imap.gmail.com", "smtp.gmail.com", 465, Security::Tls)
+            }
             Provider::Microsoft { .. } => (
                 "outlook.office365.com",
                 if consumer {
@@ -174,6 +177,25 @@ mod tests {
             }
             .callback_path()
         );
+    }
+
+    #[test]
+    fn gmail_checks_the_server_copy_and_keeps_a_configured_override() -> Result<()> {
+        let registration = Registration {
+            service: Provider::Google,
+            client_id: "desktop".into(),
+        };
+        let mut settings: Settings =
+            serde_json::from_str(r#"{"name":"Work","from":"person@example.test"}"#)?;
+        registration.mailbox(&mut settings)?;
+        assert_eq!(settings.sent_mode.as_deref(), Some("server"));
+        assert_eq!(settings.sent_folder, None);
+        settings.sent_mode = Some("append".into());
+        settings.sent_folder = Some("Sent copies".into());
+        registration.mailbox(&mut settings)?;
+        assert_eq!(settings.sent_mode.as_deref(), Some("append"));
+        assert_eq!(settings.sent_folder.as_deref(), Some("Sent copies"));
+        Ok(())
     }
 
     #[test]

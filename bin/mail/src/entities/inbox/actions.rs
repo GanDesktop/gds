@@ -19,6 +19,7 @@ pub(crate) enum Action {
     Star(bool),
     Move(String),
     Copy(String),
+    GmailArchive(String),
     Trash(String),
     Restore,
     Purge,
@@ -40,6 +41,7 @@ impl Action {
             Self::Seen(v) => ("seen", Some(*v), None),
             Self::Star(v) => ("star", Some(*v), None),
             Self::Move(s) => ("move", None, Some(s)),
+            Self::GmailArchive(s) => ("gmail-archive", None, Some(s)),
             Self::Copy(s) => ("copy", None, Some(s)),
             Self::Trash(s) => ("trash", None, Some(s)),
             Self::Restore => ("restore", None, None),
@@ -86,6 +88,10 @@ pub(crate) struct Entry {
     pub target: Option<String>,
     pub target_epoch: Option<u32>,
     pub target_uid: Option<u32>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub gmail_msgid: Option<String>,
+    #[serde(skip)]
+    pub gmail_verify_only: bool,
 }
 
 #[derive(Debug, Deserialize)]
@@ -100,9 +106,11 @@ pub(crate) struct Outcome {
     #[serde(default)]
     pub local_only: bool,
     pub gmail: Option<labels::Gmail>,
+    #[serde(default)]
+    pub gmail_verify_only: bool,
 }
 
-const COLUMNS: &str = "SELECT id,folder,epoch,uid,kind,desired,target,target_epoch,target_uid,state,detail FROM imap_actions";
+const COLUMNS: &str = "SELECT id,folder,epoch,uid,kind,desired,target,target_epoch,target_uid,state,detail,gmail_msgid,gmail_verify_only FROM imap_actions";
 
 fn decode(row: &Row<'_>) -> rusqlite::Result<Entry> {
     let kind: String = row.get(4)?;
@@ -114,6 +122,7 @@ fn decode(row: &Row<'_>) -> rusqlite::Result<Entry> {
         "seen" => Action::Seen(row.get(5)?),
         "star" => Action::Star(row.get(5)?),
         "move" => Action::Move(row.get(6)?),
+        "gmail-archive" => Action::GmailArchive(row.get(6)?),
         "copy" => Action::Copy(row.get(6)?),
         "trash" => Action::Trash(row.get(6)?),
         "restore" => Action::Restore,
@@ -142,6 +151,8 @@ fn decode(row: &Row<'_>) -> rusqlite::Result<Entry> {
         target,
         target_epoch: row.get(7)?,
         target_uid: row.get(8)?,
+        gmail_msgid: row.get(11)?,
+        gmail_verify_only: row.get(12)?,
     })
 }
 
@@ -227,7 +238,8 @@ impl Store {
             ensure!(
                 !name.trim().is_empty()
                     && !name.chars().any(char::is_control)
-                    && normalized_folder(account, name)? != folder,
+                    && (matches!(action, Action::GmailArchive(_))
+                        || normalized_folder(account, name)? != folder),
                 "Select a different destination folder"
             );
         }
@@ -240,6 +252,17 @@ impl Store {
             if !known && !matches!(action, Action::Purge | Action::EmptyTrash) {
                 problem = Some("The selected message or folder generation has changed");
             }
+            let gmail_msgid: Option<String> = if matches!(action, Action::GmailArchive(_)) {
+                let id = tx.query_row("SELECT g.msgid FROM imap_memberships m JOIN gmail_letters g USING(account,local_id)
+                    WHERE m.account=? AND m.folder=? AND m.uid_validity=? AND m.uid=?",params![account,folder,epoch,uid],|r|r.get(0)).optional()?;
+                if id.is_none() {
+                    problem =
+                        Some("Refresh the source folder to obtain its Gmail message identity");
+                }
+                id
+            } else {
+                None
+            };
             let mut target = if matches!(action, Action::Label(..)) {
                 explicit.map(str::to_owned)
             } else {
@@ -295,8 +318,8 @@ impl Store {
             } else {
                 "pending"
             };
-            tx.execute("INSERT INTO imap_actions(account,folder,epoch,uid,kind,desired,target,target_epoch,state,detail) VALUES(?,?,?,?,?,?,?,?,?,?)",
-                params![account,folder,epoch,uid,kind,desired,target,target_epoch,state,problem.unwrap_or("")])?;
+            tx.execute("INSERT INTO imap_actions(account,folder,epoch,uid,kind,desired,target,target_epoch,state,detail,gmail_msgid) VALUES(?,?,?,?,?,?,?,?,?,?,?)",
+                params![account,folder,epoch,uid,kind,desired,target,target_epoch,state,problem.unwrap_or(""),gmail_msgid])?;
             ids.push(tx.last_insert_rowid());
         }
         Ok(ids)
@@ -305,12 +328,12 @@ impl Store {
     /// The account-wide file lock guarantees that a dispatch left behind here belongs
     /// to a dead process. Only setting an individual persistent flag is safely repeatable.
     pub(crate) fn recover_actions(&self, account: &str) -> Result<()> {
-        self.db.execute("UPDATE imap_actions SET state=CASE WHEN kind IN ('seen','star','keyword','gmail-label') THEN 'pending' ELSE 'uncertain' END,
+        self.db.execute("UPDATE imap_actions SET state=CASE WHEN kind IN ('seen','star','keyword','gmail-label','gmail-archive') THEN 'pending' ELSE 'uncertain' END,
             detail='Connection ended before the server acknowledgement was saved' WHERE account=? AND state='dispatching'",[account])?;
         Ok(())
     }
     pub(crate) fn begin_action(&self, account: &str, id: i64) -> Result<bool> {
-        Ok(self.db.execute("UPDATE imap_actions AS a SET state='dispatching',detail='' WHERE account=?1 AND id=?2 AND state='pending'
+        Ok(self.db.execute("UPDATE imap_actions AS a SET state='dispatching',detail='',gmail_verify_only=(kind='gmail-archive') WHERE account=?1 AND id=?2 AND state='pending'
             AND NOT EXISTS(SELECT 1 FROM imap_actions p WHERE (p.account,p.folder,p.epoch,p.uid)=(a.account,a.folder,a.epoch,a.uid)
               AND p.id<a.id AND p.state IN ('pending','dispatching','uncertain'))",params![account,id])?==1)
     }

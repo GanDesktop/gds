@@ -177,6 +177,10 @@ impl Settings {
                 "Invalid Sent folder name"
             );
         }
+        if self.graph().is_some() {
+            self.sent_mode = Some("server".into());
+            self.sent_folder = None;
+        }
         self.smtp.normalize()
     }
 }

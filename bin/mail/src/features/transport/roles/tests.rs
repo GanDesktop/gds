@@ -7,6 +7,7 @@ fn resolve_requires_one_selectable_destination_and_preserves_explicit_choices() 
         selectable,
         delimiter: Some("/".into()),
         subscribed: None,
+        gmail_all_mail: false,
         flags: vec![r"\aRchive".into()],
     };
     let mut folders = vec![

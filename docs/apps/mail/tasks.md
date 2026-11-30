@@ -84,7 +84,7 @@
 
   **验收**　个人 Gmail 和目标 Workspace 账号分别取得授权、收发和撤销，核对归档和已发送副本。
 
-  **现状**　正式客户端用现有邮件权限读取 Google 主邮箱地址，验证通过再绑定账户。私有 Firefox、HTTPS 和密钥环已验证选错账号不覆盖原资料、拒绝不受信证书、项目未启用 Gmail API 的修复提示，以及旧凭据轮换后的身份校验。公网个人 Gmail 与目标 Workspace 的授权、收发和撤销尚待验证。[绑定回归](../../../bin/mail/tests/oauth_binding.py)
+  **现状**　正式客户端用现有邮件权限读取 Google 主邮箱地址，验证通过再绑定账户。私有 Firefox、HTTPS 和密钥环已验证选错账号不覆盖原资料、拒绝不受信证书、项目未启用 Gmail API 的修复提示，以及旧凭据轮换后的身份校验。默认归档按 Gmail 全局邮件 ID 查验后移除收件箱标签，保留其他标签及所有邮件。私有原生窗和独立 IMAP 读取已覆盖跨目录 UID 不同、断线核对、服务器代存延迟及显式补存到指定文件夹。公网个人 Gmail 与目标 Workspace 的授权、收发、归档、副本数和撤销尚待验证。[绑定回归](../../../bin/mail/tests/oauth_binding.py) · [归档回归](../../../bin/mail/tests/gmail_archive.py) · [已发送设置与副本回归](../../../bin/mail/tests/sent_copies.py)
 - [ ] **A07 Microsoft 365 OAuth 登录**。接入 Microsoft 委托 OAuth，区分个人账户和组织租户，并分别检测 IMAP、SMTP AUTH 的可用性。
 
   **验收**　允许协议的租户完成往返，禁止 SMTP 的测试户可读信并看到可执行的发送限制提示。

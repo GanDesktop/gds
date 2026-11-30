@@ -12,6 +12,10 @@ pub(crate) fn load(account: &Account) -> Result<Mappings> {
 }
 
 pub(crate) fn set(account: &Account, role: Role, folder: Option<&str>) -> Result<Mappings> {
+    ensure!(
+        role != Role::Sent || !account.object_mail(),
+        "This mail service manages its own sent copies"
+    );
     let key = account.incoming_key()?;
     let _lock = account_lock(&database_path()?, &key)?;
     if let Some(folder) = folder {
@@ -43,8 +47,26 @@ pub(crate) fn resolve(mapped: &Mappings, folders: &[Folder], role: Role) -> Opti
             .iter()
             .any(|flag| flag.eq_ignore_ascii_case(role.flag()))
     });
-    let first = candidates.next()?;
+    let Some(first) = candidates.next() else {
+        if role != Role::Archive {
+            return None;
+        }
+        let mut all = folders.iter().filter(|f| f.selectable && f.gmail_all_mail);
+        let first = all.next()?;
+        return all.next().is_none().then(|| first.name.clone());
+    };
     candidates.next().is_none().then(|| first.name.clone())
+}
+
+pub(crate) fn archive_action(folders: &[Folder], target: String) -> super::actions::Action {
+    if folders
+        .iter()
+        .any(|f| f.selectable && f.name == target && f.gmail_all_mail)
+    {
+        super::actions::Action::GmailArchive(target)
+    } else {
+        super::actions::Action::Move(target)
+    }
 }
 
 #[cfg(test)]

@@ -155,11 +155,11 @@ pub(super) fn flush_locked(
             _ => None,
         };
         let request = json!({"kind":entry.action.kind(),"desired":desired,"folder":entry.folder,"epoch":entry.epoch,"uid":entry.uid,
-            "target":entry.target,"target_epoch":entry.target_epoch});
+            "target":entry.target,"target_epoch":entry.target_epoch,"msgid":entry.gmail_msgid,"verify_only":entry.gmail_verify_only});
         let result = worker_command(cmd, "action", &serde_json::to_vec(&request)?)
             .and_then(|bytes| Ok(serde_json::from_slice::<Outcome>(&bytes)?));
         let result = result.unwrap_or_else(|_| Outcome {
-            state: if desired.is_some() {
+            state: if desired.is_some() || matches!(entry.action, Action::GmailArchive(_)) {
                 State::Pending
             } else {
                 State::Uncertain
@@ -171,6 +171,7 @@ pub(super) fn flush_locked(
             target_count: None,
             local_only: false,
             gmail: None,
+            gmail_verify_only: matches!(entry.action, Action::GmailArchive(_)),
         });
         store.finish_action(key, &entry, &result)?;
         if result.state == State::Pending {

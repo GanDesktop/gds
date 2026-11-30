@@ -181,6 +181,12 @@ impl Organize {
     pub(super) fn resolve(self, folders: &[Folder], role: Role) -> Option<String> {
         self.mapped.with(|m| roles::resolve(m, folders, role))
     }
+    fn gmail_archive_here(mail: Mailbox, role: Role, folder: &str) -> bool {
+        role == Role::Archive
+            && mail
+                .folders
+                .with(|fs| fs.iter().any(|f| f.name == folder && f.gmail_all_mail))
+    }
     pub(super) fn file_from_keyboard(self, mail: Mailbox, trash: bool) -> bool {
         if self.busy.get_untracked() || !self.mappings_loaded.get_untracked() {
             return false;
@@ -189,7 +195,9 @@ impl Organize {
             return false;
         };
         let role = if trash { Role::Trash } else { Role::Archive };
-        if self.resolve(&mail.folders.get_untracked(), role).as_deref() == Some(&targets.folder) {
+        if self.resolve(&mail.folders.get_untracked(), role).as_deref() == Some(&targets.folder)
+            && !Self::gmail_archive_here(mail, role, &targets.folder)
+        {
             return false;
         }
         self.special(mail, role, targets);
@@ -208,7 +216,7 @@ impl Organize {
         }
     }
     fn apply_role(self, mail: Mailbox, role: Role, folder: String, targets: Targets) {
-        if folder == targets.folder {
+        if folder == targets.folder && !Self::gmail_archive_here(mail, role, &folder) {
             mail.status.set(text("mail-org-same-folder"));
             return;
         }
@@ -222,6 +230,8 @@ impl Organize {
         }
         let action = if role == Role::Trash {
             Action::Trash(folder)
+        } else if role == Role::Archive {
+            roles::archive_action(&mail.folders.get_untracked(), folder)
         } else {
             Action::Move(folder)
         };

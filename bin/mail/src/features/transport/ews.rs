@@ -66,7 +66,7 @@ impl Account {
             Self::Environment => None,
         }
     }
-    pub(super) fn object_mail(&self) -> bool {
+    pub(crate) fn object_mail(&self) -> bool {
         self.ews().is_some() || self.graph().is_some() || self.jmap().is_some()
     }
 }

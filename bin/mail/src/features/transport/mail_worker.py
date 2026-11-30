@@ -301,6 +301,10 @@ def list_entries(rows):
 def folder_catalog(client):
     names = list_entries(checked(client.list('""', '"*"')))
     subscribed = list_entries(checked(client.lsub('""', '"*"')))
+    all_mail = [folder for folder in names.values()
+                if folder["selectable"] and any(flag.lower() == r"\all" for flag in folder["flags"])]
+    if len(all_mail) == 1 and b"X-GM-EXT-1" in checked(client.capability())[0].upper().split():
+        all_mail[0]["gmail_all_mail"] = True
     for name, folder in names.items():
         folder["subscribed"] = name in subscribed
     return sorted(names.values(), key=lambda item: (item["name"] != "INBOX", item["name"]))

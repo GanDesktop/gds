@@ -363,7 +363,17 @@ fn archive(
         );
     }
     let may_append = !check_delivery && item.policy == Policy::Append && item.archive == "pending";
-    let request = json!({"starting":item.archive,"folder":item.folder,"message_id":payload.message_id,"allow_append":may_append,"mime":if may_append{STANDARD.encode(payload.mime)}else{String::new()}});
+    let folder = if item.folder.is_some() || account.object_mail() {
+        item.folder
+    } else {
+        match super::roles::load(account) {
+            Ok(mapped) => mapped.get(&super::roles::Role::Sent).cloned(),
+            Err(error) => {
+                return db.archive_result(lease, attempt, &item.archive, None, &error.to_string());
+            }
+        }
+    };
+    let request = json!({"starting":item.archive,"folder":folder,"message_id":payload.message_id,"allow_append":may_append,"mime":if may_append{STANDARD.encode(payload.mime)}else{String::new()}});
     let mut crossed = false;
     let result = conversation(
         account,

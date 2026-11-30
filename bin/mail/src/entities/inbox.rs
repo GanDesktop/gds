@@ -23,7 +23,7 @@ pub(crate) mod junk;
 pub(crate) mod labels;
 pub(crate) mod listing;
 
-pub(crate) const SCHEMA_VERSION: i32 = 15;
+pub(crate) const SCHEMA_VERSION: i32 = 16;
 
 #[cfg(test)]
 pub(crate) use mailboxes::test_support::{RawMessage, Snapshot};
@@ -89,6 +89,9 @@ impl Store {
             }
             if version < 15 {
                 tx.execute_batch(include_str!("inbox/v15.sql"))?;
+            }
+            if version < 16 {
+                tx.execute_batch(include_str!("inbox/v16.sql"))?;
             }
             tx.pragma_update(None, "user_version", SCHEMA_VERSION)?;
             tx.commit()?;

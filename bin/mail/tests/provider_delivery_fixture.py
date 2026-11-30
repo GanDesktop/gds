@@ -51,7 +51,20 @@ def exercise(binary):
                                                                            password, item["message_id"]])
                 return json.loads(result.stdout)
 
+            # A later account edit must not redirect verification of an already-filed submission.
+            assert sender.create("NewSent")[0] == "OK"
+            profiles = json.loads(subprocess.check_output([binary, "accounts", "list"]))["accounts"]
+            config = next(p["settings"] for p in profiles if p["id"] == sender_id)
+            config["sent_folder"] = "NewSent"
+            settings.write_text(json.dumps(config))
+            subprocess.check_output([binary, "accounts", "edit", sender_id, "--settings", settings])
+            # The receiving account can have a separate primary From address.
+            receiver = next(p["settings"] for p in profiles if p["id"] == recipient_id)
+            receiver["from"] = "recipient-alias@localhost"
+            settings.write_text(json.dumps(receiver))
+            subprocess.check_output([binary, "accounts", "edit", recipient_id, "--settings", settings])
             first = observe()
+            assert first["sent_folder_source"] == "outbox-item"
             assert (first["inbox_copies"], first["sent_copies"], first["stage"]) == (1, 1, "finished")
             sender.select("Sent")
             raw = next(row[1] for row in sender.fetch("1", "(BODY.PEEK[])")[1] if isinstance(row, tuple))

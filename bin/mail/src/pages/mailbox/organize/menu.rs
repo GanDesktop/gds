@@ -132,7 +132,9 @@ impl Organize {
             ("mail-org-trash", IconName::Trash, Role::Trash),
         ] {
             let t = targets.clone();
-            if self.resolve(&folders, role).as_deref() != Some(&targets.folder) {
+            if self.resolve(&folders, role).as_deref() != Some(&targets.folder)
+                || Self::gmail_archive_here(mail, role, &targets.folder)
+            {
                 item(
                     key,
                     icon,

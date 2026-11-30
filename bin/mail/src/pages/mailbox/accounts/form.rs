@@ -2,6 +2,7 @@ mod discovery;
 mod ews;
 mod network;
 mod oauth;
+mod sent;
 use super::{Page, Panel};
 use crate::features::accounts::discovery::Candidates;
 use crate::{
@@ -51,6 +52,7 @@ struct Form {
     jmap_account: RwSignal<String>,
     imap: Server,
     smtp: Server,
+    sent: sent::Fields,
     review: RwSignal<Option<Review>>,
     candidates: RwSignal<Candidates>,
     found_for: RwSignal<String>,
@@ -185,11 +187,7 @@ impl Form {
             security: Security::Tls,
             user: String::new(),
         };
-        let (sent_mode, sent_folder) = self.previous.with_value(|p| {
-            p.as_ref()
-                .map(|p| (p.settings.sent_mode.clone(), p.settings.sent_folder.clone()))
-                .unwrap_or_default()
-        });
+        let (sent_mode, sent_folder) = self.sent.settings();
         let jmap = self
             .jmap_url
             .with_untracked(|s| !s.trim().is_empty())
@@ -330,6 +328,7 @@ pub(super) fn view(page: Page, previous: Option<Profile>) -> AnyView {
         ),
         imap: Server::new(prior.map(|p| &p.imap), 993),
         smtp: Server::new(prior.map(|p| &p.smtp), 465),
+        sent: sent::Fields::new(prior),
         review: RwSignal::new(None),
         candidates: RwSignal::new(Candidates::default()),
         found_for: RwSignal::new(String::new()),
@@ -390,7 +389,12 @@ fn fields(page: Page, form: Form, editing: bool) -> AnyView {
                 TabsContent(value="oauth",class="mail-account-tab-panel"){{form.browser.view(page,form)}}
                 TabsContent(value="imap",class="mail-account-tab-panel"){{form.imap.section(form,page,Protocol::Imap)}}
                 TabsContent(value="network",class="mail-account-tab-panel"){{form.network.view(page)}}
-                TabsContent(value="smtp",class="mail-account-tab-panel"){{form.smtp.section(form,page,Protocol::Smtp)}}
+                TabsContent(value="smtp",class="mail-account-tab-panel"){
+                    {form.smtp.section(form,page,Protocol::Smtp)}
+                    {move||if form.jmap_url.with(|s|!s.trim().is_empty()) || form.ews.configured() || form.previous.with_value(|p|p.as_ref().is_some_and(|v|v.settings.graph().is_some())) {
+                        AnyView::new(view!{text(class="mail-account-secondary") {{text("mail-account-sent-managed")}}})
+                    } else {form.sent.view()}}
+                }
             }
             {form.previous.get_value().map(|p|page.management(p))}
         }

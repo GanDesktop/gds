@@ -56,3 +56,32 @@ fn intent_survives_remote_flag_refresh_and_interrupted_copies_are_never_replayed
     assert!(store.actions("other")?.is_empty());
     Ok(())
 }
+
+#[test]
+fn interrupted_gmail_archive_reopens_read_only_with_the_frozen_account_identity() -> Result<()> {
+    let dir = tempfile::tempdir()?;
+    let path = dir.path().join("cache");
+    let mut store = Store::open(&path)?;
+    for (account, id) in [("one", "18446744073709551614"), ("two", "22")] {
+        seed(&mut store, account)?;
+        store.db.execute(
+            "INSERT INTO gmail_letters SELECT account,?2,local_id,'[]' FROM imap_memberships
+            WHERE account=?1 AND folder='INBOX' AND uid=1",
+            params![account, id],
+        )?;
+    }
+    let action = Action::GmailArchive("Tous".into());
+    let one = store.enqueue("one", "INBOX", 7, &[1], &action)?.remove(0);
+    let two = store.enqueue("two", "INBOX", 7, &[1], &action)?.remove(0);
+    assert!(store.begin_action("one", one.id)?);
+    drop(store);
+    let store = Store::open(&path)?;
+    store.recover_actions("one")?;
+    let verify = store.action("one", one.id)?;
+    assert_eq!(verify.gmail_msgid.as_deref(), Some("18446744073709551614"));
+    assert!(verify.gmail_verify_only && verify.state == State::Pending);
+    let untouched = store.action("two", two.id)?;
+    assert_eq!(untouched.gmail_msgid.as_deref(), Some("22"));
+    assert!(!untouched.gmail_verify_only && untouched.state == State::Pending);
+    Ok(())
+}

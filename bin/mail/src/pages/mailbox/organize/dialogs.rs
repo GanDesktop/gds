@@ -10,6 +10,7 @@ use zgui_ui_primitives::Binding;
 fn role_name(role: Role) -> String {
     text(match role {
         Role::Drafts => "mail-drafts",
+        Role::Sent => "mail-account-sent-role",
         Role::Archive => "mail-org-role-archive",
         Role::Junk => "mail-org-role-junk",
         Role::Trash => "mail-org-role-trash",
@@ -75,7 +76,8 @@ impl Organize {
     fn manage_view(self, mail: Mailbox) -> AnyView {
         let folders = mail.folders.get();
         let active = mail.active_folder.get();
-        let roles=Role::ALL.into_iter().map(|role|{
+        let object_mail = mail.account.with_value(|a| a.object_mail());
+        let roles=Role::ALL.into_iter().filter(|role|*role!=Role::Sent||!object_mail).map(|role|{
             let current=self.resolve(&folders,role).unwrap_or_else(||text("mail-org-choose-folder"));
             let caption=format!("{} · {current}",role_name(role));
             AnyView::new(view!{Button(variant=ButtonVariant::Ghost,class="mail-org-option",on:click=move |_|self.show(Dialog::Pick(Purpose::Map(role,None)))){{caption}}})
@@ -167,6 +169,7 @@ impl Organize {
                 Action::Star(true) => text("mail-org-star"),
                 Action::Star(false) => text("mail-org-unstar"),
                 Action::Move(name) => format!("{} {name}", text("mail-org-move")),
+                Action::GmailArchive(_) => text("mail-org-archive"),
                 Action::Copy(name) => format!("{} {name}", text("mail-org-copy")),
                 Action::Trash(_) => text("mail-org-trash"),
                 Action::Restore => text("mail-org-restore"),

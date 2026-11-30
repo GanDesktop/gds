@@ -18,6 +18,62 @@ def status_identity(client, name, missing="conflict"):
     return uid_number(epoch[1]), int(count[1])
 
 
+def gmail_archive(req, client, capabilities):
+    """Remove only the Inbox membership, addressing the persistent object in All Mail."""
+    if b"X-GM-EXT-1" not in capabilities:
+        raise Refusal("conflict", "The server no longer advertises Gmail extensions.")
+    msgid = req.get("msgid") or ""
+    if not re.fullmatch(r"[1-9][0-9]{0,19}", msgid) or int(msgid) >= 2**64:
+        raise Refusal("conflict", "Refresh the folder to obtain a Gmail message identity.")
+    catalog = list_entries(checked(client.list('""', '"*"')))
+    all_mail = [name for name, folder in catalog.items() if folder["selectable"]
+                and any(f.lower() == r"\all" for f in folder["flags"])]
+    if all_mail != [req["target"]]:
+        raise Refusal("conflict", "The selected destination is no longer the unique All Mail folder.")
+    source_epoch, _ = select_mailbox(client, req["folder"])
+    if source_epoch != req["epoch"]:
+        raise Refusal("conflict", "The source mailbox generation changed.")
+    source = gmail_metadata(client, [req["uid"]]).get(req["uid"])
+    if source is not None and source["msgid"] != msgid:
+        raise Refusal("conflict", "The source UID no longer identifies this Gmail message.")
+
+    count = int(checked(client.select(quoted_folder(req["target"]), readonly=False))[0])
+    epoch = uid_number(client.response("UIDVALIDITY")[1][0])
+    if req.get("target_epoch") not in (None, epoch):
+        raise Refusal("conflict", "The All Mail generation changed.")
+    uids = uid_list(client, "X-GM-MSGID", msgid)
+    if len(uids) != 1:
+        raise Refusal("conflict", "The original Gmail message was not uniquely found in All Mail.")
+    uid, = uids
+
+    def read_labels():
+        data = gmail_metadata(client, [uid]).get(uid)
+        if data is None or data["msgid"] != msgid:
+            raise Refusal("conflict", "The message identity changed during archive.")
+        return data, any(label.lower() == r"\inbox" for label in data["labels"])
+
+    data, in_inbox = read_labels()
+    if in_inbox:
+        if req.get("verify_only"):
+            raise Refusal("failed", "The message is still in Inbox. Retry to archive it.")
+        if source is None:
+            raise Refusal("conflict", "The selected source UID is no longer present.")
+        # LOGOUT may itself fail after the peer drops the STORE reply. Keep the
+        # read-only recovery requirement even if context-manager cleanup raises.
+        req["verify_only"] = True
+        try:
+            status, _ = client.uid("STORE", str(uid), "-X-GM-LABELS", r"(\Inbox)")
+            if status != "OK":
+                raise Refusal("failed", "Gmail declined to remove the Inbox label.")
+            data, in_inbox = read_labels()
+            if in_inbox:
+                raise Refusal("failed", "Gmail still reports the Inbox label. Retry to archive it.")
+        except (OSError, imaplib.IMAP4.error, MailError):
+            return dict(state="pending", gmail_verify_only=True,
+                        detail="Checking the Gmail message in All Mail before any further change.")
+    return dict(state="applied", target_epoch=epoch, target_uid=uid, target_count=count, gmail=data)
+
+
 def action_request(req):
     intent, uid = req["kind"], uid_number(str(req["uid"]))
     changes_flags = intent in ("seen", "star", "keyword", "gmail-label")
@@ -25,6 +81,8 @@ def action_request(req):
     try:
         with mailbox_connection() as client:
             capabilities = set(checked(client.capability())[0].upper().split())
+            if intent == "gmail-archive":
+                return gmail_archive(req, client, capabilities)
             label_change = intent in ("keyword", "gmail-label")
             if label_change:
                 epoch, _, policy = label_mailbox(client, req["folder"])
@@ -116,6 +174,9 @@ def action_request(req):
     except imaplib.IMAP4.readonly:
         return dict(state="failed", detail="The server opened this folder read-only.")
     except (OSError, imaplib.IMAP4.error, MailError):
+        if intent == "gmail-archive":
+            return dict(state="pending", gmail_verify_only=bool(req.get("verify_only")),
+                        detail="The Gmail archive could not be checked. Reconnect to continue.")
         if dispatched and not changes_flags:
             return dict(state="uncertain", detail="The server acknowledgement was lost. Inspect the source and destination before taking another action.")
         return dict(state="pending", detail="Could not finish the IMAP request. Check connectivity and authentication, then retry.")

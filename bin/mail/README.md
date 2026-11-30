@@ -269,7 +269,9 @@ gds-mail accounts enable <UUID>
 
 ### IMAP 整理与断线恢复
 
-归档、垃圾和回收站按账户保存，改名文件夹时其下级映射也会更新。命令行与邮箱窗口共用这份设置。先运行 `gds-mail folders` 获取目录，再运行 `gds-mail actions roles` 查看配置及当前生效的目标。用 `gds-mail actions map archive "工作归档"` 指定归档文件夹，或用 `gds-mail actions map archive --automatic` 恢复自动识别。可用的角色为 `archive`、`junk`、`trash`。
+归档、垃圾和回收站按账户保存，改名文件夹时其下级映射也会更新。命令行与邮箱窗口共用这份设置。先运行 `gds-mail folders` 获取目录，再运行 `gds-mail actions roles` 查看配置及当前生效的目标。用 `gds-mail actions map archive "工作归档"` 指定归档文件夹，或用 `gds-mail actions map archive --automatic` 恢复自动识别。可用的角色为 `archive`、`junk`、`trash`、`drafts`、`sent`。JMAP、Graph 和 EWS 的已发送副本由服务管理。
+
+Gmail 宣告扩展且只有一个“所有邮件”文件夹时，默认归档会移除收件箱标签，保留正文及其他标签。即使两个文件夹里的 UID 不同，客户端也会用 Gmail 的全局邮件 ID 核对同一封信。归档回执中断后，重连先查证结果。显式指定其他归档文件夹时仍按普通移动处理。[Google 的归档说明](https://support.google.com/mail/answer/6576) · [Gmail IMAP 扩展](https://developers.google.com/workspace/gmail/imap/imap-extensions)
 
 
 从 `gds-mail headers --folder INBOX` 取得本次选中的 `uid_validity` 和各封信的 UID。下面的 `42` 是示例代际，应替换为该文件夹实际返回的值。
@@ -641,7 +643,7 @@ nix develop --impure --expr 'import ./bin/mail/tests/smime-shell.nix' -c \
 
 命令行支持 `send --undo` 和 `send --send-at '<YYYY-MM-DD HH:MM>'`，也接受含偏移的 RFC 3339 时间，例如 `2030-11-03T01:30:00-05:00`。两种方式都返回发件项 UUID。`outbox cancel <UUID>` 撤销待提交的预约，`outbox send-now <UUID>` 立即提交。`outbox flush` 会遵守预约时间。
 
-保存账户的 `sent_mode` 和 `sent_folder` 可以指定已发送副本策略。使用环境变量配置时，对应 `GDS_MAIL_SENT_MODE` 与 `GDS_MAIL_SENT_FOLDER`。`server` 用于服务商自动留存，只查询目标文件夹。`append` 用于客户端补存，先查精确的 Message-ID，缺失时追加同一份 MIME；未指定文件夹时，服务器必须声明唯一的 `\Sent` 文件夹。尚未选择策略时，已接受邮件会显示待归档。
+在「账户设置」中可以选择「核对服务器保存的副本」或「使用 IMAP 保存一份」，也可指定已发送文件夹。新建 Google OAuth 账户默认使用服务器保存，已有的显式选择会保留。普通 IMAP 账户尚未选择策略时，已接受邮件会显示待归档。文件夹优先使用这次提交已经记录的目标，其次是账户指定目录、已发送角色映射、服务器唯一的 `\Sent` 文件夹。环境变量 `GDS_MAIL_SENT_MODE` 和 `GDS_MAIL_SENT_FOLDER` 分别对应账户的 `sent_mode` 和 `sent_folder`。`server` 只核对副本，`append` 先查找精确的 Message-ID，缺失时补存同一份 MIME。[Google 已发送设置](https://support.google.com/mail/answer/78892) · [窗口与独立收件端回归](tests/sent_copies.py)
 
 SMTP DATA 的最终回执或 IMAP APPEND 确认丢失时，打开该项并点「核对已发送邮箱」。找不到已发送副本会保持结果不明。查到服务商自动保存的副本后，会单独显示已通过副本核对，并保留缺少 SMTP 回执的事实。APPEND 中断后只查证，避免重复追加。
 

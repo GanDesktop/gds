@@ -7,16 +7,24 @@ use std::{collections::BTreeMap, path::Path, time::Duration};
 #[serde(rename_all = "lowercase")]
 pub(crate) enum Role {
     Drafts,
+    Sent,
     Archive,
     Junk,
     Trash,
 }
 
 impl Role {
-    pub const ALL: [Self; 4] = [Self::Archive, Self::Junk, Self::Trash, Self::Drafts];
+    pub const ALL: [Self; 5] = [
+        Self::Archive,
+        Self::Junk,
+        Self::Trash,
+        Self::Drafts,
+        Self::Sent,
+    ];
     pub const fn flag(self) -> &'static str {
         match self {
             Self::Drafts => r"\Drafts",
+            Self::Sent => r"\Sent",
             Self::Archive => r"\Archive",
             Self::Junk => r"\Junk",
             Self::Trash => r"\Trash",

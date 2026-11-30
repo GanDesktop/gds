@@ -9,6 +9,9 @@ pub(super) struct Fields {
     send: RwSignal<bool>,
 }
 impl Fields {
+    pub(super) fn configured(self) -> bool {
+        self.url.with(|v| !v.trim().is_empty())
+    }
     pub(super) fn new(prior: Option<&Ews>) -> Self {
         Self {
             url: RwSignal::new(prior.map(|e| e.url.clone()).unwrap_or_default()),

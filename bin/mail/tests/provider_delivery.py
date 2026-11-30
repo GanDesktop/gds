@@ -30,12 +30,16 @@ def inspect_profile(profile):
             "incoming_transport": settings["imap"]["security"], "outgoing_transport": settings["smtp"]["security"]}
 
 
-def mailbox_address(profile):
+def mailbox_addresses(profile):
     settings = profile["settings"]
     for spec in (settings.get("ews"), settings.get("oauth")):
         if spec and spec.get("mailbox"):
-            return spec["mailbox"].casefold()
-    return settings["from"].casefold()
+            return {spec["mailbox"].casefold()}
+    address = {settings["from"].casefold()}
+    login = (settings.get("jmap") or settings.get("imap") or {}).get("user", "")
+    if "@" in login:
+        address.add(login.casefold())
+    return address
 
 
 def copies(call, account, folder, expected):
@@ -100,14 +104,14 @@ def observe(args, report):
     report["client"] = call("--version").decode().strip()
     profiles = {p["id"]: p for p in json.loads(call("accounts", "list"))["accounts"] if p["enabled"]}
     sender, recipient = (profiles.get(str(profile)) for profile in (args.sender, args.recipient))
-    if not sender or not recipient or mailbox_address(sender) == mailbox_address(recipient):
+    if not sender or not recipient or not mailbox_addresses(sender).isdisjoint(mailbox_addresses(recipient)):
         raise ObservationError("select-two-distinct-enabled-test-mailboxes")
     if args.sent_folder.casefold() == "inbox":
         raise ObservationError("choose-the-senders-sent-folder")
     report["sender"], report["recipient"] = map(inspect_profile, (sender, recipient))
     report["stage"] = "outbox"
     item = json.loads(call("--account", args.sender, "outbox", "show", args.item))["message"]
-    if mailbox_address(recipient) not in {r["address"].casefold() for r in item["recipients"]}:
+    if mailbox_addresses(recipient).isdisjoint(r["address"].casefold() for r in item["recipients"]):
         raise ObservationError("recipient-does-not-match-the-submission")
     expected = item["message_id"]
     report.update(message_id_sha256=sha256(expected.encode()).hexdigest(), delivery=item["delivery"],
@@ -117,13 +121,21 @@ def observe(args, report):
     selectable = [f for f in catalog if f["selectable"]]
     if not any(f["name"] == args.sent_folder for f in selectable):
         raise ObservationError("sent-folder-not-selectable")
-    mapping = sender["settings"].get("sent_folder")
+    mapping = item.get("folder")
+    source = "outbox-item"
+    if not mapping:
+        mapping = sender["settings"].get("sent_folder")
+        source = "account-settings"
+    if not mapping:
+        roles = json.loads(call("--account", args.sender, "actions", "roles"))
+        mapping = next((r["configured"] for r in roles if r["role"] == "sent"), None)
+        source = "account-role"
     flagged = {f["name"] for f in selectable if any(v.casefold() == r"\sent" for v in f["flags"])}
     if mapping and args.sent_folder != mapping:
-        raise ObservationError("sent-folder-disagrees-with-saved-mapping")
+        raise ObservationError("sent-folder-disagrees-with-saved-destination")
     if not mapping and flagged and args.sent_folder not in flagged:
         raise ObservationError("sent-folder-disagrees-with-server-role")
-    report["sent_folder_source"] = "account-mapping" if mapping else ("special-use" if flagged else "operator")
+    report["sent_folder_source"] = source if mapping else ("special-use" if len(flagged) == 1 else "operator")
     report["stage"] = "recipient-inbox"
     report["inbox_copies"] = copies(call, args.recipient, "INBOX", expected)
     report["stage"] = "sender-sent"

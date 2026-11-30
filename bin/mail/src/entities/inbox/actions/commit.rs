@@ -92,7 +92,9 @@ impl Store {
                             WHERE account=?4 AND folder=?5 AND uid_validity=?6 AND uid=?7",
                             params![target,epoch,uid,account,entry.folder,entry.epoch,entry.uid])?;
                     }
-                    if !matches!(entry.action, Action::Copy(_)) {
+                    if matches!(entry.action, Action::GmailArchive(_)) {
+                        commit_gmail_archive(&tx, account, entry, result)?;
+                    } else if !matches!(entry.action, Action::Copy(_)) {
                         let args = params![account, entry.folder, entry.epoch, entry.uid];
                         tx.execute("DELETE FROM imap_messages WHERE account=? AND folder=? AND uid_validity=? AND uid=?",args)?;
                         let removed=tx.execute("DELETE FROM imap_headers WHERE account=? AND folder=? AND uid_validity=? AND uid=?",args)?;
@@ -104,12 +106,75 @@ impl Store {
                 }
             }
         }
-        ensure!(tx.execute("UPDATE imap_actions SET state=?,detail=?,target_epoch=coalesce(?,target_epoch),target_uid=?
-            WHERE id=? AND account=? AND state='dispatching'",params![result.state.name(),result.detail,result.target_epoch,result.target_uid,entry.id,account])?==1,
+        ensure!(tx.execute("UPDATE imap_actions SET state=?,detail=?,target_epoch=coalesce(?,target_epoch),target_uid=?,gmail_verify_only=?
+            WHERE id=? AND account=? AND state='dispatching'",params![result.state.name(),result.detail,result.target_epoch,result.target_uid,result.gmail_verify_only,entry.id,account])?==1,
             "Mail action changed before its acknowledgement");
         tx.commit()?;
         Ok(())
     }
+}
+
+/// All Mail and custom labels are memberships of the same Gmail object.
+fn commit_gmail_archive(
+    tx: &rusqlite::Transaction<'_>,
+    account: &str,
+    entry: &Entry,
+    result: &Outcome,
+) -> Result<()> {
+    let target = entry.target.as_deref().context("Missing All Mail folder")?;
+    let epoch = result.target_epoch.context("Missing All Mail generation")?;
+    let uid = result.target_uid.context("Missing All Mail UID")?;
+    let gmail = result
+        .gmail
+        .clone()
+        .context("Missing Gmail labels after archive")?;
+    ensure!(
+        Some(&gmail.msgid) == entry.gmail_msgid.as_ref()
+            && !gmail
+                .labels
+                .iter()
+                .any(|l| l.eq_ignore_ascii_case(r"\Inbox")),
+        "Gmail did not confirm the archived message identity"
+    );
+    let mut query = tx.prepare("SELECT m.uid_validity,m.uid FROM imap_memberships m JOIN gmail_letters g USING(account,local_id)
+        WHERE m.account=? AND m.folder='INBOX' AND g.msgid=?")?;
+    let inbox = query
+        .query_map(params![account, entry.gmail_msgid], |row| {
+            Ok((row.get::<_, u32>(0)?, row.get::<_, u32>(1)?))
+        })?
+        .collect::<rusqlite::Result<Vec<_>>>()?;
+    for (source_epoch, source_uid) in inbox {
+        let transfer = params![account, target, epoch, uid, source_epoch, source_uid];
+        tx.execute("INSERT OR IGNORE INTO imap_headers SELECT account,?2,?3,?4,header,size,flags FROM imap_headers
+            WHERE account=?1 AND folder='INBOX' AND uid_validity=?5 AND uid=?6",transfer)?;
+        tx.execute(
+            "INSERT OR IGNORE INTO imap_messages SELECT account,?2,?3,?4,raw FROM imap_messages
+            WHERE account=?1 AND folder='INBOX' AND uid_validity=?5 AND uid=?6",
+            transfer,
+        )?;
+        tx.execute("UPDATE mail_reminders SET folder=?1,epoch=?2,uid=?3 WHERE account=?4 AND folder='INBOX' AND epoch=?5 AND uid=?6",
+            params![target,epoch,uid,account,source_epoch,source_uid])?;
+        let args = params![account, source_epoch, source_uid];
+        tx.execute("DELETE FROM imap_messages WHERE account=? AND folder='INBOX' AND uid_validity=? AND uid=?",args)?;
+        let removed = tx.execute("DELETE FROM imap_headers WHERE account=? AND folder='INBOX' AND uid_validity=? AND uid=?",args)?;
+        if removed != 0 {
+            tx.execute("UPDATE imap_folders SET server_count=max(server_count-1,0) WHERE account=? AND folder='INBOX' AND uid_validity=?",params![account,source_epoch])?;
+        }
+    }
+    // The selected membership may have expired before read-only recovery completed.
+    tx.execute(
+        "UPDATE gmail_letters SET labels=? WHERE account=? AND msgid=?",
+        params![serde_json::to_string(&gmail.labels)?, account, gmail.msgid],
+    )?;
+    labels::ingest(
+        tx,
+        account,
+        target,
+        epoch,
+        None,
+        &[(uid, gmail)].into_iter().collect(),
+    )?;
+    Ok(())
 }
 
 #[derive(Deserialize)]

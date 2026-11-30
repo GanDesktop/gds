@@ -14,6 +14,8 @@ pub(crate) struct Folder {
     pub selectable: bool,
     pub subscribed: Option<bool>,
     pub flags: Vec<String>,
+    #[serde(default)]
+    pub gmail_all_mail: bool,
 }
 
 #[derive(Deserialize)]
@@ -105,21 +107,22 @@ impl Store {
     pub(crate) fn catalogs(&self, account: &str) -> Result<Vec<Folder>> {
         self.db
             .prepare(
-                "SELECT folder, delimiter, selectable, flags, subscribed FROM imap_mailboxes
+                "SELECT folder, delimiter, selectable, flags, subscribed, gmail_all_mail FROM imap_mailboxes
             WHERE account=? ORDER BY folder <> 'INBOX', folder",
             )?
             .query_map([account], |r| {
                 let flags: String = r.get(3)?;
-                Ok((r.get(0)?, r.get(1)?, r.get(2)?, flags, r.get(4)?))
+                Ok((r.get(0)?, r.get(1)?, r.get(2)?, flags, r.get(4)?, r.get(5)?))
             })?
             .collect::<rusqlite::Result<Vec<_>>>()?
             .into_iter()
-            .map(|(name, delimiter, selectable, flags, subscribed)| {
+            .map(|(name, delimiter, selectable, flags, subscribed, gmail_all_mail)| {
                 Ok(Folder {
                     name,
                     delimiter,
                     selectable,
                     subscribed,
+                    gmail_all_mail,
                     flags: serde_json::from_str(&flags)?,
                 })
             })
@@ -151,14 +154,15 @@ impl Store {
         for f in folders {
             let name = normalized_folder(account, &f.name)?;
             tx.execute(
-                "INSERT INTO imap_mailboxes(account,folder,delimiter,selectable,flags,subscribed) VALUES (?1,?2,?3,?4,?5,?6)",
+                "INSERT INTO imap_mailboxes(account,folder,delimiter,selectable,flags,subscribed,gmail_all_mail) VALUES (?1,?2,?3,?4,?5,?6,?7)",
                 params![
                     account,
                     name,
                     f.delimiter,
                     f.selectable,
                     serde_json::to_string(&f.flags)?,
-                    f.subscribed
+                    f.subscribed,
+                    f.gmail_all_mail
                 ],
             )?;
         }

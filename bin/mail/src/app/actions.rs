@@ -34,6 +34,7 @@ impl ValueEnum for Role {
         Some(PossibleValue::new(match self {
             Self::Archive => "archive",
             Self::Drafts => "drafts",
+            Self::Sent => "sent",
             Self::Junk => "junk",
             Self::Trash => "trash",
         }))
@@ -202,9 +203,11 @@ pub(crate) fn run(account: &Account, command: Command) -> Result<()> {
                 to.is_none() || matches!(kind, Kind::Move | Kind::Copy | Kind::Trash),
                 "--to is used with move, copy or trash"
             );
-            let special = |role: Role| -> Result<String> {
-                roles::resolve(&roles::load(account)?, &folders(account, false)?, role)
-                    .with_context(|| format!("No unique selectable destination for {}. Refresh folders and use actions map.", role.flag()))
+            let destination = |role: Role| -> Result<_> {
+                let catalog = folders(account, false)?;
+                let target = roles::resolve(&roles::load(account)?, &catalog, role)
+                    .with_context(|| format!("No unique selectable destination for {}. Refresh folders and use actions map.", role.flag()))?;
+                Ok((catalog, target))
             };
             let action = match kind {
                 Kind::Read => Action::Seen(true),
@@ -213,12 +216,15 @@ pub(crate) fn run(account: &Account, command: Command) -> Result<()> {
                 Kind::Unstar => Action::Star(false),
                 Kind::Move => Action::Move(target()?),
                 Kind::Copy => Action::Copy(target()?),
-                Kind::Archive => Action::Move(special(Role::Archive)?),
-                Kind::Junk => Action::Move(special(Role::Junk)?),
+                Kind::Archive => {
+                    let (catalog, folder) = destination(Role::Archive)?;
+                    roles::archive_action(&catalog, folder)
+                }
+                Kind::Junk => Action::Move(destination(Role::Junk)?.1),
                 Kind::Inbox => Action::Move("INBOX".into()),
                 Kind::Trash => Action::Trash(match to {
                     Some(folder) => folder,
-                    None => special(Role::Trash)?,
+                    None => destination(Role::Trash)?.1,
                 }),
                 Kind::Restore => Action::Restore,
                 Kind::EmptyTrash => {
