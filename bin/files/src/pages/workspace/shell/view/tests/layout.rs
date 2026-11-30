@@ -754,14 +754,6 @@ fn item_properties_dialog_keeps_stable_height_across_tabs_and_recursive_toggle()
             crate::entities::file::directory::Entry::inspect(&pictures).expect("inspect Pictures");
         Inspection(&browser).edit_item_properties(entry, None);
         zgui::reactive::flush();
-        for _ in 0..8 {
-            harness.advance(Duration::from_millis(25));
-            harness.pump();
-            zgui::reactive::flush();
-            harness.settle(4);
-            std::thread::sleep(Duration::from_millis(10));
-        }
-
         let find_bounds = |h: &Harness<Box<dyn AppHandler>>,
                            role: Role,
                            label: Option<&str>|
@@ -838,6 +830,10 @@ fn item_properties_dialog_keeps_stable_height_across_tabs_and_recursive_toggle()
             zgui::reactive::flush();
             h.settle(8);
         };
+
+        super::wait_for_ui(&mut harness, "General tab of the properties dialog", |h| {
+            find_bounds(h, Role::TextInput, Some("Name")).is_some()
+        });
 
         let (_, _, base_w, base_h) = find_bounds(&harness, Role::Dialog, None)
             .expect("unified properties dialog bounds on General tab");
@@ -939,16 +935,11 @@ fn item_properties_dialog_keeps_stable_height_across_tabs_and_recursive_toggle()
         let (sx, sy, sw, sh) =
             find_bounds(&harness, Role::Button, Some("Save")).expect("Save button");
         click_at(&mut harness, sx + sw / 2.0, sy + sh / 2.0, 500);
-        for _ in 0..12 {
-            harness.advance(Duration::from_millis(25));
-            harness.pump();
-            zgui::reactive::flush();
-            harness.settle(4);
-            if photos_check.is_dir() && find_bounds(&harness, Role::Dialog, None).is_none() {
-                break;
-            }
-            std::thread::sleep(Duration::from_millis(10));
-        }
+        super::wait_for_ui(
+            &mut harness,
+            "properties dialog to close after saving",
+            |h| find_bounds(h, Role::Dialog, None).is_none(),
+        );
         assert!(
             photos_check.is_dir() && !pictures_check.exists(),
             "saving General tab rename must rename Pictures -> Photos on disk"

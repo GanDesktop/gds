@@ -1,6 +1,7 @@
 use std::cell::RefCell;
 use std::collections::HashMap;
 use std::sync::Arc;
+use std::time::{Duration, Instant};
 
 use zgui::atlas::{MemorySink, TextureSink};
 use zgui::bits::DamageSet;
@@ -23,6 +24,38 @@ use crate::pages::workspace::shell::Browser;
 
 mod interaction;
 mod layout;
+
+/// Drive headless frames until the expected UI state is observable.
+#[track_caller]
+pub(in crate::pages::workspace) fn wait_for_ui(
+    harness: &mut Harness<Box<dyn AppHandler>>,
+    description: &str,
+    ready: impl Fn(&Harness<Box<dyn AppHandler>>) -> bool,
+) {
+    let deadline = Instant::now() + Duration::from_secs(10);
+    loop {
+        harness.pump();
+        if ready(harness) {
+            return;
+        }
+        // A worker can wake the UI after its frame has already gone idle.
+        // The headless platform exposes the wake queue without a blocking wait.
+        let surfaces = harness.platform().offscreens();
+        while !harness.platform().has_pending_wakes()
+            && !surfaces.iter().any(|surface| surface.has_pending_redraw())
+        {
+            assert!(
+                Instant::now() < deadline,
+                "timed out waiting for {description}"
+            );
+            std::thread::yield_now();
+        }
+        assert!(
+            Instant::now() < deadline,
+            "timed out waiting for {description}"
+        );
+    }
+}
 
 thread_local! {
     static HEADER_CELL_NODES: RefCell<HashMap<Column, NodeRef>> = RefCell::new(HashMap::new());

@@ -29,21 +29,41 @@ use super::{
 use crate::entities::location::{Location, volumes};
 use crate::pages::workspace::{
     navigation::{Navigator, QuickAccess},
-    shell::{Browser, view::tests::send_key_chord},
+    shell::{
+        Browser,
+        view::tests::{send_key_chord, wait_for_ui},
+    },
 };
 
 fn wait_for_directory(harness: &mut Harness<Box<dyn AppHandler>>, browser: &Browser, path: &Path) {
-    let deadline = std::time::Instant::now() + Duration::from_secs(3);
-    while browser.read_untracked(|ws| ws.tab().navigation.path() != Some(path)) {
-        assert!(
-            std::time::Instant::now() < deadline,
-            "timed out navigating to {}",
-            path.display()
-        );
-        harness.advance(Duration::from_millis(16));
-        harness.pump();
-        std::thread::yield_now();
-    }
+    wait_for_ui(
+        harness,
+        &format!("loaded directory {}", path.display()),
+        |_| {
+            browser.read_untracked(|ws| {
+                let nav = &ws.tab().navigation;
+                nav.path() == Some(path) && !nav.is_loading() && nav.has_directory()
+            })
+        },
+    );
+}
+
+fn click_quick_access_heading(
+    harness: &mut Harness<Box<dyn AppHandler>>,
+    button: PointerButton,
+    ms: u64,
+) {
+    let node = heading_node("quick-access").expect("quick-access heading node");
+    let bounds = node.window_bounds().expect("visible quick-access heading");
+    let scale = node.scale().max(1.0);
+    click_at_with_modifiers(
+        harness,
+        (bounds.origin.x.0 + bounds.size.width.0 * 0.5) / scale,
+        (bounds.origin.y.0 + bounds.size.height.0 * 0.5) / scale,
+        button,
+        Modifiers::NONE,
+        ms,
+    );
 }
 
 #[test]
@@ -467,6 +487,7 @@ fn quick_access_current_tab_click_context_menu_tab_drag_reorder_and_accordion_mo
         |harness, browser| {
             let surface = harness.platform().offscreens()[0].clone();
 
+            wait_for_directory(harness, browser, &home);
             assert!(browser.0.quick_access_node.window_bounds().is_none());
             send_key_chord(harness, KeyEvent::character("q"), Modifiers::ALT);
             harness.settle(12);
@@ -569,23 +590,10 @@ fn quick_access_current_tab_click_context_menu_tab_drag_reorder_and_accordion_mo
                 "Quick Access heading must not render an inline `+` button"
             );
 
-            let qa_heading = heading_node("quick-access").expect("quick-access heading node");
-            let scale = qa_heading.scale().max(1.0);
-            let h_bounds = qa_heading.window_bounds().expect("heading bounds");
-            let hx = (h_bounds.origin.x.0 + h_bounds.size.width.0 * 0.5) / scale;
-            let hy = (h_bounds.origin.y.0 + h_bounds.size.height.0 * 0.5) / scale;
-
             let escape = KeyEvent::named(NamedKey::Escape, PhysicalKey::Code(KeyCode::Escape));
 
             // AlreadyAdded on Desktop -> menu shows disabled already-added item.
-            click_at_with_modifiers(
-                harness,
-                hx,
-                hy,
-                PointerButton::Secondary,
-                Modifiers::NONE,
-                260,
-            );
+            click_quick_access_heading(harness, PointerButton::Secondary, 260);
             let items = collect_live_role(&surface, Role::MenuItem);
             assert!(
                 items
@@ -598,16 +606,10 @@ fn quick_access_current_tab_click_context_menu_tab_drag_reorder_and_accordion_mo
 
             // NotLocal on location:/volumes -> menu shows disabled local-only item.
             Navigator(browser).open(Location::Volumes);
-            flush();
-            harness.settle(8);
-            click_at_with_modifiers(
-                harness,
-                hx,
-                hy,
-                PointerButton::Secondary,
-                Modifiers::NONE,
-                290,
-            );
+            wait_for_ui(harness, "Volumes page", |_| {
+                browser.read_untracked(|ws| ws.tab().navigation.location() == &Location::Volumes)
+            });
+            click_quick_access_heading(harness, PointerButton::Secondary, 290);
             let items = collect_live_role(&surface, Role::MenuItem);
             assert!(
                 items
@@ -620,16 +622,8 @@ fn quick_access_current_tab_click_context_menu_tab_drag_reorder_and_accordion_mo
 
             // CanAdd on Projects -> clicking the menu item adds Projects to Quick Access.
             Navigator(browser).open(Location::from(projects.as_path()));
-            flush();
-            harness.settle(8);
-            click_at_with_modifiers(
-                harness,
-                hx,
-                hy,
-                PointerButton::Secondary,
-                Modifiers::NONE,
-                320,
-            );
+            wait_for_directory(harness, browser, &projects);
+            click_quick_access_heading(harness, PointerButton::Secondary, 320);
             let items = collect_live_role(&surface, Role::MenuItem);
             let (add_item, disabled) = items
                 .iter()
@@ -712,15 +706,7 @@ fn quick_access_current_tab_click_context_menu_tab_drag_reorder_and_accordion_mo
                 "Quick Access row menu must include add-current and remove entries, got {item_entries:?}"
             );
             // Switching directly from an open item menu to the section heading menu also replaces cleanly.
-            let h_now = qa_heading.window_bounds().expect("current heading bounds");
-            click_at_with_modifiers(
-                harness,
-                (h_now.origin.x.0 + h_now.size.width.0 * 0.5) / scale,
-                (h_now.origin.y.0 + h_now.size.height.0 * 0.5) / scale,
-                PointerButton::Secondary,
-                Modifiers::NONE,
-                368,
-            );
+            click_quick_access_heading(harness, PointerButton::Secondary, 368);
             let open_menus = collect_live_role(&surface, Role::Menu);
             assert_eq!(
                 open_menus.len(),
@@ -751,7 +737,9 @@ fn quick_access_current_tab_click_context_menu_tab_drag_reorder_and_accordion_mo
             );
 
             // 4. Dragging a tab onto collapsed Quick Access adds the directory AND expands Quick Access.
-            click_at(harness, hx, hy, 400);
+            click_quick_access_heading(harness, PointerButton::Primary, 400);
+            let qa_heading = heading_node("quick-access").expect("quick-access heading node");
+            let scale = qa_heading.scale().max(1.0);
 
             let active_tab_id = browser.read_untracked(|ws| ws.tab().id);
             let tab_node = recorded_tab_node(active_tab_id).expect("active tab node");
