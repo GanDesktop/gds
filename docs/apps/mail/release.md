@@ -7,8 +7,8 @@ The standalone package installs the native client, its matching Servo viewer, th
 Run from a clean checkout. The build uses Docker or Podman, compiles both executables with Cargo's release profile and compiles SpiderMonkey from source. The first build needs network access for the builder image and dependencies.
 
 ```sh
-python3 scripts/build-linux-package.py debian --component mail --package-release 5
-sudo apt install ./target/deb/debian-trixie-mail/gds-mail_0.0.5-5~debian13_amd64.deb
+python3 scripts/build-linux-package.py debian --component mail --package-release 7
+sudo apt install ./target/deb/debian-trixie-mail/gds-mail_0.0.5-7~debian13_amd64.deb
 ```
 
 The revision must increase for upgrades of the same application version. A new upstream version takes precedence over the package revision. The output directory retains earlier revisions so two packages can be compared. The debug-symbol package is optional. For a prepared Cargo cache, pass `--offline-cargo-cache /path/to/cargo-home`. Only its registry and Git sources are mounted in the builder. Use `--cache-dir /path/to/build-caches` to share compiler outputs between checkouts on the same host. Each target gets its own subdirectory.
@@ -21,16 +21,17 @@ Inside the installed package, `/usr/share/doc/gds-mail/third-party.json` records
 
 ## Verified Debian 13 amd64 candidate
 
-Both candidates target Debian 13 amd64. Sizes for the executables are stripped and unpacked. The runtime totals include 372 packages on the clean base image, before adding the test desktop.
+These packages target Debian 13 amd64. Sizes for the executables are stripped and unpacked. The runtime totals include 372 packages on the clean base image, before adding the test desktop.
 
 | Package revision | Source commit | Download (bytes) | Native client (bytes) | Servo (bytes) | Application installed (KiB) | Base plus runtime (KiB) |
 | --- | --- | ---: | ---: | ---: | ---: | ---: |
+| 0.0.5-7~debian13 | `83ff9a7b` | 51,616,588 | 87,145,320 | 109,910,000 | 195,524 | 973,158 |
 | 0.0.5-5~debian13 | `723cabd0` | 51,681,080 | 87,097,704 | 109,910,000 | 195,478 | 973,112 |
 | 0.0.5-4~debian13 | `1e766628` | 51,625,140 | 86,870,376 | 109,910,000 | 195,256 | 972,890 |
 
-The SHA-256 digest is `5cc072329ee6b851e2689c58f9c42648e6f207e167a31b7d13a6e7ae49b4ed15` for revision 5 and `3c53a08fe505cfb3049527e46e16ff58f8ee42d7ec8461d718185916f6418942` for revision 4. Each inventory references 554 distinct license files across 922 compiled Cargo packages. All references resolved in the actual .debs. For 119 packages without notice files in their published source, the inventory identifies the declared license and a standard text. Both installed executables resolved their linked libraries in Debian.
+The SHA-256 digest for revision 7 is `d108cb1bfe9da0124dd2dda62d868ba43f13f30970dbd7291c0062110e8a2517`. The digest is `5cc072329ee6b851e2689c58f9c42648e6f207e167a31b7d13a6e7ae49b4ed15` for revision 5 and `3c53a08fe505cfb3049527e46e16ff58f8ee42d7ec8461d718185916f6418942` for revision 4. Each inventory references 554 distinct license files across 922 compiled Cargo packages. All references resolved in the actual .debs. For 119 packages without notice files in their published source, the inventory identifies the declared license and a standard text. Both installed executables resolved their linked libraries in Debian.
 
-Each candidate passed fresh installation and upgrade from the preceding revision. Both scenarios opened received HTML in Servo and sent an existing draft exactly once. After purging and reinstalling the application, the retained draft could be opened, edited and saved.
+Revision 7 passed fresh installation and upgrades from revisions 5 and 6. Revisions 4 and 5 passed fresh installation and upgrades from their respective preceding revisions. In each scenario, Servo opened received HTML and the client sent a saved draft exactly once. After purging and reinstalling the application, the retained draft could be opened, edited and saved.
 
 ## Upgrade and data retention
 

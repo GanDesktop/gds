@@ -29,7 +29,7 @@ Google 的主邮箱身份现在通过同一邮件访问权限核对，注册项�
 
 ## 复跑本机组合
 
-邮件相关 PR 触发独立协议回归，使用固定版本的 GreenMail 和 maddy。可复用的流水线还能接收与源码配套的 Debian 13 amd64 制品，运行正式客户端的 IMAP ID、收发和离线读取回归。本地运行 `bash bin/mail/tests/ci/protocol.sh`，可在命令末尾追加同版 .deb 的路径。[工作流](../../../../../.github/workflows/mail-protocol.yml) · [本地入口](../../../../../bin/mail/tests/ci/protocol.sh)
+邮件相关 PR 触发独立协议回归，使用固定版本的 GreenMail 和 maddy。可复用的流水线还能接收与源码配套的 Debian 13 amd64 制品，运行正式客户端的 IMAP ID、特殊文件夹映射、Gmail 归档、收发和离线读取回归。本地运行 `bash bin/mail/tests/ci/protocol.sh`，可在命令末尾追加同版 .deb 的路径。[工作流](../../../../../.github/workflows/mail-protocol.yml) · [本地入口](../../../../../bin/mail/tests/ci/protocol.sh)
 
 在仓库根目录进入邮件桌面测试环境。下列命令均使用临时资料与回环邮箱，可通过 `GDS_MAIL_GREENMAIL_JAR` 指向已下载的 GreenMail 2.1.15。常规发行版也可将 `client` 改成已安装的可执行文件。
 

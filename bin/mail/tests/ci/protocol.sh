@@ -33,6 +33,8 @@ docker run --rm --init --platform linux/amd64 --network none --user 65534:65534 
         if (( $# )); then
             dpkg-query -W gds-mail
             python3 -B bin/mail/tests/imap_id.py /usr/bin/gds-mail
+            python3 -B bin/mail/tests/special_folders.py /usr/bin/gds-mail
+            python3 -B bin/mail/tests/gmail_archive.py /usr/bin/gds-mail
         fi
         python3 -B -m unittest discover -s bin/mail/src/features/transport -p "test_*.py" -v
         exec bash examples/mail-reader/transport/local-demo.sh --check "$@"
