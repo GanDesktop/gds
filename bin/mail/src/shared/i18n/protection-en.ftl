@@ -1,3 +1,5 @@
+mail-crypto-settings-active = Signing and encryption · { $mode }
+mail-crypto-settings = Signing and encryption
 mail-crypto-title = Message protection
 mail-crypto-none = No signing or encryption
 mail-crypto-p-sign = OpenPGP · Sign

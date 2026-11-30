@@ -1,3 +1,5 @@
+mail-crypto-settings-active = 签名与加密 · { $mode }
+mail-crypto-settings = 签名与加密
 mail-crypto-title = 邮件保护
 mail-crypto-none = 不签名、不加密
 mail-crypto-p-sign = OpenPGP · 签名

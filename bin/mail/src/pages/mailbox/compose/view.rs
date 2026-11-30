@@ -28,6 +28,7 @@ impl Draft {
         mail.contacts.refresh(mail);
         let disabled = Signal::derive_local(move || self.loading.get());
 
+        let protection_open = RwSignal::new(self.protection.get_untracked().enabled());
         let expanded = RwSignal::new(
             self.cc.with_untracked(|v| !v.is_empty()) || self.bcc.with_untracked(|v| !v.is_empty()),
         );
@@ -54,6 +55,13 @@ impl Draft {
                         text("mail-compose-new-message")
                     }}}
                     PageActions {
+                        IconButton(icon=IconName::Shield, size=ButtonSize::IconSm,
+                            label=Signal::derive_local(move || if self.protection.get().enabled() {
+                                gds::t!("mail-crypto-settings-active", mode=text(self.protection_choice()))
+                            } else { text("mail-crypto-settings") }),
+                            active=Signal::derive_local(move || self.protection.get().enabled()),
+                            a11y:expanded=move || protection_open.get(),
+                            on:click=move |_| { completion.close(); protection_open.update(|open| *open = !*open); })
                         row(class="mail-editor-send-group") {
                             Button(class="mail-editor-send", icon=IconName::Send, size=ButtonSize::Sm,
                                 disabled=Signal::derive_local(move || self.loading.get() || self.importing.get()==Some(self.active.get())),
@@ -67,7 +75,7 @@ impl Draft {
                         {self.editor_options(mail,completion)}
                     }
                 }
-                {self.protection_row(mail)}
+                {move || protection_open.get().then(|| self.protection_row(mail))}
                 {move || self.scheduling.get().then(||self.timing(mail))}
                 {move || self.loading.get().then(|| AnyView::new(view! {
                     PageNotice(a11y:role = Role::Status) {{text("mail-draft-loading")}}

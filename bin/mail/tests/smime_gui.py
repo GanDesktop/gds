@@ -105,6 +105,7 @@ def session(root,binary):
             found=wait(lambda:next((n for n in names() if value in n),None),value)
             ui.click(found)
         def snap(n):subprocess.run(["grim",evidence/(n+".png")],env=env,check=True)
+        ui.click("Signing and encryption")
         ui.click("Message protection",field=True)
         ui.click("S/MIME · Sign and encrypt")
         ui.click("S/MIME certificates")
