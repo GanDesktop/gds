@@ -243,7 +243,9 @@ impl Form {
         }});
         page.screen(
             text("mail-account-review"),
-            move || self.review.set(None),
+            page.back_to("mail-settings-back-account-form", move || {
+                self.review.set(None)
+            }),
             action,
             body,
         )

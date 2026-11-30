@@ -17,7 +17,7 @@ impl Mailbox {
     pub(in crate::pages::mailbox) fn is_mail_folder(self) -> bool {
         !self.archive.active(self)
             && !self.conversations.is_open()
-            && !self.profiles.open.get()
+            && self.subpage().is_none()
             && !self.search.is_open()
             && !self.draft.visible.get()
     }
@@ -85,11 +85,10 @@ impl Mailbox {
             .with_value(|a| a.identity())
             .unwrap_or_else(|| text("mail-local-account"));
         let account_settings = format!("{} · {identity}", text("mail-account-settings"));
-        let compose_active =
-            move || self.draft.visible.get() && !self.profiles.open.get() && !self.search.is_open();
+        let compose_active = move || self.draft.visible.get() && !self.search.is_open();
         let close_locations = move || {
             self.conversations.close();
-            self.profiles.close();
+            self.close_subpage();
             self.search.leave();
             self.archive.close();
         };
@@ -138,11 +137,11 @@ impl Mailbox {
                     {self.search.library.sidebar(self)}
                 }
                 SideBarFooter(class = "mail-sidebar-footer") {
-                    NavItem(selected = Signal::derive_local(move || self.profiles.open.get()),
+                    NavItem(selected = Signal::stored_local(false),
                         tooltip = text("mail-account-settings"), a11y:label = account_settings,
                         icon = AnyView::new(view! { Icon(name = IconName::Settings, size = 18.) }),
                         label = AnyView::new(text("mail-account-settings")),
-                        on_click = UnsyncCallback::new(move |_| { close_locations(); self.profiles.show(false); })) {}
+                        on_click = UnsyncCallback::new(move |_| self.workspace.show_accounts(self, false))) {}
                 }
             }
         })

@@ -79,7 +79,7 @@ def session(root, binary, keyboard=False, meetings=False):
             return
         if keyboard:
             from keyboard_flow import exercise
-            exercise(binary, env)
+            exercise(binary, env, pointer)
             return
         def click(x, y):
             pointer.stdin.write(f"{x} {y} 1\n{x} {y} 0\n")

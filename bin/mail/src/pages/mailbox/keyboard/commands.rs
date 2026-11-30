@@ -4,6 +4,7 @@ use gds::ui::Shortcut;
 #[derive(Clone, Copy, Eq, PartialEq)]
 pub(super) enum Command {
     Help,
+    Settings,
     Quit,
     New,
     Search,
@@ -48,6 +49,7 @@ pub(super) const SECTIONS: &[(&str, &[Binding])] = &[
         "mail-keys-workspace",
         &[
             Binding::new(Help, "mail-keys-title", "F1"),
+            Binding::new(Settings, "mail-settings-title", "Ctrl+,"),
             Binding::new(New, "mail-compose", "Ctrl+N"),
             Binding::new(Search, "mail-keys-search", "Ctrl+K"),
             Binding::new(FocusList, "mail-keys-focus", "F6"),

@@ -36,6 +36,7 @@ impl LocalFolders {
             mail.profiles,
             mail.sync.shared(),
         );
+        reader.location = mail.location;
         reader.find_shortcut = mail.find_shortcut;
         reader.keys.composing = mail.keys.composing;
         reader.privacy = mail.privacy;
@@ -51,7 +52,7 @@ impl LocalFolders {
             view! {column(class="mail-reading-slot",node_ref=region,tabindex=Focus::Programmatic,
                 a11y:role=Role::Region,a11y:label=text("mail-keys-reader"),a11y:description=text("mail-read-hint"),
                 on:key_down=move|ev:&mut EventCx<'_,events::KeyDown>|{
-                    if !ev.modifiers.is_empty() || reader.keys.composing.get_untracked()
+                    if mail.subpage().is_some() || !ev.modifiers.is_empty() || reader.keys.composing.get_untracked()
                         || gds::ui::keytips::has_active_modal_scope() || focus_is_text_entry(){return}
                     match ev.key {
                         Key::Named(NamedKey::F7)=>reader.open_passages(),

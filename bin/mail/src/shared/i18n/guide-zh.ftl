@@ -44,3 +44,7 @@ mail-guide-gmail-source = Gmail 客户端设置
 mail-guide-google-passwords = Google 应用专用密码
 mail-guide-outlook-source = Outlook.com 设置
 mail-guide-exchange-source = Exchange Online 发信策略
+mail-guide-categories = 帮助分类
+mail-guide-related = 本分类的其他主题
+mail-guide-nav-problems = 故障排查
+mail-guide-nav-providers = 邮件服务商

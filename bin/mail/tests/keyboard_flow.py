@@ -13,16 +13,19 @@ from local_demo import local_server
 from receipts import received
 
 
-def exercise(binary, desktop):
+def exercise(binary, desktop, pointer):
     def screenshot(name):
         if destination := desktop.get("GDS_MAIL_TEST_ARTIFACT_DIR"):
             run("grim", str(Path(destination) / (name + ".png")), env=desktop)
 
-    def workspace_image():
-        # The static list behind the modal has no caret or clock. Check an interior
-        # crop so the status footer and pointer never affect the comparison.
-        png = subprocess.check_output(["grim", "-g", "270,180 580x270", "-"], env=desktop, timeout=5)
+    def workspace_image(crop="270,180 580x270"):
+        # Compare consistent content without the status footer or desktop clock.
+        png = subprocess.check_output(["grim", "-g", crop, "-"], env=desktop, timeout=5)
         return hashlib.sha256(png).digest()
+
+    def move_pointer(x, y):
+        pointer.stdin.write(f"{x} {y} 0\n")
+        pointer.stdin.flush()
 
     def key(*chord):
         run("wtype", *chord, env=desktop)
@@ -66,6 +69,7 @@ def exercise(binary, desktop):
                     stack.callback(stop)
                     return proc
                 start(["wtype", "-s", "3600000"], desktop)
+                move_pointer(1040, 680)
                 app = start([binary], env)
                 wait(lambda: any(pid == app.pid for _, pid in windows(desktop)), "no mail window")
                 time.sleep(.7)
@@ -83,11 +87,34 @@ def exercise(binary, desktop):
                 key("-k", "Delete")
                 wait(lambda: drafts(data).get(title, {}).get("body", "").startswith("Reply"),
                      "Delete should edit the draft")
+                saved = drafts(data)[title]
+                editor = workspace_image()
+                key("-k", "F1")
+                wait(lambda: workspace_image() != editor, "F1 from the focused draft body did not show help")
+                screenshot("help-from-composer")
+                # A tooltip over the sidebar takes precedence over the page's Back shortcut.
+                # Check both dismissals and the restored draft independently.
+                tooltip_crop = "15,56 175x29"
+                without_tooltip = workspace_image(tooltip_crop)
+                key("HiddenEditorProbe")
+                key("-k", "Tab")
+                move_pointer(95, 114)
+                wait(lambda: workspace_image(tooltip_crop) != without_tooltip, "help sidebar tooltip did not appear")
+                screenshot("help-with-tooltip")
+                key("-k", "Escape")
+                wait(lambda: workspace_image(tooltip_crop) == without_tooltip, "Escape did not dismiss the tooltip")
+                move_pointer(1040, 680)
+                key("-k", "Escape")
+                screenshot("composer-after-help")
+                assert drafts(data).get(title) == saved, "Typing in Help changed the hidden draft"
                 key("-M", "ctrl", "-k", "Return", "-m", "ctrl")
+                screenshot("send-from-restored-editor")
                 raw = wait(lambda: received(env, "lin@localhost"), "the keyboard reply was not delivered")
                 mail = message_from_bytes(raw[0], policy=policy.default)
                 assert len(raw) == 1 and mail["Subject"] == title
-                assert mail.get_body(preferencelist=("plain",)).get_content().startswith("Reply")
+                body = mail.get_body(preferencelist=("plain",)).get_content()
+                assert body.startswith("Reply") and "HiddenEditorProbe" not in body
+                assert body.replace("\r\n", "\n").rstrip("\n") == saved["body"].replace("\r\n", "\n").rstrip("\n")
                 assert not subjects("Trash")
                 screenshot("after-send")
                 key("-k", "F6")
@@ -95,7 +122,7 @@ def exercise(binary, desktop):
                 inbox = workspace_image()
                 key("-k", "F1")
                 wait(lambda: workspace_image() != inbox, "shortcut help did not appear")
-                screenshot("modal")
+                screenshot("shortcut-reference")
                 key("-k", "Delete")
                 key("-k", "Escape")
                 wait(lambda: workspace_image() == inbox, "shortcut help did not return focus to the list")
@@ -112,5 +139,5 @@ def exercise(binary, desktop):
                 key("-k", "Delete")
                 wait(lambda: subjects("Trash") == ["First"], "focus drifted after Archive")
                 assert subjects("INBOX") == ["Last"]
-                print("PASS: Esc restores the opened row, editor Delete edits text, Ctrl+Enter delivers once, "
-                      "modal Delete is ignored, and sequential Archive/Delete move the expected IMAP UIDs.")
+                print("PASS: Esc restores the opened row, editor Delete edits text, F1 isolates the focused draft, Ctrl+Enter delivers once, "
+                      "Delete in Help leaves the inbox untouched, and sequential Archive/Delete move the expected IMAP UIDs.")

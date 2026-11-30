@@ -73,7 +73,9 @@ impl Manager {
         }});
         self.page.screen(
             text("mail-pop-title"),
-            move || self.page.go(Panel::List),
+            self.page.back_to("mail-settings-back-accounts", move || {
+                self.page.go(Panel::List)
+            }),
             actions,
             body,
         )
@@ -140,8 +142,15 @@ impl Manager {
                 Button(size=ButtonSize::Sm,variant=ButtonVariant::Ghost,on:click=move |_|self.go(Route::Remove(id))){{text("mail-pop-remove")}}
             }
         }});
-        self.page
-            .screen(p.settings.name, move || self.go(Route::List), actions, body)
+        self.page.screen(
+            p.settings.name,
+            self.page
+                .back_to("mail-settings-back-pop-accounts", move || {
+                    self.go(Route::List)
+                }),
+            actions,
+            body,
+        )
     }
     fn review(self, id: Uuid) -> AnyView {
         let Some(plan) = self.preview.get_untracked() else {
@@ -178,7 +187,10 @@ impl Manager {
         }});
         self.page.screen(
             text("mail-pop-preview"),
-            move || self.go(Route::Details(id)),
+            self.page
+                .back_to("mail-settings-back-pop-details", move || {
+                    self.go(Route::Details(id))
+                }),
             actions,
             body,
         )
@@ -189,7 +201,10 @@ impl Manager {
         );
         self.page.screen(
             text("mail-pop-remove"),
-            move || self.go(Route::Details(id)),
+            self.page
+                .back_to("mail-settings-back-pop-details", move || {
+                    self.go(Route::Details(id))
+                }),
             actions,
             AnyView::new(view! {text{{text("mail-pop-remove-detail")}}}),
         )

@@ -290,3 +290,7 @@ mail-print-attachments = 附件
 mail-print-save = 另存为 PDF…
 mail-print-system = 系统打印…
 mail-print-submitted = 已交给系统打印服务
+
+mail-settings-title = 设置
+mail-help-title = 帮助
+mail-subpage-back = 返回

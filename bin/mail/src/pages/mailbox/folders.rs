@@ -54,7 +54,7 @@ impl Mailbox {
         self.archive.close();
         self.conversations.close();
         self.profiles.previous_search.set(None);
-        self.profiles.close();
+        self.close_subpage();
         self.search.leave();
         self.draft.visible.set(false);
         self.showing_reader.set(false);

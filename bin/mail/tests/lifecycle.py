@@ -217,6 +217,18 @@ def run(binary):
             process(["wtype", "-s", "3600000"], env, dest / "keyboard.log")
         )
 
+        from private_controls import accessibility_controls
+
+        env.pop("NO_AT_BRIDGE", None)
+        env["GDS_MAIL_ATSPI_LAUNCHER"] = env["J23_ATSPI"]
+        ui = accessibility_controls(
+            stack,
+            lambda args: stack.enter_context(process(args, env, dest / "a11y.log")),
+            env,
+            ptr,
+            (1100, 740),
+        )
+
         def click(x, y):
             for down in [1, 0]:
                 ptr.stdin.write(f"{x} {y} {down}\n")
@@ -271,13 +283,6 @@ def run(binary):
             )
             return hashlib.sha256(value[0][0]).hexdigest()
 
-        def settings():
-            click(27, 24)
-            time.sleep(0.25)
-            click(81, 143)
-            time.sleep(0.5)
-            screenshot("settings")
-
         account_cli("sync", "preferences", "--push", "false", "--poll-seconds", "2")
         send("baseline")
         app = launch()
@@ -314,10 +319,16 @@ def run(binary):
         assert snapshot(qid) == digest
         time.sleep(3)
         call("makoctl", "dismiss", "--all")
-        settings()
-        click(455, 575)
-        wait(pref, "enable background in workspace settings", timeout=3)
-        call("wtype", "-k", "Escape")
+        call("wtype", "-M", "ctrl", "-k", "comma", "-m", "ctrl")
+        ui.click("Notifications")
+        ui.click(
+            "Keep checking mail with all windows closed",
+            roles=(None, "switch", "check box", "button", "push button"),
+            rightmost=True,
+        )
+        wait(pref, "enable zero-window checking in Notifications", timeout=3)
+        screenshot("settings")
+        ui.click("Back")
         compose("background-close")
         close()
         wait(lambda: not windows(env), "close last window into background")
@@ -370,11 +381,15 @@ def run(binary):
         click(525, 318)
         call("wtype", "-k", "End")
         call("wtype", "--", " and final edit")
-        click(27, 24)
+        ui.click("Mail menu")
+        wait(
+            lambda: any(label == "Quit GDS Mail" for _, label, _ in ui.widgets()),
+            "application menu includes Quit",
+        )
         call("wtype", "-k", "End")
         time.sleep(0.4)
         screenshot("quit-menu")
-        click(105, 383)
+        call("wtype", "-k", "Return")
         wait(lambda: app.poll() is not None, "explicit quit even with background on")
         assert app.returncode == 0
         checkdraft("explicit-quit", " and final edit")
@@ -464,5 +479,6 @@ if __name__ == "__main__":
     elif "--private-session" in sys.argv:
         run(Path(sys.argv[1]).resolve())
     else:
+        os.environ["J23_ATSPI"] = os.environ["GDS_MAIL_ATSPI_LAUNCHER"]
         os.environ["J23_POINTER"] = os.environ["GDS_MAIL_TEST_POINTER"]
         accounts.isolated(str(Path(sys.argv[1]).resolve()), __file__)

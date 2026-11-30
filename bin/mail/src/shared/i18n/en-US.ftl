@@ -304,3 +304,7 @@ mail-print-attachments = Attachments
 mail-print-save = Save PDF…
 mail-print-system = System print…
 mail-print-submitted = Submitted to the print service
+
+mail-settings-title = Settings
+mail-help-title = Help
+mail-subpage-back = Back

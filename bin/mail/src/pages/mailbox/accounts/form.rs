@@ -405,7 +405,7 @@ fn fields(page: Page, form: Form, editing: bool) -> AnyView {
         } else {
             "mail-account-add"
         }),
-        move || page.go(Panel::List),
+        page.back_to("mail-settings-back-accounts", move || page.go(Panel::List)),
         save,
         body,
     )

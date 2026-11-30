@@ -29,7 +29,7 @@ pub(super) fn page(mail: Mailbox) -> AnyView {
                         }
                         EmptyContent {
                             row(class="mail-start-actions") {
-                                Button(icon=IconName::User, on:click=move |_| mail.profiles.show(true)) {{text("mail-welcome-account")}}
+                                Button(icon=IconName::User, on:click=move |_| mail.workspace.show_accounts(mail, true)) {{text("mail-welcome-account")}}
                                 Button(icon=IconName::FolderOpen, variant=ButtonVariant::Outline,
                                     on:click=move |_| mail.open_eml()) {{text("mail-open-eml")}}
                             }
@@ -37,7 +37,7 @@ pub(super) fn page(mail: Mailbox) -> AnyView {
                                 Button(size=ButtonSize::Sm, variant=ButtonVariant::Ghost,
                                     on:click=move |_| mail.migration.show(mail)) {{text("mail-migration-title")}}
                                 Button(size=ButtonSize::Sm, variant=ButtonVariant::Ghost,
-                                    on:click=move |_| mail.guide.show(None)) {{text("mail-guide-open")}}
+                                    on:click=move |_| mail.guide.show(mail, None)) {{text("mail-guide-open")}}
                             }
                         }
                     }

@@ -6,7 +6,7 @@ use gds::{
     i18n::text_untracked as text,
     ui::{
         actions::ActionDispatcher,
-        help::{HelpDialogProps, ShortcutHeadingProps, ShortcutRowProps, ShortcutSectionProps},
+        help::{ShortcutHeadingProps, ShortcutRowProps, ShortcutSectionProps},
         keytips::has_active_modal_scope,
     },
 };
@@ -31,7 +31,6 @@ pub(super) struct Keyboard {
     pub passage_focus: RwSignal<bool>,
     editor_focus: RwSignal<Option<EditorFocus>>,
     pub composing: RwSignal<bool>,
-    pub help: RwSignal<bool, LocalStorage>,
 }
 
 impl Keyboard {
@@ -54,7 +53,6 @@ impl Keyboard {
             passage_focus: RwSignal::new(false),
             editor_focus: RwSignal::new(None),
             composing: RwSignal::new(false),
-            help: RwSignal::new_local(false),
         }
     }
     pub(super) fn install_reader(self, mail: Mailbox) {
@@ -87,17 +85,21 @@ impl Keyboard {
         });
         on_cleanup_local(move || drop(effect));
     }
-    pub(super) fn reference(self) -> AnyView {
-        AnyView::new(view! {
-            HelpDialog(open=self.help,title=text("mail-keys-title")) {
-                {SECTIONS.iter().map(|(section,bindings)| AnyView::new(view! {
+    pub(super) fn reference() -> AnyView {
+        let groups = SECTIONS
+            .iter()
+            .map(|(heading, bindings)| {
+                AnyView::new(view! {
                     ShortcutSection {
-                        ShortcutHeading {{text(section)}}
-                        {bindings.iter().map(|b|AnyView::new(view! { ShortcutRow(label=text(b.label),shortcut=b.shortcut()) })).collect::<Vec<_>>()}
+                        ShortcutHeading(a11y:label=text(heading)) {{text(heading)}}
+                        {bindings.iter().map(|binding|AnyView::new(view! {
+                            ShortcutRow(label=text(binding.label),shortcut=binding.shortcut())
+                        })).collect::<Vec<_>>()}
                     }
-                })).collect::<Vec<_>>()}
-            }
-        })
+                })
+            })
+            .collect::<Vec<_>>();
+        AnyView::new(view! {column(class="mail-guide-shortcuts") {{groups}}})
     }
     pub(super) fn open_row(self, mail: Mailbox, index: usize, modifiers: Modifiers) {
         let _event = zgui::reactive::enter_non_reactive_zone();
@@ -145,13 +147,18 @@ impl Keyboard {
         root: NodeRef,
         event: &mut EventCx<'_, events::KeyDown>,
     ) {
-        if self.composing.get_untracked() || has_active_modal_scope() || self.help.get_untracked() {
+        if self.composing.get_untracked() || has_active_modal_scope() {
             return;
         }
         let _event = zgui::reactive::enter_non_reactive_zone();
         let focus = focused_node().get_untracked();
         if focus.is_some_and(|id| !root.contains(id)) {
             return;
+        }
+        if mail.subpage() == Some(super::Subpage::Settings) {
+            gds::ui::settings::handle_page_cycle(event, |previous| {
+                mail.workspace.cycle(mail, previous)
+            });
         }
         let text_entry = focus_is_text_entry();
         let Some(command) = self
@@ -162,7 +169,6 @@ impl Keyboard {
         };
         let folder = mail.is_mail_folder();
         let editor = mail.draft.is_editor()
-            && !mail.profiles.open.get_untracked()
             && !mail.archive.active(mail)
             && !mail.search.is_open()
             && !mail.conversations.is_open();
@@ -170,6 +176,21 @@ impl Keyboard {
         let in_reader = folder && focus.is_some_and(|id| self.reader.contains(id));
         let mail_focus = folder && !text_entry && (in_list || in_reader || focus.is_none());
         match command {
+            Command::Quit => {
+                if let Some(host) = zgui::reactive::use_local_context::<super::desktop::Host>()
+                    && let Err(error) = host.quit()
+                {
+                    mail.status.set(error.to_string());
+                }
+            }
+            Command::Help => mail.guide.shortcuts(mail),
+            Command::Settings => {
+                if mail.subpage() != Some(super::Subpage::Settings) {
+                    mail.workspace.show(mail);
+                }
+            }
+            Command::Back if mail.subpage().is_some() => mail.back_from_subpage(),
+            _ if mail.subpage().is_some() => return,
             Command::Receive
                 if folder
                     && mail.account.with_value(|a| a.has_incoming())
@@ -191,19 +212,11 @@ impl Keyboard {
             {
                 self.open_row(mail, mail.selected.get_untracked(), event.modifiers);
             }
-            Command::Quit => {
-                if let Some(host) = zgui::reactive::use_local_context::<super::desktop::Host>()
-                    && let Err(error) = host.quit()
-                {
-                    mail.status.set(error.to_string());
-                }
-            }
-            Command::Help => self.help.set(true),
             Command::Search if mail.search.can_focus() => mail.search.focus(),
             Command::Find if mail.reader_present() && !text_entry => {
                 mail.find_shortcut.update(|n| *n = n.wrapping_add(1))
             }
-            Command::New if !mail.profiles.open.get_untracked() => {
+            Command::New => {
                 self.editor_focus.set(Some(EditorFocus::Recipient));
                 mail.compose_new();
             }
@@ -272,9 +285,9 @@ impl Keyboard {
 }
 impl Mailbox {
     pub(super) fn reader_present(self) -> bool {
-        !self.draft.visible.get_untracked()
+        self.subpage().is_none()
+            && !self.draft.visible.get_untracked()
             && !self.search.is_open_untracked()
-            && !self.profiles.open.get_untracked()
             && !self.conversations.is_open_untracked()
             && (self.archive.open.get_untracked()
                 || (!self.single_pane.get_untracked() || self.showing_reader.get_untracked())

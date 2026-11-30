@@ -134,7 +134,7 @@ impl Diagnostics {
                                 Button(size=ButtonSize::Sm,disabled=Signal::derive_local(move||self.busy.get()),on:click=move |_|self.preview(mail)){{text("mail-diag-preview")}}
                                 Button(size=ButtonSize::Sm,variant=ButtonVariant::Ghost,on:click=move |_|{
                                     self.open.set(false);
-                                    mail.guide.troubleshoot(&self.checks.get_untracked());
+                                    mail.guide.troubleshoot(mail, &self.checks.get_untracked());
                                 }){{text("mail-guide-diagnosis")}}
                                 Button(size=ButtonSize::Sm,variant=ButtonVariant::Ghost,on:click=move |_|{self.open.set(false);mail.privacy.show_settings();}){{text("mail-diag-images")}}
                             Button(size=ButtonSize::Sm,variant=ButtonVariant::Ghost,on:click=move |_|self.open.set(false)){{text("mail-close")}}

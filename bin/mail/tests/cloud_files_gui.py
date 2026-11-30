@@ -60,7 +60,8 @@ def portal(root):
 
 class Controls:
     """AT-SPI supplies live widget bounds; activations use an actual virtual pointer."""
-    def __init__(self,bus,pointer):
+    def __init__(self,bus,pointer,size=(1280,900)):
+        self.size=size
         self.bus=bus
         self.pointer=pointer
         self.registry=("org.a11y.atspi.Registry","/org/a11y/atspi/accessible/root")
@@ -88,13 +89,18 @@ class Controls:
             queue.extend(self.call(node,"org.a11y.atspi.Accessible","GetChildren") or [])
         return result
 
-    def click(self,name,roles=(None,"push button","button","menu item"),field=False):
+    def click(self,name,roles=(None,"push button","button","menu item"),field=False,rightmost=False):
         deadline=time.monotonic()+12
         while True:
             nodes=self.widgets()
             matches=[node for role,label,node in nodes if role in roles and label==name]
             if field:
                 matches=[node for node in matches if (self.call(node,"org.a11y.atspi.Component","GetExtents","u",(1,)) or (0,0,0,0))[3]>=25]
+            if rightmost and len(matches)>1:
+                def left(node):
+                    bounds=self.call(node,"org.a11y.atspi.Component","GetExtents","u",(1,))
+                    return bounds[0] if bounds else -1
+                matches.sort(key=left,reverse=True)
             found=next(iter(matches),None)
             if found:break
             if time.monotonic()>=deadline:
@@ -104,9 +110,10 @@ class Controls:
         self.call(found,"org.a11y.atspi.Component","ScrollTo","u",(6,))
         bounds=self.call(found,"org.a11y.atspi.Component","GetExtents","u",(1,))
         print("native control",name,bounds,flush=True)
-        if bounds and 0<=bounds[0]+bounds[2]/2<1280 and 0<=bounds[1]+bounds[3]/2<900:
-            x=round((bounds[0]+bounds[2]/2)*1100/1280)
-            y=round((bounds[1]+bounds[3]/2)*740/900)
+        width,height=self.size
+        if bounds and 0<=bounds[0]+bounds[2]/2<width and 0<=bounds[1]+bounds[3]/2<height:
+            x=round((bounds[0]+bounds[2]/2)*1100/width)
+            y=round((bounds[1]+bounds[3]/2)*740/height)
             for pressed in (1,0):
                 self.pointer.stdin.write(f"{x} {y} {pressed}\n")
                 self.pointer.stdin.flush()

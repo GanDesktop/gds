@@ -122,7 +122,7 @@ pub(super) fn view(mail: Mailbox, msg: &Message) -> Option<AnyView> {
     });
     let hidden = RenderEffect::new(move |_| {
         if mail.draft.visible.get()
-            || mail.profiles.open.get()
+            || mail.subpage().is_some()
             || mail.search.is_open()
             || mail.archive.open.get()
             || mail.conversations.is_open()

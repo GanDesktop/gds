@@ -87,7 +87,6 @@ impl LocalFolders {
     }
     pub(super) fn active(self, mail: Mailbox) -> bool {
         self.open.get()
-            && !mail.profiles.open.get()
             && !mail.search.is_open()
             && !mail.draft.visible.get()
             && !mail.conversations.is_open()
@@ -98,7 +97,7 @@ impl LocalFolders {
     }
     pub(super) fn show(self, mail: Mailbox) {
         mail.conversations.close();
-        mail.profiles.close();
+        mail.close_subpage();
         mail.search.leave();
         mail.draft.visible.set(false);
         mail.target.set(None);

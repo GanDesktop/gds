@@ -76,7 +76,7 @@ impl Conversations {
             }
         };
         mail.search.close();
-        mail.profiles.close();
+        mail.close_subpage();
         mail.draft.visible.set(false);
         mail.target.set(None);
         self.account.set(account);

@@ -122,7 +122,14 @@ pub(super) fn view(m: Manager, previous: Option<Source>) -> AnyView {
         } else {
             "mail-pop-add"
         }),
-        move || m.go(id.map_or(Route::List, Route::Details)),
+        m.page.back_to(
+            if id.is_some() {
+                "mail-settings-back-pop-details"
+            } else {
+                "mail-settings-back-pop-accounts"
+            },
+            move || m.go(id.map_or(Route::List, Route::Details)),
+        ),
         actions,
         body,
     )

@@ -16,4 +16,5 @@ in mail.overrideAttrs (old: {
     pkgs.radicale pkgs.sway-unwrapped pkgs.thunar pkgs.gnome-keyring pkgs.glib pkgs.dbus pkgs.grim pkgs.wtype
   ];
   GDS_MAIL_TEST_POINTER = pointer;
+  GDS_MAIL_ATSPI_LAUNCHER = "${pkgs.at-spi2-core}/libexec/at-spi-bus-launcher";
 })

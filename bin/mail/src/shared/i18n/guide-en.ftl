@@ -44,3 +44,7 @@ mail-guide-gmail-source = Gmail client settings
 mail-guide-google-passwords = Google app passwords
 mail-guide-outlook-source = Outlook.com settings
 mail-guide-exchange-source = Exchange Online SMTP policy
+mail-guide-categories = Help categories
+mail-guide-related = More in this category
+mail-guide-nav-problems = Troubleshooting
+mail-guide-nav-providers = Mail providers

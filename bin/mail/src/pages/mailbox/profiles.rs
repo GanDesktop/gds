@@ -7,7 +7,6 @@ pub(super) struct Profiles {
     notice: StoredValue<Option<String>>,
     account: StoredValue<Account, LocalStorage>,
     pub(super) generation: RwSignal<u64>,
-    pub(super) open: RwSignal<bool>,
     pub(super) previous_search: RwSignal<Option<super::search::Bookmark>, LocalStorage>,
     pending: StoredValue<Option<(String, u32, u32)>, LocalStorage>,
     pub(super) new_account: RwSignal<bool>,
@@ -19,7 +18,6 @@ impl Profiles {
             notice: StoredValue::new(None),
             account: StoredValue::new_local(account),
             generation: RwSignal::new(0),
-            open: RwSignal::new(false),
             new_account: RwSignal::new(false),
             pending: StoredValue::new_local(None),
             previous_search: RwSignal::new_local(None),
@@ -28,15 +26,6 @@ impl Profiles {
 
     pub(super) fn current(self) -> Account {
         self.account.get_value()
-    }
-
-    pub(super) fn show(self, new_account: bool) {
-        self.new_account.set(new_account);
-        self.open.set(true);
-    }
-
-    pub(super) fn close(self) {
-        self.open.set(false);
     }
 
     pub(super) fn take_target(self) -> Option<(String, u32, u32)> {
@@ -50,6 +39,10 @@ impl Profiles {
         self.switch_to(account);
     }
 
+    pub(super) fn has_notice(self) -> bool {
+        self.notice.with_value(Option::is_some)
+    }
+
     pub(super) fn take_notice(self) -> Option<String> {
         let notice = self.notice.get_value();
         self.notice.set_value(None);
@@ -59,7 +52,6 @@ impl Profiles {
     pub(super) fn show_after_switch(self, account: Account, notice: String) {
         self.notice.set_value(Some(notice));
         self.activate(account);
-        self.show(false);
     }
 
     pub(super) fn activate(self, account: Account) {
@@ -70,7 +62,6 @@ impl Profiles {
 
     fn switch_to(self, account: Account) {
         self.account.set_value(account);
-        self.close();
         self.generation.update(|value| *value += 1);
     }
 }

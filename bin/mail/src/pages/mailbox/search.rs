@@ -160,7 +160,7 @@ impl Search {
         self.unified.set(state.unified);
         self.advanced.set(false);
         mail.conversations.close();
-        mail.profiles.close();
+        mail.close_subpage();
         mail.draft.visible.set(false);
         self.open.set(true);
         self.run(mail, state.offset, false);
@@ -242,7 +242,7 @@ impl Search {
     fn submit(self, mail: Mailbox) {
         mail.archive.close();
         mail.conversations.close();
-        mail.profiles.close();
+        mail.close_subpage();
         if !self.open.get_untracked() {
             self.library.active.set(None);
             self.origin.set(None);

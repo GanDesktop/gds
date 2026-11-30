@@ -1,16 +1,57 @@
 //! Display and account notification preferences for the native mail workspace.
+mod controls;
 mod display;
+mod notifications;
+mod reading;
 mod seen;
 use super::{Mailbox, text};
 use crate::features::workspace::{self as prefs, Change, Layout, Mode, Notice, Notices, Timing};
-use gds::ui::{
-    button::{ButtonProps, ButtonSize, ButtonVariant},
-    dialog::{DialogSize, DialogTitleProps, ModalDialogProps},
-    field::InputFieldProps,
+use gds::{
+    i18n,
+    ui::{
+        IconName,
+        settings::{self, SettingsCategoryProps, SettingsNavigationProps, SettingsPageProps},
+        sidebar::SidebarPresentation,
+    },
 };
 pub(super) use seen::Seen;
 use zgui::prelude::*;
-use zgui_ui_primitives::Binding;
+use zgui::view::Scoped;
+
+#[derive(Clone, Copy, Debug, Eq, Hash, PartialEq)]
+enum Page {
+    Appearance,
+    Reading,
+    Notifications,
+    Accounts,
+}
+
+impl Page {
+    const ALL: [Self; 4] = [
+        Self::Appearance,
+        Self::Reading,
+        Self::Notifications,
+        Self::Accounts,
+    ];
+
+    const fn label(self) -> &'static str {
+        match self {
+            Self::Appearance => "settings-appearance",
+            Self::Reading => "mail-settings-reading",
+            Self::Notifications => "mail-settings-notifications",
+            Self::Accounts => "mail-accounts-title",
+        }
+    }
+
+    const fn icon(self) -> IconName {
+        match self {
+            Self::Appearance => IconName::Palette,
+            Self::Reading => IconName::BookOpen,
+            Self::Notifications => IconName::MessageSquare,
+            Self::Accounts => IconName::User,
+        }
+    }
+}
 
 #[derive(Clone, Copy)]
 pub(super) struct Panel {
@@ -18,7 +59,9 @@ pub(super) struct Panel {
     pub(super) layout: RwSignal<Layout>,
     pub(super) can_split: Signal<bool, LocalStorage>,
     pub(super) split: Signal<bool, LocalStorage>,
-    open: RwSignal<bool, LocalStorage>,
+    page: RwSignal<Page, LocalStorage>,
+    previous: RwSignal<Option<Page>, LocalStorage>,
+    focus: NodeRef,
     notices: RwSignal<Notices>,
     error: RwSignal<String>,
     seconds: RwSignal<String, LocalStorage>,
@@ -46,7 +89,9 @@ impl Panel {
             layout,
             can_split,
             split,
-            open: RwSignal::new_local(false),
+            page: RwSignal::new_local(Page::Appearance),
+            previous: RwSignal::new_local(None),
+            focus: NodeRef::new(),
             notices: RwSignal::new(Default::default()),
             error: RwSignal::new(error),
             seconds: RwSignal::new_local(layout.get_untracked().seconds.to_string()),
@@ -107,7 +152,7 @@ impl Panel {
             }
         }
     }
-    pub(super) fn show(self, mail: Mailbox) {
+    fn refresh(self, mail: Mailbox) {
         self.error.set(String::new());
         match prefs::layout() {
             Ok(l) => {
@@ -122,163 +167,132 @@ impl Panel {
                 Err(e) => self.error.set(e.to_string()),
             }
         }
-        self.open.set(true);
+        self.display.refresh();
     }
-    fn notice(self, mail: Mailbox, kind: Notice) {
-        let Ok(id) = mail.account.with_value(|a| a.incoming_key()) else {
-            return;
-        };
-        match prefs::set_notice(&id, kind, !self.notices.get_untracked().allows(kind)) {
-            Ok(n) => {
-                self.notices.set(n);
-                self.error.set(String::new());
+
+    pub(super) fn show(self, mail: Mailbox) {
+        match mail.location.get_untracked() {
+            super::Location::Settings => {}
+            super::Location::Help {
+                from_settings: true,
+            } => mail.back_from_subpage(),
+            super::Location::Mailbox
+            | super::Location::Help {
+                from_settings: false,
+            } => {
+                self.refresh(mail);
+                self.page.set(Page::Appearance);
+                mail.open_subpage(super::Subpage::Settings);
             }
-            Err(e) => self.error.set(e.to_string()),
         }
     }
-    pub(super) fn is_open(self) -> bool {
-        self.open.get() || self.display.visible()
+
+    pub(super) fn show_accounts(self, mail: Mailbox, new_account: bool) {
+        self.refresh(mail);
+        mail.profiles.new_account.set(new_account);
+        let current = self.page.get_untracked();
+        if mail.subpage() != Some(super::Subpage::Settings) {
+            self.previous.set(None);
+        } else if current != Page::Accounts {
+            self.previous.set(Some(current));
+        }
+        self.page.set(Page::Accounts);
+        mail.open_subpage(super::Subpage::Settings);
     }
-    pub(super) fn show_display(self) {
-        self.display.show()
+
+    fn navigate(self, mail: Mailbox, next: Page) {
+        let current = self.page.get_untracked();
+        if current == next {
+            return;
+        }
+        if next == Page::Accounts {
+            self.previous.set(Some(current));
+            mail.profiles.new_account.set(false);
+        }
+        self.page.set(next);
     }
-    pub(super) fn display_dialog(self) -> AnyView {
-        self.display.view()
+
+    pub(super) fn back_from_accounts(self) -> bool {
+        if self.page.get_untracked() == Page::Accounts
+            && let Some(page) = self.previous.get_untracked()
+        {
+            self.page.set(page);
+            return true;
+        }
+        false
     }
-    pub(super) fn dialog(self, mail: Mailbox) -> AnyView {
-        let layouts = move || {
-            [
-                (Some(false), "mail-work-list"),
-                (Some(true), "mail-work-split"),
-                (None, "mail-work-adaptive"),
-            ]
-            .map(|(v, k)| {
-                option(
-                    k,
-                    move || self.layout.get().split == v,
-                    move || self.change(mail, Change::Split(v)),
-                )
-            })
-            .into_iter()
-            .collect::<Vec<_>>()
-        };
-        let modes = move || {
-            [
-                (Mode::Original, "mail-original"),
-                (Mode::Simple, "mail-simple"),
-                (Mode::Text, "mail-text"),
-                (Mode::Passages, "mail-read-passages"),
-            ]
-            .map(|(v, k)| {
-                option(
-                    k,
-                    move || self.layout.get().mode == v,
-                    move || self.change(mail, Change::Mode(v)),
-                )
-            })
-            .into_iter()
-            .collect::<Vec<_>>()
-        };
-        let times = move || {
-            [
-                (Timing::Manual, "mail-work-manual"),
-                (Timing::Immediate, "mail-work-immediate"),
-                (Timing::Delayed, "mail-work-delayed"),
-            ]
-            .map(|(v, k)| {
-                option(
-                    k,
-                    move || self.layout.get().timing == v,
-                    move || self.change(mail, Change::Timing(v)),
-                )
-            })
-            .into_iter()
-            .collect::<Vec<_>>()
-        };
-        let account = mail
-            .account
-            .with_value(|a| a.incoming_key().ok().and_then(|_| a.identity()));
-        let notices = move || {
-            [
-                (Notice::Arrivals, "mail-work-arrivals"),
-                (Notice::Watched, "mail-work-watched"),
-                (Notice::Reminders, "mail-reminder-title"),
-            ]
-            .map(|(v, k)| {
-                option(
-                    k,
-                    move || self.notices.get().allows(v),
-                    move || self.notice(mail, v),
-                )
-            })
-            .into_iter()
-            .collect::<Vec<_>>()
-        };
-        let background = move || {
-            zgui::reactive::use_local_context::<super::desktop::Host>().map(|host|{
-            if host.can_background() {
-                option("mail-work-background",move||self.layout.get().background,move||self.change(mail,Change::Background(!self.layout.get_untracked().background)))
-            } else {
-                AnyView::new(view!{text(class="mail-org-help"){{text("mail-work-background-unavailable")}}})
+
+    pub(super) fn cycle(self, mail: Mailbox, previous: bool) {
+        let current = self.page.get_untracked() as usize;
+        let destination = Page::ALL[settings::adjacent_page(current, Page::ALL.len(), previous)];
+        self.navigate(mail, destination);
+        self.focus.focus();
+    }
+
+    pub(super) fn navigation(
+        self,
+        mail: Mailbox,
+        presentation: Signal<SidebarPresentation, LocalStorage>,
+    ) -> AnyView {
+        AnyView::new(view! {
+            SettingsNavigation(
+                presentation=presentation,
+                label=text("mail-settings-title"),
+            ) {
+                {Page::ALL.map(|destination| AnyView::new(view! {
+                    SettingsCategory(
+                        label=Signal::derive_local(move || i18n::text(destination.label())),
+                        icon=destination.icon(),
+                        selected=Signal::derive_local(move || self.page.get() == destination),
+                        shortcut=Signal::derive_local(move || settings::category_shortcut(
+                            self.page.get() as usize, destination as usize, Page::ALL.len(),
+                        )),
+                        on_click=UnsyncCallback::new(move |()| self.navigate(mail, destination)),
+                    )
+                })).into_iter().collect::<Vec<_>>()}
             }
         })
-        };
-        AnyView::new(
-            view! {ModalDialog(open=self.open,size=DialogSize::Md){column(class="mail-folder-dialog"){
-                DialogTitle{{text("mail-workspace-title")}}
-                scroll(class="mail-workspace-scroll"){column(class="mail-org-dialog-content"){
-                    text{{text("mail-work-layout")}}row(class="mail-org-controls"){{layouts()}}
-                    {adjust("mail-work-subject",move||self.layout.get().subject,30,85,5,"%",move|v|self.change(mail,Change::Subject(v)))}
-                    {adjust("mail-work-date",move||self.layout.get().date,80,200,10," px",move|v|self.change(mail,Change::Date(v)))}
-                    text{{text("mail-work-mode")}}row(class="mail-org-controls"){{modes()}}
-                    {adjust("mail-work-zoom",move||self.layout.get().zoom,50,300,25,"%",move|v|self.change(mail,Change::Zoom(v)))}
-                    text{{text("mail-work-timing")}}row(class="mail-org-controls"){{times()}}
-                    {move||(self.layout.get().timing==Timing::Delayed).then(||view!{row(class="mail-org-controls"){
-                        text{{text("mail-work-seconds")}}
-                        InputField(class="mail-work-number",label=text("mail-work-seconds"),value=Binding::controlled(Signal::derive_local(move||self.seconds.get()),move|v|self.seconds.set(v))) {}
-                        Button(size=ButtonSize::Sm,variant=ButtonVariant::Outline,on:click=move |_|{
-                            if let Ok(v)=self.seconds.get_untracked().trim().parse::<u16>() && (1..=300).contains(&v){self.change(mail,Change::Seconds(v))}else{self.error.set(text("mail-work-delay-range"));}
-                        }){{text("mail-work-apply")}}
-                    }})}
-                    {account.clone().map(|who|view!{column(class="mail-org-dialog-content"){text{{format!("{} · {who}",text("mail-work-notices"))}}row(class="mail-org-controls"){{notices()}}}})}
-                }}
-                {move||(!self.error.get().is_empty()).then(||view!{text(a11y:role=Role::Status){{move||self.error.get()}}})}
-                row(class="mail-org-controls"){
-                    {background()}
-                    Button(size=ButtonSize::Sm,variant=ButtonVariant::Ghost,on:click=move |_|self.open.set(false)){{text("mail-folder-done")}}
+    }
+
+    pub(super) fn content(self, mail: Mailbox) -> AnyView {
+        zgui::view::install_stylesheet(
+            "mail-workspace-settings",
+            include_str!("workspace/settings.css"),
+        );
+        AnyView::new(view! {
+            column(
+                class="mail-settings-content",
+                node_ref=self.focus,
+                tabindex=Focus::Programmatic,
+            ) {
+                for selected in move || {
+                    let page=self.page.get();
+                    [(page, page == Page::Accounts && mail.profiles.new_account.get())]
+                }, key=|item: &(Page,bool)| *item {
+                    {Scoped::new(move || self.contents(mail,selected.0))}
                 }
-            }}},
-        )
+            }
+        })
+    }
+
+    fn contents(self, mail: Mailbox, page: Page) -> AnyView {
+        let fields = match page {
+            Page::Appearance => self.display.view(),
+            Page::Reading => self.reading(mail),
+            Page::Notifications => self.notifications(mail),
+            Page::Accounts => return super::accounts::view(mail),
+        };
+        AnyView::new(view! {
+            SettingsPage(heading=Signal::derive_local(move || i18n::text(page.label()))) {
+                {fields}
+                {move || (!self.error.get().is_empty()).then(|| view! {
+                    text(class="gds-setting-error", a11y:role=Role::Alert) {{move || self.error.get()}}
+                })}
+            }
+        })
     }
 }
-fn option(
-    key: &'static str,
-    selected: impl Fn() -> bool + 'static,
-    c: impl Fn() + 'static,
-) -> AnyView {
-    AnyView::new(
-        view! {Button(size=ButtonSize::Sm,variant=ButtonVariant::Outline,toggled=Signal::derive_local(selected),on:click=move |_|c()){{text(key)}}},
-    )
-}
-fn adjust(
-    key: &'static str,
-    value: impl Fn() -> u16 + Copy + 'static,
-    low: u16,
-    high: u16,
-    step: u16,
-    unit: &'static str,
-    change: impl Fn(u16) + Copy + 'static,
-) -> AnyView {
-    let title = text(key);
-    let value = Signal::derive_local(value);
-    let less = format!("{} · {title}", text("mail-work-less"));
-    let more = format!("{} · {title}", text("mail-work-more"));
-    AnyView::new(view! {row(class="mail-org-controls"){text{{title}}
-       Button(size=ButtonSize::Sm,variant=ButtonVariant::Outline,a11y:label=less,disabled=Signal::derive_local(move||value.get()<=low),on:click=move |_|change(value.get_untracked().saturating_sub(step).max(low))){"−"}
-       text{{move||format!("{}{unit}",value.get())}}
-       Button(size=ButtonSize::Sm,variant=ButtonVariant::Outline,a11y:label=more,disabled=Signal::derive_local(move||value.get()>=high),on:click=move |_|change((value.get_untracked()+step).min(high))){"+"}
-    }})
-}
+
 impl Mailbox {
     fn settings_key(self) -> String {
         self.account

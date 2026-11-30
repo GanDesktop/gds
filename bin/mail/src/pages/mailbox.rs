@@ -36,7 +36,9 @@ mod reminders;
 mod search;
 mod smime;
 mod storage;
+mod subpages;
 mod sync;
+use subpages::{Location, ReturnFocus, Subpage};
 mod webview;
 mod workspace;
 use crate::{
@@ -74,6 +76,8 @@ struct ImageChoice {
 pub(super) struct Mailbox {
     window_owner: StoredValue<Owner, LocalStorage>,
     profiles: profiles::Profiles,
+    location: RwSignal<Location, LocalStorage>,
+    return_focus: StoredValue<ReturnFocus, LocalStorage>,
     pub account: StoredValue<transport::Account, LocalStorage>,
     pub renderer: StoredValue<Renderer, LocalStorage>,
     messages: RwSignal<Rc<Vec<Message>>, LocalStorage>,
@@ -167,6 +171,8 @@ impl Mailbox {
         let status = RwSignal::new(String::new());
         Self {
             profiles,
+            location: RwSignal::new_local(Location::Mailbox),
+            return_focus: StoredValue::new_local(ReturnFocus::default()),
             account: StoredValue::new_local(account.clone()),
             window_owner: StoredValue::new_local(
                 Owner::current().expect("mail workspace has a window owner"),
@@ -338,7 +344,7 @@ impl Mailbox {
     pub fn original_visible(self) -> bool {
         self.mode.get() == Mode::Original
             && !self.archive.open.get()
-            && !self.profiles.open.get()
+            && self.subpage().is_none()
             && !self.conversations.is_open()
             && !self.search.is_open()
             && !self.draft.visible.get()
@@ -470,6 +476,7 @@ fn workspace_with_desktop(
                         mail.reload_list(false);
                     }
                 }
+                if profiles.has_notice() { mail.workspace.show_accounts(mail, false); }
                 desktop.with_value(|host| {if let Some(host)=host {host.attach(mail);}});
                 AnyView::new(view! {
                     for language in move || [Gds::current().i18n().language()], key = |language: &gds::i18n::Language| *language {

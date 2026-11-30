@@ -54,11 +54,10 @@ impl Seen {
         if mail.active_folder.get() != t.folder
             || mail.selection_intent.get() != t.open
             || mail.archive.open.get()
-            || mail.profiles.open.get()
             || mail.search.is_open()
             || mail.conversations.is_open()
             || mail.draft.visible.get()
-            || mail.workspace.is_open()
+            || mail.subpage().is_some()
             || (mail.single_pane.get() && !mail.showing_reader.get())
             || !mail.has_matches()
         {

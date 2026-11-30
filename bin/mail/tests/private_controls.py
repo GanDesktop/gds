@@ -10,13 +10,46 @@ from cloud_files_gui import Controls
 from desktop_open import wait
 
 
+def accessibility_controls(stack, launch, env, pointer, size):
+    launcher = Path(env["GDS_MAIL_ATSPI_LAUNCHER"])
+    launch([launcher, "--launch-immediately", "--a11y=1"])
+
+    def address():
+        r = subprocess.run(
+            [
+                "gdbus",
+                "call",
+                "--session",
+                "--dest",
+                "org.a11y.Bus",
+                "--object-path",
+                "/org/a11y/bus",
+                "--method",
+                "org.a11y.Bus.GetAddress",
+            ],
+            env=env,
+            capture_output=True,
+            text=True,
+        )
+        return ast.literal_eval(r.stdout)[0] if r.returncode == 0 else None
+
+    env["AT_SPI_BUS_ADDRESS"] = wait(address, "private accessibility bus")
+    launch([launcher.with_name("at-spi2-registryd")])
+    return Controls(
+        stack.enter_context(open_dbus_connection(env["AT_SPI_BUS_ADDRESS"])),
+        pointer,
+        size,
+    )
+
+
 @contextlib.contextmanager
-def private_controls(root, log_name):
+def private_controls(root, log_name, *, language="en", size=(1280, 900)):
+    locale = "zh_CN.UTF-8" if language == "zh_CN" else "C.UTF-8"
     env = dict(
         os.environ,
-        LANGUAGE="en",
-        LANG="C.UTF-8",
-        LC_ALL="C.UTF-8",
+        LANGUAGE=language,
+        LANG=locale,
+        LC_ALL=locale,
         GSETTINGS_BACKEND="memory",
         XDG_SESSION_TYPE="wayland",
     )
@@ -25,7 +58,7 @@ def private_controls(root, log_name):
     evidence = Path(env.get("GDS_MAIL_TEST_ARTIFACT_DIR", str(root)))
     evidence.mkdir(exist_ok=True, parents=True)
     (root / "sway.conf").write_text(
-        'output * mode 1280x900\ndefault_border none\nfor_window [app_id="io.github.GanDesktop.Mail"] fullscreen enable\n'
+        f'output * mode {size[0]}x{size[1]}\ndefault_border none\nfor_window [app_id="io.github.GanDesktop.Mail"] fullscreen enable\n'
     )
     with contextlib.ExitStack() as stack:
         log = stack.enter_context((evidence / log_name).open("w"))
@@ -65,32 +98,15 @@ def private_controls(root, log_name):
             [env["GDS_MAIL_TEST_POINTER"]], stdin=subprocess.PIPE, text=True
         )
         launch(["wtype", "-s", "3600000"])
-        launcher = Path(env["GDS_MAIL_ATSPI_LAUNCHER"])
-        launch([launcher, "--launch-immediately", "--a11y=1"])
-
-        def address():
-            r = subprocess.run(
-                [
-                    "gdbus",
-                    "call",
-                    "--session",
-                    "--dest",
-                    "org.a11y.Bus",
-                    "--object-path",
-                    "/org/a11y/bus",
-                    "--method",
-                    "org.a11y.Bus.GetAddress",
-                ],
-                env=env,
-                capture_output=True,
-                text=True,
-            )
-            return ast.literal_eval(r.stdout)[0] if r.returncode == 0 else None
-
-        env["AT_SPI_BUS_ADDRESS"] = wait(address, "private accessibility bus")
-        launch([launcher.with_name("at-spi2-registryd")])
-        ui = Controls(
-            stack.enter_context(open_dbus_connection(env["AT_SPI_BUS_ADDRESS"])),
-            pointer,
-        )
-        yield env, stack, launch, ui, evidence, log
+        ui = accessibility_controls(stack, launch, env, pointer, size)
+        try:
+            yield env, stack, launch, ui, evidence, log
+        except Exception:
+            if os.environ.get("GDS_MAIL_TEST_ARTIFACT_DIR"):
+                (evidence / "failure-controls.txt").write_text(
+                    "\n".join(f"{r}: {n}" for r, n, _ in ui.widgets() if n)
+                )
+                subprocess.run(
+                    ["grim", evidence / "failure.png"], env=env, timeout=5, check=False
+                )
+            raise

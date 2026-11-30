@@ -13,7 +13,7 @@ use anyhow::Result;
 use gds::{
     i18n::text_untracked as text,
     ui::{
-        button::{ButtonProps, ButtonSize, ButtonVariant, IconButtonProps},
+        button::{ButtonProps, ButtonSize, ButtonVariant},
         icon::IconName,
         page::{ContentPageProps, PageActionsProps, PageHeaderProps, PageTitleProps},
         settings::{SettingActionsProps, SettingLabelProps, SettingRowProps},
@@ -155,18 +155,19 @@ impl Page {
             },
         );
     }
-    fn screen(
-        self,
-        title: String,
-        back: impl Fn() + 'static,
-        actions: AnyView,
-        body: AnyView,
-    ) -> AnyView {
-        let busy = Signal::derive_local(move || self.busy.get());
+    fn back_to(self, label: &'static str, navigate: impl Fn() + 'static) -> AnyView {
+        AnyView::new(view! {
+            Button(class="mail-settings-account-back", icon=IconName::ArrowLeft, variant=ButtonVariant::Ghost,
+                size=ButtonSize::Sm, disabled=Signal::derive_local(move || self.busy.get()),
+                on:click=move |_| navigate()) {{text(label)}}
+        })
+    }
+
+    fn screen(self, title: String, back: AnyView, actions: AnyView, body: AnyView) -> AnyView {
         AnyView::new(view! {
             ContentPage(class="mail-accounts-page"){
+                {back}
                 PageHeader(class="mail-accounts-heading"){
-                    IconButton(icon=IconName::ArrowLeft,label=text("mail-account-back"),disabled=busy,on:click=move |_|back())
                     PageTitle(class="mail-accounts-title"){{title}}
                     PageActions{{actions}}
                 }
@@ -217,7 +218,7 @@ impl Page {
                 text(class="mail-account-group"){{gds::t_untracked!("mail-account-options-for",name=active_label)}}
                 {self.mail.account.with_value(|a|a.sender_address().is_some()).then(||AnyView::new(view!{
                     Button(class="mail-account-option",variant=ButtonVariant::Ghost,icon=IconName::User,on:click=move |_|{
-                        self.mail.profiles.close();self.mail.draft.manage_identities();
+                        self.mail.close_subpage();self.mail.draft.manage_identities();
                     }){{text("mail-identities")}}
                 }))}
                 {self.mail.account.with_value(|a|a.has_incoming()).then(||AnyView::new(view!{
@@ -225,12 +226,7 @@ impl Page {
                 }))}
             }}))}
         }});
-        self.screen(
-            text("mail-accounts-title"),
-            move || self.mail.profiles.close(),
-            add,
-            body,
-        )
+        self.screen(text("mail-accounts-title"), AnyView::new(()), add, body)
     }
 
     fn row(self, p: Profile) -> AnyView {
@@ -293,7 +289,9 @@ impl Page {
         });
         self.screen(
             label,
-            move || self.go(Panel::Edit(id)),
+            self.back_to("mail-settings-back-account-form", move || {
+                self.go(Panel::Edit(id))
+            }),
             AnyView::new(()),
             body,
         )
