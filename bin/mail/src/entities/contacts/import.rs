@@ -72,6 +72,15 @@ impl Index {
         let mut db = Connection::open_with_flags(path, OpenFlags::SQLITE_OPEN_READ_ONLY)?;
         db.busy_timeout(Duration::from_secs(5))?;
         let tx = db.transaction()?;
+        // The first writer may have created the file without committing its schema yet.
+        let empty: bool = tx.query_row(
+            "SELECT NOT EXISTS(SELECT 1 FROM sqlite_schema)",
+            [],
+            |row| row.get(0),
+        )?;
+        if empty {
+            return Ok(Self::default());
+        }
         let mut index = Self::default();
         {
             let mut query = tx.prepare(

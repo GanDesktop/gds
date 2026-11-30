@@ -39,11 +39,14 @@ pub(crate) struct Book(Connection);
 
 impl Book {
     pub(crate) fn open(data: &Path) -> Result<Self> {
-        let cx = Connection::open(data.join("contacts.sqlite3"))?;
+        let mut cx = Connection::open(data.join("contacts.sqlite3"))?;
         cx.busy_timeout(Duration::from_secs(5))?;
         cx.execute_batch("PRAGMA foreign_keys=ON;")?;
-        cx.execute_batch(include_str!("contacts/schema.sql"))?;
-        cx.execute_batch(include_str!("contacts/dav.sql"))?;
+        // Concurrent first opens must take the writer lock before inspecting the schema.
+        let schema = cx.transaction_with_behavior(TransactionBehavior::Immediate)?;
+        schema.execute_batch(include_str!("contacts/schema.sql"))?;
+        schema.execute_batch(include_str!("contacts/dav.sql"))?;
+        schema.commit()?;
         Ok(Self(cx))
     }
     pub(crate) fn catalogue(&self) -> Result<Catalogue> {

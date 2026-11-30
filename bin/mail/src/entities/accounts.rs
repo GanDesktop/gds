@@ -1,5 +1,6 @@
 //! Named IMAP/SMTP profiles. This database contains connection metadata and keyring
 //! references. Mail received with different profiles keeps distinct storage identities.
+pub(crate) mod ews;
 pub(crate) mod graph;
 pub(crate) mod jmap;
 pub(crate) mod oauth;
@@ -75,6 +76,8 @@ pub(crate) struct Settings {
     pub from: String,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub jmap: Option<jmap::Jmap>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub ews: Option<ews::Ews>,
     #[serde(default = "unused_endpoint")]
     pub imap: Endpoint,
     #[serde(default = "unused_endpoint")]
@@ -108,6 +111,18 @@ impl Settings {
             _ => None,
         }
     }
+    pub fn same_ews_destination(&self, other: &Self) -> bool {
+        match (&self.ews, &other.ews) {
+            (None, None) => true,
+            (Some(a), Some(b)) => {
+                a.url == b.url
+                    && a.user == b.user
+                    && a.mailbox == b.mailbox
+                    && self.from == other.from
+            }
+            _ => false,
+        }
+    }
     pub fn normalize(&mut self) -> Result<()> {
         self.network.validate()?;
         self.name = self.name.trim().to_string();
@@ -125,6 +140,19 @@ impl Settings {
             matches!(&addresses[..], [mailparse::MailAddr::Single(address)] if address.addr.contains('@')),
             "Enter one email address for the sender"
         );
+        if let Some(e) = &mut self.ews {
+            ensure!(
+                self.oauth.is_none() && self.jmap.is_none(),
+                "Choose one Exchange EWS, OAuth or JMAP service per account"
+            );
+            let endpoint = e.endpoint()?;
+            e.url = url::Url::parse(e.url.trim())?.to_string();
+            e.user.clone_from(&endpoint.user);
+            self.imap = endpoint.clone();
+            self.smtp = endpoint;
+            self.sent_mode = Some("server".into());
+            self.sent_folder = None;
+        }
         if let Some(jmap) = &mut self.jmap {
             ensure!(
                 self.oauth.is_none(),
@@ -165,6 +193,18 @@ pub(crate) struct Profile {
 
 impl Profile {
     pub fn storage_key(&self, incoming: bool) -> String {
+        if let Some(e) = &self.settings.ews {
+            return serde_json::to_string(&(
+                "gds-profile",
+                self.id,
+                if incoming { "EWS Mail" } else { "EWS Send" },
+                &e.url,
+                &e.user,
+                &self.settings.from,
+                &e.mailbox,
+            ))
+            .expect("EWS profile identity");
+        }
         if let Some(g) = self.settings.graph() {
             return serde_json::to_string(&(
                 "gds-profile",

@@ -63,7 +63,9 @@ fn conversation(
     cmd.args([
         "-I",
         "-c",
-        &crate::shared::network::python(if proto.is_some() && account.graph().is_some() {
+        &crate::shared::network::python(if proto.is_some() && account.ews().is_some() {
+            super::ews::SCRIPT
+        } else if proto.is_some() && account.graph().is_some() {
             super::graph::SCRIPT
         } else if proto.is_some() && account.jmap().is_some() {
             super::jmap::SCRIPT
@@ -456,9 +458,7 @@ pub(crate) fn flush_outbox(account: &Account) -> Result<Vec<Item>> {
             submit(account, &mut db, &lease, id)?;
         }
         let archived = db.item(id)?.archive;
-        if archived == "pending"
-            || archived == "waiting" && (account.graph().is_some() || account.jmap().is_some())
-        {
+        if archived == "pending" || archived == "waiting" && account.object_mail() {
             archive(account, &mut db, &lease, id, archived == "waiting")?;
         }
         out.push(db.item(id)?);

@@ -136,6 +136,29 @@ def session(root, binary):
             lambda: contains("Revoke sending") and flags() == (1, 1, 1),
             "sending permission enabled",
         )
+        # Backup snapshots the reviewed manifest. A restored account must grant its own permissions.
+        bundle = root / "extensions-mail.zip"
+        subprocess.run(
+            [binary, "backup", "create", bundle], env=cfg, stdout=log, check=True
+        )
+        other = root / "another-device"
+        other.mkdir()
+        restored = cfg | {"XDG_DATA_HOME": str(other)}
+        subprocess.run(
+            [binary, "backup", "restore", bundle, "--confirm"],
+            env=restored,
+            stdout=log,
+            check=True,
+        )
+        subprocess.run(
+            [binary, "backup", "activate"], env=restored, stdout=log, check=True
+        )
+        with sqlite3.connect(other / "gds-mail/extensions.sqlite3") as conn:
+            saved = conn.execute(
+                "select manifest,enabled,read_headers,send_mail from extensions"
+            ).fetchone()
+            assert json.loads(saved[0]) == source and saved[1:] == (0, 0, 0)
+        assert flags() == (1, 1, 1)
         ui.click("Acknowledge receipt")
         wait(
             lambda: (

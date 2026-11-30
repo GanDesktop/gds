@@ -237,7 +237,12 @@ pub(crate) fn run(action: Action) -> Result<()> {
                 Probe::Both => &[(Protocol::Imap, "IMAP"), (Protocol::Smtp, "SMTP")],
             };
             for &(endpoint, name) in selected {
-                let name = if profile.settings.graph().is_some() {
+                let name = if profile.settings.ews.is_some() {
+                    match endpoint {
+                        Protocol::Imap => "EWS Mail",
+                        Protocol::Smtp => "EWS Send configuration",
+                    }
+                } else if profile.settings.graph().is_some() {
                     match endpoint {
                         Protocol::Imap => "Graph Mail",
                         Protocol::Smtp => "Graph Send",

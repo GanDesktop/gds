@@ -1,4 +1,5 @@
 mod discovery;
+mod ews;
 mod network;
 mod oauth;
 use super::{Page, Panel};
@@ -40,6 +41,7 @@ struct Server {
 #[derive(Clone, Copy)]
 struct Form {
     browser: oauth::Browser,
+    ews: ews::Fields,
     network: network::Fields,
     name: RwSignal<String>,
     from: RwSignal<String>,
@@ -166,7 +168,9 @@ impl Form {
     fn passwords(self) -> Passwords {
         Passwords {
             imap: self.imap.password.get_untracked(),
-            smtp: if self.jmap_url.with_untracked(|s| s.trim().is_empty()) {
+            smtp: if self.jmap_url.with_untracked(|s| s.trim().is_empty())
+                && self.ews.settings(self).is_none()
+            {
                 self.smtp.password.get_untracked()
             } else {
                 self.imap.password.get_untracked()
@@ -196,10 +200,12 @@ impl Form {
                 account_id: Some(self.jmap_account.get_untracked().trim().to_owned())
                     .filter(|s| !s.is_empty()),
             });
+        let ews = self.ews.settings(self);
         let endpoint = jmap
             .as_ref()
             .map(|j| j.endpoint())
             .transpose()?
+            .or(ews.as_ref().map(|e| e.endpoint()).transpose()?)
             .or_else(|| {
                 self.previous.with_value(|p| {
                     p.as_ref()
@@ -208,6 +214,7 @@ impl Form {
                 })
             });
         Ok(Settings {
+            ews,
             jmap,
             name: self.name.get_untracked(),
             from: self.from.get_untracked(),
@@ -238,11 +245,14 @@ impl Form {
         let password = self.passwords();
         let jmap = settings.jmap.is_some();
         let graph = settings.graph().is_some();
+        let ews = settings.ews.is_some();
         page.task(
             "Test mail server authentication",
             move || accounts::test_connection(prior.as_ref(), &settings, &password, protocol),
             move |()| {
-                page.notice.set(text(if graph {
+                page.notice.set(text(if ews {
+                    "mail-ews-check-ok"
+                } else if graph {
                     "mail-graph-check-ok"
                 } else if jmap {
                     "mail-account-jmap-ok"
@@ -284,6 +294,7 @@ impl Form {
 pub(super) fn view(page: Page, previous: Option<Profile>) -> AnyView {
     let prior = previous.as_ref().map(|p| &p.settings);
     let form = Form {
+        ews: ews::Fields::new(prior.and_then(|p| p.ews.as_ref())),
         network: network::Fields::new(prior.map(|s| s.network.clone()).unwrap_or_default()),
         browser: oauth::Browser::new(prior.and_then(|p| p.oauth.as_ref())),
         name: RwSignal::new(prior.map(|p| p.name.clone()).unwrap_or_default()),
@@ -306,7 +317,9 @@ pub(super) fn view(page: Page, previous: Option<Profile>) -> AnyView {
                 .unwrap_or_default(),
         ),
         tab: RwSignal::new(
-            if prior.is_some_and(|p| p.jmap.is_some()) {
+            if prior.is_some_and(|p| p.ews.is_some()) {
+                "ews"
+            } else if prior.is_some_and(|p| p.jmap.is_some()) {
                 "jmap"
             } else if prior.is_some_and(|p| p.oauth.is_some()) {
                 "oauth"
@@ -354,12 +367,14 @@ fn fields(page: Page, form: Form, editing: bool) -> AnyView {
             }
             Tabs(value=tab,class="mail-account-tabs"){
                 TabsList(variant=TabsListVariant::Line,class="mail-account-tab-list"){
+                    TabsTrigger(value="ews"){{"EWS"}}
                     TabsTrigger(value="jmap"){{"JMAP"}}
                     TabsTrigger(value="oauth"){{text("mail-oauth-tab")}}
                     TabsTrigger(value="imap"){{text("mail-account-incoming")}}
                     TabsTrigger(value="smtp"){{text("mail-account-outgoing")}}
                     TabsTrigger(value="network"){{text("mail-network-tab")}}
                 }
+                TabsContent(value="ews",class="mail-account-tab-panel"){{form.ews.view(form,page)}}
                 TabsContent(value="jmap",class="mail-account-tab-panel"){column(class="mail-account-section-box"){
                     text(class="mail-account-secondary") {{text("mail-account-jmap-hint")}}
                     {field("mail-account-jmap-url",form.jmap_url,false)}

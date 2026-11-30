@@ -17,6 +17,7 @@ fn settings() -> Settings {
         },
         sent_mode: None,
         sent_folder: None,
+        ews: None,
         jmap: None,
         oauth: None,
         network: Default::default(),
@@ -112,4 +113,40 @@ fn crashed_or_stale_password_replacements_can_be_collected_without_deleting_the_
         registry.get(profile.id).unwrap().credential,
         replacement.credential
     );
+}
+
+#[test]
+fn ews_secret_scope_tracks_exact_service_login_and_mailbox_but_not_operation_switches() {
+    let mut cfg = settings();
+    let e = ews::Ews {
+        url: "https://exchange.example/EWS/Exchange.asmx".into(),
+        user: r"DOMAIN\reader".into(),
+        mailbox: Some("support@example.org".into()),
+        write: false,
+        send: false,
+    };
+    cfg.ews = Some(e.clone());
+    cfg.normalize().unwrap();
+    let mut edit = cfg.clone();
+    edit.ews.as_mut().unwrap().send = true;
+    assert!(cfg.same_ews_destination(&edit));
+    edit.ews.as_mut().unwrap().url.push_str("/different");
+    assert!(!cfg.same_ews_destination(&edit));
+    let mut edit = cfg.clone();
+    edit.ews.as_mut().unwrap().mailbox = None;
+    assert!(!cfg.same_ews_destination(&edit));
+    for u in [
+        "http://exchange.example/EWS/Exchange.asmx",
+        "https://someone:secret@exchange.example/EWS/Exchange.asmx",
+        "https://exchange.example/EWS/Exchange.asmx?mailbox=x",
+    ] {
+        assert!(
+            ews::Ews {
+                url: u.into(),
+                ..e.clone()
+            }
+            .endpoint()
+            .is_err()
+        );
+    }
 }

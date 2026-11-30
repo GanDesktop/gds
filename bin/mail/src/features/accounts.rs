@@ -158,7 +158,7 @@ pub(crate) fn save(
     mut replacement: Passwords,
 ) -> Result<Profile> {
     settings.normalize()?;
-    if settings.jmap.is_some() && !replacement.imap.is_empty() {
+    if (settings.jmap.is_some() || settings.ews.is_some()) && !replacement.imap.is_empty() {
         replacement.smtp.clone_from(&replacement.imap);
     }
     if settings.oauth.is_some() || previous.is_some_and(|p| p.settings.oauth.is_some()) {
@@ -185,9 +185,9 @@ pub(crate) fn save(
         || network_changed;
     if let Some(old) = previous {
         ensure!(
-            old.settings.jmap == settings.jmap
+            old.settings.jmap == settings.jmap && old.settings.same_ews_destination(&settings)
                 || !replacement.imap.is_empty() && !replacement.smtp.is_empty(),
-            "Enter the password again for the changed JMAP service"
+            "Enter the password again for the changed mail service"
         );
         for (old_endpoint, new_endpoint, given) in [
             (&old.settings.imap, &settings.imap, &replacement.imap),
@@ -366,7 +366,9 @@ pub(crate) fn test_connection(
             Protocol::Smtp => &prior.settings.smtp,
         };
         ensure!(
-            saved_endpoint == &endpoint && prior.settings.jmap == settings.jmap,
+            saved_endpoint == &endpoint
+                && prior.settings.jmap == settings.jmap
+                && prior.settings.same_ews_destination(settings),
             "Enter the password again for the changed server or login"
         );
         let saved = passwords(prior)?;
@@ -383,7 +385,12 @@ pub(crate) fn test_connection(
     };
     let mut cmd =
         Command::new(std::env::var_os("GDS_MAIL_PYTHON").unwrap_or_else(|| "python3".into()));
-    if let Some(j) = &settings.jmap {
+    if settings.ews.is_some() {
+        let key = previous
+            .map(|p| p.storage_key(true))
+            .unwrap_or_else(|| format!("test:{:?}", settings.ews));
+        transport::ews::configure(&mut cmd, settings, &secret, &key)?;
+    } else if let Some(j) = &settings.jmap {
         transport::jmap::configure(&mut cmd, j, &secret, "account-test")?;
     } else {
         Account::set_worker(&mut cmd, protocol, &endpoint, secret, &settings.from);

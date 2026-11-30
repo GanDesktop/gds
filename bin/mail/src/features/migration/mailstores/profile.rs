@@ -178,6 +178,7 @@ fn settings(p: &Prefs, account: &str, srv: &str, name: &str) -> Result<Settings>
         smtp: endpoint(p, &format!("mail.smtpserver.{smtp}"), false)?,
         sent_mode: None,
         sent_folder: None,
+        ews: None,
         jmap: None,
         oauth: None,
         network: Default::default(),

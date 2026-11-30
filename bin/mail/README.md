@@ -116,7 +116,15 @@ examples/mail-reader/transport/local-demo.sh -- bin/mail/run.sh --new-instance
 
 使用 `gds-mail --account <UUID> graph-session` 检查已验证的邮箱、读写与发件授权范围。正式窗口、`folders`、`headers`、`receive`、`actions`、`send` 和发件箱复用同一份配置。账户会记住 HTTP 429 的 Retry-After，进程重启仍遵守等待时间；已下载的原文在断网或授权失效时仍可阅读。重新授权可在账户设置完成。[Graph 请求限流](https://learn.microsoft.com/en-us/graph/throttling)
 
-本机实测使用私有 HTTP 合同服务、系统 Firefox、密钥环和无头 Sway，涵盖共享邮箱差量、授权缩减与撤销、服务端拒绝代理发件及正式窗口收发。真实 Microsoft 365 租户仍待授权验证。此版本未接入本地 Exchange Server 的 EWS、主权云、仅应用令牌、联机存档或大附件分段上传。微软已于 2023 年 7 月停止通过混合 REST 访问本地邮箱。[微软的部署说明](https://learn.microsoft.com/en-us/graph/hybrid-rest-support) · [可复跑验证](tests/graph.py)
+本机实测使用私有 HTTP 合同服务、系统 Firefox、密钥环和无头 Sway，涵盖共享邮箱差量、授权缩减与撤销、服务端拒绝代理发件及正式窗口收发。真实 Microsoft 365 租户仍待授权验证。此 Graph 通道尚未接入主权云、仅应用令牌、联机存档及大附件分段上传。微软已于 2023 年 7 月停止通过混合 REST 访问本地邮箱。[微软的部署说明](https://learn.microsoft.com/en-us/graph/hybrid-rest-support) · [可复跑验证](tests/graph.py)
+
+### 本地 Exchange Server 与 EWS
+
+在「账户 → 添加账户 → EWS」填写管理员提供的 HTTPS 服务地址（通常为 `https://<服务器>/EWS/Exchange.asmx`）、IIS 登录名及密码。上方发件地址填写本人的 SMTP 邮箱。访问共享邮箱时单独填写共享邮箱 SMTP 地址。本通道面向已启用 HTTPS 和 IIS Basic 的 Exchange Server Subscription Edition，SOAP 请求使用 `Exchange2013_SP1` 架构版本。支持账户专用 CA，证书仍须匹配目标主机。修改服务地址、登录人或目标邮箱须重新提供该账户的 Exchange 密码。Windows 集成认证（NTLM/Kerberos）、AD FS、混合现代认证和应用模拟身份未接入。[EWS 虚拟目录配置与适用版本](https://learn.microsoft.com/en-us/powershell/module/exchangepowershell/set-webservicesvirtualdirectory?view=exchange-ps) · [委托访问](https://learn.microsoft.com/en-us/exchange/client-developer/exchange-web-services/delegate-access-and-ews-in-exchange)
+
+正式工作区和 `folders`、`headers`、`receive` 使用同一份收件缓存。每个文件夹保存独立的 `SyncFolderItems` 游标，全部分页成功后才更新；过期后重建该文件夹并保留尚存在邮件的本机标识。已下载的邮件保留 Exchange 通过 `GetItem` 生成的 MIME。设置页或 `ews-session` 可检查目标邮箱和有效读写权限。打开「允许修改邮箱」后可按 ChangeKey 设置已读、未读，其他整理操作暂未接入 EWS。[文件夹差量](https://learn.microsoft.com/en-us/exchange/client-developer/web-service-reference/syncfolderitems-operation) · [有效权限](https://learn.microsoft.com/en-us/exchange/client-developer/web-service-reference/effectiverights) · [Exchange 的 MIME 表示](https://learn.microsoft.com/en-us/exchange/client-developer/exchange-web-services/how-to-export-items-by-using-ews-in-exchange)
+
+打开「允许通过 EWS 发件」后，写信窗口和 `send` 通过 `CreateItem / SendAndSaveCopy` 提交冻结的 MIME，密送地址仅交给服务器。共享邮箱使用显示的发件邮箱，Exchange 在提交时核对代理发件权。客户端核对已发送文件夹中的 Message-ID，持久记录服务器的退避时间。私有 HTTPS SOAP 服务验证了收件、提交、权限撤销和真实窗口操作；目标 Exchange Server 安装上的互操作仍待验证。[创建与提交邮件](https://learn.microsoft.com/en-us/exchange/client-developer/web-service-reference/createitem-operation) · [可复跑的私有端到端测试](tests/ews.py)
 
 ### JMAP 收件与发件
 
@@ -583,7 +591,7 @@ nix develop --impure --expr 'import ./bin/mail/tests/cloud-shell.nix' -c \
 | `send-template` | 确认后发送 | 固定地址、主题、纯文本正文在窗口预览，点「确认并发送」后经当前账户发件箱投递 |
 | `send-template`，`to` 为 `sender` | 两项权限 | 从所选邮件的唯一发件地址填写收件人，显示完整预览后确认 |
 
-清单包含 `api_version`、稳定的 `id`、`name`、`version` 和 `actions` 数组。应用保存审核时的文件快照；重新安装内容有变化的版本会停用并重置两项授权。未来接口版本会显示「接口版本不兼容」且无法启用。撤销权限会使旧窗口已经打开的操作确认失效。已确认入队的邮件仍可在发件箱中检查。停用扩展后，普通收发继续工作。唯一可读取的信件信息是用户所选邮件的三个信头；扩展接口不提供读取正文、附件、账户口令或执行外部程序的能力。
+清单包含 `api_version`、稳定的 `id`、`name`、`version` 和 `actions` 数组。应用保存审核时的文件快照；重新安装内容有变化的版本会停用并重置两项授权。未来接口版本会显示「接口版本不兼容」且无法启用。还原本机资料时会保留扩展清单，所有扩展需要重新启用和授权。撤销权限会使旧窗口已经打开的操作确认失效。已确认入队的邮件仍可在发件箱中检查。停用扩展后，普通收发继续工作。唯一可读取的信件信息是用户所选邮件的三个信头；扩展接口不提供读取正文、附件、账户口令或执行外部程序的能力。
 
 在隔离 Sway、D-Bus 和本机 GreenMail 中可复跑安装、撤权、升级以及正常收发：
 

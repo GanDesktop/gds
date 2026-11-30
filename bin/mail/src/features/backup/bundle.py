@@ -14,13 +14,13 @@ import zipfile
 MANIFEST = "manifest.json"
 FORMAT = "org.gandesktop.mail.profile"
 VERSIONS = {
-    "smime": 0, "cloud": 0, "accounts": 1, "calendars": 0, "contacts": 0, "diagnostics": 0, "folder-roles": 0,
+    "extensions": 0, "smime": 0, "cloud": 0, "accounts": 1, "calendars": 0, "contacts": 0, "diagnostics": 0, "folder-roles": 0,
     "identities": 0, "inbox": int(sys.argv[4]), "local-mail": 1, "pop3": 1,
     "privacy": 0, "saved-searches": 0, "sieve": 0, "snippets": 0,
     "spelling": 0, "workspace": 0, "outbox/queue": 0,
 }
 STORES = {f"{key}.sqlite3": version for key, version in VERSIONS.items()}
-REMOTE_STATE = re.compile(r"(?:jmap|graph)-[0-9a-f]{64}\.sqlite3\Z")
+REMOTE_STATE = re.compile(r"(?:jmap|graph|ews)-[0-9a-f]{64}\.sqlite3\Z")
 DRAFT = re.compile(r"drafts/[0-9a-f]{64}\.(sqlite3|json)\Z")
 CHUNK = 1024 * 1024
 
@@ -57,7 +57,7 @@ def discover(root):
     # Refuse to silently omit a new top-level store from a later application.
     for file in root.glob("*.sqlite3"):
         if REMOTE_STATE.fullmatch(file.name):
-            ensure(file.is_file() and not file.is_symlink(), "Invalid JMAP state store")
+            ensure(file.is_file() and not file.is_symlink(), "Invalid remote mailbox state store")
             names.add(file.name)
     ensure(not (set(p.name for p in root.glob("*.sqlite3")) - names),
            "Profile contains an unrecognized database; use a newer GDS Mail")
@@ -224,6 +224,8 @@ def protect(db, name):
                     db.execute("DELETE FROM " + transient)
             if "mail_rule_previews" in tables:
                 db.execute("DELETE FROM mail_rule_previews")
+        if name == "extensions.sqlite3" and "extensions" in tables:
+            db.execute("UPDATE extensions SET enabled=0, read_headers=0, send_mail=0, revision=revision+1")
         if name == "outbox/queue.sqlite3" and "messages" in tables:
             db.execute("CREATE TABLE IF NOT EXISTS restore_holds(item TEXT PRIMARY KEY REFERENCES messages(id) ON DELETE CASCADE)")
             db.execute("INSERT OR IGNORE INTO restore_holds SELECT id FROM messages")

@@ -12,6 +12,7 @@ use serde::Serialize;
 
 mod account;
 mod diagnostics;
+pub(crate) mod ews;
 pub(crate) mod graph;
 pub(crate) mod jmap;
 pub(crate) use diagnostics::diagnostic_probe;
@@ -204,7 +205,9 @@ pub(super) fn worker_command(command: Command, operation: &str, input: &[u8]) ->
 }
 
 fn run_worker(mut command: Command, operation: &str, input: &[u8]) -> Result<Vec<u8>> {
-    let script = if graph::configured(&command) {
+    let script = if ews::configured(&command) {
+        ews::SCRIPT
+    } else if graph::configured(&command) {
         graph::SCRIPT
     } else if jmap::configured(&command) {
         jmap::SCRIPT

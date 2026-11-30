@@ -69,6 +69,8 @@ enum Operation {
     JmapSession,
     /// Check delegated Exchange Online mail access and report OAuth scope permissions.
     GraphSession,
+    /// Check the on-premises EWS service and its effective Inbox rights.
+    EwsSession,
     /// Protect or inspect MIME and manage OpenPGP keys.
     #[command(subcommand)]
     Protection(protection::Command),
@@ -267,6 +269,10 @@ fn operate(operation: Operation, account: &transport::Account, offline: bool) ->
         Operation::Archive(command) => archive::run(command, || Ok(account.clone()))?,
         Operation::Pop3(command) => pop3::run(command)?,
         Operation::Identities(command) => identities::run(account, command)?,
+        Operation::EwsSession => println!(
+            "{}",
+            serde_json::to_string_pretty(&transport::ews::session(account)?)?
+        ),
         Operation::GraphSession => println!(
             "{}",
             serde_json::to_string_pretty(&transport::graph::session(account)?)?

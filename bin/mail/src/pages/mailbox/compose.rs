@@ -595,15 +595,18 @@ impl Draft {
                                 .status
                                 .set(format!("{} · {error}", text("mail-sent-cleanup-error"))),
                             Ok(()) if has_edits => mail.status.set(text("mail-sent-draft-kept")),
-                            Ok(()) => mail.status.set(text(
-                                if mail.account.get_value().graph().is_some() {
-                                    "mail-graph-sent"
-                                } else if mail.account.get_value().jmap().is_some() {
-                                    "mail-account-jmap-sent"
-                                } else {
-                                    "mail-sent"
-                                },
-                            )),
+                            Ok(()) => {
+                                mail.status
+                                    .set(text(if mail.account.get_value().ews().is_some() {
+                                        "mail-ews-sent"
+                                    } else if mail.account.get_value().graph().is_some() {
+                                        "mail-graph-sent"
+                                    } else if mail.account.get_value().jmap().is_some() {
+                                        "mail-account-jmap-sent"
+                                    } else {
+                                        "mail-sent"
+                                    }))
+                            }
                         }
                     }
                     Err(error) => mail.status.set(error.to_string()),

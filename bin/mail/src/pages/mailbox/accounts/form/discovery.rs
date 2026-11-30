@@ -166,7 +166,8 @@ impl Form {
         };
         let known = self.previous.with_value(|old| {
             old.as_ref().is_some_and(|p| {
-                p.settings.jmap == settings.jmap
+                p.settings.same_ews_destination(&settings)
+                    && p.settings.jmap == settings.jmap
                     && match action {
                         Use::Save => {
                             p.settings.imap == settings.imap && p.settings.smtp == settings.smtp
@@ -217,8 +218,19 @@ impl Form {
             || endpoint("IMAP", &review.settings.imap),
             |j| format!("JMAP · {} · {}", j.session_url, j.user),
         );
-        let inbound = inbound || jmap.is_some();
-        let outbound = outbound && jmap.is_none();
+        let ews = review.settings.ews.as_ref();
+        let incoming = ews
+            .map(|e| {
+                format!(
+                    "EWS · {} · {} · {}",
+                    e.url,
+                    e.user,
+                    e.mailbox.as_ref().unwrap_or(&review.settings.from)
+                )
+            })
+            .unwrap_or(incoming);
+        let inbound = inbound || jmap.is_some() || ews.is_some();
+        let outbound = outbound && jmap.is_none() && ews.is_none();
         let outgoing = endpoint("SMTP", &review.settings.smtp);
         let stored = StoredValue::new_local(review);
         let action = AnyView::new(

@@ -45,7 +45,11 @@ impl Account {
     pub(crate) fn has_outgoing(&self) -> bool {
         match self {
             Self::Environment => super::outgoing_configured(),
-            Self::Saved(p) => p.enabled && p.settings.graph().is_none_or(|g| g.send),
+            Self::Saved(p) => {
+                p.enabled
+                    && p.settings.graph().is_none_or(|g| g.send)
+                    && p.settings.ews.as_ref().is_none_or(|e| e.send)
+            }
         }
     }
     /// Saved searches follow an edited profile; environment accounts retain their endpoint identity.
@@ -73,6 +77,7 @@ impl Account {
                 .settings
                 .graph()
                 .and_then(|g| g.mailbox.clone())
+                .or_else(|| p.settings.ews.as_ref().and_then(|e| e.mailbox.clone()))
                 .or_else(|| Some(p.settings.from.clone())),
             Self::Environment => [
                 "GDS_MAIL_FROM",
@@ -118,7 +123,7 @@ impl Account {
     }
 
     pub(crate) fn sent_copy_settings(&self) -> (Option<String>, Option<String>) {
-        if self.jmap().is_some() || self.graph().is_some() {
+        if self.object_mail() {
             return (Some("server".into()), None);
         }
         match self {
@@ -196,7 +201,9 @@ impl Account {
                 &format!("Cannot use the saved account credentials: {e}"),
             )
         })?;
-        if let Some(j) = &current.settings.jmap {
+        if current.settings.ews.is_some() {
+            super::ews::configure(cmd, &current.settings, &secret, &current.storage_key(true))?;
+        } else if let Some(j) = &current.settings.jmap {
             super::jmap::configure(cmd, j, &secret, &current.storage_key(true))?;
         } else {
             Self::set_worker(cmd, protocol, endpoint, secret, &current.settings.from);

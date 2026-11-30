@@ -104,15 +104,33 @@ fn parallel_apply_and_manual_contacts_preserve_uid_identity() {
         .unwrap()
     };
     let (plan, _) = make();
-    let counts = std::thread::scope(|scope| {
-        let first = scope.spawn(|| apply_to(&plan, &|| true, &tmp.0).unwrap().completed);
-        let second = scope.spawn(|| apply_to(&plan, &|| true, &tmp.0).unwrap().completed);
-        first.join().unwrap() + second.join().unwrap()
+    let start = std::sync::Barrier::new(3);
+    let run = || {
+        start.wait();
+        apply_to(&plan, &|| true, &tmp.0).unwrap()
+    };
+    let (first, second) = std::thread::scope(|scope| {
+        let first = scope.spawn(run);
+        let second = scope.spawn(run);
+        start.wait();
+        Book::open(&tmp.0)
+            .unwrap()
+            .save_person(None, "Manual", &["manual@x.test".into()])
+            .unwrap();
+        (first.join().unwrap(), second.join().unwrap())
     });
-    assert_eq!(counts, 1);
-    let mut book = Book::open(&tmp.0).unwrap();
-    book.save_person(None, "Manual", &["manual@x.test".into()])
-        .unwrap();
+    assert!(first.failures.is_empty() && second.failures.is_empty());
+    assert_eq!(first.completed + second.completed, 1);
+    assert_eq!(first.skipped.len() + second.skipped.len(), 1);
+    assert_eq!(
+        Book::open(&tmp.0)
+            .unwrap()
+            .catalogue()
+            .unwrap()
+            .people
+            .len(),
+        2
+    );
     fs::write(
         &source,
         original
@@ -133,4 +151,25 @@ fn parallel_apply_and_manual_contacts_preserve_uid_identity() {
     )
     .unwrap();
     assert_eq!(make().1[0].state, State::Conflict);
+}
+
+#[test]
+fn preview_reads_committed_contacts_while_the_first_writer_initializes_the_book() -> Result<()> {
+    let tmp = Temp::new();
+    let source = tmp.0.join("person.csv");
+    fs::write(&source, "name,email\nA,a@x.test\n")?;
+    let mut writer = rusqlite::Connection::open(tmp.0.join("contacts.sqlite3"))?;
+    let pending = writer.transaction_with_behavior(rusqlite::TransactionBehavior::Immediate)?;
+    pending.execute_batch("CREATE TABLE people(id TEXT PRIMARY KEY)")?;
+    let (plan, rows) = prepare(
+        ContactKind::Csv,
+        &source,
+        &CsvMap::default(),
+        &|| true,
+        &tmp.0,
+    )?;
+    assert_eq!(rows[0].state, State::New);
+    pending.rollback()?;
+    assert_eq!(apply_to(&plan, &|| true, &tmp.0)?.completed, 1);
+    Ok(())
 }
