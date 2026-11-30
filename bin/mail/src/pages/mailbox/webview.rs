@@ -91,7 +91,7 @@ pub(super) fn MailWebView(
     on_cleanup_local(move || drop(sizing));
     let renderer = mail.renderer.get_value();
     drop(Gds::current().tasks().spawn_ui(
-        "Read message with Servo",
+        "Read message body",
         async move { renderer.read(&raw, page.remote, inputs, updates).await },
         move |result| {
             if let Err(reason) = result

@@ -300,6 +300,9 @@ impl Renderer {
     }
 
     pub(crate) async fn warm_up(&self) -> Result<()> {
+        if super::blitz::enabled() {
+            return Ok(());
+        }
         self.worker(&mut *self.engine.lock().await).await?;
         Ok(())
     }
@@ -334,6 +337,14 @@ impl Renderer {
             }
         };
         let document = super::presentation::reader_document(message, remote)?;
+        if super::blitz::enabled() {
+            return self
+                .tasks
+                .spawn_blocking_named("Render mail with Blitz", move || {
+                    super::blitz::read(document, width, height, scale, zoom, inputs, updates)
+                })
+                .await?;
+        }
         let directory = private_dir()?;
         let path = directory.path().join("message.html");
         fs::write(&path, document.html)?;

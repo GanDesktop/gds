@@ -106,6 +106,7 @@ required-features = ["mail-reader-demo"]
 default = []
 mail-reader-demo = ["mail"]
 mail = [
+    "dep:blitz-html", "dep:blitz-dom", "dep:blitz-paint", "dep:blitz-traits", "dep:anyrender", "dep:anyrender_vello_cpu",
     "dep:oo7",
     "dep:csv", "dep:icalendar", "dep:chrono-tz", "dep:rrule", "dep:jiff",
     "dep:uuid", "ashpd/file_chooser", "ashpd/print",
@@ -206,6 +207,12 @@ files-e2e = [
 ]
 
 [dependencies]
+blitz-html = { git = "https://github.com/GanDesktop/blitz", rev = "4fccb38b145de30c3083129d353881255b6f0012", optional = true }
+blitz-dom = { git = "https://github.com/GanDesktop/blitz", rev = "4fccb38b145de30c3083129d353881255b6f0012", features = ["complex-scripts"], optional = true }
+blitz-paint = { git = "https://github.com/GanDesktop/blitz", rev = "4fccb38b145de30c3083129d353881255b6f0012", optional = true }
+blitz-traits = { git = "https://github.com/GanDesktop/blitz", rev = "4fccb38b145de30c3083129d353881255b6f0012", optional = true }
+anyrender = { version = "0.11", optional = true }
+anyrender_vello_cpu = { version = "0.14", default-features = false, optional = true }
 encoding_rs = { version = "0.8", optional = true }
 csv = { version = "1.4", optional = true }
 scoped-tls = { version = "1", optional = true }

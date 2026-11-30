@@ -1,3 +1,4 @@
+mod blitz;
 mod engine;
 mod presentation;
 

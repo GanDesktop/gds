@@ -4,7 +4,7 @@
 
 启动自己的邮箱用 `bin/mail/run.sh`。想先看界面，可运行 `examples/mail-reader/transport/local-demo.sh`。它在独立的正式客户端窗口打开临时邮箱，内含五封通过本机 SMTP 投递的示例邮件，可直接读信、回复和搜索。
 
-GDS Mail 是 Linux 上的原生 Rust/zgui 邮件客户端。收件箱、写信和 Servo 正文阅读器在同一个窗口中工作。开发和运行环境已在 x86-64 Linux 上验证。
+GDS Mail 是 Linux 上的原生 Rust/zgui 邮件客户端。这个实验分支默认在 Mail 进程内用 Blitz 显示 HTML 正文，支持滚动、拖选复制和点击链接。要对照下文介绍的 Servo 阅读器，可用 `GDS_MAIL_RENDERER=servo bin/mail/run.sh --new-instance` 打开独立窗口。开发和运行环境已在 x86-64 Linux 上验证。
 
 ## 窗口与导航
 
