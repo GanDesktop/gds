@@ -12,7 +12,8 @@ pub(super) use cache::GeneratorFingerprint;
 pub use cache::{DEFAULT_MAX_THUMBNAIL_INVALIDATION_PATHS, ThumbnailInvalidation};
 use external::CandidateFilter;
 pub use external::{
-    ExternalProbeReport, ExternalThumbnailers, SandboxError, SandboxMode, ThumbnailerInfo,
+    ExternalProbeReport, ExternalSemaphore, ExternalThumbnailers, SandboxError, SandboxMode,
+    ThumbnailerInfo,
 };
 pub(super) use image::Generated;
 

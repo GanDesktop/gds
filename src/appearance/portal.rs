@@ -1,12 +1,10 @@
 //! Shared XDG Settings Portal snapshot and change stream.
-use super::mode::{Contrast, Mode};
-use futures_lite::StreamExt as _;
-use std::{
-    cell::Cell,
-    collections::HashMap,
-    sync::{OnceLock, RwLock},
-    time::Duration,
+use super::{
+    DesktopAppearance, DesktopSnapshot as Snapshot,
+    mode::{Contrast, Mode},
 };
+use futures_lite::StreamExt as _;
+use std::{collections::HashMap, time::Duration};
 use tokio::sync::watch;
 use zbus::zvariant::OwnedValue;
 use zgui::canvas::zgui_color::Color;
@@ -24,8 +22,8 @@ const CONTRAST_KEY: &str = "contrast";
 const GNOME_ICON_THEME_KEY: &str = "icon-theme";
 const KDE_ICON_THEME_KEY: &str = "Theme";
 const PRIME_TIMEOUT: Duration = Duration::from_millis(300);
-const MAX_RECONNECT_ATTEMPTS: u32 = 3;
 const INITIAL_RECONNECT_BACKOFF: Duration = Duration::from_secs(1);
+const MAX_RECONNECT_BACKOFF: Duration = Duration::from_secs(30);
 
 type Settings = HashMap<String, HashMap<String, OwnedValue>>;
 
@@ -37,43 +35,14 @@ enum ListenerError {
     StreamClosed,
 }
 
-#[derive(Clone, Debug, Default, PartialEq)]
-pub(crate) struct Snapshot {
-    pub color_scheme: Option<Mode>,
-    pub accent_color: Option<Color>,
-    pub contrast: Contrast,
-    pub icon_theme: Option<String>,
-    pub primed: bool,
-}
-
-#[derive(Clone, Debug, Default, PartialEq)]
-struct State {
-    reduced_motion: bool,
-    appearance: Snapshot,
-}
-
 /// Level-triggered portal state published across the watch channel so coalesced
 /// updates never drop intermediate appearance, contrast, or icon-theme changes.
 #[derive(Clone, Debug, Default, PartialEq)]
 pub(crate) struct PortalState {
-    pub(crate) reduced_motion: bool,
     pub(crate) snapshot: Snapshot,
     pub(crate) appearance_rev: u64,
     pub(crate) contrast_rev: u64,
     pub(crate) icon_theme_rev: u64,
-}
-
-static APPEARANCE: OnceLock<RwLock<Snapshot>> = OnceLock::new();
-
-fn appearance_lock() -> &'static RwLock<Snapshot> {
-    APPEARANCE.get_or_init(|| RwLock::new(Snapshot::default()))
-}
-
-pub(crate) fn snapshot() -> Snapshot {
-    appearance_lock()
-        .read()
-        .unwrap_or_else(|poisoned| poisoned.into_inner())
-        .clone()
 }
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
@@ -83,20 +52,13 @@ struct SnapshotChanges {
     icon_theme: bool,
 }
 
-fn update_appearance(next: Snapshot) -> SnapshotChanges {
-    update_appearance_in(appearance_lock(), next)
-}
-
-fn update_appearance_in(store: &RwLock<Snapshot>, next: Snapshot) -> SnapshotChanges {
-    let mut guard = store
-        .write()
-        .unwrap_or_else(|poisoned| poisoned.into_inner());
-    let changes = if guard.primed {
+fn snapshot_changes(previous: &Snapshot, next: &Snapshot) -> SnapshotChanges {
+    if previous.primed {
         SnapshotChanges {
-            appearance: guard.color_scheme != next.color_scheme
-                || guard.accent_color != next.accent_color,
-            contrast: guard.contrast != next.contrast,
-            icon_theme: guard.icon_theme != next.icon_theme,
+            appearance: previous.color_scheme != next.color_scheme
+                || previous.accent_color != next.accent_color,
+            contrast: previous.contrast != next.contrast,
+            icon_theme: previous.icon_theme != next.icon_theme,
         }
     } else {
         SnapshotChanges {
@@ -104,29 +66,30 @@ fn update_appearance_in(store: &RwLock<Snapshot>, next: Snapshot) -> SnapshotCha
             contrast: next.contrast.is_more(),
             icon_theme: next.icon_theme.is_some(),
         }
-    };
-    *guard = next;
-    changes
+    }
 }
 
 /// Prime the initial portal appearance snapshot before synchronous GNOME theme resolution.
-pub(crate) async fn prime() {
-    if snapshot().primed {
+pub(crate) async fn prime(
+    desktop: &DesktopAppearance,
+    connect: impl Future<Output = zbus::Result<zbus::Connection>>,
+) {
+    if desktop.snapshot().primed {
         return;
     }
-    let previous = State {
-        reduced_motion: false,
-        appearance: snapshot(),
-    };
     let result = tokio::time::timeout(PRIME_TIMEOUT, async {
-        let connection = zbus::Connection::session().await?;
+        let connection = connect.await?;
         let proxy = portal_proxy(&connection).await?;
-        read(&proxy, &previous).await
+        read(&proxy).await
     })
     .await;
     match result {
-        Ok(Ok(state)) => {
-            let _ = update_appearance(state.appearance);
+        Ok(Ok(settings)) => {
+            // A listener might already have published a newer read.
+            let mut current = desktop.write();
+            if !current.primed {
+                *current = parse_settings(&settings, &current);
+            }
         }
         Ok(Err(error)) => {
             tracing::debug!(%error, "appearance portal unavailable during startup prime");
@@ -137,80 +100,23 @@ pub(crate) async fn prime() {
     }
 }
 
-thread_local! {
-    static FOLLOWING: Cell<Option<u64>> = const { Cell::new(None) };
-    static NEXT_FOLLOW_TOKEN: Cell<u64> = const { Cell::new(1) };
-}
-
 pub(crate) fn follow(
-    scope: crate::service::task_manager::Scope,
+    desktop: DesktopAppearance,
+    scope: &crate::service::task_manager::Scope,
     mut on_update: impl FnMut(PortalState) + 'static,
-    on_stopped: impl FnOnce() + 'static,
 ) {
-    let Some(token) = FOLLOWING.with(|following| {
-        if following.get().is_some() {
-            return None;
-        }
-        let token = NEXT_FOLLOW_TOKEN.with(|next| {
-            let id = next.get();
-            next.set(id.wrapping_add(1).max(1));
-            id
-        });
-        following.set(Some(token));
-        Some(token)
-    }) else {
-        return;
-    };
-    let release = move || {
-        FOLLOWING.with(|following| {
-            if following.get() == Some(token) {
-                following.set(None);
-            }
-        });
-    };
-    zgui::reactive::on_cleanup_local(release);
     let (sender, mut receiver) = watch::channel(None);
-    let cancel = scope.token();
-    drop(scope.spawn_named("Watch appearance portal", async move {
-        let mut current = PortalState {
-            snapshot: snapshot(),
-            ..PortalState::default()
-        };
-        let mut failures: u32 = 0;
-        loop {
-            let started = std::time::Instant::now();
-            let result = tokio::select! {
-                _ = cancel.cancelled() => return,
-                result = listen(&sender, &mut current) => result,
-            };
-            let Err(error) = result else {
-                return;
-            };
-            if started.elapsed() >= Duration::from_secs(30) {
-                failures = 0;
-            }
-            failures = failures.saturating_add(1);
-            if failures > MAX_RECONNECT_ATTEMPTS {
-                tracing::warn!(
-                    %error,
-                    attempts = failures,
-                    "appearance portal listener stopped permanently; keeping the last system preference"
-                );
-                return;
-            }
-            let backoff = INITIAL_RECONNECT_BACKOFF.saturating_mul(1_u32 << (failures - 1));
-            tracing::warn!(
-                %error,
-                attempt = failures,
-                retry_secs = backoff.as_secs(),
-                "appearance portal listener interrupted; retrying"
-            );
-            tokio::select! {
-                _ = cancel.cancelled() => return,
-                _ = tokio::time::sleep(backoff) => {}
-            }
-        }
-    }));
+    drop(
+        scope.spawn_cancellable_named("Watch appearance portal", async move {
+            watch_session(
+                &sender,
+                &desktop,
+                zbus::Connection::session,
+                tokio::time::sleep,
+            )
+            .await;
+        }),
+    );
     drop(zgui::reactive::spawn_local(async move {
         while receiver.changed().await.is_ok() {
             let state = receiver.borrow_and_update().clone();
@@ -218,9 +124,37 @@ pub(crate) fn follow(
                 on_update(state);
             }
         }
-        release();
-        on_stopped();
     }));
+}
+
+async fn watch_session<Connect, Wait>(
+    sender: &watch::Sender<Option<PortalState>>,
+    desktop: &DesktopAppearance,
+    mut connect: impl FnMut() -> Connect,
+    mut wait: impl FnMut(Duration) -> Wait,
+) where
+    Connect: Future<Output = zbus::Result<zbus::Connection>>,
+    Wait: Future<Output = ()>,
+{
+    let mut current = PortalState {
+        snapshot: desktop.snapshot(),
+        ..PortalState::default()
+    };
+    let mut delay = INITIAL_RECONNECT_BACKOFF;
+    loop {
+        let started = tokio::time::Instant::now();
+        let result = match connect().await {
+            Ok(connection) => listen_on(connection, sender, &mut current, desktop).await,
+            Err(error) => Err(ListenerError::Dbus(error)),
+        };
+        let Err(error) = result else { return };
+        if started.elapsed() >= MAX_RECONNECT_BACKOFF {
+            delay = INITIAL_RECONNECT_BACKOFF;
+        }
+        tracing::warn!(%error, retry_secs = delay.as_secs(), "appearance portal listener interrupted; retrying");
+        wait(delay).await;
+        delay = delay.saturating_mul(2).min(MAX_RECONNECT_BACKOFF);
+    }
 }
 
 async fn portal_proxy(connection: &zbus::Connection) -> zbus::Result<zbus::Proxy<'_>> {
@@ -233,25 +167,17 @@ async fn portal_proxy(connection: &zbus::Connection) -> zbus::Result<zbus::Proxy
     .await
 }
 
-async fn listen(
-    sender: &watch::Sender<Option<PortalState>>,
-    current: &mut PortalState,
-) -> Result<(), ListenerError> {
-    let connection = zbus::Connection::session().await?;
-    listen_on(connection, sender, current, appearance_lock()).await
-}
-
 async fn listen_on(
     connection: zbus::Connection,
     sender: &watch::Sender<Option<PortalState>>,
     current: &mut PortalState,
-    store: &RwLock<Snapshot>,
+    desktop: &DesktopAppearance,
 ) -> Result<(), ListenerError> {
     let proxy = portal_proxy(&connection).await?;
     // Subscribe first so a change during the initial read is not lost. ReadAll
     // is available in v1 and avoids the legacy Read method's nested variants.
     let mut changes = proxy.receive_signal("SettingChanged").await?;
-    publish(&proxy, sender, current, store).await?;
+    publish(&proxy, sender, current, desktop).await?;
     while let Some(message) = changes.next().await {
         let (namespace, key, _value): (String, String, OwnedValue) =
             match message.body().deserialize() {
@@ -274,7 +200,7 @@ async fn listen_on(
         if relevant {
             // Read the current values rather than replay a possibly queued signal
             // from before the initial snapshot. This is event-driven, not polling.
-            if let Err(error) = publish(&proxy, sender, current, store).await {
+            if let Err(error) = publish(&proxy, sender, current, desktop).await {
                 tracing::warn!(
                     %error,
                     namespace,
@@ -291,16 +217,17 @@ async fn publish(
     proxy: &zbus::Proxy<'_>,
     sender: &watch::Sender<Option<PortalState>>,
     current: &mut PortalState,
-    store: &RwLock<Snapshot>,
+    desktop: &DesktopAppearance,
 ) -> zbus::Result<()> {
-    let previous = State {
-        reduced_motion: current.reduced_motion,
-        appearance: current.snapshot.clone(),
+    let settings = read(proxy).await?;
+    let next = {
+        let mut stored = desktop.write();
+        let next = parse_settings(&settings, &stored);
+        *stored = next.clone();
+        next
     };
-    let next = read(proxy, &previous).await?;
-    let changes = update_appearance_in(store, next.appearance.clone());
-    current.reduced_motion = next.reduced_motion;
-    current.snapshot = next.appearance;
+    let changes = snapshot_changes(&current.snapshot, &next);
+    current.snapshot = next;
     if changes.appearance {
         current.appearance_rev = current.appearance_rev.wrapping_add(1);
     }
@@ -314,8 +241,8 @@ async fn publish(
     Ok(())
 }
 
-async fn read(proxy: &zbus::Proxy<'_>, previous: &State) -> zbus::Result<State> {
-    let settings: Settings = proxy
+async fn read(proxy: &zbus::Proxy<'_>) -> zbus::Result<Settings> {
+    proxy
         .call(
             "ReadAll",
             &(vec![
@@ -324,28 +251,22 @@ async fn read(proxy: &zbus::Proxy<'_>, previous: &State) -> zbus::Result<State> 
                 KDE_ICONS_NAMESPACE,
             ],),
         )
-        .await?;
-    Ok(parse_settings(&settings, previous))
+        .await
 }
 
-fn parse_settings(settings: &Settings, previous: &State) -> State {
+fn parse_settings(settings: &Settings, previous: &Snapshot) -> Snapshot {
     let icon_theme = if settings.contains_key(GNOME_INTERFACE_NAMESPACE)
         || settings.contains_key(KDE_ICONS_NAMESPACE)
     {
         parse_icon_theme(settings)
     } else {
-        previous.appearance.icon_theme.clone()
+        previous.icon_theme.clone()
     };
     let Some(namespace) = settings.get(NAMESPACE) else {
-        return State {
-            reduced_motion: previous.reduced_motion,
-            appearance: Snapshot {
-                color_scheme: previous.appearance.color_scheme,
-                accent_color: previous.appearance.accent_color,
-                contrast: previous.appearance.contrast,
-                icon_theme,
-                primed: true,
-            },
+        return Snapshot {
+            icon_theme,
+            primed: true,
+            ..previous.clone()
         };
     };
     let reduced_motion = namespace
@@ -370,15 +291,13 @@ fn parse_settings(settings: &Settings, previous: &State) -> State {
     } else {
         Contrast::Normal
     };
-    State {
+    Snapshot {
         reduced_motion,
-        appearance: Snapshot {
-            color_scheme,
-            accent_color,
-            contrast,
-            icon_theme,
-            primed: true,
-        },
+        color_scheme,
+        accent_color,
+        contrast,
+        icon_theme,
+        primed: true,
     }
 }
 

@@ -26,7 +26,7 @@ impl Prepared {
             .then(|| {
                 preferences
                     .appearance
-                    .prepare(Gds::current().appearance().theme().mode_untracked())
+                    .prepare_for_desktop(&Gds::current().appearance().desktop().snapshot(), None)
             })
             .transpose()?;
         let font = (preferences.font != previous.font)

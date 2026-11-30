@@ -131,7 +131,7 @@ pub fn open() {
         view! {
             KeytipHost {
                 NotificationHost {
-                    Frame(without_sidebar = true) {
+                    Frame(without_sidebar = true, class = "gds-debug-frame") {
                         TitleBar(title = title_sig)
                         LogViewer()
                     }

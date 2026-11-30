@@ -585,7 +585,7 @@ impl EnrichmentRunner<'_> {
 
     fn preload_mime_descriptions(&self, id: u64) {
         let details_open = self.0.0.details.get_untracked();
-        let missing: Vec<Arc<str>> = {
+        let (generation, missing) = {
             let state = self.0.0.state.borrow();
             let Some(tab) = state.tabs.iter().find(|tab| tab.id == id) else {
                 return;
@@ -604,14 +604,17 @@ impl EnrichmentRunner<'_> {
                 return;
             };
             let mut seen = HashSet::new();
-            entries
+            let Some(first) = entries.first() else { return };
+            let generation = first.mime_generation.clone();
+            let missing: Vec<Arc<str>> = entries
                 .iter()
                 .filter_map(|entry| entry.details.display_content()?.mime.as_ref())
                 .filter(|mime| {
-                    !directory::mime_descriptions::is_cached(mime) && seen.insert(Arc::clone(mime))
+                    !generation.descriptions().is_cached(mime) && seen.insert(Arc::clone(mime))
                 })
                 .cloned()
-                .collect()
+                .collect();
+            (generation, missing)
         };
         if missing.is_empty() {
             return;
@@ -622,7 +625,7 @@ impl EnrichmentRunner<'_> {
             .0
             .tasks
             .spawn_blocking_named("Load MIME descriptions", move || {
-                directory::mime_descriptions::preload_mimes(missing)
+                generation.descriptions().preload_many(missing)
             });
         self.0.0.owner.with(|| {
             drop(spawn_local(async move {

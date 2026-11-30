@@ -267,7 +267,9 @@ pub fn probe_batch_with_limit(
             }
             EntryKind::File => {
                 if need.content && !data.content_probed {
-                    data.details.content = super::content::probe_content(&data.name, &data.path)
+                    data.details.content = data
+                        .mime_generation
+                        .probe_content(&data.name, &data.path)
                         .or(data.details.content);
                     data.content_probed = true;
                 }
@@ -282,11 +284,13 @@ pub fn probe_batch_with_limit(
             EntryKind::SymbolicLink => {
                 if !data.target_probed && (need.symlinks || need.content || need.desktop_entries) {
                     if need.content {
-                        data.details.target = Some(LinkTarget::from_path(&data.path));
+                        data.details.target =
+                            Some(LinkTarget::from_path(&data.mime_generation, &data.path));
                         data.target_probed = true;
                         data.content_probed = true;
                     } else {
-                        let (target, content_probed) = LinkTarget::from_path_base(&data.path);
+                        let (target, content_probed) =
+                            LinkTarget::from_path_base(&data.mime_generation, &data.path);
                         data.details.target = Some(target);
                         data.target_probed = true;
                         data.content_probed = content_probed;
@@ -301,7 +305,9 @@ pub fn probe_batch_with_limit(
                             target.file_name().map(std::ffi::OsStr::to_os_string)
                         });
                         let name = target_name.as_deref().unwrap_or(data.name.as_os_str());
-                        *content = super::content::probe_content(name, &data.path)
+                        *content = data
+                            .mime_generation
+                            .probe_content(name, &data.path)
                             .or_else(|| content.take());
                     }
                     data.content_probed = true;

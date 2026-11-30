@@ -4,8 +4,8 @@ use zgui::vocab::{Key, Modifiers, NamedKey};
 
 use super::{
     EDGE_INSET, EDGE_MARGIN, HintPlacement, KeytipHost, KeytipRegistry, LabelSlot,
-    allocate_dialog_scope_id, held_after_key_down, held_after_key_up, place_labels,
-    push_modal_scope, rects_intersect, remove_modal_scope, scope_allows,
+    ModalRegistration, held_after_key_down, held_after_key_up, place_labels, rects_intersect,
+    scope_allows,
 };
 use crate::ui::shortcut::{HeldModifier, Shortcut};
 
@@ -131,11 +131,11 @@ fn registry_and_modal_dialog_scope_suppress_workspace_hints() {
         );
 
         assert!(scope_allows(&[], None));
-        let modal_id = allocate_dialog_scope_id();
-        push_modal_scope(Some(reg), modal_id);
+        let modal = ModalRegistration::new();
+        modal.set_open(true);
         assert!(!reg.is_scope_active(None));
-        assert!(reg.is_scope_active(Some(modal_id)));
-        remove_modal_scope(Some(reg), modal_id);
+        assert!(reg.is_scope_active(Some(modal.id.0)));
+        modal.set_open(false);
         assert!(reg.is_scope_active(None));
 
         let child = scope.owner().child();
@@ -286,8 +286,14 @@ fn two_keytip_hosts_isolate_modal_scopes_even_when_second_host_mounts_while_firs
         assert!(reg1.is_scope_active(None));
         assert!(reg2.is_scope_active(None));
 
-        host2_owner.cleanup();
+        host2_owner.with(crate::ui::feedback::dialog::DialogScope::enter);
         host1_owner.cleanup();
+        assert!(
+            has_active_modal_scope(),
+            "the surviving registration owns its open modal"
+        );
+        host2_owner.cleanup();
+        assert!(!has_active_modal_scope());
     });
     root.unmount();
 }
@@ -392,6 +398,110 @@ mod live_tracking {
             target: Some(target),
             sink: NoopSink,
         }))
+    }
+
+    #[test]
+    fn standalone_windows_isolate_modal_status_and_input_modality_across_close() {
+        use super::super::has_active_modal_scope;
+        use crate::ui::dialog::DialogScope;
+        use crate::ui::region::{RegionProps, use_keyboard_modality};
+        use std::cell::OnceCell;
+
+        struct WindowProbe {
+            owner: Owner,
+            window: WindowHandle,
+            modal: RwSignal<bool, LocalStorage>,
+            keyboard: Signal<bool, LocalStorage>,
+        }
+
+        fn content(probe: Rc<OnceCell<WindowProbe>>) -> impl IntoView {
+            let node = NodeRef::new();
+            let modal = RwSignal::new_local(false);
+            let _ = probe.set(WindowProbe {
+                owner: Owner::current().expect("window owner"),
+                window: use_window(),
+                modal,
+                keyboard: use_keyboard_modality(node),
+            });
+            view! {
+                KeytipHost {
+                    {{
+                        let _scope = DialogScope::use_open(modal.into());
+                        view! { Region(node_ref = node) { text { "Region" } } }
+                    }}
+                }
+            }
+        }
+
+        let a = Rc::new(OnceCell::<WindowProbe>::new());
+        let b = Rc::new(OnceCell::<WindowProbe>::new());
+        let first = a.clone();
+        let second = b.clone();
+        let driver = move |handler: Box<dyn AppHandler>| -> Result<(), PlatformError> {
+            let mut harness = Harness::new(handler);
+            harness.settle(4);
+            let a = a.get().expect("first window");
+            let b = b.get().expect("second window");
+            a.modal.set(true);
+            harness.settle(4);
+            assert!(a.owner.with(has_active_modal_scope));
+            assert!(!b.owner.with(has_active_modal_scope));
+            assert!(!has_active_modal_scope(), "two windows are ambiguous");
+            let first = harness
+                .platform()
+                .offscreens()
+                .into_iter()
+                .find(|s| s.title() == "A")
+                .expect("first surface");
+            harness.deliver(
+                first.id(),
+                SurfaceEvent::Key {
+                    state: KeyState::Pressed,
+                    event: KeyEvent::named(NamedKey::Tab, PhysicalKey::Code(KeyCode::Tab)),
+                    modifiers: Modifiers::NONE,
+                    timestamp: Timestamp::ORIGIN,
+                },
+            );
+            harness.settle(4);
+            assert!(a.keyboard.get_untracked());
+            assert!(!b.keyboard.get_untracked());
+            a.window.close();
+            harness.settle(4);
+            assert!(!has_active_modal_scope(), "closing A releases its modal");
+            b.modal.set(true);
+            harness.settle(4);
+            assert!(
+                has_active_modal_scope(),
+                "the single remaining window owns an open modal"
+            );
+            assert!(b.owner.with(has_active_modal_scope));
+            harness.deliver_to_first(SurfaceEvent::Key {
+                state: KeyState::Pressed,
+                event: KeyEvent::named(NamedKey::Tab, PhysicalKey::Code(KeyCode::Tab)),
+                modifiers: Modifiers::NONE,
+                timestamp: Timestamp::ORIGIN,
+            });
+            harness.settle(4);
+            assert!(b.keyboard.get_untracked());
+            harness.shut_down();
+            Ok(())
+        };
+        zgui::app()
+            .without_primary_window()
+            .with_exit_policy(ExitPolicy::Explicit)
+            .with_renderer(Box::new(noop_renderer))
+            .with_context(move || {
+                let first = first.clone();
+                use_windows().open(WindowOptions::default().with_title("A"), move || {
+                    content(first.clone())
+                });
+                let second = second.clone();
+                use_windows().open(WindowOptions::default().with_title("B"), move || {
+                    content(second.clone())
+                });
+            })
+            .run_on(driver, || ())
+            .expect("drive standalone windows");
     }
 
     #[derive(Clone, Debug)]

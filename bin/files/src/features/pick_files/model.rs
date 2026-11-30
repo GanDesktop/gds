@@ -171,21 +171,25 @@ impl Options {
         }
     }
 
+    #[cfg(test)]
     pub fn matches_type(&self, filter_index: usize, path: &Path, mime: Option<&str>) -> bool {
-        self.filters
-            .get(filter_index)
-            .is_some_and(|filter| filter.is_match_type(path, mime))
+        self.matches_type_in(
+            &crate::entities::file::directory::MimeGeneration::fixture(),
+            filter_index,
+            path,
+            mime,
+        )
     }
-
-    /// Whether `path` is visible under the filter group at `filter_index`.
-    ///
-    /// Only the basename is matched; directories stay navigable because the
-    /// browser never filters on this predicate for folders, and an unknown
-    /// index hides every file.
-    pub fn matches(&self, filter_index: usize, path: &Path) -> bool {
+    pub(crate) fn matches_type_in(
+        &self,
+        generation: &crate::entities::file::directory::MimeGeneration,
+        filter_index: usize,
+        path: &Path,
+        mime: Option<&str>,
+    ) -> bool {
         self.filters
             .get(filter_index)
-            .is_some_and(|filter| filter.is_match(path))
+            .is_some_and(|filter| filter.is_match_type(generation, path, mime))
     }
 }
 
@@ -313,11 +317,12 @@ impl Filter {
     }
 
     /// Matches the raw basename, so invalid UTF-8 names are still comparable.
-    fn is_match(&self, path: &Path) -> bool {
-        self.is_match_type(path, None)
-    }
-
-    fn is_match_type(&self, path: &Path, detected: Option<&str>) -> bool {
+    fn is_match_type(
+        &self,
+        generation: &crate::entities::file::directory::MimeGeneration,
+        path: &Path,
+        detected: Option<&str>,
+    ) -> bool {
         let name = path.file_name().map_or(path, Path::new);
         if self.matcher.is_match(name) {
             return true;
@@ -325,7 +330,7 @@ impl Filter {
         if self.mime_types.is_empty() {
             return false;
         }
-        crate::entities::file::directory::matches_mime_filter(
+        generation.matches_mime_filter(
             name.as_os_str(),
             detected,
             self.mime_types

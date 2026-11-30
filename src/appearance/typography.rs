@@ -4,7 +4,9 @@
 //! `zgui-ui-tokens` (`--zui-type-*`) typography properties cleanly.
 
 #[cfg(any(target_os = "linux", target_os = "freebsd"))]
-mod fontconfig;
+use crate::service::fonts::fontconfig;
+#[cfg(not(any(target_os = "linux", target_os = "freebsd")))]
+use crate::service::fonts::{SYSTEM_FAMILY, SYSTEM_MONO_FAMILY};
 #[cfg(test)]
 mod tests;
 
@@ -19,11 +21,6 @@ pub const MAX_SIZE: f32 = 24.0;
 /// GDS's default base UI text size; matches `tokens::FONT_SIZE * tokens::UI_TEXT_SCALE` (`14.0` px)
 /// or `DEFAULT_SIZE = 16.0` rem base scaled via `scale()`.
 pub const DEFAULT_SIZE: f32 = crate::appearance::tokens::FONT_SIZE;
-/// Native UI alias, also used if Fontconfig font discovery fails.
-const SYSTEM_FAMILY: &str = ".SystemUIFont";
-/// Virtual monospace alias used when Fontconfig discovery fails or on hosts without Fontconfig.
-const SYSTEM_MONO_FAMILY: &str = ".ZedMono";
-
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 #[cfg_attr(feature = "ui", derive(crate::ConfigEditor))]
 #[serde(default)]
@@ -74,13 +71,14 @@ impl Preferences {
             .as_ref()
             .map(|_| installed_families())
             .unwrap_or_default();
+        let (system, mono_family) = system_families();
         let ResolvedFamily {
             family,
             unavailable,
-        } = ResolvedFamily::resolve(self.family.as_deref(), &installed, system_family);
+        } = ResolvedFamily::resolve(self.family.as_deref(), &installed, || system);
         Ok(Resolved {
             family,
-            mono_family: system_mono_family(),
+            mono_family,
             size: self.size,
             unavailable,
         })
@@ -181,26 +179,38 @@ impl ResolvedFamily {
     }
 }
 
+#[cfg(any(target_os = "linux", target_os = "freebsd"))]
+fn with_catalog<R>(work: impl FnOnce(&fontconfig::Catalog) -> R) -> R {
+    if let Some(app) = crate::app::Gds::try_current() {
+        return work(&app.fonts().catalog);
+    }
+    crate::service::fonts::SystemFonts::with_current(|fonts| work(&fonts.catalog))
+}
+
 /// Installed font family names reported by the platform font system.
 pub fn installed_families() -> Vec<String> {
     #[cfg(any(target_os = "linux", target_os = "freebsd"))]
-    return fontconfig::installed_families();
+    return with_catalog(fontconfig::Catalog::installed_families);
     #[cfg(not(any(target_os = "linux", target_os = "freebsd")))]
     Vec::new()
 }
 
-pub fn system_family() -> String {
+fn system_families() -> (String, String) {
     #[cfg(any(target_os = "linux", target_os = "freebsd"))]
-    return fontconfig::system_families().sans_serif.clone();
+    return with_catalog(|catalog| {
+        let families = catalog.system_families();
+        (families.sans_serif, families.monospace)
+    });
     #[cfg(not(any(target_os = "linux", target_os = "freebsd")))]
-    SYSTEM_FAMILY.into()
+    (SYSTEM_FAMILY.into(), SYSTEM_MONO_FAMILY.into())
+}
+
+pub fn system_family() -> String {
+    system_families().0
 }
 
 pub fn system_mono_family() -> String {
-    #[cfg(any(target_os = "linux", target_os = "freebsd"))]
-    return fontconfig::system_families().monospace.clone();
-    #[cfg(not(any(target_os = "linux", target_os = "freebsd")))]
-    SYSTEM_MONO_FAMILY.into()
+    system_families().1
 }
 
 /// Resolve a requested monospace family, falling back to the cached system monospace font.

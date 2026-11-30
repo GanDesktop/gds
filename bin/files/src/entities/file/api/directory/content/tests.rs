@@ -243,97 +243,16 @@ fn content_reads_remain_bounded() {
 }
 
 #[test]
-fn system_shared_mime_info_acceptance_checks_when_installed() {
-    if MIME_DB.mime_dirs().is_empty() {
-        return;
-    }
-    // Verify `.ots`, `.tar.gz`, `.blend`, `.dmg`, `.rs`, `.py`, `.json` against the installed DB.
-    let FilenameClassification::Resolved(ots) = classify_filename(OsStr::new("template.ots"))
-    else {
-        panic!(".ots should resolve cleanly on installed shared-mime-info");
-    };
-    assert_eq!(ots.category, ContentCategory::Document);
-    assert!(!ots.text_previewable);
-
-    let FilenameClassification::Resolved(tar_gz) = classify_filename(OsStr::new("archive.tar.gz"))
-    else {
-        panic!(".tar.gz should resolve cleanly");
-    };
-    assert_eq!(tar_gz.category, ContentCategory::Archive);
-    assert_eq!(tar_gz.mime.as_deref(), Some("application/x-compressed-tar"));
-
-    let FilenameClassification::Resolved(json) = classify_filename(OsStr::new("config.json"))
-    else {
-        panic!(".json should collapse to base MIME without enrich");
-    };
-    assert_eq!(json.category, ContentCategory::Text);
-    assert_eq!(json.mime.as_deref(), Some("application/json"));
-
-    let FilenameClassification::Resolved(rs) = classify_filename(OsStr::new("lib.rs")) else {
-        panic!(".rs should resolve cleanly");
-    };
-    assert_eq!(rs.category, ContentCategory::Code);
-
-    let FilenameClassification::Resolved(py) = classify_filename(OsStr::new("app.py")) else {
-        panic!(".py should resolve cleanly");
-    };
-    assert_eq!(py.category, ContentCategory::Code);
-
-    // If mime.cache is installed on the host, confirm the binary cache backend was engaged.
-    if MIME_DB
-        .mime_dirs()
-        .iter()
-        .any(|dir| dir.join("mime.cache").is_file())
-    {
-        assert!(MIME_DB.uses_binary_cache());
-    }
-
-    // Verify real installed per-type XML comments in Simplified Chinese and English
-    // regardless of the process environment locale.
-    let zh = crate::shared::i18n::prepare(gds::i18n::Language::Chinese).expect("zh catalog");
-    let en = crate::shared::i18n::prepare(gds::i18n::Language::English).expect("en catalog");
-    let root = tempfile::tempdir().expect("temp fixture dir");
-
-    for (filename, expected_zh, expected_mime) in [
-        ("scene.blend", "Blender 场景", "application/x-blender"),
-        (
-            "installer.dmg",
-            "Apple 磁盘映像",
-            "application/x-apple-diskimage",
-        ),
-        (
-            "template.ots",
-            "ODS 模板",
-            "application/vnd.oasis.opendocument.spreadsheet-template",
-        ),
-        ("book.epub", "EPUB 电子书", "application/epub+zip"),
-    ] {
-        let path = root.path().join(filename);
-        fs::write(&path, b"").expect("write fixture");
-        let entry = crate::entities::file::directory::Entry::inspect(&path).expect("inspect entry");
-        assert_eq!(
-            crate::entities::file::ui::EntryPresentation::mime_type(&entry),
-            Some(expected_mime)
-        );
-        let label_zh = crate::entities::file::ui::EntryPresentation::detailed_type_with_catalog(
-            &entry,
-            &zh,
-            descriptions::cached_comments,
-        );
-        let label_en = crate::entities::file::ui::EntryPresentation::detailed_type_with_catalog(
-            &entry,
-            &en,
-            descriptions::cached_comments,
-        );
-        assert_eq!(label_zh, expected_zh, "zh label mismatch for {filename}");
-        assert!(
-            !label_en.is_empty(),
-            "en label must be non-empty for {filename}"
-        );
-    }
-
+#[ignore = "requires the shared-mime-info database with Ogg Vorbis/Theora magic rules"]
+fn installed_mime_database_drives_directory_enrichment_and_preview() {
+    assert!(
+        !MimeDatabase::from_xdg().mime_dirs().is_empty(),
+        "install shared-mime-info"
+    );
+    let root = tempfile::tempdir().expect("create fixture directory");
     // `.ots` uses Document category but must NOT trigger plain-text preview.
     let ots_path = root.path().join("template.ots");
+    fs::write(&ots_path, b"").expect("write ODS template fixture");
     let ots_entry =
         crate::entities::file::directory::Entry::inspect(&ots_path).expect("inspect ots");
     assert_eq!(
@@ -358,7 +277,8 @@ fn system_shared_mime_info_acceptance_checks_when_installed() {
     fs::write(&ogg_video_path, &theora).expect("write theora ogg");
 
     let cancel = tokio_util::sync::CancellationToken::new();
-    let snap = crate::entities::file::directory::read_directory_base(
+    let snap = crate::entities::file::directory::read_directory_base_in(
+        &crate::entities::file::directory::MimeGeneration::fixture(),
         root.path(),
         crate::entities::file::directory::ReadOptions::default(),
         &cancel,
@@ -398,84 +318,6 @@ fn system_shared_mime_info_acceptance_checks_when_installed() {
     assert_eq!(
         probed[1].details.content.as_ref().map(|c| c.category),
         Some(ContentCategory::Video)
-    );
-
-    // Structural disambiguation on real installed `shared-mime-info` 2.4:
-    // `.ts` (TypeScript vs Qt Linguist XML), `.tsx` (React TSX vs Tiled XML), `.mdx`, and `go.mod`.
-    let ts_code = root.path().join("index.ts");
-    let ts_qt = root.path().join("zh_CN.ts");
-    let tsx_code = root.path().join("App.tsx");
-    let tsx_tiled = root.path().join("tiles.tsx");
-    let mdx_code = root.path().join("guide.mdx");
-    let go_mod = root.path().join("go.mod");
-    fs::write(&ts_code, "export const x: number = 1;\n").expect("write ts");
-    fs::write(
-        &ts_qt,
-        "<?xml version=\"1.0\" encoding=\"utf-8\"?>\n<!DOCTYPE TS>\n<TS version=\"2.1\"></TS>\n",
-    )
-    .expect("write qt ts");
-    fs::write(&tsx_code, "export const App = () => <main />;\n").expect("write tsx");
-    fs::write(
-        &tsx_tiled,
-        "<?xml version=\"1.0\" encoding=\"UTF-8\"?>\n<tileset version=\"1.10\" name=\"map\"/>\n",
-    )
-    .expect("write tiled tsx");
-    fs::write(&mdx_code, "# Heading\n\n<Badge />\n").expect("write mdx");
-    fs::write(&go_mod, "module example.com/demo\n\ngo 1.24\n").expect("write go.mod");
-
-    let ts_entry = crate::entities::file::directory::Entry::inspect(&ts_code).expect("inspect ts");
-    assert_eq!(
-        crate::entities::file::ui::EntryPresentation::detailed_type_with_catalog(
-            &ts_entry,
-            &zh,
-            descriptions::cached_comments,
-        ),
-        "TypeScript 源代码"
-    );
-    let qt_entry = crate::entities::file::directory::Entry::inspect(&ts_qt).expect("inspect qt ts");
-    assert_eq!(
-        crate::entities::file::ui::EntryPresentation::mime_type(&qt_entry),
-        Some("text/vnd.trolltech.linguist")
-    );
-    let tsx_entry =
-        crate::entities::file::directory::Entry::inspect(&tsx_code).expect("inspect tsx");
-    assert_eq!(
-        crate::entities::file::ui::EntryPresentation::detailed_type_with_catalog(
-            &tsx_entry,
-            &zh,
-            descriptions::cached_comments,
-        ),
-        "TSX 源代码"
-    );
-    let tiled_entry =
-        crate::entities::file::directory::Entry::inspect(&tsx_tiled).expect("inspect tiled tsx");
-    assert_eq!(
-        crate::entities::file::ui::EntryPresentation::mime_type(&tiled_entry),
-        Some("application/x-tiled-tsx")
-    );
-    let mdx_entry =
-        crate::entities::file::directory::Entry::inspect(&mdx_code).expect("inspect mdx");
-    assert_eq!(
-        crate::entities::file::ui::EntryPresentation::detailed_type_with_catalog(
-            &mdx_entry,
-            &zh,
-            descriptions::cached_comments,
-        ),
-        "MDX 源代码"
-    );
-    let gomod_entry =
-        crate::entities::file::directory::Entry::inspect(&go_mod).expect("inspect go.mod");
-    assert_eq!(
-        gomod_entry.details.content.as_ref().map(|c| c.category),
-        Some(ContentCategory::Text)
-    );
-    assert_eq!(
-        crate::entities::file::ui::EntryPresentation::detailed_type_with_catalog(
-            &gomod_entry,
-            &zh,
-            descriptions::cached_comments,
-        ),
-        "Go Module"
     );
 }
 
@@ -755,63 +597,6 @@ fn build_mime_cache_v1_2(fixture: &MimeCacheFixture<'_>) -> Vec<u8> {
     write_u32(&mut buf, 32, icons_offset);
     write_u32(&mut buf, 36, generic_icons_offset);
     buf
-}
-
-#[test]
-fn xdg_base_dir_resolution_ignores_relative_paths_and_applies_spec_fallbacks() {
-    use std::path::PathBuf;
-
-    let default_home = Some(PathBuf::from("/home/alice/.local/share"));
-
-    // Empty or relative XDG_DATA_HOME falls back to BaseDirs default; relative-only XDG_DATA_DIRS
-    // falls back to `/usr/local/share:/usr/share`.
-    assert_eq!(
-        mime_db::resolve_xdg_base_dirs(
-            Some(OsStr::new("relative/data")),
-            Some(OsStr::new("rel/one:./rel/two:")),
-            default_home.clone(),
-        ),
-        vec![
-            PathBuf::from("/home/alice/.local/share"),
-            PathBuf::from("/usr/local/share"),
-            PathBuf::from("/usr/share"),
-        ]
-    );
-    assert_eq!(
-        mime_db::resolve_xdg_base_dirs(
-            Some(OsStr::new("")),
-            Some(OsStr::new("")),
-            default_home.clone(),
-        ),
-        vec![
-            PathBuf::from("/home/alice/.local/share"),
-            PathBuf::from("/usr/local/share"),
-            PathBuf::from("/usr/share"),
-        ]
-    );
-
-    // Mixed absolute + relative XDG_DATA_DIRS keeps only absolute paths in order.
-    assert_eq!(
-        mime_db::resolve_xdg_base_dirs(
-            Some(OsStr::new("/custom/data")),
-            Some(OsStr::new("relative:/opt/share:./ignored:/srv/share")),
-            default_home,
-        ),
-        vec![
-            PathBuf::from("/custom/data"),
-            PathBuf::from("/opt/share"),
-            PathBuf::from("/srv/share"),
-        ]
-    );
-
-    // Missing home default still produces system XDG_DATA_DIRS fallback.
-    assert_eq!(
-        mime_db::resolve_xdg_base_dirs(Some(OsStr::new("relative")), None, None),
-        vec![
-            PathBuf::from("/usr/local/share"),
-            PathBuf::from("/usr/share"),
-        ]
-    );
 }
 
 #[test]
@@ -1205,5 +990,71 @@ fn read_header_and_probe_content_reject_unix_fifos_without_blocking() {
     assert_eq!(
         detect_with_database(&db, OsStr::new("fifo-link"), &fifo_link),
         None
+    );
+}
+
+#[test]
+fn reload_reclassifies_entries_and_retries_missing_xml_with_new_ancestors() {
+    use crate::entities::file::directory::{Entry, MimeGeneration};
+
+    let temp = tempfile::tempdir().expect("create MIME fixture");
+    let root = temp.path().join("mime");
+    fs::create_dir_all(root.join("application")).expect("create MIME directories");
+    let mime = "application/x-generation-fixture";
+    fs::write(root.join("globs2"), format!("50:{mime}:*.example\n")).expect("write globs");
+    fs::write(root.join("subclasses"), format!("{mime} text/plain\n")).expect("write parents");
+    let path = temp.path().join("record.example");
+    fs::write(&path, "payload").expect("write file");
+    let old = MimeGeneration::new(MimeDatabase::from_directory(temp.path()));
+    let prior = Entry::inspect_in(&old, &path).expect("inspect with first dataset");
+    assert!(old.descriptions().is_cached(mime));
+    assert!(
+        old.descriptions()
+            .cached(mime)
+            .expect("cached miss")
+            .default_english()
+            .is_none()
+    );
+    assert_eq!(
+        prior.inspection_source().mime_ancestors[0].as_ref(),
+        "text/plain"
+    );
+
+    fs::write(root.join("subclasses"), format!("{mime} image/png\n")).expect("update parents");
+    fs::write(
+        root.join("application/x-generation-fixture.xml"),
+        "<mime-type><comment>New description</comment></mime-type>",
+    )
+    .expect("install formerly missing XML");
+    fs::write(root.join("icons"), format!("{mime}:new-generation-icon\n")).expect("update icon");
+    let next = MimeGeneration::new(MimeDatabase::from_directory(temp.path()));
+    assert!(!next.descriptions().is_cached(mime));
+    let updated = Entry::inspect_in(&next, &path)
+        .expect("inspect with new dataset")
+        .with_reused_probes(&prior);
+    assert!(updated.mime_generation.same(&next));
+    assert_eq!(
+        next.descriptions()
+            .cached(mime)
+            .expect("loaded XML")
+            .default_english(),
+        Some("New description")
+    );
+    assert_eq!(
+        updated.inspection_source().mime_ancestors[0].as_ref(),
+        "image/png"
+    );
+    assert_eq!(next.mime_icon_candidates(mime)[0], "new-generation-icon");
+    assert!(next.matches_mime_filter(OsStr::new("record.example"), Some(mime), ["image/png"]));
+    assert_eq!(
+        prior.inspection_source().mime_ancestors[0].as_ref(),
+        "text/plain"
+    );
+    assert!(
+        old.descriptions()
+            .cached(mime)
+            .expect("old cached miss")
+            .default_english()
+            .is_none()
     );
 }

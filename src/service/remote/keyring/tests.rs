@@ -153,15 +153,16 @@ async fn endpoint_lock_serializes_same_key_allows_distinct_keys_and_cleans_up() 
     use std::sync::atomic::{AtomicBool, Ordering};
     use tokio::sync::Notify;
 
+    let keyring = Arc::new(Keyring::default());
     let first_key = "test-lock:endpoint-a".to_owned();
     let other_key = "test-lock:endpoint-b".to_owned();
 
-    let first_guard = lock_endpoint(first_key.clone()).await;
+    let first_guard = keyring.lock_endpoint(first_key.clone()).await;
 
     // A distinct endpoint acquires immediately without blocking.
     let other_guard = tokio::time::timeout(
         std::time::Duration::from_secs(1),
-        lock_endpoint(other_key.clone()),
+        keyring.lock_endpoint(other_key.clone()),
     )
     .await
     .expect("distinct endpoint must not block");
@@ -172,8 +173,9 @@ async fn endpoint_lock_serializes_same_key_allows_distinct_keys_and_cleans_up() 
     let entered_flag = Arc::clone(&second_entered);
     let acquired_notify = Arc::clone(&second_acquired);
     let second_key = first_key.clone();
+    let second_keyring = keyring.clone();
     let second_task = tokio::spawn(async move {
-        let _guard = lock_endpoint(second_key).await;
+        let _guard = second_keyring.lock_endpoint(second_key).await;
         entered_flag.store(true, Ordering::SeqCst);
         acquired_notify.notify_one();
     });
@@ -193,7 +195,7 @@ async fn endpoint_lock_serializes_same_key_allows_distinct_keys_and_cleans_up() 
     .expect("second writer must proceed once first releases");
     second_task.await.expect("join second writer");
 
-    let locks = ENDPOINT_LOCKS.lock().expect("endpoint locks");
+    let locks = keyring.locks.lock().expect("endpoint locks");
     assert!(!locks.contains_key(&first_key));
     assert!(!locks.contains_key(&other_key));
 }
@@ -557,6 +559,7 @@ mod dbus_integration {
         tokio::runtime::Runtime::new()
             .expect("Tokio")
             .block_on(async {
+                let keyring = Keyring::default();
                 let sftp_srv = Address::parse("sftp://alice@example.com/srv").expect("sftp");
                 let sftp_home = Address::parse("sftp://alice@example.com/home").expect("sftp home");
                 let sftp_other = Address::parse("sftp://bob@example.com/srv").expect("bob");
@@ -571,16 +574,17 @@ mod dbus_integration {
                         .expect("lookup unavailable")
                         .is_none()
                 );
-                assert!(!delete(&sftp_srv).await.expect("delete unavailable"));
+                assert!(!keyring.delete(&sftp_srv).await.expect("delete unavailable"));
                 assert!(matches!(
-                    store(
-                        &sftp_srv,
-                        &Credentials {
-                            password: "pw".to_owned(),
-                            ..Default::default()
-                        }
-                    )
-                    .await,
+                    keyring
+                        .store(
+                            &sftp_srv,
+                            &Credentials {
+                                password: "pw".to_owned(),
+                                ..Default::default()
+                            }
+                        )
+                        .await,
                     Err(Error::Unavailable)
                 ));
 
@@ -609,15 +613,16 @@ mod dbus_integration {
                 assert!(!store_state.lock().expect("store").has_default);
 
                 // 3. Store SFTP password, verify lookup across folders & isolation.
-                store(
-                    &sftp_srv,
-                    &Credentials {
-                        password: "initial-password".to_owned(),
-                        ..Default::default()
-                    },
-                )
-                .await
-                .expect("store password");
+                keyring
+                    .store(
+                        &sftp_srv,
+                        &Credentials {
+                            password: "initial-password".to_owned(),
+                            ..Default::default()
+                        },
+                    )
+                    .await
+                    .expect("store password");
                 assert!(has_saved(&sftp_home).await.expect("has_saved"));
                 let fetched = lookup(&sftp_home)
                     .await
@@ -691,16 +696,17 @@ mod dbus_integration {
                     .next()
                     .cloned()
                     .expect("initial canonical item");
-                store(
-                    &sftp_srv,
-                    &Credentials {
-                        private_key: Some(PathBuf::from("/home/alice/.ssh/id_ed25519")),
-                        key_passphrase: Some("key-secret".to_owned()),
-                        ..Default::default()
-                    },
-                )
-                .await
-                .expect("store private key");
+                keyring
+                    .store(
+                        &sftp_srv,
+                        &Credentials {
+                            private_key: Some(PathBuf::from("/home/alice/.ssh/id_ed25519")),
+                            key_passphrase: Some("key-secret".to_owned()),
+                            ..Default::default()
+                        },
+                    )
+                    .await
+                    .expect("store private key");
                 {
                     let guard = store_state.lock().expect("store");
                     assert_eq!(guard.items.len(), 1);
@@ -721,16 +727,17 @@ mod dbus_integration {
                 assert_eq!(key_creds.key_passphrase.as_deref(), Some("key-secret"));
 
                 // 5b. Unencrypted private key (empty passphrase) round-trips with key_passphrase = None.
-                store(
-                    &sftp_srv,
-                    &Credentials {
-                        private_key: Some(PathBuf::from("/home/alice/.ssh/id_ed25519")),
-                        key_passphrase: None,
-                        ..Default::default()
-                    },
-                )
-                .await
-                .expect("store unencrypted key");
+                keyring
+                    .store(
+                        &sftp_srv,
+                        &Credentials {
+                            private_key: Some(PathBuf::from("/home/alice/.ssh/id_ed25519")),
+                            key_passphrase: None,
+                            ..Default::default()
+                        },
+                    )
+                    .await
+                    .expect("store unencrypted key");
                 assert_eq!(store_state.lock().expect("store").items.len(), 1);
                 let unencrypted_creds = lookup(&sftp_srv)
                     .await
@@ -803,9 +810,9 @@ mod dbus_integration {
                     ..Default::default()
                 };
                 let (r1, r2, r3) = tokio::join!(
-                    store(&sftp_srv, &pw_update),
-                    store(&sftp_srv, &key_a_update),
-                    store(&sftp_srv, &key_b_update),
+                    keyring.store(&sftp_srv, &pw_update),
+                    keyring.store(&sftp_srv, &key_a_update),
+                    keyring.store(&sftp_srv, &key_b_update),
                 );
                 r1.expect("concurrent pw store");
                 r2.expect("concurrent key_a store");
@@ -859,15 +866,16 @@ mod dbus_integration {
                 assert!(cross_proc_survived.has_secret());
 
                 // 6. Store SMB password separately without touching SFTP item.
-                store(
-                    &smb_share,
-                    &Credentials {
-                        password: "smb-password".to_owned(),
-                        ..Default::default()
-                    },
-                )
-                .await
-                .expect("store smb");
+                keyring
+                    .store(
+                        &smb_share,
+                        &Credentials {
+                            password: "smb-password".to_owned(),
+                            ..Default::default()
+                        },
+                    )
+                    .await
+                    .expect("store smb");
                 assert_eq!(store_state.lock().expect("store").items.len(), 2);
                 assert_eq!(
                     lookup(&smb_share)
@@ -879,8 +887,8 @@ mod dbus_integration {
                 );
 
                 // 7. Delete SFTP credentials; SMB remains intact; second delete returns false.
-                assert!(delete(&sftp_srv).await.expect("delete sftp"));
-                assert!(!delete(&sftp_srv).await.expect("delete sftp again"));
+                assert!(keyring.delete(&sftp_srv).await.expect("delete sftp"));
+                assert!(!keyring.delete(&sftp_srv).await.expect("delete sftp again"));
                 assert!(
                     lookup(&sftp_srv)
                         .await
@@ -896,7 +904,8 @@ mod dbus_integration {
                         .await
                         .expect("has_saved volume empty")
                 );
-                store_volume_passphrase(luks_uuid, "Backup Vault", "vault-passphrase")
+                keyring
+                    .store_volume_passphrase(luks_uuid, "Backup Vault", "vault-passphrase")
                     .await
                     .expect("store volume passphrase");
                 assert!(
@@ -918,7 +927,8 @@ mod dbus_integration {
                         .is_none()
                 );
                 // Replacing updates in place without touching remote credentials.
-                store_volume_passphrase(luks_uuid, "Backup Vault", "rotated-passphrase")
+                keyring
+                    .store_volume_passphrase(luks_uuid, "Backup Vault", "rotated-passphrase")
                     .await
                     .expect("replace volume passphrase");
                 assert_eq!(
@@ -930,12 +940,14 @@ mod dbus_integration {
                 );
                 assert!(has_saved(&smb_share).await.expect("smb still intact"));
                 assert!(
-                    delete_volume_passphrase(luks_uuid)
+                    keyring
+                        .delete_volume_passphrase(luks_uuid)
                         .await
                         .expect("delete volume passphrase")
                 );
                 assert!(
-                    !delete_volume_passphrase(luks_uuid)
+                    !keyring
+                        .delete_volume_passphrase(luks_uuid)
                         .await
                         .expect("delete volume passphrase again")
                 );

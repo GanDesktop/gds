@@ -26,10 +26,7 @@ use crate::{
     features::file_operations::{
         Batch, Kind as DeleteKind, history, names, new_folder, recycle, rename, templates,
     },
-    shared::{
-        i18n,
-        lib::clipboard::{self, Clipboard},
-    },
+    shared::{i18n, lib::clipboard},
 };
 
 pub(in crate::pages::workspace) struct LocalOps<'a>(pub &'a Context);
@@ -825,9 +822,10 @@ impl LocalOps<'_> {
                 }
                 let count = uris.len();
                 let weak = self.0.downgrade();
+                let clipboard = self.0.0.clipboard.clone();
                 self.0.0.owner.with(|| {
                     drop(spawn_local(async move {
-                        let result = Clipboard::current().write_uris(uris).await;
+                        let result = clipboard.write_uris(uris).await;
                         let Some(ctx) = weak.upgrade() else {
                             return;
                         };
@@ -860,9 +858,10 @@ impl LocalOps<'_> {
                     clipboard::Mode::Copy
                 };
                 let weak = self.0.downgrade();
+                let clipboard = self.0.0.clipboard.clone();
                 self.0.0.owner.with(|| {
                     drop(spawn_local(async move {
-                        let result = Clipboard::current().write(mode, paths).await;
+                        let result = clipboard.write(mode, paths).await;
                         let Some(ctx) = weak.upgrade() else {
                             return;
                         };

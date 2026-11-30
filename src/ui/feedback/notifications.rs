@@ -1,17 +1,19 @@
 //! Suite-wide expanded toast notifications emitting AT-SPI `'notification'` (`Role::Alert`).
 
 mod interaction;
+mod routing;
 pub mod surface;
 #[cfg(test)]
 mod tests;
 
 use std::any::TypeId;
-use std::cell::{Cell, RefCell};
+use std::cell::RefCell;
 use std::collections::{BTreeSet, HashMap};
 use std::rc::Rc;
 use std::time::Duration;
 
 pub use interaction::{close_all, close_current, focus, is_focused};
+pub use routing::Notifications;
 use zgui::prelude::*;
 use zgui::reactive::{
     LocalStorage, RenderEffect, RwSignal, Signal, on_cleanup_local, provide_local_context,
@@ -156,7 +158,36 @@ impl Report {
         self
     }
 
-    /// Publishes this report to the active window's notification stack.
+    fn trace(&self) {
+        match self.level {
+            Level::Error => {
+                tracing::error!(
+                    target: "gds::ui::notifications",
+                    details = ?self.details,
+                    "{}",
+                    self.summary
+                );
+            }
+            Level::Warning => {
+                tracing::warn!(
+                    target: "gds::ui::notifications",
+                    details = ?self.details,
+                    "{}",
+                    self.summary
+                );
+            }
+            Level::Info | Level::Success => {
+                tracing::info!(
+                    target: "gds::ui::notifications",
+                    details = ?self.details,
+                    "{}",
+                    self.summary
+                );
+            }
+        }
+    }
+
+    /// Publishes this report within the current window or through the application when called at its root.
     pub fn show(self) {
         report(self);
     }
@@ -283,12 +314,6 @@ pub(crate) struct NotificationQueue {
     runtime: RwSignal<Option<Rc<RefCell<QueueRuntime>>>, LocalStorage>,
 }
 
-thread_local! {
-    static MOUNTED_HOSTS: RefCell<Vec<(u64, NotificationQueue)>> = const { RefCell::new(Vec::new()) };
-    static NEXT_HOST_ID: Cell<u64> = const { Cell::new(0) };
-    static FALLBACK_QUEUE: RefCell<Option<NotificationQueue>> = const { RefCell::new(None) };
-}
-
 impl NotificationQueue {
     fn new() -> Self {
         let rt = Rc::new(RefCell::new(QueueRuntime::default()));
@@ -311,29 +336,15 @@ impl NotificationQueue {
         self.runtime.try_get_untracked().flatten()
     }
 
-    pub(crate) fn active() -> Self {
-        if zgui::reactive::is_ui_thread()
-            && let Some(queue) = use_local_context::<Self>().filter(|q| q.is_alive())
-        {
-            return queue;
-        }
-        if let Some(mounted) = MOUNTED_HOSTS.with(|hosts| {
-            let mut list = hosts.borrow_mut();
-            list.retain(|&(_, q)| q.is_alive());
-            list.last().map(|&(_, q)| q)
-        }) {
-            return mounted;
-        }
-        FALLBACK_QUEUE.with(|slot| {
-            if let Some(queue) = *slot.borrow()
-                && queue.is_alive()
-            {
-                return queue;
-            }
-            let queue = Self::new();
-            *slot.borrow_mut() = Some(queue);
-            queue
-        })
+    fn local() -> Option<Self> {
+        zgui::reactive::is_ui_thread()
+            .then(use_local_context::<Self>)
+            .flatten()
+            .filter(|q| q.is_alive())
+    }
+
+    fn current() -> Option<Self> {
+        Self::local().or_else(|| Gds::try_current()?.ui().notifications().current_queue())
     }
 
     fn register_host_ref(self, node_ref: NodeRef) {
@@ -367,34 +378,7 @@ impl NotificationQueue {
         }
     }
 
-    pub(crate) fn push(self, report: Report) {
-        match report.level {
-            Level::Error => {
-                tracing::error!(
-                    target: "gds::ui::notifications",
-                    details = ?report.details,
-                    "{}",
-                    report.summary
-                );
-            }
-            Level::Warning => {
-                tracing::warn!(
-                    target: "gds::ui::notifications",
-                    details = ?report.details,
-                    "{}",
-                    report.summary
-                );
-            }
-            Level::Info | Level::Success => {
-                tracing::info!(
-                    target: "gds::ui::notifications",
-                    details = ?report.details,
-                    "{}",
-                    report.summary
-                );
-            }
-        }
-
+    fn push(self, report: Report) {
         let slot = report.slot;
         let autohide = report
             .autohide_override
@@ -797,19 +781,14 @@ pub fn NotificationHost(children: Children) -> impl IntoView {
 
     let queue = NotificationQueue::new();
     provide_local_context(queue);
-    let host_id = NEXT_HOST_ID.with(|cell| {
-        let next = cell.get().wrapping_add(1);
-        cell.set(next);
-        next
-    });
-    MOUNTED_HOSTS.with(|hosts| {
-        hosts.borrow_mut().push((host_id, queue));
-    });
     let items = queue.items();
 
     let host_ref = NodeRef::new();
     let column_ref = NodeRef::new();
     queue.register_host_ref(column_ref);
+    if let (Some(app), Some(window)) = (Gds::try_current(), try_use_window()) {
+        app.ui().notifications().register(window, queue);
+    }
 
     let has_items = Signal::derive_local(move || !items.get().is_empty());
     register_occlusion_surface(host_ref, column_ref, has_items);
@@ -865,9 +844,6 @@ pub fn NotificationHost(children: Children) -> impl IntoView {
     on_cleanup_local(move || {
         drop(watch);
         drop(root_guard.borrow_mut().take());
-        MOUNTED_HOSTS.with(|hosts| {
-            hosts.borrow_mut().retain(|&(id, _)| id != host_id);
-        });
         queue.clear_timers();
     });
 
@@ -898,9 +874,13 @@ pub fn NotificationHost(children: Children) -> impl IntoView {
     }
 }
 
-/// Pushes a structured [`Report`] into the active notification stack.
+/// Reports to the current window. At the application root delivery waits for a focused host.
 pub fn report(report: Report) {
-    NotificationQueue::active().push(report);
+    if let Some(app) = Gds::try_current() {
+        app.ui().notifications().destination().report(report);
+    } else {
+        routing::Destination::Window(NotificationQueue::local()).report(report);
+    }
 }
 
 /// Pushes an informational notification.

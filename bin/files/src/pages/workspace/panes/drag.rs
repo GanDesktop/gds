@@ -13,9 +13,7 @@ use zgui::prelude::{AnyView, Attrs};
 use zgui::view;
 use zgui::view::{EventCx, events};
 
-pub(in crate::pages::workspace) use coordinator::{
-    FileDrag, SidebarGapSection, take_row_pointer_down,
-};
+pub(in crate::pages::workspace) use coordinator::{SidebarGapSection, take_row_pointer_down};
 
 use super::super::{
     projection::geometry::Grid,
@@ -26,6 +24,10 @@ use coordinator::{WindowDragPayload, coordinator_for};
 pub(in crate::pages::workspace) struct DragHost<'a>(pub &'a Context);
 
 impl DragHost<'_> {
+    pub(in crate::pages::workspace) fn install_coordinator(&self) {
+        coordinator::install_coordinator(self.0);
+    }
+
     /// Window-level floating preview portal for in-window file and tab drags.
     ///
     /// Mounted once on the Files workspace pane so tab previews stay visible on non-directory views

@@ -16,6 +16,8 @@ mod executable;
 #[cfg(feature = "desktop")]
 pub mod file_transfer;
 #[cfg(feature = "desktop")]
+pub mod mime;
+#[cfg(feature = "desktop")]
 pub mod recent_files;
 #[cfg(feature = "desktop")]
 mod session;

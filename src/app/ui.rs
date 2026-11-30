@@ -1,4 +1,6 @@
 //! Shared presentation services independent of native window ownership.
+pub(crate) mod host;
+
 use std::cell::{Cell, RefCell};
 use std::future::Future;
 use std::pin::Pin;
@@ -7,7 +9,6 @@ use std::sync::Mutex;
 
 use zgui::reactive::{Owner, enter_non_reactive_zone, on_cleanup_local, spawn_local};
 use zgui::runtime::WindowHandle;
-use zgui::view::{HostHandle, current_host};
 use zgui_ui::overlay::OverlayState;
 
 use super::task_manager::Tasks;
@@ -16,7 +17,8 @@ use crate::service::desktop::{Desktop, OpenContext};
 use crate::service::logs::Store;
 use crate::ui::IconThemeRegistry;
 use crate::ui::logs::Options as LogsOptions;
-use crate::ui::notifications::{self, Level, Report};
+use crate::ui::metadata::DesktopIcons;
+use crate::ui::notifications::{Level, Notifications, Report};
 use crate::ui::time::ClockState;
 
 /// Asynchronous external URL opener registered on [`Ui`].
@@ -37,50 +39,43 @@ fn take_pending_log_options() -> Option<LogsOptions> {
         .and_then(|mut slot| slot.take())
 }
 
-struct TransientEntry {
-    id: u64,
-    host: Option<HostHandle>,
-    dismiss: Rc<dyn Fn()>,
-}
+type Dismiss = Rc<dyn Fn()>;
 
-thread_local! {
-    static NEXT_TRANSIENT_ID: Cell<u64> = const { Cell::new(1) };
-    static TRANSIENT_DISMISSERS: RefCell<Vec<TransientEntry>> = const { RefCell::new(Vec::new()) };
-}
+#[derive(Clone, Default)]
+struct Transients(Rc<RefCell<Vec<Dismiss>>>);
 
-/// Token guard unregistering a window-scoped transient dismissal callback when dropped.
+/// Unregisters one callback from its own window, even when dropped outside a view context.
 pub struct TransientDismissGuard {
-    id: u64,
+    callbacks: std::rc::Weak<RefCell<Vec<Dismiss>>>,
+    dismiss: std::rc::Weak<dyn Fn()>,
 }
 
 impl Drop for TransientDismissGuard {
     fn drop(&mut self) {
-        let id = self.id;
-        TRANSIENT_DISMISSERS.with(|list| {
-            list.borrow_mut().retain(|entry| entry.id != id);
-        });
+        if let Some(callbacks) = self.callbacks.upgrade() {
+            callbacks
+                .borrow_mut()
+                .retain(|entry| !self.dismiss.ptr_eq(&Rc::downgrade(entry)));
+        }
     }
 }
 
-/// Registers a window-scoped callback invoked automatically when a modal dialog opens.
-///
-/// The returned [`TransientDismissGuard`] unregisters the callback when dropped.
+/// Registers a callback until its guard is dropped or the current window closes.
 #[must_use]
 pub fn register_transient_dismissal(dismiss: impl Fn() + 'static) -> TransientDismissGuard {
-    let id = NEXT_TRANSIENT_ID.with(|cell| {
-        let id = cell.get();
-        cell.set(id.saturating_add(1));
-        id
-    });
-    let host = current_host();
-    TRANSIENT_DISMISSERS.with(|list| {
-        list.borrow_mut().push(TransientEntry {
-            id,
-            host,
-            dismiss: Rc::new(dismiss),
-        });
-    });
-    TransientDismissGuard { id }
+    let dismiss: Dismiss = Rc::new(dismiss);
+    let host = host::state::<Transients>();
+    let guard = TransientDismissGuard {
+        callbacks: host
+            .as_ref()
+            .map(|h| Rc::downgrade(&h.0))
+            .unwrap_or_default(),
+        dismiss: Rc::downgrade(&dismiss),
+    };
+    if let Some(host) = host {
+        host.0.borrow_mut().push(dismiss);
+    }
+    guard
 }
 
 /// Registers an [`OverlayState`] (menu, popover, or tooltip) for automatic dismissal when a modal
@@ -100,18 +95,10 @@ pub fn register_transient_overlay(overlay: OverlayState) {
 
 /// Dismisses every registered open transient overlay belonging to the current window.
 pub fn dismiss_transients() {
-    let current = current_host();
-    let callbacks: Vec<Rc<dyn Fn()>> = TRANSIENT_DISMISSERS.with(|list| {
-        list.borrow()
-            .iter()
-            .filter(|entry| match (&entry.host, &current) {
-                (Some(a), Some(b)) => a.ptr_eq(b),
-                (None, None) => true,
-                _ => false,
-            })
-            .map(|entry| Rc::clone(&entry.dismiss))
-            .collect()
-    });
+    let Some(host) = host::state::<Transients>() else {
+        return;
+    };
+    let callbacks = host.0.borrow().clone();
     let _non_reactive = enter_non_reactive_zone();
     for dismiss in callbacks {
         dismiss();
@@ -123,26 +110,35 @@ pub struct Ui {
     owner: Owner,
     tasks: Tasks,
     logs: Logs,
+    notifications: Notifications,
     clock: ClockState,
     icon_theme: IconThemeRegistry,
+    pub(crate) desktop_icons: DesktopIcons,
     #[cfg(feature = "desktop")]
     desktop: Desktop,
     url_opener: RefCell<Option<UrlOpener>>,
 }
 
 impl Ui {
-    pub(super) fn new(store: Option<Store>, owner: Owner, tasks: Tasks) -> Self {
+    pub(super) fn new(
+        store: Option<Store>,
+        owner: Owner,
+        tasks: Tasks,
+        desktop_appearance: crate::appearance::DesktopAppearance,
+    ) -> Self {
         let clock = ClockState::new(owner.clone(), tasks.clone());
         #[cfg(feature = "desktop")]
         let desktop = Desktop::new(tasks.scope());
         let logs = Logs::new(store);
-        let icon_theme = IconThemeRegistry::new(owner.clone(), tasks.clone());
+        let icon_theme = IconThemeRegistry::new(owner.clone(), tasks.clone(), desktop_appearance);
         Self {
             owner,
             tasks,
             logs,
+            notifications: Notifications::new(),
             clock,
             icon_theme,
+            desktop_icons: DesktopIcons::default(),
             #[cfg(feature = "desktop")]
             desktop,
             url_opener: RefCell::new(None),
@@ -151,6 +147,10 @@ impl Ui {
 
     pub fn logs(&self) -> &Logs {
         &self.logs
+    }
+
+    pub fn notifications(&self) -> &Notifications {
+        &self.notifications
     }
 
     pub fn icon_theme(&self) -> &IconThemeRegistry {
@@ -173,6 +173,12 @@ impl Ui {
         let url = url.into();
         let custom_opener = self.url_opener.borrow().clone();
         let scope = self.tasks.scope();
+        let destination = self.notifications.destination();
+        let report_error = move |url: &str, error: String| {
+            tracing::warn!(%error, url, "failed to launch external URL");
+            destination
+                .report(Report::new(Level::Error, format!("Cannot open {url}")).detail(error));
+        };
 
         if !scope.has_runtime() {
             if let Some(opener) = custom_opener {
@@ -180,12 +186,12 @@ impl Ui {
                 self.owner.with(|| {
                     spawn_local(async move {
                         if let Err(error) = opener(target.clone()).await {
-                            report_url_open_error(&target, error);
+                            report_error(&target, error);
                         }
                     });
                 });
             } else {
-                report_url_open_error(&url, "application background runtime is unavailable".into());
+                report_error(&url, "application background runtime is unavailable".into());
             }
             return;
         }
@@ -220,18 +226,13 @@ impl Ui {
             spawn_local(async move {
                 match task.await {
                     Ok(Ok(())) => {}
-                    Ok(Err(error)) => report_url_open_error(&target, error),
+                    Ok(Err(error)) => report_error(&target, error),
                     Err(crate::service::task_manager::Error::Closed(_)) => {}
-                    Err(error) => report_url_open_error(&target, error.to_string()),
+                    Err(error) => report_error(&target, error.to_string()),
                 }
             });
         });
     }
-}
-
-fn report_url_open_error(url: &str, error: String) {
-    tracing::warn!(%error, url, "failed to launch external URL");
-    notifications::report(Report::new(Level::Error, format!("Cannot open {url}")).detail(error));
 }
 
 #[cfg(not(feature = "desktop"))]

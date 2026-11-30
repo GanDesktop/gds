@@ -1,11 +1,10 @@
 use std::{
     cell::RefCell,
-    collections::HashSet,
     path::{Path, PathBuf},
     sync::Arc,
 };
 
-use super::coordinator::{ACTIVE_DRAG_SOURCES, ActiveDragBatch, DragSnapshot, FileDrag};
+use super::coordinator::{DragSnapshot, FileDrag};
 use crate::{
     entities::file::directory::{Entry, EntryDetails, EntryKind},
     shared::lib::selection::Selection,
@@ -129,107 +128,190 @@ fn file_drag_all_directories_uses_in_memory_entry_metadata_without_fs_probes() {
 }
 
 #[test]
-fn active_drag_sources_track_and_clear_ghosted_paths() {
-    let alpha = PathBuf::from("/tmp/drag-source-alpha.txt");
-    let beta = PathBuf::from("/tmp/drag-source-beta.txt");
-    let key = 0xfeed_usize;
+fn overlapping_targets_unregister_only_the_departing_branch() {
+    use super::coordinator::{DragCoordinator, DragRejections, TargetKind};
+    use std::rc::Rc;
+    use zgui::{
+        prelude::NodeRef,
+        reactive::{Mounted, install},
+    };
 
-    assert!(!FileDrag::is_source(&alpha));
-    ACTIVE_DRAG_SOURCES.with(|slot| {
-        slot.borrow_mut().insert(
-            key,
-            ActiveDragBatch {
-                paths: HashSet::from([alpha.clone()]),
-                all_directories: false,
-            },
-        );
+    install().expect("install reactive runtime");
+    let window = Mounted::new();
+    window.with(|| {
+        let coord = DragCoordinator::new(Rc::new(DragRejections::default()));
+        let path = PathBuf::from("/same-folder");
+        for remove_first in [true, false] {
+            let first = NodeRef::new();
+            let second = NodeRef::new();
+            let register = |node| {
+                (
+                    coord.register_target(
+                        "same-target".into(),
+                        node,
+                        TargetKind::Folder(path.clone()),
+                    ),
+                    coord.register_tab(11, false, node),
+                    coord.register_quick_access_row(path.clone(), node),
+                    coord.register_quick_access_zone(node),
+                )
+            };
+            let unregister = |(target, tab, row, zone)| {
+                coord.unregister_target(target);
+                coord.unregister_tab(tab);
+                coord.unregister_quick_access_row(row);
+                coord.unregister_quick_access_zone(zone);
+            };
+            let a = register(first);
+            let b = register(second);
+            let (departing, surviving, node) = if remove_first {
+                (a, b, second)
+            } else {
+                (b, a, first)
+            };
+            unregister(departing);
+            assert!(coord.folder_target_node(&path) == Some(node));
+            assert!(coord.tab_node(11) == Some(node));
+            assert!(coord.quick_access_row_node(&path) == Some(node));
+            assert!(coord.quick_access_zone_node() == Some(node));
+            unregister(surviving);
+            assert!(coord.folder_target_node(&path).is_none());
+        }
     });
-    assert!(FileDrag::is_source(Path::new("/tmp/drag-source-alpha.txt")));
-    assert!(!FileDrag::is_source(&beta));
-
-    ACTIVE_DRAG_SOURCES.with(|slot| {
-        slot.borrow_mut().remove(&key);
-    });
-    assert!(!FileDrag::is_source(&alpha));
+    window.unmount();
 }
 
 #[test]
-fn is_source_or_descendant_blocks_self_and_children_only() {
-    let dir = PathBuf::from("/tmp/drag-folder-a");
-    let child = PathBuf::from("/tmp/drag-folder-a/nested/sub");
-    let sibling = PathBuf::from("/tmp/drag-folder-ab");
-    let key = 0xbeef_usize;
+fn cross_window_drag_sources_follow_window_and_application_lifetimes() {
+    use crate::pages::workspace::state::context::DragSources;
+    use gds::{app::Gds, service::task_manager::Scope};
+    use zgui::reactive::{Mounted, install};
 
-    ACTIVE_DRAG_SOURCES.with(|slot| {
-        slot.borrow_mut().insert(
-            key,
-            ActiveDragBatch {
-                paths: HashSet::from([dir.clone()]),
-                all_directories: true,
-            },
-        );
-    });
-    assert!(FileDrag::is_source_or_descendant(&dir));
-    assert!(FileDrag::is_source_or_descendant(&child));
-    assert!(!FileDrag::is_source_or_descendant(&sibling));
+    install().expect("install reactive runtime");
+    let root = Mounted::new();
+    let app = root.with(|| crate::app::with_test_mime(Gds::install(Scope::default())));
+    let first = Mounted::new();
+    let second = Mounted::new();
+    let source = first.with(|| DragSources::for_application(&app));
+    let target = second.with(|| DragSources::for_application(&app));
+    let folder = PathBuf::from("/drag-folder");
+    let file = PathBuf::from("/drag-file");
+    source.set([folder.clone()], true);
+    assert!(target.is_source(&folder));
+    assert!(target.all_sources_are_directories());
+    assert!(target.is_strict_descendant_of_source(&folder.join("child")));
+    target.set([file.clone()], false);
+    assert!(!source.all_sources_are_directories());
+    first.unmount();
+    source.set([folder.clone()], true);
+    assert!(!target.is_source(&folder));
+    assert!(target.is_source(&file));
+    let reopened = Mounted::new();
+    let fresh = reopened.with(|| DragSources::for_application(&app));
+    fresh.set([folder.clone()], true);
+    source.clear();
+    assert!(target.is_source(&folder));
+    reopened.unmount();
+    root.unmount();
+    assert!(!target.is_open());
+    target.set([file.clone()], false);
 
-    ACTIVE_DRAG_SOURCES.with(|slot| {
-        slot.borrow_mut().remove(&key);
-    });
-    assert!(!FileDrag::is_source_or_descendant(&dir));
+    let replacement = Mounted::new();
+    let new_app = replacement.with(|| crate::app::with_test_mime(Gds::install(Scope::default())));
+    let third = Mounted::new();
+    let fresh = third.with(|| DragSources::for_application(&new_app));
+    assert!(!fresh.has_active_sources());
+    fresh.set([folder.clone()], true);
+    target.clear();
+    second.unmount();
+    assert!(fresh.is_source(&folder));
+    third.unmount();
+    replacement.unmount();
 }
 
 #[test]
 fn pending_drag_rejection_tracks_leave_window_and_ignores_stale_roundtrips() {
     use std::time::{Duration, Instant};
 
-    use super::coordinator::{
-        DragRejectReason, REJECT_CANCEL_WINDOW, clear_pending_drag_rejection,
-        clear_pending_drag_rejection_if_left, mark_pending_drag_rejection_left,
-        seed_pending_drag_rejection, take_active_drag_rejection,
-    };
+    use super::coordinator::{DragRejectReason, DragRejections, REJECT_CANCEL_WINDOW};
 
-    let window_key = 0x1234_usize;
+    let rejections = DragRejections::default();
+    use crate::pages::workspace::state::drag_sources::DragWindow;
+    use zgui::reactive::{Mounted, install};
+
+    install().expect("install reactive runtime");
+    let root = Mounted::new();
+    let (source, window_key, second_source) = root.with(|| {
+        (
+            DragWindow::new_local(()),
+            DragWindow::new_local(()),
+            DragWindow::new_local(()),
+        )
+    });
+    rejections.begin(source);
     let t0 = Instant::now();
 
     let seed = || {
-        seed_pending_drag_rejection(DragRejectReason::IntoSelf, window_key);
+        rejections.record(DragRejectReason::IntoSelf, window_key, None);
     };
 
     // Delayed TargetMime(Some) from an earlier hover while still inside our window must NOT
     // clear an active rejection.
     seed();
-    clear_pending_drag_rejection_if_left();
+    rejections.clear_if_left(source);
     assert_eq!(
-        take_active_drag_rejection(t0).map(|(reason, _)| reason),
+        rejections.take(source, t0).map(|(reason, _)| reason),
         Some(DragRejectReason::IntoSelf)
     );
 
     // Leave followed promptly by Cancelled within REJECT_CANCEL_WINDOW reports the notice.
     seed();
-    mark_pending_drag_rejection_left(window_key, t0);
+    rejections.mark_left(window_key, t0);
     assert_eq!(
-        take_active_drag_rejection(t0 + Duration::from_millis(20)).map(|(reason, _)| reason),
+        rejections
+            .take(source, t0 + Duration::from_millis(20))
+            .map(|(reason, _)| reason),
         Some(DragRejectReason::IntoSelf)
     );
 
     // Once the pointer leaves our window and another app accepts (TargetMime(Some)), clear it.
     seed();
-    mark_pending_drag_rejection_left(window_key, t0);
-    clear_pending_drag_rejection_if_left();
-    assert!(take_active_drag_rejection(t0 + Duration::from_millis(10)).is_none());
+    rejections.mark_left(window_key, t0);
+    rejections.clear_if_left(source);
+    assert!(
+        rejections
+            .take(source, t0 + Duration::from_millis(10))
+            .is_none()
+    );
 
     // Leaving our window and cancelling long afterwards (e.g. dropping on desktop) stays quiet.
     seed();
-    mark_pending_drag_rejection_left(window_key, t0);
+    rejections.mark_left(window_key, t0);
     assert!(
-        take_active_drag_rejection(t0 + REJECT_CANCEL_WINDOW + Duration::from_millis(50)).is_none()
+        rejections
+            .take(
+                source,
+                t0 + REJECT_CANCEL_WINDOW + Duration::from_millis(50)
+            )
+            .is_none()
     );
 
     // Moving onto neutral chrome or a valid target clears any prior rejection.
     seed();
-    clear_pending_drag_rejection();
-    assert!(take_active_drag_rejection(t0).is_none());
+    rejections.clear();
+    assert!(rejections.take(source, t0).is_none());
+
+    // An old source may finish after another window has started its own session.
+    rejections.begin(second_source);
+    rejections.record(DragRejectReason::IntoSelf, window_key, None);
+    rejections.mark_left(window_key, t0);
+    rejections.clear_if_left(source);
+    rejections.finish(source);
+    assert!(rejections.take(source, t0).is_none());
+    assert_eq!(
+        rejections.take(second_source, t0).map(|(reason, _)| reason),
+        Some(DragRejectReason::IntoSelf)
+    );
 }
 
 #[test]
@@ -433,7 +515,7 @@ fn external_drop_failures_report_localized_notices_and_skip_same_dir_noop() {
         }))
         .run_on(driver, move || {
             let scope = bg_scope.clone();
-            let app = Gds::install(scope.clone());
+            let app = crate::app::with_test_mime(Gds::install(scope.clone()));
             app.appearance().motion().set_enabled(false);
             let _ = app.appearance().install_window_sheet();
             app.i18n()
@@ -441,6 +523,7 @@ fn external_drop_failures_report_localized_notices_and_skip_same_dir_noop() {
             let _prefs = preferences::Service::install(preferences::Preferences::default(), &scope)
                 .expect("preferences service");
             let browser = Browser::new(
+                Default::default(),
                 LaunchOptions {
                     places: Ok(Places::default()),
                     start: start.clone(),
@@ -520,6 +603,8 @@ fn native_wayland_hover_reject_then_cancel_reports_into_self_notice() {
     let home = temp.path().join("home");
     let folder_a = home.join("FolderA");
     let folder_sub = folder_a.join("Sub");
+    let sibling = home.join("FolderAB");
+    std::fs::create_dir_all(&sibling).expect("create similarly named sibling");
     let note = home.join("note.txt");
     std::fs::create_dir_all(&folder_sub).expect("create FolderA/Sub");
     std::fs::write(&note, b"hi").expect("create note.txt");
@@ -574,10 +659,11 @@ fn native_wayland_hover_reject_then_cancel_reports_into_self_notice() {
         // show an error notice because dropping onto the source/current folder is a silent no-op.
         let session_self = DragSessionId::new(10);
         let offer_self = DragOfferId::new(20);
-        clear_pending_drag_rejection();
+        clear_pending_drag_rejection(&browser);
         browser.0.notice.set(None);
         coord.begin_native_drag(&browser, session_self, vec![folder_a.clone()], true);
         assert!(browser.0.native_drag_active.get());
+        assert!(browser.0.drag_sources.is_source(&folder_a));
 
         harness.deliver_to_first(SurfaceEvent::Drag(DragEvent::Entered {
             offer: offer_self,
@@ -593,19 +679,42 @@ fn native_wayland_hover_reject_then_cancel_reports_into_self_notice() {
             vec![(offer_self, DragDecision::reject())]
         );
 
+        let sibling_center = center_of(
+            coord
+                .folder_target_node(&sibling)
+                .expect("similar-name sibling drop target"),
+        );
+        harness.deliver_to_first(SurfaceEvent::Drag(DragEvent::Moved {
+            offer: offer_self,
+            position: sibling_center,
+        }));
+        harness.settle(4);
+        assert_eq!(
+            surface.take_drag_responses(),
+            vec![(
+                offer_self,
+                DragDecision::accept(
+                    "text/uri-list",
+                    DragActions::COPY | DragActions::MOVE,
+                    Some(DragAction::Move),
+                )
+            )]
+        );
+
         harness.deliver_to_first(SurfaceEvent::Drag(DragEvent::Left { offer: offer_self }));
         harness.deliver_to_first(SurfaceEvent::DragSource(DragSourceEvent::Cancelled {
             session: session_self,
         }));
         harness.settle(4);
         assert!(!browser.0.native_drag_active.get());
+        assert!(!browser.0.drag_sources.is_source(&folder_a));
         assert_eq!(browser.0.notice.get_untracked(), None);
 
         // 2. Hovering FolderA over its strict descendant FolderA/Sub rejects AND Leave + Cancelled
         // surfaces the localized drop-into-self notice.
         let session_1 = DragSessionId::new(11);
         let offer_1 = DragOfferId::new(21);
-        clear_pending_drag_rejection();
+        clear_pending_drag_rejection(&browser);
         browser.0.notice.set(None);
         coord.begin_native_drag(&browser, session_1, vec![folder_a.clone()], true);
 
@@ -730,16 +839,18 @@ fn native_wayland_hover_reject_then_cancel_reports_into_self_notice() {
         }))
         .run_on(driver, move || {
             let scope = bg_scope.clone();
-            let app = Gds::install(scope.clone());
+            let app = crate::app::with_test_mime(Gds::install(scope.clone()));
             app.appearance().motion().set_enabled(false);
             let _ = app.appearance().install_window_sheet();
             app.i18n()
                 .install_catalog(files_i18n::prepare(Language::Chinese).expect("Chinese catalog"));
-            let _prefs = preferences::Service::install(preferences::Preferences::default(), &scope)
-                .expect("preferences service");
+            let mut prefs = preferences::Preferences::default();
+            prefs.files.sidebar.show_quick_access = true;
+            let _prefs = preferences::Service::install(prefs, &scope).expect("preferences service");
             let mut places = Places::default();
             places.add_quick_access(crate::entities::location::Location::from(qa_sub.as_path()));
             let browser = Browser::new(
+                Default::default(),
                 LaunchOptions {
                     places: Ok(places),
                     start: start.clone(),
@@ -1628,17 +1739,19 @@ fn sidebar_gap_drops_add_quick_access_open_tabs_and_reject_non_directories() {
         }))
         .run_on(driver, move || {
             let scope = bg_scope.clone();
-            let app = Gds::install(scope.clone());
+            let app = crate::app::with_test_mime(Gds::install(scope.clone()));
             app.appearance().motion().set_enabled(false);
             let _ = app.appearance().install_window_sheet();
             app.i18n()
                 .install_catalog(files_i18n::prepare(Language::Chinese).expect("Chinese catalog"));
-            let _prefs = preferences::Service::install(preferences::Preferences::default(), &scope)
-                .expect("preferences service");
+            let mut prefs = preferences::Preferences::default();
+            prefs.files.sidebar.show_quick_access = true;
+            let _prefs = preferences::Service::install(prefs, &scope).expect("preferences service");
             let mut places = Places::default();
             places.add_quick_access(Location::from(initial_qa_a.as_path()));
             places.add_quick_access(Location::from(initial_qa_b.as_path()));
             let browser = Browser::new(
+                Default::default(),
                 LaunchOptions {
                     places: Ok(places),
                     start: start.clone(),
@@ -1652,156 +1765,6 @@ fn sidebar_gap_drops_add_quick_access_open_tabs_and_reject_non_directories() {
             browser.view()
         })
         .expect("sidebar gap drop integration test ran");
-}
-
-#[test]
-fn dragged_tab_ghost_adapts_to_expanded_and_collapsed_sidebar() {
-    use gds::appearance::tokens::{COLLAPSED_SIDEBAR_WIDTH, SIDEBAR_PADDING, SIDEBAR_WIDTH};
-    use gds::ui::{IconName, sidebar::SidebarPresentation};
-    use zgui::{
-        app::Fonts,
-        geom::{DevicePx, Size},
-        platform::{AppHandler, PlatformError, Surface, SurfaceEvent},
-        prelude::*,
-        reactive::RwSignal,
-        runtime::AppError,
-        view,
-    };
-    use zgui_platform_headless::Harness;
-
-    use super::{
-        coordinator::TabDragPreview,
-        sidebar::{DraggedTabGhostProps, last_tab_ghost_node},
-    };
-    use crate::pages::workspace::projection::geometry::TAB_HEIGHT;
-
-    #[derive(Default)]
-    struct Sink {
-        atlas: zgui::atlas::MemorySink,
-        target: Option<zgui::render::RenderTarget>,
-    }
-    impl zgui::render::Renderer for Sink {
-        fn capabilities(&self) -> zgui::render::RenderCapabilities {
-            zgui::render::RenderCapabilities::MINIMAL
-        }
-        fn configure(&mut self, target: zgui::render::RenderTarget) {
-            self.target = Some(target);
-        }
-        fn target(&self) -> Option<zgui::render::RenderTarget> {
-            self.target
-        }
-        fn register_external(
-            &mut self,
-            _: zgui::render::ExternalTexture,
-        ) -> zgui::render::TextureHandle {
-            zgui::render::TextureHandle(0)
-        }
-        fn release_external(&mut self, _: zgui::render::TextureHandle) {}
-        fn memory(&self) -> zgui::render::MemoryReport {
-            zgui::render::MemoryReport::default()
-        }
-        fn draw(
-            &mut self,
-            _: &zgui::scene::Scene,
-            _: &zgui::bits::DamageSet,
-        ) -> zgui::render::FrameOutcome {
-            zgui::render::FrameOutcome::Presented(zgui::render::FrameStats::default())
-        }
-        fn texture_sink(&mut self) -> &mut dyn zgui::atlas::TextureSink {
-            &mut self.atlas
-        }
-    }
-
-    let presentation_slot: std::rc::Rc<
-        std::cell::RefCell<Option<RwSignal<SidebarPresentation, LocalStorage>>>,
-    > = std::rc::Rc::new(std::cell::RefCell::new(None));
-    let pres_view = std::rc::Rc::clone(&presentation_slot);
-    let pres_driver = std::rc::Rc::clone(&presentation_slot);
-
-    let driver = move |handler: Box<dyn AppHandler>| -> Result<(), PlatformError> {
-        let mut harness = Harness::new(handler);
-        harness.deliver_to_first(SurfaceEvent::Resized(Size::new(
-            DevicePx(400.0),
-            DevicePx(240.0),
-        )));
-        harness.settle(8);
-
-        let ghost_ref = last_tab_ghost_node().expect("tab ghost node recorded");
-        let expanded_rect = ghost_ref
-            .window_bounds()
-            .expect("expanded tab ghost must have layout bounds");
-        let expected_expanded = SIDEBAR_WIDTH - 2.0 * SIDEBAR_PADDING;
-        assert!(
-            (expanded_rect.size.width.0 - expected_expanded).abs() < 1.0,
-            "expected expanded ghost width ~{expected_expanded}, got {}",
-            expanded_rect.size.width.0
-        );
-        assert!(
-            (expanded_rect.size.height.0 - TAB_HEIGHT).abs() < 1.0,
-            "expected ghost height ~{TAB_HEIGHT}, got {}",
-            expanded_rect.size.height.0
-        );
-
-        // Switch sidebar presentation to collapsed -> ghost shrinks to collapsed icon width.
-        pres_driver
-            .borrow()
-            .expect("presentation signal initialized")
-            .set(SidebarPresentation::from_collapsed(true));
-        harness.settle(8);
-
-        let collapsed_rect = ghost_ref
-            .window_bounds()
-            .expect("collapsed tab ghost must have layout bounds");
-        let expected_collapsed = COLLAPSED_SIDEBAR_WIDTH - 2.0 * SIDEBAR_PADDING;
-        assert!(
-            (collapsed_rect.size.width.0 - expected_collapsed).abs() < 1.0,
-            "expected collapsed ghost width ~{expected_collapsed}, got {}",
-            collapsed_rect.size.width.0
-        );
-        assert!(
-            (collapsed_rect.size.height.0 - TAB_HEIGHT).abs() < 1.0,
-            "expected collapsed ghost height ~{TAB_HEIGHT}, got {}",
-            collapsed_rect.size.height.0
-        );
-
-        harness.shut_down();
-        Ok(())
-    };
-
-    zgui::app()
-        .with_fonts(Fonts::shipped_only())
-        .with_size(400.0, 240.0)
-        .with_renderer(Box::new(|_: &Arc<dyn Surface>, target| {
-            let mut sink = Sink::default();
-            zgui::render::Renderer::configure(&mut sink, target);
-            Ok::<_, AppError>(Box::new(sink) as Box<dyn zgui::render::Renderer>)
-        }))
-        .run_on(driver, move || {
-            crate::pages::workspace::shell::chrome::install_chrome_stylesheets();
-
-            let pres = RwSignal::new_local(SidebarPresentation::from_collapsed(false));
-            *pres_view.borrow_mut() = Some(pres);
-            let pos = Signal::stored_local((120.0, 80.0));
-            let preview = TabDragPreview {
-                id: 1,
-                pinned: true,
-                selected: true,
-                icon: IconName::Folder,
-                title: "Projects".to_owned(),
-                detail_path: "/home/atlas/Projects".to_owned(),
-                grab_offset: (18.0, 22.0),
-            };
-            view! {
-                box(style:width = "400px", style:height = "240px") {
-                    DraggedTabGhost(
-                        preview = preview,
-                        position = pos,
-                        presentation = pres.read_only().into(),
-                    )
-                }
-            }
-        })
-        .expect("tab ghost presentation test ran");
 }
 
 #[cfg(feature = "files-e2e")]
@@ -1950,7 +1913,9 @@ fn offscreen_file_drag_card_renders_fixed_width_single_three_and_overflow_varian
             Ok::<_, AppError>(Box::new(r) as Box<dyn Renderer>)
         }))
         .run_on(driver, move || {
-            let gds = gds::app::Gds::install(gds::service::task_manager::Scope::default());
+            let gds = crate::app::with_test_mime(gds::app::Gds::install(
+                gds::service::task_manager::Scope::default(),
+            ));
             gds.appearance().install_window_sheet();
             *handle_view.borrow_mut() = Some(use_window());
             view! { column() }

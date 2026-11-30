@@ -78,6 +78,13 @@ impl Sources {
     /// # Errors
     /// Reports unavailable platform watches, retaining the previous watcher.
     pub fn refresh(&mut self) -> notify::Result<()> {
+        self.refresh_with(|watcher, path| watcher.watch(path, RecursiveMode::NonRecursive))
+    }
+
+    fn refresh_with(
+        &mut self,
+        mut watch: impl FnMut(&mut RecommendedWatcher, &Path) -> notify::Result<()>,
+    ) -> notify::Result<()> {
         let targets: BTreeSet<_> = self
             .requested
             .iter()
@@ -127,7 +134,7 @@ impl Sources {
             })?;
         let mut active_directories = BTreeMap::new();
         for (directory, identity) in directories {
-            match watcher.watch(&directory, RecursiveMode::NonRecursive) {
+            match watch(&mut watcher, &directory) {
                 Ok(()) => {
                     active_directories.insert(directory, identity);
                 }

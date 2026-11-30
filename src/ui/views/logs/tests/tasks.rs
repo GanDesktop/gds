@@ -204,3 +204,62 @@ fn unnamed_task_uses_source_file_basename_and_reclick_toggles_selection_off() {
         });
     });
 }
+
+#[test]
+fn clicking_an_idle_scope_opens_details_and_disclosure_only_folds_the_tree() {
+    use zgui::geom::{CssPx, Point};
+    use zgui::platform::SurfaceEvent;
+    use zgui::vocab::{Modifiers, PointerAction, PointerButton, PointerEvent, Timestamp};
+
+    run_headless_logs(true, Some(Store::new()), |harness, gds| {
+        let root = gds.tasks().scope();
+        let idle = root.named_child("File previews");
+        let snap = root.snapshot();
+        let child = snap
+            .scopes
+            .iter()
+            .find(|s| s.name == "File previews")
+            .unwrap();
+        assert!(child.source.unwrap().file().ends_with("tasks.rs"));
+        let parent = child.parent.unwrap();
+        with_viewer_probe(|probe| probe.active_tab.set("tasks".into()));
+        pump_frames(harness);
+
+        let (x, y) = with_task_probe(|probe| {
+            let origin = probe.list_ref.window_bounds().unwrap().origin;
+            let scale = probe.list_ref.scale();
+            (origin.x.0 / scale, origin.y.0 / scale)
+        });
+        let mut click = |dx, dy, ms: u64| {
+            let point = Point::new(CssPx(x + dx), CssPx(y + dy));
+            for (action, offset) in [(PointerAction::Pressed, 0), (PointerAction::Released, 5)] {
+                harness.deliver_to_first(SurfaceEvent::Pointer {
+                    action,
+                    event: PointerEvent::mouse(point).with_button(PointerButton::Primary),
+                    modifiers: Modifiers::NONE,
+                    timestamp: Timestamp::from_origin(Duration::from_millis(ms + offset)),
+                });
+            }
+            pump_frames(harness);
+        };
+        // The newly created child follows the pre-existing service scopes.
+        let last_row = with_task_probe(|probe| probe.row_count.get_untracked() - 1);
+        click(80.0, (last_row as f32 + 0.5) * 30.0, 10);
+        with_task_probe(|probe| assert_eq!(probe.selected.get_untracked(), Some(child.id)));
+        click(22.0, 15.0, 30);
+        with_task_probe(|probe| {
+            assert!(
+                probe
+                    .collapsed
+                    .with_untracked(|folded| folded.contains(&parent))
+            );
+            assert_eq!(probe.row_count.get_untracked(), 1);
+            assert_eq!(probe.selected.get_untracked(), Some(child.id));
+        });
+        tick_tasks(harness);
+        with_task_probe(|probe| assert_eq!(probe.selected.get_untracked(), Some(child.id)));
+        drop(idle);
+        tick_tasks(harness);
+        with_task_probe(|probe| assert_eq!(probe.selected.get_untracked(), None));
+    });
+}

@@ -297,7 +297,13 @@ impl Page {
         job: impl FnOnce() -> anyhow::Result<T> + Send + 'static,
         done: impl FnOnce(anyhow::Result<T>) + 'static,
     ) {
-        let task = self.window().scope.spawn_blocking_named(name, job);
+        let fonts = Gds::try_current()
+            .map(|app| app.fonts())
+            .unwrap_or_default();
+        let task = self
+            .window()
+            .scope
+            .spawn_blocking_named(name, move || fonts.scope(job));
         self.local(async move {
             done(
                 task.await
@@ -418,7 +424,10 @@ pub fn mount(
     })));
     p.background(
         "Load annotation font families",
-        || Ok(gds::appearance::typography::installed_families()),
+        || {
+            gds::service::fonts::SystemFonts::with_current(|fonts| fonts.svg());
+            Ok(gds::appearance::typography::installed_families())
+        },
         move |result| match result {
             Ok(families) => p.window().fonts.update(|options| {
                 options.extend(

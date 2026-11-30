@@ -3,13 +3,12 @@ use std::time::Duration;
 use zgui::app::app;
 use zgui::platform::{AppHandler, PlatformError, Surface, SurfaceEvent};
 use zgui::prelude::*;
-use zgui::reactive::{Mounted, RwSignal, install};
+use zgui::reactive::RwSignal;
 use zgui::vocab::{KeyEvent, KeyState, Modifiers, Timestamp};
 use zgui_platform_headless::Harness;
 
 use super::{
-    HelpDialogProps, HelpPageProps, OpenHelp, Shortcut, ShortcutHeadingProps, ShortcutRowProps,
-    ShortcutSectionProps,
+    HelpDialogProps, Shortcut, ShortcutHeadingProps, ShortcutRowProps, ShortcutSectionProps,
 };
 
 #[derive(Default)]
@@ -64,30 +63,7 @@ impl zgui::render::Renderer for NullRenderer {
 }
 
 #[test]
-fn help_components_build_sections_shortcut_ranges_and_dialog_dismissal() {
-    install().ok();
-    let scope = Mounted::new();
-    scope.with(|| {
-        let _token = OpenHelp;
-        let _view = view! {
-            HelpPage {
-                ShortcutSection {
-                    ShortcutHeading { "Navigation" }
-                    ShortcutRow(
-                        label = "Back",
-                        shortcut = Shortcut::parse("Alt+Left").expect("valid Alt+Left shortcut"),
-                    )
-                    ShortcutRow(
-                        label = "Switch tab",
-                        shortcut = Shortcut::parse("Ctrl+1").expect("valid Ctrl+1 shortcut"),
-                        range_end = Shortcut::parse("Ctrl+9"),
-                    )
-                }
-            }
-        };
-    });
-    scope.unmount();
-
+fn alt_c_dismisses_the_help_dialog() {
     let open_cell = std::rc::Rc::new(std::cell::RefCell::new(None));
     let open_for_view = std::rc::Rc::clone(&open_cell);
     let handler = app()

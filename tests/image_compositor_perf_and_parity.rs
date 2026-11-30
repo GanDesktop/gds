@@ -356,7 +356,7 @@ fn assert_text_alignment_with_rendered_pixels(content: &str, position: [f32; 2],
     );
 }
 
-fn section_8_5_benchmark_ops() -> Vec<RasterOp> {
+fn mixed_vector_and_redaction_ops() -> Vec<RasterOp> {
     let ops = vec![
         // 0..10: Prefix scene
         RasterOp::Rect {
@@ -675,9 +675,38 @@ fn measure_text_bounds_proportional_multiline_cjk_and_pixel_alignment() {
 }
 
 #[test]
-fn section_8_5_benchmark_2560x1440_workload() {
+fn clipped_vector_and_blur_updates_match_full_size_composition() {
     let base = textured_canvas(2560, 1440);
-    let ops = section_8_5_benchmark_ops();
+    let ops = mixed_vector_and_redaction_ops();
+    let mut reference = base.clone();
+    composite_ops(&mut reference, &ops).expect("reference composition");
+
+    let mut prefix = base.clone();
+    composite_ops(&mut prefix, &ops[..13]).expect("compose before blur");
+    assert_clipped_parity(
+        &base,
+        &prefix,
+        &reference,
+        &ops[13..],
+        PixelRect::new(870, 470, 320, 220),
+        "blur",
+    );
+    composite_ops(&mut prefix, &ops[13..16]).expect("compose before vector");
+    assert_clipped_parity(
+        &base,
+        &prefix,
+        &reference,
+        &ops[16..],
+        PixelRect::new(160, 480, 320, 220),
+        "vector",
+    );
+}
+
+#[test]
+#[ignore = "manual compositor benchmark; run in release mode with --ignored --nocapture"]
+fn benchmark_2560x1440_composition() {
+    let base = textured_canvas(2560, 1440);
+    let ops = mixed_vector_and_redaction_ops();
 
     // Warm up once so fontdb initialization does not skew steady-state timings.
     let mut warmup_prefix = base.clone();
@@ -712,27 +741,7 @@ fn section_8_5_benchmark_2560x1440_workload() {
         composite_ops(&mut full_commit, &ops).expect("full 2560x1440 commit should succeed");
     });
 
-    let mut reference_full = base.clone();
-    composite_ops(&mut reference_full, &ops).expect("reference full composite");
-    assert_eq!(full_commit.as_raw(), reference_full.as_raw());
-    assert_clipped_parity(
-        &base,
-        &warmup_prefix,
-        &reference_full,
-        &ops[16..],
-        dirty_vector,
-        "section_8_5_vector_320x220",
-    );
-    assert_clipped_parity(
-        &base,
-        &blur_prefix,
-        &reference_full,
-        &ops[13..],
-        dirty_blur,
-        "section_8_5_blur_320x220",
-    );
-
-    print_section_8_5_report(
+    print_benchmark_report(
         prefix_time,
         drag_vector_time,
         drag_blur_time,
@@ -740,7 +749,7 @@ fn section_8_5_benchmark_2560x1440_workload() {
     );
 }
 
-fn print_section_8_5_report(
+fn print_benchmark_report(
     prefix_time: Duration,
     drag_vector_time: Duration,
     drag_blur_time: Duration,
@@ -751,7 +760,7 @@ fn print_section_8_5_report(
     } else {
         "release"
     };
-    println!("=== Section 8.5 Benchmark (2560x1440 sRGB RGBA8, 20 ops, profile={profile}) ===");
+    println!("=== Compositor Benchmark (2560x1440 sRGB RGBA8, 20 ops, profile={profile}) ===");
     println!(
         "  a) Prefix preparation (0..16, clone + composite_ops): {:.2} ms",
         prefix_time.as_secs_f64() * 1000.0

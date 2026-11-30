@@ -112,7 +112,15 @@ impl LoadRequest {
     ) -> Result<Option<Arc<DirectorySnapshot>>, directory::Error> {
         self.path
             .as_ref()
-            .map(|path| directory::read_directory_base(path, self.options, cancel).map(Arc::new))
+            .map(|path| {
+                directory::read_directory_base_in(
+                    &directory::MimeGeneration::fixture(),
+                    path,
+                    self.options,
+                    cancel,
+                )
+                .map(Arc::new)
+            })
             .transpose()
     }
     /// Read the requested local directory's base metadata, emitting progressive snapshots
@@ -122,6 +130,7 @@ impl LoadRequest {
     /// Reports [`directory::Error::Cancelled`] when `cancel` fires, or a failed filesystem read.
     pub fn load_base_streaming(
         &self,
+        mime: &directory::MimeGeneration,
         stream: directory::StreamOptions,
         cancel: &CancellationToken,
         on_progress: impl FnMut(Arc<DirectorySnapshot>),
@@ -129,7 +138,8 @@ impl LoadRequest {
         self.path
             .as_ref()
             .map(|path| {
-                directory::read_directory_base_streaming(
+                directory::read_directory_base_streaming_in(
+                    mime,
                     path,
                     self.options,
                     stream,
@@ -382,6 +392,19 @@ impl<V: HistoryView> Navigation<V> {
     }
     pub fn pending_path(&self) -> Option<&Path> {
         self.pending.request().and_then(LoadRequest::path)
+    }
+
+    /// Retire the old worker while retaining its intended visit and any committed partial route.
+    pub fn restart_pending_read(&mut self) -> Option<LoadRequest> {
+        let request = match &mut self.pending {
+            PendingLoad::PendingInitial(request) | PendingLoad::StreamingPartial(request) => {
+                request
+            }
+            PendingLoad::Idle => return None,
+        };
+        request.id = NEXT_REQUEST_ID.fetch_add(1, Ordering::Relaxed);
+        self.revision = request.id;
+        Some(request.clone())
     }
 
     pub fn prepare_open(

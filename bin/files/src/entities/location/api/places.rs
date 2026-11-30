@@ -10,7 +10,7 @@ use accessor::{Accessor, TxOutcome, XdgSyncState};
 use record::{PlacesMeta, QuickAccessLocation, SavedLocation, ViewSettings};
 use user_dirs::{DirProbe, reconcile_probe_paths, seed_probe_paths};
 
-pub(crate) use user_dirs::{LoadedUserDirs, UserDirsSource, XdgUserDirs};
+pub(crate) use user_dirs::{LoadedUserDirs, UserDirsSource, XdgUserDirSlot, XdgUserDirs};
 
 mod accessor;
 mod record;

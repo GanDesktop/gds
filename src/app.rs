@@ -1,7 +1,12 @@
 //! Native application services shared across windows on one UI thread.
-use std::{cell::RefCell, rc::Rc, sync::OnceLock};
-use zgui::reactive::{Owner, on_cleanup_local, provide_local_context, use_local_context};
+use std::{cell::Cell, rc::Rc};
+use zgui::reactive::{
+    LocalStorage, Owner, StoredValue, on_cleanup_local, prelude::GetValue, provide_local_context,
+    use_local_context,
+};
 
+mod process;
+pub use process::ProcessResources;
 mod task_manager;
 pub use task_manager::Tasks;
 #[cfg(feature = "appearance")]
@@ -17,9 +22,13 @@ pub mod ui;
 #[cfg(feature = "ui")]
 pub use ui::Ui;
 
-static PROCESS_EXECUTOR: OnceLock<Option<zgui::tokio::Installed>> = OnceLock::new();
-
 struct Services {
+    #[cfg(feature = "system-fonts")]
+    fonts: std::sync::Arc<crate::service::fonts::SystemFonts>,
+    #[cfg(feature = "file-inspection")]
+    thumbnail_quota: std::sync::Arc<crate::service::file_inspection::ExternalSemaphore>,
+    #[cfg(feature = "remote")]
+    keyring: std::sync::Arc<crate::service::remote::keyring::Keyring>,
     owner: Owner,
     tasks: Tasks,
     #[cfg(feature = "appearance")]
@@ -30,13 +39,27 @@ struct Services {
     ui: Ui,
 }
 
+// The owner holds the service registry. The UI thread only remembers how to find it.
+type RootServices = StoredValue<Rc<Services>, LocalStorage>;
+
 thread_local! {
-    static CURRENT: RefCell<Option<Gds>> = const { RefCell::new(None) };
+    static CURRENT: Cell<Option<RootServices>> = const { Cell::new(None) };
 }
 
 /// Shared application services context. Clones point to the same UI-thread registry.
-#[derive(Clone)]
-pub struct Gds(Rc<Services>);
+pub struct Gds {
+    root: RootServices,
+    services: Option<Rc<Services>>,
+}
+
+impl Clone for Gds {
+    fn clone(&self) -> Self {
+        Self {
+            root: self.root,
+            services: self.services.clone().or_else(|| self.root.try_get_value()),
+        }
+    }
+}
 
 impl Gds {
     /// Install application services inside the active `zgui` reactive root before opening windows.
@@ -46,9 +69,9 @@ impl Gds {
     /// context and on the current UI thread.
     pub fn install(scope: crate::service::task_manager::Scope) -> Self {
         #[cfg(feature = "ui")]
-        return Self::install_inner(scope, None, false);
+        return Self::install_inner(scope, None, false, None);
         #[cfg(not(feature = "ui"))]
-        return Self::install_inner(scope, false);
+        return Self::install_inner(scope, false, None);
     }
 
     /// Install application services for a process-lived [`Supervisor`](crate::service::task_manager::Supervisor).
@@ -57,9 +80,9 @@ impl Gds {
     /// initializing for the first time in the process.
     pub fn install_process(scope: crate::service::task_manager::Scope) -> Self {
         #[cfg(feature = "ui")]
-        return Self::install_inner(scope, None, true);
+        return Self::install_inner(scope, None, true, None);
         #[cfg(not(feature = "ui"))]
-        return Self::install_inner(scope, true);
+        return Self::install_inner(scope, true, None);
     }
 
     /// Install application services together with an optional UI log collector.
@@ -68,7 +91,7 @@ impl Gds {
         scope: crate::service::task_manager::Scope,
         logs: Option<crate::service::logs::Store>,
     ) -> Self {
-        Self::install_inner(scope, logs, false)
+        Self::install_inner(scope, logs, false, None)
     }
 
     /// Install application services and an optional UI log collector for a process-lived
@@ -78,42 +101,50 @@ impl Gds {
         scope: crate::service::task_manager::Scope,
         logs: Option<crate::service::logs::Store>,
     ) -> Self {
-        Self::install_inner(scope, logs, true)
+        Self::install_inner(scope, logs, true, None)
     }
 
     fn install_inner(
         scope: crate::service::task_manager::Scope,
         #[cfg(feature = "ui")] logs: Option<crate::service::logs::Store>,
         process_lifetime: bool,
+        _process: Option<&ProcessResources>,
     ) -> Self {
         let owner = Owner::current().expect("install GDS inside the application reactive root");
-        let _ = PROCESS_EXECUTOR.get_or_init(|| {
-            let result = if process_lifetime && let Some(handle) = scope.runtime_handle() {
-                zgui::tokio::install_handle(handle.clone())
-            } else {
-                zgui::tokio::install()
-            };
-            match result {
-                Ok(installed) => Some(installed),
-                Err(error) => {
-                    tracing::debug!(
-                        %error,
-                        "background executor already active; retaining existing spawner"
-                    );
-                    None
-                }
-            }
-        });
+        process::bind_background_executor(&scope, process_lifetime);
         if let Some(handle) = scope.runtime_handle() {
             zgui::tokio::enter_here(handle.clone());
         }
         let tasks_scope = scope.clone();
         let tasks = Tasks::new(scope, owner.clone());
+        #[cfg(feature = "system-fonts")]
+        let fonts = _process.map(|p| p.fonts.clone()).unwrap_or_default();
         #[cfg(feature = "appearance")]
-        let appearance = Appearance::new(owner.clone(), tasks.clone());
+        let appearance = fonts.scope(|| {
+            Appearance::new(
+                owner.clone(),
+                tasks.clone(),
+                _process
+                    .map(|p| p.desktop_appearance.clone())
+                    .unwrap_or_default(),
+            )
+        });
         #[cfg(feature = "ui")]
-        let ui = Ui::new(logs, owner.clone(), tasks.clone());
-        let services = Self(Rc::new(Services {
+        let ui = Ui::new(
+            logs,
+            owner.clone(),
+            tasks.clone(),
+            appearance.desktop().clone(),
+        );
+        let services = Rc::new(Services {
+            #[cfg(feature = "system-fonts")]
+            fonts,
+            #[cfg(feature = "file-inspection")]
+            thumbnail_quota: _process
+                .map(|p| p.thumbnail_quota.clone())
+                .unwrap_or_default(),
+            #[cfg(feature = "remote")]
+            keyring: _process.map(|p| p.keyring.clone()).unwrap_or_default(),
             owner,
             tasks,
             #[cfg(feature = "appearance")]
@@ -122,32 +153,41 @@ impl Gds {
             i18n: I18n::new(),
             #[cfg(feature = "ui")]
             ui,
-        }));
-        CURRENT.with(|slot| {
-            assert!(
-                slot.borrow().is_none(),
-                "application services must be installed once per UI thread"
-            );
-            *slot.borrow_mut() = Some(services.clone());
         });
-        provide_local_context(services.clone());
+        let root = StoredValue::new_local(services.clone());
+        assert!(
+            CURRENT.get().is_none(),
+            "application services must be installed once per UI thread"
+        );
+        CURRENT.set(Some(root));
+        // Reading a local context clones its value. Keep only the arena handle
+        // in the context itself, and give each live reader a strong reference.
+        provide_local_context(Self {
+            root,
+            services: None,
+        });
         on_cleanup_local(move || {
             tasks_scope.cancel();
-            CURRENT.with(|slot| {
-                slot.borrow_mut().take();
-            });
+            CURRENT.set(None);
         });
-        services
+        Self {
+            root,
+            services: Some(services),
+        }
     }
 
     /// Look up the installed [`Gds`] context on the current UI thread, if active.
     pub fn try_current() -> Option<Self> {
         if zgui::reactive::is_ui_thread()
-            && let Some(services) = use_local_context::<Self>()
+            && let Some(gds) = use_local_context::<Self>()
         {
-            return Some(services);
+            return gds.services.is_some().then_some(gds);
         }
-        CURRENT.with(|slot| slot.borrow().clone())
+        let root = CURRENT.get()?;
+        Some(Self {
+            root,
+            services: Some(root.try_get_value()?),
+        })
     }
 
     /// Return the installed [`Gds`] context for the current UI thread.
@@ -155,28 +195,49 @@ impl Gds {
         Self::try_current().expect("install GDS services before accessing Gds::current()")
     }
 
+    fn services(&self) -> &Services {
+        self.services.as_deref().expect("GDS root was unmounted")
+    }
+
     /// Run `f` under the application-wide reactive owner rather than a single window owner.
     pub fn with<R>(&self, f: impl FnOnce() -> R) -> R {
-        self.0.owner.with(f)
+        self.services().owner.with(f)
+    }
+
+    #[cfg(feature = "system-fonts")]
+    pub fn fonts(&self) -> std::sync::Arc<crate::service::fonts::SystemFonts> {
+        self.services().fonts.clone()
+    }
+
+    #[cfg(feature = "file-inspection")]
+    pub fn thumbnail_quota(
+        &self,
+    ) -> std::sync::Arc<crate::service::file_inspection::ExternalSemaphore> {
+        self.services().thumbnail_quota.clone()
+    }
+
+    #[cfg(feature = "remote")]
+    pub fn keyring(&self) -> std::sync::Arc<crate::service::remote::keyring::Keyring> {
+        self.services().keyring.clone()
     }
 
     pub fn tasks(&self) -> &Tasks {
-        &self.0.tasks
+        &self.services().tasks
     }
 
     #[cfg(feature = "appearance")]
     pub fn appearance(&self) -> &Appearance {
-        &self.0.appearance
+        &self.services().appearance
     }
 
     #[cfg(feature = "i18n")]
     pub fn i18n(&self) -> &I18n {
-        &self.0.i18n
+        &self.services().i18n
     }
 
     #[cfg(feature = "ui")]
     pub fn ui(&self) -> &Ui {
-        &self.0.ui
+        &self.services().ui
     }
 }
 

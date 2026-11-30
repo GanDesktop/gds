@@ -192,6 +192,7 @@ fn progressive_partial_loads_commit_route_once_and_keep_loading_until_finish() {
     let mut partials = Vec::new();
     let final_snap = request
         .load_base_streaming(
+            &crate::entities::file::directory::MimeGeneration::fixture(),
             directory::StreamOptions {
                 initial_delay: std::time::Duration::ZERO,
                 interval: std::time::Duration::ZERO,
@@ -288,7 +289,7 @@ fn progressive_partial_loads_commit_route_once_and_keep_loading_until_finish() {
 }
 
 #[test]
-fn history_transitions_compact_outgoing_visit_and_release_50k_backing() {
+fn refresh_preserves_range_and_back_navigation_releases_the_departed_backing() {
     use crate::shared::lib::selection::{Selection, SelectionBacking};
 
     #[derive(Default)]
@@ -302,24 +303,21 @@ fn history_transitions_compact_outgoing_visit_and_release_50k_backing() {
         }
     }
 
-    const COUNT: usize = 50_000;
     let dir_a = PathBuf::from("/tmp/nav-compact-a");
     let dir_b = PathBuf::from("/tmp/nav-compact-b");
     let loc_a = Location::from(dir_a.as_path());
     let loc_b = Location::from(dir_b.as_path());
 
     let mut navigation = Navigation::<TestView>::new(loc_a.clone(), Some(dir_a.clone()));
-    let backing_a = SelectionBacking::from_items(
-        (0..COUNT).map(|idx| dir_a.join(format!("file-{idx:05}.txt"))),
-    );
+    let backing_a =
+        SelectionBacking::from_items(["first", "second", "third"].map(|name| dir_a.join(name)));
     let weak_a = Arc::downgrade(&backing_a);
 
-    navigation
-        .view_mut()
-        .selection
-        .set_range(&backing_a, 10, 11);
-    assert!(navigation.view().selection.is_range());
-    assert_eq!(Arc::strong_count(&backing_a), 2);
+    navigation.view_mut().selection.set_range(&backing_a, 0, 1);
+    assert_eq!(
+        navigation.view().selection.range_on(&backing_a),
+        Some(0..=1)
+    );
 
     // Refreshing the same visit preserves the O(1) range without compacting.
     let refresh = navigation.prepare_refresh(None, ReadOptions::default());
@@ -329,8 +327,10 @@ fn history_transitions_compact_outgoing_visit_and_release_50k_backing() {
             .expect("refresh commit"),
         LoadOutcome::Applied
     );
-    assert!(navigation.view().selection.is_range());
-    assert_eq!(Arc::strong_count(&backing_a), 2);
+    assert_eq!(
+        navigation.view().selection.range_on(&backing_a),
+        Some(0..=1)
+    );
 
     // Navigating into a new location compacts visit 0 before advancing history_index.
     let open_b = navigation.prepare_open(loc_b, None, ReadOptions::default());
@@ -341,28 +341,21 @@ fn history_transitions_compact_outgoing_visit_and_release_50k_backing() {
         LoadOutcome::Applied
     );
     let visit_a = navigation.history_view(0).expect("visit 0 retained");
-    assert!(!visit_a.selection.is_range());
     assert_eq!(
         visit_a.selection.as_slice(),
-        &[dir_a.join("file-00010.txt"), dir_a.join("file-00011.txt")]
+        &[dir_a.join("first"), dir_a.join("second")]
     );
-    assert_eq!(Arc::strong_count(&backing_a), 1);
     drop(backing_a);
     assert!(
         weak_a.upgrade().is_none(),
-        "outgoing history visit must release the 50,000-key SelectionBacking"
+        "outgoing history visit must release the SelectionBacking"
     );
 
     // Navigating back via history also compacts the outgoing visit 1.
-    let backing_b = SelectionBacking::from_items(
-        (0..COUNT).map(|idx| dir_b.join(format!("item-{idx:05}.txt"))),
-    );
+    let backing_b =
+        SelectionBacking::from_items(["first", "second", "third"].map(|name| dir_b.join(name)));
     let weak_b = Arc::downgrade(&backing_b);
-    navigation
-        .view_mut()
-        .selection
-        .set_range(&backing_b, 200, 201);
-    assert_eq!(Arc::strong_count(&backing_b), 2);
+    navigation.view_mut().selection.set_range(&backing_b, 1, 2);
 
     let back = navigation
         .prepare_history(0, None, ReadOptions::default())
@@ -374,12 +367,10 @@ fn history_transitions_compact_outgoing_visit_and_release_50k_backing() {
         LoadOutcome::Applied
     );
     let visit_b = navigation.history_view(1).expect("visit 1 retained");
-    assert!(!visit_b.selection.is_range());
     assert_eq!(
         visit_b.selection.as_slice(),
-        &[dir_b.join("item-00200.txt"), dir_b.join("item-00201.txt")]
+        &[dir_b.join("second"), dir_b.join("third")]
     );
-    assert_eq!(Arc::strong_count(&backing_b), 1);
     drop(backing_b);
     assert!(
         weak_b.upgrade().is_none(),

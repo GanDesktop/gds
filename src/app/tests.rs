@@ -62,3 +62,29 @@ fn background_and_blocking_survive_ephemeral_supervisor_shutdown() {
     second_root.unmount();
     second_supervisor.shutdown();
 }
+
+#[test]
+fn application_root_releases_services_after_its_last_client_drops() {
+    use std::rc::Rc;
+    install().expect("install reactive runtime");
+    let root = Mounted::new();
+    let owner = root.owner().clone();
+    let service = root.with(|| Gds::install(Default::default()));
+    let weak = Rc::downgrade(service.services.as_ref().unwrap());
+    let usage = root.with(zgui::reactive::use_local_context::<Gds>).unwrap();
+    assert!(std::ptr::eq(usage.services(), service.services()));
+    drop(usage);
+    drop(service);
+    assert!(root.with(Gds::try_current).is_some());
+    root.unmount();
+    assert!(owner.with(Gds::try_current).is_none());
+    assert!(weak.upgrade().is_none());
+
+    let next = Mounted::new();
+    next.with(|| {
+        Gds::install(Default::default());
+    });
+    assert!(owner.with(Gds::try_current).is_none());
+    assert!(next.with(Gds::try_current).is_some());
+    next.unmount();
+}

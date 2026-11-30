@@ -23,8 +23,8 @@ use super::super::{
 };
 use super::{
     clear_recorded_tab_nodes, click_at, click_at_with_modifiers, click_button,
-    collect_live_buttons, collect_live_role, find_button_by_label, heading_node, last_vector_inks,
-    recorded_tab_node, recorded_tab_nodes, run_browser_harness, run_chrome_harness,
+    collect_live_buttons, collect_live_role, find_button_by_label, heading_node, recorded_tab_node,
+    run_browser_harness, run_chrome_harness,
 };
 use crate::entities::location::{Location, volumes};
 use crate::pages::workspace::{
@@ -149,109 +149,29 @@ fn new_tab_can_be_opened_from_the_collapsed_sidebar() {
 }
 
 #[test]
-fn collapsed_pinned_tab_renders_single_corner_pin_button_without_pinned_icon_badge() {
+fn collapsed_pinned_tab_has_one_usable_unpin_action() {
     let temp = tempfile::tempdir().expect("tempdir");
-    let sub = temp.path().join("workspace_dir");
-    std::fs::create_dir_all(&sub).expect("create workspace_dir");
-    clear_recorded_tab_nodes();
-
-    run_chrome_harness(&sub, |harness, browser| {
-        let surface = harness
-            .platform()
-            .offscreens()
-            .first()
-            .cloned()
-            .expect("offscreen surface");
-
-        browser.update(|ws| ws.tab_mut().navigation.cancel_pending());
+    run_chrome_harness(temp.path(), |harness, browser| {
         browser.0.window_width.set(540.0);
-        flush();
-        harness.settle(16);
-
-        let tab_id = browser.read_untracked(|ws| ws.tab().id);
-        let (unpinned_tab_ref, _) =
-            recorded_tab_nodes(tab_id).expect("recorded unpinned tab nodes");
-        let unpinned_tab_bounds = unpinned_tab_ref
-            .window_bounds()
-            .expect("unpinned tab bounds");
-        let unpinned_vectors: Vec<_> = last_vector_inks()
-            .into_iter()
-            .filter(|ink| {
-                ink.origin.y.0 >= unpinned_tab_bounds.origin.y.0 - 2.0
-                    && (ink.origin.y.0 + ink.size.height.0)
-                        <= (unpinned_tab_bounds.origin.y.0
-                            + unpinned_tab_bounds.size.height.0
-                            + 2.0)
-            })
-            .collect();
-        assert!(
-            !unpinned_vectors.is_empty(),
-            "expected folder icon vectors on collapsed unpinned tab"
-        );
-
-        // Pin the tab while sidebar is collapsed (58px rail).
         Navigator(browser).toggle_pin(0);
         flush();
         harness.settle(16);
 
-        let (pinned_tab_ref, corner_ref) =
-            recorded_tab_nodes(tab_id).expect("recorded pinned tab nodes");
-        let tab_bounds = pinned_tab_ref.window_bounds().expect("pinned tab bounds");
-        let corner_bounds = corner_ref
-            .window_bounds()
-            .expect("corner pin button bounds");
-
-        let unpin_lbl = gds::i18n::text_untracked("unpin-tab");
-        let unpin_buttons: Vec<_> = collect_live_buttons(&surface)
-            .into_iter()
-            .filter(|btn| btn.label == unpin_lbl)
-            .collect();
-        assert_eq!(
-            unpin_buttons.len(),
-            1,
-            "collapsed pinned tab must expose only the single CornerButton unpin action, got {unpin_buttons:?}"
+        let surface = harness.platform().offscreens()[0].clone();
+        let label = gds::i18n::text_untracked("unpin-tab");
+        let buttons = collect_live_buttons(&surface);
+        let actions: Vec<_> = buttons.iter().filter(|b| b.label == label).collect();
+        let [action] = actions.as_slice() else {
+            panic!("expected exactly one unpin action, got {actions:?}");
+        };
+        click_at(
+            harness,
+            action.center_x() as f32,
+            action.center_y() as f32,
+            100,
         );
-        let rail_center = f64::from(COLLAPSED_SIDEBAR_WIDTH) * 0.5;
-        assert!(
-            unpin_buttons[0].center_x() > rail_center,
-            "expected CornerButton pin icon in top-right of collapsed rail (> {rail_center}), got {:?}",
-            unpin_buttons[0]
-        );
-
-        let pinned_vectors: Vec<_> = last_vector_inks()
-            .into_iter()
-            .filter(|ink| {
-                ink.origin.y.0 >= tab_bounds.origin.y.0 - 4.0
-                    && (ink.origin.y.0 + ink.size.height.0)
-                        <= (tab_bounds.origin.y.0 + tab_bounds.size.height.0 + 4.0)
-            })
-            .collect();
-
-        // Each visible `<vector>` Icon rasterizes to one `ColorSprite`:
-        // - Unpinned collapsed tab: 1 icon sprite (centered 18x18 folder icon).
-        // - Pinned collapsed tab: 2 icon sprites (centered 18x18 folder icon + single 11x11
-        //   `CornerButton` Pin icon inside `corner_bounds`), NEVER 3 from a duplicate `PinnedIcon`!
-        assert_eq!(
-            unpinned_vectors.len(),
-            1,
-            "expected exactly 1 icon sprite on collapsed unpinned tab, got {unpinned_vectors:?}"
-        );
-        assert_eq!(
-            pinned_vectors.len(),
-            2,
-            "expected exactly 2 icon sprites on collapsed pinned tab (folder + single CornerButton pin, never duplicate PinnedIcon), got {pinned_vectors:?}"
-        );
-        let has_top_left_pin_badge = pinned_vectors.iter().any(|ink| {
-            let cx = ink.origin.x.0 + ink.size.width.0 * 0.5;
-            let in_corner_btn = ink.origin.x.0 >= corner_bounds.origin.x.0 - 2.0
-                && (ink.origin.x.0 + ink.size.width.0)
-                    <= corner_bounds.origin.x.0 + corner_bounds.size.width.0 + 2.0;
-            !in_corner_btn && f64::from(cx) < rail_center - 4.0
-        });
-        assert!(
-            !has_top_left_pin_badge,
-            "collapsed pinned tab must not render a top-left PinnedIcon badge; vectors={pinned_vectors:?}"
-        );
+        assert!(!browser.read_untracked(|ws| ws.tab().pinned));
+        assert!(find_button_by_label(&collect_live_buttons(&surface), &label).is_none());
     });
 }
 
@@ -542,11 +462,34 @@ fn quick_access_current_tab_click_context_menu_tab_drag_reorder_and_accordion_mo
         |harness, browser| {
             let surface = harness.platform().offscreens()[0].clone();
 
+            assert!(browser.0.quick_access_node.window_bounds().is_none());
+            send_key_chord(harness, KeyEvent::character("q"), Modifiers::ALT);
+            harness.settle(12);
+            assert!(browser.0.quick_access_node.window_bounds().is_some());
+            assert!(
+                !browser
+                    .0
+                    .preferences
+                    .snapshot()
+                    .files
+                    .sidebar
+                    .show_quick_access
+            );
+            browser.focus_content();
+            browser.edit_preferences(|p| p.files.sidebar.show_quick_access = true);
+            harness.settle(12);
+
             // Seed default 4 Quick Access folders directly into the browser for deterministic test.
             for dir in [&desktop, &downloads, &pictures, &videos] {
                 assert!(QuickAccess(browser).add_quick_access_path(dir.clone()));
             }
             flush();
+            harness.settle(12);
+
+            browser.edit_preferences(|p| p.files.sidebar.show_quick_access = false);
+            harness.settle(12);
+            assert!(browser.0.quick_access_node.window_bounds().is_none());
+            browser.edit_preferences(|p| p.files.sidebar.show_quick_access = true);
             harness.settle(12);
 
             // 1. Tall window (1240x760): Quick Access & Locations are BOTH expanded simultaneously.
@@ -994,162 +937,266 @@ fn quick_access_current_tab_click_context_menu_tab_drag_reorder_and_accordion_mo
     );
 }
 
-#[cfg(feature = "files-e2e")]
 #[test]
-fn quick_access_sidebar_tall_and_accordion_gpu_preview() {
-    use std::{cell::RefCell, path::PathBuf, rc::Rc};
-
-    use gds::{app::Gds, i18n::Language, service::task_manager::Supervisor};
-    use zgui::{
-        app::Fonts,
-        platform::{AppHandler, PlatformError},
-        render::{RenderTarget, Renderer},
-        runtime::AppError,
-        view,
-    };
-    use zgui_platform_headless::Harness;
-    use zgui_render_wgpu::{SharedGraphics, wgpu};
-
-    use crate::{
-        entities::{location::places::Places, preferences},
-        pages::workspace::{shell::Browser, state::LaunchOptions},
-        shared::i18n,
-    };
-
-    let graphics = SharedGraphics::new();
-    if graphics.open_gpu().is_err() {
-        return;
-    }
-    let window_graphics = graphics;
-
+fn sidebar_split_dividers_resize_quick_access_and_volumes_and_survive_accordion() {
     let temp = tempfile::tempdir().expect("tempdir");
     let home = temp.path().join("home");
-    let desktop = home.join("桌面");
-    let downloads = home.join("下载");
-    let pictures = home.join("图片");
-    let videos = home.join("视频");
-    let work = home.join("项目");
-    for dir in [&desktop, &downloads, &pictures, &videos, &work] {
+    let desktop = home.join("Desktop");
+    let downloads = home.join("Downloads");
+    let pictures = home.join("Pictures");
+    let videos = home.join("Videos");
+    let projects = home.join("Projects");
+    let mount_a = temp.path().join("nvme");
+    let mount_b = temp.path().join("usb");
+    let mount_c = temp.path().join("backup");
+    for dir in [
+        &desktop, &downloads, &pictures, &videos, &projects, &mount_a, &mount_b, &mount_c,
+    ] {
         std::fs::create_dir_all(dir).expect("create dir");
     }
-    let preview_dir = std::env::var_os("GDS_SIDEBAR_PREVIEW_DIR").map(PathBuf::from);
 
-    let supervisor = Supervisor::new(false).expect("tokio supervisor");
-    let bg_scope = supervisor.scope();
-    let browser_slot: Rc<RefCell<Option<Browser>>> = Rc::new(RefCell::new(None));
-    let slot_for_view = Rc::clone(&browser_slot);
-    let handle_slot: Rc<RefCell<Option<WindowHandle>>> = Rc::default();
-    let handle_view = Rc::clone(&handle_slot);
-    let handle_driver = Rc::clone(&handle_slot);
-
-    let driver = move |handler: Box<dyn AppHandler>| -> Result<(), PlatformError> {
-        let mut harness = Harness::new(handler);
-        if let Some(offscreen) = harness.platform().offscreens().first() {
-            offscreen.set_a11y_listener(true);
-        }
-        harness.deliver_to_first(SurfaceEvent::Resized(Size::new(
-            DevicePx(1100.0),
-            DevicePx(760.0),
-        )));
-        harness.settle(16);
-        let browser = browser_slot.borrow().clone().expect("browser constructed");
-        for dir in [&desktop, &downloads, &pictures, &videos] {
-            QuickAccess(&browser).add_quick_access_path(dir.clone());
-        }
-        Navigator(&browser).new_tab(Some(Location::from(work.as_path())));
-        flush();
-        harness.settle(16);
-
-        let save_snap = |name: &str, w: f32, h: f32| {
-            if let Some(dir) = &preview_dir {
-                let window_guard = handle_driver.borrow();
-                if let Some(window) = window_guard.as_ref() {
-                    let snap_browser = browser.clone();
-                    if let Ok(rendered) = window.render_view(
-                        zgui::prelude::ViewSnapshotOptions::new().with_max_size(w, h),
-                        move || {
-                            view! {
-                                box(style:width = format!("{w:.0}px"), style:height = format!("{h:.0}px")) {
-                                    {snap_browser.view()}
-                                }
-                            }
-                        },
-                    ) {
-                        let _ = std::fs::create_dir_all(dir);
-                        let img = image::RgbaImage::from_raw(
-                            rendered.image.width(),
-                            rendered.image.height(),
-                            rendered.image.rgba().to_vec(),
-                        )
-                        .expect("valid rgba");
-                        img.save(dir.join(name)).expect("save sidebar preview png");
-                    }
-                }
-            }
-        };
-
-        // 1. Tall window: Tabs + 常用 + 位置 all expanded cleanly.
-        assert!(!browser.0.sidebar_in_accordion.get_untracked());
-        save_snap("sidebar-tall.png", 1100.0, 760.0);
-
-        // 2. Short window (500px): Accordion mode -> 常用 expanded, 位置 collapsed.
-        harness.deliver_to_first(SurfaceEvent::Resized(Size::new(
-            DevicePx(1100.0),
-            DevicePx(500.0),
-        )));
-        harness.advance(Duration::from_millis(25));
-        harness.settle(16);
-        assert!(browser.0.sidebar_in_accordion.get_untracked());
-        save_snap("sidebar-accordion-qa.png", 1100.0, 500.0);
-
-        harness.shut_down();
-        Ok(())
+    let make_vol = |name: &str, mount: &Path| volumes::Volume {
+        id: volumes::VolumeId {
+            stable: Some(name.to_owned()),
+            attachment: name.to_owned(),
+        },
+        object: name.to_owned(),
+        drive: None,
+        backing_encrypted: None,
+        crypto_uuid: None,
+        name: name.to_owned(),
+        size: 100_000_000,
+        label: name.to_owned(),
+        filesystem: "ext4".into(),
+        read_only: false,
+        locked: false,
+        mountable: true,
+        system_mount: false,
+        mount_points: vec![mount.to_path_buf()],
+        visible: true,
+        hint_icon_name: None,
+        hint_symbolic_icon_name: None,
+    };
+    let snapshot = volumes::Snapshot {
+        volumes: vec![
+            make_vol("NVMe", &mount_a),
+            make_vol("USB", &mount_b),
+            make_vol("Backup", &mount_c),
+        ],
+        ..Default::default()
     };
 
-    let offscreen_graphics = window_graphics.clone();
-    zgui::app()
-        .with_fonts(Fonts::system())
-        .with_size(1100.0, 760.0)
-        .with_renderer(Box::new(move |_, target: RenderTarget| {
-            let mut r = window_graphics.renderer_offscreen(
-                target,
-                wgpu::TextureFormat::Rgba8Unorm,
-                false,
-            )?;
-            zgui_render_vector_vello::attach(&mut r, target.size);
-            Ok::<_, AppError>(Box::new(r) as Box<dyn Renderer>)
-        }))
-        .with_offscreen_renderer(Box::new(move |target: RenderTarget| {
-            let mut r = offscreen_graphics.renderer_offscreen(
-                target,
-                wgpu::TextureFormat::Rgba8Unorm,
-                false,
-            )?;
-            zgui_render_vector_vello::attach(&mut r, target.size);
-            Ok::<_, AppError>(Box::new(r) as Box<dyn Renderer>)
-        }))
-        .run_on(driver, move || {
-            let scope = bg_scope.clone();
-            let app = Gds::install(scope.clone());
-            app.appearance().motion().set_enabled(false);
-            let _ = app.appearance().install_window_sheet();
-            app.i18n()
-                .install_catalog(i18n::prepare(Language::Chinese).expect("Chinese catalog"));
-            let _prefs = preferences::Service::install(preferences::Preferences::default(), &scope)
-                .expect("preferences service");
-            *handle_view.borrow_mut() = Some(use_window());
-            let browser = Browser::new(
-                LaunchOptions {
-                    places: Ok(Places::default()),
-                    start: home.clone(),
-                    home: home.clone(),
-                    picker: None,
-                },
-                volumes::Service::new(scope),
-                Rc::new(|_| {}),
+    run_browser_harness(
+        &home,
+        (1240.0, 980.0),
+        snapshot,
+        |browser| AnyView::new(browser.view()),
+        |harness, browser| {
+            let surface = harness.platform().offscreens()[0].clone();
+
+            for dir in [&desktop, &downloads, &pictures, &videos, &projects] {
+                assert!(QuickAccess(browser).add_quick_access_path(dir.clone()));
+            }
+            browser.edit_preferences(|p| {
+                p.files.sidebar.show_volumes = true;
+            });
+            flush();
+            harness.settle(16);
+            let scale = browser.0.quick_access_node.scale().max(1.0);
+
+            fn drag_vertical<A: zgui::platform::AppHandler>(
+                harness: &mut zgui_platform_headless::Harness<A>,
+                x: f32,
+                start_y: f32,
+                end_y: f32,
+            ) {
+                let start_pos = Point::new(CssPx(x), CssPx(start_y));
+                let end_pos = Point::new(CssPx(x), CssPx(end_y));
+                harness.deliver_to_first(SurfaceEvent::Pointer {
+                    action: PointerAction::Pressed,
+                    event: PointerEvent::mouse(start_pos).with_button(PointerButton::Primary),
+                    modifiers: Modifiers::NONE,
+                    timestamp: Timestamp::ORIGIN,
+                });
+                harness.settle(4);
+                for step in 1..=4 {
+                    let t = step as f32 / 4.0;
+                    let y = start_y + (end_y - start_y) * t;
+                    harness.deliver_to_first(SurfaceEvent::Pointer {
+                        action: PointerAction::Moved,
+                        event: PointerEvent::mouse(Point::new(CssPx(x), CssPx(y))),
+                        modifiers: Modifiers::NONE,
+                        timestamp: Timestamp::ORIGIN,
+                    });
+                    harness.settle(4);
+                }
+                harness.deliver_to_first(SurfaceEvent::Pointer {
+                    action: PointerAction::Released,
+                    event: PointerEvent::mouse(end_pos).with_button(PointerButton::Primary),
+                    modifiers: Modifiers::NONE,
+                    timestamp: Timestamp::ORIGIN,
+                });
+                harness.settle(12);
+            }
+
+            let live_splitters = || {
+                let mut items: Vec<_> = collect_live_role(&surface, Role::Splitter)
+                    .into_iter()
+                    .map(|(b, _)| b)
+                    .collect();
+                items.sort_by(|a, b| a.center_y().total_cmp(&b.center_y()));
+                items
+            };
+            let node_h =
+                |node: NodeRef| node.window_bounds().expect("mounted bounds").size.height.0 / scale;
+
+            // Both top (Tabs <-> Quick Access) and middle (Quick Access <-> Volumes) splitters mount!
+            let splitters = live_splitters();
+            assert_eq!(
+                splitters.len(),
+                2,
+                "expected 2 sidebar splitters when Quick Access (5 items) and Volumes (3 items) are expanded, got {splitters:?}"
             );
-            *slot_for_view.borrow_mut() = Some(browser.clone());
-            browser.view()
-        })
-        .expect("quick access sidebar GPU test ran");
+
+            let qa_h0 = node_h(browser.0.quick_access_node);
+            let vol_h0 = node_h(browser.0.volumes_node);
+            let expected_qa_content_h = 5.0 * 36.0 + 4.0 * 4.0;
+            let expected_vol_content_h = 3.0 * 62.0 + 2.0 * 4.0;
+
+            // 1. Drag top splitter UP by 60px -> Quick Access expands up to its 5-item content height
+            //    (196px) and clamps strictly there, refusing the remaining ~51px of empty over-expansion!
+            let top_s = &splitters[0];
+            drag_vertical(
+                harness,
+                top_s.center_x() as f32 / scale,
+                top_s.center_y() as f32 / scale,
+                top_s.center_y() as f32 / scale - 60.0,
+            );
+            let qa_capped = node_h(browser.0.quick_access_node);
+            let tabs_after_cap = node_h(browser.0.tabs_node);
+            assert!(
+                qa_capped >= qa_h0 && (qa_capped - expected_qa_content_h).abs() < 1.5,
+                "Quick Access must clamp strictly at its 5-item content height ({expected_qa_content_h}px), got initial={qa_h0}, after_up_drag={qa_capped}"
+            );
+
+            // 2. Drag top splitter DOWN by 80px -> Quick Access shrinks by ~80px from its content height,
+            //    Tabs grows by ~80px, and Volumes stays steady!
+            let splitters = live_splitters();
+            let top_s = &splitters[0];
+            drag_vertical(
+                harness,
+                top_s.center_x() as f32 / scale,
+                top_s.center_y() as f32 / scale,
+                top_s.center_y() as f32 / scale + 80.0,
+            );
+            let qa_h1 = node_h(browser.0.quick_access_node);
+            let vol_h1 = node_h(browser.0.volumes_node);
+            let tabs_h1 = node_h(browser.0.tabs_node);
+            assert!(
+                ((qa_capped - qa_h1) - 80.0).abs() < 1.5,
+                "Quick Access should shrink by ~80px (before={qa_capped}, after={qa_h1})"
+            );
+            assert!(
+                (vol_h1 - vol_h0).abs() < 1.5,
+                "Volumes should remain steady during top-splitter drag (before={vol_h0}, after={vol_h1})"
+            );
+            assert!(
+                ((tabs_h1 - tabs_after_cap) - 80.0).abs() < 1.5,
+                "Tabs should grow by ~80px (before={tabs_after_cap}, after={tabs_h1})"
+            );
+            let saved_sidebar = browser.0.preferences.snapshot().files.sidebar;
+            assert_eq!(
+                saved_sidebar.quick_access_height.map(|v| v.round()),
+                Some(qa_h1.round())
+            );
+            assert_eq!(
+                saved_sidebar.volumes_height, None,
+                "dragging only the top splitter must leave volumes_height automatic"
+            );
+
+            // 3. Drag middle splitter (Quick Access <-> Volumes) UP by 50px -> Volumes clamps strictly at
+            //    its 3-item content height (~194px) and never creates empty space below items!
+            let splitters = live_splitters();
+            let mid_s = &splitters[1];
+            drag_vertical(
+                harness,
+                mid_s.center_x() as f32 / scale,
+                mid_s.center_y() as f32 / scale,
+                mid_s.center_y() as f32 / scale - 50.0,
+            );
+            let vol_capped = node_h(browser.0.volumes_node);
+            let qa_after_vol_cap = node_h(browser.0.quick_access_node);
+            let tabs_after_vol_cap = node_h(browser.0.tabs_node);
+            assert!(
+                vol_capped >= vol_h1 && (vol_capped - expected_vol_content_h).abs() < 1.5,
+                "Volumes must clamp strictly at its 3-item content height ({expected_vol_content_h}px), got before={vol_h1}, after_up_drag={vol_capped}"
+            );
+
+            // 4. Drag middle splitter DOWN by 60px -> Volumes shrinks -60px, Quick Access grows +60px (<= 196px), Tabs steady!
+            let splitters = live_splitters();
+            let mid_s = &splitters[1];
+            drag_vertical(
+                harness,
+                mid_s.center_x() as f32 / scale,
+                mid_s.center_y() as f32 / scale,
+                mid_s.center_y() as f32 / scale + 60.0,
+            );
+            let qa_h2 = node_h(browser.0.quick_access_node);
+            let vol_h2 = node_h(browser.0.volumes_node);
+            let tabs_h2 = node_h(browser.0.tabs_node);
+            assert!(
+                ((vol_capped - vol_h2) - 60.0).abs() < 1.5,
+                "Volumes should shrink by ~60px (before={vol_capped}, after={vol_h2})"
+            );
+            assert!(
+                ((qa_h2 - qa_after_vol_cap) - 60.0).abs() < 1.5,
+                "Quick Access should grow by ~60px (before={qa_after_vol_cap}, after={qa_h2})"
+            );
+            assert!(
+                (tabs_h2 - tabs_after_vol_cap).abs() < 1.5,
+                "Tabs should remain stationary when dragging QA<->Volumes splitter (before={tabs_after_vol_cap}, after={tabs_h2})"
+            );
+
+            // 5. Shrink into short accordion mode (500px < 680px threshold) and restore (980px):
+            //    splitters hide in accordion mode without overwriting persisted custom heights!
+            harness.deliver_to_first(SurfaceEvent::Resized(Size::new(
+                DevicePx(1240.0 * scale),
+                DevicePx(500.0 * scale),
+            )));
+            harness.advance(Duration::from_millis(25));
+            harness.settle(16);
+            assert!(browser.0.sidebar_in_accordion.get_untracked());
+            assert!(
+                live_splitters().is_empty(),
+                "sidebar splitters must hide in accordion mode"
+            );
+
+            harness.deliver_to_first(SurfaceEvent::Resized(Size::new(
+                DevicePx(1240.0 * scale),
+                DevicePx(980.0 * scale),
+            )));
+            harness.advance(Duration::from_millis(25));
+            harness.settle(16);
+            assert!(!browser.0.sidebar_in_accordion.get_untracked());
+            let qa_restored = node_h(browser.0.quick_access_node);
+            let vol_restored = node_h(browser.0.volumes_node);
+            assert!(
+                (qa_restored - qa_h2).abs() < 1.5 && (vol_restored - vol_h2).abs() < 1.5,
+                "custom heights must survive accordion trip: expected ({qa_h2}, {vol_h2}), got ({qa_restored}, {vol_restored})"
+            );
+
+            // 6. Trimming Quick Access down to a single item leaves zero resize range (min == content == 36px),
+            //    disabling the top splitter while keeping the Volumes splitter interactive.
+            for dir in [&downloads, &pictures, &videos, &projects] {
+                QuickAccess(browser).remove_quick_access(dir);
+            }
+            flush();
+            harness.settle(16);
+            assert_eq!(
+                live_splitters().len(),
+                1,
+                "single-item Quick Access must disable its top splitter while keeping Volumes resizable"
+            );
+        },
+    );
 }

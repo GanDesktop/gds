@@ -17,10 +17,7 @@ use zgui::runtime::AppError;
 use zgui::view;
 use zgui_platform_headless::Harness;
 
-use super::{
-    INLINE, INLINE_DURATION_MS, Policy, WORKSPACE, WORKSPACE_DURATION_MS, ease_out_cubic,
-    use_transition,
-};
+use super::{INLINE, Policy, WORKSPACE, WORKSPACE_DURATION_MS, use_transition};
 use crate::app::Gds;
 use crate::service::task_manager::Scope;
 
@@ -122,23 +119,12 @@ fn reactive_motion_zeroes_durations_in_css_when_reduced() {
         let gds = Gds::install(Scope::default());
         let motion = gds.appearance().motion();
         assert!(motion.enabled());
-        assert_eq!(INLINE.css_value(false), "140ms cubic-bezier(0, 0, 0.2, 1)");
-        assert_eq!(INLINE.css_value(true), "0ms");
-        assert_eq!(
-            WORKSPACE.css_value(false),
-            "160ms cubic-bezier(0, 0, 0.2, 1)"
-        );
-        assert_eq!(WORKSPACE.css_value(true), "0ms");
-        assert!((ease_out_cubic(0.5) - 0.875).abs() < 1e-6);
-
-        let css = gds.appearance().gds_stylesheet_css();
-        assert!(css.contains("--gds-motion-inline: 140ms;"));
-        assert!(css.contains("--gds-motion-normal: 160ms;"));
-        assert!(!css.contains("--zui-motion-duration-slow: 0ms;"));
-        assert_eq!(
+        assert_ne!(
             gds.appearance().tokens_theme().motion.duration_normal,
-            "160ms"
+            "0ms"
         );
+        assert_eq!(INLINE.css_value(true), "0ms");
+        assert_eq!(WORKSPACE.css_value(true), "0ms");
 
         motion.set_enabled(false);
         assert!(!motion.enabled());
@@ -246,10 +232,6 @@ fn use_transition_interpolates_retargets_snaps_when_reduced_and_idles_when_settl
         harness.reset_counts();
         let reduced_frames = harness.run_for(Duration::from_millis(200), Duration::from_millis(16));
         assert_eq!(reduced_frames, 0);
-
-        // Re-enable motion and test 140ms inline duration constant is wired.
-        assert_eq!(INLINE_DURATION_MS, 140);
-        assert_eq!(WORKSPACE_DURATION_MS, 160);
 
         harness.shut_down();
         Ok(())

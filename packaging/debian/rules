@@ -3,6 +3,7 @@ export DH_VERBOSE = 1
 export GDS_PROFILE ?= release
 export GDS_SOURCE ?= $(CURDIR)
 export CARGO_TARGET_DIR ?= $(CURDIR)/target
+images_package := $(filter gds-images,$(shell dh_listpackages))
 binary_profile = $(if $(filter dev,$(GDS_PROFILE)),debug,$(GDS_PROFILE))
 
 %:
@@ -11,18 +12,27 @@ binary_profile = $(if $(filter dev,$(GDS_PROFILE)),debug,$(GDS_PROFILE))
 override_dh_auto_configure:
 
 override_dh_auto_build:
-	cd $(GDS_SOURCE) && cargo build --locked --profile $(GDS_PROFILE) --bin gds-files --bin gds-images --features files,images
+	cd $(GDS_SOURCE) && cargo build --locked --profile $(GDS_PROFILE) --bin gds-files --features files
+ifneq ($(images_package),)
+	cd $(GDS_SOURCE) && cargo build --locked --profile $(GDS_PROFILE) --bin gds-images --features images
+endif
 	cd $(GDS_SOURCE) && cargo build --locked --profile $(GDS_PROFILE) --bin xdg-desktop-portal-gds --features portal
 
 override_dh_auto_test:
+ifneq ($(images_package),)
 	$(CARGO_TARGET_DIR)/$(binary_profile)/gds-images --help
+endif
 	$(CARGO_TARGET_DIR)/$(binary_profile)/gds-files --help
 	$(CARGO_TARGET_DIR)/$(binary_profile)/xdg-desktop-portal-gds --help
 
 override_dh_auto_install:
-	python3 $(GDS_SOURCE)/packaging/linux/install.py debian/tmp $(CARGO_TARGET_DIR)/$(binary_profile)
+	python3 $(GDS_SOURCE)/packaging/linux/install.py debian/tmp $(CARGO_TARGET_DIR)/$(binary_profile) --component files
+	python3 $(GDS_SOURCE)/packaging/linux/install.py debian/tmp $(CARGO_TARGET_DIR)/$(binary_profile) --component portal
 	desktop-file-validate debian/tmp/usr/share/applications/io.github.GanDesktop.GdsFiles.desktop
+ifneq ($(images_package),)
+	python3 $(GDS_SOURCE)/packaging/linux/install.py debian/tmp $(CARGO_TARGET_DIR)/$(binary_profile) --component images
 	desktop-file-validate debian/tmp/usr/share/applications/io.github.GanDesktop.GdsImages.desktop
+endif
 	rm -r debian/tmp/usr/share/licenses
 
 override_dh_auto_clean:

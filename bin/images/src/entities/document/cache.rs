@@ -256,6 +256,16 @@ impl GestureSession {
         next_annotations: &[AnnotationItem],
         cancel: &CancellationToken,
     ) -> Result<PreparedPayload, Error> {
+        gds::service::fonts::SystemFonts::with_current(|_| {
+            self.step_scoped(next_annotations, cancel)
+        })
+    }
+
+    fn step_scoped(
+        &mut self,
+        next_annotations: &[AnnotationItem],
+        cancel: &CancellationToken,
+    ) -> Result<PreparedPayload, Error> {
         if cancel.is_cancelled() {
             return Err(Error::Cancelled);
         }

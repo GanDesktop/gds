@@ -25,7 +25,13 @@ Every browsable target has a canonical URI and participates in per-tab back/forw
 | `location:/volume/<stable\|attachment>/<id>?path=<rel>` | Removable/mounted volume paths preserving device identity across remounts |
 | `tags:/`, `tags:/<tag>` | Baloo/KIO hierarchical file tag catalogs |
 
+## Wayland file drag and drop
+
+Files offers local selections to other windows on backends with native drag-source support. Directory targets negotiate copy or move. A cancelled or partially failed file job rejects the pending drop. The terminal inserts dropped paths into its input. Sandboxed peers can exchange a FileTransfer portal key. [Source and targets](../../../bin/files/src/pages/workspace/panes/drag/files.rs) · [Transfer completion](../../../bin/files/src/pages/workspace/operations/paste.rs) · [Outstanding interoperability checks](../../roadmap/wayland-file-drag-and-drop.md)
+
 ## Views, Inspection & Live Monitoring
+
+[File type detection and display](file-types.md) describes MIME resolution, icon categories and localized labels.
 
 - **Per-location view state**: Saved in `$XDG_STATE_HOME/gds/files/state.sqlite` (`view_settings`), recording list vs grid mode (`Ctrl+G`), sort column/direction (`Alt+Shift+S`), column visibility/order/widths (`Alt+Shift+V`), and details panel state independently per location alongside customizable application defaults.
 - **Background content inspection (`service::file_inspection`)**: Deduplicates image, video, audio (including Lofty tags and embedded cover art), and text header probes (`<= 256 KiB` metadata prefix; `<= 32 MiB` image decode limit) across views, caching thumbnails in `$XDG_CACHE_HOME/thumbnails/x-large/`.
@@ -46,6 +52,7 @@ Every browsable target has a canonical URI and participates in per-tab back/forw
 - [SFTP & SMB Network Locations](network.md)
 - [Volumes & Sidebar](devices-and-sidebar.md)
 - [Sidebar expansion frame times on GPUI-fast and zgui](sidebar-frame-times.md)
+- [Files performance regressions after the zgui migration](zgui-performance-regressions.md)
 - [File Tags & URI Schemes](tags.md)
 - [Desktop VM E2E & Unit Testing](testing.md)
 - [Files Functional Testing on FreeBSD](freebsd-testing.md)

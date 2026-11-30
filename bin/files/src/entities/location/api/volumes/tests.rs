@@ -5,7 +5,7 @@ use std::{
 
 use super::network::{
     FreebsdMountKind, classify_freebsd_mount, discover_network_mounts, is_gvfs_network_entry,
-    mounts_from, read_network_mounts, unescape,
+    mounts_from, unescape,
 };
 
 #[test]
@@ -101,12 +101,6 @@ fn freebsd_mount_classifier_handles_network_types_and_mfsnamelen_gvfs() {
     );
     assert_eq!(classify_freebsd_mount(b"ufs", Path::new("/")), None);
     assert_eq!(classify_freebsd_mount(b"nfs", Path::new("relative")), None);
-}
-
-#[cfg(any(target_os = "linux", target_os = "freebsd"))]
-#[test]
-fn live_network_mount_discovery_succeeds() {
-    let _ = read_network_mounts().expect("read live kernel network mounts");
 }
 
 #[cfg(any(target_os = "linux", target_os = "freebsd"))]
@@ -500,19 +494,36 @@ fn volume_icon_respects_lock_state_hints_and_drive_fallback() {
 
 #[cfg(any(target_os = "linux", target_os = "freebsd"))]
 #[tokio::test]
-async fn live_udisks_refresh_and_capacity_probe_when_bus_available() {
-    let Ok(snapshot) = super::udisks::refresh().await else {
-        // Sandboxed CI environments without a system D-Bus or UDisks2 daemon skip live probing.
-        return;
+#[ignore = "requires UDisks and GDS_TEST_UDISKS_MOUNT set to the expected volume mount point"]
+async fn live_udisks_reports_capacity_for_the_expected_mount() {
+    let mount = PathBuf::from(
+        std::env::var_os("GDS_TEST_UDISKS_MOUNT").expect("expected volume mount point"),
+    );
+    let mut snapshot = super::udisks::refresh()
+        .await
+        .expect("refresh UDisks volumes");
+    snapshot
+        .volumes
+        .retain(|volume| volume.mount_points.first() == Some(&mount));
+    let [volume] = snapshot.volumes.as_slice() else {
+        panic!(
+            "expected exactly one UDisks volume mounted at {}",
+            mount.display()
+        );
     };
-    let requests =
-        super::usage::UsageCache::default().requests(&snapshot, std::time::Instant::now());
-    for request in requests {
-        let capacity = request
-            .read()
-            .expect("read mounted volume capacity via fstatvfs");
-        assert!(capacity.total > 0);
-    }
+    let mut usage = super::usage::UsageCache::default();
+    let now = std::time::Instant::now();
+    let [request]: [_; 1] = usage
+        .requests(&snapshot, now)
+        .try_into()
+        .expect("one capacity request");
+    let capacity = request.read().expect("read expected volume capacity");
+    assert!(capacity.total > 0);
+    usage.finish(request, Ok(capacity), now);
+    assert_eq!(
+        usage.get(&volume.id),
+        Some(&super::usage::CapacityState::Ready(capacity))
+    );
 }
 
 fn sample_mountable_snapshot(mount_points: Vec<PathBuf>) -> super::Snapshot {
@@ -607,6 +618,72 @@ impl NotifyWaker {
     fn wait_until(&self, timeout: std::time::Duration, mut settled: impl FnMut() -> bool) {
         self.wait_for(timeout, || settled().then_some(()));
     }
+}
+
+#[test]
+fn windows_share_unlock_lookups_only_within_the_same_volume_service() {
+    use zgui::reactive::{Mounted, install};
+    install().expect("UI runtime");
+    let root = Mounted::new();
+    root.with(|| {
+        let volume = super::VolumeId {
+            stable: None,
+            attachment: "encrypted".into(),
+        };
+        let current = super::Service::with_snapshot(Default::default(), Default::default());
+        let other_window = current.clone();
+        let lookup = current.begin_unlock_lookup(&volume).unwrap();
+        assert!(other_window.begin_unlock_lookup(&volume).is_none());
+        let next = super::Service::with_snapshot(Default::default(), Default::default());
+        let next_lookup = next.begin_unlock_lookup(&volume).unwrap();
+        drop(lookup);
+        assert!(other_window.begin_unlock_lookup(&volume).is_some());
+        assert!(next.begin_unlock_lookup(&volume).is_none());
+        drop(next_lookup);
+        assert!(next.begin_unlock_lookup(&volume).is_some());
+    });
+    root.unmount();
+}
+
+#[cfg(unix)]
+#[test]
+fn completed_capacity_reads_leave_no_delivery_scopes() {
+    use gds::{app::Gds, service::task_manager::Supervisor};
+    use std::{sync::Arc, time::Duration};
+    use zgui::reactive::{FrameWaker, Mounted, install, set_frame_waker};
+
+    install().expect("install reactive runtime");
+    let waker = Arc::new(NotifyWaker::default());
+    set_frame_waker(waker.clone() as Arc<dyn FrameWaker>);
+    let supervisor = Supervisor::new(true).expect("inspected runtime");
+    let root = Mounted::new();
+    root.with(|| {
+        let scope = supervisor.scope();
+        let _gds = Gds::install(scope.clone());
+        let mount = tempfile::tempdir().expect("test filesystem");
+        let snapshot = sample_mountable_snapshot(vec![mount.path().to_owned()]);
+        let volume = snapshot.volumes[0].id.clone();
+        let service = super::Service::with_snapshot(scope.clone(), snapshot);
+        let initial_count = scope.snapshot().scopes.len();
+
+        service.refresh_capacity();
+        waker.wait_until(Duration::from_secs(5), || {
+            matches!(
+                service.capacity(&volume),
+                Some(super::usage::CapacityState::Ready(_))
+            )
+        });
+        let after = scope.snapshot();
+        assert_eq!(after.scopes.len(), initial_count);
+        assert!(
+            !after
+                .tasks
+                .iter()
+                .any(|task| task.name == "Read filesystem capacity")
+        );
+    });
+    root.unmount();
+    supervisor.shutdown();
 }
 
 #[test]

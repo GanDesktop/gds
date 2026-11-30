@@ -1,7 +1,5 @@
 //! Sidebar tab and quick-access drag ghosts, drop zones, and reorder pointer handlers.
 
-#[cfg(test)]
-use std::cell::RefCell;
 use std::{path::PathBuf, rc::Rc};
 
 use gds::appearance::tokens::{
@@ -39,16 +37,6 @@ use crate::{
     },
 };
 
-#[cfg(test)]
-thread_local! {
-    static LAST_TAB_GHOST_NODE: RefCell<Option<NodeRef>> = const { RefCell::new(None) };
-}
-
-#[cfg(test)]
-pub(super) fn last_tab_ghost_node() -> Option<NodeRef> {
-    LAST_TAB_GHOST_NODE.with(|slot| *slot.borrow())
-}
-
 #[component]
 pub(super) fn DraggedTabGhost(
     preview: TabDragPreview,
@@ -65,10 +53,6 @@ pub(super) fn DraggedTabGhost(
     let collapsed_rail = Signal::derive_local(move || presentation.get().is_collapsed());
     let grab_x = preview.grab_offset.0;
     let grab_y = preview.grab_offset.1;
-    let ghost_ref = NodeRef::new();
-    #[cfg(test)]
-    LAST_TAB_GHOST_NODE.with(|slot| *slot.borrow_mut() = Some(ghost_ref));
-
     Portal::new(move || {
         let icon = preview.icon;
         let title = preview.title.clone();
@@ -78,7 +62,6 @@ pub(super) fn DraggedTabGhost(
         AnyView::new(view! {
             box(class = "gds-drag-portal-overlay", a11y:hidden = true) {
                 box(
-                    node_ref = ghost_ref,
                     class = "gds-files-drag-tab-ghost",
                     attr:data-selected = selected.then(|| "true".to_owned()),
                     style:left = move || {
@@ -288,7 +271,7 @@ fn sidebar_gap_drop_attrs(
             ListenerOptions::DEFAULT,
             move |ev: &mut EventCx<'_, events::DragEnter>| {
                 let pos = (ev.position.x.0, ev.position.y.0);
-                if !can_drop_directories_on_gap(ev) {
+                if !can_drop_directories_on_gap(&enter_ctx, ev) {
                     enter_coord.clear_sidebar_gap();
                     ev.accept_drag(DragDecision::reject());
                     return;
@@ -315,7 +298,7 @@ fn sidebar_gap_drop_attrs(
             ListenerOptions::DEFAULT,
             move |ev: &mut EventCx<'_, events::DragOver>| {
                 let pos = (ev.position.x.0, ev.position.y.0);
-                if !can_drop_directories_on_gap(ev) {
+                if !can_drop_directories_on_gap(&over_ctx, ev) {
                     over_coord.clear_sidebar_gap();
                     ev.accept_drag(DragDecision::reject());
                     ev.stop_propagation();
@@ -352,7 +335,7 @@ fn sidebar_gap_drop_attrs(
                 let was_active = drop_coord.is_sidebar_gap_active(section);
                 drop_coord.clear_external_spring();
                 drop_coord.clear_sidebar_gap();
-                clear_pending_drag_rejection();
+                clear_pending_drag_rejection(&drop_ctx);
                 let handle = ev.take_drop_handle();
                 if ev.paths.is_empty() {
                     if let Some(handle) = handle {
@@ -361,8 +344,10 @@ fn sidebar_gap_drop_attrs(
                     ev.stop_propagation();
                     return;
                 }
-                if let Some(all_dirs) =
-                    super::coordinator::FileDrag::active_sources_all_directories_for(&ev.paths)
+                if let Some(all_dirs) = drop_ctx
+                    .0
+                    .drag_sources
+                    .active_sources_all_directories_for(&ev.paths)
                 {
                     let gap = drop_coord.resolve_sidebar_gap(
                         &drop_ctx,
@@ -394,7 +379,7 @@ fn sidebar_gap_drop_attrs(
                     ev.stop_propagation();
                     return;
                 }
-                let allow_edge = was_active || can_drop_directories_on_gap(ev);
+                let allow_edge = was_active || can_drop_directories_on_gap(&drop_ctx, ev);
                 let Some(gap) = drop_coord.resolve_sidebar_gap(&drop_ctx, section, pos, allow_edge)
                 else {
                     if let Some(handle) = handle {
@@ -467,7 +452,7 @@ pub(super) fn draggable_tab(ctx: &Context, view: AnyView, id: u64, pinned: bool)
             attr:data-dragging-tab = move || is_dragging_self.get().then(|| "true".to_owned()),
             on:drag_enter = move |ev| {
                 let pos = (ev.position.x.0, ev.position.y.0);
-                let in_gap = can_drop_directories_on_gap(ev)
+                let in_gap = can_drop_directories_on_gap(&enter_ctx, ev)
                     && enter_coord
                         .resolve_sidebar_gap(&enter_ctx, SidebarGapSection::Tabs, pos, true)
                         .is_some();

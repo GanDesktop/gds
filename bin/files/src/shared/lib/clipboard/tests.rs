@@ -11,6 +11,42 @@ use std::{path::PathBuf, sync::Arc};
 use zgui::platform::{ClipboardMime, ClipboardMimeOffer};
 
 #[test]
+fn closing_windows_and_reinstalling_the_app_isolates_clipboard_offers() {
+    use futures_lite::future::block_on;
+    use gds::{app::Gds, service::task_manager::Scope};
+    use zgui::reactive::{Mounted, install};
+
+    install().expect("install reactive runtime");
+    let root = Mounted::new();
+    root.with(|| Gds::install(Scope::default()));
+    let first_window = Mounted::new();
+    let second_window = Mounted::new();
+    let old = first_window.with(|| Clipboard::for_application(&Gds::current()));
+    let path = PathBuf::from("/tmp/clipboard-root-offer");
+    block_on(old.write(Mode::Cut, vec![path.clone()])).expect("write fallback offer");
+    first_window.unmount();
+    let second = second_window.with(|| Clipboard::for_application(&Gds::current()));
+    assert!(second.is_cut(&path));
+    second_window.unmount();
+    root.unmount();
+    assert!(old.snapshot_untracked().is_none());
+
+    let root = Mounted::new();
+    let next = root.with(|| Clipboard::for_application(&Gds::install(Scope::default())));
+    assert!(!next.can_paste_untracked());
+    block_on(next.write(Mode::Copy, vec![path.clone()])).expect("write new offer");
+    assert!(matches!(
+        block_on(old.write(Mode::Cut, vec![path])),
+        Err(Error::Closed)
+    ));
+    assert_eq!(
+        next.snapshot_untracked().expect("new offer").mode,
+        Mode::Copy
+    );
+    root.unmount();
+}
+
+#[test]
 fn stale_cut_validation_cannot_override_a_newer_intent() {
     let a = PathBuf::from("/tmp/stale-a");
     let b = PathBuf::from("/tmp/stale-b");

@@ -35,7 +35,9 @@ parent=$$
       *") Z "*) break ;;
     esac
   done
-  printf '%s\n' "$$" > "$1"
+  # POSIX $$ still names the parent shell inside a subshell.
+  read -r descendant_pid _ < /proc/self/stat
+  printf '%s\n' "$descendant_pid" > "$1"
   exec sleep 30
 ) &
 exit 0
@@ -322,13 +324,14 @@ fn child_guard_drop_and_wait_kill_same_pgrp_descendant_after_direct_child_exits(
     let reader = std::thread::spawn(move || {
         let _ = tx.send(alive.read_to_end(&mut buf));
     });
-    if rx.recv_timeout(Duration::from_secs(2)).is_err() {
+    let Ok(read) = rx.recv_timeout(Duration::from_secs(2)) else {
         let _ = nix::sys::signal::kill(
             nix::unistd::Pid::from_raw(descendant_pid),
             nix::sys::signal::Signal::SIGKILL,
         );
         panic!("same-pgrp descendant survived ChildGuard::drop after direct child exited");
-    }
+    };
+    assert_eq!(read.expect("read descendant FIFO to EOF"), 0);
     reader.join().expect("join EOF reader");
 
     // 2. `ChildGuard::wait` observes direct-child exit and still cleans up the process group.
@@ -368,13 +371,14 @@ fn child_guard_drop_and_wait_kill_same_pgrp_descendant_after_direct_child_exits(
     let reader = std::thread::spawn(move || {
         let _ = tx.send(alive_reader.read_to_end(&mut buf));
     });
-    if rx.recv_timeout(Duration::from_secs(2)).is_err() {
+    let Ok(read) = rx.recv_timeout(Duration::from_secs(2)) else {
         let _ = nix::sys::signal::kill(
             nix::unistd::Pid::from_raw(descendant_pid),
             nix::sys::signal::Signal::SIGKILL,
         );
         panic!("same-pgrp descendant survived ChildGuard::wait after direct child exited");
-    }
+    };
+    assert_eq!(read.expect("read descendant FIFO to EOF"), 0);
     reader.join().expect("join EOF reader");
     drop(guard);
 }

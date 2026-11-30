@@ -43,7 +43,10 @@ def main():
                         help='Use an existing Cargo registry and Git checkout cache read-only for an offline build')
     parser.add_argument('--profile', choices=['dev', 'release'])
     parser.add_argument('--package-release', type=int, help='Package revision for releases (default: timestamp)')
-    parser.add_argument('--release-tag', help='Arch: build the published tag from its downloaded source archive')
+    source_group = parser.add_mutually_exclusive_group()
+    source_group.add_argument('--release-tag', help='Arch: build the published tag from its downloaded source archive')
+    source_group.add_argument('--source-archive', type=Path,
+                              help='Arch: verify and build a local candidate archive with a gds-<version>/ root')
     parser.add_argument('--engine', choices=['docker', 'podman'],
                         default='docker' if shutil.which('docker') else 'podman')
     args = parser.parse_args()
@@ -63,6 +66,8 @@ def main():
         parser.error('Arch is rolling; omit --release')
     if args.release_tag and (args.target != 'arch' or args.profile != 'release'):
         parser.error('--release-tag requires arch --profile release')
+    if args.source_archive and (args.target != 'arch' or not args.source_archive.is_file()):
+        parser.error('--source-archive requires arch and a readable local archive')
     release = args.release or {'arch': 'latest', 'debian': 'trixie', 'ubuntu': 'noble'}[args.target]
     if not release.replace('.', '').replace('-', '').isalnum():
         parser.error('release must be a container tag such as trixie or noble')
@@ -72,7 +77,8 @@ def main():
     cache_root = args.cache_dir.resolve() if args.cache_dir else project / 'target'
     cache = cache_root / label
     output = project / 'target' / ('arch' if packaging == 'arch' else 'deb') / label
-    work = cache / 'package'
+    from_archive = args.release_tag or args.source_archive
+    work = cache / ('archive' if from_archive else 'package')
     work.mkdir(parents=True, exist_ok=True)
     output.mkdir(parents=True, exist_ok=True)
     now = datetime.now(timezone.utc)
@@ -105,25 +111,32 @@ def main():
     if packaging == 'arch':
         for stale in output.glob('*.pkg.tar.zst'):
             stale.unlink()
-        shutil.copy2(project / 'packaging/arch/PKGBUILD', work / 'PKGBUILD')
-        recipe = (work / 'PKGBUILD').read_text()
-        recipe = re.sub(r'^pkgver=.*$', f'pkgver={version}', recipe, flags=re.M)
-        package_release = args.package_release or (1 if args.release_tag else stamp)
-        recipe = re.sub(r'^pkgrel=.*$', f'pkgrel={package_release}', recipe, flags=re.M)
-        if args.release_tag:
+        recipe = (project / 'packaging/arch/PKGBUILD.in').read_text()
+        package_release = args.package_release or (1 if from_archive else stamp)
+        recipe = recipe.replace('@VERSION@', version).replace('@REVISION@', str(package_release))
+        if from_archive:
             archive = work / f'gds-{version}.tar.gz'
-            subprocess.run(['curl', '--fail', '--location', '--retry', '3',
-                            f'https://github.com/GanDesktop/gds/archive/refs/tags/{args.release_tag}.tar.gz',
-                            '--output', str(archive)], check=True)
+            if args.source_archive:
+                shutil.copyfile(args.source_archive, archive)
+                recipe = re.sub(r'^source=.*$', 'source=("gds-${pkgver}.tar.gz")', recipe, flags=re.M)
+            else:
+                subprocess.run(['curl', '--fail', '--location', '--retry', '3',
+                                f'https://github.com/GanDesktop/gds/archive/refs/tags/{args.release_tag}.tar.gz',
+                                '--output', str(archive)], check=True)
             with archive.open('rb') as source:
                 checksum = hashlib.file_digest(source, 'sha256').hexdigest()
-            recipe = re.sub(r'^sha256sums=.*$', f"sha256sums=('{checksum}')", recipe, flags=re.M)
+            recipe = recipe.replace('@SHA256@', checksum)
+        else:
+            # The source is bind-mounted in working-tree mode; this recipe stays in the cache.
+            recipe = re.sub(r'^source=.*$', 'source=()', recipe, flags=re.M)
+            recipe = re.sub(r'^sha256sums=.*$', 'sha256sums=()', recipe, flags=re.M)
         (work / 'PKGBUILD').write_text(recipe)
-        if args.release_tag:
+        if from_archive:
+            recipe_dir = 'aur' if args.release_tag else 'candidate'
             entry = ['bash', '-ec', 'makepkg --cleanbuild --force; '
                      'namcap /output/*.pkg.tar.zst; '
-                     'mkdir -p /output/aur; cp PKGBUILD /output/aur/; '
-                     'makepkg --printsrcinfo > /output/aur/.SRCINFO']
+                     f'mkdir -p /output/{recipe_dir}; cp PKGBUILD /output/{recipe_dir}/; '
+                     f'makepkg --printsrcinfo > /output/{recipe_dir}/.SRCINFO']
         else:
             (work / 'src').mkdir(exist_ok=True)
             source = work / f'src/gds-{version}'
@@ -131,8 +144,7 @@ def main():
                 shutil.rmtree(source)
             if not source.is_symlink():
                 source.symlink_to('/source', target_is_directory=True)
-            entry = ['bash', '-ec', 'makepkg --noextract --nodeps --force; '
-                     'makepkg --printsrcinfo > /output/.SRCINFO']
+            entry = ['bash', '-ec', 'makepkg --noextract --nodeps --force']
     else:
         for directory in (() if mail else (output, cache)):
             for pattern in ('*.deb', '*.buildinfo', '*.changes'):
@@ -176,7 +188,8 @@ def main():
         command += ['--mount', mount]
     environment = {
         'HOME': '/tmp', 'CARGO_HOME': '/cache/cargo', 'CARGO_TARGET_DIR': '/cache/target',
-        'GDS_SOURCE': '/source', 'GDS_PROFILE': args.profile, 'GDS_BUILD_TAG': revision,
+        'GDS_SOURCE': '/source', 'GDS_PROFILE': args.profile,
+        'GDS_BUILD_TAG': os.environ.get('GDS_BUILD_TAG', 'unknown') if args.source_archive else revision,
         'PKGDEST': '/output', 'CARGO_NET_GIT_FETCH_WITH_CLI': 'true',
         'GIT_CONFIG_COUNT': '1', 'GIT_CONFIG_KEY_0': 'safe.directory', 'GIT_CONFIG_VALUE_0': '/source',
     }
@@ -192,6 +205,8 @@ def main():
             environment[name] = os.environ[name]
     for name, value in environment.items():
         command += ['--env', f'{name}={value}']
+    if packaging == 'arch':
+        command += ['--workdir', f'/cache/{work.name}']
     command += [image, *entry]
     subprocess.run(command, check=True)
     print(f'Packages: {output}')

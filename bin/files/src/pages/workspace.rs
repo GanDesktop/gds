@@ -10,5 +10,6 @@ mod state;
 #[cfg(feature = "files-e2e")]
 pub(crate) mod e2e;
 
+pub(crate) use panes::inspection::PropertiesWindows;
 pub(crate) use shell::{Browser, WeakBrowser};
 pub(crate) use state::LaunchOptions;

@@ -1,13 +1,15 @@
 //! Application identity embedded from Cargo metadata at build time.
 
 use std::collections::HashMap;
-use std::sync::{Mutex, OnceLock};
 
 use image::ImageEncoder;
 use image::codecs::png::{CompressionType, FilterType, PngEncoder};
+use zgui::reactive::{LocalStorage, StoredValue, prelude::UpdateValue};
 use zgui_image::ImageBytes;
 
 const DESKTOP_ICON_RASTER_PX: u32 = 256;
+
+pub(crate) type DesktopIcons = StoredValue<HashMap<&'static str, Option<ImageBytes>>, LocalStorage>;
 
 #[derive(Debug)]
 pub struct Application {
@@ -118,19 +120,21 @@ impl Application {
         }
     }
 
-    /// Rasterized, process-cached HiDPI PNG representation of [`Application::desktop_icon_svg`],
-    /// preserving full SVG filters (Gaussian blur shading, clips, and gradients).
+    /// Rasterized HiDPI desktop artwork. Windows in a GDS application share the image handle.
     #[must_use]
     pub fn desktop_icon_image(&self) -> Option<ImageBytes> {
-        static CACHE: OnceLock<Mutex<HashMap<&'static str, Option<ImageBytes>>>> = OnceLock::new();
         let svg = self.desktop_icon_svg()?;
-        let cache = CACHE.get_or_init(|| Mutex::new(HashMap::new()));
-        let mut guard = cache
-            .lock()
-            .unwrap_or_else(std::sync::PoisonError::into_inner);
-        guard
-            .entry(self.binary)
-            .or_insert_with(|| rasterize_desktop_svg(svg))
-            .clone()
+        let Some(app) = crate::app::Gds::try_current() else {
+            return rasterize_desktop_svg(svg);
+        };
+        app.ui()
+            .desktop_icons
+            .try_update_value(|images| {
+                images
+                    .entry(self.icon)
+                    .or_insert_with(|| rasterize_desktop_svg(svg))
+                    .clone()
+            })
+            .flatten()
     }
 }

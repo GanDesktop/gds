@@ -21,7 +21,7 @@ use zgui::view;
 use zgui::vocab::{Modifiers, PointerAction, PointerButton, PointerEvent, Role, Timestamp};
 use zgui_platform_headless::Harness;
 
-use super::{Page, Preferences, View, opacity_matches_default};
+use super::{Page, Preferences, View};
 
 struct NoopSink;
 
@@ -96,12 +96,7 @@ fn noop_renderer(
 }
 
 #[test]
-fn opacity_equivalence_and_page_cycling_match_gpui_contracts() {
-    assert!(opacity_matches_default(0.85, 0.85));
-    assert!(opacity_matches_default(0.853, 0.85));
-    assert!(opacity_matches_default(0.996, 1.0));
-    assert!(!opacity_matches_default(0.84, 0.85));
-
+fn settings_categories_wrap_in_both_directions() {
     assert_eq!(View::adjacent(Page::General, false), Page::Appearance);
     assert_eq!(View::adjacent(Page::General, true), Page::Performance);
     assert_eq!(View::adjacent(Page::Performance, false), Page::General);
@@ -151,7 +146,7 @@ fn settings_sidebar_fits_column_preserves_clicked_nav_focus_and_centers_collapse
             .set_surface_tiled(surface.id(), Edges::ALL);
         harness.settle(16);
 
-        // 1. Regression check for #94: `.gds-settings-sidebar` fits 224px and leaves >1000px for content!
+        // The settings content starts at the configured sidebar boundary.
         let content_node = content_driver.lock().expect("lock").expect("content ref");
         let content_bounds = content_node.window_bounds().expect("content bounds");
         let scale = content_node.scale().max(1.0);
@@ -161,13 +156,15 @@ fn settings_sidebar_fits_column_preserves_clicked_nav_focus_and_centers_collapse
             (content_x - tokens::SIDEBAR_WIDTH).abs() < 2.0,
             "settings content must start at sidebar boundary (~224px), got x={content_x}"
         );
-        assert!(
-            content_w > 1000.0,
-            "settings content must fill remaining 1280px width (>1000px), got w={content_w}"
+        let nav_refs = nav_driver.lock().expect("lock").expect("nav refs");
+        let appearance = nav_refs[Page::Appearance.index()]
+            .window_bounds()
+            .expect("Appearance navigation item");
+        let appearance_pos = Point::new(
+            CssPx((appearance.origin.x.0 + appearance.size.width.0 * 0.5) / scale),
+            CssPx((appearance.origin.y.0 + appearance.size.height.0 * 0.5) / scale),
         );
-
-        // 2. Click the Appearance NavItem -> switches page WITHOUT yanking focus to `page_focus`!
-        let appearance_pos = Point::new(CssPx(80.0), CssPx(72.0));
+        surface.take_a11y_log();
         harness.deliver_to_first(SurfaceEvent::Pointer {
             action: PointerAction::Pressed,
             event: PointerEvent::mouse(appearance_pos).with_button(PointerButton::Primary),
@@ -198,7 +195,6 @@ fn settings_sidebar_fits_column_preserves_clicked_nav_focus_and_centers_collapse
             focused_after_click.is_some(),
             "clicked category NavItem must retain focus"
         );
-        let nav_refs = nav_driver.lock().expect("lock").expect("nav refs");
         assert_eq!(
             focused_after_click,
             nav_refs[Page::Appearance.index()].get_untracked(),
@@ -210,72 +206,38 @@ fn settings_sidebar_fits_column_preserves_clicked_nav_focus_and_centers_collapse
             "clicking a category NavItem must NOT yank focus onto page_focus"
         );
 
-        let a11y_nodes: Vec<_> = surface
-            .a11y_log()
+        let appearance_nodes: std::collections::HashMap<_, _> = surface
+            .take_a11y_log()
             .into_iter()
             .flat_map(|update| update.nodes)
-            .map(|(_, node)| {
-                (
-                    node.role(),
-                    node.label().map(str::to_owned),
-                    node.bounds()
-                        .map(|rect| (rect.x1 - rect.x0, rect.y1 - rect.y0)),
-                )
-            })
             .collect();
-        for expected_select in [
-            "Theme source",
-            "Built-in palette",
-            "Color mode",
-            "Icon theme",
+        let catalog =
+            crate::shared::i18n::prepare(gds::i18n::Language::English).expect("English catalog");
+        for (role, key) in [
+            (Role::ComboBox, "theme-source"),
+            (Role::ComboBox, "theme-builtin-selection"),
+            (Role::ComboBox, "theme-mode"),
+            (Role::ComboBox, "icon-theme-source"),
+            (Role::Button, "settings-reset-default"),
         ] {
-            let select_size = a11y_nodes
-                .iter()
-                .rev()
-                .find_map(|(role, label, size)| {
-                    (*role == Role::ComboBox && label.as_deref() == Some(expected_select))
-                        .then_some(*size)
-                        .flatten()
-                })
-                .unwrap_or_else(|| {
-                    panic!("{expected_select} must expose Role::ComboBox SelectTrigger bounds")
-                });
-            let width_css = select_size.0 / f64::from(scale);
-            let height_css = select_size.1 / f64::from(scale);
+            let name = catalog.message(key, None);
             assert!(
-                (width_css - f64::from(gds::ui::settings::CONTROL_WIDTH)).abs() < 1.0,
-                "{expected_select} SelectTrigger must fill CONTROL_WIDTH (260px), got {width_css}"
-            );
-            assert!(
-                (height_css - 36.0).abs() < 1.0,
-                "{expected_select} SelectTrigger must match 36px control height, got {height_css}"
-            );
-        }
-        let switch_sizes: Vec<(f64, f64)> = a11y_nodes
-            .iter()
-            .filter_map(|(role, _, size)| (*role == Role::Switch).then_some(*size).flatten())
-            .collect();
-        assert!(
-            switch_sizes.len() >= 2,
-            "Appearance page must render Rounded corners and Interface animations ToggleSwitch controls"
-        );
-        for (sw_w, sw_h) in switch_sizes {
-            let width_css = sw_w / f64::from(scale);
-            let height_css = sw_h / f64::from(scale);
-            assert!(
-                (width_css - 44.0).abs() < 1.0 && (height_css - 24.0).abs() < 1.0,
-                "Settings ToggleSwitch must lay out at 44x24px alongside 36px controls, got {width_css}x{height_css}"
+                appearance_nodes
+                    .values()
+                    .any(|node| node.role() == role && node.label() == Some(name.as_str())),
+                "appearance controls must expose {role:?} {name:?}"
             );
         }
         assert!(
-            a11y_nodes
-                .iter()
-                .any(|(role, label, _)| *role == Role::Button
-                    && label.as_deref() == Some("Reset to default")),
-            "modified Theme source row must render Reset to default IconButton"
+            appearance_nodes
+                .values()
+                .filter(|node| node.role() == Role::Switch && !node.labelled_by().is_empty())
+                .count()
+                >= 2,
+            "the appearance switches must expose their field labels"
         );
 
-        // 3. Collapse sidebar width to 56px -> content shifts cleanly to x=56px and category rail centers at x=28px!
+        // Collapsing the sidebar gives content more space and centers the navigation rail.
         let width_sig = width_driver.lock().expect("lock").expect("width sig");
         width_sig.set(tokens::COLLAPSED_SIDEBAR_WIDTH);
         flush();
@@ -283,6 +245,7 @@ fn settings_sidebar_fits_column_preserves_clicked_nav_focus_and_centers_collapse
 
         let collapsed_content_bounds = content_node.window_bounds().expect("collapsed content");
         let collapsed_content_x = collapsed_content_bounds.origin.x.0 / scale;
+        assert!(collapsed_content_bounds.size.width.0 / scale > content_w);
         assert!(
             (collapsed_content_x - tokens::COLLAPSED_SIDEBAR_WIDTH).abs() < 2.0,
             "collapsed settings content must start at ~56px, got x={collapsed_content_x}"

@@ -274,30 +274,22 @@ fn default_true() -> bool {
     true
 }
 
-#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
 #[serde(default)]
 pub struct SidebarPreferences {
+    // Older sidebar tables predate this switch and always displayed Quick Access.
     #[serde(default = "default_true")]
     pub show_quick_access: bool,
     pub show_volumes: bool,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub tabs_height: Option<f32>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub quick_access_height: Option<f32>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub volumes_height: Option<f32>,
     pub quick_access_collapsed: bool,
     pub volumes_collapsed: bool,
     pub locations_collapsed: bool,
-}
-
-impl Default for SidebarPreferences {
-    fn default() -> Self {
-        Self {
-            show_quick_access: true,
-            show_volumes: false,
-            tabs_height: None,
-            quick_access_collapsed: false,
-            volumes_collapsed: false,
-            locations_collapsed: false,
-        }
-    }
 }
 
 const fn default_thumbnailer_sandbox() -> bool {
@@ -324,7 +316,7 @@ pub struct ThumbnailerPreferences {
 impl Default for ThumbnailerPreferences {
     fn default() -> Self {
         Self {
-            enabled: false,
+            enabled: true,
             use_bwrap: default_thumbnailer_sandbox(),
             commands: ThumbnailerCommands::default(),
         }

@@ -14,7 +14,7 @@ use super::{
     api::places::{LoadedUserDirs, Store, UserDirsSource, XdgUserDirs},
     model::places::{Change, Places as Snapshot},
 };
-use crate::entities::file::x::location::{Layout, Sort, ViewMode};
+use crate::entities::file::x::location::{DirectoryIcons, Layout, Sort, ViewMode};
 
 pub(crate) use super::api::places::Error;
 
@@ -27,6 +27,7 @@ pub(crate) struct Storage {
     store: tokio::sync::OnceCell<Arc<Store>>,
     windows: Mutex<Vec<Shutdown>>,
     updates: watch::Sender<Option<Snapshot>>,
+    directory_icons: watch::Sender<Arc<DirectoryIcons>>,
 }
 
 impl Storage {
@@ -43,6 +44,7 @@ impl Storage {
             store: tokio::sync::OnceCell::new(),
             windows: Mutex::default(),
             updates,
+            directory_icons: watch::Sender::new(Arc::default()),
         }
     }
 
@@ -151,9 +153,6 @@ impl Storage {
                 let Some(storage) = weak.upgrade() else {
                     return;
                 };
-                if storage.store.get().is_none() {
-                    continue;
-                }
                 let load_source = source.clone();
                 let loaded = watcher_tasks
                     .spawn_blocking_named("Load XDG user directories", move || load_source.load())
@@ -183,6 +182,11 @@ impl Storage {
         }));
     }
 
+    /// Attach the live directory icon map to the Files application root.
+    pub(crate) fn install_directory_icons(&self) {
+        DirectoryIcons::install(self.directory_icons.subscribe());
+    }
+
     /// Subscribe to external store updates (such as live `user-dirs.dirs` sync).
     #[cfg(test)]
     pub(crate) fn subscribe_updates(&self) -> watch::Receiver<Option<Snapshot>> {
@@ -199,6 +203,15 @@ impl Storage {
         home: Option<&Path>,
         xdg_dirs: &XdgUserDirs,
     ) -> Result<bool, Error> {
+        // Unpinned directories and Templates also change icons when remapped.
+        let icons = xdg_dirs.icons(home);
+        self.directory_icons.send_if_modified(|current| {
+            if **current == icons {
+                return false;
+            }
+            *current = Arc::new(icons);
+            true
+        });
         let Some(store) = self.store.get() else {
             return Ok(false);
         };
@@ -231,6 +244,20 @@ impl Storage {
                                 load_source.load_or_fallback()
                             })
                             .await?;
+                        // A config that exists but cannot be read supplies no known folder roles.
+                        let icons = if read_error.is_none() {
+                            xdg_dirs.icons(Some(&source.home))
+                        } else {
+                            XdgUserDirs::default().icons(Some(&source.home))
+                        };
+                        self.directory_icons.send_if_modified(|current| {
+                            // Only seed once. A watch event may already have published a newer map.
+                            if !current.is_empty() {
+                                return false;
+                            }
+                            *current = Arc::new(icons);
+                            true
+                        });
                         if let Some(error) = read_error {
                             tracing::warn!(
                                 path = %source.config_path.display(),

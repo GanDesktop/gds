@@ -30,6 +30,40 @@ fn media_with_executable_permissions_opens_as_a_document() {
     assert!(Desktop::document_path(&link, OpenMode::ChooseApplication).is_ok());
 }
 
+#[cfg(unix)]
+#[test]
+fn open_document_uses_the_mime_generation_captured_by_its_caller() {
+    use std::os::unix::fs::PermissionsExt;
+    let dir = tempfile::tempdir().unwrap();
+    let mime = dir.path().join("mime");
+    fs::create_dir(&mime).unwrap();
+    let rules = mime.join("globs2");
+    fs::write(&rules, "90:text/plain:*.widget\n").unwrap();
+    let file = dir.path().join("report.widget");
+    fs::write(&file, "hello").unwrap();
+    fs::set_permissions(&file, fs::Permissions::from_mode(0o755)).unwrap();
+    let desktop = || {
+        Desktop::new(Scope::default())
+            .with_mime_database(Arc::new(MimeDatabase::from_directory(dir.path())))
+    };
+    let first = desktop();
+    fs::write(&rules, "90:application/x-executable:*.widget\n").unwrap();
+    let next = desktop();
+    assert!(
+        first
+            .open_document(&file, OpenMode::DefaultApplication)
+            .is_ok()
+    );
+    assert!(matches!(
+        next.open_document(&file, OpenMode::DefaultApplication),
+        Err(Error::RequiresApplication(_))
+    ));
+    assert!(
+        next.open_document(&file, OpenMode::ChooseApplication)
+            .is_ok()
+    );
+}
+
 #[test]
 fn launchers_require_a_chooser_and_non_files_are_rejected() {
     let directory = tempfile::tempdir().expect("temporary directory");
@@ -63,7 +97,9 @@ fn executable_media_opens_one_rewound_descriptor_without_reopening_path() {
     fs::write(&path, &payload).expect("write MP4 payload");
     fs::set_permissions(&path, fs::Permissions::from_mode(0o755)).expect("executable bits");
 
-    let opened = Desktop::open_document(&path, OpenMode::DefaultApplication).expect("open media");
+    let opened = Desktop::new(Scope::default())
+        .open_document(&path, OpenMode::DefaultApplication)
+        .expect("open media");
     assert_eq!(
         opened.path,
         fs::canonicalize(&path).expect("canonical path")
@@ -175,7 +211,9 @@ fn opened_document_does_not_retain_nonblock_flag() {
     fs::write(&path, b"hello\n").expect("write document");
 
     for mode in [OpenMode::DefaultApplication, OpenMode::ChooseApplication] {
-        let opened = Desktop::open_document(&path, mode).expect("open document");
+        let opened = Desktop::new(Scope::default())
+            .open_document(&path, mode)
+            .expect("open document");
         let flags = fcntl_getfl(&opened.file).expect("read descriptor status flags");
         assert!(
             !flags.contains(OFlags::NONBLOCK),
@@ -186,8 +224,9 @@ fn opened_document_does_not_retain_nonblock_flag() {
 
     use std::os::unix::fs::PermissionsExt;
     fs::set_permissions(&path, fs::Permissions::from_mode(0o444)).expect("make read-only");
-    let readonly =
-        Desktop::open_document(&path, OpenMode::DefaultApplication).expect("open read-only doc");
+    let readonly = Desktop::new(Scope::default())
+        .open_document(&path, OpenMode::DefaultApplication)
+        .expect("open read-only doc");
     assert!(
         !readonly.writable,
         "read-only document must not advertise writable portal access"

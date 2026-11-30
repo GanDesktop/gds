@@ -202,18 +202,12 @@ pub(super) fn source_paths() -> Vec<PathBuf> {
 }
 
 /// # Errors
-/// Reports missing user directories, inactive desktop shells, unreadable files,
-/// or invalid desktop palettes.
-pub(super) fn load(preference: ModePreference, platform: Mode) -> Result<Loaded, Error> {
-    load_cancellable(preference, platform, None)
-}
-
-/// # Errors
 /// Reports cancellation, missing user directories, inactive desktop shells, unreadable files,
 /// or invalid desktop palettes.
 pub(super) fn load_cancellable(
     preference: ModePreference,
     platform: Mode,
+    snapshot: &crate::appearance::DesktopSnapshot,
     cancel: Option<&tokio_util::sync::CancellationToken>,
 ) -> Result<Loaded, Error> {
     if cancel.is_some_and(tokio_util::sync::CancellationToken::is_cancelled) {
@@ -222,7 +216,7 @@ pub(super) fn load_cancellable(
     let dirs = BaseDirs::new().ok_or(Error::NoUserDirectories)?;
     let desktop = Desktop::current(&dirs).ok_or(Error::UnsupportedDesktop)?;
     match desktop {
-        Desktop::Gnome => gnome::load(preference, platform, &dirs),
+        Desktop::Gnome => gnome::resolve(preference, platform, snapshot, dirs.config_dir()),
         Desktop::Noctalia => {
             #[cfg(unix)]
             {

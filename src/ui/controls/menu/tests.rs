@@ -9,7 +9,7 @@ use zgui::bits::DamageSet;
 use zgui::geom::{CssPx, DevicePx, Point, Size};
 use zgui::platform::{AppHandler, PlatformError, Surface, SurfaceEvent};
 use zgui::prelude::*;
-use zgui::reactive::{Mounted, RwSignal, UnsyncCallback, flush, install};
+use zgui::reactive::{RwSignal, UnsyncCallback, flush};
 use zgui::render::{
     ExternalTexture, FrameOutcome, FrameStats, MemoryReport, RenderCapabilities, RenderTarget,
     Renderer, TextureHandle,
@@ -24,10 +24,7 @@ use zgui::vocab::{
 };
 use zgui_platform_headless::{Harness, OffscreenSurface};
 
-use super::{
-    ContextMenuHostProps, MenuEntry, MenuModel, PointMenuProps, PopupMenuProps, has_leading_column,
-    render_entries,
-};
+use super::{ContextMenuHostProps, MenuModel, PointMenuProps, PopupMenuProps, render_entries};
 use crate::app::Gds;
 use crate::service::task_manager::Scope;
 use crate::ui::Shortcut;
@@ -114,47 +111,6 @@ fn live_menu_heights(surface: &OffscreenSurface) -> Vec<f64> {
         }
     }
     out
-}
-
-#[test]
-fn menu_entries_reserve_a_leading_column_for_icons() {
-    install().ok();
-    let scope = Mounted::new();
-    scope.with(|| {
-        let mut plain = MenuModel::new();
-        plain.item(
-            "Rename",
-            None,
-            Shortcut::parse("F2"),
-            false,
-            false,
-            UnsyncCallback::new(|()| {}),
-        );
-        assert!(!has_leading_column(&plain.entries));
-
-        let mut mixed = MenuModel::new();
-        mixed.item(
-            "New tab",
-            Some(IconName::Plus),
-            Shortcut::parse("Ctrl+N"),
-            false,
-            false,
-            UnsyncCallback::new(|()| {}),
-        );
-        mixed.push(MenuEntry::Separator);
-        mixed.item(
-            "Paste",
-            None,
-            Shortcut::parse("Ctrl+V"),
-            false,
-            false,
-            UnsyncCallback::new(|()| {}),
-        );
-        assert!(has_leading_column(&mixed.entries));
-        let rendered = render_entries(mixed.entries);
-        assert_eq!(rendered.len(), 4);
-    });
-    scope.unmount();
 }
 
 #[test]

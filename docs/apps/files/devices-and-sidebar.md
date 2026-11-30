@@ -4,7 +4,9 @@ GDS Files uses `org.freedesktop.UDisks2` (`udisksd` on Linux, `bsdisks` on FreeB
 
 ## Sidebar Layout
 
-The sidebar stacks **Tabs**, an optional **Volumes** group (hidden by default; enable in **Settings → Files** or reveal for the current session with `Alt+V`), and **Locations** pinned at the bottom.
+The sidebar stacks **Tabs**, **Quick access**, **Volumes**, and **Locations**. On a new installation, Quick access and Volumes are hidden. Enable either group in **Settings → File browsing**, or reveal it for the current window with `Alt+Q` (Quick access) or `Alt+V` (Volumes). Hiding Quick access preserves its saved folders and their order.
+
+On first launch, Files pins the existing Desktop, Downloads, Pictures, and Videos directories in that order. It uses the paths in `user-dirs.dirs`, including localized names. Without that file, Files looks for the standard English directory names under the home directory. Missing directories and entries set to the home directory are skipped, and a shared path appears once.
 
 - A draggable horizontal splitter (with keyboard stepping) divides vertical space between Tabs and Volumes, preserving the user's preferred height when small windows temporarily clamp available space.
 - Collapsing the sidebar (`Ctrl+B`) narrows width while preserving row heights, group state, and scroll positions; see [Sidebar Anatomy](../../visual-language/sidebar.md).

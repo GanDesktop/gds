@@ -93,3 +93,31 @@ fn store_respects_xdg_directory_precedence_and_fills_missing_slots() {
     );
     assert_eq!(loaded.for_language(Language::Chinese), Some("Blender 场景"));
 }
+
+#[test]
+fn xml_cache_bounds_positive_and_missing_entries_together() {
+    let dir = tempfile::tempdir().expect("create description fixture");
+    fs::create_dir(dir.path().join("text")).expect("create MIME folder");
+    fs::write(
+        dir.path().join("text/plain.xml"),
+        "<mime-type><comment>Plain text</comment></mime-type>",
+    )
+    .expect("write XML");
+    let store = DescriptionStore::new(vec![dir.path().to_path_buf()]);
+    for i in 0..super::MAX_DESCRIPTIONS {
+        assert!(store.preload_one(&format!("application/x-fixture-{i}")));
+    }
+    assert!(store.preload_one("text/plain"));
+    assert_eq!(
+        store
+            .cached("text/plain")
+            .expect("cached XML")
+            .default_english(),
+        Some("Plain text")
+    );
+    assert!(!store.is_cached("application/x-fixture-0"));
+    assert_eq!(
+        store.cache.read().expect("read cache").entries.len(),
+        super::MAX_DESCRIPTIONS
+    );
+}

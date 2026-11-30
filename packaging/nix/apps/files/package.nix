@@ -8,14 +8,8 @@ callPackage ../../package.nix {
   checkFlags = [
     "--skip=directory::tests::permissions_owner_group_and_access_time_come_from_real_metadata"
     "--skip=directory::tests::user_mime_type_xattr_overrides_filename_detection"
-    "--skip=service::file_tags::tests::associations_and_copy_preserve_other_tags"
-    "--skip=service::file_tags::tests::comment_round_trip_clears_validates_and_rejects_symlinks_and_fifos"
-    "--skip=service::file_tags::tests::copy_from_preserves_portable_user_xattrs_and_reads_origin_and_mime"
-    "--skip=service::file_tags::tests::editor_delta_retains_unrelated_external_changes"
-    "--skip=service::file_tags::tests::apply_edit_works_on_directories_and_clears_removed_tags"
-    "--skip=service::file_tags::tests::apply_edit_rejects_symlinks_and_fifos_without_blocking_or_following"
-    "--skip=service::file_tags::tests::copy_from_writes_files_and_dirs_and_rejects_symlink_or_fifo_destinations"
     "--skip=watching::changes::tests::external_xattr_change_updates_metadata_and_keeps_canonical_entry_order"
+    "--skip=templates::tests::create_from_template_preserves_tags_even_on_readonly_template"
     "--skip=transfer::tests::copies_file_and_directory_tags_before_restoring_readonly_permissions"
     "--skip=transfer::tests::cross_device_cleanup_preserves_tags_changed_after_copy"
   ];

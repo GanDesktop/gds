@@ -41,28 +41,29 @@ test-attr-only =
 }
 
 #[test]
-fn missing_key_warning_is_reported_once_per_language_and_id() {
-    let reported = Mutex::new(HashSet::new());
+fn missing_key_warning_is_reported_once_per_catalog_and_id() {
+    let english = Catalog::new(Language::English, &[]).unwrap();
+    let chinese = Catalog::new(Language::Chinese, &[]).unwrap();
     let emitted = AtomicUsize::new(0);
 
     for _ in 0..4 {
-        report_missing_with(&reported, Language::English, "missing-key", |_, _| {
+        english.report_missing_with("missing-key", |_, _| {
             emitted.fetch_add(1, Ordering::Relaxed);
         });
     }
     assert_eq!(emitted.load(Ordering::Relaxed), 1);
 
     // A different key or language emits once more and then deduplicates.
-    report_missing_with(&reported, Language::English, "other-missing-key", |_, _| {
+    english.report_missing_with("other-missing-key", |_, _| {
         emitted.fetch_add(1, Ordering::Relaxed);
     });
-    report_missing_with(&reported, Language::English, "other-missing-key", |_, _| {
+    english.report_missing_with("other-missing-key", |_, _| {
         emitted.fetch_add(1, Ordering::Relaxed);
     });
-    report_missing_with(&reported, Language::Chinese, "missing-key", |_, _| {
+    chinese.report_missing_with("missing-key", |_, _| {
         emitted.fetch_add(1, Ordering::Relaxed);
     });
-    report_missing_with(&reported, Language::Chinese, "missing-key", |_, _| {
+    chinese.report_missing_with("missing-key", |_, _| {
         emitted.fetch_add(1, Ordering::Relaxed);
     });
     assert_eq!(emitted.load(Ordering::Relaxed), 3);
@@ -133,13 +134,12 @@ fn text_hits_cached_labels_without_isolating_marks() {
             assert_eq!(text("test-missing-key"), "test-missing-key");
             assert_eq!(text("test-missing-key"), "test-missing-key");
             assert_eq!(text("test-param-msg"), "test-param-msg");
-            let reported = REPORTED_MISSING_MESSAGES
-                .get()
-                .expect("missing lookups should record reported keys")
+            let catalog = gds.i18n().catalog().get_untracked();
+            let reported = catalog.reported_missing
                 .lock()
                 .expect("reported mutex poisoned");
-            assert!(reported.contains(&(Language::English, "test-missing-key".to_owned())));
-            assert!(reported.contains(&(Language::English, "test-param-msg".to_owned())));
+            assert!(reported.contains("test-missing-key"));
+            assert!(reported.contains("test-param-msg"));
         });
     root.unmount();
 }

@@ -10,9 +10,10 @@ mod permissions;
 
 pub use self::children::{ChildCount, DEFAULT_CHILD_COUNT_LIMIT};
 pub(crate) use self::content::descriptions as mime_descriptions;
-pub(crate) use self::content::detect_from_name as content_type_from_filename;
-pub(crate) use self::content::matches_mime_filter;
-pub(crate) use self::content::mime_icon_candidates;
+pub(crate) use self::content::{MimeCatalog, MimeGeneration};
+pub(crate) fn content_type_from_filename(name: &OsStr) -> Option<ContentType> {
+    MimeGeneration::current().detect_from_name(name)
+}
 pub use self::details::*;
 pub use self::enrich::*;
 pub use self::permissions::Permissions;
@@ -88,6 +89,7 @@ pub struct Entry(Arc<EntryData>);
 
 #[derive(Debug, Clone)]
 pub struct EntryData {
+    pub(crate) mime_generation: MimeGeneration,
     pub path: PathBuf,
     pub name: OsString,
     /// Display only; filesystem operations must use `path` or `name`.
@@ -152,6 +154,7 @@ pub struct EntryWarning {
 
 #[derive(Debug, Clone)]
 pub struct DirectorySnapshot {
+    pub(crate) mime_generation: MimeGeneration,
     pub path: PathBuf,
     pub entries: Arc<[Entry]>,
     pub warnings: Vec<EntryWarning>,
@@ -219,7 +222,14 @@ pub fn read_directory_cancellable(
     options: ReadOptions,
     cancel: &CancellationToken,
 ) -> Result<DirectorySnapshot, Error> {
-    DirectorySnapshot::read(path, options, cancel, true, None)
+    DirectorySnapshot::read(
+        &MimeGeneration::fixture(),
+        path,
+        options,
+        cancel,
+        true,
+        None,
+    )
 }
 
 /// Read the base entries of one local directory without child-count, file-header, or
@@ -228,12 +238,13 @@ pub fn read_directory_cancellable(
 /// # Errors
 /// Returns [`Error::Cancelled`] when `cancel` is triggered, or an open/working-directory
 /// error when the target directory cannot be opened.
-pub fn read_directory_base(
+pub(crate) fn read_directory_base_in(
+    mime: &MimeGeneration,
     path: &Path,
     options: ReadOptions,
     cancel: &CancellationToken,
 ) -> Result<DirectorySnapshot, Error> {
-    DirectorySnapshot::read(path, options, cancel, false, None)
+    DirectorySnapshot::read(mime, path, options, cancel, false, None)
 }
 
 /// Read the base entries of one local directory, emitting time-gated progressive snapshots
@@ -243,7 +254,8 @@ pub fn read_directory_base(
 /// # Errors
 /// Returns [`Error::Cancelled`] when `cancel` is triggered, or an open/working-directory
 /// error when the target directory cannot be opened.
-pub fn read_directory_base_streaming(
+pub(crate) fn read_directory_base_streaming_in(
+    mime: &MimeGeneration,
     path: &Path,
     options: ReadOptions,
     stream: StreamOptions,
@@ -254,7 +266,7 @@ pub fn read_directory_base_streaming(
         stream,
         &mut on_progress as &mut dyn FnMut(Arc<DirectorySnapshot>),
     ));
-    DirectorySnapshot::read(path, options, cancel, false, stream_hook)
+    DirectorySnapshot::read(mime, path, options, cancel, false, stream_hook)
 }
 
 impl DirectorySnapshot {
@@ -275,6 +287,7 @@ impl DirectorySnapshot {
     }
 
     fn read(
+        mime: &MimeGeneration,
         path: &Path,
         options: ReadOptions,
         cancel: &CancellationToken,
@@ -295,10 +308,11 @@ impl DirectorySnapshot {
             path: path.clone(),
             source,
         })?;
-        Self::collect(path, entries, options, cancel, full, stream)
+        Self::collect(mime, path, entries, options, cancel, full, stream)
     }
 
     fn collect(
+        mime: &MimeGeneration,
         path: PathBuf,
         entries: impl Iterator<Item = io::Result<DirEntry>>,
         options: ReadOptions,
@@ -336,6 +350,7 @@ impl DirectorySnapshot {
                     {
                         collected.sort_by(Entry::canonical_order);
                         on_progress(Arc::new(Self {
+                            mime_generation: mime.clone(),
                             path: path.clone(),
                             entries: collected.as_slice().into(),
                             warnings: Vec::new(),
@@ -345,9 +360,10 @@ impl DirectorySnapshot {
                         next_emit_at = Some(Instant::now() + opts.interval);
                     }
                     let item = if full {
-                        Entry::from_dir_entry(entry, &mut identities, &mut warnings)
+                        Entry::from_dir_entry(mime, entry, &mut identities, &mut warnings)
                     } else {
                         Entry::from_dir_entry_base(
+                            mime,
                             entry,
                             &mut identities,
                             &mut warnings,
@@ -366,6 +382,7 @@ impl DirectorySnapshot {
         }
         collected.sort_by(Entry::canonical_order);
         Ok(Self {
+            mime_generation: mime.clone(),
             path,
             entries: collected.into(),
             warnings,
@@ -391,6 +408,7 @@ impl Entry {
             || !matches!(kind, EntryKind::File | EntryKind::SymbolicLink)
             || (kind == EntryKind::File && !gds::service::desktop::entry::is_desktop_file(&path));
         Self::from_parts(
+            &MimeGeneration::fixture_empty(),
             path,
             name,
             kind,
@@ -520,6 +538,7 @@ impl Entry {
 
     #[allow(clippy::too_many_arguments)]
     fn from_parts(
+        mime: &MimeGeneration,
         path: PathBuf,
         name: OsString,
         kind: EntryKind,
@@ -539,6 +558,7 @@ impl Entry {
             (!display_name.is_ascii()).then(|| display_name.to_lowercase().into_boxed_str());
         let is_hidden = name.as_encoded_bytes().starts_with(b".");
         Self(Arc::new(EntryData {
+            mime_generation: mime.clone(),
             path,
             name,
             display_name,
@@ -557,24 +577,41 @@ impl Entry {
     }
 
     fn from_dir_entry(
+        mime: &MimeGeneration,
         entry: DirEntry,
         identities: &mut IdentityCache,
         warnings: &mut Vec<EntryWarning>,
     ) -> Self {
         let mut xattr_supported = true;
-        Self::read_dir_entry(entry, identities, warnings, true, &mut xattr_supported)
+        Self::read_dir_entry(
+            mime,
+            entry,
+            identities,
+            warnings,
+            true,
+            &mut xattr_supported,
+        )
     }
 
     fn from_dir_entry_base(
+        mime: &MimeGeneration,
         entry: DirEntry,
         identities: &mut IdentityCache,
         warnings: &mut Vec<EntryWarning>,
         mime_xattr_supported: &mut bool,
     ) -> Self {
-        Self::read_dir_entry(entry, identities, warnings, false, mime_xattr_supported)
+        Self::read_dir_entry(
+            mime,
+            entry,
+            identities,
+            warnings,
+            false,
+            mime_xattr_supported,
+        )
     }
 
     fn read_dir_entry(
+        mime: &MimeGeneration,
         entry: DirEntry,
         identities: &mut IdentityCache,
         warnings: &mut Vec<EntryWarning>,
@@ -596,9 +633,10 @@ impl Entry {
                     }
                 };
                 if full {
-                    Self::from_metadata(&path, &metadata, modified, identities)
+                    Self::from_metadata(mime, &path, &metadata, modified, identities)
                 } else {
                     Self::from_base_metadata(
+                        mime,
                         &path,
                         &metadata,
                         modified,
@@ -627,6 +665,7 @@ impl Entry {
                 };
                 let name = entry.file_name();
                 Self::from_parts(
+                    mime,
                     path,
                     name,
                     kind,
@@ -646,17 +685,31 @@ impl Entry {
     ///
     /// # Errors
     /// Reports metadata failures for the requested path.
+    #[cfg(any(test, feature = "files-e2e"))]
     pub fn inspect(path: &Path) -> io::Result<Self> {
-        Self::inspect_with_locale(path, None)
+        #[cfg(test)]
+        let generation = MimeGeneration::fixture();
+        #[cfg(not(test))]
+        let generation = MimeGeneration::current();
+        Self::inspect_in(&generation, path)
+    }
+
+    pub(crate) fn inspect_in(mime: &MimeGeneration, path: &Path) -> io::Result<Self> {
+        Self::inspect_with_locale(mime, path, None)
     }
 
     /// Read one item's properties using an explicit preferred locale for `.desktop` metadata.
     ///
     /// # Errors
     /// Reports metadata failures for the requested path.
-    pub fn inspect_with_locale(path: &Path, preferred_locale: Option<&str>) -> io::Result<Self> {
+    pub fn inspect_with_locale(
+        mime: &MimeGeneration,
+        path: &Path,
+        preferred_locale: Option<&str>,
+    ) -> io::Result<Self> {
         let metadata = fs::symlink_metadata(path)?;
         Ok(Self::from_metadata_with_locale(
+            mime,
             path,
             &metadata,
             metadata.modified().ok(),
@@ -671,12 +724,14 @@ impl Entry {
     /// # Errors
     /// Reports metadata failures for the requested path.
     pub(crate) fn inspect_base_with_identities(
+        mime: &MimeGeneration,
         path: &Path,
         identities: &mut IdentityCache,
     ) -> io::Result<Self> {
         let metadata = fs::symlink_metadata(path)?;
         let mut mime_xattr_supported = true;
         Ok(Self::from_base_metadata(
+            mime,
             path,
             &metadata,
             metadata.modified().ok(),
@@ -700,7 +755,8 @@ impl Entry {
     }
 
     pub(crate) fn reuse_probes(&mut self, previous: &Self) {
-        if self.kind == EntryKind::SymbolicLink
+        if !self.mime_generation.same(&previous.mime_generation)
+            || self.kind == EntryKind::SymbolicLink
             || (self.modified.is_none() && self.details.changed.is_none())
             || self.path != previous.path
             || self.name != previous.name
@@ -739,15 +795,17 @@ impl Entry {
     }
 
     fn from_metadata(
+        mime: &MimeGeneration,
         path: &Path,
         metadata: &fs::Metadata,
         modified: Option<SystemTime>,
         identities: &mut IdentityCache,
     ) -> Self {
-        Self::from_metadata_with_locale(path, metadata, modified, identities, None)
+        Self::from_metadata_with_locale(mime, path, metadata, modified, identities, None)
     }
 
     fn from_metadata_with_locale(
+        mime: &MimeGeneration,
         path: &Path,
         metadata: &fs::Metadata,
         modified: Option<SystemTime>,
@@ -762,13 +820,13 @@ impl Entry {
         match kind {
             EntryKind::Directory => details.children = ChildCount::from_path(path),
             EntryKind::File => {
-                details.content = content::detect(&name, path);
+                details.content = mime.detect(&name, path);
                 if gds::service::desktop::entry::is_desktop_file(path) {
                     details.desktop_entry = probe_desktop_entry(path, preferred_locale);
                 }
             }
             EntryKind::SymbolicLink => {
-                let target = LinkTarget::from_path(path);
+                let target = LinkTarget::from_path(mime, path);
                 if is_desktop_symlink_target(path, Some(&target)) {
                     details.desktop_entry = probe_desktop_entry(path, preferred_locale);
                 }
@@ -777,6 +835,7 @@ impl Entry {
             _ => (),
         }
         Self::from_parts(
+            mime,
             path.to_owned(),
             name,
             kind,
@@ -791,6 +850,7 @@ impl Entry {
     }
 
     fn from_base_metadata(
+        mime: &MimeGeneration,
         path: &Path,
         metadata: &fs::Metadata,
         modified: Option<SystemTime>,
@@ -801,7 +861,8 @@ impl Entry {
         let kind = EntryKind::from(metadata.file_type());
         let mut details = EntryDetails::from_metadata(metadata, identities);
         let (content, content_probed) = if kind == EntryKind::File {
-            content::classify_file_base(&name, path, mime_xattr_supported).into_parts()
+            mime.classify_file_base(&name, path, mime_xattr_supported)
+                .into_parts()
         } else {
             (None, false)
         };
@@ -812,6 +873,7 @@ impl Entry {
             _ => true,
         };
         Self::from_parts(
+            mime,
             path.to_owned(),
             name,
             kind,
@@ -877,17 +939,17 @@ fn text_starts_with_lowercased(
 
 impl LinkTarget {
     /// Classify a symlink target for display without turning the link into its target.
-    pub(super) fn from_path(path: &Path) -> Self {
-        Self::inspect(path, true).0
+    pub(super) fn from_path(mime: &MimeGeneration, path: &Path) -> Self {
+        Self::inspect(mime, path, true).0
     }
 
     /// Classify a symlink target without reading the target file's header bytes.
     /// Returns the target state and whether its content classification is complete.
-    pub(crate) fn from_path_base(path: &Path) -> (Self, bool) {
-        Self::inspect(path, false)
+    pub(crate) fn from_path_base(mime: &MimeGeneration, path: &Path) -> (Self, bool) {
+        Self::inspect(mime, path, false)
     }
 
-    fn inspect(path: &Path, sniff_header: bool) -> (Self, bool) {
+    fn inspect(mime: &MimeGeneration, path: &Path, sniff_header: bool) -> (Self, bool) {
         let target_name = fs::read_link(path)
             .ok()
             .and_then(|target| target.file_name().map(|name| name.to_os_string()));
@@ -898,10 +960,10 @@ impl LinkTarget {
                     EntryKind::File => {
                         let name = target_name.as_deref().unwrap_or(path.as_os_str());
                         if sniff_header {
-                            (content::detect(name, path), true)
+                            (mime.detect(name, path), true)
                         } else {
                             let mut mime_xattr_supported = true;
-                            content::classify_file_base(name, path, &mut mime_xattr_supported)
+                            mime.classify_file_base(name, path, &mut mime_xattr_supported)
                                 .into_parts()
                         }
                     }

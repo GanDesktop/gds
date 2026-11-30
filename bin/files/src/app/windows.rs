@@ -19,13 +19,15 @@ use crate::{
         volumes,
     },
     features::pick_files as picker,
-    pages::workspace::{Browser, LaunchOptions, WeakBrowser},
+    pages::workspace::{Browser, LaunchOptions, PropertiesWindows, WeakBrowser},
 };
 
 #[derive(Clone)]
 pub(super) struct Host(Rc<Windows>);
 
 struct Windows {
+    properties: PropertiesWindows,
+    previews: super::PreviewSession,
     tasks: Scope,
     home: PathBuf,
     storage: Arc<Storage>,
@@ -59,15 +61,17 @@ impl OpenWindow {
             && self.browser.upgrade().is_some()
     }
 
-    fn apply(&self, command: Command) {
+    fn apply(&self, properties: &PropertiesWindows, command: Command) {
         if let Some(browser) = self.browser() {
-            self.owner.with(|| browser.apply_desktop_command(command));
+            self.owner
+                .with(|| browser.apply_desktop_command(properties, command));
         }
     }
 }
 
 impl Host {
     pub fn new(
+        previews: super::PreviewSession,
         tasks: Scope,
         home: PathBuf,
         storage: Arc<Storage>,
@@ -76,6 +80,8 @@ impl Host {
     ) -> Self {
         let volumes = volumes::Service::new(tasks.clone());
         Self(Rc::new(Windows {
+            properties: PropertiesWindows::default(),
+            previews,
             tasks,
             home,
             storage,
@@ -185,6 +191,7 @@ impl Host {
             let cleanup_host = host.clone();
             let quit_windows = runtime_windows.clone();
             let browser = Browser::new(
+                host.0.previews.clone(),
                 launch,
                 host.0.volumes.clone(),
                 Rc::new(move |start| request_host.request(start, None)),
@@ -203,7 +210,7 @@ impl Host {
                 browser.report_notice(notice);
             }
             if let Some(command) = command_slot.borrow_mut().take() {
-                browser.apply_desktop_command(command);
+                browser.apply_desktop_command(&host.0.properties, command);
             }
             on_cleanup_local(move || cleanup_host.closed(id, picking, &quit_windows));
             browser.view()
@@ -257,7 +264,7 @@ impl Host {
         if let Request::ShowProperties { paths } = command.request {
             // Standalone properties windows are self-contained and must not spawn, focus, or
             // mutate tabs/details state in any main browser window.
-            Browser::open_properties(paths, self.0.tasks.clone(), &command.startup_id);
+            self.0.properties.open(paths, &command.startup_id);
             return;
         }
         let force_new_window = matches!(
@@ -282,7 +289,7 @@ impl Host {
                         .find(|window| window.browser().is_some())
                 })
             {
-                window.apply(command);
+                window.apply(&self.0.properties, command);
                 return;
             }
         }
@@ -305,8 +312,10 @@ impl Host {
             Request::Activate { .. } => None,
             Request::NewWindow { directory } => Some(directory.clone()),
             Request::OpenLocations { uris, .. } | Request::ShowFolders { uris } => {
+                let parser = crate::entities::location::scheme::Parser::default();
                 uris.iter().find_map(|uri| {
-                    crate::entities::location::scheme::parse(uri)
+                    parser
+                        .parse(uri)
                         .ok()
                         .and_then(|loc| loc.local_path().map(std::path::Path::to_path_buf))
                 })

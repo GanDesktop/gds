@@ -29,12 +29,7 @@ impl DesktopHint {
 /// and standard user desktop configuration files.
 #[must_use]
 pub fn detect_system_icon_theme() -> String {
-    #[cfg(any(target_os = "linux", target_os = "freebsd"))]
-    let portal_theme = crate::appearance::portal::snapshot().icon_theme;
-    #[cfg(not(any(target_os = "linux", target_os = "freebsd")))]
-    let portal_theme: Option<String> = None;
-
-    detect_system_icon_theme_with_portal(portal_theme.as_deref())
+    detect_system_icon_theme_with_portal(crate::appearance::DesktopSnapshot::current().icon_theme())
 }
 
 /// Detects the active desktop icon theme name with an explicit optional Portal value.

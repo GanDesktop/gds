@@ -218,7 +218,7 @@ pub(super) fn sidebar_quick_access_item(ctx: &Context, path: PathBuf) -> AnyView
     let icon_candidates = FileIcon::directory_icon_candidates(&path);
     let cursor = ctx.0.sidebar_cursor;
     let region_sig = ctx.0.sidebar_region;
-    let quick_access_node = ctx.0.quick_access_node;
+    let focus_visible = region::use_focus_visible(ctx.0.quick_access_node);
     let open_click = ctx.clone();
     let open_aux = ctx.clone();
     let path_click = path.clone();
@@ -234,7 +234,7 @@ pub(super) fn sidebar_quick_access_item(ctx: &Context, path: PathBuf) -> AnyView
     let candidate = SidebarRow::QuickAccess(path.clone());
     let cursor_match = Signal::derive_local(move || {
         region_sig.get() == Some(SidebarRegion::QuickAccess)
-            && region::is_focus_visible(quick_access_node)
+            && focus_visible.get()
             && cursor.with(|row| row.as_ref() == Some(&candidate))
     });
     let tooltip_text = wrap_tokens(&format!("{label}\n{}", path.display()));
@@ -296,14 +296,14 @@ pub(super) fn sidebar_volume(
     let candidate = SidebarRow::Volume(volume.id.clone());
     let cursor = ctx.0.sidebar_cursor;
     let region_sig = ctx.0.sidebar_region;
-    let volumes_node = ctx.0.volumes_node;
+    let focus_visible = region::use_focus_visible(ctx.0.volumes_node);
     let selected = Signal::derive_local({
         let id = volume.id.clone();
         move || active.get().as_ref() == Some(&id)
     });
     let cursor_match = Signal::derive_local(move || {
         region_sig.get() == Some(SidebarRegion::Volumes)
-            && region::is_focus_visible(volumes_node)
+            && focus_visible.get()
             && cursor.with(|row| row.as_ref() == Some(&candidate))
     });
 
@@ -424,7 +424,7 @@ pub(super) fn sidebar_location(
     let icon_candidates = target.icon_candidates();
     let cursor = ctx.0.sidebar_cursor;
     let region_sig = ctx.0.sidebar_region;
-    let locations_node = ctx.0.locations_node;
+    let focus_visible = region::use_focus_visible(ctx.0.locations_node);
     let open = ctx.clone();
     let selected = Signal::derive_local({
         let ctx = ctx.clone();
@@ -441,7 +441,7 @@ pub(super) fn sidebar_location(
     });
     let cursor_match = Signal::derive_local(move || {
         region_sig.get() == Some(SidebarRegion::Locations)
-            && region::is_focus_visible(locations_node)
+            && focus_visible.get()
             && cursor.with(|row| row.as_ref() == Some(&SidebarRow::Location(target)))
     });
 
@@ -544,7 +544,7 @@ pub(super) fn sidebar_tab(
     let hovered = RwSignal::new_local(false);
     let cursor = ctx.0.sidebar_cursor;
     let region_sig = ctx.0.sidebar_region;
-    let tabs_node = ctx.0.tabs_node;
+    let focus_visible = region::use_focus_visible(ctx.0.tabs_node);
 
     let selected = Signal::derive_local({
         let ctx = ctx.clone();
@@ -552,13 +552,13 @@ pub(super) fn sidebar_tab(
     });
     let cursor_match = Signal::derive_local(move || {
         region_sig.get() == Some(SidebarRegion::Tabs)
-            && region::is_focus_visible(tabs_node)
+            && focus_visible.get()
             && cursor.with(|row| row.as_ref() == Some(&SidebarRow::Tab(id)))
     });
 
-    let revealing_close = Signal::derive_local(|| {
-        keytips::KeytipRegistry::current()
-            .is_some_and(|reg| reg.held().get() == Some(HeldModifier::Ctrl))
+    let held = keytips::KeytipRegistry::current().map(keytips::KeytipRegistry::held);
+    let revealing_close = Signal::derive_local(move || {
+        held.is_some_and(|modifier| modifier.get() == Some(HeldModifier::Ctrl))
     });
 
     let expanded_action_revealed = Signal::derive_local(move || {
@@ -587,7 +587,7 @@ pub(super) fn sidebar_tab(
     let tab_ref = NodeRef::new();
     let corner_ref = NodeRef::new();
     #[cfg(test)]
-    super::super::tests::record_tab_nodes(id, tab_ref, corner_ref);
+    super::super::tests::record_tab_node(id, tab_ref);
     if let Some(ref key) = close_shortcut {
         keytips::anchor_when(corner_ref, key.clone(), collapsed_close_shortcut_enabled);
     }

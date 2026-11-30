@@ -4,7 +4,7 @@ use gds::{
     app::Gds,
     appearance::{theme, typography},
     service::task_manager::Scope,
-    ui::notifications::{self, Level, Report},
+    ui::notifications::{Level, Report},
 };
 use zgui::reactive::{RenderEffect, on_cleanup_local, prelude::*};
 
@@ -130,13 +130,14 @@ impl Initializer {
         let service = preferences::Service::install_loaded(startup, tasks);
         let error_sig = service.error();
         let app = self.app.clone();
+        let notifications = app.ui().notifications().clone();
         self.app.with(|| {
             let fx = RenderEffect::new(move |prev: Option<Option<String>>| {
                 let current = error_sig.get();
                 if let Some(message) = &current
                     && prev.as_ref().and_then(Option::as_ref) != Some(message)
                 {
-                    notifications::report(Report::new(
+                    notifications.report(Report::new(
                         Level::Error,
                         gds::t_untracked!(@app, "settings-save-failed", error = message.clone()),
                     ));

@@ -1,6 +1,6 @@
 //! Per-workspace dialog slots and unified item editor modal.
 
-use std::{cell::RefCell, collections::HashMap, path::PathBuf, rc::Rc};
+use std::path::PathBuf;
 
 use gds::i18n;
 use gds::ui::feedback::dialog::{
@@ -18,7 +18,7 @@ use crate::entities::file::directory::Entry;
 
 use super::Inspection;
 use super::editor::{self, EditTab};
-use crate::pages::workspace::state::context::{Context, WeakContext};
+use crate::pages::workspace::state::context::Context;
 
 const DIALOGS_SHEET: &str = "gds-files-workspace-dialogs";
 
@@ -51,45 +51,16 @@ fn install_dialogs_stylesheet() {
     }
 }
 
-#[derive(Clone)]
+#[derive(Clone, Copy)]
 struct DialogSlots {
-    ctx: WeakContext,
     editor: RwSignal<Option<editor::ItemEditor>, LocalStorage>,
 }
 
-thread_local! {
-    static DIALOGS: RefCell<HashMap<usize, DialogSlots>> = RefCell::new(HashMap::new());
-}
-
 fn dialog_slots(ctx: &Context) -> DialogSlots {
-    let key = Rc::as_ptr(&ctx.0) as usize;
-    if let Some(existing) = DIALOGS.with(|map| {
-        map.borrow().get(&key).and_then(|slots| {
-            slots
-                .ctx
-                .upgrade()
-                .filter(|existing_ctx| Rc::ptr_eq(&existing_ctx.0, &ctx.0))
-                .map(|_| slots.clone())
-        })
-    }) {
-        return existing;
-    }
-
-    let created = ctx.0.owner.with(|| {
-        on_cleanup_local(move || {
-            DIALOGS.with(|map| {
-                map.borrow_mut().remove(&key);
-            });
-        });
-        DialogSlots {
-            ctx: ctx.downgrade(),
-            editor: RwSignal::new_local(None),
-        }
-    });
-    DIALOGS.with(|map| {
-        map.borrow_mut().insert(key, created.clone());
-    });
-    created
+    ctx.0
+        .owner
+        .with(zgui::reactive::use_local_context::<DialogSlots>)
+        .expect("item editor slot installed with the workspace")
 }
 
 fn replace_editor(
@@ -105,7 +76,31 @@ fn replace_editor(
     }
 }
 
+fn save_editor(
+    slot: RwSignal<Option<editor::ItemEditor>, LocalStorage>,
+    item: &editor::ItemEditor,
+) {
+    item.save(move |finished| {
+        if slot.try_with_untracked(|active| {
+            active
+                .as_ref()
+                .is_some_and(|active| active.same_session(finished))
+        }) == Some(true)
+        {
+            replace_editor(slot, None);
+        }
+    });
+}
+
 impl Inspection<'_> {
+    pub(in crate::pages::workspace) fn install_dialog_slots(&self) {
+        self.0.0.owner.with(|| {
+            let editor = RwSignal::new_local(None);
+            zgui::reactive::provide_local_context(DialogSlots { editor });
+            on_cleanup_local(move || replace_editor(editor, None));
+        });
+    }
+
     pub(in crate::pages::workspace) fn has_open_inspection_dialog(&self) -> bool {
         dialog_slots(self.0).editor.get_untracked().is_some()
     }
@@ -198,7 +193,7 @@ impl Inspection<'_> {
                     if let Some(editor) = editor_sig.get_untracked()
                         && !editor.is_saving_untracked()
                     {
-                        editor.save(move || replace_editor(editor_sig, None));
+                        save_editor(editor_sig, &editor);
                     }
                 }
                 DialogDecision::Cancel | DialogDecision::Dismiss => {
@@ -247,11 +242,13 @@ impl Inspection<'_> {
                                 .unwrap_or_else(|| path.display().to_string())
                         });
                         let submit_sig = editor_sig;
+                        let submitted_editor = editor.clone();
                         let fields = editor.fields(move || {
                             if let Some(active) = submit_sig.get_untracked()
+                                && active.same_session(&submitted_editor)
                                 && !active.is_saving_untracked()
                             {
-                                active.save(move || replace_editor(submit_sig, None));
+                                save_editor(submit_sig, &active);
                             }
                         });
                         let disabled = Signal::derive_local(move || {

@@ -274,6 +274,8 @@ fn sidebar(
             show_quick_access => field,
             show_volumes => field,
             tabs_height => field,
+            quick_access_height => field,
+            volumes_height => field,
             quick_access_collapsed => field,
             volumes_collapsed => field,
             locations_collapsed => field,
