@@ -128,14 +128,7 @@ impl Store {
             .mode(0o700)
             .create(&dir)?;
         let path = dir.join(format!("{key}.sqlite3"));
-        OpenOptions::new()
-            .read(true)
-            .write(true)
-            .create(true)
-            .truncate(false)
-            .mode(0o600)
-            .open(&path)?;
-        let mut db = Connection::open(&path)?;
+        let mut db = crate::shared::data::open_private_database(&path)?;
         db.busy_timeout(Duration::from_secs(5))?;
         db.pragma_update(None, "foreign_keys", true)?;
         db.execute_batch("CREATE TABLE IF NOT EXISTS drafts(id TEXT PRIMARY KEY, version INTEGER NOT NULL, fields TEXT NOT NULL);
@@ -347,7 +340,13 @@ impl Store {
         let Some((id, digest)) = source.split_once(':') else {
             return Ok(false);
         };
-        let id = Uuid::parse_str(id)?;
+        let Ok(id) = Uuid::parse_str(id) else {
+            // Receipts, meetings and extensions have their own outbox idempotency keys.
+            return Ok(false);
+        };
+        if digest.len() != 64 || !digest.bytes().all(|b| b.is_ascii_hexdigit()) {
+            return Ok(false);
+        }
         let revision = {
             let disk = self.disk.lock().expect("draft store poisoned");
             let stored: Option<String> = disk

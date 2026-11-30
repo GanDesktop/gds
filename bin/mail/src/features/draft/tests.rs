@@ -500,10 +500,15 @@ fn rich_draft_restores_both_formats_and_freezes_related_bytes() {
 
 #[test]
 fn opening_a_second_draft_store_preserves_the_first_connections_database_lock() {
+    use std::os::unix::fs::PermissionsExt;
     let dir = tempdir().unwrap();
     let (editor, _) = open(dir.path());
     let mut first = editor.disk.lock().unwrap();
     let path = first.db.path().unwrap().to_owned();
+    assert_eq!(
+        fs::metadata(&path).unwrap().permissions().mode() & 0o777,
+        0o600
+    );
     let transaction = first.db.transaction().unwrap();
     transaction
         .query_row("SELECT COUNT(*) FROM drafts", [], |row| {
@@ -513,7 +518,7 @@ fn opening_a_second_draft_store_preserves_the_first_connections_database_lock() 
 
     // Outbox reconciliation opens a second Store while the editor is starting.
     // A separate process must still respect the original SQLite read transaction.
-    let (_outbox, _) = open(dir.path());
+    let _outbox = crate::shared::data::open_private_database(Path::new(&path)).unwrap();
     let probe = std::process::Command::new("python3")
         .args([
             "-I",
@@ -524,7 +529,8 @@ with sqlite3.connect(sys.argv[1],timeout=0) as db:
     try:
         db.execute("BEGIN EXCLUSIVE")
     except sqlite3.OperationalError as exc:
-        if exc.sqlite_errorcode==sqlite3.SQLITE_BUSY:sys.exit(0)
+        if exc.sqlite_errorcode == sqlite3.SQLITE_BUSY:
+            sys.exit(0)
         raise
     sys.exit("another process acquired an exclusive lock over the active draft transaction")
 "#,
@@ -538,4 +544,24 @@ with sqlite3.connect(sys.argv[1],timeout=0) as db:
         String::from_utf8_lossy(&probe.stderr)
     );
     transaction.commit().unwrap();
+}
+
+#[test]
+fn acknowledging_other_outbox_sources_leaves_drafts_untouched() {
+    let dir = tempdir().unwrap();
+    let (db, _) = open(dir.path());
+    let id = Uuid::new_v4();
+    let entry = entry(id, 1, "local draft");
+    db.save(&entry).unwrap();
+    for prefix in ["extension:org.example.receipt:", "mdn:", "meeting:"] {
+        assert!(!db.acknowledge_source(&format!("{prefix}{id}")).unwrap());
+    }
+    assert!(
+        !db.acknowledge_source(&format!("{id}:not-a-digest"))
+            .unwrap()
+    );
+    assert!(
+        db.acknowledge_source(&Store::source(id, &entry.fields).unwrap())
+            .unwrap()
+    );
 }

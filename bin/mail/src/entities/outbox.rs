@@ -120,13 +120,7 @@ impl Store {
             .recursive(true)
             .create(&root)?;
         let path = root.join("queue.sqlite3");
-        OpenOptions::new()
-            .write(true)
-            .create(true)
-            .truncate(false)
-            .mode(0o600)
-            .open(&path)?;
-        let db = Connection::open(path)?;
+        let db = crate::shared::data::open_private_database(&path)?;
         db.busy_timeout(Duration::from_secs(5))?;
         db.pragma_update(None, "foreign_keys", true)?;
         db.execute_batch(include_str!("outbox/schema.sql"))?;

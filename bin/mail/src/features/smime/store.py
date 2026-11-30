@@ -86,8 +86,8 @@ def secret(operation,slot,key=None):
 class CertificateStore:
     def __init__(self,root,owner):
         path=Path(root)/"smime.sqlite3"
-        with open(os.open(path,os.O_CREAT|os.O_RDWR,0o600),"rb"):pass
         self.db=sqlite3.connect(path,timeout=10)
+        os.chmod(path,0o600)
         self.owner=owner
         self.db.executescript("""
         CREATE TABLE IF NOT EXISTS certificates(

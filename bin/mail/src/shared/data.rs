@@ -1,4 +1,9 @@
-use std::{fs::DirBuilder, os::unix::fs::DirBuilderExt, path::PathBuf};
+use rusqlite::Connection;
+use std::{
+    fs::{self, DirBuilder},
+    os::unix::fs::{DirBuilderExt, PermissionsExt},
+    path::{Path, PathBuf},
+};
 
 use anyhow::{Context, Result};
 use directories::BaseDirs;
@@ -26,4 +31,12 @@ pub(crate) fn database_path() -> Result<PathBuf> {
 
 pub(crate) fn archive_path() -> Result<PathBuf> {
     Ok(data_dir()?.join("local-mail.sqlite3"))
+}
+
+pub(crate) fn open_private_database(path: &Path) -> Result<Connection> {
+    // Closing a plain descriptor for this inode would also release the process's
+    // POSIX locks held by other SQLite connections (editor, outbox or IMAP).
+    let db = Connection::open(path)?;
+    fs::set_permissions(path, fs::Permissions::from_mode(0o600))?;
+    Ok(db)
 }
