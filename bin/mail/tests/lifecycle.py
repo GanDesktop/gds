@@ -18,6 +18,7 @@ from urllib.parse import urlencode, quote
 import accounts
 from desktop_open import drafts, windows
 from notifications import process, wait
+from settings_controls import activate
 
 PORTAL = "org.freedesktop.portal.Desktop"
 INHIBIT = "org.freedesktop.portal.Inhibit"
@@ -283,33 +284,6 @@ def run(binary):
             )
             return hashlib.sha256(value[0][0]).hexdigest()
 
-        # A document opened from an attachment has the same lifetime as one opened by D-Bus.
-        inner = EmailMessage()
-        inner["Subject"] = "Enclosed letter"
-        inner.set_content("This letter stays open independently.")
-        outer = EmailMessage()
-        outer["Subject"] = "Envelope letter"
-        outer.set_content("Open the attached message.")
-        outer.add_attachment(inner, filename="enclosed.eml")
-        envelope = root / "envelope.eml"
-        envelope.write_bytes(outer.as_bytes())
-        app = launch(envelope)
-        ui.click("Attachments (1)")
-        preview = wait(
-            lambda: next((name for _, name, _ in ui.widgets() if name.startswith("Preview ") and "enclosed.eml" in name), None),
-            "nested message preview",
-        )
-        ui.click(preview)
-        wait(lambda: sorted(windows(env)) == [("Enclosed letter", app.pid), ("Envelope letter", app.pid)], "same-process document windows")
-        call("swaymsg", '[title="^Envelope letter$"] kill')
-        wait(lambda: windows(env) == [("Enclosed letter", app.pid)], "enclosed letter survives closing its parent")
-        call("wtype", "-k", "F1")
-        wait(lambda: any(name == "Workspace" for _, name, _ in ui.widgets()), "remaining letter accepts keyboard input")
-        screenshot("independent-enclosed-letter")
-        close()
-        wait(lambda: app.poll() is not None, "last local document exits")
-        assert app.returncode == 0
-
         account_cli("sync", "preferences", "--push", "false", "--poll-seconds", "2")
         send("baseline")
         app = launch()
@@ -346,8 +320,9 @@ def run(binary):
         assert snapshot(qid) == digest
         time.sleep(3)
         call("makoctl", "dismiss", "--all")
-        call("wtype", "-M", "ctrl", "-k", "comma", "-m", "ctrl")
-        ui.click("Notifications")
+        ui.click("Mail menu")
+        ui.click("Settings")
+        activate(ui, "Notifications")
         ui.click(
             "Keep checking mail with all windows closed",
             roles=(None, "switch", "check box", "button", "push button"),
@@ -405,18 +380,20 @@ def run(binary):
             "launcher reopens the background instance",
         )
         compose("explicit-quit")
-        click(525, 318)
-        call("wtype", "-k", "End")
-        call("wtype", "--", " and final edit")
+        editor = wait(
+            lambda: next((node for _, name, node in ui.widgets() if name == "Message"), None),
+            "draft body",
+        )
+        call("swaymsg", '[app_id="io.github.GanDesktop.Mail"] focus')
+        assert ui.call(editor, "org.a11y.atspi.Component", "GrabFocus"), "focus draft body"
+        call("wtype", "-s", "150", "-k", "End", "--", " and final edit")
         ui.click("Mail menu")
         wait(
             lambda: any(label == "Quit GDS Mail" for _, label, _ in ui.widgets()),
             "application menu includes Quit",
         )
-        call("wtype", "-k", "End")
-        time.sleep(0.4)
         screenshot("quit-menu")
-        call("wtype", "-k", "Return")
+        activate(ui, "Quit GDS Mail")
         wait(lambda: app.poll() is not None, "explicit quit even with background on")
         assert app.returncode == 0
         checkdraft("explicit-quit", " and final edit")
@@ -495,7 +472,7 @@ def run(binary):
         wait(lambda: app.poll() is not None, "desktop termination signal")
         assert app.returncode == 0
         print(
-            "PASS independent enclosed message window, default close, explicit quit, zero-window notification and reopening, portal query/cancel/end, private Sway logout, delivered scheduled mail with no windows, drafts and one recovered SMTP message.",
+            "PASS default close, explicit quit, zero-window notification and reopening, portal query/cancel/end, private Sway logout, delivered scheduled mail with no windows, drafts and one recovered SMTP message.",
             flush=True,
         )
 
@@ -506,6 +483,9 @@ if __name__ == "__main__":
     elif "--private-session" in sys.argv:
         run(Path(sys.argv[1]).resolve())
     else:
+        # Attached documents run in a separate compositor so their focus and pointer state
+        # cannot influence the subsequent logout, notification and background-delivery tests.
+        sp.run([sys.executable, "-B", Path(__file__).with_name("document_windows.py"), sys.argv[1]], check=True)
         os.environ["J23_ATSPI"] = os.environ["GDS_MAIL_ATSPI_LAUNCHER"]
         os.environ["J23_POINTER"] = os.environ["GDS_MAIL_TEST_POINTER"]
         accounts.isolated(str(Path(sys.argv[1]).resolve()), __file__)
