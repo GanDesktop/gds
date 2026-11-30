@@ -7,7 +7,7 @@ use std::{
 use gds::appearance::tokens::{COLLAPSED_SIDEBAR_WIDTH, SIDEBAR_WIDTH};
 use zgui::{
     geom::{CssPx, DevicePx, Point, Size},
-    platform::SurfaceEvent,
+    platform::{AppHandler, SurfaceEvent},
     prelude::*,
     reactive::flush,
     vocab::{
@@ -15,7 +15,7 @@ use zgui::{
         PointerEvent, Role, Timestamp,
     },
 };
-use zgui_platform_headless::OffscreenSurface;
+use zgui_platform_headless::{Harness, OffscreenSurface};
 
 use super::super::{
     CollapsibleMeta, CollapsibleSection, TabCycleTargets, allocate_collapsible_heights,
@@ -29,8 +29,22 @@ use super::{
 use crate::entities::location::{Location, volumes};
 use crate::pages::workspace::{
     navigation::{Navigator, QuickAccess},
-    shell::view::tests::send_key_chord,
+    shell::{Browser, view::tests::send_key_chord},
 };
+
+fn wait_for_directory(harness: &mut Harness<Box<dyn AppHandler>>, browser: &Browser, path: &Path) {
+    let deadline = std::time::Instant::now() + Duration::from_secs(3);
+    while browser.read_untracked(|ws| ws.tab().navigation.path() != Some(path)) {
+        assert!(
+            std::time::Instant::now() < deadline,
+            "timed out navigating to {}",
+            path.display()
+        );
+        harness.advance(Duration::from_millis(16));
+        harness.pump();
+        std::thread::yield_now();
+    }
+}
 
 #[test]
 fn tab_cycle_targets_wrap_around_strip_and_stay_empty_for_single_tab() {
@@ -120,16 +134,7 @@ fn mounted_device_below_the_fold_can_be_opened_from_the_keyboard() {
                 KeyEvent::named(NamedKey::Enter, PhysicalKey::Code(KeyCode::Enter)),
                 Modifiers::NONE,
             );
-            let destination = temp.path().join("Archive");
-            let deadline = std::time::Instant::now() + Duration::from_secs(3);
-            while browser.read_untracked(|ws| ws.tab().navigation.path() != Some(&destination)) {
-                assert!(
-                    std::time::Instant::now() < deadline,
-                    "timed out opening the fifth mounted device"
-                );
-                harness.advance(Duration::from_millis(16));
-                harness.pump();
-            }
+            wait_for_directory(harness, browser, &temp.path().join("Archive"));
         },
     );
 }
@@ -523,14 +528,11 @@ fn quick_access_current_tab_click_context_menu_tab_drag_reorder_and_accordion_mo
                 dl_btn.center_y() as f32,
                 100,
             );
+            wait_for_directory(harness, browser, &downloads);
             assert_eq!(
                 browser.read_untracked(|ws| ws.tabs.len()),
                 1,
                 "clicking a directory in Quick Access must navigate in the current tab"
-            );
-            assert_eq!(
-                browser.read_untracked(|ws| ws.tab().navigation.path().map(Path::to_path_buf)),
-                Some(downloads.clone())
             );
 
             let buttons = collect_live_buttons(&surface);
@@ -547,14 +549,11 @@ fn quick_access_current_tab_click_context_menu_tab_drag_reorder_and_accordion_mo
                 Modifiers::CONTROL,
                 200,
             );
+            wait_for_directory(harness, browser, &desktop);
             assert_eq!(
                 browser.read_untracked(|ws| ws.tabs.len()),
                 2,
                 "Ctrl+clicking a Quick Access directory must open a new tab"
-            );
-            assert_eq!(
-                browser.read_untracked(|ws| ws.tab().navigation.path().map(Path::to_path_buf)),
-                Some(desktop.clone())
             );
 
             // 3. Heading has NO `+` button; adding the current folder lives in the Quick Access
@@ -787,21 +786,21 @@ fn quick_access_current_tab_click_context_menu_tab_drag_reorder_and_accordion_mo
                 modifiers: Modifiers::NONE,
                 timestamp: Timestamp::from_origin(Duration::from_millis(510)),
             });
-            harness.settle(4);
+            harness.pump();
             harness.deliver_to_first(SurfaceEvent::Pointer {
                 action: PointerAction::Moved,
                 event: PointerEvent::mouse(mid),
                 modifiers: Modifiers::NONE,
                 timestamp: Timestamp::from_origin(Duration::from_millis(530)),
             });
-            harness.settle(4);
+            harness.pump();
             harness.deliver_to_first(SurfaceEvent::Pointer {
                 action: PointerAction::Moved,
                 event: PointerEvent::mouse(drop_pt),
                 modifiers: Modifiers::NONE,
                 timestamp: Timestamp::from_origin(Duration::from_millis(550)),
             });
-            harness.settle(4);
+            harness.pump();
             harness.deliver_to_first(SurfaceEvent::Pointer {
                 action: PointerAction::Released,
                 event: PointerEvent::mouse(drop_pt).with_button(PointerButton::Primary),
