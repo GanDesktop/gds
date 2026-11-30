@@ -128,7 +128,9 @@
 
   **验收**　在承诺支持的部署上分别验证差量、退避、Send As 权限和权限撤销，可见功能与授权一致。
 
-  **已实现并在私有合同环境验证**　全球商业云 Graph v1.0 通道已接入系统浏览器 PKCE、正式账户、共享邮箱、读信与发件箱。私有 Graph 服务核对 ImmutableId、分页增量及删除、HTTP 410 重建、跨进程 429 退避、共享邮箱代理提交、Bcc、202 接受及已发送副本、服务端拒绝 Send As、授权收缩和撤销。私有 Sway 窗口打开共享邮件、回复，独立收件端收到。真实 Microsoft 365 租户和目标本地 Exchange 部署仍待验证；本地邮箱无法通过已停用的混合 REST 访问，当前未实现 EWS。[合同服务与正式客户端回归](../../../bin/mail/tests/graph.py) · [部署边界](https://learn.microsoft.com/en-us/graph/hybrid-rest-support)
+  **已实现并在私有合同环境验证**　全球商业云 Graph v1.0 通道已接入系统浏览器 PKCE、正式账户、共享邮箱、读信与发件箱。私有 Graph 服务核对 ImmutableId、分页增量及删除、HTTP 410 重建、跨进程 429 退避、共享邮箱代理提交、Bcc、202 接受及已发送副本、服务端拒绝 Send As、授权收缩和撤销。私有 Sway 窗口打开共享邮件、回复，独立收件端收到。真实 Microsoft 365 租户仍待授权验证。[合同服务与正式客户端回归](../../../bin/mail/tests/graph.py) · [部署边界](https://learn.microsoft.com/en-us/graph/hybrid-rest-support)
+
+  **本地 Exchange 通道**　已接入手工 EWS 端点，面向启用 HTTPS 与 IIS Basic 的 Exchange Server Subscription Edition。独立 HTTPS SOAP 服务核对个人与共享邮箱、逐文件夹分页与删除、失效游标重建、服务端退避跨进程生效、条件式已读修改、代理发送与拒绝、Sent 副本、证书与账号隔离、撤权后离线读取。私有 Sway 使用正式窗口打开共享邮件并回复，独立收件端收到。仍需在实际 Exchange Server 部署上复核，故 A08 保持未勾选。[HTTPS 合同服务与实窗回归](../../../bin/mail/tests/ews.py) · [微软 EWS 部署配置](https://learn.microsoft.com/en-us/powershell/module/exchangepowershell/set-webservicesvirtualdirectory?view=exchange-ps)
 
 - [x] **A09 JMAP Mail**。根据服务器能力接入 JMAP Mail 和 Submission，复用邮箱成员关系和发件状态。
 
@@ -487,10 +489,12 @@
 
   **验收**　升级后可识别不兼容扩展，撤销权限后禁止对应动作，禁用扩展仍可收发。
 
-  **已验证**　正式窗口安装账户专属声明式扩展，分别授权读取当前邮件的指定信头、预览并确认发送回执。取消预览在回环邮箱产生零封信，明确确认产生一封；撤销任一所需权限后对应操作不可执行。独立数据库连接复核正在预览时撤权也拦住入队。换装不兼容 API 后授权清空且无法启用，普通邮件仍经 SMTP 发出、新到 IMAP 邮件仍可打开。见[接口和示例](../../../bin/mail/README.md#安装和授权本地邮件扩展)、[授权回归](../../../bin/mail/src/features/extensions/tests.rs)及[私有桌面验收](../../../bin/mail/tests/extensions_gui.py)。
-- [ ] **J25 安装、升级、卸载与版本迁移**。构建可分发的 Linux release 包，记录依赖闭包、许可证、版本兼容和数据迁移策略。
+  **已验证**　正式窗口安装账户专属声明式扩展，分别授权读取当前邮件的指定信头、预览并确认发送回执。取消预览在回环邮箱产生零封信，明确确认产生一封；撤销任一所需权限后对应操作不可执行。独立数据库连接复核正在预览时撤权也拦住入队。全量备份还原到另一个资料目录后，清单完整、启用和授权状态全部清零，原账户授权保留。换装不兼容 API 后授权清空且无法启用，普通邮件仍经 SMTP 发出、新到 IMAP 邮件仍可打开。见[接口和示例](../../../bin/mail/README.md#安装和授权本地邮件扩展)、[授权回归](../../../bin/mail/src/features/extensions/tests.rs)及[私有桌面验收](../../../bin/mail/tests/extensions_gui.py)。
+- [x] **J25 安装、升级、卸载与版本迁移**。构建可分发的 Linux release 包，记录依赖闭包、许可证、版本兼容和数据迁移策略。
 
   **验收**　干净机安装可收发。从上一候选版本升级保留草稿，卸载时能选择保留用户数据。
+
+  **已验证**　Debian 13 amd64 安装包同时提供正式客户端与 Servo。全新安装及从 `0.0.5-3` 升至 `0.0.5-4` 均在独立桌面完成收信、显示 HTML、打开原草稿并投递一次；清除软件包并重新安装后，原有草稿仍可打开、修改和保存。[安装、升级、许可证和用户资料处理](release.md)
 - [x] **J26 性能、资源与无闪烁回归**。固定参考机、release 构建和邮件语料，测冷启动、热切换、十万封摘要检索、内存、长信滚动、退出资源和安装体积。
 
   **验收**　保留可复跑的测试和测量报告，分别记录冷启动和热切换的 P50/P95，核对拖选录屏、退出进程和内存曲线。

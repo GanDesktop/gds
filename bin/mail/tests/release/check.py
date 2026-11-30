@@ -102,6 +102,20 @@ def save_draft(env, log, subject, body):
         close_window(env, app)
 
 
+def open_only_draft(env, stage):
+    header = (235, 50, 505, 95)
+    def title():
+        return frame(env).crop(header).tobytes()
+    before = title()
+    click(env, 70, 146)
+    wait(lambda: title() != before, "draft folder opened")
+    frame(env).save(f"/evidence/{stage}-drafts.png")
+    folder_header = title()
+    click(env, 400, 186)
+    wait(lambda: title() != folder_header, "restored draft editor opened")
+    frame(env).save(f"/evidence/{stage}-editor.png")
+
+
 def upgraded(env, log):
     data = Path(env["XDG_DATA_HOME"])
     assert drafts(data)[SUBJECT]["body"] == BODY
@@ -110,17 +124,7 @@ def upgraded(env, log):
         run("wtype", "-k", "F5", env=env)
         wait(lambda: document_visible(env, COLOR), "installed Servo rendered the received HTML")
         frame(env).save("/evidence/installed-inbox.png")
-        header = (235, 50, 505, 95)
-        def title():
-            return frame(env).crop(header).tobytes()
-        before = title()
-        click(env, 70, 146)
-        wait(lambda: title() != before, "draft folder opened")
-        frame(env).save("/evidence/upgraded-drafts.png")
-        folder_header = title()
-        click(env, 400, 186)
-        wait(lambda: title() != folder_header, "restored draft editor opened")
-        frame(env).save("/evidence/restored-editor.png")
+        open_only_draft(env, "upgraded")
         run("wtype", "-M", "ctrl", "-k", "Return", "-m", "ctrl", env=env)
         wait(lambda: received(env, "recipient@localhost"), "send the saved draft from the editor")
         wait(lambda: SUBJECT not in drafts(data), "accepted draft cleared")
@@ -137,7 +141,12 @@ def user_phase(phase):
             assert drafts(Path(gui["XDG_DATA_HOME"]))[SENTINEL]["body"] == "Keep this draft after uninstall."
             with child([BINARY], gui, log) as app:
                 wait(lambda: any(pid == app.pid for _, pid in windows(gui)), "reinstalled mailbox")
-                click(gui, 70, 146)
+                open_only_draft(gui, "reinstalled")
+                click(gui, 800, 440)
+                run("wtype", "-M", "ctrl", "-k", "End", "-m", "ctrl", env=gui)
+                run("wtype", " Retained after reinstall.", env=gui)
+                wait(lambda: drafts(Path(gui["XDG_DATA_HOME"])).get(SENTINEL, {}).get("body", "").endswith(
+                    "Retained after reinstall."), "edit the retained draft with the reinstalled application")
                 close_window(gui, app)
         else:
             upgraded(gui, log)

@@ -19,6 +19,12 @@ The Debian toolchain resolves linked shared libraries with `dpkg-shlibdeps`. The
 
 Inside the installed package, `/usr/share/doc/gds-mail/third-party.json` records the Cargo artifacts reported by the two builds, including build dependencies. It identifies each crate, version, source, declared license, authors when supplied and relative paths to license texts. Original notices and standard license texts have separate fields. A published crate that contains only an SPDX declaration is listed with the corresponding standard text. Records include the publication commit when Cargo provides it. Two lockfiles accompany the inventory, and Debian supplies system-package notices under `/usr/share/doc/<package>/copyright`. The canonical MIT, BSD-3-Clause and Unicode-3.0 fallback texts come from SPDX data v3.26.0. [SPDX license data](https://github.com/spdx/license-list-data/tree/v3.26.0/text)
 
+## Verified Debian 13 amd64 candidate
+
+Revision `0.0.5-4~debian13` was built from `1e766628`. The .deb is 51,625,140 bytes (49.23 MiB), SHA-256 `3c53a08fe505cfb3049527e46e16ff58f8ee42d7ec8461d718185916f6418942`. The unpacked native executable is 86,870,376 bytes and its matching Servo executable is 109,910,000 bytes. Debian reports 195,256 KiB of installed application files. The clean base system plus the package and its required dependencies contained 372 packages totaling 972,890 KiB before the QA desktop was added.
+
+The inventory references 554 distinct license text files across 922 compiled Cargo packages. The audit resolved every reference inside the actual .deb. For 119 packages with no notice file in the published source, the inventory records the declared license and a standard text. Fresh installation and upgrade from revision 3 both passed on isolated desktops. Each opened a received HTML message, sent an existing draft exactly once, then removed and reinstalled the package and edited a retained draft.
+
 ## Upgrade and data retention
 
 Quit GDS Mail using the application menu, including any instance configured for background delivery, before replacing the binaries. Back up the profile and export required private keys before a version change. APT installs the client and reader together. On first open, each application store applies its existing schema migration. Drafts, queued submissions, downloaded mail and local archives are user-owned. Upgrading the system package leaves them in place. Treat rollback to an older application schema as a restore from the matching backup.
