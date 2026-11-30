@@ -1,7 +1,7 @@
+use crate::pages::workspace::shell::chrome::tests::click_at;
 use std::cell::RefCell;
 use std::collections::{HashMap, HashSet};
 use std::rc::Rc;
-use std::time::{Duration, Instant};
 
 use gds::app::Gds;
 use gds::appearance::tokens::{COLLAPSED_SIDEBAR_WIDTH, SIDEBAR_WIDTH};
@@ -57,16 +57,9 @@ fn column_header_resize_drag_tracks_continuous_pointer_moves_without_losing_capt
         harness.settle(16);
 
         let browser = browser_slot.borrow().clone().expect("browser constructed");
-        let deadline = Instant::now() + Duration::from_secs(3);
-        while browser.read_untracked(|state| state.tab().rows.is_empty()) {
-            assert!(
-                Instant::now() < deadline,
-                "timed out waiting for Home directory rows to load"
-            );
-            harness.advance(Duration::from_millis(25));
-            harness.pump();
-            std::thread::sleep(Duration::from_millis(10));
-        }
+        super::wait_for_ui(&mut harness, "directory rows", |_| {
+            browser.read_untracked(|state| !state.tab().rows.is_empty())
+        });
         harness.settle(8);
 
         let initial = column_width_untracked(&browser, Column::Name);
@@ -276,16 +269,9 @@ fn grid_thumbnails_and_fallbacks_preserve_details_layout_across_selection_change
         harness.settle(16);
 
         let browser = browser_slot.borrow().clone().expect("browser constructed");
-        let deadline = Instant::now() + Duration::from_secs(3);
-        while browser.read_untracked(|state| state.tab().rows.len() < 5) {
-            assert!(
-                Instant::now() < deadline,
-                "timed out waiting for Home directory rows to load"
-            );
-            harness.advance(Duration::from_millis(25));
-            harness.pump();
-            std::thread::sleep(Duration::from_millis(10));
-        }
+        super::wait_for_ui(&mut harness, "directory rows", |_| {
+            browser.read_untracked(|state| state.tab().rows.len() >= 5)
+        });
 
         // Switch to Grid view and open the Details pane.
         Navigator(&browser).toggle_view();
@@ -326,21 +312,15 @@ fn grid_thumbnails_and_fallbacks_preserve_details_layout_across_selection_change
         harness.settle(8);
 
         let cache = browser.0.inspections.get_untracked();
-        let thumb_deadline = Instant::now() + Duration::from_secs(5);
-        while cache.pending_count() > 0
-            || cache.running_count() > 0
-            || last_color_sprites().len() < 2
-        {
-            assert!(
-                Instant::now() < thumb_deadline,
-                "timed out waiting for screenshot.png thumbnail decode"
-            );
-            harness.advance(Duration::from_millis(20));
-            harness.pump();
-            zgui::reactive::flush();
-            harness.settle(4);
-            std::thread::sleep(Duration::from_millis(5));
-        }
+        super::wait_for_ui(
+            &mut harness,
+            "decoded thumbnail painted in Grid and Details",
+            |_| {
+                cache.pending_count() == 0
+                    && cache.running_count() == 0
+                    && last_color_sprites().len() >= 2
+            },
+        );
         zgui::reactive::flush();
         harness.settle(16);
 
@@ -400,32 +380,23 @@ fn grid_thumbnails_and_fallbacks_preserve_details_layout_across_selection_change
         // AND displays item count ("项目数量"), folder/file breakdown, and combined byte size!
         Keyboard(&browser).select_row(screenshot_idx, Modifiers::CONTROL);
         Keyboard(&browser).select_row(pictures_idx, Modifiers::CONTROL);
-        let multi_deadline = Instant::now() + Duration::from_secs(3);
-        let live_texts = loop {
-            harness.advance(Duration::from_millis(15));
-            harness.pump();
-            zgui::reactive::flush();
-            harness.settle(8);
+        let visible_texts = || {
             let mut nodes = std::collections::HashMap::new();
             for update in offscreen.a11y_log() {
                 for (id, node) in update.nodes {
                     nodes.insert(id, node);
                 }
             }
-            let texts: Vec<String> = nodes
+            nodes
                 .values()
                 .filter(|n| !n.is_hidden())
                 .filter_map(|n| n.value().or_else(|| n.label()).map(str::to_owned))
-                .collect();
-            if texts.iter().any(|t| t == &expected_multi_size) {
-                break texts;
-            }
-            assert!(
-                Instant::now() < multi_deadline,
-                "timed out waiting for multi-select combined size {expected_multi_size:?}; live_texts={texts:?}"
-            );
-            std::thread::sleep(Duration::from_millis(5));
+                .collect::<Vec<_>>()
         };
+        super::wait_for_ui(&mut harness, "multi-selection combined size", |_| {
+            visible_texts().contains(&expected_multi_size)
+        });
+        let live_texts = visible_texts();
         let items_label = gds::i18n::text("details-items");
         let size_label = gds::i18n::text("size");
         let folders_label = gds::i18n::text("details-folders");
@@ -541,56 +512,56 @@ fn fresh_launch_ctrl_b_toggles_sidebar_repeatedly_across_frame_zero_transitions_
             DevicePx(800.0),
         )));
         harness.settle(8);
-        let load_deadline = Instant::now() + Duration::from_secs(3);
-        while browser.read_untracked(|state| state.tab().rows.len() < 2) {
-            assert!(
-                Instant::now() < load_deadline,
-                "timed out waiting for directory rows before Ctrl+B transition"
-            );
-            harness.advance(Duration::from_millis(25));
-            harness.pump();
-            std::thread::sleep(Duration::from_millis(10));
-        }
+        super::wait_for_ui(&mut harness, "directory rows", |_| {
+            browser.read_untracked(|state| state.tab().rows.len() >= 2)
+        });
         harness.settle(8);
 
-        // 2. Mid-transition (`48ms`) repeated `Ctrl+B` presses.
-        for (step, expected) in [false, true, false, true].into_iter().enumerate() {
-            send_ctrl_b(&mut harness);
-            harness.run_for(Duration::from_millis(48), Duration::from_millis(16));
-            assert_content_width_matches_layout(&browser);
-            assert_directory_header_and_row_cell_parity(&browser, &[0, 1]);
-            zgui::reactive::flush();
-            assert_eq!(
-                browser.0.sidebar.get_untracked(),
-                expected,
-                "Mid-transition (48ms) Ctrl+B press #{} expected sidebar == {expected}",
-                step + 1
-            );
-        }
-        harness.run_for(Duration::from_millis(200), Duration::from_millis(16));
-        harness.settle(4);
-
-        // 3. Full `200ms` settle repeated `Ctrl+B` presses.
-        for (step, expected) in [false, true, false, true].into_iter().enumerate() {
-            send_ctrl_b(&mut harness);
-            harness.run_for(Duration::from_millis(200), Duration::from_millis(16));
-            zgui::reactive::flush();
-            harness.settle(4);
-            assert_eq!(
-                browser.0.sidebar.get_untracked(),
-                expected,
-                "Settled (200ms) Ctrl+B press #{} expected sidebar == {expected}",
-                step + 1
-            );
-            let expected_w = if expected {
+        let sidebar_width = browser.sidebar_width();
+        let wait_for_width = |h: &mut Harness<Box<dyn AppHandler>>, expanded| {
+            let end = if expanded {
                 SIDEBAR_WIDTH
             } else {
                 COLLAPSED_SIDEBAR_WIDTH
             };
-            assert!(
-                (browser.sidebar_width().get_untracked() - expected_w).abs() < 0.5,
-                "expected settled sidebar_width == {expected_w}, got {}",
-                browser.sidebar_width().get_untracked()
+            super::drive_ui_deadlines_until(h, "sidebar transition endpoint", || {
+                sidebar_width.get_untracked() == end
+            });
+        };
+
+        // Reverse the transition after the sidebar moves but before it reaches the target.
+        for (step, expected) in [false, true, false, true].into_iter().enumerate() {
+            let start = sidebar_width.get_untracked();
+            let end = if expected {
+                SIDEBAR_WIDTH
+            } else {
+                COLLAPSED_SIDEBAR_WIDTH
+            };
+            send_ctrl_b(&mut harness);
+            super::drive_ui_deadlines_until(&mut harness, "intermediate sidebar width", || {
+                let width = sidebar_width.get_untracked();
+                width > start.min(end) && width < start.max(end)
+            });
+            assert_content_width_matches_layout(&browser);
+            assert_directory_header_and_row_cell_parity(&browser, &[0, 1]);
+            assert_eq!(
+                browser.0.sidebar.get_untracked(),
+                expected,
+                "interrupted Ctrl+B transition {}",
+                step + 1
+            );
+        }
+        wait_for_width(&mut harness, true);
+
+        // Repeat the same interactions with each transition completed.
+        for (step, expected) in [false, true, false, true].into_iter().enumerate() {
+            send_ctrl_b(&mut harness);
+            wait_for_width(&mut harness, expected);
+            assert_eq!(
+                browser.0.sidebar.get_untracked(),
+                expected,
+                "completed Ctrl+B transition {}",
+                step + 1
             );
         }
 
@@ -613,7 +584,7 @@ fn fresh_launch_ctrl_b_toggles_sidebar_repeatedly_across_frame_zero_transitions_
         harness.settle(4);
         for (step, expected) in [false, true, false, true].into_iter().enumerate() {
             send_ctrl_b(&mut harness);
-            harness.run_for(Duration::from_millis(200), Duration::from_millis(16));
+            wait_for_width(&mut harness, expected);
             zgui::reactive::flush();
             harness.settle(4);
             assert_eq!(
@@ -639,7 +610,7 @@ fn fresh_launch_ctrl_b_toggles_sidebar_repeatedly_across_frame_zero_transitions_
         harness.settle(4);
         for (step, expected) in [false, true, false, true].into_iter().enumerate() {
             send_ctrl_b(&mut harness);
-            harness.run_for(Duration::from_millis(200), Duration::from_millis(16));
+            wait_for_width(&mut harness, expected);
             zgui::reactive::flush();
             harness.settle(4);
             assert_eq!(
@@ -660,7 +631,10 @@ fn fresh_launch_ctrl_b_toggles_sidebar_repeatedly_across_frame_zero_transitions_
             DevicePx(540.0),
             DevicePx(800.0),
         )));
-        harness.run_for(Duration::from_millis(200), Duration::from_millis(16));
+        super::drive_ui_deadlines_until(&mut harness, "micro window layout", || {
+            Geometry(&browser).width_tier_untracked() == gds::ui::window::WidthTier::Micro
+        });
+        wait_for_width(&mut harness, false);
         assert_eq!(
             Geometry(&browser).width_tier_untracked(),
             gds::ui::window::WidthTier::Micro
@@ -676,7 +650,10 @@ fn fresh_launch_ctrl_b_toggles_sidebar_repeatedly_across_frame_zero_transitions_
             scale_factor: 1.25,
             size: Size::new(DevicePx(960.0), DevicePx(800.0)),
         });
-        harness.run_for(Duration::from_millis(200), Duration::from_millis(16));
+        super::drive_ui_deadlines_until(&mut harness, "scaled workspace size", || {
+            browser.0.window_width.get_untracked() == 960.0 / 1.25
+        });
+        wait_for_width(&mut harness, true);
         assert_content_width_matches_layout(&browser);
         assert_directory_header_and_row_cell_parity(&browser, &[0, 1]);
 
@@ -813,24 +790,6 @@ fn item_properties_dialog_keeps_stable_height_across_tabs_and_recursive_toggle()
             None
         };
 
-        let click_at = |h: &mut Harness<Box<dyn AppHandler>>, x: f64, y: f64, ms: u64| {
-            let pos = Point::new(CssPx(x as f32), CssPx(y as f32));
-            h.deliver_to_first(SurfaceEvent::Pointer {
-                action: PointerAction::Pressed,
-                event: PointerEvent::mouse(pos).with_button(PointerButton::Primary),
-                modifiers: Modifiers::NONE,
-                timestamp: Timestamp::from_origin(Duration::from_millis(ms)),
-            });
-            h.deliver_to_first(SurfaceEvent::Pointer {
-                action: PointerAction::Released,
-                event: PointerEvent::mouse(pos).with_button(PointerButton::Primary),
-                modifiers: Modifiers::NONE,
-                timestamp: Timestamp::from_origin(Duration::from_millis(ms + 10)),
-            });
-            zgui::reactive::flush();
-            h.settle(8);
-        };
-
         super::wait_for_ui(&mut harness, "General tab of the properties dialog", |h| {
             find_bounds(h, Role::TextInput, Some("Name")).is_some()
         });
@@ -849,7 +808,7 @@ fn item_properties_dialog_keeps_stable_height_across_tabs_and_recursive_toggle()
         // Switch to Tags tab -> dialog geometry must remain identical.
         let (tx, ty, tw, th) =
             find_bounds(&harness, Role::Tab, Some("Tags")).expect("Tags tab trigger");
-        click_at(&mut harness, tx + tw / 2.0, ty + th / 2.0, 50);
+        click_at(&mut harness, (tx + tw / 2.0) as f32, (ty + th / 2.0) as f32);
         let (_, _, tags_w, tags_h) =
             find_bounds(&harness, Role::Dialog, None).expect("dialog bounds on Tags tab");
         assert!(
@@ -860,7 +819,7 @@ fn item_properties_dialog_keeps_stable_height_across_tabs_and_recursive_toggle()
         // Switch to Permissions tab -> dialog geometry must remain identical.
         let (px, py, pw, ph) =
             find_bounds(&harness, Role::Tab, Some("Permissions")).expect("Permissions tab trigger");
-        click_at(&mut harness, px + pw / 2.0, py + ph / 2.0, 100);
+        click_at(&mut harness, (px + pw / 2.0) as f32, (py + ph / 2.0) as f32);
         let (_, _, perm_w, perm_h) =
             find_bounds(&harness, Role::Dialog, None).expect("dialog bounds on Permissions tab");
         assert!(
@@ -883,7 +842,7 @@ fn item_properties_dialog_keeps_stable_height_across_tabs_and_recursive_toggle()
         let (rx, ry, rw, rh) =
             find_bounds(&harness, Role::CheckBox, Some(recursive_label.as_str()))
                 .expect("recursive permissions checkbox");
-        click_at(&mut harness, rx + rw / 2.0, ry + rh / 2.0, 200);
+        click_at(&mut harness, (rx + rw / 2.0) as f32, (ry + rh / 2.0) as f32);
         assert!(
             find_bounds(
                 &harness,
@@ -900,12 +859,12 @@ fn item_properties_dialog_keeps_stable_height_across_tabs_and_recursive_toggle()
             "toggling recursive permissions must not jump dialog size: base={base_w:.1}x{base_h:.1}, rec={rec_w:.1}x{rec_h:.1}"
         );
         // Untoggle recursive so saving below only tests Basic rename + favorite cleanly.
-        click_at(&mut harness, rx + rw / 2.0, ry + rh / 2.0, 250);
+        click_at(&mut harness, (rx + rw / 2.0) as f32, (ry + rh / 2.0) as f32);
 
         // Switch to Comment tab -> dialog height must stay identical.
         let (cx, cy, cw, ch) =
             find_bounds(&harness, Role::Tab, Some("Comment")).expect("Comment tab trigger");
-        click_at(&mut harness, cx + cw / 2.0, cy + ch / 2.0, 300);
+        click_at(&mut harness, (cx + cw / 2.0) as f32, (cy + ch / 2.0) as f32);
         let (_, _, comment_w, comment_h) =
             find_bounds(&harness, Role::Dialog, None).expect("dialog bounds on Comment tab");
         assert!(
@@ -916,15 +875,15 @@ fn item_properties_dialog_keeps_stable_height_across_tabs_and_recursive_toggle()
         // Switch back to General tab -> rename Pictures -> Photos + toggle Favorite -> Save.
         let (gx, gy, gw, gh) =
             find_bounds(&harness, Role::Tab, Some("General")).expect("General tab trigger");
-        click_at(&mut harness, gx + gw / 2.0, gy + gh / 2.0, 350);
+        click_at(&mut harness, (gx + gw / 2.0) as f32, (gy + gh / 2.0) as f32);
         let fav_label = gds::i18n::text_untracked("details-basic-favorite");
         let (fx, fy, fw, fh) = find_bounds(&harness, Role::CheckBox, Some(fav_label.as_str()))
             .expect("favorite checkbox in General tab");
-        click_at(&mut harness, fx + fw / 2.0, fy + fh / 2.0, 400);
+        click_at(&mut harness, (fx + fw / 2.0) as f32, (fy + fh / 2.0) as f32);
 
         let (nx, ny, nw, nh) =
             find_bounds(&harness, Role::TextInput, Some("Name")).expect("Name input");
-        click_at(&mut harness, nx + nw / 2.0, ny + nh / 2.0, 450);
+        click_at(&mut harness, (nx + nw / 2.0) as f32, (ny + nh / 2.0) as f32);
         send_key_chord(&mut harness, KeyEvent::character("a"), Modifiers::CONTROL);
         for ch in ["P", "h", "o", "t", "o", "s"] {
             send_key_chord(&mut harness, KeyEvent::character(ch), Modifiers::NONE);
@@ -934,7 +893,7 @@ fn item_properties_dialog_keeps_stable_height_across_tabs_and_recursive_toggle()
 
         let (sx, sy, sw, sh) =
             find_bounds(&harness, Role::Button, Some("Save")).expect("Save button");
-        click_at(&mut harness, sx + sw / 2.0, sy + sh / 2.0, 500);
+        click_at(&mut harness, (sx + sw / 2.0) as f32, (sy + sh / 2.0) as f32);
         super::wait_for_ui(
             &mut harness,
             "properties dialog to close after saving",

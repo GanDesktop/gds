@@ -8,7 +8,7 @@ fn headless_window_teardown_with_disposed_child_owner_and_pending_failed_shell_d
     use gds::{
         app::Gds,
         i18n::Language,
-        service::task_manager::{Scope, Supervisor},
+        service::{task_manager::Scope, terminal::Status},
     };
     use zgui::{
         app::Fonts,
@@ -87,8 +87,24 @@ fn headless_window_teardown_with_disposed_child_owner_and_pending_failed_shell_d
     let home = temp.path().join("home");
     std::fs::create_dir_all(&home).expect("create home");
 
-    let supervisor = Supervisor::new(false).expect("tokio supervisor");
-    let bg_scope = supervisor.scope();
+    let runtime = tokio::runtime::Builder::new_multi_thread()
+        .worker_threads(1)
+        .max_blocking_threads(1)
+        .enable_all()
+        .build()
+        .expect("test runtime");
+    let bg_scope = Scope::with_handle(runtime.handle().clone(), false);
+    // Hold the only blocking worker until the window closes. Both real terminal
+    // launches are queued, so teardown always observes the Starting state.
+    let (entered, started) = std::sync::mpsc::sync_channel(1);
+    let (release, gate) = tokio::sync::oneshot::channel::<()>();
+    let worker = runtime.spawn_blocking(move || {
+        entered.send(()).expect("test driver listening");
+        let _ = gate.blocking_recv();
+    });
+    started
+        .recv_timeout(Duration::from_secs(10))
+        .expect("worker entered the launch gate");
     let browser_slot: Rc<RefCell<Option<Browser>>> = Rc::new(RefCell::new(None));
     let slot_for_view = Rc::clone(&browser_slot);
     let driver_start = home.clone();
@@ -122,7 +138,17 @@ fn headless_window_teardown_with_disposed_child_owner_and_pending_failed_shell_d
         second_transient_owner.cleanup();
         assert_eq!(browser.0.terminals.inner.sessions.borrow().len(), 2);
 
-        std::thread::sleep(Duration::from_millis(30));
+        assert!(
+            browser
+                .0
+                .terminals
+                .inner
+                .sessions
+                .borrow()
+                .iter()
+                .all(|session| session.terminal.status().get_untracked() == Status::Starting),
+            "both launches must still be pending when the window closes"
+        );
 
         harness.shut_down();
         assert!(
@@ -162,6 +188,8 @@ fn headless_window_teardown_with_disposed_child_owner_and_pending_failed_shell_d
             browser.view()
         })
         .expect("headless terminal teardown harness");
+    drop(release);
+    runtime.block_on(worker).expect("launch gate finished");
 }
 
 #[test]

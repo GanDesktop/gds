@@ -12,7 +12,7 @@ jobs:
     steps:
       - uses: actions/checkout@v4
         with:
-          ref: e70c07ea8013fb8bac01a5f9d089279009a49eda
+          ref: ff1f73104d28cf2518b861a089c0e3a56f2dbcd6
           persist-credentials: false
       - uses: cachix/install-nix-action@v31
         with:

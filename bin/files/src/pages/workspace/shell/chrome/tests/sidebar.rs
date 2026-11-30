@@ -1,13 +1,12 @@
 use std::{
     collections::{HashMap, HashSet},
     path::Path,
-    time::Duration,
 };
 
-use gds::appearance::tokens::{COLLAPSED_SIDEBAR_WIDTH, SIDEBAR_WIDTH};
+use gds::appearance::tokens::{COLLAPSED_SIDEBAR_WIDTH, SIDEBAR_WIDTH, TOOLTIP_DELAY};
 use zgui::{
-    geom::{CssPx, DevicePx, Point, Size},
-    platform::{AppHandler, SurfaceEvent},
+    geom::{CssPx, Point},
+    platform::{AppHandler, Clock, SurfaceEvent},
     prelude::*,
     reactive::flush,
     vocab::{
@@ -24,14 +23,14 @@ use super::super::{
 use super::{
     clear_recorded_tab_nodes, click_at, click_at_with_modifiers, click_button,
     collect_live_buttons, collect_live_role, find_button_by_label, heading_node, recorded_tab_node,
-    run_browser_harness, run_chrome_harness,
+    resize_browser, run_browser_harness, run_chrome_harness,
 };
 use crate::entities::location::{Location, volumes};
 use crate::pages::workspace::{
     navigation::{Navigator, QuickAccess},
     shell::{
         Browser,
-        view::tests::{send_key_chord, wait_for_ui},
+        view::tests::{drive_ui_deadlines_until, send_key_chord, wait_for_ui},
     },
 };
 
@@ -48,11 +47,7 @@ fn wait_for_directory(harness: &mut Harness<Box<dyn AppHandler>>, browser: &Brow
     );
 }
 
-fn click_quick_access_heading(
-    harness: &mut Harness<Box<dyn AppHandler>>,
-    button: PointerButton,
-    ms: u64,
-) {
+fn click_quick_access_heading(harness: &mut Harness<Box<dyn AppHandler>>, button: PointerButton) {
     let node = heading_node("quick-access").expect("quick-access heading node");
     let bounds = node.window_bounds().expect("visible quick-access heading");
     let scale = node.scale().max(1.0);
@@ -62,7 +57,6 @@ fn click_quick_access_heading(
         (bounds.origin.y.0 + bounds.size.height.0 * 0.5) / scale,
         button,
         Modifiers::NONE,
-        ms,
     );
 }
 
@@ -189,12 +183,7 @@ fn collapsed_pinned_tab_has_one_usable_unpin_action() {
         let [action] = actions.as_slice() else {
             panic!("expected exactly one unpin action, got {actions:?}");
         };
-        click_at(
-            harness,
-            action.center_x() as f32,
-            action.center_y() as f32,
-            100,
-        );
+        click_at(harness, action.center_x() as f32, action.center_y() as f32);
         assert!(!browser.read_untracked(|ws| ws.tab().pinned));
         assert!(find_button_by_label(&collect_live_buttons(&surface), &label).is_none());
     });
@@ -266,7 +255,7 @@ fn sidebar_heading_keeps_single_dom_node_and_shows_tooltip_only_when_rail_is_col
             timestamp: Timestamp::ORIGIN,
         });
         harness.settle(4);
-        harness.advance(Duration::from_millis(500));
+        harness.advance(TOOLTIP_DELAY);
         harness.settle(8);
         assert!(
             !has_live_tooltip(&surface),
@@ -326,8 +315,9 @@ fn sidebar_heading_keeps_single_dom_node_and_shows_tooltip_only_when_rail_is_col
             timestamp: Timestamp::ORIGIN,
         });
         harness.settle(4);
-        harness.advance(Duration::from_millis(500));
-        harness.settle(8);
+        drive_ui_deadlines_until(harness, "collapsed heading tooltip", || {
+            has_live_tooltip(&surface)
+        });
         assert!(
             has_live_tooltip(&surface),
             "sidebar_heading must reveal its tooltip when hovered on the collapsed rail"
@@ -365,8 +355,9 @@ fn sidebar_heading_keeps_single_dom_node_and_shows_tooltip_only_when_rail_is_col
             "second click on PanelLeft must expand sidebar"
         );
         assert_eq!(browser.sidebar_width().get_untracked(), SIDEBAR_WIDTH);
-        harness.advance(Duration::from_millis(250));
-        harness.settle(8);
+        drive_ui_deadlines_until(harness, "expanded heading tooltip to close", || {
+            !has_live_tooltip(&surface)
+        });
         assert!(
             !has_live_tooltip(&surface),
             "expanding sidebar must close collapsed-rail heading tooltip"
@@ -543,12 +534,7 @@ fn quick_access_current_tab_click_context_menu_tab_drag_reorder_and_accordion_mo
             let dl_btn = find_button_by_label(&buttons, "Downloads")
                 .expect("Downloads quick access button")
                 .clone();
-            click_at(
-                harness,
-                dl_btn.center_x() as f32,
-                dl_btn.center_y() as f32,
-                100,
-            );
+            click_at(harness, dl_btn.center_x() as f32, dl_btn.center_y() as f32);
             wait_for_directory(harness, browser, &downloads);
             assert_eq!(
                 browser.read_untracked(|ws| ws.tabs.len()),
@@ -568,7 +554,6 @@ fn quick_access_current_tab_click_context_menu_tab_drag_reorder_and_accordion_mo
                 desktop_btn.center_y() as f32,
                 PointerButton::Primary,
                 Modifiers::CONTROL,
-                200,
             );
             wait_for_directory(harness, browser, &desktop);
             assert_eq!(
@@ -593,7 +578,7 @@ fn quick_access_current_tab_click_context_menu_tab_drag_reorder_and_accordion_mo
             let escape = KeyEvent::named(NamedKey::Escape, PhysicalKey::Code(KeyCode::Escape));
 
             // AlreadyAdded on Desktop -> menu shows disabled already-added item.
-            click_quick_access_heading(harness, PointerButton::Secondary, 260);
+            click_quick_access_heading(harness, PointerButton::Secondary);
             let items = collect_live_role(&surface, Role::MenuItem);
             assert!(
                 items
@@ -609,7 +594,7 @@ fn quick_access_current_tab_click_context_menu_tab_drag_reorder_and_accordion_mo
             wait_for_ui(harness, "Volumes page", |_| {
                 browser.read_untracked(|ws| ws.tab().navigation.location() == &Location::Volumes)
             });
-            click_quick_access_heading(harness, PointerButton::Secondary, 290);
+            click_quick_access_heading(harness, PointerButton::Secondary);
             let items = collect_live_role(&surface, Role::MenuItem);
             assert!(
                 items
@@ -623,7 +608,7 @@ fn quick_access_current_tab_click_context_menu_tab_drag_reorder_and_accordion_mo
             // CanAdd on Projects -> clicking the menu item adds Projects to Quick Access.
             Navigator(browser).open(Location::from(projects.as_path()));
             wait_for_directory(harness, browser, &projects);
-            click_quick_access_heading(harness, PointerButton::Secondary, 320);
+            click_quick_access_heading(harness, PointerButton::Secondary);
             let items = collect_live_role(&surface, Role::MenuItem);
             let (add_item, disabled) = items
                 .iter()
@@ -638,7 +623,6 @@ fn quick_access_current_tab_click_context_menu_tab_drag_reorder_and_accordion_mo
                 harness,
                 add_item.center_x() as f32,
                 add_item.center_y() as f32,
-                340,
             );
             assert!(
                 QuickAccess(browser)
@@ -670,15 +654,10 @@ fn quick_access_current_tab_click_context_menu_tab_drag_reorder_and_accordion_mo
                 .find(|b| b.label == "Pictures" && b.y0 >= qa_bounds_now.origin.y.0 as f64 - 4.0)
                 .expect("Pictures quick access row")
                 .clone();
-            for (step, (row_name, x, y, ts)) in [
-                (
-                    "Desktop",
-                    desktop_row.x0 + 24.0,
-                    desktop_row.center_y(),
-                    355,
-                ),
-                ("Downloads", dl_btn.x0 + 24.0, dl_btn.center_y(), 360),
-                ("Pictures", pic_row.x0 + 24.0, pic_row.center_y(), 365),
+            for (step, (row_name, x, y)) in [
+                ("Desktop", desktop_row.x0 + 24.0, desktop_row.center_y()),
+                ("Downloads", dl_btn.x0 + 24.0, dl_btn.center_y()),
+                ("Pictures", pic_row.x0 + 24.0, pic_row.center_y()),
             ]
             .into_iter()
             .enumerate()
@@ -689,7 +668,6 @@ fn quick_access_current_tab_click_context_menu_tab_drag_reorder_and_accordion_mo
                     y as f32,
                     PointerButton::Secondary,
                     Modifiers::NONE,
-                    ts,
                 );
                 let open_menus = collect_live_role(&surface, Role::Menu);
                 assert_eq!(
@@ -706,7 +684,7 @@ fn quick_access_current_tab_click_context_menu_tab_drag_reorder_and_accordion_mo
                 "Quick Access row menu must include add-current and remove entries, got {item_entries:?}"
             );
             // Switching directly from an open item menu to the section heading menu also replaces cleanly.
-            click_quick_access_heading(harness, PointerButton::Secondary, 368);
+            click_quick_access_heading(harness, PointerButton::Secondary);
             let open_menus = collect_live_role(&surface, Role::Menu);
             assert_eq!(
                 open_menus.len(),
@@ -737,7 +715,7 @@ fn quick_access_current_tab_click_context_menu_tab_drag_reorder_and_accordion_mo
             );
 
             // 4. Dragging a tab onto collapsed Quick Access adds the directory AND expands Quick Access.
-            click_quick_access_heading(harness, PointerButton::Primary, 400);
+            click_quick_access_heading(harness, PointerButton::Primary);
             let qa_heading = heading_node("quick-access").expect("quick-access heading node");
             let scale = qa_heading.scale().max(1.0);
 
@@ -766,34 +744,34 @@ fn quick_access_current_tab_click_context_menu_tab_drag_reorder_and_accordion_mo
                 action: PointerAction::Moved,
                 event: PointerEvent::mouse(start),
                 modifiers: Modifiers::NONE,
-                timestamp: Timestamp::from_origin(Duration::from_millis(500)),
+                timestamp: harness.platform().virtual_clock().timestamp(),
             });
             harness.deliver_to_first(SurfaceEvent::Pointer {
                 action: PointerAction::Pressed,
                 event: PointerEvent::mouse(start).with_button(PointerButton::Primary),
                 modifiers: Modifiers::NONE,
-                timestamp: Timestamp::from_origin(Duration::from_millis(510)),
+                timestamp: harness.platform().virtual_clock().timestamp(),
             });
             harness.pump();
             harness.deliver_to_first(SurfaceEvent::Pointer {
                 action: PointerAction::Moved,
                 event: PointerEvent::mouse(mid),
                 modifiers: Modifiers::NONE,
-                timestamp: Timestamp::from_origin(Duration::from_millis(530)),
+                timestamp: harness.platform().virtual_clock().timestamp(),
             });
             harness.pump();
             harness.deliver_to_first(SurfaceEvent::Pointer {
                 action: PointerAction::Moved,
                 event: PointerEvent::mouse(drop_pt),
                 modifiers: Modifiers::NONE,
-                timestamp: Timestamp::from_origin(Duration::from_millis(550)),
+                timestamp: harness.platform().virtual_clock().timestamp(),
             });
             harness.pump();
             harness.deliver_to_first(SurfaceEvent::Pointer {
                 action: PointerAction::Released,
                 event: PointerEvent::mouse(drop_pt).with_button(PointerButton::Primary),
                 modifiers: Modifiers::NONE,
-                timestamp: Timestamp::from_origin(Duration::from_millis(570)),
+                timestamp: harness.platform().virtual_clock().timestamp(),
             });
             harness.settle(12);
             assert!(
@@ -824,12 +802,7 @@ fn quick_access_current_tab_click_context_menu_tab_drag_reorder_and_accordion_mo
             );
 
             // 6. Responsive vertical accordion mode: shrink window to 1240x500 (sidebar < 540px).
-            harness.deliver_to_first(SurfaceEvent::Resized(Size::new(
-                DevicePx(1240.0),
-                DevicePx(500.0),
-            )));
-            harness.advance(Duration::from_millis(25));
-            harness.settle(16);
+            resize_browser(harness, browser, 1240.0, 500.0);
             assert!(
                 browser.0.sidebar_in_accordion.get_untracked(),
                 "short window must activate sidebar accordion mode"
@@ -870,7 +843,6 @@ fn quick_access_current_tab_click_context_menu_tab_drag_reorder_and_accordion_mo
                 harness,
                 (loc_h_bounds.origin.x.0 + loc_h_bounds.size.width.0 * 0.5) / scale,
                 (loc_h_bounds.origin.y.0 + loc_h_bounds.size.height.0 * 0.5) / scale,
-                700,
             );
             let loc_after = browser
                 .0
@@ -899,12 +871,7 @@ fn quick_access_current_tab_click_context_menu_tab_drag_reorder_and_accordion_mo
             );
 
             // Resizing back to tall window (1240x760) exits accordion mode and restores BOTH expanded!
-            harness.deliver_to_first(SurfaceEvent::Resized(Size::new(
-                DevicePx(1240.0),
-                DevicePx(760.0),
-            )));
-            harness.advance(Duration::from_millis(25));
-            harness.settle(16);
+            resize_browser(harness, browser, 1240.0, 760.0);
             assert!(!browser.0.sidebar_in_accordion.get_untracked());
             let qa_restored = browser
                 .0
@@ -1146,24 +1113,14 @@ fn sidebar_split_dividers_resize_quick_access_and_volumes_and_survive_accordion(
 
             // 5. Shrink into short accordion mode (500px < 680px threshold) and restore (980px):
             //    splitters hide in accordion mode without overwriting persisted custom heights!
-            harness.deliver_to_first(SurfaceEvent::Resized(Size::new(
-                DevicePx(1240.0 * scale),
-                DevicePx(500.0 * scale),
-            )));
-            harness.advance(Duration::from_millis(25));
-            harness.settle(16);
+            resize_browser(harness, browser, 1240.0, 500.0);
             assert!(browser.0.sidebar_in_accordion.get_untracked());
             assert!(
                 live_splitters().is_empty(),
                 "sidebar splitters must hide in accordion mode"
             );
 
-            harness.deliver_to_first(SurfaceEvent::Resized(Size::new(
-                DevicePx(1240.0 * scale),
-                DevicePx(980.0 * scale),
-            )));
-            harness.advance(Duration::from_millis(25));
-            harness.settle(16);
+            resize_browser(harness, browser, 1240.0, 980.0);
             assert!(!browser.0.sidebar_in_accordion.get_untracked());
             let qa_restored = node_h(browser.0.quick_access_node);
             let vol_restored = node_h(browser.0.volumes_node);
