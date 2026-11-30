@@ -45,7 +45,7 @@ impl Account {
     pub(crate) fn has_outgoing(&self) -> bool {
         match self {
             Self::Environment => super::outgoing_configured(),
-            Self::Saved(p) => p.enabled,
+            Self::Saved(p) => p.enabled && p.settings.graph().is_none_or(|g| g.send),
         }
     }
     /// Saved searches follow an edited profile; environment accounts retain their endpoint identity.
@@ -69,7 +69,11 @@ impl Account {
     }
     pub(crate) fn sender_address(&self) -> Option<String> {
         match self {
-            Self::Saved(p) => Some(p.settings.from.clone()),
+            Self::Saved(p) => p
+                .settings
+                .graph()
+                .and_then(|g| g.mailbox.clone())
+                .or_else(|| Some(p.settings.from.clone())),
             Self::Environment => [
                 "GDS_MAIL_FROM",
                 "GDS_MAIL_JMAP_USER",
@@ -114,7 +118,7 @@ impl Account {
     }
 
     pub(crate) fn sent_copy_settings(&self) -> (Option<String>, Option<String>) {
-        if self.jmap().is_some() {
+        if self.jmap().is_some() || self.graph().is_some() {
             return (Some("server".into()), None);
         }
         match self {
@@ -161,6 +165,18 @@ impl Account {
             current.enabled && current.revision == profile.revision,
             "Account settings changed. Reopen this account before connecting"
         );
+        if let Some(g) = current.settings.graph() {
+            let (token, scope) = accounts::oauth::access(&current)?;
+            super::graph::configure(
+                cmd,
+                &current.settings,
+                &token,
+                &scope.unwrap_or_else(|| g.scopes()),
+                &current.storage_key(true),
+            )?;
+            return accounts::route(Some(&current), &current.settings.network, None)?
+                .configure(cmd);
+        }
         let endpoint = match protocol {
             Protocol::Imap => &current.settings.imap,
             Protocol::Smtp => &current.settings.smtp,

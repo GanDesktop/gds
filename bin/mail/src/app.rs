@@ -67,6 +67,8 @@ struct Arguments {
 enum Operation {
     /// Show the selected JMAP account’s Mail and Submission capabilities without sending.
     JmapSession,
+    /// Check delegated Exchange Online mail access and report OAuth scope permissions.
+    GraphSession,
     /// Protect or inspect MIME and manage OpenPGP keys.
     #[command(subcommand)]
     Protection(protection::Command),
@@ -265,6 +267,10 @@ fn operate(operation: Operation, account: &transport::Account, offline: bool) ->
         Operation::Archive(command) => archive::run(command, || Ok(account.clone()))?,
         Operation::Pop3(command) => pop3::run(command)?,
         Operation::Identities(command) => identities::run(account, command)?,
+        Operation::GraphSession => println!(
+            "{}",
+            serde_json::to_string_pretty(&transport::graph::session(account)?)?
+        ),
         Operation::JmapSession => println!(
             "{}",
             serde_json::to_string_pretty(&transport::jmap::session(account)?)?

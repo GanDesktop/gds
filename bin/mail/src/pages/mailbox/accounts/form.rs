@@ -196,7 +196,17 @@ impl Form {
                 account_id: Some(self.jmap_account.get_untracked().trim().to_owned())
                     .filter(|s| !s.is_empty()),
             });
-        let endpoint = jmap.as_ref().map(|j| j.endpoint()).transpose()?;
+        let endpoint = jmap
+            .as_ref()
+            .map(|j| j.endpoint())
+            .transpose()?
+            .or_else(|| {
+                self.previous.with_value(|p| {
+                    p.as_ref()
+                        .filter(|p| p.settings.graph().is_some())
+                        .map(|p| p.settings.imap.clone())
+                })
+            });
         Ok(Settings {
             jmap,
             name: self.name.get_untracked(),
@@ -227,11 +237,14 @@ impl Form {
         let prior = self.previous.get_value();
         let password = self.passwords();
         let jmap = settings.jmap.is_some();
+        let graph = settings.graph().is_some();
         page.task(
             "Test mail server authentication",
             move || accounts::test_connection(prior.as_ref(), &settings, &password, protocol),
             move |()| {
-                page.notice.set(text(if jmap {
+                page.notice.set(text(if graph {
+                    "mail-graph-check-ok"
+                } else if jmap {
                     "mail-account-jmap-ok"
                 } else {
                     match protocol {

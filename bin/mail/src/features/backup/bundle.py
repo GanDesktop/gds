@@ -20,7 +20,7 @@ VERSIONS = {
     "spelling": 0, "workspace": 0, "outbox/queue": 0,
 }
 STORES = {f"{key}.sqlite3": version for key, version in VERSIONS.items()}
-JMAP = re.compile(r"jmap-[0-9a-f]{64}\.sqlite3\Z")
+REMOTE_STATE = re.compile(r"(?:jmap|graph)-[0-9a-f]{64}\.sqlite3\Z")
 DRAFT = re.compile(r"drafts/[0-9a-f]{64}\.(sqlite3|json)\Z")
 CHUNK = 1024 * 1024
 
@@ -55,8 +55,8 @@ def discover(root):
                 ensure(file.is_file() and not file.is_symlink(), "Invalid draft file")
                 names.add(relative)
     # Refuse to silently omit a new top-level store from a later application.
-    for file in root.glob("jmap-*.sqlite3"):
-        if JMAP.fullmatch(file.name):
+    for file in root.glob("*.sqlite3"):
+        if REMOTE_STATE.fullmatch(file.name):
             ensure(file.is_file() and not file.is_symlink(), "Invalid JMAP state store")
             names.add(file.name)
     ensure(not (set(p.name for p in root.glob("*.sqlite3")) - names),
@@ -144,7 +144,7 @@ def catalog(bundle):
     expected = set()
     for e in entries:
         name = e["path"]
-        ensure(name in STORES or DRAFT.fullmatch(name) or JMAP.fullmatch(name), "Unrecognized mail backup store")
+        ensure(name in STORES or DRAFT.fullmatch(name) or REMOTE_STATE.fullmatch(name), "Unrecognized mail backup store")
         ensure(name not in expected, "Duplicate manifest entry")
         expected.add(name)
         info = bundle.getinfo(name)

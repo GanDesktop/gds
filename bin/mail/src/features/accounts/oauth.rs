@@ -30,6 +30,12 @@ impl Flow {
         client_secret: String,
         route: crate::shared::network::Route,
     ) -> Result<Self> {
+        if matches!(client.service, Provider::MicrosoftGraph(_)) {
+            ensure!(
+                client_secret.is_empty(),
+                "Use a public desktop registration with delegated Graph permissions"
+            );
+        }
         client.mailbox(&mut settings)?;
         if settings.name.trim().is_empty() {
             settings.name = settings.from.clone();
@@ -69,7 +75,7 @@ impl Flow {
         &self.url
     }
     pub fn finish(
-        self,
+        mut self,
         previous: Option<&Profile>,
         cancel: &AtomicBool,
         verify_mailbox: impl FnOnce(&Settings, &str, &crate::shared::network::Route) -> Result<()>,
@@ -108,9 +114,26 @@ impl Flow {
         )?;
         ensure!(!cancel.load(Ordering::Acquire), "Authorization cancelled");
         // The provider's login_hint is advisory. Bind the grant to the mailbox
-        // through actual IMAP authentication before replacing the old credentials.
+        // through a mailbox request before replacing the old credentials.
         verify_mailbox(&self.settings, &grant.access_token, &self.route)
-            .context("The authorized account could not sign in to the specified IMAP mailbox")?;
+            .context("The authorized account could not access the specified mailbox")?;
+        if let Some(reg) = self.settings.oauth.as_mut()
+            && let Provider::MicrosoftGraph(g) = &mut reg.service
+            && let Some(scope) = &grant.scope
+        {
+            let permissions: Vec<_> = scope
+                .split_whitespace()
+                .filter_map(|s| s.rsplit('/').next())
+                .map(str::to_ascii_lowercase)
+                .collect();
+            let allows = |op: &str| {
+                permissions
+                    .iter()
+                    .any(|p| p == &format!("{op}.shared") || g.mailbox.is_none() && p == op)
+            };
+            g.send &= allows("mail.send");
+            g.write &= allows("mail.readwrite");
+        }
         let _lock = mutation_lock()?;
         ensure!(!cancel.load(Ordering::Acquire), "Authorization cancelled");
         let mut store = registry()?;
@@ -135,6 +158,9 @@ impl Flow {
 }
 
 pub(crate) fn token(profile: &Profile) -> Result<String> {
+    Ok(access(profile)?.0)
+}
+pub(crate) fn access(profile: &Profile) -> Result<(String, Option<String>)> {
     let _lock = mutation_lock()?;
     let mut store = registry()?;
     let mut current = store.get(profile.id)?;
@@ -149,7 +175,7 @@ pub(crate) fn token(profile: &Profile) -> Result<String> {
         .context("Missing OAuth registration")?;
     let grant: Grant = stored(&current)?;
     if !grant.stale() {
-        return Ok(grant.access_token);
+        return Ok((grant.access_token, grant.scope));
     }
     let route = crate::shared::network::Route {
         network: current.settings.network.clone(),
@@ -166,7 +192,7 @@ pub(crate) fn token(profile: &Profile) -> Result<String> {
         result => result?,
     };
     put(&current, &next, true)?;
-    Ok(next.access_token)
+    Ok((next.access_token, next.scope))
 }
 
 #[derive(Clone, Copy)]

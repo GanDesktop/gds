@@ -1,5 +1,6 @@
 //! Named IMAP/SMTP profiles. This database contains connection metadata and keyring
 //! references. Mail received with different profiles keeps distinct storage identities.
+pub(crate) mod graph;
 pub(crate) mod jmap;
 pub(crate) mod oauth;
 use std::{net::IpAddr, path::Path, time::Duration};
@@ -101,6 +102,12 @@ fn unused_endpoint() -> Endpoint {
 }
 
 impl Settings {
+    pub fn graph(&self) -> Option<&graph::Graph> {
+        match &self.oauth.as_ref()?.service {
+            oauth::Provider::MicrosoftGraph(g) => Some(g),
+            _ => None,
+        }
+    }
     pub fn normalize(&mut self) -> Result<()> {
         self.network.validate()?;
         self.name = self.name.trim().to_string();
@@ -158,6 +165,18 @@ pub(crate) struct Profile {
 
 impl Profile {
     pub fn storage_key(&self, incoming: bool) -> String {
+        if let Some(g) = self.settings.graph() {
+            return serde_json::to_string(&(
+                "gds-profile",
+                self.id,
+                if incoming { "Graph Mail" } else { "Graph Send" },
+                &g.tenant,
+                g.api(),
+                &self.settings.imap.user,
+                &g.mailbox,
+            ))
+            .expect("Graph account identity");
+        }
         if let Some(j) = &self.settings.jmap {
             return serde_json::to_string(&(
                 "gds-profile",

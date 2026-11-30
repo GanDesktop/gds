@@ -17,10 +17,7 @@ SUBMIT = "urn:ietf:params:jmap:submission"
 MAX_BODY = 64 * 1024 * 1024
 
 
-class JmapError(Exception):
-    def __init__(self, kind, detail=""):
-        self.kind = kind
-        super().__init__(kind + (": " + str(detail)[:300] if detail else ""))
+JmapError = MailServiceError
 
 
 def endpoint(value):
@@ -188,11 +185,12 @@ class Session:
             self._boxes = {b["id"]: b for b in self.call("Mailbox/get")["list"]}
         return self._boxes
 
-    def original(self, blob):
+    def original(self, blob, limit=MAX_BODY):
         return self.http(
             self.address(
                 "downloadUrl", blobId=blob, name="message.eml", type="message/rfc822"
-            )
+            ),
+            cap=limit,
         )
 
     def get(self, ids, props):

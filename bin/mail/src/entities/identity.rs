@@ -2,7 +2,7 @@
 use std::{path::Path, time::Duration};
 
 use anyhow::{Context, Result, ensure};
-use mailparse::{MailAddr, MailHeaderMap, addrparse, addrparse_header};
+use mailparse::{MailAddr, MailHeaderMap, addrparse_header};
 use rusqlite::{Connection, OptionalExtension, TransactionBehavior, params};
 use serde::{Deserialize, Serialize};
 use uuid::Uuid;
@@ -48,25 +48,7 @@ impl Identity {
     }
 }
 
-pub(crate) fn mailbox(value: &str) -> Result<String> {
-    ensure!(
-        !value.chars().any(char::is_control),
-        "Expected one email address on one line"
-    );
-    let parsed = addrparse(value)?;
-    let [MailAddr::Single(a)] = &parsed[..] else {
-        anyhow::bail!("Enter one email address")
-    };
-    let (local, domain) = a
-        .addr
-        .rsplit_once('@')
-        .context("Address must include its domain")?;
-    ensure!(
-        !local.is_empty() && !domain.is_empty() && !domain.chars().any(char::is_whitespace),
-        "Enter one email address including its domain"
-    );
-    Ok(a.addr.clone())
-}
+pub(crate) use crate::shared::address::mailbox;
 
 pub(crate) fn canonical(value: &str) -> Option<String> {
     let addr = mailbox(value).ok()?;

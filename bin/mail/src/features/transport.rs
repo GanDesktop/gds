@@ -12,6 +12,7 @@ use serde::Serialize;
 
 mod account;
 mod diagnostics;
+pub(crate) mod graph;
 pub(crate) mod jmap;
 pub(crate) use diagnostics::diagnostic_probe;
 pub(crate) mod actions;
@@ -157,6 +158,18 @@ pub(crate) fn verify_delegated_mailbox(
 ) -> Result<()> {
     let mut command =
         Command::new(env::var_os("GDS_MAIL_PYTHON").unwrap_or_else(|| "python3".into()));
+    if let Some(g) = settings.graph() {
+        graph::configure(
+            &mut command,
+            settings,
+            token,
+            &g.scopes(),
+            "graph-profile-check",
+        )?;
+        route.configure(&mut command)?;
+        worker_command(command, "test-imap", b"{}")?;
+        return Ok(());
+    }
     Account::set_worker(
         &mut command,
         Protocol::Imap,
@@ -191,7 +204,9 @@ pub(super) fn worker_command(command: Command, operation: &str, input: &[u8]) ->
 }
 
 fn run_worker(mut command: Command, operation: &str, input: &[u8]) -> Result<Vec<u8>> {
-    let script = if jmap::configured(&command) {
+    let script = if graph::configured(&command) {
+        graph::SCRIPT
+    } else if jmap::configured(&command) {
         jmap::SCRIPT
     } else if operation == "sieve" {
         concat!(

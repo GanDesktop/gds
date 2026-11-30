@@ -13,6 +13,10 @@ pub(super) struct Browser {
     id: RwSignal<String>,
     secret: RwSignal<String>,
     tenant: RwSignal<String>,
+    graph_mailbox: RwSignal<String>,
+    graph_send: RwSignal<bool>,
+    graph_write: RwSignal<bool>,
+    graph_test: StoredValue<Option<String>, LocalStorage>,
     issuer: RwSignal<String>,
     scope: RwSignal<String>,
     confirm: RwSignal<bool>,
@@ -23,9 +27,15 @@ impl Browser {
     pub fn new(prior: Option<&Registration>) -> Self {
         let mut kind = "google";
         let (mut tenant, mut issuer, mut scope) = ("common", "", "");
+        let mut graph = None;
         if let Some(reg) = prior {
             match &reg.service {
                 Provider::Google => {}
+                Provider::MicrosoftGraph(g) => {
+                    kind = "graph";
+                    tenant = &g.tenant;
+                    graph = Some(g);
+                }
                 Provider::Microsoft { tenant: t } => {
                     kind = "microsoft";
                     tenant = t;
@@ -45,6 +55,10 @@ impl Browser {
         zgui::reactive::on_cleanup_local(move || cleanup.store(true, Ordering::Release));
         Self {
             kind: RwSignal::new(kind.into()),
+            graph_mailbox: RwSignal::new(graph.and_then(|g| g.mailbox.clone()).unwrap_or_default()),
+            graph_send: RwSignal::new(graph.is_some_and(|g| g.send)),
+            graph_write: RwSignal::new(graph.is_some_and(|g| g.write)),
+            graph_test: StoredValue::new_local(graph.and_then(|g| g.test_origin.clone())),
             id: RwSignal::new(prior.map(|r| r.client_id.clone()).unwrap_or_default()),
             secret: RwSignal::new(String::new()),
             tenant: RwSignal::new(tenant.into()),
@@ -55,6 +69,16 @@ impl Browser {
             cancel: StoredValue::new(flag),
         }
     }
+    fn graph(self, tenant: String) -> crate::entities::accounts::graph::Graph {
+        crate::entities::accounts::graph::Graph {
+            tenant,
+            mailbox: Some(self.graph_mailbox.get_untracked().trim().to_owned())
+                .filter(|m| !m.is_empty()),
+            write: self.graph_write.get_untracked(),
+            send: self.graph_send.get_untracked(),
+            test_origin: self.graph_test.get_value(),
+        }
+    }
     pub(super) fn cancel(self) {
         self.cancel.with_value(|c| c.store(true, Ordering::Release));
     }
@@ -63,6 +87,9 @@ impl Browser {
             return;
         }
         let service = match self.kind.get_untracked().as_str() {
+            "graph" => {
+                Provider::MicrosoftGraph(self.graph(self.tenant.get_untracked().trim().into()))
+            }
             "microsoft" => Provider::Microsoft {
                 tenant: self.tenant.get_untracked().trim().into(),
             },
@@ -196,6 +223,7 @@ impl Browser {
             Select(value=provider){SelectTrigger(class="mail-account-select",label=text("mail-oauth-service")){SelectValue()}
                 SelectContent{
                     SelectItem(value="google",text="Gmail / Google Workspace"){"Gmail / Google Workspace"}
+                    SelectItem(value="graph",text="Exchange Online · Microsoft Graph"){"Exchange Online · Microsoft Graph"}
                     SelectItem(value="microsoft",text="Microsoft 365 / Outlook.com"){"Microsoft 365 / Outlook.com"}
                     SelectItem(value="custom",text=text("mail-oauth-custom")){{text("mail-oauth-custom")}}
                 }
@@ -203,6 +231,7 @@ impl Browser {
             {move||{
                 let provider=match self.kind.get().as_str(){
                     "custom"=>{let issuer=self.issuer.get(); if issuer.trim().is_empty(){return None} Provider::Custom{issuer:issuer.trim().to_owned(),scope:String::new()}},
+                    "graph"=>Provider::MicrosoftGraph(self.graph(self.tenant.get().trim().to_owned())),
                     "microsoft"=>Provider::Microsoft{tenant:self.tenant.get().trim().to_owned()},
                     _=>return None,
                 };
@@ -211,12 +240,30 @@ impl Browser {
             }}
             {field("mail-oauth-client",self.id,false)}
             {move||(self.kind.get()=="microsoft").then(||field("mail-oauth-tenant",self.tenant,false))}
+            {move||(self.kind.get()=="graph").then(||AnyView::new(view!{column(class="mail-account-section-box"){
+                {field("mail-graph-tenant",self.tenant,false)}
+                {field("mail-graph-mailbox",self.graph_mailbox,false)}
+                text(class="mail-account-secondary") {{text("mail-graph-hint")}}
+                Button(size=ButtonSize::Sm,variant=ButtonVariant::Outline,on:click=move |_|self.graph_write.update(|v| *v = !*v)) {{move||text(if self.graph_write.get(){"mail-graph-write-on"}else{"mail-graph-write-off"})}}
+                Button(size=ButtonSize::Sm,variant=ButtonVariant::Outline,on:click=move |_|self.graph_send.update(|v| *v = !*v)) {{move||text(if self.graph_send.get(){"mail-graph-send-on"}else{"mail-graph-send-off"})}}
+            }}))}
+            {prior.clone().filter(|p|p.settings.graph().is_some()).map(|p|{
+                let account=StoredValue::new_local(Account::Saved(Arc::new(p)));
+                AnyView::new(view!{Button(size=ButtonSize::Sm,variant=ButtonVariant::Outline,disabled=busy,on:click=move |_|{
+                    let a=account.get_value();
+                    page.task("Check Graph delegated scopes",move||crate::features::transport::graph::session(&a),move|caps|{
+                        let labels=[("read","mail-graph-read"),("write","mail-graph-write-on"),("sendScope","mail-graph-send-on")];
+                        let rights=labels.into_iter().filter(|(key,_)|caps[*key].as_bool()==Some(true)).map(|(_,label)|text(label)).collect::<Vec<_>>().join(" · ");
+                        page.notice.set(format!("{} · {rights}",caps["mailbox"].as_str().unwrap_or_default()));
+                    })
+                }){{text("mail-graph-check")}}})
+            })}
             {move||(self.kind.get()=="custom").then(||AnyView::new(view!{column(class="mail-account-section-box"){
                 {field("mail-oauth-issuer",self.issuer,false)}
                 {field("mail-oauth-scopes",self.scope,false)}
                 text(class="mail-account-secondary"){{text("mail-oauth-custom-hint")}}
             }}))}
-            {move||(self.kind.get()!="microsoft").then(||field("mail-oauth-secret",self.secret,true))}
+            {move||(!matches!(self.kind.get().as_str(),"microsoft"|"graph")).then(||field("mail-oauth-secret",self.secret,true))}
             {move||(self.kind.get()=="microsoft").then(||AnyView::new(view!{row(class="mail-accounts-actions"){
                 {move||(self.tenant.get()!="organizations").then(||AnyView::new(view!{
                     Button(size=ButtonSize::Sm,variant=ButtonVariant::Ghost,on:click=move |_|Gds::current().ui().open_url("https://account.live.com/consent/Manage")){{text("mail-oauth-personal-permissions")}}

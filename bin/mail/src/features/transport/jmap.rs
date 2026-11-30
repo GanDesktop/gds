@@ -7,6 +7,8 @@ use sha2::{Digest, Sha256};
 use std::{env, process::Command};
 
 pub(super) const SCRIPT: &str = concat!(
+    include_str!("object_cache.py"),
+    "\n",
     include_str!("jmap/session.py"),
     "\n",
     include_str!("jmap/state.py"),

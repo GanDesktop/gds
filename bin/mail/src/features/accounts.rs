@@ -315,6 +315,33 @@ pub(crate) fn test_connection(
     replacement: &Passwords,
     protocol: Protocol,
 ) -> Result<()> {
+    if let Some(g) = settings.graph() {
+        let p = previous.context("Authorize Graph in your system browser before testing")?;
+        ensure!(
+            p.settings.graph() == Some(g) && p.settings.imap.user == settings.imap.user,
+            "Sign in again before testing a changed Graph account"
+        );
+        let (token, scope) = self::oauth::access(p)?;
+        let mut cmd =
+            Command::new(std::env::var_os("GDS_MAIL_PYTHON").unwrap_or_else(|| "python3".into()));
+        transport::graph::configure(
+            &mut cmd,
+            settings,
+            &token,
+            &scope.unwrap_or_else(|| g.scopes()),
+            &p.storage_key(true),
+        )?;
+        route(previous, &settings.network, replacement.proxy.clone())?.configure(&mut cmd)?;
+        transport::worker_command(
+            cmd,
+            match protocol {
+                Protocol::Imap => "test-imap",
+                Protocol::Smtp => "test-smtp",
+            },
+            b"{}",
+        )?;
+        return Ok(());
+    }
     let (mut endpoint, given, operation) = match protocol {
         Protocol::Imap => (settings.imap.clone(), &replacement.imap, "test-imap"),
         Protocol::Smtp => (settings.smtp.clone(), &replacement.smtp, "test-smtp"),

@@ -93,6 +93,29 @@ impl Endpoints {
                 },
                 "https://mail.google.com/".into(),
             ),
+            Provider::MicrosoftGraph(g) => {
+                if let Some(origin) = &g.test_origin {
+                    let root = origin.trim_end_matches('/');
+                    (
+                        Self {
+                            issuer: root.into(),
+                            authorization_response_iss_parameter_supported: false,
+                            authorization_endpoint: Url::parse(&format!("{root}/authorize"))?,
+                            token_endpoint: Url::parse(&format!("{root}/token"))?,
+                            revocation_endpoint: None,
+                        },
+                        g.scopes(),
+                    )
+                } else {
+                    let registration = Registration {
+                        client_id: client.client_id.clone(),
+                        service: Provider::Microsoft {
+                            tenant: g.tenant.clone(),
+                        },
+                    };
+                    (Self::load(&registration, route)?.0, g.scopes())
+                }
+            }
             Provider::Microsoft { tenant } => {
                 let base = format!("https://login.microsoftonline.com/{tenant}");
                 (Self{issuer:format!("{base}/v2.0"),authorization_response_iss_parameter_supported:false,authorization_endpoint:Url::parse(&format!("{base}/oauth2/v2.0/authorize"))?,
@@ -137,6 +160,8 @@ impl Endpoints {
 pub(super) struct Grant {
     pub endpoints: Endpoints,
     pub access_token: String,
+    #[serde(default)]
+    pub scope: Option<String>,
     pub refresh_token: String,
     pub expires_at: u64,
     pub client_secret: String,
@@ -187,6 +212,7 @@ impl Grant {
         Ok(Self {
             endpoints,
             access_token: access.into(),
+            scope: tokens["scope"].as_str().map(str::to_owned),
             refresh_token: refresh.into(),
             expires_at,
             client_secret: secret,
@@ -197,14 +223,18 @@ impl Grant {
         self.expires_at <= now()
     }
     pub fn refresh(&self, client: &Registration, route: &Route) -> Result<Self> {
-        Self::exchange(
+        let mut next = Self::exchange(
             self.endpoints.clone(),
             client,
             self.client_secret.clone(),
             json!({"grant_type":"refresh_token","refresh_token":self.refresh_token}),
             Some(&self.refresh_token),
             route,
-        )
+        )?;
+        if next.scope.is_none() {
+            next.scope.clone_from(&self.scope);
+        }
+        Ok(next)
     }
     pub fn revoke(&self, client: &Registration, route: &Route) -> Result<bool> {
         let Some(endpoint) = self.endpoints.revocation_endpoint.as_ref() else {

@@ -108,6 +108,17 @@ impl Mailbox {
                     self.workspace.show_display();
                 }),
             );
+            model.item(
+                text("mail-ext-title"),
+                None,
+                None,
+                false,
+                false,
+                UnsyncCallback::new(move |_| {
+                    open.set(false);
+                    super::extensions::show(self, None);
+                }),
+            );
             self.organize.app_entries(self, &mut model, open);
             model.separator();
             model.item(

@@ -1,0 +1,10 @@
+{
+  "api_version": 1,
+  "id": "org.example.correspondence",
+  "version": "1.0",
+  "name": "Correspondence tools",
+  "actions": [
+    {"type":"read-headers","label":"Show correspondence reference","fields":["from","subject","message-id"]},
+    {"type":"send-template","label":"Acknowledge receipt","to":"sender","subject":"Acknowledgement of receipt","body":"Thank you for your message. I confirm receipt."}
+  ]
+}

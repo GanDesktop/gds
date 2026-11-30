@@ -7,6 +7,7 @@ use serde::{Deserialize, Serialize};
 #[serde(tag = "provider", rename_all = "kebab-case", deny_unknown_fields)]
 pub(crate) enum Provider {
     Google,
+    MicrosoftGraph(super::graph::Graph),
     Microsoft { tenant: String },
     Custom { issuer: String, scope: String },
 }
@@ -25,6 +26,7 @@ impl Provider {
         use sha2::{Digest, Sha256};
         match self {
             Self::Google => "/".into(),
+            Self::MicrosoftGraph(g) => format!("/oauth2/graph/{}", g.tenant),
             Self::Microsoft { tenant } => format!("/oauth2/microsoft/{tenant}"),
             Self::Custom { issuer, .. } => {
                 format!("/oauth2/{:x}", Sha256::digest(issuer.as_bytes()))
@@ -42,6 +44,7 @@ impl Registration {
             "Enter a valid registered desktop client ID"
         );
         match &self.service {
+            Provider::MicrosoftGraph(g) => g.validate()?,
             Provider::Microsoft { tenant } => ensure!(
                 matches!(tenant.as_str(), "consumers" | "organizations" | "common")
                     || uuid::Uuid::parse_str(tenant).is_ok(),
@@ -74,6 +77,35 @@ impl Registration {
 
     pub fn mailbox(&self, settings: &mut Settings) -> Result<()> {
         self.validate()?;
+        if let Provider::MicrosoftGraph(g) = &self.service {
+            ensure!(
+                settings.jmap.is_none(),
+                "Remove the JMAP session URL before choosing Graph"
+            );
+            let addresses = mailparse::addrparse(&settings.from)?;
+            let [mailparse::MailAddr::Single(a)] = &addresses[..] else {
+                anyhow::bail!("Enter the sign-in email address")
+            };
+            let url = url::Url::parse(&g.api())?;
+            let e = Endpoint {
+                host: url
+                    .host_str()
+                    .unwrap_or_default()
+                    .trim_matches(['[', ']'])
+                    .into(),
+                port: url.port_or_known_default().unwrap_or(443),
+                security: if url.scheme() == "http" {
+                    Security::PlainLocal
+                } else {
+                    Security::Tls
+                },
+                user: a.addr.clone(),
+            };
+            settings.imap = e.clone();
+            settings.smtp = e;
+            settings.sent_mode = Some("server".into());
+            return Ok(());
+        }
         let (imap, smtp, port, security) = match self.service {
             Provider::Google => ("imap.gmail.com", "smtp.gmail.com", 465, Security::Tls),
             Provider::Microsoft { .. } => (
@@ -82,7 +114,7 @@ impl Registration {
                 587,
                 Security::Starttls,
             ),
-            Provider::Custom { .. } => return Ok(()),
+            Provider::Custom { .. } | Provider::MicrosoftGraph(_) => return Ok(()),
         };
         let addresses = mailparse::addrparse(&settings.from)?;
         let [mailparse::MailAddr::Single(address)] = &addresses[..] else {

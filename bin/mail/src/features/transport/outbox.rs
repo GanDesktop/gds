@@ -63,7 +63,9 @@ fn conversation(
     cmd.args([
         "-I",
         "-c",
-        &crate::shared::network::python(if proto.is_some() && account.jmap().is_some() {
+        &crate::shared::network::python(if proto.is_some() && account.graph().is_some() {
+            super::graph::SCRIPT
+        } else if proto.is_some() && account.jmap().is_some() {
             super::jmap::SCRIPT
         } else {
             SCRIPT
@@ -418,7 +420,8 @@ pub(crate) fn retry_delivery(account: &Account, id: Uuid) -> Result<Item> {
 pub(crate) fn retry_archive(account: &Account, id: Uuid) -> Result<Item> {
     let mut db = store(account)?;
     let lease = db.acquire(id)?.context("Outbox operation in progress")?;
-    archive(account, &mut db, &lease, id, false)?;
+    let waiting = db.item(id)?.archive == "waiting";
+    archive(account, &mut db, &lease, id, waiting)?;
     db.item(id)
 }
 pub(crate) fn reconcile_delivery(account: &Account, id: Uuid) -> Result<Item> {
@@ -452,8 +455,11 @@ pub(crate) fn flush_outbox(account: &Account) -> Result<Vec<Item>> {
         if db.item(id)?.delivery == "queued" {
             submit(account, &mut db, &lease, id)?;
         }
-        if db.item(id)?.archive == "pending" {
-            archive(account, &mut db, &lease, id, false)?;
+        let archived = db.item(id)?.archive;
+        if archived == "pending"
+            || archived == "waiting" && (account.graph().is_some() || account.jmap().is_some())
+        {
+            archive(account, &mut db, &lease, id, archived == "waiting")?;
         }
         out.push(db.item(id)?);
     }

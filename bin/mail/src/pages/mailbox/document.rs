@@ -152,6 +152,23 @@ impl Mailbox {
                     }),
                 );
             }
+            menu.item(
+                text("mail-ext-actions"),
+                None,
+                None,
+                false,
+                false,
+                UnsyncCallback::new(move |_| {
+                    open.set(false);
+                    if self.key() == key {
+                        self.messages.with_untracked(|messages| {
+                            if let Some(m) = messages.get(self.selected.get_untracked()) {
+                                super::extensions::show(self, Some(super::extensions::headers(m)));
+                            }
+                        });
+                    }
+                }),
+            );
             self.organize.reader_menu(self, &mut menu, open);
             menu.item(
                 text("mail-print-message"),

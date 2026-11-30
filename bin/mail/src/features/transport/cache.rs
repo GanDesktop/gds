@@ -83,6 +83,10 @@ pub(crate) fn purge_received(account: &str) -> Result<()> {
     let path = database_path()?;
     let _guard = account_lock(&path, account)?;
     super::sieve::clear(account)?;
+    let graph = super::graph::path(account)?;
+    if graph.try_exists()? {
+        std::fs::remove_file(&graph)?;
+    }
     let mirror = super::jmap::mirror_path(account)?;
     if mirror.try_exists()? {
         // Queued or uncertain sends retain their server object references.
@@ -283,7 +287,9 @@ pub(crate) fn body_transfer(
     if let Some(raw) = store.raw_body(&account, folder, epoch, uid)? {
         return Ok(raw);
     }
-    let raw = if let Some(control) = progress.filter(|_| connection.jmap().is_none()) {
+    let raw = if let Some(control) =
+        progress.filter(|_| connection.jmap().is_none() && connection.graph().is_none())
+    {
         let letter = super::attachments::Letter {
             account: connection.clone(),
             folder: folder.to_owned(),
@@ -301,7 +307,7 @@ pub(crate) fn body_transfer(
             &serde_json::to_vec(&json!({"folder":folder,"epoch":epoch,"uid":uid}))?,
         )?
     };
-    if connection.jmap().is_some()
+    if (connection.jmap().is_some() || connection.graph().is_some())
         && let Some(control) = progress
     {
         control.commit()?;

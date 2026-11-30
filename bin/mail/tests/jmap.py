@@ -14,8 +14,8 @@ import time
 
 import accounts
 from jmap_server import Stalwart
-from desktop_open import windows
-from notifications import process, wait
+from object_mail_window import window
+from notifications import wait
 
 CORE = "urn:ietf:params:jmap:core"
 MAIL = "urn:ietf:params:jmap:mail"
@@ -237,7 +237,22 @@ def exercise(binary):
         if os.environ.get("JMAP_NO_GUI") != "1":
             # Put Chosen mail back in the recipient inbox for a live native reading window.
             api(bob, "Email/set", update={email: {"mailboxIds/" + mailbox: True}})
-            window(binary, b, alice, env, root, evidence, api)
+
+            def delivered():
+                inbox = next(
+                    b["id"]
+                    for b in api(alice, "Mailbox/get")["list"]
+                    if b["role"] == "inbox"
+                )
+                ids = api(alice, "Email/query", filter={"inMailbox": inbox})["ids"]
+                return any(
+                    obj["subject"].startswith("Re:")
+                    for obj in api(
+                        alice, "Email/get", ids=ids, properties=["id", "subject"]
+                    )["list"]
+                )
+
+            window(binary, b, env, root, evidence, "jmap", delivered)
         assert (
             cli(
                 "--account",
@@ -259,99 +274,11 @@ def exercise(binary):
         )
 
 
-def window(binary, profile, recipient, env, root, evidence, api):
-    runtime = Path(env["XDG_RUNTIME_DIR"])
-    env.update(
-        WLR_BACKENDS="headless",
-        WLR_HEADLESS_OUTPUTS="1",
-        WLR_RENDERER="pixman",
-        WLR_LIBINPUT_NO_DEVICES="1",
-        XDG_CURRENT_DESKTOP="sway",
-    )
-    helper = accounts.ROOT / "target/servo-view/debug/gds-mail-servo-view"
-    if helper.exists():
-        env["GDS_MAIL_SERVO_VIEW"] = str(helper)
-    cfg = root / "sway.conf"
-    cfg.write_text("output * mode 1100x740\ndefault_border none\n")
-
-    def call(*args):
-        return sp.check_output(list(map(str, args)), env=env, timeout=15)
-
-    with process(["sway", "-c", str(cfg)], env, root / "sway.log"):
-        env["SWAYSOCK"] = str(
-            wait(lambda: next(runtime.glob("sway-ipc*.sock"), None), "private Sway IPC")
-        )
-        env["WAYLAND_DISPLAY"] = wait(
-            lambda: next(
-                (p.name for p in runtime.glob("wayland-*") if p.is_socket()), None
-            ),
-            "private Wayland",
-        )
-        with (
-            process(["wtype", "-s", "3600000"], env, root / "keyboard.log"),
-            process([binary, "--account", profile], env, evidence / "window.log"),
-        ):
-            wait(lambda: windows(env), "JMAP mailbox window")
-            time.sleep(1.2)
-            call("wtype", "-k", "F5")
-            time.sleep(1)
-            call(
-                "wtype",
-                "-M",
-                "ctrl",
-                "-k",
-                "k",
-                "-m",
-                "ctrl",
-                "-k",
-                "F6",
-                "-k",
-                "Return",
-            )
-            time.sleep(0.7)
-            call("grim", evidence / "jmap-reader.png")
-            call("wtype", "-M", "ctrl", "-k", "r", "-m", "ctrl")
-            time.sleep(1)
-            call("grim", evidence / "jmap-compose.png")
-            call("wtype", "-M", "ctrl", "-k", "Return", "-m", "ctrl")
-
-            def delivered():
-                inbox = next(
-                    b["id"]
-                    for b in api(recipient, "Mailbox/get")["list"]
-                    if b["role"] == "inbox"
-                )
-                ids = api(recipient, "Email/query", filter={"inMailbox": inbox})["ids"]
-                return any(
-                    obj["subject"].startswith("Re:")
-                    for obj in api(
-                        recipient, "Email/get", ids=ids, properties=["id", "subject"]
-                    )["list"]
-                )
-
-            wait(delivered, "Native compose did not submit to other JMAP mailbox")
-            if os.environ.get("JMAP_POINTER"):
-                with sp.Popen(
-                    [os.environ["JMAP_POINTER"]], stdin=sp.PIPE, text=True, env=env
-                ) as pointer:
-
-                    def click(x, y):
-                        pointer.stdin.write(f"{x} {y} 1\n{x} {y} 0\n")
-                        pointer.stdin.flush()
-                        time.sleep(0.5)
-
-                    click(70, 690)
-                    call("grim", evidence / "jmap-accounts.png")
-                    click(903, 156)
-                    call("grim", evidence / "jmap-profile.png")
-                    pointer.terminate()
-
-
 if __name__ == "__main__":
     binary = str(Path(sys.argv[1]).resolve())
     if "--private-session" not in sys.argv:
         if os.environ.get("GDS_MAIL_TEST_POINTER"):
-            os.environ["JMAP_POINTER"] = os.environ["GDS_MAIL_TEST_POINTER"]
+            os.environ["OBJECT_MAIL_POINTER"] = os.environ["GDS_MAIL_TEST_POINTER"]
         accounts.isolated(binary, __file__)
     else:
         exercise(binary)

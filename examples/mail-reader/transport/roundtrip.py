@@ -83,7 +83,7 @@ def verify(env, ports, cert, subjects):
 
     # GreenMail's plaintext listeners do not advertise STARTTLS. Require negotiation to fail closed.
     invoke(env | {"GDS_MAIL_SMTP_SECURITY": "starttls"}, "send", draft, failure="does not support")
-    invoke(env | {"GDS_MAIL_IMAP_SECURITY": "starttls"}, "fetch", failure="rejected")
+    invoke(env | {"GDS_MAIL_IMAP_SECURITY": "starttls"}, "fetch", failure="does not support STARTTLS")
     invoke(env, "send", draft | {"subject": "纯文本", "html": None})
     _, messages = fetch(tls)
     assert str(messages[0]["Subject"]) == "纯文本"

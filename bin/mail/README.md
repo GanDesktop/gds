@@ -1,5 +1,9 @@
 # GDS 邮件
 
+[Debian 安装、升级、卸载和发行包验收](../../docs/apps/mail/release.md)
+
+启动自己的邮箱用 `bin/mail/run.sh`。想先看界面，可运行 `examples/mail-reader/transport/local-demo.sh`。它在独立的正式客户端窗口打开临时邮箱，内含五封通过本机 SMTP 投递的示例邮件，可直接读信、回复和搜索。
+
 GDS Mail 是 Linux 上的原生 Rust/zgui 邮件客户端。收件箱、写信和 Servo 正文阅读器在同一个窗口中工作。开发和运行环境已在 x86-64 Linux 上验证。
 
 ## 窗口与导航
@@ -99,6 +103,20 @@ examples/mail-reader/transport/local-demo.sh -- bin/mail/run.sh --new-instance
 ```
 
 连接自己的账户时，可以在账户设置中添加多个配置，分别填写 IMAP 和 SMTP 的主机、端口、TLS 模式、登录名和密码。各配置拥有独立的收信缓存、发件身份和草稿。密码交给桌面的 Secret Service，应用配置库只保存密钥环引用。已配置的环境变量仍可启动临时邮箱；显式传入 `--account <UUID>` 可选择某个已保存账户。[账户环境变量及本地协议验证](../../examples/mail-reader/transport/README.md)
+
+### Exchange Online 与 Microsoft Graph
+
+在「账户 → 添加账户 → 浏览器登录」选择「Exchange Online · Microsoft Graph」，填写登录人的邮箱、Microsoft Entra 组织租户 UUID 和公共桌面应用的客户端 ID。按表单显示的返回路径注册环回重定向。可分别选择允许修改邮件、申请发件，并为共享邮箱填写其 UPN。登录通过系统浏览器和 PKCE 完成，访问与刷新令牌存入桌面密钥环。此入口连接全球商业云的 Graph v1.0，支持委托用户令牌。[原生桌面授权码流程](https://learn.microsoft.com/en-us/entra/identity-platform/v2-oauth2-auth-code-flow)
+
+| 用户操作 | Graph 委托权限及行为 |
+| --- | --- |
+| 阅读与离线同步 | 申请 `User.Read` 核对实际登录人，个人邮箱使用 `Mail.Read`，共享邮箱使用 `Mail.Read.Shared`。勾选允许修改后改为相应的 `Mail.ReadWrite` 或 `Mail.ReadWrite.Shared`。每个文件夹分别保存 deltaLink，完成所有 nextLink 页再提交。遇到 HTTP 410 重新建立该文件夹的快照。请求使用 ImmutableId，在同一邮箱中移动后保留本机邮件身份。[差量同步](https://learn.microsoft.com/en-us/graph/delta-query-messages) · [稳定标识](https://learn.microsoft.com/en-us/graph/outlook-immutable-id) |
+| 以自己的邮箱发件 | 申请 `Mail.Send`；使用 `/me/sendMail` 提交包含附件的 MIME，将密送地址补入提交副本。HTTP 202 表示服务器接受处理，发件箱随后通过 Sent Items 独立核对。应答不明时保留「结果未知」。[sendMail](https://learn.microsoft.com/en-us/graph/api/user-sendmail?view=graph-rest-1.0) |
+| 对共享邮箱操作 | 使用 `/users/{UPN}`，按需申请 `Mail.Send.Shared`。管理员还需授予相应的邮箱权限，此提交路径需要 Full Access 以及 Send As 或 Send on Behalf。发送效果由 Exchange 的实际委托决定。Graph 无法枚举登录人对其他邮箱的代发权，账户页显示获授应用范围，提交时呈现服务器拒绝原因。[共享邮箱与代理发件](https://learn.microsoft.com/en-us/graph/outlook-send-mail-from-other-user) |
+
+使用 `gds-mail --account <UUID> graph-session` 检查已验证的邮箱、读写与发件授权范围。正式窗口、`folders`、`headers`、`receive`、`actions`、`send` 和发件箱复用同一份配置。账户会记住 HTTP 429 的 Retry-After，进程重启仍遵守等待时间；已下载的原文在断网或授权失效时仍可阅读。重新授权可在账户设置完成。[Graph 请求限流](https://learn.microsoft.com/en-us/graph/throttling)
+
+本机实测使用私有 HTTP 合同服务、系统 Firefox、密钥环和无头 Sway，涵盖共享邮箱差量、授权缩减与撤销、服务端拒绝代理发件及正式窗口收发。真实 Microsoft 365 租户仍待授权验证。此版本未接入本地 Exchange Server 的 EWS、主权云、仅应用令牌、联机存档或大附件分段上传。微软已于 2023 年 7 月停止通过混合 REST 访问本地邮箱。[微软的部署说明](https://learn.microsoft.com/en-us/graph/hybrid-rest-support) · [可复跑验证](tests/graph.py)
 
 ### JMAP 收件与发件
 
@@ -553,9 +571,29 @@ nix develop --impure --expr 'import ./bin/mail/tests/cloud-shell.nix' -c \
 
 在写信或回复窗口点「模板与片段」。可把正文选区保存为模板，或新建空白模板。在模板中使用 `{{称呼}}`、`{{项目}}` 等命名占位符，插入前可填写并预览，同名位置会一起替换。留空的占位符可以继续在草稿中编辑。插入覆盖当前选区，Ctrl+Z 撤销，Ctrl+Shift+Z 重做。库按账户保存，模板更名或删除后，已有草稿仍保留插入时的文字。
 
+## 安装和授权本地邮件扩展
+
+从应用菜单打开「邮件扩展」，选择或粘贴本地 JSON 文件，预览名称、版本、动作和申请的权限，再点「安装此版本」。新安装的扩展默认为停用，读信头和发信两个授权分别管理。运行时，打开一封信的「更多 → 使用邮件扩展」。窗口绑定打开时的账户和邮件。也可以从主菜单运行使用固定收件地址、不依赖所选邮件的动作。
+
+接口版本 1 提供两种声明式操作。[通信回执示例](examples/extensions/correspondence.json)可直接导入。
+
+| 操作 | 所需权限 | 用户可见行为 |
+| --- | --- | --- |
+| `read-headers` | 读所选信头 | 按声明的 `fields` 在本地显示 `from`、`subject`、`message-id` 中选取的字段 |
+| `send-template` | 确认后发送 | 固定地址、主题、纯文本正文在窗口预览，点「确认并发送」后经当前账户发件箱投递 |
+| `send-template`，`to` 为 `sender` | 两项权限 | 从所选邮件的唯一发件地址填写收件人，显示完整预览后确认 |
+
+清单包含 `api_version`、稳定的 `id`、`name`、`version` 和 `actions` 数组。应用保存审核时的文件快照；重新安装内容有变化的版本会停用并重置两项授权。未来接口版本会显示「接口版本不兼容」且无法启用。撤销权限会使旧窗口已经打开的操作确认失效。已确认入队的邮件仍可在发件箱中检查。停用扩展后，普通收发继续工作。唯一可读取的信件信息是用户所选邮件的三个信头；扩展接口不提供读取正文、附件、账户口令或执行外部程序的能力。
+
+在隔离 Sway、D-Bus 和本机 GreenMail 中可复跑安装、撤权、升级以及正常收发：
+
+```sh
+nix develop --impure --expr 'import ./bin/mail/tests/accessibility-shell.nix' -c sh -c 'export TMPDIR=/tmp; exec "$GDS_MAIL_FIXTURE_PYTHON" -B bin/mail/tests/extensions_gui.py target/native-mail/debug/gds-mail'
+```
+
 ## OpenPGP 密钥、签名和加密
 
-写信时从「邮件保护」选择 OpenPGP 的签名、加密或两者，再打开「OpenPGP 密钥」。在当前账户生成受口令保护的身份密钥，或恢复自己已有的加密备份。选中密钥、填写发件地址，点「绑定为我的发件身份」。与联系人通过其他渠道核对完整指纹，再导入其公钥并授权给对应地址。可导出公钥、移除联系人信任或确认吊销自己生成的密钥。吊销后应向联系人分发更新的公钥，收件人导入更新后才能识别吊销。GnuPG 工作进程使用账户专属密钥环并关闭自动取钥。[OpenPGP/MIME 标准](https://www.rfc-editor.org/rfc/rfc3156.html) · [GnuPG 密钥管理](https://www.gnupg.org/documentation/manuals/gnupg/OpenPGP-Key-Management.html)
+写信时点发送按钮旁的盾牌「签名与加密」，从「邮件保护」选择 OpenPGP 的签名、加密或两者，再打开「OpenPGP 密钥」。在当前账户生成受口令保护的身份密钥，或恢复自己已有的加密备份。选中密钥、填写发件地址，点「绑定为我的发件身份」。与联系人通过其他渠道核对完整指纹，再导入其公钥并授权给对应地址。可导出公钥、移除联系人信任或确认吊销自己生成的密钥。吊销后应向联系人分发更新的公钥，收件人导入更新后才能识别吊销。GnuPG 工作进程使用账户专属密钥环并关闭自动取钥。[OpenPGP/MIME 标准](https://www.rfc-editor.org/rfc/rfc3156.html) · [GnuPG 密钥管理](https://www.gnupg.org/documentation/manuals/gnupg/OpenPGP-Key-Management.html)
 
 签名覆盖正文、附件及其 MIME 内容头。主题和投递地址可见。加密要求发件人和全部收件人（含抄送、密送）都有可用绑定，队列和已发送副本均保留封装后的邮件。写信时输入的本地草稿可以含明文；选择保护后此草稿暂停服务器同步，更早已上传的版本仍按服务器保留策略处理。普通资料备份可含本地草稿；私钥另用「保存加密的私钥备份」导出。恢复私钥后重新核对并绑定地址。
 
@@ -570,7 +608,7 @@ nix develop --impure --expr 'import ./bin/mail/tests/openpgp-shell.nix' -c sh -c
 
 ## S/MIME 证书、签名和加密
 
-写信时在「邮件保护」选择 S/MIME 签名、加密或两者，并从旁边的「S/MIME 证书」管理当前账户的证书。导入个人 PKCS#12 身份后，可以选择某个地址使用的签名证书和加密证书。为联系人导入带邮箱地址的证书后，可指定向该地址加密时使用哪一张。发送密件时，每位收件人和发件人自己都需要合适的证书，以便发件人将来读取已发送副本。
+写信时点发送按钮旁的盾牌「签名与加密」，在「邮件保护」选择 S/MIME 签名、加密或两者，并从旁边的「S/MIME 证书」管理当前账户的证书。导入个人 PKCS#12 身份后，可以选择某个地址使用的签名证书和加密证书。为联系人导入带邮箱地址的证书后，可指定向该地址加密时使用哪一张。发送密件时，每位收件人和发件人自己都需要合适的证书，以便发件人将来读取已发送副本。
 
 组织发证支持 PKCS#10。点击「向组织申请证书」，填写邮箱地址，把生成的公开申请交给组织。收到签发件时选「导入已签发或续签的证书」。更新签名和加密两项选择后，新的邮件使用新证书，旧私钥保留用于历史邮件。组织根证书需要单独导入并核对 SHA-256 指纹；PKCS#12 或来信附带的证书链不会自动取得根信任。可导入组织中间 CA、导入颁发者签发的 CRL 或停止信任某个根。证书链和 CRL 均在本机核验，产品不会自动联系组织的 OCSP 或 CRL 服务。
 

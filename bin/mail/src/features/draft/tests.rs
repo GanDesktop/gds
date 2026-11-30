@@ -497,3 +497,45 @@ fn rich_draft_restores_both_formats_and_freezes_related_bytes() {
         );
     }
 }
+
+#[test]
+fn opening_a_second_draft_store_preserves_the_first_connections_database_lock() {
+    let dir = tempdir().unwrap();
+    let (editor, _) = open(dir.path());
+    let mut first = editor.disk.lock().unwrap();
+    let path = first.db.path().unwrap().to_owned();
+    let transaction = first.db.transaction().unwrap();
+    transaction
+        .query_row("SELECT COUNT(*) FROM drafts", [], |row| {
+            row.get::<_, i64>(0)
+        })
+        .unwrap();
+
+    // Outbox reconciliation opens a second Store while the editor is starting.
+    // A separate process must still respect the original SQLite read transaction.
+    let (_outbox, _) = open(dir.path());
+    let probe = std::process::Command::new("python3")
+        .args([
+            "-I",
+            "-c",
+            r#"
+import sqlite3,sys
+with sqlite3.connect(sys.argv[1],timeout=0) as db:
+    try:
+        db.execute("BEGIN EXCLUSIVE")
+    except sqlite3.OperationalError as exc:
+        if exc.sqlite_errorcode==sqlite3.SQLITE_BUSY:sys.exit(0)
+        raise
+    sys.exit("another process acquired an exclusive lock over the active draft transaction")
+"#,
+            &path,
+        ])
+        .output()
+        .unwrap();
+    assert!(
+        probe.status.success(),
+        "{}",
+        String::from_utf8_lossy(&probe.stderr)
+    );
+    transaction.commit().unwrap();
+}

@@ -19,6 +19,7 @@ pub(crate) mod desktop;
 mod diagnostics;
 mod document;
 mod download;
+mod extensions;
 mod folders;
 mod guide;
 mod keyboard;

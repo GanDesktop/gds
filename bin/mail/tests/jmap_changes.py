@@ -11,7 +11,7 @@ class Changes(unittest.TestCase):
     def test_stale_state_then_failed_rebuild_preserves_prior_copy_and_uid(self):
         worker = {}
         base = Path(__file__).resolve().parents[1] / "src/features/transport/jmap"
-        for filename in ["session.py", "state.py"]:
+        for filename in ["../object_cache.py", "session.py", "state.py"]:
             exec((base / filename).read_text(), worker)
         error = worker["JmapError"]
 

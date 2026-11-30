@@ -596,7 +596,9 @@ impl Draft {
                                 .set(format!("{} · {error}", text("mail-sent-cleanup-error"))),
                             Ok(()) if has_edits => mail.status.set(text("mail-sent-draft-kept")),
                             Ok(()) => mail.status.set(text(
-                                if mail.account.get_value().jmap().is_some() {
+                                if mail.account.get_value().graph().is_some() {
+                                    "mail-graph-sent"
+                                } else if mail.account.get_value().jmap().is_some() {
                                     "mail-account-jmap-sent"
                                 } else {
                                     "mail-sent"

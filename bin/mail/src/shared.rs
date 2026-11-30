@@ -1,3 +1,4 @@
+pub(crate) mod address;
 pub(crate) mod clipboard;
 pub(crate) mod data;
 pub(crate) mod i18n;

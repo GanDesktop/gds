@@ -3,6 +3,7 @@ pub(crate) mod attachment_preview;
 pub(crate) mod backup;
 pub(crate) mod conversations;
 pub(crate) mod draft;
+pub(crate) mod extensions;
 pub(crate) mod identities;
 pub(crate) mod mailing_list;
 pub(crate) mod message_files;

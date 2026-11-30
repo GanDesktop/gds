@@ -144,6 +144,8 @@ def mailbox_connection():
         client = Imap(host, port, timeout=TIMEOUT)
     if mode == "starttls":
         try:
+            if "STARTTLS" not in client.capabilities:
+                raise MailError("The IMAP server does not support STARTTLS.")
             client.starttls(ssl.create_default_context())
         except Exception:
             # The IMAP context manager sends LOGOUT on exit. A rejected TLS handshake
