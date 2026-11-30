@@ -316,7 +316,7 @@ pub struct ThumbnailerPreferences {
 impl Default for ThumbnailerPreferences {
     fn default() -> Self {
         Self {
-            enabled: false,
+            enabled: true,
             use_bwrap: default_thumbnailer_sandbox(),
             commands: ThumbnailerCommands::default(),
         }

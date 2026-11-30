@@ -44,7 +44,7 @@ GPUI cleared the directory's enrichment state when the watcher applied changes a
 
 GPUI created the Settings view on first opening Settings. The zgui file browser and picker construct it during window initialization. In all four headless browser fixtures, opening the window submitted both the Baloo tag-backend check and the external-thumbnailer check before anyone opened Settings. These are background tasks launched per window. [GPUI Settings lifecycle][old-settings] · [Window initialization][window] · [Settings probes][probes]
 
-The external-thumbnailer feature arrived after the migration and inherited this startup behavior. Its diagnostic scans XDG `.thumbnailer` definitions and checks Bubblewrap availability on Linux, even with external thumbnailers disabled by default. [Thumbnailer feature commit][thumbnailer-commit] · [Diagnostic implementation][diagnostic] · [Default preference][default]
+The external-thumbnailer feature arrived after the migration and inherited this startup behavior. In the profiled revision, its diagnostic scanned XDG `.thumbnailer` definitions and checked Bubblewrap availability on Linux even though external thumbnailers were disabled by default. [Thumbnailer feature commit][thumbnailer-commit] · [Diagnostic implementation][diagnostic] · [Default preference][default]
 
 [old-table]: https://github.com/GanDesktop/gds/blob/5fc77a86f9707ae7ecabde75767cb114f19d10b0/bin/files/src/pages/workspace/ui/navigation/view.rs#L780
 [old-partial]: https://github.com/GanDesktop/gds/blob/5fc77a86f9707ae7ecabde75767cb114f19d10b0/bin/files/src/pages/workspace/ui.rs#L1294
@@ -84,4 +84,4 @@ The external-thumbnailer feature arrived after the migration and inherited this 
 [probes]: ../../../bin/files/src/widgets/settings/ui.rs#L76
 [thumbnailer-commit]: https://github.com/GanDesktop/gds/commit/e40ac34269cd092b1463d04b8a6d43c4b79bee88
 [diagnostic]: ../../../src/service/file_inspection/thumbnail/external.rs#L125
-[default]: ../../../bin/files/src/entities/preferences/model.rs#L327
+[default]: https://github.com/GanDesktop/gds/blob/e35b6dace5c8da013148c354dd85add8dee84e61/bin/files/src/entities/preferences/model.rs#L327

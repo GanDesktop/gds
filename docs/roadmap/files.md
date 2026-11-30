@@ -37,5 +37,4 @@ Building on the shipped `russh-sftp` and `smb` browse/copy foundation ([Network 
 
 ## Shared data integrity
 
-- Preserve other applications’ bookmarks when Files updates the shared XBEL recent-file history. [Reproduction](../reviews/statics-and-constants.md#high--the-bookmark-limit-trims-other-applications-history)
 - Preserve EXIF fields when a metadata edit reaches the parser’s limits. [Reproduction](../reviews/statics-and-constants.md#high--exif-preservation-writes-back-a-partial-parse)

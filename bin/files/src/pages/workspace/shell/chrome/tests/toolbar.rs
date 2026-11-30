@@ -1153,7 +1153,8 @@ fn enabling_external_thumbnailers_refreshes_video_thumbnails_in_grid_and_details
             let _ = app.appearance().install_window_sheet();
             app.i18n()
                 .install_catalog(i18n::prepare(Language::Chinese).expect("Chinese catalog"));
-            let initial = preferences::Preferences::default();
+            let mut initial = preferences::Preferences::default();
+            initial.thumbnailers.enabled = false;
             let _prefs =
                 preferences::Service::install(initial, &scope).expect("preferences service");
             let browser = Browser::new(

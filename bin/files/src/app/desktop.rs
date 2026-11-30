@@ -102,11 +102,7 @@ impl DesktopIntegration {
             };
             match claim {
                 Ok(Some(provider)) => {
-                    let _ = ui_tx
-                        .send(Delivery::Notice(format!(
-                            "org.freedesktop.FileManager1 is already provided by {provider}; Files did not take ownership of this interface."
-                        )))
-                        .await;
+                    tracing::warn!(%provider, "org.freedesktop.FileManager1 already has an owner");
                 }
                 Ok(None) => {}
                 Err(error) => {

@@ -328,7 +328,7 @@ fn install_uses_isolated_temp_path_and_persists_without_error() {
         Gds::current().with(|| {
             service
                 .edit(|preferences| {
-                    preferences.thumbnailers.enabled = true;
+                    preferences.thumbnailers.enabled = false;
                     preferences.files.show_hidden = true;
                 })
                 .expect("accept isolated edits");
@@ -339,7 +339,7 @@ fn install_uses_isolated_temp_path_and_persists_without_error() {
     let saved: Preferences =
         toml::from_str(&std::fs::read_to_string(settings).expect("read isolated settings"))
             .expect("parse isolated settings");
-    assert!(saved.thumbnailers.enabled);
+    assert!(!saved.thumbnailers.enabled);
     assert!(saved.files.show_hidden);
     assert!(Service::current().snapshot().files.show_hidden);
     root.unmount();

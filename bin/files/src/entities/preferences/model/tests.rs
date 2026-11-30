@@ -79,7 +79,7 @@ locations_collapsed = true
     assert!(!legacy.files.sidebar.quick_access_collapsed);
     assert!(legacy.files.sidebar.show_volumes);
     assert!(legacy.files.sidebar.locations_collapsed);
-    assert!(!legacy.thumbnailers.enabled);
+    assert!(legacy.thumbnailers.enabled);
     assert_eq!(
         legacy.thumbnailers.use_bwrap,
         gds::service::file_inspection::ExternalThumbnailers::BWRAP_SUPPORTED
@@ -89,13 +89,14 @@ locations_collapsed = true
 
 #[test]
 fn thumbnailer_preferences_roundtrip_toml() {
-    let mut prefs = Preferences::default();
-    prefs.thumbnailers.enabled = true;
+    let mut prefs: Preferences = toml::from_str("[thumbnailers]").expect("load missing settings");
+    assert!(prefs.thumbnailers.enabled);
+    prefs.thumbnailers.enabled = false;
     prefs.thumbnailers.use_bwrap = false;
     prefs.thumbnailers.commands.bwrap = Some(std::path::PathBuf::from("/run/wrappers/bin/bwrap"));
     let encoded = toml::Value::try_from(&prefs).expect("serialize thumbnailers");
     let thumbnailers = &encoded["thumbnailers"];
-    assert_eq!(thumbnailers["enabled"].as_bool(), Some(true));
+    assert_eq!(thumbnailers["enabled"].as_bool(), Some(false));
     assert_eq!(thumbnailers["use_bwrap"].as_bool(), Some(false));
     assert_eq!(
         thumbnailers["bwrap"].as_str(),

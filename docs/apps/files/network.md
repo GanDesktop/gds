@@ -11,7 +11,7 @@ sftp://user@host:2222/srv/data
 smb://user@host/share/folder
 ```
 
-- **Authentication**: SFTP supports SSH agent, password, and private-key auth, storing confirmed host keys in `$XDG_STATE_HOME/gds/files/known_hosts`. SMB supports registered-user and explicit guest access. Passwords stay in process memory only and are never written into saved URIs, favorites, or recent history.
+- **Authentication**: SFTP supports SSH agent, password, and private-key auth, storing confirmed host keys in `$XDG_STATE_HOME/gds/files/known_hosts`. SMB supports registered-user and explicit guest access. Users can save credentials in the desktop keyring. Saved URIs, favorites, and recent history omit passwords.
 - **Navigation**: Adding a server validates and saves the entry on `network:///` (grouped alongside active sessions and system network mounts). Opening navigates in the current tab (`Ctrl/Cmd+Click` opens a new tab) with immediate target display and cancellation.
 
 ## Browsing & Safe Transfers

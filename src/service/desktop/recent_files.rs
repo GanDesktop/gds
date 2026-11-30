@@ -1,8 +1,7 @@
 //! FreeDesktop Desktop Bookmark Specification 1.0 (`$XDG_DATA_HOME/recently-used.xbel`).
 //!
-//! Reads and losslessly updates the shared desktop recent-files XBEL document, preserving
-//! third-party application metadata, groups, private flags, and non-`file://` entries across
-//! concurrent desktop writers.
+//! Recording a file keeps the 1,000 most recent bookmarks across all applications. Retained
+//! bookmarks keep their third-party application metadata, groups and private flags.
 
 use std::{
     collections::HashSet,
@@ -21,7 +20,8 @@ const BOOKMARK_NS: &str = "http://www.freedesktop.org/standards/desktop-bookmark
 const MIME_NS: &str = "http://www.freedesktop.org/standards/shared-mime-info";
 const FREEDESKTOP_OWNER: &str = "http://freedesktop.org";
 const MAX_XBEL_BYTES: u64 = 16 * 1024 * 1024;
-const MAX_BOOKMARKS: usize = 1000;
+// Use the same shared-history capacity as GTK's GtkRecentManager.
+const MAX_BOOKMARKS: usize = 1_000;
 const LOCK_RETRY_BUDGET: Duration = Duration::from_secs(1);
 const LOCK_RETRY_INTERVAL: Duration = Duration::from_millis(2);
 
@@ -216,8 +216,9 @@ fn parse_entries(xml: &str, hostname: Option<&str>) -> io::Result<Vec<RecentEntr
     Ok(entries)
 }
 
-/// Record or update `file_path` in `xbel_path`, preserving all untouched bookmarks and foreign
-/// metadata losslessly.
+/// Record or update `file_path` in `xbel_path`. When the shared history exceeds 1,000 entries,
+/// evict the oldest by the latest of their visited, modified and added timestamps.
+/// Other retained bookmarks keep their original XML.
 ///
 /// # Errors
 /// Rejects non-absolute paths and reports XML or filesystem failures.

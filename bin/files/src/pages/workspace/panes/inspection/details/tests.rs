@@ -95,7 +95,6 @@ fn standalone_properties_reconfigures_cache_in_place_and_retires_on_unmount() {
         initial.files.preview.cache_entries = 77;
         initial.files.preview.max_thumbnail_source_mib = 48;
         initial.files.preview.external_thumbnail_timeout_secs = 23;
-        initial.thumbnailers.enabled = true;
         initial.thumbnailers.use_bwrap = false;
         app.appearance()
             .theme()

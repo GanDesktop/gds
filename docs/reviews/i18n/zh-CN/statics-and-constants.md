@@ -2,7 +2,7 @@
 
 [English](../../statics-and-constants.md)
 
-两处可能丢失数据的上限应当优先处理。GDS Files 记录最近打开的文件时，可能删掉其他应用保存在桌面共享历史里的书签。公共图像库编辑元数据时，如果 EXIF 解析达到上限，保存操作可能丢掉未编辑的字段。限制读取量或显示条数都有合理用途，风险出在写回时用不完整的结果覆盖了原数据。
+公共图像库编辑元数据时，如果 EXIF 解析达到上限，保存操作可能丢掉未编辑的字段。桌面共享的最近文件历史采用 1,000 条保留上限。
 
 以下统计、问题描述和复现结果对应提交 `9f514f89ef07`。桌面外观重连、通知投递、独立窗口时钟、属性窗口注销和 XDG 目录图标已在后续清理中修复。Fluent 缺失键去重也已迁入翻译目录，桌面图标改为按实际图稿在应用根内缓存。MIME 数据库、Portal 外观和系统字体已归属显式所有者，本机名改为每批 URI 读取。当前所有者和清理时机见[资源生命周期清单](../../../development/i18n/zh-CN/files-and-shared-resource-lifetimes.md)。
 
@@ -19,11 +19,11 @@
 
 ## GDS 公共库
 
-### 高优先级 · 书签条数上限会删除其他应用的历史记录
+### 已确认保留 · 桌面共享的最近文件历史最多 1,000 条
 
-`record_at` 承诺保留未修改的书签。它读取现有 XBEL 文件里的全部书签，加入当前条目，只保留最新的 `MAX_BOOKMARKS` 条（1,000 条），再原子替换文件。所有应用的条目都参与淘汰，其中包括 Files 界面不会显示的私有书签和非本地书签。用户从 Files 打开文件就能走到这条写入路径。Files 的“最近文件”视图已经有独立的 200 条显示上限。[写入接口约定](../../../../src/service/desktop/recent_files.rs#L220) · [淘汰与写回逻辑](../../../../src/service/desktop/recent_files.rs#L298) · [Files 调用位置](../../../../bin/files/src/pages/workspace/operations/lifecycle.rs#L489) · [显示上限](../../../../bin/files/src/pages/workspace/navigation/tabs.rs#L909)
+GDS 在提交 `42fe26e0` 引入这个值。GTK 在 2016 年采用了相同的上限，当时发现播放大型幻灯片会让另一个读取共享历史的进程持续占用更多内存。当时在 GTK 最近文件菜单上实测 2,940 条图片记录约占 7.15 MiB，报告者估算 1,000 条约占 2.4 MiB。GDS 每次记录文件也要读写整份 XML，限制条数可以控制后续写入需要处理的旧记录数量。Files 界面最多显示其中 200 条可见记录。[GTK 测量记录](https://bugzilla.gnome.org/show_bug.cgi?id=773587#c7) · [GTK 原始提交](https://github.com/GNOME/gtk/commit/0d364173f61feb4d089eaa95ace9c1cc13681339) · [写入约定](../../../../src/service/desktop/recent_files.rs) · [Files 视图](../../../../bin/files/src/pages/workspace/navigation/tabs.rs)
 
-**验证结果。** 在隔离的临时 XBEL 文件中预置 1,000 条书签，最旧的一条带有其他应用的元数据。调用当前源码的 `record_at` 记录新路径后，文件仍为 1,000 条，新路径已写入，其他应用的旧书签消失。建议把条数上限用于列表展示或 GDS 自己维护的历史。写入共享文件时应保留无关条目，同时保留读取文件时的大小限制。回归测试应验证新增一条记录后，其他应用的旧书签及其元数据仍在。[有大小限制的文件读取](../../../../src/service/desktop/recent_files.rs#L149)
+**边界验证。** 历史已有 1,000 条时，重新打开已有文件会保留最旧记录。再添加一个新的 URI，最久未使用的条目会被淘汰，即使它来自其他应用。私有和远程记录同样计入上限。其余未修改条目的原始 XML 和第三方元数据会保留。[回归测试](../../../../src/service/desktop/recent_files/tests.rs)
 
 ### 高优先级 · EXIF 保留模式会把不完整的解析结果写回原文件
 

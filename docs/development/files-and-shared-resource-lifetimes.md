@@ -64,4 +64,4 @@ Recent files, D-Bus requests, clipboard transfers and Files location parsing obt
 
 Embedded hosts can configure a log window before installing GDS. The pre-install options slot and the process-wide zgui executor adapter still support these lifecycle boundaries. Embedded definitions, protocol constants, ID counters and native-library synchronization locks remain valid as static data. [Log bootstrap](../../src/app/ui.rs) · [Executor adapter](../../src/app/process.rs)
 
-The recent-file writer and EXIF preservation findings concern data integrity and are tracked separately in the [static-state review](../reviews/statics-and-constants.md).
+The shared recent-file retention policy and the open EXIF preservation issue are documented in the [static-state review](../reviews/statics-and-constants.md).

@@ -64,4 +64,4 @@ Files 启动入口持有 `FilesProcess`，其中包含公共的 `ProcessResource
 
 嵌入方可以先配置日志窗口、后安装 GDS，暂存选项仍需兼容这条入口。zgui 的后台执行器绑定受其进程级接口约束。编译期定义、协议常量、唯一编号计数器和原生库同步锁继续保留。[日志启动选项](../../../../src/app/ui.rs) · [执行器适配](../../../../src/app/process.rs)
 
-共享最近文件写回和 EXIF 字段保留属于独立的数据完整性工作，详见[静态变量与常量评审](../../../reviews/i18n/zh-CN/statics-and-constants.md)。
+共享最近文件的保留策略，以及仍待处理的 EXIF 字段保留问题，详见[静态变量与常量评审](../../../reviews/i18n/zh-CN/statics-and-constants.md)。

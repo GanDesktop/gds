@@ -2,7 +2,7 @@
 
 [简体中文](i18n/zh-CN/statics-and-constants.md)
 
-Two limits deserve attention before any cleanup of duplicate constants. Recording a recent file can evict another application's bookmark from the desktop's shared history. Editing image metadata through the shared library can discard EXIF fields when parsing reaches its budget. Both limits are useful for reading or presentation. The data loss occurs when a partial result becomes the input to a write.
+Editing image metadata through the shared library can discard EXIF fields when parsing reaches its budget. The shared recent-file history has an explicit retention policy of 1,000 entries.
 
 The inventory, findings and reproduction results below describe commit `9f514f89ef07`. Subsequent changes fixed desktop appearance reconnection, notification routing, standalone window clocks, properties-window cleanup and XDG directory icons. Fluent missing-key tracking now belongs to each catalog, and desktop images are cached per application by the selected artwork. The MIME database, portal appearance and system fonts now have explicit owners, and the hostname is read per URI batch. The [resource lifetime inventory](../development/files-and-shared-resource-lifetimes.md) lists current owners and teardown behavior.
 
@@ -19,11 +19,11 @@ The assessment follows each kind of state from initialization to its readers, wr
 
 ## GDS shared library
 
-### High · The bookmark limit trims other applications' history
+### Accepted · Shared recent-file history retains 1,000 bookmarks
 
-`record_at` promises to preserve untouched bookmarks. It collects every bookmark in the existing XBEL file, inserts the current one, and keeps only the newest `MAX_BOOKMARKS` (1,000) before atomically replacing the file. The retention step considers entries from all applications, including private or non-local entries omitted from the Files view. Opening a file through Files reaches this writer. The Files Recent view already has its own 200-entry display limit. [Writer contract](../../src/service/desktop/recent_files.rs#L220) · [Retention and replacement](../../src/service/desktop/recent_files.rs#L298) · [Files caller](../../bin/files/src/pages/workspace/operations/lifecycle.rs#L489) · [Display limit](../../bin/files/src/pages/workspace/navigation/tabs.rs#L909)
+GDS introduced this capacity in commit `42fe26e0`. GTK adopted the same cap in 2016 after a large slideshow increased memory usage in another process reading the shared history. In that GTK menu, 2,940 image entries used about 7.15 MiB. The reporter estimated about 2.4 MiB per menu at 1,000 entries. GDS reads and rewrites the XML to record a file, so a bounded entry count also limits how many old records later writes must process. Files displays up to 200 visible entries. [GTK measurements](https://bugzilla.gnome.org/show_bug.cgi?id=773587#c7) · [GTK change](https://github.com/GNOME/gtk/commit/0d364173f61feb4d089eaa95ace9c1cc13681339) · [Writer contract](../../src/service/desktop/recent_files.rs) · [Files view](../../bin/files/src/pages/workspace/navigation/tabs.rs)
 
-**Verified result.** An isolated harness called the checkout's `record_at` on a temporary XBEL file with 1,000 entries. The oldest entry carried foreign application metadata. After recording a new path, the file still had 1,000 entries, the new path was present, and the foreign entry was gone. Apply item limits when listing recent files or maintaining GDS-owned history. Preserve unrelated entries on shared-file writes, keep the bounded file read, and use the foreign-bookmark case as the regression check. [Bounded reader](../../src/service/desktop/recent_files.rs#L149)
+**Boundary check.** Reopening an existing file at capacity keeps the oldest entry. Adding a new URI then evicts the least recent entry, even if another application recorded it. Private and remote entries count towards the same limit. Other retained bookmarks keep their original XML, including foreign metadata. [Regression test](../../src/service/desktop/recent_files/tests.rs)
 
 ### High · EXIF preservation writes back a partial parse
 

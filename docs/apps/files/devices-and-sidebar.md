@@ -27,7 +27,7 @@ Displays one row per discovered volume using the shared `DataTable` and `Capacit
 ## Disconnects & Authorization
 
 - **Identity-safe reconnects**: Unplugging or unmounting a volume marks open tabs on that device unavailable instead of exposing stale listings; reconnecting verifies volume identity (`location:/volume/...`) rather than trusting a reused mount path.
-- **Polkit & UDisks2**: Interactive privilege prompts rely on the desktop session's polkit agent. Missing UDisks2 or denied authorization surfaces a notification without blocking ordinary local browsing. Encrypted volumes must be unlocked externally; whole-disk power-off and optical eject are not exposed in the current UI.
+- **Polkit & UDisks2**: Interactive privilege prompts rely on the desktop session's polkit agent. Missing UDisks2 or denied authorization surfaces a notification without blocking ordinary local browsing. Files can unlock LUKS volumes and optionally save their passphrases in the desktop keyring.
 
 ## Implementation
 

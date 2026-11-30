@@ -136,6 +136,43 @@ fn record_updates_entry_losslessly_preserving_foreign_apps_groups_and_private_it
 }
 
 #[test]
+fn recording_at_capacity_evicts_the_oldest_shared_bookmark_only_when_adding_a_file() {
+    let dir = tempfile::tempdir().expect("tempdir");
+    let xbel = dir.path().join("recently-used.xbel");
+    let local: String = (0..998)
+        .map(|i| format!(r#"<bookmark href="file:///tmp/{i}" added="2001-01-01T00:00:00Z"/>"#))
+        .collect();
+    let oldest = r#"<bookmark href="https://example.org/old" modified="2000-01-01T00:00:00Z"/>"#;
+    let retained = r#"<bookmark href="https://example.org/keep" added="1999-01-01T00:00:00Z" visited="2002-01-01T00:00:00Z"><info><metadata owner="other-app"><label>keep</label></metadata></info></bookmark>"#;
+    fs::write(
+        &xbel,
+        format!(r#"<xbel version="1.0">{local}{oldest}{retained}</xbel>"#),
+    )
+    .expect("seed 1,000 bookmarks");
+
+    record_at(&xbel, Path::new("/tmp/0"), None, "Files", "gds-files %u").expect("reopen file");
+    assert!(
+        fs::read_to_string(&xbel)
+            .expect("updated history")
+            .contains(oldest)
+    );
+
+    record_at(&xbel, Path::new("/tmp/new"), None, "Files", "gds-files %u").expect("add file");
+    let raw = fs::read_to_string(&xbel).expect("read history");
+    let doc = Document::parse(&raw).expect("parse history");
+    assert_eq!(
+        doc.root_element()
+            .children()
+            .filter(|n| n.has_tag_name("bookmark"))
+            .count(),
+        1_000
+    );
+    assert!(!raw.contains("https://example.org/old"));
+    assert!(raw.contains(retained));
+    assert!(raw.contains("file:///tmp/new"));
+}
+
+#[test]
 fn record_and_clear_refuse_malformed_or_wrong_root_xbel_without_overwriting() {
     let dir = tempfile::tempdir().expect("tempdir");
 
