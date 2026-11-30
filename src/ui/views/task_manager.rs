@@ -6,8 +6,9 @@ use std::time::Duration;
 
 use zgui::prelude::*;
 use zgui::reactive::{LocalStorage, Memo, RwSignal, Signal, StoredValue, on_cleanup_local};
-use zgui::view::install_stylesheet;
 use zgui::view::time::{IntervalHandle, set_interval};
+use zgui::view::{events, install_stylesheet};
+use zgui::vocab::{Key, Modifiers, NamedKey, Role};
 use zgui::{component, view};
 use zgui_ui::prelude::*;
 
@@ -65,9 +66,9 @@ const TASK_MANAGER_CSS: &str = "
     white-space: nowrap;
     color: var(--gds-muted-foreground);
 }
-.gds-tasks-row--selected .gds-tasks-col-exec,
-.gds-tasks-row--selected .gds-tasks-col-age,
-.gds-tasks-row--selected .gds-tasks-row-id {
+.gds-tasks-row[data-selected=\"true\"] .gds-tasks-col-exec,
+.gds-tasks-row[data-selected=\"true\"] .gds-tasks-col-age,
+.gds-tasks-row[data-selected=\"true\"] .gds-tasks-row-id {
     color: inherit;
 }
 .gds-tasks-body {
@@ -85,28 +86,35 @@ const TASK_MANAGER_CSS: &str = "
     height: 100%;
     overflow-x: hidden;
 }
-.gds-tasks-row {
+.gds-list-row.gds-tasks-row {
+    min-height: 0;
+    padding: 0 12px;
     display: flex;
     flex-direction: row;
     align-items: center;
     gap: 8px;
     width: 100%;
     height: 30px;
-    padding-right: 12px;
     font-size: var(--gds-text-xs, 12px);
     cursor: pointer;
     box-sizing: border-box;
 }
-.gds-tasks-row--scope {
-    background-color: var(--zui-color-muted, var(--gds-surface));
+.gds-tasks-chevron {
+    width: 20px;
+    height: 100%;
+    display: flex;
+    align-items: center;
+    justify-content: center;
+    flex-shrink: 0;
 }
-.gds-tasks-row:hover {
-    background-color: var(--gds-hover);
+.gds-tasks-row-status {
+    color: var(--gds-muted-foreground);
 }
-.gds-tasks-row--selected,
-.gds-tasks-row--selected:hover {
-    background-color: var(--gds-selection);
-    color: var(--gds-selection-foreground);
+.gds-tasks-row-status[data-cancelling] {
+    color: var(--gds-error);
+}
+.gds-tasks-row[data-selected=\"true\"] .gds-tasks-row-status {
+    color: inherit;
 }
 .gds-tasks-row-name {
     flex: 1 1 0;
@@ -151,7 +159,11 @@ const TASK_MANAGER_CSS: &str = "
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 enum Row {
-    Scope(usize, usize),
+    Scope {
+        index: usize,
+        depth: usize,
+        has_children: bool,
+    },
     Task(usize, usize),
 }
 
@@ -159,6 +171,7 @@ fn build_rows(snapshot: &TaskSnapshot, collapsed: &HashSet<u64>) -> Vec<Row> {
     fn visit(
         snapshot: &TaskSnapshot,
         collapsed: &HashSet<u64>,
+        parents: &HashSet<u64>,
         parent: Option<u64>,
         depth: usize,
         out: &mut Vec<Row>,
@@ -167,8 +180,13 @@ fn build_rows(snapshot: &TaskSnapshot, collapsed: &HashSet<u64>) -> Vec<Row> {
             if scope.parent != parent {
                 continue;
             }
-            out.push(Row::Scope(index, depth));
-            if collapsed.contains(&scope.id) {
+            let has_children = parents.contains(&scope.id);
+            out.push(Row::Scope {
+                index,
+                depth,
+                has_children,
+            });
+            if !has_children || collapsed.contains(&scope.id) {
                 continue;
             }
             for (task_index, task) in snapshot.tasks.iter().enumerate() {
@@ -176,12 +194,18 @@ fn build_rows(snapshot: &TaskSnapshot, collapsed: &HashSet<u64>) -> Vec<Row> {
                     out.push(Row::Task(task_index, depth + 1));
                 }
             }
-            visit(snapshot, collapsed, Some(scope.id), depth + 1, out);
+            visit(snapshot, collapsed, parents, Some(scope.id), depth + 1, out);
         }
     }
 
     let mut rows = Vec::new();
-    visit(snapshot, collapsed, None, 0, &mut rows);
+    let parents = snapshot
+        .scopes
+        .iter()
+        .filter_map(|scope| scope.parent)
+        .chain(snapshot.tasks.iter().map(|task| task.scope))
+        .collect();
+    visit(snapshot, collapsed, &parents, None, 0, &mut rows);
     rows
 }
 
@@ -213,6 +237,22 @@ pub(crate) fn toggle_selected_id(current: Option<u64>, clicked: u64) -> Option<u
     (current != Some(clicked)).then_some(clicked)
 }
 
+fn select_with_keyboard(
+    ev: &mut EventCx<'_, events::KeyDown>,
+    selected: RwSignal<Option<u64>, LocalStorage>,
+    id: u64,
+) {
+    if ev.modifiers == Modifiers::NONE
+        && !ev.repeat
+        && (matches!(ev.key, Key::Named(NamedKey::Enter | NamedKey::Space))
+            || ev.key == Key::character(" "))
+    {
+        selected.update(|sel| *sel = toggle_selected_id(*sel, id));
+        ev.prevent_default();
+        ev.stop_propagation();
+    }
+}
+
 #[cfg(test)]
 pub(crate) mod test_probe {
     use super::*;
@@ -220,6 +260,7 @@ pub(crate) mod test_probe {
     use std::rc::Rc;
 
     pub(crate) struct TaskProbe {
+        pub list_ref: NodeRef,
         pub snapshot: RwSignal<TaskSnapshot, LocalStorage>,
         pub collapsed: RwSignal<HashSet<u64>, LocalStorage>,
         pub selected: RwSignal<Option<u64>, LocalStorage>,
@@ -237,6 +278,7 @@ pub(crate) mod test_probe {
 #[component]
 pub fn TaskManagerView() -> impl IntoView {
     crate::ui::styles::install_ui_stylesheets();
+    crate::ui::list::install_list_stylesheets();
     install_stylesheet(SHEET, TASK_MANAGER_CSS);
 
     let inspector = Gds::try_current().and_then(|gds| gds.tasks().inspector());
@@ -245,6 +287,7 @@ pub fn TaskManagerView() -> impl IntoView {
         .map(crate::service::task_manager::Inspector::snapshot)
         .unwrap_or_default();
 
+    let list_ref = NodeRef::new();
     let snapshot = RwSignal::new_local(initial);
     let collapsed = RwSignal::new_local(HashSet::<u64>::new());
     let selected = RwSignal::new_local(None::<u64>);
@@ -264,6 +307,7 @@ pub fn TaskManagerView() -> impl IntoView {
             });
             if let Some(current_selected) = selected.get_untracked()
                 && !next.tasks.iter().any(|task| task.id == current_selected)
+                && !next.scopes.iter().any(|scope| scope.id == current_selected)
             {
                 selected.set(None);
             }
@@ -278,6 +322,7 @@ pub fn TaskManagerView() -> impl IntoView {
         let active_flag = std::rc::Rc::clone(&probe_active);
         test_probe::PROBE.with(|slot| {
             *slot.borrow_mut() = Some(test_probe::TaskProbe {
+                list_ref,
                 snapshot,
                 collapsed,
                 selected,
@@ -302,6 +347,7 @@ pub fn TaskManagerView() -> impl IntoView {
 
         AnyView::new(view! {
             VirtualList(
+                node_ref = list_ref,
                 count = row_count,
                 row_size = ROW_HEIGHT,
                 overscan = 4,
@@ -311,7 +357,7 @@ pub fn TaskManagerView() -> impl IntoView {
                     let row_content = move || {
                         let row = rows.with(|items| items.get(index).copied())?;
                         match row {
-                            Row::Scope(scope_idx, depth) => {
+                            Row::Scope { index: scope_idx, depth, has_children } => {
                                 let (id, name, cancelling) = snapshot.with(|snap| {
                                     let scope = snap.scopes.get(scope_idx)?;
                                     Some((scope.id, scope.name.clone(), scope.cancelling))
@@ -323,34 +369,55 @@ pub fn TaskManagerView() -> impl IntoView {
                                 } else {
                                     IconName::ChevronDown
                                 };
-                                let badge_variant = if cancelling {
-                                    BadgeVariant::Destructive
+                                let disclosure = if has_children {
+                                    AnyView::new(view! {
+                                        box(class = "gds-tasks-chevron",
+                                            on:click = move |ev: &mut EventCx<'_, events::Click>| {
+                                                ev.stop_propagation();
+                                                collapsed.update(|hidden| {
+                                                    if !hidden.remove(&id) { hidden.insert(id); }
+                                                });
+                                            },
+                                        ) { Icon(name = chevron, size = 12.0) }
+                                    })
                                 } else {
-                                    BadgeVariant::Secondary
+                                    AnyView::new(view! { box(class = "gds-tasks-chevron") {} })
                                 };
+                                let is_selected = selected.get() == Some(id);
                                 let badge_label = if cancelling {
                                     i18n::text("logs-tasks-scope-closing")
+                                } else if !has_children {
+                                    i18n::text("logs-tasks-scope-idle")
                                 } else {
                                     i18n::text("logs-tasks-scope-open")
                                 };
                                 Some(AnyView::new(view! {
                                     box(
-                                        class = "gds-tasks-row gds-tasks-row--scope",
+                                        class = "gds-list-row gds-tasks-row",
+                                        attr:data-selected = is_selected.then(|| "true".to_owned()),
                                         style = indent_style,
+                                        tabindex = Focus::Sequential,
+                                        a11y:role = Role::Button,
+                                        a11y:label = format!("{name}, {badge_label}"),
                                         attr:data-task-scope = {id.to_string()},
-                                        on:click = move |_| {
-                                            collapsed.update(|hidden| {
-                                                if !hidden.remove(&id) {
-                                                    hidden.insert(id);
-                                                }
-                                            });
+                                        on:click = move |_| selected.update(|sel| *sel = toggle_selected_id(*sel, id)),
+                                        on:key_down = move |ev: &mut EventCx<'_, events::KeyDown>| {
+                                            if has_children && ev.modifiers == Modifiers::NONE &&
+                                                matches!(ev.key, Key::Named(NamedKey::ArrowLeft | NamedKey::ArrowRight)) {
+                                                collapsed.update(|hidden| {
+                                                    if ev.key == Key::Named(NamedKey::ArrowLeft) { hidden.insert(id); }
+                                                    else { hidden.remove(&id); }
+                                                });
+                                                ev.prevent_default();
+                                                ev.stop_propagation();
+                                            } else { select_with_keyboard(ev, selected, id); }
                                         },
                                     ) {
                                         box(class = "gds-tasks-row-name") {
-                                            Icon(name = chevron, size = 12.0)
+                                            {disclosure}
                                             text(class = "gds-tasks-row-title") {{name}}
                                             text(class = "gds-tasks-row-id") {{format!("#{id}")}}
-                                            Badge(variant = badge_variant) {{badge_label}}
+                                            text(class = "gds-tasks-row-status", attr:data-cancelling = cancelling.then(|| "true".to_owned())) {{badge_label}}
                                         }
                                     }
                                 }))
@@ -368,11 +435,6 @@ pub fn TaskManagerView() -> impl IntoView {
                                 })?;
                                 let is_selected = selected.get() == Some(id);
                                 let indent_style = format!("padding-left: {}px;", 12.0 + depth as f32 * 16.0);
-                                let badge_variant = if cancelling {
-                                    BadgeVariant::Destructive
-                                } else {
-                                    BadgeVariant::Default
-                                };
                                 let status_label = if cancelling {
                                     i18n::text("logs-tasks-cancelling")
                                 } else {
@@ -382,14 +444,13 @@ pub fn TaskManagerView() -> impl IntoView {
                                 let aria = format!("{name}, {exec_text}, {status_label}");
                                 Some(AnyView::new(view! {
                                     box(
-                                        class = "gds-tasks-row",
-                                        class = if is_selected {
-                                            "gds-tasks-row--selected"
-                                        } else {
-                                            ""
-                                        },
+                                        class = "gds-list-row gds-tasks-row",
+                                        attr:data-selected = is_selected.then(|| "true".to_owned()),
                                         style = indent_style,
+                                        tabindex = Focus::Sequential,
+                                        a11y:role = Role::Button,
                                         a11y:label = aria,
+                                        on:key_down = move |ev: &mut EventCx<'_, events::KeyDown>| select_with_keyboard(ev, selected, id),
                                         attr:data-task-entry = {id.to_string()},
                                         on:click = move |_| {
                                             selected.update(|current| {
@@ -400,7 +461,7 @@ pub fn TaskManagerView() -> impl IntoView {
                                         box(class = "gds-tasks-row-name") {
                                             text(class = "gds-tasks-row-title") {{name}}
                                             text(class = "gds-tasks-row-id") {{format!("#{id}")}}
-                                            Badge(variant = badge_variant) {{status_label}}
+                                            text(class = "gds-tasks-row-status", attr:data-cancelling = cancelling.then(|| "true".to_owned())) {{status_label}}
                                         }
                                         text(class = "gds-tasks-col-exec") {{exec_text}}
                                         text(class = "gds-tasks-col-age") {{format!("{age_secs:.1} s")}}
@@ -428,14 +489,40 @@ pub fn TaskManagerView() -> impl IntoView {
     let detail_view = move || {
         let sel = selected.get()?;
         let detail_text = snapshot.with(|snap| {
-            snap.tasks.iter().find(|task| task.id == sel).map(|task| {
-                wrap_tokens(&format!(
+            if let Some(task) = snap.tasks.iter().find(|task| task.id == sel) {
+                return Some(wrap_tokens(&format!(
                     "{} · #{}\n{}",
                     task_name(task),
                     task.id,
                     task.source
-                ))
-            })
+                )));
+            }
+            let scope = snap.scopes.iter().find(|scope| scope.id == sel)?;
+            let mut lines = vec![format!("{} · #{}", scope.name, scope.id)];
+            if let Some(parent) = snap
+                .scopes
+                .iter()
+                .find(|parent| Some(parent.id) == scope.parent)
+            {
+                lines.push(format!(
+                    "{} · {} #{}",
+                    i18n::text("logs-tasks-parent"),
+                    parent.name,
+                    parent.id
+                ));
+            }
+            let children = snap
+                .scopes
+                .iter()
+                .filter(|child| child.parent == Some(sel))
+                .count();
+            let tasks = snap.tasks.iter().filter(|task| task.scope == sel).count();
+            lines.push(i18n::count("logs-tasks-child-count", children));
+            lines.push(i18n::count("logs-tasks-direct-count", tasks));
+            if let Some(source) = scope.source {
+                lines.push(wrap_tokens(&source.to_string()));
+            }
+            Some(lines.join("\n"))
         })?;
         Some(view! {
             box(class = "gds-tasks-detail", attr:data-testid = "tasks-detail") {

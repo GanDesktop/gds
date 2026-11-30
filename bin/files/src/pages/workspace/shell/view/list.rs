@@ -28,14 +28,13 @@ use crate::{
     pages::workspace::{
         navigation::EnrichmentRunner,
         operations::{Dispatch, LocalOps},
-        panes::{DragHost, Inspection, Marquee, MenuHost, drag::FileDrag, marquee},
+        panes::{DragHost, Inspection, Marquee, MenuHost, marquee},
         projection::{Geometry, Rows},
         state::{
             context::{Context, local_memo},
             model::{Contents, Row, RowKey},
         },
     },
-    shared::lib::clipboard::Clipboard,
 };
 
 const NAME_MIN_WIDTH: f32 = 180.0;
@@ -1078,19 +1077,16 @@ pub(super) fn prepare_row(ctx: &Context, index: usize) -> Option<PreparedRow> {
     });
 
     let cut_for_badge = cut.clone();
+    let clipboard = ctx.0.clipboard.clone();
     let is_cut = Signal::derive_local(move || {
-        let _ = Clipboard::current().snapshot();
         cut_for_badge
             .as_ref()
-            .is_some_and(|path| Clipboard::current().is_cut(path))
+            .is_some_and(|path| clipboard.is_cut(path))
     });
     let drag_ctx = ctx.clone();
     let ghosted = Signal::derive_local(move || {
-        let _ = Clipboard::current().snapshot();
         cut.as_ref().is_some_and(|path| {
-            Clipboard::current().is_cut(path)
-                || drag_ctx.is_drag_source(path)
-                || FileDrag::is_source(path)
+            drag_ctx.0.clipboard.is_cut(path) || drag_ctx.0.drag_sources.contains(path)
         })
     });
 

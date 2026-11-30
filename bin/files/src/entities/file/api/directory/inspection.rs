@@ -1,5 +1,5 @@
 //! Project filesystem entries onto the shared content inspection service.
-use super::{ContentCategory, DesktopEntryIconInfo, Entry, EntryKind, content};
+use super::{ContentCategory, DesktopEntryIconInfo, Entry, EntryKind};
 use gds::service::file_inspection::{Kind, Source};
 
 impl Entry {
@@ -26,7 +26,7 @@ impl Entry {
             .and_then(|content| content.mime.clone());
         let mime_ancestors = mime
             .as_deref()
-            .map(content::mime_ancestors)
+            .map(|mime| self.mime_generation.mime_ancestors(mime))
             .unwrap_or_default();
         Source {
             path: self.path.clone(),
@@ -67,7 +67,7 @@ impl Entry {
         };
         let mime = icon_path
             .file_name()
-            .and_then(content::detect_from_name)
+            .and_then(|name| self.mime_generation.detect_from_name(name))
             .and_then(|detected| detected.mime);
         let source = Source {
             path: icon_path.clone(),

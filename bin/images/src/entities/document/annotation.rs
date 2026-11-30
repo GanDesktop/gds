@@ -3,19 +3,12 @@
 #[cfg(test)]
 mod tests;
 
-use std::{
-    collections::HashMap,
-    sync::{Mutex, OnceLock},
-};
-
 use gds::service::image::{
     PixelRect,
     ops::{RasterOp, measure_text_bounds_in_family},
 };
 
 use crate::shared::geometry::{Point2, Rect2, clip_segment_to_rect};
-
-const TEXT_BOUNDS_CACHE_CAPACITY: usize = 512;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub struct AnnotationId(pub u64);
@@ -142,38 +135,18 @@ pub fn measure_text_rect(position: [f32; 2], content: &str, font_size: f32, fami
         return Rect2::new(position[0], position[1], size, lines * size * 1.25);
     }
 
-    static CACHE: OnceLock<Mutex<HashMap<(String, String, u32), [f32; 4]>>> = OnceLock::new();
-    let cache = CACHE.get_or_init(|| Mutex::new(HashMap::new()));
-    let key = (content.to_owned(), family.to_owned(), size.to_bits());
-
-    if let Some(&bounds) = cache
-        .lock()
-        .unwrap_or_else(std::sync::PoisonError::into_inner)
-        .get(&key)
-    {
-        return Rect2::new(
-            position[0] + bounds[0],
-            position[1] + bounds[1],
-            bounds[2],
-            bounds[3],
-        );
+    let measured = if let Some(app) = gds::app::Gds::try_current() {
+        // Font discovery runs on the workspace worker. Hit testing never scans font directories.
+        app.fonts()
+            .ready_svg()
+            .and_then(|fonts| fonts.measure_text([0., 0.], content, size, family))
+    } else {
+        measure_text_bounds_in_family([0., 0.], content, size, family)
     }
-
-    let measured =
-        measure_text_bounds_in_family([0.0, 0.0], content, size, family).unwrap_or_else(|| {
-            let lines = content.split('\n').count().max(1) as f32;
-            [0.0, 0.0, size, lines * size * 1.25]
-        });
-
-    {
-        let mut guard = cache
-            .lock()
-            .unwrap_or_else(std::sync::PoisonError::into_inner);
-        if guard.len() >= TEXT_BOUNDS_CACHE_CAPACITY {
-            guard.clear();
-        }
-        guard.insert(key, measured);
-    }
+    .unwrap_or_else(|| {
+        let lines = content.split('\n').count().max(1) as f32;
+        [0., 0., size, lines * size * 1.25]
+    });
 
     Rect2::new(
         position[0] + measured[0],

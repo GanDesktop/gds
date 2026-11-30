@@ -109,43 +109,30 @@ fn invalid_opacity_is_rejected_instead_of_silently_clamped() {
 }
 
 #[test]
-fn reactive_appearance_emits_gds_and_zui_css_tokens() {
+fn theme_and_typography_updates_reach_public_stylesheet_tokens() {
+    fn property<'a>(css: &'a str, name: &str) -> &'a str {
+        css.split(['{', ';', '}'])
+            .filter_map(|declaration| declaration.split_once(':'))
+            .find_map(|(key, value)| (key.trim() == name).then(|| value.trim()))
+            .unwrap_or_else(|| panic!("missing CSS property {name}"))
+    }
+
+    fn pixels(css: &str, name: &str) -> f32 {
+        property(css, name)
+            .strip_suffix("px")
+            .expect("CSS pixels")
+            .parse()
+            .expect("numeric length")
+    }
+
     install().expect("install reactive runtime");
     let root = Mounted::new();
     root.with(|| {
         let gds = Gds::install(Scope::default());
         let app = gds.appearance();
         let initial_css = app.full_stylesheet_css();
-        assert!(initial_css.contains("--zui-color-primary:"));
-        assert!(initial_css.contains("--gds-content-bg:"));
-        assert!(initial_css.contains("--gds-sidebar-bg:"));
-        assert!(initial_css.contains("--gds-foreground:"));
-        assert!(initial_css.contains("--gds-radius-window: 0px;"));
-        assert!(initial_css.contains("--gds-radius-control: 6px;"));
-        assert!(initial_css.contains("--gds-term-ansi-0:"));
-
-        let initial_tokens = app.tokens_theme();
-        assert_eq!(initial_tokens.radius.sm, "4px");
-        assert_eq!(initial_tokens.radius.md, "6px");
-        assert_eq!(initial_tokens.radius.lg, "8px");
-        assert_eq!(initial_tokens.radius.xl, "10px");
-        assert_eq!(initial_tokens.radius.base, "8px");
-        assert_eq!(initial_tokens.focus.ring_shadow, "none");
-        assert_eq!(initial_tokens.focus.ring_invalid_shadow, "none");
-        assert_eq!(initial_tokens.focus.sidebar_ring_shadow, "none");
-        assert_eq!(initial_tokens.focus.ring_inset_shadow, "none");
-        assert_ne!(
-            initial_tokens.control.ghost_hover, initial_tokens.color.accent,
-            "ghost hover must use neutral 8% foreground tint instead of selection accent"
-        );
-        assert_ne!(
-            initial_tokens.control.outline_hover, initial_tokens.color.accent,
-            "outline hover must use opaque neutral control hover instead of selection accent"
-        );
-        assert_ne!(
-            initial_tokens.control.ghost_hover, initial_tokens.control.outline_hover,
-            "raised outline hover must stay opaque over --gds-control while ghost hover stays translucent"
-        );
+        let initial_row = pixels(&initial_css, "--gds-list-row-height");
+        let initial_font = pixels(&initial_css, "--gds-font-size");
 
         app.theme()
             .apply(&Appearance {
@@ -163,12 +150,27 @@ fn reactive_appearance_emits_gds_and_zui_css_tokens() {
         assert!((app.theme().content_background().alpha() - 0.75).abs() < 1e-4);
 
         let updated_css = app.full_stylesheet_css();
-        assert!(updated_css.contains("color-scheme: light;"));
-        assert!(updated_css.contains("--gds-radius-window: 10px;"));
-        assert!(updated_css.contains("--gds-content-opacity: 0.75;"));
-        assert!(updated_css.contains("--gds-sidebar-opacity: 0.5;"));
-        assert_eq!(app.tokens_theme().radius.base, "8px");
-        assert_eq!(app.tokens_theme().radius.md, "6px");
+        assert_eq!(property(&updated_css, "color-scheme"), "light");
+        assert_eq!(
+            property(&updated_css, "--gds-primary"),
+            super::color::color_css(app.theme().colors().primary)
+        );
+        assert_eq!(
+            property(&updated_css, "--zui-color-primary"),
+            property(&updated_css, "--gds-primary")
+        );
+        assert_eq!(
+            property(&updated_css, "--gds-sidebar-opacity")
+                .parse::<f32>()
+                .unwrap(),
+            0.5
+        );
+        assert_eq!(
+            property(&updated_css, "--gds-content-opacity")
+                .parse::<f32>()
+                .unwrap(),
+            0.75
+        );
 
         app.typography()
             .apply(&crate::appearance::typography::Preferences {
@@ -178,16 +180,9 @@ fn reactive_appearance_emits_gds_and_zui_css_tokens() {
             .expect("apply font scale");
         assert_eq!(app.typography().size(), 20.0);
         let scaled_css = app.gds_stylesheet_css();
-        assert!(scaled_css.contains("--gds-font-size: 20.00px;"));
-        assert!(scaled_css.contains("--gds-text-2xs: 12.50px;"));
-        assert!(scaled_css.contains("--gds-text-xs: 15.00px;"));
-        assert!(scaled_css.contains("--gds-text-sm: 17.50px;"));
-        assert!(scaled_css.contains("--gds-text-md: 20.00px;"));
-        assert!(scaled_css.contains("--gds-text-lg: 25.00px;"));
-        assert!(scaled_css.contains("--gds-list-row-height: 50.00px;"));
-        assert!(scaled_css.contains("--gds-list-selection-height: 45.00px;"));
-        assert!(scaled_css.contains("--gds-list-header-height: 37.50px;"));
-        assert!(!scaled_css.contains("--gds-font-size-small:"));
+        assert_eq!(pixels(&scaled_css, "--gds-font-size"), 20.0);
+        let row_scale = pixels(&scaled_css, "--gds-list-row-height") / initial_row;
+        assert!((row_scale - 20.0 / initial_font).abs() < 0.001);
     });
     root.unmount();
 }

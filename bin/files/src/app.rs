@@ -13,10 +13,10 @@ use anyhow::Context as _;
 use clap::Parser;
 use config::{Config, Mode};
 use gds::{
-    app::Gds,
+    app::{Gds, ProcessResources},
     service::{
         logs::{self, Store},
-        task_manager::{Scope, Supervisor},
+        task_manager::Scope,
     },
 };
 use tokio::sync::mpsc;
@@ -25,7 +25,7 @@ use zgui::reactive::on_cleanup_local;
 
 use crate::{
     entities::location::places::{Error as PlacesError, Places, Storage},
-    features::{file_operations::transfer::RemotePreviewStore, pick_files as picker},
+    features::{file_operations::transfer::PreviewSession, pick_files as picker},
 };
 
 pub(super) const APP_ID: &str = "io.github.GanDesktop.GdsFiles";
@@ -34,11 +34,36 @@ pub(super) const APP_NAME: &str = "Files";
 
 pub(crate) fn run() -> ExitCode {
     #[cfg(feature = "files-e2e")]
-    if matches!(
-        std::env::var("GDS_E2E_MODE").as_deref(),
-        Ok("driven" | "gallery")
-    ) {
-        return crate::pages::workspace::e2e::run();
+    if let Ok(mode) = std::env::var("GDS_E2E_MODE")
+        && matches!(mode.as_str(), "driven" | "gallery")
+    {
+        let gallery = mode == "gallery";
+        let result = (|| -> anyhow::Result<_> {
+            let logs = if gallery {
+                logs::init_tracing("info,gds=debug,gds_files=debug", true)?
+            } else {
+                None
+            };
+            let process = Rc::new(FilesProcess::new(gallery, logs)?);
+            futures_lite::future::block_on(
+                process
+                    .mime
+                    .load_initial(&process.common.supervisor.scope()),
+            )?;
+            process.log_resources();
+            let ui = process.clone();
+            let result = crate::pages::workspace::e2e::run(
+                &mode,
+                move || ui.install_gds(),
+                process.previews.clone(),
+            );
+            process.shutdown();
+            Ok(result)
+        })();
+        return result.unwrap_or_else(|error| {
+            eprintln!("Files E2E {mode} startup failed: {error:#}");
+            ExitCode::FAILURE
+        });
     }
     let arguments = cli::Arguments::parse();
     let picking = arguments.is_picker();
@@ -56,26 +81,85 @@ pub(crate) fn run() -> ExitCode {
     }
 }
 
+/// Standalone headless windows bypass FilesProcess and explicitly install its MIME fixture.
+#[cfg(test)]
+pub(crate) fn with_test_mime(app: Gds) -> Gds {
+    crate::entities::file::directory::MimeCatalog::with_fixture(&app);
+    app
+}
+
 struct Bootstrap {
     config: Config,
-    logs: Option<Store>,
-    supervisor: Supervisor,
+    process: Rc<FilesProcess>,
+}
+
+struct FilesProcess {
+    common: ProcessResources,
+    previews: PreviewSession,
+    mime: crate::entities::file::directory::MimeCatalog,
+}
+
+impl FilesProcess {
+    fn new(inspect: bool, logs: Option<Store>) -> anyhow::Result<Self> {
+        Ok(Self {
+            common: ProcessResources::new(inspect, logs)
+                .context("cannot start the application task supervisor")?,
+            previews: PreviewSession::default(),
+            mime: crate::entities::file::directory::MimeCatalog::new(),
+        })
+    }
+
+    fn log_resources(&self) {
+        tracing::debug!(
+            concat!(
+                "FilesProcess\n",
+                "├── ProcessResources\n",
+                "│   ├── Supervisor\n",
+                "│   │   ├── Tokio Runtime\n",
+                "│   │   └── Root Scope\n",
+                "│   ├── Memory logs ({})\n",
+                "│   ├── Desktop appearance snapshot\n",
+                "│   ├── System fonts (Fontconfig and SVG database)\n",
+                "│   ├── External thumbnail quota\n",
+                "│   └── Keyring endpoint locks\n",
+                "├── MIME catalog\n",
+                "│   └── Current generation (database, ancestors, descriptions)\n",
+                "└── Remote preview session",
+            ),
+            if self.common.logs.is_some() {
+                "enabled"
+            } else {
+                "disabled"
+            }
+        );
+    }
+
+    fn install_gds(&self) -> Gds {
+        let app = self.common.install_gds();
+        self.mime.install(&app);
+        app
+    }
+
+    fn shutdown(&self) {
+        self.common.supervisor.shutdown();
+        self.previews.cleanup();
+    }
 }
 
 impl Bootstrap {
     fn init(arguments: cli::Arguments) -> anyhow::Result<Self> {
         let config = Config::load(arguments)?;
         let logs = logs::init_tracing("warn,gds=debug,gds_files=debug", config.enable_logs)?;
-        let supervisor = Supervisor::new(config.enable_logs)
-            .context("cannot start the application task supervisor")?;
-        Ok(Self {
-            config,
-            logs,
-            supervisor,
-        })
+        let process = Rc::new(FilesProcess::new(config.enable_logs, logs)?);
+        Ok(Self { config, process })
     }
 
-    async fn prepare_io(mut config: Config, tasks: Scope) -> anyhow::Result<Option<PreparedIo>> {
+    async fn prepare_io(
+        mut config: Config,
+        tasks: Scope,
+        desktop_appearance: gds::appearance::DesktopAppearance,
+        mime: crate::entities::file::directory::MimeCatalog,
+    ) -> anyhow::Result<Option<PreparedIo>> {
         #[cfg(any(target_os = "linux", target_os = "freebsd"))]
         let desktop =
             match desktop::DesktopIntegration::acquire(&config.mode, &mut config.notices).await? {
@@ -83,16 +167,19 @@ impl Bootstrap {
                 desktop::Acquire::Continue(desktop) => desktop,
             };
         let storage = Storage::start(config.state_path.clone(), &tasks);
-        let places = if config.mode.needs_initial_window() {
-            let (places, ()) = tokio::join!(
-                storage.load(&tasks),
-                config.startup.preferences.appearance.prime_session()
-            );
-            Some(places)
-        } else {
-            config.startup.preferences.appearance.prime_session().await;
-            None
+        let load_places = async {
+            if config.mode.needs_initial_window() {
+                Some(storage.load(&tasks).await)
+            } else {
+                None
+            }
         };
+        let (loaded, (), places) = tokio::join!(
+            mime.load_initial(&tasks),
+            desktop_appearance.prime(),
+            load_places
+        );
+        loaded?;
         Ok(Some(PreparedIo {
             config,
             storage,
@@ -105,8 +192,7 @@ impl Bootstrap {
     fn run_event_loop(self) -> anyhow::Result<Option<picker::Outcome>> {
         let Self {
             mut config,
-            logs,
-            supervisor,
+            process,
         } = self;
         let outcome = match &mut config.mode {
             Mode::Picker { options, .. } => Some(options.bind_outcome()),
@@ -117,7 +203,8 @@ impl Bootstrap {
         } else {
             APP_ID
         };
-        let tasks = supervisor.scope();
+        let tasks = process.common.supervisor.scope();
+        let ui_process = process.clone();
         let startup_error: Rc<RefCell<Option<anyhow::Error>>> = Rc::new(RefCell::new(None));
         let error_slot = startup_error.clone();
 
@@ -126,12 +213,18 @@ impl Bootstrap {
             .without_primary_window()
             .with_exit_policy(ExitPolicy::Explicit)
             .with_context(move || {
-                let app = Gds::install_process_with_logs(tasks.clone(), logs);
+                let app = ui_process.install_gds();
+                let previews = ui_process.previews.clone();
                 Self::bind_signals(&tasks);
                 let mount_tasks = tasks.clone();
                 app.tasks().spawn_ui(
                     "Start Files services",
-                    Self::prepare_io(config, tasks.clone()),
+                    Self::prepare_io(
+                        config,
+                        tasks.clone(),
+                        ui_process.common.desktop_appearance.clone(),
+                        ui_process.mime.clone(),
+                    ),
                     move |prepared| {
                         if mount_tasks.token().is_cancelled() {
                             return;
@@ -143,7 +236,8 @@ impl Bootstrap {
                                 }
                                 return Ok(());
                             };
-                            prepared.mount(&mount_tasks)
+                            ui_process.log_resources();
+                            prepared.mount(&mount_tasks, previews)
                         })();
                         if let Err(error) = result {
                             tracing::error!(%error, "Cannot start Files");
@@ -157,8 +251,7 @@ impl Bootstrap {
             })
             .run(|| ());
 
-        supervisor.shutdown();
-        RemotePreviewStore::cleanup_session();
+        process.shutdown();
         result.map_err(|error| anyhow::anyhow!(error.to_string()))?;
         if let Some(error) = startup_error.borrow_mut().take() {
             return Err(error);
@@ -217,7 +310,7 @@ struct PreparedIo {
 }
 
 impl PreparedIo {
-    fn mount(self, tasks: &Scope) -> anyhow::Result<()> {
+    fn mount(self, tasks: &Scope, previews: PreviewSession) -> anyhow::Result<()> {
         let Self {
             mut config,
             storage,
@@ -226,8 +319,10 @@ impl PreparedIo {
             desktop,
         } = self;
         ui::Initializer::new(Gds::current()).run(tasks, config.startup, &mut config.notices)?;
-        RemotePreviewStore::spawn_startup_sweep(tasks);
+        storage.install_directory_icons();
+        previews.spawn_startup_sweep(tasks);
         let windows = windows::Host::new(
+            previews,
             tasks.clone(),
             config.home,
             storage,

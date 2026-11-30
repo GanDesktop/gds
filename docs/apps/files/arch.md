@@ -5,11 +5,7 @@ The recipe builds two independent native packages:
 - `gds-files`: Files, its desktop entry and icon.
 - `xdg-desktop-portal-gds`: the optional FileChooser portal backend.
 
-The recipe is in `packaging/arch/PKGBUILD`. It builds a versioned release
-archive, verifies its SHA-256 checksum, and uses `Cargo.lock`. Having a recipe in this repository
-does not mean it has been published to the AUR. Download prebuilt packages from
-[GitHub Releases](https://github.com/GanDesktop/gds/releases), or build locally
-using one of the methods below; no AUR helper or Nix is needed.
+The build script renders `packaging/arch/PKGBUILD.in` from the Cargo version. A tagged build pins the SHA-256 of the GitHub source archive. Prebuilt packages are available from [GitHub Releases](https://github.com/GanDesktop/gds/releases).
 
 ## Build the working tree in a container
 
@@ -40,17 +36,13 @@ newer builds with the same command; remove with `pacman -R gds-files` or
 
 ## Build from the upstream recipe / prepare AUR publication
 
-On Arch, install `base-devel` and Git, copy `packaging/arch/PKGBUILD` into an
-empty directory, and run as a normal user:
+To validate an unpublished candidate, supply a local tarball whose top directory is `gds-<version>/`:
 
 ```sh
-makepkg --syncdeps --install
-makepkg --printsrcinfo > .SRCINFO
+python3 scripts/build-linux-package.py arch --profile release --package-release 1 --source-archive /path/to/gds-0.0.6.tar.gz
 ```
 
-This fetches the release archive declared in the recipe. Unlike the container
-command, it does not build uncommitted changes. The default recipe uses the
-release profile. Files and Portal remain separately installable.
+The output's `candidate/` directory contains the recipe and generated `.SRCINFO` for those exact bytes. To build it again on Arch, put that archive next to the recipe and run `makepkg --syncdeps --install` as a regular user. The tag workflow creates its AUR recipe separately from the published archive.
 
 ## Release automation
 

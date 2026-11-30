@@ -31,7 +31,7 @@ use crate::{
             ui_flags::QuickAccessAddState,
         },
     },
-    shared::{lib::clipboard::Clipboard, ui::actions::Command},
+    shared::ui::actions::Command,
 };
 
 fn command_icon(command: Command) -> Option<IconName> {
@@ -121,7 +121,7 @@ fn paste_item(ctx: &Context) -> MenuEntry {
         i18n::text_untracked(Command::Paste.label_id()),
         Some(IconName::ClipboardPaste),
         Some(Command::Paste),
-        !Clipboard::current().can_paste_untracked(),
+        !ctx.0.clipboard.can_paste_untracked(),
         |c| Dispatch(c).paste(),
     )
 }
@@ -972,7 +972,7 @@ fn file_entries(ctx: &Context, entry: &Entry) -> Vec<MenuEntry> {
         .is_none_or(|path| ctx.0.volumes.removal_in_progress(path));
     if !many {
         let paste_disabled =
-            busy || paste_dir_unavailable || !Clipboard::current().can_paste_untracked();
+            busy || paste_dir_unavailable || !ctx.0.clipboard.can_paste_untracked();
         entries.push(menu_item_entry(
             ctx,
             "paste-files",

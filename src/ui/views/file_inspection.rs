@@ -342,6 +342,7 @@ struct OutcomeFollowUp {
 }
 
 struct Contents {
+    fonts: Arc<crate::service::fonts::SystemFonts>,
     options: Options,
     parent_scope: Option<Scope>,
     task_owner: Option<TaskOwner>,
@@ -366,6 +367,9 @@ impl Contents {
     fn new(options: Options, scope: Option<Scope>, owner: Option<Owner>) -> Self {
         let task_owner = scope.as_ref().map(|s| s.named_child("File previews"));
         Self {
+            fonts: Gds::try_current()
+                .map(|gds| gds.fonts())
+                .unwrap_or_default(),
             options,
             parent_scope: scope,
             task_owner,
@@ -1218,6 +1222,7 @@ impl Cache {
             let worker_cancel = cancel.clone();
             let weak_inner: Weak<RefCell<Contents>> = Rc::downgrade(inner);
 
+            let fonts = inner.borrow().fonts.clone();
             let spawn_job = move || {
                 spawn_local(async move {
                     let mut guard = RunningGuard {
@@ -1228,6 +1233,7 @@ impl Cache {
                     };
 
                     let outcome = run_blocking_inspection(
+                        fonts,
                         scope,
                         worker_source,
                         worker_request,
@@ -1433,6 +1439,7 @@ impl Cache {
 }
 
 async fn run_blocking_inspection(
+    fonts: Arc<crate::service::fonts::SystemFonts>,
     scope: Option<Scope>,
     source: Source,
     request: Request,
@@ -1445,7 +1452,7 @@ async fn run_blocking_inspection(
     let worker_cancel = cancel.clone();
     match scope
         .spawn_blocking_named("File preview", move || {
-            inspect_off_thread(&source, request, options, &worker_cancel)
+            fonts.scope(|| inspect_off_thread(&source, request, options, &worker_cancel))
         })
         .await
     {

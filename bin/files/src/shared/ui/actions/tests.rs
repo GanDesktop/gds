@@ -1,20 +1,9 @@
 use zgui::vocab::{Key, KeyEvent, Modifiers, NamedKey};
 
-use super::{
-    Cancel, ClearNotifications, CloseAllNotifications, CloseNotification, Command,
-    FocusNotifications, ordinal_shortcut,
-};
+use super::{Command, ordinal_shortcut};
 
 #[test]
-fn notification_commands_and_reexports_bind_alt_n_alt_x_and_alt_shift_x() {
-    let _tokens = (
-        Cancel,
-        FocusNotifications,
-        CloseNotification,
-        CloseAllNotifications,
-        ClearNotifications,
-    );
-
+fn notification_shortcuts_dispatch_without_conflicting_with_clear_recent() {
     assert_eq!(
         Command::FocusNotifications.shortcut(),
         gds::ui::Shortcut::new(Key::character("n"), Modifiers::ALT)

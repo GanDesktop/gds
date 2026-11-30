@@ -108,11 +108,20 @@ async fn quick_access_seeds_once_reorders_and_stays_empty_when_cleared() {
     let path = root.path().join("state.sqlite");
     let scope =
         gds::service::task_manager::Scope::with_handle(tokio::runtime::Handle::current(), false);
-    let desktop = Address::from(Path::new("/home/user/Desktop"));
-    let downloads = Address::from(Path::new("/home/user/Downloads"));
-    let pictures = Address::from(Path::new("/home/user/Pictures"));
-    let videos = Address::from(Path::new("/home/user/Videos"));
-    let projects = Address::from(Path::new("/home/user/Projects"));
+    let home = root.path();
+    let folder = |name: &str| {
+        let dir = home.join(name);
+        std::fs::create_dir(&dir).expect("create fixture folder");
+        Address::from(dir.as_path())
+    };
+    let desktop = folder("Desktop");
+    let downloads = folder("Downloads");
+    let pictures = folder("Pictures");
+    let videos = folder("Videos");
+    let projects = folder("Projects");
+    folder("Documents");
+    folder("Music");
+    let user_dirs = XdgUserDirs::resolve(home, None);
     let defaults = vec![
         desktop.clone(),
         downloads.clone(),
@@ -120,7 +129,7 @@ async fn quick_access_seeds_once_reorders_and_stays_empty_when_cleared() {
         videos.clone(),
     ];
 
-    let store = Store::open_at_with_quick_access(&scope, &path, &defaults)
+    let store = Store::open_at_with_xdg_dirs(&scope, &path, Some(home), &user_dirs)
         .await
         .expect("open store with seeded quick access");
     assert_eq!(
@@ -167,7 +176,7 @@ async fn quick_access_seeds_once_reorders_and_stays_empty_when_cleared() {
         .expect("save quick access order");
     drop(store);
 
-    let store = Store::open_at_with_quick_access(&scope, &path, &defaults)
+    let store = Store::open_at_with_xdg_dirs(&scope, &path, Some(home), &user_dirs)
         .await
         .expect("reopen store after reorder");
     assert_eq!(
@@ -197,7 +206,7 @@ async fn quick_access_seeds_once_reorders_and_stays_empty_when_cleared() {
     );
     drop(store);
 
-    let store = Store::open_at_with_quick_access(&scope, &path, &defaults)
+    let store = Store::open_at_with_xdg_dirs(&scope, &path, Some(home), &user_dirs)
         .await
         .expect("reopen cleared store");
     assert!(

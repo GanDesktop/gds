@@ -2,10 +2,10 @@
 
 use std::{
     cell::{Cell, OnceCell, RefCell},
-    collections::{HashMap, HashSet, VecDeque},
+    collections::{HashMap, VecDeque},
     ffi::OsString,
     future::Future,
-    path::{Path, PathBuf},
+    path::PathBuf,
     rc::{Rc, Weak},
     sync::atomic::{AtomicU64, Ordering},
 };
@@ -17,12 +17,16 @@ use gds::{
         desktop::{DEFAULT_INHIBIT_DELAY, InhibitGuard},
         task_manager::{Owner as TaskOwner, Scope},
     },
-    ui::sidebar::{SidebarPresentation, SidebarState, use_sidebar_presentation},
+    ui::{
+        notifications::{Level, Report},
+        sidebar::{SidebarPresentation, SidebarState, use_sidebar_presentation},
+    },
 };
 use tokio_util::sync::CancellationToken;
 use zgui::prelude::*;
 use zgui::reactive::{RenderEffect, enter_non_reactive_zone, on_cleanup_local};
 
+pub(in crate::pages::workspace) use super::drag_sources::DragSources;
 pub(in crate::pages::workspace) use super::ui_flags::FilterFocusMode;
 pub(crate) use super::ui_flags::LaunchOptions;
 use super::{
@@ -145,47 +149,6 @@ pub(in crate::pages::workspace) fn local_memo<T: PartialEq + Clone + 'static>(
     Signal::from(signal.read_only())
 }
 
-#[derive(Clone, Copy)]
-pub(in crate::pages::workspace) struct DragSources(RwSignal<HashSet<PathBuf>, LocalStorage>);
-
-impl DragSources {
-    pub fn new() -> Self {
-        Self(RwSignal::new_local(HashSet::new()))
-    }
-
-    pub fn read_only(self) -> ReadSignal<HashSet<PathBuf>, LocalStorage> {
-        self.0.read_only()
-    }
-
-    pub fn set(self, paths: impl IntoIterator<Item = PathBuf>) {
-        let next: HashSet<PathBuf> = paths.into_iter().collect();
-        if self.0.with_untracked(|current| *current != next) {
-            self.0.set(next);
-        }
-    }
-
-    pub fn clear(self) {
-        if !self.0.with_untracked(HashSet::is_empty) {
-            self.0.set(HashSet::new());
-        }
-    }
-
-    pub fn contains(self, path: &Path) -> bool {
-        self.0
-            .with(|sources| !sources.is_empty() && sources.contains(path))
-    }
-
-    #[cfg(test)]
-    pub fn contains_untracked(self, path: &Path) -> bool {
-        self.0
-            .with_untracked(|sources| !sources.is_empty() && sources.contains(path))
-    }
-
-    pub fn is_empty_untracked(self) -> bool {
-        self.0.with_untracked(HashSet::is_empty)
-    }
-}
-
 /// Lazily constructs `widgets::settings::View` under the window's stable reactive `Owner`
 /// so browser and file-picker windows avoid spawning Settings diagnostics until opened.
 pub(in crate::pages::workspace) struct LazySettings {
@@ -300,6 +263,9 @@ pub(in crate::pages::workspace) struct Workspace {
     pub owner: Owner,
     pub window: Option<WindowHandle>,
     pub volumes: volumes::Service,
+    pub device_drain_observer_started: Cell<bool>,
+    pub previews: crate::features::file_operations::transfer::PreviewSession,
+    pub clipboard: crate::shared::lib::clipboard::Clipboard,
     pub preferences: preferences::Service,
     pub new_window: Rc<dyn Fn(PathBuf)>,
     pub open_picker_window: OpenPickerWindow,
@@ -569,11 +535,17 @@ impl Context {
     }
 
     pub(in crate::pages::workspace) fn report_success(&self, message: impl Into<String>) {
-        gds::ui::feedback::notifications::success(message);
+        self.report_to_window(Report::new(Level::Success, message));
     }
 
     pub(in crate::pages::workspace) fn report_info(&self, message: impl Into<String>) {
-        gds::ui::feedback::notifications::info(message);
+        self.report_to_window(Report::new(Level::Info, message));
+    }
+
+    fn report_to_window(&self, report: Report) {
+        if let (Some(window), Some(app)) = (&self.0.window, Gds::try_current()) {
+            app.ui().notifications().report_in(window, report);
+        }
     }
 
     pub(in crate::pages::workspace) fn should_notify_background_untracked(&self) -> bool {
@@ -1173,30 +1145,5 @@ impl Context {
             self.changed();
         }
         removed
-    }
-
-    pub(in crate::pages::workspace) fn drag_sources(
-        &self,
-    ) -> ReadSignal<HashSet<PathBuf>, LocalStorage> {
-        self.0.drag_sources.read_only()
-    }
-
-    pub(in crate::pages::workspace) fn set_drag_sources(
-        &self,
-        paths: impl IntoIterator<Item = PathBuf>,
-    ) {
-        self.0.drag_sources.set(paths);
-    }
-
-    pub(in crate::pages::workspace) fn clear_drag_sources(&self) {
-        self.0.drag_sources.clear();
-    }
-
-    pub(in crate::pages::workspace) fn is_drag_source(&self, path: &Path) -> bool {
-        self.0.drag_sources.contains(path)
-    }
-
-    pub(in crate::pages::workspace) fn has_drag_sources_untracked(&self) -> bool {
-        !self.0.drag_sources.is_empty_untracked()
     }
 }

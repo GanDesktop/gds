@@ -469,7 +469,31 @@ fn render_field_control<T: Model + Serialize + DeserializeOwned>(
         Kind::Font | Kind::Language | Kind::Choice(_) => {
             let field_read = Rc::clone(field);
             let field_choices = Rc::clone(field);
-            let choices = Signal::derive_local(move || field_choices.choices(&state.get()));
+            let families = matches!(field.kind, Kind::Font).then(|| {
+                let app = Gds::current();
+                let fonts = app.fonts();
+                let families = RwSignal::new_local(None);
+                let scope = app.tasks().owner_scope("Settings fonts");
+                let job = scope.spawn_blocking_named("List system fonts", move || {
+                    fonts.scope(crate::appearance::typography::installed_families)
+                });
+                let task = app.tasks().deliver_ui(job, move |result| {
+                    if let Ok(names) = result {
+                        families.set(Some(names));
+                    }
+                });
+                on_cleanup_local(move || drop(task));
+                families
+            });
+            let choices = Signal::derive_local(move || {
+                let model = state.get();
+                match families {
+                    Some(families) => {
+                        families.with(|names| field_choices.choices(&model, names.as_deref()))
+                    }
+                    None => field_choices.choices(&model, None),
+                }
+            });
             let value_binding = Binding::controlled(
                 Signal::derive_local(move || (field_read.get)(&state.get()).to_string()),
                 move |encoded: String| {

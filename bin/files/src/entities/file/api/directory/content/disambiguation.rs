@@ -17,9 +17,8 @@
 use std::ffi::OsStr;
 
 use super::{
-    DetectionSource,
+    DetectionSource, MimeDatabase,
     linguist::{self, LinguistFallback},
-    mime_db::MimeDatabase,
 };
 
 /// High-confidence magic threshold from the XDG Shared MIME-info specification.

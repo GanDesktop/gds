@@ -25,10 +25,7 @@ use crate::{
             },
         },
     },
-    shared::{
-        lib::clipboard::Clipboard,
-        ui::actions::{Command, ordinal_shortcut},
-    },
+    shared::ui::actions::{Command, ordinal_shortcut},
 };
 
 pub(in crate::pages::workspace) struct Keyboard<'a>(pub &'a Context);
@@ -84,7 +81,7 @@ impl Keyboard<'_> {
             Command::Back => Navigator(ctx).history(false),
             Command::Forward => Navigator(ctx).history(true),
             Command::Parent => Navigator(ctx).parent(),
-            Command::Refresh => Navigator(ctx).refresh(),
+            Command::Refresh => Navigator(ctx).refresh_mime_and_files(),
             Command::Filter => UiState(ctx).activate_filter(),
             Command::Hidden => {
                 ctx.edit_preferences(|prefs| {
@@ -189,9 +186,9 @@ impl Keyboard<'_> {
     }
 
     fn cancel_active_drag(&self) -> bool {
-        let had_sources = self.0.has_drag_sources_untracked();
-        if had_sources {
-            self.0.clear_drag_sources();
+        let had_sources = !self.0.0.drag_sources.is_empty_untracked();
+        if had_sources && !self.0.0.native_drag_active.get() {
+            self.0.0.drag_sources.clear();
         }
         let had_term_drag = TerminalDock(self.0).cancel_terminal_drag_hover();
         had_sources || had_term_drag
@@ -269,7 +266,7 @@ impl Keyboard<'_> {
         if ctx.pane_untracked() != Pane::Files {
             ctx.show_files();
         }
-        Clipboard::current().refresh();
+        ctx.0.clipboard.refresh();
         ctx.focus_content();
 
         if !local_mode && ctx.read_untracked(|state| state.picker.is_some()) {

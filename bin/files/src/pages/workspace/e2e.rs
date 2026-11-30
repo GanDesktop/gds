@@ -9,11 +9,14 @@ pub(crate) fn run() -> ExitCode {
 }
 
 #[cfg(feature = "files-e2e")]
-pub(crate) fn run() -> ExitCode {
-    let mode = std::env::var("GDS_E2E_MODE").unwrap_or_else(|_| "driven".to_owned());
-    let outcome = match mode.as_str() {
-        "gallery" => driven::execute_gallery(),
-        _ => driven::execute(),
+pub(crate) fn run(
+    mode: &str,
+    mount: impl FnOnce() -> gds::app::Gds + 'static,
+    previews: crate::features::file_operations::transfer::PreviewSession,
+) -> ExitCode {
+    let outcome = match mode {
+        "gallery" => driven::execute_gallery(mount, previews),
+        _ => driven::execute(mount, previews),
     };
     match outcome {
         Ok(()) => ExitCode::SUCCESS,
@@ -36,13 +39,13 @@ mod driven {
     use std::sync::Arc;
     use std::time::{Duration, Instant};
 
+    use crate::features::file_operations::transfer::PreviewSession;
     use anyhow::{Context, Result, ensure};
     use gds::app::Gds;
     use gds::appearance::theme::{Appearance, BuiltinTheme, ModePreference, Source};
     use gds::i18n::Language;
     use gds::service::desktop::protocol::chooser;
     use gds::service::remote::Address;
-    use gds::service::task_manager::Supervisor;
     use gds::ui::frame::FrameProps;
     use gds::ui::picker::directory::{
         DirectoryPicker, DirectoryPickerDialogProps, Entry as DirEntry, Location as DirLocation,
@@ -79,13 +82,14 @@ mod driven {
         navigation::Navigator,
         operations::{Dispatch, RemoteOps},
         panes::{
-            Inspection, MenuHost, TerminalDock, inspection::Properties, status::Kind as StatusKind,
+            Inspection, MenuHost, TerminalDock, inspection::PropertiesWindows,
+            status::Kind as StatusKind,
         },
         projection::{Rows, UiState},
         shell::keyboard::Keyboard,
         state::menus::Surface as MenuSurface,
     };
-    use crate::shared::{i18n as files_i18n, lib::clipboard::Clipboard};
+    use crate::shared::i18n as files_i18n;
 
     const WINDOW_WIDTH: f32 = 1280.0;
     const WINDOW_HEIGHT: f32 = 900.0;
@@ -1223,12 +1227,13 @@ mod driven {
         Ok((artifacts, work))
     }
 
-    pub(super) fn execute() -> Result<()> {
+    pub(super) fn execute(
+        mount: impl FnOnce() -> Gds + 'static,
+        previews: PreviewSession,
+    ) -> Result<()> {
         let (artifacts, work) = prepare_artifacts()?;
         let home = work.parent().unwrap_or(&artifacts).to_path_buf();
 
-        let supervisor = Supervisor::new(false).context("start Files E2E Tokio task supervisor")?;
-        let scope = supervisor.scope();
         let registry = CaptureRegistry::default();
         let capture_state = Rc::clone(&registry.primary);
         let browser_slot: Rc<RefCell<Option<Browser>>> = Rc::new(RefCell::new(None));
@@ -1242,7 +1247,8 @@ mod driven {
             .with_size(WINDOW_WIDTH, WINDOW_HEIGHT)
             .with_renderer(renderer_factory(registry))
             .with_context(move || {
-                let gds = Gds::install_with_logs(scope.clone(), None);
+                let gds = mount();
+                let scope = gds.tasks().scope();
                 gds.appearance().motion().set_enabled(false);
                 let prefs = Preferences {
                     animations_enabled: Some(false),
@@ -1260,6 +1266,7 @@ mod driven {
                 let volumes = volumes::Service::new(root_scope);
                 let places = Places::default();
                 let browser = Browser::new(
+                    previews.clone(),
                     LaunchOptions {
                         places: Ok(places),
                         start: start_dir.clone(),
@@ -1720,14 +1727,39 @@ mod driven {
                         &ts,
                     );
 
-                    // 09: Details panel + embedded terminal dock.
-                    Inspection(&browser).toggle_details();
-                    TerminalDock(&browser).toggle_terminal();
+                    // 09: Open the details panel from the toolbar and the terminal with F4.
+                    let (details_toggle, empty_details, new_terminal) = browser.0.owner.with(|| (
+                        files_i18n::text_untracked("details-toggle"),
+                        files_i18n::text_untracked("preview-empty"),
+                        files_i18n::text_untracked("files-terminal-new"),
+                    ));
+                    semantic.ingest_from(&harness);
+                    let toggle = semantic.find_button_center(&details_toggle)
+                        .context("09: details toolbar button missing")?;
+                    send_click(&mut harness, toggle, PointerButton::Primary, &ts);
                     ensure!(
-                        wait_until(&mut harness, Duration::from_secs(2), |_| {
-                            browser.0.details.get_untracked() && browser.0.terminal.get_untracked()
+                        wait_until(&mut harness, Duration::from_secs(2), |h| {
+                            semantic.ingest_from(h);
+                            semantic.resolved_live_nodes().iter().any(|node| {
+                                node.label.as_deref() == Some(empty_details.as_str())
+                                    && node.bounds.is_some_and(|(x0, y0, x1, y1)| x1 > x0 && y1 > y0)
+                            })
                         }),
-                        "09: details panel or terminal dock failed to open"
+                        "09: details panel did not show {empty_details:?} (visible={})",
+                        browser.0.details.get_untracked()
+                    );
+                    send_key(
+                        &mut harness,
+                        KeyEvent::named(NamedKey::F4, PhysicalKey::Code(KeyCode::F4)),
+                        Modifiers::NONE,
+                        &ts,
+                    );
+                    ensure!(
+                        wait_until(&mut harness, Duration::from_secs(2), |h| {
+                            semantic.ingest_from(h);
+                            semantic.find_button_center(&new_terminal).is_some()
+                        }),
+                        "09: terminal dock controls did not appear"
                     );
                     capture_checkpoint(
                         "09-details-terminal",
@@ -1975,7 +2007,10 @@ mod driven {
         }
     }
 
-    pub(super) fn execute_gallery() -> Result<()> {
+    pub(super) fn execute_gallery(
+        mount: impl FnOnce() -> Gds + 'static,
+        previews: PreviewSession,
+    ) -> Result<()> {
         let artifacts = match std::env::var_os("GDS_E2E_ARTIFACTS") {
             Some(dir) if !dir.is_empty() => PathBuf::from(dir),
             _ => std::env::temp_dir().join("gds-gallery-baseline"),
@@ -2031,16 +2066,12 @@ mod driven {
         let _ = std::os::unix::fs::symlink(home.join("Documents"), home.join("Docs-Shortcut"));
         let tag_prefs = install_mock_baloo(&home.join(".local/bin"), &home)?;
 
-        let logs_store = gds::service::logs::init_tracing("info,gds=debug,gds_files=debug", true)
-            .context("initialize gallery tracing store")?;
         gds::ui::logs::init(gds::ui::logs::Options {
             app_id: Some("io.github.GanDesktop.GdsFiles".into()),
             app_name: "Files".into(),
             ignored_contexts: &["GdsTerminal", "Input", "textarea", "input"],
         });
 
-        let supervisor = Supervisor::new(true).context("start gallery Tokio task supervisor")?;
-        let scope = supervisor.scope();
         let registry = CaptureRegistry::default();
         let registry_for_scenario = registry.clone();
         let browser_slot: Rc<RefCell<Option<Browser>>> = Rc::new(RefCell::new(None));
@@ -2053,7 +2084,8 @@ mod driven {
             .with_size(GALLERY_WIDTH, GALLERY_HEIGHT)
             .with_renderer(renderer_factory(registry))
             .with_context(move || {
-                let gds = Gds::install_with_logs(scope.clone(), logs_store.clone());
+                let gds = mount();
+                let scope = gds.tasks().scope();
                 gds.appearance().motion().set_enabled(false);
                 let prefs = Preferences {
                     language: Some(Language::English),
@@ -2076,6 +2108,7 @@ mod driven {
                 let volumes = volumes::Service::new(root_scope);
                 let places = Places::default();
                 let browser = Browser::new(
+                    previews.clone(),
                     LaunchOptions {
                         places: Ok(places),
                         start: home_for_view.clone(),
@@ -2226,23 +2259,20 @@ mod driven {
                         "gallery 04: Documents entries did not render"
                     );
                     Navigator(&browser).toggle_view();
-                    let _ = wait_until(ctx.harness, Duration::from_secs(2), |_| {
-                        browser.read_untracked(|state| state.tab().mode == ViewMode::Grid)
-                    });
-                    // Allow directory enrichment + thumbnail pipeline to decode preview.png.
-                    let _ = wait_until(ctx.harness, Duration::from_secs(3), |_| {
-                        let cache = browser.0.inspections.get_untracked();
-                        cache.entry_count() > 0 && cache.running_count() == 0 && cache.pending_count() == 0
-                    });
-                    for _ in 0..8 {
-                        std::thread::sleep(Duration::from_millis(25));
-                        pump_frames(ctx.harness);
-                    }
-                    ctx.semantic.ingest_from(ctx.harness);
-                    if let Some(pos) = ctx.semantic.find_entry_center("preview.png") {
-                        send_click(ctx.harness, pos, PointerButton::Primary, ctx.ts);
-                        park_pointer(ctx.harness, ctx.ts);
-                    }
+                    let preview_source = Entry::inspect(&preview_png)?.inspection_source();
+                    ensure!(
+                        wait_until(ctx.harness, Duration::from_secs(3), |h| {
+                            ctx.semantic.ingest_from(h);
+                            browser.read_untracked(|state| state.tab().mode == ViewMode::Grid)
+                                && browser.0.inspections.get_untracked().peek(&preview_source)
+                                    .is_some_and(|snapshot| matches!(snapshot.thumbnail, gds::ui::file_inspection::State::Ready(_)))
+                                && ctx.semantic.find_entry_center("preview.png").is_some()
+                        }),
+                        "gallery 04: grid thumbnail did not become ready"
+                    );
+                    let pos = ctx.semantic.find_entry_center("preview.png").context("gallery 04: preview tile missing")?;
+                    send_click(ctx.harness, pos, PointerButton::Primary, ctx.ts);
+                    park_pointer(ctx.harness, ctx.ts);
                     ctx.snap_primary("04-browser-grid")?;
                     apply_bamboo_mode(&browser, ModePreference::Dark);
                     ctx.snap_primary("04b-browser-grid-dark")?;
@@ -2465,10 +2495,10 @@ mod driven {
 
                     // 14: Standalone Properties window (460x620 secondary surface).
                     let props_path = preview_png.clone();
-                    let props_scope = browser.scope();
+                    let properties = PropertiesWindows::default();
                     let props_surface = open_secondary_and_wait(ctx.harness, || {
                         browser.0.owner.with(|| {
-                            Properties::open(props_path, props_scope);
+                            properties.open(vec![props_path], "");
                         });
                     })?;
                     std::thread::sleep(Duration::from_millis(160));
@@ -2579,6 +2609,7 @@ mod driven {
                         .context("build Open picker options")?;
                     let picker_docs = docs.clone();
                     let picker_home = home.clone();
+                    let picker_previews = browser.0.previews.clone();
                     let picker_volumes = browser.0.volumes.clone();
                     let open_picker_surface = open_secondary_and_wait(ctx.harness, || {
                         browser.0.owner.with(|| {
@@ -2597,7 +2628,7 @@ mod driven {
                                         return AnyView::new(view! { box() });
                                     };
                                     let picker_browser =
-                                        Browser::new(launch, picker_volumes.clone(), Rc::new(|_| {}));
+                                        Browser::new(picker_previews.clone(), launch, picker_volumes.clone(), Rc::new(|_| {}));
                                     AnyView::new(picker_browser.view())
                                 });
                             }
@@ -2635,6 +2666,7 @@ mod driven {
                         .context("build Save picker options")?;
                     let save_docs = docs.clone();
                     let save_home = home.clone();
+                    let save_previews = browser.0.previews.clone();
                     let save_volumes = browser.0.volumes.clone();
                     let save_picker_browser: Rc<RefCell<Option<Browser>>> =
                         Rc::new(RefCell::new(None));
@@ -2657,7 +2689,7 @@ mod driven {
                                         return AnyView::new(view! { box() });
                                     };
                                     let picker_browser =
-                                        Browser::new(launch, save_volumes.clone(), Rc::new(|_| {}));
+                                        Browser::new(save_previews.clone(), launch, save_volumes.clone(), Rc::new(|_| {}));
                                     *picker_out.borrow_mut() = Some(picker_browser.clone());
                                     AnyView::new(picker_browser.view())
                                 });
@@ -2809,7 +2841,7 @@ mod driven {
                         Modifiers::CONTROL,
                         ctx.ts,
                     );
-                    Clipboard::current().refresh();
+                    browser.0.clipboard.refresh();
                     send_key(
                         ctx.harness,
                         KeyEvent::character("X"),

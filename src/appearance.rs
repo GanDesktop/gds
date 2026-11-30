@@ -1,4 +1,6 @@
 //! Appearance preferences, reactive tokens, materials, and Stylo CSS custom properties.
+mod desktop;
+pub use desktop::{DesktopAppearance, DesktopSnapshot};
 pub mod icon_theme;
 pub(crate) mod mode;
 pub mod motion;

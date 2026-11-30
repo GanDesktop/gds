@@ -77,6 +77,7 @@ fn remote_sort_keeps_directories_first_and_ties_stable() {
         remote_item("alpha.txt", RemoteKind::File, Some(5), 20),
     ];
     sort_remote_entries(
+        &crate::entities::file::directory::MimeGeneration::fixture(),
         &mut entries,
         Sort {
             key: Key::Size,
@@ -97,6 +98,7 @@ fn remote_sort_descending_keeps_directories_first_and_reverses_files() {
         remote_item("dir-a", RemoteKind::Directory, None, 15),
     ];
     sort_remote_entries(
+        &crate::entities::file::directory::MimeGeneration::fixture(),
         &mut entries,
         Sort {
             key: Key::Size,
@@ -118,6 +120,7 @@ fn remote_sort_by_type_orders_directories_files_by_category_then_links() {
         remote_item("assets", RemoteKind::Directory, None, 10),
     ];
     sort_remote_entries(
+        &crate::entities::file::directory::MimeGeneration::fixture(),
         &mut entries,
         Sort {
             key: Key::Type,
@@ -455,6 +458,7 @@ fn superseded_enrichment_worker_for_same_revision_does_not_clobber_replacement()
         true,
     );
     let snapshot = Arc::new(DirectorySnapshot {
+        mime_generation: crate::entities::file::directory::MimeGeneration::fixture_empty(),
         path: root.path().to_path_buf(),
         entries: Arc::from([Entry::new(
             file_path,
@@ -573,6 +577,7 @@ fn coalesce_dir_load_msg_keeps_newest_partial_and_preserves_queued_done() {
             })
             .collect();
         Arc::new(DirectorySnapshot {
+            mime_generation: crate::entities::file::directory::MimeGeneration::fixture_empty(),
             path: PathBuf::from("/tmp/coalesce"),
             entries: entries.into(),
             warnings: Vec::new(),
@@ -758,6 +763,7 @@ fn streaming_partial_rows_stay_visible_and_cancel_preserves_committed_contents()
         });
         let final_snap = stream_req
             .load_base_streaming(
+                &crate::entities::file::directory::MimeGeneration::fixture(),
                 directory::StreamOptions {
                     initial_delay: Duration::ZERO,
                     interval: Duration::ZERO,
@@ -830,7 +836,7 @@ fn streaming_partial_rows_stay_visible_and_cancel_preserves_committed_contents()
         }))
         .run_on(driver, move || {
             let scope = bg_scope.clone();
-            let app = Gds::install(scope.clone());
+            let app = crate::app::with_test_mime(Gds::install(scope.clone()));
             app.appearance().motion().set_enabled(false);
             let _ = app.appearance().install_window_sheet();
             app.i18n()
@@ -838,6 +844,7 @@ fn streaming_partial_rows_stay_visible_and_cancel_preserves_committed_contents()
             let _prefs = preferences::Service::install(preferences::Preferences::default(), &scope)
                 .expect("preferences service");
             let browser = Browser::new(
+                Default::default(),
                 LaunchOptions {
                     places: Ok(Places::default()),
                     start: start.clone(),
@@ -975,7 +982,7 @@ fn run_headless_browser(
         }))
         .run_on(driver, move || {
             let scope = bg_scope.clone();
-            let app = Gds::install(scope.clone());
+            let app = crate::app::with_test_mime(Gds::install(scope.clone()));
             app.appearance().motion().set_enabled(false);
             let _ = app.appearance().install_window_sheet();
             app.i18n()
@@ -983,6 +990,7 @@ fn run_headless_browser(
             let _prefs =
                 preferences::Service::install(prefs.clone(), &scope).expect("preferences service");
             let browser = Browser::new(
+                Default::default(),
                 LaunchOptions {
                     places: Ok(Places::default()),
                     start: start.clone(),
@@ -1025,18 +1033,25 @@ fn partial_refresh_of_40_files_preserves_40th_selection_across_batches_of_10_25_
         let deleted_key = RowKey::Local(dir_for_test.join("deleted.txt"));
         let cancel = CancellationToken::new();
         let full_snap = Arc::new(
-            directory::read_directory_base(&dir_for_test, ReadOptions::default(), &cancel)
-                .expect("read 40-file snapshot"),
+            directory::read_directory_base_in(
+                &crate::entities::file::directory::MimeGeneration::fixture(),
+                &dir_for_test,
+                ReadOptions::default(),
+                &cancel,
+            )
+            .expect("read 40-file snapshot"),
         );
         assert_eq!(full_snap.entries.len(), 40);
 
         let partial_10 = Arc::new(DirectorySnapshot {
+            mime_generation: full_snap.mime_generation.clone(),
             path: dir_for_test.clone(),
             entries: full_snap.entries[..10].into(),
             warnings: Vec::new(),
             options: ReadOptions::default(),
         });
         let partial_25 = Arc::new(DirectorySnapshot {
+            mime_generation: full_snap.mime_generation.clone(),
             path: dir_for_test.clone(),
             entries: full_snap.entries[..25].into(),
             warnings: Vec::new(),
@@ -1408,4 +1423,80 @@ fn raising_child_count_limit_live_reprobes_truncated_folder() {
             })
         });
     });
+}
+
+#[test]
+fn refreshing_from_picker_publishes_one_dataset_to_open_workspaces() {
+    use crate::{
+        entities::{file::directory::MimeGeneration, preferences::Preferences},
+        features::pick_files::{Filter, Options},
+        pages::workspace::{
+            shell::{Browser, keyboard::Keyboard},
+            state::LaunchOptions,
+        },
+        shared::ui::actions::Command,
+    };
+    use std::rc::Rc;
+    use zgui::reactive::Mounted;
+
+    let dir = tempfile::tempdir().expect("fixture directory");
+    let path = dir.path().to_owned();
+    std::fs::write(path.join("first.txt"), b"text").expect("write fixture");
+    std::fs::write(path.join("other.png"), b"").expect("write fixture");
+    run_headless_browser(
+        path.clone(),
+        Preferences::default(),
+        move |browser, harness| {
+            let picker_window = browser.0.owner.with(Mounted::new);
+            let picker = picker_window.with(|| {
+                Browser::new(
+                    Default::default(),
+                    LaunchOptions {
+                        places: Ok(Places::default()),
+                        start: path.clone(),
+                        home: path.clone(),
+                        picker: Some(Options::new(
+                            vec![Filter::from_spec("Text:*.txt").expect("filter")],
+                            false,
+                        )),
+                    },
+                    browser.0.volumes.clone(),
+                    Rc::new(|_| {}),
+                )
+            });
+            let dataset = |workspace: &Browser| {
+                workspace.read_untracked(|state| {
+                    state
+                        .tab()
+                        .navigation
+                        .directory_entries()?
+                        .first()
+                        .map(|entry| entry.mime_generation.clone())
+                })
+            };
+            pump_until(harness, Duration::from_secs(5), || {
+                dataset(&picker).is_some()
+            });
+            let previous = dataset(browser).expect("browser's initial dataset");
+            assert!(
+                dataset(&picker)
+                    .expect("picker's initial dataset")
+                    .same(&previous)
+            );
+            assert_eq!(picker.read_untracked(|state| state.tab().rows.len()), 1);
+
+            picker_window.with(|| {
+                Keyboard(&picker).dispatch(Command::Refresh);
+                Keyboard(&picker).dispatch(Command::Refresh);
+            });
+            pump_until(harness, Duration::from_secs(5), || {
+                let current = MimeGeneration::current();
+                !previous.same(&current)
+                    && dataset(browser).is_some_and(|generation| generation.same(&current))
+                    && dataset(&picker).is_some_and(|generation| generation.same(&current))
+            });
+            assert_eq!(picker.read_untracked(|state| state.tab().rows.len()), 1);
+            picker_window.unmount();
+        },
+    );
 }

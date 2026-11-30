@@ -2,7 +2,7 @@
 
 use std::{
     cell::RefCell,
-    collections::HashMap,
+    collections::{HashMap, HashSet},
     future::Future,
     path::{Path, PathBuf},
     rc::Rc,
@@ -31,11 +31,26 @@ impl Drop for BusyGuard {
     }
 }
 
+/// An in-flight keyring lookup shared by windows using the same volume service.
+pub(crate) struct UnlockLookup {
+    service: std::rc::Weak<State>,
+    volume: VolumeId,
+}
+
+impl Drop for UnlockLookup {
+    fn drop(&mut self) {
+        if let Some(service) = self.service.upgrade() {
+            service.unlock_lookups.borrow_mut().remove(&self.volume);
+        }
+    }
+}
+
 #[derive(Clone)]
 pub struct Service(Rc<State>);
 
 struct State {
     observation: RefCell<Observed>,
+    unlock_lookups: RefCell<HashSet<VolumeId>>,
     revision: RwSignal<u64, LocalStorage>,
     busy: Arc<Mutex<HashMap<VolumeId, Vec<PathBuf>>>>,
     usage: RefCell<super::usage::UsageCache>,
@@ -66,6 +81,7 @@ impl Discovery {
 impl Service {
     pub fn new(tasks: Scope) -> Self {
         let service = Self(Rc::new(State {
+            unlock_lookups: RefCell::default(),
             observation: RefCell::new(Observed {
                 discovery: Discovery::Refreshing(Snapshot::default()),
                 started: Instant::now(),
@@ -120,6 +136,7 @@ impl Service {
     #[cfg(test)]
     pub fn with_snapshot(tasks: Scope, snapshot: Snapshot) -> Self {
         Self(Rc::new(State {
+            unlock_lookups: RefCell::default(),
             observation: RefCell::new(Observed {
                 discovery: Discovery::Ready(snapshot),
                 started: Instant::now(),
@@ -165,6 +182,17 @@ impl Service {
             self.0.observation.borrow().discovery,
             Discovery::Refreshing(_)
         )
+    }
+
+    pub(crate) fn begin_unlock_lookup(&self, id: &VolumeId) -> Option<UnlockLookup> {
+        self.0
+            .unlock_lookups
+            .borrow_mut()
+            .insert(id.clone())
+            .then(|| UnlockLookup {
+                service: Rc::downgrade(&self.0),
+                volume: id.clone(),
+            })
     }
 
     pub fn is_busy(&self, id: &VolumeId) -> bool {
@@ -245,28 +273,22 @@ impl Service {
                 .tasks
                 .spawn_blocking_named("Read filesystem capacity", move || worker.read());
             let service = self.clone();
-            Gds::current().with(|| {
-                Gds::current().tasks().spawn_ui(
-                    "Deliver filesystem capacity",
-                    work,
-                    move |result| {
-                        let result = result
-                            .and_then(std::convert::identity)
-                            .map_err(|error| {
-                                super::usage::ReadError::Io(std::io::Error::other(error))
-                            })
-                            .and_then(std::convert::identity);
-                        let changed =
-                            service
-                                .0
-                                .usage
-                                .borrow_mut()
-                                .finish(request, result, Instant::now());
-                        if changed {
-                            service.changed();
-                        }
-                    },
-                );
+            let app = Gds::current();
+            app.with(|| {
+                app.tasks().deliver_ui(work, move |result| {
+                    let result = result
+                        .map_err(|error| super::usage::ReadError::Io(std::io::Error::other(error)))
+                        .and_then(std::convert::identity);
+                    let changed =
+                        service
+                            .0
+                            .usage
+                            .borrow_mut()
+                            .finish(request, result, Instant::now());
+                    if changed {
+                        service.changed();
+                    }
+                });
             });
         }
     }

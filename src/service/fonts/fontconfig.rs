@@ -4,7 +4,7 @@ use std::{
     env, fs,
     os::unix::fs::MetadataExt as _,
     path::{Path, PathBuf},
-    sync::{Mutex, OnceLock},
+    sync::Mutex,
 };
 
 use directories::BaseDirs;
@@ -14,7 +14,10 @@ use super::{SYSTEM_FAMILY, SYSTEM_MONO_FAMILY};
 
 const SCHEMA_VERSION: u32 = 1;
 const CACHE_SUBPATH: &str = "gds/typography.json";
-const ENV_KEYS: [&str; 6] = [
+const ENV_KEYS: [&str; 9] = [
+    "HOME",
+    "XDG_DATA_HOME",
+    "XDG_CONFIG_HOME",
     "LANG",
     "LC_ALL",
     "LC_CTYPE",
@@ -23,17 +26,17 @@ const ENV_KEYS: [&str; 6] = [
     "FONTCONFIG_SYSROOT",
 ];
 
-pub(super) struct SystemFamilies {
+pub(crate) struct SystemFamilies {
     pub sans_serif: String,
     pub monospace: String,
 }
 
-pub(super) struct CustomMatch {
+pub(crate) struct CustomMatch {
     pub family: String,
     pub confirmed_monospace: bool,
 }
 
-pub(super) struct QueriedFamilies {
+pub(crate) struct QueriedFamilies {
     pub sans_serif: String,
     pub monospace: String,
     pub watched: Vec<PathBuf>,
@@ -79,17 +82,30 @@ enum PathState {
     },
 }
 
-pub(super) fn system_families() -> &'static SystemFamilies {
-    static FAMILIES: OnceLock<SystemFamilies> = OnceLock::new();
-    FAMILIES.get_or_init(|| {
-        let cache_path = BaseDirs::new().map(|dirs| dirs.cache_dir().join(CACHE_SUBPATH));
-        load_or_query_with(cache_path.as_deref(), current_env, query_system_families)
-    })
+#[derive(Default)]
+pub(crate) struct Catalog {
+    defaults: Mutex<Option<CacheEntry>>,
+    installed: Mutex<Option<InstalledCache>>,
 }
 
-pub(super) fn installed_families() -> Vec<String> {
-    static INSTALLED: Mutex<Option<InstalledCache>> = Mutex::new(None);
-    cached_installed_families_with(&INSTALLED, current_env, query_installed_families)
+impl Catalog {
+    pub(crate) fn system_families(&self) -> SystemFamilies {
+        let path = BaseDirs::new().map(|dirs| dirs.cache_dir().join(CACHE_SUBPATH));
+        let mut slot = self
+            .defaults
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        load_defaults(
+            &mut slot,
+            path.as_deref(),
+            current_env(),
+            query_system_families,
+        )
+    }
+
+    pub(crate) fn installed_families(&self) -> Vec<String> {
+        cached_installed_families_with(&self.installed, current_env, query_installed_families)
+    }
 }
 
 fn cached_installed_families_with(
@@ -98,114 +114,92 @@ fn cached_installed_families_with(
     query: impl FnOnce() -> QueriedInstalled,
 ) -> Vec<String> {
     let env_snapshot = read_env();
+    let mut guard = slot
+        .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner);
+    if let Some(cached) = guard.as_ref()
+        && !cached.watched.is_empty()
+        && cached.env == env_snapshot
+        && stamps_match(&cached.watched)
     {
-        let guard = slot.lock().unwrap_or_else(|poison| poison.into_inner());
-        if let Some(cached) = guard.as_ref()
-            && !cached.watched.is_empty()
-            && cached.env == env_snapshot
-            && stamps_match(&cached.watched)
-        {
-            return cached.families.clone();
-        }
+        return cached.families.clone();
     }
-
     let queried = query();
-    if !queried.watched.is_empty() {
-        let watched = stamp_paths(&queried.watched);
-        let mut guard = slot.lock().unwrap_or_else(|poison| poison.into_inner());
-        *guard = Some(InstalledCache {
-            env: env_snapshot,
-            watched,
-            families: queried.families.clone(),
-        });
-    }
+    *guard = (!queried.watched.is_empty()).then(|| InstalledCache {
+        env: env_snapshot,
+        watched: stamp_paths(&queried.watched),
+        families: queried.families.clone(),
+    });
     queried.families
 }
 
-pub(super) fn resolve_custom_monospace(requested: &str) -> Option<CustomMatch> {
+pub(crate) fn resolve_custom_monospace(requested: &str) -> Option<CustomMatch> {
     fc::resolve_custom_monospace(requested)
 }
 
-pub(super) fn load_or_query_with(
+#[cfg(test)]
+pub(crate) fn load_or_query_with(
     cache_path: Option<&Path>,
     read_env: impl FnOnce() -> Vec<(String, Option<String>)>,
     query: impl FnOnce() -> QueriedFamilies,
 ) -> SystemFamilies {
-    let env_snapshot = read_env();
-    let mut existing_bytes = None;
+    load_defaults(&mut None, cache_path, read_env(), query)
+}
 
-    if let Some(path) = cache_path {
-        let file = crate::persistence::File::new(path.to_path_buf());
-        match file.read() {
-            Ok(Some(bytes)) => {
-                if let Some(cached) = valid_cached_families(&bytes, &env_snapshot) {
-                    return cached;
-                }
-                existing_bytes = Some(bytes);
-            }
-            Ok(None) => {}
-            Err(error) => {
-                tracing::debug!(?path, %error, "cannot read typography cache");
-            }
-        }
+fn load_defaults(
+    slot: &mut Option<CacheEntry>,
+    path: Option<&Path>,
+    env: Vec<(String, Option<String>)>,
+    query: impl FnOnce() -> QueriedFamilies,
+) -> SystemFamilies {
+    if let Some(entry) = slot.as_ref().filter(|entry| entry.valid(&env)) {
+        return entry.families();
     }
-
+    let file = path.map(|p| crate::persistence::File::new(p.to_owned()));
+    let bytes = file.as_ref().and_then(|file| file.read().ok().flatten());
+    if let Some(entry) = bytes
+        .as_deref()
+        .and_then(|b| serde_json::from_slice::<CacheEntry>(b).ok())
+        && entry.valid(&env)
+    {
+        let result = entry.families();
+        *slot = Some(entry);
+        return result;
+    }
     let queried = query();
-    if let Some(path) = cache_path
-        && !queried.watched.is_empty()
-    {
-        persist_cache(path, existing_bytes.as_deref(), &env_snapshot, &queried);
-    }
-
-    SystemFamilies {
-        sans_serif: queried.sans_serif,
-        monospace: queried.monospace,
-    }
-}
-
-fn valid_cached_families(
-    bytes: &[u8],
-    env_snapshot: &[(String, Option<String>)],
-) -> Option<SystemFamilies> {
-    let entry: CacheEntry = serde_json::from_slice(bytes).ok()?;
-    if entry.version != SCHEMA_VERSION
-        || entry.sans_serif.is_empty()
-        || entry.monospace.is_empty()
-        || entry.watched.is_empty()
-        || entry.env != env_snapshot
-    {
-        return None;
-    }
-    if stamps_match(&entry.watched) {
-        Some(SystemFamilies {
-            sans_serif: entry.sans_serif,
-            monospace: entry.monospace,
-        })
-    } else {
-        None
-    }
-}
-
-fn persist_cache(
-    path: &Path,
-    expected: Option<&[u8]>,
-    env_snapshot: &[(String, Option<String>)],
-    queried: &QueriedFamilies,
-) {
-    let watched = stamp_paths(&queried.watched);
     let entry = CacheEntry {
         version: SCHEMA_VERSION,
-        sans_serif: queried.sans_serif.clone(),
-        monospace: queried.monospace.clone(),
-        env: env_snapshot.to_vec(),
-        watched,
+        sans_serif: queried.sans_serif,
+        monospace: queried.monospace,
+        env,
+        watched: stamp_paths(&queried.watched),
     };
-    let Ok(encoded) = serde_json::to_vec(&entry) else {
-        return;
-    };
-    let file = crate::persistence::File::new(path.to_path_buf());
-    if let Err(error) = file.write(expected, &encoded) {
+    if !entry.watched.is_empty()
+        && let (Some(file), Ok(encoded)) = (file, serde_json::to_vec(&entry))
+        && let Err(error) = file.write(bytes.as_deref(), &encoded)
+    {
         tracing::debug!(?path, %error, "cannot write typography cache");
+    }
+    let result = entry.families();
+    *slot = Some(entry);
+    result
+}
+
+impl CacheEntry {
+    fn valid(&self, env: &[(String, Option<String>)]) -> bool {
+        self.version == SCHEMA_VERSION
+            && !self.sans_serif.is_empty()
+            && !self.monospace.is_empty()
+            && !self.watched.is_empty()
+            && self.env == env
+            && stamps_match(&self.watched)
+    }
+
+    fn families(&self) -> SystemFamilies {
+        SystemFamilies {
+            sans_serif: self.sans_serif.clone(),
+            monospace: self.monospace.clone(),
+        }
     }
 }
 
@@ -255,7 +249,9 @@ fn stamp_path(path: &Path) -> PathState {
 
 fn query_system_families() -> QueriedFamilies {
     let (sans_serif, monospace, mut watched) = fc::resolve_defaults();
-    append_standard_paths(&mut watched);
+    if !watched.is_empty() {
+        append_standard_paths(&mut watched);
+    }
     watched.sort();
     watched.dedup();
     QueriedFamilies {
@@ -326,12 +322,12 @@ mod fc {
     };
 
     use fontconfig_sys::{
-        FcBool, FcConfig, FcConfigGetConfigFiles, FcConfigGetCurrent, FcConfigGetFontDirs,
-        FcConfigSubstitute, FcDefaultSubstitute, FcFontList, FcFontMatch, FcFontSet,
-        FcFontSetDestroy, FcInit, FcMatchPattern, FcObjectSet, FcObjectSetAdd, FcObjectSetCreate,
-        FcObjectSetDestroy, FcPattern, FcPatternAddString, FcPatternCreate, FcPatternDestroy,
-        FcPatternGetInteger, FcPatternGetString, FcResultMatch, FcStrList, FcStrListDone,
-        FcStrListNext,
+        FcConfig, FcConfigDestroy, FcConfigGetCacheDirs, FcConfigGetConfigFiles,
+        FcConfigGetFontDirs, FcConfigSubstitute, FcDefaultSubstitute, FcFontList, FcFontMatch,
+        FcFontSet, FcFontSetDestroy, FcInitLoadConfigAndFonts, FcMatchPattern, FcObjectSet,
+        FcObjectSetAdd, FcObjectSetCreate, FcObjectSetDestroy, FcPattern, FcPatternAddString,
+        FcPatternCreate, FcPatternDestroy, FcPatternGetInteger, FcPatternGetString, FcResultMatch,
+        FcStrList, FcStrListDone, FcStrListNext,
         constants::{FC_CHARCELL, FC_DUAL, FC_FAMILY, FC_FAMILYLANG, FC_MONO, FC_SPACING},
     };
 
@@ -461,7 +457,7 @@ mod fc {
             return (Vec::new(), Vec::new());
         }
         // SAFETY: config, pattern, and object set remain alive for the call.
-        let Some(fonts) = FontSet::from_raw(unsafe { FcFontList(config, pattern.0, objects.0) })
+        let Some(fonts) = FontSet::from_raw(unsafe { FcFontList(config.0, pattern.0, objects.0) })
         else {
             return (Vec::new(), Vec::new());
         };
@@ -472,7 +468,7 @@ mod fc {
             .collect();
         names.sort();
         names.dedup();
-        let watched = collect_watched_paths(config);
+        let watched = collect_watched_paths(config.0);
         (names, watched)
     }
 
@@ -481,9 +477,9 @@ mod fc {
         let Some(config) = current_config() else {
             return (None, None, Vec::new());
         };
-        let sans_serif = match_alias(config, "sans-serif");
-        let monospace = match_alias(config, "monospace");
-        let watched = collect_watched_paths(config);
+        let sans_serif = match_alias(config.0, "sans-serif");
+        let monospace = match_alias(config.0, "monospace");
+        let watched = collect_watched_paths(config.0);
         (sans_serif, monospace, watched)
     }
 
@@ -499,7 +495,7 @@ mod fc {
             return None;
         }
         // SAFETY: `config`, `pat.0`, and `objects.0` are valid non-null Fontconfig handles.
-        let fonts = FontSet::from_raw(unsafe { FcFontList(config, pat.0, objects.0) })?;
+        let fonts = FontSet::from_raw(unsafe { FcFontList(config.0, pat.0, objects.0) })?;
         let faces = fonts.patterns();
         let family = faces
             .iter()
@@ -517,21 +513,19 @@ mod fc {
         })
     }
 
-    fn current_config() -> Option<*mut FcConfig> {
-        // SAFETY: `FcConfigGetCurrent` initializes Fontconfig lazily if needed and returns a
-        // process-owned handle (never destroyed by the caller).
-        let config = unsafe { FcConfigGetCurrent() };
-        if !config.is_null() {
-            return Some(config);
+    struct Config(*mut FcConfig);
+
+    impl Drop for Config {
+        fn drop(&mut self) {
+            // SAFETY: this guard owns the configuration produced by FcInitLoadConfigAndFonts.
+            unsafe { FcConfigDestroy(self.0) };
         }
-        // SAFETY: fallback initialization when no default configuration is loaded yet.
-        let ok: FcBool = unsafe { FcInit() };
-        if ok == 0 {
-            return None;
-        }
-        // SAFETY: `FcInit` succeeded above.
-        let config = unsafe { FcConfigGetCurrent() };
-        (!config.is_null()).then_some(config)
+    }
+
+    fn current_config() -> Option<Config> {
+        // SAFETY: this function takes no arguments and returns an owned config or null.
+        let raw = unsafe { FcInitLoadConfigAndFonts() };
+        (!raw.is_null()).then(|| Config(raw))
     }
 
     fn match_alias(config: *mut FcConfig, alias: &str) -> Option<String> {
@@ -564,6 +558,10 @@ mod fc {
         }
         // SAFETY: `config` is a valid non-null handle.
         if let Some(dirs) = StrList::from_raw(unsafe { FcConfigGetFontDirs(config) }) {
+            dirs.collect_paths(&mut paths);
+        }
+        // SAFETY: the configuration stays alive while the owned string iterator is consumed.
+        if let Some(dirs) = StrList::from_raw(unsafe { FcConfigGetCacheDirs(config) }) {
             dirs.collect_paths(&mut paths);
         }
         paths

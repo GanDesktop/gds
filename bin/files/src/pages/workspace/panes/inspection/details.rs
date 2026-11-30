@@ -3,7 +3,7 @@
 #[cfg(unix)]
 use std::collections::HashSet;
 use std::{
-    cell::{Cell, RefCell},
+    cell::{Cell, OnceCell, RefCell},
     collections::HashMap,
     path::{Path, PathBuf},
     rc::{Rc, Weak},
@@ -1195,8 +1195,140 @@ impl Inspection<'_> {
     }
 }
 
-thread_local! {
-    static PROPERTIES_WINDOWS: RefCell<HashMap<PathBuf, WindowHandle>> = RefCell::new(HashMap::new());
+/// The application host shares this path index across desktop commands and browser windows.
+#[derive(Clone, Default)]
+pub(crate) struct PropertiesWindows(Rc<RefCell<HashMap<PathBuf, Weak<PropertyWindow>>>>);
+
+struct PropertyWindow {
+    path: PathBuf,
+    windows: Weak<RefCell<HashMap<PathBuf, Weak<PropertyWindow>>>>,
+    handle: OnceCell<WindowHandle>,
+    pending_activation: RefCell<Option<String>>,
+}
+
+impl Drop for PropertyWindow {
+    fn drop(&mut self) {
+        if let Some(windows) = self.windows.upgrade() {
+            let mut entries = windows.borrow_mut();
+            if entries
+                .get(&self.path)
+                .is_some_and(|entry| std::ptr::eq(entry.as_ptr(), self))
+            {
+                entries.remove(&self.path);
+            }
+        }
+    }
+}
+
+impl PropertiesWindows {
+    pub(crate) fn open(&self, paths: Vec<PathBuf>, startup_id: &str) {
+        let mut token = (!startup_id.is_empty()).then_some(startup_id);
+        let mut seen = std::collections::HashSet::new();
+        for path in paths {
+            if seen.insert(path.clone()) {
+                self.open_one(path, token.take());
+            }
+        }
+    }
+
+    fn open_one(&self, path: PathBuf, token: Option<&str>) {
+        let existing = self.0.borrow().get(&path).and_then(Weak::upgrade);
+        if let Some(entry) = existing {
+            if let Some(handle) = entry.handle.get().filter(|handle| handle.is_open()) {
+                if let Some(token) = token {
+                    gds::ui::window::activate_with_token(handle, token);
+                }
+                handle.focus();
+            } else if let Some(token) = token {
+                entry.pending_activation.replace(Some(token.to_owned()));
+            }
+            return;
+        }
+        let Some(windows) = try_use_windows() else {
+            return;
+        };
+        let title = path
+            .file_name()
+            .map(|name| name.to_string_lossy().into_owned())
+            .filter(|name| !name.is_empty())
+            .unwrap_or_else(|| path.display().to_string());
+        let registration = Rc::new(PropertyWindow {
+            path: path.clone(),
+            windows: Rc::downgrade(&self.0),
+            handle: OnceCell::new(),
+            pending_activation: RefCell::default(),
+        });
+        self.0
+            .borrow_mut()
+            .insert(path, Rc::downgrade(&registration));
+        let mut pending = Some(registration.clone());
+        let mut options = workspace_options(title.clone(), None)
+            .with_size(420.0, 640.0)
+            .with_min_size(360.0, 420.0);
+        if let Some(token) = token {
+            options = options.with_activation_token(token.to_owned());
+        }
+
+        let handle = windows.open(options, move || {
+            let registration = pending.take().expect("one mount per properties window");
+            if let Some(token) = registration.pending_activation.take() {
+                gds::ui::window::activate_with_token(&use_window(), &token);
+            }
+            let gds = Gds::current();
+            let _ = gds.appearance().install_window_sheet();
+            let scope = gds.tasks().owner_scope("Properties window");
+            install_details_stylesheet();
+            let props = Properties::new(registration.path.clone(), scope);
+            on_cleanup_local(move || drop(registration));
+            let title_text = title.clone();
+            let root_ref = NodeRef::new();
+            let close_win = try_use_window();
+            let ctrl_w = Shortcut::new(Key::character("w"), Modifiers::CONTROL);
+
+            if let Some(clock) = zgui::view::Timers::current() {
+                let focus_root = root_ref;
+                drop(clock.request_frame(move |_| {
+                    if focus_root.is_bound() {
+                        focus_root.focus();
+                    }
+                }));
+            }
+
+            let props_body = props.view(false);
+            view! {
+                box(
+                    node_ref = root_ref,
+                    class = "gds-files-properties-root",
+                    tabindex = Focus::Sequential,
+                    on:key_down = move |ev: &mut EventCx<'_, events::KeyDown>| {
+                        if ev.repeat {
+                            return;
+                        }
+                        let is_esc = ev.key == Key::Named(NamedKey::Escape) && ev.modifiers.is_empty();
+                        let is_ctrl_w = ctrl_w.matches(&ev.key, ev.modifiers)
+                            || ctrl_w.matches(&ev.key_without_modifiers, ev.modifiers);
+                        if (is_esc || is_ctrl_w)
+                            && let Some(ref win) = close_win
+                        {
+                            win.close();
+                            ev.prevent_default();
+                            ev.stop_propagation();
+                        }
+                    },
+                ) {
+                    Frame(without_sidebar = true) {
+                        TitleBar(title = title_text) {}
+                        {props_body}
+                    }
+                }
+            }
+        });
+
+        registration
+            .handle
+            .set(handle)
+            .expect("one handle per properties window");
+    }
 }
 
 #[derive(Clone)]
@@ -1251,10 +1383,14 @@ impl Properties {
     }
 
     pub(crate) fn new(path: PathBuf, scope: Scope) -> Self {
-        Self::new_with_thumbnailer_loader(path, scope, |use_bwrap, bwrap, cancel| async move {
-            ExternalThumbnailers::load(use_bwrap, bwrap.as_deref(), &cancel)
-                .await
-                .ok()
+        let quota = Gds::current().thumbnail_quota();
+        Self::new_with_thumbnailer_loader(path, scope, move |use_bwrap, bwrap, cancel| {
+            let quota = quota.clone();
+            async move {
+                ExternalThumbnailers::load(quota, use_bwrap, bwrap.as_deref(), &cancel)
+                    .await
+                    .ok()
+            }
         })
     }
 
@@ -1299,6 +1435,7 @@ impl Properties {
             })
         });
         let props = Self(inner);
+        props.observe_mime_reload();
         props.reload();
         props
     }
@@ -1426,11 +1563,12 @@ impl Properties {
         let path = entry.path.clone();
         let is_file = entry.kind == EntryKind::File;
         let is_symlink = entry.kind == EntryKind::SymbolicLink;
+        let generation = entry.mime_generation.clone();
         let missing_mime = entry
             .details
             .display_content()
             .and_then(|content| content.mime.as_ref())
-            .filter(|mime| !directory::mime_descriptions::is_cached(mime))
+            .filter(|mime| !generation.descriptions().is_cached(mime))
             .cloned();
         let inner = owner.with(|| {
             Rc::new(PropertiesInner {
@@ -1449,8 +1587,9 @@ impl Properties {
             })
         });
         let props = Self(inner);
+        props.observe_mime_reload();
         if let Some(mime) = missing_mime {
-            props.load_description(mime);
+            props.load_description(generation, mime);
         }
         if is_file {
             props.load_extended_metadata();
@@ -1464,102 +1603,15 @@ impl Properties {
         props
     }
 
-    #[cfg(feature = "files-e2e")]
-    pub(crate) fn open(path: PathBuf, scope: Scope) {
-        Self::open_with_activation(path, scope, None);
-    }
-
-    pub(crate) fn open_with_activation(
-        path: PathBuf,
-        scope: Scope,
-        activation_token: Option<&str>,
-    ) {
-        let token = activation_token.filter(|token| !token.is_empty());
-        let existing = PROPERTIES_WINDOWS.with(|windows| {
-            let mut map = windows.borrow_mut();
-            if let Some(handle) = map.get(&path)
-                && handle.is_open()
-            {
-                return Some(handle.clone());
-            }
-            map.remove(&path);
-            None
-        });
-        if let Some(handle) = existing {
-            if let Some(token) = token {
-                gds::ui::window::activate_with_token(&handle, token);
-            }
-            handle.focus();
-            return;
-        }
-
-        let Some(windows) = try_use_windows() else {
-            return;
-        };
-
-        let title = path
-            .file_name()
-            .map(|name| name.to_string_lossy().into_owned())
-            .filter(|name| !name.is_empty())
-            .unwrap_or_else(|| path.display().to_string());
-        let window_path = path.clone();
-        let mut options = workspace_options(title.clone(), None)
-            .with_size(420.0, 640.0)
-            .with_min_size(360.0, 420.0);
-        if let Some(token) = token {
-            options = options.with_activation_token(token.to_owned());
-        }
-
-        let handle = windows.open(options, move || {
-            let _ = Gds::current().appearance().install_window_sheet();
-            install_details_stylesheet();
-            let props = Properties::new(window_path.clone(), scope.clone());
-            let title_text = title.clone();
-            let root_ref = NodeRef::new();
-            let close_win = try_use_window();
-            let ctrl_w = Shortcut::new(Key::character("w"), Modifiers::CONTROL);
-
-            if let Some(clock) = zgui::view::Timers::current() {
-                let focus_root = root_ref;
-                drop(clock.request_frame(move |_| {
-                    if focus_root.is_bound() {
-                        focus_root.focus();
-                    }
-                }));
-            }
-
-            let props_body = props.view(false);
-            view! {
-                box(
-                    node_ref = root_ref,
-                    class = "gds-files-properties-root",
-                    tabindex = Focus::Sequential,
-                    on:key_down = move |ev: &mut EventCx<'_, events::KeyDown>| {
-                        if ev.repeat {
-                            return;
-                        }
-                        let is_esc = ev.key == Key::Named(NamedKey::Escape) && ev.modifiers.is_empty();
-                        let is_ctrl_w = ctrl_w.matches(&ev.key, ev.modifiers)
-                            || ctrl_w.matches(&ev.key_without_modifiers, ev.modifiers);
-                        if (is_esc || is_ctrl_w)
-                            && let Some(ref win) = close_win
-                        {
-                            win.close();
-                            ev.prevent_default();
-                            ev.stop_propagation();
-                        }
-                    },
-                ) {
-                    Frame(without_sidebar = true) {
-                        TitleBar(title = title_text) {}
-                        {props_body}
-                    }
+    fn observe_mime_reload(&self) {
+        let weak = Rc::downgrade(&self.0);
+        self.0.owner.with(|| {
+            directory::MimeCatalog::observe_reload(move || {
+                if let Some(inner) = weak.upgrade() {
+                    inner.cache.invalidate(&inner.path);
+                    Self(inner).reload();
                 }
-            }
-        });
-
-        PROPERTIES_WINDOWS.with(|windows| {
-            windows.borrow_mut().insert(path, handle);
+            })
         });
     }
 
@@ -1567,12 +1619,16 @@ impl Properties {
         let _ = self.0.entry.try_set(EntryState::Loading);
         let weak = Rc::downgrade(&self.0);
         let path = self.0.path.clone();
+        let catalog = directory::MimeCatalog::current();
+        let generation = catalog.snapshot();
         let preferred_locale = Gds::try_current().map(|gds| gds.i18n().language().locale());
+        let requested = generation.clone();
         let task = self
             .0
             .scope
             .spawn_blocking_named("Inspect item properties", move || {
-                Entry::inspect_with_locale(&path, preferred_locale).map_err(|err| err.to_string())
+                Entry::inspect_with_locale(&generation, &path, preferred_locale)
+                    .map_err(|err| err.to_string())
             });
         self.0.owner.with(|| {
             drop(spawn_local(async move {
@@ -1580,6 +1636,9 @@ impl Properties {
                     .await
                     .map_err(|err| err.to_string())
                     .and_then(std::convert::identity);
+                if !requested.same(&catalog.snapshot()) {
+                    return;
+                }
                 let Some(inner) = weak.upgrade() else {
                     return;
                 };
@@ -1675,13 +1734,13 @@ impl Properties {
         });
     }
 
-    fn load_description(&self, mime: Arc<str>) {
+    fn load_description(&self, generation: directory::MimeGeneration, mime: Arc<str>) {
         let weak = Rc::downgrade(&self.0);
         let task = self
             .0
             .scope
             .spawn_blocking_named("Load MIME description", move || {
-                directory::mime_descriptions::preload_mime(&mime)
+                generation.descriptions().preload_one(&mime)
             });
         self.0.owner.with(|| {
             drop(spawn_local(async move {

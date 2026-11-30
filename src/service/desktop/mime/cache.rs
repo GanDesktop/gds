@@ -7,7 +7,7 @@
 
 use std::{cmp::Ordering, path::Path};
 
-use gds::persistence::regular_file::{self, SymlinkPolicy};
+use crate::persistence::regular_file::{self, SymlinkPolicy};
 use globset::{Glob, GlobMatcher};
 
 use super::{GlobMatch, NOGLOBS_SENTINEL};
@@ -169,6 +169,17 @@ impl MimeCache {
             }
         }
         out
+    }
+
+    #[cfg(unix)]
+    pub(super) fn has_filename_rules(&self) -> bool {
+        !self.globs.is_empty()
+            || !self.noglobs.is_empty()
+            || [self.literal_list_offset, self.reverse_suffix_tree_offset]
+                .into_iter()
+                .any(|off| {
+                    off >= HEADER_LEN && read_u32(self.data(), off).is_some_and(|count| count > 0)
+                })
     }
 
     pub(super) fn match_filename(&self, name: &str, out: &mut Vec<GlobMatch>) {

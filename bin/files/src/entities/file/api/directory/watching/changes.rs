@@ -133,7 +133,11 @@ impl Changes {
                 }
                 continue;
             }
-            match directory::Entry::inspect_base_with_identities(&path, &mut identities) {
+            match directory::Entry::inspect_base_with_identities(
+                &snapshot.mime_generation,
+                &path,
+                &mut identities,
+            ) {
                 Ok(entry) => {
                     let entry = entry.with_hidden(is_hidden);
                     if let Some(&index) = index_by_path.get(path.as_path()) {
@@ -177,6 +181,7 @@ impl Changes {
         }
 
         Ok(Some(Arc::new(directory::DirectorySnapshot {
+            mime_generation: snapshot.mime_generation.clone(),
             path: snapshot.path.clone(),
             entries: next_entries.into(),
             warnings,
@@ -188,7 +193,12 @@ impl Changes {
         snapshot: &Arc<directory::DirectorySnapshot>,
         cancel: &CancellationToken,
     ) -> Result<Option<Arc<directory::DirectorySnapshot>>, directory::Error> {
-        let mut next = directory::read_directory_base(&snapshot.path, snapshot.options, cancel)?;
+        let mut next = directory::read_directory_base_in(
+            &snapshot.mime_generation,
+            &snapshot.path,
+            snapshot.options,
+            cancel,
+        )?;
         if let Some(entries) = Arc::get_mut(&mut next.entries) {
             reuse_unchanged_probes(entries, &snapshot.entries);
         }

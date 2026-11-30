@@ -1,6 +1,6 @@
 //! Removable volume mount, unmount, eject, power-off, rename, and drain-queue workflows.
 
-use std::{cell::RefCell, collections::HashSet, ffi::OsString, rc::Rc};
+use std::ffi::OsString;
 
 use gds::app::Gds;
 use gds::i18n as gds_i18n;
@@ -46,35 +46,8 @@ fn device_action_success_label(action: &DeviceAction) -> &'static str {
     }
 }
 
-thread_local! {
-    static DEVICE_DRAIN_WINDOWS: RefCell<HashSet<usize>> = RefCell::new(HashSet::new());
-    static UNLOCK_LOOKUP_IN_FLIGHT: RefCell<HashSet<volumes::VolumeId>> = RefCell::new(HashSet::new());
-}
-
-struct UnlockLookupGuard {
-    volume_id: volumes::VolumeId,
-}
-
-impl UnlockLookupGuard {
-    fn try_acquire(volume_id: volumes::VolumeId) -> Option<Self> {
-        let inserted =
-            UNLOCK_LOOKUP_IN_FLIGHT.with(|slot| slot.borrow_mut().insert(volume_id.clone()));
-        inserted.then_some(Self { volume_id })
-    }
-}
-
-impl Drop for UnlockLookupGuard {
-    fn drop(&mut self) {
-        UNLOCK_LOOKUP_IN_FLIGHT.with(|slot| {
-            slot.borrow_mut().remove(&self.volume_id);
-        });
-    }
-}
-
 fn ensure_device_drain_observer(ctx: &Context) {
-    let window_key = Rc::as_ptr(&ctx.0) as usize;
-    let first_time = DEVICE_DRAIN_WINDOWS.with(|slot| slot.borrow_mut().insert(window_key));
-    if !first_time {
+    if ctx.0.device_drain_observer_started.replace(true) {
         return;
     }
     let weak = ctx.downgrade();
@@ -95,12 +68,7 @@ fn ensure_device_drain_observer(ctx: &Context) {
                 }));
             }
         });
-        on_cleanup_local(move || {
-            drop(fx);
-            DEVICE_DRAIN_WINDOWS.with(|slot| {
-                slot.borrow_mut().remove(&window_key);
-            });
-        });
+        on_cleanup_local(move || drop(fx));
     });
 }
 
@@ -481,7 +449,7 @@ impl DeviceOps<'_> {
             self.show_unlock_prompt(volume, post_unlock, None);
             return;
         };
-        let Some(lookup_guard) = UnlockLookupGuard::try_acquire(volume.id.clone()) else {
+        let Some(lookup_guard) = self.0.0.volumes.begin_unlock_lookup(&volume.id) else {
             return;
         };
         let task = self.0.scope().spawn_cancellable_named(
@@ -644,10 +612,11 @@ impl DeviceOps<'_> {
                     volumes::OperationOutcome::Failed(volumes::Error::IncorrectPassphrase) => {
                         if from_keyring && let Some(uuid) = crypto_uuid {
                             Gds::current().with(|| {
+                                let keyring = Gds::current().keyring();
                                 Gds::current().tasks().spawn_ui(
                                     "Remove stale encrypted volume passphrase",
                                     async move {
-                                        let _ = keyring::delete_volume_passphrase(&uuid).await;
+                                        let _ = keyring.delete_volume_passphrase(&uuid).await;
                                     },
                                     |_| {},
                                 );
@@ -687,9 +656,14 @@ impl DeviceOps<'_> {
     fn save_volume_passphrase(&self, uuid: String, volume_name: String, passphrase: String) {
         let weak = self.0.downgrade();
         Gds::current().with(|| {
+            let keyring = Gds::current().keyring();
             Gds::current().tasks().spawn_ui(
                 "Save encrypted volume passphrase",
-                async move { keyring::store_volume_passphrase(&uuid, &volume_name, &passphrase).await },
+                async move {
+                    keyring
+                        .store_volume_passphrase(&uuid, &volume_name, &passphrase)
+                        .await
+                },
                 move |result| {
                     let Some(ctx) = weak.upgrade() else {
                         return;
@@ -717,9 +691,10 @@ impl DeviceOps<'_> {
     pub(in crate::pages::workspace) fn forget_volume_passphrase(&self, uuid: String) {
         let weak = self.0.downgrade();
         Gds::current().with(|| {
+            let keyring = Gds::current().keyring();
             Gds::current().tasks().spawn_ui(
                 "Forget encrypted volume passphrase",
-                async move { keyring::delete_volume_passphrase(&uuid).await },
+                async move { keyring.delete_volume_passphrase(&uuid).await },
                 move |result| {
                     let Some(ctx) = weak.upgrade() else {
                         return;

@@ -104,6 +104,7 @@ fn discovery_respects_user_overrides_disabling_and_semicolon_mime_lists() {
 
     let specs = discover_thumbnailers(&[(user_dir, true), (sys_dir, false)]);
     let registry = ExternalThumbnailers::from_parts(
+        Arc::default(),
         SandboxMode::Bwrap(PathBuf::from("/usr/bin/bwrap")),
         specs,
     );
@@ -235,7 +236,11 @@ exec "$PROG" "$OUT"
             "%o".into(),
         ],
     };
-    let runner = ExternalThumbnailers::from_parts(SandboxMode::Bwrap(mock_bwrap), vec![spec]);
+    let runner = ExternalThumbnailers::from_parts(
+        Arc::default(),
+        SandboxMode::Bwrap(mock_bwrap),
+        vec![spec],
+    );
     let target = Target {
         path: &input,
         mime: Some("application/pdf"),
@@ -292,7 +297,8 @@ fn unsandboxed_runner_executes_directly_without_shell_and_scales_output() {
             "%o".into(),
         ],
     };
-    let runner = ExternalThumbnailers::from_parts(SandboxMode::Unsandboxed, vec![spec]);
+    let runner =
+        ExternalThumbnailers::from_parts(Arc::default(), SandboxMode::Unsandboxed, vec![spec]);
     assert!(!runner.is_sandboxed());
     assert!(runner.bwrap_path().is_none());
 
@@ -442,4 +448,21 @@ fn resolve_thumbnailer_dirs_ignores_relative_xdg_paths_and_falls_back() {
             (PathBuf::from("/usr/share/thumbnailers"), false),
         ]
     );
+}
+
+#[test]
+fn runners_with_a_shared_quota_return_capacity_when_a_permit_drops() {
+    let quota = Arc::new(ExternalSemaphore::default());
+    let a = ExternalThumbnailers::from_parts(quota.clone(), SandboxMode::Unsandboxed, vec![]);
+    let b = ExternalThumbnailers::from_parts(quota, SandboxMode::Unsandboxed, vec![]);
+    let running = CancellationToken::new();
+    let first = a.quota.acquire(&running).expect("first helper");
+    let _second = b.quota.acquire(&running).expect("second helper");
+    let cancelled = CancellationToken::new();
+    cancelled.cancel();
+    assert!(
+        matches!(b.quota.acquire(&cancelled), Err(Error::Io(error)) if error.kind() == io::ErrorKind::Interrupted)
+    );
+    drop(first);
+    let _next = b.quota.acquire(&running).expect("reuse returned permit");
 }

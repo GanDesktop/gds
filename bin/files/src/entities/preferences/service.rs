@@ -15,6 +15,7 @@ use tokio::sync::mpsc;
 use zgui::prelude::*;
 
 use super::{Preferences, api, presentation};
+use crate::shared::lib::ApplicationService;
 
 #[derive(Debug, thiserror::Error)]
 pub enum Error {
@@ -28,10 +29,6 @@ pub enum Error {
 }
 
 type Queue = Arc<Mutex<Option<mpsc::UnboundedSender<Preferences>>>>;
-
-thread_local! {
-    static INSTALLED: RefCell<Option<Service>> = const { RefCell::new(None) };
-}
 
 #[derive(Clone)]
 pub struct Service(Rc<State>);
@@ -76,21 +73,19 @@ impl Service {
     /// Reports temporary directory creation failures.
     #[cfg(any(test, feature = "files-e2e"))]
     pub fn install(preferences: Preferences, tasks: &Scope) -> Result<Self, Error> {
-        let (path, dir) = Self::isolated_settings_path()?;
-        let store = api::Store::for_path(path, preferences.clone());
-        Ok(Self::install_store(preferences, store, Some(dir), tasks))
-    }
-
-    #[cfg(any(test, feature = "files-e2e"))]
-    fn isolated_settings_path() -> Result<(std::path::PathBuf, tempfile::TempDir), Error> {
         let dir = tempfile::tempdir().map_err(|source| {
             api::Error::Persistence(gds::persistence::Error::Io {
                 path: std::env::temp_dir(),
                 source,
             })
         })?;
-        let path = dir.path().join("settings.toml");
-        Ok((path, dir))
+        Ok(Self::install_in(preferences, tasks, dir))
+    }
+
+    #[cfg(any(test, feature = "files-e2e"))]
+    fn install_in(preferences: Preferences, tasks: &Scope, dir: tempfile::TempDir) -> Self {
+        let store = api::Store::for_path(dir.path().join("settings.toml"), preferences.clone());
+        Self::install_store(preferences, store, Some(dir), tasks)
     }
 
     fn install_store(
@@ -107,10 +102,7 @@ impl Service {
                 temp_dir,
                 tasks,
             );
-            INSTALLED.with(|installed| *installed.borrow_mut() = Some(service.clone()));
-            on_cleanup_local(|| {
-                INSTALLED.with(|installed| installed.borrow_mut().take());
-            });
+            ApplicationService::install(service.clone());
             service
         })
     }
@@ -120,7 +112,7 @@ impl Service {
     }
 
     pub fn try_current() -> Option<Self> {
-        INSTALLED.with(|installed| installed.borrow().clone())
+        Gds::try_current()?.with(ApplicationService::get)
     }
 
     pub fn snapshot(&self) -> Preferences {
@@ -208,7 +200,7 @@ impl Service {
     /// # Errors
     /// Rejects invalid presentation values and edits after shutdown admission closes.
     pub fn update(&self, preferences: Preferences) -> Result<(), Error> {
-        let previous = self.0.current.get_untracked();
+        let previous = self.0.current.try_get_untracked().ok_or(Error::Closed)?;
         let mut prepared = presentation::SyncPrepared::new(&preferences, &previous)?;
         let async_job = prepared.take_async_job();
 
@@ -256,7 +248,10 @@ impl Service {
         self.0.prepare_gen.set(job_gen);
         let child = self.0.tasks.named_child("Prepare appearance");
         let cancel = child.token();
-        let blocking = child.spawn_blocking_named("Prepare appearance", move || job.run(&cancel));
+        let fonts = Gds::current().fonts();
+        let blocking = child.spawn_blocking_named("Prepare appearance", move || {
+            fonts.scope(|| job.run(&cancel))
+        });
         let previous_owner = self.0.prepare_owner.borrow_mut().replace(child);
         drop(previous_owner);
 
@@ -323,7 +318,7 @@ impl Service {
     /// # Errors
     /// Rejects invalid presentation values and edits after shutdown admission closes.
     pub fn edit(&self, edit: impl FnOnce(&mut Preferences)) -> Result<(), Error> {
-        let mut preferences = self.0.current.get_untracked();
+        let mut preferences = self.0.current.try_get_untracked().ok_or(Error::Closed)?;
         edit(&mut preferences);
         self.update(preferences)
     }

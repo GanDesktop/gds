@@ -1,4 +1,4 @@
-use std::cell::RefCell;
+use std::cell::{OnceCell, RefCell};
 use std::rc::Rc;
 use std::sync::Arc;
 
@@ -39,10 +39,18 @@ fn notification_queue_autohide_levels_and_static_overflow_match_spec() {
     scope.with(|| {
         let _host = NotificationHost(zgui::view::Children::from_view(()));
         report(Report::new(Level::Error, "1 failed"));
-        assert_eq!(NotificationQueue::active().items().get_untracked().len(), 1);
+        assert_eq!(
+            NotificationQueue::current()
+                .expect("local notification queue")
+                .items()
+                .get_untracked()
+                .len(),
+            1
+        );
         close_all();
         assert!(
-            NotificationQueue::active()
+            NotificationQueue::current()
+                .expect("local notification queue")
                 .items()
                 .get_untracked()
                 .is_empty()
@@ -58,13 +66,19 @@ fn operation_start_and_finish_replace_in_place_and_builder_copies_all_details() 
     scope.with(|| {
         let _host = NotificationHost(zgui::view::Children::from_view(()));
         Operation::start("Copying 3 items…");
-        let initial = NotificationQueue::active().items().get_untracked();
+        let initial = NotificationQueue::current()
+            .expect("local notification queue")
+            .items()
+            .get_untracked();
         assert_eq!(initial.len(), 1);
         assert!(!initial[0].autohide);
         assert_eq!(initial[0].report.summary, "Copying 3 items…");
 
         Operation::finish(Report::new(Level::Warning, "Copied with 1 warning"));
-        let finished = NotificationQueue::active().items().get_untracked();
+        let finished = NotificationQueue::current()
+            .expect("local notification queue")
+            .items()
+            .get_untracked();
         assert_eq!(finished.len(), 1);
         assert_eq!(finished[0].report.summary, "Copied with 1 warning");
         assert!(finished[0].autohide);
@@ -92,7 +106,7 @@ fn focus_toggle_navigation_and_dismiss_track_selected_entry() {
             .collect();
         Report::new(Level::Error, "Second").details(details).show();
 
-        let queue = NotificationQueue::active();
+        let queue = NotificationQueue::current().expect("local notification queue");
         let items = queue.items().get_untracked();
         assert_eq!(items.len(), 2);
         assert_eq!(items[0].report.summary, "Second");
@@ -120,46 +134,191 @@ fn focus_toggle_navigation_and_dismiss_track_selected_entry() {
     scope.unmount();
 }
 
+#[derive(Debug, Default)]
+struct HeadlessSink {
+    atlas: zgui::atlas::MemorySink,
+    target: Option<zgui::render::RenderTarget>,
+}
+
+impl zgui::render::Renderer for HeadlessSink {
+    fn capabilities(&self) -> zgui::render::RenderCapabilities {
+        zgui::render::RenderCapabilities::MINIMAL
+    }
+    fn configure(&mut self, target: zgui::render::RenderTarget) {
+        self.target = Some(target);
+    }
+    fn target(&self) -> Option<zgui::render::RenderTarget> {
+        self.target
+    }
+    fn register_external(
+        &mut self,
+        _texture: zgui::render::ExternalTexture,
+    ) -> zgui::render::TextureHandle {
+        zgui::render::TextureHandle(0)
+    }
+    fn release_external(&mut self, _handle: zgui::render::TextureHandle) {}
+    fn memory(&self) -> zgui::render::MemoryReport {
+        zgui::render::MemoryReport::default()
+    }
+    fn draw(
+        &mut self,
+        _scene: &zgui::scene::Scene,
+        _damage: &zgui::bits::DamageSet,
+    ) -> zgui::render::FrameOutcome {
+        zgui::render::FrameOutcome::Presented(zgui::render::FrameStats::default())
+    }
+    fn texture_sink(&mut self) -> &mut dyn zgui::atlas::TextureSink {
+        &mut self.atlas
+    }
+}
+
+#[test]
+fn application_reports_follow_focus_and_closed_window_completions_stay_local() {
+    use crate::app::Gds;
+    use crate::service::task_manager::Scope;
+
+    struct Probe {
+        queue: NotificationQueue,
+        owner: Owner,
+        window: WindowHandle,
+    }
+
+    fn host(probe: Rc<OnceCell<Probe>>) -> impl IntoView {
+        view! {
+            NotificationHost {
+                {{
+                    let _ = probe.set(Probe {
+                        queue: NotificationQueue::current().expect("notification host"),
+                        owner: Owner::current().expect("window content owner"),
+                        window: use_window(),
+                    });
+                }}
+            }
+        }
+    }
+
+    fn messages(queue: NotificationQueue) -> Vec<String> {
+        queue.items().with_untracked(|items| {
+            items
+                .iter()
+                .map(|item| item.report.summary.clone())
+                .collect()
+        })
+    }
+
+    let files = Rc::new(OnceCell::<Probe>::new());
+    let logs = Rc::new(OnceCell::<Probe>::new());
+    let files_view = files.clone();
+    let driver = move |handler: Box<dyn AppHandler>| -> Result<(), PlatformError> {
+        let mut harness = Harness::new(handler);
+        harness.settle(4);
+        let files = files.get().expect("Files window");
+        assert_eq!(messages(files.queue), ["before first mount"]);
+        let app = Gds::current();
+        let logs_view = logs.clone();
+        app.with(|| {
+            use_windows().open(WindowOptions::default().with_title("Logs"), move || {
+                host(logs_view.clone())
+            })
+        });
+        harness.settle(4);
+        let logs = logs.get().expect("Logs window");
+        let surfaces = harness.platform().offscreens();
+        let surface_id = |name| {
+            surfaces
+                .iter()
+                .find(|s| s.title() == name)
+                .expect("test window")
+                .id()
+        };
+        let files_surface = surface_id("Files");
+        let logs_surface = surface_id("Logs");
+        harness.deliver(files_surface, SurfaceEvent::Focused(false));
+        harness.deliver(logs_surface, SurfaceEvent::Focused(true));
+        harness.settle(4);
+        app.ui().notifications().report_in(
+            &files.window,
+            Report::new(Level::Success, "Files operation finished").autohide(false),
+        );
+        harness.deliver(logs_surface, SurfaceEvent::Focused(false));
+        harness.settle(4);
+        app.with(|| report(Report::new(Level::Error, "between windows")));
+        assert!(messages(logs.queue).is_empty());
+        harness.deliver(files_surface, SurfaceEvent::Focused(true));
+        harness.settle(4);
+        app.with(|| report(Report::new(Level::Error, "save failed")));
+        assert_eq!(
+            messages(files.queue),
+            [
+                "save failed",
+                "between windows",
+                "Files operation finished",
+                "before first mount"
+            ]
+        );
+        assert!(messages(logs.queue).is_empty());
+
+        let (finish_open, opening) = tokio::sync::oneshot::channel();
+        let opening = std::cell::Cell::new(Some(opening));
+        app.ui().set_url_opener(Rc::new(move |_| {
+            let opening = opening.take().expect("one external URL");
+            Box::pin(async move { opening.await.expect("complete the external opener") })
+        }));
+        files
+            .owner
+            .with(|| app.ui().open_url("https://example.org"));
+        harness.settle(4);
+        files.window.close();
+        harness.settle(4);
+        harness.deliver(logs_surface, SurfaceEvent::Focused(true));
+        harness.settle(4);
+        finish_open
+            .send(Err("late failure".into()))
+            .expect("opener still pending");
+        harness.settle(4);
+        app.ui()
+            .notifications()
+            .report_in(&files.window, Report::new(Level::Error, "closed window"));
+        app.with(|| report(Report::new(Level::Error, "Logs notice")));
+        assert_eq!(messages(logs.queue), ["Logs notice"]);
+        harness.deliver(
+            logs_surface,
+            SurfaceEvent::Key {
+                state: KeyState::Pressed,
+                event: KeyEvent::character("x"),
+                modifiers: Modifiers::ALT,
+                timestamp: Timestamp::ORIGIN,
+            },
+        );
+        harness.settle(4);
+        assert!(messages(logs.queue).is_empty());
+        harness.shut_down();
+        Ok(())
+    };
+    zgui::app()
+        .without_primary_window()
+        .with_exit_policy(ExitPolicy::Explicit)
+        .with_renderer(Box::new(|_surface: &Arc<dyn Surface>, target| {
+            let mut renderer = HeadlessSink::default();
+            zgui::render::Renderer::configure(&mut renderer, target);
+            Ok::<_, AppError>(Box::new(renderer) as Box<dyn zgui::render::Renderer>)
+        }))
+        .with_context(move || {
+            let app = Gds::install(Scope::default());
+            app.ui()
+                .notifications()
+                .report(Report::new(Level::Error, "before first mount"));
+            let files_view = files_view.clone();
+            use_windows().open(WindowOptions::default().with_title("Files"), move || {
+                host(files_view.clone())
+            });
+        })
+        .run_on(driver, || ())
+        .expect("drive notification windows");
+}
+
 #[test]
 fn headless_notifications_alt_n_toggles_focus_restoration_and_alt_x_dismisses() {
-    #[derive(Debug, Default)]
-    struct HeadlessSink {
-        atlas: zgui::atlas::MemorySink,
-        target: Option<zgui::render::RenderTarget>,
-    }
-
-    impl zgui::render::Renderer for HeadlessSink {
-        fn capabilities(&self) -> zgui::render::RenderCapabilities {
-            zgui::render::RenderCapabilities::MINIMAL
-        }
-        fn configure(&mut self, target: zgui::render::RenderTarget) {
-            self.target = Some(target);
-        }
-        fn target(&self) -> Option<zgui::render::RenderTarget> {
-            self.target
-        }
-        fn register_external(
-            &mut self,
-            _texture: zgui::render::ExternalTexture,
-        ) -> zgui::render::TextureHandle {
-            zgui::render::TextureHandle(0)
-        }
-        fn release_external(&mut self, _handle: zgui::render::TextureHandle) {}
-        fn memory(&self) -> zgui::render::MemoryReport {
-            zgui::render::MemoryReport::default()
-        }
-        fn draw(
-            &mut self,
-            _scene: &zgui::scene::Scene,
-            _damage: &zgui::bits::DamageSet,
-        ) -> zgui::render::FrameOutcome {
-            zgui::render::FrameOutcome::Presented(zgui::render::FrameStats::default())
-        }
-        fn texture_sink(&mut self) -> &mut dyn zgui::atlas::TextureSink {
-            &mut self.atlas
-        }
-    }
-
     let origin_slot: Rc<RefCell<Option<NodeRef>>> = Rc::new(RefCell::new(None));
     let focused_probe: Rc<RefCell<Option<Signal<Option<NodeId>, zgui::reactive::LocalStorage>>>> =
         Rc::new(RefCell::new(None));

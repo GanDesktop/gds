@@ -127,3 +127,17 @@ fn videos_delegate_to_external_thumbnailers_when_configured() {
         Err(Error::ExternalFailed(_))
     ));
 }
+
+#[cfg(feature = "image-engine")]
+#[test]
+fn svg_text_pixels_match_the_image_engine_with_the_same_system_fonts() {
+    let svg = br#"<svg xmlns="http://www.w3.org/2000/svg" width="128" height="48"><text x="2" y="33" font-family="sans-serif" font-size="28">GDS</text></svg>"#;
+    let owner = crate::service::fonts::SystemFonts::default();
+    owner.scope(|| {
+        let thumb = image::load_bytes(svg, None, 1024).unwrap().image;
+        let full = crate::service::image::decode::render_svg_scaled(svg, 128, 48).unwrap();
+        let has_fonts = owner.svg().db.faces().next().is_some();
+        assert_eq!(full.pixels().any(|pixel| pixel.0[3] > 0), has_fonts);
+        assert_eq!(thumb, full);
+    });
+}

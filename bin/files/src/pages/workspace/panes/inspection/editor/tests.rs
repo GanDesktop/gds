@@ -113,7 +113,7 @@ fn with_test_browser(run: impl FnOnce(&Browser, &PathBuf) + 'static) {
         .with_size(1280.0, 800.0)
         .run_on(driver, move || {
             let scope = bg_scope.clone();
-            let app = Gds::install(scope.clone());
+            let app = crate::app::with_test_mime(Gds::install(scope.clone()));
             app.appearance().motion().set_enabled(false);
             let mut initial = Preferences::default();
             initial.appearance.source = theme::Source::Builtin;
@@ -126,6 +126,7 @@ fn with_test_browser(run: impl FnOnce(&Browser, &PathBuf) + 'static) {
                 .install_catalog(files_i18n::prepare(Language::English).expect("English catalog"));
             let _prefs = PreferencesService::install(initial, &scope).expect("install preferences");
             let browser = Browser::new(
+                Default::default(),
                 LaunchOptions {
                     places: Ok(Places::default()),
                     start: start_dir.clone(),
@@ -140,6 +141,39 @@ fn with_test_browser(run: impl FnOnce(&Browser, &PathBuf) + 'static) {
         })
         .expect("headless browser harness");
     supervisor.shutdown();
+}
+
+#[test]
+fn picker_dialogs_close_with_their_own_workspace() {
+    use crate::pages::workspace::panes::Inspection;
+    use zgui::reactive::Mounted;
+
+    with_test_browser(|browser, dir| {
+        let file = dir.join("shared.txt");
+        std::fs::write(&file, b"hello").expect("create editable file");
+        Inspection(browser).edit_path_properties(file.clone(), Some(EditTab::Basic));
+        let picker_window = Mounted::new();
+        let picker = picker_window.with(|| {
+            Browser::new(
+                Default::default(),
+                LaunchOptions {
+                    places: Ok(Places::default()),
+                    start: dir.clone(),
+                    home: dir.clone(),
+                    picker: Some(Default::default()),
+                },
+                browser.0.volumes.clone(),
+                Rc::new(|_| {}),
+            )
+        });
+        assert!(!Inspection(&picker).has_open_inspection_dialog());
+        Inspection(&picker).edit_path_properties(file, Some(EditTab::Basic));
+        assert!(Inspection(&picker).has_open_inspection_dialog());
+        picker_window.unmount();
+        assert!(Inspection(browser).has_open_inspection_dialog());
+        assert!(Inspection(browser).cancel_inspection_dialog());
+        assert!(!Inspection(browser).has_open_inspection_dialog());
+    });
 }
 
 #[test]
@@ -193,7 +227,7 @@ fn rename_followed_by_ownership_error_propagates_new_path_and_keeps_dialog_open(
             first_problem: None,
             any_committed: false,
             tags_saved: false,
-            close: Some(Box::new(move || closed_flag.set(true))),
+            close: Some(Box::new(move |_| closed_flag.set(true))),
         });
         let _ = editor.0.saving.try_set(true);
 
@@ -248,7 +282,7 @@ fn rename_with_lost_identity_halts_dependent_tabs_and_preserves_new_path() {
             first_problem: None,
             any_committed: false,
             tags_saved: false,
-            close: Some(Box::new(move || closed_flag.set(true))),
+            close: Some(Box::new(move |_| closed_flag.set(true))),
         });
         let _ = editor.0.saving.try_set(true);
 
@@ -296,7 +330,7 @@ fn cancelled_permissions_step_keeps_dialog_open_on_permissions_tab() {
             first_problem: None,
             any_committed: false,
             tags_saved: false,
-            close: Some(Box::new(move || closed_flag.set(true))),
+            close: Some(Box::new(move |_| closed_flag.set(true))),
         });
         let _ = editor.0.saving.try_set(true);
 

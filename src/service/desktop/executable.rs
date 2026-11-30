@@ -8,11 +8,10 @@
 //! (`globs2` / `globs`, `aliases`, `subclasses`) to gate only genuinely
 //! executable types and desktop launchers.
 
+use super::mime::MimeDatabase;
 use std::{
-    collections::{HashMap, HashSet, VecDeque},
-    env, fs,
-    path::{Path, PathBuf},
-    sync::LazyLock,
+    collections::{HashSet, VecDeque},
+    path::Path,
 };
 
 const EXECUTABLE_MIMES: &[&str] = &[
@@ -41,228 +40,20 @@ const FALLBACK_EXECUTABLE_EXTENSIONS: &[&str] = &[
     "zsh",
 ];
 
-static CLASSIFIER: LazyLock<ExecutableClassifier> = LazyLock::new(ExecutableClassifier::from_xdg);
-
-/// Return `true` when an executable-bit file should require an explicit application
-/// chooser instead of opening with the default document handler.
-pub(super) fn requires_application_for_executable(
-    original_path: &Path,
-    resolved_path: &Path,
-    header: &[u8],
-) -> bool {
-    CLASSIFIER.requires_application(original_path, resolved_path, header)
-}
-
-#[derive(Debug, Clone)]
-struct GlobRule {
-    weight: u32,
-    mime: String,
-    pattern: String,
-    case_sensitive: bool,
-}
-
-#[derive(Default)]
-pub(super) struct ExecutableClassifier {
-    aliases: HashMap<String, String>,
-    parents: HashMap<String, Vec<String>>,
-    globs: Vec<GlobRule>,
-    has_xdg_globs: bool,
-}
-
-impl ExecutableClassifier {
-    fn from_xdg() -> Self {
-        Self::from_mime_dirs(&xdg_mime_dirs())
-    }
-
-    pub(super) fn from_mime_dirs(mime_dirs: &[PathBuf]) -> Self {
-        let mut classifier = Self::default();
-        let mut noglobs: HashSet<String> = HashSet::new();
-
-        for dir in mime_dirs {
-            if !dir.is_dir() {
-                continue;
-            }
-            classifier.load_aliases(&dir.join("aliases"));
-            classifier.load_subclasses(&dir.join("subclasses"));
-            classifier.load_globs(dir, &mut noglobs);
-        }
-
-        classifier
-    }
-
-    fn load_aliases(&mut self, path: &Path) {
-        let Ok(content) = fs::read_to_string(path) else {
-            return;
-        };
-        for line in content.lines() {
-            let line = line.trim();
-            if line.is_empty() || line.starts_with('#') {
-                continue;
-            }
-            let mut parts = line.split_whitespace();
-            if let (Some(alias), Some(canonical)) = (parts.next(), parts.next()) {
-                self.aliases
-                    .entry(alias.to_ascii_lowercase())
-                    .or_insert_with(|| canonical.to_ascii_lowercase());
-            }
-        }
-    }
-
-    fn load_subclasses(&mut self, path: &Path) {
-        let Ok(content) = fs::read_to_string(path) else {
-            return;
-        };
-        for line in content.lines() {
-            let line = line.trim();
-            if line.is_empty() || line.starts_with('#') {
-                continue;
-            }
-            let mut parts = line.split_whitespace();
-            if let (Some(child), Some(parent)) = (parts.next(), parts.next()) {
-                let list = self.parents.entry(child.to_ascii_lowercase()).or_default();
-                let parent_lower = parent.to_ascii_lowercase();
-                if !list.contains(&parent_lower) {
-                    list.push(parent_lower);
-                }
-            }
-        }
-    }
-
-    fn load_globs(&mut self, dir: &Path, noglobs: &mut HashSet<String>) {
-        let globs2_path = dir.join("globs2");
-        if let Ok(content) = fs::read_to_string(&globs2_path) {
-            self.has_xdg_globs = true;
-            let mut dir_noglobs = Vec::new();
-            for line in content.lines() {
-                let line = line.trim();
-                if line.is_empty() || line.starts_with('#') {
-                    continue;
-                }
-                let mut parts = line.splitn(4, ':');
-                let (Some(weight_str), Some(mime_raw), Some(pattern)) =
-                    (parts.next(), parts.next(), parts.next())
-                else {
-                    continue;
-                };
-                let mime = self.canonical(mime_raw);
-                if pattern == "__NOGLOBS__" {
-                    dir_noglobs.push(mime);
-                    continue;
-                }
-                if noglobs.contains(&mime) {
-                    continue;
-                }
-                let Ok(weight) = weight_str.parse::<u32>() else {
-                    continue;
-                };
-                let case_sensitive = parts
-                    .next()
-                    .is_some_and(|flags| flags.split(',').any(|flag| flag == "cs"));
-                self.globs.push(GlobRule {
-                    weight,
-                    mime,
-                    pattern: pattern.to_owned(),
-                    case_sensitive,
-                });
-            }
-            noglobs.extend(dir_noglobs);
-            return;
-        }
-
-        let globs_path = dir.join("globs");
-        if let Ok(content) = fs::read_to_string(&globs_path) {
-            self.has_xdg_globs = true;
-            for line in content.lines() {
-                let line = line.trim();
-                if line.is_empty() || line.starts_with('#') {
-                    continue;
-                }
-                let Some((mime_raw, pattern)) = line.split_once(':') else {
-                    continue;
-                };
-                let mime = self.canonical(mime_raw);
-                if pattern == "__NOGLOBS__" || noglobs.contains(&mime) {
-                    continue;
-                }
-                self.globs.push(GlobRule {
-                    weight: 50,
-                    mime,
-                    pattern: pattern.to_owned(),
-                    case_sensitive: false,
-                });
-            }
-        }
-    }
-
-    fn canonical(&self, raw_mime: &str) -> String {
-        let mut current = raw_mime.trim().to_ascii_lowercase();
-        for _ in 0..8 {
-            let Some(next) = self.aliases.get(&current) else {
-                break;
-            };
-            if next == &current {
-                break;
-            }
-            current.clone_from(next);
-        }
-        current
-    }
-
-    pub(super) fn is_executable_mime(&self, raw_mime: &str) -> bool {
-        let start = self.canonical(raw_mime);
-        let mut visited = HashSet::new();
-        let mut queue = VecDeque::new();
-        visited.insert(start.clone());
-        queue.push_back(start);
-
-        while let Some(current) = queue.pop_front() {
-            if EXECUTABLE_MIMES.contains(&current.as_str()) {
+impl MimeDatabase {
+    fn is_executable_mime(&self, mime: &str) -> bool {
+        let name = mime.trim().to_ascii_lowercase();
+        let mut queue = VecDeque::from([self.unalias(&name).into_owned()]);
+        let mut seen = HashSet::new();
+        while let Some(mime) = queue.pop_front() {
+            if EXECUTABLE_MIMES.contains(&mime.as_str()) {
                 return true;
             }
-            if let Some(parents) = self.parents.get(&current) {
-                for parent in parents {
-                    let canon = self.canonical(parent);
-                    if visited.insert(canon.clone()) {
-                        queue.push_back(canon);
-                    }
-                }
+            if seen.insert(mime.clone()) {
+                queue.extend(self.direct_parents(&mime));
             }
         }
         false
-    }
-
-    fn filename_mimes(&self, path: &Path) -> Vec<String> {
-        let Some(name) = path.file_name().and_then(|n| n.to_str()) else {
-            return Vec::new();
-        };
-        let lower_name = name.to_ascii_lowercase();
-        let mut best_weight = 0u32;
-        let mut best_len = 0usize;
-        let mut matched: Vec<String> = Vec::new();
-
-        for rule in &self.globs {
-            let is_match = if rule.case_sensitive {
-                glob_matches(&rule.pattern, name)
-            } else {
-                glob_matches(&rule.pattern.to_ascii_lowercase(), &lower_name)
-            };
-            if !is_match {
-                continue;
-            }
-            let pat_len = rule.pattern.len();
-            if rule.weight > best_weight || (rule.weight == best_weight && pat_len > best_len) {
-                best_weight = rule.weight;
-                best_len = pat_len;
-                matched.clear();
-                matched.push(rule.mime.clone());
-            } else if rule.weight == best_weight
-                && pat_len == best_len
-                && !matched.contains(&rule.mime)
-            {
-                matched.push(rule.mime.clone());
-            }
-        }
-        matched
     }
 
     pub(super) fn requires_application(
@@ -294,58 +85,19 @@ impl ExecutableClassifier {
 
         // 3. Consult Shared MIME-Info globs and subclass hierarchy for both symlink and target
         // names, with a minimal extension fallback if no XDG MIME database is installed.
-        if self.has_xdg_globs {
-            for candidate in [original_path, resolved_path] {
-                if self
-                    .filename_mimes(candidate)
-                    .iter()
-                    .any(|mime| self.is_executable_mime(mime))
-                {
-                    return true;
-                }
+        [original_path, resolved_path].into_iter().any(|path| {
+            if !self.has_filename_rules() {
+                return has_fallback_executable_extension(path);
             }
-        } else {
-            for candidate in [original_path, resolved_path] {
-                if has_fallback_executable_extension(candidate) {
-                    return true;
-                }
-            }
-        }
-
-        false
-    }
-}
-
-fn xdg_mime_dirs() -> Vec<PathBuf> {
-    let mut dirs = Vec::new();
-    let data_home = env::var_os("XDG_DATA_HOME")
-        .map(PathBuf::from)
-        .filter(|path| path.is_absolute())
-        .or_else(|| directories::BaseDirs::new().map(|base| base.data_dir().to_path_buf()));
-    if let Some(home) = data_home {
-        dirs.push(home.join("mime"));
-    }
-
-    let data_dirs: Vec<PathBuf> = env::var_os("XDG_DATA_DIRS")
-        .map(|raw| {
-            env::split_paths(&raw)
-                .filter(|path| path.is_absolute())
-                .collect::<Vec<_>>()
+            path.file_name()
+                .and_then(|n| n.to_str())
+                .is_some_and(|name| {
+                    self.filename_candidates(name)
+                        .iter()
+                        .any(|mime| self.is_executable_mime(mime))
+                })
         })
-        .filter(|list| !list.is_empty())
-        .unwrap_or_else(|| {
-            vec![
-                PathBuf::from("/usr/local/share"),
-                PathBuf::from("/usr/share"),
-            ]
-        });
-    for dir in data_dirs {
-        let mime_dir = dir.join("mime");
-        if !dirs.contains(&mime_dir) {
-            dirs.push(mime_dir);
-        }
     }
-    dirs
 }
 
 fn looks_like_desktop_entry(header: &[u8]) -> bool {
@@ -388,41 +140,6 @@ fn read_xattr_mime_type(path: &Path) -> Option<String> {
 #[cfg(not(target_os = "linux"))]
 fn read_xattr_mime_type(_path: &Path) -> Option<String> {
     None
-}
-
-/// Simple wildcard matcher supporting `*` and `?` for `shared-mime-info` `globs2` rules.
-fn glob_matches(pattern: &str, text: &str) -> bool {
-    if let Some(suffix) = pattern.strip_prefix('*')
-        && !suffix.contains(['*', '?', '['])
-    {
-        return text.ends_with(suffix);
-    }
-    let p = pattern.as_bytes();
-    let t = text.as_bytes();
-    let (mut pi, mut ti) = (0, 0);
-    let mut star_pi: Option<usize> = None;
-    let mut star_ti = 0usize;
-
-    while ti < t.len() {
-        if pi < p.len() && (p[pi] == b'?' || p[pi] == t[ti]) {
-            pi += 1;
-            ti += 1;
-        } else if pi < p.len() && p[pi] == b'*' {
-            star_pi = Some(pi);
-            pi += 1;
-            star_ti = ti;
-        } else if let Some(sp) = star_pi {
-            pi = sp + 1;
-            star_ti += 1;
-            ti = star_ti;
-        } else {
-            return false;
-        }
-    }
-    while pi < p.len() && p[pi] == b'*' {
-        pi += 1;
-    }
-    pi == p.len()
 }
 
 #[cfg(test)]

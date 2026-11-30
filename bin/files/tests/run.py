@@ -281,7 +281,7 @@ def run_wayland_smoke(
                 app_env = bus_env.copy()
                 app_env["WAYLAND_DISPLAY"] = socket_name
                 app_env["GDS_E2E_MODE"] = "wayland"
-                app_env["RUST_LOG"] = "gds_files=info,zgui_render_wgpu::renderer::builder=info,warn"
+                app_env["RUST_LOG"] = "gds_files::app=debug,gds_files=info,zgui_render_wgpu::renderer::builder=info,warn"
 
                 baseline_rows: list[bytes] = []
                 prev_rows: list[bytes] = []

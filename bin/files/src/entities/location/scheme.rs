@@ -4,7 +4,7 @@ pub(crate) use crate::entities::location::model::address::{TagAddress, TagAddres
 use crate::entities::location::{AddressError, Location, VolumeIdentity};
 use gds::service::remote::Protocol;
 use percent_encoding::percent_decode_str;
-use std::{ffi::OsString, path::Path};
+use std::{cell::OnceCell, ffi::OsString, path::Path};
 use url::Url;
 
 /// Navigation chooses a content source; providers implement loading separately.
@@ -56,7 +56,7 @@ impl Scheme {
         }
     }
 
-    fn parse(self, input: &str, rest: &str) -> Result<Location, AddressError> {
+    fn parse(self, input: &str, rest: &str, parser: &Parser) -> Result<Location, AddressError> {
         match self {
             Self::Location => parse_location(input, rest),
             Self::Trash => parse_root_virtual(input, rest, Location::Trash),
@@ -65,9 +65,13 @@ impl Scheme {
             Self::Computer => parse_root_virtual(input, rest, Location::Volumes),
             Self::Starred => parse_root_virtual(input, rest, Location::Favorites),
             Self::Tags => parse_tags(input, rest),
-            Self::File => {
-                parse_file_with_host(input, gds::service::desktop::recent_files::local_hostname())
-            }
+            Self::File => parse_file_with_host(
+                input,
+                parser
+                    .hostname
+                    .get_or_init(gds::service::desktop::recent_files::local_hostname)
+                    .as_deref(),
+            ),
             Self::Remote(protocol) => parse_remote(input, protocol),
         }
     }
@@ -84,11 +88,23 @@ pub fn recognizes(input: &str) -> bool {
 /// # Errors
 /// Rejects unrecognized schemes and invalid scheme-specific URI syntax.
 pub fn parse(input: &str) -> Result<Location, AddressError> {
-    let Some((name, rest)) = input.split_once(':') else {
-        return Err(AddressError::Invalid(input.into()));
-    };
-    let scheme = Scheme::from_name(name).ok_or_else(|| AddressError::Invalid(input.into()))?;
-    scheme.parse(input, rest)
+    Parser::default().parse(input)
+}
+
+/// Resolves every file URI in one request against the same machine name.
+#[derive(Default)]
+pub(crate) struct Parser {
+    hostname: OnceCell<Option<String>>,
+}
+
+impl Parser {
+    pub fn parse(&self, input: &str) -> Result<Location, AddressError> {
+        let Some((name, rest)) = input.split_once(':') else {
+            return Err(AddressError::Invalid(input.into()));
+        };
+        let scheme = Scheme::from_name(name).ok_or_else(|| AddressError::Invalid(input.into()))?;
+        scheme.parse(input, rest, self)
+    }
 }
 
 pub fn parent(address: &Location) -> Option<Location> {

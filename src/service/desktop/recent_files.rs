@@ -1,15 +1,14 @@
 //! FreeDesktop Desktop Bookmark Specification 1.0 (`$XDG_DATA_HOME/recently-used.xbel`).
 //!
-//! Reads and losslessly updates the shared desktop recent-files XBEL document, preserving
-//! third-party application metadata, groups, private flags, and non-`file://` entries across
-//! concurrent desktop writers.
+//! Recording a file keeps the 1,000 most recent bookmarks across all applications. Retained
+//! bookmarks keep their third-party application metadata, groups and private flags.
 
 use std::{
     collections::HashSet,
     ffi::OsString,
     fs, io,
     path::{Path, PathBuf},
-    sync::{Mutex, MutexGuard, OnceLock},
+    sync::{Mutex, MutexGuard},
     time::{Duration, Instant, SystemTime},
 };
 
@@ -21,7 +20,8 @@ const BOOKMARK_NS: &str = "http://www.freedesktop.org/standards/desktop-bookmark
 const MIME_NS: &str = "http://www.freedesktop.org/standards/shared-mime-info";
 const FREEDESKTOP_OWNER: &str = "http://freedesktop.org";
 const MAX_XBEL_BYTES: u64 = 16 * 1024 * 1024;
-const MAX_BOOKMARKS: usize = 1000;
+// Use the same shared-history capacity as GTK's GtkRecentManager.
+const MAX_BOOKMARKS: usize = 1_000;
 const LOCK_RETRY_BUDGET: Duration = Duration::from_secs(1);
 const LOCK_RETRY_INTERVAL: Duration = Duration::from_millis(2);
 
@@ -49,7 +49,6 @@ const FILE_URI_ENCODE_SET: &AsciiSet = &CONTROLS
     .add(b']');
 
 static WRITE_LOCK: Mutex<()> = Mutex::new(());
-static LOCAL_HOSTNAME: OnceLock<Option<String>> = OnceLock::new();
 
 /// One visible local-file entry parsed from `recently-used.xbel`.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -142,7 +141,7 @@ pub fn read_from(xbel_path: &Path) -> io::Result<Vec<RecentEntry>> {
     let Some(xml) = read_xbel_string(xbel_path)? else {
         return Ok(Vec::new());
     };
-    parse_entries(&xml)
+    parse_entries(&xml, local_hostname().as_deref())
 }
 
 fn read_xbel_string(xbel_path: &Path) -> io::Result<Option<String>> {
@@ -179,7 +178,7 @@ impl<'a> ParsedXbel<'a> {
     }
 }
 
-fn parse_entries(xml: &str) -> io::Result<Vec<RecentEntry>> {
+fn parse_entries(xml: &str, hostname: Option<&str>) -> io::Result<Vec<RecentEntry>> {
     let parsed = ParsedXbel::parse(xml)?;
     let root = parsed.root();
 
@@ -194,7 +193,7 @@ fn parse_entries(xml: &str) -> io::Result<Vec<RecentEntry>> {
         if is_private_bookmark(node) {
             continue;
         }
-        let Some(path) = parse_local_file_uri(href) else {
+        let Some(path) = parse_local_file_uri_with_host(href, hostname) else {
             continue;
         };
         let added = node.attribute("added").and_then(parse_timestamp);
@@ -217,8 +216,9 @@ fn parse_entries(xml: &str) -> io::Result<Vec<RecentEntry>> {
     Ok(entries)
 }
 
-/// Record or update `file_path` in `xbel_path`, preserving all untouched bookmarks and foreign
-/// metadata losslessly.
+/// Record or update `file_path` in `xbel_path`. When the shared history exceeds 1,000 entries,
+/// evict the oldest by the latest of their visited, modified and added timestamps.
+/// Other retained bookmarks keep their original XML.
 ///
 /// # Errors
 /// Rejects non-absolute paths and reports XML or filesystem failures.
@@ -265,13 +265,16 @@ fn record_at_timestamp(
         let parsed = ParsedXbel::parse(xml)?;
         let root = parsed.root();
         envelope = DocumentEnvelope::from_root(xml, root);
+        let hostname = local_hostname();
         for node in root
             .children()
             .filter(|child| child.is_element() && child.tag_name().name() == "bookmark")
         {
             let raw = &xml[node.range()];
             let is_match = node.attribute("href").is_some_and(|href| {
-                href == target_uri || parse_local_file_uri(href).as_deref() == Some(file_path)
+                href == target_uri
+                    || parse_local_file_uri_with_host(href, hostname.as_deref()).as_deref()
+                        == Some(file_path)
             });
             if is_match && updated_existing.is_none() {
                 updated_existing = Some(update_existing_bookmark(
@@ -334,6 +337,7 @@ pub fn remove_at(xbel_path: &Path, file_path: &Path) -> io::Result<()> {
     let root = parsed.root();
 
     let envelope = DocumentEnvelope::from_root(&xml, root);
+    let hostname = local_hostname();
     let mut kept = Vec::new();
     let mut removed = false;
     for node in root
@@ -342,7 +346,7 @@ pub fn remove_at(xbel_path: &Path, file_path: &Path) -> io::Result<()> {
     {
         let matches_target = node
             .attribute("href")
-            .and_then(parse_local_file_uri)
+            .and_then(|uri| parse_local_file_uri_with_host(uri, hostname.as_deref()))
             .as_deref()
             == Some(file_path);
         if matches_target {
@@ -378,6 +382,7 @@ pub fn clear_at(xbel_path: &Path) -> io::Result<()> {
     let root = parsed.root();
 
     let envelope = DocumentEnvelope::from_root(&xml, root);
+    let hostname = local_hostname();
     let mut kept = Vec::new();
     let mut removed = false;
     for node in root
@@ -387,7 +392,7 @@ pub fn clear_at(xbel_path: &Path) -> io::Result<()> {
         let is_visible_local = !is_private_bookmark(node)
             && node
                 .attribute("href")
-                .and_then(parse_local_file_uri)
+                .and_then(|uri| parse_local_file_uri_with_host(uri, hostname.as_deref()))
                 .is_some();
         if is_visible_local {
             removed = true;
@@ -1134,21 +1139,17 @@ pub fn encode_local_file_uri(path: &Path) -> String {
     }
 }
 
-/// Cached local system hostname used for RFC 8089 `file://<hostname>/...` URI matching.
+/// Current local hostname for RFC 8089 file URIs. Keep one value per batch so
+/// a subsequent operation can observe a hostname change.
 #[must_use]
-pub fn local_hostname() -> Option<&'static str> {
-    LOCAL_HOSTNAME.get_or_init(detect_local_hostname).as_deref()
-}
-
-fn detect_local_hostname() -> Option<String> {
-    #[cfg(target_os = "linux")]
+pub fn local_hostname() -> Option<String> {
+    #[cfg(unix)]
+    if let Some(host) = nix::unistd::gethostname()
+        .ok()
+        .and_then(|s| s.into_string().ok())
+        && !host.trim().is_empty()
     {
-        if let Ok(raw) = fs::read_to_string("/proc/sys/kernel/hostname") {
-            let trimmed = raw.trim();
-            if !trimmed.is_empty() {
-                return Some(trimmed.to_owned());
-            }
-        }
+        return Some(host.trim().to_owned());
     }
     std::env::var("HOSTNAME")
         .ok()
@@ -1160,7 +1161,7 @@ fn detect_local_hostname() -> Option<String> {
 /// (empty authority, `localhost`, or the current host's name, ASCII case-insensitively).
 #[must_use]
 pub fn is_local_file_host(host: &str) -> bool {
-    is_local_file_host_with(host, local_hostname())
+    is_local_file_host_with(host, local_hostname().as_deref())
 }
 
 /// Return whether `host` refers to the local machine given an explicit `local_hostname`.
@@ -1179,7 +1180,7 @@ pub fn is_local_file_host_with(host: &str, local_hostname: Option<&str>) -> bool
 /// raw Unix path bytes.
 #[must_use]
 pub fn parse_strict_local_file_url(uri: &str) -> Option<PathBuf> {
-    parse_strict_local_file_url_with_host(uri, local_hostname())
+    parse_strict_local_file_url_with_host(uri, local_hostname().as_deref())
 }
 
 /// Parse a strict RFC 8089 local `file:` URL against an explicit `local_hostname`, preserving
@@ -1251,7 +1252,7 @@ fn decode_local_file_path(encoded_path: &str) -> Option<PathBuf> {
 /// preserving raw Unix bytes.
 #[must_use]
 pub fn parse_local_file_uri(uri: &str) -> Option<PathBuf> {
-    parse_local_file_uri_with_host(uri, local_hostname())
+    parse_local_file_uri_with_host(uri, local_hostname().as_deref())
 }
 
 /// Parse a local `file://` URI against an explicit `local_hostname`, preserving raw Unix bytes.

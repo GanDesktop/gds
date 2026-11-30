@@ -110,8 +110,8 @@ jobs:
             --allowed-uris https://static.rust-lang.org \
             --drv-path --show-trace \
             -I nixpkgs="$(nix-instantiate --find-file nixpkgs)" -I "$PWD"
-      - name: Build Files, Images and standalone portal
-        run: nix-build packaging/nix/nur.nix -A gds-files -A gds-images -A xdg-desktop-portal-gds --no-out-link
+      - name: Build Files and standalone portal
+        run: nix-build packaging/nix/nur.nix -A gds-files -A xdg-desktop-portal-gds --no-out-link
 
   build:
     name: Build ${{ matrix.target }} (x86_64)
@@ -158,16 +158,19 @@ jobs:
       - name: Collect Files and Portal packages
         env:
           TARGET: ${{ matrix.target }}
+          RELEASE_TAG: ${{ needs.prepare.outputs.tag }}
         run: |
           mkdir -p dist
+          version=${RELEASE_TAG#v}
           case "$TARGET" in
-            arch) cp target/arch/arch-latest/*.pkg.tar.zst dist/ ;;
-            debian-13) cp target/deb/debian-trixie/*.deb dist/ ;;
-            ubuntu-24.04) cp target/deb/ubuntu-noble/*.deb dist/ ;;
-            ubuntu-26.04) cp target/deb/ubuntu-resolute/*.deb dist/ ;;
-            fedora-43) cp target/rpm/fedora-43/*/*.rpm dist/ ;;
-            fedora-44) cp target/rpm/fedora-44/*/*.rpm dist/ ;;
+            arch) dir=target/arch/arch-latest; suffix="-$version-1-x86_64.pkg.tar.zst" ;;
+            debian-13) dir=target/deb/debian-trixie; suffix="_${version}-1~debian13_amd64.deb" ;;
+            ubuntu-24.04) dir=target/deb/ubuntu-noble; suffix="_${version}-1~ubuntu24.04_amd64.deb" ;;
+            ubuntu-26.04) dir=target/deb/ubuntu-resolute; suffix="_${version}-1~ubuntu26.04_amd64.deb" ;;
+            fedora-*) dir="target/rpm/$TARGET/x86_64"; suffix="-$version-1.fc${TARGET#fedora-}.x86_64.rpm" ;;
+            *) exit 1 ;;
           esac
+          cp "$dir/gds-files$suffix" "$dir/xdg-desktop-portal-gds$suffix" dist/
       - uses: actions/upload-artifact@v4
         with:
           name: packages-${{ matrix.target }}
@@ -265,8 +268,10 @@ jobs:
               bash /install.sh --yes --with-portal
               bash /install.sh --yes --uninstall
               hash -r
-              ! command -v gds-files >/dev/null 2>&1
-              ! test -e "$portal_bin"
+              if command -v gds-files >/dev/null || test -e "$portal_bin"; then
+                echo "Uninstall left a release binary behind" >&2
+                exit 1
+              fi
             '
 
   publish:

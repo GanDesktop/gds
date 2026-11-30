@@ -38,9 +38,7 @@ use zgui_ui_primitives::Binding;
 use crate::app::Gds;
 use crate::ui::button::{ButtonProps, ButtonVariant};
 use crate::ui::icon::{IconName, IconProps};
-use crate::ui::keytips::{
-    DialogScopeId, KeytipRegistry, allocate_dialog_scope_id, push_modal_scope, remove_modal_scope,
-};
+use crate::ui::keytips::{DialogScopeId, ModalRegistration};
 
 /// Canonical modal width tiers (`Sm = 420px`, `Md = 500px`, `Lg = 640px`).
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
@@ -237,36 +235,26 @@ impl DialogScope {
     /// (such as inside `DialogContent` or `ModalDialog`).
     #[must_use]
     pub fn enter() -> Self {
-        let raw_id = allocate_dialog_scope_id();
-        let id = DialogScopeId(raw_id);
-        let registry = KeytipRegistry::current();
-        if zgui::reactive::is_ui_thread() {
-            provide_local_context(id);
-        }
-        push_modal_scope(registry, raw_id);
-        on_cleanup_local(move || remove_modal_scope(registry, raw_id));
+        let registration = ModalRegistration::new();
+        let id = registration.id;
+        registration.provide();
+        registration.set_open(true);
+        on_cleanup_local(move || registration.set_open(false));
         Self { id }
     }
 
     /// Binds a modal dialog scope whose active state tracks `open` reactively.
     #[must_use]
     pub fn use_open(open: Signal<bool, LocalStorage>) -> Self {
-        let raw_id = allocate_dialog_scope_id();
-        let id = DialogScopeId(raw_id);
-        let registry = KeytipRegistry::current();
-        if zgui::reactive::is_ui_thread() {
-            provide_local_context(id);
-        }
+        let registration = ModalRegistration::new();
+        let id = registration.id;
+        registration.provide();
         let fx = RenderEffect::new(move |_| {
-            if open.get() {
-                push_modal_scope(registry, raw_id);
-            } else {
-                remove_modal_scope(registry, raw_id);
-            }
+            registration.set_open(open.get());
         });
         on_cleanup_local(move || {
             drop(fx);
-            remove_modal_scope(registry, raw_id);
+            registration.set_open(false);
         });
         Self { id }
     }

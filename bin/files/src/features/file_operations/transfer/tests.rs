@@ -1,6 +1,6 @@
 use super::{
     Batch, CollisionPolicy, CommitDisposition, CommittedDestination, DEFAULT_COPY_BUFFER_SIZE,
-    Error, Item, Mode, Node, PlannedEntry, Prepared, RemotePreviewStore, Snapshot, TransferOutcome,
+    Error, Item, Mode, Node, PlannedEntry, Prepared, PreviewSession, Snapshot, TransferOutcome,
     remove_empty_dir_if_empty,
 };
 use std::{ffi::OsString, fs, path::PathBuf};
@@ -452,7 +452,8 @@ fn remote_preview_store_enforces_private_modes_readonly_seal_and_stale_sweeps() 
 
     let root = tempfile::tempdir().expect("isolated tempdir");
     let preview_root = root.path().join("cache/gds/files/remote-preview");
-    let store = RemotePreviewStore::with_root(preview_root.clone());
+    let session = PreviewSession::default();
+    let store = session.with_root(preview_root.clone());
 
     // 1. Allocate creates 0o700 root & 0o700 subdir; drop without sealing cleans up immediately.
     let transient = store.allocate().expect("allocate transient preview dir");
@@ -509,16 +510,38 @@ fn remote_preview_store_enforces_private_modes_readonly_seal_and_stale_sweeps() 
     assert!(live_dir.exists());
     assert!(active_dir.exists());
 
-    // 4. Normal exit cleanup removes session-registered preview dirs (even with 0o400 files inside).
-    RemotePreviewStore::cleanup_session();
+    // Another process owner can use the same cache root without sharing the cleanup list.
+    let other_session = PreviewSession::default();
+    let other_dir = other_session
+        .with_root(preview_root.clone())
+        .allocate()
+        .expect("allocate second session preview");
+    let other_path = other_dir.path().join("other.pdf");
+    fs::write(&other_path, b"second preview").expect("write second preview");
+    other_dir
+        .seal_and_register(&other_path)
+        .expect("seal second preview");
+
+    drop(store);
+    assert_eq!(
+        fs::read(&sealed).expect("read retained preview"),
+        b"%PDF-1.7"
+    );
+    session.cleanup();
     assert!(!active_dir.exists());
+    assert_eq!(
+        fs::read(&other_path).expect("read other owner's preview"),
+        b"second preview"
+    );
+    other_session.cleanup();
+    assert!(!other_path.exists());
 
     // 5. Symlinked preview root is rejected.
     let real_target = root.path().join("real-dir");
     fs::create_dir(&real_target).expect("create real dir");
     let symlink_root = root.path().join("symlink-preview-root");
     symlink(&real_target, &symlink_root).expect("create symlink root");
-    let bad_store = RemotePreviewStore::with_root(symlink_root);
+    let bad_store = session.with_root(symlink_root);
     assert!(bad_store.allocate().is_err());
 }
 

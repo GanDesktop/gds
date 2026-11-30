@@ -21,6 +21,7 @@ Description: native zgui file manager for Linux desktops
  with file operations, previews and embedded terminals.
 
 Package: gds-images
+Build-Profiles: <pkg.gds.images>
 Architecture: any
 Depends: ${shlibs:Depends}, ${misc:Depends}, libwayland-client0, libxkbcommon0,
  libfontconfig1, libegl1, libvulkan1, xdg-desktop-portal

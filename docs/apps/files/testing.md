@@ -57,6 +57,16 @@ the Baloo command boundary uses executable fixtures for missing workers, command
 failures, and argument handling. These do not replace the separate test against
 installed Baloo/KIO binaries.
 
+Two Files integration tests run on demand in the development shell. For UDisks,
+set `GDS_TEST_UDISKS_MOUNT` to the primary mount point of a visible volume.
+For MIME detection, install shared-mime-info with the Ogg Vorbis and Theora
+magic rules and make its data directory available through `XDG_DATA_DIRS`.
+
+```sh
+cargo test --locked --bin gds-files --features files live_udisks_reports_capacity_for_the_expected_mount -- --ignored
+cargo test --locked --bin gds-files --features files installed_mime_database_drives_directory_enrichment_and_preview -- --ignored
+```
+
 For tag storage alone, run `cargo test --lib --no-default-features --features file-tags service::file_tags`.
 The opt-in `real_baloo_catalogue_and_local_targets` test requires an isolated Baloo database with a file tagged `工作`, `Project/design`, and `space tag`. Set `BALOO_DB_PATH`, `GDS_TEST_BALOOCTL`, `GDS_TEST_KIOCLIENT`, and `GDS_TEST_TAGGED_FILE`; on installations with nonstandard plugin paths also set `QT_PLUGIN_PATH`. Run it with:
 

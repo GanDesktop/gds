@@ -126,9 +126,9 @@ fn create_from_template_preserves_tags_even_on_readonly_template() {
 
     let tpl = tpl_dir.join("Tagged.md");
     fs::write(&tpl, b"tagged template").expect("write template");
-    if gds::service::file_tags::write(&tpl, &["Spec".into()]).is_err() {
-        return;
-    }
+    rustix::fs::setxattr(&tpl, "user.gds-test", b"1", rustix::fs::XattrFlags::empty())
+        .expect("fixture filesystem must support user xattrs");
+    gds::service::file_tags::write(&tpl, &["Spec".into()]).expect("tag source template");
     fs::set_permissions(&tpl, fs::Permissions::from_mode(0o444)).expect("chmod template readonly");
 
     let created = Request {

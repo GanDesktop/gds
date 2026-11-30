@@ -29,7 +29,7 @@ fn normalize_symbolic_svg_rewrites_breeze_and_adwaita_colors_to_current_color() 
 }
 
 #[test]
-fn decode_raster_icon_handles_svg_and_png_without_touching_thumbnail_cache() {
+fn svg_rasterization_and_png_passthrough_preserve_icon_pixels() {
     let temp = tempfile::tempdir().expect("tempdir");
     let svg_path = temp.path().join("application-pdf.svg");
     fs::write(
@@ -38,14 +38,28 @@ fn decode_raster_icon_handles_svg_and_png_without_touching_thumbnail_cache() {
     )
     .expect("write svg");
     let svg_img = decode_raster_icon(&svg_path, IconFormat::Svg, 64).expect("rasterize svg icon");
-    assert!(svg_img.url().starts_with("zgui-mem://") || !svg_img.url().is_empty());
+    let svg_bytes = zgui_image::bytes_for_url(&svg_img.url()).expect("registered SVG raster");
+    let raster = image::load_from_memory(&svg_bytes)
+        .expect("decodable raster")
+        .into_rgba8();
+    assert_eq!(raster.dimensions(), (64, 64));
+    assert_eq!(
+        raster.get_pixel(32, 32),
+        &image::Rgba([0xcc, 0x24, 0x1d, 0xff])
+    );
 
     // Write a tiny valid 4x4 PNG and verify direct passthrough succeeds.
     let png_path = temp.path().join("folder.png");
     let raw_img = image::RgbaImage::from_pixel(4, 4, image::Rgba([0x35, 0x84, 0xe4, 0xff]));
     raw_img.save(&png_path).expect("save png");
     let png_img = decode_raster_icon(&png_path, IconFormat::Png, 64).expect("decode png icon");
-    assert!(!png_img.url().is_empty());
+    let png_bytes = zgui_image::bytes_for_url(&png_img.url()).expect("registered PNG");
+    assert_eq!(
+        image::load_from_memory(&png_bytes)
+            .expect("decodable PNG")
+            .into_rgba8(),
+        raw_img
+    );
 }
 
 #[test]

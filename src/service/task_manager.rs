@@ -58,6 +58,7 @@ impl Scope {
                 id: 1,
                 parent: None,
                 name: "Application".into(),
+                source: None,
             }),
             cancel: CancellationToken::new(),
             tasks: TaskTracker::new(),
@@ -117,11 +118,14 @@ impl Scope {
         self.runtime.as_ref()
     }
 
+    #[track_caller]
     pub fn child(&self) -> Owner {
         self.named_child("Scope")
     }
 
+    #[track_caller]
     pub fn named_child(&self, name: impl Display) -> Owner {
+        let source = std::panic::Location::caller();
         let mut admission = self.admission.lock().unwrap_or_else(|e| e.into_inner());
         let mut registry = admission.as_mut();
         let mut path = self.path.clone();
@@ -131,6 +135,7 @@ impl Scope {
                 id: registry.id(),
                 parent,
                 name: name.to_string(),
+                source: Some(source),
             }),
             cancel: self.node().cancel.child_token(),
             tasks: TaskTracker::new(),
@@ -286,10 +291,23 @@ impl Scope {
         F: Future + Send + 'static,
         F::Output: Send + 'static,
     {
+        self.spawn_cancellable_with_token(name, self.token(), work)
+    }
+
+    #[track_caller]
+    pub(crate) fn spawn_cancellable_with_token<F>(
+        &self,
+        name: &str,
+        cancel: CancellationToken,
+        work: F,
+    ) -> Task<F::Output>
+    where
+        F: Future + Send + 'static,
+        F::Output: Send + 'static,
+    {
         let Some(runtime) = &self.runtime else {
             return Task::rejected(Error::NoExecutor);
         };
-        let cancel = self.token();
         let work = match self.track_named(name, Execution::Tokio, async move {
             tokio::select! {
                 biased;

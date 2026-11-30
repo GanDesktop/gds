@@ -23,7 +23,7 @@ use crate::{
         location::{Location, scheme},
     },
     features::pick_files,
-    shared::lib::clipboard::{Clipboard, Payload},
+    shared::lib::clipboard::Payload,
 };
 
 pub(in crate::pages::workspace) struct Dispatch<'a>(pub &'a Context);
@@ -250,10 +250,11 @@ impl Dispatch<'_> {
         let Some(destination) = destination else {
             return;
         };
+        let clipboard = self.0.0.clipboard.clone();
         let weak = self.0.downgrade();
         self.0.0.owner.with(|| {
             drop(spawn_local(async move {
-                let payload = Clipboard::current().read_payload().await;
+                let payload = clipboard.read_payload().await;
                 let Some(ctx) = weak.upgrade() else {
                     return;
                 };

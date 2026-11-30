@@ -7,7 +7,9 @@ use super::NotificationQueue;
 /// focuses the newest/selected notification when unfocused, and restores the prior focus target
 /// when pressed again while focused.
 pub fn focus() {
-    focus_in(NotificationQueue::active());
+    if let Some(queue) = NotificationQueue::current() {
+        focus_in(queue);
+    }
 }
 
 pub(crate) fn focus_in(queue: NotificationQueue) {
@@ -30,7 +32,9 @@ pub(crate) fn focus_in(queue: NotificationQueue) {
 
 /// Dismisses the currently focused notification, or the newest notification when unfocused (`Alt+X`).
 pub fn close_current() {
-    close_current_in(NotificationQueue::active());
+    if let Some(queue) = NotificationQueue::current() {
+        close_current_in(queue);
+    }
 }
 
 pub(crate) fn close_current_in(queue: NotificationQueue) {
@@ -51,7 +55,9 @@ pub(crate) fn close_current_in(queue: NotificationQueue) {
 
 /// Dismisses every active notification and restores any captured prior window focus (`Alt+Shift+X`).
 pub fn close_all() {
-    close_all_in(NotificationQueue::active());
+    if let Some(queue) = NotificationQueue::current() {
+        close_all_in(queue);
+    }
 }
 
 pub(crate) fn close_all_in(queue: NotificationQueue) {
@@ -61,15 +67,14 @@ pub(crate) fn close_all_in(queue: NotificationQueue) {
 /// Returns `true` when keyboard focus currently sits inside the notification stack.
 #[must_use]
 pub fn is_focused() -> bool {
-    NotificationQueue::active()
-        .focused()
-        .try_get_untracked()
-        .unwrap_or(false)
+    NotificationQueue::current().is_some_and(|queue| queue.focused().get_untracked())
 }
 
 #[cfg(test)]
 pub(crate) fn select_next() {
-    select_next_in(NotificationQueue::active());
+    if let Some(queue) = NotificationQueue::current() {
+        select_next_in(queue);
+    }
 }
 
 pub(crate) fn select_next_in(queue: NotificationQueue) {

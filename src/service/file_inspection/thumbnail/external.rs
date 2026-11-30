@@ -14,7 +14,7 @@ use std::{
     io,
     path::{Path, PathBuf},
     process::{Command, Stdio},
-    sync::{Arc, Condvar, Mutex, OnceLock},
+    sync::{Arc, Condvar, Mutex},
     time::{Duration, UNIX_EPOCH},
 };
 
@@ -135,6 +135,7 @@ impl CandidateFilter {
 /// unit tests). Unsandboxed instances are only constructed when the caller explicitly opts out.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct ExternalThumbnailers {
+    quota: Arc<ExternalSemaphore>,
     sandbox: SandboxMode,
     entries: Arc<[ThumbnailerSpec]>,
     by_mime: Arc<HashMap<String, Vec<usize>>>,
@@ -171,6 +172,7 @@ impl ExternalThumbnailers {
     /// Reports missing, non-executable, unsupported, or non-functional `bwrap` sandboxes when
     /// `use_bwrap` is `true`.
     pub async fn load(
+        quota: Arc<ExternalSemaphore>,
         use_bwrap: bool,
         bwrap_override: Option<&Path>,
         cancel: &CancellationToken,
@@ -181,10 +183,14 @@ impl ExternalThumbnailers {
         } else {
             SandboxMode::Unsandboxed
         };
-        Ok(Self::from_parts(sandbox, specs))
+        Ok(Self::from_parts(quota, sandbox, specs))
     }
 
-    fn from_parts(sandbox: SandboxMode, specs: Vec<ThumbnailerSpec>) -> Self {
+    fn from_parts(
+        quota: Arc<ExternalSemaphore>,
+        sandbox: SandboxMode,
+        specs: Vec<ThumbnailerSpec>,
+    ) -> Self {
         let mut by_mime: HashMap<String, Vec<usize>> = HashMap::new();
         for (index, spec) in specs.iter().enumerate() {
             for mime in &spec.info.mime_types {
@@ -196,6 +202,7 @@ impl ExternalThumbnailers {
         }
         let mime_count = by_mime.len();
         Self {
+            quota,
             sandbox,
             entries: Arc::from(specs),
             by_mime: Arc::new(by_mime),
@@ -222,7 +229,7 @@ impl ExternalThumbnailers {
             },
             exec_argv,
         };
-        Self::from_parts(sandbox, vec![spec])
+        Self::from_parts(Arc::default(), sandbox, vec![spec])
     }
 
     pub fn sandbox_mode(&self) -> &SandboxMode {
@@ -387,7 +394,7 @@ impl ExternalThumbnailers {
             return Err(Error::NoCover);
         }
 
-        let _permit = ExternalPermit::acquire(cancel)?;
+        let _permit = self.quota.acquire(cancel)?;
         let timeout = timeout.max(Duration::from_secs(1));
         let mut last_error: Option<Error> = None;
         let mut unavailable_error: Option<Error> = None;
@@ -509,27 +516,26 @@ fn count_unique_mimes(specs: &[ThumbnailerSpec]) -> usize {
     unique.len()
 }
 
-struct ExternalSemaphore {
+/// Limits concurrent external thumbnailer processes across all windows using this quota.
+#[derive(Debug, Default)]
+pub struct ExternalSemaphore {
     active: Mutex<usize>,
     ready: Condvar,
 }
 
-impl ExternalSemaphore {
-    const fn new() -> Self {
-        Self {
-            active: Mutex::new(0),
-            ready: Condvar::new(),
-        }
+// A runner attached to a different quota has different scheduling behavior.
+impl PartialEq for ExternalSemaphore {
+    fn eq(&self, other: &Self) -> bool {
+        std::ptr::eq(self, other)
     }
 }
+impl Eq for ExternalSemaphore {}
 
-struct ExternalPermit(&'static ExternalSemaphore);
+struct ExternalPermit<'a>(&'a ExternalSemaphore);
 
-impl ExternalPermit {
-    fn acquire(cancel: &CancellationToken) -> Result<Self, Error> {
-        static SEM: OnceLock<ExternalSemaphore> = OnceLock::new();
-        let sem = SEM.get_or_init(ExternalSemaphore::new);
-        let mut guard = sem
+impl ExternalSemaphore {
+    fn acquire(&self, cancel: &CancellationToken) -> Result<ExternalPermit<'_>, Error> {
+        let mut guard = self
             .active
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner);
@@ -537,18 +543,18 @@ impl ExternalPermit {
             if cancel.is_cancelled() {
                 return Err(Error::Io(std::io::ErrorKind::Interrupted.into()));
             }
-            let (next, _) = sem
+            let (next, _) = self
                 .ready
                 .wait_timeout(guard, Duration::from_millis(10))
                 .unwrap_or_else(std::sync::PoisonError::into_inner);
             guard = next;
         }
         *guard += 1;
-        Ok(Self(sem))
+        Ok(ExternalPermit(self))
     }
 }
 
-impl Drop for ExternalPermit {
+impl Drop for ExternalPermit<'_> {
     fn drop(&mut self) {
         let mut guard = self
             .0

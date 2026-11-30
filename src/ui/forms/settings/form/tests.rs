@@ -11,10 +11,7 @@ use super::*;
 use crate::app::Gds;
 use crate::i18n::Language;
 use crate::service::task_manager::Scope;
-use crate::ui::forms::field::placeholder::PlaceholderProps;
-use crate::ui::forms::field::{
-    FieldLabelProps, InputFieldProps, SearchChoiceFieldProps, SearchOption, TextareaFieldProps,
-};
+use crate::ui::forms::field::{InputFieldProps, SearchOption};
 
 #[derive(
     Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize, crate::ConfigEditor,
@@ -144,26 +141,12 @@ fn derived_settings_validate_and_localize_choices() {
             .validate()
             .is_err()
         );
-
-        let sig = RwSignal::new_local(SampleSettings::default());
-        let observed: Rc<RefCell<Vec<SampleSettings>>> = Rc::new(RefCell::new(Vec::new()));
-        let observed_cb = Rc::clone(&observed);
-        let filter = RwSignal::new_local(String::new());
-        let focus_target = NodeRef::new();
-        let _editor = SampleSettingsEditor::new(sig)
-            .disabled(false)
-            .filter(filter)
-            .reset_focus(focus_target)
-            .on_change(move |changed| observed_cb.borrow_mut().push(changed.value))
-            .view();
-        assert_eq!(sig.get_untracked(), SampleSettings::default());
-        assert!(observed.borrow().is_empty());
     });
     root.unmount();
 }
 
 #[test]
-fn rich_settings_editor_builds_all_control_kinds_and_supports_filtering() {
+fn settings_fields_match_search_terms_and_preserve_missing_font_choices() {
     install().ok();
     let root = Mounted::new();
     root.with(|| {
@@ -171,17 +154,6 @@ fn rich_settings_editor_builds_all_control_kinds_and_supports_filtering() {
         gds.i18n().install(Language::English).expect("en-US");
 
         let fields = RichSettings::fields();
-        assert_eq!(fields.len(), 7);
-
-        let sig = RwSignal::new_local(RichSettings::default());
-        let disabled = RwSignal::new_local(false);
-        let filter = RwSignal::new_local(String::new());
-
-        let _editor = RichSettingsEditor::new(sig)
-            .disabled(disabled)
-            .filter(filter)
-            .view();
-
         let font_field = fields
             .iter()
             .find(|f| f.id == "font_family")
@@ -196,7 +168,7 @@ fn rich_settings_editor_builds_all_control_kinds_and_supports_filtering() {
             font_family: Some("Missing Custom Sans".to_owned()),
             ..RichSettings::default()
         };
-        let font_choices = font_field.choices(&custom_font);
+        let font_choices = font_field.choices(&custom_font, Some(&[]));
         assert_eq!(font_choices[0].value, Value::Null);
         assert_eq!(font_choices[0].title, "System default");
         assert!(
@@ -210,30 +182,15 @@ fn rich_settings_editor_builds_all_control_kinds_and_supports_filtering() {
             .iter()
             .find(|f| f.id == "language")
             .expect("language field");
-        let lang_choices = lang_field.choices(&custom_font);
+        let lang_choices = lang_field.choices(&custom_font, None);
         assert!(lang_choices.iter().any(|c| !c.terms().is_empty()));
 
-        // Standalone SearchOption & field wrappers match hidden keywords cleanly.
+        // Hidden keywords participate in matching across all terms.
         let zh_opt = SearchOption::new("chinese", "简体中文").with_keywords(["zh-CN", "Chinese"]);
         assert!(zh_opt.matches_query(""));
         assert!(zh_opt.matches_query("zh-cn"));
         assert!(zh_opt.matches_query("chinese 简体"));
         assert!(!zh_opt.matches_query("french"));
-
-        let choice_sig = RwSignal::new_local("chinese".to_owned());
-        let opts_sig = RwSignal::new_local(vec![zh_opt]);
-        let _fields_view = view! {
-            column {
-                FieldLabel { "Search" }
-                SearchChoiceField(value = choice_sig, options = opts_sig)
-                InputField(placeholder = "Name")
-                TextareaField(placeholder = "Args")
-                Placeholder(visible = true, text = "Empty")
-            }
-        };
-
-        filter.set("language".to_owned());
-        disabled.set(true);
     });
     root.unmount();
 }

@@ -1,7 +1,7 @@
 use std::{ffi::OsStr, fs};
 
 use super::*;
-use crate::entities::file::api::directory::content::mime_db::MimeDatabase;
+use gds::service::desktop::mime::MimeDatabase;
 
 fn conflict_fixture_db() -> (tempfile::TempDir, MimeDatabase) {
     let root = tempfile::tempdir().expect("create disambiguation fixture");

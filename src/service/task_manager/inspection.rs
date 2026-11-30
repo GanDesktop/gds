@@ -22,6 +22,7 @@ pub struct ScopeSnapshot {
     pub parent: Option<u64>,
     pub name: String,
     pub cancelling: bool,
+    pub source: Option<&'static Location<'static>>,
 }
 
 #[derive(Clone, Debug)]
@@ -53,6 +54,7 @@ pub(super) struct ScopeInfo {
     pub id: u64,
     pub parent: Option<u64>,
     pub name: String,
+    pub source: Option<&'static Location<'static>>,
 }
 
 pub(super) struct Registration {
@@ -131,6 +133,7 @@ impl Inspector {
                     parent: info.parent,
                     name: info.name.clone(),
                     cancelling: scope.cancel.is_cancelled(),
+                    source: info.source,
                 })
             })
             .collect();

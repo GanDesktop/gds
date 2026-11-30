@@ -10,7 +10,7 @@ use fluent_syntax::ast::Entry;
 use serde::{Deserialize, Serialize};
 use std::{
     collections::{HashMap, HashSet},
-    sync::{Arc, Mutex, OnceLock},
+    sync::{Arc, Mutex},
 };
 use thiserror::Error;
 use unic_langid::LanguageIdentifier;
@@ -60,6 +60,7 @@ pub struct Catalog {
     language: Language,
     bundle: FluentBundle<FluentResource>,
     labels: HashMap<String, Arc<str>>,
+    reported_missing: Mutex<HashSet<String>>,
 }
 
 impl Catalog {
@@ -113,6 +114,7 @@ impl Catalog {
             language,
             bundle,
             labels: HashMap::new(),
+            reported_missing: Mutex::default(),
         };
         for id in ids {
             if let Some(value) = catalog.format(&id, &FluentArgs::new()) {
@@ -147,44 +149,35 @@ impl Catalog {
         }
         self.format(id, arguments.unwrap_or(&FluentArgs::new()))
             .unwrap_or_else(|| {
-                report_missing_message(self.language, id);
+                self.report_missing_with(id, report_missing_message);
                 id.to_owned()
             })
     }
-}
 
-static REPORTED_MISSING_MESSAGES: OnceLock<Mutex<HashSet<(Language, String)>>> = OnceLock::new();
-
-fn report_missing_with(
-    reported: &Mutex<HashSet<(Language, String)>>,
-    language: Language,
-    id: &str,
-    emit: impl FnOnce(Language, &str),
-) {
-    let is_new = reported
-        .lock()
-        .unwrap_or_else(|poisoned| poisoned.into_inner())
-        .insert((language, id.to_owned()));
-    if is_new {
-        emit(language, id);
+    fn report_missing_with(&self, id: &str, emit: impl FnOnce(Language, &str)) {
+        let is_new = self
+            .reported_missing
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner())
+            .insert(id.to_owned());
+        if is_new {
+            emit(self.language, id);
+        }
     }
 }
 
 fn report_missing_message(language: Language, id: &str) {
-    let reported = REPORTED_MISSING_MESSAGES.get_or_init(|| Mutex::new(HashSet::new()));
-    report_missing_with(reported, language, id, |language, id| {
-        #[cfg(feature = "app")]
-        tracing::warn!(
-            id,
-            locale = language.locale(),
-            "missing or invalid Fluent message"
-        );
-        #[cfg(not(feature = "app"))]
-        eprintln!(
-            "Missing or invalid Fluent message ({}): {id}",
-            language.locale()
-        );
-    });
+    #[cfg(feature = "app")]
+    tracing::warn!(
+        id,
+        locale = language.locale(),
+        "missing or invalid Fluent message"
+    );
+    #[cfg(not(feature = "app"))]
+    eprintln!(
+        "Missing or invalid Fluent message ({}): {id}",
+        language.locale()
+    );
 }
 
 #[cfg(feature = "app")]

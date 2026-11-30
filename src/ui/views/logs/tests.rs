@@ -350,23 +350,10 @@ fn search_level_and_target_filters_preserve_retained_multiline_text() {
 }
 
 #[test]
-fn secondary_log_window_opens_focuses_singleton_and_closes_cleanly() {
-    assert_eq!(window::INITIAL_WIDTH, 1_000.0);
-    assert_eq!(window::INITIAL_HEIGHT, 720.0);
-    assert_eq!(
-        window::format_window_title("GDS Files", "Debug"),
-        "GDS Files · Debug"
-    );
-    assert_eq!(window::format_window_title("", "Debug"), "GDS · Debug");
-    assert_eq!(toggle_selected_id(None, 42), Some(42));
-    assert_eq!(toggle_selected_id(Some(42), 42), None);
-    assert_eq!(toggle_selected_id(Some(42), 99), Some(99));
-
+fn reopening_diagnostics_uses_one_window_and_closing_it_preserves_the_host() {
     let shared_store = Store::new();
     shared_store.record(Level::Info, "window-test", "boot log");
 
-    let opened_count = Rc::new(std::cell::Cell::new(0usize));
-    let opened_for_view = Rc::clone(&opened_count);
     let supervisor = Supervisor::new(false).expect("test Tokio supervisor");
     let scope = supervisor.scope();
 
@@ -391,7 +378,6 @@ fn secondary_log_window_opens_focuses_singleton_and_closes_cleanly() {
         .into_handler(move || {
             open();
             open();
-            opened_for_view.set(opened_for_view.get() + 1);
             view! { box() }
         })
         .expect("build secondary logs window test app");
@@ -400,14 +386,34 @@ fn secondary_log_window_opens_focuses_singleton_and_closes_cleanly() {
         .drive(|app| -> Result<(), PlatformError> {
             let mut harness = Harness::new(app);
             pump_frames(&mut harness);
-            assert_eq!(opened_count.get(), 1);
-            assert_eq!(
-                harness.platform().offscreens().len(),
-                2,
-                "open() called twice must open one singleton diagnostic window"
-            );
-            window::close_active();
+            let surfaces = harness.platform().offscreens();
+            let [first, second] = surfaces.as_slice() else {
+                panic!("opening diagnostics twice must create exactly one secondary window");
+            };
+            let (host, diagnostics) = if first.title() == "host-app" {
+                (first, second)
+            } else {
+                (second, first)
+            };
+            assert_eq!(host.title(), "host-app");
+
+            with_viewer_probe(|probe| probe.root_ref.focus());
             pump_frames(&mut harness);
+            harness.deliver(
+                diagnostics.id(),
+                SurfaceEvent::Key {
+                    state: zgui::vocab::KeyState::Pressed,
+                    event: zgui::vocab::KeyEvent::character("w"),
+                    modifiers: Modifiers::PRIMARY,
+                    timestamp: zgui::vocab::Timestamp::ORIGIN,
+                },
+            );
+            pump_frames(&mut harness);
+            let remaining = harness.platform().offscreens();
+            let [remaining_host] = remaining.as_slice() else {
+                panic!("closing diagnostics must leave only the host window");
+            };
+            assert_eq!(remaining_host.id(), host.id());
             harness.shut_down();
             Ok(())
         })

@@ -95,7 +95,7 @@ const SHEET: &str = css!(
     "#
 );
 
-/// Active modal dialog scope identifier inherited by controls mounted inside a modal dialog.
+/// Window-local modal dialog identifier inherited by controls mounted inside a modal dialog.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub struct DialogScopeId(pub u64);
 
@@ -103,9 +103,15 @@ impl DialogScopeId {
     /// Returns the enclosing modal dialog scope, if the caller is mounted inside one.
     #[must_use]
     pub fn current() -> Option<Self> {
-        zgui::reactive::is_ui_thread()
+        let id = zgui::reactive::is_ui_thread()
             .then(use_local_context::<Self>)
-            .flatten()
+            .flatten()?;
+        if let Some(origin) = use_local_context::<ModalRegistration>()
+            && origin.window.hosts != KeytipWindow::current().hosts
+        {
+            return None;
+        }
+        Some(id)
     }
 }
 
@@ -117,24 +123,60 @@ struct OcclusionEntry {
     visible: Signal<bool, LocalStorage>,
 }
 
-struct FallbackModalEntry {
-    host: Option<zgui::view::HostHandle>,
-    scope_id: u64,
+#[derive(Clone, Copy, Default)]
+struct KeytipWindow {
+    sequence: StoredValue<u64, LocalStorage>,
+    hosts: StoredValue<Vec<KeytipRegistry>, LocalStorage>,
+    occlusions: StoredValue<Vec<OcclusionEntry>, LocalStorage>,
+    fallback_modals: RwSignal<Vec<u64>, LocalStorage>,
 }
 
-struct RegisteredHost {
-    id: u64,
-    host: Option<zgui::view::HostHandle>,
-    registry: KeytipRegistry,
+impl KeytipWindow {
+    fn current() -> Self {
+        crate::app::ui::host::state().expect("register keytips under a mounted owner")
+    }
+
+    fn next_id(self) -> u64 {
+        self.sequence
+            .try_update_value(|id| {
+                *id += 1;
+                *id
+            })
+            .expect("keytip window is mounted")
+    }
 }
 
+// Ownerless API callers can identify a single host without retaining any window or signal.
 thread_local! {
-    static NEXT_SCOPE_ID: Cell<u64> = const { Cell::new(1) };
-    static NEXT_HOST_ID: Cell<u64> = const { Cell::new(1) };
-    static HOST_REGISTRIES: RefCell<Vec<RegisteredHost>> = const { RefCell::new(Vec::new()) };
-    static FALLBACK_MODAL_SCOPES: RefCell<Vec<FallbackModalEntry>> = const { RefCell::new(Vec::new()) };
-    static NEXT_OCCLUSION_ID: Cell<u64> = const { Cell::new(1) };
-    static OCCLUSION_SURFACES: RefCell<Vec<OcclusionEntry>> = const { RefCell::new(Vec::new()) };
+    static HOST_COUNTS: Cell<(usize, usize)> = const { Cell::new((0, 0)) };
+}
+
+struct CountedHost {
+    modal: Cell<bool>,
+}
+
+impl CountedHost {
+    fn new() -> Self {
+        HOST_COUNTS.update(|(hosts, active)| (hosts + 1, active));
+        Self {
+            modal: Cell::new(false),
+        }
+    }
+
+    fn set_modal(&self, open: bool) {
+        let previous = self.modal.replace(open);
+        if previous != open {
+            HOST_COUNTS.update(|(hosts, active)| {
+                (hosts, active + usize::from(open) - usize::from(previous))
+            });
+        }
+    }
+}
+
+impl Drop for CountedHost {
+    fn drop(&mut self) {
+        HOST_COUNTS.update(|(hosts, active)| (hosts - 1, active - usize::from(self.modal.get())));
+    }
 }
 
 /// Registers a floating overlay surface (such as the notification toast stack) whose bounds
@@ -144,41 +186,41 @@ pub(crate) fn register_occlusion_surface(
     surface_node: NodeRef,
     visible: Signal<bool, LocalStorage>,
 ) {
-    let id = NEXT_OCCLUSION_ID.with(|cell| {
-        let id = cell.get();
-        cell.set(id.saturating_add(1));
-        id
-    });
-    OCCLUSION_SURFACES.with(|list| {
-        list.borrow_mut().push(OcclusionEntry {
+    let window = KeytipWindow::current();
+    let id = window.next_id();
+    window.occlusions.update_value(|entries| {
+        entries.push(OcclusionEntry {
             id,
             owner_node,
             surface_node,
             visible,
-        });
+        })
     });
     on_cleanup_local(move || {
-        OCCLUSION_SURFACES.with(|list| {
-            list.borrow_mut().retain(|entry| entry.id != id);
-        });
+        window
+            .occlusions
+            .try_update_value(|entries| entries.retain(|entry| entry.id != id));
     });
 }
 
-fn active_occlusion_surface(window_root_id: Option<NodeId>) -> Option<(NodeRef, Rect<CssPx, Css>)> {
-    if !zgui::reactive::is_ui_thread() {
-        return None;
-    }
+fn active_occlusion_surface(
+    window: KeytipWindow,
+    window_root_id: Option<NodeId>,
+) -> Option<(NodeRef, Rect<CssPx, Css>)> {
     let root_id = window_root_id?;
-    let entry = OCCLUSION_SURFACES.with(|list| {
-        list.borrow().iter().rev().copied().find(|entry| {
-            let entry_root = entry
-                .surface_node
-                .window_root()
-                .or_else(|| entry.owner_node.window_root())
-                .and_then(|r| r.get_untracked());
-            entry_root == Some(root_id)
+    let entry = window
+        .occlusions
+        .try_with_value(|list| {
+            list.iter().rev().copied().find(|entry| {
+                let entry_root = entry
+                    .surface_node
+                    .window_root()
+                    .or_else(|| entry.owner_node.window_root())
+                    .and_then(|r| r.get_untracked());
+                entry_root == Some(root_id)
+            })
         })
-    })?;
+        .flatten()?;
     if entry.visible.try_get() != Some(true) {
         return None;
     }
@@ -194,101 +236,77 @@ fn active_occlusion_surface(window_root_id: Option<NodeId>) -> Option<(NodeRef, 
     (rect.size.width.0 > 0.0 && rect.size.height.0 > 0.0).then_some((entry.surface_node, rect))
 }
 
-pub(crate) fn allocate_dialog_scope_id() -> u64 {
-    NEXT_SCOPE_ID.with(|cell| {
-        let id = cell.get();
-        cell.set(id.saturating_add(1));
-        id
-    })
+#[derive(Clone, Copy)]
+pub(crate) struct ModalRegistration {
+    pub id: DialogScopeId,
+    window: KeytipWindow,
+    stack: RwSignal<Vec<u64>, LocalStorage>,
+    counted: Option<StoredValue<CountedHost, LocalStorage>>,
 }
 
-pub(crate) fn push_modal_scope(registry: Option<KeytipRegistry>, scope_id: u64) {
-    if let Some(reg) = registry {
-        let _ = reg.modal_scopes.try_update(|stack| {
-            if !stack.contains(&scope_id) {
-                stack.push(scope_id);
-            }
-        });
-        return;
-    }
-    let host = current_host();
-    FALLBACK_MODAL_SCOPES.with(|stack| {
-        let mut stack = stack.borrow_mut();
-        if !stack.iter().any(|entry| entry.scope_id == scope_id) {
-            stack.push(FallbackModalEntry { host, scope_id });
+impl ModalRegistration {
+    pub fn new() -> Self {
+        let window = KeytipWindow::current();
+        let registry = KeytipRegistry::current();
+        Self {
+            id: DialogScopeId(window.next_id()),
+            window,
+            stack: registry.map_or(window.fallback_modals, |reg| reg.modal_scopes),
+            counted: registry.map(|reg| reg.counted),
         }
-    });
-}
-
-pub(crate) fn remove_modal_scope(registry: Option<KeytipRegistry>, scope_id: u64) {
-    if let Some(reg) = registry {
-        let _ = reg.modal_scopes.try_update(|stack| {
-            stack.retain(|&id| id != scope_id);
-        });
-        return;
     }
-    FALLBACK_MODAL_SCOPES.with(|stack| {
-        stack
-            .borrow_mut()
-            .retain(|entry| entry.scope_id != scope_id);
-    });
+
+    pub fn provide(self) {
+        provide_local_context(self.id);
+        provide_local_context(self);
+    }
+
+    pub fn set_open(self, open: bool) {
+        let active = self.stack.try_maybe_update(|stack| {
+            if stack.contains(&self.id.0) == open {
+                return (false, !stack.is_empty());
+            }
+            if open {
+                stack.push(self.id.0);
+            } else {
+                stack.retain(|id| *id != self.id.0);
+            }
+            (true, !stack.is_empty())
+        });
+        if let (Some(counted), Some(active)) = (self.counted, active) {
+            counted.try_with_value(|host| host.set_modal(active));
+        }
+    }
 }
 
-/// Returns `true` when at least one modal `DialogScope` is currently active in the window.
+/// Returns whether this window has an active modal. Outside a window only an unambiguous host answers.
 #[must_use]
 pub fn has_active_modal_scope() -> bool {
-    if let Some(reg) = KeytipRegistry::current() {
-        return reg
+    if !zgui::reactive::is_ui_thread() {
+        return false;
+    }
+    if let Some(registry) = KeytipRegistry::current() {
+        return registry
             .modal_scopes
-            .try_get_untracked()
-            .is_some_and(|stack| !stack.is_empty());
+            .try_with_untracked(|s| !s.is_empty())
+            .unwrap_or(false);
     }
-    if let Some(active_host) = current_host() {
-        let host_modal = HOST_REGISTRIES.with(|list| {
-            list.borrow()
-                .iter()
-                .rev()
-                .find(|entry| {
-                    entry
-                        .host
-                        .as_ref()
-                        .is_some_and(|registered| registered.ptr_eq(&active_host))
-                })
-                .map(|entry| {
-                    entry
-                        .registry
-                        .modal_scopes
-                        .try_get_untracked()
-                        .is_some_and(|stack| !stack.is_empty())
-                })
-        });
-        if let Some(active) = host_modal {
-            return active;
+    if let Some(window) = crate::app::ui::host::state::<KeytipWindow>() {
+        if current_host().is_some() {
+            let registry = window.hosts.with_value(|hosts| hosts.last().copied());
+            if let Some(registry) = registry {
+                return registry
+                    .modal_scopes
+                    .try_with_untracked(|s| !s.is_empty())
+                    .unwrap_or(false);
+            }
+            return window.fallback_modals.with_untracked(|s| !s.is_empty());
         }
-        return FALLBACK_MODAL_SCOPES.with(|stack| {
-            stack.borrow().iter().any(|entry| {
-                entry
-                    .host
-                    .as_ref()
-                    .is_some_and(|registered| registered.ptr_eq(&active_host))
-            })
-        });
-    }
-    if FALLBACK_MODAL_SCOPES.with(|stack| stack.borrow().iter().any(|entry| entry.host.is_none())) {
-        return true;
-    }
-    HOST_REGISTRIES.with(|list| {
-        let hosts = list.borrow();
-        if hosts.len() == 1 {
-            hosts[0]
-                .registry
-                .modal_scopes
-                .try_get_untracked()
-                .is_some_and(|stack| !stack.is_empty())
-        } else {
-            false
+        if window.fallback_modals.with_untracked(|s| !s.is_empty()) {
+            return true;
         }
-    })
+    }
+    HOST_COUNTS.get() == (1, 1)
 }
 
 pub(crate) fn scope_allows(active_modals: &[u64], hint_scope: Option<u64>) -> bool {
@@ -327,6 +345,8 @@ pub struct StagedHint {
 /// Window-local passive modifier-hold state and staged keytip registry.
 #[derive(Clone, Copy)]
 pub struct KeytipRegistry {
+    window: KeytipWindow,
+    counted: StoredValue<CountedHost, LocalStorage>,
     held: RwSignal<Option<HeldModifier>, LocalStorage>,
     active: RwSignal<bool, LocalStorage>,
     suppressed_until_release: RwSignal<bool, LocalStorage>,
@@ -340,9 +360,10 @@ impl KeytipRegistry {
     /// Returns the enclosing window's [`KeytipRegistry`], if running inside a [`KeytipHost`].
     #[must_use]
     pub fn current() -> Option<Self> {
-        zgui::reactive::is_ui_thread()
+        let registry = zgui::reactive::is_ui_thread()
             .then(use_local_context::<Self>)
-            .flatten()
+            .flatten()?;
+        (registry.window.hosts == KeytipWindow::current().hosts).then_some(registry)
     }
 
     /// Signal carrying the currently held modifier group (`Ctrl` or `Alt`), if any.
@@ -1029,6 +1050,7 @@ fn render_positioned_keytip(
 }
 
 fn sample_keytips(
+    window: KeytipWindow,
     host_ref: NodeRef,
     held_mod: HeldModifier,
     active_modals: &[u64],
@@ -1039,7 +1061,8 @@ fn sample_keytips(
         let _ = host_ref.get();
     }
     let window_root = host_ref.window_root();
-    let toast_occlusion = active_occlusion_surface(window_root.and_then(|r| r.get_untracked()));
+    let toast_occlusion =
+        active_occlusion_surface(window, window_root.and_then(|r| r.get_untracked()));
     let content = window_root
         .and_then(|root| {
             let bounds = root.window_bounds()?;
@@ -1220,8 +1243,7 @@ fn schedule_keytip_frame(
     frame_slot: &Rc<RefCell<Option<FrameHandle>>>,
     host_ref: NodeRef,
     effective_held: Signal<Option<HeldModifier>, LocalStorage>,
-    modal_scopes: RwSignal<Vec<u64>, LocalStorage>,
-    hints: RwSignal<Vec<StagedHint>, LocalStorage>,
+    registry: KeytipRegistry,
     visible_items: RwSignal<Vec<VisibleKeytip>, LocalStorage>,
     positions: RwSignal<HashMap<u64, (f32, f32)>, LocalStorage>,
 ) {
@@ -1236,18 +1258,23 @@ fn schedule_keytip_frame(
             commit_keytip_sample(visible_items, positions, Vec::new(), HashMap::new());
             return;
         };
-        let active_modals = modal_scopes.get_untracked();
-        let staged = hints.get_untracked();
-        let (next_items, next_positions) =
-            sample_keytips(host_ref, held_mod, &active_modals, &staged, false);
+        let active_modals = registry.modal_scopes.get_untracked();
+        let staged = registry.hints.get_untracked();
+        let (next_items, next_positions) = sample_keytips(
+            registry.window,
+            host_ref,
+            held_mod,
+            &active_modals,
+            &staged,
+            false,
+        );
         commit_keytip_sample(visible_items, positions, next_items, next_positions);
         schedule_keytip_frame(
             &timers_next,
             &slot_cb,
             host_ref,
             effective_held,
-            modal_scopes,
-            hints,
+            registry,
             visible_items,
             positions,
         );
@@ -1358,7 +1385,10 @@ pub fn KeytipHost(
     let next_hint_id = RwSignal::new_local(1);
     let prefix = RwSignal::new_local(String::new());
 
+    let window = KeytipWindow::current();
     let registry = KeytipRegistry {
+        window,
+        counted: StoredValue::new_local(CountedHost::new()),
         held,
         active,
         suppressed_until_release,
@@ -1369,23 +1399,11 @@ pub fn KeytipHost(
     };
     provide_local_context(registry);
 
-    let host_entry_id = NEXT_HOST_ID.with(|cell| {
-        let id = cell.get();
-        cell.set(id.saturating_add(1));
-        id
-    });
-    let host_handle = current_host();
-    HOST_REGISTRIES.with(|list| {
-        list.borrow_mut().push(RegisteredHost {
-            id: host_entry_id,
-            host: host_handle,
-            registry,
-        });
-    });
+    window.hosts.update_value(|hosts| hosts.push(registry));
     on_cleanup_local(move || {
-        HOST_REGISTRIES.with(|list| {
-            list.borrow_mut().retain(|entry| entry.id != host_entry_id);
-        });
+        window
+            .hosts
+            .try_update_value(|hosts| hosts.retain(|reg| reg.counted != registry.counted));
     });
 
     // If an external caller clears `active` to `false` (e.g. opening a menu overlay), suppress
@@ -1486,7 +1504,7 @@ pub fn KeytipHost(
             let active_modals = modal_scopes.get();
             let staged = hints.get();
             let (next_items, next_positions) =
-                sample_keytips(host_ref, held_mod, &active_modals, &staged, true);
+                sample_keytips(window, host_ref, held_mod, &active_modals, &staged, true);
             commit_keytip_sample(visible_items, positions, next_items, next_positions);
             if let Some(ref timers) = timers {
                 schedule_keytip_frame(
@@ -1494,8 +1512,7 @@ pub fn KeytipHost(
                     &tracking_frame,
                     host_ref,
                     effective_held,
-                    modal_scopes,
-                    hints,
+                    registry,
                     visible_items,
                     positions,
                 );

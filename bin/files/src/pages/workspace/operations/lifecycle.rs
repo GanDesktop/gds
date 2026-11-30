@@ -27,7 +27,7 @@ use crate::{
         location::{Location, scheme},
     },
     features::file_operations::history,
-    shared::{i18n, lib::clipboard::Clipboard},
+    shared::i18n,
 };
 
 const NAME_PREVIEW_LIMIT: usize = 5;
@@ -151,7 +151,8 @@ impl Lifecycle<'_> {
     }
 
     pub(in crate::pages::workspace) fn cancel_clipboard_cut(&self) -> bool {
-        let Some(snapshot) = Clipboard::current()
+        let clipboard = self.0.0.clipboard.clone();
+        let Some(snapshot) = clipboard
             .snapshot_untracked()
             .filter(|snap| snap.can_cancel())
         else {
@@ -161,7 +162,7 @@ impl Lifecycle<'_> {
         let weak = self.0.downgrade();
         self.0.0.owner.with(|| {
             drop(spawn_local(async move {
-                let result = Clipboard::current().remove(snapshot, paths).await;
+                let result = clipboard.remove(snapshot, paths).await;
                 if let Some(ctx) = weak.upgrade() {
                     if let Err(error) = result {
                         ctx.report_notice(error.to_string());
@@ -248,10 +249,11 @@ impl Lifecycle<'_> {
         let scope = self.0.scope();
         let cancel = scope.token();
         let record_path = path.clone();
+        let desktop =
+            Desktop::new(scope).with_mime_database(directory::MimeGeneration::current().dataset());
         self.0.work(
             "Open file",
             async move {
-                let desktop = Desktop::new(scope);
                 tokio::select! {
                     biased;
                     () = cancel.cancelled() => Ok(OpenOutcome::Cancelled),
@@ -487,15 +489,18 @@ impl Lifecycle<'_> {
     }
 
     fn record_recent_file(&self, path: PathBuf) {
+        let mime = directory::MimeGeneration::current();
         self.0.blocking(
             "Record recent file",
             move || {
-                let mime = directory::Entry::inspect(&path).ok().and_then(|entry| {
-                    entry
-                        .details
-                        .display_content()
-                        .and_then(|c| c.mime.as_ref().map(|m| m.to_string()))
-                });
+                let mime = directory::Entry::inspect_in(&mime, &path)
+                    .ok()
+                    .and_then(|entry| {
+                        entry
+                            .details
+                            .display_content()
+                            .and_then(|c| c.mime.as_ref().map(|m| m.to_string()))
+                    });
                 if let Err(error) = gds::service::desktop::recent_files::record_default(
                     &path,
                     mime.as_deref(),

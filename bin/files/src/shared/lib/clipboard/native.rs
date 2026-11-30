@@ -2,10 +2,7 @@
 
 use std::{future::Future, path::PathBuf, sync::Arc};
 
-use gds::{
-    app::Gds,
-    service::{desktop::file_transfer, task_manager::Scope},
-};
+use gds::service::{desktop::file_transfer, task_manager::Scope};
 use zgui::platform::{ClipboardError, ClipboardMime, ClipboardMimeOffer, LazyMimeProvider};
 use zgui::prelude::{ClipboardKind, Clipboards};
 
@@ -71,15 +68,13 @@ impl NativeClipboard {
         }
     }
 
-    pub(super) fn portal_lazy_providers(paths: Vec<PathBuf>) -> Vec<(String, LazyMimeProvider)> {
-        let Some(scope) = Gds::try_current().and_then(|gds| {
-            gds.tasks()
-                .scope()
-                .has_runtime()
-                .then(|| gds.tasks().scope())
-        }) else {
+    pub(super) fn portal_lazy_providers(
+        scope: Scope,
+        paths: Vec<PathBuf>,
+    ) -> Vec<(String, LazyMimeProvider)> {
+        if !scope.has_runtime() {
             return Vec::new();
-        };
+        }
         Self::portal_lazy_provider(scope, paths)
             .into_iter()
             .collect()

@@ -1,6 +1,7 @@
 use super::*;
+use std::fs;
 
-fn fixture_classifier(root: &Path) -> ExecutableClassifier {
+fn fixture_classifier(root: &Path) -> MimeDatabase {
     let mime_dir = root.join("mime");
     fs::create_dir_all(&mime_dir).expect("create mime dir");
     fs::write(
@@ -33,7 +34,7 @@ fn fixture_classifier(root: &Path) -> ExecutableClassifier {
         ),
     )
     .expect("write globs2");
-    ExecutableClassifier::from_mime_dirs(&[mime_dir])
+    MimeDatabase::from_directory(root)
 }
 
 #[test]

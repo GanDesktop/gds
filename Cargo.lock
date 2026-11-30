@@ -2969,7 +2969,7 @@ dependencies = [
 
 [[package]]
 name = "gds"
-version = "0.0.5"
+version = "0.0.6"
 dependencies = [
  "agent-client-protocol",
  "alacritty_terminal",
@@ -2988,6 +2988,7 @@ dependencies = [
  "flate2",
  "fluent-bundle",
  "fluent-syntax",
+ "fontconfig-parser",
  "freedesktop-desktop-entry",
  "futures",
  "futures-lite",
@@ -3024,6 +3025,7 @@ dependencies = [
  "rust-ini",
  "rustix 1.1.5",
  "rustls",
+ "scoped-tls",
  "serde",
  "serde_json",
  "sha2 0.10.9",

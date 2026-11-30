@@ -3,7 +3,7 @@ use super::{
     Filter, Options, Outcome,
     model::{OutcomeSlot, PickerMode},
 };
-use crate::entities::file::directory::{Entry, EntryKind, LinkTarget};
+use crate::entities::file::directory::{Entry, EntryKind, LinkTarget, MimeGeneration};
 use gds::service::desktop::protocol::chooser;
 use std::{
     ffi::OsString,
@@ -95,6 +95,7 @@ pub(crate) fn prepare_save_targets(
 
 #[derive(Clone)]
 pub(crate) struct SelectionCheck {
+    mime: MimeGeneration,
     options: Arc<Options>,
     active_filter: usize,
     accepted_in_table: Vec<PathBuf>,
@@ -165,7 +166,9 @@ impl SelectionCheck {
                     };
                     if !is_directory
                         && !self.accepted_in_table.contains(path)
-                        && !self.options.matches(self.active_filter, path)
+                        && !self
+                            .options
+                            .matches_type_in(&self.mime, self.active_filter, path, None)
                     {
                         return Err(ValidationFailure::new("picker-filter-mismatch"));
                     }
@@ -193,7 +196,8 @@ impl Projection {
     pub(crate) fn keeps(&self, entry: &Entry) -> bool {
         Self::is_directory(entry)
             || (!self.options.directory
-                && self.options.matches_type(
+                && self.options.matches_type_in(
+                    &entry.mime_generation,
                     self.active_filter,
                     &entry.path,
                     entry
@@ -463,7 +467,8 @@ impl Session {
             self.options.directory || self.options.allow_mixed
         } else {
             !self.options.directory
-                && self.options.matches_type(
+                && self.options.matches_type_in(
+                    &entry.mime_generation,
                     self.active_filter,
                     &entry.path,
                     entry
@@ -590,7 +595,7 @@ impl Session {
 
     pub(crate) fn begin_validation(&mut self, accepted_in_table: Vec<PathBuf>) -> SelectionCheck {
         self.submitting = true;
-        self.selection_check(accepted_in_table)
+        self.selection_check(MimeGeneration::current(), accepted_in_table)
     }
 
     pub(crate) fn finish_submit(&mut self) {
@@ -608,8 +613,13 @@ impl Session {
         }
     }
 
-    pub(super) fn selection_check(&self, accepted_in_table: Vec<PathBuf>) -> SelectionCheck {
+    pub(super) fn selection_check(
+        &self,
+        mime: MimeGeneration,
+        accepted_in_table: Vec<PathBuf>,
+    ) -> SelectionCheck {
         SelectionCheck {
+            mime,
             options: Arc::clone(&self.options),
             active_filter: self.active_filter,
             accepted_in_table,

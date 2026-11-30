@@ -104,7 +104,7 @@ const LIST_CSS: &str = css!(
     }"
 );
 
-fn install_list_stylesheets() {
+pub(crate) fn install_list_stylesheets() {
     crate::ui::styles::install_ui_stylesheets();
     zgui::view::install_stylesheet(LIST_SHEET, LIST_CSS);
 }

@@ -2,7 +2,7 @@
 
 use std::{
     cell::{Cell, RefCell},
-    collections::{HashMap, HashSet},
+    collections::HashSet,
     path::{Path, PathBuf},
     rc::Rc,
     sync::{Arc, OnceLock},
@@ -14,7 +14,9 @@ use gds::ui::{
     drag::{DRAG_THRESHOLD, DragOverlayState, drop_hit_test},
 };
 use zgui::prelude::*;
-use zgui::reactive::{RenderEffect, RwSignal, Signal, on_cleanup_local};
+use zgui::reactive::{
+    RenderEffect, RwSignal, Signal, StoredValue, on_cleanup_local, prelude::GetValue,
+};
 use zgui::view;
 use zgui::view::{EventCx, ListenerGuard, ListenerOptions, TimeoutHandle, Timers, events};
 use zgui::vocab::{Key, NamedKey, PointerButton};
@@ -28,7 +30,10 @@ use crate::{
         navigation::Navigator,
         operations::Lifecycle,
         projection::Rows,
-        state::context::{Context, WeakContext},
+        state::{
+            context::{Context, WeakContext},
+            drag_sources::DragWindow,
+        },
     },
     shared::{i18n, lib::selection::Selection},
 };
@@ -163,20 +168,6 @@ pub(super) fn resolve_list_gap(
     })
 }
 
-pub(super) struct ActiveDragBatch {
-    pub(super) paths: HashSet<PathBuf>,
-    pub(super) all_directories: bool,
-}
-
-impl ActiveDragBatch {
-    pub(super) fn new(paths: &[PathBuf], all_directories: bool) -> Self {
-        Self {
-            paths: paths.iter().cloned().collect(),
-            all_directories: !paths.is_empty() && all_directories,
-        }
-    }
-}
-
 fn entry_is_directory(entry: &Entry) -> bool {
     entry.kind == EntryKind::Directory
         || matches!(
@@ -266,91 +257,6 @@ impl FileDrag {
         Self {
             payload: DragPayload::Single(entry.clone()),
         }
-    }
-
-    pub(in crate::pages::workspace) fn is_source(path: &Path) -> bool {
-        ACTIVE_DRAG_SOURCES.with(|slot| {
-            slot.borrow()
-                .values()
-                .any(|batch| !batch.paths.is_empty() && batch.paths.contains(path))
-        })
-    }
-
-    pub(super) fn has_active_sources() -> bool {
-        has_active_drag_sources()
-    }
-
-    pub(super) fn all_sources_are_directories() -> bool {
-        ACTIVE_DRAG_SOURCES.with(|slot| {
-            let map = slot.borrow();
-            let mut saw_any = false;
-            for batch in map.values() {
-                if batch.paths.is_empty() {
-                    continue;
-                }
-                saw_any = true;
-                if !batch.all_directories {
-                    return false;
-                }
-            }
-            saw_any
-        })
-    }
-
-    /// Returns `true` when `destination` lies strictly inside any active drag source in this
-    /// process (across all open Files windows), excluding `destination == src`.
-    pub(super) fn is_strict_descendant_of_source(destination: &Path) -> bool {
-        ACTIVE_DRAG_SOURCES.with(|slot| {
-            slot.borrow().values().any(|batch| {
-                batch
-                    .paths
-                    .iter()
-                    .any(|src| destination != src && destination.starts_with(src))
-            })
-        })
-    }
-
-    /// Returns `true` when active drag sources exist and every source has `destination` as its
-    /// direct parent directory.
-    pub(super) fn all_sources_have_parent(destination: &Path) -> bool {
-        ACTIVE_DRAG_SOURCES.with(|slot| {
-            let map = slot.borrow();
-            let mut saw_any = false;
-            for batch in map.values() {
-                if batch.paths.is_empty() {
-                    continue;
-                }
-                saw_any = true;
-                if !batch
-                    .paths
-                    .iter()
-                    .all(|src| src.parent() == Some(destination))
-                {
-                    return false;
-                }
-            }
-            saw_any
-        })
-    }
-
-    /// Returns `true` when `destination` equals or lies inside any active drag source in this
-    /// process (across all open Files windows).
-    #[cfg(test)]
-    pub(in crate::pages::workspace) fn is_source_or_descendant(destination: &Path) -> bool {
-        Self::is_source(destination) || Self::is_strict_descendant_of_source(destination)
-    }
-
-    pub(super) fn active_sources_all_directories_for(paths: &[PathBuf]) -> Option<bool> {
-        if paths.is_empty() {
-            return None;
-        }
-        ACTIVE_DRAG_SOURCES.with(|slot| {
-            slot.borrow().values().find_map(|batch| {
-                (batch.paths.len() == paths.len()
-                    && paths.iter().all(|path| batch.paths.contains(path)))
-                .then_some(batch.all_directories)
-            })
-        })
     }
 
     pub(super) fn all_directories(&self) -> bool {
@@ -527,7 +433,7 @@ impl DragRejectReason {
 
 struct PendingDragRejection {
     reason: DragRejectReason,
-    target_window: usize,
+    target_window: DragWindow,
     target: Option<WeakContext>,
     left_at: Option<Instant>,
 }
@@ -573,6 +479,8 @@ enum SpringSource {
 }
 
 pub(super) struct DragCoordinator {
+    rejections: Rc<DragRejections>,
+    row_pressed: Cell<bool>,
     overlay: DragOverlayState<WindowDragPayload>,
     sidebar_gap: RwSignal<Option<SidebarGapTarget>, LocalStorage>,
     armed: RefCell<Option<ArmedDrag>>,
@@ -589,8 +497,10 @@ pub(super) struct DragCoordinator {
 }
 
 impl DragCoordinator {
-    fn new() -> Self {
+    pub(super) fn new(rejections: Rc<DragRejections>) -> Self {
         Self {
+            rejections,
+            row_pressed: Cell::new(false),
             overlay: DragOverlayState::new(),
             sidebar_gap: RwSignal::new_local(None),
             armed: RefCell::new(None),
@@ -656,8 +566,9 @@ impl DragCoordinator {
                     .iter()
                     .filter_map(|id| {
                         tabs.iter()
-                            .find(|item| item.id == *id)
-                            .and_then(|item| CssRect::from_node(&item.node))
+                            .rev()
+                            .filter(|item| item.id == *id)
+                            .find_map(|item| CssRect::from_node(&item.node))
                     })
                     .collect();
                 let edge_band = if allow_edge_band {
@@ -702,8 +613,9 @@ impl DragCoordinator {
                         .filter_map(|path| {
                             registered
                                 .iter()
-                                .find(|item| item.path == *path)
-                                .and_then(|item| CssRect::from_node(&item.node))
+                                .rev()
+                                .filter(|item| item.path == *path)
+                                .find_map(|item| CssRect::from_node(&item.node))
                         })
                         .collect();
                     if rows.is_empty() {
@@ -745,7 +657,6 @@ impl DragCoordinator {
     pub(super) fn register_target(&self, key: String, node: NodeRef, kind: TargetKind) -> u64 {
         let token = self.alloc_token();
         let mut targets = self.targets.borrow_mut();
-        targets.retain(|item| item.key != key);
         targets.push(RegisteredTarget {
             token,
             key,
@@ -762,7 +673,6 @@ impl DragCoordinator {
     pub(super) fn register_tab(&self, id: u64, pinned: bool, node: NodeRef) -> u64 {
         let token = self.alloc_token();
         let mut tabs = self.tabs.borrow_mut();
-        tabs.retain(|item| item.id != id);
         tabs.push(RegisteredTab {
             token,
             id,
@@ -799,7 +709,6 @@ impl DragCoordinator {
     pub(super) fn register_quick_access_row(&self, path: PathBuf, node: NodeRef) -> u64 {
         let token = self.alloc_token();
         let mut rows = self.quick_access_rows.borrow_mut();
-        rows.retain(|item| item.path != path);
         rows.push(RegisteredQuickAccess { token, path, node });
         token
     }
@@ -814,6 +723,7 @@ impl DragCoordinator {
         self.quick_access_rows
             .borrow()
             .iter()
+            .rev()
             .find(|item| drop_hit_test(&item.node, pos))
             .cloned()
     }
@@ -865,6 +775,7 @@ impl DragCoordinator {
         self.tabs
             .borrow()
             .iter()
+            .rev()
             .find(|item| drop_hit_test(&item.node, pos))
             .cloned()
     }
@@ -987,7 +898,13 @@ impl DragCoordinator {
         paths: Vec<PathBuf>,
         all_directories: bool,
     ) {
-        set_active_drag_sources(ctx, paths.clone(), all_directories);
+        if !ctx.0.drag_sources.is_open() {
+            return;
+        }
+        self.rejections.begin(ctx.0.drag_sources.window);
+        ctx.0
+            .drag_sources
+            .set(paths.iter().cloned(), all_directories);
         self.native_drag_session.set(Some(session));
         ctx.0.native_drag_active.set(true);
         *self.native_drag_paths.borrow_mut() = paths;
@@ -997,15 +914,19 @@ impl DragCoordinator {
         if self.native_drag_session.get() != Some(event.session()) {
             return;
         }
+        let Some(ctx) = weak.upgrade().filter(|ctx| ctx.0.drag_sources.is_open()) else {
+            return;
+        };
+        let source = ctx.0.drag_sources.window;
         match event {
             DragSourceEvent::TargetMime {
                 mime_type: Some(_), ..
             } => {
-                clear_pending_drag_rejection_if_left();
+                self.rejections.clear_if_left(source);
                 return;
             }
             DragSourceEvent::Dropped { .. } => {
-                clear_pending_drag_rejection();
+                self.rejections.clear_for_source(source);
                 return;
             }
             DragSourceEvent::TargetMime {
@@ -1019,29 +940,27 @@ impl DragCoordinator {
         self.clear_sidebar_gap();
         let dragged_paths = std::mem::take(&mut *self.native_drag_paths.borrow_mut());
         let rejected = if matches!(event, DragSourceEvent::Cancelled { .. }) {
-            take_active_drag_rejection(Instant::now())
+            self.rejections.take(source, Instant::now())
         } else {
-            clear_pending_drag_rejection();
             None
         };
-        if let Some(ctx) = weak.upgrade() {
-            ctx.0.native_drag_active.set(false);
-            clear_active_drag_sources(&ctx);
-            // Do not unlink source paths on Move finish: for local `text/uri-list`,
-            // the destination file manager (GDS, Nautilus, Dolphin) already moved them.
-            if matches!(
-                event,
-                DragSourceEvent::Finished {
-                    action: Some(DragAction::Move),
-                    ..
-                }
-            ) && !dragged_paths.is_empty()
-            {
-                Lifecycle(&ctx).refresh_affected(&dragged_paths);
+        self.rejections.finish(source);
+        ctx.0.native_drag_active.set(false);
+        ctx.0.drag_sources.clear();
+        // Do not unlink source paths on Move finish: for local `text/uri-list`,
+        // the destination file manager (GDS, Nautilus, Dolphin) already moved them.
+        if matches!(
+            event,
+            DragSourceEvent::Finished {
+                action: Some(DragAction::Move),
+                ..
             }
-            if let Some((reason, target)) = rejected {
-                report_drag_rejection(&ctx, reason, target);
-            }
+        ) && !dragged_paths.is_empty()
+        {
+            Lifecycle(&ctx).refresh_affected(&dragged_paths);
+        }
+        if let Some((reason, target)) = rejected {
+            report_drag_rejection(&ctx, reason, target);
         }
     }
 
@@ -1072,7 +991,7 @@ impl DragCoordinator {
     }
 
     fn update_file_drag_hover(self: &Rc<Self>, ctx: &Context, pos: (f32, f32)) {
-        let all_dirs = FileDrag::all_sources_are_directories();
+        let all_dirs = ctx.0.drag_sources.all_sources_are_directories();
         if let Some(gap) = self
             .resolve_sidebar_gap(ctx, SidebarGapSection::Tabs, pos, all_dirs)
             .or_else(|| {
@@ -1089,7 +1008,7 @@ impl DragCoordinator {
             return;
         }
         self.clear_sidebar_gap();
-        let excluded = ctx.drag_sources().get_untracked();
+        let excluded = ctx.0.drag_sources.local_paths().unwrap_or_default();
         let target = self.hit_hover_target(pos, &excluded, self.copy_modifier.get());
         let next_key = target.as_ref().map(|t| t.key.clone());
         let prev_key = self.overlay.hovered_target().get_untracked();
@@ -1404,7 +1323,7 @@ impl DragCoordinator {
         ev: &EventCx<'_, events::PointerDown>,
     ) {
         self.arm_primary(ev, |start| {
-            mark_row_pointer_down(ctx);
+            self.row_pressed.set(true);
             let tab_id = ctx.read_untracked(|state| state.tab().id);
             ArmedDrag::File {
                 entry: entry.clone(),
@@ -1436,7 +1355,7 @@ impl DragCoordinator {
             if try_native(&drag, &paths) {
                 return;
             }
-            set_active_drag_sources(ctx, paths, drag.all_directories());
+            ctx.0.drag_sources.set(paths, drag.all_directories());
             ev.capture_pointer();
             self.overlay
                 .begin(WindowDragPayload::Files(drag), pos.0, pos.1);
@@ -1463,7 +1382,7 @@ impl DragCoordinator {
         )?;
         self.clear_spring();
         self.clear_sidebar_gap();
-        clear_active_drag_sources(ctx);
+        ctx.0.drag_sources.clear();
         let all_dirs = drag.all_directories();
         if let Some(gap) = self
             .resolve_sidebar_gap(ctx, SidebarGapSection::Tabs, pos, all_dirs)
@@ -1502,101 +1421,118 @@ impl DragCoordinator {
         ev.release_pointer();
         *self.armed.borrow_mut() = None;
         // When the compositor took over via `WindowHandle::start_drag`, `on_drag_source`
-        // owns clearing `ACTIVE_DRAG_SOURCES` on `Finished`/`Cancelled`.
+        // owns clearing the source registration on `Finished`/`Cancelled`.
         if self.native_drag_session.get().is_none() {
-            clear_active_drag_sources(ctx);
+            ctx.0.drag_sources.clear();
             self.cancel_all();
         }
     }
 }
 
-thread_local! {
-    static COORDINATORS: RefCell<HashMap<usize, Rc<DragCoordinator>>> = RefCell::new(HashMap::new());
-    static CLEANUP_REGISTERED: RefCell<HashSet<usize>> = RefCell::new(HashSet::new());
-    pub(super) static ACTIVE_DRAG_SOURCES: RefCell<HashMap<usize, ActiveDragBatch>> = RefCell::new(HashMap::new());
-    static PENDING_DRAG_REJECTION: RefCell<Option<PendingDragRejection>> = const { RefCell::new(None) };
-    static ROW_PRESSED_WINDOW: Cell<usize> = const { Cell::new(0) };
+/// Wayland reports rejection on the target window, then cancellation on the source.
+#[derive(Default)]
+pub(super) struct DragRejections {
+    source: Cell<Option<DragWindow>>,
+    pending: RefCell<Option<PendingDragRejection>>,
 }
 
-fn has_active_drag_sources() -> bool {
-    ACTIVE_DRAG_SOURCES.with(|slot| slot.borrow().values().any(|batch| !batch.paths.is_empty()))
-}
-
-pub(super) fn record_pending_drag_rejection(ctx: &Context, reason: DragRejectReason) {
-    if !has_active_drag_sources() {
-        return;
+impl DragRejections {
+    pub(super) fn begin(&self, source: DragWindow) {
+        self.source.set(Some(source));
+        self.clear();
     }
-    let target_window = Rc::as_ptr(&ctx.0) as usize;
-    let target = Some(ctx.downgrade());
-    PENDING_DRAG_REJECTION.with(|slot| {
-        *slot.borrow_mut() = Some(PendingDragRejection {
-            reason,
-            target_window,
-            target,
-            left_at: None,
-        });
-    });
-}
 
-#[cfg(test)]
-pub(super) fn seed_pending_drag_rejection(reason: DragRejectReason, target_window: usize) {
-    PENDING_DRAG_REJECTION.with(|slot| {
-        *slot.borrow_mut() = Some(PendingDragRejection {
-            reason,
-            target_window,
-            target: None,
-            left_at: None,
-        });
-    });
-}
-
-pub(super) fn clear_pending_drag_rejection() {
-    PENDING_DRAG_REJECTION.with(|slot| {
-        *slot.borrow_mut() = None;
-    });
-}
-
-pub(super) fn clear_pending_drag_rejection_if_left() {
-    PENDING_DRAG_REJECTION.with(|slot| {
-        let mut pending = slot.borrow_mut();
-        if pending.as_ref().is_some_and(|item| item.left_at.is_some()) {
-            *pending = None;
+    pub(super) fn record(
+        &self,
+        reason: DragRejectReason,
+        target_window: DragWindow,
+        target: Option<WeakContext>,
+    ) {
+        if self.source.get().is_some() {
+            self.pending.replace(Some(PendingDragRejection {
+                reason,
+                target_window,
+                target,
+                left_at: None,
+            }));
         }
-    });
-}
+    }
 
-fn clear_pending_drag_rejection_for_window(window_key: usize) {
-    PENDING_DRAG_REJECTION.with(|slot| {
-        let mut pending = slot.borrow_mut();
-        if pending
-            .as_ref()
-            .is_some_and(|item| item.target_window == window_key)
+    pub(super) fn clear(&self) {
+        self.pending.take();
+    }
+
+    fn clear_for_source(&self, source: DragWindow) {
+        if self.source.get() == Some(source) {
+            self.clear();
+        }
+    }
+
+    pub(super) fn clear_if_left(&self, source: DragWindow) {
+        if self.source.get() == Some(source)
+            && self
+                .pending
+                .borrow()
+                .as_ref()
+                .is_some_and(|pending| pending.left_at.is_some())
         {
-            *pending = None;
+            self.clear();
         }
-    });
-}
+    }
 
-pub(super) fn mark_pending_drag_rejection_left(window_key: usize, now: Instant) {
-    PENDING_DRAG_REJECTION.with(|slot| {
-        if let Some(pending) = slot.borrow_mut().as_mut()
-            && pending.target_window == window_key
+    pub(super) fn mark_left(&self, window: DragWindow, now: Instant) {
+        if let Some(pending) = self.pending.borrow_mut().as_mut()
+            && pending.target_window == window
             && pending.left_at.is_none()
         {
             pending.left_at = Some(now);
         }
-    });
-}
+    }
 
-pub(super) fn take_active_drag_rejection(
-    now: Instant,
-) -> Option<(DragRejectReason, Option<WeakContext>)> {
-    PENDING_DRAG_REJECTION.with(|slot| {
-        let pending = slot.borrow_mut().take()?;
+    pub(super) fn take(
+        &self,
+        source: DragWindow,
+        now: Instant,
+    ) -> Option<(DragRejectReason, Option<WeakContext>)> {
+        if self.source.get() != Some(source) {
+            return None;
+        }
+        let pending = self.pending.take()?;
         pending
             .is_active_at(now)
             .then_some((pending.reason, pending.target))
-    })
+    }
+
+    pub(super) fn finish(&self, source: DragWindow) {
+        if self.source.get() == Some(source) {
+            self.clear();
+            self.source.set(None);
+        }
+    }
+
+    fn close_window(&self, window: DragWindow) {
+        self.finish(window);
+        if self
+            .pending
+            .borrow()
+            .as_ref()
+            .is_some_and(|pending| pending.target_window == window)
+        {
+            self.clear();
+        }
+    }
+}
+
+pub(super) fn record_pending_drag_rejection(ctx: &Context, reason: DragRejectReason) {
+    coordinator_for(ctx).rejections.record(
+        reason,
+        ctx.0.drag_sources.window,
+        Some(ctx.downgrade()),
+    );
+}
+
+pub(super) fn clear_pending_drag_rejection(ctx: &Context) {
+    coordinator_for(ctx).rejections.clear();
 }
 
 fn report_drag_rejection(
@@ -1612,46 +1548,33 @@ fn report_drag_rejection(
     }
 }
 
-fn set_active_drag_sources(ctx: &Context, paths: Vec<PathBuf>, all_directories: bool) {
-    let window_key = Rc::as_ptr(&ctx.0) as usize;
-    let batch = ActiveDragBatch::new(&paths, all_directories);
-    ACTIVE_DRAG_SOURCES.with(|slot| {
-        slot.borrow_mut().insert(window_key, batch);
-    });
-    ctx.set_drag_sources(paths);
-}
-
-fn clear_active_drag_sources(ctx: &Context) {
-    let window_key = Rc::as_ptr(&ctx.0) as usize;
-    ACTIVE_DRAG_SOURCES.with(|slot| {
-        slot.borrow_mut().remove(&window_key);
-    });
-    ctx.clear_drag_sources();
-}
-
-fn mark_row_pointer_down(ctx: &Context) {
-    ROW_PRESSED_WINDOW.with(|slot| slot.set(Rc::as_ptr(&ctx.0) as usize));
-}
-
 pub(in crate::pages::workspace) fn take_row_pointer_down(ctx: &Context) -> bool {
-    let key = Rc::as_ptr(&ctx.0) as usize;
-    ROW_PRESSED_WINDOW.with(|slot| {
-        let matched = slot.get() == key;
-        slot.set(0);
-        matched
-    })
+    coordinator_for(ctx).row_pressed.replace(false)
 }
+
+type WindowCoordinator = StoredValue<Rc<DragCoordinator>, LocalStorage>;
 
 pub(super) fn coordinator_for(ctx: &Context) -> Rc<DragCoordinator> {
-    let window_key = Rc::as_ptr(&ctx.0) as usize;
-    if let Some(coord) = COORDINATORS.with(|slot| slot.borrow().get(&window_key).cloned()) {
-        return coord;
-    }
-    // DragCoordinator allocates RwSignal overlay state; anchor it to the window owner so
-    // unmounting the first list/row branch does not dispose signals cached per window.
-    let coord = ctx.0.owner.with(|| Rc::new(DragCoordinator::new()));
-    let needs_cleanup = CLEANUP_REGISTERED.with(|slot| slot.borrow_mut().insert(window_key));
-    if needs_cleanup {
+    ctx.0
+        .owner
+        .with(zgui::reactive::use_local_context::<WindowCoordinator>)
+        .and_then(|slot| slot.try_get_value())
+        .expect("drag coordinator installed with the workspace")
+}
+
+pub(super) fn install_coordinator(ctx: &Context) {
+    use crate::shared::lib::ApplicationService;
+    let rejections = gds::app::Gds::current().with(|| {
+        ApplicationService::<Rc<DragRejections>>::get().unwrap_or_else(|| {
+            let rejections = Rc::new(DragRejections::default());
+            ApplicationService::install(rejections.clone());
+            rejections
+        })
+    });
+    let window_key = ctx.0.drag_sources.window;
+    ctx.0.owner.with(|| {
+        let coord = Rc::new(DragCoordinator::new(rejections.clone()));
+        zgui::reactive::provide_local_context(WindowCoordinator::new_local(coord.clone()));
         let root_node = ctx.0.root_focus;
         let weak = ctx.downgrade();
         let esc_coord = Rc::clone(&coord);
@@ -1659,104 +1582,96 @@ pub(super) fn coordinator_for(ctx: &Context) -> Rc<DragCoordinator> {
         let cleanup_weak = ctx.downgrade();
         let native_coord = Rc::clone(&coord);
         let native_window = ctx.0.window.clone();
-        ctx.0.owner.with(|| {
-            let drag_source_guard = native_window.map(|window| {
-                window.on_drag_source(move |event: DragSourceEvent| {
-                    native_coord.handle_drag_source_event(&native_weak, event);
-                })
-            });
-            let root_guards: Rc<RefCell<Vec<ListenerGuard>>> = Rc::new(RefCell::new(Vec::new()));
-            let root_guards_watch = Rc::clone(&root_guards);
-            let attach_fx = RenderEffect::new(move |_| {
-                if root_node.get().is_none() || !root_guards_watch.borrow().is_empty() {
-                    return;
-                }
-                let weak_inner = weak.clone();
-                let coord_inner = Rc::clone(&esc_coord);
-                let mut attached = Vec::with_capacity(4);
-                let gap_over_coord = Rc::clone(&esc_coord);
-                let gap_leave_coord = Rc::clone(&esc_coord);
-                if let Some(guard) = root_node.listen(
-                    events::KEY_DOWN,
-                    ListenerOptions::CAPTURE,
-                    move |ev: &mut EventCx<'_, events::KeyDown>| {
-                        if ev.key != Key::Named(NamedKey::Escape) {
-                            return;
-                        }
-                        if !coord_inner.cancel_active_drag() {
-                            return;
-                        }
-                        if let Some(ctx) = weak_inner.upgrade() {
-                            clear_active_drag_sources(&ctx);
-                        }
-                        ev.prevent_default();
-                        ev.stop_propagation();
-                    },
-                ) {
-                    attached.push(guard);
-                }
-                // Clear any previous drop-target rejection at the start of every drag-over pass;
-                // a rejecting drop target re-records its reason during target/bubble dispatch.
-                if let Some(guard) = root_node.listen(
-                    events::DRAG_OVER,
-                    ListenerOptions::CAPTURE,
-                    move |_: &mut EventCx<'_, events::DragOver>| {
-                        clear_pending_drag_rejection();
-                    },
-                ) {
-                    attached.push(guard);
-                }
-                // Any DRAG_OVER that bubbles up to the root without being claimed by a sidebar gap
-                // target moved onto neutral chrome; clear the gap insertion indicator.
-                if let Some(guard) = root_node.listen(
-                    events::DRAG_OVER,
-                    ListenerOptions::DEFAULT,
-                    move |_: &mut EventCx<'_, events::DragOver>| {
-                        gap_over_coord.clear_sidebar_gap();
-                    },
-                ) {
-                    attached.push(guard);
-                }
-                if let Some(guard) = root_node.listen(
-                    events::DRAG_LEAVE,
-                    ListenerOptions::DEFAULT,
-                    move |_: &mut EventCx<'_, events::DragLeave>| {
-                        gap_leave_coord.clear_sidebar_gap();
-                        mark_pending_drag_rejection_left(window_key, Instant::now());
-                    },
-                ) {
-                    attached.push(guard);
-                }
-                *root_guards_watch.borrow_mut() = attached;
-            });
-
-            on_cleanup_local(move || {
-                drop(attach_fx);
-                drop(drag_source_guard);
-                root_guards.borrow_mut().clear();
-                if let Some(ctx) = cleanup_weak.upgrade() {
-                    ctx.0.native_drag_active.set(false);
-                }
-                clear_pending_drag_rejection_for_window(window_key);
-                COORDINATORS.with(|slot| {
-                    slot.borrow_mut().remove(&window_key);
-                });
-                CLEANUP_REGISTERED.with(|slot| {
-                    slot.borrow_mut().remove(&window_key);
-                });
-                ACTIVE_DRAG_SOURCES.with(|slot| {
-                    slot.borrow_mut().remove(&window_key);
-                });
-            });
+        let drag_source_guard = native_window.map(|window| {
+            window.on_drag_source(move |event: DragSourceEvent| {
+                native_coord.handle_drag_source_event(&native_weak, event);
+            })
         });
-    }
-    COORDINATORS.with(|slot| {
-        Rc::clone(
-            slot.borrow_mut()
-                .entry(window_key)
-                .or_insert_with(|| Rc::clone(&coord)),
-        )
-    })
+        let root_guards: Rc<RefCell<Vec<ListenerGuard>>> = Rc::new(RefCell::new(Vec::new()));
+        let root_guards_watch = Rc::clone(&root_guards);
+        let attach_fx = RenderEffect::new(move |_| {
+            if root_node.get().is_none() || !root_guards_watch.borrow().is_empty() {
+                return;
+            }
+            let weak_inner = weak.clone();
+            let coord_inner = Rc::clone(&esc_coord);
+            let mut attached = Vec::with_capacity(5);
+            let down_coord = Rc::clone(&esc_coord);
+            if let Some(guard) = root_node.listen(
+                events::POINTER_DOWN,
+                ListenerOptions::CAPTURE,
+                move |_: &mut EventCx<'_, events::PointerDown>| down_coord.row_pressed.set(false),
+            ) {
+                attached.push(guard);
+            }
+            let over_rejections = Rc::clone(&esc_coord.rejections);
+            let leave_rejections = Rc::clone(&esc_coord.rejections);
+            let gap_over_coord = Rc::clone(&esc_coord);
+            let gap_leave_coord = Rc::clone(&esc_coord);
+            if let Some(guard) = root_node.listen(
+                events::KEY_DOWN,
+                ListenerOptions::CAPTURE,
+                move |ev: &mut EventCx<'_, events::KeyDown>| {
+                    if ev.key != Key::Named(NamedKey::Escape) {
+                        return;
+                    }
+                    if !coord_inner.cancel_active_drag() {
+                        return;
+                    }
+                    if let Some(ctx) = weak_inner.upgrade() {
+                        ctx.0.drag_sources.clear();
+                    }
+                    ev.prevent_default();
+                    ev.stop_propagation();
+                },
+            ) {
+                attached.push(guard);
+            }
+            // Clear any previous drop-target rejection at the start of every drag-over pass;
+            // a rejecting drop target re-records its reason during target/bubble dispatch.
+            if let Some(guard) = root_node.listen(
+                events::DRAG_OVER,
+                ListenerOptions::CAPTURE,
+                move |_: &mut EventCx<'_, events::DragOver>| {
+                    over_rejections.clear();
+                },
+            ) {
+                attached.push(guard);
+            }
+            // Any DRAG_OVER that bubbles up to the root without being claimed by a sidebar gap
+            // target moved onto neutral chrome; clear the gap insertion indicator.
+            if let Some(guard) = root_node.listen(
+                events::DRAG_OVER,
+                ListenerOptions::DEFAULT,
+                move |_: &mut EventCx<'_, events::DragOver>| {
+                    gap_over_coord.clear_sidebar_gap();
+                },
+            ) {
+                attached.push(guard);
+            }
+            if let Some(guard) = root_node.listen(
+                events::DRAG_LEAVE,
+                ListenerOptions::DEFAULT,
+                move |_: &mut EventCx<'_, events::DragLeave>| {
+                    gap_leave_coord.clear_sidebar_gap();
+                    leave_rejections.mark_left(window_key, Instant::now());
+                },
+            ) {
+                attached.push(guard);
+            }
+            *root_guards_watch.borrow_mut() = attached;
+        });
+
+        on_cleanup_local(move || {
+            drop(attach_fx);
+            drop(drag_source_guard);
+            root_guards.borrow_mut().clear();
+            if let Some(ctx) = cleanup_weak.upgrade() {
+                ctx.0.native_drag_active.set(false);
+            }
+            rejections.close_window(window_key);
+        });
+    });
 }
 
 fn distance(a: (f32, f32), b: (f32, f32)) -> f32 {

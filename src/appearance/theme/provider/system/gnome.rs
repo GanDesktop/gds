@@ -2,7 +2,7 @@
 #[cfg(test)]
 mod tests;
 
-use directories::BaseDirs;
+use crate::appearance::DesktopSnapshot as PortalSnapshot;
 use ini::Ini;
 use std::{
     collections::{HashMap, HashSet},
@@ -15,19 +15,6 @@ use super::super::{
     Error, Loaded, Mode, ModePreference, builtin,
     color::{ColorExt as _, rgb},
 };
-#[cfg(any(target_os = "linux", target_os = "freebsd"))]
-use crate::appearance::portal::Snapshot as PortalSnapshot;
-
-#[cfg(not(any(target_os = "linux", target_os = "freebsd")))]
-#[derive(Clone, Debug, Default, PartialEq)]
-struct PortalSnapshot {
-    color_scheme: Option<Mode>,
-    accent_color: Option<Color>,
-    contrast: crate::appearance::theme::Contrast,
-    icon_theme: Option<String>,
-    primed: bool,
-}
-
 const MUTED_OPACITY: f32 = 0.55;
 const BORDER_OPACITY: f32 = 0.15;
 const MAX_COLOR_DEPTH: usize = 16;
@@ -168,22 +155,10 @@ fn contrasting_foreground(accent: Color) -> Color {
 
 /// # Errors
 /// Reports unreadable GTK configuration files; missing files fall back to Adwaita and Portal defaults.
-pub(super) fn load(
+pub(super) fn resolve(
     preference: ModePreference,
     platform: Mode,
-    dirs: &BaseDirs,
-) -> Result<Loaded, Error> {
-    #[cfg(any(target_os = "linux", target_os = "freebsd"))]
-    let portal = crate::appearance::portal::snapshot();
-    #[cfg(not(any(target_os = "linux", target_os = "freebsd")))]
-    let portal = PortalSnapshot::default();
-    resolve(preference, platform, portal, dirs.config_dir())
-}
-
-fn resolve(
-    preference: ModePreference,
-    platform: Mode,
-    portal: PortalSnapshot,
+    portal: &PortalSnapshot,
     config_dir: &Path,
 ) -> Result<Loaded, Error> {
     let prefer_dark = prefer_dark_theme(config_dir)?;

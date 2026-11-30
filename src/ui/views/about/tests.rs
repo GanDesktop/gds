@@ -140,6 +140,31 @@ fn registered_files_application_metadata_is_present() {
 }
 
 #[test]
+fn desktop_artwork_follows_the_selected_asset_and_releases_its_registration_on_unmount() {
+    install().unwrap();
+    let root = Mounted::new();
+    let app = root.with(|| Gds::install(Scope::default()));
+    let files = Application::cargo("gds-files");
+    let images = Application::cargo("gds-images");
+    let different_artwork = Application {
+        icon: images.icon,
+        ..*files
+    };
+    let files_url = files.desktop_icon_image().unwrap().url();
+    let images_url = images.desktop_icon_image().unwrap().url();
+    assert_ne!(files_url, images_url);
+    assert_eq!(
+        different_artwork.desktop_icon_image().unwrap().url(),
+        images_url
+    );
+    assert_eq!(files.desktop_icon_image().unwrap().url(), files_url);
+    root.unmount();
+    assert!(zgui_image::bytes_for_url(&files_url).is_none());
+    assert!(zgui_image::bytes_for_url(&images_url).is_none());
+    drop(app);
+}
+
+#[test]
 fn about_url_guard_back_keys_and_localized_strings_work_with_and_without_gds() {
     assert!(is_http_url("https://example.com"));
     assert!(is_http_url(" http://localhost:8080 "));

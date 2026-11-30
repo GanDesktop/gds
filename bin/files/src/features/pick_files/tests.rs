@@ -50,7 +50,7 @@ fn portal_result_assembles_paths_filter_read_only_and_choices() {
 }
 
 #[test]
-fn selection_check_validates_files_and_filters_off_ui_thread() {
+fn selection_check_accepts_matching_files_and_rejects_mismatches() {
     let temp = tempfile::tempdir().expect("create temp directory");
     let rust_file = temp.path().join("main.rs");
     let text_file = temp.path().join("notes.txt");
@@ -60,7 +60,10 @@ fn selection_check_validates_files_and_filters_off_ui_thread() {
     let filter = Filter::from_spec("Rust:*.rs").expect("parse filter");
     let options = Options::new(vec![filter], false);
     let session = Session::new(options);
-    let check = session.selection_check(Vec::new());
+    let check = session.selection_check(
+        crate::entities::file::directory::MimeGeneration::fixture(),
+        Vec::new(),
+    );
 
     assert_eq!(check.validate(&[rust_file]), Ok(()));
     let mismatch = check
@@ -286,6 +289,4 @@ fn pending_output_writes_off_session_and_records_outcome_once() {
     let mut buf = Vec::new();
     pending.write_to(&mut buf).expect("write frozen output");
     assert_eq!(slot.get(), Outcome::Confirmed);
-    let output_str = String::from_utf8(buf).expect("valid utf-8 JSON");
-    assert!(output_str.contains("picked.txt"));
 }

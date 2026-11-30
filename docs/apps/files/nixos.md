@@ -83,7 +83,7 @@ Only applications using the desktop Portal follow this routing; applications dra
 
 ## External thumbnailers
 
-Built-in thumbnails cover common raster images, SVG, and embedded audio cover art in-process in pure Rust. Previews for videos, PDFs, fonts, 3D models, and other formats use standard FreeDesktop `.thumbnailer` entries enabled under **Settings → Extensions**.
+Built-in thumbnails cover common raster images, SVG, and embedded audio cover art in-process in pure Rust. By default, Files also uses installed FreeDesktop `.thumbnailer` entries to preview videos, PDFs, fonts, 3D models, and other supported formats. You can turn off external thumbnailers in **Settings → Extensions**.
 
 On NixOS, install `bubblewrap` (recommended for sandboxing) together with any `.thumbnailer` packages you want, and link `/share/thumbnailers` into the system environment:
 

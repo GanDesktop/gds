@@ -23,8 +23,8 @@ use crate::{
     },
     pages::workspace::state::{
         context::{
-            DEFAULT_WINDOW_WIDTH, DragSources, LaunchOptions, observe_window_title,
-            resolve_initial_widths, sample_workspace_sidebar, should_notify_for_window_focus,
+            DEFAULT_WINDOW_WIDTH, LaunchOptions, observe_window_title, resolve_initial_widths,
+            sample_workspace_sidebar, should_notify_for_window_focus,
         },
         model::Pane,
     },
@@ -56,7 +56,7 @@ fn workspace_sidebar_signal_synchronizes_manual_toggle_and_micro_breakpoint() {
     let _ = install();
     let root = Mounted::new();
     root.with(|| {
-        let app = Gds::install(Scope::default());
+        let app = crate::app::with_test_mime(Gds::install(Scope::default()));
         app.appearance().motion().set_enabled(false);
 
         let sidebar = RwSignal::new_local(true);
@@ -97,7 +97,7 @@ fn live_window_title_effect_tracks_language_changes_without_redundant_writes() {
     let titles_out = Rc::clone(&titles);
 
     root.with(|| {
-        let app = Gds::install(Scope::default());
+        let app = crate::app::with_test_mime(Gds::install(Scope::default()));
         app.i18n()
             .install_catalog(i18n::prepare(Language::English).expect("English catalog"));
         let prefs = RwSignal::new_local(Preferences::default());
@@ -136,7 +136,8 @@ fn active_drag_sources_reactively_track_dragged_paths_without_spurious_wakes() {
     let _ = install();
     let root = Mounted::new();
     root.with(|| {
-        let sources = DragSources::new();
+        let registry = crate::pages::workspace::state::drag_sources::DragRegistry::new();
+        let sources = registry.open_window();
         let target = PathBuf::from("/tmp/demo/alpha.txt");
         let bystander = PathBuf::from("/tmp/demo/beta.txt");
         let target_for_sig = target.clone();
@@ -153,13 +154,13 @@ fn active_drag_sources_reactively_track_dragged_paths_without_spurious_wakes() {
         assert!(!ghosted.get_untracked());
         assert_eq!(wakes.get(), 1);
 
-        sources.set([target.clone()]);
+        sources.set([target.clone()], false);
         flush();
         assert!(ghosted.get_untracked());
-        assert!(!sources.contains_untracked(&bystander));
+        assert!(!sources.contains(&bystander));
         assert_eq!(wakes.get(), 2);
 
-        sources.set([target.clone()]);
+        sources.set([target.clone()], false);
         flush();
         assert_eq!(wakes.get(), 2);
 
@@ -318,7 +319,7 @@ fn with_headless_browser(start: PathBuf, body: impl FnOnce(&Browser) + 'static) 
         .with_size(1280.0, 800.0)
         .run_on(driver, move || {
             let scope = bg_scope.clone();
-            let app = Gds::install(scope.clone());
+            let app = crate::app::with_test_mime(Gds::install(scope.clone()));
             app.appearance().motion().set_enabled(false);
             let _ = app.appearance().install_window_sheet();
             app.i18n()
@@ -326,6 +327,7 @@ fn with_headless_browser(start: PathBuf, body: impl FnOnce(&Browser) + 'static) 
             let _prefs =
                 preferences::Service::install(Preferences::default(), &scope).expect("preferences");
             let browser = Browser::new(
+                Default::default(),
                 LaunchOptions {
                     places: Ok(Places::default()),
                     start: start.clone(),
@@ -357,12 +359,15 @@ fn show_properties_command_has_no_browser_tab_page_or_details_side_effects() {
         browser.0.pages.update(|pages| pages.open(Pane::Settings));
         assert!(!browser.0.details.get_untracked());
 
-        browser.apply_desktop_command(Command {
-            request: Request::ShowProperties {
-                paths: vec![target_file.clone()],
+        browser.apply_desktop_command(
+            &Default::default(),
+            Command {
+                request: Request::ShowProperties {
+                    paths: vec![target_file.clone()],
+                },
+                startup_id: "wayland-activation-token".to_owned(),
             },
-            startup_id: "wayland-activation-token".to_owned(),
-        });
+        );
 
         let (tab_count, active_loc, dir_a_details, dir_b_details) =
             browser.read_untracked(|state| {
@@ -408,12 +413,15 @@ fn show_folders_command_opens_virtual_and_local_folder_uris() {
     let dir_b_uri = gds::service::desktop::recent_files::encode_local_file_uri(&dir_b_path);
 
     with_headless_browser(dir_a.path().to_path_buf(), move |browser| {
-        browser.apply_desktop_command(Command {
-            request: Request::ShowFolders {
-                uris: vec!["trash:///".to_owned(), dir_b_uri],
+        browser.apply_desktop_command(
+            &Default::default(),
+            Command {
+                request: Request::ShowFolders {
+                    uris: vec!["trash:///".to_owned(), dir_b_uri],
+                },
+                startup_id: String::new(),
             },
-            startup_id: String::new(),
-        });
+        );
 
         let locations = browser.read_untracked(|state| {
             state
@@ -438,12 +446,15 @@ fn activate_command_preserves_tabs_and_returns_to_files_view() {
     let dir_b_uri = gds::service::desktop::recent_files::encode_local_file_uri(&dir_b_path);
 
     with_headless_browser(dir_a_path, move |browser| {
-        browser.apply_desktop_command(Command {
-            request: Request::ShowFolders {
-                uris: vec![dir_b_uri],
+        browser.apply_desktop_command(
+            &Default::default(),
+            Command {
+                request: Request::ShowFolders {
+                    uris: vec![dir_b_uri],
+                },
+                startup_id: String::new(),
             },
-            startup_id: String::new(),
-        });
+        );
         let expected_tabs = browser.read_untracked(|state| {
             (
                 state.active,
@@ -459,10 +470,13 @@ fn activate_command_preserves_tabs_and_returns_to_files_view() {
         browser.0.pages.update(|pages| pages.open(Pane::Settings));
         assert!(browser.pane_untracked() == Pane::Settings);
 
-        browser.apply_desktop_command(Command {
-            request: Request::Activate { new_window: false },
-            startup_id: "xdg-activation-token".to_owned(),
-        });
+        browser.apply_desktop_command(
+            &Default::default(),
+            Command {
+                request: Request::Activate { new_window: false },
+                startup_id: "xdg-activation-token".to_owned(),
+            },
+        );
         assert!(
             browser.pane_untracked() == Pane::Files,
             "Activate with token must return browser to files view"
@@ -483,10 +497,13 @@ fn activate_command_preserves_tabs_and_returns_to_files_view() {
         );
 
         browser.0.pages.update(|pages| pages.open(Pane::Settings));
-        browser.apply_desktop_command(Command {
-            request: Request::Activate { new_window: false },
-            startup_id: String::new(),
-        });
+        browser.apply_desktop_command(
+            &Default::default(),
+            Command {
+                request: Request::Activate { new_window: false },
+                startup_id: String::new(),
+            },
+        );
         assert!(
             browser.pane_untracked() == Pane::Files,
             "Activate without token must return browser to files view"
@@ -613,7 +630,7 @@ fn with_inspected_headless_browser(
         .with_size(1280.0, 800.0)
         .run_on(driver, move || {
             let scope = bg_scope.clone();
-            let app = Gds::install(scope.clone());
+            let app = crate::app::with_test_mime(Gds::install(scope.clone()));
             app.appearance().motion().set_enabled(false);
             let _ = app.appearance().install_window_sheet();
             app.i18n()
@@ -629,13 +646,19 @@ fn with_inspected_headless_browser(
             };
             let browser = if picker.is_some() {
                 Browser::new_with_picker_result(
+                    Default::default(),
                     launch,
                     volumes::Service::new(scope),
                     Rc::new(|_| {}),
                     Rc::new(|_| {}),
                 )
             } else {
-                Browser::new(launch, volumes::Service::new(scope), Rc::new(|_| {}))
+                Browser::new(
+                    Default::default(),
+                    launch,
+                    volumes::Service::new(scope),
+                    Rc::new(|_| {}),
+                )
             };
             *slot_for_view.borrow_mut() = Some(browser.clone());
             browser.view()
@@ -716,7 +739,6 @@ fn opening_browser_and_picker_windows_defers_settings_probes_until_settings_open
                         | "Check tag backend"
                         | "Settings external thumbnailers"
                         | "Check external thumbnailers"
-                        | "Available themes"
                 )
             });
             let task_hit = snap.tasks.iter().any(|t| {

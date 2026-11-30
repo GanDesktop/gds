@@ -9,13 +9,8 @@ fn adwaita_light_and_dark_defaults_resolve_without_python_or_files() {
     let dir = tempfile::tempdir().expect("isolated config directory");
     let portal = PortalSnapshot::default();
 
-    let light = resolve(
-        ModePreference::System,
-        Mode::Light,
-        portal.clone(),
-        dir.path(),
-    )
-    .expect("default Adwaita light palette");
+    let light = resolve(ModePreference::System, Mode::Light, &portal, dir.path())
+        .expect("default Adwaita light palette");
     assert_eq!(light.mode, Mode::Light);
     assert_eq!(light.palette.content, hex(0xffffff));
     assert_eq!(light.palette.sidebar, hex(0xebebeb));
@@ -23,7 +18,7 @@ fn adwaita_light_and_dark_defaults_resolve_without_python_or_files() {
     assert_eq!(light.palette.primary_foreground, hex(0xffffff));
     assert_eq!(light.palette.terminal.selection, light.palette.selection);
 
-    let dark = resolve(ModePreference::System, Mode::Dark, portal, dir.path())
+    let dark = resolve(ModePreference::System, Mode::Dark, &portal, dir.path())
         .expect("default Adwaita dark palette");
     assert_eq!(dark.mode, Mode::Dark);
     assert_eq!(dark.palette.content, hex(0x1e1e1e));
@@ -38,14 +33,13 @@ fn portal_color_scheme_and_accent_color_drive_primary_and_contrast() {
         color_scheme: Some(Mode::Dark),
         accent_color: Some(Color::srgb(0.95, 0.85, 0.25, 1.0)),
         contrast: crate::appearance::theme::Contrast::Normal,
-        icon_theme: None,
-        primed: true,
+        ..PortalSnapshot::default()
     };
 
     let loaded = resolve(
         ModePreference::System,
         Mode::Light,
-        bright_accent.clone(),
+        &bright_accent,
         dir.path(),
     )
     .expect("Portal dark + accent palette");
@@ -56,8 +50,13 @@ fn portal_color_scheme_and_accent_color_drive_primary_and_contrast() {
     );
     assert_eq!(loaded.palette.primary_foreground, hex(0x1e1e1e));
 
-    let explicit_light = resolve(ModePreference::Light, Mode::Dark, bright_accent, dir.path())
-        .expect("explicit Light overrides Portal color-scheme");
+    let explicit_light = resolve(
+        ModePreference::Light,
+        Mode::Dark,
+        &bright_accent,
+        dir.path(),
+    )
+    .expect("explicit Light overrides Portal color-scheme");
     assert_eq!(explicit_light.mode, Mode::Light);
     assert_eq!(explicit_light.palette.content, hex(0xffffff));
 }
@@ -76,7 +75,7 @@ fn settings_ini_dark_preference_applies_when_portal_scheme_is_unset() {
     let loaded = resolve(
         ModePreference::System,
         Mode::Light,
-        PortalSnapshot::default(),
+        &PortalSnapshot::default(),
         dir.path(),
     )
     .expect("settings.ini dark theme");
@@ -120,7 +119,7 @@ fn gtk3_and_gtk4_css_define_color_overrides_resolve_with_gtk4_precedence() {
     let loaded = resolve(
         ModePreference::System,
         Mode::Light,
-        PortalSnapshot::default(),
+        &PortalSnapshot::default(),
         dir.path(),
     )
     .expect("CSS-customized GNOME palette");

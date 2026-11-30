@@ -4,9 +4,71 @@ use std::path::Path;
 
 use gds::ui::{IconCandidates, IconName};
 
+use super::api::places::{XdgUserDirSlot, XdgUserDirs};
 use super::{Location, scheme::TagAddress, volumes};
-use crate::entities::file::x::location::FileIcon;
+use crate::entities::file::x::location::{DirectoryIcons, FileIcon};
 use crate::shared::i18n;
+
+impl XdgUserDirs {
+    pub(super) fn icons(&self, home: Option<&Path>) -> DirectoryIcons {
+        use XdgUserDirSlot as Slot;
+        let mut icons = DirectoryIcons::default();
+        if let Some(home) = home {
+            icons.insert(
+                home,
+                IconName::House,
+                &["user-home", "folder-home", "folder"],
+            );
+        }
+        for (slot, base, candidates) in [
+            (
+                Slot::Desktop,
+                IconName::Monitor,
+                &["user-desktop", "folder-desktop", "folder"][..],
+            ),
+            (
+                Slot::Documents,
+                IconName::FileText,
+                &["folder-documents", "folder"],
+            ),
+            (
+                Slot::Downloads,
+                IconName::FolderDown,
+                &["folder-download", "folder-downloads", "folder"],
+            ),
+            (
+                Slot::Pictures,
+                IconName::Images,
+                &["folder-pictures", "folder-images", "folder"],
+            ),
+            (
+                Slot::Music,
+                IconName::Music,
+                &["folder-music", "folder-sound", "folder"],
+            ),
+            (Slot::Videos, IconName::Video, &["folder-videos", "folder"]),
+            (
+                Slot::Public,
+                IconName::Users,
+                &["folder-publicshare", "folder"],
+            ),
+            (
+                Slot::Templates,
+                IconName::LayoutTemplate,
+                &["folder-templates", "folder"],
+            ),
+        ] {
+            if let Some(path) = self.get(slot) {
+                icons.insert(path, base, candidates);
+            } else if self.use_default_names
+                && let Some(home) = home
+            {
+                icons.insert(&home.join(slot.fallback_name()), base, candidates);
+            }
+        }
+        icons
+    }
+}
 
 /// Ordered FreeDesktop Icon Theme candidates for a storage volume, combining
 /// lock state, UDisks2 `HintIconName` / `HintSymbolicIconName`, and physical drive kind.
@@ -214,7 +276,7 @@ impl LocationTarget {
 impl Location {
     pub(crate) fn icon(&self) -> IconName {
         match self {
-            Self::Directory(_) => IconName::Folder,
+            Self::Directory(path) => FileIcon::directory_icon(Path::new(path)),
             Self::Remote(_) | Self::Network => IconName::Network,
             Self::Volume { .. } | Self::Volumes => IconName::HardDrive,
             Self::Tags(_) => IconName::Tag,

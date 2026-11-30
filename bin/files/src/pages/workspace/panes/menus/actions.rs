@@ -22,7 +22,6 @@ use crate::{
             model::{Pane, Prompt, Row},
         },
     },
-    shared::lib::clipboard::Clipboard,
 };
 
 pub(super) fn place_location(row: &Row) -> Option<Location> {
@@ -240,7 +239,7 @@ pub(super) fn directory_action_available(
                         state.operation.busy() || state.tab().navigation.is_loading()
                     })
                     && (!matches!(action, DirectoryAction::Paste)
-                        || Clipboard::current().can_paste_untracked())
+                        || ctx.0.clipboard.can_paste_untracked())
             }
             DirectoryAction::InternalTerminal => {
                 !target.removal_in_progress(&ctx.0.volumes)

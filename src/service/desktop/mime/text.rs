@@ -9,11 +9,11 @@ use std::{
     collections::HashMap,
     fs::File,
     io::{BufRead, BufReader},
-    path::{Path, PathBuf},
-    sync::OnceLock,
+    path::Path,
 };
 
 use globset::{Glob, GlobMatcher};
+#[cfg(any(unix, target_os = "redox"))]
 use xdg_mime::SharedMimeInfo;
 
 use super::{GlobMatch, NOGLOBS_SENTINEL};
@@ -41,8 +41,6 @@ struct TextGlob {
 }
 
 pub(super) struct TextIndex {
-    base_dir: PathBuf,
-    has_magic: bool,
     aliases: HashMap<String, String>,
     parents: HashMap<String, Vec<String>>,
     icons: HashMap<String, String>,
@@ -50,15 +48,18 @@ pub(super) struct TextIndex {
     xml_namespaces: HashMap<String, Vec<(String, String)>>,
     globs: Vec<TextGlob>,
     noglobs: Vec<String>,
-    /// Delegate binary `magic` file parsing/matching to `xdg-mime` lazily so
-    /// directories without `magic` (or filename-only lookups) never re-read the text indexes.
-    magic_db: OnceLock<SharedMimeInfo>,
+    #[cfg(any(unix, target_os = "redox"))]
+    magic_db: Option<SharedMimeInfo>,
 }
 
 impl TextIndex {
     pub(super) fn load(base_dir: &Path) -> Self {
         let mime_dir = base_dir.join("mime");
-        let has_magic = mime_dir.join("magic").is_file();
+        #[cfg(any(unix, target_os = "redox"))]
+        let magic_db = mime_dir
+            .join("magic")
+            .is_file()
+            .then(|| SharedMimeInfo::new_for_directory(base_dir));
         let aliases = read_aliases(&mime_dir.join("aliases"));
         let parents = read_subclasses(&mime_dir.join("subclasses"));
         let icons = read_icon_map(&mime_dir.join("icons"));
@@ -66,8 +67,6 @@ impl TextIndex {
         let xml_namespaces = read_xml_namespaces(&mime_dir.join("XMLnamespaces"));
         let (globs, noglobs) = read_globs(&mime_dir);
         Self {
-            base_dir: base_dir.to_path_buf(),
-            has_magic,
             aliases,
             parents,
             icons,
@@ -75,7 +74,8 @@ impl TextIndex {
             xml_namespaces,
             globs,
             noglobs,
-            magic_db: OnceLock::new(),
+            #[cfg(any(unix, target_os = "redox"))]
+            magic_db,
         }
     }
 
@@ -108,6 +108,11 @@ impl TextIndex {
             .get(mime)
             .map(|list| list.iter().map(String::as_str).collect())
             .unwrap_or_default()
+    }
+
+    #[cfg(unix)]
+    pub(super) fn has_filename_rules(&self) -> bool {
+        !self.globs.is_empty() || !self.noglobs.is_empty()
     }
 
     pub(super) fn match_filename(&self, name: &str, out: &mut Vec<GlobMatch>) {
@@ -162,14 +167,20 @@ impl TextIndex {
         }
     }
 
+    #[cfg(any(unix, target_os = "redox"))]
     pub(super) fn match_data(&self, sample: &[u8]) -> Option<(String, u32)> {
-        if sample.is_empty() || !self.has_magic {
+        if sample.is_empty() {
             return None;
         }
         self.magic_db
-            .get_or_init(|| SharedMimeInfo::new_for_directory(&self.base_dir))
+            .as_ref()?
             .get_mime_type_for_data(sample)
             .map(|(mime, priority)| (mime.essence_str().to_owned(), priority))
+    }
+
+    #[cfg(not(any(unix, target_os = "redox")))]
+    pub(super) fn match_data(&self, _sample: &[u8]) -> Option<(String, u32)> {
+        None
     }
 }
 

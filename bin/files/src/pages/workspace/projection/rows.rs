@@ -22,7 +22,7 @@ use crate::{
         file::{
             ViewMode,
             columns::Column,
-            directory::{self, content_type_from_filename},
+            directory::{self, MimeGeneration},
             sorting::{self, Sort},
         },
         location::{
@@ -385,7 +385,7 @@ impl Rows<'_> {
                 Contents::Remote { listing, .. } => {
                     let mut filtered =
                         filter_remote_entries(&listing.entries, &filter_lower, show_hidden);
-                    sort_remote_entries(&mut filtered, sort);
+                    sort_remote_entries(&MimeGeneration::current(), &mut filtered, sort);
                     filtered.into_iter().map(Row::Remote).collect()
                 }
                 Contents::Volumes => volumes_snapshot
@@ -760,13 +760,16 @@ pub(in crate::pages::workspace) fn filter_remote_entries(
 }
 
 fn remote_type_sort_rank(
+    generation: &MimeGeneration,
     entry: &gds::service::remote::Entry,
 ) -> (u8, Option<directory::ContentCategory>) {
     match entry.kind {
         gds::service::remote::EntryKind::Directory => (0, None),
         gds::service::remote::EntryKind::File => (
             1,
-            content_type_from_filename(OsStr::new(&entry.name)).map(|ct| ct.category),
+            generation
+                .detect_from_name(OsStr::new(&entry.name))
+                .map(|ct| ct.category),
         ),
         gds::service::remote::EntryKind::SymbolicLink => (2, None),
         gds::service::remote::EntryKind::Other => (3, None),
@@ -774,6 +777,7 @@ fn remote_type_sort_rank(
 }
 
 pub(in crate::pages::workspace) fn sort_remote_entries(
+    generation: &MimeGeneration,
     entries: &mut [gds::service::remote::Entry],
     sort: sorting::Sort,
 ) {
@@ -788,7 +792,8 @@ pub(in crate::pages::workspace) fn sort_remote_entries(
             sorting::Key::Size => left.size.cmp(&right.size),
             sorting::Key::Modified | sorting::Key::Accessed => left.modified.cmp(&right.modified),
             sorting::Key::Type | sorting::Key::DetailedType => {
-                remote_type_sort_rank(left).cmp(&remote_type_sort_rank(right))
+                remote_type_sort_rank(generation, left)
+                    .cmp(&remote_type_sort_rank(generation, right))
             }
             _ => Ordering::Equal,
         };

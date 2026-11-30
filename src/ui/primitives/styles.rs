@@ -31,6 +31,79 @@ const STATIC_BASE_CSS: &str = r#"
     color: inherit;
 }
 
+.gds-tab-bar.zui-tabs__list[data-variant="line"] {
+    display: inline-flex;
+    flex-direction: row;
+    align-items: center;
+    height: auto;
+    gap: 4px;
+    padding: 0;
+    border-radius: 0;
+    background-color: transparent;
+}
+
+.gds-tab-bar.zui-tabs__list[data-variant="line"] .zui-tabs__trigger {
+    display: inline-flex;
+    flex: 0 0 auto;
+    align-items: center;
+    justify-content: center;
+    gap: 6px;
+    height: 32px;
+    padding: 0 12px;
+    border: none;
+    border-radius: var(--gds-radius-control, 6px);
+    background-color: transparent;
+    color: var(--gds-muted-foreground);
+    font-size: var(--gds-text-sm, 14px);
+    font-weight: 500;
+    box-shadow: none;
+    cursor: pointer;
+    user-select: none;
+    transition:
+        background-color var(--gds-motion-fast, 100ms) var(--gds-motion-ease-out, cubic-bezier(0, 0, 0.2, 1)),
+        color var(--gds-motion-fast, 100ms) var(--gds-motion-ease-out, cubic-bezier(0, 0, 0.2, 1));
+}
+
+.gds-tab-bar.zui-tabs__list[data-variant="line"] .zui-tabs__trigger:hover {
+    background-color: var(--gds-hover);
+    color: var(--gds-foreground);
+}
+
+.gds-tab-bar.zui-tabs__list[data-variant="line"] .zui-tabs__trigger:active {
+    background-color: var(--gds-pressed);
+}
+
+.gds-tab-bar.zui-tabs__list[data-variant="line"] .zui-tabs__trigger[data-state="active"],
+.gds-tab-bar.zui-tabs__list[data-variant="line"] .zui-tabs__trigger[data-state="active"]:hover,
+.gds-tab-bar.zui-tabs__list[data-variant="line"] .zui-tabs__trigger[data-state="active"]:active {
+    background-color: var(--gds-selection);
+    color: var(--gds-selection-foreground);
+    border-color: transparent;
+    box-shadow: none;
+}
+
+.gds-tab-bar.zui-tabs__list[data-variant="line"] .zui-tabs__trigger:focus:not(:focus-visible) {
+    outline: none;
+    box-shadow: none;
+}
+
+.gds-tab-bar.zui-tabs__list[data-variant="line"] .zui-tabs__trigger:focus-visible {
+    outline: 1px solid var(--gds-primary);
+    outline-offset: -1px;
+    border-color: transparent;
+    box-shadow: none;
+}
+
+.gds-tab-bar.zui-tabs__list[data-variant="line"] .zui-tabs__trigger::after,
+.gds-tab-bar.zui-tabs__list[data-variant="line"] .zui-tabs__trigger[data-state="active"]::after {
+    display: none;
+    opacity: 0;
+}
+
+.gds-tab-bar .gds-icon {
+    flex: none;
+}
+
 .gds-surface {
     background: var(--gds-surface);
     color: var(--gds-surface-foreground);
