@@ -191,10 +191,11 @@ impl Mailbox {
             return;
         }
         let files = self.files;
-        let Some(windows) = try_use_windows() else {
+        let Some(host) = zgui::reactive::use_local_context::<super::super::desktop::Host>() else {
             files.status.set(text("mail-file-error"));
             return;
         };
+        let account = self.account.get_value();
         files.choosing.set(true);
         let title = text("mail-open-eml");
         let scope = Gds::current().tasks().scope();
@@ -217,29 +218,9 @@ impl Mailbox {
                     files.status.set(text("mail-file-cancelled"));
                     return;
                 };
-                self.open_document(windows, message);
+                host.open_document(message, account);
                 files.status.set(text("mail-file-opened"));
             },
         );
-    }
-    pub(super) fn open_document(
-        self,
-        windows: Windows,
-        message: crate::entities::message::Message,
-    ) {
-        let options = gds::ui::window::workspace_options(super::super::subject(&message), None);
-        let renderer = self.renderer.get_value();
-        let account = self.account.get_value();
-        let messages = std::rc::Rc::new(vec![message]);
-        windows.open(options, move || {
-            Gds::current().appearance().install_window_sheet();
-            super::super::workspace(
-                messages.clone(),
-                false,
-                true,
-                renderer.clone(),
-                account.clone(),
-            )
-        });
     }
 }

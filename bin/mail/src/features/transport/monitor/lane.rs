@@ -1,7 +1,11 @@
-use super::{Account, Failure, Preferences, backoff, cause, control::Control, revision};
+use super::{
+    Account, Failure, Preferences, backoff, cause,
+    control::{Control, ReadJob},
+    revision,
+};
 use crate::{
     entities::inbox::{Store, sync::Receipt},
-    features::transport::{self, Protocol},
+    features::transport,
     shared::data::database_path,
 };
 use anyhow::{Context, Result};
@@ -273,7 +277,7 @@ impl Lane {
             let receipt = d.receipt;
             drop(d);
             self.publish();
-            let result = task.run(|| self.execute(work, receipt));
+            let result = self.execute(ReadJob::monitored(&self.account, &task), work, receipt);
             let mut d = self.data.lock().expect("sync state");
             d.running = None;
             if d.stopped {
@@ -339,10 +343,10 @@ impl Lane {
         let delay = Duration::from_secs(d.view.preferences.interval_seconds.into());
         Self::queue(d, Work::Sync(None), delay, Phase::Polling);
     }
-    fn execute(&self, work: Work, previous: Receipt) -> Result<Outcome> {
+    fn execute(&self, job: ReadJob<'_>, work: Work, previous: Receipt) -> Result<Outcome> {
         if let Work::Sync(before) = work {
-            let page = transport::refresh_folder(&self.account, &self.folder, before)?;
-            super::control::check()?;
+            let page = transport::cache::refresh(job, &self.folder, before)?;
+            job.check()?;
             return Ok(Outcome::Synced(
                 Store::open(&database_path()?)?.complete_sync(
                     &self.key,
@@ -360,12 +364,7 @@ impl Lane {
             ));
         }
         let req = json!({"probe":work==Work::Probe,"folder":self.folder,"epoch":previous.epoch,"high":previous.high,"count":previous.count,"seconds":25*60});
-        let raw = transport::worker(
-            &self.account,
-            Protocol::Imap,
-            "observe",
-            &serde_json::to_vec(&req)?,
-        )?;
+        let raw = job.read("observe", &serde_json::to_vec(&req)?)?;
         Ok(Outcome::Observe(
             serde_json::from_slice(&raw).context("Invalid IMAP monitoring response")?,
         ))

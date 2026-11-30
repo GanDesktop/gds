@@ -1,7 +1,6 @@
 //! A cancellation applies to one read job. In-flight remote mutations finish with their original acknowledgement.
 use anyhow::{Context, Result, bail};
 use std::{
-    cell::RefCell,
     io::{Read, Write},
     process::{Child, Output},
     sync::{
@@ -12,7 +11,7 @@ use std::{
 };
 
 #[derive(Clone)]
-pub(super) struct Control {
+pub(in crate::features::transport) struct Control {
     cancelled: Arc<AtomicBool>,
     progress: Arc<dyn Fn(&str, u32) + Send + Sync>,
 }
@@ -29,80 +28,114 @@ impl Control {
     pub(super) fn stopped(&self) -> bool {
         self.cancelled.load(Ordering::Acquire)
     }
-    fn check(&self) -> Result<()> {
+    pub(in crate::features::transport) fn check(&self) -> Result<()> {
         if self.stopped() {
             bail!("Synchronization cancelled")
         }
         Ok(())
     }
-    pub(super) fn run<T>(&self, fnc: impl FnOnce() -> Result<T>) -> Result<T> {
-        struct Restore(Option<Control>);
-        impl Drop for Restore {
-            fn drop(&mut self) {
-                CURRENT.with(|c| c.replace(self.0.take()));
+    pub(in crate::features::transport) fn output(
+        &self,
+        mut child: Child,
+        input: &[u8],
+    ) -> Result<Output> {
+        let mut stdin = child.stdin.take().context("Missing mail request pipe")?;
+        let stdout = child.stdout.take();
+        let mut stderr = child.stderr.take().context("Missing mail error pipe")?;
+        std::thread::scope(|s| -> Result<_> {
+            let request = s.spawn(move || stdin.write_all(input));
+            let response = s.spawn(move || {
+                let mut bytes = Vec::new();
+                if let Some(mut stdout) = stdout {
+                    stdout.read_to_end(&mut bytes)?;
+                }
+                Ok::<_, std::io::Error>(bytes)
+            });
+            let errors = s.spawn(move || {
+                let mut bytes = Vec::new();
+                stderr.read_to_end(&mut bytes).map(|_| bytes)
+            });
+            let status = loop {
+                if self.stopped() {
+                    let _ = child.kill();
+                    break child.wait()?;
+                }
+                if let Some(status) = child.try_wait()? {
+                    break status;
+                }
+                std::thread::sleep(Duration::from_millis(35));
+            };
+            let written = request
+                .join()
+                .map_err(|_| anyhow::anyhow!("Request pipe stopped"))?;
+            let stdout = response
+                .join()
+                .map_err(|_| anyhow::anyhow!("Response pipe stopped"))??;
+            let stderr = errors
+                .join()
+                .map_err(|_| anyhow::anyhow!("Error pipe stopped"))??;
+            self.check()?;
+            if status.success() {
+                written?;
             }
-        }
-        let _restore = Restore(CURRENT.with(|c| c.replace(Some(self.clone()))));
-        self.check()?;
-        fnc()
+            Ok(Output {
+                status,
+                stdout,
+                stderr,
+            })
+        })
     }
 }
-thread_local! {static CURRENT:RefCell<Option<Control>>=const{RefCell::new(None)};}
-pub(in crate::features::transport) fn managed() -> bool {
-    CURRENT.with(|c| c.borrow().is_some())
-}
-pub(in crate::features::transport) fn check() -> Result<()> {
-    CURRENT.with(|c| c.borrow().as_ref().map_or(Ok(()), Control::check))
-}
-pub(in crate::features::transport) fn page(folder: &str, count: u32) {
-    CURRENT.with(|c| {
-        if let Some(task) = c.borrow().as_ref() {
-            (task.progress)(folder, count);
-        }
-    });
+
+/// The account and optional monitor cancellation belong to this call's complete read transaction.
+#[derive(Clone, Copy)]
+pub(in crate::features::transport) struct ReadJob<'a> {
+    pub(in crate::features::transport) account: &'a super::Account,
+    pub(in crate::features::transport) control: Option<&'a Control>,
 }
 
-pub(in crate::features::transport) fn output(mut child: Child, input: &[u8]) -> Result<Output> {
-    let mut stdin = child.stdin.take().context("Missing mail request pipe")?;
-    let mut stdout = child.stdout.take().context("Missing mail response pipe")?;
-    let mut stderr = child.stderr.take().context("Missing mail error pipe")?;
-    std::thread::scope(|s| -> Result<_> {
-        let request = s.spawn(move || stdin.write_all(input));
-        let response = s.spawn(move || {
-            let mut bytes = Vec::new();
-            stdout.read_to_end(&mut bytes).map(|_| bytes)
-        });
-        let errors = s.spawn(move || {
-            let mut bytes = Vec::new();
-            stderr.read_to_end(&mut bytes).map(|_| bytes)
-        });
-        let status = loop {
-            if check().is_err() {
-                let _ = child.kill();
-                break child.wait()?;
-            }
-            if let Some(status) = child.try_wait()? {
-                break status;
-            }
-            std::thread::sleep(Duration::from_millis(35));
-        };
-        let written = request
-            .join()
-            .map_err(|_| anyhow::anyhow!("Request pipe stopped"))?;
-        let stdout = response
-            .join()
-            .map_err(|_| anyhow::anyhow!("Response pipe stopped"))??;
-        let stderr = errors
-            .join()
-            .map_err(|_| anyhow::anyhow!("Error pipe stopped"))??;
-        check()?;
-        if status.success() {
-            written?;
+impl<'a> ReadJob<'a> {
+    pub(in crate::features::transport) fn foreground(account: &'a super::Account) -> Self {
+        Self {
+            account,
+            control: None,
         }
-        Ok(Output {
-            status,
-            stdout,
-            stderr,
-        })
-    })
+    }
+
+    pub(super) fn monitored(account: &'a super::Account, control: &'a Control) -> Self {
+        Self {
+            account,
+            control: Some(control),
+        }
+    }
+
+    pub(in crate::features::transport) fn check(self) -> Result<()> {
+        self.control.map_or(Ok(()), Control::check)
+    }
+
+    pub(in crate::features::transport) fn committed_page(
+        self,
+        folder: &str,
+        count: u32,
+    ) -> Result<()> {
+        if let Some(task) = self.control {
+            (task.progress)(folder, count);
+        }
+        self.check()
+    }
+
+    pub(in crate::features::transport) fn read(
+        self,
+        operation: &str,
+        input: &[u8],
+    ) -> Result<Vec<u8>> {
+        self.check()?;
+        super::super::worker_with_control(
+            self.account,
+            super::super::Protocol::Imap,
+            operation,
+            input,
+            self.control,
+        )
+    }
 }

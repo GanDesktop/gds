@@ -1,7 +1,7 @@
 //! Independent IMAP folder tasks share the transport's durable UID checkpoints.
 pub(super) mod control;
 mod lane;
-pub(crate) mod system;
+mod system;
 use super::Account;
 pub(crate) use crate::entities::inbox::sync::Preferences;
 use crate::{
@@ -14,13 +14,11 @@ pub(crate) use lane::{Phase, Snapshot};
 use std::{
     collections::{BTreeMap, HashMap},
     fmt,
-    sync::{
-        Arc, Mutex,
-        atomic::{AtomicBool, Ordering},
-    },
+    sync::{Arc, Mutex},
     time::Duration,
 };
 use tokio::sync::watch;
+use tokio_util::sync::CancellationToken;
 
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub(super) enum Failure {
@@ -52,7 +50,7 @@ fn cause(err: &anyhow::Error) -> Failure {
 
 type Lanes = BTreeMap<(String, String), Arc<Lane>>;
 pub(crate) struct Hub {
-    closed: AtomicBool,
+    shutdown: CancellationToken,
     retired: Mutex<Vec<Arc<Lane>>>,
     lanes: Mutex<Lanes>,
     changed: watch::Sender<u64>,
@@ -60,11 +58,18 @@ pub(crate) struct Hub {
 impl Hub {
     pub(crate) fn new() -> Self {
         Self {
-            closed: AtomicBool::new(false),
+            shutdown: CancellationToken::new(),
             retired: Mutex::default(),
             lanes: Mutex::default(),
             changed: watch::channel(0).0,
         }
+    }
+    /// The process scope owns the system listener independently of individual windows.
+    pub(crate) fn listen(self: &Arc<Self>, tasks: &gds::service::task_manager::Scope) {
+        drop(tasks.spawn_cancellable_named(
+            "Listen for network recovery and resume",
+            system::listen(Arc::downgrade(self), self.shutdown.clone()),
+        ));
     }
     pub(crate) fn subscribe(&self) -> watch::Receiver<u64> {
         self.changed.subscribe()
@@ -83,11 +88,17 @@ impl Hub {
         online: bool,
     ) -> Result<()> {
         let mut lanes = self.lanes.lock().expect("sync tasks");
-        if self.closed.load(Ordering::Acquire) {
+        if self.shutdown.is_cancelled() {
             return Ok(());
         }
         let mut retired = self.retired.lock().expect("retired sync workers");
-        retired.retain(|lane| !lane.finished());
+        retired.retain(|lane| {
+            if lane.finished() {
+                lane.join();
+                return false;
+            }
+            true
+        });
         let mut resume = Vec::new();
         lanes.retain(|(key, folder), lane| {
             let keep = accounts
@@ -147,7 +158,7 @@ impl Hub {
         let folder = normalized_folder(&key, folder)?.to_owned();
         let mut lanes = self.lanes.lock().expect("sync tasks");
         anyhow::ensure!(
-            !self.closed.load(Ordering::Acquire),
+            !self.shutdown.is_cancelled(),
             "The synchronization service has closed"
         );
         let id = (key.clone(), folder.clone());
@@ -174,7 +185,7 @@ impl Hub {
         }
     }
     pub(crate) fn stop(&self) {
-        self.closed.store(true, Ordering::Release);
+        self.shutdown.cancel();
         for lane in self.lanes.lock().expect("sync tasks").values() {
             lane.stop();
         }
@@ -233,15 +244,4 @@ pub(super) fn backoff(attempt: u32) -> Duration {
 }
 
 #[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn connectivity_retry_doubles_until_the_five_minute_limit() {
-        assert_eq!(backoff(1), Duration::from_secs(2));
-        assert_eq!(backoff(4), Duration::from_secs(16));
-        assert_eq!(backoff(8), Duration::from_secs(256));
-        assert_eq!(backoff(9), Duration::from_secs(300));
-        assert_eq!(backoff(u32::MAX), Duration::from_secs(300));
-    }
-}
+mod tests;

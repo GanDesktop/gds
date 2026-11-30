@@ -9,7 +9,7 @@ use std::{
     path::Path,
 };
 
-use super::{Account, Protocol, worker};
+use super::{Account, Control, Protocol, ReadJob, worker};
 use crate::{
     entities::{
         inbox::{
@@ -53,6 +53,9 @@ impl Page {
 }
 
 pub(super) fn account_lock(path: &Path, account: &str) -> Result<File> {
+    lock_for_read(path, account, None)
+}
+fn lock_for_read(path: &Path, account: &str, control: Option<&Control>) -> Result<File> {
     // CLI and GUI share this lock, including LIST, UIDVALIDITY checks and the final commit.
     let name = format!("sync-{:x}.lock", Sha256::digest(account.as_bytes()));
     let lock = OpenOptions::new()
@@ -61,9 +64,9 @@ pub(super) fn account_lock(path: &Path, account: &str) -> Result<File> {
         .create(true)
         .truncate(false)
         .open(path.with_file_name(name))?;
-    if super::monitor::control::managed() {
+    if let Some(task) = control {
         loop {
-            super::monitor::control::check()?;
+            task.check()?;
             match lock.try_lock() {
                 Ok(()) => break,
                 Err(std::fs::TryLockError::WouldBlock) => {
@@ -197,14 +200,19 @@ pub(crate) fn refresh_folder(
     folder: &str,
     before: Option<u32>,
 ) -> Result<Page> {
+    refresh(ReadJob::foreground(connection), folder, before)
+}
+
+pub(super) fn refresh(job: ReadJob<'_>, folder: &str, before: Option<u32>) -> Result<Page> {
+    let connection = job.account;
     let account = connection.incoming_key()?;
     let path = database_path()?;
-    let _guard = account_lock(&path, &account)?;
+    let _guard = lock_for_read(&path, &account, job.control)?;
     let mut store = Store::open(&path)?;
-    super::actions::flush_locked(connection, &account, &mut store, None)?;
-    let cursor = refresh_headers(connection, &account, folder, before, &mut store)?;
+    super::actions::flush_locked(job, &account, &mut store, None)?;
+    let cursor = refresh_headers(job, &account, folder, before, &mut store)?;
     let unavailable = if before.is_none() {
-        super::download::refresh_locked(connection, &account, folder, &mut store)?
+        super::download::refresh_locked(job, &account, folder, &mut store)?
     } else {
         Vec::new()
     };
@@ -215,22 +223,27 @@ pub(crate) fn refresh_folder(
 }
 
 pub(super) fn refresh_headers(
-    connection: &Account,
+    job: ReadJob<'_>,
     account: &str,
     folder: &str,
     before: Option<u32>,
     store: &mut Store,
 ) -> Result<Option<u32>> {
-    let next = sync::sync_pages(store, account, folder, before, |request| {
-        worker(connection, Protocol::Imap, "sync", request)
-    })?;
+    let next = sync::sync_pages(
+        store,
+        account,
+        folder,
+        before,
+        |request| job.read("sync", request),
+        |count| job.committed_page(folder, count),
+    )?;
     store.expire_junk_copies(account)?;
     if store.junk_has_arrivals(account)? {
-        let dest = super::junk::destination(connection, account, store)?;
+        let dest = super::junk::destination(job.account, account, store)?;
         store.junk_arrivals(account, dest.as_deref())?;
     }
     if store.has_pending_rules(account)? || store.junk_has_moves(account)? {
-        super::actions::flush_locked(connection, account, store, None)?;
+        super::actions::flush_locked(job, account, store, None)?;
     }
     Ok(next)
 }
@@ -315,7 +328,7 @@ pub(crate) fn body_transfer(
         control.commit()?;
     }
     store.save_body(&account, folder, epoch, uid, &raw)?;
-    super::download::clean_locked(connection, &account, &mut store)?;
+    super::download::clean_locked(ReadJob::foreground(connection), &account, &mut store)?;
     Ok(raw)
 }
 

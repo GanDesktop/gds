@@ -302,7 +302,7 @@ impl Panel {
             title: title.clone(),
             revision: Some(r.revision.clone()),
         };
-        let wall = crate::features::workspace::display::epoch(r.due);
+        let wall = mail.ui.display.epoch(r.due);
         let edit_time = DateTime::from_timestamp(r.due, 0)
             .map(|t| t.with_timezone(&Local).to_rfc3339())
             .unwrap_or_default();

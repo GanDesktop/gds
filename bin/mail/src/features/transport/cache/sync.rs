@@ -10,6 +10,7 @@ pub(super) fn sync_pages(
     folder: &str,
     before: Option<u32>,
     fetch: impl Fn(&[u8]) -> Result<Vec<u8>>,
+    committed_page: impl Fn(u32) -> Result<()>,
 ) -> Result<Option<u32>> {
     let known = store.known(account, folder)?;
     let settings = store.download_settings(account, folder)?;
@@ -23,8 +24,7 @@ pub(super) fn sync_pages(
             .checkpoint
             .filter(|_| before.is_none() && known.epoch == Some(update.epoch));
         store.receive_update(account, folder, &update, after)?;
-        super::super::monitor::control::page(folder, update.page_uids.len() as u32);
-        super::super::monitor::control::check()?;
+        committed_page(update.page_uids.len() as u32)?;
         let Some(target) = update.catch_up else {
             break;
         };
@@ -64,14 +64,21 @@ mod tests {
         let mut store = Store::open(&path).unwrap();
         let first: Update = serde_json::from_slice(&wire(1, None, 1).unwrap()).unwrap();
         store.apply_update("home", "Archive", &first).unwrap();
-        let interrupted = sync_pages(&mut store, "home", "Archive", None, |bytes| {
-            let request: serde_json::Value = serde_json::from_slice(bytes)?;
-            match request["after"].as_u64() {
-                None => wire(1, Some(60), 60),
-                Some(1) => wire(21, Some(60), 21),
-                _ => anyhow::bail!("test disconnect"),
-            }
-        });
+        let interrupted = sync_pages(
+            &mut store,
+            "home",
+            "Archive",
+            None,
+            |bytes| {
+                let request: serde_json::Value = serde_json::from_slice(bytes)?;
+                match request["after"].as_u64() {
+                    None => wire(1, Some(60), 60),
+                    Some(1) => wire(21, Some(60), 21),
+                    _ => anyhow::bail!("test disconnect"),
+                }
+            },
+            |_| Ok(()),
+        );
         assert!(interrupted.is_err());
         drop(store);
         let mut store = Store::open(&path).unwrap();
@@ -79,20 +86,27 @@ mod tests {
         assert_eq!(saved.checkpoint, Some(21));
         assert!(saved.known.contains(&21));
         let batches = RefCell::new(Vec::new());
-        sync_pages(&mut store, "home", "Archive", None, |bytes| {
-            let request: serde_json::Value = serde_json::from_slice(bytes)?;
-            let after = request["after"].as_u64();
-            batches.borrow_mut().push(after);
-            match after {
-                None => {
-                    assert_eq!(request["high"], 21);
-                    wire(21, Some(60), 60)
+        sync_pages(
+            &mut store,
+            "home",
+            "Archive",
+            None,
+            |bytes| {
+                let request: serde_json::Value = serde_json::from_slice(bytes)?;
+                let after = request["after"].as_u64();
+                batches.borrow_mut().push(after);
+                match after {
+                    None => {
+                        assert_eq!(request["high"], 21);
+                        wire(21, Some(60), 60)
+                    }
+                    Some(21) => wire(41, Some(60), 41),
+                    Some(41) => wire(60, None, 60),
+                    _ => anyhow::bail!("unexpected cursor"),
                 }
-                Some(21) => wire(41, Some(60), 41),
-                Some(41) => wire(60, None, 60),
-                _ => anyhow::bail!("unexpected cursor"),
-            }
-        })
+            },
+            |_| Ok(()),
+        )
         .unwrap();
         assert_eq!(batches.into_inner(), vec![None, Some(21), Some(41)]);
         assert_eq!(store.known("home", "Archive").unwrap().checkpoint, Some(60));

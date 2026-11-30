@@ -103,6 +103,14 @@ def session(root, binary, keyboard=False, meetings=False):
             one = wait(lambda: windows(env), "cold mailto did not open a window")
             assert len(one) == 1
             pid = one[0][1]
+            forwarding_data = root / "unused-forwarder-profile"
+            forwarding_env = dict(env, XDG_DATA_HOME=str(forwarding_data),
+                                  LD_LIBRARY_PATH=env["GDS_MAIL_TEST_APP_LIBS"],
+                                  GDS_MAIL_SERVO_VIEW=str(root / "no-forwarder-renderer"))
+            run(binary, "mailto:?subject=Forwarded", env=forwarding_env)
+            wait(lambda: "Forwarded" in drafts(data), "primary did not handle the forwarded draft")
+            assert not forwarding_data.exists()
+            assert {p for _, p in windows(env)} == {pid}
             messages = root / "Mail samples"
             messages.mkdir()
             for subject in ("EML A", "EML B"):

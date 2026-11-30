@@ -2,50 +2,67 @@
 pub(crate) use crate::entities::workspace::display::{Display, Palette, Update};
 use anyhow::Result;
 use gds::{app::Gds, appearance::typography, ui::time};
-use std::{cell::Cell, time::SystemTime};
+use std::time::SystemTime;
 use zgui::prelude::*;
 
-thread_local! {
-    // Native document windows can own separate reactive roots on the process UI thread.
-    static CURRENT: Cell<Option<RwSignal<Display,LocalStorage>>> = const { Cell::new(None) };
-}
+/// Display settings shared by the windows belonging to one mail application.
+#[derive(Clone, Copy)]
+pub(crate) struct Preferences(RwSignal<Display, LocalStorage>);
 
 pub(crate) fn load() -> Result<Display> {
     super::store()?.display()
 }
-pub(crate) fn install(prefs: Display) -> Result<()> {
-    let state = RwSignal::new_local(prefs);
-    CURRENT.set(Some(state));
-    zgui::reactive::on_cleanup_local(|| CURRENT.set(None));
-    apply(None, prefs)
-}
-pub(crate) fn current() -> Display {
-    CURRENT.get().and_then(|s| s.try_get()).unwrap_or_default()
-}
-pub(crate) fn current_untracked() -> Display {
-    CURRENT
-        .get()
-        .and_then(|s| s.try_get_untracked())
-        .unwrap_or_default()
-}
-pub(crate) fn update(change: Update) -> Result<()> {
-    let prefs = super::store()?.update_display(change)?;
-    let previous = CURRENT.get().and_then(|s| s.try_get_untracked());
-    apply(previous, prefs)?;
-    if let Some(s) = CURRENT.get() {
-        s.set(prefs);
+
+impl Preferences {
+    pub(crate) fn new(prefs: Display) -> Self {
+        Self(RwSignal::new_local(prefs))
     }
-    Ok(())
+
+    pub(crate) fn current(self) -> Display {
+        self.0.get()
+    }
+
+    pub(crate) fn current_untracked(self) -> Display {
+        self.0.get_untracked()
+    }
+
+    pub(crate) fn apply_initial(self, gds: &Gds) -> Result<()> {
+        apply(gds, None, self.current_untracked())
+    }
+
+    pub(crate) fn update(self, change: Update) -> Result<()> {
+        let prefs = super::store()?.update_display(change)?;
+        apply(&Gds::current(), Some(self.current_untracked()), prefs)?;
+        self.0.set(prefs);
+        Ok(())
+    }
+
+    pub(crate) fn precise(self, value: SystemTime) -> String {
+        self.current().precise(value)
+    }
+
+    pub(crate) fn epoch(self, seconds: i64) -> String {
+        chrono::DateTime::from_timestamp(seconds, 0)
+            .map(|value| self.precise(value.into()))
+            .unwrap_or_default()
+    }
+
+    pub(crate) fn setup_timestamps(self) {
+        time::TimestampFormatter::provide(
+            move |format, value, now| self.current().timestamp(format, value, now),
+            move |value| self.precise(value),
+        );
+    }
 }
-fn apply(old: Option<Display>, next: Display) -> Result<()> {
-    let gds = Gds::current();
+
+fn apply(gds: &Gds, old: Option<Display>, next: Display) -> Result<()> {
     if old.is_none_or(|s| s.palette != next.palette) {
         let prefs = next.theme();
         let theme = gds.appearance().theme();
-        let platform = gds::app::appearance::Theme::platform_mode();
+        let desktop = gds.appearance().desktop().snapshot();
         let prepared = prefs
-            .prepare(platform)
-            .or_else(|_| prefs.builtin_fallback().prepare(platform))?;
+            .prepare_for_desktop(&desktop, None)
+            .or_else(|_| prefs.builtin_fallback().prepare_for_desktop(&desktop, None))?;
         theme.adopt_hot_reload(&prepared);
         theme.install(prepared)?;
     }
@@ -66,17 +83,6 @@ fn apply(old: Option<Display>, next: Display) -> Result<()> {
     }
     Ok(())
 }
-pub(crate) fn setup_timestamps() {
-    zgui::reactive::provide_local_context(time::TimestampFormatter {
-        presentation: |format, value, now| current().timestamp(format, value, now),
-        precise,
-    });
-}
-pub(crate) fn precise(value: SystemTime) -> String {
-    current().precise(value)
-}
-pub(crate) fn epoch(seconds: i64) -> String {
-    chrono::DateTime::from_timestamp(seconds, 0)
-        .map(|value| precise(value.into()))
-        .unwrap_or_default()
-}
+
+#[cfg(test)]
+mod tests;

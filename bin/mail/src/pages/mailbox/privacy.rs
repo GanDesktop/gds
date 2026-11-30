@@ -16,17 +16,13 @@ use gds::i18n::text_untracked as text;
 use std::{
     collections::VecDeque,
     hash::{DefaultHasher, Hash, Hasher},
-    sync::{Arc, OnceLock},
+    sync::Arc,
 };
 use zgui::{
     prelude::*,
-    reactive::{ArcRwSignal, Memo},
+    reactive::{Memo, Trigger, prelude::Notify},
 };
 
-fn changed() -> &'static ArcRwSignal<u64> {
-    static CHANGE: OnceLock<ArcRwSignal<u64>> = OnceLock::new();
-    CHANGE.get_or_init(|| ArcRwSignal::new(0))
-}
 #[derive(Clone, PartialEq, Eq)]
 struct Proof {
     digest: [u8; 32],
@@ -43,6 +39,7 @@ struct Details {
 }
 #[derive(Clone, Copy)]
 pub(super) struct Privacy {
+    changes: Trigger,
     account: StoredValue<Option<String>>,
     label: StoredValue<String>,
     policy: Memo<Policy>,
@@ -57,8 +54,23 @@ pub(super) struct Privacy {
     key: RwSignal<String, LocalStorage>,
     editing: RwSignal<bool>,
 }
+fn watch_policy(
+    account: StoredValue<Option<String>>,
+    changes: Trigger,
+    load: impl Fn(&str) -> anyhow::Result<Policy> + Send + Sync + 'static,
+) -> Memo<Policy> {
+    Memo::new(move |_| {
+        changes.track();
+        account.with_value(|key| {
+            key.as_deref()
+                .and_then(|key| load(key).ok())
+                .unwrap_or_default()
+        })
+    })
+}
+
 impl Privacy {
-    pub(super) fn new(account: &Account) -> Self {
+    pub(super) fn new(account: &Account, changes: Trigger) -> Self {
         let label = StoredValue::new(match account {
             Account::Saved(p) => p.settings.name.clone(),
             Account::Environment => std::env::var("GDS_MAIL_IMAP_USER")
@@ -66,15 +78,7 @@ impl Privacy {
                 .unwrap_or_default(),
         });
         let account = StoredValue::new(account.incoming_key().ok());
-        let policy = Memo::new(move |_| {
-            changed().track();
-            account
-                .with_value(|a| {
-                    a.as_ref()
-                        .and_then(|s| privacy::store().and_then(|db| db.load(s)).ok())
-                })
-                .unwrap_or_default()
-        });
+        let policy = watch_policy(account, changes, |key| privacy::store()?.load(key));
         let revision = Memo::new(move |_| {
             policy.with(|value| {
                 let mut hash = DefaultHasher::new();
@@ -83,6 +87,7 @@ impl Privacy {
             })
         });
         Self {
+            changes,
             revision,
             account,
             label,
@@ -246,7 +251,7 @@ impl Privacy {
         match work(&account) {
             Ok(()) => {
                 self.notice.set(text("mail-trust-saved"));
-                changed().update(|s| *s = s.wrapping_add(1));
+                self.changes.notify();
             }
             Err(e) => self.notice.set(e.to_string()),
         }
@@ -299,7 +304,7 @@ impl Privacy {
                 Ok(()) => {
                     self.notice.set(text("mail-trust-saved"));
                     self.editing.set(false);
-                    changed().update(|s| *s = s.wrapping_add(1));
+                    self.changes.notify();
                 }
                 Err(e) => self.notice.set(e.to_string()),
             },
@@ -309,3 +314,6 @@ impl Privacy {
         self.revision.get()
     }
 }
+
+#[cfg(test)]
+mod tests;

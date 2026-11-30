@@ -233,7 +233,7 @@ impl QueueView {
             .as_ref()
             .and_then(|p| Some((p, chrono::DateTime::from_timestamp(p.released?, 0)?)))
             .map(|(p, at)| {
-                let stamp = crate::features::workspace::display::precise(at.into());
+                let stamp = mail.ui.display.precise(at.into());
                 match p.release_reason.as_deref() {
                     Some("manual") => gds::t_untracked!("mail-schedule-released-now", time = stamp),
                     _ if at.timestamp().saturating_sub(p.due) > 59 => {

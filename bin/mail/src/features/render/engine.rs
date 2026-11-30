@@ -7,6 +7,7 @@ use std::{
     os::unix::fs::PermissionsExt,
     process::Stdio,
     sync::{Arc, Mutex as StdMutex, PoisonError},
+    time::Duration,
 };
 
 use anyhow::{Context, Result, bail, ensure};
@@ -14,7 +15,7 @@ use gds::service::task_manager::Scope;
 use tokio::{
     io::{AsyncBufReadExt, AsyncReadExt, AsyncWriteExt, BufReader},
     process::{Child, ChildStdout},
-    sync::{Mutex, mpsc, watch},
+    sync::{Mutex, mpsc, oneshot, watch},
 };
 
 use crate::shared::view_protocol::{Command, Input, Output, PageEvent};
@@ -62,7 +63,13 @@ fn private_dir() -> Result<tempfile::TempDir> {
 #[derive(Clone)]
 pub(crate) struct Renderer {
     tasks: Scope,
-    worker: Arc<Mutex<Option<Worker>>>,
+    engine: Arc<Mutex<Engine>>,
+}
+
+#[derive(Default)]
+struct Engine {
+    worker: Option<Worker>,
+    stopped: bool,
 }
 
 // Each reader consumes its own events. A slow reader may skip intermediate
@@ -76,6 +83,7 @@ type Destinations = Arc<StdMutex<HashMap<u64, Destination>>>;
 struct Worker {
     child: Child,
     _profile: tempfile::TempDir,
+    close_input: Option<oneshot::Sender<()>>,
     commands: mpsc::UnboundedSender<PageEvent<Command>>,
     destinations: Destinations,
     next_page: u64,
@@ -124,6 +132,7 @@ impl Worker {
         let mut stdin = child.stdin.take().context("missing renderer input")?;
         let stdout = child.stdout.take().context("missing renderer output")?;
         let (commands, mut input) = mpsc::unbounded_channel::<PageEvent<Command>>();
+        let (close_input, closed) = oneshot::channel();
         let destinations = Destinations::default();
         let outputs = destinations.clone();
         // Pipe I/O belongs to the process. A document can be dropped halfway through a PNG.
@@ -138,6 +147,7 @@ impl Worker {
                     Ok::<_, anyhow::Error>(())
                 };
                 let result = tokio::select! {
+                    _ = closed => Ok(()),
                     result = write => result,
                     result = read_packets(stdout, &outputs) => result,
                 };
@@ -156,10 +166,29 @@ impl Worker {
         Ok(Self {
             child,
             _profile: profile,
+            close_input: Some(close_input),
             commands,
             destinations,
             next_page: 1,
         })
+    }
+
+    async fn stop(&mut self) -> Result<()> {
+        // EOF is the viewer's shutdown request. Keep its private profile until it exits.
+        self.close_input.take();
+        self.destinations
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .clear();
+        if let Ok(status) = tokio::time::timeout(Duration::from_secs(2), self.child.wait()).await {
+            status.context("Wait for the Servo mail viewer")?;
+        } else {
+            self.child
+                .kill()
+                .await
+                .context("Stop and reap the Servo mail viewer")?;
+        }
+        Ok(())
     }
 }
 
@@ -252,24 +281,36 @@ impl Renderer {
     pub(crate) fn new(tasks: Scope) -> Self {
         Self {
             tasks,
-            worker: Arc::default(),
+            engine: Arc::default(),
         }
     }
 
-    fn worker<'a>(&self, slot: &'a mut Option<Worker>) -> Result<&'a mut Worker> {
-        if let Some(worker) = slot
+    async fn worker<'a>(&self, engine: &'a mut Engine) -> Result<&'a mut Worker> {
+        ensure!(!engine.stopped, "The mail renderer has shut down");
+        if let Some(worker) = &mut engine.worker
             && (worker.commands.is_closed() || worker.child.try_wait()?.is_some())
         {
-            *slot = None;
+            worker.stop().await?;
+            engine.worker = None;
         }
-        match slot {
+        match &mut engine.worker {
             Some(worker) => Ok(worker),
-            None => Ok(slot.insert(Worker::start(&self.tasks)?)),
+            slot @ None => Ok(slot.insert(Worker::start(&self.tasks)?)),
         }
     }
 
     pub(crate) async fn warm_up(&self) -> Result<()> {
-        self.worker(&mut *self.worker.lock().await)?;
+        self.worker(&mut *self.engine.lock().await).await?;
+        Ok(())
+    }
+
+    pub(crate) async fn shutdown(&self) -> Result<()> {
+        let mut engine = self.engine.lock().await;
+        engine.stopped = true;
+        if let Some(worker) = &mut engine.worker {
+            worker.stop().await?;
+            engine.worker = None;
+        }
         Ok(())
     }
 
@@ -296,7 +337,7 @@ impl Renderer {
         let directory = private_dir()?;
         let path = directory.path().join("message.html");
         fs::write(&path, document.html)?;
-        let mut page = Page::new(self.worker(&mut *self.worker.lock().await)?);
+        let mut page = Page::new(self.worker(&mut *self.engine.lock().await).await?);
         page.send(Command::Open {
             path,
             width,
@@ -350,6 +391,6 @@ impl Renderer {
 
     #[cfg(test)]
     pub(crate) async fn pid(&self) -> Option<u32> {
-        self.worker.lock().await.as_ref()?.child.id()
+        self.engine.lock().await.worker.as_ref()?.child.id()
     }
 }

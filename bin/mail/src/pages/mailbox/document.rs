@@ -348,6 +348,7 @@ impl Mailbox {
             })
         };
         let envelope = envelope::view(
+            self.ui.display,
             message,
             Signal::derive_local(move || self.privacy.summary(&identity_source[index])),
         );

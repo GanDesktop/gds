@@ -6,7 +6,11 @@ use gds::{
 };
 use zgui::prelude::*;
 
-pub(super) fn view(message: &Message, verification: Signal<String, LocalStorage>) -> AnyView {
+pub(super) fn view(
+    display: crate::features::workspace::display::Preferences,
+    message: &Message,
+    verification: Signal<String, LocalStorage>,
+) -> AnyView {
     let sender = if message.sender_label.is_empty() {
         text("mail-unknown-sender")
     } else {
@@ -62,7 +66,7 @@ pub(super) fn view(message: &Message, verification: Signal<String, LocalStorage>
                 }})}
                 {date.map(|value| view! {row(class = "mail-envelope-row") {
                     text(class = "mail-envelope-label") {{text("mail-column-date")}}
-                    text(class = "mail-date mail-full-date") {{move ||crate::features::workspace::display::precise(value)}}
+                    text(class = "mail-date mail-full-date") {{move ||display.precise(value)}}
                 }})}
                 {(!prominent).then(||view!{row(class="mail-sender-proof"){
                     Icon(name=IconName::Shield,size=14.) text(class="mail-status") {{move||verification.get()}}

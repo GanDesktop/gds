@@ -33,7 +33,7 @@ pub(crate) fn apply(a: &Account, id: &str, online: bool) -> Result<Applied> {
     let mut store = Store::open(&path)?;
     let applied = store.apply_rules(&key, id)?;
     if online && store.has_pending_rules(&key)? {
-        flush_locked(a, &key, &mut store, None)?;
+        flush_locked(super::ReadJob::foreground(a), &key, &mut store, None)?;
     }
     Ok(applied)
 }

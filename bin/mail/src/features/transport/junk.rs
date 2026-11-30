@@ -66,13 +66,13 @@ pub(crate) fn train(
     })
 }
 pub(super) fn preserve(
-    connection: &Account,
+    job: super::ReadJob<'_>,
     account: &str,
     store: &mut Store,
     entry: &Entry,
 ) -> Result<()> {
     let mut spool =
-        super::archive_body::spool(connection, &entry.folder, entry.epoch, entry.uid, true)?;
+        super::archive_body::spool_for_read(job, &entry.folder, entry.epoch, entry.uid, true)?;
     store.junk_save_original(account, entry.id, spool.as_file_mut())
 }
 pub(crate) fn recover(connection: &Account, id: i64, name: &str) -> Result<Stored> {

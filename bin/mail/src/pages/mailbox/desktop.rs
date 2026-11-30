@@ -14,7 +14,7 @@ use tokio::sync::mpsc;
 pub(crate) struct Host(Rc<HostState>);
 struct HostState {
     windows: Windows,
-    service: sync::Shared,
+    services: WindowServices,
     checkpoints: Checkpoints,
     online: Cell<bool>,
     inbox_started: Cell<bool>,
@@ -41,10 +41,11 @@ impl Host {
         offline: bool,
         capable: bool,
         checkpoints: Checkpoints,
+        services: WindowServices,
     ) -> Self {
         let (background, changes) = tokio::sync::watch::channel(false);
         let host = Self(Rc::new(HostState {
-            service: sync::service(),
+            services,
             checkpoints,
             online: Cell::new(!offline),
             inbox_started: Cell::new(false),
@@ -132,25 +133,43 @@ impl Host {
                 Gds::current().appearance().install_window_sheet();
                 host.track_window(true);
                 let account = host.0.account.borrow().clone();
-                workspace_with_desktop(
+                workspace(
                     Rc::default(),
                     true,
                     !host.0.online.get(),
                     host.0.renderer.clone(),
                     account,
+                    host.0.services,
                     Some(host.clone()),
                 )
             },
         );
     }
     fn documents(&self, messages: Rc<Vec<Message>>, token: String) {
-        if self.0.stopping.get() {
-            return;
-        }
         let account = self.current().map_or_else(
             || self.0.account.borrow().clone(),
             |(mail, _)| mail.account.get_value(),
         );
+        self.open_documents(messages, token, account);
+    }
+
+    pub(in crate::pages::mailbox) fn open_document(
+        &self,
+        message: Message,
+        account: transport::Account,
+    ) {
+        self.open_documents(Rc::new(vec![message]), String::new(), account);
+    }
+
+    fn open_documents(
+        &self,
+        messages: Rc<Vec<Message>>,
+        token: String,
+        account: transport::Account,
+    ) {
+        if self.0.stopping.get() {
+            return;
+        }
         let title = if messages.len() == 1 {
             super::subject(&messages[0])
         } else {
@@ -174,6 +193,8 @@ impl Host {
                     true,
                     renderer.clone(),
                     account.clone(),
+                    host.0.services,
+                    None,
                 )
             },
         );

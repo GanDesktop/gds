@@ -35,6 +35,7 @@ pub(crate) use outbox::{
 };
 
 mod cache;
+use monitor::control::{Control, ReadJob};
 pub(crate) mod cloud;
 pub(crate) mod download;
 pub(crate) mod draft_replica;
@@ -185,6 +186,16 @@ pub(crate) fn verify_delegated_mailbox(
 }
 
 fn worker(account: &Account, protocol: Protocol, operation: &str, input: &[u8]) -> Result<Vec<u8>> {
+    worker_with_control(account, protocol, operation, input, None)
+}
+
+fn worker_with_control(
+    account: &Account,
+    protocol: Protocol,
+    operation: &str,
+    input: &[u8],
+    control: Option<&Control>,
+) -> Result<Vec<u8>> {
     let mut command =
         Command::new(env::var_os("GDS_MAIL_PYTHON").unwrap_or_else(|| "python3".into()));
     if let Err(error) = account.configure_worker(&mut command, protocol) {
@@ -193,18 +204,32 @@ fn worker(account: &Account, protocol: Protocol, operation: &str, input: &[u8]) 
         }
         return Err(error);
     }
-    worker_command(command, operation, input)
+    worker_result(command, operation, input, control)
 }
 
 pub(super) fn worker_command(command: Command, operation: &str, input: &[u8]) -> Result<Vec<u8>> {
-    let result = run_worker(command, operation, input);
-    if !matches!(operation, "quota" | "sieve") && monitor::control::check().is_ok() {
+    worker_result(command, operation, input, None)
+}
+
+fn worker_result(
+    command: Command,
+    operation: &str,
+    input: &[u8],
+    control: Option<&Control>,
+) -> Result<Vec<u8>> {
+    let result = run_worker(command, operation, input, control);
+    if !matches!(operation, "quota" | "sieve") && control.is_none_or(|task| task.check().is_ok()) {
         diagnostics::log(operation, result.as_ref().err());
     }
     result
 }
 
-fn run_worker(mut command: Command, operation: &str, input: &[u8]) -> Result<Vec<u8>> {
+fn run_worker(
+    mut command: Command,
+    operation: &str,
+    input: &[u8],
+    control: Option<&Control>,
+) -> Result<Vec<u8>> {
     let script = if ews::configured(&command) {
         ews::SCRIPT
     } else if graph::configured(&command) {
@@ -263,13 +288,8 @@ fn run_worker(mut command: Command, operation: &str, input: &[u8]) -> Result<Vec
         .stderr(Stdio::piped())
         .spawn()
         .context("Could not start Python 3 for the mailbox connection")?;
-    let cancellable = monitor::control::managed()
-        && matches!(
-            operation,
-            "sync" | "folders" | "body" | "download-verify" | "observe"
-        );
-    let output = if cancellable {
-        monitor::control::output(child, input)?
+    let output = if let Some(task) = control {
+        task.output(child, input)?
     } else {
         let input_result = child
             .stdin

@@ -1,5 +1,5 @@
 //! Keep the account lock across remote identity checks, bounded scans and local eviction.
-use super::{Account, Protocol, cache::account_lock, worker};
+use super::{Account, ReadJob, cache::account_lock};
 use crate::{
     entities::inbox::{
         Store, Update,
@@ -56,11 +56,12 @@ pub(crate) fn set(account: &Account, folder: &str, rule: Option<&Policy>) -> Res
 
 pub(crate) fn synchronize(account: &Account, folder: &str) -> Result<Report> {
     locked(account, |key, store| {
-        super::cache::refresh_headers(account, key, folder, None, store)?;
+        let job = ReadJob::foreground(account);
+        super::cache::refresh_headers(job, key, folder, None, store)?;
         let rule = store.download_settings(key, folder)?.effective;
         let mut report = Report::default();
-        scan(account, key, folder, store, &rule, &mut report)?;
-        let clean = clean_locked(account, key, store)?;
+        scan(job, key, folder, store, &rule, &mut report)?;
+        let clean = clean_locked(job, key, store)?;
         report.removed += clean.removed;
         report.retained_unverified = clean.retained_unverified;
         Ok(report)
@@ -68,11 +69,13 @@ pub(crate) fn synchronize(account: &Account, folder: &str) -> Result<Report> {
 }
 
 pub(crate) fn clean(account: &Account) -> Result<Report> {
-    locked(account, |key, store| clean_locked(account, key, store))
+    locked(account, |key, store| {
+        clean_locked(ReadJob::foreground(account), key, store)
+    })
 }
 
 pub(super) fn refresh_locked(
-    account: &Account,
+    job: ReadJob<'_>,
     key: &str,
     folder: &str,
     store: &mut Store,
@@ -82,14 +85,7 @@ pub(super) fn refresh_locked(
     let mut report = Report::default();
     let pinned = store.pinned_folders(key)?;
     if settings.overridden || settings.account != Policy::default() {
-        scan(
-            account,
-            key,
-            folder,
-            store,
-            &settings.effective,
-            &mut report,
-        )?;
+        scan(job, key, folder, store, &settings.effective, &mut report)?;
     }
     let mut unavailable = Vec::new();
     for name in pinned {
@@ -97,18 +93,19 @@ pub(super) fn refresh_locked(
             continue;
         }
         let rule = store.download_settings(key, &name)?.effective;
-        let synced = super::cache::refresh_headers(account, key, &name, None, store)
-            .and_then(|_| scan(account, key, &name, store, &rule, &mut report));
+        let synced = super::cache::refresh_headers(job, key, &name, None, store)
+            .and_then(|_| scan(job, key, &name, store, &rule, &mut report));
         if synced.is_err() {
+            job.check()?;
             unavailable.push(name);
         }
     }
-    clean_locked(account, key, store)?;
+    clean_locked(job, key, store)?;
     Ok(unavailable)
 }
 
 fn scan(
-    account: &Account,
+    job: ReadJob<'_>,
     key: &str,
     folder: &str,
     store: &mut Store,
@@ -129,7 +126,7 @@ fn scan(
         let skip = store.skipped_uids(key, folder, epoch, before)?;
         let req = json!({"folder":folder,"download":true,"days":if rule.pin{None}else{rule.days},
             "before":before,"epoch":epoch,"through":through,"bodies":skip});
-        let bytes = worker(account, Protocol::Imap, "sync", &serde_json::to_vec(&req)?)?;
+        let bytes = job.read("sync", &serde_json::to_vec(&req)?)?;
         let result: Scan = serde_json::from_slice(&bytes)?;
         ensure!(
             before.is_none() || epoch == Some(result.update.epoch),
@@ -161,7 +158,7 @@ fn scan(
         }
         store.apply_update(key, folder, &update)?;
         if downloaded > 0 && !rule.pin && (rule.days.is_some() || result.deferred) {
-            let clean = clean_locked(account, key, store)?;
+            let clean = clean_locked(job, key, store)?;
             report.removed += clean.removed;
             report.retained_unverified = clean.retained_unverified;
         }
@@ -189,7 +186,7 @@ fn scan(
     Ok(())
 }
 
-pub(super) fn clean_locked(account: &Account, key: &str, store: &mut Store) -> Result<Report> {
+pub(super) fn clean_locked(job: ReadJob<'_>, key: &str, store: &mut Store) -> Result<Report> {
     let mut report = Report::default();
     if !store.has_budgets(key)? {
         return Ok(report);
@@ -204,15 +201,11 @@ pub(super) fn clean_locked(account: &Account, key: &str, store: &mut Store) -> R
     for ((folder, epoch), items) in folders {
         for batch in items.chunks(200) {
             let request = json!({"folder":folder,"epoch":epoch,"uids":batch.iter().map(|c|c.uid).collect::<Vec<_>>()});
-            let reply = worker(
-                account,
-                Protocol::Imap,
-                "download-verify",
-                &serde_json::to_vec(&request)?,
-            );
+            let reply = job.read("download-verify", &serde_json::to_vec(&request)?);
             let confirmed: HashSet<u32> = match reply {
                 Ok(bytes) => serde_json::from_slice(&bytes)?,
                 Err(_) => {
+                    job.check()?;
                     report.retained_unverified += batch.len();
                     continue;
                 }

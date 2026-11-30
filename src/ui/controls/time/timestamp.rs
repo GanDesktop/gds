@@ -1,4 +1,4 @@
-use std::time::SystemTime;
+use std::{rc::Rc, time::SystemTime};
 
 use zgui::prelude::*;
 use zgui::reactive::{LocalStorage, RenderEffect, RwSignal, on_cleanup_local};
@@ -46,6 +46,60 @@ impl Default for TimestampFormatter {
     }
 }
 
+/// Captured callbacks are shared by a window's timestamp labels and tooltips.
+#[derive(Clone)]
+struct WindowFormatter {
+    presentation: Rc<dyn Fn(Format, Option<SystemTime>, SystemTime) -> Presentation>,
+    precise: Rc<dyn Fn(SystemTime) -> String>,
+}
+
+impl TimestampFormatter {
+    /// Install a formatter whose callbacks retain the owning application's regional preferences.
+    pub fn provide(
+        presentation: impl Fn(Format, Option<SystemTime>, SystemTime) -> Presentation + 'static,
+        precise: impl Fn(SystemTime) -> String + 'static,
+    ) {
+        zgui::reactive::provide_local_context(WindowFormatter {
+            presentation: Rc::new(presentation),
+            precise: Rc::new(precise),
+        });
+    }
+}
+
+#[derive(Clone)]
+enum Regional {
+    Functions(TimestampFormatter),
+    Window(WindowFormatter),
+}
+
+impl Regional {
+    fn current() -> Self {
+        zgui::reactive::use_local_context::<WindowFormatter>().map_or_else(
+            || Self::Functions(zgui::reactive::use_local_context().unwrap_or_default()),
+            Self::Window,
+        )
+    }
+
+    fn presentation(
+        &self,
+        fmt: Format,
+        value: Option<SystemTime>,
+        now: SystemTime,
+    ) -> Presentation {
+        match self {
+            Self::Functions(f) => (f.presentation)(fmt, value, now),
+            Self::Window(f) => (f.presentation)(fmt, value, now),
+        }
+    }
+
+    fn precise(&self, value: SystemTime) -> String {
+        match self {
+            Self::Functions(f) => (f.precise)(value),
+            Self::Window(f) => (f.precise)(value),
+        }
+    }
+}
+
 /// Timestamp builder usable directly inside `view!` expressions or via [`TimestampView`].
 #[derive(Clone, Copy, Debug)]
 pub struct Timestamp {
@@ -71,9 +125,7 @@ impl Timestamp {
     #[must_use]
     pub fn render_text(self) -> String {
         let fmt = self.override_format.unwrap_or_else(format);
-        let regional =
-            zgui::reactive::use_local_context::<TimestampFormatter>().unwrap_or_default();
-        format_presentation((regional.presentation)(fmt, self.value, now()))
+        format_presentation(Regional::current().presentation(fmt, self.value, now()))
     }
 }
 
@@ -99,7 +151,7 @@ pub fn TimestampView(
 ) -> impl IntoView {
     install_time_stylesheets();
     let ticks = tick_signal();
-    let regional = zgui::reactive::use_local_context::<TimestampFormatter>().unwrap_or_default();
+    let regional = Regional::current();
     let has_value = RwSignal::new_local(value.get_untracked().is_some());
     let sync_has_value = RenderEffect::new(move |_| {
         let next = value.get().is_some();
@@ -108,20 +160,22 @@ pub fn TimestampView(
         }
     });
     on_cleanup_local(move || drop(sync_has_value));
+    let tooltip = regional.clone();
     let tooltip_text =
-        Signal::derive_local(move || value.get().map(regional.precise).unwrap_or_default());
+        Signal::derive_local(move || value.get().map(|t| tooltip.precise(t)).unwrap_or_default());
     let label_ref = node_ref.unwrap_or_default();
 
     move || {
         let label_class = class.clone();
         let label_attrs = attrs.clone();
+        let regional = regional.clone();
         let label = view! {
             text(class = "gds-timestamp", node_ref = label_ref, class = label_class, {..label_attrs}) {{move || {
                 let fmt = override_format.unwrap_or_else(format);
                 if fmt == Format::Relative {
                     let _ = ticks.get();
                 }
-                format_presentation((regional.presentation)(fmt,value.get(), now()))
+                format_presentation(regional.presentation(fmt,value.get(), now()))
             }}}
         };
 

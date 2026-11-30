@@ -68,6 +68,16 @@ nix develop --impure --expr 'import ./bin/mail/tests/notification-shell.nix' -c 
 
 ### 关闭窗口、后台收信与退出
 
+命令行操作按子命令打开所需服务。桌面启动先确定 D-Bus 单实例归属。已有主实例时，启动器把 EML、`mailto:` 或激活请求交给它处理，再退出。此时邮箱目录、草稿和 Servo 均由原进程管理。并发启动时，接收方完成初始化后才确认请求。[启动入口](src/app.rs) · [桌面请求](src/app/desktop.rs)
+
+| 生命周期 | 资源及释放时机 |
+|---|---|
+| 桌面进程 | `MailProcess` 持有 GDS 的 `ProcessResources`、Servo、账户收信监控和草稿检查点。退出时停止接收后台任务，回收 Servo 子进程，等待收信线程与受管任务结束，再完成待写草稿。 |
+| 应用界面 | 邮箱窗口和单独打开的 EML 窗口共享显示偏好与隐私规则变更通知。每个窗口单独管理阅读状态、临时图片放行和窗口订阅。 |
+| 收信任务与邮件 | 取消信号、进度跟随具体收信任务。日历和 TNEF 的延迟解析缓存由所属邮件持有，随邮件释放。 |
+
+[邮件进程实现](src/app/gui.rs) · [GDS 与 Files 的资源生命周期约定](../../docs/development/files-and-shared-resource-lifetimes.md)
+
 默认关闭最后一个窗口会退出 GDS 邮件。在「设置 → 通知」打开「关闭最后一个窗口后继续收信」，主实例会在零窗口时继续按原账户的同步与通知偏好检查 IMAP 收件箱，发送到期的定时邮件；手动离线时暂停网络工作。点击新邮件通知可重开阅读窗口，运行应用启动器可回到邮箱。只有持有桌面 D-Bus 应用名称并已打开邮箱的实例才可留在后台。单独打开本地 EML 或用 `--new-instance` 启动的独立进程会在最后一个窗口关闭时退出。
 
 选择「应用菜单 → 退出 GDS 邮件」或按 `Ctrl+Q` 会结束本次运行。关闭窗口及退出前，客户端会等待已排队的本地草稿写入。写入错误会显示在窗口中，仍可修正后再关窗。发件箱的 MIME 和投递状态都保存在 SQLite 中，下次在线启动时继续处理。XDG Inhibit v3 发出注销查询时，应用保存草稿并应答；只有进入结束状态才退出。后台进程也处理桌面发送的终止和挂断信号。若合成器直接断开 Wayland，平台会记录连接中断；邮件在运行循环返回时再次等待本地写入完成。客户端随当前桌面会话结束，后台选项不会设置下次登录自启。[XDG 会话监控协议](https://flatpak.github.io/xdg-desktop-portal/docs/doc-org.freedesktop.portal.Inhibit.html#statechanged)

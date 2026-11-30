@@ -230,7 +230,7 @@ impl Organize {
             }
             Panel::History(items) => {
                 let empty = items.is_empty();
-                let lines = paged(items, |r| {
+                let lines = paged(items, move |r| {
                     let title =
                         format!("{} · {} #{} · {}", r.rule_name, r.folder, r.uid, r.subject);
                     let trigger = text(if r.trigger == "manual" {
@@ -246,7 +246,7 @@ impl Organize {
                         "reviewed" | "uncertain" => "mail-org-uncertain",
                         _ => "mail-rules-skipped",
                     });
-                    let when = crate::features::workspace::display::epoch(r.created);
+                    let when = mail.ui.display.epoch(r.created);
                     let detail = format!(
                         "{when} · {trigger} · {result} · {} · {} {}",
                         text(if r.kind == "tag" {

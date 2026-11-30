@@ -26,6 +26,7 @@ enum Section {
 }
 #[derive(Clone, Copy)]
 struct Page {
+    display: super::Preferences,
     account: StoredValue<Account, LocalStorage>,
     offline: RwSignal<bool>,
     page: RwSignal<usize>,
@@ -40,12 +41,13 @@ struct Page {
     time: RwSignal<String>,
     minutes: RwSignal<String>,
 }
-pub(super) fn show(a: Account, offline: RwSignal<bool>) {
+pub(super) fn show(a: Account, offline: RwSignal<bool>, display: super::Preferences) {
     if let Some(windows) = try_use_windows() {
         windows.open(
             gds::ui::window::workspace_options(text("mail-caldav-title"), None),
             move || {
                 let p = Page {
+                    display,
                     account: StoredValue::new_local(a.clone()),
                     offline,
                     page: RwSignal::new(0),
@@ -211,8 +213,8 @@ impl Page {
                 {(page+1<pages).then(||self.button("mail-preview-next",false,move||self.page.set(page+1)))}
             }}))}
             {d.snapshot.rows.iter().skip(page*25).take(25).map(|e|{
-                let event=e.clone();let event_source=source.clone();let (name,range)=(e.title.clone(),format!("{} → {}",display_time(&e.start),display_time(&e.end)));
-                let alarms=e.alarms.iter().map(|&t|crate::features::workspace::display::epoch(t)).collect::<Vec<_>>().join(" · ");
+                let event=e.clone();let event_source=source.clone();let (name,range)=(e.title.clone(),format!("{} → {}",display_time(self.display, &e.start),display_time(self.display, &e.end)));
+                let alarms=e.alarms.iter().map(|&t|self.display.epoch(t)).collect::<Vec<_>>().join(" · ");
                 AnyView::new(view!{column(class="mail-caldav-event"){
                     text(class="mail-calendar-title"){{name}}text{{range}}
                     {(!alarms.is_empty()).then(||view!{text(class="mail-calendar-caption"){{format!("{} · {alarms}",text("mail-caldav-alarm"))}}})}
@@ -275,8 +277,8 @@ impl Page {
     }
 }
 
-fn display_time(value: &str) -> String {
+fn display_time(display: super::Preferences, value: &str) -> String {
     chrono::DateTime::parse_from_rfc3339(value)
-        .map(|t| crate::features::workspace::display::epoch(t.timestamp()))
+        .map(|t| display.epoch(t.timestamp()))
         .unwrap_or_else(|_| value.replace('T', " "))
 }

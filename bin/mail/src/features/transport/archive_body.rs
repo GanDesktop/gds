@@ -1,5 +1,5 @@
 //! Spool a full server original to disk, independently of the interactive reader size limit.
-use super::{Account, Protocol};
+use super::{Account, Protocol, ReadJob};
 use crate::{entities::inbox::Store, shared::data::database_path};
 use anyhow::{Context, Result, ensure};
 use serde_json::json;
@@ -17,6 +17,18 @@ pub(crate) fn spool(
     uid: u32,
     online: bool,
 ) -> Result<NamedTempFile> {
+    spool_for_read(ReadJob::foreground(account), folder, epoch, uid, online)
+}
+
+pub(super) fn spool_for_read(
+    job: ReadJob<'_>,
+    folder: &str,
+    epoch: u32,
+    uid: u32,
+    online: bool,
+) -> Result<NamedTempFile> {
+    job.check()?;
+    let account = job.account;
     let mut file = NamedTempFile::new()?;
     if let Some(raw) =
         Store::open(&database_path()?)?.raw_body(&account.incoming_key()?, folder, epoch, uid)?
@@ -45,17 +57,24 @@ pub(crate) fn spool(
         .spawn()
         .context("Cannot download the archive original")?;
     let request = serde_json::to_vec(&json!({"folder":folder,"epoch":epoch,"uid":uid}))?;
-    let sent = child
-        .stdin
-        .take()
-        .context("Missing archive pipe")?
-        .write_all(&request);
-    let result = child.wait_with_output()?;
+    let result = if let Some(task) = job.control {
+        task.output(child, &request)?
+    } else {
+        let sent = child
+            .stdin
+            .take()
+            .context("Missing archive pipe")?
+            .write_all(&request);
+        let result = child.wait_with_output()?;
+        if result.status.success() {
+            sent?;
+        }
+        result
+    };
     ensure!(
         result.status.success(),
         "{}",
         String::from_utf8_lossy(&result.stderr).trim()
     );
-    sent?;
     Ok(file)
 }

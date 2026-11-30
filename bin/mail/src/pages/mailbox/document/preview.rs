@@ -60,15 +60,17 @@ impl Preview {
 
     pub(super) fn show(self, file: Export, kind: Kind, nesting: u8) {
         if kind == Kind::Message {
-            let Some(windows) = try_use_windows() else {
+            let Some(host) = zgui::reactive::use_local_context::<super::super::desktop::Host>()
+            else {
                 return;
             };
             let mail = self.mail;
+            let account = mail.account.get_value();
             mail.run_blocking(
                 "Read attached email",
                 move || crate::entities::message::Message::nested(&file.bytes, nesting),
                 move |r| match r {
-                    Ok(message) => mail.open_document(windows, message),
+                    Ok(message) => host.open_document(message, account),
                     Err(e) => mail
                         .status
                         .set(format!("{} · {e}", text("mail-file-error"))),

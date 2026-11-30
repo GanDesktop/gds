@@ -1,7 +1,7 @@
 use crate::entities::desktop::Request;
 use anyhow::Result;
 use std::collections::HashMap;
-use tokio::sync::mpsc;
+use tokio::sync::{mpsc, watch};
 use zbus::{
     Connection,
     fdo::{RequestNameFlags, RequestNameReply},
@@ -11,8 +11,23 @@ use zbus::{
 pub(crate) const ID: &str = "io.github.GanDesktop.Mail";
 const PATH: &str = "/io/github/GanDesktop/Mail";
 const IFACE: &str = "org.freedesktop.Application";
-struct Application(mpsc::Sender<Request>);
+struct Application {
+    requests: mpsc::Sender<Request>,
+    ready: watch::Receiver<bool>,
+}
 impl Application {
+    fn channel() -> (Self, Inbox) {
+        let (sender, requests) = mpsc::channel(32);
+        let (ready, startup) = watch::channel(false);
+        (
+            Self {
+                requests: sender,
+                ready: startup,
+            },
+            Inbox { requests, ready },
+        )
+    }
+
     fn token(data: &HashMap<String, OwnedValue>) -> String {
         ["activation-token", "desktop-startup-id"]
             .into_iter()
@@ -28,7 +43,18 @@ impl Application {
         let token = Self::token(&data);
         let request = Request::from_uris(uris, token)
             .map_err(|e| zbus::fdo::Error::InvalidArgs(e.to_string()))?;
-        self.0
+        self.send(request).await
+    }
+
+    async fn send(&self, request: Request) -> zbus::fdo::Result<()> {
+        // The bus name can be claimed before opening the profile or creating the first window.
+        // A concurrent launcher must observe a startup failure rather than a lost open request.
+        self.ready
+            .clone()
+            .wait_for(|ready| *ready)
+            .await
+            .map_err(|_| zbus::fdo::Error::Failed("Mail could not start".into()))?;
+        self.requests
             .send(request)
             .await
             .map_err(|_| zbus::fdo::Error::Failed("Mail has closed".into()))
@@ -61,32 +87,36 @@ impl Application {
         .ok_or_else(|| {
             zbus::fdo::Error::InvalidArgs("Expected an open-arrival notification token".into())
         })?;
-        self.0
-            .send(Request {
-                targets: vec![crate::entities::desktop::Target::Arrival(id)],
-                token: Self::token(&platform_data),
-            })
-            .await
-            .map_err(|_| zbus::fdo::Error::Failed("Mail has closed".into()))
+        self.send(Request {
+            targets: vec![crate::entities::desktop::Target::Arrival(id)],
+            token: Self::token(&platform_data),
+        })
+        .await
     }
 }
+
+pub(super) struct Inbox {
+    pub(super) requests: mpsc::Receiver<Request>,
+    pub(super) ready: watch::Sender<bool>,
+}
+
 pub(super) enum Instance {
     Standalone,
-    Owner(Connection, mpsc::Receiver<Request>),
+    Owner(Connection, Inbox),
     Forwarded,
 }
 pub(super) async fn connect(uris: &[String], request: &Request, forward: bool) -> Result<Instance> {
-    let (tx, rx) = mpsc::channel(32);
     let Ok(connection) = Connection::session().await else {
         return Ok(Instance::Standalone);
     };
-    connection.object_server().at(PATH, Application(tx)).await?;
+    let (service, inbox) = Application::channel();
+    connection.object_server().at(PATH, service).await?;
     match connection
         .request_name_with_flags(ID, RequestNameFlags::DoNotQueue.into())
         .await
     {
         Ok(RequestNameReply::PrimaryOwner | RequestNameReply::AlreadyOwner) => {
-            return Ok(Instance::Owner(connection, rx));
+            return Ok(Instance::Owner(connection, inbox));
         }
         Err(zbus::Error::NameTaken) | Ok(_) => {}
         Err(e) => return Err(e.into()),
@@ -109,3 +139,6 @@ pub(super) async fn connect(uris: &[String], request: &Request, forward: bool) -
     }
     Ok(Instance::Forwarded)
 }
+
+#[cfg(test)]
+mod tests;

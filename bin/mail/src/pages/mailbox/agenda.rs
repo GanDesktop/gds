@@ -1,6 +1,7 @@
 //! A local agenda opens beside the message so users can compare changes and return to their mail.
 mod dav;
 use super::Mailbox;
+use crate::features::workspace::display::Preferences;
 use crate::{
     entities::{calendar::scheduling::Meeting, outbox::meetings::Record},
     features::{calendar::rsvp, transport::Account},
@@ -22,15 +23,16 @@ pub(super) fn show(mail: Mailbox) {
     };
     let account = mail.account.get_value();
     let offline = mail.offline;
+    let display = mail.ui.display;
     windows.open(
         gds::ui::window::workspace_options(text("mail-meeting-agenda"), None),
         move || {
-            let view = agenda(account.clone(), offline);
+            let view = agenda(account.clone(), offline, display);
             AnyView::new(view! {Frame(without_sidebar=true){{view}}})
         },
     );
 }
-fn agenda(account: Account, offline: RwSignal<bool>) -> AnyView {
+fn agenda(account: Account, offline: RwSignal<bool>, display: Preferences) -> AnyView {
     let account = StoredValue::new_local(account);
     let rows = RwSignal::new(Vec::<Record>::new());
     let notice = RwSignal::new(String::new());
@@ -73,7 +75,7 @@ fn agenda(account: Account, offline: RwSignal<bool>) -> AnyView {
     AnyView::new(view! {column(class="mail-agenda"){
         row(class="mail-agenda-bar"){
             text(class="mail-agenda-title"){{text("mail-meeting-agenda")}}
-            Button(size=ButtonSize::Sm,variant=ButtonVariant::Outline,on:click=move |_|dav::show(account.get_value(),offline)){{text("mail-caldav-title")}}
+            Button(size=ButtonSize::Sm,variant=ButtonVariant::Outline,on:click=move |_|dav::show(account.get_value(),offline,display)){{text("mail-caldav-title")}}
             Button(size=ButtonSize::Sm,variant=ButtonVariant::Outline,disabled=Signal::derive_local(move||busy.get()),on:click=move |_|refresh()){{text("mail-meeting-refresh")}}
             Button(size=ButtonSize::Sm,variant=ButtonVariant::Ghost,on:click=move |_|{if let Some(w)=&window{w.close()}}){{text("mail-meeting-close")}}
         }

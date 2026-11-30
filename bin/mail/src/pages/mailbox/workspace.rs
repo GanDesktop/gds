@@ -67,7 +67,10 @@ pub(super) struct Panel {
     seconds: RwSignal<String, LocalStorage>,
 }
 impl Panel {
-    pub(super) fn new(width: Signal<f32, LocalStorage>) -> Self {
+    pub(super) fn new(
+        width: Signal<f32, LocalStorage>,
+        display: prefs::display::Preferences,
+    ) -> Self {
         let saved = prefs::layout();
         let error = saved
             .as_ref()
@@ -85,7 +88,7 @@ impl Panel {
                     .unwrap_or_else(|| width.get() >= gds::ui::window::WIDE_WIDTH)
         });
         Self {
-            display: display::Panel::new(),
+            display: display::Panel::new(display),
             layout,
             can_split,
             split,
@@ -105,7 +108,7 @@ impl Panel {
     pub(super) fn date_width(self) -> Option<String> {
         let p = self.layout.get();
         (self.can_split.get() && !self.split.get()).then(|| {
-            let display = prefs::display::current();
+            let display = self.display.prefs.current();
             let width = if display.dates == gds::ui::time::Format::Absolute {
                 let minimum = f32::from(display.font_size)
                     * if matches!(

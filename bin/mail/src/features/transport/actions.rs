@@ -46,7 +46,7 @@ pub(crate) fn mark_opened(
         .pop()
         .context("Missing read action")?;
     if online && queued.state == State::Pending {
-        flush_locked(account, &key, &mut store, None)?;
+        flush_locked(super::ReadJob::foreground(account), &key, &mut store, None)?;
     }
     let current = store.action(&key, queued.id)?;
     ensure!(
@@ -105,7 +105,7 @@ fn replay(account: &Account, id: Option<i64>) -> Result<Vec<Entry>> {
     if let Some(id) = id {
         store.retry_action(&key, id)?;
     }
-    flush_locked(account, &key, &mut store, id)?;
+    flush_locked(super::ReadJob::foreground(account), &key, &mut store, id)?;
     if let Some(id) = id {
         Ok(vec![store.action(&key, id)?])
     } else {
@@ -114,14 +114,15 @@ fn replay(account: &Account, id: Option<i64>) -> Result<Vec<Entry>> {
 }
 
 pub(super) fn flush_locked(
-    account: &Account,
+    job: super::ReadJob<'_>,
     key: &str,
     store: &mut Store,
     only: Option<i64>,
 ) -> Result<()> {
+    let account = job.account;
     store.recover_actions(key)?;
     for entry in store.pending_actions(key)? {
-        super::monitor::control::check()?;
+        job.check()?;
         if only.is_some_and(|id| id != entry.id) {
             continue;
         }
@@ -134,8 +135,9 @@ pub(super) fn flush_locked(
         }
         if matches!(entry.action, Action::Move(_))
             && store.junk_needs_original(key, entry.id)?
-            && let Err(e) = super::junk::preserve(account, key, store, &entry)
+            && let Err(e) = super::junk::preserve(job, key, store, &entry)
         {
+            job.check()?;
             store.junk_preflight_failed(
                 key,
                 entry.id,
@@ -147,6 +149,7 @@ pub(super) fn flush_locked(
         let mut cmd =
             Command::new(env::var_os("GDS_MAIL_PYTHON").unwrap_or_else(|| "python3".into()));
         account.configure_worker(&mut cmd, Protocol::Imap)?;
+        job.check()?;
         if !store.begin_action(key, entry.id)? {
             continue;
         }
@@ -280,7 +283,12 @@ pub(crate) fn archive_removal(
             .context("Missing trash journal entry")?,
     };
     if online && entry.state == State::Pending {
-        flush_locked(account, &key, &mut store, Some(entry.id))?;
+        flush_locked(
+            super::ReadJob::foreground(account),
+            &key,
+            &mut store,
+            Some(entry.id),
+        )?;
         return store.action(&key, entry.id);
     }
     Ok(entry)

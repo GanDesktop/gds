@@ -5,42 +5,15 @@ use crate::features::{
     transport::monitor::{Hub, Phase, Preferences, Snapshot},
 };
 use anyhow::Result;
-use gds::{
-    app::Gds,
-    ui::{
-        button::{ButtonProps, ButtonSize, ButtonVariant},
-        dialog::{DialogSize, DialogTitleProps, ModalDialogProps},
-        notifications::{Level, Report},
-    },
+use gds::ui::{
+    button::{ButtonProps, ButtonSize, ButtonVariant},
+    dialog::{DialogSize, DialogTitleProps, ModalDialogProps},
+    notifications::{Level, Report},
 };
 use std::{collections::HashMap, sync::Arc};
-use tokio_util::sync::CancellationToken;
-use zgui::{
-    prelude::*,
-    reactive::{StoredValue, on_cleanup_local},
-};
+use zgui::{prelude::*, reactive::StoredValue};
 
 pub(super) type Shared = StoredValue<Arc<Hub>, LocalStorage>;
-pub(super) fn service() -> Shared {
-    let hub = Arc::new(Hub::new());
-    let cancel = CancellationToken::new();
-    drop(Gds::current().tasks().scope().spawn_cancellable_named(
-        "Listen for network recovery and resume",
-        crate::features::transport::monitor::system::listen(Arc::downgrade(&hub), cancel.clone()),
-    ));
-    let service = hub.clone();
-    let tasks = Gds::current().tasks().scope();
-    on_cleanup_local(move || {
-        cancel.cancel();
-        service.stop();
-        drop(
-            tasks.spawn_blocking_named("Finish mail synchronization workers", move || {
-                service.join()
-            }),
-        );
-    });
-    StoredValue::new_local(hub)
-}
 #[derive(Clone, Copy)]
 pub(super) struct Panel {
     hub: Shared,
@@ -188,12 +161,12 @@ impl Panel {
         if let Some(t) = row.next_retry {
             detail.push_str(&format!(
                 " · {}",
-                gds::t_untracked!("mail-sync-next", time = time(t as i64))
+                gds::t_untracked!("mail-sync-next", time = mail.ui.display.epoch(t as i64))
             ));
         }
         let success = row
             .last_success
-            .map(|t| gds::t_untracked!("mail-sync-last", time = time(t)))
+            .map(|t| gds::t_untracked!("mail-sync-last", time = mail.ui.display.epoch(t)))
             .unwrap_or_else(|| text("mail-sync-never"));
         let error = (!row.detail.is_empty())
             .then(|| AnyView::new(view! {text(class="mail-org-help"){{row.detail}}}));
@@ -223,9 +196,6 @@ impl Panel {
             }}},
         )
     }
-}
-fn time(seconds: i64) -> String {
-    crate::features::workspace::display::epoch(seconds)
 }
 fn state(phase: Phase) -> &'static str {
     match phase {

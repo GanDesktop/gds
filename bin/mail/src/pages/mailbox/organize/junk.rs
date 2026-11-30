@@ -97,7 +97,7 @@ impl Organize {
                 } else {
                     "mail-junk-manual"
                 });
-                let until = crate::features::workspace::display::epoch(entry.expires);
+                let until = mail.ui.display.epoch(entry.expires);
                 let info = gds::t_untracked!("mail-junk-detail", kind, source, until);
                 let recover = entry.saved.then(|| {
                     button(text("mail-junk-recover"), move || {

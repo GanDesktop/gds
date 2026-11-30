@@ -327,10 +327,11 @@ async fn application_owns_servo_before_during_and_after_overlapping_readers() {
         task_two.await.unwrap().unwrap();
         assert_eq!(app.pid().await, Some(pid));
         assert!(process.exists());
-        drop(app);
-        while process.exists() {
-            tokio::time::sleep(Duration::from_millis(20)).await;
-        }
+        let late_window = app.clone();
+        app.shutdown().await.unwrap();
+        assert!(!process.exists());
+        assert!(late_window.warm_up().await.is_err());
+        late_window.shutdown().await.unwrap();
     })
     .await
     .expect("Servo failed to serve independent readers or shut down");

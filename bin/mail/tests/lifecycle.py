@@ -283,6 +283,33 @@ def run(binary):
             )
             return hashlib.sha256(value[0][0]).hexdigest()
 
+        # A document opened from an attachment has the same lifetime as one opened by D-Bus.
+        inner = EmailMessage()
+        inner["Subject"] = "Enclosed letter"
+        inner.set_content("This letter stays open independently.")
+        outer = EmailMessage()
+        outer["Subject"] = "Envelope letter"
+        outer.set_content("Open the attached message.")
+        outer.add_attachment(inner, filename="enclosed.eml")
+        envelope = root / "envelope.eml"
+        envelope.write_bytes(outer.as_bytes())
+        app = launch(envelope)
+        ui.click("Attachments (1)")
+        preview = wait(
+            lambda: next((name for _, name, _ in ui.widgets() if name.startswith("Preview ") and "enclosed.eml" in name), None),
+            "nested message preview",
+        )
+        ui.click(preview)
+        wait(lambda: sorted(windows(env)) == [("Enclosed letter", app.pid), ("Envelope letter", app.pid)], "same-process document windows")
+        call("swaymsg", '[title="^Envelope letter$"] kill')
+        wait(lambda: windows(env) == [("Enclosed letter", app.pid)], "enclosed letter survives closing its parent")
+        call("wtype", "-k", "F1")
+        wait(lambda: any(name == "Workspace" for _, name, _ in ui.widgets()), "remaining letter accepts keyboard input")
+        screenshot("independent-enclosed-letter")
+        close()
+        wait(lambda: app.poll() is not None, "last local document exits")
+        assert app.returncode == 0
+
         account_cli("sync", "preferences", "--push", "false", "--poll-seconds", "2")
         send("baseline")
         app = launch()
@@ -468,7 +495,7 @@ def run(binary):
         wait(lambda: app.poll() is not None, "desktop termination signal")
         assert app.returncode == 0
         print(
-            "PASS default close, explicit quit, zero-window notification and reopening, portal query/cancel/end, private Sway logout, delivered scheduled mail with no windows, drafts and one recovered SMTP message.",
+            "PASS independent enclosed message window, default close, explicit quit, zero-window notification and reopening, portal query/cancel/end, private Sway logout, delivered scheduled mail with no windows, drafts and one recovered SMTP message.",
             flush=True,
         )
 

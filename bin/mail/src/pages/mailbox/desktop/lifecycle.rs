@@ -58,16 +58,13 @@ impl Host {
             ),
         );
     }
-    pub(in crate::pages::mailbox) fn service(&self) -> sync::Shared {
-        self.0.service
-    }
     pub(in crate::pages::mailbox) fn can_background(&self) -> bool {
         self.0.capable
     }
 
     pub(super) fn start_inbox(&self) {
         if !self.0.inbox_started.replace(true) {
-            Gds::current().with(|| self.listen_for_arrivals(&self.0.service.get_value()));
+            Gds::current().with(|| self.listen_for_arrivals(&self.0.services.sync.get_value()));
         }
     }
     pub(super) fn opening_window(&self) -> Self {
@@ -124,7 +121,7 @@ impl Host {
         }
         self.0.background.send_replace(false);
         self.0.notices.cancel();
-        if let Some(hub) = self.0.service.try_get_value() {
+        if let Some(hub) = self.0.services.sync.try_get_value() {
             hub.stop();
         }
     }

@@ -34,7 +34,10 @@ impl LocalFolders {
             mail.workspace,
             true,
             mail.profiles,
-            mail.sync.shared(),
+            super::super::WindowServices {
+                ui: mail.ui,
+                sync: mail.sync.shared(),
+            },
         );
         reader.location = mail.location;
         reader.find_shortcut = mail.find_shortcut;

@@ -5,7 +5,7 @@ use url::Url;
 use zgui::view::Scoped;
 use zgui::{
     prelude::*,
-    reactive::{Owner, StoredValue},
+    reactive::{Owner, StoredValue, Trigger},
 };
 
 mod accounts;
@@ -47,7 +47,44 @@ use crate::{
 };
 use compose::Draft;
 
-use crate::features::workspace::Mode;
+use crate::features::workspace::{
+    Mode,
+    display::{Display, Preferences},
+};
+
+/// UI resources shared by native windows of this application, including detached EML readers.
+#[derive(Clone, Copy)]
+pub(crate) struct UiState {
+    display: Preferences,
+    privacy_changes: Trigger,
+}
+impl UiState {
+    pub(crate) fn new(gds: &Gds, display: Display) -> Self {
+        gds.with(|| Self {
+            display: Preferences::new(display),
+            privacy_changes: Trigger::new(),
+        })
+    }
+
+    pub(crate) fn apply_display(self, gds: &Gds) -> Result<()> {
+        self.display.apply_initial(gds)
+    }
+}
+
+#[derive(Clone, Copy)]
+pub(crate) struct WindowServices {
+    ui: UiState,
+    sync: sync::Shared,
+}
+
+impl WindowServices {
+    pub(crate) fn new(ui: UiState, hub: std::sync::Arc<transport::monitor::Hub>) -> Self {
+        Self {
+            ui,
+            sync: StoredValue::new_local(hub),
+        }
+    }
+}
 
 #[derive(Clone, Copy, Hash, Eq, PartialEq)]
 struct PageKey {
@@ -74,6 +111,7 @@ struct ImageChoice {
 
 #[derive(Clone, Copy)]
 pub(super) struct Mailbox {
+    ui: UiState,
     window_owner: StoredValue<Owner, LocalStorage>,
     profiles: profiles::Profiles,
     location: RwSignal<Location, LocalStorage>,
@@ -164,12 +202,13 @@ impl Mailbox {
         workspace: workspace::Panel,
         offline: bool,
         profiles: profiles::Profiles,
-        service: sync::Shared,
+        services: WindowServices,
     ) -> Self {
         let account = profiles.current();
         let offline = RwSignal::new(offline);
         let status = RwSignal::new(String::new());
         Self {
+            ui: services.ui,
             profiles,
             location: RwSignal::new_local(Location::Mailbox),
             return_focus: StoredValue::new_local(ReturnFocus::default()),
@@ -187,7 +226,7 @@ impl Mailbox {
             zoom: RwSignal::new(workspace.layout.get_untracked().zoom),
             find_shortcut: RwSignal::new(0),
             remote: RwSignal::new(None),
-            privacy: privacy::Privacy::new(&account),
+            privacy: privacy::Privacy::new(&account, services.ui.privacy_changes),
             diagnostics: diagnostics::Diagnostics::new(),
             guide: guide::Guide::new(),
             reminders: reminders::Panel::new(),
@@ -203,7 +242,7 @@ impl Mailbox {
             local_original: false,
             folder_tools: manage::FolderTools::new(),
             downloads: download::Downloads::new(),
-            sync: sync::Panel::new(service),
+            sync: sync::Panel::new(services.sync),
             storage: storage::Storage::new(),
             conversations: conversations::Conversations::new(),
             organize: organize::Organize::new(),
@@ -305,12 +344,12 @@ impl Mailbox {
     }
 
     fn toggle_theme(self) {
-        use crate::features::workspace::display::{self, Palette, Update};
+        use crate::features::workspace::display::{Palette, Update};
         let next = match Gds::current().appearance().theme().mode_untracked() {
             gds::appearance::theme::Mode::Light => Palette::Dark,
             gds::appearance::theme::Mode::Dark => Palette::Light,
         };
-        if let Err(error) = display::update(Update::Palette(next)) {
+        if let Err(error) = self.ui.display.update(Update::Palette(next)) {
             self.status.set(error.to_string());
         }
     }
@@ -420,39 +459,27 @@ fn subject(message: &Message) -> String {
     }
 }
 
-pub fn workspace(
+fn workspace(
     messages: Rc<Vec<Message>>,
     start_inbox: bool,
     offline: bool,
     renderer: Renderer,
     account: transport::Account,
-) -> AnyView {
-    workspace_with_desktop(messages, start_inbox, offline, renderer, account, None)
-}
-fn workspace_with_desktop(
-    messages: Rc<Vec<Message>>,
-    start_inbox: bool,
-    offline: bool,
-    renderer: Renderer,
-    account: transport::Account,
+    services: WindowServices,
     desktop: Option<desktop::Host>,
 ) -> AnyView {
-    crate::features::workspace::display::setup_timestamps();
+    services.ui.display.setup_timestamps();
     let desktop = StoredValue::new_local(desktop);
     let local_files = !start_inbox && !messages.is_empty();
     let screen = try_use_window().map(|window| window.size());
     let width = Signal::derive_local(move || {
         screen.map_or(gds::ui::window::INITIAL_WIDTH, |size| size.get().width.0)
     });
-    let workspace = workspace::Panel::new(width);
+    let workspace = workspace::Panel::new(width, services.ui.display);
     let split = workspace.split;
     let can_split = workspace.can_split;
     let single_pane = Signal::derive_local(move || !split.get());
     let profiles = profiles::Profiles::new(account);
-    let service = desktop.with_value(|host| {
-        host.as_ref()
-            .map_or_else(sync::service, desktop::Host::service)
-    });
     let initial_messages = StoredValue::new_local(messages);
     let renderer = StoredValue::new_local(renderer);
     AnyView::new(view! {
@@ -460,7 +487,7 @@ fn workspace_with_desktop(
             {Scoped::new(move || {
                 let local = version == 0 && local_files;
                 let initial = if local { initial_messages.get_value() } else { Rc::default() };
-                let mail = Mailbox::new(initial.clone(), renderer.get_value(), single_pane, workspace, offline, profiles, service);
+                let mail = Mailbox::new(initial.clone(), renderer.get_value(), single_pane, workspace, offline, profiles, services);
                 mail.restore_order("INBOX");
                 mail.seen.observe(mail);
                 mail.showing_reader.set(local && initial.len() == 1);

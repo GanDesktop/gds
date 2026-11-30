@@ -7,6 +7,7 @@ mod contacts;
 mod desktop;
 mod diagnostics;
 mod download;
+mod gui;
 mod identities;
 mod junk;
 mod meetings;
@@ -27,16 +28,11 @@ mod pop3;
 mod reminders;
 use crate::{
     entities::message::Message,
-    features::{
-        render::{self, Renderer},
-        transport,
-    },
-    pages::mailbox,
+    features::{render, transport},
 };
 use anyhow::{Context, Result};
 use clap::{Parser, Subcommand};
-use gds::{app::Gds, service::task_manager::Supervisor};
-use std::{io::Write, path::PathBuf, rc::Rc};
+use std::{io::Write, path::PathBuf};
 
 #[derive(Parser)]
 #[command(
@@ -556,129 +552,38 @@ pub(crate) fn run(samples: &[&[u8]]) -> Result<()> {
         std::io::stdout().lock().write_all(doc.as_bytes())?;
         return Ok(());
     }
-    let activate = !matches!(&args.operation, Some(Operation::Backup(command)) if !matches!(command, backup::Command::Activate));
-    let _profile_session = crate::features::backup::session(activate)?;
-    if let Some(Operation::Backup(command)) = args.operation {
-        return backup::run(command);
-    }
-    if let Some(Operation::Diagnostics(command)) = args.operation {
-        return diagnostics::run(command, || transport::Account::start(args.account));
-    }
-    if let Some(Operation::Pop3(command)) = args.operation {
-        anyhow::ensure!(
-            args.account.is_none(),
-            "POP3 commands take a POP3 source ID directly"
+    let Some(operation) = args.operation else {
+        return gui::launch(
+            args.files,
+            args.account,
+            args.offline,
+            args.new_instance,
+            samples,
         );
-        return pop3::run(command);
-    }
-    if let Some(Operation::Migrate(command)) = args.operation {
-        return migrate::run(command);
-    }
-    if let Some(Operation::Archive(command)) = args.operation {
-        return archive::run(command, || transport::Account::start(args.account));
-    }
-    if let Some(Operation::Accounts(action)) = args.operation {
-        return accounts::run(action);
-    }
-    if let Some(operation) = args.operation {
-        return operate(
+    };
+    let activate = !matches!(&operation, Operation::Backup(command) if !matches!(command, backup::Command::Activate));
+    let _profile_session = crate::features::backup::session(activate)?;
+    match operation {
+        Operation::Backup(command) => backup::run(command),
+        Operation::Diagnostics(command) => {
+            diagnostics::run(command, || transport::Account::start(args.account))
+        }
+        Operation::Pop3(command) => {
+            anyhow::ensure!(
+                args.account.is_none(),
+                "POP3 commands take a POP3 source ID directly"
+            );
+            pop3::run(command)
+        }
+        Operation::Migrate(command) => migrate::run(command),
+        Operation::Archive(command) => {
+            archive::run(command, || transport::Account::start(args.account))
+        }
+        Operation::Accounts(action) => accounts::run(action),
+        operation => operate(
             operation,
             &transport::Account::start(args.account)?,
             args.offline,
-        );
+        ),
     }
-
-    let uris = crate::entities::desktop::uris(&args.files)?;
-    let request = crate::entities::desktop::initial(&uris)?;
-    let supervisor = Supervisor::new(false)?;
-    let instance = if args.new_instance || !samples.is_empty() {
-        desktop::Instance::Standalone
-    } else {
-        supervisor.block_on(desktop::connect(
-            &uris,
-            &request,
-            !args.offline && args.account.is_none(),
-        ))??
-    };
-    let (_bus, receiver) = match instance {
-        desktop::Instance::Forwarded => return Ok(()),
-        desktop::Instance::Owner(bus, receiver) => (Some(bus), Some(receiver)),
-        desktop::Instance::Standalone => (None, None),
-    };
-    let account = transport::Account::start(args.account)?;
-    let display = crate::features::workspace::display::load().unwrap_or_else(|error| {
-        eprintln!("Cannot load mail display preferences: {error:#}");
-        Default::default()
-    });
-    let language = display.language();
-    let catalog = crate::shared::i18n::catalog(language)?;
-    let title = catalog.text("mail-title").unwrap_or("GDS Mail").to_owned();
-    let tasks = supervisor.scope();
-    supervisor.block_on(display.theme().prime_session())?;
-    let renderer = Renderer::new(tasks.clone());
-    if let Err(error) = supervisor.block_on_named("Start mail renderer", renderer.warm_up())? {
-        eprintln!("{error:#}");
-    }
-    let local = Rc::new(
-        samples
-            .iter()
-            .map(|raw| Message::parse(raw))
-            .collect::<Result<Vec<_>>>()?,
-    );
-    let window_renderer = renderer.clone();
-    // The Wayland backend can return an error when its compositor exits before delivering hooks.
-    let checkpoints = crate::features::draft::checkpoints::Checkpoints::default();
-    let app_checkpoints = checkpoints.clone();
-    let result = zgui::app()
-        .without_primary_window()
-        .with_exit_policy(zgui::runtime::ExitPolicy::Explicit)
-        .with_application_id("io.github.GanDesktop.Mail")
-        .with_stylesheet(concat!(
-            include_str!("pages/mailbox/document.css"),
-            "\n",
-            include_str!("pages/mailbox/document/receipts.css"),
-            "\n",
-            include_str!("pages/mailbox/document/calendar.css"),
-            "\n",
-            include_str!("pages/mailbox/compose.css"),
-            "\n",
-            include_str!("pages/mailbox/chrome.css"),
-            "\n",
-            include_str!("pages/mailbox/inbox.css"),
-            "\n",
-            include_str!("pages/mailbox/conversations.css"),
-            "\n",
-            include_str!("pages/mailbox/accounts.css"),
-            "\n",
-            include_str!("pages/mailbox/contacts.css"),
-            "\n",
-            include_str!("pages/mailbox/migration.css"),
-            "\n",
-            include_str!("pages/mailbox/archive.css"),
-            "\n",
-            include_str!("pages/mailbox/organize.css")
-        ))
-        .with_context(move || {
-            let gds = Gds::install_process(tasks);
-            gds.i18n().install_catalog(catalog);
-            if let Err(error) = crate::features::workspace::display::install(display) {
-                eprintln!("{error:#}");
-            }
-            gds.appearance().motion().follow_system();
-            let host = mailbox::desktop::Host::new(
-                title,
-                window_renderer,
-                account,
-                args.offline,
-                receiver.is_some(),
-                app_checkpoints,
-            );
-            host.start(request, receiver, local);
-        })
-        .run(|| ());
-    let saved = checkpoints.flush();
-    drop(renderer);
-    supervisor.shutdown();
-    saved?;
-    result.map_err(|error| anyhow::anyhow!(error.to_string()))
 }
