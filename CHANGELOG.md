@@ -22,6 +22,7 @@ All notable changes to officially released GDS packages (**GDS Files** and **GDS
 ### Fixed
 
 - When another file manager already owns `org.freedesktop.FileManager1`, Files logs a warning and continues startup without displaying an error to the user.
+- Fixed an intermittent permission error when Files reopened its saved locations and view settings while another connection was closing the state database.
 
 ## [0.0.5] - 2026-11-17
 
