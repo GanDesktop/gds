@@ -7,8 +7,8 @@ The standalone package installs the native client, its matching Servo viewer, th
 Run from a clean checkout. The build uses Docker or Podman, compiles both executables with Cargo's release profile and compiles SpiderMonkey from source. The first build needs network access for the builder image and dependencies.
 
 ```sh
-python3 scripts/build-linux-package.py debian --component mail --package-release 4
-sudo apt install ./target/deb/debian-trixie-mail/gds-mail_0.0.5-4~debian13_amd64.deb
+python3 scripts/build-linux-package.py debian --component mail --package-release 5
+sudo apt install ./target/deb/debian-trixie-mail/gds-mail_0.0.5-5~debian13_amd64.deb
 ```
 
 The revision must increase for upgrades of the same application version. A new upstream version takes precedence over the package revision. The output directory retains earlier revisions so two packages can be compared. The debug-symbol package is optional. For a prepared Cargo cache, pass `--offline-cargo-cache /path/to/cargo-home`. Only its registry and Git sources are mounted in the builder. Use `--cache-dir /path/to/build-caches` to share compiler outputs between checkouts on the same host. Each target gets its own subdirectory.
@@ -21,9 +21,16 @@ Inside the installed package, `/usr/share/doc/gds-mail/third-party.json` records
 
 ## Verified Debian 13 amd64 candidate
 
-Revision `0.0.5-4~debian13` was built from `1e766628`. The .deb is 51,625,140 bytes (49.23 MiB), SHA-256 `3c53a08fe505cfb3049527e46e16ff58f8ee42d7ec8461d718185916f6418942`. The unpacked native executable is 86,870,376 bytes and its matching Servo executable is 109,910,000 bytes. Debian reports 195,256 KiB of installed application files. The clean base system plus the package and its required dependencies contained 372 packages totaling 972,890 KiB before the QA desktop was added.
+Both candidates target Debian 13 amd64. Sizes for the executables are stripped and unpacked. The runtime totals include 372 packages on the clean base image, before adding the test desktop.
 
-The inventory references 554 distinct license text files across 922 compiled Cargo packages. The audit resolved every reference inside the actual .deb. For 119 packages with no notice file in the published source, the inventory records the declared license and a standard text. Fresh installation and upgrade from revision 3 both passed on isolated desktops. Each opened a received HTML message, sent an existing draft exactly once, then removed and reinstalled the package and edited a retained draft.
+| Package revision | Source commit | Download (bytes) | Native client (bytes) | Servo (bytes) | Application installed (KiB) | Base plus runtime (KiB) |
+| --- | --- | ---: | ---: | ---: | ---: | ---: |
+| 0.0.5-5~debian13 | `723cabd0` | 51,681,080 | 87,097,704 | 109,910,000 | 195,478 | 973,112 |
+| 0.0.5-4~debian13 | `1e766628` | 51,625,140 | 86,870,376 | 109,910,000 | 195,256 | 972,890 |
+
+The SHA-256 digest is `5cc072329ee6b851e2689c58f9c42648e6f207e167a31b7d13a6e7ae49b4ed15` for revision 5 and `3c53a08fe505cfb3049527e46e16ff58f8ee42d7ec8461d718185916f6418942` for revision 4. Each inventory references 554 distinct license files across 922 compiled Cargo packages. All references resolved in the actual .debs. For 119 packages without notice files in their published source, the inventory identifies the declared license and a standard text. Both installed executables resolved their linked libraries in Debian.
+
+Each candidate passed fresh installation and upgrade from the preceding revision. Both scenarios opened received HTML in Servo and sent an existing draft exactly once. After purging and reinstalling the application, the retained draft could be opened, edited and saved.
 
 ## Upgrade and data retention
 

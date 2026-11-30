@@ -21,6 +21,12 @@ The 57 process-tree memory samples peaked at 639.9 MiB RSS and 549.1 MiB PSS. PS
 
 The virtual pointer dragged through a rendered paragraph during a 60 fps lossless FFV1 recording. Among the 143 captured frames the selection had 51 distinct appearances. Two stationary, text-bearing regions covered the subject and an unselected paragraph. Each matched its first frame pixel for pixel. Both had zero blank frames. This result covers those sampled regions during that drag.
 
+## Revision 4 after the workspace redesign
+
+The same harness ran on this reference machine with the installed `0.0.5-4~debian13` package. The filesystem was warm and system load was shared. Cold process startup to cached HTML took 504.76 ms at P50 and 522.38 ms at P95 (20 samples). Switching between cached messages in the same client and viewer took 82.20 / 98.37 ms (40 samples). The eight long-message scroll observations took 32.67 / 33.30 ms. Searching the 100,000 indexed headers from a new CLI process took 8.72 / 9.99 ms across 30 queries, including result checks. Rebuilding the index and running the first search took 162.85 seconds, with a 139,751,424-byte database.
+
+The 60 fps drag recording contained 144 frames and 52 distinct selection appearances. The stationary subject and unselected body region each had zero changed pixels. Peak summed RSS was 620.0 MiB and peak summed PSS was 533.8 MiB across 57 samples. All six observed processes exited within 64.86 ms of close. [Package sizes and digest](release.md#verified-debian-13-amd64-candidate)
+
 ## Repeat
 
 Run the release check with `--benchmark` and an empty artifact directory. The reader generates the corpus, measures the installed executables, records package and environment details, and writes raw latency, memory, scroll and frame CSVs, an FFV1 recording and a memory chart. The search runner writes every latency, both quantiles and the database size to JSON. Keep the recording, measurements and package digest together when comparing release candidates. [Build and test commands](release.md#reproduce-the-installation-tests)
