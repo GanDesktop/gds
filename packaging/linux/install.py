@@ -38,10 +38,13 @@ def main():
         install(binaries / binary, destination)
         install(project / "LICENSE", f"usr/share/licenses/{binary}/LICENSE")
 
+    image_mime_types = ";".join(
+        tomllib.loads((project / "assets/images/mime-types.toml").read_text())["mime_types"]
+    ) + ";"
     for app, app_id, arguments, categories, mime_types in [
         ("files", "io.github.GanDesktop.GdsFiles", "%U", "System;FileTools;FileManager;", "inode/directory;"),
         ("images", "io.github.GanDesktop.GdsImages", "%f", "Graphics;2DGraphics;RasterGraphics;Viewer;",
-         "image/png;image/jpeg;image/webp;image/gif;image/svg+xml;image/svg+xml-compressed;image/bmp;image/tiff;image/x-icon;image/x-tga;image/x-portable-anymap;image/qoi;"),
+         image_mime_types),
     ]:
         if args.component not in ("all", app):
             continue

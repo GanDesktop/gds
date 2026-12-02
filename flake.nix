@@ -41,6 +41,7 @@
       nixosModules = nixpkgs.lib.genAttrs applicationNames (name:
         import (./packaging/nix/apps + "/${nixpkgs.lib.removePrefix "gds-" name}/module.nix") self
       ) // {
+        gds-images = import ./packaging/nix/apps/images/module.nix self;
         gds-portal = import ./packaging/nix/portal/module.nix self;
         default = {
           imports = map (name: self.nixosModules.${name}) applicationNames
@@ -51,6 +52,7 @@
       homeManagerModules = nixpkgs.lib.genAttrs applicationNames (name:
         import (./packaging/nix/apps + "/${nixpkgs.lib.removePrefix "gds-" name}/home-manager.nix") self
       ) // {
+        gds-images = import ./packaging/nix/apps/images/home-manager.nix self;
         gds-portal = import ./packaging/nix/portal/module.nix self;
         default = {
           imports = map (name: self.homeManagerModules.${name}) applicationNames

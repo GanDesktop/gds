@@ -5,6 +5,7 @@ The release flake exports `gds-files` and `xdg-desktop-portal-gds` for `x86_64-l
 | Component | Package | NixOS module | Home Manager module | Enable option |
 | --- | --- | --- | --- | --- |
 | GDS Files | `gds-files` | `nixosModules.gds-files` | `homeManagerModules.gds-files` | `programs.gds-files.enable` |
+| GDS Images *(dev)* | `devPackages.<system>.gds-images` | `nixosModules.gds-images` | `homeManagerModules.gds-images` | `programs.gds-images.enable` |
 | GDS Portal | `xdg-desktop-portal-gds` | `nixosModules.gds-portal` | `homeManagerModules.gds-portal` | `services.gds-portal.enable` |
 
 ## Build, install and run
@@ -42,6 +43,12 @@ Enable only the components you need. The individual modules are listed above;
   `programs.gds-files.defaultFileManager = false` to leave directory associations
   unchanged. `fileManager1.enable` is off by default; enable it to handle
   requests such as "Show in Folder" when Files is not running.
+- When importing `gds.homeManagerModules.gds-images` (or `gds.nixosModules.gds-images`)
+  and enabling `programs.gds-images.enable = true`, Images becomes the default
+  viewer for its supported MIME types in `assets/images/mime-types.toml` (leaving
+  unsupported formats such as AVIF/HEIF/JXL unchanged). Set
+  `programs.gds-images.defaultImageViewer = false` to keep existing image
+  associations.
 - Portal installs the GDS backend and routes FileChooser to it. Other backends
   and interface routing belong in your desktop configuration. Files is installed
   separately. `services.gds-portal.desktops` defaults to `[ "niri" ]` alongside

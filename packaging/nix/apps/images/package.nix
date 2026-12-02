@@ -1,4 +1,7 @@
 { callPackage, rustPlatform, buildTag ? "unknown" }:
+let
+  mimeTypes = (builtins.fromTOML (builtins.readFile ../../../../assets/images/mime-types.toml)).mime_types;
+in
 callPackage ../../package.nix {
   inherit buildTag rustPlatform;
   application = "images";
@@ -8,9 +11,7 @@ callPackage ../../package.nix {
     exec = "gds-images -- %f";
     icon = "io.github.GanDesktop.GdsImages";
     categories = [ "Graphics" "2DGraphics" "RasterGraphics" "Viewer" ];
-    mimeTypes = [ "image/png" "image/jpeg" "image/webp" "image/gif" "image/svg+xml"
-      "image/svg+xml-compressed" "image/bmp" "image/tiff" "image/x-icon" "image/x-tga"
-      "image/x-portable-anymap" "image/qoi" ];
+    inherit mimeTypes;
     startupNotify = true;
   };
   postInstall = ''

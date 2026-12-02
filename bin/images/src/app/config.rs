@@ -9,6 +9,8 @@ use std::{
     sync::Arc,
 };
 
+use gds::service::desktop::file_uri::parse_strict_local_file_url;
+
 use super::cli::Arguments;
 
 pub const STANDARD_APP_ID: &str = "io.github.GanDesktop.GdsImages";
@@ -72,7 +74,7 @@ pub(crate) fn resolve_startup_with_reader<R: Read>(
     } else if args.clipboard {
         LaunchMode::Clipboard
     } else if let Some(path) = &args.file {
-        let resolved = resolve_cli_path(path)?;
+        let resolved = resolve_input_path(path)?;
         if resolved.is_dir() {
             LaunchMode::OpenDirectory(resolved)
         } else {
@@ -99,6 +101,19 @@ pub(crate) fn resolve_startup_with_reader<R: Read>(
 
 fn wants_stdin(args: &Arguments) -> bool {
     args.stdin || args.file.as_deref() == Some(Path::new("-"))
+}
+
+fn resolve_input_path(path: &Path) -> anyhow::Result<PathBuf> {
+    if let Some(text) = path.to_str()
+        && text
+            .get(..7)
+            .is_some_and(|prefix| prefix.eq_ignore_ascii_case("file://"))
+    {
+        let resolved = parse_strict_local_file_url(text)
+            .ok_or_else(|| anyhow::anyhow!("unsupported or invalid file URI: {text}"))?;
+        return Ok(normalize_cur_dir(resolved));
+    }
+    resolve_cli_path(path)
 }
 
 fn resolve_cli_path(path: &Path) -> anyhow::Result<PathBuf> {

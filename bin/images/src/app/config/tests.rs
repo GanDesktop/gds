@@ -1,4 +1,7 @@
-use std::{io::Cursor, path::PathBuf, sync::Arc};
+use std::{collections::HashSet, io::Cursor, path::PathBuf, sync::Arc};
+
+use gds::service::{desktop::file_uri::encode_local_file_uri, image::source::Format};
+use serde::Deserialize;
 
 use super::{
     CAPTURE_APP_ID, LaunchMode, STANDARD_APP_ID, StartupOutcome, read_bounded_stdin,
@@ -121,4 +124,96 @@ fn bounded_stdin_rejects_oversized_payload() {
     let err =
         read_bounded_stdin(Cursor::new(vec![1u8; 32]), 16).expect_err("oversized stdin must fail");
     assert!(err.to_string().contains("exceeds 16 byte limit"));
+}
+
+#[test]
+fn local_file_uri_cli_argument_decodes_to_local_path_or_directory() {
+    let encoded_args = Arguments {
+        file: Some(PathBuf::from("file:///tmp/my%20photo.png")),
+        ..base_args()
+    };
+    let StartupOutcome::Launch(encoded_cfg) =
+        resolve_startup_with_reader(&encoded_args, Cursor::new(Vec::<u8>::new()))
+            .expect("encoded file URI")
+    else {
+        panic!("expected launch for encoded file URI");
+    };
+    assert_eq!(
+        encoded_cfg.mode,
+        LaunchMode::OpenFile(PathBuf::from("/tmp/my photo.png"))
+    );
+
+    let localhost_args = Arguments {
+        file: Some(PathBuf::from("FILE://localhost/tmp/./photo.webp")),
+        ..base_args()
+    };
+    let StartupOutcome::Launch(localhost_cfg) =
+        resolve_startup_with_reader(&localhost_args, Cursor::new(Vec::<u8>::new()))
+            .expect("localhost file URI")
+    else {
+        panic!("expected launch for localhost file URI");
+    };
+    assert_eq!(
+        localhost_cfg.mode,
+        LaunchMode::OpenFile(PathBuf::from("/tmp/photo.webp"))
+    );
+
+    let dir = tempfile::tempdir().expect("tempdir");
+    let dir_uri = encode_local_file_uri(dir.path());
+    let dir_args = Arguments {
+        file: Some(PathBuf::from(dir_uri)),
+        ..base_args()
+    };
+    let StartupOutcome::Launch(dir_cfg) =
+        resolve_startup_with_reader(&dir_args, Cursor::new(Vec::<u8>::new()))
+            .expect("directory file URI")
+    else {
+        panic!("expected launch for directory file URI");
+    };
+    assert_eq!(
+        dir_cfg.mode,
+        LaunchMode::OpenDirectory(dir.path().to_path_buf())
+    );
+}
+
+#[test]
+fn invalid_or_remote_file_uri_cli_argument_fails() {
+    let remote = Arguments {
+        file: Some(PathBuf::from("file://remote-host/tmp/photo.png")),
+        ..base_args()
+    };
+    assert!(resolve_startup_with_reader(&remote, Cursor::new(Vec::<u8>::new())).is_err());
+
+    let query = Arguments {
+        file: Some(PathBuf::from("file:///tmp/photo.png?raw=1")),
+        ..base_args()
+    };
+    assert!(resolve_startup_with_reader(&query, Cursor::new(Vec::<u8>::new())).is_err());
+}
+
+#[test]
+fn desktop_mime_types_manifest_matches_supported_formats() {
+    #[derive(Deserialize)]
+    struct MimeManifest {
+        mime_types: Vec<String>,
+    }
+
+    let manifest: MimeManifest =
+        toml::from_str(include_str!("../../../../../assets/images/mime-types.toml"))
+            .expect("valid assets/images/mime-types.toml");
+    assert!(!manifest.mime_types.is_empty());
+
+    let unique: HashSet<&str> = manifest.mime_types.iter().map(String::as_str).collect();
+    assert_eq!(unique.len(), manifest.mime_types.len());
+
+    let unsupported: Vec<&str> = manifest
+        .mime_types
+        .iter()
+        .map(String::as_str)
+        .filter(|mime| Format::from_mime(mime).is_none())
+        .collect();
+    assert!(
+        unsupported.is_empty(),
+        "desktop MIME types missing from Format::from_mime: {unsupported:?}"
+    );
 }

@@ -8,6 +8,8 @@ import os
 from pathlib import Path
 import shlex
 import shutil
+import subprocess
+import sys
 import tempfile
 import tomllib
 
@@ -76,6 +78,20 @@ def desktop_argument(path):
     return f'"{escaped}"'
 
 
+def refresh_desktop_database(applications):
+    if not applications.is_dir():
+        return
+    updater = shutil.which("update-desktop-database")
+    if not updater:
+        return
+    result = subprocess.run([updater, "-q", str(applications)], check=False)
+    if result.returncode != 0:
+        print(
+            f"warning: update-desktop-database exited with {result.returncode} for {applications}",
+            file=sys.stderr,
+        )
+
+
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--remove", action="store_true")
@@ -133,7 +149,10 @@ Name[zh_CN]=新建窗口
 Exec={desktop_argument(launcher)} --new-window
 """
         elif app == "images":
-            extra_entries = "MimeType=image/png;image/jpeg;image/webp;image/gif;image/svg+xml;image/svg+xml-compressed;image/bmp;image/tiff;image/x-icon;image/x-tga;image/x-portable-anymap;image/qoi;\n"
+            image_mimes = tomllib.loads((project / "assets/images/mime-types.toml").read_text())[
+                "mime_types"
+            ]
+            extra_entries = f"MimeType={';'.join(image_mimes)};\nStartupNotify=true\n"
             extra_sections = ""
         else:
             extra_entries = ""
@@ -149,6 +168,7 @@ StartupWMClass={app_id}
 Terminal=false
 {extra_entries}{extra_sections}""", 0o644)
         print(f"Installed {title} development launcher: {launcher} -> {binary}")
+    refresh_desktop_database(applications)
 
 
 if __name__ == "__main__":

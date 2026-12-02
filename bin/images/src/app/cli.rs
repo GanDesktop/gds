@@ -10,7 +10,7 @@ use clap::Parser;
     about = "Wayland-native image viewer, annotator, and metadata editor"
 )]
 pub struct Arguments {
-    /// Image file or directory path to open, or `-` to read image bytes from stdin.
+    /// Image file, directory path, or local `file://` URI to open, or `-` to read image bytes from stdin.
     pub file: Option<PathBuf>,
 
     /// Read image bytes directly from standard input (ideal for grim / slurp pipelines).

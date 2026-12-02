@@ -1,0 +1,21 @@
+# Canonical and compatibility desktop MIME types handled by GDS Images.
+# Keep aligned with `gds::service::image::source::Format` decoders.
+mime_types = [
+  "image/png",
+  "image/jpeg",
+  "image/webp",
+  "image/gif",
+  "image/svg+xml",
+  "image/svg+xml-compressed",
+  "image/bmp",
+  "image/tiff",
+  "image/vnd.microsoft.icon",
+  "image/x-icon",
+  "image/x-win-bitmap",
+  "image/qoi",
+  "image/x-tga",
+  "image/x-portable-anymap",
+  "image/x-portable-bitmap",
+  "image/x-portable-graymap",
+  "image/x-portable-pixmap",
+]

@@ -17,6 +17,7 @@ in
 pkgs.mkShell {
   packages = [ toolchain ] ++ (with pkgs; [
     bashInteractive just nil just-lsp pkg-config clang lld cmake python3 ncurses dbus git
+    desktop-file-utils
   ]) ++ runtimePrograms;
   buildInputs = libraries;
   # FHS shells (e.g. steam-run) inject -L/usr/lib here, selecting a foreign glibc.
