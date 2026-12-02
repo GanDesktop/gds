@@ -5,14 +5,388 @@ use std::fmt::Write as _;
 use image::RgbaImage;
 use resvg::{tiny_skia, usvg};
 
-use crate::service::svg::{svg_hex, write_text_svg_elements};
+use crate::service::svg::{svg_hex, write_text_svg_elements_styled};
 
 use super::{
     super::{Error, PixelRect, system_fonts},
-    RasterOp,
-    redact::blend_premultiplied_over,
-    vector::{clip_target, finite_slice, normalize_rect},
+    RasterOp, SpotlightShape, StrokeStyle,
+    redact::{apply_solid_fill, blend_premultiplied_multiply, blend_premultiplied_over},
+    vector::{
+        clamp_f32_bounds, clip_target, finite_slice, intersect_rect, measure_text_bounds_in_family,
+        normalize_rect, op_dirty_bounds, union_rect,
+    },
 };
+
+fn dash_attr(style: StrokeStyle, stroke_width: f32, emit_round_cap: bool) -> String {
+    let sw = stroke_width.max(1.0);
+    match style {
+        StrokeStyle::Solid => String::new(),
+        StrokeStyle::Dashed => format!(" stroke-dasharray=\"{} {}\"", sw * 3.0, sw * 2.0),
+        StrokeStyle::Dotted => {
+            let cap = if emit_round_cap {
+                " stroke-linecap=\"round\""
+            } else {
+                ""
+            };
+            format!(
+                " stroke-dasharray=\"{} {}\"{cap}",
+                (sw * 0.1).max(0.25),
+                sw * 2.0
+            )
+        }
+    }
+}
+
+fn rasterize_svg_pixmap(
+    svg_body: &str,
+    render_rect: PixelRect,
+) -> Result<tiny_skia::Pixmap, Error> {
+    let svg = format!(
+        "<svg xmlns=\"http://www.w3.org/2000/svg\" width=\"{}\" height=\"{}\" viewBox=\"{} {} {} {}\">{svg_body}</svg>",
+        render_rect.width,
+        render_rect.height,
+        render_rect.x,
+        render_rect.y,
+        render_rect.width,
+        render_rect.height
+    );
+    let mut options = usvg::Options::default();
+    if svg_body.contains("<text") {
+        options.fontdb = system_fonts();
+    }
+    let tree = usvg::Tree::from_data(svg.as_bytes(), &options)?;
+    let mut pixmap =
+        tiny_skia::Pixmap::new(render_rect.width, render_rect.height).ok_or(Error::TooLarge {
+            limit_bytes: u64::from(u32::MAX),
+            actual_bytes: u64::from(render_rect.width)
+                .saturating_mul(u64::from(render_rect.height))
+                .saturating_mul(4),
+        })?;
+    resvg::render(
+        &tree,
+        tiny_skia::Transform::identity(),
+        &mut pixmap.as_mut(),
+    );
+    Ok(pixmap)
+}
+
+pub(super) fn apply_multiply_polyline(
+    canvas: &mut RgbaImage,
+    op: &RasterOp,
+    clip_rect: Option<PixelRect>,
+) -> Result<(), Error> {
+    let Some(render_rect) = op_dirty_bounds(op)
+        .and_then(|bounds| clamp_f32_bounds(bounds, canvas.width(), canvas.height()))
+    else {
+        return Ok(());
+    };
+    let Some(blit_rect) = clip_target(render_rect, clip_rect) else {
+        return Ok(());
+    };
+    let mut svg_body = String::new();
+    append_svg_op(&mut svg_body, op);
+    if svg_body.is_empty() {
+        return Ok(());
+    }
+    let pixmap = rasterize_svg_pixmap(&svg_body, render_rect)?;
+    let canvas_w = canvas.width() as usize;
+    let dst: &mut [u8] = canvas.as_mut();
+    let pixels = pixmap.pixels();
+    let pixmap_w = render_rect.width as usize;
+    let x_off = (blit_rect.x - render_rect.x) as usize;
+    let y_off = (blit_rect.y - render_rect.y) as usize;
+    let blit_w = blit_rect.width as usize;
+
+    for row in 0..blit_rect.height as usize {
+        let src_row_start = (y_off + row) * pixmap_w + x_off;
+        let src_row = &pixels[src_row_start..src_row_start + blit_w];
+        let dst_row_start = ((blit_rect.y as usize + row) * canvas_w + blit_rect.x as usize) * 4;
+        for (col, src) in src_row.iter().enumerate() {
+            let sa = src.alpha();
+            if sa == 0 {
+                continue;
+            }
+            let off = dst_row_start + col * 4;
+            blend_premultiplied_multiply(
+                &mut dst[off..off + 4],
+                f32::from(src.red()),
+                f32::from(src.green()),
+                f32::from(src.blue()),
+                f32::from(sa),
+            );
+        }
+    }
+    Ok(())
+}
+
+struct SpotlightCutout {
+    shape: SpotlightShape,
+    nx: f32,
+    ny: f32,
+    nw: f32,
+    nh: f32,
+    corner_radius: f32,
+    cutout_box: PixelRect,
+}
+
+fn spotlight_cutout_svg(cutout: &SpotlightCutout) -> String {
+    match cutout.shape {
+        SpotlightShape::Rect => {
+            let r = cutout
+                .corner_radius
+                .clamp(0.0, cutout.nw.min(cutout.nh) * 0.5);
+            let rx_attr = if r > 0.0 {
+                format!(" rx=\"{r}\" ry=\"{r}\"")
+            } else {
+                String::new()
+            };
+            format!(
+                "<rect x=\"{}\" y=\"{}\" width=\"{}\" height=\"{}\"{rx_attr} fill=\"#ffffff\"/>",
+                cutout.nx, cutout.ny, cutout.nw, cutout.nh
+            )
+        }
+        SpotlightShape::Ellipse => {
+            let cx = cutout.nx + cutout.nw * 0.5;
+            let cy = cutout.ny + cutout.nh * 0.5;
+            let rx = (cutout.nw * 0.5).max(0.5);
+            let ry = (cutout.nh * 0.5).max(0.5);
+            format!("<ellipse cx=\"{cx}\" cy=\"{cy}\" rx=\"{rx}\" ry=\"{ry}\" fill=\"#ffffff\"/>")
+        }
+    }
+}
+
+fn fill_outside_strips(
+    canvas: &mut RgbaImage,
+    target_clip: PixelRect,
+    inner: PixelRect,
+    dim_color: [u8; 4],
+) {
+    if inner.y > target_clip.y {
+        apply_solid_fill(
+            canvas,
+            PixelRect::new(
+                target_clip.x,
+                target_clip.y,
+                target_clip.width,
+                inner.y - target_clip.y,
+            ),
+            dim_color,
+        );
+    }
+    if inner.bottom() < target_clip.bottom() {
+        apply_solid_fill(
+            canvas,
+            PixelRect::new(
+                target_clip.x,
+                inner.bottom(),
+                target_clip.width,
+                target_clip.bottom() - inner.bottom(),
+            ),
+            dim_color,
+        );
+    }
+    if inner.x > target_clip.x {
+        apply_solid_fill(
+            canvas,
+            PixelRect::new(
+                target_clip.x,
+                inner.y,
+                inner.x - target_clip.x,
+                inner.height,
+            ),
+            dim_color,
+        );
+    }
+    if inner.right() < target_clip.right() {
+        apply_solid_fill(
+            canvas,
+            PixelRect::new(
+                inner.right(),
+                inner.y,
+                target_clip.right() - inner.right(),
+                inner.height,
+            ),
+            dim_color,
+        );
+    }
+}
+
+fn blend_spotlight_pixel(dst: &mut [u8], dim_color: [u8; 4], mask_alpha: u8) {
+    let dim_cov = 255u8.saturating_sub(mask_alpha);
+    if dim_cov == 0 {
+        return;
+    }
+    if dim_cov == 255 && dim_color[3] == 255 {
+        dst.copy_from_slice(&dim_color);
+        return;
+    }
+    let dim_a = f32::from(dim_color[3]);
+    let eff_sa = if dim_cov == 255 {
+        dim_a
+    } else {
+        dim_a * (f32::from(dim_cov) / 255.0)
+    };
+    let eff_norm = eff_sa / 255.0;
+    blend_premultiplied_over(
+        dst,
+        f32::from(dim_color[0]) * eff_norm,
+        f32::from(dim_color[1]) * eff_norm,
+        f32::from(dim_color[2]) * eff_norm,
+        eff_sa,
+    );
+}
+
+pub(super) fn apply_spotlights(
+    canvas: &mut RgbaImage,
+    ops: &[RasterOp],
+    clip_rect: Option<PixelRect>,
+) -> Result<(), Error> {
+    let canvas_w = canvas.width();
+    let canvas_h = canvas.height();
+    let target_clip = clip_rect.unwrap_or_else(|| PixelRect::new(0, 0, canvas_w, canvas_h));
+
+    let mut dim_color = [0u8; 4];
+    let mut active_cutouts = Vec::with_capacity(ops.len());
+    for op in ops {
+        let RasterOp::Spotlight {
+            shape,
+            x,
+            y,
+            width,
+            height,
+            corner_radius,
+            dim_color: op_dim,
+        } = *op
+        else {
+            continue;
+        };
+        if !finite_slice(&[x, y, width, height, corner_radius]) {
+            continue;
+        }
+        if op_dim[3] >= dim_color[3] && op_dim[3] > 0 {
+            dim_color = op_dim;
+        }
+        let (nx, ny, nw, nh) = normalize_rect(x, y, width, height);
+        if let Some(cutout_box) = clamp_f32_bounds(
+            (nx - 2.0, ny - 2.0, nx + nw + 2.0, ny + nh + 2.0),
+            canvas_w,
+            canvas_h,
+        ) && intersect_rect(target_clip, cutout_box).is_some()
+        {
+            active_cutouts.push(SpotlightCutout {
+                shape,
+                nx,
+                ny,
+                nw,
+                nh,
+                corner_radius,
+                cutout_box,
+            });
+        }
+    }
+    if dim_color[3] == 0 {
+        return Ok(());
+    }
+    if active_cutouts.is_empty() {
+        apply_solid_fill(canvas, target_clip, dim_color);
+        return Ok(());
+    }
+
+    // Fast path for a single cutout intersecting `target_clip`: zero mask allocation.
+    if active_cutouts.len() == 1 {
+        let cutout = &active_cutouts[0];
+        let Some(inner) = intersect_rect(target_clip, cutout.cutout_box) else {
+            apply_solid_fill(canvas, target_clip, dim_color);
+            return Ok(());
+        };
+        fill_outside_strips(canvas, target_clip, inner, dim_color);
+        let pixmap = rasterize_svg_pixmap(&spotlight_cutout_svg(cutout), cutout.cutout_box)?;
+        let pixels = pixmap.pixels();
+        let pixmap_w = cutout.cutout_box.width as usize;
+        let x_off = (inner.x - cutout.cutout_box.x) as usize;
+        let y_off = (inner.y - cutout.cutout_box.y) as usize;
+        let inner_w = inner.width as usize;
+        let dst: &mut [u8] = canvas.as_mut();
+        let stride = canvas_w as usize;
+
+        for row in 0..inner.height as usize {
+            let mask_row_start = (y_off + row) * pixmap_w + x_off;
+            let mask_row = &pixels[mask_row_start..mask_row_start + inner_w];
+            let dst_row_start = ((inner.y as usize + row) * stride + inner.x as usize) * 4;
+            for (col, mask_px) in mask_row.iter().enumerate() {
+                let off = dst_row_start + col * 4;
+                blend_spotlight_pixel(&mut dst[off..off + 4], dim_color, mask_px.alpha());
+            }
+        }
+        return Ok(());
+    }
+
+    // Multi-cutout union: dim outside `inner` with zero-alloc strips, then union each unclipped
+    // cutout's alpha into a minimal mask over `inner` so clipped vs full rendering is bit-exact.
+    let mut inner_opt: Option<PixelRect> = None;
+    for cutout in &active_cutouts {
+        if let Some(hit) = intersect_rect(target_clip, cutout.cutout_box) {
+            inner_opt = Some(match inner_opt {
+                Some(acc) => union_rect(acc, hit),
+                None => hit,
+            });
+        }
+    }
+    let Some(inner) = inner_opt else {
+        apply_solid_fill(canvas, target_clip, dim_color);
+        return Ok(());
+    };
+    fill_outside_strips(canvas, target_clip, inner, dim_color);
+
+    let inner_w = inner.width as usize;
+    let inner_h = inner.height as usize;
+    let mut mask = vec![0u8; inner_w.saturating_mul(inner_h)];
+
+    for cutout in &active_cutouts {
+        let Some(overlap) = intersect_rect(inner, cutout.cutout_box) else {
+            continue;
+        };
+        let pixmap = rasterize_svg_pixmap(&spotlight_cutout_svg(cutout), cutout.cutout_box)?;
+        let pixels = pixmap.pixels();
+        let pixmap_w = cutout.cutout_box.width as usize;
+        let src_x = (overlap.x - cutout.cutout_box.x) as usize;
+        let src_y = (overlap.y - cutout.cutout_box.y) as usize;
+        let dst_x = (overlap.x - inner.x) as usize;
+        let dst_y = (overlap.y - inner.y) as usize;
+        let ov_w = overlap.width as usize;
+
+        for row in 0..overlap.height as usize {
+            let src_start = (src_y + row) * pixmap_w + src_x;
+            let dst_start = (dst_y + row) * inner_w + dst_x;
+            for col in 0..ov_w {
+                let sa = pixels[src_start + col].alpha();
+                if sa == 0 {
+                    continue;
+                }
+                let d = mask[dst_start + col];
+                mask[dst_start + col] = if d == 0 {
+                    sa
+                } else if sa == 255 || d == 255 {
+                    255
+                } else {
+                    255 - ((u16::from(255 - sa) * u16::from(255 - d) + 127) / 255) as u8
+                };
+            }
+        }
+    }
+
+    let dst: &mut [u8] = canvas.as_mut();
+    let stride = canvas_w as usize;
+    for row in 0..inner_h {
+        let mask_row = &mask[row * inner_w..(row + 1) * inner_w];
+        let dst_row_start = ((inner.y as usize + row) * stride + inner.x as usize) * 4;
+        for (col, &mask_alpha) in mask_row.iter().enumerate() {
+            let off = dst_row_start + col * 4;
+            blend_spotlight_pixel(&mut dst[off..off + 4], dim_color, mask_alpha);
+        }
+    }
+    Ok(())
+}
 
 pub(super) fn flush_svg_overlay(
     canvas: &mut RgbaImage,
@@ -35,33 +409,8 @@ pub(super) fn flush_svg_overlay(
     // Rasterize the unclipped union of intersecting ops (`render_rect`) before slicing `blit_rect`:
     // clipping the SVG pixmap to `blit_rect` alters `tiny-skia` edge clipping and `resvg`'s
     // `max_bbox`, causing subpixel anti-aliasing seams on sliced curves/strokes/glyphs.
-    let svg = format!(
-        "<svg xmlns=\"http://www.w3.org/2000/svg\" width=\"{}\" height=\"{}\" viewBox=\"{} {} {} {}\">{svg_body}</svg>",
-        render_rect.width,
-        render_rect.height,
-        render_rect.x,
-        render_rect.y,
-        render_rect.width,
-        render_rect.height
-    );
-    let mut options = usvg::Options::default();
-    if svg_body.contains("<text") {
-        options.fontdb = system_fonts();
-    }
+    let pixmap = rasterize_svg_pixmap(svg_body, render_rect)?;
     svg_body.clear();
-    let tree = usvg::Tree::from_data(svg.as_bytes(), &options)?;
-    let mut pixmap =
-        tiny_skia::Pixmap::new(render_rect.width, render_rect.height).ok_or(Error::TooLarge {
-            limit_bytes: u64::from(u32::MAX),
-            actual_bytes: u64::from(render_rect.width)
-                .saturating_mul(u64::from(render_rect.height))
-                .saturating_mul(4),
-        })?;
-    resvg::render(
-        &tree,
-        tiny_skia::Transform::identity(),
-        &mut pixmap.as_mut(),
-    );
 
     // Blend premultiplied dirty-region overlay pixmap over Straight RGBA8 destination canvas.
     let canvas_w = canvas.width() as usize;
@@ -108,20 +457,22 @@ pub(super) fn append_svg_op(out: &mut String, op: &RasterOp) {
             end,
             color,
             stroke_width,
+            stroke_style,
         } => {
             if !finite_slice(&[start[0], start[1], end[0], end[1], *stroke_width]) {
                 return;
             }
+            let sw = stroke_width.max(1.0);
+            let dash = dash_attr(*stroke_style, sw, false);
             let _ = write!(
                 out,
-                "<line x1=\"{}\" y1=\"{}\" x2=\"{}\" y2=\"{}\" stroke=\"{}\" stroke-opacity=\"{:.3}\" stroke-width=\"{}\" stroke-linecap=\"round\"/>",
+                "<line x1=\"{}\" y1=\"{}\" x2=\"{}\" y2=\"{}\" stroke=\"{}\" stroke-opacity=\"{:.3}\" stroke-width=\"{sw}\" stroke-linecap=\"round\"{dash}/>",
                 start[0],
                 start[1],
                 end[0],
                 end[1],
                 svg_hex(*color),
                 f32::from(color[3]) / 255.0,
-                stroke_width.max(1.0)
             );
         }
         RasterOp::Arrow {
@@ -129,6 +480,7 @@ pub(super) fn append_svg_op(out: &mut String, op: &RasterOp) {
             end,
             color,
             stroke_width,
+            stroke_style,
         } => {
             if !finite_slice(&[start[0], start[1], end[0], end[1], *stroke_width]) {
                 return;
@@ -154,9 +506,10 @@ pub(super) fn append_svg_op(out: &mut String, op: &RasterOp) {
             let line_end_y = end[1] - uy * (head * 0.7);
             let hex = svg_hex(*color);
             let alpha = f32::from(color[3]) / 255.0;
+            let dash = dash_attr(*stroke_style, sw, false);
             let _ = write!(
                 out,
-                "<line x1=\"{}\" y1=\"{}\" x2=\"{}\" y2=\"{}\" stroke=\"{hex}\" stroke-opacity=\"{alpha:.3}\" stroke-width=\"{sw}\" stroke-linecap=\"round\"/>\
+                "<line x1=\"{}\" y1=\"{}\" x2=\"{}\" y2=\"{}\" stroke=\"{hex}\" stroke-opacity=\"{alpha:.3}\" stroke-width=\"{sw}\" stroke-linecap=\"round\"{dash}/>\
                  <polygon points=\"{},{} {},{} {},{}\" fill=\"{hex}\" fill-opacity=\"{alpha:.3}\"/>",
                 start[0], start[1], line_end_x, line_end_y, end[0], end[1], p1x, p1y, p2x, p2y
             );
@@ -168,9 +521,11 @@ pub(super) fn append_svg_op(out: &mut String, op: &RasterOp) {
             height,
             color,
             stroke_width,
+            stroke_style,
+            corner_radius,
             fill,
         } => {
-            if !finite_slice(&[*x, *y, *width, *height, *stroke_width]) {
+            if !finite_slice(&[*x, *y, *width, *height, *stroke_width, *corner_radius]) {
                 return;
             }
             let (nx, ny, nw, nh) = normalize_rect(*x, *y, *width, *height);
@@ -183,12 +538,26 @@ pub(super) fn append_svg_op(out: &mut String, op: &RasterOp) {
                     )
                 })
                 .unwrap_or_else(|| "fill=\"none\"".to_owned());
+            let stroke_attr = if *stroke_width > 0.0 && color[3] > 0 {
+                let sw = stroke_width.max(1.0);
+                let dash = dash_attr(*stroke_style, sw, true);
+                format!(
+                    "stroke=\"{}\" stroke-opacity=\"{:.3}\" stroke-width=\"{sw}\" stroke-linejoin=\"round\"{dash}",
+                    svg_hex(*color),
+                    f32::from(color[3]) / 255.0,
+                )
+            } else {
+                "stroke=\"none\"".to_owned()
+            };
+            let r = corner_radius.clamp(0.0, nw.min(nh) * 0.5);
+            let rx_attr = if r > 0.0 {
+                format!(" rx=\"{r}\" ry=\"{r}\"")
+            } else {
+                String::new()
+            };
             let _ = write!(
                 out,
-                "<rect x=\"{nx}\" y=\"{ny}\" width=\"{nw}\" height=\"{nh}\" {fill_attr} stroke=\"{}\" stroke-opacity=\"{:.3}\" stroke-width=\"{}\" stroke-linejoin=\"round\"/>",
-                svg_hex(*color),
-                f32::from(color[3]) / 255.0,
-                stroke_width.max(1.0)
+                "<rect x=\"{nx}\" y=\"{ny}\" width=\"{nw}\" height=\"{nh}\"{rx_attr} {fill_attr} {stroke_attr}/>",
             );
         }
         RasterOp::Ellipse {
@@ -198,6 +567,7 @@ pub(super) fn append_svg_op(out: &mut String, op: &RasterOp) {
             height,
             color,
             stroke_width,
+            stroke_style,
             fill,
         } => {
             if !finite_slice(&[*x, *y, *width, *height, *stroke_width]) {
@@ -217,12 +587,20 @@ pub(super) fn append_svg_op(out: &mut String, op: &RasterOp) {
                     )
                 })
                 .unwrap_or_else(|| "fill=\"none\"".to_owned());
+            let stroke_attr = if *stroke_width > 0.0 && color[3] > 0 {
+                let sw = stroke_width.max(1.0);
+                let dash = dash_attr(*stroke_style, sw, true);
+                format!(
+                    "stroke=\"{}\" stroke-opacity=\"{:.3}\" stroke-width=\"{sw}\"{dash}",
+                    svg_hex(*color),
+                    f32::from(color[3]) / 255.0,
+                )
+            } else {
+                "stroke=\"none\"".to_owned()
+            };
             let _ = write!(
                 out,
-                "<ellipse cx=\"{cx}\" cy=\"{cy}\" rx=\"{rx}\" ry=\"{ry}\" {fill_attr} stroke=\"{}\" stroke-opacity=\"{:.3}\" stroke-width=\"{}\"/>",
-                svg_hex(*color),
-                f32::from(color[3]) / 255.0,
-                stroke_width.max(1.0)
+                "<ellipse cx=\"{cx}\" cy=\"{cy}\" rx=\"{rx}\" ry=\"{ry}\" {fill_attr} {stroke_attr}/>",
             );
         }
         RasterOp::Polyline {
@@ -230,6 +608,7 @@ pub(super) fn append_svg_op(out: &mut String, op: &RasterOp) {
             color,
             stroke_width,
             opacity,
+            ..
         } => {
             if points.is_empty()
                 || !finite_slice(&[*stroke_width, *opacity])
@@ -318,9 +697,35 @@ pub(super) fn append_svg_op(out: &mut String, op: &RasterOp) {
             content,
             font_size,
             color,
+            background,
+            outline,
         } => {
-            write_text_svg_elements(out, *position, content, *font_size, family, *color);
+            if let Some(bg) = background.filter(|c| c[3] > 0)
+                && let Some([bx, by, bw, bh]) =
+                    measure_text_bounds_in_family(*position, content, *font_size, family)
+            {
+                let size = font_size.max(8.0);
+                let pad_x = size * 0.35;
+                let pad_y = size * 0.2;
+                let rx = size * 0.25;
+                let _ = write!(
+                    out,
+                    "<rect x=\"{}\" y=\"{}\" width=\"{}\" height=\"{}\" rx=\"{rx}\" ry=\"{rx}\" fill=\"{}\" fill-opacity=\"{:.3}\"/>",
+                    bx - pad_x,
+                    by - pad_y,
+                    bw + pad_x * 2.0,
+                    bh + pad_y * 2.0,
+                    svg_hex(bg),
+                    f32::from(bg[3]) / 255.0,
+                );
+            }
+            write_text_svg_elements_styled(
+                out, *position, content, *font_size, family, *color, *outline,
+            );
         }
-        RasterOp::Mosaic { .. } | RasterOp::GaussianBlur { .. } | RasterOp::SolidFill { .. } => {}
+        RasterOp::Mosaic { .. }
+        | RasterOp::GaussianBlur { .. }
+        | RasterOp::SolidFill { .. }
+        | RasterOp::Spotlight { .. } => {}
     }
 }

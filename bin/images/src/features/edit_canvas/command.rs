@@ -16,12 +16,22 @@ pub enum EditCommand {
         after_annotations: Arc<[AnnotationItem]>,
     },
     SetCrop {
-        previous: Option<PixelRect>,
-        next: Option<PixelRect>,
+        before_spec: TransformSpec,
+        after_spec: TransformSpec,
+        before_annotations: Arc<[AnnotationItem]>,
+        after_annotations: Arc<[AnnotationItem]>,
+    },
+    SetResize {
+        before_spec: TransformSpec,
+        after_spec: TransformSpec,
         before_annotations: Arc<[AnnotationItem]>,
         after_annotations: Arc<[AnnotationItem]>,
     },
     AddAnnotations(Arc<[AnnotationItem]>),
+    InsertAnnotations {
+        index: usize,
+        items: Arc<[AnnotationItem]>,
+    },
     UpdateAnnotations {
         before: Arc<[AnnotationItem]>,
         after: Arc<[AnnotationItem]>,
@@ -57,6 +67,18 @@ impl EditCommand {
     }
 
     pub fn build_crop(base_crop: PixelRect, output_crop: PixelRect, doc: &DocumentState) -> Self {
+        let before_spec = doc.transform.spec;
+        let mut after_spec = before_spec;
+        after_spec.crop = Some(base_crop);
+        if after_spec.resize.is_some() {
+            let natural = if after_spec.rotation.swaps_axes() {
+                (base_crop.height, base_crop.width)
+            } else {
+                (base_crop.width, base_crop.height)
+            };
+            let target = (output_crop.width, output_crop.height);
+            after_spec.resize = (target != natural).then_some(target);
+        }
         let before_annotations: Arc<[AnnotationItem]> = Arc::from(doc.annotations.as_slice());
         let after_vec: Vec<AnnotationItem> = doc
             .annotations
@@ -65,8 +87,39 @@ impl EditCommand {
             .collect();
         let after_annotations: Arc<[AnnotationItem]> = Arc::from(after_vec);
         Self::SetCrop {
-            previous: doc.transform.spec.crop,
-            next: Some(base_crop),
+            before_spec,
+            after_spec,
+            before_annotations,
+            after_annotations,
+        }
+    }
+
+    pub fn build_resize(target_w: u32, target_h: u32, doc: &DocumentState) -> Self {
+        let (old_w, old_h) = doc.output_dimensions();
+        let (base_w, base_h) = doc.base_dimensions();
+        let before_spec = doc.transform.spec;
+        let (cropped_w, cropped_h) = before_spec
+            .crop
+            .map_or((base_w, base_h), |crop| (crop.width, crop.height));
+        let natural = if before_spec.rotation.swaps_axes() {
+            (cropped_h, cropped_w)
+        } else {
+            (cropped_w, cropped_h)
+        };
+        let mut after_spec = before_spec;
+        after_spec.resize = ((target_w, target_h) != natural).then_some((target_w, target_h));
+        let sx = target_w as f32 / old_w.max(1) as f32;
+        let sy = target_h as f32 / old_h.max(1) as f32;
+        let before_annotations: Arc<[AnnotationItem]> = Arc::from(doc.annotations.as_slice());
+        let after_vec: Vec<AnnotationItem> = doc
+            .annotations
+            .iter()
+            .map(|item| item.apply_scale(sx, sy))
+            .collect();
+        let after_annotations: Arc<[AnnotationItem]> = Arc::from(after_vec);
+        Self::SetResize {
+            before_spec,
+            after_spec,
             before_annotations,
             after_annotations,
         }
@@ -78,20 +131,26 @@ impl EditCommand {
                 after_spec,
                 after_annotations,
                 ..
+            }
+            | Self::SetCrop {
+                after_spec,
+                after_annotations,
+                ..
+            }
+            | Self::SetResize {
+                after_spec,
+                after_annotations,
+                ..
             } => {
                 doc.transform.spec = *after_spec;
                 doc.annotations = after_annotations.to_vec();
             }
-            Self::SetCrop {
-                next,
-                after_annotations,
-                ..
-            } => {
-                doc.transform.spec.crop = *next;
-                doc.annotations = after_annotations.to_vec();
-            }
             Self::AddAnnotations(items) => {
                 doc.annotations.extend(items.iter().cloned());
+            }
+            Self::InsertAnnotations { index, items } => {
+                let pos = (*index).min(doc.annotations.len());
+                doc.annotations.splice(pos..pos, items.iter().cloned());
             }
             Self::UpdateAnnotations { after, .. } => {
                 apply_item_updates(&mut doc.annotations, after);
@@ -113,19 +172,21 @@ impl EditCommand {
                 before_spec,
                 before_annotations,
                 ..
+            }
+            | Self::SetCrop {
+                before_spec,
+                before_annotations,
+                ..
+            }
+            | Self::SetResize {
+                before_spec,
+                before_annotations,
+                ..
             } => {
                 doc.transform.spec = *before_spec;
                 doc.annotations = before_annotations.to_vec();
             }
-            Self::SetCrop {
-                previous,
-                before_annotations,
-                ..
-            } => {
-                doc.transform.spec.crop = *previous;
-                doc.annotations = before_annotations.to_vec();
-            }
-            Self::AddAnnotations(items) => {
+            Self::AddAnnotations(items) | Self::InsertAnnotations { items, .. } => {
                 doc.annotations
                     .retain(|entry| !items.iter().any(|added| added.id == entry.id));
             }

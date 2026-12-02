@@ -269,6 +269,19 @@ pub(crate) fn write_text_svg_elements(
     family: &str,
     color: [u8; 4],
 ) {
+    write_text_svg_elements_styled(out, position, content, font_size, family, color, None);
+}
+
+/// Appends multiline SVG `<text>` elements with an optional outer stroke rendered behind fill.
+pub(crate) fn write_text_svg_elements_styled(
+    out: &mut String,
+    position: [f32; 2],
+    content: &str,
+    font_size: f32,
+    family: &str,
+    color: [u8; 4],
+    outline: Option<([u8; 4], f32)>,
+) {
     if content.trim().is_empty()
         || !position[0].is_finite()
         || !position[1].is_finite()
@@ -280,12 +293,22 @@ pub(crate) fn write_text_svg_elements(
     let hex = svg_hex(color);
     let alpha = f32::from(color[3]) / 255.0;
     let family = escape_xml(&format_svg_font_family(family));
+    let stroke_attr = outline
+        .filter(|(c, w)| c[3] > 0 && w.is_finite() && *w > 0.0)
+        .map(|(c, w)| {
+            format!(
+                " paint-order=\"stroke fill\" stroke=\"{}\" stroke-opacity=\"{:.3}\" stroke-width=\"{w}\" stroke-linejoin=\"round\"",
+                svg_hex(c),
+                f32::from(c[3]) / 255.0
+            )
+        })
+        .unwrap_or_default();
     for (line_idx, line) in content.split('\n').enumerate() {
         let y = position[1] + size + (line_idx as f32) * size * 1.25;
         let escaped = escape_xml(line);
         let _ = write!(
             out,
-            "<text x=\"{}\" y=\"{y}\" font-size=\"{size}\" font-family=\"{family}\" fill=\"{hex}\" fill-opacity=\"{alpha:.3}\">{escaped}</text>",
+            "<text x=\"{}\" y=\"{y}\" font-size=\"{size}\" font-family=\"{family}\" fill=\"{hex}\" fill-opacity=\"{alpha:.3}\"{stroke_attr}>{escaped}</text>",
             position[0]
         );
     }

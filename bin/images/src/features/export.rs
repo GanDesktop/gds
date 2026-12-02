@@ -12,15 +12,15 @@ use std::{
 use gds::service::{
     file_tags,
     image::{
-        Error,
+        Error, PixelRect,
         encode::{EncodeOptions, encode_rgba},
         io::{SaveMode, atomic_save},
         metadata::{EditableFields, SanitizePolicy, rewrite_container_metadata},
-        ops::{apply_transform, composite_ops},
+        ops::{TransformSpec, apply_transform, composite_ops},
         source::{FileStamp, Format, Origin},
     },
 };
-use image::RgbaImage;
+use image::{RgbaImage, imageops};
 
 use crate::entities::{
     document::{AnnotationItem, DocumentState, TransformState},
@@ -135,6 +135,7 @@ pub struct SaveOutcome {
 /// Pure-CPU clipboard PNG encoding plan executed on a blocking background worker thread.
 pub struct ClipboardPlan {
     pub pixels: PixelSource,
+    pub region: Option<PixelRect>,
     pub existing_exif: Option<Vec<u8>>,
     pub edits: Option<EditableFields>,
     pub strip_privacy: bool,
@@ -220,6 +221,23 @@ pub fn build_clipboard_plan(
 ) -> ClipboardPlan {
     ClipboardPlan {
         pixels: PixelSource::from_document(doc),
+        region: None,
+        existing_exif: doc.decoded.metadata.raw_exif.clone(),
+        edits: meta.map(|m| m.draft.normalized()),
+        strip_privacy: prefs.strip_privacy_on_copy || meta.is_some_and(|m| m.strip_privacy_on_save),
+    }
+}
+
+/// Builds a [`ClipboardPlan`] cropping a rectangular sub-region directly without mutating `doc`.
+pub fn build_clipboard_region_plan(
+    doc: &DocumentState,
+    region: PixelRect,
+    meta: Option<&MetadataState>,
+    prefs: &Preferences,
+) -> ClipboardPlan {
+    ClipboardPlan {
+        pixels: PixelSource::from_document(doc),
+        region: Some(region),
         existing_exif: doc.decoded.metadata.raw_exif.clone(),
         edits: meta.map(|m| m.draft.normalized()),
         strip_privacy: prefs.strip_privacy_on_copy || meta.is_some_and(|m| m.strip_privacy_on_save),
@@ -340,6 +358,22 @@ fn sync_tags_after_save(path: &Path, tags: &TagSavePlan) -> Result<Vec<String>, 
 /// Returns compositing or PNG/EXIF encoding errors.
 pub fn execute_clipboard_blocking(plan: ClipboardPlan) -> Result<Vec<u8>, Error> {
     let rgba = plan.pixels.materialize_blocking()?;
+    if let Some(region) = plan.region {
+        let Some(clamped) = region.clamp_to(rgba.width(), rgba.height()) else {
+            return Err(Error::UnsupportedOperation(
+                "selected copy region is outside image bounds",
+            ));
+        };
+        let cropped =
+            imageops::crop_imm(&*rgba, clamped.x, clamped.y, clamped.width, clamped.height)
+                .to_image();
+        return encode_clipboard_png_blocking(
+            &cropped,
+            plan.existing_exif.as_deref(),
+            plan.edits.as_ref(),
+            plan.strip_privacy,
+        );
+    }
     encode_clipboard_png_blocking(
         &rgba,
         plan.existing_exif.as_deref(),
@@ -375,7 +409,97 @@ pub fn encode_clipboard_png_blocking(
     encode_rgba(rgba, &options)
 }
 
+/// Encodable output formats offered by the interactive export dialog.
+pub const EXPORT_FORMATS: [Format; 6] = [
+    Format::Png,
+    Format::Jpeg,
+    Format::WebP,
+    Format::Bmp,
+    Format::Tiff,
+    Format::Qoi,
+];
+
+/// Interactive export parameters selected in the Export dialog.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct ExportOptions {
+    pub format: Format,
+    pub jpeg_quality: u8,
+    pub resize: Option<(u32, u32)>,
+    pub strip_exif: bool,
+}
+
+/// Encodes `rgba` into target format bytes honoring resize, JPEG quality, and EXIF stripping.
+///
+/// # Errors
+/// Returns resize limit errors or codec/EXIF serialization errors.
+pub fn encode_export_bytes_blocking(
+    rgba: &RgbaImage,
+    options: &ExportOptions,
+    existing_exif: Option<&[u8]>,
+    edits: Option<&EditableFields>,
+) -> Result<Vec<u8>, Error> {
+    let resized_storage;
+    let source = if let Some((tw, th)) = options.resize
+        && (tw, th) != rgba.dimensions()
+    {
+        resized_storage = apply_transform(
+            rgba,
+            &TransformSpec {
+                resize: Some((tw, th)),
+                ..Default::default()
+            },
+        )?;
+        &resized_storage
+    } else {
+        rgba
+    };
+    let (exif, metadata_edits, policy) = if options.strip_exif {
+        (None, None, SanitizePolicy::StripPrivacy)
+    } else {
+        (existing_exif, edits, SanitizePolicy::KeepSafeOnPixelExport)
+    };
+    let encode_opts = EncodeOptions {
+        format: options.format,
+        jpeg_quality: options.jpeg_quality,
+        png_fast: false,
+        existing_exif: exif,
+        metadata_edits,
+        sanitize_policy: policy,
+        jpeg_matte: [255, 255, 255],
+    };
+    encode_rgba(source, &encode_opts)
+}
+
+/// Atomically writes already-encoded export bytes to `path` and synchronizes desktop file tags.
+///
+/// # Errors
+/// Returns conflict, symlink, read-only, or I/O errors.
+pub fn write_exported_bytes_blocking(
+    path: &Path,
+    bytes: &[u8],
+    save_mode: SaveMode,
+    tags: &TagSavePlan,
+) -> Result<(FileStamp, Vec<String>), Error> {
+    let stamp = atomic_save(path, bytes, save_mode)?;
+    let saved_tags = sync_tags_after_save(path, tags)?;
+    Ok((stamp, saved_tags))
+}
+
 pub fn suggested_save_filename(doc: &DocumentState) -> String {
+    let format = if doc.format().capabilities().can_encode {
+        doc.format()
+    } else {
+        Format::Png
+    };
+    suggested_export_filename(doc, format)
+}
+
+pub fn suggested_export_filename(doc: &DocumentState, format: Format) -> String {
+    let ext = if format.capabilities().can_encode {
+        format.default_extension()
+    } else {
+        Format::Png.default_extension()
+    };
     match &doc.decoded.origin {
         Origin::LocalFile { path, .. } => {
             let stem = path
@@ -383,13 +507,8 @@ pub fn suggested_save_filename(doc: &DocumentState) -> String {
                 .map(|s| s.to_string_lossy().into_owned())
                 .filter(|s| !s.is_empty())
                 .unwrap_or_else(|| "image".to_owned());
-            let ext = if doc.format().capabilities().can_encode {
-                doc.format().default_extension()
-            } else {
-                Format::Png.default_extension()
-            };
             format!("{stem}.{ext}")
         }
-        Origin::Memory { .. } => "screenshot.png".to_owned(),
+        Origin::Memory { .. } => format!("screenshot.{ext}"),
     }
 }

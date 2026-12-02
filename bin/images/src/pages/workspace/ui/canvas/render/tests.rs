@@ -1,11 +1,12 @@
 use std::sync::Arc;
 
+use gds::service::image::ops::StrokeStyle;
 use image::{Rgba, RgbaImage};
 use tokio_util::sync::CancellationToken;
 
 use crate::{
     entities::document::{
-        AnnotationId, AnnotationItem, AnnotationKind, RgbaColor, TransformState,
+        AnnotationId, AnnotationItem, AnnotationKind, RgbaColor, ShapeFillMode, TransformState,
         build_render_textures,
     },
     shared::geometry::{Point2, Rect2},
@@ -38,12 +39,9 @@ fn committing_overlapping_vector_annotation_restores_exact_pixels() {
             rect: Rect2::new(12.0, 12.0, 56.0, 48.0),
             stroke: RgbaColor::RED,
             stroke_width: 4.0,
-            fill: Some(RgbaColor {
-                r: 239,
-                g: 68,
-                b: 68,
-                a: 140,
-            }),
+            fill_mode: ShapeFillMode::Translucent,
+            stroke_style: StrokeStyle::Solid,
+            corner_radius: 0.0,
         },
     };
     let initial = Request {
@@ -63,6 +61,7 @@ fn committing_overlapping_vector_annotation_restores_exact_pixels() {
             end: Point2::new(96.0, 72.0),
             color: RgbaColor::BLUE,
             stroke_width: 4.5,
+            stroke_style: StrokeStyle::Solid,
         },
     };
     let preview_items: Arc<[AnnotationItem]> =
@@ -120,7 +119,9 @@ fn incremental_blur_commit_preserves_exactness_and_reuses_unaffected_tiles() {
             rect: Rect2::new(24.0, 10.0, 96.0, 40.0),
             stroke: RgbaColor::GREEN,
             stroke_width: 3.0,
-            fill: None,
+            fill_mode: ShapeFillMode::Outline,
+            stroke_style: StrokeStyle::Solid,
+            corner_radius: 0.0,
         },
     };
     let initial = Request {

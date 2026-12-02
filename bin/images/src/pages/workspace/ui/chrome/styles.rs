@@ -272,6 +272,29 @@ pub(super) const WORKSPACE_CSS: &str = css!(
         border-radius: 6px;
         background-color: var(--gds-panel);
     }
+    .images-eyedropper-pill {
+        position: absolute;
+        pointer-events: none;
+        align-items: center;
+        gap: 6px;
+        padding: 4px 8px;
+        border: 1px solid var(--gds-border);
+        border-radius: 6px;
+        background-color: var(--gds-panel);
+        color: var(--gds-panel-foreground);
+        font-size: var(--gds-text-xs);
+        box-shadow: 0 3px 10px rgba(0, 0, 0, 0.22);
+    }
+    .images-eyedropper-swatch {
+        width: 12px;
+        height: 12px;
+        flex: none;
+        border-radius: 3px;
+        border: 1px solid var(--gds-border);
+    }
+    .images-eyedropper-text {
+        white-space: nowrap;
+    }
     .images-text-editor {
         position: absolute;
         width: 248px;
@@ -327,6 +350,7 @@ pub(super) const WORKSPACE_CSS: &str = css!(
     .images-tool-section {
         --gds-icon-button-size: 24px;
         flex-direction: row;
+        flex-wrap: wrap;
         align-items: center;
         gap: 1px;
     }
@@ -366,11 +390,189 @@ pub(super) const WORKSPACE_CSS: &str = css!(
         width: 162px;
     }
     .images-style-panel {
-        height: 140px;
-        flex: 0 0 140px;
-        min-height: 140px;
+        min-height: 148px;
+        max-height: 248px;
+        flex: 0 1 auto;
         box-sizing: border-box;
         overflow: hidden;
+    }
+    .images-crop-ratios {
+        flex-wrap: wrap;
+        gap: 4px;
+    }
+    .images-crop-grid {
+        gap: 4px;
+        width: 100%;
+    }
+    .images-crop-grid-row {
+        gap: 6px;
+        width: 100%;
+    }
+    .images-crop-dim-item {
+        flex: 1;
+        min-width: 0;
+        align-items: center;
+        gap: 4px;
+    }
+    .images-crop-dim-item .gds-input-field {
+        flex: 1;
+        min-width: 0;
+    }
+    .images-crop-panel-actions {
+        justify-content: flex-end;
+    }
+    .images-dialog-body {
+        gap: 12px;
+        width: 100%;
+    }
+    .images-dialog-divider {
+        width: 100%;
+        height: 1px;
+        flex: none;
+        background-color: var(--gds-border);
+    }
+    .images-export-section {
+        gap: 8px;
+        width: 100%;
+    }
+    .images-form-row {
+        width: 100%;
+        align-items: center;
+        gap: 10px;
+    }
+    .images-form-label {
+        width: 68px;
+        flex: none;
+        white-space: nowrap;
+        font-size: var(--gds-text-xs);
+        color: var(--gds-muted-foreground);
+    }
+    .images-form-control {
+        flex: 1 1 0%;
+        min-width: 0;
+    }
+    .images-input-unit {
+        padding-right: 6px;
+        font-size: var(--gds-text-xs);
+        color: var(--gds-muted-foreground);
+        user-select: none;
+    }
+    .images-dialog-select {
+        display: flex;
+        flex: 1 1 0%;
+        min-width: 0;
+    }
+    .images-dialog-select .zui-select,
+    .images-dialog-select .zui-select__trigger.images-dialog-select-trigger {
+        display: flex;
+        flex-direction: row;
+        align-items: center;
+        justify-content: space-between;
+        width: 100%;
+        min-width: 0;
+        height: 32px;
+        min-height: 32px;
+        padding: 0 10px;
+        background-color: var(--gds-content);
+        color: var(--gds-foreground);
+        border: 1px solid var(--gds-outline);
+        border-radius: var(--gds-radius-control, 6px);
+        box-shadow: none;
+        outline: none;
+    }
+    .images-dialog-select .zui-select__trigger.images-dialog-select-trigger:focus,
+    .images-dialog-select .zui-select__trigger.images-dialog-select-trigger:focus-visible {
+        border-color: var(--gds-primary);
+    }
+    .images-dialog-select-value {
+        flex: 1 1 0%;
+        min-width: 0;
+        overflow: hidden;
+        text-overflow: ellipsis;
+        white-space: nowrap;
+        text-align: left;
+    }
+    .images-quality-row {
+        flex: 1 1 0%;
+        min-width: 0;
+        align-items: center;
+        gap: 10px;
+    }
+    .images-quality-slider {
+        flex: 1 1 0%;
+        min-width: 0;
+    }
+    .images-quality-value {
+        width: 36px;
+        flex: none;
+        text-align: right;
+        font-size: var(--gds-text-xs);
+        font-variant-numeric: tabular-nums;
+        color: var(--gds-foreground);
+    }
+    .images-dims-stack {
+        width: 100%;
+        align-items: stretch;
+        gap: 6px;
+    }
+    .images-dims-fields {
+        flex: 1 1 0%;
+        min-width: 0;
+        gap: 8px;
+    }
+    .images-dims-lock-rail {
+        width: 32px;
+        flex: none;
+        align-items: center;
+        justify-content: center;
+        gap: 3px;
+    }
+    .images-lock-arm {
+        width: 16px;
+        flex: 1 1 0%;
+        align-self: flex-start;
+        box-sizing: border-box;
+    }
+    .images-lock-arm-top {
+        margin-top: 15px;
+        border-top: 1px solid var(--gds-border);
+        border-right: 1px solid var(--gds-border);
+        border-top-right-radius: 4px;
+    }
+    .images-lock-arm-bottom {
+        margin-bottom: 15px;
+        border-bottom: 1px solid var(--gds-border);
+        border-right: 1px solid var(--gds-border);
+        border-bottom-right-radius: 4px;
+    }
+    .images-lock-arm-active {
+        border-color: var(--gds-primary);
+    }
+    .images-export-row {
+        width: 100%;
+        align-items: center;
+        justify-content: space-between;
+        gap: 10px;
+    }
+    .images-export-toggle-label {
+        font-size: var(--gds-text-sm);
+        color: var(--gds-foreground);
+    }
+    .images-export-summary {
+        padding: 9px 12px;
+        border: 1px solid var(--gds-border);
+        border-radius: 8px;
+        background-color: var(--gds-surface-container);
+    }
+    .images-export-size-value {
+        font-size: var(--gds-text-sm);
+        font-weight: 600;
+        font-variant-numeric: tabular-nums;
+        color: var(--gds-foreground);
+    }
+    .images-export-estimate-val {
+        align-items: center;
+        gap: 6px;
     }
     .images-style-panel > .images-heading {
         flex: none;
@@ -418,6 +620,18 @@ pub(super) const WORKSPACE_CSS: &str = css!(
     .images-size-input .gds-input-field {
         min-width: 0;
         flex: 1;
+    }
+    .images-filmstrip-sort {
+        width: 100%;
+        flex: none;
+        align-items: center;
+        justify-content: space-between;
+        gap: 4px;
+        padding: 0 2px 4px 2px;
+        border-bottom: 1px solid var(--gds-border);
+    }
+    .images-sort-chip {
+        padding: 0 6px;
     }
     .images-chip {
         display: flex;

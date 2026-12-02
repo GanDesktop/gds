@@ -3,6 +3,8 @@ use std::{
     time::{Duration, UNIX_EPOCH},
 };
 
+use crate::shared::sort::{CatalogSort, CatalogSortDirection, CatalogSortKey};
+
 use super::{CatalogEntry, CatalogEntryMeta, CatalogState};
 
 fn sample_catalog(current_index: Option<usize>) -> CatalogState {
@@ -27,6 +29,7 @@ fn sample_catalog(current_index: Option<usize>) -> CatalogState {
             ),
         ],
         current_index,
+        sort: CatalogSort::default(),
     }
 }
 
@@ -157,4 +160,64 @@ fn rename_and_remove_preserve_active_selection_when_modifying_other_entries() {
     );
     unselected.remove_path(Path::new("/tmp/b.png"));
     assert_eq!(unselected.current_index, None);
+}
+
+#[test]
+fn sort_by_size_and_modified_and_upsert_preserve_active_selection() {
+    let t1 = UNIX_EPOCH + Duration::from_secs(10);
+    let t2 = UNIX_EPOCH + Duration::from_secs(30);
+    let t3 = UNIX_EPOCH + Duration::from_secs(20);
+    let mut catalog = CatalogState {
+        directory: Some(PathBuf::from("/tmp")),
+        entries: vec![
+            CatalogEntry::new(
+                PathBuf::from("/tmp/a.png"),
+                CatalogEntryMeta::new(Path::new("/tmp/a.png"), Some(500), Some(t1)),
+            ),
+            CatalogEntry::new(
+                PathBuf::from("/tmp/b.png"),
+                CatalogEntryMeta::new(Path::new("/tmp/b.png"), Some(100), Some(t2)),
+            ),
+            CatalogEntry::new(
+                PathBuf::from("/tmp/c.png"),
+                CatalogEntryMeta::new(Path::new("/tmp/c.png"), Some(300), Some(t3)),
+            ),
+        ],
+        current_index: Some(0),
+        sort: CatalogSort::default(),
+    };
+
+    assert!(catalog.set_sort(CatalogSort::new(
+        CatalogSortKey::Modified,
+        CatalogSortDirection::Descending
+    )));
+    let names: Vec<_> = catalog
+        .entries
+        .iter()
+        .map(|e| e.meta.display_name.as_ref())
+        .collect();
+    assert_eq!(names, vec!["b.png", "c.png", "a.png"]);
+    assert_eq!(catalog.current_path(), Some(&PathBuf::from("/tmp/a.png")));
+    assert_eq!(catalog.current_index, Some(2));
+
+    assert!(catalog.set_sort(CatalogSort::new(
+        CatalogSortKey::Size,
+        CatalogSortDirection::Ascending
+    )));
+    let names: Vec<_> = catalog
+        .entries
+        .iter()
+        .map(|e| e.meta.display_name.as_ref())
+        .collect();
+    assert_eq!(names, vec!["b.png", "c.png", "a.png"]);
+    assert_eq!(catalog.current_path(), Some(&PathBuf::from("/tmp/a.png")));
+
+    let newest = PathBuf::from("/tmp/d.png");
+    assert!(catalog.upsert_entry(CatalogEntry::new(
+        newest.clone(),
+        CatalogEntryMeta::new(&newest, Some(50), Some(t2)),
+    )));
+    assert_eq!(catalog.entries[0].path, newest);
+    assert_eq!(catalog.current_path(), Some(&PathBuf::from("/tmp/a.png")));
+    assert_eq!(catalog.current_index, Some(3));
 }

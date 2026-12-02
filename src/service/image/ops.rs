@@ -16,8 +16,33 @@ pub use transform::{OrthogonalRotation, TransformSpec, apply_transform};
 pub use vector::{measure_text_bounds, measure_text_bounds_in_family};
 
 use redact::apply_mosaic_clipped;
-use svg::{append_svg_op, flush_svg_overlay};
+use svg::{append_svg_op, apply_multiply_polyline, apply_spotlights, flush_svg_overlay};
 use vector::{clamp_f32_bounds, clip_target, intersect_rect, op_dirty_bounds, union_rect};
+
+/// Dash pattern applied to vector strokes.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash)]
+pub enum StrokeStyle {
+    #[default]
+    Solid,
+    Dashed,
+    Dotted,
+}
+
+/// Blending mode for freehand [`RasterOp::Polyline`] strokes.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash)]
+pub enum BlendMode {
+    #[default]
+    Normal,
+    Multiply,
+}
+
+/// Cutout geometry for [`RasterOp::Spotlight`] dim masks.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash)]
+pub enum SpotlightShape {
+    #[default]
+    Rect,
+    Ellipse,
+}
 
 /// Canvas-space raster/vector drawing operation consumed by offline composition.
 #[derive(Clone, Debug, PartialEq)]
@@ -34,17 +59,28 @@ pub enum RasterOp {
         region: PixelRect,
         color: [u8; 4],
     },
+    Spotlight {
+        shape: SpotlightShape,
+        x: f32,
+        y: f32,
+        width: f32,
+        height: f32,
+        corner_radius: f32,
+        dim_color: [u8; 4],
+    },
     Line {
         start: [f32; 2],
         end: [f32; 2],
         color: [u8; 4],
         stroke_width: f32,
+        stroke_style: StrokeStyle,
     },
     Arrow {
         start: [f32; 2],
         end: [f32; 2],
         color: [u8; 4],
         stroke_width: f32,
+        stroke_style: StrokeStyle,
     },
     Rect {
         x: f32,
@@ -53,6 +89,8 @@ pub enum RasterOp {
         height: f32,
         color: [u8; 4],
         stroke_width: f32,
+        stroke_style: StrokeStyle,
+        corner_radius: f32,
         fill: Option<[u8; 4]>,
     },
     Ellipse {
@@ -62,6 +100,7 @@ pub enum RasterOp {
         height: f32,
         color: [u8; 4],
         stroke_width: f32,
+        stroke_style: StrokeStyle,
         fill: Option<[u8; 4]>,
     },
     Polyline {
@@ -69,6 +108,7 @@ pub enum RasterOp {
         color: [u8; 4],
         stroke_width: f32,
         opacity: f32,
+        blend_mode: BlendMode,
     },
     StepBadge {
         center: [f32; 2],
@@ -83,6 +123,8 @@ pub enum RasterOp {
         content: String,
         font_size: f32,
         color: [u8; 4],
+        background: Option<[u8; 4]>,
+        outline: Option<([u8; 4], f32)>,
     },
 }
 
@@ -131,29 +173,51 @@ fn composite_clipped(
 
     let mut svg_body = String::new();
     let mut dirty_bounds: Option<PixelRect> = None;
-    for op in ops {
+    let mut idx = 0;
+    while idx < ops.len() {
+        let op = &ops[idx];
         match op {
             RasterOp::Mosaic { region, block_size } => {
                 flush_svg_overlay(canvas, &mut svg_body, &mut dirty_bounds, clip_rect)?;
                 apply_mosaic_clipped(canvas, *region, *block_size, clip_rect);
+                idx += 1;
             }
             RasterOp::GaussianBlur { region, radius } => {
                 flush_svg_overlay(canvas, &mut svg_body, &mut dirty_bounds, clip_rect)?;
                 if let Some(target) = clip_target(*region, clip_rect) {
                     apply_gaussian_blur(canvas, target, *radius);
                 }
+                idx += 1;
             }
             RasterOp::SolidFill { region, color } => {
                 flush_svg_overlay(canvas, &mut svg_body, &mut dirty_bounds, clip_rect)?;
                 if let Some(target) = clip_target(*region, clip_rect) {
                     apply_solid_fill(canvas, target, *color);
                 }
+                idx += 1;
+            }
+            RasterOp::Spotlight { .. } => {
+                flush_svg_overlay(canvas, &mut svg_body, &mut dirty_bounds, clip_rect)?;
+                let start = idx;
+                while idx < ops.len() && matches!(ops[idx], RasterOp::Spotlight { .. }) {
+                    idx += 1;
+                }
+                apply_spotlights(canvas, &ops[start..idx], clip_rect)?;
+            }
+            RasterOp::Polyline {
+                blend_mode: BlendMode::Multiply,
+                ..
+            } => {
+                flush_svg_overlay(canvas, &mut svg_body, &mut dirty_bounds, clip_rect)?;
+                apply_multiply_polyline(canvas, op, clip_rect)?;
+                idx += 1;
             }
             other => {
                 if let Some(op_box) = op_dirty_bounds(other)
                     .and_then(|bounds| clamp_f32_bounds(bounds, width, height))
                 {
                     if clip_rect.is_some_and(|clip_r| intersect_rect(op_box, clip_r).is_none()) {
+                        idx += 1;
                         continue;
                     }
                     append_svg_op(&mut svg_body, other);
@@ -162,6 +226,7 @@ fn composite_clipped(
                         None => op_box,
                     });
                 }
+                idx += 1;
             }
         }
     }

@@ -1,11 +1,14 @@
 use std::sync::Arc;
 
-use gds::service::image::Error;
+use gds::service::image::{
+    Error,
+    ops::{SpotlightShape, StrokeStyle},
+};
 use image::{Rgba, RgbaImage};
 use tokio_util::sync::CancellationToken;
 
 use crate::{
-    entities::document::{AnnotationId, AnnotationItem, AnnotationKind, RgbaColor},
+    entities::document::{AnnotationId, AnnotationItem, AnnotationKind, RgbaColor, ShapeFillMode},
     shared::geometry::{Point2, Rect2},
 };
 
@@ -85,7 +88,9 @@ fn complete_at_checks_revision_and_svg_helper_rejects_cancelled() {
             rect: Rect2::new(0.0, 0.0, 2.0, 2.0),
             stroke: RgbaColor::RED,
             stroke_width: 1.0,
-            fill: None,
+            fill_mode: ShapeFillMode::Outline,
+            stroke_style: StrokeStyle::Solid,
+            corner_radius: 0.0,
         },
     };
     let prepared = build_render_textures(
@@ -128,7 +133,9 @@ fn gesture_session_matches_full_composite_across_stacked_effects_and_preserves_c
             rect: Rect2::new(10.0, 10.0, 24.0, 24.0),
             stroke: RgbaColor::RED,
             stroke_width: 4.0,
-            fill: Some(RgbaColor::RED),
+            fill_mode: ShapeFillMode::Solid,
+            stroke_style: StrokeStyle::Solid,
+            corner_radius: 0.0,
         },
     };
     let middle_arrow = AnnotationItem {
@@ -138,6 +145,7 @@ fn gesture_session_matches_full_composite_across_stacked_effects_and_preserves_c
             end: Point2::new(52.0, 18.0),
             color: RgbaColor::BLUE,
             stroke_width: 3.0,
+            stroke_style: StrokeStyle::Solid,
         },
     };
     let top_blur = AnnotationItem {
@@ -192,6 +200,7 @@ fn gesture_session_matches_full_composite_across_stacked_effects_and_preserves_c
             end: Point2::new(68.0, 24.0),
             color: RgbaColor::BLUE,
             stroke_width: 3.0,
+            stroke_style: StrokeStyle::Solid,
         },
     };
     let frame_1_items = vec![
@@ -219,6 +228,7 @@ fn gesture_session_matches_full_composite_across_stacked_effects_and_preserves_c
             end: Point2::new(60.0, 62.0),
             color: RgbaColor::BLUE,
             stroke_width: 3.0,
+            stroke_style: StrokeStyle::Solid,
         },
     };
     let frame_2_items = vec![bottom_rect, moved_arrow_2, top_blur, top_mosaic];
@@ -258,7 +268,9 @@ fn gesture_reuses_unaffected_display_tiles() {
             rect: Rect2::new(2., 2., 10., 12.),
             stroke: RgbaColor::RED,
             stroke_width: 2.,
-            fill: None,
+            fill_mode: ShapeFillMode::Outline,
+            stroke_style: StrokeStyle::Solid,
+            corner_radius: 0.0,
         },
     };
     let after = session
@@ -321,4 +333,88 @@ fn incremental_blur_matches_export_when_growing_moving_and_shrinking() {
     verify(Rect2::new(0., 0., 15., 24.), 4);
     verify(Rect2::new(73., 48., 28., 40.), 4);
     verify(Rect2::new(73., 48., 28., 40.), 8);
+}
+
+#[test]
+fn gesture_session_spotlight_creation_drag_and_opacity_change_match_full_composite() {
+    let base = Arc::new(RgbaImage::from_fn(80, 60, |x, y| {
+        Rgba([(x * 3) as u8, (y * 4) as u8, ((x + y) * 2) as u8, 255])
+    }));
+    let cancel = CancellationToken::new();
+    let mut session = GestureSession::prepare(
+        GesturePrepareInput {
+            base_rgba: base.clone(),
+            transform: TransformState::default(),
+            cached_base: None,
+            display: Some(display_tiles(&base, &cancel).expect("initial tiles")),
+            complete_rgba: Some(base.clone()),
+            initial_annotations: &[],
+            first_changed_idx: 0,
+        },
+        &cancel,
+    )
+    .expect("spotlight gesture");
+
+    for (region, dim_opacity) in [
+        (Rect2::new(15.0, 12.0, 28.0, 22.0), 140),
+        (Rect2::new(25.0, 18.0, 32.0, 24.0), 140),
+        (Rect2::new(25.0, 18.0, 32.0, 24.0), 192),
+    ] {
+        let items = [AnnotationItem {
+            id: AnnotationId(1),
+            kind: AnnotationKind::Spotlight {
+                region,
+                shape: SpotlightShape::Rect,
+                corner_radius: 8.0,
+                dim_opacity,
+            },
+        }];
+        let frame = session.step(&items, &cancel).expect("spotlight step");
+        let full = build_render_textures(
+            base.clone(),
+            None,
+            TransformState::default(),
+            &items,
+            &cancel,
+        )
+        .expect("full spotlight composite");
+        assert_eq!(frame.tiles[0].1.as_raw(), full.composited_rgba.as_raw());
+    }
+
+    // Adding a second overlapping spotlight shares the same scrim and matches full composite bit-for-bit.
+    let two_spotlights = [
+        AnnotationItem {
+            id: AnnotationId(1),
+            kind: AnnotationKind::Spotlight {
+                region: Rect2::new(10.0, 10.0, 26.0, 22.0),
+                shape: SpotlightShape::Rect,
+                corner_radius: 6.0,
+                dim_opacity: 192,
+            },
+        },
+        AnnotationItem {
+            id: AnnotationId(2),
+            kind: AnnotationKind::Spotlight {
+                region: Rect2::new(30.0, 24.0, 34.0, 26.0),
+                shape: SpotlightShape::Ellipse,
+                corner_radius: 0.0,
+                dim_opacity: 192,
+            },
+        },
+    ];
+    let frame_two = session
+        .step(&two_spotlights, &cancel)
+        .expect("two spotlight step");
+    let full_two = build_render_textures(
+        base,
+        None,
+        TransformState::default(),
+        &two_spotlights,
+        &cancel,
+    )
+    .expect("full two-spotlight composite");
+    assert_eq!(
+        frame_two.tiles[0].1.as_raw(),
+        full_two.composited_rgba.as_raw()
+    );
 }

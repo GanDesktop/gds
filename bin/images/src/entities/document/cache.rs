@@ -357,6 +357,17 @@ impl GestureSession {
     }
 
     fn compute_dirty_clip(&self, next_annotations: &[AnnotationItem]) -> Option<PixelRect> {
+        let prev_tail = self
+            .prev_annotations
+            .get(self.first_changed_idx..)
+            .unwrap_or(&[]);
+        let next_tail = next_annotations
+            .get(self.first_changed_idx..)
+            .unwrap_or(&[]);
+        if spotlight_requires_full_canvas(prev_tail, next_tail) {
+            return Some(PixelRect::new(0, 0, self.canvas_w, self.canvas_h));
+        }
+
         let mut dirty: Option<Rect2> = None;
         let max_len = self.prev_annotations.len().max(next_annotations.len());
         for idx in self.first_changed_idx..max_len {
@@ -414,6 +425,35 @@ impl GestureSession {
 
         dirty.to_clamped_pixel_rect(self.canvas_w, self.canvas_h)
     }
+}
+
+/// Returns `true` when spotlight changes affect pixels outside changed cutout bounds
+/// (e.g. first spotlight added, last spotlight removed, scrim opacity changed, or multiple
+/// non-contiguous spotlight groups present).
+fn spotlight_requires_full_canvas(prev: &[AnnotationItem], next: &[AnnotationItem]) -> bool {
+    let summarize = |items: &[AnnotationItem]| -> (usize, u8) {
+        let mut groups = 0usize;
+        let mut max_opacity = 0u8;
+        let mut in_group = false;
+        for item in items {
+            if let AnnotationKind::Spotlight { dim_opacity, .. } = item.kind {
+                if !in_group {
+                    groups += 1;
+                    in_group = true;
+                }
+                max_opacity = max_opacity.max(dim_opacity);
+            } else {
+                in_group = false;
+            }
+        }
+        (groups, max_opacity)
+    };
+    let (prev_groups, prev_opacity) = summarize(prev);
+    let (next_groups, next_opacity) = summarize(next);
+    if prev_groups == 0 && next_groups == 0 {
+        return false;
+    }
+    prev_groups != next_groups || prev_groups > 1 || prev_opacity != next_opacity
 }
 
 /// Disjoint strips of `rect` outside `other`, in integer pixel coordinates.

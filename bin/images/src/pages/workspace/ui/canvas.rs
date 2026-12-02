@@ -2,13 +2,13 @@
 
 use super::*;
 use crate::{
-    entities::document::AnnotationKind,
+    entities::document::{AnnotationKind, RgbaColor},
     features::edit_canvas::{
         ActiveInteraction, FinishOutcome, HandleKind, HoverTarget, PointerDownInput,
         PointerDownOutcome, PointerModifiers, PointerMoveOutcome, ToolFsm, ToolMode,
         handles_for_item, hover_test_canvas,
     },
-    shared::geometry::Rect2,
+    shared::{clipboard, geometry::Rect2},
 };
 use gds::ui::SpinnerProps;
 use zgui::{
@@ -37,6 +37,66 @@ enum PointerUpOutcome {
     NeedsRender,
 }
 
+fn sample_canvas_rgba(state: &State, img_pt: Point2) -> Option<(u32, u32, RgbaColor)> {
+    let doc = state.doc.as_ref()?;
+    let (out_w, out_h) = doc.output_dimensions();
+    if out_w == 0
+        || out_h == 0
+        || !img_pt.x.is_finite()
+        || !img_pt.y.is_finite()
+        || img_pt.x < 0.0
+        || img_pt.y < 0.0
+        || img_pt.x >= out_w as f32
+        || img_pt.y >= out_h as f32
+    {
+        return None;
+    }
+    let px = (img_pt.x.floor() as u32).min(out_w - 1);
+    let py = (img_pt.y.floor() as u32).min(out_h - 1);
+    let raw = if let Some(complete) = doc
+        .cache
+        .complete_at(doc.edit_revision)
+        .filter(|img| img.dimensions() == (out_w, out_h))
+    {
+        Some(complete.get_pixel(px, py).0)
+    } else if !doc.has_unbaked_ops() && doc.decoded.rgba.dimensions() == (out_w, out_h) {
+        Some(doc.decoded.rgba.get_pixel(px, py).0)
+    } else if let Some(frame) = state.frame.as_ref().filter(|f| f.width > 0 && f.height > 0) {
+        let fx = ((img_pt.x / out_w as f32) * frame.width as f32)
+            .floor()
+            .clamp(0.0, (frame.width - 1) as f32) as u32;
+        let fy = ((img_pt.y / out_h as f32) * frame.height as f32)
+            .floor()
+            .clamp(0.0, (frame.height - 1) as f32) as u32;
+        frame
+            .tiles
+            .iter()
+            .find(|(spec, _)| {
+                fx >= spec.x
+                    && fx < spec.x + spec.width
+                    && fy >= spec.y
+                    && fy < spec.y + spec.height
+            })
+            .map(|(spec, tile)| tile.get_pixel(fx - spec.x, fy - spec.y).0)
+    } else {
+        None
+    }?;
+    Some((
+        px,
+        py,
+        RgbaColor {
+            r: raw[0],
+            g: raw[1],
+            b: raw[2],
+            a: raw[3],
+        },
+    ))
+}
+
+fn format_hex_rgb(color: RgbaColor) -> String {
+    format!("#{:02X}{:02X}{:02X}", color.r, color.g, color.b)
+}
+
 impl Page {
     fn point(self, pos: Point<CssPx, Css>) -> Point2 {
         let node = self.window().viewport;
@@ -48,6 +108,24 @@ impl Page {
     fn down(self, pt: Point2, mods: Modifiers, button: Option<PointerButton>, double: bool) {
         self.flush_text();
         self.focus();
+        if button == Some(PointerButton::Primary)
+            && self.read(|s| s.tool.tool == ToolMode::Eyedropper)
+        {
+            let picked = self.change(|s| {
+                let img_pt = s.transform.viewport_to_image(pt);
+                let (_, _, color) = sample_canvas_rgba(s, img_pt)?;
+                let opaque = RgbaColor::rgb(color.r, color.g, color.b);
+                s.tool.settings.color = opaque;
+                Some(opaque)
+            });
+            if let Some(color) = picked {
+                let hex = format_hex_rgb(color);
+                let _ = clipboard::write_text(hex.clone());
+                self.notice(gds::t_untracked!("toast-eyedropper-copied", hex = hex));
+                self.changed();
+            }
+            return;
+        }
         let outcome = self.change(|s| {
             let doc = s.doc.as_ref()?;
             if button == Some(PointerButton::Middle) || s.tool.tool == ToolMode::Pan {
@@ -321,17 +399,21 @@ fn image_tiles(page: Page, surfaces: &RefCell<tile::Tiles>) -> Vec<AnyView> {
     })
 }
 
-fn active_crop_rect(tool: &ToolFsm) -> Option<Rect2> {
+fn active_crop_rect(tool: &ToolFsm, out_w: u32, out_h: u32) -> Option<Rect2> {
     if let ActiveInteraction::Creating {
         tool: ToolMode::Crop,
         start_img,
         current_img,
-        ..
+        shift,
     } = tool.interaction
     {
-        return Some(ViewportTransform::normalize_drag_rect(
+        return Some(crate::features::edit_canvas::crop_drag_rect(
             start_img,
             current_img,
+            shift,
+            tool.settings.crop_aspect,
+            out_w,
+            out_h,
         ));
     }
     tool.staged_crop
@@ -427,7 +509,8 @@ fn overlays(page: Page, hover: Memo<HoverTarget>) -> Vec<AnyView> {
             return Vec::new();
         };
         let tf = s.transform;
-        if let Some(crop_rect) = active_crop_rect(&s.tool) {
+        let (out_w, out_h) = doc.output_dimensions();
+        if let Some(crop_rect) = active_crop_rect(&s.tool, out_w, out_h) {
             return crop_overlay(tf.image_rect_to_viewport(crop_rect), size);
         }
 
@@ -654,7 +737,9 @@ pub(super) fn CanvasView(page: Page) -> impl IntoView {
             {checkerboard(page)}
             {move || image_tiles(page, &surfaces)}
             {move || overlays(page, hover)}
+            {move || eyedropper_loupe(page, pointer)}
             {move || (!has_doc.get()).then(|| view! { EmptyState(page = page) }.into_view())}
+            {move || has_doc.get().then(|| external_file_banner(page))}
             {move || {
                 (page.is_loading() && has_doc.get()).then(|| {
                     view! {
@@ -666,6 +751,110 @@ pub(super) fn CanvasView(page: Page) -> impl IntoView {
                 })
             }}
         }
+    }
+}
+
+fn eyedropper_loupe(
+    page: Page,
+    pointer: RwSignal<Option<Point2>, LocalStorage>,
+) -> Option<AnyView> {
+    let w = page.window();
+    w.version.track();
+    w.paint.track();
+    let vp_pt = pointer.get()?;
+    let size = w.size.get();
+    let (px_x, px_y, color) = page.read(|s| {
+        if s.tool.tool != ToolMode::Eyedropper {
+            return None;
+        }
+        sample_canvas_rgba(s, s.transform.viewport_to_image(vp_pt))
+    })?;
+    let hex = format_hex_rgb(color);
+    let label = if color.a < 255 {
+        let pct = (u32::from(color.a) * 100 + 127) / 255;
+        format!("{hex} {pct}% · {px_x},{px_y}")
+    } else {
+        format!("{hex} · {px_x},{px_y}")
+    };
+    let approx_w = 156.0;
+    let approx_h = 28.0;
+    let left = if vp_pt.x + 16.0 + approx_w <= size.width - 8.0 {
+        vp_pt.x + 16.0
+    } else {
+        (vp_pt.x - approx_w - 12.0).max(8.0)
+    };
+    let top = if vp_pt.y + 16.0 + approx_h <= size.height - 8.0 {
+        vp_pt.y + 16.0
+    } else {
+        (vp_pt.y - approx_h - 12.0).max(8.0)
+    };
+    Some(AnyView::new(view! {
+        row(
+            class = "images-eyedropper-pill",
+            style:left = px(left),
+            style:top = px(top),
+        ) {
+            box(
+                class = "images-eyedropper-swatch",
+                style:background-color = hex,
+            )
+            text(class = "images-eyedropper-text") { {label} }
+        }
+    }))
+}
+
+fn external_file_banner(page: Page) -> Option<AnyView> {
+    use gds::ui::{
+        IconButtonProps, IconName, IconProps,
+        button::{ButtonProps, ButtonSize, ButtonVariant},
+    };
+
+    let notice = page.window().external_notice.get();
+    match notice {
+        ExternalFileNotice::None => None,
+        ExternalFileNotice::Modified { .. } => Some(AnyView::new(view! {
+            row(class = "images-empty-banner-slot") {
+                row(class = "images-banner", a11y:role = Role::Status) {
+                    Icon(name = IconName::RefreshCw, size = 16.0) {}
+                    text(class = "images-banner-text") {
+                        {move || gds::i18n::text("external-banner-modified")}
+                    }
+                    Button(
+                        size = ButtonSize::Sm,
+                        variant = ButtonVariant::Outline,
+                        on:click = move |_| {
+                            if let Some(path) = page.path() {
+                                page.open_path(path);
+                            }
+                        },
+                    ) {
+                        {move || gds::i18n::text("external-banner-reload")}
+                    }
+                    IconButton(
+                        icon = IconName::X,
+                        size = ButtonSize::IconSm,
+                        label = Signal::derive_local(|| gds::i18n::text("close")),
+                        on:click = move |_| page.dismiss_external_notice(),
+                    )
+                }
+            }
+        })),
+        ExternalFileNotice::Deleted => Some(AnyView::new(view! {
+            row(class = "images-empty-banner-slot") {
+                row(class = "images-banner", a11y:role = Role::Status) {
+                    Icon(name = IconName::Info, size = 16.0) {}
+                    text(class = "images-banner-text") {
+                        {move || gds::i18n::text("external-banner-deleted")}
+                    }
+                    IconButton(
+                        icon = IconName::X,
+                        size = ButtonSize::IconSm,
+                        label = Signal::derive_local(|| gds::i18n::text("close")),
+                        on:click = move |_| page.dismiss_external_notice(),
+                    )
+                }
+            }
+        })),
     }
 }
 

@@ -74,14 +74,28 @@ pub(super) fn op_dirty_bounds(op: &RasterOp) -> Option<(f32, f32, f32, f32)> {
             y,
             width,
             height,
+            color,
             stroke_width,
+            corner_radius,
             ..
+        } => {
+            if !finite_slice(&[*x, *y, *width, *height, *stroke_width, *corner_radius]) {
+                return None;
+            }
+            let (nx, ny, nw, nh) = normalize_rect(*x, *y, *width, *height);
+            let pad = if *stroke_width > 0.0 && color[3] > 0 {
+                stroke_width.max(1.0) * 0.5 + 2.0
+            } else {
+                2.0
+            };
+            Some((nx - pad, ny - pad, nx + nw + pad, ny + nh + pad))
         }
-        | RasterOp::Ellipse {
+        RasterOp::Ellipse {
             x,
             y,
             width,
             height,
+            color,
             stroke_width,
             ..
         } => {
@@ -89,7 +103,11 @@ pub(super) fn op_dirty_bounds(op: &RasterOp) -> Option<(f32, f32, f32, f32)> {
                 return None;
             }
             let (nx, ny, nw, nh) = normalize_rect(*x, *y, *width, *height);
-            let pad = stroke_width.max(1.0) * 0.5 + 2.0;
+            let pad = if *stroke_width > 0.0 && color[3] > 0 {
+                stroke_width.max(1.0) * 0.5 + 2.0
+            } else {
+                2.0
+            };
             Some((nx - pad, ny - pad, nx + nw + pad, ny + nh + pad))
         }
         RasterOp::Polyline {
@@ -131,15 +149,29 @@ pub(super) fn op_dirty_bounds(op: &RasterOp) -> Option<(f32, f32, f32, f32)> {
             position,
             content,
             font_size,
+            background,
+            outline,
             ..
         } => {
             let [x, y, w, h] =
                 measure_text_bounds_in_family(*position, content, *font_size, family)?;
-            Some((x - 4.0, y - 4.0, x + w + 4.0, y + h + 4.0))
+            let size = font_size.max(8.0);
+            let (bg_x, bg_y) = if background.is_some_and(|c| c[3] > 0) {
+                (size * 0.35, size * 0.2)
+            } else {
+                (0.0, 0.0)
+            };
+            let out_half = outline
+                .filter(|(c, ow)| c[3] > 0 && ow.is_finite() && *ow > 0.0)
+                .map_or(0.0, |(_, ow)| ow * 0.5);
+            let pad_x = 4.0 + bg_x.max(out_half);
+            let pad_y = 4.0 + bg_y.max(out_half);
+            Some((x - pad_x, y - pad_y, x + w + pad_x, y + h + pad_y))
         }
-        RasterOp::Mosaic { .. } | RasterOp::GaussianBlur { .. } | RasterOp::SolidFill { .. } => {
-            None
-        }
+        RasterOp::Mosaic { .. }
+        | RasterOp::GaussianBlur { .. }
+        | RasterOp::SolidFill { .. }
+        | RasterOp::Spotlight { .. } => None,
     }
 }
 

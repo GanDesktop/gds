@@ -1,5 +1,6 @@
 //! Window chrome, filmstrip, filename entry and confirmation surfaces.
 
+mod dialogs;
 mod filmstrip;
 mod overlays;
 mod shell;

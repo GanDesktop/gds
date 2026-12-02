@@ -16,11 +16,19 @@ pub const COALESCE_WINDOW: Duration = Duration::from_millis(600);
 pub enum StyleField {
     Color,
     StrokeWidth,
+    HighlighterWidth,
+    ShapeFillMode,
+    StrokeStyle,
+    CornerRadius,
     MarkerDiameter,
+    MarkerNumber,
     FontSize,
     FontFamily,
+    TextBackdrop,
     MosaicBlockSize,
     BlurRadius,
+    SpotlightShape,
+    SpotlightOpacity,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]

@@ -2,6 +2,8 @@
 
 use std::sync::Arc;
 
+use gds::service::image::PixelRect;
+
 use crate::{
     entities::document::{
         AnnotationId, AnnotationItem, AnnotationKind, DocumentState, SpatialTransformOp,
@@ -21,12 +23,13 @@ use super::{
         selection::SelectionSet,
     },
     mode::{
-        ActiveInteraction, CancelOutcome, FinishOutcome, PointerDownInput, PointerDownOutcome,
-        PointerModifiers, PointerMoveOutcome, TextDraft, TextEditTarget, ToolFsm, ToolMode,
+        ActiveInteraction, CancelOutcome, CropAspect, FinishOutcome, PointerDownInput,
+        PointerDownOutcome, PointerModifiers, PointerMoveOutcome, TextDraft, TextEditTarget,
+        ToolFsm, ToolMode, crop_drag_rect,
     },
     preview::{
-        MIN_DRAW_DRAG_PX, build_annotation_from_drag, finish_brush_points, next_number,
-        renumber_copy,
+        MIN_DRAW_DRAG_PX, build_annotation_from_drag, build_freehand_kind, finish_brush_points,
+        renumber_copy, spotlight_group_start, spotlight_insert_index,
     },
 };
 
@@ -36,7 +39,7 @@ const MIN_BRUSH_STEP_SCREEN_PX: f32 = 1.5;
 impl ToolFsm {
     pub fn set_tool(&mut self, tool: ToolMode, history: &mut EditHistory) -> CancelOutcome {
         let cancel_outcome = self.cancel_pointer_gesture(history);
-        if matches!(tool, ToolMode::Pan | ToolMode::Crop)
+        if matches!(tool, ToolMode::Pan | ToolMode::Eyedropper | ToolMode::Crop)
             || (tool.is_configurable() && tool != self.tool)
         {
             self.selection.clear();
@@ -55,7 +58,7 @@ impl ToolFsm {
         history: &mut EditHistory,
         input: PointerDownInput,
     ) -> PointerDownOutcome {
-        if self.tool == ToolMode::Pan {
+        if matches!(self.tool, ToolMode::Pan | ToolMode::Eyedropper) {
             return PointerDownOutcome::None;
         }
 
@@ -93,6 +96,12 @@ impl ToolFsm {
                         return PointerDownOutcome::None;
                     };
                     let original = doc.annotations[idx].clone();
+                    let first_changed_idx =
+                        if matches!(original.kind, AnnotationKind::Spotlight { .. }) {
+                            spotlight_group_start(&doc.annotations, idx)
+                        } else {
+                            idx
+                        };
                     history.break_coalesce();
                     self.interaction = ActiveInteraction::Resizing {
                         target_id: id,
@@ -100,7 +109,7 @@ impl ToolFsm {
                         original,
                         current_img: input.img_pt,
                         modifiers: input.modifiers,
-                        first_changed_idx: idx,
+                        first_changed_idx,
                     };
                     return PointerDownOutcome::NeedsTransientPreview;
                 }
@@ -186,18 +195,20 @@ impl ToolFsm {
                     family: self.settings.font_family.clone(),
                     color: self.settings.color,
                     font_size: self.settings.font_size,
+                    backdrop: self.settings.text_backdrop,
                     preview_content: String::new(),
                 });
                 PointerDownOutcome::OpenTextEditor {
                     initial_text: String::new(),
                 }
             }
-            ToolMode::Brush => {
+            tool @ (ToolMode::Brush | ToolMode::Highlighter) => {
                 let mut points = Vec::with_capacity(32);
                 if input.img_pt.x.is_finite() && input.img_pt.y.is_finite() {
                     points.push(input.img_pt);
                 }
                 self.interaction = ActiveInteraction::DrawingBrush {
+                    tool,
                     points,
                     last_vp: input.vp_pt,
                     current_img: input.img_pt,
@@ -246,7 +257,15 @@ impl ToolFsm {
                             .map(|idx| AnnotationId(clone_base_id.saturating_add(idx as u64)))
                             .collect::<Vec<_>>(),
                     );
-                    let idx = doc.annotations.len();
+                    let idx = if originals_arc
+                        .iter()
+                        .all(|item| matches!(item.kind, AnnotationKind::Spotlight { .. }))
+                    {
+                        let insert = spotlight_insert_index(&doc.annotations);
+                        spotlight_group_start(&doc.annotations, insert)
+                    } else {
+                        doc.annotations.len()
+                    };
                     self.interaction = ActiveInteraction::DuplicatingMove {
                         start_img: start,
                         current_img: img_pt,
@@ -259,7 +278,14 @@ impl ToolFsm {
                         first_changed_idx: idx,
                     }
                 } else {
-                    let idx = *first_changed_idx;
+                    let idx = if originals_arc
+                        .iter()
+                        .any(|item| matches!(item.kind, AnnotationKind::Spotlight { .. }))
+                    {
+                        spotlight_group_start(&doc.annotations, *first_changed_idx)
+                    } else {
+                        *first_changed_idx
+                    };
                     self.interaction = ActiveInteraction::Moving {
                         start_img: start,
                         current_img: img_pt,
@@ -317,15 +343,20 @@ impl ToolFsm {
                 if *tool == ToolMode::Crop {
                     PointerMoveOutcome::ChromeOnly
                 } else {
-                    PointerMoveOutcome::NeedsTransientPreview {
-                        first_changed_idx: doc.annotations.len(),
-                    }
+                    let first_changed_idx = if *tool == ToolMode::Spotlight {
+                        let insert = spotlight_insert_index(&doc.annotations);
+                        spotlight_group_start(&doc.annotations, insert)
+                    } else {
+                        doc.annotations.len()
+                    };
+                    PointerMoveOutcome::NeedsTransientPreview { first_changed_idx }
                 }
             }
             ActiveInteraction::DrawingBrush {
                 points,
                 last_vp,
                 current_img,
+                ..
             } => {
                 *current_img = img_pt;
                 if img_pt.x.is_finite()
@@ -425,7 +456,8 @@ impl ToolFsm {
                 }
                 let mut clones = Vec::with_capacity(moved.len());
                 let mut new_ids = Vec::with_capacity(moved.len());
-                let mut number = next_number(doc);
+                let start_num = self.effective_next_number(doc);
+                let mut number = start_num;
                 for mut item in moved {
                     renumber_copy(&mut item, &mut number);
                     let id = doc.allocate_annotation_id();
@@ -433,7 +465,22 @@ impl ToolFsm {
                     new_ids.push(id);
                     clones.push(item);
                 }
-                history.apply(EditCommand::AddAnnotations(Arc::from(clones)), doc);
+                if number > start_num && self.next_number_override.is_some() {
+                    self.next_number_override = Some(number.min(999));
+                }
+                let all_spotlights = originals
+                    .iter()
+                    .all(|item| matches!(item.kind, AnnotationKind::Spotlight { .. }));
+                let cmd = if all_spotlights {
+                    let index = spotlight_insert_index(&doc.annotations);
+                    EditCommand::InsertAnnotations {
+                        index,
+                        items: Arc::from(clones),
+                    }
+                } else {
+                    EditCommand::AddAnnotations(Arc::from(clones))
+                };
+                history.apply(cmd, doc);
                 self.selection = SelectionSet::from_ids(new_ids);
                 FinishOutcome::Committed
             }
@@ -493,7 +540,14 @@ impl ToolFsm {
                     if dx < MIN_DRAW_DRAG_PX && dy < MIN_DRAW_DRAG_PX {
                         return FinishOutcome::None;
                     }
-                    let norm = ViewportTransform::normalize_drag_rect(start_img, current_img);
+                    let norm = crop_drag_rect(
+                        start_img,
+                        current_img,
+                        shift,
+                        self.settings.crop_aspect,
+                        out_w,
+                        out_h,
+                    );
                     let Some(rect) = norm.to_clamped_pixel_rect(out_w, out_h) else {
                         return FinishOutcome::None;
                     };
@@ -505,6 +559,7 @@ impl ToolFsm {
                 }
 
                 let preview_id = AnnotationId(doc.next_annotation_id);
+                let next_badge_number = self.effective_next_number(doc);
                 let Some(mut item) = build_annotation_from_drag(
                     tool,
                     start_img,
@@ -512,7 +567,7 @@ impl ToolFsm {
                     shift,
                     &self.settings,
                     preview_id,
-                    doc,
+                    next_badge_number,
                 ) else {
                     return FinishOutcome::None;
                 };
@@ -521,12 +576,29 @@ impl ToolFsm {
                 }
                 let id = doc.allocate_annotation_id();
                 item.id = id;
-                history.apply(EditCommand::AddAnnotations(Arc::from([item])), doc);
+                if tool == ToolMode::Number
+                    && let Some(cur) = self.next_number_override
+                {
+                    self.next_number_override = Some(cur.saturating_add(1).min(999));
+                }
+                if tool == ToolMode::Spotlight {
+                    let index = spotlight_insert_index(&doc.annotations);
+                    history.apply(
+                        EditCommand::InsertAnnotations {
+                            index,
+                            items: Arc::from([item]),
+                        },
+                        doc,
+                    );
+                } else {
+                    history.apply(EditCommand::AddAnnotations(Arc::from([item])), doc);
+                }
                 // Auto-select newly created item while preserving the active drawing tool.
                 self.selection.set_single(id);
                 FinishOutcome::Committed
             }
             ActiveInteraction::DrawingBrush {
+                tool,
                 points,
                 current_img,
                 ..
@@ -538,11 +610,7 @@ impl ToolFsm {
                 let preview_id = AnnotationId(doc.next_annotation_id);
                 let mut item = AnnotationItem {
                     id: preview_id,
-                    kind: AnnotationKind::Brush {
-                        points: finalized,
-                        color: self.settings.color,
-                        stroke_width: self.settings.stroke_width,
-                    },
+                    kind: build_freehand_kind(tool, finalized, &self.settings),
                 };
                 if item.dirty_bounds().intersect(doc.canvas_bounds()).is_none() {
                     return FinishOutcome::None;
@@ -568,6 +636,7 @@ impl ToolFsm {
             color,
             font_size,
             family,
+            backdrop,
             ..
         } = &item.kind
         else {
@@ -584,6 +653,7 @@ impl ToolFsm {
             color: *color,
             family: family.clone(),
             font_size: *font_size,
+            backdrop: *backdrop,
             preview_content: initial.clone(),
         });
         Some(initial)
@@ -625,6 +695,7 @@ impl ToolFsm {
                         color: draft.color,
                         family: draft.family.clone(),
                         font_size: draft.font_size,
+                        backdrop: draft.backdrop,
                     },
                 };
                 if item.dirty_bounds().intersect(doc.canvas_bounds()).is_none() {
@@ -661,6 +732,7 @@ impl ToolFsm {
                         color: draft.color,
                         family: draft.family.clone(),
                         font_size: draft.font_size,
+                        backdrop: draft.backdrop,
                     },
                 };
                 if updated == original {
@@ -771,7 +843,8 @@ impl ToolFsm {
         let (dx, dy) = compute_duplicate_offset(&originals, out_w, out_h);
         let mut clones = Vec::with_capacity(originals.len());
         let mut new_ids = Vec::with_capacity(originals.len());
-        let mut number = next_number(doc);
+        let start_num = self.effective_next_number(doc);
+        let mut number = start_num;
         for item in &originals {
             let mut moved = item.translated(dx, dy);
             renumber_copy(&mut moved, &mut number);
@@ -780,7 +853,22 @@ impl ToolFsm {
             new_ids.push(id);
             clones.push(moved);
         }
-        history.apply(EditCommand::AddAnnotations(Arc::from(clones)), doc);
+        if number > start_num && self.next_number_override.is_some() {
+            self.next_number_override = Some(number.min(999));
+        }
+        let all_spotlights = originals
+            .iter()
+            .all(|item| matches!(item.kind, AnnotationKind::Spotlight { .. }));
+        let cmd = if all_spotlights {
+            let index = spotlight_insert_index(&doc.annotations);
+            EditCommand::InsertAnnotations {
+                index,
+                items: Arc::from(clones),
+            }
+        } else {
+            EditCommand::AddAnnotations(Arc::from(clones))
+        };
+        history.apply(cmd, doc);
         self.selection = SelectionSet::from_ids(new_ids);
         FinishOutcome::Committed
     }
@@ -863,6 +951,83 @@ impl ToolFsm {
         let cmd = EditCommand::build_spatial_transform(op, doc);
         history.apply(cmd, doc);
         self.selection.reconcile(&doc.annotations);
+    }
+
+    pub fn set_next_number(&mut self, value: Option<u32>) -> bool {
+        let next = value.map(|n| n.clamp(1, 999));
+        if self.next_number_override == next {
+            return false;
+        }
+        self.next_number_override = next;
+        true
+    }
+
+    pub fn set_crop_aspect(&mut self, aspect: CropAspect, out_w: u32, out_h: u32) -> bool {
+        let changed = self.settings.crop_aspect != aspect;
+        self.settings.crop_aspect = aspect;
+        let Some(ratio) = aspect.ratio(out_w, out_h) else {
+            return changed;
+        };
+        let base = self.staged_crop.unwrap_or(PixelRect {
+            x: 0,
+            y: 0,
+            width: out_w,
+            height: out_h,
+        });
+        let cx = base.x as f32 + base.width as f32 * 0.5;
+        let cy = base.y as f32 + base.height as f32 * 0.5;
+        let (fit_w, fit_h) = if (base.width as f32) <= (base.height as f32) * ratio {
+            (base.width as f32, (base.width as f32) / ratio)
+        } else {
+            ((base.height as f32) * ratio, base.height as f32)
+        };
+        let w = (fit_w.round() as u32).clamp(2, out_w.max(2));
+        let h = (fit_h.round() as u32).clamp(2, out_h.max(2));
+        let x = ((cx - w as f32 * 0.5).round().max(0.0) as u32).min(out_w.saturating_sub(w));
+        let y = ((cy - h as f32 * 0.5).round().max(0.0) as u32).min(out_h.saturating_sub(h));
+        if w <= out_w && h <= out_h && w >= 2 && h >= 2 {
+            let next = PixelRect {
+                x,
+                y,
+                width: w,
+                height: h,
+            };
+            let rect_changed = self.staged_crop != Some(next);
+            self.staged_crop = Some(next);
+            return changed || rect_changed;
+        }
+        changed
+    }
+
+    pub fn set_staged_crop(&mut self, rect: PixelRect, out_w: u32, out_h: u32) -> bool {
+        let Some(clamped) = rect.clamp_to(out_w, out_h) else {
+            return false;
+        };
+        if clamped.width < 2 || clamped.height < 2 {
+            return false;
+        }
+        if self.staged_crop == Some(clamped) {
+            return false;
+        }
+        self.staged_crop = Some(clamped);
+        true
+    }
+
+    pub fn apply_resize(
+        &mut self,
+        target_w: u32,
+        target_h: u32,
+        doc: &mut DocumentState,
+        history: &mut EditHistory,
+    ) -> bool {
+        if target_w == 0 || target_h == 0 || (target_w, target_h) == doc.output_dimensions() {
+            return false;
+        }
+        self.staged_crop = None;
+        let cmd = EditCommand::build_resize(target_w, target_h, doc);
+        history.apply(cmd, doc);
+        self.selection.reconcile(&doc.annotations);
+        true
     }
 
     pub fn apply_staged_crop(

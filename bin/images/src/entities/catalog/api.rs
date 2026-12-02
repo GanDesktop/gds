@@ -8,9 +8,9 @@ use std::{fs, io, path::Path};
 use gds::service::image::source::Format;
 use tokio_util::sync::CancellationToken;
 
-use crate::shared::natural_sort;
+use crate::shared::sort::CatalogSort;
 
-use super::model::{CatalogEntry, CatalogEntryMeta, CatalogState};
+use super::model::{CatalogEntry, CatalogEntryMeta, CatalogState, compare_entries};
 
 type FileId = (u64, u64);
 
@@ -39,7 +39,21 @@ fn normalize_parent_dir(target: &Path) -> Option<&Path> {
 /// # Errors
 /// Returns an I/O error if reading the parent directory fails or if `cancel` is triggered
 /// (`io::ErrorKind::Interrupted`).
+#[cfg(test)]
 pub fn scan_siblings(target: &Path, cancel: &CancellationToken) -> io::Result<CatalogState> {
+    scan_siblings_with_sort(target, CatalogSort::default(), cancel)
+}
+
+/// Scans `target`'s parent directory for supported sibling images ordered by `sort`.
+///
+/// # Errors
+/// Returns an I/O error if reading the parent directory fails or if `cancel` is triggered
+/// (`io::ErrorKind::Interrupted`).
+pub fn scan_siblings_with_sort(
+    target: &Path,
+    sort: CatalogSort,
+    cancel: &CancellationToken,
+) -> io::Result<CatalogState> {
     if cancel.is_cancelled() {
         return Err(cancelled_error());
     }
@@ -50,11 +64,12 @@ pub fn scan_siblings(target: &Path, cancel: &CancellationToken) -> io::Result<Ca
             directory: None,
             entries: vec![CatalogEntry::new(target.to_path_buf(), meta)],
             current_index: Some(0),
+            sort,
         });
     };
 
     let target_id = file_id(target);
-    let mut items = scan_directory(dir, cancel)?;
+    let mut items = scan_directory(dir, sort, cancel)?;
 
     let current_index = find_target_index(&items, target, target_id).or_else(|| {
         if target.is_file() {
@@ -64,7 +79,7 @@ pub fn scan_siblings(target: &Path, cancel: &CancellationToken) -> io::Result<Ca
                 is_symlink,
                 entry: CatalogEntry::new(target.to_path_buf(), meta),
             });
-            items.sort_by(|a, b| natural_sort::compare_paths(&a.entry.path, &b.entry.path));
+            items.sort_by(|a, b| compare_entries(&a.entry, &b.entry, sort));
             find_target_index(&items, target, id)
         } else {
             None
@@ -77,6 +92,7 @@ pub fn scan_siblings(target: &Path, cancel: &CancellationToken) -> io::Result<Ca
         directory: Some(dir.to_path_buf()),
         entries,
         current_index,
+        sort,
     })
 }
 
@@ -85,11 +101,25 @@ pub fn scan_siblings(target: &Path, cancel: &CancellationToken) -> io::Result<Ca
 /// # Errors
 /// Returns an I/O error if reading `dir` fails or if `cancel` is triggered
 /// (`io::ErrorKind::Interrupted`).
+#[cfg(test)]
 pub fn scan_folder(dir: &Path, cancel: &CancellationToken) -> io::Result<CatalogState> {
+    scan_folder_with_sort(dir, CatalogSort::default(), cancel)
+}
+
+/// Scans `dir` for supported images ordered by `sort`, selecting the first entry when non-empty.
+///
+/// # Errors
+/// Returns an I/O error if reading `dir` fails or if `cancel` is triggered
+/// (`io::ErrorKind::Interrupted`).
+pub fn scan_folder_with_sort(
+    dir: &Path,
+    sort: CatalogSort,
+    cancel: &CancellationToken,
+) -> io::Result<CatalogState> {
     if cancel.is_cancelled() {
         return Err(cancelled_error());
     }
-    let entries: Vec<CatalogEntry> = scan_directory(dir, cancel)?
+    let entries: Vec<CatalogEntry> = scan_directory(dir, sort, cancel)?
         .into_iter()
         .map(|item| item.entry)
         .collect();
@@ -98,10 +128,29 @@ pub fn scan_folder(dir: &Path, cancel: &CancellationToken) -> io::Result<Catalog
         directory: Some(dir.to_path_buf()),
         entries,
         current_index,
+        sort,
     })
 }
 
-fn scan_directory(dir: &Path, cancel: &CancellationToken) -> io::Result<Vec<ScannedEntry>> {
+/// Inspects a single path for incremental watch reconciliation, returning `None` if removed,
+/// non-file, or unsupported format.
+pub fn inspect_entry(path: &Path) -> Option<CatalogEntry> {
+    Format::from_path(path)?;
+    let meta = fs::metadata(path).ok()?;
+    if !meta.is_file() {
+        return None;
+    }
+    Some(CatalogEntry::new(
+        path.to_path_buf(),
+        CatalogEntryMeta::new(path, Some(meta.len()), meta.modified().ok()),
+    ))
+}
+
+fn scan_directory(
+    dir: &Path,
+    sort: CatalogSort,
+    cancel: &CancellationToken,
+) -> io::Result<Vec<ScannedEntry>> {
     let mut items: Vec<ScannedEntry> = Vec::new();
     for item in fs::read_dir(dir)? {
         if cancel.is_cancelled() {
@@ -151,7 +200,7 @@ fn scan_directory(dir: &Path, cancel: &CancellationToken) -> io::Result<Vec<Scan
         return Err(cancelled_error());
     }
 
-    items.sort_by(|a, b| natural_sort::compare_paths(&a.entry.path, &b.entry.path));
+    items.sort_by(|a, b| compare_entries(&a.entry, &b.entry, sort));
     Ok(items)
 }
 

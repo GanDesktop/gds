@@ -77,6 +77,8 @@ fn composite_ops_renders_dirty_bbox_strips_xml_control_chars_and_handles_edge_ge
             height: -40.0,
             color: [255, 0, 0, 255],
             stroke_width: 2.0,
+            stroke_style: StrokeStyle::Solid,
+            corner_radius: 0.0,
             fill: Some([0, 200, 0, 255]),
         },
         // Short arrow stays bounded without backward overshoot.
@@ -85,6 +87,7 @@ fn composite_ops_renders_dirty_bbox_strips_xml_control_chars_and_handles_edge_ge
             end: [20.0, 100.0],
             color: [0, 0, 255, 255],
             stroke_width: 4.0,
+            stroke_style: StrokeStyle::Solid,
         },
         // Degenerate zero-length and non-finite ops are safely skipped.
         RasterOp::Arrow {
@@ -92,12 +95,14 @@ fn composite_ops_renders_dirty_bbox_strips_xml_control_chars_and_handles_edge_ge
             end: [50.0, 50.0],
             color: [0, 0, 0, 255],
             stroke_width: 4.0,
+            stroke_style: StrokeStyle::Solid,
         },
         RasterOp::Line {
             start: [f32::NAN, 10.0],
             end: [20.0, 10.0],
             color: [0, 0, 0, 255],
             stroke_width: 2.0,
+            stroke_style: StrokeStyle::Solid,
         },
         // XML 1.0 control characters stripped from text cleanly.
         RasterOp::Text {
@@ -106,6 +111,8 @@ fn composite_ops_renders_dirty_bbox_strips_xml_control_chars_and_handles_edge_ge
             content: "OK\x00\x07\x1b!".to_owned(),
             font_size: 16.0,
             color: [10, 10, 10, 255],
+            background: None,
+            outline: None,
         },
         // Step badge with explicit transparent text alpha leaves badge fill visible cleanly.
         RasterOp::StepBadge {
@@ -236,6 +243,8 @@ fn stacked_clip_ops() -> Vec<RasterOp> {
             height: 15.0,
             color: [240, 60, 20, 255],
             stroke_width: 2.0,
+            stroke_style: StrokeStyle::Solid,
+            corner_radius: 0.0,
             fill: Some([40, 180, 90, 220]),
         },
         // Blur region straddling top and left edges of clip (30, 20).
@@ -261,6 +270,8 @@ fn stacked_clip_ops() -> Vec<RasterOp> {
             height: -40.0,
             color: [255, 220, 0, 255],
             stroke_width: 2.0,
+            stroke_style: StrokeStyle::Solid,
+            corner_radius: 0.0,
             fill: None,
         },
         RasterOp::Ellipse {
@@ -270,6 +281,7 @@ fn stacked_clip_ops() -> Vec<RasterOp> {
             height: 35.0,
             color: [200, 30, 190, 255],
             stroke_width: 2.5,
+            stroke_style: StrokeStyle::Solid,
             fill: Some([20, 140, 220, 100]),
         },
         RasterOp::Arrow {
@@ -277,18 +289,21 @@ fn stacked_clip_ops() -> Vec<RasterOp> {
             end: [128.0, 80.0],
             color: [255, 50, 50, 255],
             stroke_width: 3.0,
+            stroke_style: StrokeStyle::Solid,
         },
         RasterOp::Line {
             start: [40.0, 50.0],
             end: [95.0, 105.0],
             color: [10, 220, 180, 255],
             stroke_width: 2.0,
+            stroke_style: StrokeStyle::Solid,
         },
         RasterOp::Polyline {
             points: vec![[35.0, 25.0], [70.0, 85.0], [105.0, 45.0]],
             color: [250, 140, 10, 255],
             stroke_width: 2.0,
             opacity: 0.85,
+            blend_mode: BlendMode::Normal,
         },
         RasterOp::StepBadge {
             center: [95.0, 75.0],
@@ -303,6 +318,8 @@ fn stacked_clip_ops() -> Vec<RasterOp> {
             content: "Hello\nClip".to_owned(),
             font_size: 14.0,
             color: [15, 15, 15, 255],
+            background: None,
+            outline: None,
         },
         // Completely off-clip vector op must not leak or expand clip.
         RasterOp::Rect {
@@ -312,6 +329,8 @@ fn stacked_clip_ops() -> Vec<RasterOp> {
             height: 10.0,
             color: [255, 0, 255, 255],
             stroke_width: 2.0,
+            stroke_style: StrokeStyle::Solid,
+            corner_radius: 0.0,
             fill: Some([255, 0, 255, 255]),
         },
     ]
@@ -372,6 +391,8 @@ fn measure_text_bounds_distinguishes_widths_multiline_cjk_and_rejects_blank() {
         content: "WWWW".to_owned(),
         font_size: 20.0,
         color: [0, 0, 0, 255],
+        background: None,
+        outline: None,
     })
     .expect("text dirty bounds");
     assert_eq!(
@@ -429,6 +450,7 @@ fn composite_ops_clipped_matches_unclipped_on_sliced_curves_and_text() {
             height: 60.0,
             color: [220, 40, 40, 255],
             stroke_width: 3.0,
+            stroke_style: StrokeStyle::Solid,
             fill: None,
         },
         RasterOp::Line {
@@ -436,6 +458,7 @@ fn composite_ops_clipped_matches_unclipped_on_sliced_curves_and_text() {
             end: [145.0, 35.0],
             color: [30, 160, 230, 255],
             stroke_width: 3.5,
+            stroke_style: StrokeStyle::Solid,
         },
         RasterOp::Text {
             family: "sans-serif".into(),
@@ -443,6 +466,8 @@ fn composite_ops_clipped_matches_unclipped_on_sliced_curves_and_text() {
             content: "iiii vs WWWW\n中文多行标注".to_owned(),
             font_size: 20.0,
             color: [10, 10, 10, 255],
+            background: None,
+            outline: None,
         },
     ];
     let mut full = base.clone();
@@ -464,6 +489,7 @@ fn polyline_renders_single_dot_straight_segment_and_smooth_curve_with_exact_clip
             color: [239, 68, 68, 255],
             stroke_width: 8.0,
             opacity: 1.0,
+            blend_mode: BlendMode::Normal,
         },
         // Two-point stroke renders a straight round-capped segment.
         RasterOp::Polyline {
@@ -471,6 +497,7 @@ fn polyline_renders_single_dot_straight_segment_and_smooth_curve_with_exact_clip
             color: [34, 197, 94, 255],
             stroke_width: 4.0,
             opacity: 1.0,
+            blend_mode: BlendMode::Normal,
         },
         // Multi-point freehand curve stays smooth and matches clipped rendering bit-for-bit.
         RasterOp::Polyline {
@@ -478,6 +505,7 @@ fn polyline_renders_single_dot_straight_segment_and_smooth_curve_with_exact_clip
             color: [59, 130, 246, 255],
             stroke_width: 5.0,
             opacity: 1.0,
+            blend_mode: BlendMode::Normal,
         },
     ];
 
@@ -491,4 +519,177 @@ fn polyline_renders_single_dot_straight_segment_and_smooth_curve_with_exact_clip
     assert_eq!(full.get_pixel(5, 5).0, [255, 255, 255, 255]);
 
     verify_slice_clip(&base, &full, &ops, PixelRect::new(35, 35, 50, 45));
+}
+
+#[test]
+fn multiply_highlighter_preserves_black_text_and_matches_clipped_rendering() {
+    let mut base = solid_canvas(120, 60, [255, 255, 255, 255]);
+    for y in 20..40 {
+        for x in 45..65 {
+            base.put_pixel(x, y, Rgba([0, 0, 0, 255]));
+        }
+    }
+    let ops = vec![RasterOp::Polyline {
+        points: vec![[15.0, 30.0], [105.0, 30.0]],
+        color: [255, 230, 0, 255],
+        stroke_width: 24.0,
+        opacity: 0.5,
+        blend_mode: BlendMode::Multiply,
+    }];
+
+    let mut full = base.clone();
+    composite_ops(&mut full, &ops).expect("multiply highlighter composite");
+
+    // White background becomes yellow-tinted under yellow multiply highlight.
+    let tinted = full.get_pixel(25, 30).0;
+    assert_eq!(tinted[0], 255);
+    assert!(
+        tinted[1] > 235 && tinted[2] < 160,
+        "expected yellow tint: {tinted:?}"
+    );
+    // Pure black pixels stay pure black under multiply blending (text stays crisp).
+    assert_eq!(full.get_pixel(55, 30).0, [0, 0, 0, 255]);
+
+    verify_slice_clip(&base, &full, &ops, PixelRect::new(35, 10, 45, 40));
+}
+
+#[test]
+fn spotlight_dims_outside_and_preserves_cutout_with_exact_clip_parity() {
+    let base = textured_canvas(140, 100);
+    let rect_ops = vec![RasterOp::Spotlight {
+        shape: SpotlightShape::Rect,
+        x: 35.0,
+        y: 25.0,
+        width: 60.0,
+        height: 45.0,
+        corner_radius: 10.0,
+        dim_color: [0, 0, 0, 140],
+    }];
+    let mut full_rect = base.clone();
+    composite_ops(&mut full_rect, &rect_ops).expect("rect spotlight");
+    // Center of cutout stays untouched; far corner is dimmed.
+    assert_eq!(full_rect.get_pixel(65, 45).0, base.get_pixel(65, 45).0);
+    assert_ne!(full_rect.get_pixel(5, 5).0, base.get_pixel(5, 5).0);
+    verify_slice_clip(&base, &full_rect, &rect_ops, PixelRect::new(20, 15, 55, 65));
+    verify_slice_clip(&base, &full_rect, &rect_ops, PixelRect::new(0, 0, 25, 25));
+
+    let ellipse_ops = vec![RasterOp::Spotlight {
+        shape: SpotlightShape::Ellipse,
+        x: 30.0,
+        y: 20.0,
+        width: 80.0,
+        height: 60.0,
+        corner_radius: 0.0,
+        dim_color: [0, 0, 0, 160],
+    }];
+    let mut full_ellipse = base.clone();
+    composite_ops(&mut full_ellipse, &ellipse_ops).expect("ellipse spotlight");
+    assert_eq!(full_ellipse.get_pixel(70, 50).0, base.get_pixel(70, 50).0);
+    assert_ne!(full_ellipse.get_pixel(32, 22).0, base.get_pixel(32, 22).0);
+    verify_slice_clip(
+        &base,
+        &full_ellipse,
+        &ellipse_ops,
+        PixelRect::new(25, 18, 60, 50),
+    );
+
+    // Multiple consecutive spotlights share ONE dim scrim and keep ALL cutouts bright.
+    let multi_ops = vec![
+        RasterOp::Spotlight {
+            shape: SpotlightShape::Rect,
+            x: 15.0,
+            y: 15.0,
+            width: 40.0,
+            height: 30.0,
+            corner_radius: 6.0,
+            dim_color: [0, 0, 0, 140],
+        },
+        RasterOp::Spotlight {
+            shape: SpotlightShape::Ellipse,
+            x: 45.0,
+            y: 35.0,
+            width: 55.0,
+            height: 45.0,
+            corner_radius: 0.0,
+            dim_color: [0, 0, 0, 140],
+        },
+    ];
+    let mut full_multi = base.clone();
+    composite_ops(&mut full_multi, &multi_ops).expect("multi spotlight");
+    // Both cutouts and their overlap remain untouched; outside is dimmed exactly ONCE (matches single spotlight!).
+    assert_eq!(full_multi.get_pixel(30, 30).0, base.get_pixel(30, 30).0);
+    assert_eq!(full_multi.get_pixel(75, 58).0, base.get_pixel(75, 58).0);
+    assert_eq!(full_multi.get_pixel(5, 5).0, full_rect.get_pixel(5, 5).0);
+    verify_slice_clip(
+        &base,
+        &full_multi,
+        &multi_ops,
+        PixelRect::new(20, 20, 70, 55),
+    );
+    verify_slice_clip(
+        &base,
+        &full_multi,
+        &multi_ops,
+        PixelRect::new(45, 30, 15, 25),
+    );
+}
+
+#[test]
+fn styled_shapes_and_text_backdrop_render_with_exact_clip_parity() {
+    let base = textured_canvas(180, 120);
+    let ops = vec![
+        RasterOp::Rect {
+            x: 12.0,
+            y: 12.0,
+            width: 52.0,
+            height: 36.0,
+            color: [0, 0, 0, 0],
+            stroke_width: 0.0,
+            stroke_style: StrokeStyle::Solid,
+            corner_radius: 10.0,
+            fill: Some([239, 68, 68, 255]),
+        },
+        RasterOp::Rect {
+            x: 78.0,
+            y: 12.0,
+            width: 58.0,
+            height: 36.0,
+            color: [59, 130, 246, 255],
+            stroke_width: 3.0,
+            stroke_style: StrokeStyle::Dashed,
+            corner_radius: 8.0,
+            fill: Some([59, 130, 246, 64]),
+        },
+        RasterOp::Line {
+            start: [14.0, 62.0],
+            end: [140.0, 62.0],
+            color: [34, 197, 94, 255],
+            stroke_width: 3.0,
+            stroke_style: StrokeStyle::Dotted,
+        },
+        RasterOp::Text {
+            family: "sans-serif".into(),
+            position: [20.0, 74.0],
+            content: "Pill Badge".to_owned(),
+            font_size: 16.0,
+            color: [255, 255, 255, 255],
+            background: Some([239, 68, 68, 255]),
+            outline: None,
+        },
+        RasterOp::Text {
+            family: "sans-serif".into(),
+            position: [110.0, 74.0],
+            content: "Outline".to_owned(),
+            font_size: 16.0,
+            color: [255, 255, 255, 255],
+            background: None,
+            outline: Some(([17, 24, 39, 255], 3.0)),
+        },
+    ];
+    let mut full = base.clone();
+    composite_ops(&mut full, &ops).expect("styled shapes and text");
+    // Fill-only rounded rect has solid red interior and untouched rounded corner tip.
+    assert_eq!(full.get_pixel(38, 30).0, [239, 68, 68, 255]);
+    assert_eq!(full.get_pixel(12, 12).0, base.get_pixel(12, 12).0);
+    verify_slice_clip(&base, &full, &ops, PixelRect::new(20, 10, 120, 95));
 }

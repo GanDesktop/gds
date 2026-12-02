@@ -28,7 +28,10 @@ use zgui::{
     },
     runtime::AppError,
     view,
-    vocab::{Modifiers, PointerAction, PointerButton, PointerEvent, Role, Timestamp},
+    vocab::{
+        KeyCode, KeyEvent, KeyState, Modifiers, NamedKey, PhysicalKey, PointerAction,
+        PointerButton, PointerEvent, Role, Timestamp,
+    },
 };
 use zgui_platform_headless::{Harness, OffscreenSurface};
 
@@ -37,10 +40,7 @@ use crate::{
     entities::preferences,
     pages::workspace::{
         CaptureWorkflow,
-        ui::{
-            ActivePopover, ClipboardBannerState, ConfirmState, InlineEdit, LoadState, Page,
-            RenderSchedule, Workspace, commands::Command, inspector,
-        },
+        ui::{InlineEdit, Page, Workspace, commands::Command},
     },
     shared::{geometry::Size2, i18n},
 };
@@ -408,38 +408,19 @@ fn dragging_across_images_top_bar_controls_suppresses_clicks_while_rename_input_
             let prefs = preferences::Service::install(startup, &tasks);
             let scope = app.tasks().owner_scope("Images drag test");
             let cache = Cache::with_scope(scope.clone(), Default::default());
-            let page = Page(StoredValue::new_local(Rc::new(Workspace {
-                owner: Owner::current().expect("window owner"),
-                scope: scope.clone(),
+            let page = Page(StoredValue::new_local(Rc::new(Workspace::new(
+                Owner::current().expect("window owner"),
+                scope.clone(),
                 cache,
-                workflow: CaptureWorkflow {
+                CaptureWorkflow {
                     output: None,
                     copy_on_save: false,
                     early_exit: false,
                 },
                 prefs,
-                state: RefCell::default(),
-                version: RwSignal::new(0),
-                catalog_version: RwSignal::new(0),
-                paint: RwSignal::new(0),
-                overlay: RwSignal::new(0),
-                settings: RwSignal::new_local(false),
-                about: RwSignal::new_local(false),
-                confirm: ConfirmState::new(),
-                active_popover: RwSignal::new_local(ActivePopover::default()),
-                inline_edit: RwSignal::new_local(InlineEdit::default()),
-                inline_value: RwSignal::new_local(String::new()),
-                custom_sizes: RwSignal::new_local(inspector::CustomSizes::default()),
-                fonts: RwSignal::new_local(Vec::new()),
-                viewport: NodeRef::new(),
-                size: std::cell::Cell::new(Size2::new(1200.0, 760.0)),
-                load_state: RwSignal::new_local(LoadState::Idle),
-                busy: RwSignal::new_local(false),
-                epoch: std::cell::Cell::new(0),
-                cancel: RefCell::new(scope.token().child_token()),
-                render_schedule: std::cell::Cell::new(RenderSchedule::Idle),
-                clipboard: RefCell::new(ClipboardBannerState::Idle),
-            })));
+                Size2::new(1200.0, 760.0),
+                Vec::new(),
+            ))));
             page.load(Origin::LocalFile {
                 path: img_path.clone(),
                 stamp: None,
@@ -630,6 +611,34 @@ fn empty_workspace_collapses_sidebars_omits_footer_copy_and_opens_folder_as_gall
             "multi-image gallery must show Previous and Next navigation buttons"
         );
 
+        let press_named =
+            |harness: &mut Harness<Box<dyn AppHandler>>, key: NamedKey, code: KeyCode| {
+                harness.deliver_to_first(SurfaceEvent::Key {
+                    state: KeyState::Pressed,
+                    event: KeyEvent::named(key, PhysicalKey::Code(code)),
+                    modifiers: Modifiers::NONE,
+                    timestamp: Timestamp::ORIGIN,
+                });
+                harness.deliver_to_first(SurfaceEvent::Key {
+                    state: KeyState::Released,
+                    event: KeyEvent::named(key, PhysicalKey::Code(code)),
+                    modifiers: Modifiers::NONE,
+                    timestamp: Timestamp::ORIGIN,
+                });
+            };
+        press_named(&mut harness, NamedKey::ArrowDown, KeyCode::ArrowDown);
+        wait_until(
+            &mut harness,
+            || page.path() == Some(gallery_for_driver.join("photo10.png")),
+            "ArrowDown steps to next gallery image",
+        );
+        press_named(&mut harness, NamedKey::ArrowUp, KeyCode::ArrowUp);
+        wait_until(
+            &mut harness,
+            || page.path() == Some(gallery_for_driver.join("photo2.png")),
+            "ArrowUp steps back to previous gallery image",
+        );
+
         harness.shut_down();
         Ok(())
     };
@@ -649,38 +658,19 @@ fn empty_workspace_collapses_sidebars_omits_footer_copy_and_opens_folder_as_gall
             let prefs = preferences::Service::install(startup, &tasks);
             let scope = app.tasks().owner_scope("Images empty state test");
             let cache = Cache::with_scope(scope.clone(), Default::default());
-            let page = Page(StoredValue::new_local(Rc::new(Workspace {
-                owner: Owner::current().expect("window owner"),
-                scope: scope.clone(),
+            let page = Page(StoredValue::new_local(Rc::new(Workspace::new(
+                Owner::current().expect("window owner"),
+                scope.clone(),
                 cache,
-                workflow: CaptureWorkflow {
+                CaptureWorkflow {
                     output: None,
                     copy_on_save: false,
                     early_exit: false,
                 },
                 prefs,
-                state: RefCell::default(),
-                version: RwSignal::new(0),
-                catalog_version: RwSignal::new(0),
-                paint: RwSignal::new(0),
-                overlay: RwSignal::new(0),
-                settings: RwSignal::new_local(false),
-                about: RwSignal::new_local(false),
-                confirm: ConfirmState::new(),
-                active_popover: RwSignal::new_local(ActivePopover::default()),
-                inline_edit: RwSignal::new_local(InlineEdit::default()),
-                inline_value: RwSignal::new_local(String::new()),
-                custom_sizes: RwSignal::new_local(inspector::CustomSizes::default()),
-                fonts: RwSignal::new_local(Vec::new()),
-                viewport: NodeRef::new(),
-                size: std::cell::Cell::new(Size2::new(1200.0, 760.0)),
-                load_state: RwSignal::new_local(LoadState::Idle),
-                busy: RwSignal::new_local(false),
-                epoch: std::cell::Cell::new(0),
-                cancel: RefCell::new(scope.token().child_token()),
-                render_schedule: std::cell::Cell::new(RenderSchedule::Idle),
-                clipboard: RefCell::new(ClipboardBannerState::Idle),
-            })));
+                Size2::new(1200.0, 760.0),
+                Vec::new(),
+            ))));
             *page_view.borrow_mut() = Some(page);
             view! { WorkspaceView(page = page) }
         })
@@ -824,38 +814,19 @@ fn memory_image_auto_collapses_left_sidebar_expands_on_save_and_hides_single_ite
             let prefs = preferences::Service::install(startup, &tasks);
             let scope = app.tasks().owner_scope("Images memory sidebar test");
             let cache = Cache::with_scope(scope.clone(), Default::default());
-            let page = Page(StoredValue::new_local(Rc::new(Workspace {
-                owner: Owner::current().expect("window owner"),
-                scope: scope.clone(),
+            let page = Page(StoredValue::new_local(Rc::new(Workspace::new(
+                Owner::current().expect("window owner"),
+                scope.clone(),
                 cache,
-                workflow: CaptureWorkflow {
+                CaptureWorkflow {
                     output: Some(save_path.clone()),
                     copy_on_save: false,
                     early_exit: false,
                 },
                 prefs,
-                state: RefCell::default(),
-                version: RwSignal::new(0),
-                catalog_version: RwSignal::new(0),
-                paint: RwSignal::new(0),
-                overlay: RwSignal::new(0),
-                settings: RwSignal::new_local(false),
-                about: RwSignal::new_local(false),
-                confirm: ConfirmState::new(),
-                active_popover: RwSignal::new_local(ActivePopover::default()),
-                inline_edit: RwSignal::new_local(InlineEdit::default()),
-                inline_value: RwSignal::new_local(String::new()),
-                custom_sizes: RwSignal::new_local(inspector::CustomSizes::default()),
-                fonts: RwSignal::new_local(Vec::new()),
-                viewport: NodeRef::new(),
-                size: std::cell::Cell::new(Size2::new(1200.0, 760.0)),
-                load_state: RwSignal::new_local(LoadState::Idle),
-                busy: RwSignal::new_local(false),
-                epoch: std::cell::Cell::new(0),
-                cancel: RefCell::new(scope.token().child_token()),
-                render_schedule: std::cell::Cell::new(RenderSchedule::Idle),
-                clipboard: RefCell::new(ClipboardBannerState::Idle),
-            })));
+                Size2::new(1200.0, 760.0),
+                Vec::new(),
+            ))));
             page.load(Origin::Memory {
                 kind: MemoryOrigin::Clipboard,
                 bytes: Arc::clone(&bytes),

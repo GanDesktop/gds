@@ -136,11 +136,19 @@ pub(super) fn TextAnnotationEditor(
 
 #[component]
 pub(super) fn CropActionBar(page: Page) -> impl IntoView {
-    move || {
-        page.window().version.track();
-        page.window().paint.track();
-        let vp = page.read(|s| {
-            s.tool.staged_crop.map(|r| {
+    let bar = NodeRef::new();
+    let measured = bar.observe_border_size();
+    let position = Memo::new(move |_| {
+        let w = page.window();
+        w.version.track();
+        w.paint.track();
+        let size = w.size.get();
+        let width = measured
+            .get()
+            .map(|sz| sz.width.0 / bar.scale().max(0.01))
+            .unwrap_or(300.);
+        page.read(|s| {
+            let rect = s.tool.staged_crop.map(|r| {
                 s.transform
                     .image_rect_to_viewport(crate::shared::geometry::Rect2::new(
                         r.x as f32,
@@ -148,27 +156,37 @@ pub(super) fn CropActionBar(page: Page) -> impl IntoView {
                         r.width as f32,
                         r.height as f32,
                     ))
-            })
-        });
-        vp.map(|rect| {
-            let size = page.window().size.get();
-            let x = rect.x.clamp(8., (size.width - 210.).max(8.));
+            })?;
+            let x = rect.x.clamp(8., (size.width - width - 8.).max(8.));
             let y = if rect.y < 38. {
                 (rect.y + 6.).clamp(6., (size.height - 40.).max(6.))
             } else {
                 (rect.y - 36.).max(6.)
             };
+            Some(Point2::new(x, y))
+        })
+    });
+    let visible = Memo::new(move |_| position.get().is_some());
+    move || {
+        visible.get().then(|| {
             view! {
                 row(
+                    node_ref = bar,
                     class = "images-crop-actions",
-                    style:left = format!("{x}px"),
-                    style:top = format!("{y}px"),
+                    style:left = move || position.get().map(|p| format!("{}px", p.x)),
+                    style:top = move || position.get().map(|p| format!("{}px", p.y)),
                 ) {
                     Button(
                         size = ButtonSize::Sm,
                         icon = IconName::Check,
                         on:click = move |_| page.action(Command::Crop),
                     ) {{move || gds::i18n::text("tool-apply-crop")}}
+                    Button(
+                        size = ButtonSize::Sm,
+                        variant = ButtonVariant::Outline,
+                        icon = IconName::Copy,
+                        on:click = move |_| page.action(Command::Copy),
+                    ) {{move || gds::i18n::text("tool-copy-crop")}}
                     Button(
                         size = ButtonSize::Sm,
                         variant = ButtonVariant::Ghost,

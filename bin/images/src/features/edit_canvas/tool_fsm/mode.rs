@@ -2,30 +2,39 @@
 
 use std::sync::Arc;
 
-use gds::service::image::PixelRect;
+use gds::service::image::{
+    PixelRect,
+    ops::{SpotlightShape, StrokeStyle},
+};
 
 use crate::{
-    entities::document::{AnnotationId, AnnotationItem, RgbaColor},
-    shared::geometry::Point2,
+    entities::document::{AnnotationId, AnnotationItem, RgbaColor, ShapeFillMode, TextBackdrop},
+    shared::geometry::{Point2, Rect2, ViewportTransform},
 };
 
 use super::super::{hit_test::HandleKind, manipulate::ResizeModifiers, selection::SelectionSet};
+
+pub const DEFAULT_HIGHLIGHTER_OPACITY: f32 = 0.48;
+pub const DEFAULT_SPOTLIGHT_OPACITY: u8 = 140;
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, strum::EnumIter)]
 pub enum ToolMode {
     #[default]
     Pointer,
     Pan,
+    Eyedropper,
     Crop,
     Rect,
     Ellipse,
     Arrow,
     Line,
     Brush,
+    Highlighter,
     Text,
     Number,
     Mosaic,
     Blur,
+    Spotlight,
 }
 
 impl ToolMode {
@@ -33,16 +42,19 @@ impl ToolMode {
         match self {
             Self::Pointer => "tool-select",
             Self::Pan => "tool-pan",
+            Self::Eyedropper => "tool-eyedropper",
             Self::Crop => "tool-crop",
             Self::Rect => "tool-rect",
             Self::Ellipse => "tool-ellipse",
             Self::Arrow => "tool-arrow",
             Self::Line => "tool-line",
             Self::Brush => "tool-brush",
+            Self::Highlighter => "tool-highlighter",
             Self::Text => "tool-text",
             Self::Number => "tool-number",
             Self::Mosaic => "tool-mosaic",
             Self::Blur => "tool-blur",
+            Self::Spotlight => "tool-spotlight",
         }
     }
 
@@ -58,12 +70,89 @@ impl ToolMode {
                 | Self::Arrow
                 | Self::Line
                 | Self::Brush
+                | Self::Highlighter
                 | Self::Text
                 | Self::Number
                 | Self::Mosaic
                 | Self::Blur
+                | Self::Spotlight
         )
     }
+}
+
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash)]
+pub enum CropAspect {
+    #[default]
+    Free,
+    Original,
+    Square,
+    Ratio16x9,
+    Ratio4x3,
+    Ratio3x2,
+}
+
+impl CropAspect {
+    pub const ALL: [Self; 6] = [
+        Self::Free,
+        Self::Original,
+        Self::Square,
+        Self::Ratio16x9,
+        Self::Ratio4x3,
+        Self::Ratio3x2,
+    ];
+
+    pub const fn label_key(self) -> &'static str {
+        match self {
+            Self::Free => "crop-aspect-free",
+            Self::Original => "crop-aspect-original",
+            Self::Square => "crop-aspect-1-1",
+            Self::Ratio16x9 => "crop-aspect-16-9",
+            Self::Ratio4x3 => "crop-aspect-4-3",
+            Self::Ratio3x2 => "crop-aspect-3-2",
+        }
+    }
+
+    pub fn ratio(self, out_w: u32, out_h: u32) -> Option<f32> {
+        match self {
+            Self::Free => None,
+            Self::Original => Some(out_w.max(1) as f32 / out_h.max(1) as f32),
+            Self::Square => Some(1.0),
+            Self::Ratio16x9 => Some(16.0 / 9.0),
+            Self::Ratio4x3 => Some(4.0 / 3.0),
+            Self::Ratio3x2 => Some(3.0 / 2.0),
+        }
+    }
+}
+
+/// Computes the crop drag rectangle in image coordinates honoring `aspect` or `shift` (1:1).
+pub fn crop_drag_rect(
+    start: Point2,
+    current: Point2,
+    shift: bool,
+    aspect: CropAspect,
+    out_w: u32,
+    out_h: u32,
+) -> Rect2 {
+    let target_ratio = if shift {
+        Some(1.0)
+    } else {
+        aspect.ratio(out_w, out_h)
+    };
+    let Some(ratio) = target_ratio else {
+        return ViewportTransform::normalize_drag_rect(start, current);
+    };
+    let dx = current.x - start.x;
+    let dy = current.y - start.y;
+    let abs_w = dx.abs();
+    let abs_h = dy.abs();
+    let (w, h) = if abs_w >= abs_h * ratio {
+        (abs_w, abs_w / ratio)
+    } else {
+        (abs_h * ratio, abs_h)
+    };
+    let sx = if dx < 0.0 { -1.0 } else { 1.0 };
+    let sy = if dy < 0.0 { -1.0 } else { 1.0 };
+    ViewportTransform::normalize_drag_rect(start, Point2::new(start.x + sx * w, start.y + sy * h))
 }
 
 #[derive(Clone, Debug, PartialEq)]
@@ -71,10 +160,18 @@ pub struct ToolSettings {
     pub font_family: String,
     pub color: RgbaColor,
     pub stroke_width: f32,
+    pub highlighter_width: f32,
+    pub shape_fill_mode: ShapeFillMode,
+    pub stroke_style: StrokeStyle,
+    pub corner_radius: f32,
     pub marker_diameter: f32,
     pub font_size: f32,
+    pub text_backdrop: TextBackdrop,
     pub mosaic_block_size: u32,
     pub blur_radius: u32,
+    pub spotlight_shape: SpotlightShape,
+    pub spotlight_opacity: u8,
+    pub crop_aspect: CropAspect,
 }
 
 impl Default for ToolSettings {
@@ -83,10 +180,18 @@ impl Default for ToolSettings {
             color: RgbaColor::RED,
             font_family: "sans-serif".into(),
             stroke_width: 3.0,
+            highlighter_width: 22.0,
+            shape_fill_mode: ShapeFillMode::Outline,
+            stroke_style: StrokeStyle::Solid,
+            corner_radius: 0.0,
             marker_diameter: 32.0,
             font_size: 24.0,
+            text_backdrop: TextBackdrop::Plain,
             mosaic_block_size: 14,
             blur_radius: 8,
+            spotlight_shape: SpotlightShape::Rect,
+            spotlight_opacity: DEFAULT_SPOTLIGHT_OPACITY,
+            crop_aspect: CropAspect::Free,
         }
     }
 }
@@ -104,10 +209,18 @@ pub struct SelectionStyleSummary {
     pub count: usize,
     pub color: PropertyValue<RgbaColor>,
     pub stroke_width: PropertyValue<f32>,
+    pub highlighter_width: PropertyValue<f32>,
+    pub shape_fill_mode: PropertyValue<ShapeFillMode>,
+    pub stroke_style: PropertyValue<StrokeStyle>,
+    pub corner_radius: PropertyValue<f32>,
     pub marker_diameter: PropertyValue<f32>,
+    pub marker_number: PropertyValue<u32>,
     pub font_size: PropertyValue<f32>,
+    pub text_backdrop: PropertyValue<TextBackdrop>,
     pub mosaic_block_size: PropertyValue<u32>,
     pub blur_radius: PropertyValue<u32>,
+    pub spotlight_shape: PropertyValue<SpotlightShape>,
+    pub spotlight_opacity: PropertyValue<u8>,
 }
 
 #[derive(Clone, Debug, PartialEq)]
@@ -127,6 +240,7 @@ pub struct TextDraft {
     pub target: TextEditTarget,
     pub color: RgbaColor,
     pub font_size: f32,
+    pub backdrop: TextBackdrop,
     pub preview_content: String,
 }
 
@@ -196,6 +310,7 @@ pub enum ActiveInteraction {
         shift: bool,
     },
     DrawingBrush {
+        tool: ToolMode,
         points: Vec<Point2>,
         last_vp: Point2,
         current_img: Point2,
@@ -254,6 +369,7 @@ pub enum StyleTarget {
     Tool,
     Objects,
     TextDraft,
+    Crop,
 }
 
 #[derive(Default)]
@@ -262,6 +378,7 @@ pub struct ToolFsm {
     pub settings: ToolSettings,
     pub selection: SelectionSet,
     pub staged_crop: Option<PixelRect>,
+    pub next_number_override: Option<u32>,
     pub interaction: ActiveInteraction,
 }
 
@@ -286,6 +403,8 @@ impl ToolFsm {
     pub fn style_target(&self) -> Option<StyleTarget> {
         if self.is_editing_text() {
             Some(StyleTarget::TextDraft)
+        } else if self.tool == ToolMode::Crop {
+            Some(StyleTarget::Crop)
         } else if self.tool.is_configurable() {
             Some(StyleTarget::Tool)
         } else if self.tool == ToolMode::Pointer && !self.selection.is_empty() {

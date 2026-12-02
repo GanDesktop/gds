@@ -6,7 +6,7 @@ mod preview;
 mod style;
 
 pub use mode::{
-    ActiveInteraction, CancelOutcome, FinishOutcome, PointerDownInput, PointerDownOutcome,
-    PointerModifiers, PointerMoveOutcome, PropertyValue, StyleApplyOutcome, StyleTarget,
-    TextEditTarget, ToolFsm, ToolMode, ToolSettings,
+    ActiveInteraction, CancelOutcome, CropAspect, FinishOutcome, PointerDownInput,
+    PointerDownOutcome, PointerModifiers, PointerMoveOutcome, PropertyValue, StyleApplyOutcome,
+    StyleTarget, TextEditTarget, ToolFsm, ToolMode, ToolSettings, crop_drag_rect,
 };

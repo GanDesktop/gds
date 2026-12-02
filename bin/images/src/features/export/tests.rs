@@ -10,6 +10,7 @@ use gds::service::{
             EditableFields, ExifSummary, GpsCoords, MetadataBundle, SanitizePolicy, TechnicalFacts,
             inspect_bytes,
         },
+        ops::StrokeStyle,
         source::{FileStamp, Format, MemoryOrigin, Origin},
     },
 };
@@ -19,7 +20,7 @@ use crate::{
     entities::{
         document::{
             AnnotationId, AnnotationItem, AnnotationKind, CompleteComposite, DocumentState,
-            RgbaColor,
+            RgbaColor, ShapeFillMode,
         },
         metadata::MetadataState,
         preferences::Preferences,
@@ -84,7 +85,9 @@ fn stale_render_cache_still_bakes_annotations_into_save_and_clipboard_exports() 
             rect: Rect2::new(0.0, 0.0, 16.0, 16.0),
             stroke: RgbaColor::BLUE,
             stroke_width: 4.0,
-            fill: Some(RgbaColor::BLUE),
+            fill_mode: ShapeFillMode::Solid,
+            stroke_style: StrokeStyle::Solid,
+            corner_radius: 0.0,
         },
     });
     doc.bump_revision();
@@ -130,7 +133,9 @@ fn pixel_source_reads_complete_at_revision_and_never_uses_transient_or_stale_cac
             rect: Rect2::new(2.0, 2.0, 12.0, 12.0),
             stroke: RgbaColor::GREEN,
             stroke_width: 2.0,
-            fill: Some(RgbaColor::GREEN),
+            fill_mode: ShapeFillMode::Solid,
+            stroke_style: StrokeStyle::Solid,
+            corner_radius: 0.0,
         },
     });
     doc.bump_revision();
@@ -455,4 +460,125 @@ fn apply_saved_pixels_clears_preview_downscaled_flag() {
     doc.apply_saved_pixels(saved);
     assert!(!doc.decoded.is_preview_downscaled);
     assert!(!doc.is_dirty());
+}
+
+#[test]
+fn clipboard_region_plan_crops_subregion_with_annotations_without_mutating_doc() {
+    let mut doc = doc_with_red_square(20, 20);
+    doc.annotations.push(AnnotationItem {
+        id: AnnotationId(1),
+        kind: AnnotationKind::Rect {
+            rect: Rect2::new(6.0, 4.0, 8.0, 10.0),
+            stroke: RgbaColor::GREEN,
+            stroke_width: 2.0,
+            fill_mode: ShapeFillMode::Solid,
+            stroke_style: StrokeStyle::Solid,
+            corner_radius: 0.0,
+        },
+    });
+    doc.bump_revision();
+    let meta = MetadataState::from_bundle(doc.decoded.metadata.clone(), Vec::new());
+    let prefs = Preferences::default();
+
+    let region = gds::service::image::PixelRect::new(4, 4, 10, 8);
+    let plan = super::build_clipboard_region_plan(&doc, region, Some(&meta), &prefs);
+    let png = execute_clipboard_blocking(plan).expect("region clipboard encode");
+    let cropped = image::load_from_memory(&png)
+        .expect("decode cropped clipboard png")
+        .to_rgba8();
+    assert_eq!(cropped.dimensions(), (10, 8));
+    // Left strip (x=0..2 in cropped == x=4..6 in doc) is red base; interior (x=4,y=4 == 8,8) is green rect.
+    assert_eq!(*cropped.get_pixel(0, 4), Rgba([220, 20, 20, 255]));
+    assert_eq!(*cropped.get_pixel(4, 4), Rgba([34, 197, 94, 255]));
+    // Original document dimensions remain untouched.
+    assert_eq!(doc.output_dimensions(), (20, 20));
+}
+
+#[test]
+fn interactive_export_supports_format_quality_resize_and_exif_stripping() {
+    let dir = tempfile::tempdir().expect("tempdir");
+    let src_path = dir.path().join("photo.png");
+    let (doc, meta) = local_png_doc(&src_path, Vec::new());
+
+    assert_eq!(
+        super::suggested_export_filename(&doc, Format::Jpeg),
+        "photo.jpg"
+    );
+    assert_eq!(
+        super::suggested_export_filename(&doc, Format::WebP),
+        "photo.webp"
+    );
+
+    // Textured 64x48 canvas so JPEG quality materially affects encoded size.
+    let textured = RgbaImage::from_fn(64, 48, |x, y| {
+        Rgba([
+            ((x * 17 + y * 5) % 256) as u8,
+            ((x * 3 + y * 23) % 256) as u8,
+            ((x * 11 + y * 13) % 256) as u8,
+            255,
+        ])
+    });
+    let exif = doc.decoded.metadata.raw_exif.as_deref();
+    let edits = EditableFields {
+        description: Some("Caption".to_owned()),
+        artist: Some("Alice".to_owned()),
+        ..Default::default()
+    };
+
+    let high_q = super::encode_export_bytes_blocking(
+        &textured,
+        &super::ExportOptions {
+            format: Format::Jpeg,
+            jpeg_quality: 95,
+            resize: None,
+            strip_exif: false,
+        },
+        exif,
+        Some(&edits),
+    )
+    .expect("high-quality JPEG");
+    let low_q = super::encode_export_bytes_blocking(
+        &textured,
+        &super::ExportOptions {
+            format: Format::Jpeg,
+            jpeg_quality: 25,
+            resize: Some((32, 24)),
+            strip_exif: true,
+        },
+        exif,
+        Some(&edits),
+    )
+    .expect("low-quality resized stripped JPEG");
+
+    assert!(low_q.len() < high_q.len());
+    let decoded_low = image::load_from_memory(&low_q)
+        .expect("decode resized JPEG")
+        .to_rgba8();
+    assert_eq!(decoded_low.dimensions(), (32, 24));
+
+    let bundle_high =
+        inspect_bytes(&high_q, Format::Jpeg, Some(high_q.len() as u64)).expect("inspect high JPEG");
+    assert_eq!(bundle_high.editable.description.as_deref(), Some("Caption"));
+    let bundle_low = inspect_bytes(&low_q, Format::Jpeg, Some(low_q.len() as u64))
+        .expect("inspect stripped JPEG");
+    assert!(bundle_low.editable.description.is_none());
+    assert!(bundle_low.editable.artist.is_none());
+
+    // All 6 exported formats encode cleanly.
+    for &fmt in &super::EXPORT_FORMATS {
+        let encoded = super::encode_export_bytes_blocking(
+            &textured,
+            &super::ExportOptions {
+                format: fmt,
+                jpeg_quality: 85,
+                resize: None,
+                strip_exif: true,
+            },
+            None,
+            None,
+        )
+        .expect("encode supported export format");
+        assert!(!encoded.is_empty());
+    }
+    let _ = meta;
 }

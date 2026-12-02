@@ -393,3 +393,36 @@ pub(super) fn blend_premultiplied_over(
     dst[2] = ((sb_pm + db_pm * factor) / out_a).round().clamp(0.0, 255.0) as u8;
     dst[3] = out_a_255.round().clamp(0.0, 255.0) as u8;
 }
+
+/// Composites premultiplied source (`0..=255` scale) over straight RGBA8 `dst` using W3C Multiply.
+pub(super) fn blend_premultiplied_multiply(
+    dst: &mut [u8],
+    sr_pm: f32,
+    sg_pm: f32,
+    sb_pm: f32,
+    sa_255: f32,
+) {
+    let sa = sa_255 / 255.0;
+    let sr = sr_pm / 255.0;
+    let sg = sg_pm / 255.0;
+    let sb = sb_pm / 255.0;
+
+    let da = f32::from(dst[3]) / 255.0;
+    let dr = (f32::from(dst[0]) / 255.0) * da;
+    let dg = (f32::from(dst[1]) / 255.0) * da;
+    let db = (f32::from(dst[2]) / 255.0) * da;
+
+    let inv_sa = 1.0 - sa;
+    let inv_da = 1.0 - da;
+    let out_a = sa + da * inv_sa;
+    let denom = out_a.max(1e-6);
+
+    let out_r = (sr * dr + sr * inv_da + dr * inv_sa) / denom;
+    let out_g = (sg * dg + sg * inv_da + dg * inv_sa) / denom;
+    let out_b = (sb * db + sb * inv_da + db * inv_sa) / denom;
+
+    dst[0] = (out_r * 255.0).round().clamp(0.0, 255.0) as u8;
+    dst[1] = (out_g * 255.0).round().clamp(0.0, 255.0) as u8;
+    dst[2] = (out_b * 255.0).round().clamp(0.0, 255.0) as u8;
+    dst[3] = (out_a * 255.0).round().clamp(0.0, 255.0) as u8;
+}

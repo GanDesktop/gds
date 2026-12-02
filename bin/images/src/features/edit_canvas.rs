@@ -11,11 +11,13 @@ mod tests;
 mod tool_fsm;
 
 pub use crate::entities::document::{
-    BLUR_RADIUS_RANGE, FONT_SIZE_RANGE, MARKER_DIAMETER_RANGE, MOSAIC_BLOCK_SIZE_RANGE,
-    STROKE_WIDTH_RANGE,
+    BLUR_RADIUS_RANGE, CORNER_RADIUS_RANGE, FONT_SIZE_RANGE, HIGHLIGHTER_WIDTH_RANGE,
+    MARKER_DIAMETER_RANGE, MOSAIC_BLOCK_SIZE_RANGE, STROKE_WIDTH_RANGE, ShapeFillMode,
+    TextBackdrop,
 };
 #[cfg(test)]
 pub use command::EditCommand;
+pub use gds::service::image::ops::{SpotlightShape, StrokeStyle};
 #[cfg(test)]
 pub use history::CoalesceKey;
 pub use history::EditHistory;
@@ -32,7 +34,7 @@ pub use manipulate::{
 #[cfg(test)]
 pub use selection::SelectionSet;
 pub use tool_fsm::{
-    ActiveInteraction, CancelOutcome, FinishOutcome, PointerDownInput, PointerDownOutcome,
-    PointerModifiers, PointerMoveOutcome, PropertyValue, StyleApplyOutcome, StyleTarget,
-    TextEditTarget, ToolFsm, ToolMode, ToolSettings,
+    ActiveInteraction, CancelOutcome, CropAspect, FinishOutcome, PointerDownInput,
+    PointerDownOutcome, PointerModifiers, PointerMoveOutcome, PropertyValue, StyleApplyOutcome,
+    StyleTarget, TextEditTarget, ToolFsm, ToolMode, ToolSettings, crop_drag_rect,
 };

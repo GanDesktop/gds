@@ -1,7 +1,11 @@
 //! Screen-space tolerance hit-testing, tool-aware filtering, Alt-cycle stack, and marquee hits.
 
+use gds::service::image::ops::SpotlightShape;
+
 use crate::{
-    entities::document::{AnnotationId, AnnotationItem, AnnotationKind},
+    entities::document::{
+        AnnotationId, AnnotationItem, AnnotationKind, ShapeFillMode, TextBackdrop,
+    },
     shared::geometry::{MIN_ZOOM, Point2, Rect2, clip_segment_to_rect},
 };
 
@@ -69,8 +73,11 @@ pub fn handles_for_item(item: &AnnotationItem) -> Vec<(HandleKind, Point2)> {
         AnnotationKind::Rect { rect, .. }
         | AnnotationKind::Ellipse { rect, .. }
         | AnnotationKind::Mosaic { region: rect, .. }
-        | AnnotationKind::GaussianBlur { region: rect, .. } => box_handles(*rect),
-        AnnotationKind::Brush { .. } => box_handles(item.visual_bounds()),
+        | AnnotationKind::GaussianBlur { region: rect, .. }
+        | AnnotationKind::Spotlight { region: rect, .. } => box_handles(*rect),
+        AnnotationKind::Brush { .. } | AnnotationKind::Highlighter { .. } => {
+            box_handles(item.visual_bounds())
+        }
         AnnotationKind::Arrow { start, end, .. } | AnnotationKind::Line { start, end, .. } => {
             vec![(HandleKind::LineStart, *start), (HandleKind::LineEnd, *end)]
         }
@@ -135,7 +142,9 @@ pub fn hover_test_canvas(
                     item.id == id
                         && matches!(
                             item.kind,
-                            AnnotationKind::Mosaic { .. } | AnnotationKind::GaussianBlur { .. }
+                            AnnotationKind::Mosaic { .. }
+                                | AnnotationKind::GaussianBlur { .. }
+                                | AnnotationKind::Spotlight { .. }
                         )
                 });
             HoverTarget::Body {
@@ -188,6 +197,11 @@ pub fn marquee_hits(annotations: &[AnnotationItem], marquee: Rect2) -> Vec<Annot
                 points,
                 stroke_width,
                 ..
+            }
+            | AnnotationKind::Highlighter {
+                points,
+                stroke_width,
+                ..
             } => {
                 let expanded = norm.expand(stroke_width.max(1.0) * 0.5);
                 match points.as_slice() {
@@ -223,12 +237,12 @@ fn hit_test_body(item: &AnnotationItem, pt: Point2, stroke_pad: f32, text_pad: f
         AnnotationKind::Rect {
             rect,
             stroke_width,
-            fill,
+            fill_mode,
             ..
         } => {
             let n = rect.normalized();
             let pad = stroke_width.max(1.0) * 0.5 + stroke_pad;
-            let hit_interior = fill.is_some();
+            let hit_interior = *fill_mode != ShapeFillMode::Outline;
             if hit_interior {
                 n.expand(pad).contains(pt)
             } else {
@@ -238,12 +252,12 @@ fn hit_test_body(item: &AnnotationItem, pt: Point2, stroke_pad: f32, text_pad: f
         AnnotationKind::Ellipse {
             rect,
             stroke_width,
-            fill,
+            fill_mode,
             ..
         } => {
             let n = rect.normalized();
             let pad = stroke_width.max(1.0) * 0.5 + stroke_pad;
-            let hit_interior = fill.is_some();
+            let hit_interior = *fill_mode != ShapeFillMode::Outline;
             ellipse_hit(pt, n, pad, hit_interior)
         }
         AnnotationKind::Line {
@@ -265,6 +279,11 @@ fn hit_test_body(item: &AnnotationItem, pt: Point2, stroke_pad: f32, text_pad: f
             points,
             stroke_width,
             ..
+        }
+        | AnnotationKind::Highlighter {
+            points,
+            stroke_width,
+            ..
         } => {
             let pad = stroke_width.max(1.0) * 0.5 + stroke_pad;
             match points.as_slice() {
@@ -278,9 +297,26 @@ fn hit_test_body(item: &AnnotationItem, pt: Point2, stroke_pad: f32, text_pad: f
         AnnotationKind::Number { center, radius, .. } => {
             (pt.x - center.x).hypot(pt.y - center.y) <= radius + stroke_pad
         }
-        AnnotationKind::Text { .. } => item.visual_bounds().expand(text_pad).contains(pt),
+        AnnotationKind::Text {
+            font_size,
+            backdrop,
+            ..
+        } => {
+            let extra = match backdrop {
+                TextBackdrop::Pill => font_size.max(8.0) * 0.35,
+                TextBackdrop::Plain | TextBackdrop::Outline => 0.0,
+            };
+            item.visual_bounds().expand(text_pad + extra).contains(pt)
+        }
         AnnotationKind::Mosaic { region, .. } | AnnotationKind::GaussianBlur { region, .. } => {
             region.normalized().expand(stroke_pad).contains(pt)
+        }
+        AnnotationKind::Spotlight { region, shape, .. } => {
+            let n = region.normalized();
+            match shape {
+                SpotlightShape::Rect => n.expand(stroke_pad).contains(pt),
+                SpotlightShape::Ellipse => ellipse_hit(pt, n, stroke_pad, true),
+            }
         }
     }
 }

@@ -9,12 +9,49 @@ use crate::{
 
 use super::{
     super::manipulate::{resize_item_with_handle, snap_angle_15, translate_group},
-    mode::{ActiveInteraction, TextEditTarget, ToolFsm, ToolMode, ToolSettings},
+    mode::{
+        ActiveInteraction, DEFAULT_HIGHLIGHTER_OPACITY, TextEditTarget, ToolFsm, ToolMode,
+        ToolSettings,
+    },
 };
 
 pub(super) const MIN_DRAW_DRAG_PX: f32 = 2.0;
 
+pub(super) fn spotlight_insert_index(annotations: &[AnnotationItem]) -> usize {
+    annotations
+        .iter()
+        .rposition(|item| matches!(item.kind, AnnotationKind::Spotlight { .. }))
+        .map_or(annotations.len(), |idx| idx + 1)
+}
+
+pub(super) fn spotlight_group_start(annotations: &[AnnotationItem], mut idx: usize) -> usize {
+    idx = idx.min(annotations.len());
+    while idx > 0 && matches!(annotations[idx - 1].kind, AnnotationKind::Spotlight { .. }) {
+        idx -= 1;
+    }
+    idx
+}
+
+pub(super) fn spotlight_group_range(
+    annotations: &[AnnotationItem],
+    idx: usize,
+) -> std::ops::Range<usize> {
+    let start = spotlight_group_start(annotations, idx);
+    let mut end = idx.min(annotations.len());
+    while end < annotations.len()
+        && matches!(annotations[end].kind, AnnotationKind::Spotlight { .. })
+    {
+        end += 1;
+    }
+    start..end
+}
+
 impl ToolFsm {
+    pub fn effective_next_number(&self, doc: &DocumentState) -> u32 {
+        self.next_number_override
+            .unwrap_or_else(|| next_number(doc))
+    }
+
     /// Returns `(first_changed_idx, snapshot)` whenever the active interaction modifies canvas
     /// artwork that should render through the incremental `GestureSession` pipeline.
     pub fn transient_annotations(
@@ -41,7 +78,15 @@ impl ToolFsm {
                         *slot = replacement;
                     }
                 }
-                Some((*first_changed_idx, Arc::from(next)))
+                let effective_idx = if originals
+                    .iter()
+                    .any(|item| matches!(item.kind, AnnotationKind::Spotlight { .. }))
+                {
+                    spotlight_group_start(&doc.annotations, *first_changed_idx)
+                } else {
+                    *first_changed_idx
+                };
+                Some((effective_idx, Arc::from(next)))
             }
             ActiveInteraction::DuplicatingMove {
                 start_img,
@@ -58,13 +103,28 @@ impl ToolFsm {
                     *shift,
                 );
                 let mut next = doc.annotations.clone();
-                let mut number = next_number(doc);
+                let mut number = self.effective_next_number(doc);
+                let all_spotlights = originals
+                    .iter()
+                    .all(|item| matches!(item.kind, AnnotationKind::Spotlight { .. }));
+                let insert_idx = if all_spotlights {
+                    spotlight_insert_index(&doc.annotations)
+                } else {
+                    next.len()
+                };
+                let mut clones = Vec::with_capacity(moved.len());
                 for (mut item, &clone_id) in moved.into_iter().zip(clone_ids.iter()) {
                     renumber_copy(&mut item, &mut number);
                     item.id = clone_id;
-                    next.push(item);
+                    clones.push(item);
                 }
-                Some((*first_changed_idx, Arc::from(next)))
+                next.splice(insert_idx..insert_idx, clones);
+                let effective_idx = if all_spotlights {
+                    spotlight_group_start(&doc.annotations, insert_idx)
+                } else {
+                    *first_changed_idx
+                };
+                Some((effective_idx, Arc::from(next)))
             }
             ActiveInteraction::Resizing {
                 target_id,
@@ -80,7 +140,12 @@ impl ToolFsm {
                 if let Some(slot) = next.iter_mut().find(|item| item.id == *target_id) {
                     *slot = updated;
                 }
-                Some((*first_changed_idx, Arc::from(next)))
+                let effective_idx = if matches!(original.kind, AnnotationKind::Spotlight { .. }) {
+                    spotlight_group_start(&doc.annotations, *first_changed_idx)
+                } else {
+                    *first_changed_idx
+                };
+                Some((effective_idx, Arc::from(next)))
             }
             ActiveInteraction::Creating {
                 tool,
@@ -91,9 +156,14 @@ impl ToolFsm {
                 if *tool == ToolMode::Crop {
                     return None;
                 }
-                let idx = doc.annotations.len();
                 let mut next = doc.annotations.clone();
                 let preview_id = AnnotationId(doc.next_annotation_id.saturating_add(1_000_000));
+                let (insert_idx, first_idx) = if *tool == ToolMode::Spotlight {
+                    let insert = spotlight_insert_index(&doc.annotations);
+                    (insert, spotlight_group_start(&doc.annotations, insert))
+                } else {
+                    (doc.annotations.len(), doc.annotations.len())
+                };
                 if let Some(item) = build_annotation_from_drag(
                     *tool,
                     *start_img,
@@ -101,13 +171,14 @@ impl ToolFsm {
                     *shift,
                     &self.settings,
                     preview_id,
-                    doc,
+                    self.effective_next_number(doc),
                 ) {
-                    next.push(item);
+                    next.insert(insert_idx, item);
                 }
-                Some((idx, Arc::from(next)))
+                Some((first_idx, Arc::from(next)))
             }
             ActiveInteraction::DrawingBrush {
+                tool,
                 points,
                 current_img,
                 ..
@@ -116,13 +187,10 @@ impl ToolFsm {
                 let mut next = doc.annotations.clone();
                 let finalized = finish_brush_points(points, *current_img);
                 if !finalized.is_empty() {
+                    let kind = build_freehand_kind(*tool, finalized, &self.settings);
                     next.push(AnnotationItem {
                         id: AnnotationId(doc.next_annotation_id.saturating_add(1_000_000)),
-                        kind: AnnotationKind::Brush {
-                            points: finalized,
-                            color: self.settings.color,
-                            stroke_width: self.settings.stroke_width,
-                        },
+                        kind,
                     });
                 }
                 Some((idx, Arc::from(next)))
@@ -140,6 +208,7 @@ impl ToolFsm {
                                 color: draft.color,
                                 family: draft.family.clone(),
                                 font_size: draft.font_size,
+                                backdrop: draft.backdrop,
                             },
                         });
                     }
@@ -160,6 +229,7 @@ impl ToolFsm {
                             color: draft.color,
                             family: draft.family.clone(),
                             font_size: draft.font_size,
+                            backdrop: draft.backdrop,
                         },
                     };
                     Some((idx, Arc::from(next)))
@@ -172,6 +242,27 @@ impl ToolFsm {
     }
 }
 
+pub(super) fn build_freehand_kind(
+    tool: ToolMode,
+    points: Vec<Point2>,
+    settings: &ToolSettings,
+) -> AnnotationKind {
+    if tool == ToolMode::Highlighter {
+        AnnotationKind::Highlighter {
+            points,
+            color: settings.color,
+            stroke_width: settings.highlighter_width,
+            opacity: DEFAULT_HIGHLIGHTER_OPACITY,
+        }
+    } else {
+        AnnotationKind::Brush {
+            points,
+            color: settings.color,
+            stroke_width: settings.stroke_width,
+        }
+    }
+}
+
 pub(super) fn build_annotation_from_drag(
     tool: ToolMode,
     start: Point2,
@@ -179,14 +270,14 @@ pub(super) fn build_annotation_from_drag(
     shift: bool,
     settings: &ToolSettings,
     id: AnnotationId,
-    doc: &DocumentState,
+    next_badge_number: u32,
 ) -> Option<AnnotationItem> {
     if tool == ToolMode::Number {
         return Some(AnnotationItem {
             id,
             kind: AnnotationKind::Number {
                 center: current,
-                number: next_number(doc),
+                number: next_badge_number,
                 radius: settings.marker_diameter * 0.5,
                 color: settings.color,
             },
@@ -194,7 +285,12 @@ pub(super) fn build_annotation_from_drag(
     }
     let end = if shift && matches!(tool, ToolMode::Arrow | ToolMode::Line) {
         snap_angle_15(start, current)
-    } else if shift && matches!(tool, ToolMode::Rect | ToolMode::Ellipse) {
+    } else if shift
+        && matches!(
+            tool,
+            ToolMode::Rect | ToolMode::Ellipse | ToolMode::Spotlight
+        )
+    {
         let dx = current.x - start.x;
         let dy = current.y - start.y;
         let side = dx.abs().max(dy.abs());
@@ -222,7 +318,9 @@ pub(super) fn build_annotation_from_drag(
                 rect: norm,
                 stroke: settings.color,
                 stroke_width: settings.stroke_width,
-                fill: None,
+                fill_mode: settings.shape_fill_mode,
+                stroke_style: settings.stroke_style,
+                corner_radius: settings.corner_radius,
             }
         }
         ToolMode::Ellipse => {
@@ -234,7 +332,8 @@ pub(super) fn build_annotation_from_drag(
                 rect: norm,
                 stroke: settings.color,
                 stroke_width: settings.stroke_width,
-                fill: None,
+                fill_mode: settings.shape_fill_mode,
+                stroke_style: settings.stroke_style,
             }
         }
         ToolMode::Arrow => AnnotationKind::Arrow {
@@ -242,12 +341,14 @@ pub(super) fn build_annotation_from_drag(
             end,
             color: settings.color,
             stroke_width: settings.stroke_width,
+            stroke_style: settings.stroke_style,
         },
         ToolMode::Line => AnnotationKind::Line {
             start,
             end,
             color: settings.color,
             stroke_width: settings.stroke_width,
+            stroke_style: settings.stroke_style,
         },
         ToolMode::Mosaic => {
             let norm = ViewportTransform::normalize_drag_rect(start, end);
@@ -269,10 +370,24 @@ pub(super) fn build_annotation_from_drag(
                 radius: settings.blur_radius,
             }
         }
+        ToolMode::Spotlight => {
+            let norm = ViewportTransform::normalize_drag_rect(start, end);
+            if norm.width < 1. || norm.height < 1. {
+                return None;
+            }
+            AnnotationKind::Spotlight {
+                region: norm,
+                shape: settings.spotlight_shape,
+                corner_radius: settings.corner_radius,
+                dim_opacity: settings.spotlight_opacity,
+            }
+        }
         ToolMode::Pointer
         | ToolMode::Pan
+        | ToolMode::Eyedropper
         | ToolMode::Crop
         | ToolMode::Brush
+        | ToolMode::Highlighter
         | ToolMode::Number
         | ToolMode::Text => {
             return None;

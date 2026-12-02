@@ -4,14 +4,19 @@
 mod tests;
 
 use std::{
+    cmp::Ordering,
     path::{Path, PathBuf},
+    sync::Arc,
     time::SystemTime,
 };
 
 use gds::service::image::source::Format;
-use std::sync::Arc;
 
-use crate::shared::{format::format_byte_size, natural_sort};
+use crate::shared::{
+    format::format_byte_size,
+    natural_sort,
+    sort::{CatalogSort, CatalogSortDirection, CatalogSortKey},
+};
 
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct CatalogEntryMeta {
@@ -69,14 +74,80 @@ impl CatalogEntry {
     }
 }
 
+/// Total deterministic comparator ordering catalog entries under `sort`.
+/// Entries with missing metadata (`None`) sort after populated entries regardless of direction.
+pub fn compare_entries(a: &CatalogEntry, b: &CatalogEntry, sort: CatalogSort) -> Ordering {
+    let name_ord = || natural_sort::compare_paths(&a.path, &b.path);
+    let primary = match sort.key {
+        CatalogSortKey::Name => match sort.direction {
+            CatalogSortDirection::Ascending => name_ord(),
+            CatalogSortDirection::Descending => name_ord().reverse(),
+        },
+        CatalogSortKey::Modified => {
+            compare_optional(a.meta.modified, b.meta.modified, sort.direction)
+        }
+        CatalogSortKey::Size => compare_optional(a.meta.bytes, b.meta.bytes, sort.direction),
+    };
+    primary.then_with(name_ord)
+}
+
+fn compare_optional<T: Ord>(
+    a: Option<T>,
+    b: Option<T>,
+    direction: CatalogSortDirection,
+) -> Ordering {
+    match (a, b) {
+        (Some(lhs), Some(rhs)) => match direction {
+            CatalogSortDirection::Ascending => lhs.cmp(&rhs),
+            CatalogSortDirection::Descending => rhs.cmp(&lhs),
+        },
+        (Some(_), None) => Ordering::Less,
+        (None, Some(_)) => Ordering::Greater,
+        (None, None) => Ordering::Equal,
+    }
+}
+
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct CatalogState {
     pub directory: Option<PathBuf>,
     pub entries: Vec<CatalogEntry>,
     pub current_index: Option<usize>,
+    pub sort: CatalogSort,
 }
 
 impl CatalogState {
+    pub fn set_sort(&mut self, sort: CatalogSort) -> bool {
+        if self.sort == sort {
+            return false;
+        }
+        self.sort = sort;
+        self.resort_preserving_current();
+        true
+    }
+
+    pub fn resort_preserving_current(&mut self) {
+        let active = self.current_path().cloned();
+        let sort = self.sort;
+        self.entries.sort_by(|a, b| compare_entries(a, b, sort));
+        if let Some(active) = active {
+            self.current_index = self.find_index(&active);
+        }
+    }
+
+    /// Inserts a newly observed image entry or updates an existing entry's metadata,
+    /// re-sorting while preserving the currently selected path.
+    pub fn upsert_entry(&mut self, entry: CatalogEntry) -> bool {
+        if let Some(pos) = self.find_index(&entry.path) {
+            if self.entries[pos] == entry {
+                return false;
+            }
+            self.entries[pos] = entry;
+        } else {
+            self.entries.push(entry);
+        }
+        self.resort_preserving_current();
+        true
+    }
     pub fn position_display(&self) -> Option<(usize, usize)> {
         let index = self.current_index?;
         (!self.entries.is_empty()).then_some((index + 1, self.entries.len()))
@@ -165,26 +236,16 @@ impl CatalogState {
         let Some(pos) = self.find_index(old) else {
             return;
         };
-        self.entries.remove(pos);
-        let insert_idx = self
-            .entries
-            .binary_search_by(|entry| natural_sort::compare_paths(&entry.path, &new_path))
-            .unwrap_or_else(|idx| idx);
-        self.entries
-            .insert(insert_idx, CatalogEntry::new(new_path, new_meta));
-        self.current_index = if self.current_index == Some(pos) {
-            Some(insert_idx)
+        let was_current = self.current_index == Some(pos);
+        let active = if was_current {
+            Some(new_path.clone())
         } else {
-            self.current_index.map(|mut cur| {
-                if cur > pos {
-                    cur -= 1;
-                }
-                if insert_idx <= cur {
-                    cur += 1;
-                }
-                cur
-            })
+            self.current_path().cloned()
         };
+        self.entries[pos] = CatalogEntry::new(new_path, new_meta);
+        let sort = self.sort;
+        self.entries.sort_by(|a, b| compare_entries(a, b, sort));
+        self.current_index = active.as_deref().and_then(|path| self.find_index(path));
     }
 
     /// Synchronously updates an entry's cached size, mtime, and formatted subtitle after save/commit.
@@ -200,6 +261,9 @@ impl CatalogState {
         let entry = &mut self.entries[pos];
         let next_modified = modified.or(entry.meta.modified);
         entry.meta = CatalogEntryMeta::new(&entry.path, Some(byte_len), next_modified);
+        if self.sort.key != CatalogSortKey::Name {
+            self.resort_preserving_current();
+        }
         true
     }
 
@@ -220,8 +284,6 @@ impl CatalogState {
     }
 
     fn find_index(&self, target: &Path) -> Option<usize> {
-        self.entries
-            .binary_search_by(|entry| natural_sort::compare_paths(&entry.path, target))
-            .ok()
+        self.entries.iter().position(|entry| entry.path == target)
     }
 }

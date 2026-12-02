@@ -7,7 +7,7 @@ use gds::service::image::{
     PixelRect,
     decode::DecodedImage,
     metadata::{EditableFields, ExifSummary, MetadataBundle, TechnicalFacts},
-    ops::{OrthogonalRotation, apply_transform},
+    ops::{OrthogonalRotation, SpotlightShape, StrokeStyle, apply_transform},
     source::{Format, MemoryOrigin, Origin},
 };
 use image::{Rgba, RgbaImage, imageops};
@@ -15,9 +15,9 @@ use image::{Rgba, RgbaImage, imageops};
 use super::{
     ActiveInteraction, CoalesceKey, EditCommand, EditHistory, FinishOutcome, HandleKind, HitTarget,
     HoverTarget, MAX_UNDO_DEPTH, PointerDownInput, PointerModifiers, PointerMoveOutcome,
-    PropertyValue, ReorderOp, ResizeModifiers, SelectionSet, ToolFsm, ToolMode, handles_for_item,
-    hit_test_canvas, hit_test_cycle_stack, hover_test_canvas, marquee_hits, reorder_annotations,
-    resize_item_with_handle, translate_group,
+    PropertyValue, ReorderOp, ResizeModifiers, SelectionSet, ShapeFillMode, TextBackdrop, ToolFsm,
+    ToolMode, handles_for_item, hit_test_canvas, hit_test_cycle_stack, hover_test_canvas,
+    marquee_hits, reorder_annotations, resize_item_with_handle, translate_group,
 };
 use crate::{
     entities::document::{
@@ -78,14 +78,16 @@ fn count_undos(doc: &mut DocumentState, history: &mut EditHistory) -> usize {
     n
 }
 
-fn rect_item(id: u64, rect: Rect2, color: RgbaColor, fill: Option<RgbaColor>) -> AnnotationItem {
+fn rect_item(id: u64, rect: Rect2, color: RgbaColor, fill_mode: ShapeFillMode) -> AnnotationItem {
     AnnotationItem {
         id: AnnotationId(id),
         kind: AnnotationKind::Rect {
             rect,
             stroke: color,
             stroke_width: 4.0,
-            fill,
+            fill_mode,
+            stroke_style: StrokeStyle::Solid,
+            corner_radius: 0.0,
         },
     }
 }
@@ -99,6 +101,7 @@ fn text_item(id: u64, pos: [f32; 2], content: &str, font_size: f32) -> Annotatio
             content: content.to_owned(),
             color: RgbaColor::BLUE,
             font_size,
+            backdrop: TextBackdrop::Plain,
         },
     }
 }
@@ -109,18 +112,23 @@ fn edit_history_preserves_annotations_across_transforms_and_crop_undo() {
     let mut history = EditHistory::default();
     let mut fsm = ToolFsm::default();
 
-    let inside = rect_item(1, Rect2::new(30.0, 30.0, 40.0, 30.0), RgbaColor::RED, None);
+    let inside = rect_item(
+        1,
+        Rect2::new(30.0, 30.0, 40.0, 30.0),
+        RgbaColor::RED,
+        ShapeFillMode::Outline,
+    );
     let crossing = rect_item(
         2,
         Rect2::new(10.0, 40.0, 30.0, 20.0),
         RgbaColor::GREEN,
-        None,
+        ShapeFillMode::Outline,
     );
     let outside = rect_item(
         3,
         Rect2::new(140.0, 80.0, 30.0, 20.0),
         RgbaColor::BLUE,
-        None,
+        ShapeFillMode::Outline,
     );
     let label = text_item(4, [40.0, 45.0], "Keep me", 18.0);
     history.apply(
@@ -270,6 +278,7 @@ fn tool_fsm_drag_rejects_off_canvas_arrows_and_preserves_annotation_ids() {
             end: Point2::new(60.0, 45.0),
             color: RgbaColor::RED,
             stroke_width: 3.0,
+            stroke_style: StrokeStyle::Solid,
         }
     );
 }
@@ -284,7 +293,12 @@ fn edit_history_enforces_max_undo_depth() {
 
 #[test]
 fn hybrid_hit_testing_and_hover_obey_tool_and_screen_scale_rules() {
-    let hollow = rect_item(1, Rect2::new(20.0, 20.0, 100.0, 80.0), RgbaColor::RED, None);
+    let hollow = rect_item(
+        1,
+        Rect2::new(20.0, 20.0, 100.0, 80.0),
+        RgbaColor::RED,
+        ShapeFillMode::Outline,
+    );
     let nested_text = text_item(2, [45.0, 50.0], "Inner", 18.0);
     let mosaic = AnnotationItem {
         id: AnnotationId(3),
@@ -408,7 +422,12 @@ fn hybrid_hit_testing_and_hover_obey_tool_and_screen_scale_rules() {
     );
 
     // Cycle stack collects top-to-bottom overlapping hits; marquee collects intersecting objects.
-    let stack_rect = rect_item(4, Rect2::new(140.0, 20.0, 60.0, 60.0), RgbaColor::RED, None);
+    let stack_rect = rect_item(
+        4,
+        Rect2::new(140.0, 20.0, 60.0, 60.0),
+        RgbaColor::RED,
+        ShapeFillMode::Outline,
+    );
     let stacked = vec![annotations[2].clone(), stack_rect];
     assert_eq!(
         hit_test_cycle_stack(&stacked, Point2::new(140.0, 50.0), 1.0),
@@ -453,8 +472,18 @@ fn hybrid_hit_testing_and_hover_obey_tool_and_screen_scale_rules() {
 
 #[test]
 fn group_translation_preserves_off_canvas_geometry_and_handles_resize_correctly() {
-    let left_rect = rect_item(1, Rect2::new(10.0, 20.0, 20.0, 20.0), RgbaColor::RED, None);
-    let right_rect = rect_item(2, Rect2::new(60.0, 20.0, 20.0, 20.0), RgbaColor::BLUE, None);
+    let left_rect = rect_item(
+        1,
+        Rect2::new(10.0, 20.0, 20.0, 20.0),
+        RgbaColor::RED,
+        ShapeFillMode::Outline,
+    );
+    let right_rect = rect_item(
+        2,
+        Rect2::new(60.0, 20.0, 20.0, 20.0),
+        RgbaColor::BLUE,
+        ShapeFillMode::Outline,
+    );
     let (moved, dx, dy) = translate_group(&[left_rect, right_rect], -50.0, 15.0, false);
     assert_eq!((dx, dy), (-50.0, 15.0));
     assert_eq!(moved[0].visual_bounds().x, -40.0);
@@ -465,7 +494,12 @@ fn group_translation_preserves_off_canvas_geometry_and_handles_resize_correctly(
     );
 
     // Axis-flip across opposite corner when dragging Se past Nw, plus Shift 1:1 lock.
-    let box_item = rect_item(3, Rect2::new(40.0, 40.0, 30.0, 20.0), RgbaColor::RED, None);
+    let box_item = rect_item(
+        3,
+        Rect2::new(40.0, 40.0, 30.0, 20.0),
+        RgbaColor::RED,
+        ShapeFillMode::Outline,
+    );
     let flipped = resize_item_with_handle(
         &box_item,
         HandleKind::Se,
@@ -486,6 +520,7 @@ fn group_translation_preserves_off_canvas_geometry_and_handles_resize_correctly(
             end: Point2::new(100.0, 50.0),
             color: RgbaColor::RED,
             stroke_width: 2.0,
+            stroke_style: StrokeStyle::Solid,
         },
     };
     let snapped = resize_item_with_handle(
@@ -505,6 +540,7 @@ fn group_translation_preserves_off_canvas_geometry_and_handles_resize_correctly(
             end: Point2::new(90.0, 50.0),
             color: RgbaColor::RED,
             stroke_width: 2.0,
+            stroke_style: StrokeStyle::Solid,
         }
     );
 
@@ -527,11 +563,36 @@ fn group_translation_preserves_off_canvas_geometry_and_handles_resize_correctly(
 #[test]
 fn reorder_annotations_preserves_multiselection_relative_order() {
     let items = vec![
-        rect_item(1, Rect2::new(0.0, 0.0, 10.0, 10.0), RgbaColor::RED, None),
-        rect_item(2, Rect2::new(0.0, 0.0, 10.0, 10.0), RgbaColor::GREEN, None),
-        rect_item(3, Rect2::new(0.0, 0.0, 10.0, 10.0), RgbaColor::BLUE, None),
-        rect_item(4, Rect2::new(0.0, 0.0, 10.0, 10.0), RgbaColor::WHITE, None),
-        rect_item(5, Rect2::new(0.0, 0.0, 10.0, 10.0), RgbaColor::BLACK, None),
+        rect_item(
+            1,
+            Rect2::new(0.0, 0.0, 10.0, 10.0),
+            RgbaColor::RED,
+            ShapeFillMode::Outline,
+        ),
+        rect_item(
+            2,
+            Rect2::new(0.0, 0.0, 10.0, 10.0),
+            RgbaColor::GREEN,
+            ShapeFillMode::Outline,
+        ),
+        rect_item(
+            3,
+            Rect2::new(0.0, 0.0, 10.0, 10.0),
+            RgbaColor::BLUE,
+            ShapeFillMode::Outline,
+        ),
+        rect_item(
+            4,
+            Rect2::new(0.0, 0.0, 10.0, 10.0),
+            RgbaColor::WHITE,
+            ShapeFillMode::Outline,
+        ),
+        rect_item(
+            5,
+            Rect2::new(0.0, 0.0, 10.0, 10.0),
+            RgbaColor::BLACK,
+            ShapeFillMode::Outline,
+        ),
     ];
     let sel = SelectionSet::from_ids([AnnotationId(2), AnnotationId(4)]);
 
@@ -591,8 +652,18 @@ fn reorder_annotations_preserves_multiselection_relative_order() {
 fn history_coalescing_breaks_at_boundaries_and_merges_within_window() {
     let mut doc = dummy_document(100, 100);
     doc.annotations = vec![
-        rect_item(1, Rect2::new(10.0, 10.0, 20.0, 20.0), RgbaColor::RED, None),
-        rect_item(2, Rect2::new(40.0, 40.0, 20.0, 20.0), RgbaColor::BLUE, None),
+        rect_item(
+            1,
+            Rect2::new(10.0, 10.0, 20.0, 20.0),
+            RgbaColor::RED,
+            ShapeFillMode::Outline,
+        ),
+        rect_item(
+            2,
+            Rect2::new(40.0, 40.0, 20.0, 20.0),
+            RgbaColor::BLUE,
+            ShapeFillMode::Outline,
+        ),
     ];
     let mut history = EditHistory::default();
     let t0 = Instant::now();
@@ -664,7 +735,12 @@ fn text_draft_and_mixed_property_summary_keep_transactions_and_defaults_clean() 
     let mut history = EditHistory::default();
     let mut fsm = ToolFsm::default();
 
-    let r1 = rect_item(1, Rect2::new(10.0, 10.0, 30.0, 30.0), RgbaColor::RED, None);
+    let r1 = rect_item(
+        1,
+        Rect2::new(10.0, 10.0, 30.0, 30.0),
+        RgbaColor::RED,
+        ShapeFillMode::Outline,
+    );
     let m2 = AnnotationItem {
         id: AnnotationId(2),
         kind: AnnotationKind::Mosaic {
@@ -676,7 +752,7 @@ fn text_draft_and_mixed_property_summary_keep_transactions_and_defaults_clean() 
         3,
         Rect2::new(110.0, 10.0, 30.0, 30.0),
         RgbaColor::BLUE,
-        None,
+        ShapeFillMode::Outline,
     );
     let t4 = text_item(4, [20.0, 80.0], "Original", 20.0);
     doc.annotations = vec![r1, m2, r3, t4];
@@ -738,7 +814,7 @@ fn pointer_threshold_alt_drag_duplicate_and_safe_delete_behave_per_spec() {
         1,
         Rect2::new(20.0, 20.0, 40.0, 40.0),
         RgbaColor::RED,
-        None,
+        ShapeFillMode::Outline,
     )];
     doc.next_annotation_id = 2;
 
@@ -982,7 +1058,12 @@ fn verify_spatial_sequence_alignment_and_undo(ops: &[SpatialTransformOp], expect
     let mut doc = unique_pixel_document(16, 10);
     let target_px = (3_u32, 2_u32);
     let expected_pixel = *doc.decoded.rgba.get_pixel(target_px.0, target_px.1);
-    let marker_rect = rect_item(1, Rect2::new(3.0, 2.0, 1.0, 1.0), RgbaColor::RED, None);
+    let marker_rect = rect_item(
+        1,
+        Rect2::new(3.0, 2.0, 1.0, 1.0),
+        RgbaColor::RED,
+        ShapeFillMode::Outline,
+    );
     let marker_number = AnnotationItem {
         id: AnnotationId(2),
         kind: AnnotationKind::Number {
@@ -1069,4 +1150,237 @@ fn spatial_transforms_keep_pixels_and_annotations_aligned_with_exact_undo() {
         &[FlipHorizontal, RotateCw, RotateCw, FlipVertical],
         true,
     );
+}
+
+#[test]
+fn highlighter_spotlight_shape_styles_and_custom_numbering_work_end_to_end() {
+    let mut doc = dummy_document(320, 240);
+    let mut history = EditHistory::default();
+    let mut fsm = ToolFsm::default();
+    let none = PointerModifiers::default();
+
+    // Highlighter freehand draw uses highlighter width independently of stroke width.
+    fsm.set_tool(ToolMode::Highlighter, &mut history);
+    fsm.apply_color(RgbaColor::AMBER, Some(&mut doc), &mut history);
+    fsm.apply_highlighter_width(30.0, Some(&mut doc), &mut history);
+    fsm.on_pointer_down(
+        &doc,
+        &mut history,
+        PointerDownInput {
+            vp_pt: Point2::new(20.0, 30.0),
+            img_pt: Point2::new(20.0, 30.0),
+            scale: 1.0,
+            modifiers: none,
+            click_count: 1,
+        },
+    );
+    fsm.on_pointer_move(
+        &doc,
+        Point2::new(140.0, 30.0),
+        Point2::new(140.0, 30.0),
+        none,
+    );
+    assert_eq!(
+        fsm.on_pointer_up(&mut doc, &mut history, 1.0),
+        FinishOutcome::Committed
+    );
+    assert_eq!(doc.annotations[0].highlighter_width(), Some(30.0));
+    assert_eq!(fsm.settings.stroke_width, 3.0);
+
+    // Spotlight creates a cutout region and supports shape/radius/opacity updates.
+    fsm.set_tool(ToolMode::Spotlight, &mut history);
+    fsm.apply_spotlight_shape(SpotlightShape::Rect, Some(&mut doc), &mut history);
+    fsm.apply_corner_radius(12.0, Some(&mut doc), &mut history);
+    fsm.apply_spotlight_opacity(192, Some(&mut doc), &mut history);
+    fsm.on_pointer_down(
+        &doc,
+        &mut history,
+        PointerDownInput {
+            vp_pt: Point2::new(40.0, 60.0),
+            img_pt: Point2::new(40.0, 60.0),
+            scale: 1.0,
+            modifiers: none,
+            click_count: 1,
+        },
+    );
+    fsm.on_pointer_move(
+        &doc,
+        Point2::new(180.0, 150.0),
+        Point2::new(180.0, 150.0),
+        none,
+    );
+    assert_eq!(
+        fsm.on_pointer_up(&mut doc, &mut history, 1.0),
+        FinishOutcome::Committed
+    );
+    assert_eq!(
+        doc.annotations[1].spotlight_shape(),
+        Some(SpotlightShape::Rect)
+    );
+    assert_eq!(doc.annotations[1].corner_radius(), Some(12.0));
+    assert_eq!(doc.annotations[1].spotlight_opacity(), Some(192));
+
+    // Number custom start counter advances only on commit and resets cleanly to max + 1.
+    fsm.set_tool(ToolMode::Number, &mut history);
+    assert!(fsm.set_next_number(Some(5)));
+    assert_eq!(fsm.effective_next_number(&doc), 5);
+    fsm.on_pointer_down(
+        &doc,
+        &mut history,
+        PointerDownInput {
+            vp_pt: Point2::new(60.0, 60.0),
+            img_pt: Point2::new(60.0, 60.0),
+            scale: 1.0,
+            modifiers: none,
+            click_count: 1,
+        },
+    );
+    // Transient preview does not advance the override before commit.
+    let _ = fsm.transient_annotations(&doc);
+    assert_eq!(fsm.next_number_override, Some(5));
+    assert_eq!(
+        fsm.on_pointer_up(&mut doc, &mut history, 1.0),
+        FinishOutcome::Committed
+    );
+    assert_eq!(doc.annotations[2].marker_number(), Some(5));
+    assert_eq!(fsm.next_number_override, Some(6));
+
+    // Resetting override falls back to max + 1 (6), and restarting at 1 works.
+    assert!(fsm.set_next_number(None));
+    assert_eq!(fsm.effective_next_number(&doc), 6);
+    assert!(fsm.set_next_number(Some(1)));
+    assert_eq!(fsm.effective_next_number(&doc), 1);
+
+    // Selecting the number badge lets the user renumber it directly.
+    fsm.set_tool(ToolMode::Pointer, &mut history);
+    fsm.selection.set_single(doc.annotations[2].id);
+    fsm.apply_marker_number(9, Some(&mut doc), &mut history);
+    assert_eq!(doc.annotations[2].marker_number(), Some(9));
+}
+
+#[test]
+fn multiple_spotlights_group_automatically_and_sync_scrim_opacity() {
+    let mut doc = dummy_document(320, 240);
+    let mut history = EditHistory::default();
+    let mut fsm = ToolFsm::default();
+    let none = PointerModifiers::default();
+
+    // Draw Spotlight #1, then an Arrow on top, then Spotlight #2.
+    fsm.set_tool(ToolMode::Spotlight, &mut history);
+    fsm.apply_spotlight_opacity(140, Some(&mut doc), &mut history);
+    fsm.on_pointer_down(
+        &doc,
+        &mut history,
+        PointerDownInput {
+            vp_pt: Point2::new(20.0, 20.0),
+            img_pt: Point2::new(20.0, 20.0),
+            scale: 1.0,
+            modifiers: none,
+            click_count: 1,
+        },
+    );
+    fsm.on_pointer_move(
+        &doc,
+        Point2::new(100.0, 90.0),
+        Point2::new(100.0, 90.0),
+        none,
+    );
+    assert_eq!(
+        fsm.on_pointer_up(&mut doc, &mut history, 1.0),
+        FinishOutcome::Committed
+    );
+
+    fsm.set_tool(ToolMode::Arrow, &mut history);
+    fsm.on_pointer_down(
+        &doc,
+        &mut history,
+        PointerDownInput {
+            vp_pt: Point2::new(10.0, 10.0),
+            img_pt: Point2::new(10.0, 10.0),
+            scale: 1.0,
+            modifiers: none,
+            click_count: 1,
+        },
+    );
+    fsm.on_pointer_move(&doc, Point2::new(60.0, 60.0), Point2::new(60.0, 60.0), none);
+    assert_eq!(
+        fsm.on_pointer_up(&mut doc, &mut history, 1.0),
+        FinishOutcome::Committed
+    );
+
+    // Drawing Spotlight #2 inserts right next to Spotlight #1 (index 1, underneath Arrow),
+    // and live transient preview steps `first_changed_idx` back to index 0 so both unify live.
+    fsm.set_tool(ToolMode::Spotlight, &mut history);
+    fsm.on_pointer_down(
+        &doc,
+        &mut history,
+        PointerDownInput {
+            vp_pt: Point2::new(160.0, 80.0),
+            img_pt: Point2::new(160.0, 80.0),
+            scale: 1.0,
+            modifiers: none,
+            click_count: 1,
+        },
+    );
+    assert_eq!(
+        fsm.on_pointer_move(
+            &doc,
+            Point2::new(260.0, 180.0),
+            Point2::new(260.0, 180.0),
+            none,
+        ),
+        PointerMoveOutcome::NeedsTransientPreview {
+            first_changed_idx: 0
+        }
+    );
+    let (preview_idx, preview_items) = fsm
+        .transient_annotations(&doc)
+        .expect("spotlight #2 preview");
+    assert_eq!(preview_idx, 0);
+    assert!(matches!(
+        preview_items[0].kind,
+        AnnotationKind::Spotlight { .. }
+    ));
+    assert!(matches!(
+        preview_items[1].kind,
+        AnnotationKind::Spotlight { .. }
+    ));
+    assert!(matches!(
+        preview_items[2].kind,
+        AnnotationKind::Arrow { .. }
+    ));
+    assert_eq!(
+        fsm.on_pointer_up(&mut doc, &mut history, 1.0),
+        FinishOutcome::Committed
+    );
+    assert!(matches!(
+        doc.annotations[0].kind,
+        AnnotationKind::Spotlight { .. }
+    ));
+    assert!(matches!(
+        doc.annotations[1].kind,
+        AnnotationKind::Spotlight { .. }
+    ));
+    assert!(matches!(
+        doc.annotations[2].kind,
+        AnnotationKind::Arrow { .. }
+    ));
+
+    // Selecting only Spotlight #2 and changing dim opacity updates both spotlights together.
+    fsm.set_tool(ToolMode::Pointer, &mut history);
+    fsm.selection.set_single(doc.annotations[1].id);
+    fsm.apply_spotlight_opacity(96, Some(&mut doc), &mut history);
+    assert_eq!(doc.annotations[0].spotlight_opacity(), Some(96));
+    assert_eq!(doc.annotations[1].spotlight_opacity(), Some(96));
+
+    // Undo restores opacity, then removes Spotlight #2 cleanly.
+    assert!(history.undo(&mut doc));
+    assert_eq!(doc.annotations[0].spotlight_opacity(), Some(140));
+    assert_eq!(doc.annotations[1].spotlight_opacity(), Some(140));
+    assert!(history.undo(&mut doc));
+    assert_eq!(doc.annotations.len(), 2);
+    assert!(matches!(
+        doc.annotations[1].kind,
+        AnnotationKind::Arrow { .. }
+    ));
 }

@@ -9,7 +9,7 @@ use gds::{
     app::Gds,
     i18n::text_untracked as text,
     service::{
-        image::source::{MemoryOrigin, Origin},
+        image::source::{FileStamp, MemoryOrigin, Origin},
         task_manager::Scope,
     },
     ui::{file_inspection::Cache, keytips::KeytipHostProps, notifications},
@@ -65,6 +65,7 @@ impl State {
         self.metadata = None;
         self.tool.selection.clear();
         self.tool.staged_crop = None;
+        self.tool.next_number_override = None;
         self.tool.interaction = ActiveInteraction::Idle;
         self.history.clear();
         self.transform = ViewportTransform::default();
@@ -196,6 +197,52 @@ impl LoadState {
     }
 }
 
+pub(super) struct DialogToggleState {
+    open: RwSignal<bool, LocalStorage>,
+    generation: RwSignal<u64, LocalStorage>,
+}
+
+impl DialogToggleState {
+    pub(super) fn new() -> Self {
+        Self {
+            open: RwSignal::new_local(false),
+            generation: RwSignal::new_local(0),
+        }
+    }
+
+    pub(super) fn open_signal(&self) -> RwSignal<bool, LocalStorage> {
+        self.open
+    }
+
+    pub(super) fn generation_signal(&self) -> RwSignal<u64, LocalStorage> {
+        self.generation
+    }
+
+    pub(super) fn is_open_untracked(&self) -> bool {
+        self.open.get_untracked()
+    }
+
+    pub(super) fn show(&self) {
+        self.generation.update(|g| *g += 1);
+        self.open.set(true);
+    }
+}
+
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub(super) enum ExternalFileNotice {
+    #[default]
+    None,
+    Modified {
+        stamp: FileStamp,
+    },
+    Deleted,
+}
+
+struct ActiveDirectoryWatch {
+    dir: PathBuf,
+    scope: Scope,
+}
+
 struct Workspace {
     owner: Owner,
     scope: Scope,
@@ -210,6 +257,8 @@ struct Workspace {
     settings: RwSignal<bool, LocalStorage>,
     about: RwSignal<bool, LocalStorage>,
     confirm: ConfirmState,
+    resize_dialog: DialogToggleState,
+    export_dialog: DialogToggleState,
     active_popover: RwSignal<ActivePopover, LocalStorage>,
     inline_edit: RwSignal<InlineEdit, LocalStorage>,
     inline_value: RwSignal<String, LocalStorage>,
@@ -223,6 +272,56 @@ struct Workspace {
     cancel: RefCell<CancellationToken>,
     render_schedule: Cell<RenderSchedule>,
     clipboard: RefCell<ClipboardBannerState>,
+    external_notice: RwSignal<ExternalFileNotice, LocalStorage>,
+    dismissed_external_stamp: RefCell<Option<FileStamp>>,
+    directory_watch: RefCell<Option<ActiveDirectoryWatch>>,
+}
+
+impl Workspace {
+    fn new(
+        owner: Owner,
+        scope: Scope,
+        cache: Cache,
+        workflow: CaptureWorkflow,
+        prefs: preferences::Service,
+        initial_size: Size2,
+        initial_fonts: Vec<gds::ui::field::SearchOption>,
+    ) -> Self {
+        let cancel = scope.token().child_token();
+        Self {
+            owner,
+            scope,
+            cache,
+            workflow,
+            prefs,
+            state: RefCell::default(),
+            version: RwSignal::new(0),
+            catalog_version: RwSignal::new(0),
+            paint: RwSignal::new(0),
+            overlay: RwSignal::new(0),
+            settings: RwSignal::new_local(false),
+            about: RwSignal::new_local(false),
+            confirm: ConfirmState::new(),
+            resize_dialog: DialogToggleState::new(),
+            export_dialog: DialogToggleState::new(),
+            active_popover: RwSignal::new_local(ActivePopover::default()),
+            inline_edit: RwSignal::new_local(InlineEdit::default()),
+            inline_value: RwSignal::new_local(String::new()),
+            custom_sizes: RwSignal::new_local(inspector::CustomSizes::default()),
+            fonts: RwSignal::new_local(initial_fonts),
+            viewport: NodeRef::new(),
+            size: Cell::new(initial_size),
+            load_state: RwSignal::new_local(LoadState::Idle),
+            busy: RwSignal::new_local(false),
+            epoch: Cell::new(0),
+            cancel: RefCell::new(cancel),
+            render_schedule: Cell::new(RenderSchedule::Idle),
+            clipboard: RefCell::new(ClipboardBannerState::Idle),
+            external_notice: RwSignal::new_local(ExternalFileNotice::None),
+            dismissed_external_stamp: RefCell::new(None),
+            directory_watch: RefCell::new(None),
+        }
+    }
 }
 
 #[derive(Clone, Copy)]
@@ -359,6 +458,22 @@ impl Page {
         }
     }
 
+    fn clear_external_notice(self) {
+        let w = self.window();
+        *w.dismissed_external_stamp.borrow_mut() = None;
+        if w.external_notice.get_untracked() != ExternalFileNotice::None {
+            w.external_notice.set(ExternalFileNotice::None);
+        }
+    }
+
+    fn dismiss_external_notice(self) {
+        let w = self.window();
+        if let ExternalFileNotice::Modified { stamp } = w.external_notice.get_untracked() {
+            *w.dismissed_external_stamp.borrow_mut() = Some(stamp);
+        }
+        w.external_notice.set(ExternalFileNotice::None);
+    }
+
     fn is_clipboard_dismissed(self) -> bool {
         matches!(
             *self.window().clipboard.borrow(),
@@ -466,6 +581,50 @@ impl Page {
         }
     }
 
+    pub(super) fn open_resize_dialog(self) {
+        if self.window().busy.get_untracked() || self.is_loading_untracked() {
+            return;
+        }
+        if self.read(|s| s.doc.is_none()) {
+            return;
+        }
+        self.dismiss_popovers();
+        self.flush_text();
+        self.cancel_gesture();
+        self.close_rename();
+        self.window().resize_dialog.show();
+    }
+
+    pub(super) fn open_export_dialog(self) {
+        if self.window().busy.get_untracked() || self.is_loading_untracked() {
+            return;
+        }
+        if self.read(|s| s.doc.is_none()) {
+            return;
+        }
+        self.dismiss_popovers();
+        self.flush_text();
+        self.cancel_gesture();
+        self.close_rename();
+        self.window().export_dialog.show();
+    }
+
+    pub(super) fn apply_resize_dimensions(self, target_w: u32, target_h: u32) {
+        self.flush_text();
+        self.cancel_gesture();
+        let changed = self.change(|s| {
+            let Some(doc) = s.doc.as_mut() else {
+                return false;
+            };
+            s.tool.apply_resize(target_w, target_h, doc, &mut s.history)
+        });
+        if changed {
+            self.fit();
+            self.changed();
+            self.render();
+        }
+    }
+
     fn open_confirm(self, prompt: ConfirmPrompt) {
         self.dismiss_popovers();
         self.window().confirm.show(prompt);
@@ -492,37 +651,18 @@ pub fn mount(
 ) -> AnyView {
     let scope = Gds::current().tasks().owner_scope("Images workspace");
     let cache = Cache::with_scope(scope.clone(), Default::default());
-    let p = Page(StoredValue::new_local(Rc::new(Workspace {
-        owner: Owner::current().expect("window owner"),
-        scope: scope.clone(),
+    let p = Page(StoredValue::new_local(Rc::new(Workspace::new(
+        Owner::current().expect("window owner"),
+        scope.clone(),
         cache,
         workflow,
-        prefs: prefs.clone(),
-        state: RefCell::default(),
-        version: RwSignal::new(0),
-        catalog_version: RwSignal::new(0),
-        paint: RwSignal::new(0),
-        overlay: RwSignal::new(0),
-        settings: RwSignal::new_local(false),
-        about: RwSignal::new_local(false),
-        confirm: ConfirmState::new(),
-        active_popover: RwSignal::new_local(ActivePopover::default()),
-        inline_edit: RwSignal::new_local(InlineEdit::default()),
-        inline_value: RwSignal::new_local(String::new()),
-        custom_sizes: RwSignal::new_local(inspector::CustomSizes::default()),
-        fonts: RwSignal::new_local(vec![gds::ui::field::SearchOption::new(
+        prefs.clone(),
+        Size2::new(1., 1.),
+        vec![gds::ui::field::SearchOption::new(
             "sans-serif",
             text("annotation-font-default"),
-        )]),
-        viewport: NodeRef::new(),
-        size: Cell::new(Size2::new(1., 1.)),
-        load_state: RwSignal::new_local(LoadState::Idle),
-        busy: RwSignal::new_local(false),
-        epoch: Cell::new(0),
-        cancel: RefCell::new(scope.token().child_token()),
-        render_schedule: Cell::new(RenderSchedule::Idle),
-        clipboard: RefCell::new(ClipboardBannerState::Idle),
-    })));
+        )],
+    ))));
     p.background(
         "Load annotation font families",
         || {

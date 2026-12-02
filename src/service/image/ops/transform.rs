@@ -9,6 +9,9 @@ use image::{
 
 use super::super::{Error, PixelRect};
 
+const MAX_RESIZE_EDGE_PX: u32 = 32_768;
+const MAX_RESIZE_RGBA_BYTES: u64 = 1024 * 1024 * 1024;
+
 /// Orthogonal rotation steps guaranteed lossless in pixel grid coordinates.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub enum OrthogonalRotation {
@@ -111,12 +114,27 @@ pub fn apply_transform(source: &RgbaImage, spec: &TransformSpec) -> Result<RgbaI
                 "resize dimensions must be greater than zero",
             ));
         }
-        current = Cow::Owned(imageops::resize(
-            current.as_ref(),
-            target_w,
-            target_h,
-            FilterType::Lanczos3,
-        ));
+        let decoded_bytes = u64::from(target_w)
+            .saturating_mul(u64::from(target_h))
+            .saturating_mul(4);
+        if target_w > MAX_RESIZE_EDGE_PX
+            || target_h > MAX_RESIZE_EDGE_PX
+            || decoded_bytes > MAX_RESIZE_RGBA_BYTES
+        {
+            return Err(Error::DimensionsTooLarge {
+                width: target_w,
+                height: target_h,
+                max_edge: MAX_RESIZE_EDGE_PX,
+            });
+        }
+        if (target_w, target_h) != current.dimensions() {
+            current = Cow::Owned(imageops::resize(
+                current.as_ref(),
+                target_w,
+                target_h,
+                FilterType::Lanczos3,
+            ));
+        }
     }
 
     Ok(current.into_owned())

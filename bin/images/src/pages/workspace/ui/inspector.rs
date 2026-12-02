@@ -32,6 +32,7 @@ enum StyleScope {
     Tool(ToolMode),
     Objects(Vec<AnnotationId>),
     TextDraft(Vec<AnnotationId>),
+    Crop,
 }
 
 impl StyleScope {
@@ -40,6 +41,7 @@ impl StyleScope {
             Self::Tool(_) => StyleTarget::Tool,
             Self::Objects(_) => StyleTarget::Objects,
             Self::TextDraft(_) => StyleTarget::TextDraft,
+            Self::Crop => StyleTarget::Crop,
         }
     }
 
@@ -47,6 +49,7 @@ impl StyleScope {
         match self {
             Self::Tool(_) => "inspector-tool-style",
             Self::Objects(_) | Self::TextDraft(_) => "inspector-object-style",
+            Self::Crop => "tool-crop",
         }
     }
 }
@@ -55,16 +58,19 @@ fn tool_icon(mode: ToolMode) -> IconName {
     match mode {
         ToolMode::Pointer => IconName::MousePointer,
         ToolMode::Pan => IconName::Hand,
+        ToolMode::Eyedropper => IconName::Pipette,
         ToolMode::Crop => IconName::Crop,
         ToolMode::Rect => IconName::Square,
         ToolMode::Ellipse => IconName::Circle,
         ToolMode::Arrow => IconName::ArrowUpRight,
         ToolMode::Line => IconName::Minus,
         ToolMode::Brush => IconName::Pencil,
+        ToolMode::Highlighter => IconName::Highlighter,
         ToolMode::Text => IconName::Type,
         ToolMode::Number => IconName::CircleNumber1,
         ToolMode::Mosaic => IconName::Grid2x2,
         ToolMode::Blur => IconName::Droplet,
+        ToolMode::Spotlight => IconName::Focus,
     }
 }
 
@@ -229,12 +235,15 @@ pub(super) fn InspectorPanel(page: Page) -> impl IntoView {
                 StyleTarget::Tool => StyleScope::Tool(state.tool.tool),
                 StyleTarget::Objects => StyleScope::Objects(selected_ids()),
                 StyleTarget::TextDraft => StyleScope::TextDraft(selected_ids()),
+                StyleTarget::Crop => StyleScope::Crop,
             })
         })
     });
     let inspector_popovers = [
         page.popover_binding(ActivePopover::ColorSelector),
         page.popover_binding(ActivePopover::CustomSize(Dimension::Stroke)),
+        page.popover_binding(ActivePopover::CustomSize(Dimension::Highlighter)),
+        page.popover_binding(ActivePopover::CustomSize(Dimension::CornerRadius)),
         page.popover_binding(ActivePopover::CustomSize(Dimension::Marker)),
         page.popover_binding(ActivePopover::CustomSize(Dimension::Font)),
         page.popover_binding(ActivePopover::CustomSize(Dimension::Mosaic)),
@@ -307,6 +316,7 @@ pub(super) fn InspectorPanel(page: Page) -> impl IntoView {
                         ) {
                             ToolButton(page = page, mode = ToolMode::Pointer)
                             ToolButton(page = page, mode = ToolMode::Pan)
+                            ToolButton(page = page, mode = ToolMode::Eyedropper)
                         }
                         row(
                             class = "images-tool-section",
@@ -317,9 +327,11 @@ pub(super) fn InspectorPanel(page: Page) -> impl IntoView {
                             {button(page, Command::Cw)}
                             {button(page, Command::FlipH)}
                             {button(page, Command::FlipV)}
+                            {button(page, Command::Resize)}
                             ToolButton(page = page, mode = ToolMode::Crop)
                             ToolButton(page = page, mode = ToolMode::Mosaic)
                             ToolButton(page = page, mode = ToolMode::Blur)
+                            ToolButton(page = page, mode = ToolMode::Spotlight)
                         }
                         row(
                             class = "images-tool-section",
@@ -331,6 +343,7 @@ pub(super) fn InspectorPanel(page: Page) -> impl IntoView {
                             ToolButton(page = page, mode = ToolMode::Ellipse)
                             ToolButton(page = page, mode = ToolMode::Line)
                             ToolButton(page = page, mode = ToolMode::Brush)
+                            ToolButton(page = page, mode = ToolMode::Highlighter)
                             ToolButton(page = page, mode = ToolMode::Text)
                             ToolButton(page = page, mode = ToolMode::Number)
                         }

@@ -76,6 +76,15 @@ pub async fn write_png(bytes: Vec<u8>) -> anyhow::Result<()> {
     Ok(())
 }
 
+/// Writes plain UTF-8 text to the system clipboard.
+pub fn write_text(text: String) -> bool {
+    let Some(clip) = try_use_clipboard() else {
+        return false;
+    };
+    clip.set_text(ClipboardKind::Standard, text);
+    true
+}
+
 fn probe_mime_types() -> Vec<String> {
     vec![GNOME_FILES.to_owned(), URI_LIST.to_owned()]
 }

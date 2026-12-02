@@ -106,23 +106,29 @@ pub fn resize_item_with_handle(
             rect,
             stroke,
             stroke_width,
-            fill,
+            fill_mode,
+            stroke_style,
+            corner_radius,
         } => AnnotationKind::Rect {
             rect: resize_region(*rect),
             stroke: *stroke,
             stroke_width: *stroke_width,
-            fill: *fill,
+            fill_mode: *fill_mode,
+            stroke_style: *stroke_style,
+            corner_radius: *corner_radius,
         },
         AnnotationKind::Ellipse {
             rect,
             stroke,
             stroke_width,
-            fill,
+            fill_mode,
+            stroke_style,
         } => AnnotationKind::Ellipse {
             rect: resize_region(*rect),
             stroke: *stroke,
             stroke_width: *stroke_width,
-            fill: *fill,
+            fill_mode: *fill_mode,
+            stroke_style: *stroke_style,
         },
         AnnotationKind::Mosaic { region, block_size } => AnnotationKind::Mosaic {
             region: resize_region(*region),
@@ -132,11 +138,23 @@ pub fn resize_item_with_handle(
             region: resize_region(*region),
             radius: *radius,
         },
+        AnnotationKind::Spotlight {
+            region,
+            shape,
+            corner_radius,
+            dim_opacity,
+        } => AnnotationKind::Spotlight {
+            region: resize_region(*region),
+            shape: *shape,
+            corner_radius: *corner_radius,
+            dim_opacity: *dim_opacity,
+        },
         AnnotationKind::Arrow {
             start,
             end,
             color,
             stroke_width,
+            stroke_style,
         } => {
             let (next_start, next_end) =
                 resize_segment(*start, *end, handle, target, modifiers.shift);
@@ -145,6 +163,7 @@ pub fn resize_item_with_handle(
                 end: next_end,
                 color: *color,
                 stroke_width: *stroke_width,
+                stroke_style: *stroke_style,
             }
         }
         AnnotationKind::Line {
@@ -152,6 +171,7 @@ pub fn resize_item_with_handle(
             end,
             color,
             stroke_width,
+            stroke_style,
         } => {
             let (next_start, next_end) =
                 resize_segment(*start, *end, handle, target, modifiers.shift);
@@ -160,39 +180,29 @@ pub fn resize_item_with_handle(
                 end: next_end,
                 color: *color,
                 stroke_width: *stroke_width,
+                stroke_style: *stroke_style,
             }
         }
         AnnotationKind::Brush {
             points,
             color,
             stroke_width,
-        } => {
-            let orig_bounds = original.visual_bounds();
-            let next_bounds = resize_region(orig_bounds);
-            let mapped = points
-                .iter()
-                .map(|&pt| {
-                    let nx = if orig_bounds.width > 1e-4 {
-                        next_bounds.x
-                            + ((pt.x - orig_bounds.x) / orig_bounds.width) * next_bounds.width
-                    } else {
-                        next_bounds.x + next_bounds.width * 0.5
-                    };
-                    let ny = if orig_bounds.height > 1e-4 {
-                        next_bounds.y
-                            + ((pt.y - orig_bounds.y) / orig_bounds.height) * next_bounds.height
-                    } else {
-                        next_bounds.y + next_bounds.height * 0.5
-                    };
-                    Point2::new(nx, ny)
-                })
-                .collect();
-            AnnotationKind::Brush {
-                points: mapped,
-                color: *color,
-                stroke_width: *stroke_width,
-            }
-        }
+        } => AnnotationKind::Brush {
+            points: scale_points_to_bounds(points, original.visual_bounds(), resize_region),
+            color: *color,
+            stroke_width: *stroke_width,
+        },
+        AnnotationKind::Highlighter {
+            points,
+            color,
+            stroke_width,
+            opacity,
+        } => AnnotationKind::Highlighter {
+            points: scale_points_to_bounds(points, original.visual_bounds(), resize_region),
+            color: *color,
+            stroke_width: *stroke_width,
+            opacity: *opacity,
+        },
         AnnotationKind::Number { number, color, .. } => {
             let bounds = resize_box(
                 original.visual_bounds(),
@@ -218,6 +228,7 @@ pub fn resize_item_with_handle(
             color,
             font_size,
             family,
+            backdrop,
         } => {
             let (next_position, next_font_size) =
                 resize_text(*position, content, *font_size, family, handle, target);
@@ -227,6 +238,7 @@ pub fn resize_item_with_handle(
                 color: *color,
                 font_size: next_font_size,
                 family: family.clone(),
+                backdrop: *backdrop,
             }
         }
     };
@@ -235,6 +247,30 @@ pub fn resize_item_with_handle(
         id: original.id,
         kind,
     }
+}
+
+fn scale_points_to_bounds(
+    points: &[Point2],
+    orig_bounds: Rect2,
+    resize_region: impl FnOnce(Rect2) -> Rect2,
+) -> Vec<Point2> {
+    let next_bounds = resize_region(orig_bounds);
+    points
+        .iter()
+        .map(|&pt| {
+            let nx = if orig_bounds.width > 1e-4 {
+                next_bounds.x + ((pt.x - orig_bounds.x) / orig_bounds.width) * next_bounds.width
+            } else {
+                next_bounds.x + next_bounds.width * 0.5
+            };
+            let ny = if orig_bounds.height > 1e-4 {
+                next_bounds.y + ((pt.y - orig_bounds.y) / orig_bounds.height) * next_bounds.height
+            } else {
+                next_bounds.y + next_bounds.height * 0.5
+            };
+            Point2::new(nx, ny)
+        })
+        .collect()
 }
 
 pub fn snap_angle_15(fixed: Point2, moving: Point2) -> Point2 {

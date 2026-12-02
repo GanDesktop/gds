@@ -20,6 +20,7 @@ use super::{
         inspector::{self, InspectorPanelProps},
         *,
     },
+    dialogs::{ExportDialogProps, ResizeDialogProps},
     filmstrip::FilmstripProps,
     overlays::{CropActionBarProps, TextAnnotationEditorProps},
     styles::WORKSPACE_CSS,
@@ -320,6 +321,8 @@ pub(in crate::pages::workspace::ui) fn WorkspaceView(page: Page) -> impl IntoVie
                 destructive = true,
                 on_decision = decide,
             )
+            ResizeDialog(page = page)
+            ExportDialog(page = page)
             AboutDialog(open = about, application = Application::cargo("gds-images"))
         }
     }

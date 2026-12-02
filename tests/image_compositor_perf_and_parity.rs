@@ -4,7 +4,10 @@ use std::time::{Duration, Instant};
 
 use gds::service::image::{
     PixelRect,
-    ops::{RasterOp, composite_ops, composite_ops_clipped, measure_text_bounds},
+    ops::{
+        BlendMode, RasterOp, SpotlightShape, StrokeStyle, composite_ops, composite_ops_clipped,
+        measure_text_bounds,
+    },
 };
 use image::{Rgba, RgbaImage};
 
@@ -157,6 +160,8 @@ fn rich_torture_scene_ops() -> Vec<RasterOp> {
             height: 150.0,
             color: [230, 60, 40, 255],
             stroke_width: 3.0,
+            stroke_style: StrokeStyle::Solid,
+            corner_radius: 0.0,
             fill: Some([40, 170, 110, 180]),
         },
         // Index 1: long arrow crossing underneath BOTH GaussianBlur [2] and Mosaic [3] (R2).
@@ -165,6 +170,7 @@ fn rich_torture_scene_ops() -> Vec<RasterOp> {
             end: [395.0, 175.0],
             color: [255, 40, 40, 255],
             stroke_width: 5.0,
+            stroke_style: StrokeStyle::Solid,
         },
         // Index 2: GaussianBlur over lower rect & arrow (x: 100..210, y: 70..150, radius 4).
         RasterOp::GaussianBlur {
@@ -189,6 +195,7 @@ fn rich_torture_scene_ops() -> Vec<RasterOp> {
             height: 95.0,
             color: [200, 30, 190, 255],
             stroke_width: 3.0,
+            stroke_style: StrokeStyle::Solid,
             fill: Some([250, 200, 40, 90]),
         },
         // Index 6: Line crossing lower canvas.
@@ -197,6 +204,7 @@ fn rich_torture_scene_ops() -> Vec<RasterOp> {
             end: [320.0, 315.0],
             color: [10, 210, 175, 255],
             stroke_width: 3.5,
+            stroke_style: StrokeStyle::Solid,
         },
         // Index 7: Arrow with prominent arrowhead.
         RasterOp::Arrow {
@@ -204,6 +212,7 @@ fn rich_torture_scene_ops() -> Vec<RasterOp> {
             end: [345.0, 235.0],
             color: [30, 80, 240, 255],
             stroke_width: 4.5,
+            stroke_style: StrokeStyle::Solid,
         },
         // Index 8: Negative-dimension hollow Rect.
         RasterOp::Rect {
@@ -213,6 +222,8 @@ fn rich_torture_scene_ops() -> Vec<RasterOp> {
             height: -45.0,
             color: [10, 150, 40, 255],
             stroke_width: 2.5,
+            stroke_style: StrokeStyle::Solid,
+            corner_radius: 0.0,
             fill: None,
         },
         // Index 9: Mixed Latin/CJK multiline text placed clear of Ellipse [5] for isolated slicing checks.
@@ -222,6 +233,8 @@ fn rich_torture_scene_ops() -> Vec<RasterOp> {
             content: "iiii vs WWWW\n中文多行标注".to_owned(),
             font_size: 22.0,
             color: [18, 22, 28, 255],
+            background: None,
+            outline: None,
         },
         // Index 10: Off-clip edge Rect.
         RasterOp::Rect {
@@ -231,6 +244,8 @@ fn rich_torture_scene_ops() -> Vec<RasterOp> {
             height: 30.0,
             color: [255, 0, 128, 255],
             stroke_width: 2.0,
+            stroke_style: StrokeStyle::Solid,
+            corner_radius: 0.0,
             fill: Some([255, 0, 128, 200]),
         },
     ]
@@ -245,6 +260,8 @@ fn r2_dragged_arrow_scene(arrow_start: [f32; 2], arrow_end: [f32; 2]) -> Vec<Ras
             height: 55.0,
             color: [230, 60, 40, 255],
             stroke_width: 3.0,
+            stroke_style: StrokeStyle::Solid,
+            corner_radius: 0.0,
             fill: Some([40, 170, 110, 180]),
         },
         RasterOp::Arrow {
@@ -252,6 +269,7 @@ fn r2_dragged_arrow_scene(arrow_start: [f32; 2], arrow_end: [f32; 2]) -> Vec<Ras
             end: arrow_end,
             color: [255, 40, 40, 255],
             stroke_width: 5.0,
+            stroke_style: StrokeStyle::Solid,
         },
         RasterOp::GaussianBlur {
             region: PixelRect::new(100, 70, 110, 80),
@@ -268,6 +286,7 @@ fn r2_dragged_arrow_scene(arrow_start: [f32; 2], arrow_end: [f32; 2]) -> Vec<Ras
             height: 75.0,
             color: [20, 160, 220, 255],
             stroke_width: 2.5,
+            stroke_style: StrokeStyle::Solid,
             fill: None,
         },
         RasterOp::Text {
@@ -276,6 +295,8 @@ fn r2_dragged_arrow_scene(arrow_start: [f32; 2], arrow_end: [f32; 2]) -> Vec<Ras
             content: "iiii vs WWWW\n中文多行标注".to_owned(),
             font_size: 20.0,
             color: [15, 20, 25, 255],
+            background: None,
+            outline: None,
         },
     ]
 }
@@ -322,6 +343,8 @@ fn assert_text_alignment_with_rendered_pixels(content: &str, position: [f32; 2],
             content: content.to_owned(),
             font_size,
             color: [10, 10, 10, 255],
+            background: None,
+            outline: None,
         }],
     )
     .expect("composite text should succeed");
@@ -366,6 +389,8 @@ fn mixed_vector_and_redaction_ops() -> Vec<RasterOp> {
             height: 260.0,
             color: [220, 50, 40, 255],
             stroke_width: 3.0,
+            stroke_style: StrokeStyle::Solid,
+            corner_radius: 0.0,
             fill: None,
         },
         RasterOp::Arrow {
@@ -373,6 +398,7 @@ fn mixed_vector_and_redaction_ops() -> Vec<RasterOp> {
             end: [520.0, 290.0],
             color: [240, 60, 30, 255],
             stroke_width: 4.0,
+            stroke_style: StrokeStyle::Solid,
         },
         RasterOp::Rect {
             x: 620.0,
@@ -381,6 +407,8 @@ fn mixed_vector_and_redaction_ops() -> Vec<RasterOp> {
             height: 240.0,
             color: [30, 140, 230, 255],
             stroke_width: 3.0,
+            stroke_style: StrokeStyle::Solid,
+            corner_radius: 0.0,
             fill: Some([30, 140, 230, 40]),
         },
         RasterOp::Ellipse {
@@ -390,6 +418,7 @@ fn mixed_vector_and_redaction_ops() -> Vec<RasterOp> {
             height: 180.0,
             color: [180, 40, 200, 255],
             stroke_width: 3.0,
+            stroke_style: StrokeStyle::Solid,
             fill: None,
         },
         RasterOp::Arrow {
@@ -397,6 +426,7 @@ fn mixed_vector_and_redaction_ops() -> Vec<RasterOp> {
             end: [1420.0, 220.0],
             color: [20, 170, 90, 255],
             stroke_width: 4.0,
+            stroke_style: StrokeStyle::Solid,
         },
         RasterOp::Rect {
             x: 1540.0,
@@ -405,6 +435,8 @@ fn mixed_vector_and_redaction_ops() -> Vec<RasterOp> {
             height: 280.0,
             color: [230, 150, 20, 255],
             stroke_width: 3.0,
+            stroke_style: StrokeStyle::Solid,
+            corner_radius: 0.0,
             fill: None,
         },
         RasterOp::Line {
@@ -412,6 +444,7 @@ fn mixed_vector_and_redaction_ops() -> Vec<RasterOp> {
             end: [760.0, 780.0],
             color: [10, 190, 190, 255],
             stroke_width: 3.0,
+            stroke_style: StrokeStyle::Solid,
         },
         RasterOp::Text {
             family: "sans-serif".into(),
@@ -419,6 +452,8 @@ fn mixed_vector_and_redaction_ops() -> Vec<RasterOp> {
             content: "Step 1: 登录校验 Auth".to_owned(),
             font_size: 24.0,
             color: [20, 25, 30, 255],
+            background: None,
+            outline: None,
         },
         RasterOp::Rect {
             x: 180.0,
@@ -427,6 +462,8 @@ fn mixed_vector_and_redaction_ops() -> Vec<RasterOp> {
             height: 300.0,
             color: [200, 40, 120, 255],
             stroke_width: 3.0,
+            stroke_style: StrokeStyle::Solid,
+            corner_radius: 0.0,
             fill: Some([200, 40, 120, 30]),
         },
         RasterOp::Arrow {
@@ -434,6 +471,7 @@ fn mixed_vector_and_redaction_ops() -> Vec<RasterOp> {
             end: [860.0, 840.0],
             color: [240, 80, 20, 255],
             stroke_width: 4.0,
+            stroke_style: StrokeStyle::Solid,
         },
         // 10..16: Middle ops including Text #2, Ellipse #2, Text #3, Arrow crossing blur #1, Rect, GaussianBlur #1
         RasterOp::Ellipse {
@@ -443,6 +481,7 @@ fn mixed_vector_and_redaction_ops() -> Vec<RasterOp> {
             height: 190.0,
             color: [50, 100, 240, 255],
             stroke_width: 3.0,
+            stroke_style: StrokeStyle::Solid,
             fill: None,
         },
         RasterOp::Text {
@@ -451,6 +490,8 @@ fn mixed_vector_and_redaction_ops() -> Vec<RasterOp> {
             content: "iiii vs WWWW\n中文多行标注".to_owned(),
             font_size: 22.0,
             color: [18, 18, 18, 255],
+            background: None,
+            outline: None,
         },
         RasterOp::Rect {
             x: 1920.0,
@@ -459,6 +500,8 @@ fn mixed_vector_and_redaction_ops() -> Vec<RasterOp> {
             height: 320.0,
             color: [80, 180, 60, 255],
             stroke_width: 3.0,
+            stroke_style: StrokeStyle::Solid,
+            corner_radius: 0.0,
             fill: None,
         },
         // Index 13: Arrow crossing under GaussianBlur #1 (index 15) inside (870, 470, 320, 220).
@@ -467,6 +510,7 @@ fn mixed_vector_and_redaction_ops() -> Vec<RasterOp> {
             end: [1155.0, 640.0],
             color: [255, 45, 45, 255],
             stroke_width: 4.0,
+            stroke_style: StrokeStyle::Solid,
         },
         RasterOp::Text {
             family: "sans-serif".into(),
@@ -474,6 +518,8 @@ fn mixed_vector_and_redaction_ops() -> Vec<RasterOp> {
             content: "Export 导出 2560×1440".to_owned(),
             font_size: 24.0,
             color: [24, 24, 24, 255],
+            background: None,
+            outline: None,
         },
         // Index 15: GaussianBlur #1 (intersected by 320x220 dirty region (870, 470, 320, 220)).
         RasterOp::GaussianBlur {
@@ -488,6 +534,8 @@ fn mixed_vector_and_redaction_ops() -> Vec<RasterOp> {
             height: 150.0,
             color: [230, 55, 55, 255],
             stroke_width: 3.0,
+            stroke_style: StrokeStyle::Solid,
+            corner_radius: 0.0,
             fill: None,
         },
         RasterOp::Arrow {
@@ -495,6 +543,7 @@ fn mixed_vector_and_redaction_ops() -> Vec<RasterOp> {
             end: [445.0, 665.0],
             color: [25, 110, 245, 255],
             stroke_width: 4.0,
+            stroke_style: StrokeStyle::Solid,
         },
         // Index 18: GaussianBlur #2.
         RasterOp::GaussianBlur {
@@ -508,6 +557,8 @@ fn mixed_vector_and_redaction_ops() -> Vec<RasterOp> {
             content: "边界对齐 Boundary Check".to_owned(),
             font_size: 26.0,
             color: [15, 20, 30, 255],
+            background: None,
+            outline: None,
         },
     ];
     assert_eq!(ops.len(), 20, "Section 8.5 workload must contain 20 ops");
@@ -700,6 +751,85 @@ fn clipped_vector_and_blur_updates_match_full_size_composition() {
         PixelRect::new(160, 480, 320, 220),
         "vector",
     );
+}
+
+#[test]
+fn clipped_vs_full_pixel_parity_covers_highlighter_spotlight_and_styled_annotations() {
+    let base = textured_canvas(360, 240);
+    let ops = vec![
+        RasterOp::Polyline {
+            points: vec![[30.0, 40.0], [120.0, 75.0], [230.0, 45.0], [310.0, 95.0]],
+            color: [245, 196, 15, 255],
+            stroke_width: 24.0,
+            opacity: 0.55,
+            blend_mode: BlendMode::Multiply,
+        },
+        RasterOp::Spotlight {
+            shape: SpotlightShape::Rect,
+            x: 85.0,
+            y: 55.0,
+            width: 140.0,
+            height: 95.0,
+            corner_radius: 14.0,
+            dim_color: [0, 0, 0, 140],
+        },
+        RasterOp::Spotlight {
+            shape: SpotlightShape::Ellipse,
+            x: 185.0,
+            y: 85.0,
+            width: 120.0,
+            height: 85.0,
+            corner_radius: 0.0,
+            dim_color: [0, 0, 0, 140],
+        },
+        RasterOp::Rect {
+            x: 40.0,
+            y: 120.0,
+            width: 115.0,
+            height: 75.0,
+            color: [59, 130, 246, 255],
+            stroke_width: 3.5,
+            stroke_style: StrokeStyle::Dashed,
+            corner_radius: 12.0,
+            fill: Some([59, 130, 246, 70]),
+        },
+        RasterOp::Text {
+            family: "sans-serif".into(),
+            position: [170.0, 135.0],
+            content: "Pill 标签\nOutline".to_owned(),
+            font_size: 20.0,
+            color: [255, 255, 255, 255],
+            background: Some([239, 68, 68, 255]),
+            outline: None,
+        },
+        RasterOp::Text {
+            family: "sans-serif".into(),
+            position: [60.0, 20.0],
+            content: "Outlined 描边".to_owned(),
+            font_size: 18.0,
+            color: [255, 255, 255, 255],
+            background: None,
+            outline: Some(([17, 24, 39, 255], 3.0)),
+        },
+    ];
+
+    let mut full = base.clone();
+    composite_ops(&mut full, &ops).expect("full styled composite");
+
+    let clips = [
+        (
+            "highlighter_multiply_slice",
+            PixelRect::new(70, 30, 120, 70),
+        ),
+        ("spotlight_cutout_corner", PixelRect::new(75, 45, 45, 45)),
+        ("spotlight_outside_strip", PixelRect::new(0, 0, 60, 240)),
+        ("1px_spotlight_seam", PixelRect::new(85, 40, 1, 130)),
+        (
+            "dashed_rounded_rect_and_pill",
+            PixelRect::new(90, 110, 160, 95),
+        ),
+    ];
+    assert_clip_list_parity(&base, &base, &full, &ops, &clips);
 }
 
 #[test]

@@ -2,7 +2,11 @@
 
 use std::sync::Arc;
 
-use crate::entities::document::{AnnotationItem, DocumentState, RgbaColor};
+use gds::service::image::ops::{SpotlightShape, StrokeStyle};
+
+use crate::entities::document::{
+    AnnotationItem, DocumentState, RgbaColor, ShapeFillMode, TextBackdrop,
+};
 
 use super::{
     super::{
@@ -13,6 +17,7 @@ use super::{
         ActiveInteraction, PropertyValue, SelectionStyleSummary, StyleApplyOutcome, StyleTarget,
         ToolFsm, ToolSettings,
     },
+    preview::spotlight_group_range,
 };
 
 impl ToolFsm {
@@ -28,26 +33,53 @@ impl ToolFsm {
         let stroke_width = summarize_property(&selected, AnnotationItem::stroke_width, |a, b| {
             (a - b).abs() < 1e-3
         });
+        let highlighter_width =
+            summarize_property(&selected, AnnotationItem::highlighter_width, |a, b| {
+                (a - b).abs() < 1e-3
+            });
+        let shape_fill_mode =
+            summarize_property(&selected, AnnotationItem::shape_fill_mode, |a, b| a == b);
+        let stroke_style =
+            summarize_property(&selected, AnnotationItem::stroke_style, |a, b| a == b);
+        let corner_radius = summarize_property(&selected, AnnotationItem::corner_radius, |a, b| {
+            (a - b).abs() < 1e-3
+        });
         let marker_diameter =
             summarize_property(&selected, AnnotationItem::marker_diameter, |a, b| {
                 (a - b).abs() < 1e-3
             });
+        let marker_number =
+            summarize_property(&selected, AnnotationItem::marker_number, |a, b| a == b);
         let font_size = summarize_property(&selected, AnnotationItem::font_size, |a, b| {
             (a - b).abs() < 1e-3
         });
+        let text_backdrop =
+            summarize_property(&selected, AnnotationItem::text_backdrop, |a, b| a == b);
         let mosaic_block_size =
             summarize_property(&selected, AnnotationItem::mosaic_block_size, |a, b| a == b);
         let blur_radius = summarize_property(&selected, AnnotationItem::blur_radius, |a, b| a == b);
+        let spotlight_shape =
+            summarize_property(&selected, AnnotationItem::spotlight_shape, |a, b| a == b);
+        let spotlight_opacity =
+            summarize_property(&selected, AnnotationItem::spotlight_opacity, |a, b| a == b);
         let font_family = summarize_property(&selected, AnnotationItem::font_family, |a, b| a == b);
         Some(SelectionStyleSummary {
             marker_diameter,
+            marker_number,
             font_family,
             count: selected.len(),
             color,
             stroke_width,
+            highlighter_width,
+            shape_fill_mode,
+            stroke_style,
+            corner_radius,
             font_size,
+            text_backdrop,
             mosaic_block_size,
             blur_radius,
+            spotlight_shape,
+            spotlight_opacity,
         })
     }
 
@@ -165,6 +197,170 @@ impl ToolFsm {
             history,
             |settings| settings.blur_radius = radius,
             |item| item.with_blur_radius(radius),
+        )
+    }
+
+    pub fn apply_highlighter_width(
+        &mut self,
+        width: f32,
+        doc: Option<&mut DocumentState>,
+        history: &mut EditHistory,
+    ) -> StyleApplyOutcome {
+        self.apply_style_change(
+            StyleField::HighlighterWidth,
+            doc,
+            history,
+            |settings| settings.highlighter_width = width,
+            |item| item.with_highlighter_width(width),
+        )
+    }
+
+    pub fn apply_shape_fill_mode(
+        &mut self,
+        mode: ShapeFillMode,
+        doc: Option<&mut DocumentState>,
+        history: &mut EditHistory,
+    ) -> StyleApplyOutcome {
+        self.apply_style_change(
+            StyleField::ShapeFillMode,
+            doc,
+            history,
+            |settings| settings.shape_fill_mode = mode,
+            |item| item.with_shape_fill_mode(mode),
+        )
+    }
+
+    pub fn apply_stroke_style(
+        &mut self,
+        style: StrokeStyle,
+        doc: Option<&mut DocumentState>,
+        history: &mut EditHistory,
+    ) -> StyleApplyOutcome {
+        self.apply_style_change(
+            StyleField::StrokeStyle,
+            doc,
+            history,
+            |settings| settings.stroke_style = style,
+            |item| item.with_stroke_style(style),
+        )
+    }
+
+    pub fn apply_corner_radius(
+        &mut self,
+        radius: f32,
+        doc: Option<&mut DocumentState>,
+        history: &mut EditHistory,
+    ) -> StyleApplyOutcome {
+        self.apply_style_change(
+            StyleField::CornerRadius,
+            doc,
+            history,
+            |settings| settings.corner_radius = radius,
+            |item| item.with_corner_radius(radius),
+        )
+    }
+
+    pub fn apply_text_backdrop(
+        &mut self,
+        backdrop: TextBackdrop,
+        doc: Option<&mut DocumentState>,
+        history: &mut EditHistory,
+    ) -> StyleApplyOutcome {
+        if let ActiveInteraction::EditingText(draft) = &mut self.interaction {
+            draft.backdrop = backdrop;
+            return StyleApplyOutcome::UpdatedTextDraft;
+        }
+        self.apply_style_change(
+            StyleField::TextBackdrop,
+            doc,
+            history,
+            |settings| settings.text_backdrop = backdrop,
+            |item| item.with_text_backdrop(backdrop),
+        )
+    }
+
+    pub fn apply_spotlight_shape(
+        &mut self,
+        shape: SpotlightShape,
+        doc: Option<&mut DocumentState>,
+        history: &mut EditHistory,
+    ) -> StyleApplyOutcome {
+        self.apply_style_change(
+            StyleField::SpotlightShape,
+            doc,
+            history,
+            |settings| settings.spotlight_shape = shape,
+            |item| item.with_spotlight_shape(shape),
+        )
+    }
+
+    pub fn apply_spotlight_opacity(
+        &mut self,
+        opacity: u8,
+        doc: Option<&mut DocumentState>,
+        history: &mut EditHistory,
+    ) -> StyleApplyOutcome {
+        match self.style_target() {
+            Some(StyleTarget::Tool) => {
+                self.settings.spotlight_opacity = opacity;
+                return StyleApplyOutcome::None;
+            }
+            Some(StyleTarget::Objects) => {}
+            _ => return StyleApplyOutcome::None,
+        }
+        let Some(doc) = doc else {
+            return StyleApplyOutcome::None;
+        };
+        // Consecutive spotlights share one dim scrim, so update the entire contiguous group together.
+        let mut group_indices = vec![false; doc.annotations.len()];
+        for (idx, item) in doc.annotations.iter().enumerate() {
+            if self.selection.contains(item.id) && item.spotlight_opacity().is_some() {
+                for slot in &mut group_indices[spotlight_group_range(&doc.annotations, idx)] {
+                    *slot = true;
+                }
+            }
+        }
+        let mut before = Vec::new();
+        let mut after = Vec::new();
+        for (idx, item) in doc.annotations.iter().enumerate() {
+            if group_indices[idx]
+                && let Some(updated) = item.with_spotlight_opacity(opacity)
+                && updated != *item
+            {
+                before.push(item.clone());
+                after.push(updated);
+            }
+        }
+        if after.is_empty() {
+            return StyleApplyOutcome::None;
+        }
+        self.settings.spotlight_opacity = opacity;
+        history.apply_coalesced(
+            CoalesceKey::StyleChange {
+                selection_hash: self.selection.selection_hash(),
+                field: StyleField::SpotlightOpacity,
+            },
+            EditCommand::UpdateAnnotations {
+                before: Arc::from(before),
+                after: Arc::from(after),
+            },
+            doc,
+        );
+        StyleApplyOutcome::Committed
+    }
+
+    pub fn apply_marker_number(
+        &mut self,
+        number: u32,
+        doc: Option<&mut DocumentState>,
+        history: &mut EditHistory,
+    ) -> StyleApplyOutcome {
+        self.apply_style_change(
+            StyleField::MarkerNumber,
+            doc,
+            history,
+            |_| {},
+            |item| item.with_marker_number(number),
         )
     }
 

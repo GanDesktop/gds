@@ -6,6 +6,8 @@ mod tests;
 use gds::appearance::{theme, typography};
 use serde::{Deserialize, Serialize};
 
+use crate::shared::sort::CatalogSort;
+
 pub const MIN_JPEG_QUALITY: u8 = 10;
 pub const MAX_JPEG_QUALITY: u8 = 100;
 pub const DEFAULT_JPEG_QUALITY: u8 = 92;
@@ -23,6 +25,8 @@ pub struct Preferences {
     pub default_jpeg_quality: u8,
     pub inspector_open: bool,
     pub filmstrip_open: bool,
+    #[serde(default)]
+    pub catalog_sort: CatalogSort,
 }
 
 impl Default for Preferences {
@@ -36,6 +40,7 @@ impl Default for Preferences {
             default_jpeg_quality: DEFAULT_JPEG_QUALITY,
             inspector_open: true,
             filmstrip_open: true,
+            catalog_sort: CatalogSort::default(),
         }
     }
 }

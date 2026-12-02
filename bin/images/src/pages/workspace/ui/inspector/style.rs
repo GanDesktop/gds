@@ -17,19 +17,28 @@ use super::super::{ActivePopover, Page};
 use crate::{
     entities::document::RgbaColor,
     features::edit_canvas::{
-        ActiveInteraction, BLUR_RADIUS_RANGE, FONT_SIZE_RANGE, MARKER_DIAMETER_RANGE,
-        MOSAIC_BLOCK_SIZE_RANGE, PropertyValue, STROKE_WIDTH_RANGE, StyleApplyOutcome, StyleTarget,
-        ToolMode, ToolSettings,
+        ActiveInteraction, BLUR_RADIUS_RANGE, CORNER_RADIUS_RANGE, CropAspect, FONT_SIZE_RANGE,
+        HIGHLIGHTER_WIDTH_RANGE, MARKER_DIAMETER_RANGE, MOSAIC_BLOCK_SIZE_RANGE, PropertyValue,
+        STROKE_WIDTH_RANGE, ShapeFillMode, SpotlightShape, StrokeStyle, StyleApplyOutcome,
+        StyleTarget, TextBackdrop, ToolMode, ToolSettings,
     },
     widgets::color_selector::ColorSelectorProps,
 };
+use gds::service::image::PixelRect;
 
 const SIZE_EPSILON: f32 = 1e-3;
 const PRESET_LABEL_KEYS: [&str; 3] = ["size-small", "size-medium", "size-large"];
+const SPOTLIGHT_DIM_PRESETS: [(u8, &str); 3] = [
+    (96, "style-dim-light"),
+    (140, "style-dim-medium"),
+    (192, "style-dim-dark"),
+];
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub(in crate::pages::workspace::ui) enum Dimension {
     Stroke,
+    Highlighter,
+    CornerRadius,
     Marker,
     Font,
     Mosaic,
@@ -79,8 +88,10 @@ fn format_editable_size(value: f32) -> String {
 }
 
 impl Dimension {
-    const ALL: [Self; 5] = [
+    const ALL: [Self; 7] = [
         Self::Stroke,
+        Self::Highlighter,
+        Self::CornerRadius,
         Self::Marker,
         Self::Font,
         Self::Mosaic,
@@ -91,6 +102,8 @@ impl Dimension {
         let settings = ToolSettings::default();
         match self {
             Self::Stroke => settings.stroke_width,
+            Self::Highlighter => settings.highlighter_width,
+            Self::CornerRadius => settings.corner_radius,
             Self::Marker => settings.marker_diameter,
             Self::Font => settings.font_size,
             Self::Mosaic => settings.mosaic_block_size as f32,
@@ -101,6 +114,8 @@ impl Dimension {
     fn key(self) -> &'static str {
         match self {
             Self::Stroke => "inspector-style-stroke",
+            Self::Highlighter => "inspector-style-highlighter",
+            Self::CornerRadius => "inspector-style-corner-radius",
             Self::Marker => "inspector-style-marker-diameter",
             Self::Font => "inspector-style-font-size",
             Self::Mosaic => "inspector-style-mosaic",
@@ -111,6 +126,8 @@ impl Dimension {
     fn presets(self) -> [u32; 3] {
         match self {
             Self::Stroke => [2, 3, 6],
+            Self::Highlighter => [14, 22, 36],
+            Self::CornerRadius => [0, 6, 14],
             Self::Marker => [24, 32, 48],
             Self::Font => [14, 20, 30],
             Self::Mosaic => [8, 14, 22],
@@ -124,6 +141,16 @@ impl Dimension {
                 min: *STROKE_WIDTH_RANGE.start(),
                 max: *STROKE_WIDTH_RANGE.end(),
                 integer_only: false,
+            },
+            Self::Highlighter => SizeBounds {
+                min: *HIGHLIGHTER_WIDTH_RANGE.start(),
+                max: *HIGHLIGHTER_WIDTH_RANGE.end(),
+                integer_only: false,
+            },
+            Self::CornerRadius => SizeBounds {
+                min: *CORNER_RADIUS_RANGE.start(),
+                max: *CORNER_RADIUS_RANGE.end(),
+                integer_only: true,
             },
             Self::Marker => SizeBounds {
                 min: *MARKER_DIAMETER_RANGE.start(),
@@ -157,6 +184,8 @@ impl Dimension {
             let history = &mut state.history;
             match self {
                 Self::Stroke => state.tool.apply_stroke_width(value, doc, history),
+                Self::Highlighter => state.tool.apply_highlighter_width(value, doc, history),
+                Self::CornerRadius => state.tool.apply_corner_radius(value, doc, history),
                 Self::Font => state.tool.apply_font_size(value, doc, history),
                 Self::Marker => state.tool.apply_marker_diameter(value, doc, history),
                 Self::Mosaic => {
@@ -189,10 +218,19 @@ struct Values {
     family: PropertyValue<String>,
     color: PropertyValue<RgbaColor>,
     stroke: PropertyValue<f32>,
+    highlighter: PropertyValue<f32>,
+    corner_radius: PropertyValue<f32>,
+    fill_mode: PropertyValue<ShapeFillMode>,
+    stroke_style: PropertyValue<StrokeStyle>,
     marker: PropertyValue<f32>,
+    marker_number: PropertyValue<u32>,
+    marker_number_custom: bool,
     font: PropertyValue<f32>,
+    text_backdrop: PropertyValue<TextBackdrop>,
     mosaic: PropertyValue<f32>,
     blur: PropertyValue<f32>,
+    spotlight_shape: PropertyValue<SpotlightShape>,
+    spotlight_opacity: PropertyValue<u8>,
 }
 
 impl Values {
@@ -206,10 +244,19 @@ impl Values {
                     family: Uniform(draft.family.clone()),
                     color: Uniform(draft.color),
                     font: Uniform(draft.font_size),
+                    text_backdrop: Uniform(draft.backdrop),
                     stroke: Unsupported,
+                    highlighter: Unsupported,
+                    corner_radius: Unsupported,
+                    fill_mode: Unsupported,
+                    stroke_style: Unsupported,
                     marker: Unsupported,
+                    marker_number: Unsupported,
+                    marker_number_custom: false,
                     mosaic: Unsupported,
                     blur: Unsupported,
+                    spotlight_shape: Unsupported,
+                    spotlight_opacity: Unsupported,
                 };
             }
             if state.tool.style_target() == Some(StyleTarget::Objects)
@@ -228,22 +275,35 @@ impl Values {
                     family: selection.font_family,
                     color: selection.color,
                     stroke: selection.stroke_width,
+                    highlighter: selection.highlighter_width,
+                    corner_radius: selection.corner_radius,
+                    fill_mode: selection.shape_fill_mode,
+                    stroke_style: selection.stroke_style,
                     marker: selection.marker_diameter,
+                    marker_number: selection.marker_number,
+                    marker_number_custom: false,
                     font: selection.font_size,
+                    text_backdrop: selection.text_backdrop,
                     mosaic: pixels(selection.mosaic_block_size),
                     blur: pixels(selection.blur_radius),
+                    spotlight_shape: selection.spotlight_shape,
+                    spotlight_opacity: selection.spotlight_opacity,
                 };
             }
             let tool = state.tool.tool;
             let settings = &state.tool.settings;
             let is_shape = matches!(tool, Rect | Ellipse | Arrow | Line | Brush);
+            let next_num = state
+                .doc
+                .as_ref()
+                .map_or(1, |doc| state.tool.effective_next_number(doc));
             Self {
                 family: if tool == Text {
                     Uniform(settings.font_family.clone())
                 } else {
                     Unsupported
                 },
-                color: if is_shape || matches!(tool, Text | Number) {
+                color: if is_shape || matches!(tool, Highlighter | Text | Number) {
                     Uniform(settings.color)
                 } else {
                     Unsupported
@@ -253,13 +313,46 @@ impl Values {
                 } else {
                     Unsupported
                 },
+                marker_number: if tool == Number {
+                    Uniform(next_num)
+                } else {
+                    Unsupported
+                },
+                marker_number_custom: tool == Number && state.tool.next_number_override.is_some(),
                 stroke: if is_shape {
                     Uniform(settings.stroke_width)
                 } else {
                     Unsupported
                 },
+                highlighter: if tool == Highlighter {
+                    Uniform(settings.highlighter_width)
+                } else {
+                    Unsupported
+                },
+                corner_radius: if tool == Rect
+                    || (tool == Spotlight && settings.spotlight_shape == SpotlightShape::Rect)
+                {
+                    Uniform(settings.corner_radius)
+                } else {
+                    Unsupported
+                },
+                fill_mode: if matches!(tool, Rect | Ellipse) {
+                    Uniform(settings.shape_fill_mode)
+                } else {
+                    Unsupported
+                },
+                stroke_style: if matches!(tool, Rect | Ellipse | Arrow | Line) {
+                    Uniform(settings.stroke_style)
+                } else {
+                    Unsupported
+                },
                 font: if tool == Text {
                     Uniform(settings.font_size)
+                } else {
+                    Unsupported
+                },
+                text_backdrop: if tool == Text {
+                    Uniform(settings.text_backdrop)
                 } else {
                     Unsupported
                 },
@@ -273,6 +366,16 @@ impl Values {
                 } else {
                     Unsupported
                 },
+                spotlight_shape: if tool == Spotlight {
+                    Uniform(settings.spotlight_shape)
+                } else {
+                    Unsupported
+                },
+                spotlight_opacity: if tool == Spotlight {
+                    Uniform(settings.spotlight_opacity)
+                } else {
+                    Unsupported
+                },
             }
         })
     }
@@ -280,6 +383,8 @@ impl Values {
     fn size(&self, dimension: Dimension) -> PropertyValue<f32> {
         match dimension {
             Dimension::Stroke => self.stroke,
+            Dimension::Highlighter => self.highlighter,
+            Dimension::CornerRadius => self.corner_radius,
             Dimension::Marker => self.marker,
             Dimension::Font => self.font,
             Dimension::Mosaic => self.mosaic,
@@ -473,7 +578,329 @@ fn SizeRow(
 }
 
 #[component]
+fn CropControls(page: Page) -> impl IntoView {
+    let x_text = RwSignal::new_local(String::new());
+    let y_text = RwSignal::new_local(String::new());
+    let w_text = RwSignal::new_local(String::new());
+    let h_text = RwSignal::new_local(String::new());
+
+    let sync_from_state = RenderEffect::new(move |_: Option<()>| {
+        page.window().version.track();
+        page.window().paint.track();
+        let rect = page.read(|s| {
+            let doc = s.doc.as_ref()?;
+            let (ow, oh) = doc.output_dimensions();
+            Some(s.tool.staged_crop.unwrap_or(PixelRect {
+                x: 0,
+                y: 0,
+                width: ow,
+                height: oh,
+            }))
+        });
+        if let Some(r) = rect {
+            x_text.set(r.x.to_string());
+            y_text.set(r.y.to_string());
+            w_text.set(r.width.to_string());
+            h_text.set(r.height.to_string());
+        }
+    });
+    on_cleanup_local(move || drop(sync_from_state));
+
+    let apply_exact = move || {
+        let Ok(x) = x_text.get_untracked().trim().parse::<u32>() else {
+            return;
+        };
+        let Ok(y) = y_text.get_untracked().trim().parse::<u32>() else {
+            return;
+        };
+        let Ok(width) = w_text.get_untracked().trim().parse::<u32>() else {
+            return;
+        };
+        let Ok(height) = h_text.get_untracked().trim().parse::<u32>() else {
+            return;
+        };
+        let changed = page.change(|s| {
+            let Some(doc) = s.doc.as_ref() else {
+                return false;
+            };
+            let (ow, oh) = doc.output_dimensions();
+            s.tool.set_staged_crop(
+                PixelRect {
+                    x,
+                    y,
+                    width,
+                    height,
+                },
+                ow,
+                oh,
+            )
+        });
+        if changed {
+            page.changed();
+            page.repaint();
+        }
+    };
+
+    let make_dim_input = |signal: RwSignal<String, LocalStorage>, label: &'static str| {
+        let binding = Binding::controlled(
+            Signal::derive_local(move || signal.get()),
+            move |next: String| signal.set(next),
+        );
+        view! {
+            row(class = "images-crop-dim-item") {
+                text(class = "images-field-label") { {label} }
+                InputField(
+                    value = binding,
+                    compact = true,
+                    label = Signal::stored_local(label.to_owned()),
+                    on:key_down = move |ev: &mut EventCx<'_, zgui::view::events::KeyDown>| {
+                        if ev.key == zgui::vocab::Key::Named(zgui::vocab::NamedKey::Enter) {
+                            apply_exact();
+                            ev.prevent_default();
+                            ev.stop_propagation();
+                        }
+                    },
+                )
+            }
+        }
+    };
+
+    let ratio_chips = move || {
+        page.window().version.track();
+        let active = page.read(|s| s.tool.settings.crop_aspect);
+        CropAspect::ALL
+            .into_iter()
+            .map(|aspect| {
+                let selected = active == aspect;
+                let key = aspect.label_key();
+                view! {
+                    control(
+                        class = "images-chip images-sort-chip",
+                        class:images-chip-selected = selected,
+                        tabindex = Focus::Sequential,
+                        a11y:role = Role::Button,
+                        a11y:toggled_on = selected,
+                        a11y:label = move || text(key),
+                        on:click = move |_| {
+                            let changed = page.change(|s| {
+                                let Some(doc) = s.doc.as_ref() else {
+                                    return false;
+                                };
+                                let (ow, oh) = doc.output_dimensions();
+                                s.tool.set_crop_aspect(aspect, ow, oh)
+                            });
+                            if changed {
+                                page.changed();
+                                page.repaint();
+                            }
+                        },
+                    ) {
+                        text { {move || text(key)} }
+                    }
+                }
+                .into_view()
+            })
+            .collect::<Vec<_>>()
+    };
+
+    view! {
+        column(class = "images-fields") {
+            text(class = "images-field-label") { {move || text("crop-aspect-label")} }
+            row(class = "images-crop-ratios") {
+                {ratio_chips}
+            }
+            column(class = "images-crop-grid") {
+                row(class = "images-crop-grid-row") {
+                    {make_dim_input(x_text, "X")}
+                    {make_dim_input(y_text, "Y")}
+                }
+                row(class = "images-crop-grid-row") {
+                    {make_dim_input(w_text, "W")}
+                    {make_dim_input(h_text, "H")}
+                }
+            }
+            row(class = "images-crop-panel-actions") {
+                IconButton(
+                    icon = IconName::Check,
+                    label = Signal::derive_local(|| text("crop-set-region")),
+                    on:click = move |_| apply_exact(),
+                )
+            }
+        }
+    }
+}
+
+fn apply_style_outcome(page: Page, outcome: StyleApplyOutcome) {
+    if outcome != StyleApplyOutcome::None {
+        page.render();
+    }
+    page.changed();
+}
+
+fn choice_row<T: Copy + PartialEq + Send + Sync + 'static>(
+    heading_key: &'static str,
+    options: &'static [(T, &'static str)],
+    current: Memo<PropertyValue<T>>,
+    on_pick: impl Fn(T) + Copy + 'static,
+) -> AnyView {
+    let buttons: Vec<_> = options
+        .iter()
+        .copied()
+        .map(|(val, label_key)| {
+            let selected = move || current.get() == PropertyValue::Uniform(val);
+            view! {
+                control(
+                    class = "images-chip images-sort-chip",
+                    class:images-chip-selected = selected,
+                    tabindex = Focus::Sequential,
+                    a11y:role = Role::Button,
+                    a11y:toggled_on = selected,
+                    a11y:label = move || text(label_key),
+                    on:click = move |_| on_pick(val),
+                ) {
+                    text {{move || text(label_key)}}
+                }
+            }
+            .into_view()
+        })
+        .collect();
+    AnyView::new(view! {
+        row(class = "images-field-row") {
+            text(
+                class = "images-field-label",
+                a11y:role = Role::Label,
+                a11y:label = move || text(heading_key),
+            ) {{move || text(heading_key)}}
+            row(class = "images-style-options") {
+                {move || {
+                    (current.get() == PropertyValue::Mixed).then(|| {
+                        view! {
+                            text(a11y:label = move || text("inspector-mixed")) {"—"}
+                        }
+                    })
+                }}
+                {buttons}
+            }
+        }
+    })
+}
+
+const FILL_OPTIONS: [(ShapeFillMode, &str); 3] = [
+    (ShapeFillMode::Outline, ShapeFillMode::Outline.label_key()),
+    (
+        ShapeFillMode::Translucent,
+        ShapeFillMode::Translucent.label_key(),
+    ),
+    (ShapeFillMode::Solid, ShapeFillMode::Solid.label_key()),
+];
+
+const STROKE_STYLE_OPTIONS: [(StrokeStyle, &str); 3] = [
+    (StrokeStyle::Solid, "style-stroke-solid"),
+    (StrokeStyle::Dashed, "style-stroke-dashed"),
+    (StrokeStyle::Dotted, "style-stroke-dotted"),
+];
+
+const TEXT_BACKDROP_OPTIONS: [(TextBackdrop, &str); 3] = [
+    (TextBackdrop::Plain, TextBackdrop::Plain.label_key()),
+    (TextBackdrop::Pill, TextBackdrop::Pill.label_key()),
+    (TextBackdrop::Outline, TextBackdrop::Outline.label_key()),
+];
+
+const SPOTLIGHT_SHAPE_OPTIONS: [(SpotlightShape, &str); 2] = [
+    (SpotlightShape::Rect, "style-spotlight-rect"),
+    (SpotlightShape::Ellipse, "style-spotlight-ellipse"),
+];
+
+#[component]
+fn NumberStepperRow(page: Page, target: StyleTarget, values: Memo<Values>) -> impl IntoView {
+    let label_key = if target == StyleTarget::Tool {
+        "inspector-style-next-number"
+    } else {
+        "inspector-style-number"
+    };
+    let step = move |delta: i32| {
+        if page.window().busy.get_untracked() {
+            return;
+        }
+        let current = match values.get_untracked().marker_number {
+            PropertyValue::Uniform(n) => n,
+            _ => 1,
+        };
+        let next = current.saturating_add_signed(delta).clamp(1, 999);
+        if target == StyleTarget::Tool {
+            let changed = page.change(|s| s.tool.set_next_number(Some(next)));
+            if changed {
+                page.changed();
+            }
+        } else {
+            let outcome = page.change(|s| {
+                s.tool
+                    .apply_marker_number(next, s.doc.as_mut(), &mut s.history)
+            });
+            apply_style_outcome(page, outcome);
+        }
+    };
+    let reset = move || {
+        if page.change(|s| s.tool.set_next_number(None)) {
+            page.changed();
+        }
+    };
+    let display = move || match values.get().marker_number {
+        PropertyValue::Uniform(n) => n.to_string(),
+        PropertyValue::Mixed => "—".to_owned(),
+        PropertyValue::Unsupported => String::new(),
+    };
+    let show_reset =
+        Memo::new(move |_| target == StyleTarget::Tool && values.get().marker_number_custom);
+
+    view! {
+        row(class = "images-field-row") {
+            text(
+                class = "images-field-label",
+                a11y:role = Role::Label,
+                a11y:label = move || text(label_key),
+            ) {{move || text(label_key)}}
+            row(class = "images-style-options") {
+                control(
+                    class = "images-chip",
+                    tabindex = Focus::Sequential,
+                    a11y:role = Role::Button,
+                    a11y:label = move || text("inspector-number-dec"),
+                    on:click = move |_| step(-1),
+                ) { text {"−"} }
+                text(class = "images-value") {{display}}
+                control(
+                    class = "images-chip",
+                    tabindex = Focus::Sequential,
+                    a11y:role = Role::Button,
+                    a11y:label = move || text("inspector-number-inc"),
+                    on:click = move |_| step(1),
+                ) { text {"+"} }
+                {move || {
+                    show_reset.get().then(|| {
+                        view! {
+                            control(
+                                class = "images-chip",
+                                tabindex = Focus::Sequential,
+                                a11y:role = Role::Button,
+                                a11y:label = move || text("inspector-number-reset"),
+                                on:click = move |_| reset(),
+                            ) {
+                                Icon(name = IconName::RotateCcw, size = 11.0, a11y:hidden = true)
+                            }
+                        }
+                    })
+                }}
+            }
+        }
+    }
+}
+
+#[component]
 pub(super) fn StyleControls(page: Page, target: StyleTarget) -> impl IntoView {
+    if target == StyleTarget::Crop {
+        return AnyView::new(view! { CropControls(page = page) });
+    }
     let values = Memo::new(move |_| {
         page.window().version.track();
         Values::read(page)
@@ -492,10 +919,7 @@ pub(super) fn StyleControls(page: Page, target: StyleTarget) -> impl IntoView {
                 .tool
                 .apply_color(next_color, state.doc.as_mut(), &mut state.history)
         });
-        if outcome != StyleApplyOutcome::None {
-            page.render();
-        }
-        page.changed();
+        apply_style_outcome(page, outcome);
     });
     let font_family = Binding::controlled(
         Signal::derive_local(move || match values.get().family {
@@ -511,18 +935,24 @@ pub(super) fn StyleControls(page: Page, target: StyleTarget) -> impl IntoView {
                     .tool
                     .apply_font_family(name, state.doc.as_mut(), &mut state.history)
             });
-            if outcome != StyleApplyOutcome::None {
-                page.render();
-            }
-            page.changed();
+            apply_style_outcome(page, outcome);
         },
     );
     let font_options = page.window().fonts;
     let show_color = initial.color != PropertyValue::Unsupported;
     let show_family = initial.family != PropertyValue::Unsupported;
+    let show_fill = initial.fill_mode != PropertyValue::Unsupported;
+    let show_stroke_style = initial.stroke_style != PropertyValue::Unsupported;
+    let show_text_backdrop = initial.text_backdrop != PropertyValue::Unsupported;
+    let show_spotlight_shape = initial.spotlight_shape != PropertyValue::Unsupported;
+    let show_spotlight_opacity = initial.spotlight_opacity != PropertyValue::Unsupported;
+    let show_marker_number = initial.marker_number != PropertyValue::Unsupported;
+    let show_corner_radius =
+        Memo::new(move |_| values.get().corner_radius != PropertyValue::Unsupported);
+
     let size_rows: Vec<_> = Dimension::ALL
         .into_iter()
-        .filter(|dimension| initial.size(*dimension) != PropertyValue::Unsupported)
+        .filter(|&d| d != Dimension::CornerRadius && initial.size(d) != PropertyValue::Unsupported)
         .map(|dimension| {
             view! {
                 SizeRow(
@@ -536,7 +966,98 @@ pub(super) fn StyleControls(page: Page, target: StyleTarget) -> impl IntoView {
         })
         .collect();
 
-    view! {
+    let fill_row = show_fill.then(|| {
+        let current = Memo::new(move |_| values.get().fill_mode);
+        choice_row(
+            "inspector-style-fill",
+            &FILL_OPTIONS,
+            current,
+            move |mode| {
+                if page.window().busy.get_untracked() {
+                    return;
+                }
+                let outcome = page.change(|s| {
+                    s.tool
+                        .apply_shape_fill_mode(mode, s.doc.as_mut(), &mut s.history)
+                });
+                apply_style_outcome(page, outcome);
+            },
+        )
+    });
+    let stroke_style_row = show_stroke_style.then(|| {
+        let current = Memo::new(move |_| values.get().stroke_style);
+        choice_row(
+            "inspector-style-dash",
+            &STROKE_STYLE_OPTIONS,
+            current,
+            move |style| {
+                if page.window().busy.get_untracked() {
+                    return;
+                }
+                let outcome = page.change(|s| {
+                    s.tool
+                        .apply_stroke_style(style, s.doc.as_mut(), &mut s.history)
+                });
+                apply_style_outcome(page, outcome);
+            },
+        )
+    });
+    let text_backdrop_row = show_text_backdrop.then(|| {
+        let current = Memo::new(move |_| values.get().text_backdrop);
+        choice_row(
+            "inspector-style-backdrop",
+            &TEXT_BACKDROP_OPTIONS,
+            current,
+            move |backdrop| {
+                if page.window().busy.get_untracked() {
+                    return;
+                }
+                let outcome = page.change(|s| {
+                    s.tool
+                        .apply_text_backdrop(backdrop, s.doc.as_mut(), &mut s.history)
+                });
+                apply_style_outcome(page, outcome);
+            },
+        )
+    });
+    let spotlight_shape_row = show_spotlight_shape.then(|| {
+        let current = Memo::new(move |_| values.get().spotlight_shape);
+        choice_row(
+            "inspector-style-spotlight-shape",
+            &SPOTLIGHT_SHAPE_OPTIONS,
+            current,
+            move |shape| {
+                if page.window().busy.get_untracked() {
+                    return;
+                }
+                let outcome = page.change(|s| {
+                    s.tool
+                        .apply_spotlight_shape(shape, s.doc.as_mut(), &mut s.history)
+                });
+                apply_style_outcome(page, outcome);
+            },
+        )
+    });
+    let spotlight_dim_row = show_spotlight_opacity.then(|| {
+        let current = Memo::new(move |_| values.get().spotlight_opacity);
+        choice_row(
+            "inspector-style-spotlight-dim",
+            &SPOTLIGHT_DIM_PRESETS,
+            current,
+            move |opacity| {
+                if page.window().busy.get_untracked() {
+                    return;
+                }
+                let outcome = page.change(|s| {
+                    s.tool
+                        .apply_spotlight_opacity(opacity, s.doc.as_mut(), &mut s.history)
+                });
+                apply_style_outcome(page, outcome);
+            },
+        )
+    });
+
+    AnyView::new(view! {
         column(class = "images-fields") {
             {show_color.then(|| {
                 view! {
@@ -568,6 +1089,27 @@ pub(super) fn StyleControls(page: Page, target: StyleTarget) -> impl IntoView {
                 }
             })}
             {size_rows}
+            {fill_row}
+            {stroke_style_row}
+            {text_backdrop_row}
+            {spotlight_shape_row}
+            {spotlight_dim_row}
+            {move || {
+                show_corner_radius.get().then(|| {
+                    view! {
+                        SizeRow(
+                            page = page,
+                            target = target,
+                            dimension = Dimension::CornerRadius,
+                            values = values,
+                        )
+                    }
+                    .into_view()
+                })
+            }}
+            {show_marker_number.then(|| {
+                view! { NumberStepperRow(page = page, target = target, values = values) }.into_view()
+            })}
         }
-    }
+    })
 }

@@ -69,6 +69,7 @@ commands! {
     Ccw => ("action-rotate-ccw", RotateCcw),
     FlipH => ("action-flip-h", FlipHorizontal2),
     FlipV => ("action-flip-v", FlipVertical2),
+    Resize => ("action-resize", Scale),
     Undo => ("action-undo", Undo2),
     Redo => ("action-redo", Redo2),
     Crop => ("tool-apply-crop", Crop),
@@ -98,8 +99,8 @@ impl Command {
             Save => "Ctrl+S",
             SaveAs => "Ctrl+Shift+S",
             Copy => "Ctrl+C",
-            Prev => "Left",
-            Next => "Right",
+            Prev => "Up",
+            Next => "Down",
             Filmstrip => "Ctrl+B",
             Inspector => "Ctrl+P",
             ZoomIn => "+",
@@ -123,7 +124,7 @@ impl Command {
             Trash => "Ctrl+Delete",
             Settings => "Ctrl+,",
             Logs => "Ctrl+Shift+L",
-            Width | Height | Reveal | OpenWith | About | Strip => return None,
+            Width | Height | Resize | Reveal | OpenWith | About | Strip => return None,
         })
     }
 }
@@ -132,14 +133,17 @@ const fn tool_shortcut_key(mode: ToolMode) -> &'static str {
     match mode {
         ToolMode::Pointer => "V",
         ToolMode::Pan => "H",
+        ToolMode::Eyedropper => "E",
         ToolMode::Crop => "C",
         ToolMode::Mosaic => "M",
         ToolMode::Blur => "B",
+        ToolMode::Spotlight => "S",
         ToolMode::Arrow => "A",
         ToolMode::Rect => "R",
         ToolMode::Ellipse => "O",
         ToolMode::Line => "L",
         ToolMode::Brush => "P",
+        ToolMode::Highlighter => "K",
         ToolMode::Text => "T",
         ToolMode::Number => "N",
     }
@@ -152,6 +156,14 @@ pub(super) fn tool_shortcut(mode: ToolMode) -> Option<gds::ui::Shortcut> {
 fn tool_for_key(letter: &str) -> Option<ToolMode> {
     use strum::IntoEnumIterator as _;
     ToolMode::iter().find(|&tool| tool_shortcut_key(tool).eq_ignore_ascii_case(letter))
+}
+
+const fn navigation_command_for_arrow(key: NamedKey) -> Option<Command> {
+    match key {
+        NamedKey::ArrowUp | NamedKey::ArrowLeft => Some(Command::Prev),
+        NamedKey::ArrowDown | NamedKey::ArrowRight => Some(Command::Next),
+        _ => None,
+    }
 }
 
 fn is_node_focused(node: NodeRef) -> bool {
@@ -190,7 +202,7 @@ impl Page {
                 .as_ref()
                 .is_some_and(|d| d.decoded.origin.path().is_some()),
             Save | SaveAs | Copy | ZoomIn | ZoomOut | Fit | Actual | Width | Height | Cw | Ccw
-            | FlipH | FlipV | Strip => true,
+            | FlipH | FlipV | Resize | Strip => true,
         })
     }
 
@@ -258,7 +270,8 @@ impl Page {
         }
         let w = self.window();
         match c {
-            Open | OpenFolder | SaveAs => self.pick(c),
+            Open | OpenFolder => self.pick(c),
+            SaveAs => self.open_export_dialog(),
             Paste => self.open_clipboard(),
             Save => self.save(),
             Copy => self.copy(),
@@ -349,6 +362,7 @@ impl Page {
             FlipV => self.edit_document(|doc, tool, hist| {
                 tool.apply_spatial_transform(Op::FlipVertical, doc, hist);
             }),
+            Resize => self.open_resize_dialog(),
             Forward => self.edit_document(|doc, tool, hist| {
                 tool.reorder_selection(ReorderOp::BringForward, doc, hist);
             }),
@@ -463,6 +477,8 @@ impl Page {
         use NamedKey as K;
         let w = self.window();
         if w.confirm.is_open_untracked()
+            || w.resize_dialog.is_open_untracked()
+            || w.export_dialog.is_open_untracked()
             || w.about.get_untracked()
             || w.busy.get_untracked()
             || gds::ui::keytips::has_active_modal_scope()
@@ -605,18 +621,11 @@ impl Page {
                         if shift {
                             return;
                         }
-                        match k {
-                            K::ArrowLeft => {
-                                if !self.try_action(Prev) {
-                                    return;
-                                }
-                            }
-                            K::ArrowRight => {
-                                if !self.try_action(Next) {
-                                    return;
-                                }
-                            }
-                            _ => return,
+                        let Some(cmd) = navigation_command_for_arrow(k) else {
+                            return;
+                        };
+                        if !self.try_action(cmd) {
+                            return;
                         }
                     } else {
                         if !self.enabled(Copy) {
