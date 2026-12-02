@@ -11,6 +11,7 @@ use std::ffi::OsString;
     about = "A native file browser for Linux + Wayland."
 )]
 #[command(group(ArgGroup::new("picker_mode").args(["pick_file", "pick_directory", "portal_request"])))]
+#[command(group(ArgGroup::new("cli_picker_mode").args(["pick_file", "pick_directory"])))]
 #[command(
     after_help = "Run inside a graphical Wayland or X11 session.\nPicker exit status: 0 selected, 1 cancelled, 2 output or argument failure."
 )]
@@ -30,7 +31,7 @@ pub(super) struct Arguments {
     #[arg(long, hide = true)]
     pub portal_request: bool,
     /// Allow selecting multiple files or directories.
-    #[arg(long, requires = "picker_mode")]
+    #[arg(long, requires = "cli_picker_mode", conflicts_with = "portal_request")]
     multiple: bool,
     /// Switchable filename filters, e.g. --filter 'Text:*.txt,*.md'. Repeatable.
     #[arg(long = "filter", value_name = "[LABEL:]GLOB[,GLOB...]", requires = "pick_file", conflicts_with = "pick_directory", value_parser = Filter::from_spec)]
@@ -52,7 +53,7 @@ impl Arguments {
     }
 
     pub fn picker(&self) -> Option<Options> {
-        self.is_picker().then(|| Options {
+        (self.pick_file || self.pick_directory).then(|| Options {
             directory: self.pick_directory,
             multiple: self.multiple,
             ..Options::new(self.filters.clone(), self.read_only)

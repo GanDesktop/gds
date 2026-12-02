@@ -1,22 +1,74 @@
-<svg xmlns="http://www.w3.org/2000/svg" width="256" height="256" viewBox="0 0 256 256" fill="none">
-  <title>Images — desktop photo card</title>
+<svg xmlns="http://www.w3.org/2000/svg" width="256" height="256" viewBox="0 0 512 512">
+  <title>Images — photo album</title>
   <defs>
-    <linearGradient id="images-bg" x1="36" y1="36" x2="220" y2="220" gradientUnits="userSpaceOnUse">
-      <stop stop-color="#e8e2d4"/>
-      <stop offset="0.55" stop-color="#d4cab5"/>
-      <stop offset="1" stop-color="#b9ac92"/>
+    <linearGradient id="binding" gradientUnits="userSpaceOnUse" x1="63" y1="224" x2="116" y2="224">
+      <stop stop-color="#9db8b9"/>
+      <stop offset=".16" stop-color="#89a6a8"/>
+      <stop offset=".62" stop-color="#758f91"/>
+      <stop offset="1" stop-color="#546b69"/>
     </linearGradient>
-    <linearGradient id="images-sky" x1="56" y1="56" x2="200" y2="176" gradientUnits="userSpaceOnUse">
-      <stop stop-color="#5d7f9e"/>
-      <stop offset="1" stop-color="#3c5670"/>
+    <linearGradient id="hinge">
+      <stop stop-color="#506a6a"/>
+      <stop offset=".24" stop-color="#708b8c"/>
+      <stop offset=".72" stop-color="#88a1a1"/>
+      <stop offset="1" stop-color="#a0b3ae"/>
     </linearGradient>
-    <linearGradient id="images-mountain" x1="56" y1="120" x2="200" y2="184" gradientUnits="userSpaceOnUse">
-      <stop stop-color="#8b9d86"/>
-      <stop offset="1" stop-color="#5a6c57"/>
+    <linearGradient id="board-edge" x2=".24" y2="1">
+      <stop stop-color="#f9eddb"/>
+      <stop offset=".56" stop-color="#ddcdb7"/>
+      <stop offset="1" stop-color="#a89780"/>
     </linearGradient>
+    <linearGradient id="page-edge" x2=".9" y2=".5">
+      <stop stop-color="#b6a691"/>
+      <stop offset=".045" stop-color="#f2e3ca"/>
+      <stop offset=".45" stop-color="#faecd6"/>
+      <stop offset="1" stop-color="#f3e5cf"/>
+    </linearGradient>
+    <linearGradient id="cover" x2=".76" y2="1">
+      <stop stop-color="#e8dccd"/>
+      <stop offset=".48" stop-color="#e5d7c6"/>
+      <stop offset="1" stop-color="#e9dccb"/>
+    </linearGradient>
+    <filter id="rounded-edge" x="-.1" y="-.1" width="1.2" height="1.2">
+      <feGaussianBlur stdDeviation="2.2"/>
+    </filter>
+    <linearGradient id="sky" x1="0" y1="0" x2="1" y2="1">
+      <stop stop-color="#82a5ae"/>
+      <stop offset="1" stop-color="#8aacb1"/>
+    </linearGradient>
+    <linearGradient id="hill" x2=".8" y2="1">
+      <stop stop-color="#687954"/>
+      <stop offset="1" stop-color="#70815b"/>
+    </linearGradient>
+    <path id="front-board" d="M130 68L403 67Q429 67 432 91L435 397Q436 423 412 425L133 426Q125 426 125 417L122 78Q122 69 130 68Z"/>
+    <path id="spine" d="M63 103Q62 69 96 68L132 68L135 425L100 426Q88 426 92 434Q94 440 104 444Q68 443 66 411Z"/>
+    <clipPath id="inside-board"><use href="#front-board"/></clipPath>
+    <clipPath id="inside-spine"><use href="#spine"/></clipPath>
   </defs>
-  <rect x="28" y="32" width="200" height="192" rx="28" fill="url(#images-bg)"/>
-  <rect x="44" y="48" width="168" height="140" rx="18" fill="url(#images-sky)"/>
-  <circle cx="92" cy="88" r="16" fill="#f3dfc1"/>
-  <path d="M44 156 L96 108 L138 144 L168 118 L212 160 L212 188 L44 188 Z" fill="url(#images-mountain)"/>
+
+  <g transform="rotate(8.6 256 256)">
+    <!-- Back board and paper block meet inside the wrap at the foot of the spine. -->
+    <path fill="url(#board-edge)" d="M89 92L421 88Q447 88 447 112L450 414Q450 442 423 443L102 445Q90 445 85 435L82 118Q82 98 89 92Z"/>
+    <path fill="url(#page-edge)" d="M93 101L423 93Q440 94 440 113L443 410Q443 432 424 435L103 437Q94 437 90 431Z"/>
+    <use href="#spine" fill="url(#binding)"/>
+    <g clip-path="url(#inside-spine)" fill="none" filter="url(#rounded-edge)">
+      <path stroke="#d6e1de" stroke-opacity=".52" stroke-width="5" d="M63 120L63 103Q62 68 96 68H124"/>
+      <path stroke="#4f686a" stroke-opacity=".7" stroke-width="9" d="M83 438Q82 422 100 421L134 421"/>
+    </g>
+    <path fill="#456062" d="M83 432Q88 420 104 420L135 418V426H102Q87 425 92 434Q94 440 104 444Q89 445 83 432Z"/>
+    <path fill="url(#hinge)" d="M112 78Q112 70 119 68H132L134 425L116 426Z"/>
+
+    <use href="#front-board" fill="url(#cover)"/>
+    <g clip-path="url(#inside-board)">
+      <path fill="none" stroke="#8e7d68" stroke-width="10" filter="url(#rounded-edge)"
+            d="M429 83Q432 86 432 94L435 397Q436 423 412 425L132 426Q125 426 125 418"/>
+      <path fill="none" stroke="#fff4e5" stroke-width="6.5" filter="url(#rounded-edge)"
+            d="M120 84Q122 68 132 68L403 67Q424 67 430 83"/>
+    </g>
+
+    <path fill="#f6eada" d="M161 121L387 120Q401 120 401 134L403 354Q403 367 391 367L164 369Q151 369 151 357L148 134Q148 121 161 121Z"/>
+    <path fill="url(#sky)" d="M164 131L386 130Q391 130 391 136L393 351Q393 357 387 357L167 359Q160 359 160 352L158 138Q158 131 164 131Z"/>
+    <path fill="url(#hill)" d="M160 307C187 289 207 272 238 276C267 279 289 300 322 305C349 308 364 310 393 322L393 351Q393 357 387 357L167 359Q160 359 160 352Z"/>
+    <circle cx="334" cy="190" r="26.4" fill="#f6e9d7"/>
+  </g>
 </svg>

@@ -29,6 +29,18 @@ pub struct OpenedRegularFile {
     pub metadata: fs::Metadata,
 }
 
+impl OpenedRegularFile {
+    /// Read the remaining bytes of this opened regular file without exceeding `max_bytes`.
+    ///
+    /// # Errors
+    /// Returns [`io::Error`] with [`io::ErrorKind::InvalidData`] if the file size or
+    /// read payload exceeds `max_bytes`, or propagates underlying I/O read errors.
+    pub fn read_bounded(&mut self, max_bytes: usize) -> io::Result<Vec<u8>> {
+        let limit = u64::try_from(max_bytes).unwrap_or(u64::MAX);
+        read_file_bounded(&mut self.file, &self.metadata, limit)
+    }
+}
+
 /// Contents read from a verified regular file, paired with its `fstat` metadata.
 #[derive(Debug)]
 pub struct RegularFileRead<T> {
@@ -92,6 +104,30 @@ pub fn open(path: &Path, symlinks: SymlinkPolicy) -> io::Result<OpenedRegularFil
     Ok(OpenedRegularFile { file, metadata })
 }
 
+fn read_file_bounded(
+    file: &mut fs::File,
+    metadata: &fs::Metadata,
+    max_bytes: u64,
+) -> io::Result<Vec<u8>> {
+    if metadata.len() > max_bytes {
+        return Err(io::Error::new(
+            io::ErrorKind::InvalidData,
+            format!("file exceeds maximum size of {max_bytes} bytes"),
+        ));
+    }
+    let capacity = usize::try_from(metadata.len().min(max_bytes)).unwrap_or(0);
+    let mut bytes = Vec::with_capacity(capacity);
+    let limit = max_bytes.saturating_add(1);
+    file.take(limit).read_to_end(&mut bytes)?;
+    if u64::try_from(bytes.len()).unwrap_or(u64::MAX) > max_bytes {
+        return Err(io::Error::new(
+            io::ErrorKind::InvalidData,
+            format!("file grew past maximum size of {max_bytes} bytes"),
+        ));
+    }
+    Ok(bytes)
+}
+
 /// Read an entire regular file whose size does not exceed `max_bytes`.
 ///
 /// # Errors
@@ -102,25 +138,10 @@ pub fn read_bounded(
     max_bytes: u64,
     symlinks: SymlinkPolicy,
 ) -> io::Result<RegularFileRead<Vec<u8>>> {
-    let opened = open(path, symlinks)?;
-    if opened.metadata.len() > max_bytes {
-        return Err(io::Error::new(
-            io::ErrorKind::InvalidData,
-            format!("file exceeds maximum size of {max_bytes} bytes"),
-        ));
-    }
-    let capacity = usize::try_from(opened.metadata.len().min(max_bytes)).unwrap_or(0);
-    let mut bytes = Vec::with_capacity(capacity);
-    let limit = max_bytes.saturating_add(1);
-    opened.file.take(limit).read_to_end(&mut bytes)?;
-    if u64::try_from(bytes.len()).unwrap_or(u64::MAX) > max_bytes {
-        return Err(io::Error::new(
-            io::ErrorKind::InvalidData,
-            format!("file grew past maximum size of {max_bytes} bytes"),
-        ));
-    }
+    let mut opened = open(path, symlinks)?;
+    let contents = read_file_bounded(&mut opened.file, &opened.metadata, max_bytes)?;
     Ok(RegularFileRead {
-        contents: bytes,
+        contents,
         metadata: opened.metadata,
     })
 }
@@ -162,8 +183,12 @@ pub fn read_prefix(
     })
 }
 
+/// Clear `O_NONBLOCK` on an open file descriptor so downstream readers observe normal blocking I/O.
+///
+/// # Errors
+/// Propagates `fcntl(F_GETFL)` / `fcntl(F_SETFL)` operating system errors.
 #[cfg(unix)]
-fn clear_nonblock(file: &fs::File) -> io::Result<()> {
+pub fn clear_nonblock(file: &fs::File) -> io::Result<()> {
     use nix::fcntl::{FcntlArg, OFlag, fcntl};
 
     let raw_flags = fcntl(file, FcntlArg::F_GETFL).map_err(io::Error::from)?;

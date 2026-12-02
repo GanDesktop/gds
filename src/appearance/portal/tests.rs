@@ -465,19 +465,19 @@ fn repeated_follow_from_transient_owners_keeps_one_root_subscription() {
         .expect("Tokio runtime");
     let scope = Scope::with_runtime(&runtime, true);
     let root = Mounted::new();
-    let motion = root.with(|| {
+    let appearance = root.with(|| {
         let gds = Gds::install(scope.clone());
         gds.appearance().desktop().write().reduced_motion = true;
-        *gds.appearance().motion()
+        gds.appearance().clone()
     });
     let child = root.with(Mounted::new);
-    child.with(|| motion.follow_system());
+    child.with(|| appearance.follow_system());
     assert!(
-        motion.reduced_untracked(),
+        appearance.motion().reduced_untracked(),
         "follow applies primed motion before connecting"
     );
     child.unmount();
-    root.with(|| motion.follow_system());
+    root.with(|| appearance.follow_system());
 
     let active = scope.snapshot().tasks;
     let mut subscriptions = active

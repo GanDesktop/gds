@@ -1,207 +1,126 @@
 //! Window-owned workspace context and UI-independent reactive state operations.
 
+mod chrome;
+mod places;
+mod prompts;
+mod tasks;
+
 use std::{
-    cell::{Cell, OnceCell, RefCell},
-    collections::{HashMap, VecDeque},
-    ffi::OsString,
+    cell::{Cell, RefCell},
     future::Future,
     path::PathBuf,
     rc::{Rc, Weak},
-    sync::atomic::{AtomicU64, Ordering},
+    sync::Arc,
 };
 
-use gds::{
-    app::Gds,
-    appearance::tokens::{COLLAPSED_SIDEBAR_WIDTH, SIDEBAR_WIDTH},
-    service::{
-        desktop::{DEFAULT_INHIBIT_DELAY, InhibitGuard},
-        task_manager::{Owner as TaskOwner, Scope},
-    },
-    ui::{
-        notifications::{Level, Report},
-        sidebar::{SidebarPresentation, SidebarState, use_sidebar_presentation},
-    },
+use gds::service::{
+    file_inspection::ExternalThumbnailers,
+    task_manager::{Owner as TaskOwner, Scope},
 };
-use tokio_util::sync::CancellationToken;
 use zgui::prelude::*;
-use zgui::reactive::{RenderEffect, enter_non_reactive_zone, on_cleanup_local};
 
 pub(in crate::pages::workspace) use super::drag_sources::DragSources;
 pub(in crate::pages::workspace) use super::ui_flags::FilterFocusMode;
 pub(crate) use super::ui_flags::LaunchOptions;
-use super::{
-    dock::Dock,
-    menus::Menus,
-    model::{
-        AddressPresentation, BackgroundTask, BackgroundTasks, CancelTrigger, ConfirmOptions,
-        ConflictSettlement, FILES_TASK_KEY, Operation, Pages, Pane, Prompt, State,
-        UnlockSubmission, UnlockVolumeRequest,
-    },
-    name_form::{NameForm, NamePurpose, PromptDecisionSlot},
-    typeahead::TypeAhead,
-    ui_flags::{AccordionSelection, OpenPickerWindow, SidebarRegion, SidebarRow},
+use super::{dock::Dock, menus::Menus, model::State, ui_flags::OpenPickerWindow};
+pub(in crate::pages::workspace) use chrome::{
+    ChromeLayout, FilterInputs, FocusAndRefs, LazySettings, SidebarChrome, local_memo,
+    observe_window_title, resolve_initial_height, resolve_initial_widths,
 };
-use crate::entities::{
-    file::columns::Column,
-    location::{Location, places::Places, volumes},
-    preferences,
+#[cfg(test)]
+pub(in crate::pages::workspace) use chrome::{
+    DEFAULT_WINDOW_WIDTH, sample_workspace_sidebar, should_notify_for_window_focus,
 };
+pub(in crate::pages::workspace) use prompts::PromptHost;
+#[cfg(test)]
+pub(in crate::pages::workspace) use tasks::AtomicTaskLease;
+pub(in crate::pages::workspace) use tasks::{BackgroundTaskHost, CancellableTaskLease};
 
-pub(in crate::pages::workspace) const DEFAULT_WINDOW_WIDTH: f32 = gds::ui::window::INITIAL_WIDTH;
-pub(in crate::pages::workspace) const DEFAULT_WINDOW_HEIGHT: f32 = gds::ui::window::INITIAL_HEIGHT;
+use crate::entities::{location::volumes, preferences};
 
-pub(in crate::pages::workspace) fn resolve_initial_widths(
-    reported_width: Option<f32>,
-) -> (f32, f32) {
-    let window_width = reported_width
-        .filter(|width| width.is_finite() && *width > 0.0)
-        .unwrap_or(DEFAULT_WINDOW_WIDTH);
-    let sidebar_width = if gds::ui::window::WidthTier::from_width(window_width)
-        == gds::ui::window::WidthTier::Micro
-    {
-        COLLAPSED_SIDEBAR_WIDTH
-    } else {
-        SIDEBAR_WIDTH
-    };
-    (window_width, (window_width - sidebar_width).max(1.0))
+/// Window-scoped drag source registration and native drag-in-flight flag.
+pub(in crate::pages::workspace) struct DragState {
+    pub sources: DragSources,
+    pub native_active: Cell<bool>,
 }
 
-pub(in crate::pages::workspace) fn resolve_initial_height(reported_height: Option<f32>) -> f32 {
-    reported_height
-        .filter(|height| height.is_finite() && *height > 0.0)
-        .unwrap_or(DEFAULT_WINDOW_HEIGHT)
-}
-
-pub(in crate::pages::workspace) fn should_notify_for_window_focus(
-    has_window: bool,
-    focused: bool,
-) -> bool {
-    has_window && !focused
-}
-
-pub(in crate::pages::workspace) fn sample_workspace_sidebar(
-    sidebar: RwSignal<bool, LocalStorage>,
-    window_width: RwSignal<f32, LocalStorage>,
-) -> (
-    Signal<SidebarPresentation, LocalStorage>,
-    Signal<f32, LocalStorage>,
-) {
-    let sidebar_state = Signal::derive_local(move || {
-        SidebarState::from_collapsed(
-            !sidebar.get()
-                || gds::ui::window::WidthTier::from_width(window_width.get())
-                    == gds::ui::window::WidthTier::Micro,
-        )
-    });
-    let presentation = use_sidebar_presentation(sidebar_state);
-    let width = Signal::derive_local(move || presentation.get().width());
-    (presentation, width)
-}
-
-pub(in crate::pages::workspace) fn observe_window_title(
-    prefs: ReadSignal<preferences::Preferences, LocalStorage>,
-    ready: impl Fn() -> bool + 'static,
-    mut apply_title: impl FnMut(&str) + 'static,
-) {
-    let title_fx = RenderEffect::new(move |prev: Option<Option<String>>| {
-        let _ = prefs.with(|p| p.language);
-        let _ = Gds::current().i18n().language();
-        if !ready() {
-            return None;
-        }
-        let title = gds::i18n::text("app-title");
-        if prev.flatten().as_deref() != Some(title.as_str()) {
-            apply_title(&title);
-        }
-        Some(title)
-    });
-    on_cleanup_local(move || drop(title_fx));
-}
-
-pub(in crate::pages::workspace) fn local_memo<T: PartialEq + Clone + 'static>(
-    compute: impl Fn() -> T + 'static,
-) -> Signal<T, LocalStorage> {
-    let owner = Owner::current();
-    let owner_fx = owner.clone();
-    let compute = Rc::new(compute);
-    let compute_fx = Rc::clone(&compute);
-    let slot: Rc<OnceCell<RwSignal<T, LocalStorage>>> = Rc::new(OnceCell::new());
-    let slot_fx = Rc::clone(&slot);
-    let fx = RenderEffect::new(move |_| {
-        let next = compute_fx();
-        if let Some(signal) = slot_fx.get() {
-            if signal.with_untracked(|current| *current != next) {
-                signal.set(next);
-            }
-        } else {
-            let signal = match &owner_fx {
-                Some(parent) => parent.with(|| RwSignal::new_local(next)),
-                None => RwSignal::new_local(next),
-            };
-            let _ = slot_fx.set(signal);
-        }
-    });
-    on_cleanup_local(move || drop(fx));
-    let signal = *slot.get_or_init(|| match &owner {
-        Some(parent) => parent.with(|| RwSignal::new_local(compute())),
-        None => RwSignal::new_local(compute()),
-    });
-    Signal::from(signal.read_only())
-}
-
-/// Lazily constructs `widgets::settings::View` under the window's stable reactive `Owner`
-/// so browser and file-picker windows avoid spawning Settings diagnostics until opened.
-pub(in crate::pages::workspace) struct LazySettings {
-    view: RefCell<Option<crate::widgets::settings::View>>,
-    owner: Owner,
-    preferences: preferences::Service,
-    notice: RwSignal<Option<String>, LocalStorage>,
-}
-
-impl LazySettings {
-    pub fn new(
-        owner: Owner,
-        preferences: preferences::Service,
-        notice: RwSignal<Option<String>, LocalStorage>,
-    ) -> Self {
+impl DragState {
+    pub(in crate::pages::workspace) fn new(owner: &Owner) -> Self {
         Self {
-            view: RefCell::new(None),
-            owner,
-            preferences,
-            notice,
+            sources: owner.with(|| DragSources::for_application(&gds::app::Gds::current())),
+            native_active: Cell::new(false),
+        }
+    }
+}
+
+/// Window-owned file inspection cache and external thumbnailer loader state.
+pub(in crate::pages::workspace) struct InspectionHost {
+    cache: RwSignal<gds::ui::file_inspection::Cache, LocalStorage>,
+    external_thumbnailers: RefCell<Option<Arc<ExternalThumbnailers>>>,
+    external_thumbnailer_probe: RefCell<Option<TaskOwner>>,
+    external_thumbnailer_gen: Cell<u64>,
+}
+
+impl InspectionHost {
+    pub(in crate::pages::workspace) fn new(cache: gds::ui::file_inspection::Cache) -> Self {
+        Self {
+            cache: RwSignal::new_local(cache),
+            external_thumbnailers: RefCell::new(None),
+            external_thumbnailer_probe: RefCell::new(None),
+            external_thumbnailer_gen: Cell::new(0),
         }
     }
 
-    pub fn get(&self) -> crate::widgets::settings::View {
-        if let Some(view) = self.view.borrow().clone() {
-            return view;
-        }
-        let apply = self.preferences.clone();
-        let notice = self.notice;
-        let created = self.owner.with(|| {
-            let _non_reactive = enter_non_reactive_zone();
-            crate::widgets::settings::View::new(self.preferences.state(), move |preferences| {
-                if let Err(error) = apply.update(preferences) {
-                    notice.set(Some(error.to_string()));
-                }
-            })
-        });
-        let mut slot = self.view.borrow_mut();
-        if let Some(existing) = slot.as_ref() {
-            return existing.clone();
-        }
-        *slot = Some(created.clone());
-        created
+    pub(in crate::pages::workspace) fn cache(&self) -> gds::ui::file_inspection::Cache {
+        self.cache.get_untracked()
     }
 
-    pub fn cycle_page(&self, backwards: bool) {
-        self.get().cycle_page(backwards);
+    pub(in crate::pages::workspace) fn with_cache<R>(
+        &self,
+        f: impl FnOnce(&gds::ui::file_inspection::Cache) -> R,
+    ) -> R {
+        self.cache.with_untracked(f)
     }
 
-    #[cfg(test)]
-    pub fn is_initialized(&self) -> bool {
-        self.view.borrow().is_some()
+    pub(in crate::pages::workspace) fn external_thumbnailers(
+        &self,
+    ) -> &RefCell<Option<Arc<ExternalThumbnailers>>> {
+        &self.external_thumbnailers
     }
+
+    pub(in crate::pages::workspace) fn external_thumbnailer_probe(
+        &self,
+    ) -> &RefCell<Option<TaskOwner>> {
+        &self.external_thumbnailer_probe
+    }
+
+    pub(in crate::pages::workspace) fn external_thumbnailer_gen(&self) -> &Cell<u64> {
+        &self.external_thumbnailer_gen
+    }
+
+    pub(in crate::pages::workspace) fn retire(&self) {
+        *self.external_thumbnailer_probe.borrow_mut() = None;
+        self.cache
+            .with_untracked(gds::ui::file_inspection::Cache::retire);
+    }
+}
+
+/// Runtime owners, platform handles, domain services, and window callbacks for one workspace.
+pub(in crate::pages::workspace) struct WorkspaceServices {
+    pub tasks: TaskOwner,
+    pub owner: Owner,
+    pub window: Option<WindowHandle>,
+    pub volumes: volumes::Service,
+    pub device_drain_observer_started: Cell<bool>,
+    pub previews: crate::features::file_operations::PreviewSession,
+    pub clipboard: crate::shared::lib::clipboard::Clipboard,
+    pub preferences: preferences::Service,
+    pub terminals: Dock,
+    pub connector: crate::features::connect_server::Connector,
+    pub menus: Menus,
+    pub new_window: Rc<dyn Fn(PathBuf)>,
+    pub open_picker_window: OpenPickerWindow,
+    pub picker_result: Option<Rc<dyn Fn(Vec<PathBuf>)>>,
 }
 
 pub(in crate::pages::workspace) struct Workspace {
@@ -209,77 +128,15 @@ pub(in crate::pages::workspace) struct Workspace {
     pub state: RefCell<State>,
     pub revision: RwSignal<u64, LocalStorage>,
     pub selection: RwSignal<u64, LocalStorage>,
-    pub column_widths: RwSignal<HashMap<Column, f32>, LocalStorage>,
-    pub pages: RwSignal<Pages, LocalStorage>,
-    pub window_width: RwSignal<f32, LocalStorage>,
-    pub window_height: RwSignal<f32, LocalStorage>,
-    pub content_width: RwSignal<f32, LocalStorage>,
-    pub footer_filter_open: RwSignal<bool, LocalStorage>,
-    pub filter_focus_request: RwSignal<Option<FilterFocusMode>, LocalStorage>,
-    pub sidebar_in_accordion: RwSignal<bool, LocalStorage>,
-    pub sidebar_accordion: RwSignal<AccordionSelection, LocalStorage>,
-    pub address_presentation: RwSignal<AddressPresentation, LocalStorage>,
-    pub settings: LazySettings,
-    pub sidebar: RwSignal<bool, LocalStorage>,
-    pub sidebar_presentation: Signal<SidebarPresentation, LocalStorage>,
-    pub sidebar_width: Signal<f32, LocalStorage>,
-    pub details: RwSignal<bool, LocalStorage>,
-    #[allow(dead_code)]
-    pub details_revision: RwSignal<u64, LocalStorage>,
-    pub terminal: RwSignal<bool, LocalStorage>,
-    pub background_tasks: RwSignal<BackgroundTasks, LocalStorage>,
-    pub background_tasks_revision: RwSignal<u64, LocalStorage>,
-    pub drag_sources: DragSources,
-    #[allow(dead_code)]
-    pub native_drag_active: Cell<bool>,
-    pub notice: RwSignal<Option<String>, LocalStorage>,
-    pub prompt: RwSignal<Prompt, LocalStorage>,
-    pub prompt_generation: RwSignal<u64, LocalStorage>,
-    pub prompt_queue: RefCell<VecDeque<Prompt>>,
-    pub prompt_decisions: PromptDecisionSlot,
-    pub address: RwSignal<String, LocalStorage>,
-    pub filter: RwSignal<String, LocalStorage>,
-    pub save_name: RwSignal<String, LocalStorage>,
-    pub save_input_node: NodeRef,
-    pub list: NodeRef,
-    pub content_focus: NodeRef,
-    pub root_focus: NodeRef,
-    pub list_focused: Cell<bool>,
-    pub list_focus_visible: RwSignal<bool, LocalStorage>,
-    pub settings_node: NodeRef,
-    pub address_node: NodeRef,
-    pub filter_node: NodeRef,
-    pub tabs_node: NodeRef,
-    pub quick_access_node: NodeRef,
-    pub locations_node: NodeRef,
-    pub volumes_node: NodeRef,
-    pub sidebar_content_node: NodeRef,
-    pub locations_region_node: NodeRef,
-    pub sidebar_region: RwSignal<Option<SidebarRegion>, LocalStorage>,
-    pub sidebar_cursor: RwSignal<Option<SidebarRow>, LocalStorage>,
-    pub sidebar_reveal_quick_access: RwSignal<bool, LocalStorage>,
-    pub sidebar_reveal_volumes: RwSignal<bool, LocalStorage>,
-    pub tasks: TaskOwner,
-    pub owner: Owner,
-    pub window: Option<WindowHandle>,
-    pub volumes: volumes::Service,
-    pub device_drain_observer_started: Cell<bool>,
-    pub previews: crate::features::file_operations::transfer::PreviewSession,
-    pub clipboard: crate::shared::lib::clipboard::Clipboard,
-    pub preferences: preferences::Service,
-    pub new_window: Rc<dyn Fn(PathBuf)>,
-    pub open_picker_window: OpenPickerWindow,
-    pub inspections: RwSignal<gds::ui::file_inspection::Cache, LocalStorage>,
-    pub external_thumbnailers:
-        RefCell<Option<std::sync::Arc<gds::service::file_inspection::ExternalThumbnailers>>>,
-    pub external_thumbnailer_probe: RefCell<Option<TaskOwner>>,
-    pub external_thumbnailer_gen: Cell<u64>,
-    pub terminals: Dock,
-    pub connector: crate::features::connect_server::Connector,
-    pub menus: Menus,
-    pub picker_result: Option<Rc<dyn Fn(Vec<PathBuf>)>>,
-    pub pending_focus: RefCell<Option<zgui::view::time::FrameHandle>>,
-    pub typeahead: RefCell<TypeAhead>,
+    pub chrome: ChromeLayout,
+    pub sidebar: SidebarChrome,
+    pub inputs: FilterInputs,
+    pub focus: FocusAndRefs,
+    pub prompts: PromptHost,
+    pub background: BackgroundTaskHost,
+    pub drag: DragState,
+    pub inspections: InspectionHost,
+    pub services: WorkspaceServices,
 }
 
 #[derive(Clone)]
@@ -297,157 +154,45 @@ impl WeakContext {
     }
 }
 
-/// RAII lease over one window-scoped background task slot (`FILES_TASK_KEY`, `TRASH_TASK_KEY`,
-/// or `remote-task-{id}`), optionally owning a cooperative `CancellationToken` and a desktop
-/// suspend/idle [`InhibitGuard`].
-///
-/// Dropping a `TaskLease` unconditionally finishes the task entry (clearing any `on_cancel` hook
-/// and mirroring `Operation::Idle` for `FILES_TASK_KEY`) and drops its `InhibitGuard`.
-pub(in crate::pages::workspace) struct TaskLease {
-    ctx: WeakContext,
-    key: String,
-    cancel: Option<CancellationToken>,
-    inhibit: Option<InhibitGuard>,
-    active: bool,
-}
-
-impl TaskLease {
-    pub(in crate::pages::workspace) fn token(&self) -> Option<CancellationToken> {
-        self.cancel.clone()
-    }
-
-    pub(in crate::pages::workspace) fn is_cancelled(&self) -> bool {
-        self.cancel
-            .as_ref()
-            .is_some_and(CancellationToken::is_cancelled)
-    }
-
-    pub(in crate::pages::workspace) fn set_on_cancel(&self, hook: Option<Rc<dyn Fn()>>) {
-        if let Some(ctx) = self.ctx.upgrade() {
-            ctx.set_background_task_on_cancel(&self.key, hook);
-        }
-    }
-
-    pub(in crate::pages::workspace) fn begin_transfer_inhibit(
-        &mut self,
-        scope: &Scope,
-        reason: impl Into<String>,
-    ) {
-        if self.inhibit.is_some() {
-            return;
-        }
-        self.inhibit = Some(InhibitGuard::delayed(
-            scope,
-            DEFAULT_INHIBIT_DELAY,
-            reason.into(),
-        ));
-    }
-
-    pub(in crate::pages::workspace) fn finish(mut self) {
-        self.release();
-    }
-
-    fn release(&mut self) {
-        if !self.active {
-            return;
-        }
-        self.active = false;
-        let _ = self.inhibit.take();
-        if let Some(ctx) = self.ctx.upgrade() {
-            let _ = ctx.finish_background_task(&self.key);
-        }
-    }
-}
-
-impl Drop for TaskLease {
-    fn drop(&mut self) {
-        self.release();
-    }
-}
-
-static NEXT_CONFLICT_PROMPT_ID: AtomicU64 = AtomicU64::new(1);
-
-fn cancel_prompt_settlement(prompt: Prompt) {
-    if let Prompt::Conflict { settlement, .. } = prompt {
-        settlement.cancel();
-    }
-}
-
 impl Context {
     pub(in crate::pages::workspace) fn downgrade(&self) -> WeakContext {
         WeakContext(Rc::downgrade(&self.0))
     }
 
-    pub(in crate::pages::workspace) fn settings_view(&self) -> crate::widgets::settings::View {
-        self.0.settings.get()
+    pub(in crate::pages::workspace) fn chrome(&self) -> &ChromeLayout {
+        &self.0.chrome
     }
 
-    pub(in crate::pages::workspace) fn focus_content_after_mount(&self) {
-        if self.pane_untracked() == Pane::Files
-            && matches!(
-                self.0.address_presentation.get_untracked(),
-                AddressPresentation::Breadcrumbs
-            )
-            && self.0.content_focus.is_bound()
-        {
-            self.focus_content();
-            return;
-        }
-        let weak = self.downgrade();
-        let handle = self.0.owner.with(|| {
-            request_frame(move |_| {
-                if let Some(ctx) = weak.upgrade()
-                    && ctx.pane_untracked() == Pane::Files
-                    && matches!(
-                        ctx.0.address_presentation.get_untracked(),
-                        AddressPresentation::Breadcrumbs
-                    )
-                {
-                    ctx.focus_content();
-                }
-            })
-        });
-        *self.0.pending_focus.borrow_mut() = Some(handle);
+    pub(in crate::pages::workspace) fn sidebar(&self) -> &SidebarChrome {
+        &self.0.sidebar
     }
 
-    pub(in crate::pages::workspace) fn focus_content(&self) {
-        if self.0.content_focus.is_bound() {
-            self.0.content_focus.focus();
-        } else {
-            self.0.root_focus.focus();
-        }
+    pub(in crate::pages::workspace) fn inputs(&self) -> &FilterInputs {
+        &self.0.inputs
     }
 
-    pub(in crate::pages::workspace) fn focus_page_after_mount(&self) {
-        if self.pane_untracked() == Pane::Files {
-            self.focus_content_after_mount();
-        } else {
-            let node = self.0.settings_node;
-            let handle = self.0.owner.with(|| request_frame(move |_| node.focus()));
-            *self.0.pending_focus.borrow_mut() = Some(handle);
-        }
+    pub(in crate::pages::workspace) fn focus(&self) -> &FocusAndRefs {
+        &self.0.focus
+    }
+
+    pub(in crate::pages::workspace) fn prompts(&self) -> &PromptHost {
+        &self.0.prompts
+    }
+
+    pub(in crate::pages::workspace) fn drag(&self) -> &DragState {
+        &self.0.drag
+    }
+
+    pub(in crate::pages::workspace) fn inspections(&self) -> &InspectionHost {
+        &self.0.inspections
+    }
+
+    pub(in crate::pages::workspace) fn services(&self) -> &WorkspaceServices {
+        &self.0.services
     }
 
     pub(in crate::pages::workspace) fn reset_typeahead(&self) {
-        self.0.typeahead.borrow_mut().reset();
-    }
-
-    pub(in crate::pages::workspace) fn pane(&self) -> Pane {
-        self.0.pages.with(Pages::current)
-    }
-
-    pub(in crate::pages::workspace) fn pane_untracked(&self) -> Pane {
-        self.0.pages.with_untracked(Pages::current)
-    }
-
-    pub(in crate::pages::workspace) fn show_files(&self) {
-        self.0.pages.update(|pages| pages.open(Pane::Files));
-        self.focus_content_after_mount();
-    }
-
-    pub(in crate::pages::workspace) fn back_page(&self) {
-        self.0.pages.update(Pages::back);
-        self.focus_page_after_mount();
+        self.0.focus.reset_typeahead();
     }
 
     pub(in crate::pages::workspace) fn track(&self) {
@@ -463,6 +208,7 @@ impl Context {
 
     pub(in crate::pages::workspace) fn bump_details_revision(&self) {
         self.0
+            .chrome
             .details_revision
             .update(|revision| *revision = revision.wrapping_add(1));
     }
@@ -487,6 +233,10 @@ impl Context {
         read(&self.0.state.borrow())
     }
 
+    pub(in crate::pages::workspace) fn is_active_tab(&self, id: u64) -> bool {
+        self.read_untracked(|state| state.tab().id == id)
+    }
+
     pub(in crate::pages::workspace) fn update_selection<R>(
         &self,
         edit: impl FnOnce(&mut State) -> R,
@@ -499,92 +249,13 @@ impl Context {
     }
 
     pub(in crate::pages::workspace) fn update<R>(&self, edit: impl FnOnce(&mut State) -> R) -> R {
-        let (value, op_sync) = {
-            let mut state = self.0.state.borrow_mut();
-            let prior = match &state.operation {
-                Operation::Idle => None,
-                Operation::Running { label, cancel } => {
-                    Some((label.clone(), cancel.is_cancelled()))
-                }
-            };
-            let value = edit(&mut state);
-            let next = match &state.operation {
-                Operation::Idle => None,
-                Operation::Running { label, cancel } => Some((label.clone(), cancel.clone())),
-            };
-            let next_sig = next
-                .as_ref()
-                .map(|(label, cancel)| (label.as_str(), cancel.is_cancelled()));
-            let prior_sig = prior
-                .as_ref()
-                .map(|(label, cancelled)| (label.as_str(), *cancelled));
-            (value, (prior_sig != next_sig).then_some(next))
-        };
-        if let Some(op_state) = op_sync {
-            self.0.background_tasks.update(|tasks| {
-                tasks.sync(FILES_TASK_KEY, op_state);
-            });
-            self.bump_background_tasks_revision();
-        }
+        let value = edit(&mut self.0.state.borrow_mut());
         self.changed();
         value
     }
 
-    pub(crate) fn report_notice(&self, notice: impl Into<String>) {
-        self.0.notice.set(Some(notice.into()));
-    }
-
-    pub(in crate::pages::workspace) fn report_success(&self, message: impl Into<String>) {
-        self.report_to_window(Report::new(Level::Success, message));
-    }
-
-    pub(in crate::pages::workspace) fn report_info(&self, message: impl Into<String>) {
-        self.report_to_window(Report::new(Level::Info, message));
-    }
-
-    fn report_to_window(&self, report: Report) {
-        if let (Some(window), Some(app)) = (&self.0.window, Gds::try_current()) {
-            app.ui().notifications().report_in(window, report);
-        }
-    }
-
-    pub(in crate::pages::workspace) fn should_notify_background_untracked(&self) -> bool {
-        let has_window = self.0.window.is_some();
-        let focused = self
-            .0
-            .window
-            .as_ref()
-            .is_some_and(|window| window.focused().get_untracked());
-        should_notify_for_window_focus(has_window, focused)
-    }
-
-    pub(in crate::pages::workspace) fn notify_if_unfocused(
-        &self,
-        id: impl Into<String>,
-        title: impl Into<String>,
-        body: impl Into<String>,
-        urgent: bool,
-    ) {
-        if !self.should_notify_background_untracked() {
-            return;
-        }
-        gds::service::desktop::notify_background(
-            &self.scope(),
-            gds::service::desktop::DesktopNotification {
-                id: id.into(),
-                title: title.into(),
-                body: body.into(),
-                urgency: if urgent {
-                    gds::service::desktop::NotificationUrgency::High
-                } else {
-                    gds::service::desktop::NotificationUrgency::Normal
-                },
-            },
-        );
-    }
-
     pub(in crate::pages::workspace) fn scope(&self) -> Scope {
-        (*self.0.tasks).clone()
+        (*self.0.services.tasks).clone()
     }
 
     pub(in crate::pages::workspace) fn work<T: Send + 'static>(
@@ -594,8 +265,8 @@ impl Context {
         finished: impl FnOnce(&Context, Result<T, String>) + 'static,
     ) {
         let ctx = self.downgrade();
-        let task = self.0.tasks.spawn_named(name, work);
-        self.0.owner.with(|| {
+        let task = self.0.services.tasks.spawn_named(name, work);
+        self.0.services.owner.with(|| {
             drop(spawn_local(async move {
                 let result = task
                     .await
@@ -615,8 +286,8 @@ impl Context {
         finished: impl FnOnce(&Context, Result<T, String>) + 'static,
     ) {
         let ctx = self.downgrade();
-        let task = self.0.tasks.spawn_blocking_named(name, work);
-        self.0.owner.with(|| {
+        let task = self.0.services.tasks.spawn_blocking_named(name, work);
+        self.0.services.owner.with(|| {
             drop(spawn_local(async move {
                 let result = task
                     .await
@@ -627,523 +298,5 @@ impl Context {
                 }
             }));
         });
-    }
-
-    /// Subscribe this window to external place-store updates (such as live
-    /// `user-dirs.dirs` reloads) and rebase them onto any pending local edits.
-    pub(in crate::pages::workspace) fn bind_places_sync(&self) {
-        let Some(mut updates) =
-            self.read_untracked(|state| state.places.subscribe_external_updates())
-        else {
-            return;
-        };
-        let weak = self.downgrade();
-        let cancel = self.0.tasks.token();
-        self.0.owner.with(|| {
-            drop(spawn_local(async move {
-                enum Event {
-                    Cancelled,
-                    Updated,
-                    Closed,
-                }
-                loop {
-                    let event = tokio::select! {
-                        () = cancel.cancelled() => Event::Cancelled,
-                        result = updates.changed() => match result {
-                            Ok(()) => Event::Updated,
-                            Err(_) => Event::Closed,
-                        },
-                    };
-                    match event {
-                        Event::Cancelled | Event::Closed => break,
-                        Event::Updated => {
-                            let snapshot = updates.borrow_and_update().clone();
-                            let Some(snapshot) = snapshot else {
-                                continue;
-                            };
-                            let Some(ctx) = weak.upgrade() else {
-                                break;
-                            };
-                            ctx.update(|state| {
-                                state.places.accept(snapshot);
-                            });
-                        }
-                    }
-                }
-            }));
-        });
-    }
-
-    pub(in crate::pages::workspace) fn save_places(&self) {
-        let save = {
-            let mut state = self.0.state.borrow_mut();
-            if state.saving_places {
-                return;
-            }
-            let Some(save) = state.places.take_save() else {
-                return;
-            };
-            state.saving_places = true;
-            save
-        };
-        self.work(
-            "Save Files places",
-            async move { save.run().await.map_err(|error| error.to_string()) },
-            |ctx, result| {
-                ctx.update(|state| {
-                    state.saving_places = false;
-                    if let Ok(snapshot) = result.as_ref() {
-                        state.places.accept(snapshot.clone());
-                    }
-                });
-                match result {
-                    Ok(_) => ctx.save_places(),
-                    Err(error) => ctx.report_notice(error),
-                }
-            },
-        );
-    }
-
-    pub(in crate::pages::workspace) fn edit_preferences(
-        &self,
-        edit: impl FnOnce(&mut preferences::Preferences),
-    ) {
-        if let Err(error) = self.0.preferences.edit(edit) {
-            self.report_notice(error.to_string());
-        }
-    }
-
-    pub(in crate::pages::workspace) fn drain_prompt_queue(&self) {
-        let drained = std::mem::take(&mut *self.0.prompt_queue.borrow_mut());
-        for prompt in drained {
-            cancel_prompt_settlement(prompt);
-        }
-    }
-
-    fn is_prompt_still_valid(&self, prompt: &Prompt) -> bool {
-        match prompt {
-            Prompt::UnlockVolume(request) => self
-                .0
-                .volumes
-                .snapshot_untracked()
-                .volumes
-                .iter()
-                .any(|candidate| candidate.id == request.volume.id && candidate.locked),
-            Prompt::Closed
-            | Prompt::About
-            | Prompt::Name { .. }
-            | Prompt::Conflict { .. }
-            | Prompt::Confirm { .. } => true,
-        }
-    }
-
-    fn present_prompt_now(&self, prompt: Prompt) {
-        debug_assert!(!matches!(prompt, Prompt::Closed));
-        self.0.menus.close();
-        self.0.prompt.set(prompt);
-        self.0
-            .prompt_generation
-            .update(|generation| *generation = generation.wrapping_add(1));
-    }
-
-    fn enqueue_prompt(&self, prompt: Prompt) {
-        debug_assert!(!matches!(prompt, Prompt::Closed));
-        let queue_empty = self.0.prompt_queue.borrow().is_empty();
-        if matches!(self.0.prompt.get_untracked(), Prompt::Closed) && queue_empty {
-            if self.is_prompt_still_valid(&prompt) {
-                self.present_prompt_now(prompt);
-            } else {
-                cancel_prompt_settlement(prompt);
-            }
-            return;
-        }
-        self.0.prompt_queue.borrow_mut().push_back(prompt);
-    }
-
-    pub(in crate::pages::workspace) fn advance_prompt_queue_if_closed(&self) {
-        if !matches!(self.0.prompt.get_untracked(), Prompt::Closed) {
-            return;
-        }
-        loop {
-            let next = self.0.prompt_queue.borrow_mut().pop_front();
-            let Some(prompt) = next else {
-                return;
-            };
-            if self.is_prompt_still_valid(&prompt) {
-                self.present_prompt_now(prompt);
-                return;
-            }
-            cancel_prompt_settlement(prompt);
-        }
-    }
-
-    pub(in crate::pages::workspace) fn open_prompt(&self, prompt: Prompt) {
-        self.enqueue_prompt(prompt);
-    }
-
-    pub(in crate::pages::workspace) fn confirm_with_options(
-        &self,
-        title: String,
-        message: String,
-        primary: String,
-        options: ConfirmOptions,
-        accept: impl Fn() + 'static,
-    ) {
-        self.open_prompt(Prompt::Confirm {
-            title,
-            message,
-            primary,
-            options,
-            accept: Rc::new(accept),
-        });
-    }
-
-    pub(in crate::pages::workspace) fn prompt_name(
-        &self,
-        title: String,
-        initial: String,
-        submit: impl Fn(String) + 'static,
-    ) {
-        self.name_form(
-            NameForm::new(NamePurpose::Generic, title, initial.into()),
-            move |name| {
-                submit(
-                    name.into_string()
-                        .expect("generic name comes from a UTF-8 text field"),
-                );
-            },
-        );
-    }
-
-    pub(in crate::pages::workspace) fn name_form(
-        &self,
-        form: NameForm,
-        submit: impl Fn(OsString) + 'static,
-    ) {
-        let weak = self.downgrade();
-        self.open_prompt(Prompt::Name {
-            form,
-            submit: Rc::new(move |value| {
-                submit(value);
-                if let Some(ctx) = weak.upgrade() {
-                    ctx.advance_prompt_queue_if_closed();
-                }
-            }),
-        });
-    }
-
-    pub(in crate::pages::workspace) fn unlock_volume_prompt(
-        &self,
-        volume: volumes::Volume,
-        initial_error: Option<String>,
-        submit: impl Fn(UnlockSubmission) + 'static,
-    ) {
-        let weak = self.downgrade();
-        let prompt = Prompt::UnlockVolume(UnlockVolumeRequest {
-            volume,
-            initial_error,
-            submit: Rc::new(move |submission| {
-                submit(submission);
-                if let Some(ctx) = weak.upgrade() {
-                    ctx.advance_prompt_queue_if_closed();
-                }
-            }),
-        });
-        self.enqueue_prompt(prompt);
-    }
-
-    pub(in crate::pages::workspace) fn conflict_prompt(
-        &self,
-        mode: crate::features::file_operations::transfer::Mode,
-        conflict: crate::features::file_operations::paste::PasteConflict,
-        resolve: impl Fn(crate::features::file_operations::paste::ConflictResolution) + 'static,
-        cancel: impl FnOnce() + 'static,
-    ) -> u64 {
-        let id = NEXT_CONFLICT_PROMPT_ID.fetch_add(1, Ordering::Relaxed);
-        let settlement = ConflictSettlement::new(id, cancel);
-        let disarm_settlement = settlement.clone();
-        let weak = self.downgrade();
-        let wrapped_resolve = Rc::new(move |resolution| {
-            disarm_settlement.disarm();
-            resolve(resolution);
-            if let Some(ctx) = weak.upgrade() {
-                ctx.advance_prompt_queue_if_closed();
-            }
-        });
-        self.open_prompt(Prompt::Conflict {
-            mode,
-            conflict,
-            resolve: wrapped_resolve,
-            settlement,
-        });
-        id
-    }
-
-    pub(in crate::pages::workspace) fn cancel_conflict_prompt(&self, conflict_id: u64) -> bool {
-        let active = self.0.prompt.get_untracked();
-        if let Prompt::Conflict { settlement, .. } = active
-            && settlement.id() == conflict_id
-        {
-            self.0.prompt_decisions.clear();
-            self.0.prompt.set(Prompt::Closed);
-            settlement.cancel();
-            self.advance_prompt_queue_if_closed();
-            return true;
-        }
-        let queued = {
-            let mut queue = self.0.prompt_queue.borrow_mut();
-            let index = queue.iter().position(|prompt| {
-                matches!(
-                    prompt,
-                    Prompt::Conflict { settlement, .. } if settlement.id() == conflict_id
-                )
-            });
-            index.and_then(|idx| queue.remove(idx))
-        };
-        if let Some(prompt) = queued {
-            cancel_prompt_settlement(prompt);
-            return true;
-        }
-        false
-    }
-
-    pub(in crate::pages::workspace) fn cancel_prompt(&self) {
-        let prompt = self.0.prompt.get_untracked();
-        if matches!(prompt, Prompt::Closed) {
-            self.advance_prompt_queue_if_closed();
-            return;
-        }
-        self.0.prompt_decisions.clear();
-        self.0.prompt.set(Prompt::Closed);
-        cancel_prompt_settlement(prompt);
-        self.advance_prompt_queue_if_closed();
-    }
-
-    #[cfg(test)]
-    pub(in crate::pages::workspace) fn queued_prompt_count(&self) -> usize {
-        self.0.prompt_queue.borrow().len()
-    }
-
-    pub(in crate::pages::workspace) fn column_widths_map(
-        places: &Places,
-        location: &Location,
-    ) -> HashMap<Column, f32> {
-        places
-            .column_widths(location.clone())
-            .into_iter()
-            .filter_map(|(id, width)| Column::from_id(&id).map(|column| (column, width)))
-            .collect()
-    }
-
-    pub(in crate::pages::workspace) fn sidebar_presentation(
-        &self,
-    ) -> Signal<SidebarPresentation, LocalStorage> {
-        self.0.sidebar_presentation
-    }
-
-    pub(in crate::pages::workspace) fn sidebar_width(&self) -> Signal<f32, LocalStorage> {
-        self.0.sidebar_width
-    }
-
-    pub(in crate::pages::workspace) fn tags_enabled(&self) -> bool {
-        self.0.preferences.state().with(|prefs| prefs.tags.enabled)
-    }
-
-    pub(in crate::pages::workspace) fn tags_enabled_untracked(&self) -> bool {
-        self.0.preferences.snapshot().tags.enabled
-    }
-
-    fn bump_background_tasks_revision(&self) {
-        self.0
-            .background_tasks_revision
-            .update(|revision| *revision = revision.wrapping_add(1));
-    }
-
-    fn mirror_files_operation(&self, task: Option<(String, CancellationToken)>) {
-        let mut state = self.0.state.borrow_mut();
-        state.operation = match task {
-            Some((label, cancel)) => Operation::Running { label, cancel },
-            None => Operation::Idle,
-        };
-    }
-
-    pub(in crate::pages::workspace) fn background_tasks_revision(
-        &self,
-    ) -> ReadSignal<u64, LocalStorage> {
-        self.0.background_tasks_revision.read_only()
-    }
-
-    pub(in crate::pages::workspace) fn background_task_list(&self) -> Vec<BackgroundTask> {
-        let _ = self.0.background_tasks_revision.get();
-        self.0.background_tasks.with(|tasks| tasks.items().to_vec())
-    }
-
-    pub(in crate::pages::workspace) fn has_background_tasks_untracked(&self) -> bool {
-        self.0
-            .background_tasks
-            .with_untracked(|tasks| !tasks.is_empty())
-    }
-
-    pub(in crate::pages::workspace) fn is_background_task_busy(&self, key: &str) -> bool {
-        let _ = self.0.background_tasks_revision.get();
-        self.0.background_tasks.with(|tasks| tasks.is_busy(key))
-    }
-
-    pub(in crate::pages::workspace) fn is_background_task_busy_untracked(&self, key: &str) -> bool {
-        self.0
-            .background_tasks
-            .with_untracked(|tasks| tasks.is_busy(key))
-    }
-
-    pub(in crate::pages::workspace) fn acquire_cancellable_task(
-        &self,
-        key: impl Into<String>,
-        label: impl Into<String>,
-    ) -> Option<TaskLease> {
-        let key = key.into();
-        let cancel = self.begin_background_task(key.clone(), label)?;
-        Some(TaskLease {
-            ctx: self.downgrade(),
-            key,
-            cancel: Some(cancel),
-            inhibit: None,
-            active: true,
-        })
-    }
-
-    pub(in crate::pages::workspace) fn acquire_atomic_task(
-        &self,
-        key: impl Into<String>,
-        label: impl Into<String>,
-    ) -> Option<TaskLease> {
-        let key = key.into();
-        if !self.begin_non_cancellable_background_task(key.clone(), label) {
-            return None;
-        }
-        Some(TaskLease {
-            ctx: self.downgrade(),
-            key,
-            cancel: None,
-            inhibit: None,
-            active: true,
-        })
-    }
-
-    pub(in crate::pages::workspace) fn begin_non_cancellable_background_task(
-        &self,
-        key: impl Into<String>,
-        label: impl Into<String>,
-    ) -> bool {
-        let key = key.into();
-        let label = label.into();
-        if self.is_background_task_busy_untracked(&key) {
-            return false;
-        }
-        if key == FILES_TASK_KEY && self.read_untracked(|state| state.operation.busy()) {
-            return false;
-        }
-        let mut started = false;
-        self.0.background_tasks.update(|tasks| {
-            started = tasks.begin_non_cancellable(key, label);
-        });
-        if !started {
-            return false;
-        }
-        self.bump_background_tasks_revision();
-        self.changed();
-        true
-    }
-
-    pub(in crate::pages::workspace) fn begin_background_task(
-        &self,
-        key: impl Into<String>,
-        label: impl Into<String>,
-    ) -> Option<CancellationToken> {
-        let key = key.into();
-        let label = label.into();
-        let cancel = self.0.tasks.token().child_token();
-        if self.is_background_task_busy_untracked(&key) {
-            return None;
-        }
-        if key == FILES_TASK_KEY {
-            if self.read_untracked(|state| state.operation.busy()) {
-                return None;
-            }
-            self.mirror_files_operation(Some((label.clone(), cancel.clone())));
-        }
-        let mut started = false;
-        let label_for_task = label;
-        let cancel_for_task = cancel.clone();
-        let key_for_task = key;
-        self.0.background_tasks.update(|tasks| {
-            started = tasks.begin(key_for_task, label_for_task, cancel_for_task);
-        });
-        if !started {
-            return None;
-        }
-        self.bump_background_tasks_revision();
-        self.changed();
-        Some(cancel)
-    }
-
-    pub(in crate::pages::workspace) fn set_background_task_detail(
-        &self,
-        key: &str,
-        detail: Option<String>,
-    ) {
-        let mut updated = false;
-        self.0.background_tasks.update(|tasks| {
-            updated = tasks.set_detail(key, detail);
-        });
-        if updated {
-            self.bump_background_tasks_revision();
-        }
-    }
-
-    pub(in crate::pages::workspace) fn set_background_task_on_cancel(
-        &self,
-        key: &str,
-        hook: Option<Rc<dyn Fn()>>,
-    ) {
-        self.0.background_tasks.update(|tasks| {
-            let _ = tasks.set_on_cancel(key, hook);
-        });
-    }
-
-    pub(in crate::pages::workspace) fn cancel_background_task(&self, key: &str) -> bool {
-        let trigger = self
-            .0
-            .background_tasks
-            .with_untracked(|tasks| tasks.trigger_cancel(key));
-        let CancelTrigger::Cancelled(hook) = trigger else {
-            return false;
-        };
-        if key == FILES_TASK_KEY {
-            self.read_untracked(|state| state.operation.cancel());
-        }
-        self.bump_background_tasks_revision();
-        self.changed();
-        if let Some(callback) = hook {
-            callback();
-        }
-        true
-    }
-
-    pub(in crate::pages::workspace) fn finish_background_task(
-        &self,
-        key: &str,
-    ) -> Option<BackgroundTask> {
-        if key == FILES_TASK_KEY {
-            self.mirror_files_operation(None);
-        }
-        let mut removed = None;
-        self.0.background_tasks.update(|tasks| {
-            removed = tasks.finish(key);
-        });
-        if removed.is_some() {
-            self.bump_background_tasks_revision();
-            self.changed();
-        }
-        removed
     }
 }

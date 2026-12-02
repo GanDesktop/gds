@@ -3,17 +3,17 @@
 use std::ops::RangeInclusive;
 
 use crate::{
-    entities::document::{AnnotationId, AnnotationItem, AnnotationKind, measure_text_rect},
+    entities::document::{
+        AnnotationId, AnnotationItem, AnnotationKind, FONT_SIZE_RANGE, MARKER_DIAMETER_RANGE,
+        measure_text_rect,
+    },
     shared::geometry::{Point2, Rect2},
 };
 
 use super::{hit_test::HandleKind, selection::SelectionSet};
 
 const MIN_BOX_SIZE: f32 = 2.0;
-pub const MARKER_DIAMETER_RANGE: RangeInclusive<f32> = 16.0..=160.0;
 const MIN_LINE_LEN: f32 = 2.0;
-const MIN_TEXT_SIZE: f32 = 8.0;
-const MAX_TEXT_SIZE: f32 = 160.0;
 const DUPLICATE_OFFSET: f32 = 16.0;
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
@@ -174,17 +174,17 @@ pub fn resize_item_with_handle(
                 .map(|&pt| {
                     let nx = if orig_bounds.width > 1e-4 {
                         next_bounds.x
-                            + ((pt[0] - orig_bounds.x) / orig_bounds.width) * next_bounds.width
+                            + ((pt.x - orig_bounds.x) / orig_bounds.width) * next_bounds.width
                     } else {
                         next_bounds.x + next_bounds.width * 0.5
                     };
                     let ny = if orig_bounds.height > 1e-4 {
                         next_bounds.y
-                            + ((pt[1] - orig_bounds.y) / orig_bounds.height) * next_bounds.height
+                            + ((pt.y - orig_bounds.y) / orig_bounds.height) * next_bounds.height
                     } else {
                         next_bounds.y + next_bounds.height * 0.5
                     };
-                    [nx, ny]
+                    Point2::new(nx, ny)
                 })
                 .collect();
             AnnotationKind::Brush {
@@ -385,15 +385,15 @@ fn resize_box(
 }
 
 fn resize_segment(
-    start: [f32; 2],
-    end: [f32; 2],
+    start: Point2,
+    end: Point2,
     handle: HandleKind,
     target: Point2,
     shift_snap: bool,
-) -> ([f32; 2], [f32; 2]) {
+) -> (Point2, Point2) {
     let (fixed, moving_start) = match handle {
-        HandleKind::LineStart => (Point2::new(end[0], end[1]), Point2::new(start[0], start[1])),
-        _ => (Point2::new(start[0], start[1]), Point2::new(end[0], end[1])),
+        HandleKind::LineStart => (end, start),
+        _ => (start, end),
     };
     let next = if shift_snap {
         snap_angle_15(fixed, target)
@@ -407,19 +407,19 @@ fn resize_segment(
         next
     };
     match handle {
-        HandleKind::LineStart => ([final_pt.x, final_pt.y], end),
-        _ => (start, [final_pt.x, final_pt.y]),
+        HandleKind::LineStart => (final_pt, end),
+        _ => (start, final_pt),
     }
 }
 
 fn resize_text(
-    orig_pos: [f32; 2],
+    orig_pos: Point2,
     content: &str,
     orig_size: f32,
     family: &str,
     handle: HandleKind,
     target: Point2,
-) -> ([f32; 2], f32) {
+) -> (Point2, f32) {
     let orig_box = measure_text_rect(orig_pos, content, orig_size, family);
     let orig_w = orig_box.width.max(1.0);
     let orig_h = orig_box.height.max(1.0);
@@ -441,17 +441,17 @@ fn resize_text(
         target.y - anchor.y
     };
     let scale = ((req_w * orig_w + req_h * orig_h) / (orig_w * orig_w + orig_h * orig_h)).max(0.05);
-    let next_size = (orig_size * scale).clamp(MIN_TEXT_SIZE, MAX_TEXT_SIZE);
+    let next_size = (orig_size * scale).clamp(*FONT_SIZE_RANGE.start(), *FONT_SIZE_RANGE.end());
 
-    let rel = measure_text_rect([0.0, 0.0], content, next_size, family);
+    let rel = measure_text_rect(Point2::new(0.0, 0.0), content, next_size, family);
     let next_pos = match handle {
-        HandleKind::Nw => [
+        HandleKind::Nw => Point2::new(
             anchor.x - (rel.x + rel.width),
             anchor.y - (rel.y + rel.height),
-        ],
-        HandleKind::Ne => [anchor.x - rel.x, anchor.y - (rel.y + rel.height)],
-        HandleKind::Sw => [anchor.x - (rel.x + rel.width), anchor.y - rel.y],
-        _ => [anchor.x - rel.x, anchor.y - rel.y],
+        ),
+        HandleKind::Ne => Point2::new(anchor.x - rel.x, anchor.y - (rel.y + rel.height)),
+        HandleKind::Sw => Point2::new(anchor.x - (rel.x + rel.width), anchor.y - rel.y),
+        _ => Point2::new(anchor.x - rel.x, anchor.y - rel.y),
     };
     (next_pos, next_size)
 }

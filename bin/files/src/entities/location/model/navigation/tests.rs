@@ -90,7 +90,7 @@ fn base_directory_loads_share_arc_snapshots_and_accept_in_place_updates() {
             .directory_entries()
             .and_then(|entries| entries.iter().find(|entry| entry.path == folder))
             .and_then(|entry| entry.details.children),
-        Some(directory::ChildCount {
+        Some(ChildCount {
             count: 1,
             truncated: false,
         })
@@ -192,8 +192,8 @@ fn progressive_partial_loads_commit_route_once_and_keep_loading_until_finish() {
     let mut partials = Vec::new();
     let final_snap = request
         .load_base_streaming(
-            &crate::entities::file::directory::MimeGeneration::fixture(),
-            directory::StreamOptions {
+            &MimeGeneration::fixture(),
+            StreamOptions {
                 initial_delay: std::time::Duration::ZERO,
                 interval: std::time::Duration::ZERO,
                 min_entries: 2,

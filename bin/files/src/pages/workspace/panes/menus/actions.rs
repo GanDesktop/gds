@@ -70,6 +70,84 @@ pub(super) fn open_selected_with(ctx: &Context) {
     }
 }
 
+pub(in crate::pages::workspace) struct LocalRevealTarget {
+    pub(in crate::pages::workspace) directory: PathBuf,
+    pub(in crate::pages::workspace) selection: Vec<PathBuf>,
+}
+
+impl LocalRevealTarget {
+    pub(in crate::pages::workspace) fn folders(directories: Vec<PathBuf>) -> Vec<Self> {
+        let mut targets = Vec::<Self>::new();
+        for directory in directories {
+            if !targets.iter().any(|target| target.directory == directory) {
+                targets.push(Self {
+                    directory,
+                    selection: Vec::new(),
+                });
+            }
+        }
+        targets
+    }
+
+    pub(in crate::pages::workspace) fn items(paths: Vec<PathBuf>) -> Vec<Self> {
+        let mut targets = Vec::<Self>::new();
+        for path in paths {
+            let directory = path.parent().unwrap_or(&path).to_owned();
+            if let Some(target) = targets
+                .iter_mut()
+                .find(|target| target.directory == directory)
+            {
+                if !target.selection.contains(&path) {
+                    target.selection.push(path);
+                }
+            } else {
+                targets.push(Self {
+                    directory,
+                    selection: vec![path],
+                });
+            }
+        }
+        targets
+    }
+}
+
+pub(in crate::pages::workspace) fn selection_has_dotfile(paths: &[PathBuf]) -> bool {
+    paths.iter().any(|path| {
+        path.file_name()
+            .is_some_and(|name| name.as_encoded_bytes().starts_with(b"."))
+    })
+}
+
+pub(super) fn reveal_local_targets(ctx: &Context, targets: Vec<LocalRevealTarget>) {
+    ctx.show_files();
+    let nav = Navigator(ctx);
+    let rows = Rows(ctx);
+    for target in targets {
+        let existing = ctx.read_untracked(|state| {
+            state
+                .tabs
+                .iter()
+                .position(|tab| tab.navigation.path() == Some(target.directory.as_path()))
+        });
+        if let Some(index) = existing {
+            nav.select_tab(index);
+        } else {
+            nav.new_tab(Some(Location::from(target.directory.as_path())));
+        }
+        let reveal_dotfiles = selection_has_dotfile(&target.selection);
+        ctx.update(|state| {
+            let tab = state.tab_mut();
+            tab.navigation.view_mut().filter.clear();
+            tab.reveal_hidden = reveal_dotfiles;
+        });
+        ctx.inputs().filter.set(String::new());
+        nav.reveal_paths(target.selection);
+        rows.sync_address();
+        nav.refresh();
+    }
+    ctx.focus_content();
+}
+
 pub(super) fn show_selected_parent(ctx: &Context) {
     if ctx.read_untracked(|state| state.picker.is_some()) {
         return;
@@ -88,47 +166,7 @@ pub(super) fn show_selected_parent(ctx: &Context) {
             })
             .collect::<Vec<_>>()
     });
-    let mut targets: Vec<(PathBuf, Vec<PathBuf>)> = Vec::new();
-    for path in paths {
-        let directory = path.parent().unwrap_or(&path).to_owned();
-        if let Some((_, selection)) = targets.iter_mut().find(|(dir, _)| *dir == directory) {
-            if !selection.contains(&path) {
-                selection.push(path);
-            }
-        } else {
-            targets.push((directory, vec![path]));
-        }
-    }
-    ctx.show_files();
-    let nav = Navigator(ctx);
-    let rows = Rows(ctx);
-    for (directory, selection) in targets {
-        let existing = ctx.read_untracked(|state| {
-            state
-                .tabs
-                .iter()
-                .position(|tab| tab.navigation.path() == Some(directory.as_path()))
-        });
-        if let Some(index) = existing {
-            nav.select_tab(index);
-        } else {
-            nav.new_tab(Some(Location::from(directory.as_path())));
-        }
-        let reveal_dotfiles = selection.iter().any(|path| {
-            path.file_name()
-                .is_some_and(|name| name.as_encoded_bytes().starts_with(b"."))
-        });
-        ctx.update(|state| {
-            let tab = state.tab_mut();
-            tab.navigation.view_mut().filter.clear();
-            tab.reveal_hidden = reveal_dotfiles;
-        });
-        ctx.0.filter.set(String::new());
-        nav.reveal_paths(selection);
-        rows.sync_address();
-        nav.refresh();
-    }
-    ctx.focus_content();
+    reveal_local_targets(ctx, LocalRevealTarget::items(paths));
 }
 
 fn write_clipboard_text(text: String) {
@@ -234,21 +272,20 @@ pub(super) fn directory_action_available(
     ctx.read_untracked(|state| target.matches_state(state))
         && match action {
             DirectoryAction::NewFolder | DirectoryAction::Paste => {
-                !target.removal_in_progress(&ctx.0.volumes)
-                    && !ctx.read_untracked(|state| {
-                        state.operation.busy() || state.tab().navigation.is_loading()
-                    })
+                !target.removal_in_progress(&ctx.services().volumes)
+                    && !ctx.is_files_task_busy_untracked()
+                    && !ctx.read_untracked(|state| state.tab().navigation.is_loading())
                     && (!matches!(action, DirectoryAction::Paste)
-                        || ctx.0.clipboard.can_paste_untracked())
+                        || ctx.services().clipboard.can_paste_untracked())
             }
             DirectoryAction::InternalTerminal => {
-                !target.removal_in_progress(&ctx.0.volumes)
-                    && ctx.0.preferences.snapshot().terminal_enabled()
+                !target.removal_in_progress(&ctx.services().volumes)
+                    && ctx.services().preferences.snapshot().terminal_enabled()
                     && ctx.read_untracked(|state| state.picker.is_none())
             }
             DirectoryAction::Terminal => {
-                !target.removal_in_progress(&ctx.0.volumes)
-                    && ctx.0.preferences.snapshot().terminal_enabled()
+                !target.removal_in_progress(&ctx.services().volumes)
+                    && ctx.services().preferences.snapshot().terminal_enabled()
             }
             DirectoryAction::Refresh => true,
         }

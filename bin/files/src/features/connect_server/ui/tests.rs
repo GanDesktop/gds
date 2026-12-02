@@ -1,16 +1,22 @@
-use std::sync::Arc;
+use std::{
+    cell::RefCell,
+    net::{Ipv4Addr, SocketAddr},
+    rc::Rc,
+    sync::{Arc, mpsc},
+    time::{Duration, Instant},
+};
 
 use gds::app::Gds;
 use gds::service::remote::{Address, Protocol};
 use gds::service::task_manager::Supervisor;
 use zgui::prelude::*;
-use zgui::reactive::{Mounted, RwSignal, TestWaker, install, set_frame_waker};
+use zgui::reactive::{FrameWaker, Mounted, RwSignal, TestWaker, flush, install, set_frame_waker};
 
 use super::{Connector, DepartingView, DialogState};
 use crate::features::connect_server::model::Intent;
 
 #[test]
-fn cancel_protocol_switch_and_submit_dispose_secret_signals_without_disposing_window() {
+fn cancelling_or_switching_protocol_disposes_secrets_without_disposing_window() {
     let _ = install();
     set_frame_waker(Arc::new(TestWaker::default()));
     let supervisor = Supervisor::new(false).expect("start test supervisor");
@@ -87,10 +93,9 @@ fn cancel_protocol_switch_and_submit_dispose_secret_signals_without_disposing_wi
             "leaving protocol fields must dispose passphrase signal immediately"
         );
 
-        // 3. Selecting a protocol, entering a password, and submitting disposes the form signals
-        //    immediately upon transitioning to Connecting.
+        // Cancelling an in-flight submission also disposes the draft.
         form2.select_protocol(Protocol::Sftp);
-        form2.populate_sftp_credentials_for_test("example.com", "alice", "submit-secret");
+        form2.populate_password_for_test("127.0.0.1", "alice", "submit-secret");
         let (pw3, _) = form2
             .secret_signals_for_test()
             .expect("third form secret signals");
@@ -98,16 +103,114 @@ fn cancel_protocol_switch_and_submit_dispose_secret_signals_without_disposing_wi
         assert_eq!(pw3.try_get_untracked().as_deref(), Some("submit-secret"));
 
         connector.submit();
-        assert!(
-            pw3.try_get_untracked().is_none(),
-            "submitting Connect Server must immediately scrub and dispose form secret signals"
-        );
+        assert!(connector.is_connecting_untracked());
         connector.cancel();
+        assert!(pw3.try_get_untracked().is_none());
         assert_eq!(window_signal.try_get_untracked(), Some(7));
     });
 
     root.unmount();
     supervisor.shutdown();
+}
+
+struct FrameReady(mpsc::SyncSender<()>);
+
+impl FrameWaker for FrameReady {
+    fn wake(&self) {
+        let _ = self.0.try_send(());
+    }
+}
+
+fn wait_for_error(connector: &Connector, frames: &mpsc::Receiver<()>) -> super::form::Form {
+    let deadline = Instant::now() + Duration::from_secs(10);
+    loop {
+        let frame = flush();
+        match connector.0.dialog.get_untracked() {
+            DialogState::Form {
+                form,
+                error: Some(message),
+                ..
+            } => {
+                assert!(!message.is_empty());
+                return form;
+            }
+            DialogState::Connecting { .. } => {}
+            _ => panic!("expected the failed connection to return to the form with an error"),
+        }
+        let remaining = deadline
+            .checked_duration_since(Instant::now())
+            .expect("connection timed out");
+        if !frame.needs_another_frame {
+            frames
+                .recv_timeout(remaining)
+                .expect("connection completion did not wake the UI");
+        }
+    }
+}
+
+fn check_failed_submission(scheme: &str, intent: Intent) {
+    // Reserve a local port without listening so every real connection is refused.
+    let socket = tokio::net::TcpSocket::new_v4().unwrap();
+    socket
+        .bind(SocketAddr::from((Ipv4Addr::LOCALHOST, 0)))
+        .unwrap();
+    let endpoint = socket.local_addr().unwrap();
+    let address = Address::parse(&format!("{scheme}://alice@{endpoint}/shared/folder")).unwrap();
+    let _ = install();
+    let (notify, frames) = mpsc::sync_channel(1);
+    set_frame_waker(Arc::new(FrameReady(notify)));
+    let supervisor = Supervisor::new(false).unwrap();
+    let root = Mounted::new();
+    root.with(|| {
+        let _app = Gds::install(supervisor.scope());
+        let connector = Connector::new(supervisor.scope());
+        let completion = Rc::new(RefCell::new(Vec::new()));
+        let results = completion.clone();
+        connector.open_form(
+            Some(address.clone()),
+            Some(true),
+            true,
+            Some(super::InitialAuth::Password),
+            super::Attempt {
+                intent,
+                completed: Rc::new(move |result| results.borrow_mut().push(result)),
+            },
+            None,
+        );
+        let DialogState::Form { form, .. } = connector.0.dialog.get_untracked() else {
+            panic!("expected connection form");
+        };
+        form.populate_password_for_test("127.0.0.1", "alice", "first-try");
+        connector.submit();
+        let retry = wait_for_error(&connector, &frames);
+        let request = retry.request().unwrap();
+        assert_eq!(request.address, address);
+        assert_eq!(request.credentials.password, "first-try");
+        assert!(request.remember);
+
+        let (password, _) = retry.secret_signals_for_test().unwrap();
+        let password = password.unwrap();
+        password.set("second-try".into());
+        connector.submit();
+        let retry = wait_for_error(&connector, &frames);
+        assert_eq!(retry.request().unwrap().credentials.password, "second-try");
+        assert!(completion.borrow().is_empty());
+        connector.cancel();
+        assert_eq!(*completion.borrow(), [Err(String::new())]);
+        assert!(password.try_get_untracked().is_none());
+    });
+    root.unmount();
+    supervisor.shutdown();
+}
+
+#[test]
+fn failed_smb_add_keeps_the_form_for_retry() {
+    check_failed_submission("smb", Intent::Add);
+}
+
+#[test]
+fn failed_sftp_open_keeps_the_form_for_retry() {
+    check_failed_submission("sftp", Intent::Open);
 }
 
 #[test]

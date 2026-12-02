@@ -6,6 +6,7 @@ pub use ui::mount;
 pub enum LaunchMode {
     EmptySmartState,
     OpenFile(PathBuf),
+    OpenDirectory(PathBuf),
     Clipboard,
     Stdin(Arc<[u8]>),
 }

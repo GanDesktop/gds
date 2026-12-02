@@ -1,10 +1,11 @@
 //! Resolved GDS color roles shared across custom CSS properties and `zgui-ui-tokens`.
 use std::fmt::Write as _;
-use zgui::canvas::zgui_color::{Color, ColorSpace};
+use zgui::canvas::zgui_color::Color;
 use zgui_ui_tokens::Theme;
 
 use super::color::{
-    ColorExt as _, color_css, contrast_ratio, ensure_contrast, relative_luminance, rgb,
+    ColorExt as _, color_css, contrast_ratio, contrasting_ink, ensure_contrast, relative_luminance,
+    rgb,
 };
 use crate::appearance::{motion, typography};
 
@@ -48,16 +49,6 @@ fn enhance_accent_pair(
     }
     let fg = ensure_contrast(fg, bg, min_fg_vs_bg);
     (bg, fg)
-}
-
-fn contrasting_ink(fill: Color) -> Color {
-    let [r, g, b] = fill.to_space(ColorSpace::Srgb).components();
-    let luminance = 0.2126 * r + 0.7152 * g + 0.0722 * b;
-    if luminance > 0.58 {
-        rgb(0x1b1b1b)
-    } else {
-        rgb(0xffffff)
-    }
 }
 
 /// Resolved GDS semantic roles and full Material 3 / DMS color tokens shared by native components
@@ -199,7 +190,7 @@ impl Palette {
 
         let derived_secondary = self.muted_foreground.overlay(self.primary.with_alpha(0.35));
         self.secondary = derived_secondary;
-        self.on_secondary = contrasting_ink(derived_secondary);
+        self.on_secondary = contrasting_ink(derived_secondary, rgb(0x1b1b1b), rgb(0xffffff));
         self.secondary_container = self.surface.overlay(self.primary.with_alpha(0.12));
         self.on_secondary_container = self.surface_foreground;
         self.secondary_fixed = self.secondary_container;
@@ -208,7 +199,7 @@ impl Palette {
         self.on_secondary_fixed_variant = self.secondary;
 
         self.tertiary = self.link;
-        self.on_tertiary = contrasting_ink(self.link);
+        self.on_tertiary = contrasting_ink(self.link, rgb(0x1b1b1b), rgb(0xffffff));
         self.tertiary_container = self.surface.overlay(self.link.with_alpha(0.14));
         self.on_tertiary_container = self.surface_foreground;
         self.tertiary_fixed = self.tertiary_container;
@@ -454,8 +445,12 @@ impl Palette {
         self.switch_thumb_off_for(self.inferred_mode())
     }
 
-    pub(crate) fn write_css_declarations(self, contrast: super::Contrast, out: &mut String) {
-        let mode = self.inferred_mode();
+    pub(crate) fn write_css_declarations(
+        self,
+        mode: super::Mode,
+        contrast: super::Contrast,
+        out: &mut String,
+    ) {
         let colors = [
             // GDS semantic & interactive tokens.
             ("--gds-content", self.content),
@@ -498,7 +493,7 @@ impl Palette {
                 "--gds-switch-off",
                 self.switch_off_with_contrast(mode, contrast),
             ),
-            ("--gds-switch-thumb-off", self.switch_thumb_off()),
+            ("--gds-switch-thumb-off", self.switch_thumb_off_for(mode)),
             // Complete Material 3 / DMS aligned tokens.
             ("--gds-background", self.background),
             ("--gds-on-background", self.on_background),

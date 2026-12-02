@@ -11,6 +11,7 @@ use super::super::{
         model::{Contents, Tab},
     },
 };
+use super::loader::clear_aborted_load;
 use crate::{
     entities::location::{
         Location,
@@ -56,37 +57,39 @@ impl RemoteLoader<'_> {
         on_fallback_network: fn(&Context, u64),
     ) {
         if self.0.read_untracked(|state| state.picker.is_some()) {
-            let applied = self.0.update(|state| {
-                let Some(tab) = state.tab_by_id(id) else {
-                    return false;
-                };
-                if !tab.navigation.is_current_request(&request) {
-                    return false;
-                }
-                tab.navigation.cancel_pending();
-                tab.clear_load_work(request.id());
-                true
-            });
+            let applied = {
+                let mut state = self.0.0.state.borrow_mut();
+                state.tab_by_id(id).is_some_and(|tab| {
+                    if !tab.navigation.is_current_request(&request) {
+                        return false;
+                    }
+                    tab.navigation.cancel_pending();
+                    tab.clear_load_work(request.id());
+                    true
+                })
+            };
             if applied {
                 self.0
                     .report_notice(i18n::text_untracked("remote-picker-local"));
-                Rows(self.0).sync_address();
+                if self.0.is_active_tab(id) {
+                    Rows(self.0).sync_address();
+                }
                 self.0.changed();
             }
             return;
         }
 
-        let Some(session) = self.0.0.connector.session(&address) else {
-            let armed = self.0.update(|state| {
-                let Some(tab) = state.tab_by_id(id) else {
-                    return false;
-                };
-                if !tab.navigation.is_current_request(&request) {
-                    return false;
-                }
-                tab.set_awaiting_connect(request.id());
-                true
-            });
+        let Some(session) = self.0.services().connector.session(&address) else {
+            let armed = {
+                let mut state = self.0.0.state.borrow_mut();
+                state.tab_by_id(id).is_some_and(|tab| {
+                    if !tab.navigation.is_current_request(&request) {
+                        return false;
+                    }
+                    tab.set_awaiting_connect(request.id());
+                    true
+                })
+            };
             if !armed {
                 return;
             }
@@ -94,7 +97,7 @@ impl RemoteLoader<'_> {
             let weak = self.0.downgrade();
             let prompt_request = request.clone();
             self.0
-                .0
+                .services()
                 .connector
                 .prompt(Some(address), Intent::Open, move |result| {
                     let Some(ctx) = weak.upgrade() else {
@@ -118,7 +121,7 @@ impl RemoteLoader<'_> {
             if !tab.navigation.is_current_request(&request) {
                 return;
             }
-            let work = self.0.0.tasks.named_child("Load remote folder");
+            let work = self.0.services().tasks.named_child("Load remote folder");
             let scope = (*work).clone();
             tab.set_load_work(request.id(), work);
             scope
@@ -134,9 +137,12 @@ impl RemoteLoader<'_> {
         }));
 
         let weak = self.0.downgrade();
-        self.0.0.owner.with(|| {
+        self.0.services().owner.with(|| {
             drop(spawn_local(async move {
                 let Some(result) = rx.recv().await else {
+                    if let Some(ctx) = weak.upgrade() {
+                        clear_aborted_load(&ctx, id, &request);
+                    }
                     return;
                 };
                 let Some(ctx) = weak.upgrade() else {
@@ -175,11 +181,11 @@ impl RemoteLoader<'_> {
                             let rows = Rows(&ctx);
                             rows.apply_location_view_settings(id, &loc);
                             rows.reproject(id);
-                            rows.restore_active_scroll();
+                            rows.restore_active_scroll_if(id);
                         }
                     }
                     Err(error) => {
-                        Rows(&ctx).finish_collection_load(
+                        let _ = Rows(&ctx).finish_collection_load(
                             id,
                             &request,
                             Loaded::Unavailable(error.to_string()),
@@ -212,23 +218,27 @@ impl RemoteLoader<'_> {
                 self.load_remote(id, request.clone(), connected, on_fallback_network);
             }
             Err(error) if error.is_empty() => {
-                let action = self.0.update(|state| {
+                let action = {
+                    let mut state = self.0.0.state.borrow_mut();
                     let Some(tab) = state.tab_by_id(id) else {
-                        return RemotePromptCancelAction::Stale;
+                        return;
                     };
                     apply_remote_prompt_cancelled(tab, request)
-                });
+                };
                 match action {
                     RemotePromptCancelAction::Stale => {}
                     RemotePromptCancelAction::FallbackNetwork => on_fallback_network(self.0, id),
                     RemotePromptCancelAction::Cancelled => {
-                        Rows(self.0).sync_address();
+                        if self.0.is_active_tab(id) {
+                            Rows(self.0).sync_address();
+                        }
                         self.0.changed();
                     }
                 }
             }
             Err(error) => {
-                Rows(self.0).finish_collection_load(id, request, Loaded::Unavailable(error));
+                let _ =
+                    Rows(self.0).finish_collection_load(id, request, Loaded::Unavailable(error));
             }
         }
     }

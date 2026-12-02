@@ -296,8 +296,12 @@ fn dbus_activatable_derives_bus_name_and_object_path() {
             fallback_exec: None,
         }
     );
+    #[cfg(any(target_os = "linux", target_os = "freebsd"))]
     assert_eq!(
-        dbus_object_path_for_bus_name("io.github.GanDesktop.Gds-Files"),
+        crate::service::desktop::file_manager::application_object_path(
+            "io.github.GanDesktop.Gds-Files"
+        )
+        .expect("valid D-Bus object path"),
         "/io/github/GanDesktop/Gds_Files"
     );
 }

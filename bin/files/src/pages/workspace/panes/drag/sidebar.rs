@@ -345,8 +345,8 @@ fn sidebar_gap_drop_attrs(
                     return;
                 }
                 if let Some(all_dirs) = drop_ctx
-                    .0
-                    .drag_sources
+                    .drag()
+                    .sources
                     .active_sources_all_directories_for(&ev.paths)
                 {
                     let gap = drop_coord.resolve_sidebar_gap(

@@ -1,7 +1,8 @@
 use std::time::SystemTime;
 
 use zgui::prelude::*;
-use zgui::reactive::{LocalStorage, RenderEffect, RwSignal, on_cleanup_local};
+use zgui::reactive::{LocalStorage, Memo};
+use zgui::view::Either;
 use zgui::{component, css, view};
 use zgui_ui::{TooltipContentProps, TooltipProps, TooltipTriggerProps};
 
@@ -81,14 +82,7 @@ pub fn TimestampView(
 ) -> impl IntoView {
     install_time_stylesheets();
     let ticks = tick_signal();
-    let has_value = RwSignal::new_local(value.get_untracked().is_some());
-    let sync_has_value = RenderEffect::new(move |_| {
-        let next = value.get().is_some();
-        if has_value.get_untracked() != next {
-            has_value.set(next);
-        }
-    });
-    on_cleanup_local(move || drop(sync_has_value));
+    let has_value = Memo::new(move |_| value.with(Option::is_some));
     let tooltip_text = Signal::derive_local(move || value.get().map(precise).unwrap_or_default());
     let label_ref = node_ref.unwrap_or_default();
 
@@ -106,17 +100,20 @@ pub fn TimestampView(
         };
 
         if has_value.get() {
-            AnyView::new(view! {
-                Tooltip(delay = TOOLTIP_DELAY) {
-                    TooltipTransientGuard()
-                    TooltipTrigger {{label}}
-                    TooltipContent {
-                        TooltipText(text = tooltip_text)
+            Either::Left(
+                view! {
+                    Tooltip(delay = TOOLTIP_DELAY) {
+                        TooltipTransientGuard()
+                        TooltipTrigger {{label}}
+                        TooltipContent {
+                            TooltipText(text = tooltip_text)
+                        }
                     }
                 }
-            })
+                .into_view(),
+            )
         } else {
-            AnyView::new(label)
+            Either::Right(label)
         }
     }
 }

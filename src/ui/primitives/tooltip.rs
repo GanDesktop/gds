@@ -2,7 +2,7 @@
 
 use unicode_segmentation::UnicodeSegmentation;
 use zgui::prelude::*;
-use zgui::reactive::LocalStorage;
+use zgui::reactive::{LocalStorage, Memo};
 use zgui::{component, css, view};
 use zgui_ui::overlay::OverlayState;
 use zgui_ui::{TooltipContentProps, TooltipProps, TooltipProviderProps, TooltipTriggerProps};
@@ -77,7 +77,7 @@ const SHEET: &str = css!(
 );
 
 /// Inserts zero-width break opportunities (`\u{200B}`) after path/token separators (`/`, `\`, `:`,
-/// `-`, `_`) AND every 16 graphemes inside unbroken non-whitespace runs (`main:tooltip.rs`).
+/// `-`, `_`) AND every 16 graphemes inside unbroken non-whitespace runs.
 #[must_use]
 pub fn wrap_tokens(text: &str) -> String {
     let mut out = String::with_capacity(text.len());
@@ -167,6 +167,7 @@ pub fn DetailsTooltip(
     children: Children,
 ) -> impl IntoView {
     install_tooltip_stylesheet();
+    let detail_count = Memo::new(move |_| details.with(Vec::len));
     view! {
         Tooltip(delay = TOOLTIP_DELAY) {
             TooltipTransientGuard()
@@ -174,8 +175,14 @@ pub fn DetailsTooltip(
             TooltipContent(class = "gds-tooltip-content", arrow = false) {
                 column(class = "gds-tooltip-details") {
                     text(class = "gds-tooltip-details__title") {{move || wrap_tokens(&summary.get())}}
-                    for entry in move || details.get().into_iter().enumerate().collect::<Vec<_>>(), key = |entry: &(usize, String)| entry.0 {
-                        text(class = "gds-tooltip-details__item") {{wrap_tokens(&entry.1)}}
+                    for index in move || 0..detail_count.get(), key = |index: &usize| *index {
+                        text(class = "gds-tooltip-details__item") {{move || {
+                            details.with(|items| {
+                                items
+                                    .get(index)
+                                    .map_or_else(String::new, |item| wrap_tokens(item))
+                            })
+                        }}}
                     }
                 }
             }

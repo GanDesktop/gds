@@ -90,6 +90,7 @@ impl DocumentState {
     /// Installs newly saved composited pixels as the clean base image without copying RGBA bytes.
     pub fn apply_saved_pixels(&mut self, composited: Arc<RgbaImage>) {
         self.decoded.rgba = Arc::clone(&composited);
+        self.decoded.is_preview_downscaled = false;
         self.transform = TransformState::default();
         self.annotations.clear();
         self.bump_revision();

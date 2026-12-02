@@ -1,5 +1,7 @@
 //! Virtualized file list/table view, column headers, column resize drag, and shared row state.
 
+use std::{cell::Cell, rc::Rc};
+
 use gds::app::Gds;
 use gds::appearance::motion::{WORKSPACE_DURATION_MS, use_transition};
 use gds::i18n;
@@ -32,7 +34,7 @@ use crate::{
         projection::{Geometry, Rows},
         state::{
             context::{Context, local_memo},
-            model::{Contents, Row, RowKey},
+            model::{Row, RowKey},
         },
     },
 };
@@ -485,10 +487,12 @@ pub(super) fn install_list_stylesheet() {
     }
 }
 
+const MAX_COLUMN_WIDTH: f32 = 900.0;
+
 #[derive(Clone, PartialEq)]
 enum HeaderStructure {
     Collection {
-        columns: Vec<&'static str>,
+        columns: &'static [&'static str],
         sortable: Vec<Column>,
         sort: crate::entities::file::sorting::Sort,
         lang: Option<gds::i18n::Language>,
@@ -582,7 +586,7 @@ const fn column_min_width(column: Column) -> f32 {
 }
 
 fn table_viewport_width_untracked(ctx: &Context) -> f32 {
-    (ctx.0.content_width.get_untracked() - TABLE_INSET * 2.0)
+    (ctx.chrome().content_width.get_untracked() - TABLE_INSET * 2.0)
         .floor()
         .max(1.0)
 }
@@ -602,7 +606,7 @@ fn resolve_column_width(column: Column, explicit: Option<f32>, viewport_width: f
 
 pub(super) fn column_width(ctx: &Context, column: Column) -> f32 {
     let explicit = ctx
-        .0
+        .chrome()
         .column_widths
         .with(|widths| widths.get(&column).copied());
     let viewport = if explicit.is_none() && column == Column::Name {
@@ -615,7 +619,7 @@ pub(super) fn column_width(ctx: &Context, column: Column) -> f32 {
 
 pub(super) fn column_width_untracked(ctx: &Context, column: Column) -> f32 {
     let explicit = ctx
-        .0
+        .chrome()
         .column_widths
         .with_untracked(|widths| widths.get(&column).copied());
     let viewport = if explicit.is_none() && column == Column::Name {
@@ -645,6 +649,16 @@ fn table_width(ctx: &Context) -> f32 {
     content_columns_width(ctx).max(Geometry(ctx).table_viewport_width())
 }
 
+fn pointer_inside_node(node: NodeRef, x: f32, y: f32) -> Option<bool> {
+    let bounds = node.window_bounds()?;
+    let scale = node.scale().max(0.01);
+    let left = bounds.origin.x.0 / scale;
+    let top = bounds.origin.y.0 / scale;
+    let right = (bounds.origin.x.0 + bounds.size.width.0) / scale;
+    let bottom = (bounds.origin.y.0 + bounds.size.height.0) / scale;
+    Some(x >= left && x <= right && y >= top && y <= bottom)
+}
+
 fn column_header(ctx: &Context, column: Column) -> AnyView {
     let sort_ctx = ctx.clone();
     let resize_drag = ctx.clone();
@@ -657,6 +671,7 @@ fn column_header(ctx: &Context, column: Column) -> AnyView {
     let align_end = column == Column::Size;
 
     let drag_state: RwSignal<Option<(f32, f32)>, LocalStorage> = RwSignal::new_local(None);
+    let hovered = Rc::new(Cell::new(false));
     let header_cell_ref = NodeRef::new();
     let resize_ref = NodeRef::new();
     #[cfg(test)]
@@ -665,6 +680,17 @@ fn column_header(ctx: &Context, column: Column) -> AnyView {
         super::tests::record_header_resize_node(column, resize_ref);
     }
     let window = try_use_window();
+    {
+        let cleanup_win = window.clone();
+        let cleanup_hovered = Rc::clone(&hovered);
+        on_cleanup_local(move || {
+            if (drag_state.try_get_untracked().flatten().is_some() || cleanup_hovered.get())
+                && let Some(ref w) = cleanup_win
+            {
+                w.set_cursor(CursorStyle::Default);
+            }
+        });
+    }
 
     let sort_indicator = sortable.then(|| {
         AnyView::new(view! {
@@ -735,14 +761,20 @@ fn column_header(ctx: &Context, column: Column) -> AnyView {
             box(
                 node_ref = resize_ref,
                 class = "gds-files-header-resize",
-                on:pointer_down = move |ev: &mut EventCx<'_, events::PointerDown>| {
-                    if ev.button != Some(PointerButton::Primary) || !ev.primary {
-                        return;
+                on:pointer_down = {
+                    let win = window.clone();
+                    move |ev: &mut EventCx<'_, events::PointerDown>| {
+                        if ev.button != Some(PointerButton::Primary) || !ev.primary {
+                            return;
+                        }
+                        let w = column_width_untracked(&resize_drag, column);
+                        drag_state.set(Some((ev.position.x.0, w)));
+                        if let Some(ref win) = win {
+                            win.set_cursor(CursorStyle::ResizeEastWest);
+                        }
+                        ev.capture_pointer();
+                        ev.stop_propagation();
                     }
-                    let w = column_width_untracked(&resize_drag, column);
-                    drag_state.set(Some((ev.position.x.0, w)));
-                    ev.capture_pointer();
-                    ev.stop_propagation();
                 },
                 on:pointer_move = {
                     let c = ctx.clone();
@@ -751,45 +783,70 @@ fn column_header(ctx: &Context, column: Column) -> AnyView {
                             return;
                         };
                         let delta = ev.position.x.0 - start_x;
-                        c.0.column_widths.update(|widths| {
+                        c.chrome().column_widths.update(|widths| {
                             widths.insert(
                                 column,
-                                (base_w + delta).clamp(column_min_width(column), 900.0),
+                                (base_w + delta).clamp(column_min_width(column), MAX_COLUMN_WIDTH),
                             );
                         });
                     }
                 },
-                on:pointer_up = move |ev: &mut EventCx<'_, events::PointerUp>| {
-                    if drag_state.get_untracked().is_some() {
-                        drag_state.set(None);
-                        ev.release_pointer();
-                        let widths = resize_end
-                            .0
-                            .column_widths
-                            .get_untracked()
-                            .into_iter()
-                            .map(|(col, width)| (col.id().to_owned(), width))
-                            .collect();
-                        resize_end.update(|state| {
-                            state
-                                .places
-                                .set_widths(state.tab().navigation.location().clone(), widths);
-                        });
-                        resize_end.save_places();
+                on:pointer_up = {
+                    let win = window.clone();
+                    let hovered = Rc::clone(&hovered);
+                    move |ev: &mut EventCx<'_, events::PointerUp>| {
+                        if drag_state.get_untracked().is_some() {
+                            drag_state.set(None);
+                            ev.release_pointer();
+                            let inside = pointer_inside_node(
+                                resize_ref,
+                                ev.position.x.0,
+                                ev.position.y.0,
+                            )
+                            .unwrap_or_else(|| hovered.get());
+                            hovered.set(inside);
+                            if !inside
+                                && let Some(ref w) = win
+                            {
+                                w.set_cursor(CursorStyle::Default);
+                            }
+                            let widths = resize_end
+                                .chrome().column_widths
+                                .get_untracked()
+                                .into_iter()
+                                .map(|(col, width)| (col.id().to_owned(), width))
+                                .collect();
+                            resize_end.update(|state| {
+                                state
+                                    .places
+                                    .set_widths(state.tab().navigation.location().clone(), widths);
+                            });
+                            resize_end.save_places();
+                        }
                     }
                 },
-                on:pointer_cancel = move |ev: &mut EventCx<'_, events::PointerCancel>| {
-                    if let Some((_, original)) = drag_state.get_untracked() {
-                        drag_state.set(None);
-                        ev.release_pointer();
-                        resize_cancel.0.column_widths.update(|widths| {
-                            widths.insert(column, original);
-                        });
+                on:pointer_cancel = {
+                    let win = window.clone();
+                    let hovered = Rc::clone(&hovered);
+                    move |ev: &mut EventCx<'_, events::PointerCancel>| {
+                        if let Some((_, original)) = drag_state.get_untracked() {
+                            drag_state.set(None);
+                            ev.release_pointer();
+                            hovered.set(false);
+                            if let Some(ref w) = win {
+                                w.set_cursor(CursorStyle::Default);
+                            }
+                            resize_cancel.chrome().column_widths.update(|widths| {
+                                widths.insert(column, original);
+                            });
+                        }
                     }
                 },
                 on:pointer_enter = {
                     let win = window.clone();
+                    let hovered = Rc::clone(&hovered);
                     move |_| {
+                        hovered.set(true);
                         if let Some(ref w) = win {
                             w.set_cursor(CursorStyle::ResizeEastWest);
                         }
@@ -798,6 +855,7 @@ fn column_header(ctx: &Context, column: Column) -> AnyView {
                 on:pointer_leave = {
                     let win = window;
                     move |_| {
+                        hovered.set(false);
                         if drag_state.get_untracked().is_none()
                             && let Some(ref w) = win
                         {
@@ -811,7 +869,7 @@ fn column_header(ctx: &Context, column: Column) -> AnyView {
 }
 
 pub(super) fn attach_list_scroll_observer(ctx: &Context) {
-    let list_node = ctx.0.list;
+    let list_node = ctx.focus().list;
     let scroll_obs = list_node.observe_scroll();
     let ctx = ctx.clone();
     let scroll_fx = RenderEffect::new(move |_| {
@@ -844,7 +902,7 @@ pub(super) fn list_view(ctx: &Context) -> AnyView {
 fn list_view_scoped(ctx: &Context) -> AnyView {
     attach_list_scroll_observer(ctx);
 
-    let list_node = ctx.0.list;
+    let list_node = ctx.focus().list;
     let viewport = NodeRef::new();
     let count_ctx = ctx.clone();
     let rows_ctx = ctx.clone();
@@ -872,19 +930,8 @@ fn list_view_scoped(ctx: &Context) -> AnyView {
         let ctx = ctx.clone();
         move || {
             let lang = Gds::try_current().map(|gds| gds.i18n().language());
-            let is_collection = ctx.read_structure(|state| {
-                matches!(
-                    state.tab().contents,
-                    Contents::Places(_)
-                        | Contents::Recent(_)
-                        | Contents::Trash(_)
-                        | Contents::Tags { .. }
-                        | Contents::Remote { .. }
-                        | Contents::Volumes
-                )
-            });
             let sortable = Rows(&ctx).sortable_columns_untracked();
-            if is_collection && let Some(columns) = Collections(&ctx).collection_column_ids() {
+            if let Some(columns) = Collections(&ctx).collection_column_ids() {
                 let sort = ctx.read_structure(|state| state.tab().sort);
                 HeaderStructure::Collection {
                     columns,
@@ -911,7 +958,7 @@ fn list_view_scoped(ctx: &Context) -> AnyView {
         UnsyncCallback::new(move |()| clear_blank_selection(&clear_ctx))
     });
 
-    let focus_visible = ctx.0.list_focus_visible;
+    let focus_visible = ctx.focus().list_focus_visible;
     let table_col_attrs = table_column_attrs(ctx);
     let target = AnyView::new(view! {
         ListSurface(
@@ -947,7 +994,7 @@ fn list_view_scoped(ctx: &Context) -> AnyView {
                                 HeaderStructure::Collection { .. } => {
                                     Collections(&header_ctx)
                                         .collection_header()
-                                        .unwrap_or_else(|| AnyView::new(view! { box() }))
+                                        .unwrap_or_else(|| AnyView::new(()))
                                 }
                                 HeaderStructure::Directory { columns, .. } => {
                                     let cells = columns
@@ -1057,7 +1104,7 @@ pub(super) fn prepare_row(ctx: &Context, index: usize) -> Option<PreparedRow> {
         let ctx = ctx.clone();
         let key = key.clone();
         move || {
-            if !ctx.0.list_focus_visible.get() {
+            if !ctx.focus().list_focus_visible.get() {
                 return false;
             }
             let _ = ctx.0.selection.get();
@@ -1077,7 +1124,7 @@ pub(super) fn prepare_row(ctx: &Context, index: usize) -> Option<PreparedRow> {
     });
 
     let cut_for_badge = cut.clone();
-    let clipboard = ctx.0.clipboard.clone();
+    let clipboard = ctx.services().clipboard.clone();
     let is_cut = Signal::derive_local(move || {
         cut_for_badge
             .as_ref()
@@ -1086,7 +1133,7 @@ pub(super) fn prepare_row(ctx: &Context, index: usize) -> Option<PreparedRow> {
     let drag_ctx = ctx.clone();
     let ghosted = Signal::derive_local(move || {
         cut.as_ref().is_some_and(|path| {
-            drag_ctx.0.clipboard.is_cut(path) || drag_ctx.0.drag_sources.contains(path)
+            drag_ctx.services().clipboard.is_cut(path) || drag_ctx.drag().sources.contains(path)
         })
     });
 
@@ -1120,7 +1167,7 @@ fn list_row_view(ctx: &Context, index: usize) -> AnyView {
         ..
     }) = prepare_row(ctx, index)
     else {
-        return AnyView::new(view! { box() });
+        return AnyView::new(());
     };
 
     let select_ctx = ctx.clone();
@@ -1189,7 +1236,7 @@ fn list_row_view(ctx: &Context, index: usize) -> AnyView {
                 .iter()
                 .map(|column| {
                     if *column == Column::Name {
-                        name.take().unwrap_or_else(|| AnyView::new(view! { box() }))
+                        name.take().unwrap_or_else(|| AnyView::new(()))
                     } else {
                         cell(index, &row, *column)
                     }
@@ -1219,7 +1266,7 @@ fn list_row_view(ctx: &Context, index: usize) -> AnyView {
         ) {{cells}}
     });
 
-    let dragged = DragHost(ctx).file_row_drag(target, &row, None);
+    let dragged = DragHost(ctx).file_row_drag(target, &row);
     MenuHost(ctx).row_menu(dragged, index)
 }
 

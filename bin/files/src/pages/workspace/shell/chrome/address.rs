@@ -1,8 +1,6 @@
 //! Editable address bar and scrollable breadcrumb trail.
 
-use std::cell::Cell;
 use std::path::{Component, Path, PathBuf};
-use std::rc::Rc;
 
 use gds::i18n;
 use gds::ui::button::{ButtonSize, IconButtonProps};
@@ -22,6 +20,7 @@ use super::{Chrome, install_chrome_stylesheets, track_language};
 use crate::entities::location::{Collection, Location, scheme::TagAddress};
 use crate::pages::workspace::{
     navigation::Navigator,
+    panes::ImeComposition,
     projection::{Rows, UiState},
     state::{context::local_memo, model::AddressPresentation},
 };
@@ -73,24 +72,6 @@ const ADDRESS_CSS: &str = css!(
         border-color: transparent;
         box-shadow: none;
         outline: none;
-    }
-
-    .gds-files-address-loading.gds-files-address-loading {
-        display: flex;
-        flex: 1 1 0%;
-        align-items: center;
-        min-width: 0px;
-        height: 100%;
-        padding: 0px 6px;
-    }
-
-    .gds-files-address-loading-text.gds-files-address-loading-text {
-        width: 100%;
-        overflow: hidden;
-        text-overflow: ellipsis;
-        white-space: nowrap;
-        color: var(--gds-foreground);
-        font-size: var(--gds-text-sm, 14px);
     }
 
     .gds-files-address-read.gds-files-address-read {
@@ -400,18 +381,10 @@ impl Breadcrumb {
     }
 }
 
-fn pending_destination_label(location: &Location, path: Option<&Path>) -> String {
-    match location {
-        Location::Remote(address) => address.to_string(),
-        Location::Directory(dir) => Path::new(dir).display().to_string(),
-        _ => path.map_or_else(|| location.label(), |p| p.display().to_string()),
-    }
-}
-
 impl Chrome<'_> {
     pub(super) fn address_bar(&self) -> AnyView {
         install_chrome_stylesheets();
-        let editing = self.0.0.address_presentation;
+        let editing = self.0.chrome().address_presentation;
         let is_editing = Signal::derive_local(move || {
             matches!(editing.get(), AddressPresentation::Editing { .. })
         });
@@ -425,12 +398,11 @@ impl Chrome<'_> {
                             .pending_path()
                             .map(Path::to_owned)
                             .or_else(|| Rows(&ctx).resolve_path(pending));
-                        (pending.clone(), resolved, true)
+                        (pending.clone(), resolved)
                     } else {
                         (
                             navigation.location().clone(),
                             navigation.path().map(Path::to_owned),
-                            false,
                         )
                     }
                 })
@@ -443,13 +415,9 @@ impl Chrome<'_> {
         let keys = self.0.clone();
         let crumbs_ctx = self.0.clone();
         let edit_btn = self.0.clone();
-        let composing = Rc::new(Cell::new(false));
-        let composing_start = Rc::clone(&composing);
-        let composing_preedit = Rc::clone(&composing);
-        let composing_commit = Rc::clone(&composing);
-        let composing_end = Rc::clone(&composing);
-        let address_sig = self.0.0.address;
-        let address_node = self.0.0.address_node;
+        let ime = ImeComposition::new();
+        let address_sig = self.0.inputs().address;
+        let address_node = self.0.focus().address;
 
         AnyView::new(view! {
             row(
@@ -468,15 +436,13 @@ impl Chrome<'_> {
                 }
             ) {
                 {{move || {
+                    ime.reset();
                     if is_editing.get() {
-                        let composing_key = Rc::clone(&composing);
+                        let ime_attrs = ime.attrs();
+                        let ime_key = ime.clone();
                         let submit_key = submit.clone();
                         let cancel_key = keys.clone();
                         let blur_out = blur.clone();
-                        let cs = Rc::clone(&composing_start);
-                        let cp = Rc::clone(&composing_preedit);
-                        let cc = Rc::clone(&composing_commit);
-                        let ce = Rc::clone(&composing_end);
                         AnyView::new(Scoped::new(move || {
                             let focus_effect =
                                 RenderEffect::new(move |mounted_before: Option<bool>| {
@@ -497,13 +463,10 @@ impl Chrome<'_> {
                                     placeholder = i18n::text("path-placeholder"),
                                     label = i18n::text("place-location"),
                                     class = "gds-files-address-input",
-                                    on:ime_start = move |_| cs.set(true),
-                                    on:ime_preedit = move |ev: &mut EventCx<'_, events::ImePreedit>| cp.set(ev.is_composing()),
-                                    on:ime_commit = move |_| cc.set(false),
-                                    on:ime_end = move |_| ce.set(false),
+                                    {..ime_attrs},
                                     on:focus_out = move |_| UiState(&blur_out).finish_address_edit(),
                                     on:key_down = move |ev: &mut EventCx<'_, events::KeyDown>| {
-                                        if composing_key.get() {
+                                        if ime_key.is_active() {
                                             return;
                                         }
                                         if ev.key == Key::Named(NamedKey::Enter) && ev.modifiers == Modifiers::NONE {
@@ -522,44 +485,9 @@ impl Chrome<'_> {
                         }))
                     } else {
                         track_language();
-                        let (location, path, is_pending) = destination.get();
+                        let (location, path) = destination.get();
                         let c_click = edit_btn.clone();
-                        let body = if is_pending {
-                            let label = pending_destination_label(&location, path.as_deref());
-                            let a11y_label = label.clone();
-                            let edit_pending = edit_btn.clone();
-                            let edit_key = edit_btn.clone();
-                            AnyView::new(view! {
-                                row(class = "gds-files-address-loading") {
-                                    box(
-                                        class = "gds-files-crumb",
-                                        attr:data-current = "true",
-                                        tabindex = Focus::Sequential,
-                                        a11y:role = Role::Button,
-                                        a11y:label = a11y_label,
-                                        on:click = move |ev: &mut EventCx<'_, events::Click>| {
-                                            ev.stop_propagation();
-                                            UiState(&edit_pending).start_address_edit();
-                                        },
-                                        on:key_down = move |ev: &mut EventCx<'_, events::KeyDown>| {
-                                            if ev.modifiers == Modifiers::NONE
-                                                && (ev.key == Key::Named(NamedKey::Enter)
-                                                    || ev.key == Key::Named(NamedKey::Space)
-                                                    || ev.key == Key::character(" "))
-                                            {
-                                                ev.prevent_default();
-                                                ev.stop_propagation();
-                                                UiState(&edit_key).start_address_edit();
-                                            }
-                                        }
-                                    ) {
-                                        text(class = "gds-files-address-loading-text") {{label}}
-                                    }
-                                }
-                            })
-                        } else {
-                            Chrome(&crumbs_ctx).breadcrumbs(&location, path.as_deref())
-                        };
+                        let body = Chrome(&crumbs_ctx).breadcrumbs(&location, path.as_deref());
                         AnyView::new(view! {
                             row(class = "gds-files-address-read") {
                                 {body}

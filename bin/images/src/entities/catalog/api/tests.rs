@@ -2,7 +2,7 @@ use std::{fs, io::ErrorKind, os::unix::fs::symlink, path::Path};
 
 use tokio_util::sync::CancellationToken;
 
-use super::{normalize_parent_dir, scan_siblings};
+use super::{normalize_parent_dir, scan_folder, scan_siblings};
 
 #[test]
 fn bare_relative_filename_normalizes_parent_dir_to_dot() {
@@ -68,4 +68,29 @@ fn symlinked_target_matches_underlying_file_by_device_and_inode() {
     let dotdot_selected =
         scan_siblings(&dotdot_target, &CancellationToken::new()).expect("scan dotdot target");
     assert_eq!(dotdot_selected.current_index, Some(1));
+}
+
+#[test]
+fn scan_folder_selects_first_naturally_sorted_image_and_handles_empty_folder() {
+    let dir = tempfile::tempdir().expect("tempdir");
+    fs::write(dir.path().join("notes.txt"), b"ignore").expect("write txt");
+    let empty = scan_folder(dir.path(), &CancellationToken::new()).expect("scan empty folder");
+    assert_eq!(empty.directory.as_deref(), Some(dir.path()));
+    assert!(empty.entries.is_empty());
+    assert_eq!(empty.current_index, None);
+
+    fs::write(dir.path().join("photo10.png"), b"png").expect("write photo10");
+    fs::write(dir.path().join("photo2.png"), b"png").expect("write photo2");
+    let catalog = scan_folder(dir.path(), &CancellationToken::new()).expect("scan folder");
+    let names: Vec<_> = catalog
+        .entries
+        .iter()
+        .map(|entry| entry.meta.display_name.as_ref().to_owned())
+        .collect();
+    assert_eq!(names, vec!["photo2.png", "photo10.png"]);
+    assert_eq!(catalog.current_index, Some(0));
+    assert_eq!(
+        catalog.current_path().map(Path::new),
+        Some(dir.path().join("photo2.png").as_path())
+    );
 }

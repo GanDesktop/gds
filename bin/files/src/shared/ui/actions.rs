@@ -1,13 +1,7 @@
 //! Files command metadata shared by native `zgui` keyboard dispatch and Help.
 
-pub use gds::ui::actions::{
-    Cancel, CloseAllNotifications, CloseAllNotifications as ClearNotifications, CloseNotification,
-    FocusNotifications,
-};
 use gds::ui::{Shortcut, actions as ui_actions};
 use zgui::vocab::{Key, KeyEvent, Modifiers, NamedKey};
-
-const _: ClearNotifications = CloseAllNotifications;
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq, Hash)]
 pub enum Command {
@@ -255,19 +249,19 @@ impl Command {
         }
     }
 
-    /// Extra compatibility shortcuts accepted alongside [`Self::shortcut`].
+    /// Extra compatibility shortcut accepted alongside [`Self::shortcut`].
     #[must_use]
-    pub fn compatibility_shortcuts(self) -> Vec<Shortcut> {
-        match self {
-            Self::Filter => vec![Shortcut::new(Key::Named(NamedKey::F3), Modifiers::NONE)],
-            Self::Terminal => vec![Shortcut::new(Key::Named(NamedKey::F4), Modifiers::NONE)],
+    pub fn compatibility_shortcut(self) -> Option<Shortcut> {
+        Some(match self {
+            Self::Filter => Shortcut::new(Key::Named(NamedKey::F3), Modifiers::NONE),
+            Self::Terminal => Shortcut::new(Key::Named(NamedKey::F4), Modifiers::NONE),
             // F5 is the historical refresh key; Ctrl+R is the primary one.
-            Self::Refresh => vec![Shortcut::new(Key::Named(NamedKey::F5), Modifiers::NONE)],
-            Self::Sidebar => vec![Shortcut::new(Key::Named(NamedKey::F9), Modifiers::NONE)],
+            Self::Refresh => Shortcut::new(Key::Named(NamedKey::F5), Modifiers::NONE),
+            Self::Sidebar => Shortcut::new(Key::Named(NamedKey::F9), Modifiers::NONE),
             // F10 is the conventional menu key; Alt+M is the primary one.
-            Self::Menu => vec![Shortcut::new(Key::Named(NamedKey::F10), Modifiers::NONE)],
-            _ => Vec::new(),
-        }
+            Self::Menu => Shortcut::new(Key::Named(NamedKey::F10), Modifiers::NONE),
+            _ => return None,
+        })
     }
 
     /// Match either [`Self::shortcut`] or any compatibility binding against a key press.
@@ -277,9 +271,8 @@ impl Command {
         if matches_shortcut(&primary, event, modifiers) {
             return true;
         }
-        self.compatibility_shortcuts()
-            .into_iter()
-            .any(|shortcut| matches_shortcut(&shortcut, event, modifiers))
+        self.compatibility_shortcut()
+            .is_some_and(|shortcut| matches_shortcut(&shortcut, event, modifiers))
     }
 
     /// Resolve a workspace command from a `zgui` key event and modifier state.
@@ -319,30 +312,6 @@ impl Command {
 impl From<Command> for Shortcut {
     fn from(command: Command) -> Self {
         command.shortcut()
-    }
-}
-
-impl From<FocusNotifications> for Command {
-    fn from(_: FocusNotifications) -> Self {
-        Self::FocusNotifications
-    }
-}
-
-impl From<CloseNotification> for Command {
-    fn from(_: CloseNotification) -> Self {
-        Self::CloseNotification
-    }
-}
-
-impl From<ClearNotifications> for Command {
-    fn from(_: ClearNotifications) -> Self {
-        Self::CloseAllNotifications
-    }
-}
-
-impl From<Cancel> for Command {
-    fn from(_: Cancel) -> Self {
-        Self::Cancel
     }
 }
 

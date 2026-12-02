@@ -37,6 +37,7 @@ pub(in crate::pages::workspace) struct BackgroundTask {
     pub key: String,
     label: String,
     detail: Option<String>,
+    connection_keys: Vec<String>,
     #[cfg(test)]
     progress: Option<f32>,
     cancellation: TaskCancellation,
@@ -52,6 +53,7 @@ impl BackgroundTask {
             key: key.into(),
             label: label.into(),
             detail: None,
+            connection_keys: Vec::new(),
             #[cfg(test)]
             progress: None,
             cancellation: TaskCancellation::Cancellable {
@@ -66,6 +68,7 @@ impl BackgroundTask {
             key: key.into(),
             label: label.into(),
             detail: None,
+            connection_keys: Vec::new(),
             #[cfg(test)]
             progress: None,
             cancellation: TaskCancellation::NonCancellable,
@@ -89,7 +92,7 @@ impl BackgroundTask {
         self
     }
 
-    #[cfg_attr(not(test), allow(dead_code))]
+    #[cfg(test)]
     pub fn with_on_cancel(mut self, on_cancel: impl Fn() + 'static) -> Self {
         self.set_on_cancel(Some(Rc::new(on_cancel)));
         self
@@ -112,6 +115,19 @@ impl BackgroundTask {
         }
         self.detail = normalized;
         true
+    }
+
+    pub fn set_connection_keys(&mut self, keys: Vec<String>) {
+        self.connection_keys.clear();
+        for key in keys {
+            if !key.is_empty() && !self.connection_keys.contains(&key) {
+                self.connection_keys.push(key);
+            }
+        }
+    }
+
+    pub fn uses_connection(&self, connection_key: &str) -> bool {
+        self.connection_keys.iter().any(|key| key == connection_key)
     }
 
     #[cfg(test)]
@@ -159,6 +175,7 @@ impl BackgroundTask {
         }
     }
 
+    #[cfg(test)]
     pub fn cancel(&self) -> bool {
         match self.trigger_cancel() {
             CancelTrigger::NotCancellableOrMissing => false,
@@ -262,6 +279,20 @@ impl BackgroundTasks {
             .is_some_and(|item| item.set_on_cancel(hook))
     }
 
+    pub fn set_connection_keys(&mut self, key: &str, connection_keys: Vec<String>) -> bool {
+        let Some(item) = self.items.iter_mut().find(|item| item.key == key) else {
+            return false;
+        };
+        item.set_connection_keys(connection_keys);
+        true
+    }
+
+    pub fn has_task_for_connection(&self, connection_key: &str) -> bool {
+        self.items
+            .iter()
+            .any(|item| item.uses_connection(connection_key))
+    }
+
     #[cfg(test)]
     pub fn update_progress(
         &mut self,
@@ -277,24 +308,6 @@ impl BackgroundTasks {
         true
     }
 
-    pub fn sync(
-        &mut self,
-        key: impl Into<String>,
-        task: Option<(String, tokio_util::sync::CancellationToken)>,
-    ) {
-        let key = key.into();
-        if let Some((label, cancel)) = task {
-            let next = BackgroundTask::new(key, label, cancel);
-            if let Some(existing) = self.items.iter_mut().find(|item| item.key == next.key) {
-                *existing = next;
-            } else {
-                self.items.push(next);
-            }
-        } else {
-            self.items.retain(|item| item.key != key);
-        }
-    }
-
     pub fn finish(&mut self, key: &str) -> Option<BackgroundTask> {
         let index = self.items.iter().position(|item| item.key == key)?;
         Some(self.items.remove(index))
@@ -307,7 +320,7 @@ impl BackgroundTasks {
         item.trigger_cancel()
     }
 
-    #[cfg_attr(not(test), allow(dead_code))]
+    #[cfg(test)]
     pub fn cancel(&self, key: &str) -> bool {
         let Some(item) = self.get(key) else {
             return false;
@@ -315,35 +328,20 @@ impl BackgroundTasks {
         item.cancel()
     }
 
-    pub fn cancel_all(&self) {
+    pub(in crate::pages::workspace) fn trigger_cancel_all(&self) -> Vec<Rc<dyn Fn()>> {
         let mut hooks = Vec::new();
         for item in &self.items {
             if let CancelTrigger::Cancelled(Some(hook)) = item.trigger_cancel() {
                 hooks.push(hook);
             }
         }
-        for hook in hooks {
+        hooks
+    }
+
+    #[cfg(test)]
+    pub fn cancel_all(&self) {
+        for hook in self.trigger_cancel_all() {
             hook();
-        }
-    }
-}
-
-pub(in crate::pages::workspace) enum Operation {
-    Idle,
-    Running {
-        label: String,
-        cancel: tokio_util::sync::CancellationToken,
-    },
-}
-
-impl Operation {
-    pub fn busy(&self) -> bool {
-        matches!(self, Self::Running { .. })
-    }
-
-    pub fn cancel(&self) {
-        if let Self::Running { cancel, .. } = self {
-            cancel.cancel();
         }
     }
 }

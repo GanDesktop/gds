@@ -36,6 +36,8 @@ use crate::shared::lib::clipboard::{Mode, Snapshot};
 const CONTROL_SIZE: f32 = 24.0;
 const TRIGGER_ICON_SIZE: f32 = 14.0;
 const LABEL_MAX_WIDTH: f32 = 240.0;
+const LABEL_MIN_WIDTH: f32 = 24.0;
+const ESTIMATED_CHAR_WIDTH_PX: f32 = 7.2;
 const LABEL_TRAILING_GAP: f32 = 8.0;
 const POPOVER_ROW_HEIGHT: f32 = 32.0;
 const POPOVER_MAX_LIST_HEIGHT: f32 = 312.0;
@@ -398,7 +400,8 @@ impl StatusBar<'_> {
                 let narrow = geometry.width_tier() != gds::ui::window::WidthTier::Wide
                     || geometry.narrow_collection()
                     || (geometry.height_tier() == gds::ui::window::HeightTier::Micro
-                        && (ctx.0.footer_filter_open.get() || !ctx.0.filter.get().is_empty()));
+                        && (ctx.inputs().footer_filter_open.get()
+                            || !ctx.inputs().filter.get().is_empty()));
                 should_collapse_status_badge(narrow, active_count.get())
             }
         });
@@ -424,7 +427,7 @@ impl StatusBar<'_> {
             move || {
                 is_files.get()
                     && (active_count.get() > 0
-                        || matches!(ctx.0.menus.surface.get(), Surface::Status(_)))
+                        || matches!(ctx.services().menus.surface.get(), Surface::Status(_)))
             }
         });
 
@@ -454,12 +457,14 @@ impl StatusBar<'_> {
         let catalog = directory::MimeCatalog::current();
         let revision = directory::MimeCatalog::revision();
         let seen_revision = std::cell::Cell::new(revision.get_untracked());
+        let alive = Rc::new(std::cell::Cell::new(true));
+        let alive_fx = Rc::clone(&alive);
         let fx = RenderEffect::new(move |_| {
             let current_revision = revision.get();
             if seen_revision.replace(current_revision) != current_revision {
                 icons_sig.set(HashMap::new());
             }
-            let snapshot = ctx.0.clipboard.snapshot();
+            let snapshot = ctx.services().clipboard.snapshot();
             let Some(snapshot) = snapshot.filter(|snap| !snap.paths.is_empty()) else {
                 if !icons_sig.with_untracked(HashMap::is_empty) {
                     icons_sig.set(HashMap::new());
@@ -510,6 +515,7 @@ impl StatusBar<'_> {
                 return;
             }
             let expected = Arc::clone(&snapshot);
+            let alive_probe = Rc::clone(&alive_fx);
             ctx.blocking(
                 "Inspect clipboard files",
                 move || {
@@ -530,17 +536,21 @@ impl StatusBar<'_> {
                     Ok((expected, probed))
                 },
                 move |ctx, result| {
+                    if !alive_probe.get() {
+                        return;
+                    }
                     let Ok((expected, probed)) = result else {
                         return;
                     };
-                    let still_matches = ctx.0.clipboard.snapshot().is_some_and(|current| {
-                        Arc::ptr_eq(&current, &expected) || current == expected
-                    });
+                    let still_matches =
+                        ctx.services().clipboard.snapshot().is_some_and(|current| {
+                            Arc::ptr_eq(&current, &expected) || current == expected
+                        });
                     if still_matches
                         && revision.try_get_untracked() == Some(current_revision)
                         && !probed.is_empty()
                     {
-                        icons_sig.update(|cached| {
+                        let _ = icons_sig.try_update(|cached| {
                             for (path, icon) in probed {
                                 cached.insert(path, icon);
                             }
@@ -549,7 +559,10 @@ impl StatusBar<'_> {
                 },
             );
         });
-        on_cleanup_local(move || drop(fx));
+        on_cleanup_local(move || {
+            alive.set(false);
+            drop(fx);
+        });
     }
 
     pub(in crate::pages::workspace) fn status_summary(&self, kind: Kind) -> Summary {
@@ -584,7 +597,7 @@ impl StatusBar<'_> {
                 }
             }),
             Kind::Clipboard => {
-                let snapshot = self.0.0.clipboard.snapshot();
+                let snapshot = self.0.services().clipboard.snapshot();
                 let count = snapshot.as_ref().map_or(0, |snap| snap.paths.len());
                 let icon = if snapshot.as_ref().is_some_and(|snap| snap.mode == Mode::Cut) {
                     IconName::Scissors
@@ -617,7 +630,7 @@ impl StatusBar<'_> {
     ) -> AnyView {
         let open = Signal::derive_local({
             let ctx = self.0.clone();
-            move || matches!(ctx.0.menus.surface.get(), Surface::Status(current) if current == kind)
+            move || matches!(ctx.services().menus.surface.get(), Surface::Status(current) if current == kind)
         });
         let visible = Signal::derive_local(move || summary.get().count > 0 || open.get());
 
@@ -662,7 +675,7 @@ impl StatusBar<'_> {
             let _overlay = OverlayState::new(
                 Binding::controlled(open, move |next: bool| {
                     if !next {
-                        close_ctx.0.menus.close();
+                        close_ctx.services().menus.close();
                     }
                 }),
                 false,
@@ -690,7 +703,7 @@ impl StatusBar<'_> {
                         a11y:role = Role::Button,
                         a11y:label = move || SharedString::from(title.get()),
                         on:click = move |_| {
-                            toggle_ctx.0.menus.surface.update(|surface| {
+                            toggle_ctx.services().menus.surface.update(|surface| {
                                 *surface = if matches!(surface, Surface::Status(current) if *current == kind) {
                                     Surface::Closed
                                 } else {
@@ -698,7 +711,7 @@ impl StatusBar<'_> {
                                 };
                             });
                             if kind == Kind::Clipboard {
-                                toggle_ctx.0.clipboard.refresh();
+                                toggle_ctx.services().clipboard.refresh();
                             }
                         }
                     ) {
@@ -745,7 +758,8 @@ impl StatusBar<'_> {
                                             .filter(|w| *w > 0.0)
                                             .unwrap_or_else(|| {
                                                 let chars = summary.get().label.chars().count() as f32;
-                                                (chars * 7.2).clamp(24.0, LABEL_MAX_WIDTH)
+                                                (chars * ESTIMATED_CHAR_WIDTH_PX)
+                                                    .clamp(LABEL_MIN_WIDTH, LABEL_MAX_WIDTH)
                                             });
                                         Some(format!("{:.2}px", natural * exp))
                                     }
@@ -809,7 +823,7 @@ impl StatusBar<'_> {
             Kind::Clipboard => {
                 let icons = clipboard_state.icons.get();
                 self.0
-                    .0
+                    .services()
                     .clipboard
                     .snapshot()
                     .map_or_else(Vec::new, |snapshot| {
@@ -854,7 +868,7 @@ impl StatusBar<'_> {
                     row = move |index: usize| {
                         rows.get(index)
                             .map(|entry| StatusBar(&ctx).status_entry(entry, clipboard_state.removing))
-                            .unwrap_or_else(|| AnyView::new(view! { box() }))
+                            .unwrap_or_else(|| AnyView::new(()))
                     }
                 )
             }
@@ -971,8 +985,8 @@ impl StatusBar<'_> {
                                 let notice = ctx.downgrade();
                                 let expected = Arc::clone(&expected);
                                 let path = path.clone();
-                                let clipboard = ctx.0.clipboard.clone();
-                                ctx.0.owner.with(|| {
+                                let clipboard = ctx.services().clipboard.clone();
+                                ctx.services().owner.with(|| {
                                     drop(spawn_local(async move {
                                         let outcome =
                                             clipboard.remove(expected, vec![path]).await;

@@ -171,7 +171,7 @@ pub(super) fn grid_view(ctx: &Context) -> AnyView {
 fn grid_view_scoped(ctx: &Context) -> AnyView {
     attach_list_scroll_observer(ctx);
 
-    let list_node = ctx.0.list;
+    let list_node = ctx.focus().list;
     let motion = GridMotion::new(ctx);
     let motion_rows = motion.clone();
     let count_ctx = ctx.clone();
@@ -188,7 +188,7 @@ fn grid_view_scoped(ctx: &Context) -> AnyView {
     let has_marquee = ctx.read_untracked(|state| state.picker.is_none() && state.allows_multiple());
     let blank_ctx = ctx.clone();
 
-    let focus_visible = ctx.0.list_focus_visible;
+    let focus_visible = ctx.focus().list_focus_visible;
     let target = AnyView::new(view! {
         ListSurface(
             scroll_ref = list_node,
@@ -284,7 +284,7 @@ fn grid_tile_view(ctx: &Context, index: usize, motion: &GridMotion) -> AnyView {
         ..
     }) = prepare_row(ctx, index)
     else {
-        return AnyView::new(view! { box() });
+        return AnyView::new(());
     };
 
     let select_ctx = ctx.clone();
@@ -366,6 +366,6 @@ fn grid_tile_view(ctx: &Context, index: usize, motion: &GridMotion) -> AnyView {
     let tipped = AnyView::new(view! {
         HintTooltip(text = tile_tooltip) { {tile} }
     });
-    let dragged = DragHost(ctx).file_row_drag(tipped, &row, Some(geometry));
+    let dragged = DragHost(ctx).file_row_drag(tipped, &row);
     MenuHost(ctx).row_menu(dragged, index)
 }

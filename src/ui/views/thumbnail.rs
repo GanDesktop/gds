@@ -9,9 +9,9 @@ use zgui::view::ChildrenFn;
 use zgui::{component, css, view};
 
 use super::file_inspection::{Cache, State, Subscription};
-use crate::app::Gds;
 use crate::service::file_inspection::{Kind, Request, Source};
 use crate::ui::icon::{IconName, IconProps};
+use crate::ui::support::i18n_text_or;
 
 const SHEET: &str = css!(
     r#"
@@ -104,7 +104,7 @@ fn fallback_icon(kind: Kind) -> IconName {
 }
 
 fn status_label(key: &'static str, fallback: &'static str) -> String {
-    Gds::try_current().map_or_else(|| fallback.to_owned(), |gds| gds.i18n().text(key))
+    i18n_text_or(key, fallback)
 }
 
 /// Renders a media thumbnail for `source` strictly from cached [`zgui_image::ImageBytes::url`],

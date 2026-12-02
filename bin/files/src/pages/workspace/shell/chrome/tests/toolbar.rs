@@ -62,7 +62,9 @@ fn tag_breadcrumbs_build_clickable_separated_hierarchy_from_root_to_leaf() {
     let _ = install();
     let root = Mounted::new();
     root.with(|| {
-        let app = crate::app::with_test_mime(Gds::install(Scope::default()));
+        let app = crate::entities::file::directory::MimeCatalog::install_fixture(Gds::install(
+            Scope::default(),
+        ));
         app.i18n()
             .install_catalog(i18n::prepare(Language::English).expect("English catalog"));
 
@@ -97,7 +99,7 @@ fn virtual_location_and_remote_breadcrumbs_render_localized_scheme_chips() {
     let _ = install();
     let root = Mounted::new();
     root.with(|| {
-        let app = crate::app::with_test_mime(Gds::install(Scope::default()));
+        let app = crate::entities::file::directory::MimeCatalog::install_fixture(Gds::install(Scope::default()));
         app.i18n()
             .install_catalog(gds::i18n::Catalog::new(Language::Chinese, &["scheme-location = fixture-location-zh\nvolumes = fixture-volumes-zh"]).expect("Chinese fixture catalog"));
 
@@ -140,6 +142,74 @@ fn virtual_location_and_remote_breadcrumbs_render_localized_scheme_chips() {
         assert!(remote_crumbs[1..].iter().all(|c| c.separated && !c.scheme));
     });
     root.unmount();
+}
+
+#[test]
+fn pending_smb_address_shows_the_same_breadcrumbs_as_the_committed_address() {
+    let temp = tempfile::tempdir().expect("local starting directory");
+    let target = Location::Remote(
+        gds::service::remote::Address::parse("smb://alice@nas.local:1445/team/reports")
+            .expect("valid SMB address"),
+    );
+    let bar = Rc::new(std::cell::OnceCell::new());
+    let mounted_bar = Rc::clone(&bar);
+    run_browser_harness(
+        temp.path(),
+        (1000.0, 120.0),
+        volumes::Snapshot::default(),
+        move |browser| {
+            let node = *mounted_bar.get_or_init(NodeRef::new);
+            AnyView::new(view! {
+                row(node_ref = node, style:width = "100%", style:height = "48px") {
+                    {Chrome(browser).address_bar()}
+                }
+            })
+        },
+        |harness, browser| {
+            let surface = harness.platform().offscreens()[0].clone();
+            let assert_crumb_buttons = || {
+                let buttons = collect_live_buttons(&surface);
+                for label in ["nas.local", "team", "reports", "Edit location"] {
+                    assert!(
+                        find_button_by_label(&buttons, label).is_some(),
+                        "{buttons:?}"
+                    );
+                }
+            };
+            let request = browser.update(|state| {
+                state
+                    .tab_mut()
+                    .navigation
+                    .prepare_open(target.clone(), None, Default::default())
+            });
+            flush();
+            harness.pump();
+            assert_crumb_buttons();
+            let bar = bar.get().expect("mounted address bar");
+            let pending_text = bar.text_content();
+            assert_eq!(pending_text, "SMBnas.localteamreports");
+
+            UiState(browser).start_address_edit();
+            assert_eq!(
+                browser.inputs().address.get_untracked(),
+                target.display_address()
+            );
+            UiState(browser).finish_address_edit();
+
+            browser.update(|state| {
+                state
+                    .tab_mut()
+                    .navigation
+                    .finish_load(&request, Ok(None))
+                    .expect("commit SMB destination");
+                assert_eq!(state.tab().navigation.location(), &target);
+            });
+            flush();
+            harness.pump();
+            assert_crumb_buttons();
+            assert_eq!(bar.text_content(), pending_text);
+        },
+    );
 }
 
 #[test]
@@ -196,7 +266,9 @@ fn overflowing_address_bar_keeps_the_leaf_and_edit_button_visible() {
         .with_size(480.0, 120.0)
         .run_on(driver, move || {
             let scope = bg_scope.clone();
-            let app = crate::app::with_test_mime(Gds::install(scope.clone()));
+            let app = crate::entities::file::directory::MimeCatalog::install_fixture(Gds::install(
+                scope.clone(),
+            ));
             app.appearance().motion().set_enabled(false);
             let _ = app.appearance().install_window_sheet();
             app.i18n()
@@ -263,18 +335,18 @@ fn clicking_outside_address_bar_exits_edit_mode() {
         let assert_editing_and_focused = |browser: &Browser, context: &str| {
             assert!(
                 matches!(
-                    browser.0.address_presentation.get_untracked(),
+                    browser.chrome().address_presentation.get_untracked(),
                     crate::pages::workspace::state::model::AddressPresentation::Editing { .. }
                 ),
                 "{context}: expected address edit mode"
             );
             let input_id = browser
-                .0
-                .address_node
+                .focus()
+                .address
                 .get_untracked()
                 .expect("address input node bound in edit mode");
             let focused = browser
-                .0
+                .services()
                 .owner
                 .with(|| zgui::view::current_host().and_then(|h| h.focused().get_untracked()));
             assert_eq!(
@@ -300,7 +372,7 @@ fn clicking_outside_address_bar_exits_edit_mode() {
         click_at(&mut harness, 700.0, 500.0);
         assert!(
             matches!(
-                browser.0.address_presentation.get_untracked(),
+                browser.chrome().address_presentation.get_untracked(),
                 crate::pages::workspace::state::model::AddressPresentation::Breadcrumbs
             ),
             "clicking blank file-list area outside the address bar must exit edit mode"
@@ -318,7 +390,7 @@ fn clicking_outside_address_bar_exits_edit_mode() {
         click_at(&mut harness, 80.0, 500.0);
         assert!(
             matches!(
-                browser.0.address_presentation.get_untracked(),
+                browser.chrome().address_presentation.get_untracked(),
                 crate::pages::workspace::state::model::AddressPresentation::Breadcrumbs
             ),
             "clicking sidebar area outside the address bar must exit edit mode"
@@ -331,7 +403,7 @@ fn clicking_outside_address_bar_exits_edit_mode() {
         click_at(&mut harness, 100.0, edit.center_y() as f32);
         assert!(
             matches!(
-                browser.0.address_presentation.get_untracked(),
+                browser.chrome().address_presentation.get_untracked(),
                 crate::pages::workspace::state::model::AddressPresentation::Breadcrumbs
             ),
             "clicking toolbar drag area outside the address bar must exit edit mode"
@@ -347,7 +419,9 @@ fn clicking_outside_address_bar_exits_edit_mode() {
         .with_size(1280.0, 800.0)
         .run_on(driver, move || {
             let scope = bg_scope.clone();
-            let app = crate::app::with_test_mime(Gds::install(scope.clone()));
+            let app = crate::entities::file::directory::MimeCatalog::install_fixture(Gds::install(
+                scope.clone(),
+            ));
             app.appearance().motion().set_enabled(false);
             let _ = app.appearance().install_window_sheet();
             app.i18n()
@@ -444,7 +518,7 @@ fn dragging_across_files_top_bar_controls_suppresses_clicks_while_editing_stays_
             );
             assert!(
                 matches!(
-                    browser.0.address_presentation.get_untracked(),
+                    browser.chrome().address_presentation.get_untracked(),
                     crate::pages::workspace::state::model::AddressPresentation::Breadcrumbs
                 ),
                 "dragging non-editing address bar must move window instead of entering edit mode"
@@ -460,7 +534,7 @@ fn dragging_across_files_top_bar_controls_suppresses_clicks_while_editing_stays_
             );
             assert!(
                 matches!(
-                    browser.0.address_presentation.get_untracked(),
+                    browser.chrome().address_presentation.get_untracked(),
                     crate::pages::workspace::state::model::AddressPresentation::Breadcrumbs
                 ),
                 "dragging from address edit button must suppress click"
@@ -504,7 +578,7 @@ fn dragging_across_files_top_bar_controls_suppresses_clicks_while_editing_stays_
             );
             assert!(
                 matches!(
-                    browser.0.address_presentation.get_untracked(),
+                    browser.chrome().address_presentation.get_untracked(),
                     crate::pages::workspace::state::model::AddressPresentation::Editing { .. }
                 ),
                 "clicking non-editing address bar must still enter edit mode"
@@ -518,7 +592,7 @@ fn dragging_across_files_top_bar_controls_suppresses_clicks_while_editing_stays_
             );
             assert!(
                 matches!(
-                    browser.0.address_presentation.get_untracked(),
+                    browser.chrome().address_presentation.get_untracked(),
                     crate::pages::workspace::state::model::AddressPresentation::Editing { .. }
                 ),
                 "dragging inside the editing address input must preserve text selection/edit mode"
@@ -560,10 +634,10 @@ fn orthogonal_responsive_tiers_and_proportional_list_scaling_contracts() {
             Inspection(browser).toggle_details();
             flush();
             harness.settle(8);
-            assert!(browser.0.details.get_untracked());
+            assert!(browser.chrome().details.get_untracked());
             let loc_bounds_normal = browser
-                .0
-                .locations_node
+                .focus()
+                .locations
                 .window_bounds()
                 .expect("expanded locations bounds in Normal height");
             assert!(loc_bounds_normal.size.height.0 > 60.0);
@@ -598,7 +672,7 @@ fn orthogonal_responsive_tiers_and_proportional_list_scaling_contracts() {
             );
             assert!(
                 !browser
-                    .0
+                    .services()
                     .preferences
                     .snapshot()
                     .files
@@ -626,7 +700,8 @@ fn orthogonal_responsive_tiers_and_proportional_list_scaling_contracts() {
             harness.settle(4);
             send_key_chord(harness, KeyEvent::character("f"), Modifiers::CONTROL);
             assert!(
-                browser.0.footer_filter_open.get_untracked() && browser.0.filter_node.is_bound(),
+                browser.inputs().footer_filter_open.get_untracked()
+                    && browser.focus().filter.is_bound(),
                 "Ctrl+F in Micro height must expand and bind the inline footer filter"
             );
             Navigator(browser).filter("alpha".to_owned());
@@ -640,8 +715,8 @@ fn orthogonal_responsive_tiers_and_proportional_list_scaling_contracts() {
                 Modifiers::NONE,
             );
             assert!(
-                browser.0.filter.get_untracked().is_empty()
-                    && !browser.0.footer_filter_open.get_untracked(),
+                browser.inputs().filter.get_untracked().is_empty()
+                    && !browser.inputs().footer_filter_open.get_untracked(),
                 "Escape in Micro height must clear filter text and collapse the footer filter"
             );
 
@@ -650,7 +725,7 @@ fn orthogonal_responsive_tiers_and_proportional_list_scaling_contracts() {
                 DevicePx(1240.0),
                 DevicePx(760.0),
             )));
-            browser.0.owner.with(|| {
+            browser.services().owner.with(|| {
                 Gds::current()
                     .appearance()
                     .typography()
@@ -671,7 +746,7 @@ fn orthogonal_responsive_tiers_and_proportional_list_scaling_contracts() {
             );
             assert!(
                 (browser
-                    .0
+                    .services()
                     .owner
                     .with(|| Geometry(browser).list_header_height())
                     - 30.0 * expected_scale)
@@ -753,7 +828,7 @@ fn volumes_page_saves_and_displays_the_selected_mount_point() {
             click_at(harness, choice.center_x() as f32, choice.center_y() as f32);
             assert_eq!(
                 browser
-                    .0
+                    .services()
                     .preferences
                     .snapshot()
                     .files
@@ -968,7 +1043,12 @@ fn enabling_external_thumbnailers_refreshes_video_thumbnails_in_grid_and_details
             switch.center_y() as f32,
         );
         assert!(
-            browser.0.preferences.snapshot().thumbnailers.enabled,
+            browser
+                .services()
+                .preferences
+                .snapshot()
+                .thumbnailers
+                .enabled,
             "clicking the Enable external thumbnailers switch must enable thumbnailers in preferences"
         );
 
@@ -995,7 +1075,7 @@ fn enabling_external_thumbnailers_refreshes_video_thumbnails_in_grid_and_details
         });
 
         let thumbnail_ready = Signal::derive_local({
-            let cache = browser.0.inspections.get_untracked();
+            let cache = browser.inspections().cache();
             move || {
                 cache
                     .peek(&clip_source)
@@ -1042,7 +1122,9 @@ fn enabling_external_thumbnailers_refreshes_video_thumbnails_in_grid_and_details
         }))
         .run_on(driver, move || {
             let scope = bg_scope.clone();
-            let app = crate::app::with_test_mime(Gds::install(scope.clone()));
+            let app = crate::entities::file::directory::MimeCatalog::install_fixture(Gds::install(
+                scope.clone(),
+            ));
             app.appearance().motion().set_enabled(false);
             let _ = app.appearance().install_window_sheet();
             app.i18n()

@@ -15,39 +15,10 @@ use std::{
 use tokio_util::sync::CancellationToken;
 
 use super::{history, names, snapshot::Snapshot, transfer};
+pub(crate) use crate::entities::file::directory::{ChildCount, EntryKind};
 
 /// Cap direct-child counting when building directory conflict summaries so large folders stay fast.
-const CONFLICT_DIR_ITEM_LIMIT: usize = 1_000;
-
-/// Entry kind captured via `symlink_metadata` (never following symlinks).
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub(crate) enum EntryKind {
-    File,
-    Directory,
-    Symlink,
-    Other,
-}
-
-impl EntryKind {
-    fn of(file_type: fs::FileType) -> Self {
-        if file_type.is_symlink() {
-            Self::Symlink
-        } else if file_type.is_dir() {
-            Self::Directory
-        } else if file_type.is_file() {
-            Self::File
-        } else {
-            Self::Other
-        }
-    }
-}
-
-/// Bounded direct-child count for a conflicting directory.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub(crate) struct ChildItems {
-    pub count: usize,
-    pub truncated: bool,
-}
+const CONFLICT_DIR_ITEM_LIMIT: u32 = 1_000;
 
 /// Metadata snapshot shown side-by-side in the conflict resolution dialog, carrying the exact
 /// `lstat` identity ([`Snapshot`]) so Replace approvals bind to the reviewed entry.
@@ -57,7 +28,7 @@ pub(crate) struct EntryInfo {
     pub name: OsString,
     pub kind: EntryKind,
     pub size: Option<u64>,
-    pub items: Option<ChildItems>,
+    pub items: Option<ChildCount>,
     pub modified: Option<SystemTime>,
     pub snapshot: Option<Snapshot>,
 }
@@ -103,9 +74,25 @@ pub(crate) struct TransferTask {
     pub destination_dir: PathBuf,
     pub target_name: OsString,
     pub policy: transfer::CollisionPolicy,
-    pub user_renamed: bool,
-    pub expand_merge: bool,
     pub root_source: PathBuf,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum TargetNaming {
+    Original,
+    UserChosen,
+}
+
+enum QueueItem {
+    Transfer {
+        task: TransferTask,
+        naming: TargetNaming,
+    },
+    ExpandMerge {
+        source: PathBuf,
+        destination: PathBuf,
+        root_source: PathBuf,
+    },
 }
 
 /// The conflict to ask the user about, with metadata comparison, destination context, live
@@ -161,24 +148,15 @@ enum MismatchAllPolicy {
 pub(crate) struct PasteJob {
     pub destination: PathBuf,
     pub mode: transfer::Mode,
-    queue: VecDeque<TransferTask>,
+    queue: VecDeque<QueueItem>,
     ready: Vec<TransferTask>,
     in_flight: Vec<TransferTask>,
     cleanup_dirs: Vec<PathBuf>,
     merged_root_sources: HashSet<PathBuf>,
-    touched_dirs: Vec<PathBuf>,
     file_all: Option<FileAllPolicy>,
     dir_all: Option<DirAllPolicy>,
     mismatch_all: Option<MismatchAllPolicy>,
-    succeeded: Vec<PathBuf>,
-    cut_completed: Vec<PathBuf>,
-    undo: Vec<history::Step>,
-    committed: Vec<PathBuf>,
-    failures: Vec<String>,
-    skipped: usize,
-    merged_dirs: usize,
-    non_undoable: bool,
-    cancelled: bool,
+    summary: Summary,
 }
 
 /// Background pre-flight result: execute ready transfers, complete with no remaining disk transfers
@@ -208,7 +186,6 @@ pub(crate) enum PassOutcome {
 pub(crate) struct Summary {
     pub mode: transfer::Mode,
     pub succeeded: Vec<PathBuf>,
-    #[cfg(test)]
     pub cut_completed: Vec<PathBuf>,
     pub undo: Vec<history::Step>,
     pub committed: Vec<PathBuf>,
@@ -222,6 +199,23 @@ pub(crate) struct Summary {
 }
 
 impl Summary {
+    fn new(mode: transfer::Mode) -> Self {
+        Self {
+            mode,
+            succeeded: Vec::new(),
+            cut_completed: Vec::new(),
+            undo: Vec::new(),
+            committed: Vec::new(),
+            touched_dirs: Vec::new(),
+            failures: Vec::new(),
+            skipped: 0,
+            merged_dirs: 0,
+            non_undoable: false,
+            cancelled: false,
+            clipboard_error: None,
+        }
+    }
+
     pub(crate) fn requires_history_reset(&self) -> bool {
         self.non_undoable || self.committed.len() > self.undo.len()
     }
@@ -245,14 +239,15 @@ impl PasteJob {
                 let target_name = source
                     .file_name()
                     .map_or_else(|| source.as_os_str().to_owned(), OsString::from);
-                TransferTask {
-                    root_source: source.clone(),
-                    source,
-                    destination_dir: destination.clone(),
-                    target_name,
-                    policy: transfer::CollisionPolicy::Fail,
-                    user_renamed: false,
-                    expand_merge: false,
+                QueueItem::Transfer {
+                    task: TransferTask {
+                        root_source: source.clone(),
+                        source,
+                        destination_dir: destination.clone(),
+                        target_name,
+                        policy: transfer::CollisionPolicy::Fail,
+                    },
+                    naming: TargetNaming::Original,
                 }
             })
             .collect();
@@ -264,42 +259,49 @@ impl PasteJob {
             in_flight: Vec::new(),
             cleanup_dirs: Vec::new(),
             merged_root_sources: HashSet::new(),
-            touched_dirs: Vec::new(),
             file_all: None,
             dir_all: None,
             mismatch_all: None,
-            succeeded: Vec::new(),
-            cut_completed: Vec::new(),
-            undo: Vec::new(),
-            committed: Vec::new(),
-            failures: Vec::new(),
-            skipped: 0,
-            merged_dirs: 0,
-            non_undoable: false,
-            cancelled: false,
+            summary: Summary::new(mode),
         }
     }
 
     /// True if at least one item has already written or failed on disk (in-memory merge expansion
     /// alone does not count as partial disk progress).
     pub(crate) fn has_disk_progress(&self) -> bool {
-        !self.succeeded.is_empty() || !self.committed.is_empty() || !self.failures.is_empty()
+        !self.summary.succeeded.is_empty()
+            || !self.summary.committed.is_empty()
+            || !self.summary.failures.is_empty()
     }
 
     /// True if any item has already completed or failed during earlier passes.
     pub(crate) fn has_recorded_outcomes(&self) -> bool {
-        !self.succeeded.is_empty() || !self.failures.is_empty()
+        !self.summary.succeeded.is_empty() || !self.summary.failures.is_empty()
     }
 
     /// Root source paths whose move completed cleanly and can be cleared from a cut clipboard.
     pub(crate) fn completed_cut_paths(&self) -> Option<Vec<PathBuf>> {
-        (!self.cut_completed.is_empty()).then(|| self.cut_completed.clone())
+        (!self.summary.cut_completed.is_empty()).then(|| self.summary.cut_completed.clone())
     }
 
     /// Discard all remaining unexecuted tasks (used when the user aborts a conflict dialog).
     pub(crate) fn abort_remaining(&mut self) {
         self.queue.clear();
         self.ready.clear();
+    }
+
+    fn mark_cancelled(&mut self) {
+        self.summary.cancelled = true;
+        self.queue.clear();
+        self.ready.clear();
+    }
+
+    fn auto_rename_into_ready(&mut self, mut task: TransferTask) -> Result<(), names::Error> {
+        let reserved = self.reserved_names_in(&task.destination_dir);
+        task.target_name = names::free_name(&task.destination_dir, &task.target_name, &reserved)?;
+        task.policy = transfer::CollisionPolicy::Fail;
+        self.ready.push(task);
+        Ok(())
     }
 
     /// Inspect queued items without cancellation (used in synchronous tests).
@@ -312,28 +314,33 @@ impl PasteJob {
     /// approved folder merges, applying active batch policies, pausing on the first unresolved
     /// conflict, and honoring `cancel` between entries.
     pub(crate) fn inspect_cancellable(mut self, cancel: &CancellationToken) -> Inspection {
-        while let Some(mut task) = self.queue.pop_front() {
+        while let Some(item) = self.queue.pop_front() {
             if cancel.is_cancelled() {
-                self.cancelled = true;
-                self.queue.clear();
-                self.ready.clear();
+                self.mark_cancelled();
                 return Inspection::Cancelled(self);
             }
-            if task.expand_merge {
-                let dest_path = task.destination_dir.join(&task.target_name);
-                if let Err(error) =
-                    self.expand_merge(&task.source, &dest_path, &task.root_source, cancel)
-                {
-                    if cancel.is_cancelled() {
-                        self.cancelled = true;
-                        self.queue.clear();
-                        self.ready.clear();
-                        return Inspection::Cancelled(self);
+            let (mut task, naming) = match item {
+                QueueItem::ExpandMerge {
+                    source,
+                    destination,
+                    root_source,
+                } => {
+                    match self.expand_merge(&source, &destination, &root_source, cancel) {
+                        Ok(()) => {}
+                        Err(names::Error::Cancelled) => {
+                            self.mark_cancelled();
+                            return Inspection::Cancelled(self);
+                        }
+                        Err(_) if cancel.is_cancelled() => {
+                            self.mark_cancelled();
+                            return Inspection::Cancelled(self);
+                        }
+                        Err(error) => return Inspection::Failed { job: self, error },
                     }
-                    return Inspection::Failed { job: self, error };
+                    continue;
                 }
-                continue;
-            }
+                QueueItem::Transfer { task, naming } => (task, naming),
+            };
 
             let is_same_path =
                 match same_path(&task.source, &task.destination_dir, &task.target_name) {
@@ -342,21 +349,18 @@ impl PasteJob {
                 };
 
             // Same-directory Copy automatically picks the next free numbered name without prompting.
-            if is_same_path && self.mode == transfer::Mode::Copy && !task.user_renamed {
-                let reserved = self.reserved_names_in(&task.destination_dir);
-                match names::free_name(&task.destination_dir, &task.target_name, &reserved) {
-                    Ok(free) => {
-                        task.target_name = free;
-                        self.ready.push(task);
-                        continue;
-                    }
-                    Err(error) => return Inspection::Failed { job: self, error },
+            if is_same_path && self.mode == transfer::Mode::Copy && naming == TargetNaming::Original
+            {
+                if let Err(error) = self.auto_rename_into_ready(task) {
+                    return Inspection::Failed { job: self, error };
                 }
+                continue;
             }
 
             // Same-directory Move is a silent no-op (leave the entry in place).
-            if is_same_path && self.mode == transfer::Mode::Move && !task.user_renamed {
-                self.skipped += 1;
+            if is_same_path && self.mode == transfer::Mode::Move && naming == TargetNaming::Original
+            {
+                self.summary.skipped += 1;
                 continue;
             }
 
@@ -389,7 +393,7 @@ impl PasteJob {
                     .to_string_lossy()
                     .escape_debug()
                     .to_string();
-                self.failures.push(format!("{label}: {error}"));
+                self.summary.failures.push(format!("{label}: {error}"));
                 continue;
             }
 
@@ -429,35 +433,30 @@ impl PasteJob {
             match kind {
                 ConflictKind::DirectoryIntoDirectory => match self.dir_all {
                     Some(DirAllPolicy::Merge) => {
-                        if let Err(error) =
-                            self.expand_merge(&task.source, &dest_path, &task.root_source, cancel)
+                        match self.expand_merge(&task.source, &dest_path, &task.root_source, cancel)
                         {
-                            if cancel.is_cancelled() {
-                                self.cancelled = true;
-                                self.queue.clear();
-                                self.ready.clear();
+                            Ok(()) => {}
+                            Err(names::Error::Cancelled) => {
+                                self.mark_cancelled();
                                 return Inspection::Cancelled(self);
                             }
-                            return Inspection::Failed { job: self, error };
+                            Err(_) if cancel.is_cancelled() => {
+                                self.mark_cancelled();
+                                return Inspection::Cancelled(self);
+                            }
+                            Err(error) => return Inspection::Failed { job: self, error },
                         }
                         continue;
                     }
                     Some(DirAllPolicy::Skip) => {
-                        self.skipped += 1;
+                        self.summary.skipped += 1;
                         continue;
                     }
                     Some(DirAllPolicy::AutoRename) => {
-                        let reserved = self.reserved_names_in(&task.destination_dir);
-                        match names::free_name(&task.destination_dir, &task.target_name, &reserved)
-                        {
-                            Ok(free) => {
-                                task.target_name = free;
-                                task.policy = transfer::CollisionPolicy::Fail;
-                                self.ready.push(task);
-                                continue;
-                            }
-                            Err(error) => return Inspection::Failed { job: self, error },
+                        if let Err(error) = self.auto_rename_into_ready(task) {
+                            return Inspection::Failed { job: self, error };
                         }
+                        continue;
                     }
                     None => {}
                 },
@@ -471,41 +470,27 @@ impl PasteJob {
                         }
                     }
                     Some(FileAllPolicy::Skip) => {
-                        self.skipped += 1;
+                        self.summary.skipped += 1;
                         continue;
                     }
                     Some(FileAllPolicy::AutoRename) => {
-                        let reserved = self.reserved_names_in(&task.destination_dir);
-                        match names::free_name(&task.destination_dir, &task.target_name, &reserved)
-                        {
-                            Ok(free) => {
-                                task.target_name = free;
-                                task.policy = transfer::CollisionPolicy::Fail;
-                                self.ready.push(task);
-                                continue;
-                            }
-                            Err(error) => return Inspection::Failed { job: self, error },
+                        if let Err(error) = self.auto_rename_into_ready(task) {
+                            return Inspection::Failed { job: self, error };
                         }
+                        continue;
                     }
                     None => {}
                 },
                 ConflictKind::TypeMismatch | ConflictKind::SameEntry => match self.mismatch_all {
                     Some(MismatchAllPolicy::Skip) => {
-                        self.skipped += 1;
+                        self.summary.skipped += 1;
                         continue;
                     }
                     Some(MismatchAllPolicy::AutoRename) => {
-                        let reserved = self.reserved_names_in(&task.destination_dir);
-                        match names::free_name(&task.destination_dir, &task.target_name, &reserved)
-                        {
-                            Ok(free) => {
-                                task.target_name = free;
-                                task.policy = transfer::CollisionPolicy::Fail;
-                                self.ready.push(task);
-                                continue;
-                            }
-                            Err(error) => return Inspection::Failed { job: self, error },
+                        if let Err(error) = self.auto_rename_into_ready(task) {
+                            return Inspection::Failed { job: self, error };
                         }
+                        continue;
                     }
                     None => {}
                 },
@@ -574,8 +559,12 @@ impl PasteJob {
                 }
             }
             ConflictAction::Merge if conflict.kind == ConflictKind::DirectoryIntoDirectory => {
-                task.expand_merge = true;
-                self.queue.push_front(task);
+                let destination = task.destination_dir.join(&task.target_name);
+                self.queue.push_front(QueueItem::ExpandMerge {
+                    source: task.source,
+                    destination,
+                    root_source: task.root_source,
+                });
                 if resolution.apply_to_all {
                     self.dir_all = Some(DirAllPolicy::Merge);
                 }
@@ -583,9 +572,10 @@ impl PasteJob {
             ConflictAction::Rename(name) => {
                 task.target_name = name;
                 task.policy = transfer::CollisionPolicy::Fail;
-                task.user_renamed = true;
-                task.expand_merge = false;
-                self.queue.push_front(task);
+                self.queue.push_front(QueueItem::Transfer {
+                    task,
+                    naming: TargetNaming::UserChosen,
+                });
                 if resolution.apply_to_all {
                     match conflict.kind {
                         ConflictKind::FileIntoFile => {
@@ -601,7 +591,7 @@ impl PasteJob {
                 }
             }
             ConflictAction::Skip => {
-                self.skipped += 1;
+                self.summary.skipped += 1;
                 if resolution.apply_to_all {
                     match conflict.kind {
                         ConflictKind::FileIntoFile => {
@@ -618,7 +608,10 @@ impl PasteJob {
             }
             // Defensive fallback if an inapplicable action or missing snapshot was supplied.
             ConflictAction::Replace | ConflictAction::Merge => {
-                self.queue.push_front(task);
+                self.queue.push_front(QueueItem::Transfer {
+                    task,
+                    naming: TargetNaming::Original,
+                });
             }
         }
     }
@@ -637,10 +630,7 @@ impl PasteJob {
         })?;
         for entry in entries {
             if cancel.is_cancelled() {
-                return Err(names::Error::Filesystem {
-                    path: source_dir.to_owned(),
-                    source: io::Error::new(io::ErrorKind::Interrupted, "operation cancelled"),
-                });
+                return Err(names::Error::Cancelled);
             }
             let entry = entry.map_err(|source| names::Error::Filesystem {
                 path: source_dir.to_owned(),
@@ -650,9 +640,9 @@ impl PasteJob {
         }
         children.sort();
 
-        self.non_undoable = true;
-        self.merged_dirs += 1;
-        self.touched_dirs.push(dest_dir.to_owned());
+        self.summary.non_undoable = true;
+        self.summary.merged_dirs += 1;
+        self.summary.touched_dirs.push(dest_dir.to_owned());
         if self.mode == transfer::Mode::Move {
             self.cleanup_dirs.push(source_dir.to_owned());
             if source_dir == root_source {
@@ -662,14 +652,15 @@ impl PasteJob {
 
         for child_name in children.into_iter().rev() {
             let child_source = source_dir.join(&child_name);
-            self.queue.push_front(TransferTask {
-                source: child_source,
-                destination_dir: dest_dir.to_owned(),
-                target_name: child_name,
-                policy: transfer::CollisionPolicy::Fail,
-                user_renamed: false,
-                expand_merge: false,
-                root_source: root_source.to_owned(),
+            self.queue.push_front(QueueItem::Transfer {
+                task: TransferTask {
+                    source: child_source,
+                    destination_dir: dest_dir.to_owned(),
+                    target_name: child_name,
+                    policy: transfer::CollisionPolicy::Fail,
+                    root_source: root_source.to_owned(),
+                },
+                naming: TargetNaming::Original,
             });
         }
         Ok(())
@@ -702,12 +693,20 @@ impl PasteJob {
 
     /// Planned target names in `dir` across already-ready and still-queued tasks.
     fn reserved_names_in(&self, dir: &Path) -> HashSet<OsString> {
-        self.ready
+        let mut reserved: HashSet<OsString> = self
+            .ready
             .iter()
-            .chain(self.queue.iter())
             .filter(|task| task.destination_dir == dir)
             .map(|task| task.target_name.clone())
-            .collect()
+            .collect();
+        for item in &self.queue {
+            if let QueueItem::Transfer { task, .. } = item
+                && task.destination_dir == dir
+            {
+                reserved.insert(task.target_name.clone());
+            }
+        }
+        reserved
     }
 
     /// Build the next transfer batch from all ready tasks.
@@ -735,27 +734,27 @@ impl PasteJob {
     pub(crate) fn apply_pass(mut self, report: transfer::Report) -> PassOutcome {
         let in_flight = std::mem::take(&mut self.in_flight);
         let mut retry: Vec<TransferTask> = Vec::new();
-        self.undo.extend(history::transfer_steps(&report));
+        self.summary.undo.extend(history::transfer_steps(&report));
         for (task, item) in in_flight.into_iter().zip(report.items) {
             match item.outcome {
                 transfer::TransferOutcome::Completed(committed) => {
                     if committed.disposition == transfer::CommitDisposition::Replaced {
-                        self.non_undoable = true;
+                        self.summary.non_undoable = true;
                     }
-                    self.committed.push(item.destination);
+                    self.summary.committed.push(item.destination);
                     if task.source == task.root_source {
-                        self.cut_completed.push(task.root_source);
+                        self.summary.cut_completed.push(task.root_source);
                     }
-                    self.succeeded.push(item.source);
+                    self.summary.succeeded.push(item.source);
                 }
                 transfer::TransferOutcome::SameInodeNoop => {
                     // POSIX rename between two hard links to the same inode is a no-op; never
                     // mark the source moved, clear cut clipboard, or reset undo history.
-                    self.skipped += 1;
+                    self.summary.skipped += 1;
                 }
                 transfer::TransferOutcome::CommittedWithPostError { committed, error } => {
                     if committed.disposition == transfer::CommitDisposition::Replaced {
-                        self.non_undoable = true;
+                        self.summary.non_undoable = true;
                     }
                     tracing::warn!(
                         "File transfer post-commit step failed for {}: {error}",
@@ -767,8 +766,8 @@ impl PasteJob {
                         .to_string_lossy()
                         .escape_debug()
                         .to_string();
-                    self.committed.push(item.destination);
-                    self.failures.push(format!("{label}: {error}"));
+                    self.summary.committed.push(item.destination);
+                    self.summary.failures.push(format!("{label}: {error}"));
                 }
                 transfer::TransferOutcome::Failed(transfer::Error::Conflict { .. }) => {
                     let mut retry_task = task;
@@ -776,7 +775,7 @@ impl PasteJob {
                     retry.push(retry_task);
                 }
                 transfer::TransferOutcome::Failed(transfer::Error::Cancelled) => {
-                    self.cancelled = true;
+                    self.summary.cancelled = true;
                 }
                 transfer::TransferOutcome::Failed(error) => {
                     tracing::warn!(
@@ -789,18 +788,21 @@ impl PasteJob {
                         .to_string_lossy()
                         .escape_debug()
                         .to_string();
-                    self.failures.push(format!("{label}: {error}"));
+                    self.summary.failures.push(format!("{label}: {error}"));
                 }
             }
         }
-        if self.cancelled {
+        if self.summary.cancelled {
             self.queue.clear();
             PassOutcome::Completed(self)
         } else if retry.is_empty() && self.queue.is_empty() {
             PassOutcome::Completed(self)
         } else {
             for task in retry.into_iter().rev() {
-                self.queue.push_front(task);
+                self.queue.push_front(QueueItem::Transfer {
+                    task,
+                    naming: TargetNaming::Original,
+                });
             }
             PassOutcome::RetryConflict(self)
         }
@@ -817,42 +819,29 @@ impl PasteJob {
             match transfer::remove_empty_dir_if_empty(&dir) {
                 Ok(true) => {
                     if let Some(parent) = dir.parent() {
-                        self.touched_dirs.push(parent.to_owned());
+                        self.summary.touched_dirs.push(parent.to_owned());
                     }
-                    self.touched_dirs.push(dir.clone());
+                    self.summary.touched_dirs.push(dir.clone());
                     if self.merged_root_sources.remove(&dir) {
-                        self.cut_completed.push(dir);
+                        self.summary.cut_completed.push(dir);
                     }
                 }
                 Ok(false) => {}
                 Err(error) => {
                     let label = dir.as_os_str().to_string_lossy().escape_debug().to_string();
-                    self.failures.push(format!("{label}: {error}"));
+                    self.summary.failures.push(format!("{label}: {error}"));
                 }
             }
         }
     }
 
     pub(crate) fn record_abort(&mut self, detail: String) {
-        self.failures.push(detail);
+        self.summary.failures.push(detail);
     }
 
-    pub(crate) fn into_summary(self, clipboard_error: Option<String>) -> Summary {
-        Summary {
-            mode: self.mode,
-            succeeded: self.succeeded,
-            #[cfg(test)]
-            cut_completed: self.cut_completed,
-            undo: self.undo,
-            committed: self.committed,
-            touched_dirs: self.touched_dirs,
-            failures: self.failures,
-            skipped: self.skipped,
-            merged_dirs: self.merged_dirs,
-            non_undoable: self.non_undoable,
-            cancelled: self.cancelled,
-            clipboard_error,
-        }
+    pub(crate) fn into_summary(mut self, clipboard_error: Option<String>) -> Summary {
+        self.summary.clipboard_error = clipboard_error;
+        self.summary
     }
 }
 
@@ -906,10 +895,15 @@ fn inspect_entry_info(path: &Path) -> Result<EntryInfo, names::Error> {
         path: path.to_owned(),
         source,
     })?;
-    let kind = EntryKind::of(metadata.file_type());
+    let kind = EntryKind::from(metadata.file_type());
     let (size, items) = match kind {
-        EntryKind::Directory => (None, count_direct_children(path)),
-        EntryKind::File | EntryKind::Symlink | EntryKind::Other => (Some(metadata.len()), None),
+        EntryKind::Directory => (
+            None,
+            ChildCount::from_path_with_limit(path, CONFLICT_DIR_ITEM_LIMIT),
+        ),
+        EntryKind::File | EntryKind::SymbolicLink | EntryKind::Other | EntryKind::Unknown => {
+            (Some(metadata.len()), None)
+        }
     };
     let name = path
         .file_name()
@@ -933,23 +927,6 @@ fn list_directory_names(dir: &Path) -> HashSet<OsString> {
         .filter_map(Result::ok)
         .map(|entry| entry.file_name())
         .collect()
-}
-
-fn count_direct_children(dir: &Path) -> Option<ChildItems> {
-    let entries = fs::read_dir(dir).ok()?;
-    let mut count = 0usize;
-    let mut truncated = false;
-    for entry in entries {
-        if entry.is_err() {
-            continue;
-        }
-        if count >= CONFLICT_DIR_ITEM_LIMIT {
-            truncated = true;
-            break;
-        }
-        count += 1;
-    }
-    Some(ChildItems { count, truncated })
 }
 
 #[cfg(all(test, any(target_os = "linux", target_os = "freebsd")))]

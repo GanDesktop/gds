@@ -9,8 +9,6 @@ use std::{
 
 use super::Error;
 
-const SVG_SNIFF_BYTES: usize = 4096;
-
 /// Supported filename extensions (lowercase ASCII without leading dot).
 pub const SUPPORTED_EXTENSIONS: &[&str] = &[
     "png", "jpg", "jpeg", "jpe", "webp", "gif", "svg", "svgz", "bmp", "dib", "ico", "cur", "tif",
@@ -177,7 +175,7 @@ impl Format {
     }
 
     pub fn sniff(bytes: &[u8], path_hint: Option<&Path>) -> Option<Self> {
-        if is_svg_bytes(bytes) {
+        if crate::service::svg::is_svg_or_svgz_bytes(bytes) {
             return Some(Self::Svg);
         }
         if let Ok(guessed) = image::guess_format(bytes)
@@ -352,14 +350,4 @@ impl Origin {
             } => "clipboard".to_owned(),
         }
     }
-}
-
-pub(crate) fn is_svg_bytes(bytes: &[u8]) -> bool {
-    let head = String::from_utf8_lossy(&bytes[..bytes.len().min(SVG_SNIFF_BYTES)]);
-    let head = head.trim_start_matches('\u{feff}').trim_start();
-    head.starts_with("<svg")
-        || ((head.starts_with("<?xml")
-            || head.starts_with("<!DOCTYPE")
-            || head.starts_with("<!--"))
-            && head.contains("<svg"))
 }

@@ -13,6 +13,7 @@ use zgui::{component, css, view};
 use super::actions::Command;
 use super::keytips;
 use super::shortcut::Shortcut;
+use crate::ui::support::attach_window_root_listeners_into;
 
 #[derive(Clone, Copy, Default)]
 struct WindowFocus {
@@ -27,30 +28,27 @@ impl WindowFocus {
     }
 
     fn track_modality(self, node: NodeRef) -> Signal<bool, LocalStorage> {
-        let effect = RenderEffect::new(move |_| {
-            if self.listeners.with_value(|guards| !guards.is_empty()) || node.get().is_none() {
-                return;
-            }
-            let Some(root) = node.window_root() else {
-                return;
-            };
-            let keyboard = self.keyboard;
-            let key = root.listen(events::KEY_DOWN, ListenerOptions::CAPTURE, move |_| {
+        let keyboard = self.keyboard;
+        attach_window_root_listeners_into(node, self.listeners, move |root| {
+            let mut installed = Vec::with_capacity(2);
+            if let Some(key) = root.listen(events::KEY_DOWN, ListenerOptions::CAPTURE, move |_| {
                 if !keyboard.get_untracked() {
                     keyboard.set(true);
                 }
-            });
-            let pointer = root.listen(events::POINTER_DOWN, ListenerOptions::CAPTURE, move |_| {
-                if keyboard.get_untracked() {
-                    keyboard.set(false);
-                }
-            });
-            self.listeners.update_value(|guards| {
-                guards.extend(key);
-                guards.extend(pointer);
-            });
+            }) {
+                installed.push(key);
+            }
+            if let Some(pointer) =
+                root.listen(events::POINTER_DOWN, ListenerOptions::CAPTURE, move |_| {
+                    if keyboard.get_untracked() {
+                        keyboard.set(false);
+                    }
+                })
+            {
+                installed.push(pointer);
+            }
+            installed
         });
-        on_cleanup_local(move || drop(effect));
         self.keyboard.into()
     }
 

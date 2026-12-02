@@ -1,4 +1,4 @@
-//! Local filesystem mutations: folder/file/symlink creation, rename, delete, undo/redo, copy, recent, and trash.
+//! Local filesystem mutations: folder/file/symlink creation, rename, delete, undo/redo, and copy.
 
 use std::{
     collections::HashSet,
@@ -16,7 +16,7 @@ use super::super::{
     projection::Rows,
     state::{
         context::Context,
-        model::{ConfirmOptions, Contents, FILES_TASK_KEY, Row, TRASH_TASK_KEY, remote_task_key},
+        model::{ConfirmOptions, Contents, Row, Tab, remote_task_key},
         name_form::{NameForm, NamePurpose},
     },
 };
@@ -29,75 +29,46 @@ use crate::{
     shared::{i18n, lib::clipboard},
 };
 
+#[cfg_attr(test, derive(Debug, PartialEq, Eq))]
+pub(super) enum CopyTarget {
+    Empty,
+    Remote(Vec<String>),
+    Local(Vec<PathBuf>),
+}
+
+pub(super) fn resolve_copy_target(tab: &Tab) -> CopyTarget {
+    let selected = tab.selected();
+    if selected.is_empty() || matches!(tab.contents, Contents::Trash(_)) {
+        return CopyTarget::Empty;
+    }
+    if matches!(tab.contents, Contents::Remote { .. }) {
+        let uris: Vec<String> = selected
+            .into_iter()
+            .filter_map(|row| match row {
+                Row::Remote(entry) => Some(entry.address.uri().to_owned()),
+                _ => None,
+            })
+            .collect();
+        return if uris.is_empty() {
+            CopyTarget::Empty
+        } else {
+            CopyTarget::Remote(uris)
+        };
+    }
+    let paths: Vec<PathBuf> = selected
+        .into_iter()
+        .filter_map(|row| row.live_local_path().map(Path::to_path_buf))
+        .collect();
+    if paths.is_empty() {
+        CopyTarget::Empty
+    } else {
+        CopyTarget::Local(paths)
+    }
+}
+
 pub(in crate::pages::workspace) struct LocalOps<'a>(pub &'a Context);
 
 impl LocalOps<'_> {
-    pub(in crate::pages::workspace) fn remove_from_recent(&self, paths: Vec<PathBuf>) {
-        if paths.is_empty() {
-            return;
-        }
-        self.0.blocking(
-            "Remove recent files",
-            move || {
-                for path in &paths {
-                    gds::service::desktop::recent_files::remove_default(path)
-                        .map_err(|error| error.to_string())?;
-                }
-                Ok(())
-            },
-            |ctx, result| match result {
-                Ok(()) => Navigator(ctx).refresh_location(&Location::Recent),
-                Err(error) => ctx.report_notice(error),
-            },
-        );
-    }
-
-    pub(in crate::pages::workspace) fn clear_recent(&self) {
-        let title = i18n::text_untracked("clear-recent-confirm-title");
-        let message = i18n::text_untracked("clear-recent-confirm-message");
-        let primary = i18n::text_untracked("clear-recent-confirm-ok");
-        let options = ConfirmOptions {
-            icon: Some(IconName::Broom),
-            primary_icon: Some(IconName::Broom),
-            destructive: true,
-            items: Vec::new(),
-            overflow_count: 0,
-        };
-        let ctx = self.0.clone();
-        self.0
-            .confirm_with_options(title, message, primary, options, move || {
-                ctx.blocking(
-                    "Clear recent files",
-                    || {
-                        gds::service::desktop::recent_files::clear_default()
-                            .map_err(|error| error.to_string())
-                    },
-                    |ctx, result| match result {
-                        Ok(()) => {
-                            let recent_tabs: Vec<u64> = ctx.update(|state| {
-                                state.places.clear_recent();
-                                state
-                                    .tabs
-                                    .iter()
-                                    .filter(|tab| {
-                                        matches!(tab.navigation.location(), Location::Recent)
-                                    })
-                                    .map(|tab| tab.id)
-                                    .collect()
-                            });
-                            ctx.save_places();
-                            let navigator = Navigator(ctx);
-                            for id in &recent_tabs {
-                                navigator.refresh_tab(*id);
-                            }
-                            ctx.report_success(i18n::text_untracked("clear-recent-done"));
-                        }
-                        Err(error) => ctx.report_notice(error),
-                    },
-                );
-            });
-    }
-
     pub(in crate::pages::workspace) fn new_folder(&self) {
         enum NewFolderTarget {
             Local {
@@ -122,7 +93,7 @@ impl LocalOps<'_> {
             }
             match &tab.contents {
                 Contents::Directory => {
-                    if state.operation.busy() {
+                    if self.0.is_files_task_busy_untracked() {
                         return None;
                     }
                     let directory = tab.navigation.path()?.to_path_buf();
@@ -139,7 +110,7 @@ impl LocalOps<'_> {
                     })
                 }
                 Contents::Remote { listing, session } => {
-                    if state.operation.busy()
+                    if self.0.is_files_task_busy_untracked()
                         || self
                             .0
                             .is_background_task_busy_untracked(&remote_task_key(tab.id))
@@ -179,14 +150,17 @@ impl LocalOps<'_> {
                     .unwrap_or_else(|_| OsString::from(&default_name));
                 let title = gds::t_untracked!("new-folder-title", folder = folder_label);
                 let form = NameForm::new(NamePurpose::NewFolder, title, suggestion);
-                let ctx = self.0.clone();
+                let weak = self.0.downgrade();
                 self.0.name_form(form, move |name| {
+                    let Some(ctx) = weak.upgrade() else {
+                        return;
+                    };
                     let Some(lease) = Lifecycle(&ctx)
                         .acquire_operation(&i18n::text_untracked("new-folder-working"))
                     else {
                         return;
                     };
-                    let cancel = lease.token().expect("cancellable new folder lease");
+                    let cancel = lease.token();
                     let parent = directory.clone();
                     let request = new_folder::Request {
                         directory: parent.clone(),
@@ -194,7 +168,7 @@ impl LocalOps<'_> {
                     };
                     let task = request.spawn(&ctx.scope(), cancel);
                     let weak = ctx.downgrade();
-                    ctx.0.owner.with(|| {
+                    ctx.services().owner.with(|| {
                         drop(spawn_local(async move {
                             let result = task.await;
                             lease.finish();
@@ -224,7 +198,7 @@ impl LocalOps<'_> {
                                         "new-folder-done",
                                         name = label
                                     ));
-                                    ctx.focus_content();
+                                    ctx.restore_content_focus_if_idle();
                                 }
                                 Ok(Err(error)) => {
                                     let message = match error {
@@ -260,8 +234,11 @@ impl LocalOps<'_> {
                 let suggestion = next_free_remote_name(&default_name, &reserved);
                 let title = gds::t_untracked!("new-folder-title", folder = folder_label);
                 let form = NameForm::new(NamePurpose::NewFolder, title, OsString::from(suggestion));
-                let ctx = self.0.clone();
+                let weak = self.0.downgrade();
                 self.0.name_form(form, move |os_name| {
+                    let Some(ctx) = weak.upgrade() else {
+                        return;
+                    };
                     let Some(name_str) = os_name.to_str() else {
                         ctx.report_notice(i18n::text_untracked("rename-not-text"));
                         return;
@@ -277,6 +254,7 @@ impl LocalOps<'_> {
                     else {
                         return;
                     };
+                    lease.bind_remote_connections(vec![parent_address.connection_key()]);
                     let session = session.clone();
                     let parent_location = Location::Remote(parent_address.clone());
                     let display_name = name_str.to_owned();
@@ -286,7 +264,7 @@ impl LocalOps<'_> {
                         let _ = tx.send(result);
                     }));
                     let weak = ctx.downgrade();
-                    ctx.0.owner.with(|| {
+                    ctx.services().owner.with(|| {
                         drop(spawn_local(async move {
                             let result = rx.recv().await;
                             lease.finish();
@@ -311,7 +289,7 @@ impl LocalOps<'_> {
                                     ));
                                 }
                             }
-                            ctx.focus_content();
+                            ctx.restore_content_focus_if_idle();
                         }));
                     });
                 });
@@ -324,10 +302,11 @@ impl LocalOps<'_> {
         directory: PathBuf,
         template: PathBuf,
     ) {
-        if self.0.0.volumes.removal_in_progress(&directory)
-            || self.0.read_untracked(|state| {
-                state.operation.busy() || state.tab().navigation.is_loading()
-            })
+        if self.0.services().volumes.removal_in_progress(&directory)
+            || self.0.is_files_task_busy_untracked()
+            || self
+                .0
+                .read_untracked(|state| state.tab().navigation.is_loading())
         {
             return;
         }
@@ -336,7 +315,7 @@ impl LocalOps<'_> {
         else {
             return;
         };
-        let cancel = lease.token().expect("cancellable template lease");
+        let cancel = lease.token();
         let parent = directory.clone();
         let request = templates::Request {
             template,
@@ -344,7 +323,7 @@ impl LocalOps<'_> {
         };
         let task = request.spawn(&self.0.scope(), cancel);
         let weak = self.0.downgrade();
-        self.0.0.owner.with(|| {
+        self.0.services().owner.with(|| {
             drop(spawn_local(async move {
                 let result = task.await;
                 lease.finish();
@@ -381,7 +360,7 @@ impl LocalOps<'_> {
                                 warnings = created.warnings.join("; ")
                             ));
                         }
-                        ctx.focus_content();
+                        ctx.restore_content_focus_if_idle();
                     }
                     Ok(Err(templates::Error::Cancelled)) => {
                         ctx.report_notice(i18n::text_untracked("template-create-cancelled"));
@@ -405,10 +384,10 @@ impl LocalOps<'_> {
 
     #[cfg(unix)]
     pub(in crate::pages::workspace) fn create_symlink(&self, target: PathBuf) {
+        if self.0.is_files_task_busy_untracked() {
+            return;
+        }
         let directory = self.0.read_untracked(|state| {
-            if state.operation.busy() {
-                return None;
-            }
             let tab = state.tab();
             if !matches!(tab.contents, Contents::Directory) || tab.navigation.is_loading() {
                 return None;
@@ -418,7 +397,7 @@ impl LocalOps<'_> {
         let Some(directory) = directory else {
             return;
         };
-        if self.0.0.volumes.removal_in_progress(&directory) {
+        if self.0.services().volumes.removal_in_progress(&directory) {
             return;
         }
         let Some(lease) =
@@ -426,7 +405,7 @@ impl LocalOps<'_> {
         else {
             return;
         };
-        let cancel = lease.token().expect("cancellable symlink lease");
+        let cancel = lease.token();
         let parent = directory.clone();
         let request = crate::features::file_operations::symlink::Request {
             target,
@@ -435,7 +414,7 @@ impl LocalOps<'_> {
         };
         let task = request.spawn(&self.0.scope(), cancel);
         let weak = self.0.downgrade();
-        self.0.0.owner.with(|| {
+        self.0.services().owner.with(|| {
             drop(spawn_local(async move {
                 let result = task.await;
                 lease.finish();
@@ -463,7 +442,7 @@ impl LocalOps<'_> {
                         Navigator(&ctx).reveal_paths(vec![created.path.clone()]);
                         lifecycle.refresh_affected(&[parent]);
                         ctx.report_success(gds::t_untracked!("create-symlink-done", name = label));
-                        ctx.focus_content();
+                        ctx.restore_content_focus_if_idle();
                     }
                     Ok(Err(error)) => {
                         ctx.report_notice(gds::t_untracked!(
@@ -491,10 +470,13 @@ impl LocalOps<'_> {
             gds::t_untracked!("rename-title", name = display),
             current_name.clone(),
         );
-        let ctx = self.0.clone();
+        let weak = self.0.downgrade();
         self.0.name_form(form, move |name| {
+            let Some(ctx) = weak.upgrade() else {
+                return;
+            };
             if name == current_name {
-                ctx.focus_content();
+                ctx.restore_content_focus_if_idle();
                 return;
             }
             let Some(lease) =
@@ -502,7 +484,7 @@ impl LocalOps<'_> {
             else {
                 return;
             };
-            let cancel = lease.token().expect("cancellable rename lease");
+            let cancel = lease.token();
             let src = source.clone();
             let request = rename::Request {
                 source: src.clone(),
@@ -510,7 +492,7 @@ impl LocalOps<'_> {
             };
             let task = request.spawn(&ctx.scope(), cancel);
             let weak = ctx.downgrade();
-            ctx.0.owner.with(|| {
+            ctx.services().owner.with(|| {
                 drop(spawn_local(async move {
                     let result = task.await;
                     lease.finish();
@@ -541,7 +523,7 @@ impl LocalOps<'_> {
                                 "rename-done",
                                 name = display_new
                             ));
-                            ctx.focus_content();
+                            ctx.restore_content_focus_if_idle();
                         }
                         Ok(Err(error)) => {
                             let message = match error {
@@ -596,10 +578,13 @@ impl LocalOps<'_> {
                 items,
                 overflow_count,
             };
-            let ctx = self.0.clone();
+            let weak = self.0.downgrade();
             let paths = batch.paths().to_vec();
             self.0
                 .confirm_with_options(title, message, primary, options, move || {
+                    let Some(ctx) = weak.upgrade() else {
+                        return;
+                    };
                     if let Ok(batch) = Batch::new(paths.clone()) {
                         LocalOps(&ctx).execute_delete(batch, DeleteKind::PermanentDelete);
                     }
@@ -626,7 +611,7 @@ impl LocalOps<'_> {
             &self.0.scope(),
             i18n::text_untracked("transfer-inhibit-reason"),
         );
-        let cancel = lease.token().expect("cancellable delete lease");
+        let cancel = lease.token();
         let affected = batch.paths().to_vec();
         let task = self
             .0
@@ -635,7 +620,7 @@ impl LocalOps<'_> {
                 batch.execute_cancellable(kind, &cancel)
             });
         let weak = self.0.downgrade();
-        self.0.0.owner.with(|| {
+        self.0.services().owner.with(|| {
             drop(spawn_local(async move {
                 let result = task.await;
                 lease.finish();
@@ -696,15 +681,13 @@ impl LocalOps<'_> {
                 if !report.history_errors.is_empty() {
                     ctx.report_notice(report.history_errors.join("; "));
                 }
-                ctx.focus_content();
+                ctx.restore_content_focus_if_idle();
             }));
         });
     }
 
     pub(in crate::pages::workspace) fn replay(&self, redo: bool) {
-        if self.0.is_background_task_busy_untracked(FILES_TASK_KEY)
-            || self.0.read_untracked(|state| state.operation.busy())
-        {
+        if self.0.is_files_task_busy_untracked() {
             return;
         }
         let direction = if redo {
@@ -731,7 +714,7 @@ impl LocalOps<'_> {
             lease.finish();
             return;
         };
-        let cancel = lease.token().expect("cancellable replay lease");
+        let cancel = lease.token();
         let task = self
             .0
             .scope()
@@ -739,7 +722,7 @@ impl LocalOps<'_> {
                 entry.execute_cancellable(&cancel)
             });
         let weak = self.0.downgrade();
-        self.0.0.owner.with(|| {
+        self.0.services().owner.with(|| {
             drop(spawn_local(async move {
                 let result = task.await;
                 lease.finish();
@@ -776,39 +759,15 @@ impl LocalOps<'_> {
                         i18n::text_untracked(if redo { "redo-failed" } else { "undo-failed" });
                     ctx.report_notice(format!("{headline}: {}", errors.join("; ")));
                 }
-                ctx.focus_content();
+                ctx.restore_content_focus_if_idle();
             }));
         });
     }
 
     pub(in crate::pages::workspace) fn copy(&self, cut: bool) {
-        enum CopyTarget {
-            Empty,
-            Remote(Vec<String>),
-            Local(Vec<PathBuf>),
-        }
-        let target = self.0.read_untracked(|state| {
-            let tab = state.tab();
-            let selected = tab.selected();
-            if selected.is_empty() {
-                return CopyTarget::Empty;
-            }
-            if matches!(tab.contents, Contents::Remote { .. }) {
-                let uris = selected
-                    .into_iter()
-                    .filter_map(|row| match row {
-                        Row::Remote(entry) => Some(entry.address.uri().to_owned()),
-                        _ => None,
-                    })
-                    .collect();
-                return CopyTarget::Remote(uris);
-            }
-            let paths = selected
-                .into_iter()
-                .filter_map(|row| row.path().map(Path::to_path_buf))
-                .collect();
-            CopyTarget::Local(paths)
-        });
+        let target = self
+            .0
+            .read_untracked(|state| resolve_copy_target(state.tab()));
         match target {
             CopyTarget::Empty => {}
             CopyTarget::Remote(uris) => {
@@ -822,8 +781,8 @@ impl LocalOps<'_> {
                 }
                 let count = uris.len();
                 let weak = self.0.downgrade();
-                let clipboard = self.0.0.clipboard.clone();
-                self.0.0.owner.with(|| {
+                let clipboard = self.0.services().clipboard.clone();
+                self.0.services().owner.with(|| {
                     drop(spawn_local(async move {
                         let result = clipboard.write_uris(uris).await;
                         let Some(ctx) = weak.upgrade() else {
@@ -858,8 +817,8 @@ impl LocalOps<'_> {
                     clipboard::Mode::Copy
                 };
                 let weak = self.0.downgrade();
-                let clipboard = self.0.0.clipboard.clone();
-                self.0.0.owner.with(|| {
+                let clipboard = self.0.services().clipboard.clone();
+                self.0.services().owner.with(|| {
                     drop(spawn_local(async move {
                         let result = clipboard.write(mode, paths).await;
                         let Some(ctx) = weak.upgrade() else {
@@ -881,174 +840,27 @@ impl LocalOps<'_> {
         }
     }
 
-    pub(in crate::pages::workspace) fn restore_trash(&self, purge: bool, all: bool) {
-        if self.0.is_background_task_busy_untracked(TRASH_TASK_KEY) {
-            return;
-        }
-        let entries: Vec<recycle::Entry> = self.0.read_untracked(|state| {
-            let tab = state.tab();
-            if !matches!(tab.contents, Contents::Trash(_)) || tab.navigation.is_loading() {
-                return Vec::new();
-            }
-            let view = tab.navigation.view();
-            tab.rows
-                .iter()
-                .filter_map(|row| match row {
-                    Row::Trash(entry) if all || view.selection.contains(&row.key()) => {
-                        Some(entry.clone())
-                    }
-                    _ => None,
-                })
-                .collect()
-        });
-        if entries.is_empty() {
-            return;
-        }
-        if purge {
-            let count = entries.len();
-            let (items, overflow_count) = freeze_name_preview(
-                entries
-                    .iter()
-                    .map(|entry| entry.name.to_string_lossy().into_owned()),
-            );
-            let (title, message, primary, icon) = if all {
-                (
-                    i18n::text_untracked("recycle-empty-confirm-title"),
-                    gds_i18n::count_untracked("recycle-empty-confirm-message", count),
-                    i18n::text_untracked("recycle-empty-confirm-ok"),
-                    IconName::Broom,
-                )
-            } else {
-                (
-                    gds_i18n::count_untracked("recycle-purge-confirm-title", count),
-                    i18n::text_untracked("recycle-purge-confirm-message"),
-                    i18n::text_untracked("recycle-purge-confirm-ok"),
-                    IconName::Trash,
-                )
-            };
-            let options = ConfirmOptions {
-                icon: Some(icon),
-                primary_icon: Some(icon),
-                destructive: true,
-                items,
-                overflow_count,
-            };
-            let ctx = self.0.clone();
-            self.0
-                .confirm_with_options(title, message, primary, options, move || {
-                    LocalOps(&ctx).execute_trash_action(recycle::Action::Purge, entries.clone());
-                });
-        } else {
-            self.execute_trash_action(recycle::Action::Restore, entries);
-        }
-    }
-
-    fn execute_trash_action(&self, action: recycle::Action, entries: Vec<recycle::Entry>) {
-        let count = entries.len();
-        let label = gds_i18n::count_untracked(
-            match action {
-                recycle::Action::Restore => "recycle-restore-working",
-                recycle::Action::Purge => "recycle-purge-working",
-            },
-            count,
-        );
-        let Some(lease) = self.0.acquire_cancellable_task(TRASH_TASK_KEY, label) else {
-            return;
-        };
-        let cancel = lease.token().expect("cancellable trash lease");
-        let task = self
-            .0
-            .scope()
-            .spawn_blocking_named("Trash operation", move || {
-                recycle::perform_cancellable(action, entries, &cancel)
-            });
-        let weak = self.0.downgrade();
-        self.0.0.owner.with(|| {
-            drop(spawn_local(async move {
-                let result = task.await;
-                lease.finish();
-                let Some(ctx) = weak.upgrade() else {
-                    return;
-                };
-                let Ok(outcomes) = result else {
-                    if let Err(error) = result {
-                        ctx.report_notice(error.to_string());
-                    }
-                    return;
-                };
-                let mut succeeded = 0usize;
-                let mut failed = Vec::new();
-                let mut undo_steps = Vec::new();
-                let mut changed_paths = Vec::new();
-                for outcome in outcomes {
-                    match outcome.result {
-                        Ok(()) => {
-                            succeeded += 1;
-                            if matches!(action, recycle::Action::Restore) {
-                                changed_paths.push(outcome.entry.original_path.clone());
-                                if let Some(snapshot) = outcome.restored {
-                                    undo_steps.push(history::Step::undo_restore(
-                                        &outcome.entry,
-                                        snapshot,
-                                    ));
-                                }
-                            }
-                        }
-                        Err(error) => {
-                            failed
-                                .push(format!("{}: {error}", outcome.entry.name.to_string_lossy()));
-                        }
-                    }
-                }
-                let lifecycle = Lifecycle(&ctx);
-                if !undo_steps.is_empty() {
-                    lifecycle
-                        .record_history(history::Entry::new(history::Kind::Restore, undo_steps));
-                }
-                lifecycle.refresh_after_file_operation(&changed_paths, true);
-                if !failed.is_empty() {
-                    let headline = match action {
-                        recycle::Action::Restore => gds::t_untracked!(
-                            "recycle-restore-partial",
-                            succeeded = succeeded as i64,
-                            failed = failed.len() as i64
-                        ),
-                        recycle::Action::Purge => gds::t_untracked!(
-                            "recycle-purge-partial",
-                            succeeded = succeeded as i64,
-                            failed = failed.len() as i64
-                        ),
-                    };
-                    ctx.report_notice(format!("{headline}\n{}", failed.join("\n")));
-                } else {
-                    let key = match action {
-                        recycle::Action::Restore => "recycle-restore-done",
-                        recycle::Action::Purge => "recycle-purge-done",
-                    };
-                    ctx.report_success(gds_i18n::count_untracked(key, succeeded));
-                }
-                ctx.focus_content();
-            }));
-        });
-    }
-
     pub(in crate::pages::workspace) fn select_context(&self, index: usize) {
-        let changed = self.0.update(|state| {
+        let mut changed = false;
+        {
+            let mut state = self.0.0.state.borrow_mut();
             let tab = state.tab_mut();
-            let Some(row) = tab.rows.get(index) else {
-                return false;
+            let Some(key) = tab.rows.get(index).map(Row::key) else {
+                return;
             };
-            let key = row.key();
             let view = tab.navigation.view_mut();
             if view.selection.contains(&key) {
+                if view.cursor.as_ref() != Some(&key) {
+                    view.cursor = Some(key);
+                    changed = true;
+                }
+            } else {
+                view.selection.replace([key.clone()]);
+                view.anchor = Some(key.clone());
                 view.cursor = Some(key);
-                return false;
+                changed = true;
             }
-            view.selection.replace([key.clone()]);
-            view.anchor = Some(key.clone());
-            view.cursor = Some(key);
-            true
-        });
+        }
         if changed {
             self.0.update_selection(|_| {});
         }

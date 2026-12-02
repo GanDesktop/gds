@@ -50,3 +50,15 @@ fn new_window_conflicts_with_picker_mode() {
         .expect_err("--new-window must conflict with --pick-file");
     assert_eq!(err.kind(), clap::error::ErrorKind::ArgumentConflict);
 }
+
+#[test]
+fn portal_request_rejects_cli_multiple_and_returns_no_cli_picker_options() {
+    let err = cli::Arguments::try_parse_from(["gds-files", "--portal-request", "--multiple"])
+        .expect_err("--multiple must conflict with --portal-request");
+    assert_eq!(err.kind(), clap::error::ErrorKind::ArgumentConflict);
+
+    let args = cli::Arguments::try_parse_from(["gds-files", "--portal-request"])
+        .expect("parse --portal-request");
+    assert!(args.is_picker());
+    assert!(args.picker().is_none());
+}

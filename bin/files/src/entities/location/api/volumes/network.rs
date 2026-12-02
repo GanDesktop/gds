@@ -6,6 +6,9 @@ use std::{
 };
 
 #[cfg(any(target_os = "linux", test))]
+use gds::service::desktop::mountinfo;
+
+#[cfg(any(target_os = "linux", test))]
 const NETWORK_FILESYSTEM_KINDS: &[&[u8]] = &[
     b"nfs",
     b"nfs4",
@@ -31,14 +34,6 @@ const GVFS_NETWORK_PREFIXES: &[&[u8]] = &[
     b"nfs:",
 ];
 
-#[cfg(any(target_os = "linux", test))]
-const MOUNTINFO_ESCAPES: &[(&[u8], u8)] = &[
-    (br"\040", b' '),
-    (br"\011", b'\t'),
-    (br"\012", b'\n'),
-    (br"\134", b'\\'),
-];
-
 #[derive(Debug, thiserror::Error)]
 pub enum NetworkMountError {
     #[error(transparent)]
@@ -61,9 +56,12 @@ pub enum NetworkMountError {
 pub fn read_network_mounts() -> Result<Vec<PathBuf>, NetworkMountError> {
     #[cfg(target_os = "linux")]
     {
-        let path = PathBuf::from("/proc/self/mountinfo");
-        let mounts = fs::read(&path).map_err(|source| NetworkMountError::Read { path, source })?;
-        discover_network_mounts(&mounts)
+        let entries =
+            mountinfo::read_proc_mountinfo().map_err(|source| NetworkMountError::Read {
+                path: PathBuf::from("/proc/self/mountinfo"),
+                source,
+            })?;
+        discover_network_mounts_from_entries(entries)
     }
     #[cfg(target_os = "freebsd")]
     {
@@ -177,14 +175,24 @@ pub(super) fn classify_freebsd_mount(fstype: &[u8], path: &Path) -> Option<Freeb
 ///
 /// # Errors
 /// Reports an unreadable GVfs mount directory or directory entry.
-#[cfg(any(target_os = "linux", test))]
+#[cfg(test)]
 pub(super) fn discover_network_mounts(mountinfo: &[u8]) -> Result<Vec<PathBuf>, NetworkMountError> {
+    discover_network_mounts_from_entries(mountinfo::parse_mountinfo(mountinfo))
+}
+
+#[cfg(any(target_os = "linux", test))]
+fn discover_network_mounts_from_entries(
+    entries: Vec<mountinfo::MountEntry>,
+) -> Result<Vec<PathBuf>, NetworkMountError> {
     let mut paths = Vec::new();
-    for (path, kind) in mounts_from(mountinfo) {
-        if kind == b"fuse.gvfsd-fuse" {
-            collect_gvfs_network_entries(&path, &mut paths)?;
+    for entry in entries {
+        if !NETWORK_FILESYSTEM_KINDS.contains(&entry.fs_type.as_slice()) {
+            continue;
+        }
+        if entry.fs_type.as_slice() == b"fuse.gvfsd-fuse" {
+            collect_gvfs_network_entries(&entry.mount_point, &mut paths)?;
         } else {
-            paths.push(path);
+            paths.push(entry.mount_point);
         }
     }
     paths.sort();
@@ -221,50 +229,11 @@ pub(super) fn is_gvfs_network_entry(name: &[u8]) -> bool {
         .any(|prefix| name.starts_with(prefix))
 }
 
-#[cfg(any(target_os = "linux", test))]
+#[cfg(test)]
 pub(super) fn mounts_from(input: &[u8]) -> Vec<(PathBuf, Vec<u8>)> {
-    // Field 5 is the mount path; optional fields end at "-" before the filesystem type.
-    // https://man7.org/linux/man-pages/man5/proc_pid_mountinfo.5.html
-    input
-        .split(|byte| *byte == b'\n')
-        .filter_map(|line| {
-            let fields: Vec<_> = line.split(|byte| *byte == b' ').collect();
-            let separator = fields.iter().position(|field| *field == b"-")?;
-            let kind = *fields.get(separator + 1)?;
-            if !NETWORK_FILESYSTEM_KINDS.contains(&kind) {
-                return None;
-            }
-            let path = decode_mount_path(fields.get(4)?);
-            path.is_absolute().then(|| (path, kind.to_vec()))
-        })
+    mountinfo::parse_mountinfo(input)
+        .into_iter()
+        .filter(|entry| NETWORK_FILESYSTEM_KINDS.contains(&entry.fs_type.as_slice()))
+        .map(|entry| (entry.mount_point, entry.fs_type))
         .collect()
-}
-
-#[cfg(all(unix, any(target_os = "linux", test)))]
-fn decode_mount_path(raw: &[u8]) -> PathBuf {
-    use std::{ffi::OsString, os::unix::ffi::OsStringExt};
-    PathBuf::from(OsString::from_vec(unescape(raw)))
-}
-
-#[cfg(all(not(unix), test))]
-fn decode_mount_path(raw: &[u8]) -> PathBuf {
-    PathBuf::from(String::from_utf8_lossy(&unescape(raw)).into_owned())
-}
-
-#[cfg(any(target_os = "linux", test))]
-pub(super) fn unescape(mut bytes: &[u8]) -> Vec<u8> {
-    let mut result = Vec::with_capacity(bytes.len());
-    while let Some((&byte, rest)) = bytes.split_first() {
-        let escape = MOUNTINFO_ESCAPES
-            .iter()
-            .find_map(|&(prefix, value)| bytes.strip_prefix(prefix).map(|tail| (tail, value)));
-        if let Some((tail, value)) = escape {
-            result.push(value);
-            bytes = tail;
-        } else {
-            result.push(byte);
-            bytes = rest;
-        }
-    }
-    result
 }

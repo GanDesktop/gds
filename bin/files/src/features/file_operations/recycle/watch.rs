@@ -10,6 +10,9 @@ use std::{
 use notify::{EventKind, RecommendedWatcher, RecursiveMode, Watcher};
 use tokio::sync::mpsc::Sender;
 
+#[cfg(any(target_os = "linux", test))]
+use gds::service::desktop::mountinfo;
+
 use super::directory_sizes;
 
 /// Mount filesystem types skipped when probing top-level trash directories so
@@ -52,14 +55,6 @@ const SKIPPED_MOUNT_FS_TYPES: &[&[u8]] = &[
     b"sockfs",
     b"sysfs",
     b"tracefs",
-];
-
-#[cfg(any(target_os = "linux", test))]
-const MOUNTINFO_ESCAPES: &[(&[u8], u8)] = &[
-    (br"\040", b' '),
-    (br"\011", b'\t'),
-    (br"\012", b'\n'),
-    (br"\134", b'\\'),
 ];
 
 /// Return active freedesktop trash `info/` directories to watch for live changes.
@@ -121,11 +116,11 @@ fn home_trash_info_dir() -> Option<PathBuf> {
 fn discover_mount_trash_info_dirs() -> Vec<PathBuf> {
     #[cfg(target_os = "linux")]
     {
-        let Ok(mountinfo) = fs::read("/proc/self/mountinfo") else {
+        let Ok(entries) = mountinfo::read_proc_mountinfo() else {
             return Vec::new();
         };
         let uid = nix::unistd::Uid::current().as_raw();
-        mount_trash_info_dirs_from_mountinfo(&mountinfo, uid)
+        mount_trash_info_dirs_from_entries(entries, uid)
     }
     #[cfg(target_os = "freebsd")]
     {
@@ -150,28 +145,21 @@ fn discover_mount_trash_info_dirs() -> Vec<PathBuf> {
 
 /// Extract existing valid per-mount trash `info/` directories from Linux
 /// `/proc/self/mountinfo` bytes for `uid`.
-#[cfg(any(target_os = "linux", test))]
+#[cfg(test)]
 pub(super) fn mount_trash_info_dirs_from_mountinfo(mountinfo: &[u8], uid: u32) -> Vec<PathBuf> {
-    let mut topdirs = BTreeSet::new();
-    for line in mountinfo.split(|&byte| byte == b'\n') {
-        let fields: Vec<_> = line.split(|&byte| byte == b' ').collect();
-        let Some(separator) = fields.iter().position(|field| *field == b"-") else {
-            continue;
-        };
-        let Some(&fstype) = fields.get(separator + 1) else {
-            continue;
-        };
-        if SKIPPED_MOUNT_FS_TYPES.contains(&fstype) {
-            continue;
-        }
-        let Some(&raw_mount) = fields.get(4) else {
-            continue;
-        };
-        let mount = decode_mount_path(raw_mount);
-        if mount.is_absolute() {
-            topdirs.insert(mount);
-        }
-    }
+    mount_trash_info_dirs_from_entries(mountinfo::parse_mountinfo(mountinfo), uid)
+}
+
+#[cfg(any(target_os = "linux", test))]
+fn mount_trash_info_dirs_from_entries(
+    entries: Vec<mountinfo::MountEntry>,
+    uid: u32,
+) -> Vec<PathBuf> {
+    let topdirs: BTreeSet<PathBuf> = entries
+        .into_iter()
+        .filter(|entry| !SKIPPED_MOUNT_FS_TYPES.contains(&entry.fs_type.as_slice()))
+        .map(|entry| entry.mount_point)
+        .collect();
 
     let mut result = Vec::new();
     for topdir in topdirs {
@@ -209,30 +197,6 @@ fn collect_topdir_trash_info(topdir: &Path, uid: u32, out: &mut Vec<PathBuf>) {
             out.push(info);
         }
     }
-}
-
-#[cfg(any(target_os = "linux", test))]
-fn decode_mount_path(raw: &[u8]) -> PathBuf {
-    use std::{ffi::OsString, os::unix::ffi::OsStringExt as _};
-    PathBuf::from(OsString::from_vec(unescape_mountinfo(raw)))
-}
-
-#[cfg(any(target_os = "linux", test))]
-fn unescape_mountinfo(mut bytes: &[u8]) -> Vec<u8> {
-    let mut result = Vec::with_capacity(bytes.len());
-    while let Some((&byte, rest)) = bytes.split_first() {
-        let escape = MOUNTINFO_ESCAPES
-            .iter()
-            .find_map(|&(prefix, value)| bytes.strip_prefix(prefix).map(|tail| (tail, value)));
-        if let Some((tail, value)) = escape {
-            result.push(value);
-            bytes = tail;
-        } else {
-            result.push(byte);
-            bytes = rest;
-        }
-    }
-    result
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]

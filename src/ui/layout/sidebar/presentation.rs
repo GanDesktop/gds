@@ -1,4 +1,6 @@
+use zgui::prelude::Attrs;
 use zgui::reactive::{LocalStorage, Signal, prelude::*};
+use zgui::view::{AttrName, CustomPropertyName};
 
 use crate::appearance::{motion, tokens};
 
@@ -116,6 +118,80 @@ impl SidebarPresentation {
     #[must_use]
     pub fn actions_visible(self) -> bool {
         self.progress == 1.0
+    }
+
+    /// Builds the shared CSS custom properties and state attributes driving sidebar and
+    /// standalone navigation-item collapse interpolation.
+    #[must_use]
+    pub(crate) fn attrs(
+        presentation: Signal<Self, LocalStorage>,
+        collapsed_width: f32,
+        item_gap: f32,
+    ) -> Attrs {
+        let collapsed_icon_inset =
+            (collapsed_width - 2.0 * tokens::SIDEBAR_PADDING - tokens::SIDEBAR_ICON_SIZE).max(0.0)
+                * 0.5;
+        Attrs::new()
+            .custom_property(CustomPropertyName::new("gds-sidebar-progress"), move || {
+                Some(format!("{:.4}", presentation.get().progress()))
+            })
+            .custom_property(
+                CustomPropertyName::new("gds-sidebar-label-opacity"),
+                move || Some(format!("{:.3}", presentation.get().label_opacity())),
+            )
+            .custom_property(
+                CustomPropertyName::new("gds-sidebar-label-pct"),
+                move || {
+                    Some(format!(
+                        "{:.2}%",
+                        presentation.get().label_opacity() * 100.0
+                    ))
+                },
+            )
+            .custom_property(
+                CustomPropertyName::new("gds-sidebar-selected-details-pct"),
+                move || Some(format!("{:.2}%", presentation.get().label_opacity() * 85.0)),
+            )
+            .custom_property(
+                CustomPropertyName::new("gds-sidebar-actions-opacity"),
+                move || Some(format!("{:.3}", presentation.get().actions_opacity())),
+            )
+            .custom_property(
+                CustomPropertyName::new("gds-nav-item-pad-left"),
+                move || {
+                    let inset = presentation
+                        .get()
+                        .interpolate(item_gap, collapsed_icon_inset);
+                    Some(format!("{inset:.2}px"))
+                },
+            )
+            .custom_property(
+                CustomPropertyName::new("gds-nav-item-pad-right"),
+                move || {
+                    let pad = presentation.get().interpolate(item_gap, 0.0);
+                    Some(format!("{pad:.2}px"))
+                },
+            )
+            .custom_property(CustomPropertyName::new("gds-nav-item-gap"), move || {
+                let gap = presentation.get().interpolate(item_gap, 0.0);
+                Some(format!("{gap:.2}px"))
+            })
+            .attribute(AttrName::new("data-collapsed"), move || {
+                presentation.get().is_collapsed().then(|| "true".to_owned())
+            })
+            .attribute(AttrName::new("data-expanded"), move || {
+                (!presentation.get().is_collapsed()).then(|| "true".to_owned())
+            })
+            .attribute(AttrName::new("data-actions-visible"), move || {
+                Some(
+                    if presentation.get().actions_visible() {
+                        "true"
+                    } else {
+                        "false"
+                    }
+                    .to_owned(),
+                )
+            })
     }
 }
 

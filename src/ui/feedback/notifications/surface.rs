@@ -1,10 +1,12 @@
 use zgui::prelude::*;
-use zgui::reactive::Signal;
+use zgui::reactive::{Memo, Signal};
 use zgui::runtime::try_use_clipboard;
+use zgui::view::AttrName;
 use zgui::{css, view};
 
 use super::{
-    Level, MAX_CONTENT_HEIGHT, Notification, NotificationQueue, more_items_label, visible_details,
+    Level, MAX_CONTENT_HEIGHT, NotificationQueue, PresentedNotification, Report, more_items_label,
+    visible_details,
 };
 use crate::app::Gds;
 use crate::ui::actions::Command;
@@ -26,6 +28,41 @@ pub(super) const SHEET: &str = css!(
         outline: 1px solid transparent;
         outline-offset: -1px;
         font-family: var(--gds-font-sans);
+        opacity: 1;
+        transform: translateX(0px) translateY(0px) scale(1);
+        animation: gds-notification-in var(--gds-motion-normal, 160ms) var(--gds-motion-ease-out, cubic-bezier(0, 0, 0.2, 1)) both;
+    }
+
+    .gds-notification-card[data-state="closed"] {
+        pointer-events: none;
+        animation: gds-notification-out var(--gds-motion-inline, 140ms) var(--gds-motion-ease-in, cubic-bezier(0.4, 0, 1, 1)) forwards;
+    }
+
+    .gds-notification-card[data-reduced-motion="true"] {
+        animation: none;
+        transform: none;
+    }
+
+    @keyframes gds-notification-in {
+        from {
+            opacity: 0;
+            transform: translateX(0px) translateY(-8px) scale(0.985);
+        }
+        to {
+            opacity: 1;
+            transform: translateX(0px) translateY(0px) scale(1);
+        }
+    }
+
+    @keyframes gds-notification-out {
+        from {
+            opacity: 1;
+            transform: translateX(0px) translateY(0px) scale(1);
+        }
+        to {
+            opacity: 0;
+            transform: translateX(14px) translateY(0px) scale(0.985);
+        }
     }
 
     .gds-notification-card[data-focus-visible="true"] {
@@ -120,65 +157,115 @@ fn level_icon(level: Level) -> IconName {
     }
 }
 
-/// Renders one opaque `--gds-panel` notification card with AT-SPI `'notification'` (`Role::Alert`
-/// outer card + `Role::Alert`/`Role::Status` inner content), `1px` inset keyboard contour, static
-/// `"And N more items"` overflow (`DETAIL_LIMIT = 4`), and untruncated clipboard copy.
-pub(super) fn render_notification(queue: NotificationQueue, entry: Notification) -> AnyView {
-    let id = entry.id;
-    let level = entry.report.level;
-    let level_attr = level.as_str().to_owned();
-    let live = level.a11y_live();
-    let content_role = level.content_role();
-    let icon = level_icon(level);
-    let summary = entry.report.summary.clone();
-    let copy_payload = entry.report.copy_text();
-    let (shown_slice, remaining) = visible_details(&entry.report.details);
+fn detail_lines(report: &Report) -> Vec<String> {
+    let (shown_slice, remaining) = visible_details(&report.details);
     let mut visible_rows: Vec<String> = shown_slice.to_vec();
     if remaining > 0 {
         visible_rows.push(more_items_label(remaining));
     }
-    let has_details = !visible_rows.is_empty();
+    visible_rows
+}
 
-    let copy_label = Gds::try_current().map_or_else(
-        || "Copy notification".to_owned(),
-        |gds| gds.i18n().text("notification-copy"),
-    );
-    let close_label = Gds::try_current().map_or_else(
-        || "Close current notification".to_owned(),
-        |gds| gds.i18n().text("notification-close"),
-    );
+/// Renders one opaque `--gds-panel` notification card with AT-SPI `'notification'` (`Role::Alert`
+/// outer card + `Role::Alert`/`Role::Status` inner content), `1px` inset keyboard contour,
+/// `160ms` enter / `140ms` exit motion (disabled under reduced motion), static `"And N more
+/// items"` overflow (`DETAIL_LIMIT = 4`), and untruncated clipboard copy.
+pub(super) fn render_notification(
+    queue: NotificationQueue,
+    entry: PresentedNotification,
+) -> AnyView {
+    let id = entry.id;
+    let initial_for_copy = entry.report;
+    let initial_for_report = initial_for_copy.clone();
+    let current_report = Signal::derive_local(move || {
+        queue
+            .presented_report(id)
+            .unwrap_or_else(|| initial_for_report.clone())
+    });
+    let details = Memo::new(move |_| current_report.with(detail_lines));
+    let detail_count = Memo::new(move |_| details.with(Vec::len));
+    let leaving = Signal::derive_local(move || queue.is_leaving(id));
+    let icon = Signal::derive_local(move || level_icon(current_report.with(|r| r.level)));
+
+    let copy_label = crate::ui::support::i18n_signal_or("notification-copy", "Copy notification");
+    let close_label =
+        crate::ui::support::i18n_signal_or("notification-close", "Close current notification");
 
     let card_ref = NodeRef::new();
     queue.register_card_ref(id, card_ref);
 
     let max_content_px = format!("{MAX_CONTENT_HEIGHT}px");
-    let is_current_target = Signal::derive_local(move || queue.target_id() == Some(id));
+    let is_current_target =
+        Signal::derive_local(move || !leaving.get() && queue.target_id() == Some(id));
+
+    let card_a11y = A11yBinding::new(Role::Alert)
+        .label(move || current_report.with(|r| r.summary.clone()))
+        .live(move || current_report.with(|r| r.level.a11y_live()))
+        .hidden(move || leaving.get());
+    let content_a11y =
+        A11yBinding::with_role(move || current_report.with(|r| r.level.content_role()))
+            .label(move || current_report.with(|r| r.summary.clone()));
+
+    let card_attrs = Attrs::new()
+        .attribute(AttrName::new("data-state"), move || {
+            Some(if leaving.get() { "closed" } else { "open" }.to_owned())
+        })
+        .attribute(AttrName::new("data-reduced-motion"), move || {
+            Gds::try_current()
+                .is_some_and(|gds| gds.appearance().motion().reduced())
+                .then(|| "true".to_owned())
+        })
+        .attribute(AttrName::new("data-level"), move || {
+            Some(current_report.with(|r| r.level.as_str().to_owned()))
+        })
+        .attribute(AttrName::new("data-has-details"), move || {
+            current_report
+                .with(|r| !r.details.is_empty())
+                .then(|| "true".to_owned())
+        })
+        .attribute(AttrName::new("data-selected"), move || {
+            (!leaving.get() && queue.focused().get() && queue.selected_id().get() == Some(id))
+                .then(|| "true".to_owned())
+        })
+        .attribute(AttrName::new("data-focus-visible"), move || {
+            (!leaving.get()
+                && queue.focused().get()
+                && queue.focus_visible().get()
+                && queue.selected_id().get() == Some(id))
+            .then(|| "true".to_owned())
+        })
+        .a11y_from(card_a11y);
 
     AnyView::new(view! {
         column(
             node_ref = card_ref,
             class = "gds-notification-card",
             tabindex = Focus::Programmatic,
-            a11y:role = Role::Alert,
-            a11y:live = live,
-            a11y:label = summary.clone(),
-            attr:data-level = level_attr,
-            attr:data-has-details = has_details.then(|| "true".to_owned()),
-            attr:data-selected = move || {
-                (queue.focused().get() && queue.selected_id().get() == Some(id))
-                    .then(|| "true".to_owned())
+            {..card_attrs},
+            on:pointer_enter = move |_| {
+                if !queue.is_leaving_untracked(id) {
+                    queue.set_hovered(id, true);
+                }
             },
-            attr:data-focus-visible = move || {
-                (queue.focused().get()
-                    && queue.focus_visible().get()
-                    && queue.selected_id().get() == Some(id))
-                .then(|| "true".to_owned())
+            on:pointer_leave = move |_| {
+                if !queue.is_leaving_untracked(id) {
+                    queue.set_hovered(id, false);
+                }
             },
-            on:pointer_enter = move |_| queue.set_hovered(id, true),
-            on:pointer_leave = move |_| queue.set_hovered(id, false),
-            on:pointer_down = move |_| queue.mark_pointer_press(id),
+            on:pointer_down = move |_| {
+                if !queue.is_leaving_untracked(id) {
+                    queue.mark_pointer_press(id);
+                }
+            },
             on:focus_in = move |ev: &mut EventCx<'_, zgui::view::events::FocusIn>| {
-                queue.mark_card_focused(id, ev.cause);
+                if !queue.is_leaving_untracked(id) {
+                    queue.mark_card_focused(id, ev.cause);
+                }
+            },
+            on:animation_end = move |ev: &mut EventCx<'_, zgui::view::events::AnimationEnd>| {
+                if ev.name.as_str() == "gds-notification-out" {
+                    queue.finish_exit(id);
+                }
             },
         ) {
             row(class = "gds-notification-header") {
@@ -188,12 +275,15 @@ pub(super) fn render_notification(queue: NotificationQueue, entry: Notification)
                 column(
                     class = "gds-notification-content",
                     style:max-height = max_content_px,
-                    a11y:role = content_role,
-                    a11y:label = summary.clone(),
+                    {..Attrs::new().a11y_from(content_a11y)},
                 ) {
-                    text(class = "gds-notification-summary") {{summary}}
-                    for entry in move || visible_rows.clone().into_iter().enumerate().collect::<Vec<_>>(), key = |entry: &(usize, String)| entry.0 {
-                        text(class = "gds-notification-detail-line") {{entry.1}}
+                    text(class = "gds-notification-summary") {{move || {
+                        current_report.with(|r| r.summary.clone())
+                    }}}
+                    for index in move || 0..detail_count.get(), key = |index: &usize| *index {
+                        text(class = "gds-notification-detail-line") {{move || {
+                            details.with(|lines| lines.get(index).cloned().unwrap_or_default())
+                        }}}
                     }
                 }
                 row(class = "gds-notification-actions") {
@@ -204,7 +294,11 @@ pub(super) fn render_notification(queue: NotificationQueue, entry: Notification)
                         on:click = move |ev: &mut EventCx<'_, zgui::view::events::Click>| {
                             ev.stop_propagation();
                             if let Some(clipboard) = try_use_clipboard() {
-                                clipboard.set_text(ClipboardKind::Standard, copy_payload.clone());
+                                let text = queue
+                                    .presented_report_untracked(id)
+                                    .unwrap_or_else(|| initial_for_copy.clone())
+                                    .copy_text();
+                                clipboard.set_text(ClipboardKind::Standard, text);
                             }
                         }
                     )

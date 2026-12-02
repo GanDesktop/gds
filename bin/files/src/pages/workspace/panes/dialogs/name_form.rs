@@ -8,14 +8,17 @@ use gds::ui::feedback::dialog::{
 use zgui::prelude::*;
 use zgui::reactive::{RenderEffect, RwSignal, Signal, UnsyncCallback, on_cleanup_local};
 use zgui::view::install_stylesheet;
-use zgui::vocab::{ImeEvent, Key, NamedKey, Role};
+use zgui::vocab::{Key, NamedKey, Role};
 use zgui::{css, view};
 use zgui_ui::InputProps;
 
-use crate::pages::workspace::state::{
-    context::Context,
-    model::Prompt,
-    name_form::{NameForm, PromptDecisionSlot},
+use crate::pages::workspace::{
+    panes::ImeComposition,
+    state::{
+        context::Context,
+        model::Prompt,
+        name_form::{NameForm, PromptDecisionSlot},
+    },
 };
 use crate::shared::i18n;
 
@@ -71,7 +74,7 @@ pub(in crate::pages::workspace) fn render_name_form(
     let presentation = form.presentation();
     let value = RwSignal::new_local(presentation.initial_text.clone());
     let error = RwSignal::new_local(Option::<String>::None);
-    let composing = Rc::new(Cell::new(false));
+    let ime = ImeComposition::new();
     let settled = Rc::new(Cell::new(false));
     let input_node = NodeRef::new();
 
@@ -116,8 +119,9 @@ pub(in crate::pages::workspace) fn render_name_form(
     let submit_settled = Rc::clone(&settled);
     let submit_action = Rc::new(move || {
         if submit_settled.get()
-            || ctx_submit.0.prompt_generation.get_untracked() != generation
-            || matches!(ctx_submit.0.prompt.get_untracked(), Prompt::Closed)
+            || !ctx_submit
+                .prompts()
+                .is_current(generation, |p| !matches!(p, Prompt::Closed))
         {
             return;
         }
@@ -129,8 +133,12 @@ pub(in crate::pages::workspace) fn render_name_form(
                 // Close the active prompt before running `submit` so chained
                 // dialogs (for example, sequential conflict resolution) are not
                 // immediately overwritten with `Prompt::Closed`.
-                ctx_submit.0.prompt.set(Prompt::Closed);
-                submit(validated);
+                if ctx_submit
+                    .prompts()
+                    .close_if_current(generation, |p| !matches!(p, Prompt::Closed))
+                {
+                    submit(validated);
+                }
             }
             Err(label_id) => {
                 error.set(Some(i18n::text_untracked(label_id)));
@@ -143,8 +151,9 @@ pub(in crate::pages::workspace) fn render_name_form(
     let cancel_settled = settled;
     let cancel_action = Rc::new(move || {
         if cancel_settled.get()
-            || ctx_cancel.0.prompt_generation.get_untracked() != generation
-            || matches!(ctx_cancel.0.prompt.get_untracked(), Prompt::Closed)
+            || !ctx_cancel
+                .prompts()
+                .is_current(generation, |p| !matches!(p, Prompt::Closed))
         {
             return;
         }
@@ -154,9 +163,9 @@ pub(in crate::pages::workspace) fn render_name_form(
 
     let decision_submit = Rc::clone(&submit_action);
     let decision_cancel = Rc::clone(&cancel_action);
-    let decision_composing = Rc::clone(&composing);
+    let decision_ime = ime.clone();
     let decision_cb = UnsyncCallback::new(move |decision: DialogDecision| {
-        if decision_composing.get() {
+        if decision_ime.is_active() {
             return;
         }
         match decision {
@@ -166,26 +175,22 @@ pub(in crate::pages::workspace) fn render_name_form(
     });
 
     if let Some(slot) = decision_slot {
-        slot.register(false, Some(Rc::clone(&composing)), decision_cb);
+        slot.register(false, Some(ime.flag()), decision_cb);
     }
 
     let key_submit = submit_action;
     let key_cancel = Rc::clone(&cancel_action);
-    let key_composing = Rc::clone(&composing);
-    let start_composing = Rc::clone(&composing);
-    let preedit_composing = Rc::clone(&composing);
-    let commit_composing = Rc::clone(&composing);
-    let end_composing = Rc::clone(&composing);
-    let blur_composing = composing;
+    let key_ime = ime.clone();
+    let ime_attrs = ime.attrs();
 
     let dialog_cancel = cancel_action;
-    let dialog_composing = Rc::clone(&blur_composing);
+    let dialog_ime = ime;
 
     AnyView::new(view! {
         column(
             class = "gds-files-name-form",
             on:key_down = move |event| {
-                if dialog_composing.get() {
+                if dialog_ime.is_active() {
                     return;
                 }
                 if event.key == Key::Named(NamedKey::Escape) {
@@ -223,19 +228,9 @@ pub(in crate::pages::workspace) fn render_name_form(
                 placeholder = placeholder,
                 invalid = invalid,
                 node_ref = input_node,
-                on:ime_start = move |_| start_composing.set(true),
-                on:ime_preedit = move |event| {
-                    let active = match &**event {
-                        ImeEvent::Preedit { text, .. } => !text.is_empty(),
-                        _ => event.is_composing(),
-                    };
-                    preedit_composing.set(active);
-                },
-                on:ime_commit = move |_| commit_composing.set(false),
-                on:ime_end = move |_| end_composing.set(false),
-                on:focus_out = move |_| blur_composing.set(false),
+                {..ime_attrs},
                 on:key_down = move |event| {
-                    if key_composing.get() {
+                    if key_ime.is_active() {
                         return;
                     }
                     if event.key == Key::Named(NamedKey::Enter)

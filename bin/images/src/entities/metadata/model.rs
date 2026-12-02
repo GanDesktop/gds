@@ -25,7 +25,16 @@ impl MetadataState {
         }
     }
 
+    pub fn clear_privacy(&mut self) {
+        self.draft.artist = None;
+        self.draft.copyright = None;
+        self.draft.gps = None;
+        self.strip_privacy_on_save = true;
+    }
+
     pub fn is_dirty(&self) -> bool {
-        self.strip_privacy_on_save || self.tags_dirty
+        self.strip_privacy_on_save
+            || self.tags_dirty
+            || self.draft.normalized() != self.bundle.editable.normalized()
     }
 }

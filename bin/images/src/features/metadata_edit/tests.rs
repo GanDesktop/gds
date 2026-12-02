@@ -1,151 +1,85 @@
-use std::{fs, path::PathBuf, sync::Arc};
-
-use gds::service::{
-    file_tags,
-    image::{
-        Error,
-        encode::{EncodeOptions, encode_rgba},
-        metadata::{EditableFields, SanitizePolicy, inspect_bytes},
-        source::{FileStamp, Format},
-    },
+use gds::service::image::{
+    metadata::{EditableFields, ExifSummary, GpsCoords, MetadataBundle, TechnicalFacts},
+    source::Format,
 };
-use image::{Rgba, RgbaImage};
 
-use super::{MetadataCommitRequest, commit_metadata_and_tags_blocking};
+use crate::entities::metadata::MetadataState;
 
-fn encode_test_png() -> Vec<u8> {
-    let img = RgbaImage::from_pixel(4, 4, Rgba([10, 20, 30, 255]));
-    encode_rgba(
-        &img,
-        &EncodeOptions {
+use super::clear_privacy_in_draft;
+
+fn sample_bundle(editable: EditableFields) -> MetadataBundle {
+    MetadataBundle {
+        technical: TechnicalFacts {
             format: Format::Png,
-            jpeg_quality: 92,
-            png_fast: true,
-            existing_exif: None,
-            metadata_edits: None,
-            sanitize_policy: SanitizePolicy::KeepSafeOnPixelExport,
-            jpeg_matte: [255, 255, 255],
+            width: 8,
+            height: 8,
+            file_bytes: Some(128),
+            color_type: "Rgba8".to_owned(),
+            has_alpha: true,
+            orientation: 1,
+            icc_profile_name: None,
+            has_icc_profile: false,
+            has_embedded_thumbnail: false,
+            frame_count: None,
         },
-    )
-    .expect("encode test PNG")
+        exif: ExifSummary::default(),
+        editable,
+        raw_exif: None,
+        raw_icc: None,
+    }
 }
 
 #[test]
-fn commit_metadata_rejects_non_rewritable_formats_instead_of_dropping_edits() {
-    let edits = EditableFields {
-        title: Some("Should fail".to_owned()),
+fn clear_privacy_in_draft_strips_privacy_fields_and_marks_state_dirty() {
+    let editable = EditableFields {
+        title: Some("Sunset".to_owned()),
+        description: Some("Coastline".to_owned()),
+        artist: Some("Alice".to_owned()),
+        copyright: Some("Copyright Alice".to_owned()),
+        rating: Some(4),
+        captured_at: Some("2026:01:02 03:04:05".to_owned()),
+        gps: Some(GpsCoords {
+            latitude: 37.7749,
+            longitude: -122.4194,
+        }),
+    };
+    let mut state = MetadataState::from_bundle(sample_bundle(editable), Vec::new());
+    assert!(!state.is_dirty());
+
+    clear_privacy_in_draft(&mut state);
+    assert!(state.strip_privacy_on_save);
+    assert!(state.is_dirty());
+    assert!(state.draft.artist.is_none());
+    assert!(state.draft.copyright.is_none());
+    assert!(state.draft.gps.is_none());
+    assert_eq!(state.draft.title.as_deref(), Some("Sunset"));
+    assert_eq!(state.draft.description.as_deref(), Some("Coastline"));
+    assert_eq!(state.draft.rating, Some(4));
+}
+
+#[test]
+fn metadata_state_is_dirty_compares_normalized_draft_against_original() {
+    let editable = EditableFields {
+        title: Some("Original".to_owned()),
         ..EditableFields::default()
     };
+    let mut state = MetadataState::from_bundle(sample_bundle(editable), Vec::new());
+    assert!(!state.is_dirty());
 
-    for format in [Format::Bmp, Format::Gif, Format::Qoi, Format::Svg] {
-        let req = MetadataCommitRequest {
-            path: PathBuf::from("/tmp/nonexistent.img"),
-            expected_stamp: None,
-            format,
-            source_bytes: Arc::from([]),
-            edits: Some(edits.clone()),
-            strip_privacy: false,
-            original_tags: Vec::new(),
-            edited_tags: Vec::new(),
-        };
-        assert!(
-            matches!(
-                commit_metadata_and_tags_blocking(req),
-                Err(Error::UnsupportedOperation(_))
-            ),
-            "{format:?} should reject lossless metadata edits"
-        );
+    // Whitespace padding or blank optional fields normalize back to the original bundle.
+    state.draft.title = Some("  Original  ".to_owned());
+    state.draft.description = Some("   ".to_owned());
+    assert!(!state.is_dirty());
 
-        let strip_req = MetadataCommitRequest {
-            path: PathBuf::from("/tmp/nonexistent.img"),
-            expected_stamp: None,
-            format,
-            source_bytes: Arc::from([]),
-            edits: None,
-            strip_privacy: true,
-            original_tags: Vec::new(),
-            edited_tags: Vec::new(),
-        };
-        assert!(
-            matches!(
-                commit_metadata_and_tags_blocking(strip_req),
-                Err(Error::UnsupportedOperation(_))
-            ),
-            "{format:?} should reject lossless privacy strip"
-        );
-    }
-}
+    // Real content edits mark the metadata state dirty until reverted.
+    state.draft.title = Some("Updated".to_owned());
+    assert!(state.is_dirty());
 
-#[test]
-fn commit_metadata_returns_rewritten_bytes_and_skips_save_tags_when_unchanged() {
-    let dir = tempfile::tempdir().expect("tempdir");
-    let path = dir.path().join("photo.png");
-    let initial_bytes = encode_test_png();
-    fs::write(&path, &initial_bytes).expect("write PNG");
-    let stamp = FileStamp::capture(&path).expect("capture stamp");
+    state.draft.title = Some("Original".to_owned());
+    state.draft.description = None;
+    assert!(!state.is_dirty());
 
-    let req = MetadataCommitRequest {
-        path: path.clone(),
-        expected_stamp: Some(stamp),
-        format: Format::Png,
-        source_bytes: Arc::from(initial_bytes.clone()),
-        edits: Some(EditableFields {
-            title: Some("Sunset".to_owned()),
-            ..EditableFields::default()
-        }),
-        strip_privacy: false,
-        original_tags: Vec::new(),
-        edited_tags: Vec::new(),
-    };
-    let outcome = commit_metadata_and_tags_blocking(req).expect("commit PNG metadata");
-    assert!(outcome.updated_stamp.is_some());
-    let rewritten = outcome.rewritten_bytes.expect("rewritten bytes returned");
-    let bundle = inspect_bytes(&rewritten, Format::Png, Some(rewritten.len() as u64))
-        .expect("inspect rewritten PNG");
-    assert_eq!(bundle.editable.title.as_deref(), Some("Sunset"));
-
-    // A symlink fails `file_tags::apply_edit`, so succeeding when `original_tags == edited_tags`
-    // confirms unchanged tags bypass `save_tags` (matching `tmpfs`/FAT32 EOPNOTSUPP prevention).
-    let link = dir.path().join("alias.png");
-    std::os::unix::fs::symlink(&path, &link).expect("symlink");
-    let unchanged_req = MetadataCommitRequest {
-        path: link,
-        expected_stamp: None,
-        format: Format::Png,
-        source_bytes: rewritten,
-        edits: None,
-        strip_privacy: false,
-        original_tags: vec!["existing".to_owned()],
-        edited_tags: vec!["existing".to_owned()],
-    };
-    let unchanged = commit_metadata_and_tags_blocking(unchanged_req)
-        .expect("unchanged tags must not call save_tags");
-    assert!(unchanged.updated_stamp.is_none());
-    assert!(unchanged.rewritten_bytes.is_none());
-
-    // Tag-only commits work on non-rewritable formats when tags differ and xattrs are supported.
-    let bmp_path = dir.path().join("tag_only.bmp");
-    fs::write(&bmp_path, b"BM").expect("write stub bmp");
-    if file_tags::write(&bmp_path, &["initial".to_owned()]).is_ok() {
-        let tag_only = commit_metadata_and_tags_blocking(MetadataCommitRequest {
-            path: bmp_path.clone(),
-            expected_stamp: None,
-            format: Format::Bmp,
-            source_bytes: Arc::from(&b"BM"[..]),
-            edits: None,
-            strip_privacy: false,
-            original_tags: vec!["initial".to_owned()],
-            edited_tags: vec!["initial".to_owned(), "desktop".to_owned()],
-        })
-        .expect("tag-only commit on BMP");
-        assert!(tag_only.rewritten_bytes.is_none());
-        assert_eq!(
-            tag_only.updated_tags,
-            vec!["initial".to_owned(), "desktop".to_owned()]
-        );
-        assert_eq!(
-            file_tags::read(&bmp_path).expect("read bmp tags"),
-            vec!["initial".to_owned(), "desktop".to_owned()]
-        );
-    }
+    // Desktop tag edits mark state dirty independently of container fields.
+    state.tags_dirty = true;
+    assert!(state.is_dirty());
 }

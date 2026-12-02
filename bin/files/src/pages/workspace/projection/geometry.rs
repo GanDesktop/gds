@@ -170,34 +170,34 @@ pub(in crate::pages::workspace) struct Geometry<'a>(pub &'a Context);
 
 impl Geometry<'_> {
     pub(in crate::pages::workspace) fn width_tier(&self) -> WidthTier {
-        WidthTier::from_width(self.0.0.window_width.get())
+        WidthTier::from_width(self.0.chrome().window_width.get())
     }
 
     pub(in crate::pages::workspace) fn width_tier_untracked(&self) -> WidthTier {
-        WidthTier::from_width(self.0.0.window_width.get_untracked())
+        WidthTier::from_width(self.0.chrome().window_width.get_untracked())
     }
 
     pub(in crate::pages::workspace) fn height_tier(&self) -> HeightTier {
-        HeightTier::from_height(self.0.0.window_height.get())
+        HeightTier::from_height(self.0.chrome().window_height.get())
     }
 
     pub(in crate::pages::workspace) fn height_tier_untracked(&self) -> HeightTier {
-        HeightTier::from_height(self.0.0.window_height.get_untracked())
+        HeightTier::from_height(self.0.chrome().window_height.get_untracked())
     }
 
     pub(in crate::pages::workspace) fn actions_collapsed(&self) -> bool {
         self.width_tier() == WidthTier::Micro
-            || self.0.0.content_width.get() < COMPACT_ACTIONS_WIDTH
+            || self.0.chrome().content_width.get() < COMPACT_ACTIONS_WIDTH
     }
 
     pub(in crate::pages::workspace) fn actions_collapsed_untracked(&self) -> bool {
         self.width_tier_untracked() == WidthTier::Micro
-            || self.0.0.content_width.get_untracked() < COMPACT_ACTIONS_WIDTH
+            || self.0.chrome().content_width.get_untracked() < COMPACT_ACTIONS_WIDTH
     }
 
     pub(in crate::pages::workspace) fn narrow_collection(&self) -> bool {
         self.width_tier() == WidthTier::Micro
-            || self.0.0.content_width.get() < NARROW_COLLECTION_WIDTH
+            || self.0.chrome().content_width.get() < NARROW_COLLECTION_WIDTH
     }
 
     pub(in crate::pages::workspace) fn details_permitted(&self) -> bool {
@@ -234,7 +234,7 @@ impl Geometry<'_> {
 
     pub(in crate::pages::workspace) fn grid_geometry(&self) -> Grid {
         let scale = Gds::current().appearance().typography().scaled(1.0);
-        Grid::new(self.0.0.content_width.get(), scale)
+        Grid::new(self.0.chrome().content_width.get(), scale)
     }
 
     pub(in crate::pages::workspace) fn grid_geometry_untracked(&self) -> Grid {
@@ -242,11 +242,11 @@ impl Geometry<'_> {
             .appearance()
             .typography()
             .scaled_untracked(1.0);
-        Grid::new(self.0.0.content_width.get_untracked(), scale)
+        Grid::new(self.0.chrome().content_width.get_untracked(), scale)
     }
 
     pub(in crate::pages::workspace) fn table_viewport_width(&self) -> f32 {
-        (self.0.0.content_width.get() - TABLE_INSET * 2.0)
+        (self.0.chrome().content_width.get() - TABLE_INSET * 2.0)
             .floor()
             .max(1.0)
     }
@@ -255,15 +255,19 @@ impl Geometry<'_> {
         self.grid_geometry_untracked().columns
     }
 
-    pub(in crate::pages::workspace) fn row_height_untracked(&self) -> f32 {
-        if self
-            .0
-            .read_untracked(|state| state.tab().mode == crate::entities::file::ViewMode::Grid)
-        {
-            self.grid_geometry_untracked().row_height
-        } else {
-            self.list_row_height_untracked()
+    pub(in crate::pages::workspace) fn row_height_for(
+        &self,
+        mode: crate::entities::file::ViewMode,
+    ) -> f32 {
+        match mode {
+            crate::entities::file::ViewMode::Grid => self.grid_geometry_untracked().row_height,
+            crate::entities::file::ViewMode::List => self.list_row_height_untracked(),
         }
+    }
+
+    pub(in crate::pages::workspace) fn row_height_untracked(&self) -> f32 {
+        let mode = self.0.read_untracked(|state| state.tab().mode);
+        self.row_height_for(mode)
     }
 }
 

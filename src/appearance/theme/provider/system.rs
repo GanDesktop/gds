@@ -13,11 +13,18 @@ use super::{Error, Loaded, Mode, ModePreference, read};
 const DEFAULT_WAYLAND_DISPLAY: &str = "wayland-0";
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
-enum Desktop {
-    Dms,
-    Noctalia,
+enum SessionDesktop {
     Kde,
     Gnome,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+enum ActiveDesktop {
+    Kde,
+    Gnome,
+    Dms,
+    #[cfg(unix)]
+    Noctalia(PathBuf),
 }
 
 struct Session<'a> {
@@ -27,7 +34,25 @@ struct Session<'a> {
     dms_socket: Option<&'a Path>,
 }
 
-impl Desktop {
+impl SessionDesktop {
+    fn current() -> Option<Self> {
+        Self::from_env(&std::env::var("XDG_CURRENT_DESKTOP").unwrap_or_default())
+    }
+
+    fn from_env(desktop: &str) -> Option<Self> {
+        for name in desktop.split(':') {
+            if name.eq_ignore_ascii_case("KDE") {
+                return Some(Self::Kde);
+            }
+            if name.eq_ignore_ascii_case("GNOME") {
+                return Some(Self::Gnome);
+            }
+        }
+        None
+    }
+}
+
+impl ActiveDesktop {
     fn current(dirs: &BaseDirs) -> Option<Self> {
         let desktop = std::env::var("XDG_CURRENT_DESKTOP").unwrap_or_default();
         let runtime = runtime_dir(dirs);
@@ -42,25 +67,17 @@ impl Desktop {
     }
 
     fn detect(session: &Session<'_>) -> Option<Self> {
-        Self::from_session(session.desktop).or_else(|| Self::active_shell(session))
-    }
-
-    fn from_session(desktop: &str) -> Option<Self> {
-        for name in desktop.split(':') {
-            if name.eq_ignore_ascii_case("KDE") {
-                return Some(Self::Kde);
-            }
-            if name.eq_ignore_ascii_case("GNOME") {
-                return Some(Self::Gnome);
-            }
+        match SessionDesktop::from_env(session.desktop) {
+            Some(SessionDesktop::Kde) => Some(Self::Kde),
+            Some(SessionDesktop::Gnome) => Some(Self::Gnome),
+            None => Self::active_shell(session),
         }
-        None
     }
 
     #[cfg(unix)]
     fn active_shell(session: &Session<'_>) -> Option<Self> {
-        if noctalia_alive(session.runtime_dir, session.wayland_display) {
-            return Some(Self::Noctalia);
+        if let Some(socket) = find_noctalia_socket(session.runtime_dir, session.wayland_display) {
+            return Some(Self::Noctalia(socket));
         }
         if dms_alive(session.runtime_dir, session.dms_socket) {
             return Some(Self::Dms);
@@ -72,15 +89,18 @@ impl Desktop {
     fn active_shell(_session: &Session<'_>) -> Option<Self> {
         None
     }
+}
 
-    fn path(self, dirs: &BaseDirs) -> PathBuf {
-        match self {
-            Self::Kde => dirs.config_dir().join("kdeglobals"),
-            Self::Dms => dirs.cache_dir().join("DankMaterialShell/dms-colors.json"),
-            Self::Noctalia => noctalia::output_path(dirs.cache_dir()),
-            Self::Gnome => dirs.config_dir().join("dconf/user"),
-        }
-    }
+fn kde_path(dirs: &BaseDirs) -> PathBuf {
+    dirs.config_dir().join("kdeglobals")
+}
+
+fn dms_path(dirs: &BaseDirs) -> PathBuf {
+    dirs.cache_dir().join("DankMaterialShell/dms-colors.json")
+}
+
+fn gnome_dconf_path(dirs: &BaseDirs) -> PathBuf {
+    dirs.config_dir().join("dconf/user")
 }
 
 fn runtime_dir(dirs: &BaseDirs) -> PathBuf {
@@ -121,11 +141,6 @@ fn find_noctalia_socket(runtime_dir: &Path, wayland_display: Option<&str>) -> Op
 }
 
 #[cfg(unix)]
-fn noctalia_alive(runtime_dir: &Path, wayland_display: Option<&str>) -> bool {
-    find_noctalia_socket(runtime_dir, wayland_display).is_some()
-}
-
-#[cfg(unix)]
 fn dms_alive(runtime_dir: &Path, dms_socket: Option<&Path>) -> bool {
     if let Some(socket) = dms_socket.filter(|path| !path.as_os_str().is_empty()) {
         return socket_alive(socket);
@@ -159,8 +174,7 @@ fn find_live_socket(runtime_dir: &Path, matches_name: impl Fn(&str) -> bool) -> 
 }
 
 pub(crate) fn is_gnome() -> bool {
-    Desktop::from_session(&std::env::var("XDG_CURRENT_DESKTOP").unwrap_or_default())
-        == Some(Desktop::Gnome)
+    SessionDesktop::current() == Some(SessionDesktop::Gnome)
 }
 
 pub(super) fn uses_platform_mode() -> bool {
@@ -171,18 +185,15 @@ pub(super) fn source_paths() -> Vec<PathBuf> {
     let Some(dirs) = BaseDirs::new() else {
         return Vec::new();
     };
-    match Desktop::from_session(&std::env::var("XDG_CURRENT_DESKTOP").unwrap_or_default()) {
-        Some(Desktop::Kde) => vec![Desktop::Kde.path(&dirs)],
-        Some(Desktop::Gnome) => vec![
-            Desktop::Gnome.path(&dirs),
+    match SessionDesktop::current() {
+        Some(SessionDesktop::Kde) => vec![kde_path(&dirs)],
+        Some(SessionDesktop::Gnome) => vec![
+            gnome_dconf_path(&dirs),
             dirs.config_dir().join("gtk-4.0/gtk.css"),
             dirs.config_dir().join("gtk-4.0/settings.ini"),
             dirs.config_dir().join("gtk-3.0/gtk.css"),
             dirs.config_dir().join("gtk-3.0/settings.ini"),
         ],
-        Some(Desktop::Dms | Desktop::Noctalia) => {
-            unreachable!("standalone shells are detected via runtime IPC")
-        }
         None => {
             let runtime = runtime_dir(&dirs);
             let display = std::env::var("WAYLAND_DISPLAY")
@@ -193,8 +204,8 @@ pub(super) fn source_paths() -> Vec<PathBuf> {
                 display.as_deref().unwrap_or(DEFAULT_WAYLAND_DISPLAY),
             );
             vec![
-                Desktop::Noctalia.path(&dirs),
-                Desktop::Dms.path(&dirs),
+                noctalia::output_path(dirs.cache_dir()),
+                dms_path(&dirs),
                 noctalia_sock,
             ]
         }
@@ -214,30 +225,20 @@ pub(super) fn load_cancellable(
         return Err(Error::Cancelled);
     }
     let dirs = BaseDirs::new().ok_or(Error::NoUserDirectories)?;
-    let desktop = Desktop::current(&dirs).ok_or(Error::UnsupportedDesktop)?;
+    let desktop = ActiveDesktop::current(&dirs).ok_or(Error::UnsupportedDesktop)?;
     match desktop {
-        Desktop::Gnome => gnome::resolve(preference, platform, snapshot, dirs.config_dir()),
-        Desktop::Noctalia => {
-            #[cfg(unix)]
-            {
-                let wayland_display = std::env::var("WAYLAND_DISPLAY").ok();
-                let socket = find_noctalia_socket(&runtime_dir(&dirs), wayland_display.as_deref())
-                    .ok_or(Error::UnsupportedDesktop)?;
-                noctalia::load_cancellable(&dirs, &socket, preference, cancel)
-            }
-            #[cfg(not(unix))]
-            {
-                let _ = cancel;
-                Err(Error::UnsupportedDesktop)
-            }
+        ActiveDesktop::Gnome => gnome::resolve(preference, platform, snapshot, dirs.config_dir()),
+        #[cfg(unix)]
+        ActiveDesktop::Noctalia(socket) => {
+            noctalia::load_cancellable(&dirs, &socket, preference, cancel)
         }
-        Desktop::Kde => {
-            let path = desktop.path(&dirs);
+        ActiveDesktop::Kde => {
+            let path = kde_path(&dirs);
             let contents = read(&path)?;
             kde::parse(&contents, &path, preference)
         }
-        Desktop::Dms => {
-            let path = desktop.path(&dirs);
+        ActiveDesktop::Dms => {
+            let path = dms_path(&dirs);
             let contents = read(&path)?;
             let parsed = dms::parse(&contents, &path, preference)?;
             Ok(Loaded {

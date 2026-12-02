@@ -117,4 +117,60 @@ impl Tasks {
             windows.quit();
         }
     }
+
+    /// Listen for process termination signals (`SIGTERM`, `SIGINT`) and request graceful quit.
+    pub fn bind_termination_signals(&self) {
+        #[cfg(unix)]
+        {
+            enum Signal {
+                Terminate,
+                Interrupt,
+            }
+
+            impl Signal {
+                fn name(self) -> &'static str {
+                    match self {
+                        Self::Terminate => "SIGTERM",
+                        Self::Interrupt => "SIGINT",
+                    }
+                }
+            }
+
+            let tasks = self.clone();
+            self.owner.with(|| {
+                drop(self.spawn_ui(
+                    "Listen for termination signals",
+                    async {
+                        let mut terminate = tokio::signal::unix::signal(
+                            tokio::signal::unix::SignalKind::terminate(),
+                        )?;
+                        let mut interrupt = tokio::signal::unix::signal(
+                            tokio::signal::unix::SignalKind::interrupt(),
+                        )?;
+                        let signal = tokio::select! {
+                            _ = terminate.recv() => Signal::Terminate,
+                            _ = interrupt.recv() => Signal::Interrupt,
+                        };
+                        Ok::<_, std::io::Error>(signal)
+                    },
+                    move |result| match result {
+                        Ok(Ok(signal)) => {
+                            tracing::info!(
+                                signal = signal.name(),
+                                "received termination signal; requesting quit"
+                            );
+                            tasks.request_quit();
+                        }
+                        Ok(Err(error)) => {
+                            tracing::error!(%error, "cannot listen for termination signals");
+                        }
+                        Err(task_manager::Error::Closed(_)) => {}
+                        Err(error) => {
+                            tracing::error!(%error, "termination signal listener stopped");
+                        }
+                    },
+                ));
+            });
+        }
+    }
 }

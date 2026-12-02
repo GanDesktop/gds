@@ -77,7 +77,7 @@ impl MimeDatabase {
         }
 
         // 2. Respect explicit `user.mime_type` xattr when set on Linux.
-        if let Some(xattr_mime) = read_xattr_mime_type(resolved_path)
+        if let Some(xattr_mime) = crate::service::file_tags::read_mime_type(resolved_path)
             && self.is_executable_mime(&xattr_mime)
         {
             return true;
@@ -123,23 +123,6 @@ fn has_fallback_executable_extension(path: &Path) -> bool {
                 .iter()
                 .any(|known| ext.eq_ignore_ascii_case(known))
         })
-}
-
-#[cfg(target_os = "linux")]
-fn read_xattr_mime_type(path: &Path) -> Option<String> {
-    let mut buf = [0u8; 256];
-    let count = rustix::fs::getxattr(path, "user.mime_type", &mut buf).ok()?;
-    let text = std::str::from_utf8(&buf[..count]).ok()?.trim();
-    let (top, sub) = text.split_once('/')?;
-    if top.is_empty() || sub.is_empty() || sub.contains('/') {
-        return None;
-    }
-    Some(text.to_ascii_lowercase())
-}
-
-#[cfg(not(target_os = "linux"))]
-fn read_xattr_mime_type(_path: &Path) -> Option<String> {
-    None
 }
 
 #[cfg(test)]

@@ -123,7 +123,7 @@ pub(super) fn row_icon_candidates(ctx: &Context, row: &Row) -> IconCandidates {
         Row::File(entry) => FileIcon::candidates_for_entry(entry),
         Row::Place(location) => location.icon_candidates(),
         Row::Volume(volume) => {
-            let snapshot = ctx.0.volumes.snapshot_untracked();
+            let snapshot = ctx.services().volumes.snapshot_untracked();
             volume_icon_candidates(volume, &snapshot)
         }
         Row::Trash(entry) => match entry.kind {
@@ -179,6 +179,10 @@ pub(super) fn file_artwork_view(
 }
 
 impl Inspection<'_> {
+    pub(in crate::pages::workspace) fn row_icon_candidates(&self, row: &Row) -> IconCandidates {
+        row_icon_candidates(self.0, row)
+    }
+
     pub(in crate::pages::workspace) fn row_artwork_with_selection(
         &self,
         row: &Row,
@@ -205,7 +209,7 @@ impl Inspection<'_> {
         let candidates = row_icon_candidates(self.0, row);
 
         if let Row::File(entry) = row {
-            let cache = self.0.0.inspections.get_untracked();
+            let cache = self.0.inspections().cache();
             if let Some(source) = entry
                 .desktop_icon_source(&cache)
                 .or_else(|| entry.thumbnail_source(&cache))
@@ -278,7 +282,7 @@ impl Inspection<'_> {
         let inner = match row {
             Row::File(entry) => {
                 let icon = FileIcon::for_entry(entry);
-                let cache = self.0.0.inspections.get_untracked();
+                let cache = self.0.inspections().cache();
                 if let Some(source) = entry.desktop_icon_source(&cache).or_else(|| {
                     (size >= 32.0)
                         .then(|| entry.thumbnail_source(&cache))

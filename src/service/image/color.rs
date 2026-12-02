@@ -1,21 +1,6 @@
-//! Pixel channel ordering (Straight RGBA8 <-> Straight BGRA8 for GPUI) and ICC -> sRGB CMS.
+//! ICC color profile inspection and ICC -> sRGB color management.
 
 use super::Error;
-
-/// Swaps red and blue channels in place for GPUI's `RenderImage` (`BGRA8`, non-premultiplied).
-pub fn rgba_to_bgra_in_place(image: &mut image::RgbaImage) {
-    let (pixels, _) = image.as_chunks_mut::<4>();
-    for px in pixels {
-        px.swap(0, 2);
-    }
-}
-
-/// Clones an `RgbaImage` and converts it to straight `BGRA8`.
-pub fn clone_as_bgra(image: &image::RgbaImage) -> image::RgbaImage {
-    let mut cloned = image.clone();
-    rgba_to_bgra_in_place(&mut cloned);
-    cloned
-}
 
 /// Extracts a human-readable ICC color profile description if the profile is valid.
 pub fn icc_profile_name(icc_bytes: &[u8]) -> Option<String> {

@@ -1,11 +1,18 @@
 //! Portal dialogs and file operations used by the workspace.
 
+#[cfg(test)]
+mod tests;
+
 use std::{
     ffi::OsStr,
     path::{Path, PathBuf},
 };
 
 use ashpd::desktop::file_chooser::{FileFilter, SelectedFiles};
+use gds::service::{
+    ParentWindow, desktop::file_uri::parse_strict_local_file_url,
+    file_inspection::ThumbnailInvalidation,
+};
 
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum PickMode {
@@ -21,14 +28,30 @@ pub enum PickMode {
     },
 }
 
+fn ashpd_identifier(parent: &ParentWindow) -> ashpd::WindowIdentifier {
+    match parent {
+        ParentWindow::Wayland(handle) => {
+            ashpd::WindowIdentifier::from_xdg_foreign_exported(handle.clone())
+        }
+        #[allow(clippy::cast_possible_truncation)]
+        ParentWindow::X11(xid) => ashpd::WindowIdentifier::from_xid(*xid as std::os::raw::c_ulong),
+    }
+}
+
 /// Opens a desktop FileChooser portal dialog in the requested [`PickMode`].
 ///
 /// # Errors
 /// Returns an error if the portal request fails or yields a non-local URI.
-pub async fn pick_path(title: String, mode: PickMode) -> anyhow::Result<Option<PathBuf>> {
+pub async fn pick_path(
+    title: String,
+    mode: PickMode,
+    parent_window: Option<ParentWindow>,
+) -> anyhow::Result<Option<PathBuf>> {
+    let identifier = parent_window.as_ref().map(ashpd_identifier);
     let request = match mode {
         PickMode::OpenImage { directory } => {
             SelectedFiles::open_file()
+                .identifier(identifier)
                 .title(title.as_str())
                 .filter(FileFilter::new("Images").mimetype("image/*"))
                 .current_folder::<&Path>(directory.as_deref())?
@@ -37,6 +60,7 @@ pub async fn pick_path(title: String, mode: PickMode) -> anyhow::Result<Option<P
         }
         PickMode::OpenFolder { directory } => {
             SelectedFiles::open_file()
+                .identifier(identifier)
                 .title(title.as_str())
                 .directory(true)
                 .current_folder::<&Path>(directory.as_deref())?
@@ -48,6 +72,7 @@ pub async fn pick_path(title: String, mode: PickMode) -> anyhow::Result<Option<P
             directory,
         } => {
             SelectedFiles::save_file()
+                .identifier(identifier)
                 .title(title.as_str())
                 .current_name(suggested_name.as_str())
                 .current_folder::<&Path>(directory.as_deref())?
@@ -60,9 +85,8 @@ pub async fn pick_path(title: String, mode: PickMode) -> anyhow::Result<Option<P
             .uris()
             .first()
             .map(|uri| {
-                url::Url::parse(uri.as_str())?
-                    .to_file_path()
-                    .map_err(|()| anyhow::anyhow!("Expected a local file"))
+                parse_strict_local_file_url(uri.as_str())
+                    .ok_or_else(|| anyhow::anyhow!("Expected a local file"))
             })
             .transpose(),
         Err(ashpd::Error::Response(ashpd::desktop::ResponseError::Cancelled)) => Ok(None),
@@ -82,40 +106,49 @@ pub enum RenameError {
 
 /// Atomically renames `path` within its parent directory without replacing an existing entry.
 ///
-/// Returns `Ok(None)` if trimmed name is unchanged, `Ok(Some(new_path))` if renamed.
+/// Preserves the exact requested leaf name without silent whitespace trimming. Returns
+/// `Ok(None)` if the name is unchanged, or `Ok(Some(new_path))` if renamed (invalidating
+/// cached desktop thumbnails for the old path).
 ///
 /// # Errors
-/// Returns [`RenameError::InvalidName`] for empty or path-separating names,
+/// Returns [`RenameError::InvalidName`] for blank, reserved, or path-separating names,
 /// [`RenameError::AlreadyExists`] if the destination already exists, or [`RenameError::Io`] on
 /// other filesystem failures.
 pub fn rename(path: &Path, name: &str) -> Result<Option<PathBuf>, RenameError> {
-    let trimmed = name.trim();
-    if trimmed.is_empty()
-        || matches!(trimmed, "." | "..")
-        || trimmed.contains(['/', '\\', '\0'])
-        || Path::new(trimmed).file_name() != Some(OsStr::new(trimmed))
+    if name.trim().is_empty()
+        || matches!(name, "." | "..")
+        || name.contains(['/', '\\', '\0'])
+        || Path::new(name).file_name() != Some(OsStr::new(name))
     {
         return Err(RenameError::InvalidName);
     }
-    let target = path.with_file_name(trimmed);
+    let target = path.with_file_name(name);
     if target == path {
         return Ok(None);
     }
+    let invalidation = ThumbnailInvalidation::capture(path);
+    rename_no_replace(path, &target, name)?;
+    invalidation.invalidate();
+    Ok(Some(target))
+}
+
+#[cfg(any(target_os = "linux", target_os = "freebsd"))]
+fn rename_no_replace(path: &Path, target: &Path, name: &str) -> Result<(), RenameError> {
     match rustix::fs::renameat_with(
         rustix::fs::CWD,
         path,
         rustix::fs::CWD,
-        &target,
+        target,
         rustix::fs::RenameFlags::NOREPLACE,
     ) {
-        Ok(()) => Ok(Some(target)),
+        Ok(()) => Ok(()),
         Err(error) if error == rustix::io::Errno::EXIST => {
-            Err(RenameError::AlreadyExists(trimmed.to_owned()))
+            Err(RenameError::AlreadyExists(name.to_owned()))
         }
         Err(error) => {
             let io_error = std::io::Error::from(error);
             if io_error.kind() == std::io::ErrorKind::AlreadyExists {
-                Err(RenameError::AlreadyExists(trimmed.to_owned()))
+                Err(RenameError::AlreadyExists(name.to_owned()))
             } else {
                 Err(RenameError::Io(io_error))
             }
@@ -123,63 +156,18 @@ pub fn rename(path: &Path, name: &str) -> Result<Option<PathBuf>, RenameError> {
     }
 }
 
-#[cfg(test)]
-mod tests {
-    use super::{RenameError, rename};
-
-    #[test]
-    fn rename_validates_names_detects_unchanged_and_prevents_overwrite() {
-        let dir = tempfile::tempdir().expect("temp dir");
-        let original = dir.path().join("photo.png");
-        let existing = dir.path().join("other.png");
-        std::fs::write(&original, b"one").expect("write original");
-        std::fs::write(&existing, b"two").expect("write existing");
-
-        assert!(matches!(
-            rename(&original, ""),
-            Err(RenameError::InvalidName)
-        ));
-        assert!(matches!(
-            rename(&original, "   "),
-            Err(RenameError::InvalidName)
-        ));
-        assert!(matches!(
-            rename(&original, "."),
-            Err(RenameError::InvalidName)
-        ));
-        assert!(matches!(
-            rename(&original, ".."),
-            Err(RenameError::InvalidName)
-        ));
-        assert!(matches!(
-            rename(&original, "sub/name.png"),
-            Err(RenameError::InvalidName)
-        ));
-        assert!(matches!(
-            rename(&original, "sub\\name.png"),
-            Err(RenameError::InvalidName)
-        ));
-        assert!(matches!(
-            rename(&original, "a\0b.png"),
-            Err(RenameError::InvalidName)
-        ));
-
-        assert_eq!(
-            rename(&original, "  photo.png  ").expect("unchanged rename"),
-            None
-        );
-
-        assert!(matches!(
-            rename(&original, "other.png"),
-            Err(RenameError::AlreadyExists(name)) if name == "other.png"
-        ));
-        assert_eq!(std::fs::read(&existing).expect("read existing"), b"two");
-
-        let renamed = rename(&original, "  renamed.png  ")
-            .expect("valid rename")
-            .expect("should return new path");
-        assert_eq!(renamed, dir.path().join("renamed.png"));
-        assert!(!original.exists());
-        assert_eq!(std::fs::read(&renamed).expect("read renamed"), b"one");
+#[cfg(not(any(target_os = "linux", target_os = "freebsd")))]
+fn rename_no_replace(path: &Path, target: &Path, name: &str) -> Result<(), RenameError> {
+    match std::fs::symlink_metadata(target) {
+        Ok(_) => return Err(RenameError::AlreadyExists(name.to_owned())),
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => {}
+        Err(error) => return Err(RenameError::Io(error)),
+    }
+    match std::fs::rename(path, target) {
+        Ok(()) => Ok(()),
+        Err(error) if error.kind() == std::io::ErrorKind::AlreadyExists => {
+            Err(RenameError::AlreadyExists(name.to_owned()))
+        }
+        Err(error) => Err(RenameError::Io(error)),
     }
 }

@@ -12,14 +12,17 @@ use gds::ui::{IconButtonProps, IconName};
 use zgui::prelude::*;
 use zgui::reactive::{LocalStorage, Owner, RwSignal, Signal};
 use zgui::view::{FrameHandle, current_host, install_stylesheet, request_frame};
-use zgui::vocab::{ImeEvent, Key, Modifiers, NamedKey};
+use zgui::vocab::{Key, Modifiers, NamedKey};
 use zgui::{css, view};
 use zgui_ui::InputProps;
 use zgui_ui_primitives::Binding;
 
 #[cfg(unix)]
 use crate::features::file_operations::ownership::{self, FileIdentity};
-use crate::pages::workspace::state::context::{Context, WeakContext};
+use crate::pages::workspace::{
+    panes::ImeComposition,
+    state::context::{Context, WeakContext},
+};
 
 use super::editor::{StepOutcome, TabPhase};
 use history::{History, Snapshot};
@@ -43,7 +46,6 @@ const TAGS_CSS: &str = css!(
         gap: 6px;
         min-height: 176px;
         max-height: 184px;
-        align-content: flex-start;
         overflow-y: auto;
         padding: 8px;
         border-radius: 6px;
@@ -169,7 +171,7 @@ struct TagEditorInner {
     original: RefCell<Vec<String>>,
     history: RefCell<History>,
     phase: RwSignal<TabPhase, LocalStorage>,
-    composing: RwSignal<bool, LocalStorage>,
+    ime: ImeComposition,
     pending_focus: RefCell<Option<FrameHandle>>,
 }
 
@@ -189,7 +191,7 @@ impl TagEditor {
                 original: RefCell::new(Vec::new()),
                 history: RefCell::new(History::default()),
                 phase: RwSignal::new_local(TabPhase::Loading),
-                composing: RwSignal::new_local(false),
+                ime: ImeComposition::new(),
                 pending_focus: RefCell::new(None),
             })
         });
@@ -307,7 +309,7 @@ impl TagEditor {
 
     fn record_input(&self, value: String) {
         let _ = self.0.draft.try_set(value.clone());
-        if !self.editable() || self.0.composing.try_get_untracked().unwrap_or(false) {
+        if !self.editable() || self.0.ime.is_active() {
             return;
         }
         let selection = self
@@ -419,7 +421,7 @@ impl TagEditor {
     }
 
     fn handle_key(&self, event: &mut zgui::view::EventCx<'_, zgui::view::events::KeyDown>) {
-        if self.0.composing.try_get_untracked().unwrap_or(false) || !self.editable() {
+        if self.0.ime.is_active() || !self.editable() {
             return;
         }
         let modifiers = event.modifiers;
@@ -591,7 +593,8 @@ impl TagEditor {
         let tags_sig = self.0.tags;
         let draft_sig = self.0.draft;
         let phase_sig = self.0.phase;
-        let composing_sig = self.0.composing;
+        self.0.ime.reset();
+        let ime_attrs = self.0.ime.attrs();
         let input_ref = self.0.input_ref;
 
         let disabled =
@@ -637,22 +640,7 @@ impl TagEditor {
                         value = Binding::controlled(draft_value, move |next| {
                             input_editor.record_input(next);
                         }),
-                        on:ime_start = move |_| {
-                            let _ = composing_sig.try_set(true);
-                        },
-                        on:ime_preedit = move |ev| {
-                            let active = match &**ev {
-                                ImeEvent::Preedit { text, .. } => !text.is_empty(),
-                                _ => ev.is_composing(),
-                            };
-                            let _ = composing_sig.try_set(active);
-                        },
-                        on:ime_commit = move |_| {
-                            let _ = composing_sig.try_set(false);
-                        },
-                        on:ime_end = move |_| {
-                            let _ = composing_sig.try_set(false);
-                        },
+                        {..ime_attrs},
                         on:key_down = move |ev| key_editor.handle_key(ev),
                     )
                 }

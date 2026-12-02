@@ -57,7 +57,7 @@ fn footer_terminal_icon_button_pointer_clicks_open_on_first_click_and_close_on_s
 
         let browser = browser_slot.borrow().clone().expect("browser constructed");
         assert!(
-            !browser.0.terminal.get_untracked(),
+            !browser.chrome().terminal.get_untracked(),
             "terminal dock starts closed"
         );
 
@@ -67,7 +67,7 @@ fn footer_terminal_icon_button_pointer_clicks_open_on_first_click_and_close_on_s
         for (click_idx, expected_open) in [true, false, true, false].into_iter().enumerate() {
             click_node_center(&mut harness, term_btn);
             assert_eq!(
-                browser.0.terminal.get_untracked(),
+                browser.chrome().terminal.get_untracked(),
                 expected_open,
                 "footer terminal IconButton click #{} expected terminal == {expected_open}",
                 click_idx + 1
@@ -84,7 +84,9 @@ fn footer_terminal_icon_button_pointer_clicks_open_on_first_click_and_close_on_s
         .with_size(1280.0, 800.0)
         .run_on(driver, move || {
             let scope: Scope = bg_scope.clone();
-            let app = crate::app::with_test_mime(Gds::install(scope.clone()));
+            let app = crate::entities::file::directory::MimeCatalog::install_fixture(Gds::install(
+                scope.clone(),
+            ));
             app.appearance().motion().set_enabled(false);
             let _ = app.appearance().install_window_sheet();
             app.i18n()
@@ -148,7 +150,7 @@ fn content_focus_single_dispatch_and_open_menu_or_columns_portal_isolates_worksp
 
         // 1. Single-dispatch verification when `content_focus` holds focus:
         //    Selecting row 0 and pressing `ArrowDown` ONCE must advance to row 1 (never row 2!).
-        browser.0.content_focus.focus();
+        browser.focus().content.focus();
         Keyboard(&browser).select_row(0, Modifiers::NONE);
         zgui::reactive::flush();
         harness.settle(4);
@@ -189,18 +191,18 @@ fn content_focus_single_dispatch_and_open_menu_or_columns_portal_isolates_worksp
         MenuHost(&browser).show_app_menu();
         zgui::reactive::flush();
         harness.settle(8);
-        assert!(browser.0.menus.is_open());
+        assert!(browser.services().menus.is_open());
 
         for focus_root in [false, true] {
             if focus_root {
-                browser.0.root_focus.focus();
+                browser.focus().root.focus();
                 harness.settle(4);
             }
             send_key_chord(&mut harness, KeyEvent::character("b"), Modifiers::CONTROL);
             send_key_chord(&mut harness, KeyEvent::character("w"), Modifiers::CONTROL);
             send_key_chord(&mut harness, KeyEvent::character("c"), Modifiers::ALT);
             assert!(
-                browser.0.sidebar.get_untracked(),
+                browser.sidebar().open.get_untracked(),
                 "open menu must block Ctrl+B (focus_root={focus_root})"
             );
             assert_eq!(
@@ -214,7 +216,7 @@ fn content_focus_single_dispatch_and_open_menu_or_columns_portal_isolates_worksp
                 "open menu must block Alt+C ClearRecent (focus_root={focus_root})"
             );
             assert!(
-                browser.0.menus.is_open(),
+                browser.services().menus.is_open(),
                 "menu stays open across unhandled workspace chords (focus_root={focus_root})"
             );
         }
@@ -225,7 +227,7 @@ fn content_focus_single_dispatch_and_open_menu_or_columns_portal_isolates_worksp
             Modifiers::NONE,
         );
         assert!(
-            !browser.0.menus.is_open(),
+            !browser.services().menus.is_open(),
             "Escape must close open application menu cleanly"
         );
 
@@ -235,13 +237,13 @@ fn content_focus_single_dispatch_and_open_menu_or_columns_portal_isolates_worksp
         zgui::reactive::flush();
         harness.settle(8);
         assert!(matches!(
-            browser.0.menus.surface.get_untracked(),
+            browser.services().menus.surface.get_untracked(),
             Surface::Columns { .. }
         ));
 
         for focus_content in [false, true] {
             if focus_content {
-                browser.0.content_focus.focus();
+                browser.focus().content.focus();
                 harness.settle(4);
             }
             send_key_chord(&mut harness, KeyEvent::character("b"), Modifiers::CONTROL);
@@ -253,7 +255,7 @@ fn content_focus_single_dispatch_and_open_menu_or_columns_portal_isolates_worksp
             }
             send_key_chord(&mut harness, KeyEvent::character("m"), Modifiers::ALT);
             assert!(
-                browser.0.sidebar.get_untracked(),
+                browser.sidebar().open.get_untracked(),
                 "Surface::Columns must block Ctrl+B (focus_content={focus_content})"
             );
             assert_eq!(
@@ -268,7 +270,7 @@ fn content_focus_single_dispatch_and_open_menu_or_columns_portal_isolates_worksp
             );
             assert!(
                 matches!(
-                    browser.0.menus.surface.get_untracked(),
+                    browser.services().menus.surface.get_untracked(),
                     Surface::Columns { .. }
                 ),
                 "Surface::Columns must not be overwritten by Alt+M (focus_content={focus_content})"
@@ -281,7 +283,7 @@ fn content_focus_single_dispatch_and_open_menu_or_columns_portal_isolates_worksp
             Modifiers::NONE,
         );
         assert!(
-            !browser.0.menus.is_open(),
+            !browser.services().menus.is_open(),
             "Escape must close Surface::Columns dialog cleanly"
         );
 
@@ -295,7 +297,9 @@ fn content_focus_single_dispatch_and_open_menu_or_columns_portal_isolates_worksp
         .with_size(1280.0, 800.0)
         .run_on(driver, move || {
             let scope: Scope = bg_scope.clone();
-            let app = crate::app::with_test_mime(Gds::install(scope.clone()));
+            let app = crate::entities::file::directory::MimeCatalog::install_fixture(Gds::install(
+                scope.clone(),
+            ));
             app.appearance().motion().set_enabled(false);
             let _ = app.appearance().install_window_sheet();
             app.i18n()
@@ -373,7 +377,7 @@ fn context_menu_dismissal_modal_scope_cleanup_and_shift_delete_alt_mnemonics() {
         harness.settle(8);
         zgui::reactive::flush();
         assert!(
-            browser.0.menus.is_open(),
+            browser.services().menus.is_open(),
             "right-clicking empty directory space must open directory context menu"
         );
 
@@ -386,11 +390,11 @@ fn context_menu_dismissal_modal_scope_cleanup_and_shift_delete_alt_mnemonics() {
             Modifiers::NONE,
         );
         assert!(
-            matches!(browser.0.prompt.get_untracked(), Prompt::Closed),
+            matches!(browser.prompts().active().get_untracked(), Prompt::Closed),
             "context menu must not pre-focus item 0 on open"
         );
         assert!(
-            browser.0.menus.is_open(),
+            browser.services().menus.is_open(),
             "unfocused Enter on newly opened context menu must keep menu open"
         );
 
@@ -411,11 +415,14 @@ fn context_menu_dismissal_modal_scope_cleanup_and_shift_delete_alt_mnemonics() {
         harness.settle(8);
         zgui::reactive::flush();
         assert!(
-            matches!(browser.0.prompt.get_untracked(), Prompt::Name { .. }),
+            matches!(
+                browser.prompts().active().get_untracked(),
+                Prompt::Name { .. }
+            ),
             "clicking New Folder must open NameForm prompt"
         );
         assert!(
-            !browser.0.menus.is_open(),
+            !browser.services().menus.is_open(),
             "clicking New Folder in context menu must immediately dismiss the context menu"
         );
 
@@ -438,7 +445,7 @@ fn context_menu_dismissal_modal_scope_cleanup_and_shift_delete_alt_mnemonics() {
         zgui::reactive::flush();
         harness.settle(8);
         assert!(
-            !browser.0.menus.is_open(),
+            !browser.services().menus.is_open(),
             "context menu must remain closed after new folder creation completes"
         );
 
@@ -533,7 +540,7 @@ fn context_menu_dismissal_modal_scope_cleanup_and_shift_delete_alt_mnemonics() {
                 .position(|row| row.label() == "victim.txt")
                 .expect("victim.txt row")
         });
-        browser.0.content_focus.focus();
+        browser.focus().content.focus();
         Keyboard(&browser).select_row(victim_idx, Modifiers::NONE);
         zgui::reactive::flush();
         harness.settle(6);
@@ -544,7 +551,10 @@ fn context_menu_dismissal_modal_scope_cleanup_and_shift_delete_alt_mnemonics() {
             Modifiers::SHIFT,
         );
         assert!(
-            matches!(browser.0.prompt.get_untracked(), Prompt::Confirm { .. }),
+            matches!(
+                browser.prompts().active().get_untracked(),
+                Prompt::Confirm { .. }
+            ),
             "Shift+Delete must open permanent delete confirmation prompt"
         );
         assert!(
@@ -582,7 +592,7 @@ fn context_menu_dismissal_modal_scope_cleanup_and_shift_delete_alt_mnemonics() {
         // Cancel via `Alt+C`.
         send_key_chord(&mut harness, KeyEvent::character("c"), Modifiers::ALT);
         assert!(
-            matches!(browser.0.prompt.get_untracked(), Prompt::Closed),
+            matches!(browser.prompts().active().get_untracked(), Prompt::Closed),
             "Alt+C must cancel the Shift+Delete confirmation dialog"
         );
         assert!(
@@ -592,7 +602,7 @@ fn context_menu_dismissal_modal_scope_cleanup_and_shift_delete_alt_mnemonics() {
         assert!(home.join("victim.txt").exists());
 
         // Re-open with `Shift+Delete` and confirm via `Alt+A`.
-        browser.0.content_focus.focus();
+        browser.focus().content.focus();
         Keyboard(&browser).select_row(victim_idx, Modifiers::NONE);
         zgui::reactive::flush();
         harness.settle(6);
@@ -602,13 +612,13 @@ fn context_menu_dismissal_modal_scope_cleanup_and_shift_delete_alt_mnemonics() {
             Modifiers::SHIFT,
         );
         assert!(matches!(
-            browser.0.prompt.get_untracked(),
+            browser.prompts().active().get_untracked(),
             Prompt::Confirm { .. }
         ));
 
         send_key_chord(&mut harness, KeyEvent::character("a"), Modifiers::ALT);
         assert!(
-            matches!(browser.0.prompt.get_untracked(), Prompt::Closed),
+            matches!(browser.prompts().active().get_untracked(), Prompt::Closed),
             "Alt+A must confirm the Shift+Delete permanent deletion dialog"
         );
         let delete_deadline = Instant::now() + Duration::from_secs(3);
@@ -632,7 +642,9 @@ fn context_menu_dismissal_modal_scope_cleanup_and_shift_delete_alt_mnemonics() {
         .with_size(1280.0, 800.0)
         .run_on(driver, move || {
             let scope: Scope = bg_scope.clone();
-            let app = crate::app::with_test_mime(Gds::install(scope.clone()));
+            let app = crate::entities::file::directory::MimeCatalog::install_fixture(Gds::install(
+                scope.clone(),
+            ));
             app.appearance().motion().set_enabled(false);
             let _ = app.appearance().install_window_sheet();
             app.i18n()
@@ -737,16 +749,23 @@ fn typeahead_filename_matching_and_auto_focus_search_switch() {
                 zgui::reactive::flush();
             };
 
-        assert!(!browser.0.preferences.snapshot().files.auto_focus_search);
-        browser.0.content_focus.focus();
+        assert!(
+            !browser
+                .services()
+                .preferences
+                .snapshot()
+                .files
+                .auto_focus_search
+        );
+        browser.focus().content.focus();
         zgui::reactive::flush();
         harness.settle(4);
 
         // 1. Continuous multi-key prefix matching ("c", "o", "n", "s").
         send_key_at(&mut harness, KeyEvent::character("c"), 100);
         assert_eq!(selected_label(&browser).as_deref(), Some("Cargo.toml"));
-        assert!(browser.0.filter.get_untracked().is_empty());
-        assert!(browser.0.list_focus_visible.get_untracked());
+        assert!(browser.inputs().filter.get_untracked().is_empty());
+        assert!(browser.focus().list_focus_visible.get_untracked());
 
         send_key_at(&mut harness, KeyEvent::character("o"), 250);
         assert_eq!(selected_label(&browser).as_deref(), Some("config.toml"));
@@ -797,7 +816,7 @@ fn typeahead_filename_matching_and_auto_focus_search_switch() {
         send_key_at(&mut harness, KeyEvent::character("z"), 8000);
         assert_eq!(selected_label(&browser).as_deref(), Some("zeta.txt"));
         assert!(
-            browser.0.list.scroll_offset().y.0 > 0.0,
+            browser.focus().list.scroll_offset().y.0 > 0.0,
             "matching an off-screen row must scroll the list viewport"
         );
 
@@ -828,7 +847,7 @@ fn typeahead_filename_matching_and_auto_focus_search_switch() {
         Navigator(&browser).toggle_view();
         zgui::reactive::flush();
         harness.settle(8);
-        browser.0.content_focus.focus();
+        browser.focus().content.focus();
         zgui::reactive::flush();
         harness.settle(4);
         send_key_at(&mut harness, KeyEvent::character("l"), 14_000);
@@ -839,12 +858,12 @@ fn typeahead_filename_matching_and_auto_focus_search_switch() {
         browser.edit_preferences(|prefs| prefs.files.auto_focus_search = true);
         zgui::reactive::flush();
         harness.settle(6);
-        browser.0.content_focus.focus();
+        browser.focus().content.focus();
         zgui::reactive::flush();
         harness.settle(4);
         send_key_at(&mut harness, KeyEvent::character("n"), 16_000);
         send_key_at(&mut harness, KeyEvent::character("o"), 16_150);
-        assert_eq!(browser.0.filter.get_untracked(), "no");
+        assert_eq!(browser.inputs().filter.get_untracked(), "no");
         assert_eq!(browser.read_untracked(|state| state.tab().rows.len()), 1);
 
         harness.shut_down();
@@ -857,7 +876,9 @@ fn typeahead_filename_matching_and_auto_focus_search_switch() {
         .with_size(1280.0, 800.0)
         .run_on(driver, move || {
             let scope: Scope = bg_scope.clone();
-            let app = crate::app::with_test_mime(Gds::install(scope.clone()));
+            let app = crate::entities::file::directory::MimeCatalog::install_fixture(Gds::install(
+                scope.clone(),
+            ));
             app.appearance().motion().set_enabled(false);
             let _ = app.appearance().install_window_sheet();
             app.i18n()
@@ -992,7 +1013,10 @@ fn desktop_entry_launch_prompts_when_untrusted_and_navigates_trusted_link() {
             harness.advance(Duration::from_millis(25));
             harness.pump();
             zgui::reactive::flush();
-            if matches!(browser.0.prompt.get_untracked(), Prompt::Confirm { .. }) {
+            if matches!(
+                browser.prompts().active().get_untracked(),
+                Prompt::Confirm { .. }
+            ) {
                 break;
             }
             assert!(
@@ -1006,7 +1030,7 @@ fn desktop_entry_launch_prompts_when_untrusted_and_navigates_trusted_link() {
             !marker_check.exists(),
             "script must not execute before confirmation"
         );
-        let confirm_items = match browser.0.prompt.get_untracked() {
+        let confirm_items = match browser.prompts().active().get_untracked() {
             Prompt::Confirm { options, .. } => options.items,
             _ => panic!("expected active confirmation prompt"),
         };
@@ -1082,7 +1106,9 @@ fn desktop_entry_launch_prompts_when_untrusted_and_navigates_trusted_link() {
         .with_size(1280.0, 800.0)
         .run_on(driver, move || {
             let scope: Scope = bg_scope.clone();
-            let app = crate::app::with_test_mime(Gds::install(scope.clone()));
+            let app = crate::entities::file::directory::MimeCatalog::install_fixture(Gds::install(
+                scope.clone(),
+            ));
             app.appearance().motion().set_enabled(false);
             let _ = app.appearance().install_window_sheet();
             app.i18n()
@@ -1172,7 +1198,10 @@ fn opening_locked_volume_shows_unlock_prompt_validates_empty_and_cancels_on_esca
         zgui::reactive::flush();
         harness.settle(8);
         assert!(
-            matches!(browser.0.prompt.get_untracked(), Prompt::UnlockVolume(_)),
+            matches!(
+                browser.prompts().active().get_untracked(),
+                Prompt::UnlockVolume(_)
+            ),
             "opening locked volume must present the unlock passphrase dialog"
         );
 
@@ -1185,7 +1214,10 @@ fn opening_locked_volume_shows_unlock_prompt_validates_empty_and_cancels_on_esca
         zgui::reactive::flush();
         harness.settle(6);
         assert!(
-            matches!(browser.0.prompt.get_untracked(), Prompt::UnlockVolume(_)),
+            matches!(
+                browser.prompts().active().get_untracked(),
+                Prompt::UnlockVolume(_)
+            ),
             "empty passphrase must not dismiss the unlock dialog"
         );
 
@@ -1198,7 +1230,7 @@ fn opening_locked_volume_shows_unlock_prompt_validates_empty_and_cancels_on_esca
         zgui::reactive::flush();
         harness.settle(6);
         assert!(
-            matches!(browser.0.prompt.get_untracked(), Prompt::Closed),
+            matches!(browser.prompts().active().get_untracked(), Prompt::Closed),
             "Escape must close the unlock dialog"
         );
 
@@ -1212,7 +1244,9 @@ fn opening_locked_volume_shows_unlock_prompt_validates_empty_and_cancels_on_esca
         .with_size(1280.0, 800.0)
         .run_on(driver, move || {
             let scope: Scope = bg_scope.clone();
-            let app = crate::app::with_test_mime(Gds::install(scope.clone()));
+            let app = crate::entities::file::directory::MimeCatalog::install_fixture(Gds::install(
+                scope.clone(),
+            ));
             app.appearance().motion().set_enabled(false);
             let _ = app.appearance().install_window_sheet();
             app.i18n()
@@ -1332,7 +1366,9 @@ fn directory_row_paints_themed_artwork_and_falls_back_for_a_missing_icon() {
             Ok(Box::new(renderer))
         }))
         .run_on(driver, move || {
-            let app = crate::app::with_test_mime(Gds::install(scope.clone()));
+            let app = crate::entities::file::directory::MimeCatalog::install_fixture(Gds::install(
+                scope.clone(),
+            ));
             app.appearance().install_window_sheet();
             app.i18n()
                 .install_catalog(files_i18n::prepare(Language::English).expect("English catalog"));
@@ -1405,7 +1441,7 @@ fn queued_confirm_survives_exiting_name_prompt_retained_render() {
         zgui::reactive::flush();
         harness.settle(6);
         assert!(matches!(
-            browser.0.prompt.get_untracked(),
+            browser.prompts().active().get_untracked(),
             Prompt::Name { .. }
         ));
         assert_eq!(browser.queued_prompt_count(), 1);
@@ -1417,7 +1453,7 @@ fn queued_confirm_survives_exiting_name_prompt_retained_render() {
         zgui::reactive::flush();
         harness.settle(4);
         assert!(matches!(
-            browser.0.prompt.get_untracked(),
+            browser.prompts().active().get_untracked(),
             Prompt::Confirm { .. }
         ));
         assert_eq!(browser.queued_prompt_count(), 0);
@@ -1429,7 +1465,10 @@ fn queued_confirm_survives_exiting_name_prompt_retained_render() {
             accepted_check.get(),
             "Alt+A must confirm the queued Confirm dialog instead of being clobbered by the exiting Name modal"
         );
-        assert!(matches!(browser.0.prompt.get_untracked(), Prompt::Closed));
+        assert!(matches!(
+            browser.prompts().active().get_untracked(),
+            Prompt::Closed
+        ));
 
         harness.shut_down();
         Ok(())
@@ -1441,7 +1480,9 @@ fn queued_confirm_survives_exiting_name_prompt_retained_render() {
         .with_size(1280.0, 800.0)
         .run_on(driver, move || {
             let scope: Scope = bg_scope.clone();
-            let app = crate::app::with_test_mime(Gds::install(scope.clone()));
+            let app = crate::entities::file::directory::MimeCatalog::install_fixture(Gds::install(
+                scope.clone(),
+            ));
             // Keep motion enabled so the outgoing `Name` modal stays mounted during its exit
             // animation while the queued `Confirm` dialog mounts and increments `prompt_generation`.
             app.appearance().motion().set_enabled(true);

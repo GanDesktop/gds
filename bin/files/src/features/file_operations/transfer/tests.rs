@@ -1,6 +1,6 @@
 use super::{
     Batch, CollisionPolicy, CommitDisposition, CommittedDestination, DEFAULT_COPY_BUFFER_SIZE,
-    Error, Item, Mode, Node, PlannedEntry, Prepared, PreviewSession, Snapshot, TransferOutcome,
+    Error, Item, Mode, Node, PlannedEntry, Prepared, Snapshot, TransferOutcome,
     remove_empty_dir_if_empty,
 };
 use std::{ffi::OsString, fs, path::PathBuf};
@@ -444,105 +444,6 @@ fn move_replace_onto_same_inode_hard_link_returns_same_inode_noop() {
         fs::read(&src_link).expect("read src link"),
         b"same-inode-bytes"
     );
-}
-
-#[test]
-fn remote_preview_store_enforces_private_modes_readonly_seal_and_stale_sweeps() {
-    use std::os::unix::fs::{PermissionsExt as _, symlink};
-
-    let root = tempfile::tempdir().expect("isolated tempdir");
-    let preview_root = root.path().join("cache/gds/files/remote-preview");
-    let session = PreviewSession::default();
-    let store = session.with_root(preview_root.clone());
-
-    // 1. Allocate creates 0o700 root & 0o700 subdir; drop without sealing cleans up immediately.
-    let transient = store.allocate().expect("allocate transient preview dir");
-    let transient_path = transient.path().to_path_buf();
-    assert_eq!(
-        fs::symlink_metadata(&preview_root)
-            .expect("root meta")
-            .permissions()
-            .mode()
-            & 0o777,
-        0o700
-    );
-    assert_eq!(
-        fs::symlink_metadata(&transient_path)
-            .expect("subdir meta")
-            .permissions()
-            .mode()
-            & 0o777,
-        0o700
-    );
-    drop(transient);
-    assert!(!transient_path.exists());
-
-    // 2. Sealing sets 0o400 read-only on the downloaded file and registers for session cleanup.
-    let active = store.allocate().expect("allocate active preview dir");
-    let active_dir = active.path().to_path_buf();
-    let preview_file = active_dir.join("invoice.pdf");
-    fs::write(&preview_file, b"%PDF-1.7").expect("write downloaded preview");
-    let sealed = active
-        .seal_and_register(&preview_file)
-        .expect("seal downloaded preview");
-    assert_eq!(sealed, preview_file);
-    assert_eq!(
-        fs::symlink_metadata(&sealed)
-            .expect("sealed file meta")
-            .permissions()
-            .mode()
-            & 0o777,
-        0o400
-    );
-
-    // 3. Stale sweep deletes dead-PID dirs (including read-only files inside) while sparing live PID.
-    let dead_dir = preview_root.join("p999999999-stale");
-    fs::create_dir(&dead_dir).expect("create stale dir");
-    fs::write(dead_dir.join("old.txt"), b"stale").expect("write stale file");
-    fs::set_permissions(dead_dir.join("old.txt"), fs::Permissions::from_mode(0o400))
-        .expect("chmod stale file readonly");
-    let live_dir = preview_root.join(format!("p{}-live", std::process::id()));
-    fs::create_dir(&live_dir).expect("create live sibling dir");
-
-    let swept = store.sweep_stale().expect("sweep stale previews");
-    assert_eq!(swept, 1);
-    assert!(!dead_dir.exists());
-    assert!(live_dir.exists());
-    assert!(active_dir.exists());
-
-    // Another process owner can use the same cache root without sharing the cleanup list.
-    let other_session = PreviewSession::default();
-    let other_dir = other_session
-        .with_root(preview_root.clone())
-        .allocate()
-        .expect("allocate second session preview");
-    let other_path = other_dir.path().join("other.pdf");
-    fs::write(&other_path, b"second preview").expect("write second preview");
-    other_dir
-        .seal_and_register(&other_path)
-        .expect("seal second preview");
-
-    drop(store);
-    assert_eq!(
-        fs::read(&sealed).expect("read retained preview"),
-        b"%PDF-1.7"
-    );
-    session.cleanup();
-    assert!(!active_dir.exists());
-    assert_eq!(
-        fs::read(&other_path).expect("read other owner's preview"),
-        b"second preview"
-    );
-    other_session.cleanup();
-    assert!(!other_path.exists());
-
-    // 5. Symlinked preview root is rejected.
-    let real_target = root.path().join("real-dir");
-    fs::create_dir(&real_target).expect("create real dir");
-    let symlink_root = root.path().join("symlink-preview-root");
-    symlink(&real_target, &symlink_root).expect("create symlink root");
-    let bad_store = session.with_root(symlink_root);
-    assert!(bad_store.allocate().is_err());
 }
 
 #[cfg(target_os = "linux")]

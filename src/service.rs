@@ -5,7 +5,12 @@ pub mod fonts;
 mod window_id;
 #[cfg(any(feature = "desktop", feature = "remote"))]
 pub use window_id::{ParentWindow, ParseParentWindowError};
-#[cfg(any(feature = "desktop", feature = "desktop-protocol", feature = "watch"))]
+#[cfg(any(
+    feature = "desktop",
+    feature = "desktop-protocol",
+    feature = "file-uri",
+    feature = "watch"
+))]
 pub mod desktop;
 #[cfg(feature = "file-inspection")]
 pub mod file_inspection;
@@ -19,7 +24,11 @@ pub mod logs;
 pub mod remote;
 #[cfg(feature = "storage")]
 pub mod storage;
+#[cfg(any(feature = "file-inspection", feature = "image-engine"))]
+pub(crate) mod svg;
 #[cfg(feature = "task-manager")]
 pub mod task_manager;
 #[cfg(feature = "terminal")]
 pub mod terminal;
+#[cfg(any(feature = "desktop", feature = "file-inspection"))]
+pub mod xdg;

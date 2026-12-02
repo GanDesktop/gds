@@ -1,6 +1,6 @@
 //! SVG font snapshots. File discovery and revalidation run on a rendering worker.
 use std::{
-    collections::{BTreeSet, HashSet},
+    collections::{BTreeSet, HashMap, HashSet},
     env, fs,
     path::{Path, PathBuf},
     sync::{Arc, Mutex, RwLock},
@@ -8,15 +8,133 @@ use std::{
 };
 
 use super::SystemFonts;
-use resvg::usvg::fontdb::{Database, Family, Query, Source};
+use resvg::usvg::{
+    self,
+    fontdb::{Database, Family, Query, Source},
+};
 
 // Rendering a frame can measure many strings. Check the source files at most once per interval.
 const RECHECK: Duration = Duration::from_secs(5);
+const TEXT_BOUNDS_CACHE_CAPACITY: usize = 512;
+
+#[derive(Clone, Debug, PartialEq, Eq, Hash)]
+struct TextBoundsKey {
+    content: String,
+    family: String,
+    font_size_bits: u32,
+}
 
 pub struct SvgFonts {
-    pub(crate) db: Arc<Database>,
-    #[cfg(feature = "image-engine")]
-    pub(crate) bounds: Mutex<std::collections::HashMap<(String, String, u32), [f32; 4]>>,
+    db: Arc<Database>,
+    bounds: Mutex<HashMap<TextBoundsKey, [f32; 4]>>,
+}
+
+impl SvgFonts {
+    /// Borrow the underlying `usvg` font database snapshot.
+    pub(crate) fn database(&self) -> Arc<Database> {
+        Arc::clone(&self.db)
+    }
+
+    /// Measure text against this font snapshot, reusing origin-relative bounds across frames.
+    pub fn measure_text(
+        &self,
+        position: [f32; 2],
+        content: &str,
+        font_size: f32,
+        family: &str,
+    ) -> Option<[f32; 4]> {
+        if content.trim().is_empty()
+            || !position[0].is_finite()
+            || !position[1].is_finite()
+            || !font_size.is_finite()
+        {
+            return None;
+        }
+        let key = TextBoundsKey {
+            content: content.to_owned(),
+            family: family.to_owned(),
+            font_size_bits: font_size.to_bits(),
+        };
+        let cached = self
+            .bounds
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .get(&key)
+            .copied();
+        let bounds = cached.unwrap_or_else(|| {
+            let bounds = self.measure_origin(content, font_size, family);
+            let mut cache = self
+                .bounds
+                .lock()
+                .unwrap_or_else(std::sync::PoisonError::into_inner);
+            if cache.len() >= TEXT_BOUNDS_CACHE_CAPACITY {
+                cache.clear();
+            }
+            cache.insert(key, bounds);
+            bounds
+        });
+        Some([
+            position[0] + bounds[0],
+            position[1] + bounds[1],
+            bounds[2],
+            bounds[3],
+        ])
+    }
+
+    fn measure_origin(&self, content: &str, font_size: f32, family: &str) -> [f32; 4] {
+        let mut body = String::new();
+        crate::service::svg::write_text_svg_elements(
+            &mut body,
+            [0.0, 0.0],
+            content,
+            font_size,
+            family,
+            [0, 0, 0, 255],
+        );
+        let svg = format!(
+            "<svg xmlns=\"http://www.w3.org/2000/svg\" width=\"8192\" height=\"8192\">{body}</svg>"
+        );
+        let options = usvg::Options {
+            fontdb: Arc::clone(&self.db),
+            ..Default::default()
+        };
+        if let Ok(tree) = usvg::Tree::from_data(svg.as_bytes(), &options) {
+            let bbox = tree.root().bounding_box();
+            if !tree.root().children().is_empty() && bbox.width() > 0.5 && bbox.height() > 0.5 {
+                return [bbox.left(), bbox.top(), bbox.width(), bbox.height()];
+            }
+        }
+        Self::fallback_text_bounds([0.0, 0.0], content, font_size)
+    }
+
+    pub(crate) fn fallback_text_bounds(
+        position: [f32; 2],
+        content: &str,
+        font_size: f32,
+    ) -> [f32; 4] {
+        let size = font_size.max(8.0);
+        let mut line_count = 0usize;
+        let mut max_width = 0.0f32;
+        for line in content.split('\n') {
+            line_count += 1;
+            let line_width: f32 = line
+                .chars()
+                .filter(|&ch| crate::service::svg::is_xml10_char(ch))
+                .map(|ch| match ch {
+                    'i' | 'l' | '1' | '.' | ',' | ':' | ';' | '!' | '|' | '\'' => 0.32 * size,
+                    'W' | 'M' | '@' | '%' => 0.84 * size,
+                    ' ' => 0.30 * size,
+                    _ if ch.is_ascii() => 0.56 * size,
+                    _ => 1.0 * size,
+                })
+                .sum();
+            max_width = max_width.max(line_width);
+        }
+        let width = max_width.max(size * 0.5);
+        let top = position[1] + size * 0.15;
+        let height = (line_count.max(1) as f32) * size * 1.25;
+        [position[0], top, width, height]
+    }
 }
 
 #[derive(Default)]
@@ -35,7 +153,6 @@ impl SystemFonts {
             let sources = Sources::for_db(&db);
             let fonts = SvgFonts {
                 db: Arc::new(db),
-                #[cfg(feature = "image-engine")]
                 bounds: Mutex::default(),
             };
             (fonts, sources)

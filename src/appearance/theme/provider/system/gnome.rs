@@ -9,11 +9,11 @@ use std::{
     io::ErrorKind,
     path::Path,
 };
-use zgui::canvas::zgui_color::{Color, ColorSpace};
+use zgui::canvas::zgui_color::Color;
 
 use super::super::{
     Error, Loaded, Mode, ModePreference, builtin,
-    color::{ColorExt as _, rgb},
+    color::{ColorExt as _, contrasting_ink, rgb},
 };
 const MUTED_OPACITY: f32 = 0.55;
 const BORDER_OPACITY: f32 = 0.15;
@@ -144,12 +144,38 @@ impl BaseRoles {
 }
 
 fn contrasting_foreground(accent: Color) -> Color {
-    let [r, g, b] = accent.to_space(ColorSpace::Srgb).components();
-    let luminance = 0.2126 * r + 0.7152 * g + 0.0722 * b;
-    if luminance > 0.62 {
-        rgb(0x1e1e1e)
-    } else {
-        rgb(0xffffff)
+    contrasting_ink(accent, rgb(0x1e1e1e), rgb(0xffffff))
+}
+
+struct EvaluatedCss {
+    base: BaseRoles,
+    colors: HashMap<String, Color>,
+    overridden: HashSet<String>,
+}
+
+impl EvaluatedCss {
+    fn evaluate(mode: Mode, accent_override: Option<Color>, css_files: &[String]) -> Self {
+        let base = BaseRoles::for_mode(mode, accent_override);
+        let mut colors = base.seed_colors();
+        let mut overridden = HashSet::new();
+        for css in css_files {
+            parse_gtk_css(css, &mut colors, &mut overridden);
+        }
+        Self {
+            base,
+            colors,
+            overridden,
+        }
+    }
+
+    fn pick(&self, modern: &str, legacy: &str, default: Color) -> Color {
+        if self.overridden.contains(modern) {
+            self.colors[modern]
+        } else if self.overridden.contains(legacy) {
+            self.colors[legacy]
+        } else {
+            default
+        }
     }
 }
 
@@ -169,39 +195,30 @@ pub(super) fn resolve(
             .color_scheme
             .or_else(|| prefer_dark.map(|dark| if dark { Mode::Dark } else { Mode::Light })),
     };
-    let initial_mode = explicit_or_session_mode.unwrap_or_else(|| preference.resolve(platform));
-    let base = BaseRoles::for_mode(initial_mode, portal.accent_color);
-    let mut colors = base.seed_colors();
-    let mut overridden = HashSet::new();
 
+    let mut css_files = Vec::new();
     for relative in ["gtk-3.0/gtk.css", "gtk-4.0/gtk.css"] {
         let path = config_dir.join(relative);
         if let Some(css) = read_optional(&path)? {
-            parse_gtk_css(&css, &mut colors, &mut overridden);
+            css_files.push(css);
         }
     }
 
-    let pick = |modern: &str, legacy: &str, default: Color| -> Color {
-        if overridden.contains(modern) {
-            colors[modern]
-        } else if overridden.contains(legacy) {
-            colors[legacy]
-        } else {
-            default
-        }
-    };
+    let initial_mode = explicit_or_session_mode.unwrap_or_else(|| preference.resolve(platform));
+    let mut evaluated = EvaluatedCss::evaluate(initial_mode, portal.accent_color, &css_files);
 
-    let window_overridden =
-        overridden.contains("window_bg_color") || overridden.contains("theme_bg_color");
-    let window_fg_overridden =
-        overridden.contains("window_fg_color") || overridden.contains("theme_fg_color");
-    let window = pick("window_bg_color", "theme_bg_color", base.window_bg);
-    let window_fg = pick("window_fg_color", "theme_fg_color", base.window_fg);
+    let initial_window_overridden = evaluated.overridden.contains("window_bg_color")
+        || evaluated.overridden.contains("theme_bg_color");
+    let initial_window = evaluated.pick(
+        "window_bg_color",
+        "theme_bg_color",
+        evaluated.base.window_bg,
+    );
 
-    let mode = match (explicit_or_session_mode, window_overridden) {
+    let mode = match (explicit_or_session_mode, initial_window_overridden) {
         (Some(mode), _) => mode,
         (None, true) => {
-            if window.lightness() < 0.5 {
+            if initial_window.lightness() < 0.5 {
                 Mode::Dark
             } else {
                 Mode::Light
@@ -209,6 +226,21 @@ pub(super) fn resolve(
         }
         (None, false) => initial_mode,
     };
+
+    if mode != initial_mode {
+        evaluated = EvaluatedCss::evaluate(mode, portal.accent_color, &css_files);
+    }
+
+    let base = &evaluated.base;
+    let colors = &evaluated.colors;
+    let overridden = &evaluated.overridden;
+
+    let window_overridden =
+        overridden.contains("window_bg_color") || overridden.contains("theme_bg_color");
+    let window_fg_overridden =
+        overridden.contains("window_fg_color") || overridden.contains("theme_fg_color");
+    let window = evaluated.pick("window_bg_color", "theme_bg_color", base.window_bg);
+    let window_fg = evaluated.pick("window_fg_color", "theme_fg_color", base.window_fg);
 
     let sidebar = if overridden.contains("sidebar_bg_color") {
         colors["sidebar_bg_color"]
@@ -243,9 +275,9 @@ pub(super) fn resolve(
         overridden.contains("accent_bg_color") || overridden.contains("theme_selected_bg_color");
     let accent_fg_overridden =
         overridden.contains("accent_fg_color") || overridden.contains("theme_selected_fg_color");
-    let primary = pick("accent_bg_color", "theme_selected_bg_color", base.accent_bg);
+    let primary = evaluated.pick("accent_bg_color", "theme_selected_bg_color", base.accent_bg);
     let primary_fg = if accent_fg_overridden {
-        pick("accent_fg_color", "theme_selected_fg_color", base.accent_fg)
+        evaluated.pick("accent_fg_color", "theme_selected_fg_color", base.accent_fg)
     } else if accent_bg_overridden {
         contrasting_foreground(primary)
     } else {
@@ -254,8 +286,8 @@ pub(super) fn resolve(
 
     // Only business status roles absent from GTK/Adwaita retain the shared defaults.
     let mut palette = builtin::palette(mode);
-    palette.content = pick("view_bg_color", "theme_base_color", base.view_bg);
-    palette.foreground = pick("view_fg_color", "theme_text_color", base.view_fg);
+    palette.content = evaluated.pick("view_bg_color", "theme_base_color", base.view_bg);
+    palette.foreground = evaluated.pick("view_fg_color", "theme_text_color", base.view_fg);
     palette.sidebar = sidebar;
     palette.sidebar_foreground = sidebar_fg;
     palette.surface = window;

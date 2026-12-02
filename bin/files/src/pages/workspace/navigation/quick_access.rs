@@ -128,15 +128,14 @@ impl QuickAccess<'_> {
             return;
         }
         let weak = self.0.downgrade();
-        let task =
-            self.0
-                .0
-                .tasks
-                .spawn_blocking_named("Validate folders for Quick Access", move || {
-                    let all_dirs = paths.iter().all(|path| path.is_dir());
-                    (paths, all_dirs)
-                });
-        self.0.0.owner.with(|| {
+        let task = self.0.services().tasks.spawn_blocking_named(
+            "Validate folders for Quick Access",
+            move || {
+                let all_dirs = paths.iter().all(|path| path.is_dir());
+                (paths, all_dirs)
+            },
+        );
+        self.0.services().owner.with(|| {
             drop(spawn_local(async move {
                 let Ok((paths, true)) = task.await else {
                     on_done(false);
@@ -153,12 +152,12 @@ impl QuickAccess<'_> {
     }
 
     fn reveal_quick_access(&self) {
-        let prefs = self.0.0.preferences.snapshot();
+        let prefs = self.0.services().preferences.snapshot();
         if !prefs.files.sidebar.show_quick_access {
-            self.0.0.sidebar_reveal_quick_access.set(true);
+            self.0.sidebar().reveal_quick_access.set(true);
         }
-        if self.0.0.sidebar_in_accordion.get_untracked() {
-            self.0.0.sidebar_accordion.set(AccordionSelection::Expanded(
+        if self.0.sidebar().in_accordion.get_untracked() {
+            self.0.sidebar().accordion.set(AccordionSelection::Expanded(
                 CollapsibleSection::QuickAccess,
             ));
         } else if prefs.files.sidebar.quick_access_collapsed {
@@ -254,15 +253,15 @@ impl QuickAccess<'_> {
                 .read_untracked(|state| (state.tab().id, state.tab().navigation.revision()))
         });
         let weak = self.0.downgrade();
-        let task = self
-            .0
-            .0
-            .tasks
-            .spawn_blocking_named("Check Quick Access folder", move || {
-                let exists_dir = target.is_dir();
-                (target, exists_dir)
-            });
-        self.0.0.owner.with(|| {
+        let task =
+            self.0
+                .services()
+                .tasks
+                .spawn_blocking_named("Check Quick Access folder", move || {
+                    let exists_dir = target.is_dir();
+                    (target, exists_dir)
+                });
+        self.0.services().owner.with(|| {
             drop(spawn_local(async move {
                 let Ok((path, exists_dir)) = task.await else {
                     return;
@@ -280,7 +279,7 @@ impl QuickAccess<'_> {
                     }
                 }
                 if !exists_dir {
-                    ctx.report_notice(gds::t!(
+                    ctx.report_notice(gds::t_untracked!(
                         "quick-access-missing",
                         path = path.display().to_string()
                     ));

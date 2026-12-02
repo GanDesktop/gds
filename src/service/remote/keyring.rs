@@ -682,50 +682,232 @@ mod platform {
         bus_name_available(SECRET_SERVICE_BUS_NAME).await
     }
 
-    pub(super) async fn has_saved_attrs(attrs: &BTreeMap<String, String>) -> Result<bool, Error> {
-        if oo7::ashpd::is_sandboxed() {
-            if !is_available().await {
-                return Ok(false);
+    #[derive(Clone, Copy)]
+    enum OpenMode {
+        Existing,
+        CreateDefault,
+    }
+
+    enum Backend {
+        Sandboxed(Keyring),
+        DBus(dbus::Collection),
+    }
+
+    enum BackendItem {
+        Sandboxed(oo7::Item),
+        DBus(dbus::Item),
+    }
+
+    impl Backend {
+        async fn open(mode: OpenMode) -> Result<Option<Self>, Error> {
+            if oo7::ashpd::is_sandboxed() {
+                if !is_available().await {
+                    return match mode {
+                        OpenMode::Existing => Ok(None),
+                        OpenMode::CreateDefault => Err(Error::Unavailable),
+                    };
+                }
+                return match Keyring::new().await {
+                    Ok(keyring) => Ok(Some(Self::Sandboxed(keyring))),
+                    Err(err) => match map_keyring_error(err) {
+                        Error::Unavailable if matches!(mode, OpenMode::Existing) => Ok(None),
+                        other => Err(other),
+                    },
+                };
             }
-            let keyring = match Keyring::new().await {
-                Ok(keyring) => keyring,
-                Err(err) => match map_keyring_error(err) {
-                    Error::Unavailable | Error::Dismissed => return Ok(false),
+
+            if !bus_name_available(SECRET_SERVICE_BUS_NAME).await {
+                return match mode {
+                    OpenMode::Existing => Ok(None),
+                    OpenMode::CreateDefault => Err(Error::Unavailable),
+                };
+            }
+            let service = match dbus::Service::new().await {
+                Ok(service) => service,
+                Err(err) => match map_dbus_error(err) {
+                    Error::Unavailable if matches!(mode, OpenMode::Existing) => return Ok(None),
                     other => return Err(other),
                 },
             };
-            if keyring.is_locked().await.map_err(map_keyring_error)? {
-                return Ok(false);
+            match mode {
+                OpenMode::Existing => Ok(service
+                    .with_alias(dbus::Service::DEFAULT_COLLECTION)
+                    .await
+                    .map_err(map_dbus_error)?
+                    .map(Self::DBus)),
+                OpenMode::CreateDefault => {
+                    let collection = service.default_collection().await.map_err(map_dbus_error)?;
+                    Ok(Some(Self::DBus(collection)))
+                }
             }
-            let items = keyring
-                .search_items(attrs)
-                .await
-                .map_err(map_keyring_error)?;
-            return Ok(!items.is_empty());
         }
 
-        if !bus_name_available(SECRET_SERVICE_BUS_NAME).await {
+        async fn is_locked(&self) -> Result<bool, Error> {
+            match self {
+                Self::Sandboxed(keyring) => keyring.is_locked().await.map_err(map_keyring_error),
+                Self::DBus(collection) => collection.is_locked().await.map_err(map_dbus_error),
+            }
+        }
+
+        async fn ensure_unlocked(&self, parent_window: Option<&ParentWindow>) -> Result<(), Error> {
+            // Secret Service API 0.2 allows daemons (such as KWallet and KeePassXC) to return no
+            // items from `SearchItems` while the collection is locked; unlock before searching.
+            if self.is_locked().await? {
+                match self {
+                    Self::Sandboxed(keyring) => {
+                        keyring.unlock().await.map_err(map_keyring_error)?;
+                    }
+                    Self::DBus(collection) => {
+                        collection
+                            .unlock(parent_window.map(ParentWindow::to_oo7))
+                            .await
+                            .map_err(map_dbus_error)?;
+                    }
+                }
+                if self.is_locked().await? {
+                    return Err(Error::Dismissed);
+                }
+            }
+            Ok(())
+        }
+
+        async fn search_items(
+            &self,
+            attrs: &BTreeMap<String, String>,
+        ) -> Result<Vec<BackendItem>, Error> {
+            match self {
+                Self::Sandboxed(keyring) => Ok(keyring
+                    .search_items(attrs)
+                    .await
+                    .map_err(map_keyring_error)?
+                    .into_iter()
+                    .map(BackendItem::Sandboxed)
+                    .collect()),
+                Self::DBus(collection) => Ok(collection
+                    .search_items(attrs)
+                    .await
+                    .map_err(map_dbus_error)?
+                    .into_iter()
+                    .map(BackendItem::DBus)
+                    .collect()),
+            }
+        }
+
+        async fn create_item(
+            &self,
+            encoded: &EncodedItem,
+            parent_window: Option<&ParentWindow>,
+        ) -> Result<Option<String>, Error> {
+            match self {
+                Self::Sandboxed(keyring) => {
+                    keyring
+                        .create_item(
+                            &encoded.label,
+                            &encoded.attributes,
+                            Secret::text(&encoded.secret),
+                            true,
+                        )
+                        .await
+                        .map_err(map_keyring_error)?;
+                    Ok(None)
+                }
+                Self::DBus(collection) => {
+                    let created = collection
+                        .create_item(
+                            &encoded.label,
+                            &encoded.attributes,
+                            Secret::text(&encoded.secret),
+                            true,
+                            parent_window.map(ParentWindow::to_oo7),
+                        )
+                        .await
+                        .map_err(map_dbus_error)?;
+                    Ok(Some(created.path().as_str().to_owned()))
+                }
+            }
+        }
+    }
+
+    impl BackendItem {
+        fn dbus_path(&self) -> Option<&str> {
+            match self {
+                Self::Sandboxed(_) => None,
+                Self::DBus(item) => Some(item.path().as_str()),
+            }
+        }
+
+        fn debug_label(&self) -> &str {
+            self.dbus_path().unwrap_or("<sandboxed>")
+        }
+
+        async fn is_locked(&self) -> Result<bool, Error> {
+            match self {
+                Self::Sandboxed(item) => item.is_locked().await.map_err(map_keyring_error),
+                Self::DBus(item) => item.is_locked().await.map_err(map_dbus_error),
+            }
+        }
+
+        async fn ensure_unlocked(&self, parent_window: Option<&ParentWindow>) -> Result<(), Error> {
+            if self.is_locked().await? {
+                match self {
+                    Self::Sandboxed(item) => {
+                        item.unlock().await.map_err(map_keyring_error)?;
+                    }
+                    Self::DBus(item) => {
+                        item.unlock(parent_window.map(ParentWindow::to_oo7))
+                            .await
+                            .map_err(map_dbus_error)?;
+                    }
+                }
+                if self.is_locked().await? {
+                    return Err(Error::Dismissed);
+                }
+            }
+            Ok(())
+        }
+
+        async fn attributes(&self) -> Result<HashMap<String, String>, Error> {
+            match self {
+                Self::Sandboxed(item) => item.attributes().await.map_err(map_keyring_error),
+                Self::DBus(item) => item.attributes().await.map_err(map_dbus_error),
+            }
+        }
+
+        async fn modified(&self) -> Result<Duration, Error> {
+            match self {
+                Self::Sandboxed(item) => item.modified().await.map_err(map_keyring_error),
+                Self::DBus(item) => item.modified().await.map_err(map_dbus_error),
+            }
+        }
+
+        async fn secret(&self) -> Result<Secret, Error> {
+            match self {
+                Self::Sandboxed(item) => item.secret().await.map_err(map_keyring_error),
+                Self::DBus(item) => item.secret().await.map_err(map_dbus_error),
+            }
+        }
+
+        async fn delete(&self, parent_window: Option<&ParentWindow>) -> Result<(), Error> {
+            match self {
+                Self::Sandboxed(item) => item.delete().await.map_err(map_keyring_error),
+                Self::DBus(item) => item
+                    .delete(parent_window.map(ParentWindow::to_oo7))
+                    .await
+                    .map_err(map_dbus_error),
+            }
+        }
+    }
+
+    pub(super) async fn has_saved_attrs(attrs: &BTreeMap<String, String>) -> Result<bool, Error> {
+        let backend = match Backend::open(OpenMode::Existing).await {
+            Ok(Some(backend)) => backend,
+            Ok(None) | Err(Error::Dismissed) => return Ok(false),
+            Err(err) => return Err(err),
+        };
+        if matches!(backend, Backend::Sandboxed(_)) && backend.is_locked().await? {
             return Ok(false);
         }
-        let service = match dbus::Service::new().await {
-            Ok(service) => service,
-            Err(err) => match map_dbus_error(err) {
-                Error::Unavailable => return Ok(false),
-                other => return Err(other),
-            },
-        };
-        let Some(collection) = service
-            .with_alias(dbus::Service::DEFAULT_COLLECTION)
-            .await
-            .map_err(map_dbus_error)?
-        else {
-            return Ok(false);
-        };
-        let items = collection
-            .search_items(attrs)
-            .await
-            .map_err(map_dbus_error)?;
-        Ok(!items.is_empty())
+        Ok(!backend.search_items(attrs).await?.is_empty())
     }
 
     pub(super) async fn lookup_attrs<T>(
@@ -733,83 +915,19 @@ mod platform {
         parent_window: Option<&ParentWindow>,
         decode: impl Fn(&HashMap<String, String>, &[u8]) -> Option<T>,
     ) -> Result<Option<T>, Error> {
-        if oo7::ashpd::is_sandboxed() {
-            if !is_available().await {
-                return Ok(None);
-            }
-            let keyring = match Keyring::new().await {
-                Ok(keyring) => keyring,
-                Err(err) => match map_keyring_error(err) {
-                    Error::Unavailable => return Ok(None),
-                    other => return Err(other),
-                },
-            };
-            if keyring.is_locked().await.map_err(map_keyring_error)? {
-                keyring.unlock().await.map_err(map_keyring_error)?;
-            }
-            let items = keyring
-                .search_items(attrs)
-                .await
-                .map_err(map_keyring_error)?;
-            let mut legacy_fallback = None;
-            for item in items {
-                if item.is_locked().await.map_err(map_keyring_error)? {
-                    item.unlock().await.map_err(map_keyring_error)?;
-                }
-                let item_attrs = item.attributes().await.map_err(map_keyring_error)?;
-                let secret = item.secret().await.map_err(map_keyring_error)?;
-                if let Some(decoded) = decode(&item_attrs, secret.as_bytes()) {
-                    if !is_legacy_remote_item(&item_attrs) {
-                        return Ok(Some(decoded));
-                    }
-                    if legacy_fallback.is_none() {
-                        legacy_fallback = Some(decoded);
-                    }
-                }
-            }
-            return Ok(legacy_fallback);
-        }
-
-        if !bus_name_available(SECRET_SERVICE_BUS_NAME).await {
-            return Ok(None);
-        }
-        let service = match dbus::Service::new().await {
-            Ok(service) => service,
-            Err(err) => match map_dbus_error(err) {
-                Error::Unavailable => return Ok(None),
-                other => return Err(other),
-            },
-        };
-        let Some(collection) = service
-            .with_alias(dbus::Service::DEFAULT_COLLECTION)
-            .await
-            .map_err(map_dbus_error)?
-        else {
+        let Some(backend) = Backend::open(OpenMode::Existing).await? else {
             return Ok(None);
         };
-        // Secret Service API 0.2 allows daemons (such as KWallet and KeePassXC) to return no
-        // items from `SearchItems` while the collection is locked; unlock before searching.
-        if collection.is_locked().await.map_err(map_dbus_error)? {
-            collection
-                .unlock(parent_window.map(ParentWindow::to_oo7))
-                .await
-                .map_err(map_dbus_error)?;
-            if collection.is_locked().await.map_err(map_dbus_error)? {
-                return Err(Error::Dismissed);
-            }
-        }
-        let items = collection
-            .search_items(attrs)
-            .await
-            .map_err(map_dbus_error)?;
+        backend.ensure_unlocked(parent_window).await?;
+        let items = backend.search_items(attrs).await?;
         if items.is_empty() {
             return Ok(None);
         }
 
-        struct RankedItem<I> {
+        struct RankedItem {
             is_legacy: bool,
             modified: Duration,
-            item: I,
+            item: BackendItem,
             attributes: HashMap<String, String>,
         }
 
@@ -820,7 +938,7 @@ mod platform {
                 Ok(item_attrs) => item_attrs,
                 Err(err) => {
                     tracing::debug!(
-                        path = %item.path(),
+                        path = %item.debug_label(),
                         error = %err,
                         "failed to read keyring item attributes during candidate ranking"
                     );
@@ -835,7 +953,7 @@ mod platform {
                 Ok(modified) => modified,
                 Err(err) => {
                     tracing::debug!(
-                        path = %item.path(),
+                        path = %item.debug_label(),
                         error = %err,
                         "failed to read keyring item modification time during candidate ranking"
                     );
@@ -854,23 +972,14 @@ mod platform {
         ranked.sort_by_key(|entry| (entry.is_legacy, std::cmp::Reverse(entry.modified)));
 
         for candidate in ranked {
-            if candidate.item.is_locked().await.map_err(map_dbus_error)? {
-                candidate
-                    .item
-                    .unlock(parent_window.map(ParentWindow::to_oo7))
-                    .await
-                    .map_err(map_dbus_error)?;
-                if candidate.item.is_locked().await.map_err(map_dbus_error)? {
-                    return Err(Error::Dismissed);
-                }
-            }
-            let secret = candidate.item.secret().await.map_err(map_dbus_error)?;
+            candidate.item.ensure_unlocked(parent_window).await?;
+            let secret = candidate.item.secret().await?;
             if let Some(decoded) = decode(&candidate.attributes, secret.as_bytes()) {
                 return Ok(Some(decoded));
             }
         }
         if let Some(err) = first_attr_error {
-            return Err(map_dbus_error(err));
+            return Err(err);
         }
         Ok(None)
     }
@@ -881,96 +990,26 @@ mod platform {
         cleanup: LegacyCleanup,
         parent_window: Option<&ParentWindow>,
     ) -> Result<(), Error> {
-        if oo7::ashpd::is_sandboxed() {
-            if !is_available().await {
-                return Err(Error::Unavailable);
-            }
-            let keyring = Keyring::new().await.map_err(map_keyring_error)?;
-            if keyring.is_locked().await.map_err(map_keyring_error)? {
-                keyring.unlock().await.map_err(map_keyring_error)?;
-            }
-            keyring
-                .create_item(
-                    &encoded.label,
-                    &encoded.attributes,
-                    Secret::text(&encoded.secret),
-                    true,
-                )
-                .await
-                .map_err(map_keyring_error)?;
-            if cleanup == LegacyCleanup::RemoveLegacyRemoteItems {
-                match keyring.search_items(base_attrs).await {
-                    Ok(existing) => {
-                        for item in existing {
-                            match item.attributes().await {
-                                Ok(item_attrs) if is_legacy_remote_item(&item_attrs) => {
-                                    if let Err(err) = item.delete().await {
-                                        tracing::debug!(
-                                            error = %err,
-                                            "failed to clean up legacy keyring item"
-                                        );
-                                    }
-                                }
-                                Ok(_) => {}
-                                Err(err) => {
-                                    tracing::debug!(
-                                        error = %err,
-                                        "failed to read attributes during legacy keyring cleanup"
-                                    );
-                                }
-                            }
-                        }
-                    }
-                    Err(err) => {
-                        tracing::debug!(
-                            error = %err,
-                            "failed to search legacy keyring items for cleanup"
-                        );
-                    }
-                }
-            }
-            return Ok(());
-        }
-
-        if !bus_name_available(SECRET_SERVICE_BUS_NAME).await {
+        let Some(backend) = Backend::open(OpenMode::CreateDefault).await? else {
             return Err(Error::Unavailable);
-        }
-        let service = dbus::Service::new().await.map_err(map_dbus_error)?;
-        let collection = service.default_collection().await.map_err(map_dbus_error)?;
-        if collection.is_locked().await.map_err(map_dbus_error)? {
-            collection
-                .unlock(parent_window.map(ParentWindow::to_oo7))
-                .await
-                .map_err(map_dbus_error)?;
-            if collection.is_locked().await.map_err(map_dbus_error)? {
-                return Err(Error::Dismissed);
-            }
-        }
-        let created = collection
-            .create_item(
-                &encoded.label,
-                &encoded.attributes,
-                Secret::text(&encoded.secret),
-                true,
-                parent_window.map(ParentWindow::to_oo7),
-            )
-            .await
-            .map_err(map_dbus_error)?;
+        };
+        backend.ensure_unlocked(parent_window).await?;
+        let created_path = backend.create_item(&encoded, parent_window).await?;
 
         if cleanup == LegacyCleanup::RemoveLegacyRemoteItems {
-            match collection.search_items(base_attrs).await {
+            match backend.search_items(base_attrs).await {
                 Ok(existing) => {
                     for item in existing {
-                        if item.path() == created.path() {
+                        if let Some(created) = created_path.as_deref()
+                            && item.dbus_path() == Some(created)
+                        {
                             continue;
                         }
                         match item.attributes().await {
                             Ok(item_attrs) if is_legacy_remote_item(&item_attrs) => {
-                                if let Err(err) =
-                                    item.delete(parent_window.map(ParentWindow::to_oo7)).await
-                                {
+                                if let Err(err) = item.delete(parent_window).await {
                                     tracing::debug!(
-                                        path = %item.path(),
+                                        path = %item.debug_label(),
                                         error = %err,
                                         "failed to clean up legacy keyring item"
                                     );
@@ -979,7 +1018,7 @@ mod platform {
                             Ok(_) => {}
                             Err(err) => {
                                 tracing::debug!(
-                                    path = %item.path(),
+                                    path = %item.debug_label(),
                                     error = %err,
                                     "failed to read attributes during legacy keyring cleanup"
                                 );
@@ -1002,70 +1041,16 @@ mod platform {
         base_attrs: &BTreeMap<String, String>,
         parent_window: Option<&ParentWindow>,
     ) -> Result<bool, Error> {
-        if oo7::ashpd::is_sandboxed() {
-            if !is_available().await {
-                return Ok(false);
-            }
-            let keyring = match Keyring::new().await {
-                Ok(keyring) => keyring,
-                Err(err) => match map_keyring_error(err) {
-                    Error::Unavailable => return Ok(false),
-                    other => return Err(other),
-                },
-            };
-            if keyring.is_locked().await.map_err(map_keyring_error)? {
-                keyring.unlock().await.map_err(map_keyring_error)?;
-            }
-            let items = keyring
-                .search_items(base_attrs)
-                .await
-                .map_err(map_keyring_error)?;
-            if items.is_empty() {
-                return Ok(false);
-            }
-            for item in items {
-                item.delete().await.map_err(map_keyring_error)?;
-            }
-            return Ok(true);
-        }
-
-        if !bus_name_available(SECRET_SERVICE_BUS_NAME).await {
-            return Ok(false);
-        }
-        let service = match dbus::Service::new().await {
-            Ok(service) => service,
-            Err(err) => match map_dbus_error(err) {
-                Error::Unavailable => return Ok(false),
-                other => return Err(other),
-            },
-        };
-        let Some(collection) = service
-            .with_alias(dbus::Service::DEFAULT_COLLECTION)
-            .await
-            .map_err(map_dbus_error)?
-        else {
+        let Some(backend) = Backend::open(OpenMode::Existing).await? else {
             return Ok(false);
         };
-        if collection.is_locked().await.map_err(map_dbus_error)? {
-            collection
-                .unlock(parent_window.map(ParentWindow::to_oo7))
-                .await
-                .map_err(map_dbus_error)?;
-            if collection.is_locked().await.map_err(map_dbus_error)? {
-                return Err(Error::Dismissed);
-            }
-        }
-        let items = collection
-            .search_items(base_attrs)
-            .await
-            .map_err(map_dbus_error)?;
+        backend.ensure_unlocked(parent_window).await?;
+        let items = backend.search_items(base_attrs).await?;
         if items.is_empty() {
             return Ok(false);
         }
         for item in items {
-            item.delete(parent_window.map(ParentWindow::to_oo7))
-                .await
-                .map_err(map_dbus_error)?;
+            item.delete(parent_window).await?;
         }
         Ok(true)
     }

@@ -2,7 +2,12 @@
 pub(crate) mod location {
     pub(crate) use super::super::ViewMode;
     pub(crate) use super::super::columns::Layout;
-    pub(crate) use super::super::directory::{self, DirectorySnapshot, ReadOptions};
+    #[cfg(test)]
+    pub(crate) use super::super::directory::{ChildCount, read_directory, read_directory_base_in};
+    pub(crate) use super::super::directory::{
+        DirectorySnapshot, Entry as DirectoryEntry, EntryWarning, Error as DirectoryError,
+        MimeGeneration, ReadOptions, StreamOptions, read_directory_base_streaming_in,
+    };
     pub(crate) use super::super::sorting::Sort;
     pub(crate) use super::super::ui::{DirectoryIcons, FileIcon};
 }

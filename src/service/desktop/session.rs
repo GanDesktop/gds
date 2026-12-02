@@ -1,13 +1,22 @@
 //! Desktop session power-inhibit and background notification helpers via XDG portals.
 
-use std::{future::Future, time::Duration};
+use std::{
+    future::Future,
+    sync::atomic::{AtomicBool, Ordering},
+    time::Duration,
+};
 
 use tokio::sync::oneshot;
+use tokio_util::sync::CancellationToken;
 
 use crate::service::ParentWindow;
 
 /// Minimum operation duration before requesting a desktop suspend/idle inhibit lock.
 pub const DEFAULT_INHIBIT_DELAY: Duration = Duration::from_secs(2);
+
+/// Maximum wait for an in-flight portal `Inhibit` call to return its request handle after
+/// release or cancellation so the lock can be explicitly closed instead of leaked.
+const INHIBIT_ACQUIRE_SETTLE_TIMEOUT: Duration = Duration::from_secs(2);
 
 /// Urgency level for a desktop notification.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -69,8 +78,10 @@ impl InhibitGuard {
     ) -> Self {
         let (tx, rx) = oneshot::channel();
         let reason = reason.into();
+        let cancel = scope.token();
         drop(scope.spawn_named("Desktop suspend inhibit", async move {
-            hold_inhibit_after_with_window(delay, reason, parent_window, rx).await;
+            hold_inhibit_after_with_window_and_cancel(delay, reason, parent_window, rx, cancel)
+                .await;
         }));
         Self {
             _release: InhibitRelease(Some(tx)),
@@ -92,11 +103,30 @@ pub async fn hold_inhibit_after_with_window(
     parent_window: Option<ParentWindow>,
     release: oneshot::Receiver<()>,
 ) {
+    hold_inhibit_after_with_window_and_cancel(
+        delay,
+        reason,
+        parent_window,
+        release,
+        CancellationToken::new(),
+    )
+    .await;
+}
+
+async fn hold_inhibit_after_with_window_and_cancel(
+    delay: Duration,
+    reason: String,
+    parent_window: Option<ParentWindow>,
+    release: oneshot::Receiver<()>,
+    cancel: CancellationToken,
+) {
     #[cfg(any(target_os = "linux", target_os = "freebsd"))]
     {
         hold_inhibit_after_with(
             delay,
             release,
+            cancel,
+            INHIBIT_ACQUIRE_SETTLE_TIMEOUT,
             || acquire_portal_inhibit(reason, parent_window),
             |request| async move {
                 if let Err(error) = request.close().await {
@@ -109,7 +139,18 @@ pub async fn hold_inhibit_after_with_window(
     #[cfg(not(any(target_os = "linux", target_os = "freebsd")))]
     {
         let _ = (delay, reason, parent_window);
-        let _ = release.await;
+        enum WaitEvent {
+            Released,
+            Cancelled,
+        }
+        let event = tokio::select! {
+            biased;
+            _ = release => WaitEvent::Released,
+            () = cancel.cancelled() => WaitEvent::Cancelled,
+        };
+        match event {
+            WaitEvent::Released | WaitEvent::Cancelled => {}
+        }
     }
 }
 
@@ -148,6 +189,8 @@ async fn acquire_portal_inhibit(
 async fn hold_inhibit_after_with<Acq, AcqFut, Rel, RelFut, H>(
     delay: Duration,
     mut release: oneshot::Receiver<()>,
+    cancel: CancellationToken,
+    settle_timeout: Duration,
     acquire: Acq,
     close: Rel,
 ) where
@@ -156,21 +199,72 @@ async fn hold_inhibit_after_with<Acq, AcqFut, Rel, RelFut, H>(
     Rel: FnOnce(H) -> RelFut,
     RelFut: Future<Output = ()>,
 {
-    tokio::select! {
-        biased;
-        _ = &mut release => return,
-        () = tokio::time::sleep(delay) => {}
+    enum WaitEvent {
+        Released,
+        Cancelled,
+        Elapsed,
     }
-    let handle = tokio::select! {
+    enum AcquireEvent<H> {
+        Released,
+        Cancelled,
+        Acquired(Option<H>),
+    }
+    enum HoldEvent {
+        Released,
+        Cancelled,
+    }
+
+    let wait_event = tokio::select! {
         biased;
-        _ = &mut release => return,
-        acquired = acquire() => acquired,
+        _ = &mut release => WaitEvent::Released,
+        () = cancel.cancelled() => WaitEvent::Cancelled,
+        () = tokio::time::sleep(delay) => WaitEvent::Elapsed,
     };
-    let Some(handle) = handle else {
+    match wait_event {
+        WaitEvent::Released | WaitEvent::Cancelled => return,
+        WaitEvent::Elapsed => {}
+    }
+
+    if cancel.is_cancelled()
+        || !matches!(release.try_recv(), Err(oneshot::error::TryRecvError::Empty))
+    {
         return;
+    }
+
+    let acquire_started = AtomicBool::new(false);
+    let acquire_fut = async {
+        acquire_started.store(true, Ordering::Relaxed);
+        acquire().await
     };
-    let _ = release.await;
-    close(handle).await;
+    tokio::pin!(acquire_fut);
+
+    let acquire_event = tokio::select! {
+        biased;
+        _ = &mut release => AcquireEvent::Released,
+        () = cancel.cancelled() => AcquireEvent::Cancelled,
+        acquired = &mut acquire_fut => AcquireEvent::Acquired(acquired),
+    };
+    let handle = match acquire_event {
+        AcquireEvent::Acquired(Some(handle)) => handle,
+        AcquireEvent::Acquired(None) => return,
+        AcquireEvent::Released | AcquireEvent::Cancelled => {
+            if acquire_started.load(Ordering::Relaxed)
+                && let Ok(Some(handle)) = tokio::time::timeout(settle_timeout, acquire_fut).await
+            {
+                close(handle).await;
+            }
+            return;
+        }
+    };
+
+    let hold_event = tokio::select! {
+        biased;
+        _ = &mut release => HoldEvent::Released,
+        () = cancel.cancelled() => HoldEvent::Cancelled,
+    };
+    match hold_event {
+        HoldEvent::Released | HoldEvent::Cancelled => close(handle).await,
+    }
 }
 
 /// Best-effort dispatch of a desktop notification through `org.freedesktop.portal.Notification`.
@@ -209,9 +303,11 @@ pub fn notify_background(
     scope: &crate::service::task_manager::Scope,
     notification: DesktopNotification,
 ) {
-    drop(scope.spawn_named("Desktop notification", async move {
-        send_notification(notification).await;
-    }));
+    drop(
+        scope.spawn_cancellable_named("Desktop notification", async move {
+            send_notification(notification).await;
+        }),
+    );
 }
 
 #[cfg(test)]

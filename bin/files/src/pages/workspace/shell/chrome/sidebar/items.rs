@@ -15,13 +15,12 @@ use gds::ui::navigation::{
     CornerActionProps, CornerButtonProps, NavItemContentProps, NavItemDetailsProps,
     NavItemHeaderProps, NavItemLabelProps, NavItemProps,
 };
-use gds::ui::{HeldModifier, IconName, Shortcut, ThemedIconProps};
+use gds::ui::{HeldModifier, IconName, Shortcut, SpinnerProps, ThemedIconProps};
 use zgui::prelude::*;
 use zgui::reactive::{RenderEffect, RwSignal, on_cleanup_local};
 use zgui::view::{events, install_stylesheet as install_sheet};
 use zgui::vocab::{PointerButton, SharedString};
 use zgui::{css, view};
-use zgui_ui::SpinnerProps;
 
 use super::super::track_language;
 use crate::entities::file::ui::{EntryPresentation, FileIcon};
@@ -216,9 +215,9 @@ pub(super) fn sidebar_quick_access_item(ctx: &Context, path: PathBuf) -> AnyView
     let label = quick_access_label(&path);
     let icon = FileIcon::directory_icon(&path);
     let icon_candidates = FileIcon::directory_icon_candidates(&path);
-    let cursor = ctx.0.sidebar_cursor;
-    let region_sig = ctx.0.sidebar_region;
-    let focus_visible = region::use_focus_visible(ctx.0.quick_access_node);
+    let cursor = ctx.sidebar().cursor;
+    let region_sig = ctx.sidebar().region;
+    let focus_visible = region::use_focus_visible(ctx.focus().quick_access);
     let open_click = ctx.clone();
     let open_aux = ctx.clone();
     let path_click = path.clone();
@@ -294,9 +293,9 @@ pub(super) fn sidebar_volume(
     let action = ctx.clone();
     let device = volume.id.clone();
     let candidate = SidebarRow::Volume(volume.id.clone());
-    let cursor = ctx.0.sidebar_cursor;
-    let region_sig = ctx.0.sidebar_region;
-    let focus_visible = region::use_focus_visible(ctx.0.volumes_node);
+    let cursor = ctx.sidebar().cursor;
+    let region_sig = ctx.sidebar().region;
+    let focus_visible = region::use_focus_visible(ctx.focus().volumes);
     let selected = Signal::derive_local({
         let id = volume.id.clone();
         move || active.get().as_ref() == Some(&id)
@@ -307,8 +306,8 @@ pub(super) fn sidebar_volume(
             && cursor.with(|row| row.as_ref() == Some(&candidate))
     });
 
-    let status = ctx.0.volumes.capacity(&volume.id);
-    let volume_busy = ctx.0.volumes.is_busy(&volume.id);
+    let status = ctx.services().volumes.capacity(&volume.id);
+    let volume_busy = ctx.services().volumes.is_busy(&volume.id);
     let mut hint = vec![volume.name.clone(), volume.filesystem.clone()];
     if volume.system_mount {
         hint.push(i18n::text("device-system-volume"));
@@ -393,7 +392,7 @@ pub(super) fn sidebar_volume(
                     )
                     NavItemLabel {{name}}
                     {volume_busy.then(|| AnyView::new(view! {
-                        Spinner(class = "gds-files-volume-spinner")
+                        Spinner(size = 14.0, class = "gds-files-volume-spinner")
                     }))}
                 }
                 box(class = "gds-files-volume-details") {
@@ -422,9 +421,9 @@ pub(super) fn sidebar_location(
     let label = Signal::derive_local(move || i18n::text(target.label_id()));
     let icon = target.icon();
     let icon_candidates = target.icon_candidates();
-    let cursor = ctx.0.sidebar_cursor;
-    let region_sig = ctx.0.sidebar_region;
-    let focus_visible = region::use_focus_visible(ctx.0.locations_node);
+    let cursor = ctx.sidebar().cursor;
+    let region_sig = ctx.sidebar().region;
+    let focus_visible = region::use_focus_visible(ctx.focus().locations);
     let open = ctx.clone();
     let selected = Signal::derive_local({
         let ctx = ctx.clone();
@@ -542,9 +541,9 @@ pub(super) fn sidebar_tab(
     let action_collapsed = ctx.clone();
     let middle_close = ctx.clone();
     let hovered = RwSignal::new_local(false);
-    let cursor = ctx.0.sidebar_cursor;
-    let region_sig = ctx.0.sidebar_region;
-    let focus_visible = region::use_focus_visible(ctx.0.tabs_node);
+    let cursor = ctx.sidebar().cursor;
+    let region_sig = ctx.sidebar().region;
+    let focus_visible = region::use_focus_visible(ctx.focus().tabs);
 
     let selected = Signal::derive_local({
         let ctx = ctx.clone();
@@ -616,7 +615,11 @@ pub(super) fn sidebar_tab(
         })
     });
 
-    let no_drag_exp = ctx.0.window.as_ref().map(WindowHandle::no_drag_handler);
+    let no_drag_exp = ctx
+        .services()
+        .window
+        .as_ref()
+        .map(WindowHandle::no_drag_handler);
 
     let core_item = AnyView::new(view! {
         NavItem(

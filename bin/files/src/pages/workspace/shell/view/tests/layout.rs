@@ -197,7 +197,9 @@ fn column_header_resize_drag_tracks_continuous_pointer_moves_without_losing_capt
         .with_size(1280.0, 800.0)
         .run_on(driver, move || {
             let scope: Scope = bg_scope.clone();
-            let app = crate::app::with_test_mime(Gds::install(scope.clone()));
+            let app = crate::entities::file::directory::MimeCatalog::install_fixture(Gds::install(
+                scope.clone(),
+            ));
             app.appearance().motion().set_enabled(false);
             let _ = app.appearance().install_window_sheet();
             app.i18n()
@@ -311,7 +313,7 @@ fn grid_thumbnails_and_fallbacks_preserve_details_layout_across_selection_change
         zgui::reactive::flush();
         harness.settle(8);
 
-        let cache = browser.0.inspections.get_untracked();
+        let cache = browser.inspections().cache();
         super::wait_for_ui(
             &mut harness,
             "decoded thumbnail painted in Grid and Details",
@@ -448,7 +450,9 @@ fn grid_thumbnails_and_fallbacks_preserve_details_layout_across_selection_change
         .with_size(1280.0, 800.0)
         .run_on(driver, move || {
             let scope: Scope = bg_scope.clone();
-            let app = crate::app::with_test_mime(Gds::install(scope.clone()));
+            let app = crate::entities::file::directory::MimeCatalog::install_fixture(Gds::install(
+                scope.clone(),
+            ));
             app.appearance().motion().set_enabled(false);
             let _ = app.appearance().install_window_sheet();
             app.i18n()
@@ -492,7 +496,7 @@ fn fresh_launch_ctrl_b_toggles_sidebar_repeatedly_across_frame_zero_transitions_
         let mut harness = Harness::new(handler);
         let browser = browser_slot.borrow().clone().expect("browser constructed");
         assert!(
-            browser.0.sidebar.get_untracked(),
+            browser.sidebar().open.get_untracked(),
             "sidebar starts expanded at desktop width"
         );
 
@@ -500,7 +504,7 @@ fn fresh_launch_ctrl_b_toggles_sidebar_repeatedly_across_frame_zero_transitions_
         for (step, expected) in [false, true, false, true].into_iter().enumerate() {
             send_ctrl_b(&mut harness);
             assert_eq!(
-                browser.0.sidebar.get_untracked(),
+                browser.sidebar().open.get_untracked(),
                 expected,
                 "Frame-0 Ctrl+B press #{} expected sidebar == {expected}",
                 step + 1
@@ -545,7 +549,7 @@ fn fresh_launch_ctrl_b_toggles_sidebar_repeatedly_across_frame_zero_transitions_
             assert_content_width_matches_layout(&browser);
             assert_directory_header_and_row_cell_parity(&browser, &[0, 1]);
             assert_eq!(
-                browser.0.sidebar.get_untracked(),
+                browser.sidebar().open.get_untracked(),
                 expected,
                 "interrupted Ctrl+B transition {}",
                 step + 1
@@ -558,7 +562,7 @@ fn fresh_launch_ctrl_b_toggles_sidebar_repeatedly_across_frame_zero_transitions_
             send_ctrl_b(&mut harness);
             wait_for_width(&mut harness, expected);
             assert_eq!(
-                browser.0.sidebar.get_untracked(),
+                browser.sidebar().open.get_untracked(),
                 expected,
                 "completed Ctrl+B transition {}",
                 step + 1
@@ -588,7 +592,7 @@ fn fresh_launch_ctrl_b_toggles_sidebar_repeatedly_across_frame_zero_transitions_
             zgui::reactive::flush();
             harness.settle(4);
             assert_eq!(
-                browser.0.sidebar.get_untracked(),
+                browser.sidebar().open.get_untracked(),
                 expected,
                 "Tab-focused Ctrl+B press #{} expected sidebar == {expected}",
                 step + 1
@@ -614,7 +618,7 @@ fn fresh_launch_ctrl_b_toggles_sidebar_repeatedly_across_frame_zero_transitions_
             zgui::reactive::flush();
             harness.settle(4);
             assert_eq!(
-                browser.0.sidebar.get_untracked(),
+                browser.sidebar().open.get_untracked(),
                 expected,
                 "Heading-focused Ctrl+B press #{} expected sidebar == {expected}",
                 step + 1
@@ -642,7 +646,7 @@ fn fresh_launch_ctrl_b_toggles_sidebar_repeatedly_across_frame_zero_transitions_
         assert_content_width_matches_layout(&browser);
         send_ctrl_b(&mut harness);
         assert!(
-            browser.0.sidebar.get_untracked(),
+            browser.sidebar().open.get_untracked(),
             "Ctrl+B in micro mode (< 600px) must not flip underlying sidebar state"
         );
 
@@ -651,7 +655,7 @@ fn fresh_launch_ctrl_b_toggles_sidebar_repeatedly_across_frame_zero_transitions_
             size: Size::new(DevicePx(960.0), DevicePx(800.0)),
         });
         super::drive_ui_deadlines_until(&mut harness, "scaled workspace size", || {
-            browser.0.window_width.get_untracked() == 960.0 / 1.25
+            browser.chrome().window_width.get_untracked() == 960.0 / 1.25
         });
         wait_for_width(&mut harness, true);
         assert_content_width_matches_layout(&browser);
@@ -667,7 +671,9 @@ fn fresh_launch_ctrl_b_toggles_sidebar_repeatedly_across_frame_zero_transitions_
         .with_size(1280.0, 800.0)
         .run_on(driver, move || {
             let scope: Scope = bg_scope.clone();
-            let app = crate::app::with_test_mime(Gds::install(scope.clone()));
+            let app = crate::entities::file::directory::MimeCatalog::install_fixture(Gds::install(
+                scope.clone(),
+            ));
             app.appearance().motion().set_enabled(true);
             let _ = app.appearance().install_window_sheet();
             app.i18n()
@@ -922,7 +928,9 @@ fn item_properties_dialog_keeps_stable_height_across_tabs_and_recursive_toggle()
         .with_size(1280.0, 800.0)
         .run_on(driver, move || {
             let scope: Scope = bg_scope.clone();
-            let app = crate::app::with_test_mime(Gds::install(scope.clone()));
+            let app = crate::entities::file::directory::MimeCatalog::install_fixture(Gds::install(
+                scope.clone(),
+            ));
             app.appearance().motion().set_enabled(false);
             let _ = app.appearance().install_window_sheet();
             app.i18n()

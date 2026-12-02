@@ -3,7 +3,7 @@
 #[cfg(test)]
 mod tests;
 
-use zgui::geom::{Css, CssPx, Point, Rect, Size};
+use zgui::geom::{Css, CssPx, Point, Rect};
 use zgui::prelude::*;
 use zgui::reactive::{LocalStorage, UnsyncCallback};
 use zgui::view::{AttrName, ListenerOptions, events};
@@ -11,6 +11,7 @@ use zgui::vocab::PointerButton;
 use zgui::{component, css, view};
 
 pub use crate::appearance::tokens::DataListStyle;
+use crate::ui::support::{node_css_bounds, node_scale};
 pub use zgui_ui::virtualize::{VirtualList, VirtualListProps, VirtualWindow, Virtualize};
 
 const LIST_SHEET: &str = "gds-ui-list";
@@ -226,33 +227,11 @@ fn render_list_surface(
                 ) {
                     return;
                 }
-                let Some(bounds_dev) = surface_ref.window_bounds() else {
+                let Some(bounds) = node_css_bounds(&surface_ref) else {
                     return;
                 };
-                let scale = surface_ref.scale();
-                let scale = if scale.is_finite() && scale > 0.0 {
-                    scale
-                } else {
-                    1.0
-                };
-                let bounds = Rect::new(
-                    Point::new(
-                        CssPx(bounds_dev.origin.x.0 / scale),
-                        CssPx(bounds_dev.origin.y.0 / scale),
-                    ),
-                    Size::new(
-                        CssPx(bounds_dev.size.width.0 / scale),
-                        CssPx(bounds_dev.size.height.0 / scale),
-                    ),
-                );
                 let scroll_y = scroll_ref.map_or(CssPx(0.0), |scroll| {
-                    let scroll_scale = scroll.scale();
-                    let s = if scroll_scale.is_finite() && scroll_scale > 0.0 {
-                        scroll_scale
-                    } else {
-                        scale
-                    };
-                    CssPx(scroll.scroll_position().offset.y.0 / s)
+                    CssPx(scroll.scroll_position().offset.y.0 / node_scale(&scroll))
                 });
                 let geometry = ListGeometry {
                     rows: rows.get_untracked(),

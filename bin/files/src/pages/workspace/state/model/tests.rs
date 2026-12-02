@@ -59,10 +59,83 @@ fn concurrent_tasks_preserve_insertion_order_and_cancel_independently() {
     assert_eq!(tasks.items()[0].key, FILES_TASK_KEY);
     assert_eq!(tasks.items()[1].key, remote_key);
 
-    tasks.sync(remote_key.clone(), None);
+    let _ = tasks.finish(&remote_key);
     assert_eq!(tasks.len(), 1);
     tasks.cancel_all();
     assert!(files_token.is_cancelled());
+}
+
+#[test]
+fn background_tasks_track_remote_connections_and_trigger_cancel_all_hooks() {
+    let mut tasks = BackgroundTasks::default();
+    let token_a = CancellationToken::new();
+    let token_b = CancellationToken::new();
+    let hits = Rc::new(Cell::new(0usize));
+    let hits_a = Rc::clone(&hits);
+    let hits_b = Rc::clone(&hits);
+
+    tasks.upsert(
+        BackgroundTask::new(remote_task_key(10), "Uploading", token_a.clone())
+            .with_on_cancel(move || hits_a.set(hits_a.get() + 1)),
+    );
+    tasks.upsert(
+        BackgroundTask::new(FILES_TASK_KEY, "Pasting", token_b.clone())
+            .with_on_cancel(move || hits_b.set(hits_b.get() + 1)),
+    );
+    assert!(tasks.set_connection_keys(
+        &remote_task_key(10),
+        vec!["sftp://alice@alpha.example".to_owned()],
+    ));
+    assert!(tasks.has_task_for_connection("sftp://alice@alpha.example"));
+    assert!(!tasks.has_task_for_connection("sftp://alice@beta.example"));
+
+    // `trigger_cancel_all` cancels every token immediately and returns hooks so the caller can
+    // execute them after releasing any reactive signal borrow.
+    let hooks = tasks.trigger_cancel_all();
+    assert!(token_a.is_cancelled());
+    assert!(token_b.is_cancelled());
+    assert_eq!(hits.get(), 0);
+    assert_eq!(hooks.len(), 2);
+    for hook in hooks {
+        hook();
+    }
+    assert_eq!(hits.get(), 2);
+
+    // Second trigger is idempotent and returns no duplicate hooks.
+    assert!(tasks.trigger_cancel_all().is_empty());
+
+    let _ = tasks.finish(&remote_task_key(10));
+    assert!(!tasks.has_task_for_connection("sftp://alice@alpha.example"));
+}
+
+#[test]
+fn row_live_local_path_excludes_trash_original_path() {
+    use std::path::PathBuf;
+
+    use crate::{
+        entities::file::directory::{Entry, EntryDetails, EntryKind},
+        features::file_operations::recycle,
+        pages::workspace::state::model::Row,
+    };
+
+    let live_path = PathBuf::from("/tmp/recreated.txt");
+    let file_row = Row::File(Entry::new(
+        live_path.clone(),
+        "recreated.txt".into(),
+        EntryKind::File,
+        Some(5),
+        None,
+        EntryDetails::default(),
+    ));
+    assert_eq!(file_row.path(), Some(live_path.as_path()));
+    assert_eq!(file_row.live_local_path(), Some(live_path.as_path()));
+
+    let trash_row = Row::Trash(recycle::Entry::test_fixture(
+        "trash-id-1",
+        live_path.clone(),
+    ));
+    assert_eq!(trash_row.path(), Some(live_path.as_path()));
+    assert_eq!(trash_row.live_local_path(), None);
 }
 
 #[test]
@@ -203,4 +276,82 @@ fn fifty_thousand_row_tab_selected_lookup_and_history_compaction() {
             RowKey::Local(dir_a.join("entry-00101.txt")),
         ]
     );
+}
+
+#[test]
+fn tab_strip_enforces_non_empty_and_active_bounds_across_mutations() {
+    use std::path::PathBuf;
+
+    use super::{Tab, TabStrip};
+    use crate::entities::location::{Location, places::Places};
+
+    let places = Places::default();
+    let loc_a = Location::from(PathBuf::from("/tmp/strip-a").as_path());
+    let loc_b = Location::from(PathBuf::from("/tmp/strip-b").as_path());
+    let loc_c = Location::from(PathBuf::from("/tmp/strip-c").as_path());
+    let loc_home = Location::from(PathBuf::from("/tmp/strip-home").as_path());
+
+    let mut strip = TabStrip::new(vec![Tab::new(1, loc_a, &places, false)], 0);
+    assert_eq!(strip.len(), 1);
+    assert_eq!(strip.active_index(), 0);
+    assert_eq!(strip.active().id, 1);
+
+    strip.insert_and_activate(1, Tab::new(2, loc_b, &places, false));
+    assert_eq!(strip.len(), 2);
+    assert_eq!(strip.active_index(), 1);
+    assert_eq!(strip.active().id, 2);
+
+    assert!(!strip.select(5));
+    assert!(!strip.select(1));
+    assert!(strip.select(0));
+    assert_eq!(strip.active().id, 1);
+
+    // Removing an inactive tab before/after active preserves active identity.
+    strip.insert_batch_and_activate_last(2, vec![Tab::new(3, loc_c, &places, false)]);
+    assert_eq!(strip.active().id, 3);
+    let (removed, replacement) = strip.remove_or_replace(0, || {
+        panic!("fallback must not run while other tabs remain")
+    });
+    assert_eq!(removed.id, 1);
+    assert_eq!(replacement, None);
+    assert_eq!(strip.active().id, 3);
+    assert_eq!(strip.active_index(), 1);
+
+    // Removing down to the final tab invokes fallback and keeps strip non-empty with active = 0.
+    let _ = strip.remove_or_replace(1, || unreachable!());
+    assert_eq!(strip.len(), 1);
+    assert_eq!(strip.active_index(), 0);
+    assert_eq!(strip.active().id, 2);
+
+    let (removed_last, replacement_id) =
+        strip.remove_or_replace(0, || Tab::new(99, loc_home, &places, false));
+    assert_eq!(removed_last.id, 2);
+    assert_eq!(replacement_id, Some(99));
+    assert_eq!(strip.len(), 1);
+    assert_eq!(strip.active_index(), 0);
+    assert_eq!(strip.active().id, 99);
+}
+
+#[test]
+#[should_panic(expected = "TabStrip requires at least one tab")]
+fn tab_strip_rejects_empty_vec() {
+    let _ = super::TabStrip::new(Vec::new(), 0);
+}
+
+#[test]
+#[should_panic(expected = "out of bounds")]
+fn tab_strip_rejects_out_of_bounds_active_index() {
+    use std::path::PathBuf;
+
+    use super::{Tab, TabStrip};
+    use crate::entities::location::{Location, places::Places};
+
+    let places = Places::default();
+    let tab = Tab::new(
+        1,
+        Location::from(PathBuf::from("/tmp/x").as_path()),
+        &places,
+        false,
+    );
+    let _ = TabStrip::new(vec![tab], 1);
 }

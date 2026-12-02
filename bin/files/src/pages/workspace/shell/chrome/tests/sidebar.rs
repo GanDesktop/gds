@@ -124,8 +124,8 @@ fn mounted_device_below_the_fold_can_be_opened_from_the_keyboard() {
         |harness, browser| {
             let surface = harness.platform().offscreens()[0].clone();
             let viewport = browser
-                .0
-                .volumes_node
+                .focus()
+                .volumes
                 .window_bounds()
                 .expect("volume list viewport");
             let buttons = collect_live_buttons(&surface);
@@ -157,7 +157,7 @@ fn mounted_device_below_the_fold_can_be_opened_from_the_keyboard() {
 fn new_tab_can_be_opened_from_the_collapsed_sidebar() {
     let temp = tempfile::tempdir().expect("tempdir");
     run_chrome_harness(temp.path(), |harness, browser| {
-        browser.0.window_width.set(540.0);
+        browser.chrome().window_width.set(540.0);
         flush();
         harness.settle(16);
         let original = browser.read_untracked(|ws| ws.tab().id);
@@ -171,7 +171,7 @@ fn new_tab_can_be_opened_from_the_collapsed_sidebar() {
 fn collapsed_pinned_tab_has_one_usable_unpin_action() {
     let temp = tempfile::tempdir().expect("tempdir");
     run_chrome_harness(temp.path(), |harness, browser| {
-        browser.0.window_width.set(540.0);
+        browser.chrome().window_width.set(540.0);
         Navigator(browser).toggle_pin(0);
         flush();
         harness.settle(16);
@@ -289,7 +289,7 @@ fn sidebar_heading_keeps_single_dom_node_and_shows_tooltip_only_when_rail_is_col
         harness.settle(16);
 
         assert!(
-            !browser.0.sidebar.get_untracked(),
+            !browser.sidebar().open.get_untracked(),
             "clicking PanelLeft must collapse sidebar"
         );
         assert_eq!(
@@ -351,7 +351,7 @@ fn sidebar_heading_keeps_single_dom_node_and_shows_tooltip_only_when_rail_is_col
         harness.settle(16);
 
         assert!(
-            browser.0.sidebar.get_untracked(),
+            browser.sidebar().open.get_untracked(),
             "second click on PanelLeft must expand sidebar"
         );
         assert_eq!(browser.sidebar_width().get_untracked(), SIDEBAR_WIDTH);
@@ -479,13 +479,13 @@ fn quick_access_current_tab_click_context_menu_tab_drag_reorder_and_accordion_mo
             let surface = harness.platform().offscreens()[0].clone();
 
             wait_for_directory(harness, browser, &home);
-            assert!(browser.0.quick_access_node.window_bounds().is_none());
+            assert!(browser.focus().quick_access.window_bounds().is_none());
             send_key_chord(harness, KeyEvent::character("q"), Modifiers::ALT);
             harness.settle(12);
-            assert!(browser.0.quick_access_node.window_bounds().is_some());
+            assert!(browser.focus().quick_access.window_bounds().is_some());
             assert!(
                 !browser
-                    .0
+                    .services()
                     .preferences
                     .snapshot()
                     .files
@@ -505,19 +505,19 @@ fn quick_access_current_tab_click_context_menu_tab_drag_reorder_and_accordion_mo
 
             browser.edit_preferences(|p| p.files.sidebar.show_quick_access = false);
             harness.settle(12);
-            assert!(browser.0.quick_access_node.window_bounds().is_none());
+            assert!(browser.focus().quick_access.window_bounds().is_none());
             browser.edit_preferences(|p| p.files.sidebar.show_quick_access = true);
             harness.settle(12);
 
             // 1. Tall window (1240x760): Quick Access & Locations are BOTH expanded simultaneously.
             let qa_bounds_tall = browser
-                .0
-                .quick_access_node
+                .focus()
+                .quick_access
                 .window_bounds()
                 .expect("expanded quick access bounds in tall window");
             let loc_bounds_tall = browser
-                .0
-                .locations_node
+                .focus()
+                .locations
                 .window_bounds()
                 .expect("expanded locations bounds in tall window");
             assert!(
@@ -634,8 +634,8 @@ fn quick_access_current_tab_click_context_menu_tab_drag_reorder_and_accordion_mo
             // Right-clicking Desktop -> Downloads -> Pictures -> heading back-to-back without
             // dismissing must ALWAYS keep exactly one context menu open (never stacked menus).
             let qa_bounds_now = browser
-                .0
-                .quick_access_node
+                .focus()
+                .quick_access
                 .window_bounds()
                 .expect("current quick access bounds");
             let buttons = collect_live_buttons(&surface);
@@ -782,7 +782,7 @@ fn quick_access_current_tab_click_context_menu_tab_drag_reorder_and_accordion_mo
             );
             assert!(
                 !browser
-                    .0
+                    .services()
                     .preferences
                     .snapshot()
                     .files
@@ -804,19 +804,19 @@ fn quick_access_current_tab_click_context_menu_tab_drag_reorder_and_accordion_mo
             // 6. Responsive vertical accordion mode: shrink window to 1240x500 (sidebar < 540px).
             resize_browser(harness, browser, 1240.0, 500.0);
             assert!(
-                browser.0.sidebar_in_accordion.get_untracked(),
+                browser.sidebar().in_accordion.get_untracked(),
                 "short window must activate sidebar accordion mode"
             );
             // Initially Quick Access stays expanded while Locations collapses without mutating prefs.
             let qa_short = browser
-                .0
-                .quick_access_node
+                .focus()
+                .quick_access
                 .window_bounds()
                 .expect("Quick Access stays expanded initially in accordion mode");
             assert!(qa_short.size.height.0 > 60.0);
             let loc_short_h = browser
-                .0
-                .locations_node
+                .focus()
+                .locations
                 .window_bounds()
                 .map_or(0.0, |r| r.size.height.0);
             assert!(
@@ -825,7 +825,7 @@ fn quick_access_current_tab_click_context_menu_tab_drag_reorder_and_accordion_mo
             );
             assert!(
                 !browser
-                    .0
+                    .services()
                     .preferences
                     .snapshot()
                     .files
@@ -845,14 +845,14 @@ fn quick_access_current_tab_click_context_menu_tab_drag_reorder_and_accordion_mo
                 (loc_h_bounds.origin.y.0 + loc_h_bounds.size.height.0 * 0.5) / scale,
             );
             let loc_after = browser
-                .0
-                .locations_node
+                .focus()
+                .locations
                 .window_bounds()
                 .expect("Locations expanded after click in accordion mode");
             assert!(loc_after.size.height.0 > 60.0);
             let qa_after_h = browser
-                .0
-                .quick_access_node
+                .focus()
+                .quick_access
                 .window_bounds()
                 .map_or(0.0, |r| r.size.height.0);
             assert!(
@@ -861,7 +861,7 @@ fn quick_access_current_tab_click_context_menu_tab_drag_reorder_and_accordion_mo
             );
             assert!(
                 !browser
-                    .0
+                    .services()
                     .preferences
                     .snapshot()
                     .files
@@ -872,15 +872,15 @@ fn quick_access_current_tab_click_context_menu_tab_drag_reorder_and_accordion_mo
 
             // Resizing back to tall window (1240x760) exits accordion mode and restores BOTH expanded!
             resize_browser(harness, browser, 1240.0, 760.0);
-            assert!(!browser.0.sidebar_in_accordion.get_untracked());
+            assert!(!browser.sidebar().in_accordion.get_untracked());
             let qa_restored = browser
-                .0
-                .quick_access_node
+                .focus()
+                .quick_access
                 .window_bounds()
                 .expect("Quick Access restored in tall window");
             let loc_restored = browser
-                .0
-                .locations_node
+                .focus()
+                .locations
                 .window_bounds()
                 .expect("Locations restored in tall window");
             assert!(
@@ -956,7 +956,7 @@ fn sidebar_split_dividers_resize_quick_access_and_volumes_and_survive_accordion(
             });
             flush();
             harness.settle(16);
-            let scale = browser.0.quick_access_node.scale().max(1.0);
+            let scale = browser.focus().quick_access.scale().max(1.0);
 
             fn drag_vertical<A: zgui::platform::AppHandler>(
                 harness: &mut zgui_platform_headless::Harness<A>,
@@ -1012,8 +1012,8 @@ fn sidebar_split_dividers_resize_quick_access_and_volumes_and_survive_accordion(
                 "expected 2 sidebar splitters when Quick Access (5 items) and Volumes (3 items) are expanded, got {splitters:?}"
             );
 
-            let qa_h0 = node_h(browser.0.quick_access_node);
-            let vol_h0 = node_h(browser.0.volumes_node);
+            let qa_h0 = node_h(browser.focus().quick_access);
+            let vol_h0 = node_h(browser.focus().volumes);
             let expected_qa_content_h = 5.0 * 36.0 + 4.0 * 4.0;
             let expected_vol_content_h = 3.0 * 62.0 + 2.0 * 4.0;
 
@@ -1026,8 +1026,8 @@ fn sidebar_split_dividers_resize_quick_access_and_volumes_and_survive_accordion(
                 top_s.center_y() as f32 / scale,
                 top_s.center_y() as f32 / scale - 60.0,
             );
-            let qa_capped = node_h(browser.0.quick_access_node);
-            let tabs_after_cap = node_h(browser.0.tabs_node);
+            let qa_capped = node_h(browser.focus().quick_access);
+            let tabs_after_cap = node_h(browser.focus().tabs);
             assert!(
                 qa_capped >= qa_h0 && (qa_capped - expected_qa_content_h).abs() < 1.5,
                 "Quick Access must clamp strictly at its 5-item content height ({expected_qa_content_h}px), got initial={qa_h0}, after_up_drag={qa_capped}"
@@ -1043,9 +1043,9 @@ fn sidebar_split_dividers_resize_quick_access_and_volumes_and_survive_accordion(
                 top_s.center_y() as f32 / scale,
                 top_s.center_y() as f32 / scale + 80.0,
             );
-            let qa_h1 = node_h(browser.0.quick_access_node);
-            let vol_h1 = node_h(browser.0.volumes_node);
-            let tabs_h1 = node_h(browser.0.tabs_node);
+            let qa_h1 = node_h(browser.focus().quick_access);
+            let vol_h1 = node_h(browser.focus().volumes);
+            let tabs_h1 = node_h(browser.focus().tabs);
             assert!(
                 ((qa_capped - qa_h1) - 80.0).abs() < 1.5,
                 "Quick Access should shrink by ~80px (before={qa_capped}, after={qa_h1})"
@@ -1058,7 +1058,7 @@ fn sidebar_split_dividers_resize_quick_access_and_volumes_and_survive_accordion(
                 ((tabs_h1 - tabs_after_cap) - 80.0).abs() < 1.5,
                 "Tabs should grow by ~80px (before={tabs_after_cap}, after={tabs_h1})"
             );
-            let saved_sidebar = browser.0.preferences.snapshot().files.sidebar;
+            let saved_sidebar = browser.services().preferences.snapshot().files.sidebar;
             assert_eq!(
                 saved_sidebar.quick_access_height.map(|v| v.round()),
                 Some(qa_h1.round())
@@ -1078,9 +1078,9 @@ fn sidebar_split_dividers_resize_quick_access_and_volumes_and_survive_accordion(
                 mid_s.center_y() as f32 / scale,
                 mid_s.center_y() as f32 / scale - 50.0,
             );
-            let vol_capped = node_h(browser.0.volumes_node);
-            let qa_after_vol_cap = node_h(browser.0.quick_access_node);
-            let tabs_after_vol_cap = node_h(browser.0.tabs_node);
+            let vol_capped = node_h(browser.focus().volumes);
+            let qa_after_vol_cap = node_h(browser.focus().quick_access);
+            let tabs_after_vol_cap = node_h(browser.focus().tabs);
             assert!(
                 vol_capped >= vol_h1 && (vol_capped - expected_vol_content_h).abs() < 1.5,
                 "Volumes must clamp strictly at its 3-item content height ({expected_vol_content_h}px), got before={vol_h1}, after_up_drag={vol_capped}"
@@ -1095,9 +1095,9 @@ fn sidebar_split_dividers_resize_quick_access_and_volumes_and_survive_accordion(
                 mid_s.center_y() as f32 / scale,
                 mid_s.center_y() as f32 / scale + 60.0,
             );
-            let qa_h2 = node_h(browser.0.quick_access_node);
-            let vol_h2 = node_h(browser.0.volumes_node);
-            let tabs_h2 = node_h(browser.0.tabs_node);
+            let qa_h2 = node_h(browser.focus().quick_access);
+            let vol_h2 = node_h(browser.focus().volumes);
+            let tabs_h2 = node_h(browser.focus().tabs);
             assert!(
                 ((vol_capped - vol_h2) - 60.0).abs() < 1.5,
                 "Volumes should shrink by ~60px (before={vol_capped}, after={vol_h2})"
@@ -1114,16 +1114,16 @@ fn sidebar_split_dividers_resize_quick_access_and_volumes_and_survive_accordion(
             // 5. Shrink into short accordion mode (500px < 680px threshold) and restore (980px):
             //    splitters hide in accordion mode without overwriting persisted custom heights!
             resize_browser(harness, browser, 1240.0, 500.0);
-            assert!(browser.0.sidebar_in_accordion.get_untracked());
+            assert!(browser.sidebar().in_accordion.get_untracked());
             assert!(
                 live_splitters().is_empty(),
                 "sidebar splitters must hide in accordion mode"
             );
 
             resize_browser(harness, browser, 1240.0, 980.0);
-            assert!(!browser.0.sidebar_in_accordion.get_untracked());
-            let qa_restored = node_h(browser.0.quick_access_node);
-            let vol_restored = node_h(browser.0.volumes_node);
+            assert!(!browser.sidebar().in_accordion.get_untracked());
+            let qa_restored = node_h(browser.focus().quick_access);
+            let vol_restored = node_h(browser.focus().volumes);
             assert!(
                 (qa_restored - qa_h2).abs() < 1.5 && (vol_restored - vol_h2).abs() < 1.5,
                 "custom heights must survive accordion trip: expected ({qa_h2}, {vol_h2}), got ({qa_restored}, {vol_restored})"

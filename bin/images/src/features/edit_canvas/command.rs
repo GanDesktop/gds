@@ -2,26 +2,16 @@
 
 use std::sync::Arc;
 
-use gds::service::image::PixelRect;
+use gds::service::image::{PixelRect, ops::TransformSpec};
 
 use crate::entities::document::{AnnotationId, AnnotationItem, DocumentState, SpatialTransformOp};
 
 /// Reversible image transform or annotation mutation stored on [`super::EditHistory`].
 #[derive(Clone, Debug, PartialEq)]
 pub enum EditCommand {
-    RotateCw {
-        before_annotations: Arc<[AnnotationItem]>,
-        after_annotations: Arc<[AnnotationItem]>,
-    },
-    RotateCcw {
-        before_annotations: Arc<[AnnotationItem]>,
-        after_annotations: Arc<[AnnotationItem]>,
-    },
-    FlipHorizontal {
-        before_annotations: Arc<[AnnotationItem]>,
-        after_annotations: Arc<[AnnotationItem]>,
-    },
-    FlipVertical {
+    SpatialTransform {
+        before_spec: TransformSpec,
+        after_spec: TransformSpec,
         before_annotations: Arc<[AnnotationItem]>,
         after_annotations: Arc<[AnnotationItem]>,
     },
@@ -49,6 +39,8 @@ pub enum EditCommand {
 impl EditCommand {
     pub fn build_spatial_transform(op: SpatialTransformOp, doc: &DocumentState) -> Self {
         let (out_w, out_h) = doc.output_dimensions();
+        let before_spec = doc.transform.spec;
+        let after_spec = doc.transform.apply_spatial_transform(op).spec;
         let before_annotations: Arc<[AnnotationItem]> = Arc::from(doc.annotations.as_slice());
         let after_vec: Vec<AnnotationItem> = doc
             .annotations
@@ -56,23 +48,11 @@ impl EditCommand {
             .map(|item| item.apply_spatial_transform(op, out_w, out_h))
             .collect();
         let after_annotations: Arc<[AnnotationItem]> = Arc::from(after_vec);
-        match op {
-            SpatialTransformOp::RotateCw => Self::RotateCw {
-                before_annotations,
-                after_annotations,
-            },
-            SpatialTransformOp::RotateCcw => Self::RotateCcw {
-                before_annotations,
-                after_annotations,
-            },
-            SpatialTransformOp::FlipHorizontal => Self::FlipHorizontal {
-                before_annotations,
-                after_annotations,
-            },
-            SpatialTransformOp::FlipVertical => Self::FlipVertical {
-                before_annotations,
-                after_annotations,
-            },
+        Self::SpatialTransform {
+            before_spec,
+            after_spec,
+            before_annotations,
+            after_annotations,
         }
     }
 
@@ -94,28 +74,12 @@ impl EditCommand {
 
     pub fn apply(&self, doc: &mut DocumentState) {
         match self {
-            Self::RotateCw {
-                after_annotations, ..
+            Self::SpatialTransform {
+                after_spec,
+                after_annotations,
+                ..
             } => {
-                doc.transform.spec.rotation = doc.transform.spec.rotation.rotate_cw();
-                doc.annotations = after_annotations.to_vec();
-            }
-            Self::RotateCcw {
-                after_annotations, ..
-            } => {
-                doc.transform.spec.rotation = doc.transform.spec.rotation.rotate_ccw();
-                doc.annotations = after_annotations.to_vec();
-            }
-            Self::FlipHorizontal {
-                after_annotations, ..
-            } => {
-                doc.transform.spec.flip_h = !doc.transform.spec.flip_h;
-                doc.annotations = after_annotations.to_vec();
-            }
-            Self::FlipVertical {
-                after_annotations, ..
-            } => {
-                doc.transform.spec.flip_v = !doc.transform.spec.flip_v;
+                doc.transform.spec = *after_spec;
                 doc.annotations = after_annotations.to_vec();
             }
             Self::SetCrop {
@@ -145,28 +109,12 @@ impl EditCommand {
 
     pub fn undo(&self, doc: &mut DocumentState) {
         match self {
-            Self::RotateCw {
-                before_annotations, ..
+            Self::SpatialTransform {
+                before_spec,
+                before_annotations,
+                ..
             } => {
-                doc.transform.spec.rotation = doc.transform.spec.rotation.rotate_ccw();
-                doc.annotations = before_annotations.to_vec();
-            }
-            Self::RotateCcw {
-                before_annotations, ..
-            } => {
-                doc.transform.spec.rotation = doc.transform.spec.rotation.rotate_cw();
-                doc.annotations = before_annotations.to_vec();
-            }
-            Self::FlipHorizontal {
-                before_annotations, ..
-            } => {
-                doc.transform.spec.flip_h = !doc.transform.spec.flip_h;
-                doc.annotations = before_annotations.to_vec();
-            }
-            Self::FlipVertical {
-                before_annotations, ..
-            } => {
-                doc.transform.spec.flip_v = !doc.transform.spec.flip_v;
+                doc.transform.spec = *before_spec;
                 doc.annotations = before_annotations.to_vec();
             }
             Self::SetCrop {

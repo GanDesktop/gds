@@ -185,6 +185,39 @@ esac
         );
     }
 
+    #[tokio::test]
+    async fn browse_root_queries_fresh_tags_after_connect_and_remove() {
+        let root = tempfile::tempdir().expect("create temp dir");
+        let tags_file = root.path().join("root-tags.txt");
+        std::fs::write(&tags_file, ".\nalpha\nbeta\n").expect("seed initial root tags");
+        let kio_body = format!(
+            r#"
+case "$1:$2" in
+    ls:tags:/) cat '{}' ;;
+    remove:tags:/alpha) printf '.\nbeta\n' > '{}' ;;
+    *) echo "unexpected arguments: $*" >&2; exit 9 ;;
+esac
+"#,
+            tags_file.display(),
+            tags_file.display()
+        );
+        let commands = commands(root.path(), &kio_body);
+        let backend = Baloo::connect(&commands).await.expect("connect baloo");
+        assert_eq!(
+            backend.browse("").await.expect("initial root tags").tags,
+            ["alpha", "beta"]
+        );
+        backend.remove_tag("alpha").await.expect("remove alpha tag");
+        assert_eq!(
+            backend
+                .browse("")
+                .await
+                .expect("fresh root tags after remove")
+                .tags,
+            ["beta"]
+        );
+    }
+
     /// Supply isolated Baloo data and the installed tags worker in the process environment.
     #[tokio::test]
     #[ignore = "requires GDS_TEST_BALOOCTL, GDS_TEST_KIOCLIENT, GDS_TEST_TAGGED_FILE and isolated BALOO_DB_PATH"]

@@ -14,6 +14,18 @@ fn application_and_shared_catalogs_have_no_conflicting_keys() {
         english.text("new-folder").expect("Files new-folder label"),
         "new-folder"
     );
+    assert_ne!(
+        english
+            .text("settings-appearance")
+            .expect("shared settings-appearance label"),
+        "settings-appearance"
+    );
+    assert_ne!(
+        english
+            .text("font-sample")
+            .expect("shared font-sample label"),
+        "font-sample"
+    );
 
     let chinese =
         prepare(Language::Chinese).expect("Chinese Files and shared messages must compose");
@@ -26,5 +38,17 @@ fn application_and_shared_catalogs_have_no_conflicting_keys() {
     assert_ne!(
         chinese.text("new-folder").expect("Files new-folder label"),
         "new-folder"
+    );
+    assert_ne!(
+        chinese
+            .text("settings-appearance")
+            .expect("shared settings-appearance label"),
+        "settings-appearance"
+    );
+    assert_ne!(
+        chinese
+            .text("font-sample")
+            .expect("shared font-sample label"),
+        "font-sample"
     );
 }

@@ -3,7 +3,7 @@
     "rust-analyzer": {
       "initialization_options": {
         "cargo": {
-          "features": ["files", "agents", "portal", "nixes"]
+          "features": ["files", "images", "portal"]
         },
         "check": {
           "command": "clippy"

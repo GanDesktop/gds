@@ -14,7 +14,7 @@ use zgui::view::install_stylesheet;
 use zgui::view::time::{TimeoutHandle, set_timeout};
 use zgui::view::{ScrollBehavior, ScrollTarget};
 use zgui::vocab::{Key, Modifiers, NamedKey, SharedString};
-use zgui::{component, view};
+use zgui::{component, css, view};
 use zgui_ui::prelude::*;
 
 pub use window::{OpenLogs, Options, init, is_enabled, open, store};
@@ -23,6 +23,7 @@ use crate::app::Gds;
 use crate::i18n;
 use crate::service::logs::{Entry, Level, Store};
 use crate::ui::button::{ButtonSize, IconButtonProps};
+use crate::ui::field::InputFieldProps;
 use crate::ui::icon::{IconName, IconProps};
 use crate::ui::task_manager::TaskManagerViewProps;
 use crate::ui::tooltip::wrap_tokens;
@@ -41,7 +42,8 @@ const ROW_HEIGHT: f32 = 22.0;
 const UPDATE_INTERVAL: Duration = Duration::from_millis(50);
 const SHEET: &str = "gds-logs";
 
-const LOGS_CSS: &str = "
+const LOGS_CSS: &str = css!(
+    r#"
 .gds-frame.gds-debug-frame {
     background-color: var(--gds-content-bg, var(--gds-content));
 }
@@ -110,19 +112,6 @@ const LOGS_CSS: &str = "
     flex: 1 1 0;
     min-width: 0;
 }
-.gds-logs-search-group.gds-logs-search-group {
-    width: 100%;
-    height: 32px;
-    border-radius: 6px;
-    background-color: var(--gds-content);
-    border: 1px solid var(--gds-outline);
-    box-shadow: none;
-}
-.gds-logs-search-group.gds-logs-search-group:focus-within {
-    border-color: var(--gds-primary);
-    box-shadow: none;
-    outline: none;
-}
 .gds-logs-list-host {
     display: flex;
     flex-direction: column;
@@ -161,8 +150,8 @@ const LOGS_CSS: &str = "
     color: var(--gds-muted-foreground);
     white-space: nowrap;
 }
-.gds-logs-row[data-selected=\"true\"] .gds-logs-time,
-.gds-logs-row[data-selected=\"true\"] .gds-logs-target {
+.gds-logs-row[data-selected="true"] .gds-logs-time,
+.gds-logs-row[data-selected="true"] .gds-logs-target {
     color: inherit;
 }
 .gds-logs-level {
@@ -173,11 +162,11 @@ const LOGS_CSS: &str = "
 .gds-logs-level--default {
     color: var(--gds-foreground);
 }
-.gds-logs-row[data-selected=\"true\"] .gds-logs-level--default {
+.gds-logs-row[data-selected="true"] .gds-logs-level--default {
     color: inherit;
 }
 .gds-logs-level--warn {
-    color: var(--gds-warning, #d97706);
+    color: var(--gds-warning);
 }
 .gds-logs-level--error {
     color: var(--gds-error);
@@ -233,7 +222,8 @@ const LOGS_CSS: &str = "
     color: var(--gds-muted-foreground);
     font-size: var(--gds-text-xs, 12px);
 }
-";
+"#
+);
 
 fn format_time(time: std::time::SystemTime) -> String {
     let datetime: DateTime<Utc> = time.into();
@@ -427,10 +417,10 @@ pub fn LogViewer() -> impl IntoView {
     });
 
     let search_placeholder = Signal::derive_local(|| i18n::text("logs-search"));
-    let clear_search_label = Signal::derive_local(|| i18n::text("close"));
     let clear_label = Signal::derive_local(|| i18n::text("logs-clear"));
     let copy_label = Signal::derive_local(|| i18n::text("logs-copy-selected"));
     let close_detail_label = Signal::derive_local(|| i18n::text("logs-close-detail"));
+    let logs_list_label = Signal::derive_local(|| i18n::text("logs-tab-logs"));
 
     let on_clear = {
         let store = active_store.clone();
@@ -548,7 +538,7 @@ pub fn LogViewer() -> impl IntoView {
         let list = targets.get();
         let mut items = Vec::with_capacity(list.len() + 1);
         items.push(AnyView::new(view! {
-            SelectItem(value = ALL_KEY) {{i18n::text("logs-all-targets")}}
+            SelectItem(value = ALL_KEY) {{move || i18n::text("logs-all-targets")}}
         }));
         for target in list {
             let label = target.clone();
@@ -627,40 +617,15 @@ pub fn LogViewer() -> impl IntoView {
                         }
                     }
                     box(class = "gds-logs-search-wrap") {
-                        InputGroup(class = "gds-logs-search-group") {
-                            InputGroupAddon {
-                                Icon(name = IconName::Search, size = 16.0)
-                            }
-                            InputGroupInput(
-                                node_ref = search_ref,
-                                value = Binding::from(query),
-                                placeholder = search_placeholder.get_untracked(),
-                                a11y:label = search_placeholder.get_untracked(),
-                            ) {}
-                            {move || {
-                                if query.get().is_empty() {
-                                    return None;
-                                }
-                                let s_ref = search_ref;
-                                Some(
-                                    view! {
-                                        InputGroupAddon(align = InputGroupAddonAlign::InlineEnd) {
-                                            InputGroupButton(
-                                                size = InputGroupButtonSize::IconXs,
-                                                a11y:label = clear_search_label.get_untracked(),
-                                                on:click = move |_| {
-                                                    query.set(String::new());
-                                                    s_ref.focus();
-                                                },
-                                            ) {
-                                                Icon(name = IconName::X, size = 14.0)
-                                            }
-                                        }
-                                    }
-                                    .into_view(),
-                                )
-                            }}
-                        }
+                        InputField(
+                            node_ref = search_ref,
+                            compact = true,
+                            leading_icon = IconName::Search,
+                            clearable = true,
+                            placeholder = search_placeholder,
+                            label = search_placeholder,
+                            value = Binding::from(query),
+                        )
                     }
                     IconButton(
                         icon = IconName::ListX,
@@ -674,17 +639,28 @@ pub fn LogViewer() -> impl IntoView {
                         count = visible_count,
                         row_size = ROW_HEIGHT,
                         overscan = 6,
-                        label = "Logs",
+                        a11y:label = move || logs_list_label.get(),
                         node_ref = list_ref,
                         class = "gds-logs-list",
                         row = move |index| {
-                            let row_view = move || {
-                                let entry = visible.with(|indices| {
+                            let entry_id = Memo::new(move |_| {
+                                visible.with(|indices| {
                                     let entry_idx = *indices.get(index)?;
-                                    snapshot.with(|snap| snap.entries.get(entry_idx).cloned())
+                                    snapshot.with(|snap| snap.entries.get(entry_idx).map(|e| e.id))
+                                })
+                            });
+                            let row_view = move || {
+                                let id = entry_id.get()?;
+                                let entry = visible.with_untracked(|indices| {
+                                    snapshot.with_untracked(|snap| {
+                                        indices
+                                            .get(index)
+                                            .and_then(|&entry_idx| snap.entries.get(entry_idx))
+                                            .filter(|e| e.id == id)
+                                            .or_else(|| snap.entries.iter().find(|e| e.id == id))
+                                            .cloned()
+                                    })
                                 })?;
-                                let is_selected = selected.get() == Some(entry.id);
-                                let id = entry.id;
                                 let time_str = format_time(entry.time);
                                 let level_str = entry.level.as_str().to_owned();
                                 let lvl_cls = level_class(entry.level);
@@ -694,7 +670,9 @@ pub fn LogViewer() -> impl IntoView {
                                 Some(view! {
                                     box(
                                         class = "gds-list-row gds-logs-row",
-                                        attr:data-selected = is_selected.then(|| "true".to_owned()),
+                                        attr:data-selected = move || {
+                                            (selected.get() == Some(id)).then(|| "true".to_owned())
+                                        },
                                         attr:data-log-entry = {id.to_string()},
                                         on:click = move |_| {
                                             r_ref.focus();

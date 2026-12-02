@@ -117,6 +117,15 @@ fn mix_srgb(from: Color, to: Color, t: f32) -> Color {
     )
 }
 
+/// Pick whichever candidate ink achieves higher WCAG 2.1 contrast against `background`.
+pub(crate) fn contrasting_ink(background: Color, dark_ink: Color, light_ink: Color) -> Color {
+    if contrast_ratio(dark_ink, background) > contrast_ratio(light_ink, background) {
+        dark_ink
+    } else {
+        light_ink
+    }
+}
+
 /// Ensure `color` achieves at least `min_ratio` WCAG contrast against `against` while preserving
 /// its original hue as closely as possible. Translucent colors are composited over `against` first.
 pub(crate) fn ensure_contrast(color: Color, against: Color, min_ratio: f32) -> Color {
@@ -128,13 +137,7 @@ pub(crate) fn ensure_contrast(color: Color, against: Color, min_ratio: f32) -> C
     if contrast_ratio(actual, against) >= min_ratio {
         return actual;
     }
-    let white = rgb(0xffffff);
-    let black = rgb(0x000000);
-    let target = if contrast_ratio(white, against) >= contrast_ratio(black, against) {
-        white
-    } else {
-        black
-    };
+    let target = contrasting_ink(against, rgb(0x000000), rgb(0xffffff));
     if contrast_ratio(target, against) <= min_ratio {
         return target;
     }

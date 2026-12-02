@@ -6,7 +6,7 @@ use std::{
     collections::{HashMap, HashSet},
     ffi::OsString,
     os::unix::{ffi::OsStringExt, fs::MetadataExt},
-    path::PathBuf,
+    path::{Path, PathBuf},
     time::Duration,
 };
 
@@ -19,6 +19,7 @@ use zbus::{
 };
 
 use super::Observation;
+use super::model::{MountRole, classify_mount_point};
 use super::*;
 
 const DESTINATION: &str = "org.freedesktop.UDisks2";
@@ -27,6 +28,7 @@ const BLOCK: &str = "org.freedesktop.UDisks2.Block";
 const DRIVE: &str = "org.freedesktop.UDisks2.Drive";
 const FILESYSTEM: &str = "org.freedesktop.UDisks2.Filesystem";
 const ENCRYPTED: &str = "org.freedesktop.UDisks2.Encrypted";
+const LOOP: &str = "org.freedesktop.UDisks2.Loop";
 const PARTITION: &str = "org.freedesktop.UDisks2.Partition";
 const RETRY_DELAY: Duration = Duration::from_secs(3);
 const RESYNC_INTERVAL: Duration = Duration::from_secs(10);
@@ -34,6 +36,20 @@ const OPERATION_TIMEOUT: Duration = Duration::from_secs(120);
 const UNLOCK_SETTLE_INTERVAL: Duration = Duration::from_millis(50);
 const UNLOCK_MOUNT_POLL_ATTEMPTS: usize = 60;
 const UNLOCK_SETTLE_POLL_ATTEMPTS: usize = 20;
+
+/// Read-only image filesystems that do not represent regular user storage when
+/// detached from a physical drive and not set up by a non-root user.
+const VIRTUAL_IMAGE_FILESYSTEMS: &[&str] = &["squashfs", "erofs"];
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum LoopRole {
+    /// Not backed by a loop device.
+    None,
+    /// Loop device attached by a non-root user via UDisks2 (e.g. ISO or disk image).
+    User,
+    /// Loop device created by root or outside UDisks2 (e.g. Snap, sysext, live `/rofs`).
+    System,
+}
 
 pub(super) type Properties = HashMap<String, OwnedValue>;
 pub(super) type Interfaces = HashMap<String, Properties>;
@@ -59,6 +75,50 @@ fn number(properties: &Properties, key: &str) -> u64 {
         .get(key)
         .and_then(|value| u64::try_from(value).ok())
         .unwrap_or_default()
+}
+
+fn u32_prop(properties: &Properties, key: &str) -> Option<u32> {
+    properties
+        .get(key)
+        .and_then(|value| u32::try_from(value).ok())
+}
+
+fn find_object<'a>(objects: &'a Objects, id: &str) -> Option<&'a Interfaces> {
+    objects
+        .iter()
+        .find(|(object_path, _)| object_path.as_str() == id)
+        .map(|(_, interfaces)| interfaces)
+}
+
+fn direct_or_partition_loop<'a>(
+    objects: &'a Objects,
+    interfaces: &'a Interfaces,
+) -> Option<&'a Properties> {
+    interfaces.get(LOOP).or_else(|| {
+        let table_id = interfaces
+            .get(PARTITION)
+            .and_then(|partition| object(partition, "Table"))?;
+        find_object(objects, &table_id)?.get(LOOP)
+    })
+}
+
+fn classify_loop(
+    objects: &Objects,
+    interfaces: &Interfaces,
+    backing_interfaces: Option<&Interfaces>,
+) -> LoopRole {
+    let Some(loop_props) = direct_or_partition_loop(objects, interfaces).or_else(|| {
+        backing_interfaces.and_then(|backing| direct_or_partition_loop(objects, backing))
+    }) else {
+        return LoopRole::None;
+    };
+    // https://storaged.org/doc/udisks2-api/latest/gdbus-org.freedesktop.UDisks2.Loop.html#gdbus-property-org-freedesktop-UDisks2-Loop.SetupByUID
+    // `SetupByUID` is 0 for loop devices created by root or outside UDisks2 (e.g. snapd, losetup).
+    if u32_prop(loop_props, "SetupByUID").is_some_and(|uid| uid != 0) {
+        LoopRole::User
+    } else {
+        LoopRole::System
+    }
 }
 
 fn object(properties: &Properties, key: &str) -> Option<String> {
@@ -169,20 +229,16 @@ pub(super) async fn parse(objects: &Objects) -> Snapshot {
                     == Some(path.as_str())
             });
         let backing_encrypted = object(block, "CryptoBackingDevice");
-        let backing_block = backing_encrypted
+        let backing_interfaces = backing_encrypted
             .as_deref()
-            .and_then(|id| {
-                objects
-                    .iter()
-                    .find(|(object_path, _)| object_path.as_str() == id)
-            })
-            .and_then(|(_, backing_interfaces)| backing_interfaces.get(BLOCK));
+            .and_then(|id| find_object(objects, id));
+        let backing_block = backing_interfaces.and_then(|ifaces| ifaces.get(BLOCK));
         let drive_id = object(block, "Drive")
             .or_else(|| backing_block.and_then(|backing| object(backing, "Drive")));
         let drive_properties = drive_id
             .as_deref()
-            .and_then(|id| objects.iter().find(|(path, _)| path.as_str() == id))
-            .and_then(|(_, interfaces)| interfaces.get(DRIVE));
+            .and_then(|id| find_object(objects, id))
+            .and_then(|ifaces| ifaces.get(DRIVE));
         let drive = drive_id.as_deref().and_then(|id| snapshot.drive(id));
         let optical_media = drive.is_some_and(|drive| drive.kind == DeviceKind::Optical)
             && drive_properties.is_some_and(|drive| flag(drive, "MediaAvailable"));
@@ -199,23 +255,20 @@ pub(super) async fn parse(objects: &Objects) -> Snapshot {
         });
         let empty_optical = drive.is_some_and(|drive| drive.kind == DeviceKind::Optical)
             && drive_properties.is_some_and(|drive| !flag(drive, "MediaAvailable"));
-        let system_location = mount_points.iter().any(|path| {
-            matches!(
-                path.to_str(),
-                Some(
-                    "/" | "/boot"
-                        | "/boot/efi"
-                        | "/nix"
-                        | "/home"
-                        | "/usr"
-                        | "/usr/home"
-                        | "/var"
-                        | "/tmp"
-                        | "/efi"
-                )
-            )
-        });
-        let already_mounted = !mount_points.is_empty();
+        let loop_role = classify_loop(objects, interfaces, backing_interfaces);
+        let filesystem_type = text(block, "IdType");
+        let virtual_image_fs = drive_id.is_none()
+            && loop_role != LoopRole::User
+            && VIRTUAL_IMAGE_FILESYSTEMS.contains(&filesystem_type.as_str());
+        let has_system_mount = mount_points
+            .iter()
+            .any(|path| classify_mount_point(path) != MountRole::User);
+        let only_hidden_system_mounts = !mount_points.is_empty()
+            && mount_points
+                .iter()
+                .all(|path| classify_mount_point(path) == MountRole::HiddenSystem);
+        let has_visible_mount = !mount_points.is_empty() && !only_hidden_system_mounts;
+        let system_mount = has_system_mount || loop_role == LoopRole::System || virtual_image_fs;
         let size = number(block, "Size");
         let name = [
             text(block, "HintName"),
@@ -260,6 +313,12 @@ pub(super) async fn parse(objects: &Objects) -> Snapshot {
         let device_number = number(block, "DeviceNumber");
         let kernel_identity = device_kernel_identity(block, device_number).await;
         let attachment = format!("{detected}:{media}:{device_number}:{kernel_identity}");
+        let visible = !flag(block, "HintIgnore")
+            && !empty_optical
+            && loop_role != LoopRole::System
+            && !virtual_image_fs
+            && !only_hidden_system_mounts
+            && (removable || loop_role == LoopRole::User || !hint_system || has_visible_mount);
         snapshot.volumes.push(Volume {
             id: VolumeId { stable, attachment },
             object: path.to_string(),
@@ -269,15 +328,13 @@ pub(super) async fn parse(objects: &Objects) -> Snapshot {
             name,
             size,
             label: text(block, "IdLabel"),
-            filesystem: text(block, "IdType"),
+            filesystem: filesystem_type,
             read_only: flag(block, "ReadOnly"),
             locked,
             mountable: filesystem.is_some(),
-            system_mount: system_location,
+            system_mount,
             mount_points,
-            visible: !flag(block, "HintIgnore")
-                && !empty_optical
-                && (removable || !hint_system || already_mounted),
+            visible,
             hint_icon_name,
             hint_symbolic_icon_name,
         });
@@ -470,9 +527,9 @@ async fn operate_on(
         };
     }
     if let DeviceAction::Mount(_) = action {
-        if let Some(path) = volume.mount_points.first() {
+        if let Some(path) = volume.default_mount_point() {
             return OperationOutcome::Completed(OperateOutcome {
-                mount_point: Some(path.clone()),
+                mount_point: Some(path.to_path_buf()),
                 unlocked_object: None,
             });
         }
@@ -621,10 +678,10 @@ async fn settle_and_mount_cleartext(
             .find(|volume| volume.object == cleartext_object)
         {
             if !mount_after {
-                return Ok(cleartext.mount_points.first().cloned());
+                return Ok(cleartext.default_mount_point().map(Path::to_path_buf));
             }
-            if let Some(path) = cleartext.mount_points.first() {
-                return Ok(Some(path.clone()));
+            if let Some(path) = cleartext.default_mount_point() {
+                return Ok(Some(path.to_path_buf()));
             }
             if cleartext.mountable {
                 settled_mountable = true;

@@ -11,20 +11,7 @@ use std::{
 use gds::service::image::source::Format;
 use std::sync::Arc;
 
-use crate::shared::natural_sort;
-
-/// Formats a byte count using compact binary KiB/MiB units.
-pub fn format_byte_size(bytes: u64) -> String {
-    const KIB: u64 = 1024;
-    const MIB: u64 = 1024 * 1024;
-    if bytes >= MIB {
-        format!("{:.1} MiB", bytes as f64 / MIB as f64)
-    } else if bytes >= KIB {
-        format!("{:.1} KiB", bytes as f64 / KIB as f64)
-    } else {
-        format!("{bytes} B")
-    }
-}
+use crate::shared::{format::format_byte_size, natural_sort};
 
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct CatalogEntryMeta {

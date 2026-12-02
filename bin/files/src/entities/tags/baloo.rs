@@ -27,6 +27,8 @@ pub enum Error {
     NonLocalResult,
     #[error("Cannot resolve Baloo entry: {0}")]
     UnresolvedEntry(String),
+    #[error("Baloo stat task failed: {0}")]
+    TaskFailed(String),
 }
 
 impl From<Error> for String {
@@ -44,7 +46,6 @@ enum ChildEntry {
 pub struct Baloo {
     control: PathBuf,
     kio: PathBuf,
-    root_tags: Vec<String>,
 }
 
 impl Baloo {
@@ -60,13 +61,9 @@ impl Baloo {
             commands.kio_client.as_deref(),
             &["kioclient6", "kioclient", "kioclient5"],
         )?;
-        let ((), root_tags) =
+        let ((), _root_tags) =
             tokio::try_join!(Self::check_status(&control), Self::list_root_tags(&kio))?;
-        Ok(Self {
-            control,
-            kio,
-            root_tags,
-        })
+        Ok(Self { control, kio })
     }
 
     /// Lists sub-tags and tagged local files under `tag` (or root tags when `tag` is empty).
@@ -83,7 +80,7 @@ impl Baloo {
         }
         if tag.is_empty() {
             return Ok(Listing {
-                tags: self.root_tags.clone(),
+                tags: Self::list_root_tags(&self.kio).await?,
                 files: Vec::new(),
             });
         }
@@ -105,7 +102,8 @@ impl Baloo {
         }
         let mut listing = Listing::default();
         while let Some(joined) = tasks.join_next().await {
-            match joined.expect("stat task never panics")? {
+            let entry = joined.map_err(|error| Error::TaskFailed(error.to_string()))??;
+            match entry {
                 ChildEntry::Tag(child) => listing.tags.push(child),
                 ChildEntry::File(path) => listing.files.push(path),
             }
@@ -115,16 +113,6 @@ impl Baloo {
         listing.files.sort();
         listing.files.dedup();
         Ok(listing)
-    }
-
-    /// Removes `tag` and its descendants from indexed files, preserving the files themselves.
-    ///
-    /// # Errors
-    ///
-    /// Returns an error description when `tag` is empty or invalid, Baloo is disabled, or KIO
-    /// removal fails.
-    pub async fn delete_tag(&self, tag: &str) -> Result<(), String> {
-        self.remove_tag(tag).await.map_err(Into::into)
     }
 
     /// Removes `tag` and its descendants from indexed files, preserving the files themselves.

@@ -88,7 +88,7 @@ struct PaletteColor(Color);
 impl TryFrom<String> for PaletteColor {
     type Error = Error;
     fn try_from(value: String) -> Result<Self, Self::Error> {
-        hex_color(&value, "builtin color", false).map(Self)
+        hex_color(&value, "theme color", false).map(Self)
     }
 }
 

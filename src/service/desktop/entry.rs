@@ -5,10 +5,14 @@
 //! - <https://specifications.freedesktop.org/desktop-entry-spec/1.5/>
 //! - KDE Frameworks `KDesktopFile::isAuthorizedDesktopFile` (path + POSIX `+x` trust model)
 
+mod exec;
+mod locale;
+#[cfg(test)]
+mod tests;
+mod trust;
+
 use std::{
     borrow::Cow,
-    collections::HashSet,
-    env,
     ffi::OsString,
     fs,
     io::{self, Read},
@@ -21,12 +25,18 @@ use url::Url;
 
 use crate::persistence::regular_file::{self, SymlinkPolicy};
 
+pub(super) use exec::try_exec_available;
+pub use trust::{TrustMutation, TrustReason, TrustStatus, clear_executable, make_executable};
+
+use exec::expand_exec;
+#[cfg(test)]
+use locale::{LocaleEnv, build_locale_candidates};
+use locale::{preferred_locales, sanitize_display_text};
+use trust::{evaluate_trust, set_fd_executable, standard_trusted_dirs};
+
 /// Upper bound on bytes read from a `.desktop` file so oversized or non-launcher
 /// files cannot stall directory enrichment or launch checks.
 pub const MAX_DESKTOP_ENTRY_BYTES: u64 = 64 * 1024;
-
-const DEFAULT_XDG_DATA_DIRS: [&str; 2] = ["/usr/local/share", "/usr/share"];
-const DEFAULT_XDG_CONFIG_DIRS: [&str; 1] = ["/etc/xdg"];
 
 const RELEVANT_KEYS: &[&str] = &[
     "Type",
@@ -140,29 +150,6 @@ pub enum IconValue {
     Name(String),
 }
 
-/// Why a `.desktop` file is trusted under the Dolphin / `KDesktopFile` rule set.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub enum TrustReason {
-    /// Resides under a standard XDG `applications` or `autostart` directory.
-    StandardLocation,
-    /// Regular file outside standard directories with POSIX execute permission (`+x`).
-    ExecutableBit,
-}
-
-/// Trust state of a `.desktop` file.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub enum TrustStatus {
-    Trusted(TrustReason),
-    Untrusted,
-}
-
-impl TrustStatus {
-    #[must_use]
-    pub const fn is_trusted(self) -> bool {
-        matches!(self, Self::Trusted(_))
-    }
-}
-
 /// Cryptographic and filesystem identity captured when a `.desktop` file is read from disk.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 struct EntryFingerprint {
@@ -197,16 +184,6 @@ impl EntryFingerprint {
             }
         }
     }
-}
-
-/// Permission mutation requested when a user confirms launching an untrusted desktop entry.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub enum TrustMutation {
-    /// Launch once without modifying file permissions.
-    None,
-    /// Add the POSIX owner execute bit (`+x`) directly via `fchmod` on the verified
-    /// open descriptor before launching, matching Dolphin/KIO's Continue action.
-    MarkExecutable,
 }
 
 /// Unforgeable proof token authorizing [`super::Desktop::launch_desktop_entry`] to
@@ -659,61 +636,6 @@ pub fn is_desktop_file(path: &Path) -> bool {
         .is_some_and(|ext| ext.eq_ignore_ascii_case("desktop"))
 }
 
-/// Add the POSIX owner execute bit (`0o100`) on a verified open regular-file
-/// descriptor so an untrusted `.desktop` file becomes trusted on subsequent launches
-/// (matching Dolphin / KIO `makeServiceFileExecutable`).
-///
-/// # Errors
-/// Reports open, regular-file validation, or `fchmod` failures (for example on read-only filesystems).
-pub fn make_executable(path: &Path) -> io::Result<()> {
-    set_path_executable(path, true)
-}
-
-/// Clear POSIX execute permission bits (`0o111`) on a verified open regular-file
-/// descriptor to revoke executable trust outside standard XDG application directories.
-///
-/// # Errors
-/// Reports open, regular-file validation, or `fchmod` failures.
-pub fn clear_executable(path: &Path) -> io::Result<()> {
-    set_path_executable(path, false)
-}
-
-fn set_path_executable(path: &Path, executable: bool) -> io::Result<()> {
-    let opened = regular_file::open(path, SymlinkPolicy::Follow)?;
-    let _ = set_fd_executable(&opened.file, &opened.metadata, executable)?;
-    Ok(())
-}
-
-fn set_fd_executable(
-    file: &fs::File,
-    metadata: &fs::Metadata,
-    executable: bool,
-) -> io::Result<bool> {
-    #[cfg(unix)]
-    {
-        use std::os::unix::fs::PermissionsExt;
-
-        let mode = metadata.permissions().mode();
-        let next_mode = if executable {
-            mode | 0o100
-        } else {
-            mode & !0o111
-        };
-        if next_mode == mode {
-            return Ok(false);
-        }
-        let bits = (next_mode & 0o7777) as nix::libc::mode_t;
-        nix::sys::stat::fchmod(file, nix::sys::stat::Mode::from_bits_truncate(bits))
-            .map_err(io::Error::from)?;
-        Ok(true)
-    }
-    #[cfg(not(unix))]
-    {
-        let _ = (file, metadata, executable);
-        Ok(false)
-    }
-}
-
 fn map_regular_file_open_error(path: &Path, source: io::Error) -> Error {
     match source.kind() {
         io::ErrorKind::IsADirectory | io::ErrorKind::InvalidInput => {
@@ -750,255 +672,6 @@ fn map_regular_file_read_error(path: &Path, source: io::Error) -> Error {
             source,
         },
     }
-}
-
-/// Check whether a `TryExec=` executable exists and is executable on this system.
-#[must_use]
-pub(super) fn try_exec_available(program: &str) -> bool {
-    let candidate = Path::new(program);
-    if candidate.is_absolute() || program.contains(std::path::MAIN_SEPARATOR) {
-        return is_executable_file(candidate);
-    }
-    let Some(path_env) = env::var_os("PATH") else {
-        return false;
-    };
-    env::split_paths(&path_env)
-        .map(|dir| dir.join(program))
-        .any(|path| is_executable_file(&path))
-}
-
-/// Convert a D-Bus well-known application bus name into its standard
-/// `org.freedesktop.Application` object path per Desktop Entry Spec 1.5.
-#[must_use]
-pub(super) fn dbus_object_path_for_bus_name(bus_name: &str) -> String {
-    let mut path = String::with_capacity(bus_name.len() + 1);
-    path.push('/');
-    for ch in bus_name.chars() {
-        match ch {
-            '.' => path.push('/'),
-            '-' => path.push('_'),
-            other => path.push(other),
-        }
-    }
-    path
-}
-
-#[derive(Default)]
-struct LocaleEnv<'a> {
-    preferred: Option<&'a str>,
-    language: Option<&'a str>,
-    lc_all: Option<&'a str>,
-    lc_messages: Option<&'a str>,
-    lang: Option<&'a str>,
-}
-
-/// Build the FreeDesktop Desktop Entry 1.5 locale preference chain from an
-/// optional highest-priority app locale followed by POSIX environment variables
-/// (`LANGUAGE`, `LC_ALL`, `LC_MESSAGES`, `LANG`).
-#[must_use]
-fn preferred_locales(preferred: Option<&str>) -> Vec<String> {
-    let language = env::var("LANGUAGE").ok();
-    let lc_all = env::var("LC_ALL").ok();
-    let lc_messages = env::var("LC_MESSAGES").ok();
-    let lang = env::var("LANG").ok();
-    build_locale_candidates(LocaleEnv {
-        preferred,
-        language: language.as_deref(),
-        lc_all: lc_all.as_deref(),
-        lc_messages: lc_messages.as_deref(),
-        lang: lang.as_deref(),
-    })
-}
-
-fn build_locale_candidates(env: LocaleEnv<'_>) -> Vec<String> {
-    let mut result = Vec::new();
-    let mut seen = HashSet::new();
-
-    if let Some(app_locale) = env.preferred {
-        push_locale_variants(app_locale, &mut result, &mut seen);
-    }
-
-    let primary_posix = env
-        .lc_all
-        .filter(|v| !v.is_empty())
-        .or_else(|| env.lc_messages.filter(|v| !v.is_empty()))
-        .or_else(|| env.lang.filter(|v| !v.is_empty()));
-    let is_c_locale = primary_posix.is_some_and(|v| matches!(v, "C" | "POSIX"));
-
-    if !is_c_locale && let Some(languages) = env.language.filter(|v| !v.is_empty()) {
-        for item in languages.split(':') {
-            push_locale_variants(item, &mut result, &mut seen);
-        }
-    }
-
-    if let Some(primary) = primary_posix
-        && !is_c_locale
-    {
-        push_locale_variants(primary, &mut result, &mut seen);
-    }
-
-    result
-}
-
-fn push_locale_variants(raw: &str, out: &mut Vec<String>, seen: &mut HashSet<String>) {
-    let trimmed = raw.trim();
-    if trimmed.is_empty() || matches!(trimmed, "C" | "POSIX") {
-        return;
-    }
-    // Accept BCP-47 tags like `zh-CN` as well as POSIX `zh_CN.UTF-8@modifier`.
-    let (base_with_enc, modifier) = match trimmed.split_once('@') {
-        Some((before, m)) if !m.is_empty() => (before, Some(m)),
-        _ => (trimmed, None),
-    };
-    let base = base_with_enc
-        .split_once('.')
-        .map_or(base_with_enc, |(before, _)| before)
-        .replace('-', "_");
-    if base.is_empty() {
-        return;
-    }
-    let (lang, country) = match base.split_once('_') {
-        Some((l, c)) if !l.is_empty() && !c.is_empty() => (l, Some(c)),
-        _ => (base.as_str(), None),
-    };
-
-    // Spec 1.5 order: lang_COUNTRY@MODIFIER, lang_COUNTRY, lang@MODIFIER, lang
-    let mut variants = Vec::with_capacity(4);
-    if let (Some(c), Some(m)) = (country, modifier) {
-        variants.push(format!("{lang}_{c}@{m}"));
-    }
-    if let Some(c) = country {
-        variants.push(format!("{lang}_{c}"));
-    }
-    if let Some(m) = modifier {
-        variants.push(format!("{lang}@{m}"));
-    }
-    variants.push(lang.to_owned());
-
-    for variant in variants {
-        if seen.insert(variant.clone()) {
-            out.push(variant);
-        }
-    }
-}
-
-/// Evaluate `.desktop` trust aligned with KDE/Dolphin (`KDesktopFile::isAuthorizedDesktopFile`):
-///
-/// 1. Trusted if located inside a standard XDG `applications` or `autostart`
-///    directory (checking both the entry's canonical parent directory and its
-///    canonical target so symlinked system entries on NixOS/Flatpak stay trusted).
-/// 2. Otherwise trusted if it is a regular file with POSIX execute permission
-///    bits (`+x`) and not world-writable (`0o002 == 0`).
-fn evaluate_trust(
-    original_path: &Path,
-    resolved_path: &Path,
-    metadata: &fs::Metadata,
-    trusted_dirs: &[PathBuf],
-) -> TrustStatus {
-    if is_in_trusted_dirs(original_path, resolved_path, trusted_dirs) {
-        return TrustStatus::Trusted(TrustReason::StandardLocation);
-    }
-    #[cfg(unix)]
-    {
-        use std::os::unix::fs::PermissionsExt;
-
-        let mode = metadata.permissions().mode();
-        if metadata.is_file() && (mode & 0o111 != 0) && (mode & 0o002 == 0) {
-            return TrustStatus::Trusted(TrustReason::ExecutableBit);
-        }
-    }
-    #[cfg(not(unix))]
-    {
-        let _ = metadata;
-    }
-    TrustStatus::Untrusted
-}
-
-fn is_in_trusted_dirs(
-    original_path: &Path,
-    resolved_path: &Path,
-    trusted_dirs: &[PathBuf],
-) -> bool {
-    let original_parent = original_path
-        .parent()
-        .and_then(|parent| fs::canonicalize(parent).ok());
-    let resolved_parent = resolved_path.parent();
-
-    for dir in trusted_dirs {
-        let dir_canonical = fs::canonicalize(dir).unwrap_or_else(|_| dir.clone());
-        if resolved_path.starts_with(dir)
-            || resolved_path.starts_with(&dir_canonical)
-            || resolved_parent.is_some_and(|p| p.starts_with(dir) || p.starts_with(&dir_canonical))
-        {
-            return true;
-        }
-        if let Some(orig_parent) = original_parent.as_deref()
-            && (orig_parent.starts_with(dir) || orig_parent.starts_with(&dir_canonical))
-        {
-            return true;
-        }
-    }
-    false
-}
-
-/// Standard XDG `applications` and `autostart` directories per XDG Base Directory
-/// Specification (ignoring relative environment values).
-#[must_use]
-fn standard_trusted_dirs() -> Vec<PathBuf> {
-    let mut dirs = Vec::new();
-    let data_home = env::var_os("XDG_DATA_HOME")
-        .filter(|v| !v.is_empty())
-        .map(PathBuf::from)
-        .filter(|p| p.is_absolute())
-        .or_else(|| directories::BaseDirs::new().map(|base| base.data_dir().to_path_buf()));
-    if let Some(home) = data_home {
-        dirs.push(home.join("applications"));
-    }
-
-    let data_dirs: Vec<PathBuf> = env::var_os("XDG_DATA_DIRS")
-        .filter(|v| !v.is_empty())
-        .map(|raw| env::split_paths(&raw).filter(|p| p.is_absolute()).collect())
-        .filter(|list: &Vec<PathBuf>| !list.is_empty())
-        .unwrap_or_else(|| {
-            DEFAULT_XDG_DATA_DIRS
-                .into_iter()
-                .map(PathBuf::from)
-                .collect()
-        });
-    for dir in data_dirs {
-        let app_dir = dir.join("applications");
-        if !dirs.contains(&app_dir) {
-            dirs.push(app_dir);
-        }
-    }
-
-    let config_home = env::var_os("XDG_CONFIG_HOME")
-        .filter(|v| !v.is_empty())
-        .map(PathBuf::from)
-        .filter(|p| p.is_absolute())
-        .or_else(|| directories::BaseDirs::new().map(|base| base.config_dir().to_path_buf()));
-    if let Some(home) = config_home {
-        dirs.push(home.join("autostart"));
-    }
-
-    let config_dirs: Vec<PathBuf> = env::var_os("XDG_CONFIG_DIRS")
-        .filter(|v| !v.is_empty())
-        .map(|raw| env::split_paths(&raw).filter(|p| p.is_absolute()).collect())
-        .filter(|list: &Vec<PathBuf>| !list.is_empty())
-        .unwrap_or_else(|| {
-            DEFAULT_XDG_CONFIG_DIRS
-                .into_iter()
-                .map(PathBuf::from)
-                .collect()
-        });
-    for dir in config_dirs {
-        let autostart = dir.join("autostart");
-        if !dirs.contains(&autostart) {
-            dirs.push(autostart);
-        }
-    }
-
-    dirs
 }
 
 fn safe_parse_path(path: &Path) -> Cow<'_, Path> {
@@ -1072,40 +745,6 @@ fn filter_relevant_desktop_entry_section(content: &str) -> Option<String> {
     saw_group.then_some(out)
 }
 
-fn sanitize_display_text(raw: &str) -> String {
-    let mut out = String::with_capacity(raw.len());
-    let mut prev_space = false;
-    for ch in raw.trim().chars() {
-        if is_bidi_override(ch) {
-            continue;
-        }
-        if matches!(ch, '\n' | '\r' | '\t') {
-            if !prev_space && !out.is_empty() {
-                out.push(' ');
-                prev_space = true;
-            }
-            continue;
-        }
-        if ch.is_control() {
-            continue;
-        }
-        prev_space = ch == ' ';
-        out.push(ch);
-    }
-    out.trim().to_owned()
-}
-
-fn is_bidi_override(ch: char) -> bool {
-    matches!(
-        ch,
-        '\u{061C}'
-            | '\u{200E}'
-            | '\u{200F}'
-            | '\u{202A}'..='\u{202E}'
-            | '\u{2066}'..='\u{2069}'
-    )
-}
-
 fn derive_dbus_name(path: &Path) -> Option<String> {
     let file_name = path.file_name()?.to_str()?;
     let stem = file_name.strip_suffix(".desktop")?;
@@ -1124,205 +763,3 @@ fn is_valid_dbus_well_known_name(name: &str) -> bool {
                 .all(|b| b.is_ascii_alphanumeric() || b == b'_' || b == b'-')
     })
 }
-
-fn is_executable_file(path: &Path) -> bool {
-    let Ok(metadata) = fs::metadata(path) else {
-        return false;
-    };
-    if !metadata.is_file() {
-        return false;
-    }
-    #[cfg(unix)]
-    {
-        use std::os::unix::fs::PermissionsExt;
-        metadata.permissions().mode() & 0o111 != 0
-    }
-    #[cfg(not(unix))]
-    {
-        true
-    }
-}
-
-/// Split and expand a Desktop Entry `Exec=` value (already unescaped for
-/// general Desktop Entry string escapes by `freedesktop-desktop-entry`) per
-/// Desktop Entry Spec 1.5.
-fn expand_exec(
-    exec: &str,
-    icon: Option<&str>,
-    localized_name: &str,
-    desktop_path: &Path,
-    targets: &[&str],
-) -> Result<Vec<OsString>, String> {
-    let tokens = split_exec_tokens(exec)?;
-    let mut argv: Vec<OsString> = Vec::new();
-
-    for token in tokens {
-        // Per Desktop Entry Spec 1.5, field codes must not be used inside quoted arguments.
-        if token.quoted {
-            argv.push(OsString::from(token.value));
-            continue;
-        }
-        match token.value.as_str() {
-            "%f" | "%u" => {
-                if let Some(first) = targets.first() {
-                    argv.push(OsString::from(first));
-                }
-            }
-            "%F" | "%U" => {
-                for target in targets {
-                    argv.push(OsString::from(target));
-                }
-            }
-            "%i" => {
-                if let Some(icon_value) = icon.filter(|v| !v.is_empty()) {
-                    argv.push(OsString::from("--icon"));
-                    argv.push(OsString::from(icon_value));
-                }
-            }
-            "%c" => {
-                argv.push(OsString::from(localized_name));
-            }
-            "%k" => {
-                argv.push(desktop_path.as_os_str().to_owned());
-            }
-            "%d" | "%D" | "%n" | "%N" | "%v" | "%m" => {
-                // Deprecated field codes are silently ignored per specification.
-            }
-            other if other.contains('%') => {
-                if let Some(expanded) = expand_inline_field_codes(
-                    other,
-                    localized_name,
-                    desktop_path,
-                    targets.first().copied(),
-                ) {
-                    argv.push(expanded);
-                }
-            }
-            other => {
-                argv.push(OsString::from(other));
-            }
-        }
-    }
-
-    if argv.is_empty() {
-        return Err("Exec command expanded to no executable".to_owned());
-    }
-    if argv[0].is_empty() {
-        return Err("Exec executable name is empty".to_owned());
-    }
-    Ok(argv)
-}
-
-fn expand_inline_field_codes(
-    token: &str,
-    localized_name: &str,
-    desktop_path: &Path,
-    first_target: Option<&str>,
-) -> Option<OsString> {
-    let mut out = OsString::with_capacity(token.len());
-    let mut chars = token.chars();
-    let mut dropped_for_missing_target = false;
-
-    while let Some(ch) = chars.next() {
-        if ch != '%' {
-            let mut buf = [0u8; 4];
-            out.push(ch.encode_utf8(&mut buf));
-            continue;
-        }
-        match chars.next() {
-            Some('%') => out.push("%"),
-            Some('c') => out.push(localized_name),
-            Some('k') => out.push(desktop_path.as_os_str()),
-            Some('f' | 'u') => {
-                if let Some(target) = first_target {
-                    out.push(target);
-                } else {
-                    dropped_for_missing_target = true;
-                }
-            }
-            Some('d' | 'D' | 'n' | 'N' | 'v' | 'm' | 'F' | 'U' | 'i') => {
-                // Deprecated or standalone-only codes ignored inline.
-            }
-            Some(_) | None => {
-                // Unknown field codes are ignored per Desktop Entry Spec 1.5.
-            }
-        }
-    }
-
-    if dropped_for_missing_target && out.is_empty() {
-        None
-    } else {
-        Some(out)
-    }
-}
-
-struct ExecToken {
-    value: String,
-    quoted: bool,
-}
-
-fn split_exec_tokens(exec: &str) -> Result<Vec<ExecToken>, String> {
-    let mut tokens = Vec::new();
-    let mut current = String::new();
-    let mut in_token = false;
-    let mut quoted = false;
-    let mut chars = exec.chars();
-
-    while let Some(ch) = chars.next() {
-        match ch {
-            '"' => {
-                in_token = true;
-                quoted = true;
-                loop {
-                    match chars
-                        .next()
-                        .ok_or_else(|| "unterminated double quote".to_owned())?
-                    {
-                        '"' => break,
-                        '\\' => match chars
-                            .next()
-                            .ok_or_else(|| "unterminated escape in double quotes".to_owned())?
-                        {
-                            escaped @ ('"' | '`' | '$' | '\\') => current.push(escaped),
-                            other => {
-                                current.push('\\');
-                                current.push(other);
-                            }
-                        },
-                        other => current.push(other),
-                    }
-                }
-            }
-            '\\' => {
-                in_token = true;
-                current.push(chars.next().unwrap_or('\\'));
-            }
-            c if c.is_ascii_whitespace() => {
-                if in_token {
-                    tokens.push(ExecToken {
-                        value: std::mem::take(&mut current),
-                        quoted,
-                    });
-                    in_token = false;
-                    quoted = false;
-                }
-            }
-            other => {
-                in_token = true;
-                current.push(other);
-            }
-        }
-    }
-
-    if in_token {
-        tokens.push(ExecToken {
-            value: current,
-            quoted,
-        });
-    }
-
-    Ok(tokens)
-}
-
-#[cfg(test)]
-mod tests;

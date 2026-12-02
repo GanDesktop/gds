@@ -161,7 +161,7 @@ pub fn SideBar(
     #[prop(into, optional)] collapsed: Option<Signal<bool, LocalStorage>>,
     #[prop(default = tokens::SIDEBAR_WIDTH)] expanded_width: f32,
     #[prop(default = tokens::COLLAPSED_SIDEBAR_WIDTH)] collapsed_width: f32,
-    #[prop(into, optional)] label: Option<String>,
+    #[prop(into, optional)] label: Option<Signal<String, LocalStorage>>,
     #[prop(into, optional)] class: Classes,
     #[prop(attrs)] attrs: Attrs,
     children: Children,
@@ -188,50 +188,16 @@ pub fn SideBar(
         presentation: effective_presentation,
     });
 
-    let collapsed_icon_inset =
-        (collapsed_width - 2.0 * tokens::SIDEBAR_PADDING - tokens::SIDEBAR_ICON_SIZE).max(0.0)
-            * 0.5;
-    let label = label.unwrap_or_else(|| "Sidebar".to_owned());
+    let presentation_attrs =
+        SidebarPresentation::attrs(effective_presentation, collapsed_width, NAV_ITEM_GAP);
+    let label = label.unwrap_or_else(|| Signal::stored_local("Sidebar".to_owned()));
     view! {
         column(
             class = "gds-sidebar",
             style:width = move || Some(format!("{:.2}px", effective_presentation.get().width())),
-            var:--gds-sidebar-progress = move || {
-                Some(format!("{:.4}", effective_presentation.get().progress()))
-            },
-            var:--gds-sidebar-label-opacity = move || {
-                Some(format!("{:.3}", effective_presentation.get().label_opacity()))
-            },
-            var:--gds-sidebar-label-pct = move || {
-                Some(format!("{:.2}%", effective_presentation.get().label_opacity() * 100.0))
-            },
-            var:--gds-sidebar-selected-details-pct = move || {
-                Some(format!("{:.2}%", effective_presentation.get().label_opacity() * 85.0))
-            },
-            var:--gds-sidebar-actions-opacity = move || {
-                Some(format!("{:.3}", effective_presentation.get().actions_opacity()))
-            },
-            var:--gds-nav-item-pad-left = move || {
-                let inset = effective_presentation
-                    .get()
-                    .interpolate(NAV_ITEM_GAP, collapsed_icon_inset);
-                Some(format!("{inset:.2}px"))
-            },
-            var:--gds-nav-item-pad-right = move || {
-                let pad = effective_presentation.get().interpolate(NAV_ITEM_GAP, 0.0);
-                Some(format!("{pad:.2}px"))
-            },
-            var:--gds-nav-item-gap = move || {
-                let gap = effective_presentation.get().interpolate(NAV_ITEM_GAP, 0.0);
-                Some(format!("{gap:.2}px"))
-            },
-            attr:data-collapsed = move || effective_presentation.get().collapsed().then(|| "true".to_owned()),
-            attr:data-expanded = move || (!effective_presentation.get().collapsed()).then(|| "true".to_owned()),
-            attr:data-actions-visible = move || {
-                effective_presentation.get().actions_visible().then(|| "true".to_owned())
-            },
+            {..presentation_attrs},
             a11y:role = Role::Complementary,
-            a11y:label = label,
+            a11y:label = move || label.get(),
             class = class,
             {..attrs}
         ) {

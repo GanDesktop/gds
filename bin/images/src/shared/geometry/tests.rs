@@ -50,11 +50,9 @@ fn drag_rect_normalization_and_pixel_clamping() {
     assert!((rect.y - 30.2).abs() < 1e-6);
     assert!((rect.width - 135.4).abs() < 1e-4);
 
-    let clamped = ViewportTransform::clamp_image_rect(
-        Rect2::new(-5.0, 10.2, 50.0, 40.0),
-        Size2::new(40.0, 35.0),
-    )
-    .expect("clamped pixel rect");
+    let clamped = Rect2::new(-5.0, 10.2, 50.0, 40.0)
+        .to_clamped_pixel_rect(40, 35)
+        .expect("clamped pixel rect");
     assert_eq!(clamped.x, 0);
     assert_eq!(clamped.y, 10);
     assert_eq!(clamped.width, 40);

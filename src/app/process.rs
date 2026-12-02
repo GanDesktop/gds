@@ -1,6 +1,7 @@
 //! Resources retained by a GUI executable until its event loop and tracked work finish.
 use super::Gds;
 use crate::service::task_manager::{Scope, Supervisor};
+use std::fmt::Write as _;
 #[cfg(any(
     feature = "file-inspection",
     feature = "remote",
@@ -54,6 +55,46 @@ impl ProcessResources {
             true,
             Some(self),
         )
+    }
+
+    /// Formats the resources owned by this structure as an indented diagnostic tree.
+    pub fn describe_tree(&self, indent: &str) -> String {
+        let mut entries: Vec<(&str, &[&str])> =
+            vec![("Supervisor", &["Tokio Runtime", "Root Scope"])];
+        #[cfg(feature = "logs")]
+        entries.push((
+            if self.logs.is_some() {
+                "Memory logs (enabled)"
+            } else {
+                "Memory logs (disabled)"
+            },
+            &[],
+        ));
+        #[cfg(feature = "appearance")]
+        entries.push(("Desktop appearance snapshot", &[]));
+        #[cfg(feature = "system-fonts")]
+        entries.push(("System fonts (Fontconfig and SVG database)", &[]));
+        #[cfg(feature = "file-inspection")]
+        entries.push(("External thumbnail quota", &[]));
+        #[cfg(feature = "remote")]
+        entries.push(("Keyring endpoint locks", &[]));
+
+        let mut out = String::new();
+        for (index, (label, children)) in entries.iter().enumerate() {
+            let last = index + 1 == entries.len();
+            let connector = if last { "└──" } else { "├──" };
+            let _ = writeln!(out, "{indent}{connector} {label}");
+            let child_indent = if last { "    " } else { "│   " };
+            for (child_index, child) in children.iter().enumerate() {
+                let child_connector = if child_index + 1 == children.len() {
+                    "└──"
+                } else {
+                    "├──"
+                };
+                let _ = writeln!(out, "{indent}{child_indent}{child_connector} {child}");
+            }
+        }
+        out
     }
 }
 

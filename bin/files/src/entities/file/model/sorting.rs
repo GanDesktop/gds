@@ -71,25 +71,48 @@ impl Sort {
 
     /// Reorder valid entry indices without changing entries or their path identities.
     /// Directories and available metadata retain their priority in both directions.
+    #[cfg(test)]
     pub fn sort_indices(&self, entries: &[Entry], visible: &mut [usize]) {
+        self.sort_indices_with_key(entries, visible, |entry| {
+            if entry.kind == EntryKind::Directory {
+                return None;
+            }
+            entry
+                .details
+                .display_content()
+                .and_then(|content| content.mime.as_deref().map(str::to_owned))
+        });
+    }
+
+    /// Reorder valid entry indices using caller-supplied localized detailed-type sort keys,
+    /// computing keys only for the `visible` subset.
+    pub fn sort_indices_with_key(
+        &self,
+        entries: &[Entry],
+        visible: &mut [usize],
+        detailed_type_key: impl Fn(&Entry) -> Option<String>,
+    ) {
         #[cfg(test)]
         SORT_INVOCATIONS.with(|slot| {
             let (calls, items) = slot.get();
             slot.set((calls + 1, items + visible.len()));
         });
         if self.key == Key::DetailedType {
-            let labels: Vec<Option<String>> = entries
+            let mut keyed: Vec<(usize, Option<String>)> = visible
                 .iter()
-                .map(super::super::ui::EntryPresentation::detailed_type_sort_key)
+                .map(|&index| (index, detailed_type_key(&entries[index])))
                 .collect();
-            visible.sort_by(|&left, &right| {
+            keyed.sort_by(|(left, left_label), (right, right_label)| {
                 self.compare_detailed_type(
-                    &entries[left],
-                    &entries[right],
-                    &labels[left],
-                    &labels[right],
+                    &entries[*left],
+                    &entries[*right],
+                    left_label,
+                    right_label,
                 )
             });
+            for (slot, (index, _)) in visible.iter_mut().zip(keyed) {
+                *slot = index;
+            }
             return;
         }
         visible.sort_by(|&left, &right| self.compare(&entries[left], &entries[right]));

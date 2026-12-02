@@ -132,3 +132,79 @@ fn rejected_commit_worker_drops_tempdir_and_cleans_staged_payload() {
     assert!(!staging_path.exists());
     assert!(staging_entries(dst_root.path()).is_empty());
 }
+
+#[cfg(unix)]
+#[test]
+fn local_upload_open_rejects_symlinks_and_fifos_without_blocking() {
+    let supervisor = Supervisor::new(false).expect("test runtime");
+    let scope = supervisor.scope();
+    let root = tempfile::tempdir().expect("fixture");
+
+    let regular = root.path().join("real.txt");
+    std::fs::write(&regular, b"secret").expect("write regular file");
+    let link = root.path().join("link.txt");
+    std::os::unix::fs::symlink(&regular, &link).expect("create symlink");
+    let fifo = root.path().join("pipe");
+    nix::unistd::mkfifo(&fifo, nix::sys::stat::Mode::S_IRWXU).expect("create fifo");
+
+    let link_err = scope
+        .block_on(Resource::Local(link).open_read(&scope))
+        .expect("drive symlink open");
+    assert!(matches!(link_err, Err(Error::Io(_))));
+
+    let fifo_err = scope
+        .block_on(async {
+            tokio::time::timeout(
+                Duration::from_secs(1),
+                Resource::Local(fifo).open_read(&scope),
+            )
+            .await
+            .expect("opening FIFO must not block")
+        })
+        .expect("drive fifo open");
+    assert!(matches!(fifo_err, Err(Error::Io(_))));
+}
+
+#[cfg(unix)]
+#[test]
+fn download_into_self_check_does_not_follow_leaf_symlink() {
+    let supervisor = Supervisor::new(false).expect("test runtime");
+    let scope = supervisor.scope();
+    let root = tempfile::tempdir().expect("fixture");
+    let dst = root.path().join("dst");
+    std::fs::create_dir(&dst).expect("create destination");
+
+    // A symlink pointing at an ancestor of `dst` must not be misclassified as copying a
+    // directory into itself, and a dangling symlink must not fail canonicalize with ENOENT.
+    let ancestor_link = root.path().join("ancestor-link");
+    std::os::unix::fs::symlink(root.path(), &ancestor_link).expect("create ancestor symlink");
+    let dangling_link = root.path().join("dangling-link");
+    std::os::unix::fs::symlink(root.path().join("missing"), &dangling_link)
+        .expect("create dangling symlink");
+
+    let (tx, _rx) = watch::channel(Progress::default());
+    let mut work = Work {
+        tasks: scope.clone(),
+        cancel: CancellationToken::new(),
+        updates: tx,
+        progress: Progress::default(),
+        buffer: vec![0; 4096],
+    };
+    let ancestor_err = scope
+        .block_on(work.download_to_local(&Resource::Local(ancestor_link), &dst, "ancestor-link"))
+        .expect("drive ancestor symlink copy")
+        .expect_err("symlink copy must be rejected as unsupported");
+    assert!(matches!(
+        ancestor_err,
+        Error::Unsupported("symbolic links and special files")
+    ));
+
+    let dangling_err = scope
+        .block_on(work.download_to_local(&Resource::Local(dangling_link), &dst, "dangling-link"))
+        .expect("drive dangling symlink copy")
+        .expect_err("dangling symlink copy must be rejected as unsupported");
+    assert!(matches!(
+        dangling_err,
+        Error::Unsupported("symbolic links and special files")
+    ));
+}

@@ -4,17 +4,21 @@
 //! bookmarks keep their third-party application metadata, groups and private flags.
 
 use std::{
-    collections::HashSet,
-    ffi::OsString,
+    collections::{HashMap, HashSet},
     fs, io,
     path::{Path, PathBuf},
-    sync::{Mutex, MutexGuard},
+    sync::{Arc, Condvar, LazyLock, Mutex, Weak},
     time::{Duration, Instant, SystemTime},
 };
 
 use chrono::{DateTime, SecondsFormat, Utc};
-use percent_encoding::{AsciiSet, CONTROLS, percent_decode_str, percent_encode};
 use roxmltree::{Document, Node};
+
+pub use super::file_uri::{
+    encode_local_file_uri, is_local_file_host, is_local_file_host_with, local_hostname,
+    parse_local_file_uri, parse_local_file_uri_with_host, parse_strict_local_file_url,
+    parse_strict_local_file_url_with_host,
+};
 
 const BOOKMARK_NS: &str = "http://www.freedesktop.org/standards/desktop-bookmarks";
 const MIME_NS: &str = "http://www.freedesktop.org/standards/shared-mime-info";
@@ -32,23 +36,8 @@ const DEFAULT_XBEL_OPEN_TAG: &str = concat!(
     ">",
 );
 
-const FILE_URI_ENCODE_SET: &AsciiSet = &CONTROLS
-    .add(b' ')
-    .add(b'"')
-    .add(b'#')
-    .add(b'%')
-    .add(b'<')
-    .add(b'>')
-    .add(b'?')
-    .add(b'`')
-    .add(b'{')
-    .add(b'}')
-    .add(b'\\')
-    .add(b'^')
-    .add(b'[')
-    .add(b']');
-
-static WRITE_LOCK: Mutex<()> = Mutex::new(());
+static PATH_WRITE_LOCKS: LazyLock<Mutex<HashMap<PathBuf, Weak<PathLock>>>> =
+    LazyLock::new(|| Mutex::new(HashMap::new()));
 
 /// One visible local-file entry parsed from `recently-used.xbel`.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -408,9 +397,94 @@ pub fn clear_at(xbel_path: &Path) -> io::Result<()> {
     atomic_write_xbel(xbel_path, out.as_bytes())
 }
 
+struct PathLock {
+    held: Mutex<bool>,
+    ready: Condvar,
+}
+
+impl PathLock {
+    fn new() -> Self {
+        Self {
+            held: Mutex::new(false),
+            ready: Condvar::new(),
+        }
+    }
+
+    fn acquire(self: Arc<Self>, deadline: Instant) -> io::Result<PathLockGuard> {
+        let mut held = self
+            .held
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        while *held {
+            let now = Instant::now();
+            if now >= deadline {
+                return Err(io::Error::new(
+                    io::ErrorKind::WouldBlock,
+                    "timed out waiting for in-process recently-used.xbel write lock",
+                ));
+            }
+            let (guard, wait_result) = self
+                .ready
+                .wait_timeout(held, deadline.saturating_duration_since(now))
+                .unwrap_or_else(std::sync::PoisonError::into_inner);
+            held = guard;
+            if wait_result.timed_out() && *held {
+                return Err(io::Error::new(
+                    io::ErrorKind::WouldBlock,
+                    "timed out waiting for in-process recently-used.xbel write lock",
+                ));
+            }
+        }
+        *held = true;
+        drop(held);
+        Ok(PathLockGuard { lock: self })
+    }
+}
+
+struct PathLockGuard {
+    lock: Arc<PathLock>,
+}
+
+impl Drop for PathLockGuard {
+    fn drop(&mut self) {
+        let mut held = self
+            .lock
+            .held
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        *held = false;
+        drop(held);
+        self.lock.ready.notify_one();
+    }
+}
+
+fn lock_key(lock_path: &Path) -> PathBuf {
+    if let (Some(parent), Some(file_name)) = (lock_path.parent(), lock_path.file_name())
+        && let Ok(canonical_parent) = fs::canonicalize(parent)
+    {
+        return canonical_parent.join(file_name);
+    }
+    lock_path.to_path_buf()
+}
+
+fn path_write_lock(lock_path: &Path) -> Arc<PathLock> {
+    let key = lock_key(lock_path);
+    let mut locks = PATH_WRITE_LOCKS
+        .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner);
+    locks.retain(|_, weak| weak.strong_count() > 0);
+    if let Some(existing) = locks.get(&key).and_then(Weak::upgrade) {
+        return existing;
+    }
+    let lock = Arc::new(PathLock::new());
+    locks.insert(key, Arc::downgrade(&lock));
+    lock
+}
+
 struct WriteLockGuard {
-    _process: MutexGuard<'static, ()>,
+    // Release the OS `flock` before waking the next in-process waiter for this path.
     _file: fs::File,
+    _path_lock: PathLockGuard,
 }
 
 fn xbel_parent(xbel_path: &Path) -> io::Result<&Path> {
@@ -469,18 +543,16 @@ fn acquire_write_lock_with_budget(
     xbel_path: &Path,
     budget: Duration,
 ) -> io::Result<WriteLockGuard> {
-    let process = WRITE_LOCK
-        .lock()
-        .unwrap_or_else(std::sync::PoisonError::into_inner);
-    let lock_path = lock_file_path(xbel_path);
-    let file = open_lock_file(&lock_path)?;
     let deadline = Instant::now() + budget;
+    let lock_path = lock_file_path(xbel_path);
+    let path_lock = path_write_lock(&lock_path).acquire(deadline)?;
+    let file = open_lock_file(&lock_path)?;
     loop {
         match file.try_lock() {
             Ok(()) => {
                 return Ok(WriteLockGuard {
-                    _process: process,
                     _file: file,
+                    _path_lock: path_lock,
                 });
             }
             Err(fs::TryLockError::WouldBlock) if Instant::now() < deadline => {
@@ -1116,166 +1188,12 @@ fn escape_xml_attr(value: &str) -> String {
             '>' => out.push_str("&gt;"),
             '"' => out.push_str("&quot;"),
             '\'' => out.push_str("&apos;"),
+            // XML 1.0 forbids C0 controls other than HT/LF/CR and non-characters U+FFFE/U+FFFF.
+            '\x00'..='\x08' | '\x0B' | '\x0C' | '\x0E'..='\x1F' | '\u{FFFE}' | '\u{FFFF}' => {}
             other => out.push(other),
         }
     }
     out
-}
-
-/// Encode an absolute local filesystem path as a `file://` URI preserving raw Unix bytes.
-#[must_use]
-pub fn encode_local_file_uri(path: &Path) -> String {
-    #[cfg(unix)]
-    {
-        use std::os::unix::ffi::OsStrExt as _;
-        let encoded = percent_encode(path.as_os_str().as_bytes(), FILE_URI_ENCODE_SET);
-        format!("file://{encoded}")
-    }
-    #[cfg(not(unix))]
-    {
-        url::Url::from_file_path(path)
-            .map(|url| url.to_string())
-            .unwrap_or_else(|()| format!("file://{}", path.to_string_lossy()))
-    }
-}
-
-/// Current local hostname for RFC 8089 file URIs. Keep one value per batch so
-/// a subsequent operation can observe a hostname change.
-#[must_use]
-pub fn local_hostname() -> Option<String> {
-    #[cfg(unix)]
-    if let Some(host) = nix::unistd::gethostname()
-        .ok()
-        .and_then(|s| s.into_string().ok())
-        && !host.trim().is_empty()
-    {
-        return Some(host.trim().to_owned());
-    }
-    std::env::var("HOSTNAME")
-        .ok()
-        .map(|name| name.trim().to_owned())
-        .filter(|name| !name.is_empty())
-}
-
-/// Return whether `host` refers to the local machine per RFC 8089 §2
-/// (empty authority, `localhost`, or the current host's name, ASCII case-insensitively).
-#[must_use]
-pub fn is_local_file_host(host: &str) -> bool {
-    is_local_file_host_with(host, local_hostname().as_deref())
-}
-
-/// Return whether `host` refers to the local machine given an explicit `local_hostname`.
-#[must_use]
-pub fn is_local_file_host_with(host: &str, local_hostname: Option<&str>) -> bool {
-    host.is_empty()
-        || host.eq_ignore_ascii_case("localhost")
-        || local_hostname
-            .map(str::trim)
-            .filter(|name| !name.is_empty())
-            .is_some_and(|name| host.eq_ignore_ascii_case(name))
-}
-
-/// Parse a strict RFC 8089 local `file:` URL (rejecting foreign hosts, userinfo, ports,
-/// queries, fragments, relative `file:path` forms, and embedded NUL bytes) while preserving
-/// raw Unix path bytes.
-#[must_use]
-pub fn parse_strict_local_file_url(uri: &str) -> Option<PathBuf> {
-    parse_strict_local_file_url_with_host(uri, local_hostname().as_deref())
-}
-
-/// Parse a strict RFC 8089 local `file:` URL against an explicit `local_hostname`, preserving
-/// raw Unix path bytes.
-#[must_use]
-pub fn parse_strict_local_file_url_with_host(
-    uri: &str,
-    local_hostname: Option<&str>,
-) -> Option<PathBuf> {
-    let parsed = url::Url::parse(uri).ok()?;
-    let absolute = uri
-        .split_once(':')
-        .is_some_and(|(_, rest)| rest.starts_with('/'));
-    if uri.as_bytes().contains(&0)
-        || !absolute
-        || parsed.scheme() != "file"
-        || !parsed.username().is_empty()
-        || parsed.password().is_some()
-        || parsed.port().is_some()
-        || parsed.query().is_some()
-        || parsed.fragment().is_some()
-        || parsed
-            .host_str()
-            .is_some_and(|host| !is_local_file_host_with(host, local_hostname))
-    {
-        return None;
-    }
-    // `url::Url::to_file_path()` rejects non-`localhost` hostnames on Unix; decode the validated
-    // URL path directly on Unix (preserving raw bytes) and normalize the host on other platforms.
-    #[cfg(unix)]
-    {
-        decode_local_file_path(parsed.path())
-    }
-    #[cfg(not(unix))]
-    {
-        let normalized = if parsed.host_str().is_some() {
-            url::Url::parse(&format!("file://{}", parsed.path())).ok()?
-        } else {
-            parsed
-        };
-        let path = normalized.to_file_path().ok()?;
-        if !path.is_absolute() || path.as_os_str().as_encoded_bytes().contains(&0) {
-            return None;
-        }
-        Some(path)
-    }
-}
-
-fn decode_local_file_path(encoded_path: &str) -> Option<PathBuf> {
-    let decoded: Vec<u8> = percent_decode_str(encoded_path).collect();
-    if decoded.is_empty() || decoded.contains(&0) {
-        return None;
-    }
-    #[cfg(unix)]
-    {
-        use std::os::unix::ffi::OsStringExt as _;
-        let path = PathBuf::from(OsString::from_vec(decoded));
-        path.is_absolute().then_some(path)
-    }
-    #[cfg(not(unix))]
-    {
-        let text = String::from_utf8(decoded).ok()?;
-        let path = PathBuf::from(text);
-        path.is_absolute().then_some(path)
-    }
-}
-
-/// Parse a local `file://` URI (empty host, `localhost`, or the system's local hostname)
-/// preserving raw Unix bytes.
-#[must_use]
-pub fn parse_local_file_uri(uri: &str) -> Option<PathBuf> {
-    parse_local_file_uri_with_host(uri, local_hostname().as_deref())
-}
-
-/// Parse a local `file://` URI against an explicit `local_hostname`, preserving raw Unix bytes.
-#[must_use]
-pub fn parse_local_file_uri_with_host(uri: &str, local_hostname: Option<&str>) -> Option<PathBuf> {
-    let (scheme, rest) = uri.split_once("://")?;
-    if !scheme.eq_ignore_ascii_case("file") {
-        return None;
-    }
-    let (authority, encoded_path) = if rest.starts_with('/') {
-        ("", rest)
-    } else {
-        let slash = rest.find('/')?;
-        (&rest[..slash], &rest[slash..])
-    };
-    if !is_local_file_host_with(authority, local_hostname) {
-        return None;
-    }
-    let path_without_query = encoded_path
-        .split(['?', '#'])
-        .next()
-        .unwrap_or(encoded_path);
-    decode_local_file_path(path_without_query)
 }
 
 #[cfg(test)]

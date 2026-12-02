@@ -440,6 +440,16 @@ fn private_bus_dispatches_all_methods_and_respects_other_providers() {
                     .await
                     .is_err()
             );
+            assert!(
+                Server::open_existing_locations(
+                    APP_BUS_NAME,
+                    &["https://example.org/file".to_owned()],
+                    false,
+                    ""
+                )
+                .await
+                .is_err()
+            );
             drop(receiver);
             let closing =
                 Server::open_existing(APP_BUS_NAME, std::path::Path::new("/tmp"), "closed")

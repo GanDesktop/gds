@@ -466,3 +466,82 @@ fn runners_with_a_shared_quota_return_capacity_when_a_permit_drops() {
     drop(first);
     let _next = b.quota.acquire(&running).expect("reuse returned permit");
 }
+
+#[cfg(unix)]
+#[test]
+fn symlink_output_maps_to_external_failed_so_candidate_fallback_continues() {
+    let root = tempfile::tempdir().expect("tempdir");
+    let input = root.path().join("clip.mp4");
+    fs::write(&input, b"video").expect("write input");
+    let decoy = root.path().join("decoy.png");
+    let mut png_bytes = Vec::new();
+    {
+        let mut encoder = png::Encoder::new(&mut png_bytes, 1, 1);
+        encoder.set_color(png::ColorType::Rgba);
+        encoder.set_depth(png::BitDepth::Eight);
+        let mut writer = encoder.write_header().expect("png header");
+        writer
+            .write_image_data(&[10, 20, 30, 255])
+            .expect("png data");
+    }
+    fs::write(&decoy, &png_bytes).expect("write decoy png");
+
+    // Candidate 1 writes a symlink to `decoy.png` (must be rejected as ExternalFailed, not Io).
+    let symlink_helper = write_executable(
+        root.path(),
+        "symlink-thumb",
+        &format!("#!/bin/sh\nln -s '{}' \"$2\"\n", decoy.display()),
+    );
+    // Candidate 2 writes a genuine regular PNG file.
+    let real_helper = write_executable(
+        root.path(),
+        "real-thumb",
+        &format!("#!/bin/sh\ncp '{}' \"$2\"\n", decoy.display()),
+    );
+    let runner = ExternalThumbnailers::from_parts(
+        Arc::default(),
+        SandboxMode::Unsandboxed,
+        vec![
+            ThumbnailerSpec {
+                info: ThumbnailerInfo {
+                    id: "symlink-thumb".into(),
+                    path: root.path().join("symlink.thumbnailer"),
+                    executable: symlink_helper.clone(),
+                    mime_types: vec!["video/mp4".into()],
+                    user_override: false,
+                },
+                exec_argv: vec![
+                    symlink_helper.display().to_string(),
+                    "%i".into(),
+                    "%o".into(),
+                ],
+            },
+            ThumbnailerSpec {
+                info: ThumbnailerInfo {
+                    id: "real-thumb".into(),
+                    path: root.path().join("real.thumbnailer"),
+                    executable: real_helper.clone(),
+                    mime_types: vec!["video/mp4".into()],
+                    user_override: false,
+                },
+                exec_argv: vec![real_helper.display().to_string(), "%i".into(), "%o".into()],
+            },
+        ],
+    );
+    let target = Target {
+        path: &input,
+        mime: Some("video/mp4"),
+        mime_ancestors: &[],
+    };
+    let cancel = CancellationToken::new();
+    let image = runner
+        .generate(
+            target,
+            Duration::from_secs(5),
+            &cancel,
+            CandidateFilter::All,
+        )
+        .expect("fallback candidate succeeds after symlink rejection");
+    assert_eq!(image.dimensions(), (1, 1));
+    assert_eq!(image.get_pixel(0, 0).0, [10, 20, 30, 255]);
+}

@@ -2,18 +2,16 @@
 mod cli;
 mod config;
 
-use std::{process::ExitCode, rc::Rc};
+use std::{cell::RefCell, process::ExitCode, rc::Rc};
 
 use clap::Parser;
 use gds::{
-    app::{Gds, ProcessResources},
-    appearance::{theme, typography},
+    app::ProcessResources,
     i18n::{Catalog, Language},
-    service::{logs, task_manager::Scope},
+    service::logs,
+    ui::notifications::{Level, Report},
 };
-#[cfg(unix)]
-use tokio::sync::mpsc;
-use zgui::prelude::*;
+use zgui::{prelude::*, reactive::RenderEffect};
 
 use crate::{entities::preferences, pages::workspace, shared::i18n};
 
@@ -49,12 +47,14 @@ fn launch() -> anyhow::Result<()> {
     };
     let app_id = config.app_id;
     let ui_process = process.clone();
+    let startup_error: Rc<RefCell<Option<anyhow::Error>>> = Rc::new(RefCell::new(None));
+    let error_slot = startup_error.clone();
     let outcome = zgui::app()
         .without_primary_window()
         .with_application_id(app_id)
         .with_context(move || {
             let gds = ui_process.install_gds();
-            bind_signals(&tasks);
+            gds.tasks().bind_termination_signals();
             gds.i18n().install_catalog(catalog);
             if config.enable_logs {
                 let app_name = if config.is_capture {
@@ -69,22 +69,59 @@ fn launch() -> anyhow::Result<()> {
                 });
             }
 
-            let mut notices = Vec::new();
+            let report_error = |message: String| {
+                gds.ui()
+                    .notifications()
+                    .report(Report::new(Level::Error, message));
+            };
             if let Some(error) = startup.notice.take() {
-                notices.push(gds::t_untracked!("settings-load-failed", error = error));
+                report_error(gds::t_untracked!("settings-load-failed", error = error));
             }
             let prefs = &mut startup.preferences;
-            apply_theme(&gds, &mut prefs.appearance, &mut notices);
+            match gds
+                .appearance()
+                .theme()
+                .apply_startup(&mut prefs.appearance)
+            {
+                Ok(Some(notice)) => report_error(notice),
+                Ok(None) => {}
+                Err(error) => {
+                    tracing::error!(%error, "Cannot initialize theme");
+                    *error_slot.borrow_mut() = Some(error.into());
+                    gds.tasks().request_quit();
+                    return;
+                }
+            }
             gds.appearance()
                 .theme()
                 .configure_hot_reload(prefs.appearance.clone());
-            apply_typography(&gds, &prefs.font, &mut notices);
+            if let Some(notice) = gds.appearance().typography().apply_startup(&prefs.font) {
+                report_error(notice);
+            }
             gds.appearance()
                 .motion()
                 .set_enabled(prefs.animations_enabled.unwrap_or(true));
-            gds.appearance().motion().follow_system();
+            gds.appearance().follow_system();
 
             let preferences = preferences::Service::install(startup, &tasks);
+            let error_sig = preferences.error();
+            let app = gds.clone();
+            let notifications = app.ui().notifications().clone();
+            gds.with(|| {
+                let fx = RenderEffect::new(move |prev: Option<Option<String>>| {
+                    let current = error_sig.get();
+                    if let Some(message) = &current
+                        && prev.as_ref().and_then(Option::as_ref) != Some(message)
+                    {
+                        notifications.report(Report::new(
+                            Level::Error,
+                            gds::t_untracked!(@app, "settings-save-failed", error = message.clone()),
+                        ));
+                    }
+                    current
+                });
+                on_cleanup_local(move || drop(fx));
+            });
             let options =
                 gds::ui::window::workspace_options(gds::i18n::text_untracked(title), Some(app_id));
             use_windows().open(options, move || {
@@ -93,99 +130,14 @@ fn launch() -> anyhow::Result<()> {
                     config.workflow.clone(),
                     config.is_capture,
                     preferences.clone(),
-                    notices.clone(),
                 )
             });
         })
         .run(|| ());
     process.supervisor.shutdown();
-    outcome.map_err(|err| anyhow::anyhow!(err.to_string()))
-}
-
-fn bind_signals(tasks: &Scope) {
-    #[cfg(unix)]
-    {
-        let (tx, rx) = mpsc::channel(1);
-        zgui::tokio::spawn_receiver(rx, |()| {
-            if let Some(gds) = Gds::try_current() {
-                gds.tasks().request_quit();
-            } else if let Some(windows) = try_use_windows() {
-                windows.quit();
-            }
-        });
-        let cancel = tasks.token();
-        let watcher = tasks.spawn_named("Listen for termination signals", async move {
-            let mut terminate =
-                tokio::signal::unix::signal(tokio::signal::unix::SignalKind::terminate())?;
-            let mut interrupt =
-                tokio::signal::unix::signal(tokio::signal::unix::SignalKind::interrupt())?;
-            enum Event {
-                Cancelled,
-                Terminate,
-            }
-            let event = tokio::select! {
-                _ = cancel.cancelled() => Event::Cancelled,
-                _ = terminate.recv() => Event::Terminate,
-                _ = interrupt.recv() => Event::Terminate,
-            };
-            if matches!(event, Event::Terminate) {
-                let _ = tx.send(()).await;
-            }
-            Ok::<_, std::io::Error>(())
-        });
-        zgui::task::spawn_local(async move {
-            if let Err(error) = watcher
-                .await
-                .map_err(|error| error.to_string())
-                .and_then(|result| result.map_err(|error| error.to_string()))
-            {
-                tracing::error!(%error, "cannot listen for termination signals");
-            }
-        });
+    outcome.map_err(|err| anyhow::anyhow!(err.to_string()))?;
+    if let Some(error) = startup_error.borrow_mut().take() {
+        return Err(error);
     }
-    #[cfg(not(unix))]
-    let _ = tasks;
-}
-
-fn apply_theme(gds: &Gds, appearance: &mut theme::Appearance, notices: &mut Vec<String>) {
-    let theme = gds.appearance().theme();
-    let Err(error) = theme.apply(appearance) else {
-        return;
-    };
-    // Missing desktop theme integration degrades quietly and updates the active runtime source;
-    // an invalid user-selected theme surfaces a startup notice while keeping the stored preference
-    // intact so the user can inspect or repair it.
-    let unavailable_system = appearance.source == theme::Source::System;
-    if unavailable_system {
-        tracing::warn!(%error, "system theme unavailable; using built-in theme");
-    } else {
-        notices.push(error.to_string());
-    }
-    let fallback = appearance.builtin_fallback();
-    if let Err(fallback_error) = theme.apply(&fallback) {
-        tracing::error!(error = %fallback_error, "cannot initialize the built-in theme");
-    } else if unavailable_system {
-        *appearance = fallback;
-    }
-}
-
-fn apply_typography(gds: &Gds, font: &typography::Preferences, notices: &mut Vec<String>) {
-    let typography = gds.appearance().typography();
-    match typography.apply(font) {
-        Ok(applied) => {
-            if let Some(unavailable) = applied.unavailable {
-                tracing::warn!(
-                    "Font family {unavailable:?} is not installed; using the system font."
-                );
-            }
-        }
-        Err(error) => {
-            notices.push(error.to_string());
-            // An out-of-range stored font size must not block window creation; apply the default
-            // metrics for this session while leaving the stored preference untouched.
-            if let Err(fallback) = typography.apply(&typography::Preferences::default()) {
-                tracing::error!(error = %fallback, "cannot initialize the default font");
-            }
-        }
-    }
+    Ok(())
 }

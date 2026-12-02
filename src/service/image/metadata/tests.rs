@@ -802,3 +802,59 @@ fn inspect_bytes_enforces_limits_and_reads_gif_frame_count() {
     bad_png.extend_from_slice(&make_png_chunk(*b"IEND", &[]));
     assert!(inspect_bytes(&bad_png, Format::Png, Some(bad_png.len() as u64)).is_err());
 }
+
+#[test]
+fn exif_apply_editable_fields_normalizes_inputs_and_readers_validate_field_types() {
+    // Whitespace-only strings, out-of-range GPS, and rating > 5 must be normalized on write.
+    let raw_edits = EditableFields {
+        title: Some("  Trimmed Title  ".to_owned()),
+        description: Some("   \t  ".to_owned()),
+        artist: Some("  Alice  ".to_owned()),
+        copyright: Some(String::new()),
+        rating: Some(9),
+        captured_at: Some("   ".to_owned()),
+        gps: Some(GpsCoords {
+            latitude: 95.0,
+            longitude: 10.0,
+        }),
+    };
+    let built = build_export_exif(
+        None,
+        Some(&raw_edits),
+        SanitizePolicy::PreserveWithEdits,
+        None,
+    );
+    let parsed = exif_ifd::parse_exif(&built);
+    assert_eq!(parsed.editable.title.as_deref(), Some("Trimmed Title"));
+    assert_eq!(parsed.editable.description, None);
+    assert_eq!(parsed.editable.artist.as_deref(), Some("Alice"));
+    assert_eq!(parsed.editable.copyright, None);
+    assert_eq!(parsed.editable.rating, Some(5));
+    assert_eq!(parsed.editable.captured_at, None);
+    assert_eq!(parsed.editable.gps, None);
+
+    // Non-SHORT Orientation / Rating and non-RATIONAL ExposureTime must be rejected by readers.
+    let mut bad_types = Vec::new();
+    bad_types.extend_from_slice(b"II*\0");
+    bad_types.extend_from_slice(&8u32.to_le_bytes());
+    bad_types.extend_from_slice(&3u16.to_le_bytes());
+    // Orientation (0x0112) encoded with wrong field_type TYPE_ASCII (2) instead of TYPE_SHORT (3).
+    push_ifd_entry(&mut bad_types, 0x0112, 2, 2, [6, 0, 0, 0]);
+    // Rating (0x4746) encoded with wrong field_type TYPE_LONG (4) instead of TYPE_SHORT (3).
+    push_ifd_entry(&mut bad_types, 0x4746, 4, 1, 4u32.to_le_bytes());
+    let exif_off = (8 + 2 + 3 * 12 + 4) as u32;
+    push_ifd_entry(&mut bad_types, 0x8769, 4, 1, exif_off.to_le_bytes());
+    bad_types.extend_from_slice(&0u32.to_le_bytes());
+    // ExifIFD with ExposureTime (0x829A) encoded with wrong field_type SRATIONAL (10) instead of RATIONAL (5).
+    let val_off = exif_off + 2 + 12 + 4;
+    bad_types.extend_from_slice(&1u16.to_le_bytes());
+    push_ifd_entry(&mut bad_types, 0x829A, 10, 1, val_off.to_le_bytes());
+    bad_types.extend_from_slice(&0u32.to_le_bytes());
+    bad_types.extend_from_slice(&1u32.to_le_bytes());
+    bad_types.extend_from_slice(&100u32.to_le_bytes());
+
+    let parsed_bad = exif_ifd::parse_exif(&bad_types);
+    assert_eq!(parsed_bad.orientation, 1);
+    assert_eq!(parsed_bad.editable.rating, None);
+    assert_eq!(parsed_bad.exif.exposure_time, None);
+}

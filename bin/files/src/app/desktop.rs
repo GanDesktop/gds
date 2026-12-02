@@ -1,17 +1,26 @@
 //! Single-instance D-Bus negotiation and `org.freedesktop.FileManager1` command dispatch.
 
-use gds::service::desktop::file_manager::{Command, Error, Server};
-use gds::service::task_manager::Scope;
+use gds::{
+    app::Gds,
+    service::{
+        desktop::file_manager::{Command, Error, Server},
+        task_manager::Scope,
+    },
+    ui::notifications::{Level, Report},
+};
 use tokio::sync::mpsc;
 
-use super::{APP_ID, config::Mode, windows};
+use super::{config::Mode, windows};
+use crate::shared::APP_ID;
 
 pub(super) enum Acquire {
     /// Another Files instance handled the launch request (or already owns the service bus name);
     /// this process should exit cleanly without touching local state.
     Delegated,
-    /// This process continues startup, optionally holding the session-bus server.
-    Continue(Option<DesktopIntegration>),
+    /// Session-bus ownership acquired; listen for incoming desktop commands after mounting UI.
+    Owned(DesktopIntegration),
+    /// Continue without session-bus integration (picker windows, or browser degraded after bus error).
+    Standalone { notice: Option<String> },
 }
 
 pub(super) struct DesktopIntegration {
@@ -25,16 +34,16 @@ impl DesktopIntegration {
     /// # Errors
     /// Returns an error if forwarding a browser target to an already-running instance fails, or
     /// if `--dbus-service` cannot acquire the session bus.
-    pub async fn acquire(mode: &Mode, notices: &mut Vec<String>) -> anyhow::Result<Acquire> {
+    pub async fn acquire(mode: &Mode) -> anyhow::Result<Acquire> {
         if matches!(mode, Mode::Picker { .. }) {
             // Picker windows are transient modal helpers spawned by portal or CLI callers and
             // must not claim or delegate to the primary browser instance.
-            return Ok(Acquire::Continue(None));
+            return Ok(Acquire::Standalone { notice: None });
         }
 
         let (sender, receiver) = mpsc::channel(32);
         match Server::claim_app(APP_ID, sender).await {
-            Ok(server) => Ok(Acquire::Continue(Some(Self { server, receiver }))),
+            Ok(server) => Ok(Acquire::Owned(Self { server, receiver })),
             Err(Error::AlreadyRunning) => {
                 if let Mode::Browser {
                     start,
@@ -70,8 +79,9 @@ impl DesktopIntegration {
             Err(error) if matches!(mode, Mode::Service) => Err(error.into()),
             Err(error) => {
                 tracing::warn!(%error, "file-manager integration unavailable");
-                notices.push(error.to_string());
-                Ok(Acquire::Continue(None))
+                Ok(Acquire::Standalone {
+                    notice: Some(error.to_string()),
+                })
             }
         }
     }
@@ -83,10 +93,11 @@ impl DesktopIntegration {
             Notice(String),
         }
 
+        let notifications = Gds::current().ui().notifications().clone();
         let (ui_tx, ui_rx) = mpsc::channel(32);
         zgui::tokio::spawn_receiver(ui_rx, move |message| match message {
             Delivery::Command(command) => windows.dispatch_desktop(command),
-            Delivery::Notice(message) => windows.report_notice(message),
+            Delivery::Notice(message) => notifications.report(Report::new(Level::Error, message)),
         });
 
         let Self {

@@ -3,7 +3,7 @@ use gds::service::image::PixelRect;
 use super::{
     AnnotationId, AnnotationItem, AnnotationKind, RgbaColor, SpatialTransformOp, measure_text_rect,
 };
-use crate::shared::geometry::Rect2;
+use crate::shared::geometry::{Point2, Rect2};
 
 fn sample_rect_item(id: u64, rect: Rect2) -> AnnotationItem {
     AnnotationItem {
@@ -17,7 +17,7 @@ fn sample_rect_item(id: u64, rect: Rect2) -> AnnotationItem {
     }
 }
 
-fn sample_text_item(id: u64, position: [f32; 2], content: &str, font_size: f32) -> AnnotationItem {
+fn sample_text_item(id: u64, position: Point2, content: &str, font_size: f32) -> AnnotationItem {
     AnnotationItem {
         id: AnnotationId(id),
         kind: AnnotationKind::Text {
@@ -43,13 +43,13 @@ fn spatial_transforms_preserve_group_identities_and_keep_text_upright() {
     let arrow = AnnotationItem {
         id: AnnotationId(2),
         kind: AnnotationKind::Arrow {
-            start: [12.0, 18.0],
-            end: [70.0, 50.0],
+            start: Point2::new(12.0, 18.0),
+            end: Point2::new(70.0, 50.0),
             color: RgbaColor::GREEN,
             stroke_width: 3.0,
         },
     };
-    let text = sample_text_item(3, [25.0, 30.0], "Hello 世界\nLine 2", 20.0);
+    let text = sample_text_item(3, Point2::new(25.0, 30.0), "Hello 世界\nLine 2", 20.0);
     let orig_text_bounds = text.visual_bounds();
 
     // RotateCw -> RotateCcw returns exact geometry (on 200x100 -> 100x200 -> 200x100).
@@ -125,8 +125,8 @@ fn apply_crop_keeps_signed_partial_geometry_and_rejects_missed_diagonal_lines() 
     let distant_diagonal = AnnotationItem {
         id: AnnotationId(3),
         kind: AnnotationKind::Line {
-            start: [0.0, 120.0],
-            end: [120.0, 0.0],
+            start: Point2::new(0.0, 120.0),
+            end: Point2::new(120.0, 0.0),
             color: RgbaColor::RED,
             stroke_width: 2.0,
         },
@@ -140,8 +140,8 @@ fn apply_crop_keeps_signed_partial_geometry_and_rejects_missed_diagonal_lines() 
     let crossing_line = AnnotationItem {
         id: AnnotationId(4),
         kind: AnnotationKind::Line {
-            start: [0.0, 100.0],
-            end: [200.0, 100.0],
+            start: Point2::new(0.0, 100.0),
+            end: Point2::new(200.0, 100.0),
             color: RgbaColor::RED,
             stroke_width: 2.0,
         },
@@ -150,16 +150,16 @@ fn apply_crop_keeps_signed_partial_geometry_and_rejects_missed_diagonal_lines() 
     assert_eq!(
         kept_line.kind,
         AnnotationKind::Line {
-            start: [-50.0, 50.0],
-            end: [150.0, 50.0],
+            start: Point2::new(-50.0, 50.0),
+            end: Point2::new(150.0, 50.0),
             color: RgbaColor::RED,
             stroke_width: 2.0,
         }
     );
 
     // Wide text is wider than narrow text.
-    let narrow = measure_text_rect([10.0, 10.0], "iiii", 24.0, "sans-serif");
-    let wide = measure_text_rect([10.0, 10.0], "WWWW", 24.0, "sans-serif");
+    let narrow = measure_text_rect(Point2::new(10.0, 10.0), "iiii", 24.0, "sans-serif");
+    let wide = measure_text_rect(Point2::new(10.0, 10.0), "WWWW", 24.0, "sans-serif");
     assert!(narrow.width < wide.width);
 }
 
@@ -168,7 +168,11 @@ fn brush_annotation_supports_transforms_crop_and_style_updates() {
     let stroke = AnnotationItem {
         id: AnnotationId(7),
         kind: AnnotationKind::Brush {
-            points: vec![[10.0, 10.0], [10.0, 140.0], [140.0, 140.0]],
+            points: vec![
+                Point2::new(10.0, 10.0),
+                Point2::new(10.0, 140.0),
+                Point2::new(140.0, 140.0),
+            ],
             color: RgbaColor::RED,
             stroke_width: 4.0,
         },

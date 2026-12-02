@@ -185,6 +185,18 @@ impl EditTab {
         }
     }
 
+    fn from_id(id: &str) -> Option<Self> {
+        match id {
+            "basic" => Some(Self::Basic),
+            "tags" => Some(Self::Tags),
+            #[cfg(unix)]
+            "permissions" => Some(Self::Permissions),
+            #[cfg(target_os = "linux")]
+            "comment" => Some(Self::Comment),
+            _ => None,
+        }
+    }
+
     const fn label_key(self) -> &'static str {
         match self {
             Self::Basic => "details-basic",
@@ -206,10 +218,6 @@ impl EditTab {
             Self::Comment => IconName::MessageSquare,
         }
     }
-}
-
-pub(super) fn has_editable_tabs(_ctx: &Context) -> bool {
-    true
 }
 
 type OnSaved = Box<dyn FnOnce(&ItemEditor)>;
@@ -237,7 +245,7 @@ struct ItemEditorInner {
     original_path: PathBuf,
     current_path: RwSignal<PathBuf, LocalStorage>,
     tabs: Vec<EditTab>,
-    active_tab: RwSignal<String, LocalStorage>,
+    active_tab: RwSignal<EditTab, LocalStorage>,
     basic: BasicEditor,
     tags: Option<TagEditor>,
     #[cfg(unix)]
@@ -258,20 +266,12 @@ impl Drop for ItemEditorInner {
 pub(super) struct ItemEditor(Rc<ItemEditorInner>);
 
 impl ItemEditor {
-    pub(super) fn from_entry(
-        ctx: &Context,
-        entry: Entry,
-        initial_tab: Option<EditTab>,
-    ) -> Option<Self> {
+    pub(super) fn from_entry(ctx: &Context, entry: Entry, initial_tab: Option<EditTab>) -> Self {
         let path = entry.path.clone();
         Self::build(ctx, path, Some(entry), initial_tab)
     }
 
-    pub(super) fn from_path(
-        ctx: &Context,
-        path: PathBuf,
-        initial_tab: Option<EditTab>,
-    ) -> Option<Self> {
+    pub(super) fn from_path(ctx: &Context, path: PathBuf, initial_tab: Option<EditTab>) -> Self {
         Self::build(ctx, path, None, initial_tab)
     }
 
@@ -280,7 +280,7 @@ impl ItemEditor {
         path: PathBuf,
         entry: Option<Entry>,
         initial_tab: Option<EditTab>,
-    ) -> Option<Self> {
+    ) -> Self {
         let mut tabs = vec![EditTab::Basic];
         let include_tags = ctx.tags_enabled_untracked();
         if include_tags {
@@ -295,7 +295,7 @@ impl ItemEditor {
             .filter(|tab| tabs.contains(tab))
             .unwrap_or(tabs[0]);
 
-        let owner = ctx.0.owner.child();
+        let owner = ctx.services().owner.child();
         let basic = BasicEditor::new(
             ctx,
             &owner,
@@ -327,7 +327,7 @@ impl ItemEditor {
                 original_path: path.clone(),
                 current_path: RwSignal::new_local(path),
                 tabs,
-                active_tab: RwSignal::new_local(selected.id().to_owned()),
+                active_tab: RwSignal::new_local(selected),
                 basic,
                 tags,
                 #[cfg(unix)]
@@ -339,8 +339,8 @@ impl ItemEditor {
             }))
         });
 
-        editor.focus_tab(selected.id());
-        Some(editor)
+        editor.focus_tab(selected);
+        editor
     }
 
     pub(super) fn same_session(&self, other: &Self) -> bool {
@@ -439,23 +439,22 @@ impl ItemEditor {
         if self.is_saving() {
             return false;
         }
-        let active = self.0.active_tab.try_get().unwrap_or_default();
-        let active_loading = match active.as_str() {
-            "basic" => self.0.basic.is_loading(),
-            "tags" => self.0.tags.as_ref().is_some_and(TagEditor::is_loading),
+        let active_loading = match self.0.active_tab.try_get() {
+            Some(EditTab::Basic) => self.0.basic.is_loading(),
+            Some(EditTab::Tags) => self.0.tags.as_ref().is_some_and(TagEditor::is_loading),
             #[cfg(unix)]
-            "permissions" => self
+            Some(EditTab::Permissions) => self
                 .0
                 .permissions
                 .as_ref()
                 .is_some_and(PermissionEditor::is_loading),
             #[cfg(target_os = "linux")]
-            "comment" => self
+            Some(EditTab::Comment) => self
                 .0
                 .comment
                 .as_ref()
                 .is_some_and(CommentEditor::is_loading),
-            _ => false,
+            None => false,
         };
         if active_loading {
             return false;
@@ -491,21 +490,22 @@ impl ItemEditor {
             }
     }
 
-    fn focus_tab(&self, id: &str) {
-        match id {
-            "basic" => self.0.basic.focus(),
-            "tags" => {
+    fn focus_tab(&self, tab: EditTab) {
+        match tab {
+            EditTab::Basic => self.0.basic.focus(),
+            EditTab::Tags => {
                 if let Some(tags) = self.0.tags.as_ref() {
                     tags.focus();
                 }
             }
             #[cfg(target_os = "linux")]
-            "comment" => {
+            EditTab::Comment => {
                 if let Some(comment) = self.0.comment.as_ref() {
                     comment.focus();
                 }
             }
-            _ => {}
+            #[cfg(unix)]
+            EditTab::Permissions => {}
         }
     }
 
@@ -514,7 +514,7 @@ impl ItemEditor {
             return;
         }
         if self.0.basic.validate_draft().is_err() {
-            let _ = self.0.active_tab.try_set(EditTab::Basic.id().to_owned());
+            let _ = self.0.active_tab.try_set(EditTab::Basic);
             self.0.basic.focus();
             return;
         }
@@ -522,7 +522,7 @@ impl ItemEditor {
             && tags.available_untracked()
             && tags.validate_and_commit_draft().is_err()
         {
-            let _ = self.0.active_tab.try_set(EditTab::Tags.id().to_owned());
+            let _ = self.0.active_tab.try_set(EditTab::Tags);
             tags.focus();
             return;
         }
@@ -782,9 +782,8 @@ impl ItemEditor {
             }
         }
         if let Some(problem_tab) = batch.first_problem {
-            let id = problem_tab.id();
-            let _ = self.0.active_tab.try_set(id.to_owned());
-            self.focus_tab(id);
+            let _ = self.0.active_tab.try_set(problem_tab);
+            self.focus_tab(problem_tab);
         } else if let Some(callback) = batch.close.take() {
             callback(self);
         }
@@ -828,11 +827,17 @@ impl ItemEditor {
         }
 
         let active_tab = self.0.active_tab;
-        let active_value = Signal::derive_local(move || active_tab.try_get().unwrap_or_default());
+        let active_value = Signal::derive_local(move || {
+            active_tab
+                .try_get()
+                .map_or_else(String::new, |tab| tab.id().to_owned())
+        });
         let focus_editor = self.clone();
         let tab_binding = Binding::controlled(active_value, move |next: String| {
-            let _ = active_tab.try_set(next.clone());
-            focus_editor.focus_tab(&next);
+            if let Some(tab) = EditTab::from_id(&next) {
+                let _ = active_tab.try_set(tab);
+                focus_editor.focus_tab(tab);
+            }
         });
 
         let triggers: Vec<AnyView> = self

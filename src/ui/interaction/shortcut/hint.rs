@@ -5,7 +5,9 @@ use zgui_ui::{TooltipContentProps, TooltipProps, TooltipTriggerProps};
 
 use super::{Shortcut, ShortcutBadgeProps};
 use crate::appearance::tokens::TOOLTIP_DELAY;
-use crate::ui::tooltip::{TooltipTextProps, install_tooltip_stylesheet};
+use crate::ui::tooltip::{
+    TooltipTextProps, TooltipTransientGuardProps, install_tooltip_stylesheet,
+};
 
 pub(crate) const SHEET: &str = css!(
     r#"
@@ -55,6 +57,7 @@ pub fn ShortcutHint(
     install_shortcut_hint_stylesheet();
     view! {
         Tooltip(delay = TOOLTIP_DELAY) {
+            TooltipTransientGuard()
             TooltipTrigger {{children.into_view_once()}}
             TooltipContent(class = "gds-tooltip-content", arrow = false) {
                 row(class = "gds-shortcut-hint") {

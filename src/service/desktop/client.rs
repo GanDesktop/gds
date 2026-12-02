@@ -344,7 +344,7 @@ impl Desktop {
             return Err(Error::NotFile(path.to_owned()));
         }
         #[cfg(any(target_os = "linux", target_os = "freebsd"))]
-        Self::clear_nonblock(&file).map_err(|source| Error::Io {
+        crate::persistence::regular_file::clear_nonblock(&file).map_err(|source| Error::Io {
             path: resolved.clone(),
             source,
         })?;
@@ -425,17 +425,6 @@ impl Desktop {
             // std::fs::File::open sets O_CLOEXEC on Unix platforms.
             fs::File::open(path).map(|file| (file, false))
         }
-    }
-
-    #[cfg(any(target_os = "linux", target_os = "freebsd"))]
-    fn clear_nonblock(file: &fs::File) -> std::io::Result<()> {
-        use rustix::fs::{OFlags, fcntl_getfl, fcntl_setfl};
-
-        let flags = fcntl_getfl(file)?;
-        if flags.contains(OFlags::NONBLOCK) {
-            fcntl_setfl(file, flags & !OFlags::NONBLOCK)?;
-        }
-        Ok(())
     }
 
     /// # Errors
@@ -802,7 +791,13 @@ async fn activate_dbus_application(
             bus_name: bus_name.to_owned(),
             detail: error.to_string(),
         })?;
-    let object_path = entry::dbus_object_path_for_bus_name(bus_name);
+    let object_path = super::file_manager::application_object_path(bus_name).map_err(|error| {
+        entry::Error::DbusActivation {
+            path: path.to_owned(),
+            bus_name: bus_name.to_owned(),
+            detail: error.to_string(),
+        }
+    })?;
     let proxy = Proxy::new(
         &connection,
         bus_name,

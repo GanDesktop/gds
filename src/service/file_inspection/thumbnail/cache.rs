@@ -257,6 +257,9 @@ pub(super) fn load_with_lazy_fingerprint(
             Ok(Thumbnail::new(generated.image))
         }
         Err(error) => {
+            if matches!(&error, Error::Io(io_err) if io_err.kind() == io::ErrorKind::Interrupted) {
+                return Err(error);
+            }
             if let (Some(cache), Some(identity)) = (cache, identity.as_ref()) {
                 // When generation fails or no thumbnailer is installed, reuse any valid
                 // smaller interoperable user-cache flavor (large/normal) before failing.
@@ -668,16 +671,48 @@ fn file_uri_from_absolute(path: &Path) -> Result<String, CacheError> {
 
 /// # Errors
 /// Reports failures creating private cache directories.
+#[cfg(unix)]
+fn private_directory(path: &Path) -> io::Result<()> {
+    use std::os::unix::fs::{DirBuilderExt, OpenOptionsExt, PermissionsExt};
+
+    match fs::symlink_metadata(path) {
+        Ok(meta) if meta.file_type().is_symlink() => {
+            return Err(io::Error::new(
+                io::ErrorKind::InvalidInput,
+                "thumbnail cache directory must not be a symbolic link",
+            ));
+        }
+        Ok(meta) if !meta.is_dir() => {
+            return Err(io::Error::new(
+                io::ErrorKind::AlreadyExists,
+                "thumbnail cache path is not a directory",
+            ));
+        }
+        Ok(meta) if meta.permissions().mode() & 0o777 == 0o700 => return Ok(()),
+        Ok(_) => {}
+        Err(error) if error.kind() == io::ErrorKind::NotFound => {
+            let mut builder = fs::DirBuilder::new();
+            builder.recursive(true).mode(0o700).create(path)?;
+        }
+        Err(error) => return Err(error),
+    }
+
+    let dir = fs::OpenOptions::new()
+        .read(true)
+        .custom_flags(nix::libc::O_DIRECTORY | nix::libc::O_NOFOLLOW | nix::libc::O_CLOEXEC)
+        .open(path)?;
+    if dir.metadata()?.permissions().mode() & 0o777 != 0o700 {
+        nix::sys::stat::fchmod(&dir, nix::sys::stat::Mode::S_IRWXU).map_err(io::Error::from)?;
+    }
+    Ok(())
+}
+
+/// # Errors
+/// Reports failures creating private cache directories.
+#[cfg(not(unix))]
 fn private_directory(path: &Path) -> io::Result<()> {
     let mut builder = fs::DirBuilder::new();
     builder.recursive(true);
-    #[cfg(unix)]
-    {
-        use std::os::unix::fs::{DirBuilderExt, PermissionsExt};
-        builder.mode(0o700).create(path)?;
-        fs::set_permissions(path, fs::Permissions::from_mode(0o700))?;
-    }
-    #[cfg(not(unix))]
     builder.create(path)?;
     Ok(())
 }

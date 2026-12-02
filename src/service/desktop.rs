@@ -1,5 +1,7 @@
 //! Desktop capabilities and their independently usable process protocol.
 
+#[cfg(feature = "file-uri")]
+pub mod file_uri;
 #[cfg(feature = "desktop-protocol")]
 pub mod protocol;
 #[cfg(feature = "watch")]
@@ -18,11 +20,15 @@ pub mod file_transfer;
 #[cfg(feature = "desktop")]
 pub mod mime;
 #[cfg(feature = "desktop")]
+pub mod mountinfo;
+#[cfg(feature = "desktop")]
 pub mod recent_files;
 #[cfg(feature = "desktop")]
 mod session;
 #[cfg(feature = "desktop")]
 pub use crate::service::ParentWindow;
+#[cfg(feature = "desktop")]
+pub use crate::service::xdg;
 #[cfg(feature = "desktop")]
 pub use client::Desktop;
 #[cfg(feature = "desktop")]

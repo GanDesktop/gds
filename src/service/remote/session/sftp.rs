@@ -34,10 +34,37 @@ pub(super) struct Client {
 
 struct Verifier {
     scope: Scope,
+    cancel: CancellationToken,
     host: String,
     port: u16,
     known_hosts: PathBuf,
     challenges: mpsc::Sender<HostKeyChallenge>,
+}
+
+/// Cancels a handshake-scoped child token if the SSH handshake future is dropped or fails,
+/// preventing detached `russh` background tasks from mutating `known_hosts` afterwards.
+struct HandshakeGuard {
+    cancel: Option<CancellationToken>,
+}
+
+impl HandshakeGuard {
+    fn new(cancel: CancellationToken) -> Self {
+        Self {
+            cancel: Some(cancel),
+        }
+    }
+
+    fn disarm(&mut self) {
+        self.cancel = None;
+    }
+}
+
+impl Drop for HandshakeGuard {
+    fn drop(&mut self) {
+        if let Some(cancel) = self.cancel.take() {
+            cancel.cancel();
+        }
+    }
 }
 
 fn map_task_error(operation: &'static str, error: task_manager::Error) -> Error {
@@ -167,7 +194,7 @@ fn rotate_known_hosts(
 
 impl Verifier {
     async fn record_known_host(&self, key: &keys::PublicKey) -> anyhow::Result<()> {
-        let cancel = self.scope.token();
+        let cancel = self.cancel.clone();
         if cancel.is_cancelled() {
             return Err(Error::Cancelled.into());
         }
@@ -176,7 +203,9 @@ impl Verifier {
         let port = self.port;
         let algorithm = key.algorithm().as_str().to_owned();
         let openssh_key = key.to_openssh()?;
-        self.scope
+        let task_cancel = cancel.clone();
+        let write_task = self
+            .scope
             .spawn_blocking_named("Record SSH known host", move || {
                 Self::write_known_host_if_active(
                     &known_hosts,
@@ -184,11 +213,24 @@ impl Verifier {
                     port,
                     &algorithm,
                     &openssh_key,
-                    &cancel,
+                    &task_cancel,
                 )
-            })
-            .await
-            .map_err(|error| map_task_error("SSH known_hosts write", error))?
+            });
+        enum WriteEvent {
+            Cancelled,
+            Finished(Result<anyhow::Result<()>, task_manager::Error>),
+        }
+        let event = tokio::select! {
+            biased;
+            () = cancel.cancelled() => WriteEvent::Cancelled,
+            result = write_task => WriteEvent::Finished(result),
+        };
+        match event {
+            WriteEvent::Cancelled => Err(Error::Cancelled.into()),
+            WriteEvent::Finished(result) => {
+                result.map_err(|error| map_task_error("SSH known_hosts write", error))?
+            }
+        }
     }
 
     fn write_known_host_if_active(
@@ -239,7 +281,7 @@ impl client::Handler for Verifier {
         &mut self,
         offered: &PublicKeyOrCertificate,
     ) -> Result<bool, Self::Error> {
-        let cancel = self.scope.token();
+        let cancel = self.cancel.clone();
         if cancel.is_cancelled() {
             return Err(Error::Cancelled.into());
         }
@@ -247,13 +289,26 @@ impl client::Handler for Verifier {
         let host = self.host.clone();
         let port = self.port;
         let known_hosts = self.known_hosts.clone();
-        let known = self
+        let read_task = self
             .scope
             .spawn_blocking_named("Read SSH known_hosts", move || {
                 keys::known_hosts::known_host_keys_path(&host, port, &known_hosts)
-            })
-            .await
-            .map_err(|error| map_task_error("SSH known_hosts read", error))??;
+            });
+        enum ReadEvent<T> {
+            Cancelled,
+            Finished(T),
+        }
+        let read_event = tokio::select! {
+            biased;
+            () = cancel.cancelled() => ReadEvent::Cancelled,
+            result = read_task => ReadEvent::Finished(result),
+        };
+        let known = match read_event {
+            ReadEvent::Cancelled => return Err(Error::Cancelled.into()),
+            ReadEvent::Finished(result) => {
+                result.map_err(|error| map_task_error("SSH known_hosts read", error))??
+            }
+        };
         if known.iter().any(|(_, old)| old == &key) {
             return Ok(true);
         }
@@ -266,15 +321,31 @@ impl client::Handler for Verifier {
             changed,
             answer,
         };
-        tokio::select! {
-            biased;
-            () = cancel.cancelled() => return Err(Error::Cancelled.into()),
-            sent = self.challenges.send(challenge) => sent.map_err(|_| Error::Cancelled)?,
+        enum SendEvent {
+            Cancelled,
+            Sent(Result<(), mpsc::error::SendError<HostKeyChallenge>>),
         }
-        let approved = tokio::select! {
+        let send_event = tokio::select! {
             biased;
-            () = cancel.cancelled() => return Err(Error::Cancelled.into()),
-            answer = reply => answer.unwrap_or(false),
+            () = cancel.cancelled() => SendEvent::Cancelled,
+            sent = self.challenges.send(challenge) => SendEvent::Sent(sent),
+        };
+        match send_event {
+            SendEvent::Cancelled => return Err(Error::Cancelled.into()),
+            SendEvent::Sent(sent) => sent.map_err(|_| Error::Cancelled)?,
+        }
+        enum ReplyEvent {
+            Cancelled,
+            Answered(Result<bool, oneshot::error::RecvError>),
+        }
+        let reply_event = tokio::select! {
+            biased;
+            () = cancel.cancelled() => ReplyEvent::Cancelled,
+            answer = reply => ReplyEvent::Answered(answer),
+        };
+        let approved = match reply_event {
+            ReplyEvent::Cancelled => return Err(Error::Cancelled.into()),
+            ReplyEvent::Answered(answer) => answer.unwrap_or(false),
         };
         if !approved {
             return Ok(false);
@@ -299,12 +370,33 @@ fn client_config() -> Arc<client::Config> {
 
 async fn connect_with_timeout<T, E: Into<anyhow::Error>>(
     timeout: Duration,
+    cancel: &CancellationToken,
     connect: impl Future<Output = Result<T, E>>,
 ) -> Result<T, Error> {
-    tokio::time::timeout(timeout, connect)
-        .await
-        .map_err(|elapsed| Error::protocol("SSH connection timeout", elapsed))?
-        .map_err(|e| Error::protocol("SSH connection", e))
+    if cancel.is_cancelled() {
+        return Err(Error::Cancelled);
+    }
+    enum DialEvent<T, E> {
+        Cancelled,
+        TimedOut,
+        Connected(Result<T, E>),
+    }
+    let event = tokio::select! {
+        biased;
+        () = cancel.cancelled() => DialEvent::Cancelled,
+        () = tokio::time::sleep(timeout) => DialEvent::TimedOut,
+        result = connect => DialEvent::Connected(result),
+    };
+    match event {
+        DialEvent::Cancelled => Err(Error::Cancelled),
+        DialEvent::TimedOut => Err(Error::protocol(
+            "SSH connection timeout",
+            anyhow::anyhow!("SSH connection timed out after {}s", timeout.as_secs()),
+        )),
+        DialEvent::Connected(Ok(value)) => Ok(value),
+        DialEvent::Connected(Err(_)) if cancel.is_cancelled() => Err(Error::Cancelled),
+        DialEvent::Connected(Err(error)) => Err(Error::protocol("SSH connection", error)),
+    }
 }
 
 async fn close_sftp_and_ssh<H, SftpFut, SshFut>(
@@ -391,26 +483,59 @@ impl Client {
         options: ConnectOptions,
         challenges: mpsc::Sender<HostKeyChallenge>,
     ) -> Result<Self, Error> {
-        if scope.token().is_cancelled() {
+        let cancel = scope.token();
+        if cancel.is_cancelled() {
             return Err(Error::Cancelled);
         }
+        let config = client_config();
+        // Bound only TCP dial/transport setup with `SSH_CONNECT_TIMEOUT` so interactive
+        // `HostKeyChallenge` confirmation is not aborted after 20s.
+        let stream = connect_with_timeout(
+            SSH_CONNECT_TIMEOUT,
+            &cancel,
+            tokio::net::TcpStream::connect((address.host(), address.port())),
+        )
+        .await?;
+        if config.nodelay
+            && let Err(error) = stream.set_nodelay(true)
+        {
+            tracing::debug!(%error, "failed to enable TCP_NODELAY on SSH socket");
+        }
+        let handshake_cancel = cancel.child_token();
+        let mut handshake_guard = HandshakeGuard::new(handshake_cancel.clone());
         let verifier = Verifier {
             scope: scope.clone(),
+            cancel: handshake_cancel,
             host: address.host().into(),
             port: address.port(),
             known_hosts: options.known_hosts,
             challenges,
         };
-        let config = client_config();
-        let mut ssh = match connect_with_timeout(
-            SSH_CONNECT_TIMEOUT,
-            client::connect(config, (address.host(), address.port()), verifier),
-        )
-        .await
-        {
-            Ok(ssh) => ssh,
-            Err(_) if scope.token().is_cancelled() => return Err(Error::Cancelled),
-            Err(error) => return Err(error),
+        enum HandshakeEvent {
+            Cancelled,
+            Connected(Result<client::Handle<Verifier>, anyhow::Error>),
+        }
+        let handshake_event = tokio::select! {
+            biased;
+            () = cancel.cancelled() => HandshakeEvent::Cancelled,
+            result = client::connect_stream(config, stream, verifier) => {
+                HandshakeEvent::Connected(result)
+            }
+        };
+        let mut ssh = match handshake_event {
+            HandshakeEvent::Connected(Ok(ssh)) => {
+                handshake_guard.disarm();
+                ssh
+            }
+            HandshakeEvent::Cancelled => return Err(Error::Cancelled),
+            HandshakeEvent::Connected(Err(error)) => {
+                if cancel.is_cancelled()
+                    || matches!(error.downcast_ref::<Error>(), Some(Error::Cancelled))
+                {
+                    return Err(Error::Cancelled);
+                }
+                return Err(Error::protocol("SSH connection", error));
+            }
         };
         let user = address.username();
         let credentials = options.credentials;

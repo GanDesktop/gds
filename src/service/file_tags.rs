@@ -99,7 +99,8 @@ fn encode(tags: &[String]) -> io::Result<Vec<u8>> {
 /// Replace the target's tags, removing the attribute when empty.
 ///
 /// # Errors
-/// Returns invalid-tag, filesystem or unsupported-platform errors.
+/// Rejects symbolic links and special files; returns invalid-tag, filesystem or
+/// unsupported-platform errors.
 pub fn write(path: &Path, tags: &[String]) -> io::Result<()> {
     write_raw(path, &encode(tags)?)
 }
@@ -168,15 +169,8 @@ fn write_raw_fd<Fd: rustix::fd::AsFd>(fd: Fd, bytes: &[u8]) -> io::Result<()> {
 
 #[cfg(target_os = "linux")]
 fn write_raw(path: &Path, bytes: &[u8]) -> io::Result<()> {
-    if bytes.is_empty() {
-        match rustix::fs::removexattr(path, ATTRIBUTE) {
-            Ok(()) | Err(rustix::io::Errno::NODATA) => Ok(()),
-            Err(e) => Err(e.into()),
-        }
-    } else {
-        rustix::fs::setxattr(path, ATTRIBUTE, bytes, rustix::fs::XattrFlags::empty())
-            .map_err(Into::into)
-    }
+    let fd = open_target(path)?;
+    write_raw_fd(&fd, bytes)
 }
 
 #[cfg(not(target_os = "linux"))]
@@ -362,50 +356,62 @@ pub fn read_origin_url(path: &Path) -> Option<String> {
 /// short-circuiting immediately when the filesystem does not support extended attributes.
 #[must_use]
 pub fn read_extended_metadata(path: &Path) -> ExtendedMetadata {
-    let origin_url = match lookup_named_text(path, ORIGIN_URL_ATTRIBUTE) {
-        XattrLookup::Unsupported => return ExtendedMetadata::default(),
-        XattrLookup::Present(value) => Some(value),
-        XattrLookup::Absent => None,
-    };
-    let referrer_url = match lookup_named_text(path, REFERRER_URL_ATTRIBUTE) {
-        XattrLookup::Present(value) => Some(value),
-        XattrLookup::Absent | XattrLookup::Unsupported => None,
-    };
-    let email_from = match lookup_named_text(path, ORIGIN_EMAIL_FROM_ATTRIBUTE) {
-        XattrLookup::Present(value) => Some(value),
-        XattrLookup::Absent | XattrLookup::Unsupported => None,
-    };
-    let email_subject = match lookup_named_text(path, ORIGIN_EMAIL_SUBJECT_ATTRIBUTE) {
-        XattrLookup::Present(value) => Some(value),
-        XattrLookup::Absent | XattrLookup::Unsupported => None,
-    };
-    let email_message_id = match lookup_named_text(path, ORIGIN_EMAIL_MESSAGE_ID_ATTRIBUTE) {
-        XattrLookup::Present(value) => Some(value),
-        XattrLookup::Absent | XattrLookup::Unsupported => None,
-    };
-    let charset = match lookup_named_text(path, CHARSET_ATTRIBUTE) {
-        XattrLookup::Present(value) if is_valid_charset(&value) => Some(value),
-        XattrLookup::Present(_) => {
-            tracing::debug!(
-                path = %path.display(),
-                attr = CHARSET_ATTRIBUTE,
-                reason = "invalid charset token",
-                "ignoring malformed extended attribute"
-            );
-            None
+    #[cfg(not(target_os = "linux"))]
+    {
+        let _ = path;
+        ExtendedMetadata::default()
+    }
+    #[cfg(target_os = "linux")]
+    {
+        let mut buf = vec![0u8; MAX_TEXT_XATTR_BYTES];
+        let origin_url = match lookup_named_text_into(path, ORIGIN_URL_ATTRIBUTE, &mut buf) {
+            XattrLookup::Unsupported => return ExtendedMetadata::default(),
+            XattrLookup::Present(value) => Some(value),
+            XattrLookup::Absent => None,
+        };
+        let referrer_url = match lookup_named_text_into(path, REFERRER_URL_ATTRIBUTE, &mut buf) {
+            XattrLookup::Present(value) => Some(value),
+            XattrLookup::Absent | XattrLookup::Unsupported => None,
+        };
+        let email_from = match lookup_named_text_into(path, ORIGIN_EMAIL_FROM_ATTRIBUTE, &mut buf) {
+            XattrLookup::Present(value) => Some(value),
+            XattrLookup::Absent | XattrLookup::Unsupported => None,
+        };
+        let email_subject =
+            match lookup_named_text_into(path, ORIGIN_EMAIL_SUBJECT_ATTRIBUTE, &mut buf) {
+                XattrLookup::Present(value) => Some(value),
+                XattrLookup::Absent | XattrLookup::Unsupported => None,
+            };
+        let email_message_id =
+            match lookup_named_text_into(path, ORIGIN_EMAIL_MESSAGE_ID_ATTRIBUTE, &mut buf) {
+                XattrLookup::Present(value) => Some(value),
+                XattrLookup::Absent | XattrLookup::Unsupported => None,
+            };
+        let charset = match lookup_named_text_into(path, CHARSET_ATTRIBUTE, &mut buf) {
+            XattrLookup::Present(value) if is_valid_charset(&value) => Some(value),
+            XattrLookup::Present(_) => {
+                tracing::debug!(
+                    path = %path.display(),
+                    attr = CHARSET_ATTRIBUTE,
+                    reason = "invalid charset token",
+                    "ignoring malformed extended attribute"
+                );
+                None
+            }
+            XattrLookup::Absent | XattrLookup::Unsupported => None,
+        };
+        ExtendedMetadata {
+            origin_url,
+            referrer_url,
+            email_from,
+            email_subject,
+            email_message_id,
+            charset,
         }
-        XattrLookup::Absent | XattrLookup::Unsupported => None,
-    };
-    ExtendedMetadata {
-        origin_url,
-        referrer_url,
-        email_from,
-        email_subject,
-        email_message_id,
-        charset,
     }
 }
 
+#[cfg(target_os = "linux")]
 fn is_valid_charset(value: &str) -> bool {
     !value.is_empty()
         && value.len() <= MAX_CHARSET_BYTES
@@ -479,37 +485,45 @@ fn into_lookup<T>(path: &Path, attr: &str, outcome: ProbeOutcome<T>) -> XattrLoo
     }
 }
 
+#[cfg(target_os = "linux")]
+fn probe_named_text_into(path: &Path, name: &str, buf: &mut [u8]) -> ProbeOutcome<String> {
+    match rustix::fs::getxattr(path, name, &mut *buf) {
+        Ok(count) => {
+            let Ok(text) = std::str::from_utf8(&buf[..count]) else {
+                return ProbeOutcome::Malformed(MalformedReason::InvalidUtf8);
+            };
+            let trimmed = text.trim();
+            if trimmed.is_empty() {
+                return ProbeOutcome::Absent;
+            }
+            if trimmed.chars().any(char::is_control) {
+                return ProbeOutcome::Malformed(MalformedReason::ControlChars);
+            }
+            ProbeOutcome::Present(trimmed.to_owned())
+        }
+        Err(rustix::io::Errno::NODATA) => ProbeOutcome::Absent,
+        Err(rustix::io::Errno::OPNOTSUPP | rustix::io::Errno::NOSYS) => ProbeOutcome::Unsupported,
+        Err(rustix::io::Errno::RANGE) => ProbeOutcome::Malformed(MalformedReason::TooLong),
+        Err(error) => ProbeOutcome::Failed(error.into()),
+    }
+}
+
 fn probe_named_text(path: &Path, name: &str) -> ProbeOutcome<String> {
     #[cfg(target_os = "linux")]
     {
         let mut bytes = vec![0; MAX_TEXT_XATTR_BYTES];
-        match rustix::fs::getxattr(path, name, bytes.as_mut_slice()) {
-            Ok(count) => {
-                let Ok(text) = std::str::from_utf8(&bytes[..count]) else {
-                    return ProbeOutcome::Malformed(MalformedReason::InvalidUtf8);
-                };
-                let trimmed = text.trim();
-                if trimmed.is_empty() {
-                    return ProbeOutcome::Absent;
-                }
-                if trimmed.chars().any(char::is_control) {
-                    return ProbeOutcome::Malformed(MalformedReason::ControlChars);
-                }
-                ProbeOutcome::Present(trimmed.to_owned())
-            }
-            Err(rustix::io::Errno::NODATA) => ProbeOutcome::Absent,
-            Err(rustix::io::Errno::OPNOTSUPP | rustix::io::Errno::NOSYS) => {
-                ProbeOutcome::Unsupported
-            }
-            Err(rustix::io::Errno::RANGE) => ProbeOutcome::Malformed(MalformedReason::TooLong),
-            Err(error) => ProbeOutcome::Failed(error.into()),
-        }
+        probe_named_text_into(path, name, &mut bytes)
     }
     #[cfg(not(target_os = "linux"))]
     {
         let _ = (path, name);
         ProbeOutcome::Unsupported
     }
+}
+
+#[cfg(target_os = "linux")]
+fn lookup_named_text_into(path: &Path, name: &str, buf: &mut [u8]) -> XattrLookup<String> {
+    into_lookup(path, name, probe_named_text_into(path, name, buf))
 }
 
 fn lookup_named_text(path: &Path, name: &str) -> XattrLookup<String> {

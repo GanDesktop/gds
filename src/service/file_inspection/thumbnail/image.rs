@@ -12,7 +12,6 @@ use image::{
 use super::{EDGE, Error};
 
 const MAX_DECODE_BYTES: u64 = 128 * 1024 * 1024;
-const SVG_PREFIX_BYTES: usize = 4 * 1024;
 
 /// A generated thumbnail image paired with optional original source pixel dimensions
 /// for FreeDesktop `Thumb::Image::Width` / `Thumb::Image::Height` cache metadata.
@@ -55,7 +54,7 @@ pub(super) fn load_bytes(
     if bytes.len() as u64 > max_source_bytes {
         return Err(Error::TooLarge);
     }
-    if is_svg(bytes) {
+    if is_svg_source(bytes, path) {
         return render_svg(bytes);
     }
     let mut reader = ImageReader::new(Cursor::new(bytes)).with_guessed_format()?;
@@ -118,69 +117,32 @@ pub(super) fn load_png_bounded(bytes: &[u8]) -> Result<RgbaImage, Error> {
 }
 
 /// # Errors
-/// Reports malformed SVGs or an unavailable raster allocation.
+/// Reports malformed SVGs/SVGZs or an unavailable raster allocation.
 fn render_svg(bytes: &[u8]) -> Result<Generated, Error> {
-    use resvg::{tiny_skia, usvg};
-    let options = usvg::Options {
-        fontdb: crate::service::fonts::SystemFonts::with_current(|fonts| fonts.svg().db.clone()),
-        ..Default::default()
-    };
-    let tree = usvg::Tree::from_data(bytes, &options)?;
-    let dimensions = tree.size();
-    let source_width = dimensions.width();
-    let source_height = dimensions.height();
-    if !source_width.is_finite()
-        || !source_height.is_finite()
-        || source_width <= 0.
-        || source_height <= 0.
-    {
-        return Err(Error::Svg(usvg::Error::InvalidSize));
-    }
-    let scale = (EDGE as f32 / source_width.max(source_height)).min(1.);
-    let scaled_width = source_width * scale;
-    let scaled_height = source_height * scale;
-    if !scaled_width.is_finite()
-        || !scaled_height.is_finite()
-        || scaled_width <= 0.
-        || scaled_height <= 0.
-    {
-        return Err(Error::Svg(usvg::Error::InvalidSize));
-    }
-    let width = scaled_width.ceil() as u32;
-    let height = scaled_height.ceil() as u32;
-    if width == 0 || height == 0 {
-        return Err(Error::Svg(usvg::Error::InvalidSize));
-    }
-    let mut pixmap = tiny_skia::Pixmap::new(width, height).ok_or(Error::TooLarge)?;
-    resvg::render(
-        &tree,
-        tiny_skia::Transform::from_scale(scale, scale),
-        &mut pixmap.as_mut(),
-    );
-    let pixels = pixmap
-        .pixels()
-        .iter()
-        .flat_map(|pixel| {
-            let pixel = pixel.demultiply();
-            [pixel.red(), pixel.green(), pixel.blue(), pixel.alpha()]
-        })
-        .collect();
-    let image = RgbaImage::from_raw(width, height, pixels)
-        .expect("pixmap dimensions match its pixel buffer");
-    let orig_w = source_width.round() as u32;
-    let orig_h = source_height.round() as u32;
+    let fontdb = crate::service::fonts::SystemFonts::with_current(|fonts| fonts.svg().database());
+    let tree = crate::service::svg::parse_tree(bytes, Some(fontdb)).map_err(map_svg_error)?;
+    let (image, source_dimensions) =
+        crate::service::svg::render_tree_bounded(&tree, EDGE).map_err(map_svg_error)?;
     Ok(Generated {
         image,
-        source_dimensions: (orig_w > 0 && orig_h > 0).then_some((orig_w, orig_h)),
+        source_dimensions,
     })
 }
 
-fn is_svg(bytes: &[u8]) -> bool {
-    let head = String::from_utf8_lossy(&bytes[..bytes.len().min(SVG_PREFIX_BYTES)]);
-    let head = head.trim_start_matches('\u{feff}').trim_start();
-    head.starts_with("<svg")
-        || ((head.starts_with("<?xml")
-            || head.starts_with("<!DOCTYPE")
-            || head.starts_with("<!--"))
-            && head.contains("<svg"))
+fn map_svg_error(err: crate::service::svg::SvgError) -> Error {
+    match err {
+        crate::service::svg::SvgError::TooLarge { .. }
+        | crate::service::svg::SvgError::AllocationFailed { .. } => Error::TooLarge,
+        crate::service::svg::SvgError::Usvg(err) => Error::Svg(err),
+    }
+}
+
+fn is_svg_source(bytes: &[u8], path: Option<&Path>) -> bool {
+    crate::service::svg::is_svg_or_svgz_bytes(bytes)
+        || (crate::service::svg::is_gzip_magic(bytes)
+            && path.is_some_and(|p| {
+                p.extension()
+                    .and_then(|ext| ext.to_str())
+                    .is_some_and(|ext| ext.eq_ignore_ascii_case("svgz"))
+            }))
 }

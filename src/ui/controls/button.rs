@@ -12,20 +12,20 @@ pub use zgui_ui::{ButtonSize, ButtonVariant};
 
 use zgui::prelude::*;
 use zgui::reactive::{LocalStorage, Signal};
-use zgui::view::{AttrName, current_host};
+use zgui::view::{AttrName, Either, current_host};
 use zgui::vocab::Toggled;
 use zgui::{component, css, view};
 use zgui_ui::{
-    ButtonProps as ZuiButtonProps, SpinnerProps, TooltipContentProps, TooltipProps,
-    TooltipTriggerProps,
+    ButtonProps as ZuiButtonProps, TooltipContentProps, TooltipProps, TooltipTriggerProps,
 };
 
-use crate::app::Gds;
 use crate::appearance::tokens::ICON_SIZE;
 use crate::ui::actions::Command;
 use crate::ui::icon::{IconName, IconProps};
 use crate::ui::keytips::KeytipSuffixProps;
 use crate::ui::shortcut::install_shortcut_hint_stylesheet;
+use crate::ui::spinner::SpinnerProps;
+use crate::ui::support::i18n_signal_or;
 use crate::ui::tooltip::{TOOLTIP_DELAY, TooltipTextProps, TooltipTransientGuardProps};
 use crate::ui::{Shortcut, ShortcutBadgeProps};
 
@@ -53,11 +53,22 @@ const SHEET: &str = css!(
         gap: 4px;
     }
 
+    .zui-button.gds-button[data-loading="true"] {
+        opacity: 0.85;
+    }
+
+    .zui-button.gds-icon-button {
+        padding: 0;
+        display: inline-flex;
+        align-items: center;
+        justify-content: center;
+        position: relative;
+        flex-shrink: 0;
+    }
+
     .zui-button.gds-icon-button:not([data-size="icon-xs"]):not([data-size="icon-sm"]):not([data-size="icon-lg"]) {
         width: var(--gds-icon-button-size, 32px);
         height: var(--gds-icon-button-size, 32px);
-        padding: 0;
-        flex-shrink: 0;
     }
 
     .zui-button.gds-button:not(:disabled):not([data-loading="true"]),
@@ -106,9 +117,13 @@ const SHEET: &str = css!(
     }
 
     .zui-button.gds-button[data-toggled="true"],
+    .zui-button.gds-button[data-toggled="true"]:hover,
     .zui-button.gds-button[data-active="true"],
+    .zui-button.gds-button[data-active="true"]:hover,
     .zui-button.gds-icon-button[data-toggled="true"],
-    .zui-button.gds-icon-button[data-active="true"] {
+    .zui-button.gds-icon-button[data-toggled="true"]:hover,
+    .zui-button.gds-icon-button[data-active="true"],
+    .zui-button.gds-icon-button[data-active="true"]:hover {
         background-color: var(--gds-selection);
         color: var(--gds-selection-foreground);
         border-color: transparent;
@@ -123,10 +138,15 @@ const SHEET: &str = css!(
     }
 
     .zui-button.gds-button[data-variant="default"]:focus-visible,
-    .zui-button.gds-button[data-variant="destructive"]:focus-visible,
-    .zui-button.gds-icon-button[data-variant="default"]:focus-visible,
-    .zui-button.gds-icon-button[data-variant="destructive"]:focus-visible {
+    .zui-button.gds-icon-button[data-variant="default"]:focus-visible {
+        border-color: transparent;
         outline-color: var(--gds-primary-foreground);
+    }
+
+    .zui-button.gds-button[data-variant="destructive"]:focus-visible,
+    .zui-button.gds-icon-button[data-variant="destructive"]:focus-visible {
+        border-color: transparent;
+        outline-color: var(--gds-error-foreground);
     }
 
     .zui-button.gds-button > .gds-keytip-suffix {
@@ -139,6 +159,77 @@ const SHEET: &str = css!(
 
     .zui-button.gds-button[data-size="xs"] > .gds-keytip-suffix {
         margin-left: -4px;
+    }
+
+    .gds-icon-button__artwork {
+        position: relative;
+        display: flex;
+        align-items: center;
+        justify-content: center;
+        width: 100%;
+        height: 100%;
+        pointer-events: none;
+    }
+
+    .gds-icon-button__primary {
+        opacity: 1;
+        transform: scale(1);
+        transition:
+            opacity var(--gds-motion-fast, 100ms) var(--gds-motion-ease-out, ease-out),
+            transform var(--gds-motion-fast, 100ms) var(--gds-motion-ease-out, ease-out);
+    }
+
+    .gds-icon-button__hover {
+        position: absolute;
+        opacity: 0;
+        transform: scale(0.92);
+        transition:
+            opacity var(--gds-motion-fast, 100ms) var(--gds-motion-ease-out, ease-out),
+            transform var(--gds-motion-fast, 100ms) var(--gds-motion-ease-out, ease-out);
+    }
+
+    .gds-icon-button:hover .gds-icon-button__primary {
+        opacity: 0;
+        transform: scale(0.92);
+    }
+
+    .gds-icon-button:hover .gds-icon-button__hover {
+        opacity: 1;
+        transform: scale(1);
+    }
+
+    .gds-app-menu-button__artwork {
+        position: relative;
+        display: flex;
+        align-items: center;
+        justify-content: center;
+        width: var(--gds-app-menu-icon-size, 24px);
+        height: var(--gds-app-menu-icon-size, 24px);
+        pointer-events: none;
+    }
+
+    .gds-app-menu-button__brand {
+        display: flex;
+        align-items: center;
+        justify-content: center;
+        width: var(--gds-app-menu-icon-size, 24px);
+        height: var(--gds-app-menu-icon-size, 24px);
+        color: var(--gds-foreground);
+        opacity: 1;
+        transform: scale(1);
+        transition:
+            opacity var(--gds-motion-fast, 100ms) var(--gds-motion-ease-out, ease-out),
+            transform var(--gds-motion-fast, 100ms) var(--gds-motion-ease-out, ease-out);
+    }
+
+    .gds-app-menu-button__glyph {
+        position: absolute;
+        opacity: 0;
+        transform: scale(0.85);
+        color: var(--gds-foreground);
+        transition:
+            opacity var(--gds-motion-fast, 100ms) var(--gds-motion-ease-out, ease-out),
+            transform var(--gds-motion-fast, 100ms) var(--gds-motion-ease-out, ease-out);
     }
 
     /* Application menu swaps brand mark -> Menu icon strictly on pointer :hover, never :focus-visible. */
@@ -172,17 +263,13 @@ pub(super) fn install_button_stylesheets() {
 }
 
 pub(super) fn command_fallback_label(command: Command) -> Signal<String, LocalStorage> {
-    Signal::derive_local(move || {
-        Gds::try_current().map_or_else(
-            || match command {
-                Command::FocusNotifications => "Focus notifications".to_owned(),
-                Command::CloseNotification => "Close current notification".to_owned(),
-                Command::CloseAllNotifications => "Close all notifications".to_owned(),
-                Command::Cancel => "Close".to_owned(),
-            },
-            |gds| gds.i18n().text(command.label_id()),
-        )
-    })
+    let fallback = match command {
+        Command::FocusNotifications => "Focus notifications",
+        Command::CloseNotification => "Close current notification",
+        Command::CloseAllNotifications => "Close all notifications",
+        Command::Cancel => "Close",
+    };
+    i18n_signal_or(command.label_id(), fallback)
 }
 
 pub(super) fn apply_toggled(attrs: Attrs, toggled: Option<Signal<bool, LocalStorage>>) -> Attrs {
@@ -332,9 +419,11 @@ pub fn Button(
         ) {
             {move || {
                 if loading.get() {
-                    Some(AnyView::new(view! { Spinner() }))
+                    Either::Left(view! { Spinner(size = ICON_SIZE) }.into_view())
                 } else {
-                    icon.map(|name| AnyView::new(view! { Icon(name = name, size = ICON_SIZE) }))
+                    Either::Right(
+                        icon.map(|name| view! { Icon(name = name, size = ICON_SIZE) }.into_view()),
+                    )
                 }
             }}
             {children.into_view_once()}

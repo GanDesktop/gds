@@ -199,7 +199,27 @@ impl Menus {
         !matches!(self.surface.get_untracked(), Surface::Closed)
     }
 
+    pub(in crate::pages::workspace) fn set_surface(&self, next: Surface) {
+        let previous = self.surface.try_get_untracked();
+        if matches!((&previous, &next), (Some(Surface::Closed), Surface::Closed)) {
+            return;
+        }
+        let next_columns = match &next {
+            Surface::Columns { layout, scope, .. } => Some((*layout, *scope)),
+            _ => None,
+        };
+        let _ = self.surface.try_set(next);
+        if let Some(Surface::Columns { layout, scope, .. }) = previous {
+            if next_columns.is_none_or(|(next_layout, _)| next_layout != layout) {
+                layout.dispose();
+            }
+            if next_columns.is_none_or(|(_, next_scope)| next_scope != scope) {
+                scope.dispose();
+            }
+        }
+    }
+
     pub(in crate::pages::workspace) fn close(&self) {
-        self.surface.set(Surface::Closed);
+        self.set_surface(Surface::Closed);
     }
 }

@@ -114,19 +114,19 @@ impl UsageCache {
     pub fn requests(&mut self, snapshot: &Snapshot, now: Instant) -> Vec<ReadRequest> {
         self.entries.retain(|id, entry| {
             snapshot.volume(id).is_some_and(|volume| {
-                volume.visible && volume.mount_points.first() == Some(&entry.root)
+                volume.visible && volume.default_mount_point() == Some(entry.root.as_path())
             })
         });
         let mut requests = Vec::new();
         for volume in snapshot.volumes.iter().filter(|volume| volume.visible) {
-            let Some(root) = volume.mount_points.first() else {
+            let Some(root) = volume.default_mount_point() else {
                 continue;
             };
             let entry = self
                 .entries
                 .entry(volume.id.clone())
                 .or_insert_with(|| Entry {
-                    root: root.clone(),
+                    root: root.to_path_buf(),
                     state: CapacityState::Loading,
                     pending: None,
                     sampled: None,
@@ -143,7 +143,7 @@ impl UsageCache {
             requests.push(ReadRequest {
                 id: self.next_request,
                 volume: volume.id.clone(),
-                root: root.clone(),
+                root: root.to_path_buf(),
             });
         }
         requests

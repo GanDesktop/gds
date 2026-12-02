@@ -1,5 +1,8 @@
 //! Secondary diagnostic log-viewer window lifecycle and state registry.
 
+use std::cell::Cell;
+use std::rc::Rc;
+
 use zgui::prelude::Signal;
 use zgui::reactive::on_cleanup_local;
 use zgui::runtime::{try_use_window, try_use_windows};
@@ -117,11 +120,18 @@ pub fn open() {
         .with_min_size(MIN_WIDTH, MIN_HEIGHT);
 
     let window_id = logs.alloc_window_id();
+    let mounted = Rc::new(Cell::new(false));
+    let mounted_in_builder = Rc::clone(&mounted);
+    let closed = Rc::new(Cell::new(false));
+    let closed_in_builder = Rc::clone(&closed);
     let gds_for_window = gds.clone();
     let handle = windows.open(options, move || {
+        mounted_in_builder.set(true);
         gds_for_window.ui().logs().mark_window_mounted(window_id);
         let gds_for_cleanup = gds_for_window.clone();
+        let closed_for_cleanup = Rc::clone(&closed_in_builder);
         on_cleanup_local(move || {
+            closed_for_cleanup.set(true);
             gds_for_cleanup.ui().logs().clear_window_if(window_id);
         });
         let title_sig = Signal::derive_local({
@@ -139,11 +149,13 @@ pub fn open() {
             }
         }
     });
-    logs.set_window(Some(LogWindowEntry {
-        id: window_id,
-        handle,
-        pending_open: true,
-    }));
+    if !closed.get() {
+        logs.set_window(Some(LogWindowEntry {
+            id: window_id,
+            handle,
+            pending_open: !mounted.get(),
+        }));
+    }
 }
 
 pub(crate) fn close_active() {

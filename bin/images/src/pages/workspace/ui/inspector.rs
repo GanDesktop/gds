@@ -5,18 +5,23 @@ mod style;
 pub(super) use style::{CustomSizes, Dimension};
 
 use gds::{
-    i18n::text_untracked as text,
+    i18n::text,
     ui::{
-        IconButtonProps, IconName, Shortcut,
+        IconButtonProps, IconName,
         button::{ButtonProps, ButtonSize, ButtonVariant},
     },
 };
 use zgui::{prelude::*, reactive::RenderEffect};
 
-use super::{ActivePopover, Page, chrome::button, commands::Command};
+use super::{
+    ActivePopover, Page,
+    chrome::button,
+    commands::{Command, tool_shortcut},
+};
 use crate::{
-    entities::{catalog::format_byte_size, document::AnnotationId, metadata::MetadataState},
+    entities::{document::AnnotationId, metadata::MetadataState},
     features::edit_canvas::{StyleTarget, ToolMode},
+    shared::format::format_byte_size,
 };
 use style::StyleControlsProps;
 
@@ -63,23 +68,6 @@ fn tool_icon(mode: ToolMode) -> IconName {
     }
 }
 
-fn tool_shortcut(mode: ToolMode) -> Option<Shortcut> {
-    Shortcut::parse(match mode {
-        ToolMode::Pointer => "1",
-        ToolMode::Pan => "2",
-        ToolMode::Crop => "3",
-        ToolMode::Rect => "4",
-        ToolMode::Ellipse => "5",
-        ToolMode::Arrow => "6",
-        ToolMode::Line => "7",
-        ToolMode::Brush => "B",
-        ToolMode::Text => "8",
-        ToolMode::Mosaic => "9",
-        ToolMode::Blur => "0",
-        ToolMode::Number => "N",
-    })
-}
-
 #[component]
 fn SectionHeading(#[prop(into)] label: Signal<String, LocalStorage>) -> impl IntoView {
     view! {
@@ -92,14 +80,13 @@ fn SectionHeading(#[prop(into)] label: Signal<String, LocalStorage>) -> impl Int
 }
 
 fn fact_row(key: &'static str, value: String) -> AnyView {
-    let label = text(key);
     AnyView::new(view! {
         row(class = "images-field-row") {
             text(
                 class = "images-field-label",
                 a11y:role = Role::Label,
-                a11y:label = label.clone(),
-            ) {{label}}
+                a11y:label = move || text(key),
+            ) {{move || text(key)}}
             text(class = "images-value") {{value}}
         }
     })
@@ -148,7 +135,7 @@ fn build_fact_rows(
         }
         if !exif.is_empty() {
             rows.push(AnyView::new(view! {
-                SectionHeading(label = text("inspector-camera"))
+                SectionHeading(label = Signal::derive_local(|| text("inspector-camera")))
             }));
             let camera = [exif.camera_make.as_deref(), exif.camera_model.as_deref()]
                 .into_iter()
@@ -176,7 +163,7 @@ fn build_fact_rows(
     }
     if dimensions.is_none() {
         rows.push(AnyView::new(view! {
-            text(class = "images-muted") {{text("empty-title")}}
+            text(class = "images-muted") {{move || text("empty-title")}}
         }));
     }
     rows
@@ -207,13 +194,14 @@ fn ToolButton(page: Page, mode: ToolMode) -> impl IntoView {
     let disabled = Signal::derive_local(move || {
         page.window().version.track();
         page.window().busy.track();
+        page.window().load_state.track();
         !page.enabled(Command::Copy)
     });
     view! {
         IconButton(
             attr:data-tool = mode.element_id(),
             icon = tool_icon(mode),
-            label = text(mode.label_key()),
+            label = Signal::derive_local(move || text(mode.label_key())),
             shortcut = tool_shortcut(mode),
             toggled = toggled,
             disabled = disabled,
@@ -277,7 +265,7 @@ pub(super) fn InspectorPanel(page: Page) -> impl IntoView {
         page.read(|state| state.tool.selection.len())
     });
     let count_label = move || {
-        gds::t_untracked!(
+        gds::t!(
             "inspector-selection-count",
             count = selection_count.get() as i64
         )
@@ -297,12 +285,13 @@ pub(super) fn InspectorPanel(page: Page) -> impl IntoView {
             .into_view(),
         ),
         None => Either::Right(view! {
-            text(class = "images-style-empty") {{text("inspector-style-empty")}}
+            text(class = "images-style-empty") {{move || text("inspector-style-empty")}}
         }),
     };
     let strip_disabled = Signal::derive_local(move || {
         page.window().version.track();
         page.window().busy.track();
+        page.window().load_state.track();
         !page.enabled(Command::Strip)
     });
 
@@ -314,7 +303,7 @@ pub(super) fn InspectorPanel(page: Page) -> impl IntoView {
                         row(
                             class = "images-tool-section",
                             a11y:role = Role::Group,
-                            a11y:label = text("tools-selection"),
+                            a11y:label = move || text("tools-selection"),
                         ) {
                             ToolButton(page = page, mode = ToolMode::Pointer)
                             ToolButton(page = page, mode = ToolMode::Pan)
@@ -322,7 +311,7 @@ pub(super) fn InspectorPanel(page: Page) -> impl IntoView {
                         row(
                             class = "images-tool-section",
                             a11y:role = Role::Group,
-                            a11y:label = text("tools-image"),
+                            a11y:label = move || text("tools-image"),
                         ) {
                             {button(page, Command::Ccw)}
                             {button(page, Command::Cw)}
@@ -335,7 +324,7 @@ pub(super) fn InspectorPanel(page: Page) -> impl IntoView {
                         row(
                             class = "images-tool-section",
                             a11y:role = Role::Group,
-                            a11y:label = text("tools-objects"),
+                            a11y:label = move || text("tools-objects"),
                         ) {
                             ToolButton(page = page, mode = ToolMode::Arrow)
                             ToolButton(page = page, mode = ToolMode::Rect)
@@ -348,7 +337,7 @@ pub(super) fn InspectorPanel(page: Page) -> impl IntoView {
                         row(
                             class = "images-tool-section images-object-actions",
                             a11y:role = Role::Group,
-                            a11y:label = text("tools-object-actions"),
+                            a11y:label = move || text("tools-object-actions"),
                         ) {
                             {button(page, Command::Duplicate)}
                             {button(page, Command::Forward)}
@@ -374,18 +363,18 @@ pub(super) fn InspectorPanel(page: Page) -> impl IntoView {
                         }
                     }
                     column(class = "images-inspector-group") {
-                        SectionHeading(label = text("inspector-properties"))
+                        SectionHeading(label = Signal::derive_local(|| text("inspector-properties")))
                         FactsList(page = page)
                     }
                     column(class = "images-inspector-group") {
-                        SectionHeading(label = text("inspector-metadata"))
+                        SectionHeading(label = Signal::derive_local(|| text("inspector-metadata")))
                         Button(
                             size = ButtonSize::Sm,
                             variant = ButtonVariant::Outline,
                             icon = IconName::Shield,
                             disabled = strip_disabled,
                             on:click = move |_| page.action(Command::Strip),
-                        ) {{text("inspector-strip-privacy")}}
+                        ) {{move || text("inspector-strip-privacy")}}
                     }
                 }
             }

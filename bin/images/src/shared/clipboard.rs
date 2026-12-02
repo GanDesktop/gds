@@ -6,6 +6,10 @@ mod tests;
 use std::{path::PathBuf, sync::Arc};
 
 use gds::service::{
+    desktop::file_uri::{
+        local_hostname, parse_gnome_copied_files, parse_local_uri_list_with_host,
+        parse_strict_local_file_url_with_host,
+    },
     image::source::{Format, MIME_TYPES, MemoryOrigin, Origin},
     task_manager::Scope,
 };
@@ -24,14 +28,14 @@ pub enum ClipboardOfferKind {
     RawImageMime(Format),
 }
 
-/// Probes the current clipboard selection without retaining raw image bytes in memory.
+/// Probes the current clipboard selection without transferring raw image pixel payloads.
 pub async fn probe_offer(tasks: Scope) -> Option<ClipboardOfferKind> {
     let clip = try_use_clipboard()?;
     let offer = clip
         .read_mime(
             ClipboardKind::Standard,
-            requested_mime_types(),
-            MAX_IMAGE_CLIPBOARD_BYTES,
+            probe_mime_types(),
+            MAX_URI_LIST_BYTES,
         )
         .await
         .ok()??;
@@ -72,6 +76,10 @@ pub async fn write_png(bytes: Vec<u8>) -> anyhow::Result<()> {
     Ok(())
 }
 
+fn probe_mime_types() -> Vec<String> {
+    vec![GNOME_FILES.to_owned(), URI_LIST.to_owned()]
+}
+
 fn requested_mime_types() -> Vec<String> {
     let mut types = Vec::with_capacity(2 + MIME_TYPES.len());
     types.push(GNOME_FILES.to_owned());
@@ -101,8 +109,6 @@ async fn offer_from_mime_offer(
 ) -> Option<ClipboardOfferKind> {
     let candidates = extract_candidate_local_image_paths(&offer);
     let raw_format = first_raw_mime_format(&offer);
-    // Drop the clipboard payload before awaiting blocking file checks so large image buffers
-    // are never held in memory during probing.
     drop(offer);
     if let Some(path) = first_existing_file(candidates, tasks).await {
         return Some(ClipboardOfferKind::LocalImageFile(path));
@@ -136,18 +142,33 @@ fn select_raw_mime_entry(offer: &ClipboardMimeOffer) -> Option<(Format, &[u8])> 
 }
 
 fn first_raw_mime_format(offer: &ClipboardMimeOffer) -> Option<Format> {
-    select_raw_mime_entry(offer).map(|(format, _)| format)
+    MIME_TYPES
+        .iter()
+        .find(|mime| offer.offers_mime(mime))
+        .and_then(|mime| Format::from_mime(mime))
 }
 
 fn extract_candidate_local_image_paths(offer: &ClipboardMimeOffer) -> Vec<PathBuf> {
+    extract_candidate_local_image_paths_with_host(offer, local_hostname().as_deref())
+}
+
+fn extract_candidate_local_image_paths_with_host(
+    offer: &ClipboardMimeOffer,
+    hostname: Option<&str>,
+) -> Vec<PathBuf> {
     if let Some(gnome) = offer
         .entries
         .iter()
         .find(|entry| entry.mime_type == GNOME_FILES)
+        && gnome.bytes.len() <= MAX_URI_LIST_BYTES
+        && let Ok(text) = std::str::from_utf8(&gnome.bytes)
+        && let Some((_, uris)) = parse_gnome_copied_files(text)
     {
-        return parse_gnome_files_uris(&gnome.bytes)
-            .map(parse_supported_uris)
-            .unwrap_or_default();
+        return uris
+            .into_iter()
+            .filter_map(|uri| parse_strict_local_file_url_with_host(uri, hostname))
+            .filter(|path| Format::from_path(path).is_some())
+            .collect();
     }
 
     if let Some(uri_list) = offer
@@ -157,47 +178,11 @@ fn extract_candidate_local_image_paths(offer: &ClipboardMimeOffer) -> Vec<PathBu
         && uri_list.bytes.len() <= MAX_URI_LIST_BYTES
         && let Ok(text) = std::str::from_utf8(&uri_list.bytes)
     {
-        return parse_supported_uris(text);
+        return parse_local_uri_list_with_host(text, hostname)
+            .into_iter()
+            .filter(|path| Format::from_path(path).is_some())
+            .collect();
     }
 
     Vec::new()
-}
-
-fn parse_gnome_files_uris(bytes: &[u8]) -> Option<&str> {
-    if bytes.len() > MAX_URI_LIST_BYTES {
-        return None;
-    }
-    let (intent, rest) = std::str::from_utf8(bytes).ok()?.split_once('\n')?;
-    let intent = intent.strip_suffix('\r').unwrap_or(intent);
-    matches!(intent, "copy" | "cut").then_some(rest)
-}
-
-fn parse_supported_uris(text: &str) -> Vec<PathBuf> {
-    text.lines()
-        .map(str::trim)
-        .filter(|line| !line.is_empty() && !line.starts_with('#'))
-        .filter_map(local_file_uri)
-        .filter(|path| Format::from_path(path).is_some())
-        .collect()
-}
-
-fn local_file_uri(text: &str) -> Option<PathBuf> {
-    let absolute = text
-        .split_once(':')
-        .is_some_and(|(_, rest)| rest.starts_with('/'));
-    if text.as_bytes().contains(&0) || !absolute {
-        return None;
-    }
-    let uri = url::Url::parse(text).ok()?;
-    if uri.scheme() != "file"
-        || uri.host_str().is_some_and(|host| host != "localhost")
-        || !uri.username().is_empty()
-        || uri.password().is_some()
-        || uri.port().is_some()
-        || uri.query().is_some()
-        || uri.fragment().is_some()
-    {
-        return None;
-    }
-    uri.to_file_path().ok()
 }

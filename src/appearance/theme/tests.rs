@@ -1,7 +1,7 @@
 use super::{Appearance, Error, Mode, ModePreference, Source, validate_opacity};
 use crate::app::Gds;
 use crate::service::task_manager::Scope;
-use zgui::reactive::{Mounted, install};
+use zgui::reactive::{Mounted, install, prelude::*};
 
 #[test]
 fn appearance_defaults_follow_system_without_changing_explicit_legacy_choices() {
@@ -298,4 +298,86 @@ fn contrast_more_lifts_all_builtin_themes_to_wcag_floors_and_forces_opaque_surfa
             }
         }
     }
+}
+
+#[test]
+fn apply_startup_reports_invalid_opacity_without_overwriting_system_source() {
+    install().expect("install reactive runtime");
+    let root = Mounted::new();
+    root.with(|| {
+        let gds = Gds::install(Scope::default());
+        let theme = gds.appearance().theme();
+        let mut appearance = Appearance {
+            source: Source::System,
+            content_opacity: 1.5,
+            ..Appearance::default()
+        };
+
+        let notice = theme
+            .apply_startup(&mut appearance)
+            .expect("built-in fallback should still apply for the session");
+
+        let message = notice.expect("invalid opacity must surface a user-facing notice");
+        assert!(
+            message.contains("content_opacity"),
+            "unexpected notice: {message}"
+        );
+        assert_eq!(appearance.source, Source::System);
+        assert_eq!(appearance.content_opacity, 1.5);
+        assert_eq!(
+            theme
+                .prepared()
+                .with_untracked(|p| p.appearance().source.clone()),
+            Source::Builtin
+        );
+        assert_eq!(
+            theme
+                .prepared()
+                .with_untracked(|p| p.appearance().content_opacity),
+            Appearance::default().content_opacity
+        );
+    });
+    root.unmount();
+}
+
+#[cfg(any(target_os = "linux", target_os = "freebsd"))]
+#[test]
+fn portal_refresh_is_cancelled_by_newer_user_edits() {
+    use crate::service::task_manager::Supervisor;
+    use zgui::reactive::flush;
+
+    let supervisor = Supervisor::new(false).expect("start supervisor");
+    install().expect("install reactive runtime");
+    let root = Mounted::new();
+    let theme = root.with(|| {
+        let gds = Gds::install(supervisor.scope());
+        let theme = gds.appearance().theme().clone();
+        theme
+            .apply(&Appearance {
+                source: Source::Builtin,
+                mode: ModePreference::System,
+                content_opacity: 1.0,
+                sidebar_opacity: 1.0,
+                rounded_corners: false,
+                ..Appearance::default()
+            })
+            .expect("apply initial builtin theme");
+        theme.refresh_for_portal(super::PortalRefresh::Contrast);
+        theme
+            .update_opacity(0.6, 0.5)
+            .expect("apply newer opacity edit");
+        theme.update_window_corners(true);
+        theme
+    });
+
+    supervisor.shutdown();
+    flush();
+
+    root.with(|| {
+        let active = theme.prepared().with_untracked(|p| p.appearance().clone());
+        assert!((active.content_opacity - 0.6).abs() < 1e-4);
+        assert!((active.sidebar_opacity - 0.5).abs() < 1e-4);
+        assert!(active.rounded_corners);
+    });
+    root.unmount();
 }

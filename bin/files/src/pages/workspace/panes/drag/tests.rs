@@ -189,7 +189,11 @@ fn cross_window_drag_sources_follow_window_and_application_lifetimes() {
 
     install().expect("install reactive runtime");
     let root = Mounted::new();
-    let app = root.with(|| crate::app::with_test_mime(Gds::install(Scope::default())));
+    let app = root.with(|| {
+        crate::entities::file::directory::MimeCatalog::install_fixture(Gds::install(
+            Scope::default(),
+        ))
+    });
     let first = Mounted::new();
     let second = Mounted::new();
     let source = first.with(|| DragSources::for_application(&app));
@@ -217,7 +221,11 @@ fn cross_window_drag_sources_follow_window_and_application_lifetimes() {
     target.set([file.clone()], false);
 
     let replacement = Mounted::new();
-    let new_app = replacement.with(|| crate::app::with_test_mime(Gds::install(Scope::default())));
+    let new_app = replacement.with(|| {
+        crate::entities::file::directory::MimeCatalog::install_fixture(Gds::install(
+            Scope::default(),
+        ))
+    });
     let third = Mounted::new();
     let fresh = third.with(|| DragSources::for_application(&new_app));
     assert!(!fresh.has_active_sources());
@@ -411,7 +419,7 @@ fn external_drop_failures_report_localized_notices_and_skip_same_dir_noop() {
         let busy_msg = files_i18n::text_untracked("file-operation-busy");
 
         // 1. Drop folder into itself -> silent no-op (no error toast).
-        browser.0.notice.set(None);
+        browser.chrome().notice.set(None);
         let (settled, handle) = make_handle();
         browser.handle_external_file_drop(
             folder_a.clone(),
@@ -425,10 +433,10 @@ fn external_drop_failures_report_localized_notices_and_skip_same_dir_noop() {
             },
         );
         assert_eq!(settled.load(Ordering::Relaxed), 2);
-        assert_eq!(browser.0.notice.get_untracked(), None);
+        assert_eq!(browser.chrome().notice.get_untracked(), None);
 
         // 2. Drop folder into descendant subfolder -> rejected + localized notice.
-        browser.0.notice.set(None);
+        browser.chrome().notice.set(None);
         let (settled, handle) = make_handle();
         browser.handle_external_file_drop(
             folder_sub.clone(),
@@ -442,10 +450,10 @@ fn external_drop_failures_report_localized_notices_and_skip_same_dir_noop() {
             },
         );
         assert_eq!(settled.load(Ordering::Relaxed), 2);
-        assert_eq!(browser.0.notice.get_untracked(), Some(into_self_msg));
+        assert_eq!(browser.chrome().notice.get_untracked(), Some(into_self_msg));
 
         // 3. Drop with empty local paths -> rejected + localized notice.
-        browser.0.notice.set(None);
+        browser.chrome().notice.set(None);
         let (settled, handle) = make_handle();
         browser.handle_external_file_drop(
             folder_a.clone(),
@@ -459,11 +467,11 @@ fn external_drop_failures_report_localized_notices_and_skip_same_dir_noop() {
             },
         );
         assert_eq!(settled.load(Ordering::Relaxed), 2);
-        assert_eq!(browser.0.notice.get_untracked(), Some(no_files_msg));
+        assert_eq!(browser.chrome().notice.get_untracked(), Some(no_files_msg));
 
         // 4. Move (or unnegotiated default) file into its exact same parent folder -> silent no-op.
         for action in [Some(DragAction::Move), None] {
-            browser.0.notice.set(None);
+            browser.chrome().notice.set(None);
             let (settled, handle) = make_handle();
             browser.handle_external_file_drop(
                 home.clone(),
@@ -477,14 +485,14 @@ fn external_drop_failures_report_localized_notices_and_skip_same_dir_noop() {
                 },
             );
             assert_eq!(settled.load(Ordering::Relaxed), 2);
-            assert_eq!(browser.0.notice.get_untracked(), None);
+            assert_eq!(browser.chrome().notice.get_untracked(), None);
         }
 
         // 5. Drop valid file while another file operation is running -> busy notice.
-        let _cancel = crate::pages::workspace::operations::Lifecycle(&browser)
-            .begin_operation("busy")
+        let busy_lease = crate::pages::workspace::operations::Lifecycle(&browser)
+            .acquire_atomic_operation("busy")
             .expect("start synthetic busy operation");
-        browser.0.notice.set(None);
+        browser.chrome().notice.set(None);
         let (settled, handle) = make_handle();
         browser.handle_external_file_drop(
             folder_a.clone(),
@@ -498,8 +506,8 @@ fn external_drop_failures_report_localized_notices_and_skip_same_dir_noop() {
             },
         );
         assert_eq!(settled.load(Ordering::Relaxed), 2);
-        assert_eq!(browser.0.notice.get_untracked(), Some(busy_msg));
-        crate::pages::workspace::operations::Lifecycle(&browser).end_operation();
+        assert_eq!(browser.chrome().notice.get_untracked(), Some(busy_msg));
+        busy_lease.finish();
 
         harness.shut_down();
         Ok(())
@@ -515,7 +523,9 @@ fn external_drop_failures_report_localized_notices_and_skip_same_dir_noop() {
         }))
         .run_on(driver, move || {
             let scope = bg_scope.clone();
-            let app = crate::app::with_test_mime(Gds::install(scope.clone()));
+            let app = crate::entities::file::directory::MimeCatalog::install_fixture(Gds::install(
+                scope.clone(),
+            ));
             app.appearance().motion().set_enabled(false);
             let _ = app.appearance().install_window_sheet();
             app.i18n()
@@ -660,10 +670,10 @@ fn native_wayland_hover_reject_then_cancel_reports_into_self_notice() {
         let session_self = DragSessionId::new(10);
         let offer_self = DragOfferId::new(20);
         clear_pending_drag_rejection(&browser);
-        browser.0.notice.set(None);
+        browser.chrome().notice.set(None);
         coord.begin_native_drag(&browser, session_self, vec![folder_a.clone()], true);
-        assert!(browser.0.native_drag_active.get());
-        assert!(browser.0.drag_sources.is_source(&folder_a));
+        assert!(browser.drag().native_active.get());
+        assert!(browser.drag().sources.is_source(&folder_a));
 
         harness.deliver_to_first(SurfaceEvent::Drag(DragEvent::Entered {
             offer: offer_self,
@@ -706,16 +716,16 @@ fn native_wayland_hover_reject_then_cancel_reports_into_self_notice() {
             session: session_self,
         }));
         harness.settle(4);
-        assert!(!browser.0.native_drag_active.get());
-        assert!(!browser.0.drag_sources.is_source(&folder_a));
-        assert_eq!(browser.0.notice.get_untracked(), None);
+        assert!(!browser.drag().native_active.get());
+        assert!(!browser.drag().sources.is_source(&folder_a));
+        assert_eq!(browser.chrome().notice.get_untracked(), None);
 
         // 2. Hovering FolderA over its strict descendant FolderA/Sub rejects AND Leave + Cancelled
         // surfaces the localized drop-into-self notice.
         let session_1 = DragSessionId::new(11);
         let offer_1 = DragOfferId::new(21);
         clear_pending_drag_rejection(&browser);
-        browser.0.notice.set(None);
+        browser.chrome().notice.set(None);
         coord.begin_native_drag(&browser, session_1, vec![folder_a.clone()], true);
 
         harness.deliver_to_first(SurfaceEvent::Drag(DragEvent::Entered {
@@ -737,9 +747,9 @@ fn native_wayland_hover_reject_then_cancel_reports_into_self_notice() {
             session: session_1,
         }));
         harness.settle(4);
-        assert!(!browser.0.native_drag_active.get());
+        assert!(!browser.drag().native_active.get());
         assert_eq!(
-            browser.0.notice.get_untracked(),
+            browser.chrome().notice.get_untracked(),
             Some(files_i18n::text_untracked("drop-into-self"))
         );
 
@@ -747,7 +757,7 @@ fn native_wayland_hover_reject_then_cancel_reports_into_self_notice() {
         // must clear the rejection so normal cancellation stays silent.
         let session_2 = DragSessionId::new(12);
         let offer_2 = DragOfferId::new(22);
-        browser.0.notice.set(None);
+        browser.chrome().notice.set(None);
         coord.begin_native_drag(&browser, session_2, vec![folder_a.clone()], true);
 
         harness.deliver_to_first(SurfaceEvent::Drag(DragEvent::Entered {
@@ -770,13 +780,13 @@ fn native_wayland_hover_reject_then_cancel_reports_into_self_notice() {
             session: session_2,
         }));
         harness.settle(4);
-        assert_eq!(browser.0.notice.get_untracked(), None);
+        assert_eq!(browser.chrome().notice.get_untracked(), None);
 
         // 4. Dragging note.txt into its current folder background negotiates quietly and dropping
         // completes as a silent no-op without modifying the file or reporting an error.
         let session_3 = DragSessionId::new(13);
         let offer_3 = DragOfferId::new(23);
-        browser.0.notice.set(None);
+        browser.chrome().notice.set(None);
         coord.begin_native_drag(&browser, session_3, vec![note.clone()], false);
         let bg_point = Point::new(CssPx(700.0), CssPx(520.0));
         harness.deliver_to_first(SurfaceEvent::Drag(DragEvent::Entered {
@@ -822,7 +832,7 @@ fn native_wayland_hover_reject_then_cancel_reports_into_self_notice() {
         }));
         harness.settle(4);
         assert_eq!(settled.load(std::sync::atomic::Ordering::Relaxed), 2);
-        assert_eq!(browser.0.notice.get_untracked(), None);
+        assert_eq!(browser.chrome().notice.get_untracked(), None);
         assert!(note.exists());
 
         harness.shut_down();
@@ -839,7 +849,9 @@ fn native_wayland_hover_reject_then_cancel_reports_into_self_notice() {
         }))
         .run_on(driver, move || {
             let scope = bg_scope.clone();
-            let app = crate::app::with_test_mime(Gds::install(scope.clone()));
+            let app = crate::entities::file::directory::MimeCatalog::install_fixture(Gds::install(
+                scope.clone(),
+            ));
             app.appearance().motion().set_enabled(false);
             let _ = app.appearance().install_window_sheet();
             app.i18n()
@@ -1503,7 +1515,7 @@ fn sidebar_gap_drops_add_quick_access_open_tabs_and_reject_non_directories() {
                 .iter()
                 .map(|tab| tab.navigation.path().map(Path::to_path_buf))
                 .collect::<Vec<_>>();
-            (paths, state.active)
+            (paths, state.active_index())
         });
         assert_eq!(
             tab_paths,
@@ -1739,7 +1751,9 @@ fn sidebar_gap_drops_add_quick_access_open_tabs_and_reject_non_directories() {
         }))
         .run_on(driver, move || {
             let scope = bg_scope.clone();
-            let app = crate::app::with_test_mime(Gds::install(scope.clone()));
+            let app = crate::entities::file::directory::MimeCatalog::install_fixture(Gds::install(
+                scope.clone(),
+            ));
             app.appearance().motion().set_enabled(false);
             let _ = app.appearance().install_window_sheet();
             app.i18n()
@@ -1913,9 +1927,9 @@ fn offscreen_file_drag_card_renders_fixed_width_single_three_and_overflow_varian
             Ok::<_, AppError>(Box::new(r) as Box<dyn Renderer>)
         }))
         .run_on(driver, move || {
-            let gds = crate::app::with_test_mime(gds::app::Gds::install(
-                gds::service::task_manager::Scope::default(),
-            ));
+            let gds = crate::entities::file::directory::MimeCatalog::install_fixture(
+                gds::app::Gds::install(gds::service::task_manager::Scope::default()),
+            );
             gds.appearance().install_window_sheet();
             *handle_view.borrow_mut() = Some(use_window());
             view! { column() }

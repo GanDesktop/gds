@@ -23,107 +23,111 @@ pub enum Error {
     Typography(#[from] typography::Error),
 }
 
-struct AppearanceJob {
+pub(super) struct ThemeJob {
     appearance: theme::Appearance,
     desktop: gds::appearance::DesktopSnapshot,
 }
 
-struct PreparedTheme {
+impl ThemeJob {
+    pub(super) fn run(self, cancel: &CancellationToken) -> Result<PreparedTheme, Error> {
+        if cancel.is_cancelled() {
+            return Err(theme::Error::Cancelled.into());
+        }
+        let palette = self
+            .appearance
+            .prepare_for_desktop(&self.desktop, Some(cancel))?;
+        Ok(PreparedTheme {
+            palette,
+            desktop: self.desktop,
+        })
+    }
+}
+
+pub(super) struct PreparedTheme {
     palette: theme::Prepared,
     desktop: gds::appearance::DesktopSnapshot,
 }
 
-struct PreparedFont {
+impl PreparedTheme {
+    pub(super) fn appearance(&self) -> &theme::Appearance {
+        self.palette.appearance()
+    }
+
+    /// Install the prepared palette while re-applying any synchronous opacity or
+    /// corner edits accepted after this job began preparing.
+    pub(super) fn install(self, content_opacity: f32, sidebar_opacity: f32, rounded_corners: bool) {
+        let gds = Gds::current();
+        let theme = gds.appearance().theme();
+        let prepared = self.palette.appearance();
+        let opacity_changed = content_opacity != prepared.content_opacity
+            || sidebar_opacity != prepared.sidebar_opacity;
+        let corners_changed = rounded_corners != prepared.rounded_corners;
+        theme.adopt_hot_reload(&self.palette);
+        if self.desktop == gds.appearance().desktop().snapshot() {
+            theme
+                .install(self.palette)
+                .expect("prepared theme has valid opacity");
+            if opacity_changed {
+                theme
+                    .update_opacity(content_opacity, sidebar_opacity)
+                    .expect("validated opacity bounds");
+            }
+            if corners_changed {
+                theme.update_window_corners(rounded_corners);
+            }
+        } else {
+            if opacity_changed {
+                theme
+                    .update_opacity(content_opacity, sidebar_opacity)
+                    .expect("validated opacity bounds");
+            }
+            if corners_changed {
+                theme.update_window_corners(rounded_corners);
+            }
+            // Desktop settings changed while this job was reading the palette.
+            theme.refresh();
+        }
+    }
+}
+
+pub(super) struct FontJob {
+    preferences: typography::Preferences,
+}
+
+impl FontJob {
+    pub(super) fn run(self, cancel: &CancellationToken) -> Result<PreparedFont, Error> {
+        if cancel.is_cancelled() {
+            return Err(theme::Error::Cancelled.into());
+        }
+        let resolved = self.preferences.resolve()?;
+        Ok(PreparedFont {
+            resolved,
+            preferences: self.preferences,
+        })
+    }
+}
+
+pub(super) struct PreparedFont {
     resolved: typography::Resolved,
     preferences: typography::Preferences,
+}
+
+impl PreparedFont {
+    pub(super) fn preferences(&self) -> &typography::Preferences {
+        &self.preferences
+    }
+
+    pub(super) fn install(self) {
+        Gds::current()
+            .appearance()
+            .typography()
+            .install_resolved(self.resolved);
+    }
 }
 
 struct OpacityUpdate {
     content: f32,
     sidebar: f32,
-}
-
-pub(super) struct AsyncJob {
-    appearance: Option<AppearanceJob>,
-    font: Option<typography::Preferences>,
-}
-
-impl AsyncJob {
-    pub(super) fn has_appearance(&self) -> bool {
-        self.appearance.is_some()
-    }
-
-    pub(super) fn has_font(&self) -> bool {
-        self.font.is_some()
-    }
-
-    pub(super) fn run(self, cancel: &CancellationToken) -> Result<AsyncPrepared, Error> {
-        if cancel.is_cancelled() {
-            return Err(theme::Error::Cancelled.into());
-        }
-        let theme = self
-            .appearance
-            .map(
-                |AppearanceJob {
-                     appearance,
-                     desktop,
-                 }| {
-                    let palette = appearance.prepare_for_desktop(&desktop, Some(cancel))?;
-                    Ok::<_, theme::Error>(PreparedTheme { palette, desktop })
-                },
-            )
-            .transpose()?;
-        let font = match self.font {
-            Some(preferences) => {
-                if cancel.is_cancelled() {
-                    return Err(theme::Error::Cancelled.into());
-                }
-                let resolved = preferences.resolve()?;
-                Some(PreparedFont {
-                    resolved,
-                    preferences,
-                })
-            }
-            None => None,
-        };
-        Ok(AsyncPrepared { theme, font })
-    }
-}
-
-pub(super) struct AsyncPrepared {
-    theme: Option<PreparedTheme>,
-    font: Option<PreparedFont>,
-}
-
-impl AsyncPrepared {
-    pub(super) fn appearance(&self) -> Option<&theme::Appearance> {
-        self.theme.as_ref().map(|theme| theme.palette.appearance())
-    }
-
-    pub(super) fn font(&self) -> Option<&typography::Preferences> {
-        self.font.as_ref().map(|prepared| &prepared.preferences)
-    }
-
-    pub(super) fn install(self) {
-        let gds = Gds::current();
-        if let Some(prepared) = self.theme {
-            let theme = gds.appearance().theme();
-            theme.adopt_hot_reload(&prepared.palette);
-            if prepared.desktop == gds.appearance().desktop().snapshot() {
-                theme
-                    .install(prepared.palette)
-                    .expect("prepared theme has valid opacity");
-            } else {
-                // Desktop settings changed while this job was reading the palette.
-                theme.refresh();
-            }
-        }
-        if let Some(font) = self.font {
-            gds.appearance()
-                .typography()
-                .install_resolved(font.resolved);
-        }
-    }
 }
 
 pub(super) struct SyncPrepared {
@@ -133,7 +137,8 @@ pub(super) struct SyncPrepared {
     language: Option<gds::i18n::Catalog>,
     time_format: Option<gds::ui::time::Format>,
     animations_enabled: Option<bool>,
-    async_job: Option<AsyncJob>,
+    theme_job: Option<ThemeJob>,
+    font_job: Option<FontJob>,
 }
 
 impl SyncPrepared {
@@ -151,29 +156,24 @@ impl SyncPrepared {
             || preferences.appearance.builtin != previous.appearance.builtin
             || preferences.appearance.mode != previous.appearance.mode;
 
-        let mut opacity = None;
-        let mut rounded_corners = None;
-        let mut appearance_job = None;
-        if needs_theme_prepare {
-            let desktop = Gds::current().appearance().desktop().snapshot();
-            appearance_job = Some(AppearanceJob {
-                appearance: preferences.appearance.clone(),
-                desktop,
+        let theme_job = needs_theme_prepare.then(|| ThemeJob {
+            appearance: preferences.appearance.clone(),
+            desktop: Gds::current().appearance().desktop().snapshot(),
+        });
+        let opacity = (preferences.appearance.content_opacity
+            != previous.appearance.content_opacity
+            || preferences.appearance.sidebar_opacity != previous.appearance.sidebar_opacity)
+            .then_some(OpacityUpdate {
+                content: preferences.appearance.content_opacity,
+                sidebar: preferences.appearance.sidebar_opacity,
             });
-        } else if appearance_changed {
-            opacity = (preferences.appearance.content_opacity
-                != previous.appearance.content_opacity
-                || preferences.appearance.sidebar_opacity != previous.appearance.sidebar_opacity)
-                .then_some(OpacityUpdate {
-                    content: preferences.appearance.content_opacity,
-                    sidebar: preferences.appearance.sidebar_opacity,
-                });
-            rounded_corners = (preferences.appearance.rounded_corners
-                != previous.appearance.rounded_corners)
-                .then_some(preferences.appearance.rounded_corners);
-        }
+        let rounded_corners = (preferences.appearance.rounded_corners
+            != previous.appearance.rounded_corners)
+            .then_some(preferences.appearance.rounded_corners);
 
-        let font_job = font_changed.then(|| preferences.font.clone());
+        let font_job = font_changed.then(|| FontJob {
+            preferences: preferences.font.clone(),
+        });
         let icon_theme =
             (preferences.icon_theme != previous.icon_theme).then(|| preferences.icon_theme.clone());
         let language = (preferences.language != previous.language)
@@ -184,11 +184,6 @@ impl SyncPrepared {
         let animations_enabled = (preferences.animations_enabled != previous.animations_enabled)
             .then(|| preferences.animations_enabled.unwrap_or(true));
 
-        let async_job = (appearance_job.is_some() || font_job.is_some()).then_some(AsyncJob {
-            appearance: appearance_job,
-            font: font_job,
-        });
-
         Ok(Self {
             opacity,
             rounded_corners,
@@ -196,12 +191,17 @@ impl SyncPrepared {
             language,
             time_format,
             animations_enabled,
-            async_job,
+            theme_job,
+            font_job,
         })
     }
 
-    pub(super) fn take_async_job(&mut self) -> Option<AsyncJob> {
-        self.async_job.take()
+    pub(super) fn take_theme_job(&mut self) -> Option<ThemeJob> {
+        self.theme_job.take()
+    }
+
+    pub(super) fn take_font_job(&mut self) -> Option<FontJob> {
+        self.font_job.take()
     }
 
     pub(super) fn install_sync(self) {

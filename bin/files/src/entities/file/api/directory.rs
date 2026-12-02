@@ -83,6 +83,97 @@ pub enum EntryKind {
     Unknown,
 }
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum ReadDepth {
+    Base,
+    Full,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(super) enum Probe {
+    Pending,
+    Complete,
+}
+
+impl Probe {
+    pub(super) const fn from_bool(complete: bool) -> Self {
+        if complete {
+            Self::Complete
+        } else {
+            Self::Pending
+        }
+    }
+
+    pub(super) const fn is_complete(self) -> bool {
+        matches!(self, Self::Complete)
+    }
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(super) struct ProbeState {
+    pub(super) children: Probe,
+    pub(super) content: Probe,
+    pub(super) target: Probe,
+    pub(super) desktop: Probe,
+}
+
+impl ProbeState {
+    const fn complete() -> Self {
+        Self {
+            children: Probe::Complete,
+            content: Probe::Complete,
+            target: Probe::Complete,
+            desktop: Probe::Complete,
+        }
+    }
+
+    const fn from_full(kind: EntryKind) -> Self {
+        Self {
+            children: Probe::from_bool(matches!(kind, EntryKind::Directory)),
+            content: Probe::from_bool(matches!(kind, EntryKind::File | EntryKind::SymbolicLink)),
+            target: Probe::from_bool(matches!(kind, EntryKind::SymbolicLink)),
+            desktop: Probe::Complete,
+        }
+    }
+
+    fn from_base(kind: EntryKind, path: &Path, content_probed: bool) -> Self {
+        let desktop = match kind {
+            EntryKind::File => {
+                Probe::from_bool(!gds::service::desktop::entry::is_desktop_file(path))
+            }
+            EntryKind::SymbolicLink => Probe::Pending,
+            _ => Probe::Complete,
+        };
+        Self {
+            children: Probe::Pending,
+            content: Probe::from_bool(content_probed),
+            target: Probe::Pending,
+            desktop,
+        }
+    }
+
+    #[cfg(test)]
+    fn from_details(kind: EntryKind, path: &Path, details: &EntryDetails) -> Self {
+        let desktop = details.desktop_entry.is_some()
+            || !matches!(kind, EntryKind::File | EntryKind::SymbolicLink)
+            || (kind == EntryKind::File && !gds::service::desktop::entry::is_desktop_file(path));
+        Self {
+            children: Probe::from_bool(details.children.is_some()),
+            content: Probe::from_bool(details.content.is_some()),
+            target: Probe::from_bool(details.target.is_some()),
+            desktop: Probe::from_bool(desktop),
+        }
+    }
+}
+
+struct EntryBase {
+    path: PathBuf,
+    name: OsString,
+    kind: EntryKind,
+    size: Option<u64>,
+    modified: Option<SystemTime>,
+}
+
 /// Shared immutable directory entry with O(1) cloning across snapshots and table rows.
 #[derive(Debug, Clone)]
 pub struct Entry(Arc<EntryData>);
@@ -105,10 +196,7 @@ pub struct EntryData {
     search_name: Option<Box<str>>,
     /// Whether `name` is valid UTF-8 so `display_name` ordering matches canonical raw-name order.
     name_is_utf8: bool,
-    children_probed: bool,
-    content_probed: bool,
-    target_probed: bool,
-    desktop_probed: bool,
+    probes: ProbeState,
 }
 
 impl Deref for Entry {
@@ -227,7 +315,7 @@ pub fn read_directory_cancellable(
         path,
         options,
         cancel,
-        true,
+        ReadDepth::Full,
         None,
     )
 }
@@ -244,7 +332,7 @@ pub(crate) fn read_directory_base_in(
     options: ReadOptions,
     cancel: &CancellationToken,
 ) -> Result<DirectorySnapshot, Error> {
-    DirectorySnapshot::read(mime, path, options, cancel, false, None)
+    DirectorySnapshot::read(mime, path, options, cancel, ReadDepth::Base, None)
 }
 
 /// Read the base entries of one local directory, emitting time-gated progressive snapshots
@@ -266,7 +354,7 @@ pub(crate) fn read_directory_base_streaming_in(
         stream,
         &mut on_progress as &mut dyn FnMut(Arc<DirectorySnapshot>),
     ));
-    DirectorySnapshot::read(mime, path, options, cancel, false, stream_hook)
+    DirectorySnapshot::read(mime, path, options, cancel, ReadDepth::Base, stream_hook)
 }
 
 impl DirectorySnapshot {
@@ -291,7 +379,7 @@ impl DirectorySnapshot {
         path: &Path,
         options: ReadOptions,
         cancel: &CancellationToken,
-        full: bool,
+        depth: ReadDepth,
         stream: Option<(StreamOptions, &mut dyn FnMut(Arc<Self>))>,
     ) -> Result<Self, Error> {
         if cancel.is_cancelled() {
@@ -308,7 +396,7 @@ impl DirectorySnapshot {
             path: path.clone(),
             source,
         })?;
-        Self::collect(mime, path, entries, options, cancel, full, stream)
+        Self::collect(mime, path, entries, options, cancel, depth, stream)
     }
 
     fn collect(
@@ -317,7 +405,7 @@ impl DirectorySnapshot {
         entries: impl Iterator<Item = io::Result<DirEntry>>,
         options: ReadOptions,
         cancel: &CancellationToken,
-        full: bool,
+        depth: ReadDepth,
         mut stream: Option<(StreamOptions, &mut dyn FnMut(Arc<Self>))>,
     ) -> Result<Self, Error> {
         let mut collected = Vec::new();
@@ -359,16 +447,17 @@ impl DirectorySnapshot {
                         last_emitted_len = collected.len();
                         next_emit_at = Some(Instant::now() + opts.interval);
                     }
-                    let item = if full {
-                        Entry::from_dir_entry(mime, entry, &mut identities, &mut warnings)
-                    } else {
-                        Entry::from_dir_entry_base(
+                    let item = match depth {
+                        ReadDepth::Full => {
+                            Entry::from_dir_entry(mime, entry, &mut identities, &mut warnings)
+                        }
+                        ReadDepth::Base => Entry::from_dir_entry_base(
                             mime,
                             entry,
                             &mut identities,
                             &mut warnings,
                             &mut mime_xattr_supported,
-                        )
+                        ),
                     }
                     .with_hidden(hidden);
                     collected.push(item);
@@ -401,25 +490,35 @@ impl Entry {
         modified: Option<SystemTime>,
         details: EntryDetails,
     ) -> Self {
-        let children_probed = details.children.is_some();
-        let content_probed = details.content.is_some();
-        let target_probed = details.target.is_some();
-        let desktop_probed = details.desktop_entry.is_some()
-            || !matches!(kind, EntryKind::File | EntryKind::SymbolicLink)
-            || (kind == EntryKind::File && !gds::service::desktop::entry::is_desktop_file(&path));
+        let probes = ProbeState::from_details(kind, &path, &details);
         Self::from_parts(
             &MimeGeneration::fixture_empty(),
-            path,
-            name,
-            kind,
-            size,
-            modified,
+            EntryBase {
+                path,
+                name,
+                kind,
+                size,
+                modified,
+            },
             details,
-            children_probed,
-            content_probed,
-            target_probed,
-            desktop_probed,
+            probes,
         )
+    }
+
+    /// Whether this entry is a directory, or a symbolic link whose resolved target is a directory.
+    #[must_use]
+    pub fn is_directory_target(&self) -> bool {
+        match self.kind {
+            EntryKind::Directory => true,
+            EntryKind::SymbolicLink => matches!(
+                self.details.target.as_ref(),
+                Some(LinkTarget::Resolved {
+                    kind: EntryKind::Directory,
+                    ..
+                })
+            ),
+            _ => false,
+        }
     }
 
     /// User-visible label: localized `Name` for trusted `.desktop` launchers,
@@ -536,43 +635,32 @@ impl Entry {
             .then_with(|| left.path.as_os_str().cmp(right.path.as_os_str()))
     }
 
-    #[allow(clippy::too_many_arguments)]
     fn from_parts(
         mime: &MimeGeneration,
-        path: PathBuf,
-        name: OsString,
-        kind: EntryKind,
-        size: Option<u64>,
-        modified: Option<SystemTime>,
+        base: EntryBase,
         details: EntryDetails,
-        children_probed: bool,
-        content_probed: bool,
-        target_probed: bool,
-        desktop_probed: bool,
+        probes: ProbeState,
     ) -> Self {
-        let (display_name, name_is_utf8) = match name.to_str() {
+        let (display_name, name_is_utf8) = match base.name.to_str() {
             Some(valid) => (valid.to_owned(), true),
-            None => (name.to_string_lossy().into_owned(), false),
+            None => (base.name.to_string_lossy().into_owned(), false),
         };
         let search_name =
             (!display_name.is_ascii()).then(|| display_name.to_lowercase().into_boxed_str());
-        let is_hidden = name.as_encoded_bytes().starts_with(b".");
+        let is_hidden = base.name.as_encoded_bytes().starts_with(b".");
         Self(Arc::new(EntryData {
             mime_generation: mime.clone(),
-            path,
-            name,
+            path: base.path,
+            name: base.name,
             display_name,
-            kind,
-            size,
-            modified,
+            kind: base.kind,
+            size: base.size,
+            modified: base.modified,
             is_hidden,
             details,
             search_name,
             name_is_utf8,
-            children_probed,
-            content_probed,
-            target_probed,
-            desktop_probed,
+            probes,
         }))
     }
 
@@ -588,7 +676,7 @@ impl Entry {
             entry,
             identities,
             warnings,
-            true,
+            ReadDepth::Full,
             &mut xattr_supported,
         )
     }
@@ -605,7 +693,7 @@ impl Entry {
             entry,
             identities,
             warnings,
-            false,
+            ReadDepth::Base,
             mime_xattr_supported,
         )
     }
@@ -615,7 +703,7 @@ impl Entry {
         entry: DirEntry,
         identities: &mut IdentityCache,
         warnings: &mut Vec<EntryWarning>,
-        full: bool,
+        depth: ReadDepth,
         mime_xattr_supported: &mut bool,
     ) -> Self {
         let path = entry.path();
@@ -632,17 +720,18 @@ impl Entry {
                         None
                     }
                 };
-                if full {
-                    Self::from_metadata(mime, &path, &metadata, modified, identities)
-                } else {
-                    Self::from_base_metadata(
+                match depth {
+                    ReadDepth::Full => {
+                        Self::from_metadata(mime, &path, &metadata, modified, identities)
+                    }
+                    ReadDepth::Base => Self::from_base_metadata(
                         mime,
                         &path,
                         &metadata,
                         modified,
                         identities,
                         mime_xattr_supported,
-                    )
+                    ),
                 }
             }
             Err(error) => {
@@ -666,16 +755,15 @@ impl Entry {
                 let name = entry.file_name();
                 Self::from_parts(
                     mime,
-                    path,
-                    name,
-                    kind,
-                    None,
-                    None,
+                    EntryBase {
+                        path,
+                        name,
+                        kind,
+                        size: None,
+                        modified: None,
+                    },
                     EntryDetails::default(),
-                    true,
-                    true,
-                    true,
-                    true,
+                    ProbeState::complete(),
                 )
             }
         }
@@ -782,13 +870,13 @@ impl Entry {
         match data.kind {
             EntryKind::Directory => {
                 data.details.children = previous.details.children;
-                data.children_probed = previous.children_probed;
+                data.probes.children = previous.probes.children;
             }
             EntryKind::File => {
                 data.details.content = previous.details.content.clone();
-                data.content_probed = previous.content_probed;
+                data.probes.content = previous.probes.content;
                 data.details.desktop_entry = previous.details.desktop_entry.clone();
-                data.desktop_probed = previous.desktop_probed;
+                data.probes.desktop = previous.probes.desktop;
             }
             EntryKind::SymbolicLink | EntryKind::Other | EntryKind::Unknown => (),
         }
@@ -836,16 +924,15 @@ impl Entry {
         }
         Self::from_parts(
             mime,
-            path.to_owned(),
-            name,
-            kind,
-            (kind == EntryKind::File).then_some(metadata.len()),
-            modified,
+            EntryBase {
+                path: path.to_owned(),
+                name,
+                kind,
+                size: (kind == EntryKind::File).then_some(metadata.len()),
+                modified,
+            },
             details,
-            kind == EntryKind::Directory,
-            matches!(kind, EntryKind::File | EntryKind::SymbolicLink),
-            kind == EntryKind::SymbolicLink,
-            true,
+            ProbeState::from_full(kind),
         )
     }
 
@@ -867,23 +954,18 @@ impl Entry {
             (None, false)
         };
         details.content = content;
-        let desktop_probed = match kind {
-            EntryKind::File => !gds::service::desktop::entry::is_desktop_file(path),
-            EntryKind::SymbolicLink => false,
-            _ => true,
-        };
+        let probes = ProbeState::from_base(kind, path, content_probed);
         Self::from_parts(
             mime,
-            path.to_owned(),
-            name,
-            kind,
-            (kind == EntryKind::File).then_some(metadata.len()),
-            modified,
+            EntryBase {
+                path: path.to_owned(),
+                name,
+                kind,
+                size: (kind == EntryKind::File).then_some(metadata.len()),
+                modified,
+            },
             details,
-            false,
-            content_probed,
-            false,
-            desktop_probed,
+            probes,
         )
     }
 }
@@ -940,16 +1022,16 @@ fn text_starts_with_lowercased(
 impl LinkTarget {
     /// Classify a symlink target for display without turning the link into its target.
     pub(super) fn from_path(mime: &MimeGeneration, path: &Path) -> Self {
-        Self::inspect(mime, path, true).0
+        Self::inspect(mime, path, ReadDepth::Full).0
     }
 
     /// Classify a symlink target without reading the target file's header bytes.
     /// Returns the target state and whether its content classification is complete.
     pub(crate) fn from_path_base(mime: &MimeGeneration, path: &Path) -> (Self, bool) {
-        Self::inspect(mime, path, false)
+        Self::inspect(mime, path, ReadDepth::Base)
     }
 
-    fn inspect(mime: &MimeGeneration, path: &Path, sniff_header: bool) -> (Self, bool) {
+    fn inspect(mime: &MimeGeneration, path: &Path, depth: ReadDepth) -> (Self, bool) {
         let target_name = fs::read_link(path)
             .ok()
             .and_then(|target| target.file_name().map(|name| name.to_os_string()));
@@ -959,12 +1041,13 @@ impl LinkTarget {
                 let (content, content_probed) = match kind {
                     EntryKind::File => {
                         let name = target_name.as_deref().unwrap_or(path.as_os_str());
-                        if sniff_header {
-                            (mime.detect(name, path), true)
-                        } else {
-                            let mut mime_xattr_supported = true;
-                            mime.classify_file_base(name, path, &mut mime_xattr_supported)
-                                .into_parts()
+                        match depth {
+                            ReadDepth::Full => (mime.detect(name, path), true),
+                            ReadDepth::Base => {
+                                let mut mime_xattr_supported = true;
+                                mime.classify_file_base(name, path, &mut mime_xattr_supported)
+                                    .into_parts()
+                            }
                         }
                     }
                     _ => (None, true),

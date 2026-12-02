@@ -46,20 +46,20 @@ fn device_action_success_label(action: &DeviceAction) -> &'static str {
     }
 }
 
-fn ensure_device_drain_observer(ctx: &Context) {
-    if ctx.0.device_drain_observer_started.replace(true) {
+pub(super) fn ensure_device_drain_observer(ctx: &Context) {
+    if ctx.services().device_drain_observer_started.replace(true) {
         return;
     }
     let weak = ctx.downgrade();
-    ctx.0.owner.with(|| {
+    ctx.services().owner.with(|| {
         let fx = RenderEffect::new(move |_| {
             let Some(ctx) = weak.upgrade() else {
                 return;
             };
             let _ = ctx.background_tasks_revision().get();
-            let _ = ctx.0.revision.get();
-            let has_pending = ctx.read_untracked(|state| !state.pending_device_removals.is_empty());
-            if has_pending {
+            let can_drain = !ctx.has_background_tasks_untracked()
+                && ctx.read_untracked(|state| !state.pending_device_removals.is_empty());
+            if can_drain {
                 let drain_weak = ctx.downgrade();
                 drop(spawn_local(async move {
                     if let Some(ctx) = drain_weak.upgrade() {
@@ -97,23 +97,13 @@ enum UnlockSource {
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(in crate::pages::workspace) enum PostUnlock {
-    #[allow(dead_code)]
-    Stay,
     OpenCurrentTab,
     OpenNewTab,
 }
 
 impl PostUnlock {
-    fn mount_after(self) -> bool {
-        matches!(self, Self::OpenCurrentTab | Self::OpenNewTab)
-    }
-
-    fn open_new_tab(self) -> Option<bool> {
-        match self {
-            Self::Stay => None,
-            Self::OpenCurrentTab => Some(false),
-            Self::OpenNewTab => Some(true),
-        }
+    fn open_new_tab(self) -> bool {
+        matches!(self, Self::OpenNewTab)
     }
 }
 
@@ -121,8 +111,8 @@ pub(in crate::pages::workspace) struct DeviceOps<'a>(pub &'a Context);
 
 impl DeviceOps<'_> {
     pub(in crate::pages::workspace) fn device_is_busy(&self, id: &volumes::VolumeId) -> bool {
-        let service_busy = self.0.0.volumes.is_busy(id);
-        let snapshot = self.0.0.volumes.snapshot();
+        let service_busy = self.0.services().volumes.is_busy(id);
+        let snapshot = self.0.services().volumes.snapshot();
         service_busy
             || self.0.read(|state| {
                 pending_removals_include(&snapshot, &state.pending_device_removals, id)
@@ -133,8 +123,8 @@ impl DeviceOps<'_> {
         &self,
         id: &volumes::VolumeId,
     ) -> bool {
-        let service_busy = self.0.0.volumes.is_busy_untracked(id);
-        let snapshot = self.0.0.volumes.snapshot_untracked();
+        let service_busy = self.0.services().volumes.is_busy_untracked(id);
+        let snapshot = self.0.services().volumes.snapshot_untracked();
         service_busy
             || self.0.read_untracked(|state| {
                 pending_removals_include(&snapshot, &state.pending_device_removals, id)
@@ -142,9 +132,7 @@ impl DeviceOps<'_> {
     }
 
     fn device_has_tasks_untracked(&self, action: &DeviceAction) -> bool {
-        action.removes()
-            && (self.0.has_background_tasks_untracked()
-                || self.0.read_untracked(|state| state.operation.busy()))
+        action.removes() && self.0.has_background_tasks_untracked()
     }
 
     pub(in crate::pages::workspace) fn request_device_action(&self, action: DeviceAction) {
@@ -157,7 +145,7 @@ impl DeviceOps<'_> {
         }
         let count = self
             .0
-            .0
+            .services()
             .volumes
             .snapshot_untracked()
             .removal_volumes(&action)
@@ -188,9 +176,12 @@ impl DeviceOps<'_> {
             items: Vec::new(),
             overflow_count: 0,
         };
-        let ctx = self.0.clone();
+        let weak = self.0.downgrade();
         self.0
             .confirm_with_options(title, message, primary, options, move || {
+                let Some(ctx) = weak.upgrade() else {
+                    return;
+                };
                 let devices = DeviceOps(&ctx);
                 if devices.device_has_tasks_untracked(&action) {
                     ensure_device_drain_observer(&ctx);
@@ -205,7 +196,7 @@ impl DeviceOps<'_> {
             });
     }
 
-    fn drain_device_removals(&self) {
+    pub(super) fn drain_device_removals(&self) {
         let queued = self
             .0
             .read_untracked(|state| state.pending_device_removals.clone());
@@ -221,6 +212,9 @@ impl DeviceOps<'_> {
                 ready.push(action);
             }
         }
+        if ready.is_empty() {
+            return;
+        }
         self.0.update(|state| {
             state.pending_device_removals = still_waiting;
         });
@@ -233,7 +227,7 @@ impl DeviceOps<'_> {
         let success_key = device_action_success_label(&action);
         let mounted_volume =
             matches!(action, DeviceAction::Mount(_)).then(|| action.volume().clone());
-        let report_rx = match self.0.0.volumes.operate(action) {
+        let report_rx = match self.0.services().volumes.operate(action) {
             Ok(rx) => rx,
             Err(error) => {
                 self.report_device_error(error);
@@ -241,7 +235,7 @@ impl DeviceOps<'_> {
             }
         };
         let weak = self.0.downgrade();
-        self.0.0.owner.with(|| {
+        self.0.services().owner.with(|| {
             drop(spawn_local(async move {
                 let Ok(report) = report_rx.await else {
                     return;
@@ -318,22 +312,31 @@ impl DeviceOps<'_> {
     }
 
     pub(in crate::pages::workspace) fn rename_volume(&self, volume: volumes::Volume) {
-        let ctx = self.0.clone();
+        let weak = self.0.downgrade();
         let volume_id = volume.id.clone();
         self.0.prompt_name(
             i18n::text_untracked("volume-rename"),
             volume.label,
             move |new_label| {
-                DeviceOps(&ctx).request_device_action(DeviceAction::SetLabel {
-                    volume: volume_id.clone(),
-                    label: new_label,
-                });
+                if let Some(ctx) = weak.upgrade() {
+                    DeviceOps(&ctx).request_device_action(DeviceAction::SetLabel {
+                        volume: volume_id.clone(),
+                        label: new_label,
+                    });
+                }
             },
         );
     }
 
     pub(in crate::pages::workspace) fn open_volume(&self, id: &volumes::VolumeId, new_tab: bool) {
-        let Some(volume) = self.0.0.volumes.snapshot_untracked().volume(id).cloned() else {
+        let Some(volume) = self
+            .0
+            .services()
+            .volumes
+            .snapshot_untracked()
+            .volume(id)
+            .cloned()
+        else {
             self.0
                 .report_notice(i18n::text_untracked("device-reconnect-missing"));
             return;
@@ -367,7 +370,7 @@ impl DeviceOps<'_> {
         }
         let Ok(report_rx) = self
             .0
-            .0
+            .services()
             .volumes
             .operate(DeviceAction::Mount(volume.id.clone()))
         else {
@@ -377,7 +380,7 @@ impl DeviceOps<'_> {
         };
         let identity = Rows::volume_identity(&volume);
         let weak = self.0.downgrade();
-        self.0.0.owner.with(|| {
+        self.0.services().owner.with(|| {
             drop(spawn_local(async move {
                 let Ok(report) = report_rx.await else {
                     return;
@@ -424,7 +427,7 @@ impl DeviceOps<'_> {
             Navigator(self.0).refresh();
             return;
         };
-        self.0.0.volumes.refresh();
+        self.0.services().volumes.refresh();
         if let Some(volume) = Rows(self.0).volume_at_location_untracked(identity) {
             if !volume.mount_points.is_empty() {
                 Navigator(self.0).refresh();
@@ -449,7 +452,7 @@ impl DeviceOps<'_> {
             self.show_unlock_prompt(volume, post_unlock, None);
             return;
         };
-        let Some(lookup_guard) = self.0.0.volumes.begin_unlock_lookup(&volume.id) else {
+        let Some(lookup_guard) = self.0.services().volumes.begin_unlock_lookup(&volume.id) else {
             return;
         };
         let task = self.0.scope().spawn_cancellable_named(
@@ -465,7 +468,7 @@ impl DeviceOps<'_> {
             },
         );
         let weak = self.0.downgrade();
-        self.0.0.owner.with(|| {
+        self.0.services().owner.with(|| {
             drop(spawn_local(async move {
                 let result = task.await;
                 drop(lookup_guard);
@@ -473,16 +476,14 @@ impl DeviceOps<'_> {
                     return;
                 };
                 let current = ctx
-                    .0
+                    .services()
                     .volumes
                     .snapshot_untracked()
                     .volume(&volume.id)
                     .cloned()
                     .unwrap_or(volume);
                 if !current.locked {
-                    if let Some(new_tab) = post_unlock.open_new_tab() {
-                        DeviceOps(&ctx).open_volume(&current.id, new_tab);
-                    }
+                    DeviceOps(&ctx).open_volume(&current.id, post_unlock.open_new_tab());
                     return;
                 }
                 if let Ok(Some(saved_passphrase)) = result {
@@ -505,18 +506,20 @@ impl DeviceOps<'_> {
         post_unlock: PostUnlock,
         initial_error: Option<String>,
     ) {
-        let ctx = self.0.clone();
+        let weak = self.0.downgrade();
         let target_volume = volume.clone();
         self.0
             .unlock_volume_prompt(volume, initial_error, move |submission| {
-                DeviceOps(&ctx).submit_volume_unlock(
-                    target_volume.clone(),
-                    submission.passphrase,
-                    UnlockSource::Prompt {
-                        remember: submission.remember_in_keyring,
-                    },
-                    post_unlock,
-                );
+                if let Some(ctx) = weak.upgrade() {
+                    DeviceOps(&ctx).submit_volume_unlock(
+                        target_volume.clone(),
+                        submission.passphrase,
+                        UnlockSource::Prompt {
+                            remember: submission.remember_in_keyring,
+                        },
+                        post_unlock,
+                    );
+                }
             });
     }
 
@@ -533,10 +536,10 @@ impl DeviceOps<'_> {
         let remember = matches!(source, UnlockSource::Prompt { remember: true });
         let from_keyring = matches!(source, UnlockSource::Keyring);
         let passphrase_to_save = remember.then(|| passphrase.clone());
-        let report_rx = match self.0.0.volumes.operate(DeviceAction::Unlock {
+        let report_rx = match self.0.services().volumes.operate(DeviceAction::Unlock {
             volume: volume_id.clone(),
             passphrase,
-            mount_after: post_unlock.mount_after(),
+            mount_after: true,
         }) {
             Ok(rx) => rx,
             Err(error) => {
@@ -545,7 +548,7 @@ impl DeviceOps<'_> {
             }
         };
         let weak = self.0.downgrade();
-        self.0.0.owner.with(|| {
+        self.0.services().owner.with(|| {
             drop(spawn_local(async move {
                 let Ok(report) = report_rx.await else {
                     return;
@@ -559,15 +562,14 @@ impl DeviceOps<'_> {
                         if let (Some(uuid), Some(secret)) = (crypto_uuid, passphrase_to_save) {
                             devices.save_volume_passphrase(uuid, volume_name, secret);
                         }
-                        if let Some(new_tab) = post_unlock.open_new_tab()
-                            && let Some(unlocked) =
-                                outcome.unlocked_object.as_deref().and_then(|object| {
-                                    ctx.0
-                                        .volumes
-                                        .snapshot_untracked()
-                                        .volume_by_object(object)
-                                        .cloned()
-                                })
+                        if let Some(unlocked) =
+                            outcome.unlocked_object.as_deref().and_then(|object| {
+                                ctx.services()
+                                    .volumes
+                                    .snapshot_untracked()
+                                    .volume_by_object(object)
+                                    .cloned()
+                            })
                             && !unlocked.mount_points.is_empty()
                         {
                             let location = Location::Volume {
@@ -575,7 +577,7 @@ impl DeviceOps<'_> {
                                 relative: OsString::new(),
                             };
                             let navigator = Navigator(&ctx);
-                            if new_tab {
+                            if post_unlock.open_new_tab() {
                                 navigator.new_tab(Some(location));
                             } else {
                                 navigator.open(location);
@@ -610,10 +612,13 @@ impl DeviceOps<'_> {
                         Navigator(&ctx).refresh();
                     }
                     volumes::OperationOutcome::Failed(volumes::Error::IncorrectPassphrase) => {
-                        if from_keyring && let Some(uuid) = crypto_uuid {
-                            Gds::current().with(|| {
-                                let keyring = Gds::current().keyring();
-                                Gds::current().tasks().spawn_ui(
+                        if from_keyring
+                            && let Some(uuid) = crypto_uuid
+                            && let Some(gds) = Gds::try_current()
+                        {
+                            gds.with(|| {
+                                let keyring = gds.keyring();
+                                gds.tasks().spawn_ui(
                                     "Remove stale encrypted volume passphrase",
                                     async move {
                                         let _ = keyring.delete_volume_passphrase(&uuid).await;
@@ -623,7 +628,7 @@ impl DeviceOps<'_> {
                             });
                         }
                         let current = ctx
-                            .0
+                            .services()
                             .volumes
                             .snapshot_untracked()
                             .volume(&volume_id)
@@ -654,10 +659,13 @@ impl DeviceOps<'_> {
     }
 
     fn save_volume_passphrase(&self, uuid: String, volume_name: String, passphrase: String) {
+        let Some(gds) = Gds::try_current() else {
+            return;
+        };
         let weak = self.0.downgrade();
-        Gds::current().with(|| {
-            let keyring = Gds::current().keyring();
-            Gds::current().tasks().spawn_ui(
+        gds.with(|| {
+            let keyring = gds.keyring();
+            gds.tasks().spawn_ui(
                 "Save encrypted volume passphrase",
                 async move {
                     keyring
@@ -689,10 +697,13 @@ impl DeviceOps<'_> {
     }
 
     pub(in crate::pages::workspace) fn forget_volume_passphrase(&self, uuid: String) {
+        let Some(gds) = Gds::try_current() else {
+            return;
+        };
         let weak = self.0.downgrade();
-        Gds::current().with(|| {
-            let keyring = Gds::current().keyring();
-            Gds::current().tasks().spawn_ui(
+        gds.with(|| {
+            let keyring = gds.keyring();
+            gds.tasks().spawn_ui(
                 "Forget encrypted volume passphrase",
                 async move { keyring.delete_volume_passphrase(&uuid).await },
                 move |result| {

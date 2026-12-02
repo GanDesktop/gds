@@ -121,26 +121,32 @@ fn headless_window_teardown_with_disposed_child_owner_and_pending_failed_shell_d
 
         // Spawn inside a transient child Owner (mirroring a `<Show>` footer/header button),
         // then immediately dispose that child Owner before window teardown runs.
-        let transient_button_owner = browser.0.owner.child();
+        let transient_button_owner = browser.services().owner.child();
         transient_button_owner.with(|| {
             TerminalDock(browser.context()).new_terminal_at(driver_start.clone());
         });
         transient_button_owner.cleanup();
-        assert!(browser.0.terminal.get_untracked());
-        assert_eq!(browser.0.terminals.inner.sessions.borrow().len(), 1);
+        assert!(browser.chrome().terminal.get_untracked());
+        assert_eq!(
+            browser.services().terminals.inner.sessions.borrow().len(),
+            1
+        );
 
         // Spawn a second session whose `missing-shell` transition (`Starting -> Failed`) stays
         // pending on the background service without settling UI frames before `shut_down()`.
-        let second_transient_owner = browser.0.owner.child();
+        let second_transient_owner = browser.services().owner.child();
         second_transient_owner.with(|| {
             TerminalDock(browser.context()).new_terminal_at(driver_start.clone());
         });
         second_transient_owner.cleanup();
-        assert_eq!(browser.0.terminals.inner.sessions.borrow().len(), 2);
+        assert_eq!(
+            browser.services().terminals.inner.sessions.borrow().len(),
+            2
+        );
 
         assert!(
             browser
-                .0
+                .services()
                 .terminals
                 .inner
                 .sessions
@@ -152,10 +158,18 @@ fn headless_window_teardown_with_disposed_child_owner_and_pending_failed_shell_d
 
         harness.shut_down();
         assert!(
-            browser.0.terminals.inner.sealed.get(),
+            browser.services().terminals.inner.sealed.get(),
             "window teardown must seal the terminal dock before shutting down sessions"
         );
-        assert!(browser.0.terminals.inner.sessions.borrow().is_empty());
+        assert!(
+            browser
+                .services()
+                .terminals
+                .inner
+                .sessions
+                .borrow()
+                .is_empty()
+        );
         Ok(())
     };
 
@@ -165,7 +179,9 @@ fn headless_window_teardown_with_disposed_child_owner_and_pending_failed_shell_d
         .with_size(1280.0, 800.0)
         .run_on(driver, move || {
             let scope: Scope = bg_scope.clone();
-            let app = crate::app::with_test_mime(Gds::install(scope.clone()));
+            let app = crate::entities::file::directory::MimeCatalog::install_fixture(Gds::install(
+                scope.clone(),
+            ));
             app.appearance().motion().set_enabled(false);
             let _ = app.appearance().install_window_sheet();
             app.i18n()
@@ -215,7 +231,9 @@ fn dock_shutdown_all_uses_pre_captured_scope_without_active_owner() {
 
     let root = Mounted::new();
     let dock = root.with(|| {
-        let _app = crate::app::with_test_mime(Gds::install(scope.clone()));
+        let _app = crate::entities::file::directory::MimeCatalog::install_fixture(Gds::install(
+            scope.clone(),
+        ));
         let dock = Dock::new();
         assert!(
             dock.shutdown_scope().is_some(),

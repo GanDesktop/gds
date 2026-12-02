@@ -10,60 +10,17 @@
 mod cache;
 mod text;
 
-use std::path::Path;
 use std::{
     borrow::Cow,
     collections::{HashSet, VecDeque},
-    env,
-    ffi::OsStr,
-    path::PathBuf,
+    path::{Path, PathBuf},
 };
-
-use directories::BaseDirs;
 
 use cache::MimeCache;
 use text::TextIndex;
 
 /// Sentinel pattern emitted by `update-mime-database` for `<glob-deleteall/>`.
 pub(super) const NOGLOBS_SENTINEL: &str = "__NOGLOBS__";
-
-const DEFAULT_XDG_DATA_DIRS: [&str; 2] = ["/usr/local/share", "/usr/share"];
-
-/// Resolve XDG data base directories per the XDG Base Directory Specification,
-/// ignoring relative paths and falling back to specification defaults.
-fn resolve_xdg_base_dirs(
-    xdg_data_home: Option<&OsStr>,
-    xdg_data_dirs: Option<&OsStr>,
-    default_data_home: Option<PathBuf>,
-) -> Vec<PathBuf> {
-    let mut base_dirs = Vec::new();
-    let home_data = xdg_data_home
-        .filter(|value| !value.is_empty())
-        .map(PathBuf::from)
-        .filter(|path| path.is_absolute())
-        .or(default_data_home);
-    if let Some(home_data) = home_data {
-        base_dirs.push(home_data);
-    }
-
-    let system_dirs: Vec<PathBuf> = xdg_data_dirs
-        .filter(|value| !value.is_empty())
-        .map(|value| {
-            env::split_paths(value)
-                .filter(|path| path.is_absolute())
-                .collect::<Vec<_>>()
-        })
-        .filter(|dirs| !dirs.is_empty())
-        .unwrap_or_else(|| {
-            DEFAULT_XDG_DATA_DIRS
-                .into_iter()
-                .map(PathBuf::from)
-                .collect()
-        });
-    base_dirs.extend(system_dirs);
-
-    base_dirs
-}
 
 #[derive(Debug, Clone)]
 pub(super) struct GlobMatch {
@@ -86,14 +43,7 @@ pub struct MimeDatabase {
 impl MimeDatabase {
     /// Load all available XDG shared MIME databases in precedence order.
     pub fn from_xdg() -> Self {
-        let xdg_data_home = env::var_os("XDG_DATA_HOME");
-        let xdg_data_dirs = env::var_os("XDG_DATA_DIRS");
-        let default_data_home = BaseDirs::new().map(|dirs| dirs.data_dir().to_path_buf());
-        let base_dirs = resolve_xdg_base_dirs(
-            xdg_data_home.as_deref(),
-            xdg_data_dirs.as_deref(),
-            default_data_home,
-        );
+        let base_dirs = crate::service::xdg::data_dirs();
         Self::from_base_directories(&base_dirs)
     }
 

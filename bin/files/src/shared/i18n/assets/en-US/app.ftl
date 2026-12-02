@@ -8,27 +8,11 @@ app-menu = Menu
 page-tools = Page actions
 settings = Settings
 settings-general = General
-settings-appearance = Appearance
 settings-terminal = Terminal
 settings-files = File browsing
 settings-extensions = Extensions
 settings-performance = Performance parameters
-appearance-animations = Interface animations
 appearance-animations-help = Applies to all Files windows. When enabled, follows the system’s reduced-motion preference.
-theme-source = Theme source
-theme-builtin = Built-in
-theme-system = Follow system
-theme-custom = Custom
-settings-reset-default = Reset to default
-theme-dark = Dark
-theme-light = Light
-theme-mode = Color mode
-theme-mode-system = Follow system
-theme-opacity = Main background opacity
-sidebar-opacity = Sidebar background opacity
-settings-auto-apply = Changes apply and save automatically
-settings-apply-failed = Changes were not applied: { $error }
-settings-save-failed = Changes are active but could not be saved: { $error }
 network-loading = Reading network folders…
 network-empty = No mounted network folders
 place-location = Location
@@ -279,14 +263,6 @@ picker-not-file = Only a regular file can be selected; open a folder first.
 picker-filter-mismatch = The selected file does not match the current type filter.
 picker-empty-files = No files match this type filter.
 
-theme-bamboo = Bamboo
-theme-retro = Retro
-theme-neon = Neon
-theme-macaron = Macaron
-theme-high-contrast = High Contrast
-theme-aero = Aero
-theme-builtin-selection = Built-in palette
-
 view-list = List view
 view-grid = Grid view
 sort = Sort files
@@ -321,14 +297,9 @@ unpin-close-title = Unpin and close tab?
 unpin-close-message = “{ $name }” is pinned.
 unpin-close-confirm = Unpin and close
 
-appearance-rounded-corners = Rounded window corners
-
 loading-volume = Volume { $name }
 
 new-window = New window
-
-theme-search = Search themes…
-theme-custom-selection = Custom theme
 
 tags-title = Tags
 tags-enabled = Enable tags

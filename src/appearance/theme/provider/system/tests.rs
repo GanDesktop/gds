@@ -1,17 +1,23 @@
-use super::{Desktop, Session};
+use super::{ActiveDesktop, Session, SessionDesktop};
 
 #[test]
 fn plasma_and_gnome_sessions_take_precedence_over_standalone_shells() {
-    assert_eq!(Desktop::from_session("KDE"), Some(Desktop::Kde));
-    assert_eq!(Desktop::from_session("custom:kde"), Some(Desktop::Kde));
-    assert_eq!(Desktop::from_session("GNOME"), Some(Desktop::Gnome));
+    assert_eq!(SessionDesktop::from_env("KDE"), Some(SessionDesktop::Kde));
     assert_eq!(
-        Desktop::from_session("ubuntu:GNOME-Classic:gnome"),
-        Some(Desktop::Gnome)
+        SessionDesktop::from_env("custom:kde"),
+        Some(SessionDesktop::Kde)
     );
-    assert_eq!(Desktop::from_session("niri"), None);
-    assert_eq!(Desktop::from_session("Hyprland"), None);
-    assert_eq!(Desktop::from_session(""), None);
+    assert_eq!(
+        SessionDesktop::from_env("GNOME"),
+        Some(SessionDesktop::Gnome)
+    );
+    assert_eq!(
+        SessionDesktop::from_env("ubuntu:GNOME-Classic:gnome"),
+        Some(SessionDesktop::Gnome)
+    );
+    assert_eq!(SessionDesktop::from_env("niri"), None);
+    assert_eq!(SessionDesktop::from_env("Hyprland"), None);
+    assert_eq!(SessionDesktop::from_env(""), None);
 }
 
 #[cfg(unix)]
@@ -27,7 +33,7 @@ fn standalone_sessions_require_live_ipc_sockets_and_match_display_scope() {
     drop(listener);
     assert!(stale_dms.exists());
     assert_eq!(
-        Desktop::detect(&Session {
+        ActiveDesktop::detect(&Session {
             desktop: "niri",
             runtime_dir: dir,
             wayland_display: Some("wayland-0"),
@@ -38,63 +44,63 @@ fn standalone_sessions_require_live_ipc_sockets_and_match_display_scope() {
 
     let _live_dms = UnixListener::bind(dir.join("dms-200.sock")).expect("bind live DMS socket");
     assert_eq!(
-        Desktop::detect(&Session {
+        ActiveDesktop::detect(&Session {
             desktop: "niri",
             runtime_dir: dir,
             wayland_display: Some("wayland-0"),
             dms_socket: None,
         }),
-        Some(Desktop::Dms)
+        Some(ActiveDesktop::Dms)
     );
 
     let _live_dmenu = UnixListener::bind(dir.join("noctalia-dmenu-wayland-0.sock"))
         .expect("bind Noctalia dmenu helper socket");
     assert_eq!(
-        Desktop::detect(&Session {
+        ActiveDesktop::detect(&Session {
             desktop: "niri",
             runtime_dir: dir,
             wayland_display: None,
             dms_socket: None,
         }),
-        Some(Desktop::Dms)
+        Some(ActiveDesktop::Dms)
     );
 
-    let _live_noctalia =
-        UnixListener::bind(dir.join("noctalia-wayland-1.sock")).expect("bind Noctalia socket");
+    let noctalia_socket = dir.join("noctalia-wayland-1.sock");
+    let _live_noctalia = UnixListener::bind(&noctalia_socket).expect("bind Noctalia socket");
     assert_eq!(
-        Desktop::detect(&Session {
+        ActiveDesktop::detect(&Session {
             desktop: "niri",
             runtime_dir: dir,
             wayland_display: Some("wayland-0"),
             dms_socket: None,
         }),
-        Some(Desktop::Dms)
+        Some(ActiveDesktop::Dms)
     );
     assert_eq!(
-        Desktop::detect(&Session {
+        ActiveDesktop::detect(&Session {
             desktop: "niri",
             runtime_dir: dir,
             wayland_display: Some("wayland-1"),
             dms_socket: None,
         }),
-        Some(Desktop::Noctalia)
+        Some(ActiveDesktop::Noctalia(noctalia_socket.clone()))
     );
     assert_eq!(
-        Desktop::detect(&Session {
+        ActiveDesktop::detect(&Session {
             desktop: "niri",
             runtime_dir: dir,
             wayland_display: None,
             dms_socket: None,
         }),
-        Some(Desktop::Noctalia)
+        Some(ActiveDesktop::Noctalia(noctalia_socket))
     );
     assert_eq!(
-        Desktop::detect(&Session {
+        ActiveDesktop::detect(&Session {
             desktop: "KDE",
             runtime_dir: dir,
             wayland_display: Some("wayland-1"),
             dms_socket: None,
         }),
-        Some(Desktop::Kde)
+        Some(ActiveDesktop::Kde)
     );
 }

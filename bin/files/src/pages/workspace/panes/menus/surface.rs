@@ -21,7 +21,6 @@ use super::super::inspection::Inspection;
 use super::actions::{show_about, show_help};
 use super::columns::{apply_columns, columns_dialog};
 use super::entries::context_popup_entries;
-use super::pages::page_entries;
 use crate::{
     entities::{file::ViewMode, location::Location},
     pages::workspace::{
@@ -35,7 +34,7 @@ use crate::{
     shared::ui::actions::Command,
 };
 
-fn anchored_menu_surface(
+pub(super) fn anchored_menu_surface(
     anchor: NodeRef,
     open: Signal<bool, LocalStorage>,
     on_close: UnsyncCallback<()>,
@@ -59,7 +58,7 @@ fn anchored_menu_surface(
 }
 
 fn toggle_page_menu(ctx: &Context) {
-    ctx.0.menus.surface.update(|surface| {
+    ctx.services().menus.surface.update(|surface| {
         *surface = if matches!(surface, Surface::Page) {
             Surface::Closed
         } else {
@@ -91,7 +90,7 @@ fn selection_menu_position(
         let row = geometry.list_row_height_untracked();
         RectF::new(0.0, row * index as f32, 0.0, row)
     };
-    let scroll = ctx.0.list.scroll_position().offset;
+    let scroll = ctx.focus().list.scroll_position().offset;
     let sx = scroll.x.0 / scale;
     let sy = scroll.y.0 / scale;
     let x = port.x + (tile.x - sx + 11.0).clamp(0.0, port.width);
@@ -102,7 +101,7 @@ fn selection_menu_position(
 fn install_menu_validity_effect(ctx: &Context) {
     let origin = ctx.clone();
     let validity_fx = RenderEffect::new(move |_| {
-        let valid = match origin.0.menus.surface.get() {
+        let valid = match origin.services().menus.surface.get() {
             Surface::Selection { target, .. } => origin.read(|state| target.matches_state(state)),
             Surface::Directory { target, .. } => origin.read(|state| target.matches_state(state)),
             Surface::Trash { tab, .. } => origin.read(|state| {
@@ -115,7 +114,7 @@ fn install_menu_validity_effect(ctx: &Context) {
             _ => true,
         };
         if !valid {
-            origin.0.menus.close();
+            origin.services().menus.close();
         }
     });
     on_cleanup_local(move || drop(validity_fx));
@@ -124,7 +123,7 @@ fn install_menu_validity_effect(ctx: &Context) {
 fn columns_modal_dialog(ctx: &Context) -> AnyView {
     let columns_open = Signal::derive_local({
         let ctx = ctx.clone();
-        move || matches!(ctx.0.menus.surface.get(), Surface::Columns { .. })
+        move || matches!(ctx.services().menus.surface.get(), Surface::Columns { .. })
     });
     let close_columns = ctx.clone();
     let decision_columns = ctx.clone();
@@ -136,7 +135,7 @@ fn columns_modal_dialog(ctx: &Context) -> AnyView {
                 columns_open,
                 move |next: bool| {
                     if !next {
-                        close_columns.0.menus.close();
+                        close_columns.services().menus.close();
                     }
                 }
             ),
@@ -149,7 +148,7 @@ fn columns_modal_dialog(ctx: &Context) -> AnyView {
                             location,
                             layout,
                             scope,
-                        } = decision_columns.0.menus.surface.get_untracked()
+                        } = decision_columns.services().menus.surface.get_untracked()
                         {
                             apply_columns(
                                 &decision_columns,
@@ -160,7 +159,7 @@ fn columns_modal_dialog(ctx: &Context) -> AnyView {
                         }
                     }
                     DialogDecision::Cancel | DialogDecision::Dismiss => {
-                        decision_columns.0.menus.close();
+                        decision_columns.services().menus.close();
                     }
                 }
             }),
@@ -239,7 +238,7 @@ impl ContextPopupDescriptor {
 }
 
 fn render_context_popup_entries(ctx: &Context) -> Vec<AnyView> {
-    let surface = ctx.0.menus.surface.get_untracked();
+    let surface = ctx.services().menus.surface.get_untracked();
     let entries = {
         let _z = enter_non_reactive_zone();
         context_popup_entries(ctx, surface)
@@ -253,7 +252,7 @@ fn context_popup(ctx: &Context) -> AnyView {
     let descriptor = Signal::derive_local({
         let ctx = ctx.clone();
         move || {
-            let surface = ctx.0.menus.surface.get();
+            let surface = ctx.services().menus.surface.get();
             let _z = enter_non_reactive_zone();
             ContextPopupDescriptor::from_surface(&ctx, &surface)
         }
@@ -284,7 +283,7 @@ fn context_popup(ctx: &Context) -> AnyView {
             position = position,
             open = Binding::controlled(open, move |next: bool| {
                 if !next {
-                    close.0.menus.close();
+                    close.services().menus.close();
                 }
             }),
             generation = generation,
@@ -296,11 +295,11 @@ fn context_popup(ctx: &Context) -> AnyView {
 }
 
 pub(super) fn menu_key(ctx: &Context, event: &KeyEvent) -> bool {
-    if !ctx.0.menus.is_open() {
+    if !ctx.services().menus.is_open() {
         return false;
     }
     if event.key == Key::Named(NamedKey::Escape) {
-        ctx.0.menus.close();
+        ctx.services().menus.close();
         return true;
     }
     false
@@ -323,7 +322,7 @@ fn app_entry(
         destructive: false,
         on_select: UnsyncCallback::new(move |()| {
             if let Some(ctx) = weak.upgrade() {
-                ctx.0.owner.with(|| action(&ctx));
+                ctx.services().owner.with(|| action(&ctx));
             }
         }),
     }
@@ -367,7 +366,7 @@ fn app_entries(ctx: &Context) -> Vec<MenuEntry> {
                         .unwrap_or(&state.home)
                         .to_owned()
                 });
-                (c.0.new_window)(path);
+                (c.services().new_window)(path);
             },
         ),
         app_entry(
@@ -420,12 +419,12 @@ pub(super) fn app_menu(ctx: &Context) -> AnyView {
     let close_ctx = ctx.clone();
     let open = Signal::derive_local({
         let ctx = ctx.clone();
-        move || matches!(ctx.0.menus.surface.get(), Surface::Application)
+        move || matches!(ctx.services().menus.surface.get(), Surface::Application)
     });
     let menu_content = anchored_menu_surface(
         anchor,
         open,
-        UnsyncCallback::new(move |()| close_ctx.0.menus.close()),
+        UnsyncCallback::new(move |()| close_ctx.services().menus.close()),
         Placement::new(Side::Bottom, Align::Start),
         Rc::new(move || app_entries(&entries_ctx)),
     );
@@ -445,7 +444,7 @@ pub(super) fn app_menu(ctx: &Context) -> AnyView {
 }
 
 pub(super) fn show_app_menu(ctx: &Context) {
-    ctx.0.menus.surface.update(|surface| {
+    ctx.services().menus.surface.update(|surface| {
         *surface = if matches!(surface, Surface::Application) {
             Surface::Closed
         } else {
@@ -454,21 +453,21 @@ pub(super) fn show_app_menu(ctx: &Context) {
     });
 }
 
-pub(super) fn page_menu(ctx: &Context) -> AnyView {
+pub(super) fn page_menu(ctx: &Context, entries: fn(&Context) -> Vec<MenuEntry>) -> AnyView {
     let anchor = NodeRef::new();
     let click_ctx = ctx.clone();
     let entries_ctx = ctx.clone();
     let close_ctx = ctx.clone();
     let open = Signal::derive_local({
         let ctx = ctx.clone();
-        move || matches!(ctx.0.menus.surface.get(), Surface::Page)
+        move || matches!(ctx.services().menus.surface.get(), Surface::Page)
     });
     let menu_content = anchored_menu_surface(
         anchor,
         open,
-        UnsyncCallback::new(move |()| close_ctx.0.menus.close()),
+        UnsyncCallback::new(move |()| close_ctx.services().menus.close()),
         Placement::new(Side::Bottom, Align::End),
-        Rc::new(move || page_entries(&entries_ctx)),
+        Rc::new(move || entries(&entries_ctx)),
     );
     AnyView::new(view! {
         box(class = "gds-files-menu-anchor") {
@@ -485,10 +484,10 @@ pub(super) fn page_menu(ctx: &Context) -> AnyView {
 }
 
 pub(super) fn show_context_menu(ctx: &Context) {
-    let Some(bounds) = ctx.0.list.window_bounds() else {
+    let Some(bounds) = ctx.focus().list.window_bounds() else {
         return;
     };
-    let scale = ctx.0.list.scale().max(1.0);
+    let scale = ctx.focus().list.scale().max(1.0);
     let port = RectF::new(
         bounds.origin.x.0 / scale,
         bounds.origin.y.0 / scale,
@@ -516,7 +515,7 @@ pub(super) fn show_context_menu(ctx: &Context) {
 
     if let Some((index, target)) = target {
         let (x, y) = selection_menu_position(ctx, index, grid, scale, port);
-        ctx.0.menus.surface.set(Surface::Selection {
+        ctx.services().menus.surface.set(Surface::Selection {
             target: ctx.read_untracked(|state| SelectionTarget::from_state(state, target)),
             x,
             y,
@@ -525,13 +524,13 @@ pub(super) fn show_context_menu(ctx: &Context) {
         .read_untracked(|state| matches!(state.tab().navigation.location(), Location::Trash))
     {
         let tab = ctx.read_untracked(|state| state.tab().id);
-        ctx.0.menus.surface.set(Surface::Trash {
+        ctx.services().menus.surface.set(Surface::Trash {
             tab,
             x: port.x + 11.0,
             y: port.y + 11.0,
         });
     } else if let Some(target) = ctx.read_untracked(DirectoryTarget::from_state) {
-        ctx.0.menus.surface.set(Surface::Directory {
+        ctx.services().menus.surface.set(Surface::Directory {
             target,
             x: port.x + 11.0,
             y: port.y + 11.0,
@@ -556,7 +555,7 @@ pub(super) fn row_menu(ctx: &Context, target_view: AnyView, index: usize) -> Any
                     });
                     if let Some(current_index) = current_index {
                         LocalOps(&open).select_context(current_index);
-                        open.0.menus.surface.set(Surface::Selection {
+                        open.services().menus.surface.set(Surface::Selection {
                             target: open.read_untracked(|state| {
                                 SelectionTarget::from_state(state, clicked.clone())
                             }),
@@ -596,8 +595,7 @@ pub(super) fn context_menu_region(
                     ev.prevent_default();
                     ev.stop_propagation();
                     open_ptr
-                        .0
-                        .menus
+                        .services().menus
                         .surface
                         .set(build_ptr(ev.position.x.0, ev.position.y.0));
                 }
@@ -606,8 +604,7 @@ pub(super) fn context_menu_region(
                 ev.prevent_default();
                 ev.stop_propagation();
                 open_ctx
-                    .0
-                    .menus
+                    .services().menus
                     .surface
                     .set(build_ctx(ev.position.x.0, ev.position.y.0));
             },
@@ -620,7 +617,7 @@ pub(super) fn context_menu_region(
                     let y = (bounds.origin.y.0 + bounds.size.height.0 * 0.5) / scale;
                     ev.prevent_default();
                     ev.stop_propagation();
-                    open_key.0.menus.surface.set(build(x, y));
+                    open_key.services().menus.surface.set(build(x, y));
                 }
             }
         ) {
@@ -635,9 +632,12 @@ pub(super) fn directory_menu(ctx: &Context, target_view: AnyView) -> AnyView {
         if let Some(tab) = open.read_untracked(|state| {
             matches!(state.tab().navigation.location(), Location::Trash).then_some(state.tab().id)
         }) {
-            open.0.menus.surface.set(Surface::Trash { tab, x, y });
+            open.services()
+                .menus
+                .surface
+                .set(Surface::Trash { tab, x, y });
         } else if let Some(target) = open.read_untracked(DirectoryTarget::from_state) {
-            open.0
+            open.services()
                 .menus
                 .surface
                 .set(Surface::Directory { target, x, y });
@@ -665,18 +665,43 @@ pub(super) fn directory_menu(ctx: &Context, target_view: AnyView) -> AnyView {
 }
 
 pub(super) fn tab_menu(ctx: &Context, target_view: AnyView, id: u64) -> AnyView {
-    let open = ctx.clone();
+    let host_ref = NodeRef::new();
+    let open_ptr = ctx.clone();
+    let open_ctx = ctx.clone();
+    let open_key = ctx.clone();
     AnyView::new(view! {
         box(
+            node_ref = host_ref,
             class = "gds-files-menu-wrap gds-files-sidebar-row-wrap",
             on:pointer_down = move |ev: &mut EventCx<'_, events::PointerDown>| {
                 if ev.button == Some(PointerButton::Secondary) {
                     ev.stop_propagation();
-                    open.0.menus.surface.set(Surface::Tab {
+                    open_ptr.services().menus.surface.set(Surface::Tab {
                         id,
                         x: ev.position.x.0,
                         y: ev.position.y.0,
                     });
+                }
+            },
+            on:context_menu = move |ev: &mut EventCx<'_, events::ContextMenu>| {
+                ev.prevent_default();
+                ev.stop_propagation();
+                open_ctx.services().menus.surface.set(Surface::Tab {
+                    id,
+                    x: ev.position.x.0,
+                    y: ev.position.y.0,
+                });
+            },
+            on:key_down = move |ev: &mut EventCx<'_, events::KeyDown>| {
+                if is_context_menu_shortcut(ev)
+                    && let Some(bounds) = host_ref.window_bounds()
+                {
+                    let scale = host_ref.scale().max(0.01);
+                    let x = (bounds.origin.x.0 + bounds.size.width.0 * 0.5) / scale;
+                    let y = (bounds.origin.y.0 + bounds.size.height.0 * 0.5) / scale;
+                    ev.prevent_default();
+                    ev.stop_propagation();
+                    open_key.services().menus.surface.set(Surface::Tab { id, x, y });
                 }
             }
         ) {

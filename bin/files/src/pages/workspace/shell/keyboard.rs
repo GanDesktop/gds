@@ -10,12 +10,12 @@ use zgui::vocab::{Key, KeyEvent, Modifiers, NamedKey, Timestamp};
 use crate::{
     entities::{
         file::ViewMode,
-        location::{Collection, Location, LocationTarget, volumes::DeviceAction},
+        location::{Collection, LocationTarget},
     },
     pages::workspace::{
         navigation::{Navigator, QuickAccess},
         operations::{DeviceOps, Dispatch, Lifecycle, LocalOps, PickerOps},
-        panes::{Inspection, MenuHost, PickerView, TerminalDock},
+        panes::{DragHost, Inspection, MenuHost, PickerView, TerminalDock},
         projection::{Geometry, Rows, UiState},
         state::{
             context::Context,
@@ -52,15 +52,15 @@ impl Keyboard<'_> {
                         .map(Path::to_path_buf)
                         .unwrap_or_else(|| state.home.clone())
                 });
-                (ctx.0.new_window)(target);
+                (ctx.services().new_window)(target);
             }
             Command::CloseTab => {
-                let index = ctx.read_untracked(|state| state.active);
+                let index = ctx.read_untracked(|state| state.active_index());
                 Navigator(ctx).close_tab(index);
             }
             Command::NextTab => {
                 let target = ctx.read_untracked(|state| {
-                    (state.tabs.len() > 1).then_some((state.active + 1) % state.tabs.len())
+                    (state.tabs.len() > 1).then_some((state.active_index() + 1) % state.tabs.len())
                 });
                 if let Some(index) = target {
                     Navigator(ctx).select_tab(index);
@@ -69,7 +69,7 @@ impl Keyboard<'_> {
             Command::PreviousTab => {
                 let target = ctx.read_untracked(|state| {
                     let len = state.tabs.len();
-                    (len > 1).then_some((state.active + len - 1) % len)
+                    (len > 1).then_some((state.active_index() + len - 1) % len)
                 });
                 if let Some(index) = target {
                     Navigator(ctx).select_tab(index);
@@ -116,67 +116,15 @@ impl Keyboard<'_> {
             Command::PurgeSelection => LocalOps(ctx).restore_trash(true, false),
             Command::EmptyTrash => LocalOps(ctx).restore_trash(true, true),
             Command::ClearRecent => LocalOps(ctx).clear_recent(),
-            Command::MountVolume => {
-                let volume = ctx
-                    .read_untracked(|state| {
-                        state
-                            .tab()
-                            .selected()
-                            .into_iter()
-                            .find_map(|row| match row {
-                                Row::Volume(volume) => Some(volume),
-                                _ => None,
-                            })
-                    })
-                    .or_else(|| {
-                        ctx.read_untracked(|state| match state.tab().navigation.location() {
-                            Location::Volume { identity, .. } => {
-                                Rows(ctx).volume_at_location_untracked(identity)
-                            }
-                            _ => None,
-                        })
-                    });
-                if let Some(volume) = volume
-                    && volume.mount_points.is_empty()
-                    && volume.mountable
-                    && !volume.locked
-                {
-                    MenuHost(ctx).change_volume(DeviceAction::Mount(volume.id));
-                }
-            }
-            Command::UnmountVolume => {
-                let volume = ctx
-                    .read_untracked(|state| {
-                        state
-                            .tab()
-                            .selected()
-                            .into_iter()
-                            .find_map(|row| match row {
-                                Row::Volume(volume) => Some(volume),
-                                _ => None,
-                            })
-                    })
-                    .or_else(|| {
-                        ctx.read_untracked(|state| match state.tab().navigation.location() {
-                            Location::Volume { identity, .. } => {
-                                Rows(ctx).volume_at_location_untracked(identity)
-                            }
-                            _ => None,
-                        })
-                    });
-                if let Some(volume) = volume
-                    && volume.can_unmount()
-                {
-                    MenuHost(ctx).change_volume(DeviceAction::Unmount(volume.id));
-                }
-            }
+            Command::MountVolume => MenuHost(ctx).mount_selected_volume(),
+            Command::UnmountVolume => MenuHost(ctx).unmount_selected_volume(),
             Command::FocusQuickAccess => self.focus_sidebar_region(SidebarRegion::QuickAccess),
             Command::FocusLocations => self.focus_sidebar_region(SidebarRegion::Locations),
             Command::FocusVolumes => self.focus_sidebar_region(SidebarRegion::Volumes),
             Command::FocusTabs => self.focus_sidebar_region(SidebarRegion::Tabs),
             Command::FocusContent => {
                 ctx.focus_content();
-                ctx.0.list_focus_visible.set(true);
+                ctx.focus().list_focus_visible.set(true);
             }
             Command::FocusNotifications => notifications::focus(),
             Command::CloseNotification => notifications::close_current(),
@@ -186,28 +134,23 @@ impl Keyboard<'_> {
     }
 
     fn cancel_active_drag(&self) -> bool {
-        let had_sources = !self.0.0.drag_sources.is_empty_untracked();
-        if had_sources && !self.0.0.native_drag_active.get() {
-            self.0.0.drag_sources.clear();
-        }
-        let had_term_drag = TerminalDock(self.0).cancel_terminal_drag_hover();
-        had_sources || had_term_drag
+        DragHost(self.0).cancel_active_drag()
     }
 
     /// Exact 8-step `Escape` (`Command::Cancel`) priority chain matching `main`.
-    /// NEVER cancels running background file transfers (`state.operation` / `background_tasks`)
+    /// NEVER cancels running background file transfers (`background_tasks`)
     /// and NEVER clears unfocused filter text or file selection.
     fn cancel_escape(&self) {
         let ctx = self.0;
         // 1. Open menu
-        if ctx.0.menus.is_open() {
-            ctx.0.menus.close();
+        if ctx.services().menus.is_open() {
+            ctx.services().menus.close();
             ctx.focus_content();
             return;
         }
 
         // 2. Open modal prompt or inspection dialog
-        if !matches!(ctx.0.prompt.get_untracked(), Prompt::Closed) {
+        if ctx.prompts().is_open_untracked() {
             ctx.cancel_prompt();
             return;
         }
@@ -218,8 +161,8 @@ impl Keyboard<'_> {
         }
 
         // 3. Connecting remote server
-        if ctx.0.connector.is_connecting_untracked() {
-            ctx.0.connector.cancel();
+        if ctx.services().connector.is_connecting_untracked() {
+            ctx.services().connector.cancel();
             return;
         }
 
@@ -247,9 +190,9 @@ impl Keyboard<'_> {
         // 7 & 8. Transient local modes vs Cut ghosting vs Picker cancel
         let focused_node = zgui::view::current_host()
             .and_then(|host| host.focused().try_get_untracked().flatten());
-        let filter_focused = focused_node.is_some_and(|node| ctx.0.filter_node.contains(node));
+        let filter_focused = focused_node.is_some_and(|node| ctx.focus().filter.contains(node));
         let editing_address = !matches!(
-            ctx.0.address_presentation.get_untracked(),
+            ctx.chrome().address_presentation.get_untracked(),
             AddressPresentation::Breadcrumbs
         );
         let local_mode = ctx.pane_untracked() != Pane::Files
@@ -266,7 +209,7 @@ impl Keyboard<'_> {
         if ctx.pane_untracked() != Pane::Files {
             ctx.show_files();
         }
-        ctx.0.clipboard.refresh();
+        ctx.services().clipboard.refresh();
         ctx.focus_content();
 
         if !local_mode && ctx.read_untracked(|state| state.picker.is_some()) {
@@ -276,10 +219,10 @@ impl Keyboard<'_> {
 
     pub(in crate::pages::workspace) fn sidebar_node(&self, region: SidebarRegion) -> NodeRef {
         match region {
-            SidebarRegion::Tabs => self.0.0.tabs_node,
-            SidebarRegion::QuickAccess => self.0.0.quick_access_node,
-            SidebarRegion::Locations => self.0.0.locations_node,
-            SidebarRegion::Volumes => self.0.0.volumes_node,
+            SidebarRegion::Tabs => self.0.focus().tabs,
+            SidebarRegion::QuickAccess => self.0.focus().quick_access,
+            SidebarRegion::Locations => self.0.focus().locations,
+            SidebarRegion::Volumes => self.0.focus().volumes,
         }
     }
 
@@ -296,7 +239,7 @@ impl Keyboard<'_> {
             return;
         }
 
-        if ctx.0.menus.is_open() {
+        if ctx.services().menus.is_open() {
             if MenuHost(ctx).menu_key(event) {
                 ctx.focus_content();
                 event.prevent_default();
@@ -304,7 +247,7 @@ impl Keyboard<'_> {
                 return;
             }
             if event.key == Key::Named(NamedKey::Escape) {
-                ctx.0.menus.close();
+                ctx.services().menus.close();
                 ctx.focus_content();
                 event.prevent_default();
                 event.stop_propagation();
@@ -323,15 +266,15 @@ impl Keyboard<'_> {
             return;
         }
 
-        match ctx.0.prompt.get_untracked() {
+        match ctx.prompts().active().get_untracked() {
             Prompt::Closed => {}
             Prompt::Name { .. } | Prompt::Conflict { .. } | Prompt::UnlockVolume(_) => {
-                let _ = ctx.0.prompt_decisions.handle_key_down(event);
+                let _ = ctx.prompts().decisions().handle_key_down(event);
                 // `NameForm` / `ConflictDialog` / `UnlockVolumeDialog` own Enter/Escape and guard against IME preedit.
                 return;
             }
             Prompt::About => {
-                if ctx.0.prompt_decisions.handle_key_down(event) {
+                if ctx.prompts().decisions().handle_key_down(event) {
                     return;
                 }
                 if event.key == Key::Named(NamedKey::Escape)
@@ -345,7 +288,7 @@ impl Keyboard<'_> {
                 return;
             }
             Prompt::Confirm { .. } => {
-                if ctx.0.prompt_decisions.handle_key_down(event) {
+                if ctx.prompts().decisions().handle_key_down(event) {
                     return;
                 }
                 if event.key == Key::Named(NamedKey::Escape) {
@@ -355,7 +298,7 @@ impl Keyboard<'_> {
                 } else if !event.repeat
                     && modifiers.is_empty()
                     && event.key == Key::Named(NamedKey::Enter)
-                    && ctx.0.prompt_decisions.confirm()
+                    && ctx.prompts().decisions().confirm()
                 {
                     event.prevent_default();
                     event.stop_propagation();
@@ -364,9 +307,9 @@ impl Keyboard<'_> {
             }
         }
 
-        if ctx.0.connector.is_connecting_untracked() {
+        if ctx.services().connector.is_connecting_untracked() {
             if event.key == Key::Named(NamedKey::Escape) && modifiers.is_empty() {
-                ctx.0.connector.cancel();
+                ctx.services().connector.cancel();
                 event.prevent_default();
                 event.stop_propagation();
             }
@@ -389,12 +332,12 @@ impl Keyboard<'_> {
                         event.stop_propagation();
                     }
                     Command::NextTab if pane == Pane::Settings => {
-                        ctx.0.settings.cycle_page(false);
+                        ctx.chrome().settings.cycle_page(false);
                         event.prevent_default();
                         event.stop_propagation();
                     }
                     Command::PreviousTab if pane == Pane::Settings => {
-                        ctx.0.settings.cycle_page(true);
+                        ctx.chrome().settings.cycle_page(true);
                         event.prevent_default();
                         event.stop_propagation();
                     }
@@ -437,7 +380,7 @@ impl Keyboard<'_> {
 
         let focused_node = zgui::view::current_host()
             .and_then(|host| host.focused().try_get_untracked().flatten());
-        if focused_node.is_some_and(|node| ctx.0.address_node.contains(node)) {
+        if focused_node.is_some_and(|node| ctx.focus().address.contains(node)) {
             return;
         }
 
@@ -448,7 +391,7 @@ impl Keyboard<'_> {
             return;
         }
 
-        if focused_node.is_some_and(|node| ctx.0.filter_node.contains(node)) {
+        if focused_node.is_some_and(|node| ctx.focus().filter.contains(node)) {
             if self.handle_search_key(event, modifiers) {
                 event.prevent_default();
                 event.stop_propagation();
@@ -466,7 +409,7 @@ impl Keyboard<'_> {
 
         if !event.repeat
             && let Some(command) = resolve_shortcut(event, modifiers)
-            && (!command.needs_content_focus() || ctx.0.list_focused.get())
+            && (!command.needs_content_focus() || ctx.focus().list_focused.get())
         {
             self.dispatch(command);
             event.prevent_default();
@@ -486,7 +429,7 @@ impl Keyboard<'_> {
             }
         }
 
-        if ctx.0.list_focused.get() && self.handle_content_key(event, modifiers) {
+        if ctx.focus().list_focused.get() && self.handle_content_key(event, modifiers) {
             event.prevent_default();
             event.stop_propagation();
         }
@@ -499,16 +442,22 @@ impl Keyboard<'_> {
 
     fn select_row_from_typeahead(&self, index: usize) {
         self.select_row_inner(index, Modifiers::NONE);
-        self.0.0.list_focus_visible.set(true);
+        self.0.focus().list_focus_visible.set(true);
         Rows(self.0).scroll_row_into_view(index);
     }
 
     fn select_row_inner(&self, index: usize, modifiers: Modifiers) {
-        let changed = self.0.update(|state| {
+        if !self
+            .0
+            .read_untracked(|state| state.tab().key_at(index).is_some())
+        {
+            return;
+        }
+        self.0.update_selection(|state| {
             let allows_multiple = state.allows_multiple();
             let tab = state.tab_mut();
             let Some(target_key) = tab.key_at(index) else {
-                return false;
+                return;
             };
             let backing = Arc::clone(&tab.backing);
             let view = tab.navigation.view_mut();
@@ -536,23 +485,19 @@ impl Keyboard<'_> {
                 view.anchor = Some(target_key.clone());
                 view.cursor = Some(target_key);
             }
-            true
         });
-        if changed {
-            self.0.0.list_focus_visible.set(false);
-            self.0.update_selection(|_| {});
-        }
+        self.0.focus().list_focus_visible.set(false);
     }
 
     pub(in crate::pages::workspace) fn select_all(&self) {
-        let changed = self.0.update(|state| {
-            if !state.allows_multiple() {
-                return false;
-            }
+        if !self
+            .0
+            .read_untracked(|state| state.allows_multiple() && !state.tab().rows.is_empty())
+        {
+            return;
+        }
+        self.0.update_selection(|state| {
             let tab = state.tab_mut();
-            if tab.rows.is_empty() {
-                return false;
-            }
             if tab.backing.len() == tab.rows.len() {
                 let backing = Arc::clone(&tab.backing);
                 let first = backing.items().first().cloned();
@@ -563,7 +508,7 @@ impl Keyboard<'_> {
                     view.anchor = first;
                 }
                 view.cursor = last;
-                return true;
+                return;
             }
             let first = tab.rows.first().map(Row::key);
             let last = tab.rows.last().map(Row::key);
@@ -574,38 +519,34 @@ impl Keyboard<'_> {
                 view.anchor = first;
             }
             view.cursor = last;
-            true
         });
-        if changed {
-            self.0.update_selection(|_| {});
-        }
     }
 
     fn focus_sidebar_region(&self, region: SidebarRegion) {
         let ctx = self.0;
-        if !ctx.0.sidebar.get_untracked() {
-            ctx.0.sidebar.set(true);
+        if !ctx.sidebar().open.get_untracked() {
+            ctx.sidebar().open.set(true);
         }
         if region == SidebarRegion::QuickAccess {
-            ctx.0.sidebar_reveal_quick_access.set(true);
+            ctx.sidebar().reveal_quick_access.set(true);
         }
         if region == SidebarRegion::Volumes {
-            ctx.0.sidebar_reveal_volumes.set(true);
+            ctx.sidebar().reveal_volumes.set(true);
         }
-        if ctx.0.sidebar_in_accordion.get_untracked()
+        if ctx.sidebar().in_accordion.get_untracked()
             && let Some(section) = CollapsibleSection::from_region(region)
         {
-            ctx.0
-                .sidebar_accordion
+            ctx.sidebar()
+                .accordion
                 .set(AccordionSelection::Expanded(section));
         }
         let rows = self.sidebar_rows(region);
-        let current = ctx.0.sidebar_cursor.get_untracked();
+        let current = ctx.sidebar().cursor.get_untracked();
         let valid = current.as_ref().is_some_and(|item| rows.contains(item));
         if !valid {
-            ctx.0.sidebar_cursor.set(rows.into_iter().next());
+            ctx.sidebar().cursor.set(rows.into_iter().next());
         }
-        ctx.0.sidebar_region.set(Some(region));
+        ctx.sidebar().region.set(Some(region));
         self.sidebar_node(region).focus();
         ctx.changed();
     }
@@ -636,7 +577,7 @@ impl Keyboard<'_> {
                     .collect()
             }
             SidebarRegion::Volumes => ctx
-                .0
+                .services()
                 .volumes
                 .snapshot_untracked()
                 .volumes
@@ -662,18 +603,18 @@ impl Keyboard<'_> {
             return false;
         }
         let current_idx = ctx
-            .0
-            .sidebar_cursor
+            .sidebar()
+            .cursor
             .get_untracked()
             .and_then(|cursor| rows.iter().position(|row| row == &cursor));
 
-        match event.key {
+        match &event.key {
             Key::Named(NamedKey::ArrowDown) => {
                 let next = match current_idx {
                     Some(idx) => (idx + 1).min(rows.len() - 1),
                     None => 0,
                 };
-                ctx.0.sidebar_cursor.set(Some(rows[next].clone()));
+                ctx.sidebar().cursor.set(Some(rows[next].clone()));
                 true
             }
             Key::Named(NamedKey::ArrowUp) => {
@@ -681,26 +622,15 @@ impl Keyboard<'_> {
                     Some(idx) => idx.saturating_sub(1),
                     None => rows.len() - 1,
                 };
-                ctx.0.sidebar_cursor.set(Some(rows[next].clone()));
+                ctx.sidebar().cursor.set(Some(rows[next].clone()));
                 true
             }
             Key::Named(NamedKey::Home) => {
-                ctx.0.sidebar_cursor.set(rows.into_iter().next());
+                ctx.sidebar().cursor.set(rows.into_iter().next());
                 true
             }
             Key::Named(NamedKey::End) => {
-                ctx.0.sidebar_cursor.set(rows.into_iter().last());
-                true
-            }
-            Key::Named(NamedKey::Enter) | Key::Named(NamedKey::Space) => {
-                let chosen = current_idx
-                    .and_then(|idx| rows.get(idx))
-                    .or_else(|| rows.first())
-                    .cloned();
-                let Some(row) = chosen else {
-                    return false;
-                };
-                self.activate_sidebar_row(row);
+                ctx.sidebar().cursor.set(rows.into_iter().last());
                 true
             }
             Key::Named(NamedKey::Escape) => {
@@ -710,7 +640,9 @@ impl Keyboard<'_> {
                 ctx.focus_content();
                 true
             }
-            _ if event.key == Key::character(" ") => {
+            key if matches!(key, Key::Named(NamedKey::Enter | NamedKey::Space))
+                || *key == Key::character(" ") =>
+            {
                 let chosen = current_idx
                     .and_then(|idx| rows.get(idx))
                     .or_else(|| rows.first())
@@ -782,17 +714,17 @@ impl Keyboard<'_> {
         match event.key {
             Key::Named(NamedKey::Escape) => {
                 if Geometry(ctx).height_tier_untracked() == gds::ui::window::HeightTier::Micro {
-                    if !ctx.0.filter.get_untracked().is_empty() {
+                    if !ctx.inputs().filter.get_untracked().is_empty() {
                         Navigator(ctx).filter(String::new());
-                        ctx.0.filter_node.set_value("");
+                        ctx.focus().filter.set_value("");
                     }
-                    ctx.0.footer_filter_open.set(false);
+                    ctx.inputs().footer_filter_open.set(false);
                     ctx.focus_content();
-                } else if !ctx.0.filter.get_untracked().is_empty() {
+                } else if !ctx.inputs().filter.get_untracked().is_empty() {
                     Navigator(ctx).filter(String::new());
-                    ctx.0.filter_node.set_value("");
+                    ctx.focus().filter.set_value("");
                 } else {
-                    ctx.0.footer_filter_open.set(false);
+                    ctx.inputs().footer_filter_open.set(false);
                     ctx.focus_content();
                 }
                 true
@@ -802,7 +734,7 @@ impl Keyboard<'_> {
                 let row_count = ctx.read_untracked(|state| state.tab().rows.len());
                 if row_count > 0 {
                     self.select_row(0, Modifiers::NONE);
-                    ctx.0.list_focus_visible.set(true);
+                    ctx.focus().list_focus_visible.set(true);
                     Rows(ctx).scroll_row_into_view(0);
                 }
                 true
@@ -812,7 +744,7 @@ impl Keyboard<'_> {
                 let row_count = ctx.read_untracked(|state| state.tab().rows.len());
                 if let Some(last) = row_count.checked_sub(1) {
                     self.select_row(last, Modifiers::NONE);
-                    ctx.0.list_focus_visible.set(true);
+                    ctx.focus().list_focus_visible.set(true);
                     Rows(ctx).scroll_row_into_view(last);
                 }
                 true
@@ -825,7 +757,7 @@ impl Keyboard<'_> {
                 });
                 if should_select_first {
                     self.select_row(0, Modifiers::NONE);
-                    ctx.0.list_focus_visible.set(true);
+                    ctx.focus().list_focus_visible.set(true);
                     Rows(ctx).scroll_row_into_view(0);
                 }
                 true
@@ -843,18 +775,20 @@ impl Keyboard<'_> {
         else {
             return false;
         };
-        let content_id = self.0.0.content_focus.get_untracked();
-        let list_id = self.0.0.list.get_untracked();
-        content_id == Some(active) || list_id == Some(active) || self.0.0.list.contains(active)
+        let content_id = self.0.focus().content.get_untracked();
+        let list_id = self.0.focus().list.get_untracked();
+        content_id == Some(active)
+            || list_id == Some(active)
+            || self.0.focus().list.contains(active)
     }
 
     fn can_handle_content_text_input(&self) -> bool {
         let ctx = self.0;
         ctx.pane_untracked() == Pane::Files
-            && !ctx.0.menus.is_open()
+            && !ctx.services().menus.is_open()
             && !Inspection(ctx).has_open_inspection_dialog()
-            && matches!(ctx.0.prompt.get_untracked(), Prompt::Closed)
-            && !ctx.0.connector.is_connecting_untracked()
+            && ctx.prompts().is_closed_untracked()
+            && !ctx.services().connector.is_connecting_untracked()
             && !gds::ui::keytips::has_active_modal_scope()
             && !TerminalDock(ctx).terminal_focused()
             && UiState(ctx).focused_sidebar_region().is_none()
@@ -873,23 +807,29 @@ impl Keyboard<'_> {
         {
             return false;
         }
-        if ctx.0.preferences.snapshot().files.auto_focus_search {
+        if ctx
+            .services()
+            .preferences
+            .snapshot()
+            .files
+            .auto_focus_search
+        {
             ctx.reset_typeahead();
             if inserted.chars().all(char::is_whitespace)
                 || !UiState(ctx).filter_available_untracked()
             {
                 return false;
             }
-            let mut next = ctx.0.filter.get_untracked();
+            let mut next = ctx.inputs().filter.get_untracked();
             next.push_str(inserted);
-            ctx.0.footer_filter_open.set(true);
+            ctx.inputs().footer_filter_open.set(true);
             Navigator(ctx).filter(next.clone());
-            if ctx.0.filter_node.is_bound() {
-                ctx.0.filter_node.focus();
-                ctx.0.filter_node.set_value(&next);
-                ctx.0.filter_node.set_selection(next.len()..next.len());
+            if ctx.focus().filter.is_bound() {
+                ctx.focus().filter.focus();
+                ctx.focus().filter.set_value(&next);
+                ctx.focus().filter.set_selection(next.len()..next.len());
             } else {
-                ctx.0
+                ctx.inputs()
                     .filter_focus_request
                     .set(Some(FilterFocusMode::CaretEnd));
             }
@@ -909,7 +849,7 @@ impl Keyboard<'_> {
                 return false;
             }
             let current = current_row_index(tab);
-            let mut ta = self.0.0.typeahead.borrow_mut();
+            let mut ta = self.0.focus().typeahead.borrow_mut();
             let before_active = ta.is_active(now);
             let hit = ta.push_and_match(inserted, now, tab.rows.len(), current, |idx, prefix| {
                 tab.rows[idx].matches_prefix(prefix)
@@ -935,11 +875,11 @@ impl Keyboard<'_> {
                 || tab.navigation.is_loading()
                 || tab.rows.is_empty()
             {
-                self.0.0.typeahead.borrow_mut().reset();
+                self.0.focus().typeahead.borrow_mut().reset();
                 return false;
             }
             let current = current_row_index(tab);
-            self.0.0.typeahead.borrow_mut().pop_and_match(
+            self.0.focus().typeahead.borrow_mut().pop_and_match(
                 now,
                 tab.rows.len(),
                 current,
@@ -981,7 +921,12 @@ impl Keyboard<'_> {
 
         if event.key == Key::Named(NamedKey::Backspace)
             && no_command_mods
-            && !ctx.0.preferences.snapshot().files.auto_focus_search
+            && !ctx
+                .services()
+                .preferences
+                .snapshot()
+                .files
+                .auto_focus_search
             && self.content_surface_focused()
             && self.typeahead_backspace(event.timestamp)
         {
@@ -990,9 +935,14 @@ impl Keyboard<'_> {
 
         if event.key == Key::Named(NamedKey::Space) || event.key == Key::character(" ") {
             if no_command_mods
-                && !ctx.0.preferences.snapshot().files.auto_focus_search
+                && !ctx
+                    .services()
+                    .preferences
+                    .snapshot()
+                    .files
+                    .auto_focus_search
                 && self.content_surface_focused()
-                && ctx.0.typeahead.borrow().is_active(event.timestamp)
+                && ctx.focus().typeahead.borrow().is_active(event.timestamp)
             {
                 return self.typeahead_input(" ", event.timestamp);
             }
@@ -1005,7 +955,7 @@ impl Keyboard<'_> {
             } else {
                 self.select_row(idx, Modifiers::NONE);
             }
-            ctx.0.list_focus_visible.set(true);
+            ctx.focus().list_focus_visible.set(true);
             return true;
         }
 
@@ -1057,17 +1007,14 @@ impl Keyboard<'_> {
         };
         if modifiers.primary() && !modifiers.shift() {
             ctx.reset_typeahead();
-            let moved = ctx.update(|state| {
-                let tab = state.tab_mut();
-                let Some(key) = tab.key_at(target) else {
-                    return false;
-                };
-                tab.navigation.view_mut().cursor = Some(key);
-                true
-            });
-            if moved {
-                ctx.0.list_focus_visible.set(true);
-                ctx.update_selection(|_| {});
+            if ctx.read_untracked(|state| state.tab().key_at(target).is_some()) {
+                ctx.update_selection(|state| {
+                    let tab = state.tab_mut();
+                    if let Some(key) = tab.key_at(target) {
+                        tab.navigation.view_mut().cursor = Some(key);
+                    }
+                });
+                ctx.focus().list_focus_visible.set(true);
                 Rows(ctx).scroll_row_into_view(target);
             }
         } else {
@@ -1077,15 +1024,16 @@ impl Keyboard<'_> {
                 Modifiers::NONE
             };
             self.select_row(target, sel_mod);
-            ctx.0.list_focus_visible.set(true);
+            ctx.focus().list_focus_visible.set(true);
             Rows(ctx).scroll_row_into_view(target);
         }
         true
     }
 
     fn page_step_rows(&self, mode: ViewMode, columns: usize) -> usize {
-        let scale = self.0.0.list.scale().max(1.0);
-        let viewport_h = (self.0.0.list.scroll_position().scrollport.height.0 / scale).max(300.0);
+        let scale = self.0.focus().list.scale().max(1.0);
+        let viewport_h =
+            (self.0.focus().list.scroll_position().scrollport.height.0 / scale).max(300.0);
         let row_h = Geometry(self.0).row_height_untracked().max(24.0);
         let visible_rows = (viewport_h / row_h).floor().max(1.0) as usize;
         match mode {

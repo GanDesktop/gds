@@ -7,10 +7,10 @@ use gds::service::image::{
     PixelRect,
     decode::DecodedImage,
     metadata::{EditableFields, ExifSummary, MetadataBundle, TechnicalFacts},
-    ops::OrthogonalRotation,
+    ops::{OrthogonalRotation, apply_transform},
     source::{Format, MemoryOrigin, Origin},
 };
-use image::{Rgba, RgbaImage};
+use image::{Rgba, RgbaImage, imageops};
 
 use super::{
     ActiveInteraction, CoalesceKey, EditCommand, EditHistory, FinishOutcome, HandleKind, HitTarget,
@@ -95,7 +95,7 @@ fn text_item(id: u64, pos: [f32; 2], content: &str, font_size: f32) -> Annotatio
         id: AnnotationId(id),
         kind: AnnotationKind::Text {
             family: "sans-serif".into(),
-            position: pos,
+            position: Point2::new(pos[0], pos[1]),
             content: content.to_owned(),
             color: RgbaColor::BLUE,
             font_size,
@@ -266,8 +266,8 @@ fn tool_fsm_drag_rejects_off_canvas_arrows_and_preserves_annotation_ids() {
     assert_eq!(
         doc.annotations[0].kind,
         AnnotationKind::Line {
-            start: [-20.0, 45.0],
-            end: [60.0, 45.0],
+            start: Point2::new(-20.0, 45.0),
+            end: Point2::new(60.0, 45.0),
             color: RgbaColor::RED,
             stroke_width: 3.0,
         }
@@ -482,8 +482,8 @@ fn group_translation_preserves_off_canvas_geometry_and_handles_resize_correctly(
     let line = AnnotationItem {
         id: AnnotationId(4),
         kind: AnnotationKind::Line {
-            start: [50.0, 50.0],
-            end: [100.0, 50.0],
+            start: Point2::new(50.0, 50.0),
+            end: Point2::new(100.0, 50.0),
             color: RgbaColor::RED,
             stroke_width: 2.0,
         },
@@ -501,8 +501,8 @@ fn group_translation_preserves_off_canvas_geometry_and_handles_resize_correctly(
     assert_eq!(
         snapped.kind,
         AnnotationKind::Line {
-            start: [50.0, 50.0],
-            end: [90.0, 50.0],
+            start: Point2::new(50.0, 50.0),
+            end: Point2::new(90.0, 50.0),
             color: RgbaColor::RED,
             stroke_width: 2.0,
         }
@@ -690,11 +690,8 @@ fn text_draft_and_mixed_property_summary_keep_transactions_and_defaults_clean() 
         .expect("non-empty selection summary");
     assert_eq!(summary.count, 3);
     assert_eq!(summary.color, PropertyValue::Mixed);
-    assert_eq!(summary.color_applicable, 2);
     assert_eq!(summary.stroke_width, PropertyValue::Uniform(4.0));
-    assert_eq!(summary.stroke_applicable, 2);
     assert_eq!(summary.mosaic_block_size, PropertyValue::Uniform(14));
-    assert_eq!(summary.mosaic_applicable, 1);
     assert_eq!(summary.font_size, PropertyValue::Unsupported);
     assert_eq!(fsm.settings, initial_settings);
 
@@ -953,5 +950,123 @@ fn brush_tool_draws_freehand_strokes_dots_hit_tests_and_resizes() {
     assert_eq!(
         resized.visual_bounds(),
         Rect2::new(20.0, 20.0, 160.0, 160.0)
+    );
+}
+
+fn unique_pixel_document(width: u32, height: u32) -> DocumentState {
+    let mut doc = dummy_document(width, height);
+    let mut rgba = RgbaImage::new(width, height);
+    for y in 0..height {
+        for x in 0..width {
+            rgba.put_pixel(
+                x,
+                y,
+                Rgba([x as u8, y as u8, ((x * 7 + y * 13) % 251) as u8, 255]),
+            );
+        }
+    }
+    doc.decoded.rgba = Arc::new(rgba);
+    doc
+}
+
+fn apply_imageops_sequence(base: &RgbaImage, ops: &[SpatialTransformOp]) -> RgbaImage {
+    ops.iter().fold(base.clone(), |img, &op| match op {
+        SpatialTransformOp::RotateCw => imageops::rotate90(&img),
+        SpatialTransformOp::RotateCcw => imageops::rotate270(&img),
+        SpatialTransformOp::FlipHorizontal => imageops::flip_horizontal(&img),
+        SpatialTransformOp::FlipVertical => imageops::flip_vertical(&img),
+    })
+}
+
+fn verify_spatial_sequence_alignment_and_undo(ops: &[SpatialTransformOp], expect_identity: bool) {
+    let mut doc = unique_pixel_document(16, 10);
+    let target_px = (3_u32, 2_u32);
+    let expected_pixel = *doc.decoded.rgba.get_pixel(target_px.0, target_px.1);
+    let marker_rect = rect_item(1, Rect2::new(3.0, 2.0, 1.0, 1.0), RgbaColor::RED, None);
+    let marker_number = AnnotationItem {
+        id: AnnotationId(2),
+        kind: AnnotationKind::Number {
+            center: Point2::new(3.5, 2.5),
+            number: 1,
+            radius: 6.0,
+            color: RgbaColor::BLUE,
+        },
+    };
+    doc.annotations = vec![marker_rect, marker_number];
+    doc.next_annotation_id = 3;
+    doc.mark_clean();
+
+    let mut history = EditHistory::default();
+    let mut fsm = ToolFsm::default();
+
+    let mut snapshots = vec![(doc.transform, doc.annotations.clone())];
+    for &op in ops {
+        fsm.apply_spatial_transform(op, &mut doc, &mut history);
+        snapshots.push((doc.transform, doc.annotations.clone()));
+    }
+
+    let rendered =
+        apply_transform(&doc.decoded.rgba, &doc.transform.spec).expect("apply document transform");
+    let reference = apply_imageops_sequence(&doc.decoded.rgba, ops);
+    assert_eq!(rendered, reference, "pixels diverged for {ops:?}");
+
+    let rect_bounds = doc.annotations[0].visual_bounds();
+    assert_eq!(rect_bounds.width, 1.0);
+    assert_eq!(rect_bounds.height, 1.0);
+    let rx = rect_bounds.x as u32;
+    let ry = rect_bounds.y as u32;
+    assert_eq!(
+        *rendered.get_pixel(rx, ry),
+        expected_pixel,
+        "rect annotation drifted from pixel for {ops:?}"
+    );
+
+    let AnnotationKind::Number { center, .. } = doc.annotations[1].kind else {
+        panic!("expected number annotation");
+    };
+    assert_eq!((center.x.floor() as u32, center.y.floor() as u32), (rx, ry));
+
+    if expect_identity {
+        assert!(doc.transform.is_identity(), "expected identity for {ops:?}");
+        assert!(!doc.is_dirty(), "expected clean document for {ops:?}");
+    }
+
+    let final_state = (doc.transform, doc.annotations.clone());
+    for expected in snapshots.iter().rev().skip(1) {
+        assert!(history.undo(&mut doc));
+        assert_eq!(doc.transform, expected.0);
+        assert_eq!(doc.annotations, expected.1);
+    }
+    assert!(!history.undo(&mut doc));
+    assert!(doc.transform.is_identity());
+    assert!(!doc.is_dirty());
+
+    for expected in snapshots.iter().skip(1) {
+        assert!(history.redo(&mut doc));
+        assert_eq!(doc.transform, expected.0);
+        assert_eq!(doc.annotations, expected.1);
+    }
+    assert_eq!((doc.transform, doc.annotations), final_state);
+}
+
+#[test]
+fn spatial_transforms_keep_pixels_and_annotations_aligned_with_exact_undo() {
+    use SpatialTransformOp::{FlipHorizontal, FlipVertical, RotateCcw, RotateCw};
+
+    verify_spatial_sequence_alignment_and_undo(&[FlipHorizontal, RotateCw], false);
+    verify_spatial_sequence_alignment_and_undo(&[FlipVertical, RotateCw], false);
+    verify_spatial_sequence_alignment_and_undo(&[FlipHorizontal, RotateCcw], false);
+    verify_spatial_sequence_alignment_and_undo(&[FlipVertical, RotateCcw], false);
+    verify_spatial_sequence_alignment_and_undo(
+        &[RotateCw, FlipHorizontal, RotateCw, FlipVertical],
+        false,
+    );
+    verify_spatial_sequence_alignment_and_undo(
+        &[FlipHorizontal, FlipVertical, RotateCw, RotateCw],
+        true,
+    );
+    verify_spatial_sequence_alignment_and_undo(
+        &[FlipHorizontal, RotateCw, RotateCw, FlipVertical],
+        true,
     );
 }

@@ -13,12 +13,12 @@ use zgui::prelude::*;
 use zgui::reactive::{LocalStorage, UnsyncCallback};
 use zgui::view::Scoped;
 use zgui::{component, css, view};
-use zgui_ui::{TooltipContentProps, TooltipProps, TooltipTriggerProps};
 
 use crate::app::Gds;
 use crate::appearance::tokens;
 use crate::ui::button::IconButtonProps;
 use crate::ui::icon::IconName;
+use crate::ui::support::{i18n_signal_or, i18n_text_or};
 
 pub const HEIGHT: f32 = tokens::TOOLBAR_HEIGHT;
 pub const MACOS_CONTROLS_WIDTH: f32 = 80.;
@@ -238,10 +238,6 @@ fn hidden_in_current_session() -> bool {
     session_hides_controls(desktop.as_deref(), has_niri_socket)
 }
 
-fn localized_label(key: &str, fallback: &str) -> String {
-    Gds::try_current().map_or_else(|| fallback.to_owned(), |g| g.i18n().text(key))
-}
-
 fn control_button(
     icon: Signal<IconName, LocalStorage>,
     label: Signal<String, LocalStorage>,
@@ -250,22 +246,17 @@ fn control_button(
     on_activate: impl Fn(Option<&WindowHandle>) + 'static,
 ) -> AnyView {
     AnyView::new(view! {
-        Tooltip(delay = crate::appearance::tokens::TOOLTIP_DELAY) {
-            TooltipTrigger {
-                IconButton(
-                    icon = icon,
-                    label = label,
-                    class = extra_class,
-                    a11y:role = Role::Button,
-                    a11y:label = move || label.get(),
-                    on:click = move |ev: &mut zgui::view::EventCx<'_, zgui::view::events::Click>| {
-                        ev.stop_propagation();
-                        on_activate(window.as_ref());
-                    }
-                )
+        IconButton(
+            icon = icon,
+            label = label,
+            class = extra_class,
+            a11y:role = Role::Button,
+            a11y:label = move || label.get(),
+            on:click = move |ev: &mut zgui::view::EventCx<'_, zgui::view::events::Click>| {
+                ev.stop_propagation();
+                on_activate(window.as_ref());
             }
-            TooltipContent {{move || label.get()}}
-        }
+        )
     })
 }
 
@@ -309,14 +300,14 @@ fn render_window_controls(
         let window = window.clone();
         move || {
             if window.as_ref().is_some_and(|w| w.maximized().get()) {
-                localized_label("window-restore", "Restore window")
+                i18n_text_or("window-restore", "Restore window")
             } else {
-                localized_label("window-maximize", "Maximize window")
+                i18n_text_or("window-maximize", "Maximize window")
             }
         }
     });
-    let min_label = Signal::derive_local(|| localized_label("window-minimize", "Minimize window"));
-    let close_label = Signal::derive_local(|| localized_label("window-close", "Close window"));
+    let min_label = i18n_signal_or("window-minimize", "Minimize window");
+    let close_label = i18n_signal_or("window-close", "Close window");
 
     let min_window = window.clone();
     let max_window = window.clone();

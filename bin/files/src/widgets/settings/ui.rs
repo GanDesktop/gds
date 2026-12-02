@@ -2,6 +2,7 @@
 
 use gds::ui::settings::appearance::{self, AppearanceEditor};
 mod pages;
+mod probe;
 mod tags;
 mod thumbnailers;
 
@@ -130,7 +131,6 @@ impl View {
 
     pub(super) fn reset<T: PartialEq + 'static>(
         &self,
-        _label: &'static str,
         get: fn(&Preferences) -> T,
         set: fn(&mut Preferences, T),
     ) -> AnyView {
@@ -146,7 +146,7 @@ impl View {
     pub(super) fn toggle_with_reset(
         &self,
         label: &'static str,
-        help: &'static str,
+        help: Option<&'static str>,
         get: fn(&Preferences) -> bool,
         set: fn(&mut Preferences, bool),
         reset_fn: fn(&mut Preferences),
@@ -154,7 +154,7 @@ impl View {
         let view = self.clone();
         gds::ui::settings::toggle_with_reset(
             label,
-            (!help.is_empty()).then_some(help),
+            help,
             self.binding(get, set),
             get(&Preferences::default()),
             self.page_focus,
@@ -165,13 +165,13 @@ impl View {
     pub(super) fn toggle(
         &self,
         label: &'static str,
-        help: &'static str,
+        help: Option<&'static str>,
         get: fn(&Preferences) -> bool,
         set: fn(&mut Preferences, bool),
     ) -> AnyView {
         gds::ui::settings::toggle_setting(
             label,
-            (!help.is_empty()).then_some(help),
+            help,
             self.binding(get, set),
             get(&Preferences::default()),
             self.page_focus,
@@ -226,19 +226,19 @@ impl View {
                 SettingsColumn {
                     {fields.toggle(
                         "sidebar-show-quick-access",
-                        "",
+                        None,
                         |p| p.files.sidebar.show_quick_access,
                         |p, v| p.files.sidebar.show_quick_access = v,
                     )}
                     {fields.toggle(
                         "sidebar-show-volumes",
-                        "",
+                        None,
                         |p| p.files.sidebar.show_volumes,
                         |p, v| p.files.sidebar.show_volumes = v,
                     )}
                     {fields.toggle(
                         "auto-focus-search",
-                        "auto-focus-search-help",
+                        Some("auto-focus-search-help"),
                         |p| p.files.auto_focus_search,
                         |p, v| p.files.auto_focus_search = v,
                     )}
@@ -251,7 +251,7 @@ impl View {
                     SettingsColumn {
                         {fields.toggle_with_reset(
                             "files-terminal-enabled",
-                            "",
+                            None,
                             Preferences::terminal_enabled,
                             |p, v| p.terminal_enabled = Some(v),
                             |p| p.terminal_enabled = Preferences::default().terminal_enabled,
@@ -388,7 +388,7 @@ fn SettingsSidebar(view: View, presentation: SidebarPresentation) -> impl IntoVi
     view! {
         SettingsNavigation(
             presentation = pres_sig,
-            label = i18n::text_untracked("settings"),
+            label = Signal::derive_local(|| i18n::text("settings")),
             on:key_down = move |event| navigation.handle_cycle_shortcut(event),
         ) { {items} }
     }

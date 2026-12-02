@@ -248,7 +248,7 @@ impl Marquee<'_> {
                         let esc_ctx = move_ctx.clone();
                         let esc_state = Rc::clone(&move_state);
                         let esc_guard_slot = Rc::clone(&move_escape);
-                        let guard = move_ctx.0.root_focus.listen(
+                        let guard = move_ctx.focus().root.listen(
                             events::KEY_DOWN,
                             ListenerOptions::CAPTURE,
                             move |key_ev: &mut EventCx<'_, events::KeyDown>| {
@@ -363,7 +363,7 @@ fn to_content_coords(
                 .map_or(win_pos.0, |bounds| {
                     win_pos.0 - bounds.origin.x.0 / x_scale + viewport.scroll_offset().x.0 / x_scale
                 });
-            let list = ctx.0.list;
+            let list = ctx.focus().list;
             let y_scale = list.scale().max(1.0);
             let y = list
                 .window_bounds()
@@ -374,7 +374,7 @@ fn to_content_coords(
             (x, y)
         }
         Layout::Grid => {
-            let scroll_node = ctx.0.list;
+            let scroll_node = ctx.focus().list;
             let bounds = scroll_node
                 .window_bounds()
                 .or_else(|| surface_node.window_bounds());
@@ -627,7 +627,7 @@ fn apply_marquee_selection(ctx: &Context, layout: Layout, rect: ContentRect, dra
         }
         Layout::Grid => {
             let grid = geometry.grid_geometry_untracked();
-            let scale = ctx.0.list.scale().max(1.0);
+            let scale = ctx.focus().list.scale().max(1.0);
             ctx.update_selection(|state| {
                 apply_grid_marquee_to_tab(
                     state.tab_mut(),

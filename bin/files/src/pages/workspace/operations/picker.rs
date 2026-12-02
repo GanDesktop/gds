@@ -13,7 +13,7 @@ use super::super::{
     state::{
         context::Context,
         menus::Surface,
-        model::{AddressPresentation, ConfirmOptions, Contents, Pane, Prompt, Row, State},
+        model::{AddressPresentation, ConfirmOptions, Contents, Pane, Row, State},
     },
 };
 use crate::{
@@ -32,28 +32,28 @@ impl PickerOps<'_> {
             .0
             .read_untracked(|state| state.picker.as_ref().and_then(Session::initial_save_name));
         if let Some(name) = initial {
-            self.0.0.save_name.set(name);
+            self.0.inputs().save_name.set(name);
         }
     }
 
     pub(in crate::pages::workspace) fn picker_actions_available(&self) -> bool {
         self.0.pane() == Pane::Files
-            && matches!(self.0.0.prompt.get(), Prompt::Closed)
-            && matches!(self.0.0.menus.surface.get(), Surface::Closed)
-            && !self.0.0.connector.is_connecting()
+            && self.0.prompts().is_closed()
+            && matches!(self.0.services().menus.surface.get(), Surface::Closed)
+            && !self.0.services().connector.is_connecting()
             && matches!(
-                self.0.0.address_presentation.get(),
+                self.0.chrome().address_presentation.get(),
                 AddressPresentation::Breadcrumbs
             )
     }
 
     pub(in crate::pages::workspace) fn picker_actions_available_untracked(&self) -> bool {
         self.0.pane_untracked() == Pane::Files
-            && matches!(self.0.0.prompt.get_untracked(), Prompt::Closed)
-            && !self.0.0.menus.is_open()
-            && !self.0.0.connector.is_connecting_untracked()
+            && self.0.prompts().is_closed_untracked()
+            && !self.0.services().menus.is_open()
+            && !self.0.services().connector.is_connecting_untracked()
             && matches!(
-                self.0.0.address_presentation.get_untracked(),
+                self.0.chrome().address_presentation.get_untracked(),
                 AddressPresentation::Breadcrumbs
             )
     }
@@ -63,9 +63,9 @@ impl PickerOps<'_> {
         reactive: bool,
     ) -> Option<Vec<PathBuf>> {
         let typed_save = if reactive {
-            self.0.0.save_name.get()
+            self.0.inputs().save_name.get()
         } else {
-            self.0.0.save_name.get_untracked()
+            self.0.inputs().save_name.get_untracked()
         };
         let inspect = |state: &State| -> Option<Vec<PathBuf>> {
             let picker = state.picker.as_ref()?;
@@ -119,15 +119,15 @@ impl PickerOps<'_> {
                     });
                     match action {
                         Some(ActivatedFile::PopulateSaveName(Some(lossy))) => {
-                            ctx.0.save_name.set(lossy.clone());
-                            let node = ctx.0.save_input_node;
+                            ctx.inputs().save_name.set(lossy.clone());
+                            let node = ctx.focus().save_input;
                             if node.is_bound() {
                                 let stem_end = save_stem_end(&lossy);
                                 node.focus();
                                 node.set_value(&lossy);
                                 node.set_selection(0..stem_end);
                             } else {
-                                ctx.0.owner.with(|| {
+                                ctx.services().owner.with(|| {
                                     drop(request_frame(move |_| {
                                         if node.is_bound() {
                                             let stem_end = save_stem_end(&lossy);
@@ -168,7 +168,7 @@ impl PickerOps<'_> {
                     .is_some_and(Session::shows_save_name_input)
             });
             if invalid_save {
-                let typed = self.0.0.save_name.get_untracked();
+                let typed = self.0.inputs().save_name.get_untracked();
                 if !typed.is_empty() && !Options::valid_name(Path::new(&typed).as_os_str()) {
                     self.0
                         .report_notice(i18n::text_untracked("rename-error-invalid"));
@@ -206,7 +206,7 @@ impl PickerOps<'_> {
                                 PickerOps(ctx).finish_picker_selection(paths);
                             }
                             Ok(Ok(SaveDecision::ConfirmOverwrite(paths))) => {
-                                let overwrite_ctx = ctx.clone();
+                                let overwrite_weak = ctx.downgrade();
                                 let items: Vec<String> = paths
                                     .iter()
                                     .take(5)
@@ -218,9 +218,9 @@ impl PickerOps<'_> {
                                     .collect();
                                 let overflow_count = paths.len().saturating_sub(items.len());
                                 ctx.confirm_with_options(
-                                    i18n::text("picker-overwrite-title"),
-                                    i18n::text("picker-overwrite-message"),
-                                    i18n::text("picker-save"),
+                                    i18n::text_untracked("picker-overwrite-title"),
+                                    i18n::text_untracked("picker-overwrite-message"),
+                                    i18n::text_untracked("picker-save"),
                                     ConfirmOptions {
                                         icon: Some(IconName::TriangleAlert),
                                         primary_icon: Some(IconName::Check),
@@ -229,8 +229,9 @@ impl PickerOps<'_> {
                                         overflow_count,
                                     },
                                     move || {
-                                        PickerOps(&overwrite_ctx)
-                                            .finish_picker_selection(paths.clone());
+                                        if let Some(ctx) = overwrite_weak.upgrade() {
+                                            PickerOps(&ctx).finish_picker_selection(paths.clone());
+                                        }
                                     },
                                 );
                             }
@@ -322,14 +323,14 @@ impl PickerOps<'_> {
     }
 
     fn finish_picker_selection(&self, paths: Vec<PathBuf>) {
-        if let Some(callback) = &self.0.0.picker_result {
+        if let Some(callback) = &self.0.services().picker_result {
             self.0.update(|state| {
                 if let Some(picker) = state.picker.as_mut() {
                     picker.mark_completing();
                 }
             });
             callback(paths);
-            if let Some(window) = &self.0.0.window {
+            if let Some(window) = &self.0.services().window {
                 window.close();
             }
             return;
@@ -353,7 +354,7 @@ impl PickerOps<'_> {
             pending.write_stdout().map_err(|error| error.to_string())
         });
         let weak = self.0.downgrade();
-        self.0.0.owner.with(|| {
+        self.0.services().owner.with(|| {
             drop(spawn_local(async move {
                 let result = task
                     .await
@@ -374,7 +375,7 @@ impl PickerOps<'_> {
                 if let Err(error) = result {
                     ctx.report_notice(error);
                 }
-                if let Some(window) = &ctx.0.window {
+                if let Some(window) = &ctx.services().window {
                     window.close();
                 }
             }));
@@ -382,14 +383,14 @@ impl PickerOps<'_> {
     }
 
     pub(in crate::pages::workspace) fn cancel_picker(&self) {
-        let picker_result = self.0.0.picker_result.is_some();
+        let picker_result = self.0.services().picker_result.is_some();
         let should_close = self.0.update(|state| {
             state
                 .picker
                 .as_mut()
                 .is_some_and(|picker| picker.cancel() || picker_result)
         });
-        if should_close && let Some(window) = &self.0.0.window {
+        if should_close && let Some(window) = &self.0.services().window {
             window.close();
         }
     }
@@ -409,12 +410,13 @@ impl PickerOps<'_> {
     }
 
     pub(in crate::pages::workspace) fn set_picker_choice(&self, id: &str, value: &str) {
-        let updated = self.0.update(|state| {
+        let updated = {
+            let mut state = self.0.0.state.borrow_mut();
             state
                 .picker
                 .as_mut()
                 .is_some_and(|picker| picker.set_choice(id, value))
-        });
+        };
         if updated {
             self.0.changed();
         }
@@ -422,7 +424,7 @@ impl PickerOps<'_> {
 }
 
 fn format_validation_failure(message_id: &str, detail: Option<&str>) -> String {
-    let base = i18n::text(message_id);
+    let base = i18n::text_untracked(message_id);
     match detail {
         Some(detail) if !detail.is_empty() => format!("{base} ({detail})"),
         _ => base,

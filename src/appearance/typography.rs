@@ -138,11 +138,25 @@ impl Resolved {
 }
 
 fn css_font_stack(primary: &str, fallback: &str) -> String {
-    let clean = primary.replace('"', "");
-    if clean.is_empty() {
+    if primary.trim().is_empty() {
+        return fallback.to_owned();
+    }
+    let mut escaped = String::with_capacity(primary.len());
+    for ch in primary.chars() {
+        match ch {
+            '\\' => escaped.push_str("\\\\"),
+            '"' => escaped.push_str("\\\""),
+            '\n' => escaped.push_str("\\a "),
+            '\r' => escaped.push_str("\\d "),
+            '\u{000C}' => escaped.push_str("\\c "),
+            '\0' => {}
+            _ => escaped.push(ch),
+        }
+    }
+    if escaped.trim().is_empty() {
         fallback.to_owned()
     } else {
-        format!("\"{clean}\", {fallback}")
+        format!("\"{escaped}\", {fallback}")
     }
 }
 

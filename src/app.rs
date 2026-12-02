@@ -42,23 +42,40 @@ struct Services {
 // The owner holds the service registry. The UI thread only remembers how to find it.
 type RootServices = StoredValue<Rc<Services>, LocalStorage>;
 
+#[derive(Clone, Copy)]
+struct RootContext(RootServices);
+
 thread_local! {
     static CURRENT: Cell<Option<RootServices>> = const { Cell::new(None) };
 }
 
-/// Shared application services context. Clones point to the same UI-thread registry.
-pub struct Gds {
-    root: RootServices,
-    services: Option<Rc<Services>>,
+/// An application-owned UI-thread service retained until the GDS application owner unmounts.
+pub struct ApplicationService<T: 'static>(StoredValue<T, LocalStorage>);
+
+impl<T: 'static> Clone for ApplicationService<T> {
+    fn clone(&self) -> Self {
+        *self
+    }
 }
 
-impl Clone for Gds {
-    fn clone(&self) -> Self {
-        Self {
-            root: self.root,
-            services: self.services.clone().or_else(|| self.root.try_get_value()),
-        }
+impl<T: 'static> Copy for ApplicationService<T> {}
+
+impl<T: Clone + 'static> ApplicationService<T> {
+    /// Register `service` in the active reactive owner's local context.
+    pub fn install(service: T) {
+        provide_local_context(Self(StoredValue::new_local(service)));
     }
+
+    /// Retrieve the installed service from the current reactive owner chain, if still mounted.
+    pub fn get() -> Option<T> {
+        use_local_context::<Self>()?.0.try_get_value()
+    }
+}
+
+/// Shared application services context. Clones point to the same UI-thread registry.
+#[derive(Clone)]
+pub struct Gds {
+    services: Rc<Services>,
 }
 
 impl Gds {
@@ -74,17 +91,6 @@ impl Gds {
         return Self::install_inner(scope, false, None);
     }
 
-    /// Install application services for a process-lived [`Supervisor`](crate::service::task_manager::Supervisor).
-    ///
-    /// Reuses `scope`'s Tokio runtime directly as `zgui`'s process-wide background executor when
-    /// initializing for the first time in the process.
-    pub fn install_process(scope: crate::service::task_manager::Scope) -> Self {
-        #[cfg(feature = "ui")]
-        return Self::install_inner(scope, None, true, None);
-        #[cfg(not(feature = "ui"))]
-        return Self::install_inner(scope, true, None);
-    }
-
     /// Install application services together with an optional UI log collector.
     #[cfg(feature = "ui")]
     pub fn install_with_logs(
@@ -92,16 +98,6 @@ impl Gds {
         logs: Option<crate::service::logs::Store>,
     ) -> Self {
         Self::install_inner(scope, logs, false, None)
-    }
-
-    /// Install application services and an optional UI log collector for a process-lived
-    /// [`Supervisor`](crate::service::task_manager::Supervisor).
-    #[cfg(feature = "ui")]
-    pub fn install_process_with_logs(
-        scope: crate::service::task_manager::Scope,
-        logs: Option<crate::service::logs::Store>,
-    ) -> Self {
-        Self::install_inner(scope, logs, true, None)
     }
 
     fn install_inner(
@@ -160,33 +156,26 @@ impl Gds {
             "application services must be installed once per UI thread"
         );
         CURRENT.set(Some(root));
-        // Reading a local context clones its value. Keep only the arena handle
-        // in the context itself, and give each live reader a strong reference.
-        provide_local_context(Self {
-            root,
-            services: None,
-        });
+        // Store only the arena handle in local context so the owner does not hold an
+        // extra strong reference outside StoredValue; live readers upgrade via try_get_value.
+        provide_local_context(RootContext(root));
         on_cleanup_local(move || {
             tasks_scope.cancel();
             CURRENT.set(None);
         });
-        Self {
-            root,
-            services: Some(services),
-        }
+        Self { services }
     }
 
     /// Look up the installed [`Gds`] context on the current UI thread, if active.
     pub fn try_current() -> Option<Self> {
         if zgui::reactive::is_ui_thread()
-            && let Some(gds) = use_local_context::<Self>()
+            && let Some(RootContext(root)) = use_local_context::<RootContext>()
         {
-            return gds.services.is_some().then_some(gds);
+            return root.try_get_value().map(|services| Self { services });
         }
         let root = CURRENT.get()?;
         Some(Self {
-            root,
-            services: Some(root.try_get_value()?),
+            services: root.try_get_value()?,
         })
     }
 
@@ -196,7 +185,7 @@ impl Gds {
     }
 
     fn services(&self) -> &Services {
-        self.services.as_deref().expect("GDS root was unmounted")
+        &self.services
     }
 
     /// Run `f` under the application-wide reactive owner rather than a single window owner.

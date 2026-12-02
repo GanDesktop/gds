@@ -21,7 +21,7 @@ pub use zgui_ui::{
     DialogTitleProps,
 };
 
-use std::cell::{Cell, RefCell};
+use std::cell::Cell;
 use std::rc::Rc;
 
 use zgui::prelude::*;
@@ -29,16 +29,16 @@ use zgui::reactive::{
     LocalStorage, RenderEffect, Signal, StoredValue, UnsyncCallback, on_cleanup_local,
     provide_local_context, use_local_context,
 };
-use zgui::view::{ListenerGuard, current_host, events};
+use zgui::view::{current_host, events};
 use zgui::vocab::{Key, NamedKey};
 use zgui::{component, css, view};
 use zgui_ui::overlay::OverlayState;
 use zgui_ui_primitives::Binding;
 
-use crate::app::Gds;
 use crate::ui::button::{ButtonProps, ButtonVariant};
 use crate::ui::icon::{IconName, IconProps};
 use crate::ui::keytips::{DialogScopeId, ModalRegistration};
+use crate::ui::support::{attach_node_listeners, i18n_signal_or};
 
 /// Canonical modal width tiers (`Sm = 420px`, `Md = 500px`, `Lg = 640px`).
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
@@ -200,9 +200,7 @@ fn install_dialog_stylesheet() {
 }
 
 fn default_label_signal(id: &'static str, fallback: &'static str) -> Signal<String, LocalStorage> {
-    Signal::derive_local(move || {
-        Gds::try_current().map_or_else(|| fallback.to_owned(), |gds| gds.i18n().text(id))
-    })
+    i18n_signal_or(id, fallback)
 }
 
 /// Dispatches `Alt+A` (`DialogDecision::Confirm`, when `!disabled`) and `Alt+C`
@@ -302,25 +300,17 @@ pub fn DialogActions(
         if let Some(decision_cb) = on_decision
             && let Some(overlay) = OverlayState::current()
         {
-            let content_node = overlay.content();
-            let key_guard: Rc<RefCell<Option<ListenerGuard>>> = Rc::new(RefCell::new(None));
-            let key_guard_watch = Rc::clone(&key_guard);
-            let attach_fx = RenderEffect::new(move |_| {
-                if content_node.get().is_none() || key_guard_watch.borrow().is_some() {
-                    return;
-                }
-                let guard = content_node.listen(
-                    events::KEY_DOWN,
-                    ListenerOptions::DEFAULT,
-                    move |ev: &mut EventCx<'_, events::KeyDown>| {
-                        handle_dialog_key_down(disabled.get_untracked(), decision_cb, ev);
-                    },
-                );
-                *key_guard_watch.borrow_mut() = guard;
-            });
-            on_cleanup_local(move || {
-                drop(attach_fx);
-                drop(key_guard.borrow_mut().take());
+            attach_node_listeners(overlay.content(), move |content_node| {
+                content_node
+                    .listen(
+                        events::KEY_DOWN,
+                        ListenerOptions::DEFAULT,
+                        move |ev: &mut EventCx<'_, events::KeyDown>| {
+                            handle_dialog_key_down(disabled.get_untracked(), decision_cb, ev);
+                        },
+                    )
+                    .into_iter()
+                    .collect()
             });
         }
     }
@@ -337,8 +327,10 @@ pub fn DialogActions(
         ButtonVariant::Default
     };
 
-    let cancel_cb = on_decision;
-    let confirm_cb = on_decision;
+    let resolved_decision =
+        on_decision.or_else(|| ModalDialogContext::current().map(|ctx| ctx.decide));
+    let cancel_cb = resolved_decision;
+    let confirm_cb = resolved_decision;
 
     view! {
         row(class = "gds-dialog-actions") {

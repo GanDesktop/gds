@@ -33,7 +33,7 @@ impl Session {
                 Backend::Sftp(sftp::Client::connect(scope, address, options, challenges).await?)
             }
             Protocol::Smb => {
-                Backend::Smb(smb::Client::connect(address, options.credentials).await?)
+                Backend::Smb(smb::Client::connect(scope, address, options.credentials).await?)
             }
         };
         Ok(Self {

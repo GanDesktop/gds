@@ -9,11 +9,12 @@ use std::{io::Cursor, sync::Arc};
 
 use image::ImageDecoder as _;
 
-use super::{Error, color, source::Format, svgz};
+use super::{Error, color, source::Format};
 
 pub use container::rewrite_container_metadata;
 
-pub(crate) const MAX_SVG_XML_BYTES: usize = 32 * 1024 * 1024;
+#[cfg(test)]
+pub(crate) use crate::service::svg::MAX_SVG_XML_BYTES;
 const MAX_INSPECT_EDGE_PX: u32 = 65_536;
 const MAX_INSPECT_ALLOC_BYTES: u64 = 128 * 1024 * 1024;
 
@@ -135,27 +136,13 @@ pub struct MetadataBundle {
 /// Parses SVG XML or gzip-compressed `.svgz` bytes with a bounded decompression limit.
 ///
 /// # Errors
-/// Returns [`Error::TooLarge`] if raw or decompressed XML exceeds [`MAX_SVG_XML_BYTES`], or
+/// Returns [`Error::TooLarge`] if raw or decompressed XML exceeds the SVG XML size cap, or
 /// [`Error::Svg`] when the gzip wrapper or SVG XML document is invalid.
 pub(crate) fn parse_svg_tree(
     bytes: &[u8],
     fontdb: Option<Arc<resvg::usvg::fontdb::Database>>,
 ) -> Result<resvg::usvg::Tree, Error> {
-    let mut options = resvg::usvg::Options::default();
-    if let Some(db) = fontdb {
-        options.fontdb = db;
-    }
-    if svgz::is_gzip_magic(bytes) {
-        let xml = svgz::decompress_svgz_bounded(bytes, MAX_SVG_XML_BYTES)?;
-        return Ok(resvg::usvg::Tree::from_data(&xml, &options)?);
-    }
-    if bytes.len() > MAX_SVG_XML_BYTES {
-        return Err(Error::TooLarge {
-            limit_bytes: MAX_SVG_XML_BYTES as u64,
-            actual_bytes: bytes.len() as u64,
-        });
-    }
-    Ok(resvg::usvg::Tree::from_data(bytes, &options)?)
+    crate::service::svg::parse_tree(bytes, fontdb).map_err(Error::from_svg_error)
 }
 
 pub(crate) fn inspect_svg_tree(

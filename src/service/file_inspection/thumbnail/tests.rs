@@ -128,6 +128,22 @@ fn videos_delegate_to_external_thumbnailers_when_configured() {
     ));
 }
 
+#[test]
+fn svgz_content_is_rendered_through_the_shared_svg_decoder() {
+    use std::io::Write as _;
+
+    let svg = br##"<svg xmlns="http://www.w3.org/2000/svg" width="24" height="16"><rect width="24" height="16" fill="#2060a0"/></svg>"##;
+    let mut encoder = flate2::write::GzEncoder::new(Vec::new(), flate2::Compression::default());
+    encoder.write_all(svg).expect("compress svg");
+    let svgz = encoder.finish().expect("finish svgz");
+
+    let generated = image::load_bytes(&svgz, Some(Path::new("icon.svgz")), MAX_SOURCE_BYTES)
+        .expect("render svgz thumbnail");
+    assert_eq!(generated.image.dimensions(), (24, 16));
+    assert_eq!(generated.source_dimensions, Some((24, 16)));
+    assert_eq!(generated.image.get_pixel(0, 0).0, [0x20, 0x60, 0xa0, 0xff]);
+}
+
 #[cfg(feature = "image-engine")]
 #[test]
 fn svg_text_pixels_match_the_image_engine_with_the_same_system_fonts() {
@@ -136,7 +152,7 @@ fn svg_text_pixels_match_the_image_engine_with_the_same_system_fonts() {
     owner.scope(|| {
         let thumb = image::load_bytes(svg, None, 1024).unwrap().image;
         let full = crate::service::image::decode::render_svg_scaled(svg, 128, 48).unwrap();
-        let has_fonts = owner.svg().db.faces().next().is_some();
+        let has_fonts = owner.svg().database().faces().next().is_some();
         assert_eq!(full.pixels().any(|pixel| pixel.0[3] > 0), has_fonts);
         assert_eq!(thumb, full);
     });

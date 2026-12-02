@@ -6,7 +6,7 @@ use tokio_util::sync::CancellationToken;
 
 use crate::{
     entities::document::{AnnotationId, AnnotationItem, AnnotationKind, RgbaColor},
-    shared::geometry::Rect2,
+    shared::geometry::{Point2, Rect2},
 };
 
 use super::{
@@ -134,8 +134,8 @@ fn gesture_session_matches_full_composite_across_stacked_effects_and_preserves_c
     let middle_arrow = AnnotationItem {
         id: AnnotationId(2),
         kind: AnnotationKind::Arrow {
-            start: [8.0, 18.0],
-            end: [52.0, 18.0],
+            start: Point2::new(8.0, 18.0),
+            end: Point2::new(52.0, 18.0),
             color: RgbaColor::BLUE,
             stroke_width: 3.0,
         },
@@ -188,8 +188,8 @@ fn gesture_session_matches_full_composite_across_stacked_effects_and_preserves_c
     let moved_arrow_1 = AnnotationItem {
         id: AnnotationId(2),
         kind: AnnotationKind::Arrow {
-            start: [26.0, 24.0],
-            end: [68.0, 24.0],
+            start: Point2::new(26.0, 24.0),
+            end: Point2::new(68.0, 24.0),
             color: RgbaColor::BLUE,
             stroke_width: 3.0,
         },
@@ -215,8 +215,8 @@ fn gesture_session_matches_full_composite_across_stacked_effects_and_preserves_c
     let moved_arrow_2 = AnnotationItem {
         id: AnnotationId(2),
         kind: AnnotationKind::Arrow {
-            start: [20.0, 62.0],
-            end: [60.0, 62.0],
+            start: Point2::new(20.0, 62.0),
+            end: Point2::new(60.0, 62.0),
             color: RgbaColor::BLUE,
             stroke_width: 3.0,
         },

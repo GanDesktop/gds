@@ -154,34 +154,26 @@ impl Source {
                     Field::Unavailable
                 }
             } else {
-                let thumbnail = if self.kind == Kind::Audio
+                let (thumbnail, parsed_metadata) = if self.kind == Kind::Audio
                     && request.metadata()
                     && !options.external_thumbnailers.as_deref().is_some_and(|ext| {
                         ext.has_user_override(self.mime.as_deref(), &self.mime_ancestors)
                     }) {
-                    // The generator runs only on a disk-cache miss. Reuse its parse for
-                    // metadata; on a cache hit the later metadata read skips artwork.
-                    thumbnail::load_with_lazy_fingerprint(
-                        self.thumbnail_target(),
-                        || self.generator_fingerprint(&options),
-                        || {
-                            let file = audio::read(&self.path, lofty::config::ParseOptions::new())?;
-                            result.metadata = Field::Available(Metadata::File(FileFacts::Audio(
-                                audio::Metadata::from_file(&file).into(),
-                            )));
-                            if cancel.is_cancelled() {
-                                return Err(Error::Io(std::io::ErrorKind::Interrupted.into()));
-                            }
-                            thumbnail::cover(&file, options.max_thumbnail_source_bytes)
-                        },
-                    )
+                    self.load_audio_thumbnail_and_metadata(&options, cancel)
                 } else {
-                    thumbnail::load_with_lazy_fingerprint(
+                    let thumbnail = thumbnail::load_with_lazy_fingerprint(
                         self.thumbnail_target(),
                         || self.generator_fingerprint(&options),
                         || self.generate_cancellable_with_options(&options, cancel),
-                    )
+                    );
+                    (thumbnail, None)
                 };
+                if cancel.is_cancelled() {
+                    return Inspection::default();
+                }
+                if let Some(metadata) = parsed_metadata {
+                    result.metadata = Field::Available(metadata);
+                }
                 match thumbnail {
                     Ok(thumbnail) => Field::Available(thumbnail),
                     Err(Error::NoCover) => Field::Unavailable,
@@ -189,10 +181,10 @@ impl Source {
                 }
             };
         }
-        if !cancel.is_cancelled()
-            && request.metadata()
-            && matches!(result.metadata, Field::NotRequested)
-        {
+        if cancel.is_cancelled() {
+            return Inspection::default();
+        }
+        if request.metadata() && matches!(result.metadata, Field::NotRequested) {
             result.metadata = match self.metadata() {
                 Ok(Metadata::File(FileFacts::Unknown)) => Field::Unavailable,
                 Ok(metadata) => Field::Available(metadata),
@@ -200,6 +192,37 @@ impl Source {
             };
         }
         result
+    }
+
+    /// Reuse a single `lofty` parse on thumbnail cache misses without leaving partial
+    /// metadata behind if cancellation arrives mid-inspection.
+    fn load_audio_thumbnail_and_metadata(
+        &self,
+        options: &Options,
+        cancel: &tokio_util::sync::CancellationToken,
+    ) -> (Result<Thumbnail, Error>, Option<Metadata>) {
+        let mut parsed_metadata = None;
+        let thumbnail = thumbnail::load_with_lazy_fingerprint(
+            self.thumbnail_target(),
+            || self.generator_fingerprint(options),
+            || {
+                if cancel.is_cancelled() {
+                    return Err(Error::Io(std::io::ErrorKind::Interrupted.into()));
+                }
+                let file = audio::read(&self.path, lofty::config::ParseOptions::new())?;
+                if cancel.is_cancelled() {
+                    return Err(Error::Io(std::io::ErrorKind::Interrupted.into()));
+                }
+                parsed_metadata = Some(Metadata::File(FileFacts::Audio(
+                    audio::Metadata::from_file(&file).into(),
+                )));
+                thumbnail::cover(&file, options.max_thumbnail_source_bytes)
+            },
+        );
+        if cancel.is_cancelled() {
+            return (Err(Error::Io(std::io::ErrorKind::Interrupted.into())), None);
+        }
+        (thumbnail, parsed_metadata)
     }
 
     /// # Errors

@@ -44,16 +44,78 @@ impl Page {
     }
 
     pub(super) fn open_path(self, path: PathBuf) {
-        self.request(Pending::Open(Origin::LocalFile { path, stamp: None }));
+        self.request(Pending::Open {
+            origin: Origin::LocalFile { path, stamp: None },
+            catalog: None,
+        });
+    }
+
+    pub(super) fn open_directory(self, dir: PathBuf) {
+        let w = self.window();
+        if w.busy.get_untracked() {
+            return;
+        }
+        self.flush_text();
+        let epoch = w.epoch.get() + 1;
+        w.epoch.set(epoch);
+        let cancel = w.scope.token().child_token();
+        w.cancel.replace(cancel.clone()).cancel();
+        w.load_state.set(LoadState::Local);
+        self.close_inline_edit();
+        self.dismiss_popovers();
+        self.changed();
+        self.background(
+            "Open image folder",
+            move || Ok(catalog::scan_folder(&dir, &cancel)?),
+            move |result| {
+                if self.window().epoch.get() != epoch {
+                    return;
+                }
+                self.window().load_state.set(LoadState::Idle);
+                match result {
+                    Ok(catalog) => {
+                        if let Some(first) = catalog.current_path().cloned() {
+                            self.request(Pending::Open {
+                                origin: Origin::LocalFile {
+                                    path: first,
+                                    stamp: None,
+                                },
+                                catalog: Some(catalog),
+                            });
+                        } else {
+                            if self.read(|s| s.doc.is_none()) {
+                                self.probe_clipboard();
+                            }
+                            notifications::info(text("empty-folder"));
+                        }
+                    }
+                    Err(error) => {
+                        if self.read(|s| s.doc.is_none()) {
+                            self.probe_clipboard();
+                        }
+                        self.error(error);
+                    }
+                }
+                self.changed();
+            },
+        );
     }
 
     pub(super) fn load(self, origin: Origin) {
+        self.load_with_catalog(origin, None);
+    }
+
+    pub(super) fn load_with_catalog(self, origin: Origin, prescanned: Option<CatalogState>) {
         let w = self.window();
         let epoch = w.epoch.get() + 1;
         w.epoch.set(epoch);
         let cancel = w.scope.token().child_token();
         w.cancel.replace(cancel.clone()).cancel();
-        w.loading.set(true);
+        w.load_state.set(if origin.path().is_some() {
+            LoadState::Local
+        } else {
+            LoadState::Memory
+        });
         self.close_inline_edit();
         self.dismiss_popovers();
         self.changed();
@@ -77,41 +139,38 @@ impl Page {
                     .path()
                     .map(metadata::load_tags)
                     .unwrap_or_default();
-                let thumbnail = if image.origin.path().is_none() {
-                    let pixels = image::imageops::thumbnail(&*image.rgba, 76, 76);
-                    let mut png = std::io::Cursor::new(Vec::new());
-                    pixels.write_to(&mut png, image::ImageFormat::Png)?;
-                    Some(zgui_image::ImageBytes::new(png.into_inner()))
-                } else {
-                    None
-                };
-                Ok((image, tags, warning, thumbnail))
+                Ok((image, tags, warning))
             },
             move |result| {
                 if self.window().epoch.get() != epoch {
                     return;
                 }
-                self.window().loading.set(false);
+                self.window().load_state.set(LoadState::Idle);
                 match result {
-                    Ok((image, tags, warning, thumbnail)) => {
+                    Ok((image, tags, warning)) => {
                         let path = image.origin.path().map(ToOwned::to_owned);
                         let meta = MetadataState::from_bundle(image.metadata.clone(), tags);
                         let scan = self.change(|s| {
-                            let reuse = path
-                                .as_deref()
-                                .is_some_and(|target| s.catalog.select_path(target));
+                            let reuse = if let Some(mut catalog) = prescanned {
+                                if let Some(target) = path.as_deref() {
+                                    let _ = catalog.select_path(target);
+                                }
+                                s.catalog = catalog;
+                                true
+                            } else {
+                                path.as_deref()
+                                    .is_some_and(|target| s.catalog.select_path(target))
+                            };
                             if !reuse {
                                 s.catalog = CatalogState::default();
                             }
                             s.clear_document();
                             s.doc = Some(DocumentState::from_decoded(image));
                             s.metadata = Some(meta);
-                            s.memory_thumbnail = thumbnail;
                             !reuse
                         });
                         let w = self.window();
-                        w.clipboard_offer.replace(None);
-                        w.clipboard_had_offer.set(false);
+                        w.clipboard.replace(ClipboardBannerState::Idle);
                         if let Some(error) = warning {
                             notifications::warning(t_untracked!(
                                 "toast-preview-fallback",
@@ -198,35 +257,57 @@ impl Page {
 
     pub(super) fn probe_clipboard(self) {
         let w = self.window();
-        if w.clipboard_probing.replace(true) {
-            return;
-        }
+        let previous = {
+            let mut slot = w.clipboard.borrow_mut();
+            match &*slot {
+                ClipboardBannerState::Probing => return,
+                ClipboardBannerState::Offered(offer) => {
+                    let prev = Some(offer.clone());
+                    *slot = ClipboardBannerState::Probing;
+                    prev
+                }
+                ClipboardBannerState::Idle | ClipboardBannerState::Dismissed => {
+                    *slot = ClipboardBannerState::Probing;
+                    None
+                }
+            }
+        };
         let epoch = w.epoch.get();
         self.local(async move {
-            struct ClearProbing(Rc<Workspace>);
-            impl Drop for ClearProbing {
+            struct RestoreOnCancel {
+                workspace: Rc<Workspace>,
+                previous: Option<ClipboardOfferKind>,
+            }
+            impl Drop for RestoreOnCancel {
                 fn drop(&mut self) {
-                    self.0.clipboard_probing.set(false);
+                    let mut slot = self.workspace.clipboard.borrow_mut();
+                    if matches!(*slot, ClipboardBannerState::Probing) {
+                        *slot = self
+                            .previous
+                            .take()
+                            .map_or(ClipboardBannerState::Idle, ClipboardBannerState::Offered);
+                    }
                 }
             }
-            let _guard = ClearProbing(Rc::clone(&w));
+            let _guard = RestoreOnCancel {
+                workspace: Rc::clone(&w),
+                previous: previous.clone(),
+            };
             let offer = clipboard::probe_offer(w.scope.clone()).await;
             if w.epoch.get() != epoch || self.read(|s| s.doc.is_some()) {
+                let mut slot = w.clipboard.borrow_mut();
+                if matches!(*slot, ClipboardBannerState::Probing) {
+                    *slot = ClipboardBannerState::Idle;
+                }
                 return;
             }
-            let changed = {
-                let mut slot = w.clipboard_offer.borrow_mut();
-                if *slot != offer {
-                    *slot = offer.clone();
-                    true
-                } else {
-                    false
+            let changed = previous != offer;
+            let next = offer.map_or(ClipboardBannerState::Idle, ClipboardBannerState::Offered);
+            {
+                let mut slot = w.clipboard.borrow_mut();
+                if matches!(*slot, ClipboardBannerState::Probing) {
+                    *slot = next;
                 }
-            };
-            if offer.is_some() {
-                w.clipboard_had_offer.set(true);
-            } else if changed {
-                w.clipboard_had_offer.set(false);
             }
             if changed {
                 self.changed();
@@ -236,7 +317,7 @@ impl Page {
 
     pub(super) fn open_clipboard(self) {
         let w = self.window();
-        w.clipboard_had_offer.set(false);
+        w.clipboard.replace(ClipboardBannerState::Idle);
         let epoch = w.epoch.get();
         self.local(async move {
             let origin = clipboard::read_origin(w.scope.clone()).await;
@@ -244,7 +325,10 @@ impl Page {
                 return;
             }
             match origin {
-                Ok(Some(origin)) => self.request(Pending::Open(origin)),
+                Ok(Some(origin)) => self.request(Pending::Open {
+                    origin,
+                    catalog: None,
+                }),
                 Ok(None) => self.error(text("clipboard-empty")),
                 Err(e) => self.error(t_untracked!(
                     "toast-clipboard-open-failed",
@@ -287,10 +371,12 @@ impl Page {
         };
         let is_folder = command == Command::OpenFolder;
         let is_save = command == Command::SaveAs;
-        let title = command.label();
-        let task = w
-            .scope
-            .spawn_named("Choose image path", desktop_actions::pick_path(title, mode));
+        let title = command.label_untracked();
+        let parent_window = self.open_context().parent_window;
+        let task = w.scope.spawn_named(
+            "Choose image path",
+            desktop_actions::pick_path(title, mode, parent_window),
+        );
         let epoch = w.epoch.get();
         self.local(async move {
             let result = task
@@ -301,23 +387,7 @@ impl Page {
                 return;
             }
             match result {
-                Ok(Some(dir)) if is_folder => {
-                    let cancel = w.cancel.borrow().clone();
-                    self.background(
-                        "Open image folder",
-                        move || Ok(catalog::first_in_folder(&dir, &cancel)?),
-                        move |found| {
-                            if self.window().epoch.get() != epoch {
-                                return;
-                            }
-                            match found {
-                                Ok(Some(first)) => self.open_path(first),
-                                Ok(None) => notifications::info(text("empty-folder")),
-                                Err(error) => self.error(error),
-                            }
-                        },
-                    );
-                }
+                Ok(Some(dir)) if is_folder => self.open_directory(dir),
                 Ok(Some(path)) if is_save => self.save_to(path),
                 Ok(Some(path)) => self.open_path(path),
                 Ok(None) => {}
@@ -340,30 +410,27 @@ impl Page {
             return;
         };
         w.busy.set(true);
-        self.background(
-            "Encode clipboard image",
-            move || Ok(export::execute_clipboard_blocking(plan)?),
-            move |result| {
-                self.local(async move {
-                    let result = match result {
-                        Ok(bytes) => clipboard::write_png(bytes).await,
-                        Err(e) => Err(e),
-                    };
-                    w.busy.set(false);
-                    match result {
-                        Ok(()) => {
-                            self.notice(text("toast-copy-success"));
-                            if w.workflow.early_exit {
-                                Gds::current().tasks().request_quit();
-                            }
-                        }
-                        Err(e) => {
-                            self.error(t_untracked!("toast-copy-failed", error = e.to_string()));
-                        }
+        let encode = self.spawn_blocking("Encode clipboard image", move || {
+            Ok(export::execute_clipboard_blocking(plan)?)
+        });
+        self.local(async move {
+            let result = match encode.await {
+                Ok(bytes) => clipboard::write_png(bytes).await,
+                Err(e) => Err(e),
+            };
+            w.busy.set(false);
+            match result {
+                Ok(()) => {
+                    self.notice(text("toast-copy-success"));
+                    if w.workflow.early_exit {
+                        Gds::current().tasks().request_quit();
                     }
-                });
-            },
-        );
+                }
+                Err(e) => {
+                    self.error(t_untracked!("toast-copy-failed", error = e.to_string()));
+                }
+            }
+        });
     }
 
     pub(super) fn save(self) {
@@ -390,7 +457,7 @@ impl Page {
 
     fn save_to(self, path: PathBuf) {
         let w = self.window();
-        if w.busy.get_untracked() || w.loading.get_untracked() {
+        if w.busy.get_untracked() || self.is_loading_untracked() {
             return;
         }
         self.flush_text();
@@ -440,7 +507,6 @@ impl Page {
                             } else {
                                 doc.mark_clean();
                             }
-                            s.memory_thumbnail = None;
                             doc.decoded.origin = Origin::LocalFile {
                                 path: path.clone(),
                                 stamp: Some(out.stamp),
@@ -544,7 +610,13 @@ impl Page {
         let source = path.clone();
         self.background(
             "Move image to Trash",
-            move || Ok(trash::delete(source)?),
+            move || {
+                let invalidation =
+                    gds::service::file_inspection::ThumbnailInvalidation::capture(&source);
+                trash::delete(source)?;
+                invalidation.invalidate();
+                Ok(())
+            },
             move |result| {
                 w.busy.set(false);
                 match result {
@@ -565,7 +637,7 @@ impl Page {
                                 stamp: None,
                             });
                         } else {
-                            w.clipboard_had_offer.set(false);
+                            w.clipboard.replace(ClipboardBannerState::Idle);
                             self.probe_clipboard();
                         }
                         self.notice(t_untracked!(
@@ -579,13 +651,22 @@ impl Page {
         );
     }
 
+    fn open_context(self) -> gds::service::desktop::OpenContext {
+        gds::service::desktop::OpenContext::default()
+    }
+
     pub(super) fn reveal_in_files(self) {
         let Some(path) = self.path() else { return };
+        let context = self.open_context();
         let job = self
             .window()
             .scope
             .spawn_named("Reveal image in file manager", async move {
-                gds::service::desktop::file_manager::show_items(&[path], "").await?;
+                gds::service::desktop::file_manager::show_items(
+                    &[path],
+                    context.activation_token.as_deref().unwrap_or(""),
+                )
+                .await?;
                 anyhow::Ok(())
             });
         self.local(async move {
@@ -601,12 +682,13 @@ impl Page {
 
     pub(super) fn open_with_chooser(self) {
         let Some(path) = self.path() else { return };
+        let context = self.open_context();
         let scope = self.window().scope.clone();
         let desktop_scope = scope.clone();
         let job = scope.spawn_named("Open image with chooser", async move {
             use gds::service::desktop::{Desktop, OpenMode};
             Desktop::new(desktop_scope)
-                .open_file(&path, OpenMode::ChooseApplication)
+                .open_file_with_context(&path, OpenMode::ChooseApplication, context)
                 .await?;
             anyhow::Ok(())
         });
@@ -627,89 +709,14 @@ impl Page {
     pub(super) fn strip(self) {
         self.flush_text();
         self.cancel_gesture();
-        let request = self.change(|s| {
-            let (doc, meta) = (s.doc.as_ref()?, s.metadata.as_mut()?);
-            if metadata_edit::can_losslessly_commit_metadata(doc)
-                && let Origin::LocalFile { path, stamp } = &doc.decoded.origin
-            {
-                return Some(metadata_edit::MetadataCommitRequest {
-                    path: path.clone(),
-                    expected_stamp: stamp.clone(),
-                    format: doc.format(),
-                    source_bytes: doc.decoded.source_bytes.clone(),
-                    edits: None,
-                    strip_privacy: true,
-                    original_tags: meta.original_tags.clone(),
-                    edited_tags: meta.tags.clone(),
-                });
-            }
+        let staged = self.change(|s| {
+            let meta = s.metadata.as_mut()?;
             metadata_edit::clear_privacy_in_draft(meta);
-            None
+            Some(())
         });
-        let Some(req) = request else {
-            if self.read(|s| s.doc.is_some() && s.metadata.is_some()) {
-                self.changed();
-                self.notice(text("toast-metadata-draft-cleared"));
-            }
-            return;
-        };
-        let path = req.path.clone();
-        self.window().busy.set(true);
-        self.background(
-            "Strip image metadata",
-            move || {
-                let fmt = req.format;
-                let out = metadata_edit::commit_metadata_and_tags_blocking(req)?;
-                let bytes = out
-                    .rewritten_bytes
-                    .expect("lossless privacy rewrite returns encoded bytes");
-                let bundle = inspect_bytes(&bytes, fmt, Some(bytes.len() as u64))?;
-                Ok((out.updated_stamp, out.updated_tags, bytes, bundle))
-            },
-            move |result| {
-                self.window().busy.set(false);
-                match result {
-                    Ok((stamp, tags, bytes, bundle)) => {
-                        let byte_len = stamp.as_ref().map_or(bytes.len() as u64, |s| s.size);
-                        let modified = stamp.as_ref().and_then(|s| s.modified);
-                        let updated = self.change(|s| {
-                            let updated = s.catalog.update_entry_meta(&path, byte_len, modified);
-                            if let Some(doc) = &mut s.doc
-                                && let Origin::LocalFile {
-                                    path: current_path,
-                                    stamp: current_stamp,
-                                } = &mut doc.decoded.origin
-                                && *current_path == path
-                            {
-                                *current_stamp = stamp;
-                                doc.decoded.source_bytes = bytes;
-                                doc.decoded.metadata = bundle.clone();
-                                s.metadata = Some(MetadataState::from_bundle(bundle, tags));
-                            }
-                            updated
-                        });
-                        if updated {
-                            self.catalog_changed();
-                        }
-                        self.changed();
-                        self.notice(text("toast-metadata-cleared"));
-                    }
-                    Err(e) => match e.downcast_ref::<engine::Error>() {
-                        Some(engine::Error::ExternalConflict(conflict_path)) => {
-                            self.error(t_untracked!(
-                                "toast-save-conflict",
-                                path = conflict_path.display().to_string()
-                            ));
-                        }
-                        _ => {
-                            self.error(t_untracked!(
-                                "toast-metadata-failed",
-                                error = e.to_string()
-                            ));
-                        }
-                    },
-                }
-            },
-        );
+        if staged.is_some() {
+            self.changed();
+            self.notice(text("toast-metadata-draft-cleared"));
+        }
     }
 }

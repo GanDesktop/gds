@@ -12,7 +12,11 @@ use zgui::prelude::AnyView;
 use zgui::vocab::KeyEvent;
 
 use super::super::state::{context::Context, menus::Surface};
-use crate::entities::location::{Location, volumes};
+use crate::entities::location::volumes;
+
+pub(in crate::pages::workspace) use actions::LocalRevealTarget;
+#[cfg(test)]
+pub(in crate::pages::workspace) use actions::selection_has_dotfile;
 
 pub(in crate::pages::workspace) struct MenuHost<'a>(pub &'a Context);
 
@@ -30,10 +34,14 @@ impl MenuHost<'_> {
     }
 
     pub(in crate::pages::workspace) fn page_menu(&self) -> AnyView {
-        surface::page_menu(self.0)
+        surface::page_menu(self.0, pages::page_entries)
     }
 
-    pub(in crate::pages::workspace) fn special_page_actions(&self) -> Option<AnyView> {
+    pub(in crate::pages::workspace) fn has_special_page_actions(&self) -> bool {
+        pages::has_special_page_actions(self.0)
+    }
+
+    pub(in crate::pages::workspace) fn special_page_actions(&self) -> AnyView {
         pages::special_page_actions(self.0)
     }
 
@@ -88,14 +96,24 @@ impl MenuHost<'_> {
     pub(in crate::pages::workspace) fn history_menu(
         &self,
         target_view: AnyView,
-        tab: u64,
-        visits: Vec<(usize, Location)>,
+        forward: bool,
     ) -> AnyView {
-        surface::context_menu_region(self.0, false, target_view, move |x, y| Surface::History {
-            tab,
-            visits: visits.clone(),
-            x,
-            y,
+        let ctx = self.0.clone();
+        surface::context_menu_region(self.0, false, target_view, move |x, y| {
+            let (tab, visits) = ctx.read_untracked(|state| {
+                let tab = state.tab();
+                let visits = if forward {
+                    tab.navigation.forward_entries()
+                } else {
+                    tab.navigation.back_entries()
+                };
+                (tab.id, visits)
+            });
+            if visits.is_empty() {
+                Surface::Closed
+            } else {
+                Surface::History { tab, visits, x, y }
+            }
         })
     }
 
@@ -115,8 +133,19 @@ impl MenuHost<'_> {
         actions::copy_selected_paths(self.0);
     }
 
-    pub(in crate::pages::workspace) fn change_volume(&self, action: volumes::DeviceAction) {
-        actions::change_volume(self.0, action);
+    pub(in crate::pages::workspace) fn reveal_local_targets(
+        &self,
+        targets: Vec<LocalRevealTarget>,
+    ) {
+        actions::reveal_local_targets(self.0, targets);
+    }
+
+    pub(in crate::pages::workspace) fn mount_selected_volume(&self) {
+        pages::mount_selected_volume(self.0);
+    }
+
+    pub(in crate::pages::workspace) fn unmount_selected_volume(&self) {
+        pages::unmount_selected_volume(self.0);
     }
 
     pub(in crate::pages::workspace) fn show_help(&self) {

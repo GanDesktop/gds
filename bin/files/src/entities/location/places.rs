@@ -284,21 +284,37 @@ impl Storage {
         let places = Places {
             snapshot: store.read().await?,
             store: Some(store.clone()),
-            pending: Arc::default(),
+            queue: Arc::default(),
             updates: Some(updates),
         };
         let mut windows = self.windows.lock().expect("places windows lock");
-        windows.retain(|window| window.pending.strong_count() > 0);
+        windows.retain(|window| window.queue.strong_count() > 0);
         windows.push(places.shutdown().expect("loaded places have storage"));
         Ok(places)
     }
 }
 
 #[derive(Default)]
+struct EditQueue {
+    in_flight: Vec<Change>,
+    pending: Vec<Change>,
+    last_committed: Option<Snapshot>,
+}
+
+#[derive(Default)]
+struct Queue {
+    edits: Mutex<EditQueue>,
+    // Serializes all writers for a single window (`take_save`, `drain_on_close`,
+    // and app-exit `Shutdown`) so batches never commit out of order or prepend a
+    // failed retry behind a newer committed batch.
+    writer: tokio::sync::Mutex<()>,
+}
+
+#[derive(Default)]
 pub(crate) struct Places {
     snapshot: Snapshot,
     store: Option<Arc<Store>>,
-    pending: Arc<Mutex<Vec<Change>>>,
+    queue: Arc<Queue>,
     updates: Option<watch::Receiver<Option<Snapshot>>>,
 }
 
@@ -311,7 +327,7 @@ impl Deref for Places {
 
 pub(crate) struct Save {
     store: Arc<Store>,
-    pending: Arc<Mutex<Vec<Change>>>,
+    queue: Arc<Queue>,
 }
 
 /// Weak handles let the app await queued edits on exit without retaining
@@ -319,7 +335,7 @@ pub(crate) struct Save {
 #[derive(Clone)]
 pub(crate) struct Shutdown {
     store: Weak<Store>,
-    pending: Weak<Mutex<Vec<Change>>>,
+    queue: Weak<Queue>,
 }
 
 impl Shutdown {
@@ -327,36 +343,76 @@ impl Shutdown {
     /// Reports failures while flushing the remaining place edits.
     pub(crate) async fn run(self) -> Result<(), Error> {
         if let Some(store) = self.store.upgrade()
-            && let Some(pending) = self.pending.upgrade()
+            && let Some(queue) = self.queue.upgrade()
         {
-            Save { store, pending }.run().await?;
+            let _ = Save { store, queue }.flush().await?;
         }
         Ok(())
     }
 }
 
 impl Save {
+    /// Flush queued (and any previously interrupted in-flight) edits under the
+    /// single-flight writer gate, skipping SQLite completely when nothing needs
+    /// persisting.
+    ///
     /// # Errors
     /// Reports storage failures and retains the failed batch for a later retry.
-    pub(crate) async fn run(&self) -> Result<Snapshot, Error> {
+    async fn flush(&self) -> Result<Option<Snapshot>, Error> {
+        let _writer = self.queue.writer.lock().await;
+        let mut committed = None;
         // Keep draining while the UI is awaiting SQLite, even if its window
-        // closes. The save owns the queue until every accepted edit is written.
+        // closes. The queue retains `in_flight` until SQLite commits so external
+        // snapshot rebases keep optimistic edits visible and cancelled writers
+        // never drop uncommitted batches.
         loop {
-            let changes = std::mem::take(&mut *self.pending.lock().expect("place edits lock"));
-            match self.store.save(changes.clone()).await {
-                Ok(snapshot) if self.pending.lock().expect("place edits lock").is_empty() => {
-                    return Ok(snapshot);
+            let changes = {
+                let mut guard = self.queue.edits.lock().expect("place edits lock");
+                let edits = &mut *guard;
+                edits.in_flight.append(&mut edits.pending);
+                if edits.in_flight.is_empty() {
+                    return Ok(committed);
                 }
-                Ok(_) => continue,
+                edits.in_flight.clone()
+            };
+            match self.store.save(changes).await {
+                Ok(snapshot) => {
+                    let mut edits = self.queue.edits.lock().expect("place edits lock");
+                    edits.in_flight.clear();
+                    edits.last_committed = Some(snapshot.clone());
+                    committed = Some(snapshot);
+                    if edits.pending.is_empty() {
+                        return Ok(committed);
+                    }
+                }
                 Err(error) => {
-                    let mut pending = self.pending.lock().expect("place edits lock");
-                    let mut failed = changes;
-                    failed.append(&mut pending);
-                    *pending = failed;
+                    let mut edits = self.queue.edits.lock().expect("place edits lock");
+                    let mut failed = std::mem::take(&mut edits.in_flight);
+                    failed.append(&mut edits.pending);
+                    edits.pending = failed;
                     return Err(error);
                 }
             }
         }
+    }
+
+    /// # Errors
+    /// Reports storage failures and retains the failed batch for a later retry.
+    pub(crate) async fn run(&self) -> Result<Snapshot, Error> {
+        if let Some(snapshot) = self.flush().await? {
+            return Ok(snapshot);
+        }
+        if let Some(snapshot) = self
+            .queue
+            .edits
+            .lock()
+            .expect("place edits lock")
+            .last_committed
+            .clone()
+        {
+            return Ok(snapshot);
+        }
+        self.store.read().await
     }
 }
 
@@ -372,11 +428,11 @@ impl Places {
         };
         let save = Save {
             store,
-            pending: self.pending.clone(),
+            queue: self.queue.clone(),
         };
         tasks.spawn_named("Flush closing Files window", async move {
             closing.cancelled().await;
-            if let Err(error) = save.run().await {
+            if let Err(error) = save.flush().await {
                 tracing::error!(%error, "Cannot flush Files places");
             }
         });
@@ -385,13 +441,18 @@ impl Places {
     pub(crate) fn shutdown(&self) -> Option<Shutdown> {
         Some(Shutdown {
             store: Arc::downgrade(self.store.as_ref()?),
-            pending: Arc::downgrade(&self.pending),
+            queue: Arc::downgrade(&self.queue),
         })
     }
 
     fn change(&mut self, change: Change) {
         change.apply(&mut self.snapshot);
-        self.pending.lock().expect("place edits lock").push(change);
+        self.queue
+            .edits
+            .lock()
+            .expect("place edits lock")
+            .pending
+            .push(change);
     }
 
     pub(crate) fn record(&mut self, location: impl Into<Location>) {
@@ -473,17 +534,28 @@ impl Places {
         self.change(Change::Details { location, visible });
     }
 
+    #[cfg(test)]
     pub(crate) fn has_pending(&self) -> bool {
-        !self.pending.lock().expect("place edits lock").is_empty()
+        !self
+            .queue
+            .edits
+            .lock()
+            .expect("place edits lock")
+            .pending
+            .is_empty()
     }
 
     pub(crate) fn take_save(&mut self) -> Option<Save> {
-        if !self.has_pending() {
+        let has_work = {
+            let edits = self.queue.edits.lock().expect("place edits lock");
+            !edits.pending.is_empty() || !edits.in_flight.is_empty()
+        };
+        if !has_work {
             return None;
         }
         Some(Save {
             store: self.store.clone()?,
-            pending: self.pending.clone(),
+            queue: self.queue.clone(),
         })
     }
 
@@ -492,9 +564,11 @@ impl Places {
     }
 
     pub(crate) fn accept(&mut self, mut snapshot: Snapshot) {
-        for change in self.pending.lock().expect("place edits lock").iter() {
+        let edits = self.queue.edits.lock().expect("place edits lock");
+        for change in edits.in_flight.iter().chain(edits.pending.iter()) {
             change.apply(&mut snapshot);
         }
+        drop(edits);
         self.snapshot = snapshot;
     }
 }

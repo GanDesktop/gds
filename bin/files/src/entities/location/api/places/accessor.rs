@@ -352,6 +352,26 @@ impl<'tx, 'db> Accessor<'tx, 'db> {
         Ok(places)
     }
 
+    async fn saved_locations(&mut self, kind: Kind) -> Result<Vec<Location>, Error> {
+        let mut locations = Vec::new();
+        for row in SavedLocation::filter(SavedLocation::fields().kind().eq(kind))
+            .order_by(SavedLocation::fields().position().asc())
+            .exec(self.tx)
+            .await?
+        {
+            let scope = ViewKey {
+                kind: row.location_kind,
+                identity: row.identity,
+                path: row.path,
+            }
+            .into_scope()?;
+            if let ViewScope::Location(location) = scope {
+                locations.push(location);
+            }
+        }
+        Ok(locations)
+    }
+
     async fn write_change(&mut self, change: &Change) -> Result<(), Error> {
         match change {
             Change::Favorite { location, present } => {
@@ -362,7 +382,7 @@ impl<'tx, 'db> Accessor<'tx, 'db> {
                 self.save_location(Kind::Pin, location, *present).await?
             }
             Change::PinOrder(order) => {
-                let mut locations = self.snapshot().await?.pinned;
+                let mut locations = self.saved_locations(Kind::Pin).await?;
                 crate::entities::location::model::places::reorder_existing(&mut locations, order);
                 for (position, location) in locations.iter().enumerate() {
                     let key = ViewKey::new(&ViewScope::Location(location.clone()))?;
@@ -381,7 +401,12 @@ impl<'tx, 'db> Accessor<'tx, 'db> {
                 self.save_quick_access(location, *present).await?;
             }
             Change::QuickAccessOrder(order) => {
-                let mut locations = self.snapshot().await?.quick_access;
+                let mut locations: Vec<Location> = self
+                    .quick_access_entries()
+                    .await?
+                    .into_iter()
+                    .map(|entry| entry.location)
+                    .collect();
                 crate::entities::location::model::places::reorder_existing(&mut locations, order);
                 for (position, location) in locations.iter().enumerate() {
                     let key = ViewKey::new(&ViewScope::Location(location.clone()))?;

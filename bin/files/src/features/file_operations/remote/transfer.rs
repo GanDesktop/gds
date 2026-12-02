@@ -8,12 +8,13 @@ use std::{
     path::{Path, PathBuf},
     pin::Pin,
     sync::atomic::{AtomicU64, Ordering},
-    time::{SystemTime, UNIX_EPOCH},
+    time::{Duration, SystemTime, UNIX_EPOCH},
 };
 use tokio::sync::watch;
 use tokio_util::sync::CancellationToken;
 
 pub(crate) const DEFAULT_BUFFER_SIZE: usize = 128 * 1024;
+const REMOTE_CLEANUP_TIMEOUT: Duration = Duration::from_secs(5);
 
 #[derive(Clone, Copy, Debug)]
 pub(crate) struct CopyOptions {
@@ -59,6 +60,12 @@ enum Reservation {
     File(WriteStream),
 }
 
+#[derive(Debug)]
+struct RootCommit {
+    undo: Vec<super::super::history::Step>,
+    post_error: Option<Error>,
+}
+
 /// Copy each root to an exclusive staging entry and publish without replacing targets.
 pub(crate) async fn copy(
     tasks: gds::service::task_manager::Scope,
@@ -82,15 +89,25 @@ pub(crate) async fn copy(
             break;
         }
         match work.copy_root(&source, &destination).await {
-            Ok(undo) => {
-                report.completed.push(source);
-                report.undo.extend(undo);
+            Ok(commit) => {
+                report.undo.extend(commit.undo);
+                if let Some(error) = commit.post_error {
+                    report.failures.push((source.label(), error.to_string()));
+                } else {
+                    report.completed.push(source);
+                }
             }
             Err(Error::Cancelled) => {
                 report.cancelled = true;
                 break;
             }
-            Err(error) => report.failures.push((source.label(), error.to_string())),
+            Err(error) => {
+                report.failures.push((source.label(), error.to_string()));
+                if work.cancel.is_cancelled() {
+                    report.cancelled = true;
+                    break;
+                }
+            }
         }
     }
     report
@@ -183,7 +200,7 @@ impl Work {
         staging_dir: tempfile::TempDir,
         staged_path: PathBuf,
         directory: &Path,
-    ) -> Result<Vec<super::super::history::Step>, Error> {
+    ) -> Result<RootCommit, Error> {
         let batch = match super::super::transfer::Batch::new(super::super::transfer::Request {
             paths: vec![staged_path],
             destination: directory.to_path_buf(),
@@ -199,7 +216,7 @@ impl Work {
         self.tasks
             .spawn_blocking_named(
                 "Commit downloaded files",
-                move || -> Result<Vec<super::super::history::Step>, Error> {
+                move || -> Result<RootCommit, Error> {
                     let result = batch.execute();
                     let mut undo = Vec::new();
                     let mut transfer_error = None;
@@ -233,8 +250,26 @@ impl Work {
                     let staging_path = staging_dir.path().to_path_buf();
                     let cleanup = staging_dir.close();
                     match (transfer_error, cleanup) {
-                        (None, Ok(())) => Ok(undo),
-                        (None, Err(cleanup)) => Err(Error::Io(cleanup)),
+                        (None, Ok(())) => Ok(RootCommit {
+                            undo,
+                            post_error: None,
+                        }),
+                        (None, Err(cleanup)) => Ok(RootCommit {
+                            undo,
+                            post_error: Some(Error::Io(cleanup)),
+                        }),
+                        (Some(operation), Ok(())) if !undo.is_empty() => Ok(RootCommit {
+                            undo,
+                            post_error: Some(operation),
+                        }),
+                        (Some(operation), Err(cleanup)) if !undo.is_empty() => Ok(RootCommit {
+                            undo,
+                            post_error: Some(Error::LocalStagingCleanup {
+                                path: staging_path,
+                                operation: Box::new(operation),
+                                cleanup,
+                            }),
+                        }),
                         (Some(operation), Ok(())) => Err(operation),
                         (Some(operation), Err(cleanup)) => Err(Error::LocalStagingCleanup {
                             path: staging_path,
@@ -253,31 +288,35 @@ impl Work {
         &mut self,
         source: &Resource,
         destination: &Resource,
-    ) -> Result<Vec<super::super::history::Step>, Error> {
+    ) -> Result<RootCommit, Error> {
         let name = source.name()?;
-        let target = destination.child(&name)?;
-        if let (
-            Resource::Remote {
-                address: source, ..
-            },
-            Resource::Remote {
-                address: target, ..
-            },
-        ) = (source, &target)
-            && source.connection_key() == target.connection_key()
-            && (source.path() == target.path()
-                || target
-                    .path()
-                    .starts_with(&format!("{}/", source.path().trim_end_matches('/'))))
-        {
-            return Err(Error::Unsupported("copying a directory into itself"));
-        }
         match destination {
-            Resource::Local(directory) => self.download_to_local(source, directory, &name).await,
-            Resource::Remote { address, session } => self
-                .upload_to_remote(source, &target, address, session)
-                .await
-                .map(|()| Vec::new()),
+            Resource::Local(directory) => {
+                Address::validate_name(&name, gds::service::remote::Protocol::Sftp)?;
+                self.download_to_local(source, directory, &name).await
+            }
+            Resource::Remote { address, session } => {
+                let target = address.child(&name)?;
+                if let Resource::Remote {
+                    address: source_address,
+                    ..
+                } = source
+                    && source_address.connection_key() == target.connection_key()
+                    && (source_address.path() == target.path()
+                        || target.path().starts_with(&format!(
+                            "{}/",
+                            source_address.path().trim_end_matches('/')
+                        )))
+                {
+                    return Err(Error::Unsupported("copying a directory into itself"));
+                }
+                self.upload_to_remote(source, &target, address, session)
+                    .await
+                    .map(|()| RootCommit {
+                        undo: Vec::new(),
+                        post_error: None,
+                    })
+            }
         }
     }
 
@@ -288,13 +327,29 @@ impl Work {
         source: &Resource,
         directory: &Path,
         name: &str,
-    ) -> Result<Vec<super::super::history::Step>, Error> {
-        if let Resource::Local(source) = source
-            && tokio::fs::canonicalize(directory)
-                .await?
-                .starts_with(tokio::fs::canonicalize(source).await?)
-        {
-            return Err(Error::Unsupported("copying a directory into itself"));
+    ) -> Result<RootCommit, Error> {
+        if let Resource::Local(source) = source {
+            // Canonicalize only the source parent so a leaf symlink is not followed
+            // into its target directory (matching `transfer::check_into_self`).
+            let canonical_source = match (source.parent(), source.file_name()) {
+                (Some(parent), Some(leaf)) => {
+                    let parent = if parent.as_os_str().is_empty() {
+                        Path::new(".")
+                    } else {
+                        parent
+                    };
+                    tokio::fs::canonicalize(parent).await?.join(leaf)
+                }
+                _ => tokio::fs::canonicalize(source).await?,
+            };
+            let metadata = tokio::fs::symlink_metadata(&canonical_source).await?;
+            if metadata.is_dir()
+                && tokio::fs::canonicalize(directory)
+                    .await?
+                    .starts_with(&canonical_source)
+            {
+                return Err(Error::Unsupported("copying a directory into itself"));
+            }
         }
         let staging_dir = self.create_local_staging(directory).await?;
         let staged_path = staging_dir.path().join(name);
@@ -315,7 +370,7 @@ impl Work {
     async fn upload_to_remote(
         &mut self,
         source: &Resource,
-        target: &Resource,
+        target: &Address,
         address: &Address,
         session: &Session,
     ) -> Result<(), Error> {
@@ -337,19 +392,26 @@ impl Work {
         let result = self.copy_tree(source, &staged, reserved).await;
         let result = match result {
             Ok(()) if self.cancel.is_cancelled() => Err(Error::Cancelled),
-            Ok(()) => {
-                let Resource::Remote {
-                    address: target, ..
-                } = target
-                else {
-                    unreachable!()
-                };
-                session.rename(&stage, target).await.map_err(Error::from)
-            }
+            Ok(()) => session.rename(&stage, target).await.map_err(Error::from),
             Err(error) => Err(error),
         };
         if let Err(operation) = result {
-            let cleanup = staged.remove_tree(&CancellationToken::new()).await;
+            let cleanup_cancel = self.tasks.token().child_token();
+            let cleanup = match tokio::time::timeout(
+                REMOTE_CLEANUP_TIMEOUT,
+                staged.remove_tree(&cleanup_cancel),
+            )
+            .await
+            {
+                Ok(outcome) => outcome,
+                Err(_) => {
+                    cleanup_cancel.cancel();
+                    Err(Error::Io(std::io::Error::new(
+                        std::io::ErrorKind::TimedOut,
+                        "timed out removing remote staging entry",
+                    )))
+                }
+            };
             return match cleanup {
                 Ok(()) => Err(operation),
                 Err(cleanup) => Err(Error::StagingCleanup {
@@ -396,7 +458,7 @@ impl Work {
                         Reservation::File(file) => file,
                         _ => target.create_new().await?,
                     };
-                    let mut input = match source.open_read().await {
+                    let mut input = match source.open_read(&self.tasks).await {
                         Ok(file) => file,
                         Err(error) => {
                             let close = output.close().await;

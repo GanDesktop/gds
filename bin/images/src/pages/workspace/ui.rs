@@ -47,7 +47,6 @@ use crate::{
 struct State {
     doc: Option<DocumentState>,
     metadata: Option<MetadataState>,
-    memory_thumbnail: Option<zgui_image::ImageBytes>,
     catalog: CatalogState,
     tool: ToolFsm,
     history: EditHistory,
@@ -64,7 +63,6 @@ impl State {
     fn clear_document(&mut self) {
         self.doc = None;
         self.metadata = None;
-        self.memory_thumbnail = None;
         self.tool.selection.clear();
         self.tool.staged_crop = None;
         self.tool.interaction = ActiveInteraction::Idle;
@@ -92,17 +90,20 @@ pub(super) enum InlineEdit {
     #[default]
     None,
     Rename {
-        value: RwSignal<String>,
+        value: RwSignal<String, LocalStorage>,
         node: NodeRef,
     },
     Text {
-        value: RwSignal<String>,
+        value: RwSignal<String, LocalStorage>,
         node: NodeRef,
     },
 }
 
 pub(super) enum Pending {
-    Open(Origin),
+    Open {
+        origin: Origin,
+        catalog: Option<CatalogState>,
+    },
     Trash(PathBuf),
     Quit,
 }
@@ -119,6 +120,82 @@ pub(super) struct ConfirmPrompt {
     pub(super) action: Pending,
 }
 
+pub(super) struct ConfirmState {
+    open: RwSignal<bool, LocalStorage>,
+    kind: RwSignal<ConfirmKind, LocalStorage>,
+    generation: RwSignal<u64, LocalStorage>,
+    pending: RefCell<Option<ConfirmPrompt>>,
+}
+
+impl ConfirmState {
+    pub(super) fn new() -> Self {
+        Self {
+            open: RwSignal::new_local(false),
+            kind: RwSignal::new_local(ConfirmKind::default()),
+            generation: RwSignal::new_local(0),
+            pending: RefCell::default(),
+        }
+    }
+
+    pub(super) fn open_signal(&self) -> RwSignal<bool, LocalStorage> {
+        self.open
+    }
+
+    pub(super) fn kind_signal(&self) -> RwSignal<ConfirmKind, LocalStorage> {
+        self.kind
+    }
+
+    pub(super) fn generation_signal(&self) -> RwSignal<u64, LocalStorage> {
+        self.generation
+    }
+
+    pub(super) fn is_open_untracked(&self) -> bool {
+        self.open.get_untracked()
+    }
+
+    pub(super) fn show(&self, prompt: ConfirmPrompt) {
+        self.kind.set(prompt.kind.clone());
+        *self.pending.borrow_mut() = Some(prompt);
+        self.generation.update(|g| *g += 1);
+        self.open.set(true);
+    }
+
+    pub(super) fn take_pending(&self) -> Option<ConfirmPrompt> {
+        self.pending.borrow_mut().take()
+    }
+}
+
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub(super) enum ClipboardBannerState {
+    #[default]
+    Idle,
+    Probing,
+    Offered(ClipboardOfferKind),
+    Dismissed,
+}
+
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub(super) enum RenderSchedule {
+    #[default]
+    Idle,
+    Running,
+    RunningQueued,
+}
+
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub(super) enum LoadState {
+    #[default]
+    Idle,
+    Local,
+    Memory,
+}
+
+impl LoadState {
+    pub(super) const fn is_loading(self) -> bool {
+        !matches!(self, Self::Idle)
+    }
+}
+
 struct Workspace {
     owner: Owner,
     scope: Scope,
@@ -132,25 +209,20 @@ struct Workspace {
     overlay: RwSignal<u64>,
     settings: RwSignal<bool, LocalStorage>,
     about: RwSignal<bool, LocalStorage>,
-    confirm_open: RwSignal<bool, LocalStorage>,
-    confirm_kind: RwSignal<ConfirmKind, LocalStorage>,
-    confirm_generation: RwSignal<u64, LocalStorage>,
-    pending: RefCell<Option<ConfirmPrompt>>,
+    confirm: ConfirmState,
     active_popover: RwSignal<ActivePopover, LocalStorage>,
     inline_edit: RwSignal<InlineEdit, LocalStorage>,
+    inline_value: RwSignal<String, LocalStorage>,
     custom_sizes: RwSignal<inspector::CustomSizes, LocalStorage>,
     fonts: RwSignal<Vec<gds::ui::field::SearchOption>, LocalStorage>,
     viewport: NodeRef,
     size: Cell<Size2>,
-    loading: RwSignal<bool, LocalStorage>,
+    load_state: RwSignal<LoadState, LocalStorage>,
     busy: RwSignal<bool, LocalStorage>,
     epoch: Cell<u64>,
     cancel: RefCell<CancellationToken>,
-    rendering: Cell<bool>,
-    queued: Cell<bool>,
-    clipboard_offer: RefCell<Option<ClipboardOfferKind>>,
-    clipboard_had_offer: Cell<bool>,
-    clipboard_probing: Cell<bool>,
+    render_schedule: Cell<RenderSchedule>,
+    clipboard: RefCell<ClipboardBannerState>,
 }
 
 #[derive(Clone, Copy)]
@@ -215,14 +287,15 @@ impl Page {
         if active.get_untracked() != ActivePopover::None {
             active.set(ActivePopover::None);
         }
+        gds::ui::dialog::dismiss_transients();
     }
 
     fn open_rename(self, initial: String) {
         self.dismiss_popovers();
         let w = self.window();
-        let value = w.owner.with(|| RwSignal::new(initial));
+        w.inline_value.set(initial);
         w.inline_edit.set(InlineEdit::Rename {
-            value,
+            value: w.inline_value,
             node: NodeRef::new(),
         });
     }
@@ -241,7 +314,7 @@ impl Page {
         )
     }
 
-    fn rename_editor(self) -> Option<(RwSignal<String>, NodeRef)> {
+    fn rename_editor(self) -> Option<(RwSignal<String, LocalStorage>, NodeRef)> {
         match self.window().inline_edit.get_untracked() {
             InlineEdit::Rename { value, node } => Some((value, node)),
             InlineEdit::None | InlineEdit::Text { .. } => None,
@@ -251,9 +324,9 @@ impl Page {
     fn open_text_editor(self, initial: String) {
         self.dismiss_popovers();
         let w = self.window();
-        let value = w.owner.with(|| RwSignal::new(initial));
+        w.inline_value.set(initial);
         w.inline_edit.set(InlineEdit::Text {
-            value,
+            value: w.inline_value,
             node: NodeRef::new(),
         });
     }
@@ -287,8 +360,29 @@ impl Page {
     }
 
     fn is_clipboard_dismissed(self) -> bool {
-        let w = self.window();
-        w.clipboard_had_offer.get() && w.clipboard_offer.borrow().is_none()
+        matches!(
+            *self.window().clipboard.borrow(),
+            ClipboardBannerState::Dismissed
+        )
+    }
+
+    fn spawn_blocking<T: Send + 'static>(
+        self,
+        name: &'static str,
+        job: impl FnOnce() -> anyhow::Result<T> + Send + 'static,
+    ) -> impl Future<Output = anyhow::Result<T>> {
+        let fonts = Gds::try_current()
+            .map(|app| app.fonts())
+            .unwrap_or_default();
+        let task = self
+            .window()
+            .scope
+            .spawn_blocking_named(name, move || fonts.scope(job));
+        async move {
+            task.await
+                .map_err(anyhow::Error::from)
+                .and_then(std::convert::identity)
+        }
     }
 
     fn background<T: Send + 'static>(
@@ -297,19 +391,9 @@ impl Page {
         job: impl FnOnce() -> anyhow::Result<T> + Send + 'static,
         done: impl FnOnce(anyhow::Result<T>) + 'static,
     ) {
-        let fonts = Gds::try_current()
-            .map(|app| app.fonts())
-            .unwrap_or_default();
-        let task = self
-            .window()
-            .scope
-            .spawn_blocking_named(name, move || fonts.scope(job));
+        let work = self.spawn_blocking(name, job);
         self.local(async move {
-            done(
-                task.await
-                    .map_err(anyhow::Error::from)
-                    .and_then(std::convert::identity),
-            );
+            done(work.await);
         });
     }
 
@@ -339,6 +423,33 @@ impl Page {
         self.repaint();
     }
 
+    pub(super) fn is_loading(self) -> bool {
+        self.window().load_state.get().is_loading()
+    }
+
+    pub(super) fn is_loading_untracked(self) -> bool {
+        self.window().load_state.get_untracked().is_loading()
+    }
+
+    pub(super) fn filmstrip_available(self) -> bool {
+        let w = self.window();
+        w.version.track();
+        match w.load_state.get() {
+            LoadState::Local => true,
+            LoadState::Idle | LoadState::Memory => self.read(|s| {
+                s.doc
+                    .as_ref()
+                    .is_some_and(|d| d.decoded.origin.path().is_some())
+            }),
+        }
+    }
+
+    pub(super) fn inspector_available(self) -> bool {
+        let w = self.window();
+        w.version.track();
+        w.load_state.get().is_loading() || self.read(|s| s.doc.is_some())
+    }
+
     fn request(self, action: Pending) {
         if self.window().busy.get_untracked() {
             return;
@@ -346,7 +457,7 @@ impl Page {
         self.flush_text();
         let kind = match &action {
             Pending::Trash(path) => Some(ConfirmKind::Trash(path.clone())),
-            Pending::Open(_) | Pending::Quit => self.dirty().then_some(ConfirmKind::Discard),
+            Pending::Open { .. } | Pending::Quit => self.dirty().then_some(ConfirmKind::Discard),
         };
         if let Some(kind) = kind {
             self.open_confirm(ConfirmPrompt { kind, action });
@@ -357,16 +468,12 @@ impl Page {
 
     fn open_confirm(self, prompt: ConfirmPrompt) {
         self.dismiss_popovers();
-        let w = self.window();
-        w.confirm_kind.set(prompt.kind.clone());
-        *w.pending.borrow_mut() = Some(prompt);
-        w.confirm_generation.update(|g| *g += 1);
-        w.confirm_open.set(true);
+        self.window().confirm.show(prompt);
     }
 
     fn proceed(self, action: Pending) {
         match action {
-            Pending::Open(origin) => self.load(origin),
+            Pending::Open { origin, catalog } => self.load_with_catalog(origin, catalog),
             Pending::Trash(path) => self.trash(path),
             Pending::Quit => Gds::current().tasks().request_quit(),
         }
@@ -382,7 +489,6 @@ pub fn mount(
     workflow: CaptureWorkflow,
     is_capture: bool,
     prefs: preferences::Service,
-    notices: Vec<String>,
 ) -> AnyView {
     let scope = Gds::current().tasks().owner_scope("Images workspace");
     let cache = Cache::with_scope(scope.clone(), Default::default());
@@ -399,12 +505,10 @@ pub fn mount(
         overlay: RwSignal::new(0),
         settings: RwSignal::new_local(false),
         about: RwSignal::new_local(false),
-        confirm_open: RwSignal::new_local(false),
-        confirm_kind: RwSignal::new_local(ConfirmKind::default()),
-        confirm_generation: RwSignal::new_local(0),
-        pending: RefCell::default(),
+        confirm: ConfirmState::new(),
         active_popover: RwSignal::new_local(ActivePopover::default()),
         inline_edit: RwSignal::new_local(InlineEdit::default()),
+        inline_value: RwSignal::new_local(String::new()),
         custom_sizes: RwSignal::new_local(inspector::CustomSizes::default()),
         fonts: RwSignal::new_local(vec![gds::ui::field::SearchOption::new(
             "sans-serif",
@@ -412,15 +516,12 @@ pub fn mount(
         )]),
         viewport: NodeRef::new(),
         size: Cell::new(Size2::new(1., 1.)),
-        loading: RwSignal::new_local(false),
+        load_state: RwSignal::new_local(LoadState::Idle),
         busy: RwSignal::new_local(false),
         epoch: Cell::new(0),
         cancel: RefCell::new(scope.token().child_token()),
-        rendering: Cell::new(false),
-        queued: Cell::new(false),
-        clipboard_offer: RefCell::default(),
-        clipboard_had_offer: Cell::new(false),
-        clipboard_probing: Cell::new(false),
+        render_schedule: Cell::new(RenderSchedule::Idle),
+        clipboard: RefCell::new(ClipboardBannerState::Idle),
     })));
     p.background(
         "Load annotation font families",
@@ -465,19 +566,6 @@ pub fn mount(
                 p.change(|s| s.history.break_coalesce());
             }
         })
-    });
-    let err = prefs.error();
-    let observer = RenderEffect::new(move |prev: Option<Option<String>>| {
-        let current = err.get();
-        if let Some(message) = &current
-            && prev.as_ref().and_then(Option::as_ref) != Some(message)
-        {
-            p.error(gds::t_untracked!(
-                "settings-save-failed",
-                error = message.clone()
-            ));
-        }
-        current
     });
     let title_effect = try_use_window().map(|win| {
         let presented = win.presented();
@@ -533,9 +621,10 @@ pub fn mount(
             }
         }
     });
-    on_cleanup_local(move || drop((close, focus, resize, observer, title_effect)));
+    on_cleanup_local(move || drop((close, focus, resize, title_effect)));
     match mode {
         LaunchMode::OpenFile(path) => p.load(Origin::LocalFile { path, stamp: None }),
+        LaunchMode::OpenDirectory(dir) => p.open_directory(dir),
         LaunchMode::Stdin(bytes) => p.load(Origin::Memory {
             kind: MemoryOrigin::Stdin,
             bytes,
@@ -543,13 +632,6 @@ pub fn mount(
         }),
         LaunchMode::Clipboard => p.open_clipboard(),
         LaunchMode::EmptySmartState => p.probe_clipboard(),
-    }
-    if !notices.is_empty() {
-        p.local(async move {
-            for notice in notices {
-                notifications::warning(notice);
-            }
-        });
     }
     use chrome::WorkspaceViewProps;
     AnyView::new(view! { KeytipHost { WorkspaceView(page = p) } })

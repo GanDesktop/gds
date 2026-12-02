@@ -14,6 +14,7 @@ const SECTIONS: &[(&str, &[Command])] = &[
     (
         "help-application",
         &[
+            Command::NewWindow,
             Command::Menu,
             Command::Settings,
             Command::Help,

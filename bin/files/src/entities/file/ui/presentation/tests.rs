@@ -300,3 +300,13 @@ fn broad_type_label_distinguishes_desktop_entries_shortcuts_symlinks_and_disk_im
         "shortcut"
     );
 }
+
+#[test]
+fn format_size_covers_bytes_through_tebibytes() {
+    assert_eq!(format_size(512), "512 B");
+    assert_eq!(format_size(1024), "1.0 KiB");
+    assert_eq!(format_size(1024 * 1024), "1.0 MiB");
+    assert_eq!(format_size(1024_u64.pow(3)), "1.0 GiB");
+    assert_eq!(format_size(1024_u64.pow(4)), "1.0 TiB");
+    assert_eq!(format_size(1024_u64.pow(4) * 3 / 2), "1.5 TiB");
+}

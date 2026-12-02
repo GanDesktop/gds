@@ -5,7 +5,7 @@ use crate::ui::{
     keytips::{self, HintPlacement},
     navigation::NavItemProps,
     sidebar::{SideBarContentProps, SideBarProps, SidebarPresentation},
-    tooltip::TooltipTextProps,
+    tooltip::{TooltipTextProps, TooltipTransientGuardProps},
 };
 use zgui::vocab::{Key, Modifiers, NamedKey};
 use zgui::{css, prelude::*, view::install_stylesheet, vocab::Role};
@@ -132,7 +132,7 @@ pub fn SettingsColumn(children: Children) -> impl IntoView {
 #[component]
 pub fn SettingsNavigation(
     #[prop(into)] presentation: Signal<SidebarPresentation, LocalStorage>,
-    #[prop(into)] label: String,
+    #[prop(into)] label: Signal<String, LocalStorage>,
     #[prop(attrs)] attrs: Attrs,
     children: Children,
 ) -> impl IntoView {
@@ -158,11 +158,14 @@ fn cycle_shortcut(previous: bool) -> Shortcut {
 }
 
 pub fn adjacent_page(current: usize, count: usize, previous: bool) -> usize {
-    (current + if previous { count - 1 } else { 1 }) % count
+    if count == 0 {
+        return 0;
+    }
+    (current % count + if previous { count - 1 } else { 1 }) % count
 }
 
 pub fn category_shortcut(current: usize, destination: usize, count: usize) -> Option<Shortcut> {
-    if current == destination {
+    if count == 0 || current == destination {
         return None;
     }
     [false, true]
@@ -246,8 +249,10 @@ pub fn SettingsCategory(
         }
     };
 
+    crate::ui::shortcut::install_shortcut_hint_stylesheet();
     AnyView::new(view! {
         Tooltip(delay = TOOLTIP_DELAY) {
+            TooltipTransientGuard()
             TooltipTrigger {{nav_row}}
             TooltipContent(class = "gds-tooltip-content", arrow = false) {
                 row(class = "gds-shortcut-hint") {

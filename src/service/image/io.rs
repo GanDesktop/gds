@@ -8,6 +8,11 @@ mod tests;
 
 use std::{fs, io::Write as _, path::Path};
 
+use crate::persistence::{
+    self,
+    regular_file::{self, SymlinkPolicy},
+};
+
 use super::{Error, source::FileStamp};
 
 /// Write policy controlling whether an existing destination may be overwritten.
@@ -133,7 +138,7 @@ fn validate_destination_meta(
 pub(crate) fn open_for_read(
     path: &Path,
 ) -> Result<(fs::File, fs::Metadata, Option<FileStamp>), Error> {
-    match open_regular_fd(path, false) {
+    match open_regular_fd(path, SymlinkPolicy::Reject) {
         Ok(Some((file, meta))) => {
             let stamp = Some(FileStamp::from_metadata(path, &meta)?);
             Ok((file, meta, stamp))
@@ -143,7 +148,7 @@ pub(crate) fn open_for_read(
             std::io::Error::from(std::io::ErrorKind::NotFound),
         )),
         Err(Error::Symlink(_)) => {
-            let Some((file, meta)) = open_regular_fd(path, true)? else {
+            let Some((file, meta)) = open_regular_fd(path, SymlinkPolicy::Follow)? else {
                 return Err(Error::io(
                     Some(path.to_path_buf()),
                     std::io::Error::from(std::io::ErrorKind::NotFound),
@@ -159,95 +164,42 @@ pub(crate) fn open_for_read(
 pub(crate) fn open_existing_no_follow(
     path: &Path,
 ) -> Result<Option<(fs::File, fs::Metadata)>, Error> {
-    open_regular_fd(path, false)
+    open_regular_fd(path, SymlinkPolicy::Reject)
 }
 
 fn open_regular_fd(
     path: &Path,
-    follow_symlinks: bool,
+    policy: SymlinkPolicy,
 ) -> Result<Option<(fs::File, fs::Metadata)>, Error> {
-    let file = {
-        #[cfg(target_os = "linux")]
-        {
-            use rustix::{
-                fs::{CWD, Mode, OFlags, openat},
-                io::Errno,
-            };
-            let mut flags = OFlags::RDONLY | OFlags::CLOEXEC | OFlags::NONBLOCK;
-            if !follow_symlinks {
-                flags |= OFlags::NOFOLLOW;
-            }
-            match openat(CWD, path, flags, Mode::empty()) {
-                Ok(fd) => fs::File::from(fd),
-                Err(Errno::NOENT) => return Ok(None),
-                Err(Errno::LOOP) if !follow_symlinks => {
-                    return Err(Error::Symlink(path.to_path_buf()));
-                }
-                Err(err) => return Err(Error::io(Some(path.to_path_buf()), err.into())),
-            }
+    match regular_file::open(path, policy) {
+        Ok(opened) => Ok(Some((opened.file, opened.metadata))),
+        Err(err) if err.kind() == std::io::ErrorKind::NotFound => Ok(None),
+        Err(err) if policy == SymlinkPolicy::Reject && is_symlink_open_error(path, &err) => {
+            Err(Error::Symlink(path.to_path_buf()))
         }
-        #[cfg(not(target_os = "linux"))]
-        {
-            let mut options = fs::OpenOptions::new();
-            options.read(true);
-            #[cfg(unix)]
-            {
-                use std::os::unix::fs::OpenOptionsExt as _;
-                let mut flags = nix::libc::O_CLOEXEC | nix::libc::O_NONBLOCK;
-                if !follow_symlinks {
-                    flags |= nix::libc::O_NOFOLLOW;
-                }
-                options.custom_flags(flags);
-            }
-            match options.open(path) {
-                Ok(file) => file,
-                Err(err) if err.kind() == std::io::ErrorKind::NotFound => return Ok(None),
-                #[cfg(unix)]
-                Err(err) if !follow_symlinks && err.raw_os_error() == Some(nix::libc::ELOOP) => {
-                    return Err(Error::Symlink(path.to_path_buf()));
-                }
-                Err(err) => return Err(Error::io(Some(path.to_path_buf()), err)),
-            }
-        }
-    };
-
-    let meta = file
-        .metadata()
-        .map_err(|source| Error::io(Some(path.to_path_buf()), source))?;
-    if !meta.is_file() {
-        return Err(Error::io(
-            Some(path.to_path_buf()),
-            std::io::Error::new(
-                std::io::ErrorKind::InvalidInput,
-                "target is not a regular file",
-            ),
-        ));
+        Err(err) => Err(Error::io(Some(path.to_path_buf()), err)),
     }
-    Ok(Some((file, meta)))
+}
+
+fn is_symlink_open_error(path: &Path, err: &std::io::Error) -> bool {
+    #[cfg(unix)]
+    {
+        let _ = path;
+        err.raw_os_error() == Some(nix::libc::ELOOP)
+    }
+    #[cfg(not(unix))]
+    {
+        err.kind() == std::io::ErrorKind::InvalidInput
+            && fs::symlink_metadata(path).is_ok_and(|meta| meta.file_type().is_symlink())
+    }
 }
 
 fn check_writable(path: &Path, metadata: &fs::Metadata) -> Result<(), Error> {
-    let readonly = metadata.permissions().readonly();
-    #[cfg(unix)]
-    let readonly = {
-        use std::os::unix::fs::PermissionsExt as _;
-        // Check mode bits as well as `access(W_OK)` so root-owned test runners
-        // still reject `0o444` fixtures while non-root users detect root-owned
-        // `0o644` files and `EROFS`/ACL mounts.
-        if readonly || (metadata.permissions().mode() & 0o222) == 0 {
-            true
-        } else {
-            match nix::unistd::access(path, nix::unistd::AccessFlags::W_OK) {
-                Ok(()) => false,
-                Err(nix::errno::Errno::EACCES | nix::errno::Errno::EROFS) => true,
-                Err(err) => return Err(Error::io(Some(path.to_path_buf()), err.into())),
-            }
-        }
-    };
-    if readonly {
-        return Err(Error::ReadOnly(path.to_path_buf()));
-    }
-    Ok(())
+    persistence::check_writable(path, metadata).map_err(|err| match err {
+        persistence::Error::ReadOnly(path) => Error::ReadOnly(path),
+        persistence::Error::Io { path, source } => Error::io(Some(path), source),
+        other => Error::io(Some(path.to_path_buf()), std::io::Error::other(other)),
+    })
 }
 
 fn create_umask_temp(parent: &Path, target: &Path) -> Result<tempfile::NamedTempFile, Error> {

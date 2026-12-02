@@ -1,6 +1,4 @@
-use std::cell::{Cell, RefCell};
-use std::path::PathBuf;
-use std::rc::Rc;
+mod summary;
 
 use gds::service::file_inspection::{
     ExternalProbeReport, ExternalThumbnailers, SandboxError, ThumbnailerInfo,
@@ -14,16 +12,18 @@ use gds::ui::settings::{
     SettingRowProps,
 };
 use gds::ui::{IconName, IconProps, ToggleSwitchProps};
-use gds::{app::Gds, i18n, service::task_manager};
+use gds::{i18n, service::task_manager};
+use tokio_util::sync::CancellationToken;
 use zgui::prelude::*;
-use zgui::reactive::{
-    LocalStorage, Owner as UiOwner, ReadSignal, RenderEffect, RwSignal, on_cleanup_local,
-    spawn_local,
-};
+use zgui::reactive::{LocalStorage, ReadSignal, RwSignal};
 use zgui::view::install_stylesheet;
 use zgui::{css, view};
 use zgui_ui_primitives::Binding;
 
+use self::summary::{
+    format_entry_tooltip, format_sandbox_error, summarize_all_categories, summarize_entry_formats,
+};
+use super::probe::{AsyncProbe, ProbeState};
 use super::{Preferences, View};
 use crate::entities::preferences::ThumbnailerCommands;
 
@@ -220,28 +220,16 @@ const THUMBNAILERS_CSS: &str = css!(
     "#
 );
 
-#[derive(Clone, Debug, PartialEq, Eq)]
-pub(super) enum State {
-    Checking(ThumbnailerCommands),
-    Done {
-        commands: ThumbnailerCommands,
-        sandbox: Result<PathBuf, SandboxError>,
-        discovered: Vec<ThumbnailerInfo>,
-        mime_count: usize,
-    },
-}
-
-#[derive(Clone)]
+#[derive(Clone, Copy)]
 pub(super) struct Probe {
-    state: RwSignal<State, LocalStorage>,
-    refresh: RwSignal<u64, LocalStorage>,
+    inner: AsyncProbe<ThumbnailerCommands, ExternalProbeReport>,
     discovered_open: RwSignal<bool, LocalStorage>,
 }
 
 impl Probe {
     pub(super) fn new(preferences: ReadSignal<Preferences, LocalStorage>) -> Self {
-        Self::new_with(preferences, |commands, cancel| async move {
-            ExternalThumbnailers::probe_report(commands.bwrap.as_deref(), &cancel).await
+        Self::new_with(preferences, |commands, scope, cancel| async move {
+            ExternalThumbnailers::probe_report_in(&scope, commands.bwrap.as_deref(), &cancel).await
         })
     }
 
@@ -250,133 +238,58 @@ impl Probe {
         probe_fn: F,
     ) -> Self
     where
-        F: Fn(ThumbnailerCommands, tokio_util::sync::CancellationToken) -> Fut + 'static,
+        F: Fn(ThumbnailerCommands, task_manager::Scope, CancellationToken) -> Fut + 'static,
         Fut: std::future::Future<Output = ExternalProbeReport> + Send + 'static,
     {
-        let initial_commands = preferences.with_untracked(|p| p.thumbnailers.commands.clone());
-        let state = RwSignal::new_local(State::Checking(initial_commands));
-        let refresh = RwSignal::new_local(0_u64);
-        let discovered_open = RwSignal::new_local(false);
-
-        let parent_scope = Gds::current()
-            .tasks()
-            .owner_scope("Settings external thumbnailers");
-        let ui_owner = UiOwner::current();
-        let in_flight: Rc<RefCell<Option<task_manager::Owner>>> = Rc::new(RefCell::new(None));
-        let generation: Rc<Cell<u64>> = Rc::new(Cell::new(0));
-        let last_key: Rc<RefCell<Option<(u64, ThumbnailerCommands)>>> = Rc::new(RefCell::new(None));
-
-        let in_flight_cleanup = Rc::clone(&in_flight);
-        on_cleanup_local(move || {
-            let previous = in_flight_cleanup.borrow_mut().take();
-            drop(previous);
-        });
-
-        let fx = RenderEffect::new(move |_| {
-            let seq = refresh.get();
-            let commands = preferences.with(|p| p.thumbnailers.commands.clone());
-
-            let unchanged = last_key
-                .borrow()
-                .as_ref()
-                .is_some_and(|(prev_seq, prev_cmds)| *prev_seq == seq && *prev_cmds == commands);
-            if unchanged {
-                return;
-            }
-            *last_key.borrow_mut() = Some((seq, commands.clone()));
-
-            let probe_gen = generation.get().wrapping_add(1);
-            generation.set(probe_gen);
-
-            let attempt_owner = parent_scope.named_child("Check external thumbnailers");
-            let attempt_scope = (*attempt_owner).clone();
-            let attempt_cancel = attempt_owner.token();
-            let cancelled_previous = in_flight.borrow_mut().replace(attempt_owner);
-            drop(cancelled_previous);
-
-            state.set(State::Checking(commands.clone()));
-
-            let future = probe_fn(commands.clone(), attempt_cancel);
-            let task = attempt_scope.spawn_cancellable_named("Check external thumbnailers", future);
-            let generation_check = Rc::clone(&generation);
-            let in_flight_done = Rc::clone(&in_flight);
-            let probe_commands = commands;
-
-            let deliver = move || {
-                spawn_local(async move {
-                    let result = task.await;
-                    if generation_check.get() != probe_gen {
-                        return;
-                    }
-                    if preferences.with_untracked(|p| p.thumbnailers.commands != probe_commands) {
-                        return;
-                    }
-                    let finished = in_flight_done.borrow_mut().take();
-                    drop(finished);
-
-                    let next = match result {
-                        Ok(ExternalProbeReport {
-                            discovered,
-                            mime_count,
-                            sandbox,
-                        }) => State::Done {
-                            commands: probe_commands,
-                            sandbox,
-                            discovered,
-                            mime_count,
-                        },
-                        Err(error) => State::Done {
-                            commands: probe_commands,
-                            sandbox: Err(SandboxError::ProbeFailed(error.to_string())),
-                            discovered: Vec::new(),
-                            mime_count: 0,
-                        },
-                    };
-                    state.set(next);
-                });
-            };
-
-            if let Some(ref owner) = ui_owner {
-                owner.with(deliver);
-            } else {
-                Gds::current().with(deliver);
-            }
-        });
-        on_cleanup_local(move || drop(fx));
-
         Self {
-            state,
-            refresh,
-            discovered_open,
+            inner: AsyncProbe::new(
+                preferences,
+                "Settings external thumbnailers",
+                "Check external thumbnailers",
+                |p| p.thumbnailers.commands.clone(),
+                probe_fn,
+                |error| ExternalProbeReport {
+                    discovered: Vec::new(),
+                    mime_count: 0,
+                    sandbox: Err(SandboxError::ProbeFailed(error.to_string())),
+                },
+            ),
+            discovered_open: RwSignal::new_local(false),
         }
     }
 
+    #[cfg(test)]
+    pub(super) fn seeded(commands: ThumbnailerCommands, report: ExternalProbeReport) -> Self {
+        Self {
+            inner: AsyncProbe::seeded(|p| p.thumbnailers.commands.clone(), commands, report),
+            discovered_open: RwSignal::new_local(false),
+        }
+    }
+
+    pub(super) fn activate(&self) {
+        self.inner.activate();
+    }
+
     fn bwrap_ready(&self, preferences: ReadSignal<Preferences, LocalStorage>) -> bool {
-        let current = preferences.with(|p| p.thumbnailers.commands.clone());
-        self.state.with(|state| {
-            matches!(
-                state,
-                State::Done {
-                    commands,
-                    sandbox: Ok(_),
-                    ..
-                } if *commands == current
-            )
-        })
+        self.inner
+            .with_current(preferences, |state, current| match state {
+                ProbeState::Done {
+                    key,
+                    value: ExternalProbeReport { sandbox: Ok(_), .. },
+                } => key == current,
+                _ => false,
+            })
     }
 
     fn bwrap_ready_untracked(&self, preferences: ReadSignal<Preferences, LocalStorage>) -> bool {
-        let current = preferences.with_untracked(|p| p.thumbnailers.commands.clone());
-        self.state.with_untracked(|state| {
-            matches!(
-                state,
-                State::Done {
-                    commands,
-                    sandbox: Ok(_),
-                    ..
-                } if *commands == current
-            )
-        })
+        self.inner
+            .with_current_untracked(preferences, |state, current| match state {
+                ProbeState::Done {
+                    key,
+                    value: ExternalProbeReport { sandbox: Ok(_), .. },
+                } => key == current,
+                _ => false,
+            })
     }
 
     fn can_enable(&self, preferences: ReadSignal<Preferences, LocalStorage>) -> bool {
@@ -390,319 +303,78 @@ impl Probe {
     }
 
     fn checking(&self, preferences: ReadSignal<Preferences, LocalStorage>) -> bool {
-        let current = preferences.with(|p| p.thumbnailers.commands.clone());
-        self.state
-            .with(|state| matches!(state, State::Checking(checked) if *checked == current))
+        self.inner.is_checking(preferences)
     }
 
     #[cfg(test)]
     fn checking_untracked(&self, preferences: ReadSignal<Preferences, LocalStorage>) -> bool {
-        let current = preferences.with_untracked(|p| p.thumbnailers.commands.clone());
-        self.state.with_untracked(
-            |state| matches!(state, State::Checking(checked) if *checked == current),
-        )
+        self.inner.is_checking_untracked(preferences)
+    }
+
+    #[cfg(test)]
+    fn state_untracked(&self) -> ProbeState<ThumbnailerCommands, ExternalProbeReport> {
+        self.inner.state_untracked()
     }
 
     fn status(&self, preferences: ReadSignal<Preferences, LocalStorage>) -> String {
-        let (current, use_bwrap) =
-            preferences.with(|p| (p.thumbnailers.commands.clone(), p.thumbnailers.use_bwrap));
-        self.state.with(|state| match state {
-            State::Checking(checked) if *checked == current => i18n::text("thumbnailers-checking"),
-            State::Done {
-                commands,
-                sandbox,
-                discovered,
-                ..
-            } if *commands == current => {
-                if !use_bwrap {
-                    if discovered.is_empty() {
-                        i18n::text("thumbnailers-unsandboxed-empty")
+        let use_bwrap = preferences.with(|p| p.thumbnailers.use_bwrap);
+        self.inner
+            .with_current(preferences, |state, current| match state {
+                ProbeState::Idle => i18n::text("thumbnailers-checking"),
+                ProbeState::Checking(checked) if checked == current => {
+                    i18n::text("thumbnailers-checking")
+                }
+                ProbeState::Done {
+                    key,
+                    value:
+                        ExternalProbeReport {
+                            sandbox,
+                            discovered,
+                            ..
+                        },
+                } if key == current => {
+                    if !use_bwrap {
+                        if discovered.is_empty() {
+                            i18n::text("thumbnailers-unsandboxed-empty")
+                        } else {
+                            gds::t!(
+                                "thumbnailers-unsandboxed-ready",
+                                count = discovered.len() as i64
+                            )
+                        }
                     } else {
-                        gds::t!(
-                            "thumbnailers-unsandboxed-ready",
-                            count = discovered.len() as i64
-                        )
-                    }
-                } else {
-                    match sandbox {
-                        Ok(_) if discovered.is_empty() => i18n::text("thumbnailers-ready-empty"),
-                        Ok(_) => gds::t!("thumbnailers-ready", count = discovered.len() as i64),
-                        Err(error) => format_sandbox_error(error),
+                        match sandbox {
+                            Ok(_) if discovered.is_empty() => {
+                                i18n::text("thumbnailers-ready-empty")
+                            }
+                            Ok(_) => {
+                                gds::t!("thumbnailers-ready", count = discovered.len() as i64)
+                            }
+                            Err(error) => format_sandbox_error(error),
+                        }
                     }
                 }
-            }
-            _ => i18n::text("thumbnailers-unavailable"),
-        })
+                _ => i18n::text("thumbnailers-unavailable"),
+            })
     }
 
     fn discovered(
         &self,
         preferences: ReadSignal<Preferences, LocalStorage>,
     ) -> Vec<ThumbnailerInfo> {
-        let current = preferences.with(|p| p.thumbnailers.commands.clone());
-        self.state.with(|state| match state {
-            State::Done {
-                commands,
-                discovered,
-                ..
-            } if *commands == current => discovered.clone(),
-            _ => Vec::new(),
-        })
-    }
-}
-
-const MAX_ENTRY_CATEGORIES: usize = 3;
-const MAX_TOOLTIP_MIMES: usize = 5;
-
-#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord)]
-enum MediaCategory {
-    Video,
-    Audio,
-    Pdf,
-    Office,
-    Ebook,
-    Comics,
-    Document,
-    Font,
-    Image,
-    Model3d,
-    Other,
-}
-
-impl MediaCategory {
-    fn i18n_key(self) -> &'static str {
-        match self {
-            Self::Video => "thumbnailers-cat-video",
-            Self::Audio => "thumbnailers-cat-audio",
-            Self::Pdf => "thumbnailers-cat-pdf",
-            Self::Office => "thumbnailers-cat-office",
-            Self::Ebook => "thumbnailers-cat-ebook",
-            Self::Comics => "thumbnailers-cat-comics",
-            Self::Document => "thumbnailers-cat-document",
-            Self::Font => "thumbnailers-cat-font",
-            Self::Image => "thumbnailers-cat-image",
-            Self::Model3d => "thumbnailers-cat-3d",
-            Self::Other => "thumbnailers-cat-other",
-        }
-    }
-
-    fn label(self) -> String {
-        i18n::text(self.i18n_key())
-    }
-}
-
-fn classify_mime(mime: &str) -> MediaCategory {
-    let mime = mime.trim().to_ascii_lowercase();
-    if mime.starts_with("video/")
-        || matches!(
-            mime.as_str(),
-            "application/mxf"
-                | "application/vnd.ms-asf"
-                | "application/vnd.rn-realmedia"
-                | "application/x-matroska"
-        )
-    {
-        return MediaCategory::Video;
-    }
-    if mime.starts_with("audio/") || mime == "application/x-flac" {
-        return MediaCategory::Audio;
-    }
-    if matches!(
-        mime.as_str(),
-        "application/pdf"
-            | "application/x-ext-pdf"
-            | "application/x-bzpdf"
-            | "application/x-gzpdf"
-            | "application/x-xzpdf"
-    ) {
-        return MediaCategory::Pdf;
-    }
-    if mime.starts_with("application/vnd.oasis.opendocument.")
-        || mime.starts_with("application/vnd.openxmlformats-officedocument.")
-        || mime.starts_with("application/vnd.sun.xml.")
-        || matches!(
-            mime.as_str(),
-            "application/msword"
-                | "application/vnd.ms-excel"
-                | "application/vnd.ms-powerpoint"
-                | "application/rtf"
-                | "text/rtf"
-        )
-    {
-        return MediaCategory::Office;
-    }
-    if matches!(
-        mime.as_str(),
-        "application/epub+zip"
-            | "application/x-mobipocket-ebook"
-            | "application/vnd.amazon.mobi8-ebook"
-            | "application/x-fictionbook+xml"
-    ) {
-        return MediaCategory::Ebook;
-    }
-    if mime.starts_with("application/vnd.comicbook")
-        || matches!(
-            mime.as_str(),
-            "application/x-cb7"
-                | "application/x-cbr"
-                | "application/x-cbt"
-                | "application/x-cbz"
-                | "application/x-ext-cb7"
-                | "application/x-ext-cbr"
-                | "application/x-ext-cbt"
-                | "application/x-ext-cbz"
-        )
-    {
-        return MediaCategory::Comics;
-    }
-    if mime.starts_with("image/vnd.djvu")
-        || matches!(
-            mime.as_str(),
-            "application/x-ext-djv"
-                | "application/x-ext-djvu"
-                | "application/illustrator"
-                | "application/postscript"
-                | "application/oxps"
-                | "application/vnd.ms-xpsdocument"
-        )
-    {
-        return MediaCategory::Document;
-    }
-    if mime.starts_with("font/")
-        || mime.starts_with("application/x-font-")
-        || mime == "application/vnd.ms-opentype"
-    {
-        return MediaCategory::Font;
-    }
-    if mime.starts_with("image/") || matches!(mime.as_str(), "application/ico" | "text/ico") {
-        return MediaCategory::Image;
-    }
-    if mime.starts_with("model/") || mime == "application/x-blender" {
-        return MediaCategory::Model3d;
-    }
-    MediaCategory::Other
-}
-
-fn exact_format_label(mime: &str) -> Option<&'static str> {
-    match mime.trim().to_ascii_lowercase().as_str() {
-        "image/avif" => Some("AVIF"),
-        "image/jxl" => Some("JPEG XL"),
-        "image/heif" | "image/heic" => Some("HEIF"),
-        "image/webp" => Some("WebP"),
-        "image/svg+xml" | "image/svg+xml-compressed" => Some("SVG"),
-        "application/epub+zip" => Some("EPUB"),
-        "application/x-mobipocket-ebook" => Some("MOBI"),
-        "application/vnd.amazon.mobi8-ebook" => Some("AZW3"),
-        "application/pdf" => Some("PDF"),
-        "application/x-blender" => Some("Blender"),
-        _ => None,
-    }
-}
-
-fn collect_categories<'a>(mimes: impl IntoIterator<Item = &'a str>) -> Vec<MediaCategory> {
-    let mut categories: Vec<MediaCategory> = mimes.into_iter().map(classify_mime).collect();
-    categories.sort();
-    categories.dedup();
-    if categories.len() > 1 {
-        categories.retain(|category| *category != MediaCategory::Other);
-    }
-    categories
-}
-
-fn summarize_entry_formats(mime_types: &[String]) -> String {
-    let sep = i18n::text("thumbnailers-list-sep");
-    if !mime_types.is_empty() && mime_types.len() <= 3 {
-        let mut exact = Vec::with_capacity(mime_types.len());
-        let mut all_exact = true;
-        for mime in mime_types {
-            if let Some(label) = exact_format_label(mime) {
-                if !exact.contains(&label) {
-                    exact.push(label);
-                }
-            } else {
-                all_exact = false;
-                break;
-            }
-        }
-        if all_exact && !exact.is_empty() {
-            return exact.join(&sep);
-        }
-    }
-
-    let categories = collect_categories(mime_types.iter().map(String::as_str));
-    let summary = categories
-        .into_iter()
-        .take(MAX_ENTRY_CATEGORIES)
-        .map(MediaCategory::label)
-        .collect::<Vec<_>>()
-        .join(&sep);
-    if mime_types.len() > 1 {
-        gds::t!(
-            "thumbnailers-formats-count",
-            summary = summary,
-            count = mime_types.len() as i64
-        )
-    } else {
-        summary
-    }
-}
-
-fn summarize_all_categories(entries: &[ThumbnailerInfo]) -> String {
-    let categories = collect_categories(
-        entries
-            .iter()
-            .flat_map(|entry| entry.mime_types.iter().map(String::as_str)),
-    );
-    categories
-        .into_iter()
-        .map(MediaCategory::label)
-        .collect::<Vec<_>>()
-        .join(" · ")
-}
-
-fn format_entry_tooltip(entry: &ThumbnailerInfo) -> String {
-    let mimes = if entry.mime_types.len() <= MAX_TOOLTIP_MIMES {
-        entry.mime_types.join(", ")
-    } else {
-        let shown = entry.mime_types[..MAX_TOOLTIP_MIMES].join(", ");
-        let rest = entry.mime_types.len() - MAX_TOOLTIP_MIMES;
-        gds::t!(
-            "thumbnailers-tooltip-more",
-            shown = shown,
-            rest = rest as i64,
-            total = entry.mime_types.len() as i64
-        )
-    };
-    format!("{}\n{mimes}", entry.path.display())
-}
-
-fn format_sandbox_error(error: &SandboxError) -> String {
-    match error {
-        SandboxError::UnsupportedPlatform => i18n::text("thumbnailers-unsupported-platform"),
-        SandboxError::NotFound(path) => {
-            gds::t!("thumbnailers-not-found", path = path.display().to_string())
-        }
-        SandboxError::NotExecutable(path) => {
-            gds::t!(
-                "thumbnailers-not-executable",
-                path = path.display().to_string()
-            )
-        }
-        SandboxError::ProbeFailed(detail) => {
-            gds::t!("thumbnailers-probe-failed", detail = detail.as_str())
-        }
+        self.inner
+            .with_current(preferences, |state, current| match state {
+                ProbeState::Done { key, value } if key == current => value.discovered.clone(),
+                _ => Vec::new(),
+            })
     }
 }
 
 impl View {
     pub(super) fn thumbnailers_section(&self) -> AnyView {
         install_stylesheet(THUMBNAILERS_SHEET, THUMBNAILERS_CSS);
-        let probe_toggle = self.thumbnailers.clone();
-        let probe_can_enable = self.thumbnailers.clone();
-        let probe_checking = self.thumbnailers.clone();
-        let probe_status = self.thumbnailers.clone();
-        let probe_list = self.thumbnailers.clone();
-        let probe_refresh = self.thumbnailers.refresh;
+        self.thumbnailers.activate();
+        let probe = self.thumbnailers;
         let preferences = self.preferences;
         let view_enabled = self.clone();
         let view_sandbox = self.clone();
@@ -713,19 +385,27 @@ impl View {
         let enabled = Binding::controlled(
             Signal::derive_local(move || preferences.with(|p| p.thumbnailers.enabled)),
             move |enabled: bool| {
-                if !enabled || probe_toggle.can_enable_untracked(preferences) {
+                if !enabled || probe.can_enable_untracked(preferences) {
                     view_enabled.apply(|p| p.thumbnailers.enabled = enabled);
                 }
             },
         );
         let enabled_disabled = Signal::derive_local(move || {
-            !preferences.with(|p| p.thumbnailers.enabled)
-                && !probe_can_enable.can_enable(preferences)
+            !preferences.with(|p| p.thumbnailers.enabled) && !probe.can_enable(preferences)
         });
-        let reset_enabled = self.reset(
-            "thumbnailers-enabled",
-            |p| p.thumbnailers.enabled,
-            |p, v| p.thumbnailers.enabled = v,
+        let default_enabled = Preferences::default().thumbnailers.enabled;
+        let view_reset_enabled = self.clone();
+        let reset_enabled = self.reset_button(
+            Signal::derive_local(move || {
+                preferences.with(|p| p.thumbnailers.enabled) != default_enabled
+                    && (!default_enabled || probe.can_enable(preferences))
+            }),
+            None,
+            move || {
+                if !default_enabled || probe.can_enable_untracked(preferences) {
+                    view_reset_enabled.apply(|p| p.thumbnailers.enabled = default_enabled);
+                }
+            },
         );
 
         let use_bwrap = Binding::controlled(
@@ -741,7 +421,6 @@ impl View {
                 && !ExternalThumbnailers::BWRAP_SUPPORTED
         });
         let reset_sandbox = self.reset(
-            "thumbnailers-use-bwrap",
             |p| p.thumbnailers.use_bwrap,
             |p, v| p.thumbnailers.use_bwrap = v,
         );
@@ -815,18 +494,18 @@ impl View {
                     })
                 }}
                 row(class = "gds-settings-thumbnailers__probe") {
-                    text(class = "gds-settings-thumbnailers__status") {{move || probe_status.status(preferences)}}
+                    text(class = "gds-settings-thumbnailers__status") {{move || probe.status(preferences)}}
                     Button(
                         variant = ButtonVariant::Outline,
                         size = ButtonSize::Sm,
-                        disabled = Signal::derive_local(move || probe_checking.checking(preferences)),
+                        disabled = Signal::derive_local(move || probe.checking(preferences)),
                         tooltip = Signal::derive_local(|| i18n::text("thumbnailers-detect")),
-                        on:click = move |_| probe_refresh.update(|n| *n = n.wrapping_add(1)),
+                        on:click = move |_| probe.inner.trigger_refresh(),
                     ) {{move || i18n::text("thumbnailers-detect")}}
                 }
                 {commands}
                 {move || {
-                    let entries = probe_list.discovered(preferences);
+                    let entries = probe.discovered(preferences);
                     (!entries.is_empty()).then(|| {
                         let count = entries.len().to_string();
                         let header_entries = entries.clone();

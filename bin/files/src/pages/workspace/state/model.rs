@@ -127,6 +127,17 @@ impl Row {
         }
     }
 
+    /// Returns the live local filesystem path for active file/folder rows only.
+    ///
+    /// Unlike [`Self::path`], this intentionally returns `None` for [`Self::Trash`], whose
+    /// `original_path` may now belong to a newer live file at the former location.
+    pub fn live_local_path(&self) -> Option<&Path> {
+        match self {
+            Self::File(entry) => Some(&entry.path),
+            _ => None,
+        }
+    }
+
     pub fn label(&self) -> String {
         match self {
             Self::File(entry) => entry.label().to_owned(),
@@ -565,31 +576,221 @@ impl Pages {
     }
 }
 
+/// Non-empty ordered tab strip enforcing `active < tabs.len()` by construction.
+pub(in crate::pages::workspace) struct TabStrip {
+    tabs: Vec<Tab>,
+    active: usize,
+}
+
+impl TabStrip {
+    pub fn new(tabs: Vec<Tab>, active: usize) -> Self {
+        assert!(!tabs.is_empty(), "TabStrip requires at least one tab");
+        assert!(
+            active < tabs.len(),
+            "TabStrip active index {active} out of bounds for {} tabs",
+            tabs.len()
+        );
+        Self { tabs, active }
+    }
+
+    pub fn active_index(&self) -> usize {
+        self.active
+    }
+
+    pub fn active(&self) -> &Tab {
+        &self.tabs[self.active]
+    }
+
+    pub fn active_mut(&mut self) -> &mut Tab {
+        &mut self.tabs[self.active]
+    }
+
+    pub fn iter_mut(&mut self) -> std::slice::IterMut<'_, Tab> {
+        self.tabs.iter_mut()
+    }
+
+    pub fn by_id(&self, id: u64) -> Option<&Tab> {
+        self.tabs.iter().find(|tab| tab.id == id)
+    }
+
+    pub fn by_id_mut(&mut self, id: u64) -> Option<&mut Tab> {
+        self.tabs.iter_mut().find(|tab| tab.id == id)
+    }
+
+    pub fn position_by_id(&self, id: u64) -> Option<usize> {
+        self.tabs.iter().position(|tab| tab.id == id)
+    }
+
+    pub fn select(&mut self, index: usize) -> bool {
+        if index < self.tabs.len() && self.active != index {
+            self.active = index;
+            true
+        } else {
+            false
+        }
+    }
+
+    #[cfg(test)]
+    pub fn push(&mut self, tab: Tab) {
+        self.tabs.push(tab);
+    }
+
+    pub fn insert_and_activate(&mut self, index: usize, tab: Tab) {
+        let index = index.min(self.tabs.len());
+        self.tabs.insert(index, tab);
+        self.active = index;
+    }
+
+    pub fn insert_batch_and_activate_last(&mut self, insert_at: usize, tabs: Vec<Tab>) {
+        if tabs.is_empty() {
+            return;
+        }
+        let insert_at = insert_at.min(self.tabs.len());
+        let count = tabs.len();
+        for (offset, tab) in tabs.into_iter().enumerate() {
+            self.tabs.insert(insert_at + offset, tab);
+        }
+        self.active = insert_at + count - 1;
+    }
+
+    /// Removes the tab at `index`. When removing the last remaining tab, inserts the replacement
+    /// produced by `fallback` so the strip stays non-empty and activates index `0`.
+    pub fn remove_or_replace(
+        &mut self,
+        index: usize,
+        fallback: impl FnOnce() -> Tab,
+    ) -> (Tab, Option<u64>) {
+        let removed = self.tabs.remove(index);
+        let replacement_id = if self.tabs.is_empty() {
+            let replacement = fallback();
+            let id = replacement.id;
+            self.tabs.push(replacement);
+            self.active = 0;
+            Some(id)
+        } else {
+            if self.active >= self.tabs.len() {
+                self.active = self.tabs.len() - 1;
+            } else if index < self.active {
+                self.active -= 1;
+            }
+            None
+        };
+        (removed, replacement_id)
+    }
+
+    pub fn toggle_pin(&mut self, index: usize) -> Option<(Location, bool)> {
+        if index >= self.tabs.len() {
+            return None;
+        }
+        let active_id = self.tabs[self.active].id;
+        let now_pinned = !self.tabs[index].pinned;
+        self.tabs[index].pinned = now_pinned;
+        let loc = self.tabs[index].navigation.location().clone();
+        let tab = self.tabs.remove(index);
+        let dest = self.tabs.iter().filter(|item| item.pinned).count();
+        self.tabs.insert(dest, tab);
+        if let Some(next_active) = self.tabs.iter().position(|item| item.id == active_id) {
+            self.active = next_active;
+        }
+        Some((loc, now_pinned))
+    }
+
+    pub fn reorder(&mut self, from: usize, to: usize) -> Option<bool> {
+        let len = self.tabs.len();
+        if from >= len || to >= len || from == to {
+            return None;
+        }
+        let pinned = self.tabs[from].pinned;
+        let pinned_count = self.tabs.iter().filter(|tab| tab.pinned).count();
+        let target = if pinned {
+            to.min(pinned_count.saturating_sub(1))
+        } else {
+            to.max(pinned_count).min(len - 1)
+        };
+        if from == target {
+            return None;
+        }
+        let active_id = self.tabs[self.active].id;
+        let tab = self.tabs.remove(from);
+        self.tabs.insert(target, tab);
+        if let Some(next_active) = self.tabs.iter().position(|item| item.id == active_id) {
+            self.active = next_active;
+        }
+        Some(pinned)
+    }
+}
+
+impl std::ops::Deref for TabStrip {
+    type Target = [Tab];
+
+    fn deref(&self) -> &Self::Target {
+        &self.tabs
+    }
+}
+
+impl<'a> IntoIterator for &'a TabStrip {
+    type Item = &'a Tab;
+    type IntoIter = std::slice::Iter<'a, Tab>;
+
+    fn into_iter(self) -> Self::IntoIter {
+        self.tabs.iter()
+    }
+}
+
+impl<'a> IntoIterator for &'a mut TabStrip {
+    type Item = &'a mut Tab;
+    type IntoIter = std::slice::IterMut<'a, Tab>;
+
+    fn into_iter(self) -> Self::IntoIter {
+        self.tabs.iter_mut()
+    }
+}
+
 pub(in crate::pages::workspace) struct State {
-    pub tabs: Vec<Tab>,
-    pub active: usize,
+    pub tabs: TabStrip,
     pub next_tab: u64,
     pub home: PathBuf,
     pub places: Places,
     pub history: history::History,
     pub picker: Option<pick_files::Session>,
-    pub operation: Operation,
     pub saving_places: bool,
-    pub favorites_reload: Option<Vec<Location>>,
     pub pending_device_removals: Vec<volumes::DeviceAction>,
 }
 
 impl State {
+    pub fn new(
+        tabs: TabStrip,
+        next_tab: u64,
+        home: PathBuf,
+        places: Places,
+        picker: Option<pick_files::Session>,
+    ) -> Self {
+        Self {
+            tabs,
+            next_tab,
+            home,
+            places,
+            history: Default::default(),
+            picker,
+            saving_places: false,
+            pending_device_removals: Vec::new(),
+        }
+    }
+
+    pub fn active_index(&self) -> usize {
+        self.tabs.active_index()
+    }
+
     pub fn tab(&self) -> &Tab {
-        &self.tabs[self.active]
+        self.tabs.active()
     }
 
     pub fn tab_mut(&mut self) -> &mut Tab {
-        &mut self.tabs[self.active]
+        self.tabs.active_mut()
     }
 
     pub fn tab_by_id(&mut self, id: u64) -> Option<&mut Tab> {
-        self.tabs.iter_mut().find(|tab| tab.id == id)
+        self.tabs.by_id_mut(id)
     }
 
     pub fn allows_multiple(&self) -> bool {

@@ -1,6 +1,8 @@
 //! Remote transfer orchestration; protocol primitives live in gds::service::remote.
+pub(crate) mod preview;
 mod resource;
 mod transfer;
+pub(crate) use preview::PreviewSession;
 pub(crate) use resource::Resource;
 pub(crate) use transfer::{CopyOptions, Progress, copy, delete};
 

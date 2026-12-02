@@ -79,6 +79,15 @@ fn apply_edit_rejects_symlinks_and_fifos_without_blocking_or_following() {
     .unwrap();
     let err = apply_edit(&fifo, &[], &["injected".into()]).unwrap_err();
     assert_eq!(err.kind(), io::ErrorKind::InvalidInput);
+
+    // Direct `write()` shares the same O_NOFOLLOW and regular-file/directory guarantees.
+    let err = write(&link, &["injected".into()]).unwrap_err();
+    assert_eq!(err.kind(), io::ErrorKind::InvalidInput);
+    assert_eq!(read(&target).unwrap(), ["preserved"]);
+    let err = write(&dangling, &["injected".into()]).unwrap_err();
+    assert_eq!(err.kind(), io::ErrorKind::InvalidInput);
+    let err = write(&fifo, &["injected".into()]).unwrap_err();
+    assert_eq!(err.kind(), io::ErrorKind::InvalidInput);
 }
 
 #[test]

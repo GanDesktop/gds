@@ -8,12 +8,11 @@ use crate::service::task_manager::{self, Owner as TaskOwner};
 use std::cell::Cell;
 use std::{cell::RefCell, rc::Rc};
 use zgui::canvas::zgui_color::Color;
-#[cfg(any(target_os = "linux", target_os = "freebsd"))]
-use zgui::reactive::spawn_local;
 use zgui::reactive::{
-    LocalStorage, Mounted, Owner, ReadSignal, RenderEffect, RwSignal, StoredValue,
-    on_cleanup_local, prelude::*,
+    LocalStorage, Mounted, Owner, ReadSignal, RenderEffect, RwSignal, on_cleanup_local, prelude::*,
 };
+#[cfg(any(target_os = "linux", target_os = "freebsd"))]
+use zgui::reactive::{StoredValue, spawn_local};
 use zgui::view::{HostHandle, Stylesheet, current_host};
 use zgui_ui_tokens::{ColorScheme, Theme as TokensTheme};
 
@@ -24,6 +23,12 @@ struct WindowSheet {
     sheet: Stylesheet,
 }
 
+#[cfg(any(target_os = "linux", target_os = "freebsd"))]
+struct PortalContext {
+    tasks: Tasks,
+    listener: RefCell<Option<TaskOwner>>,
+}
+
 #[derive(Clone)]
 pub struct Appearance {
     owner: Owner,
@@ -31,19 +36,61 @@ pub struct Appearance {
     theme: Theme,
     typography: Typography,
     motion: Motion,
+    #[cfg(any(target_os = "linux", target_os = "freebsd"))]
+    portal: StoredValue<PortalContext, LocalStorage>,
 }
 
 impl Appearance {
     pub(super) fn new(owner: Owner, tasks: Tasks, desktop: DesktopAppearance) -> Self {
         let theme = Theme::new(owner.clone(), tasks.scope(), desktop);
-        let motion = Motion::new(owner.clone(), tasks, theme.clone());
         Self {
             owner,
             sheets: Rc::new(RefCell::new(Vec::new())),
             theme,
             typography: Typography::new(),
-            motion,
+            motion: Motion::new(),
+            #[cfg(any(target_os = "linux", target_os = "freebsd"))]
+            portal: StoredValue::new_local(PortalContext {
+                tasks,
+                listener: RefCell::new(None),
+            }),
         }
+    }
+
+    /// Subscribe to XDG Desktop Portal appearance updates (reduced motion, color scheme,
+    /// accent color, contrast, and icon theme) once on the application reactive root.
+    pub fn follow_system(&self) {
+        #[cfg(any(target_os = "linux", target_os = "freebsd"))]
+        let _ = self.portal.try_with_value(|ctx| {
+            if ctx.listener.borrow().is_some() {
+                return;
+            }
+            let motion = self.motion;
+            let theme = self.theme.clone();
+            motion.system_changed(theme.desktop.snapshot().reduced_motion);
+            self.owner.with(|| {
+                let listener = ctx.tasks.scope().named_child("Desktop appearance portal");
+                let mut last_seen = crate::appearance::portal::PortalState::default();
+                crate::appearance::portal::follow(theme.desktop.clone(), &listener, move |state| {
+                    motion.system_changed(state.snapshot.reduced_motion);
+                    let appearance_changed = state.appearance_rev != last_seen.appearance_rev;
+                    let contrast_changed = state.contrast_rev != last_seen.contrast_rev;
+                    #[cfg(feature = "ui")]
+                    let icon_theme_changed = state.icon_theme_rev != last_seen.icon_theme_rev;
+                    last_seen = state;
+                    if contrast_changed {
+                        theme.refresh_for_portal(theme::PortalRefresh::Contrast);
+                    } else if appearance_changed {
+                        theme.refresh_for_portal(theme::PortalRefresh::ColorScheme);
+                    }
+                    #[cfg(feature = "ui")]
+                    if icon_theme_changed && let Some(gds) = crate::app::Gds::try_current() {
+                        gds.ui().icon_theme().refresh();
+                    }
+                });
+                *ctx.listener.borrow_mut() = Some(listener);
+            });
+        });
     }
 
     /// Desktop session shared with startup and background appearance jobs.
@@ -109,6 +156,12 @@ impl Appearance {
         })
     }
 
+    fn track_stylesheet_inputs(&self) {
+        self.motion.policy.track();
+        self.typography.current.track();
+        self.theme.prepared.track();
+    }
+
     /// Install and reactively update `"gds-appearance"` inside the current `zgui` window scope.
     ///
     /// Reference-counted per window [`HostHandle`] with the reactive update effect anchored under
@@ -138,9 +191,11 @@ impl Appearance {
             let scope = self.owner.with(Mounted::new);
             scope.with(|| {
                 let effect = RenderEffect::new(move |previous: Option<()>| {
-                    let css = appearance.full_stylesheet_css();
                     if previous.is_some() {
+                        let css = appearance.full_stylesheet_css();
                         host_for_effect.install_stylesheet(theme::APPEARANCE_SHEET, &css);
+                    } else {
+                        appearance.track_stylesheet_inputs();
                     }
                 });
                 on_cleanup_local(move || drop(effect));
@@ -214,14 +269,6 @@ impl Theme {
         }
     }
 
-    pub fn platform_mode() -> theme::Mode {
-        crate::appearance::DesktopSnapshot::current().mode()
-    }
-
-    pub fn platform_contrast() -> theme::Contrast {
-        crate::appearance::DesktopSnapshot::current().contrast()
-    }
-
     pub fn prepared(&self) -> ReadSignal<theme::Prepared, LocalStorage> {
         self.prepared.read_only()
     }
@@ -264,9 +311,55 @@ impl Theme {
         self.install(appearance.prepare_for_desktop(&self.desktop.snapshot(), None)?)
     }
 
+    /// Applies startup appearance with built-in fallback.
+    ///
+    /// Missing desktop theme integration degrades quietly and updates `appearance` to the built-in
+    /// fallback; an invalid user-selected theme returns a user-facing notice while keeping the
+    /// stored preference intact so the user can inspect or repair it.
+    ///
+    /// # Errors
+    /// Returns an error if even the built-in fallback theme cannot be initialized.
+    pub fn apply_startup(
+        &self,
+        appearance: &mut theme::Appearance,
+    ) -> Result<Option<String>, theme::Error> {
+        let Err(error) = self.apply(appearance) else {
+            return Ok(None);
+        };
+        let unavailable_system =
+            appearance.source == theme::Source::System && is_system_unavailable(&error);
+        let notice = if unavailable_system {
+            tracing::warn!(%error, "system theme unavailable; using built-in theme");
+            None
+        } else {
+            Some(error.to_string())
+        };
+        let fallback = appearance.builtin_fallback();
+        if let Err(fallback_error) = self.apply(&fallback) {
+            tracing::error!(error = %fallback_error, "cannot initialize the built-in theme");
+            return Err(fallback_error);
+        }
+        if unavailable_system {
+            *appearance = fallback;
+        }
+        Ok(notice)
+    }
+
+    fn cancel_portal_refresh(&self) {
+        #[cfg(any(target_os = "linux", target_os = "freebsd"))]
+        {
+            self.portal_refresh_gen
+                .set(self.portal_refresh_gen.get().wrapping_add(1));
+            drop(self.portal_refresh_owner.borrow_mut().take());
+        }
+    }
+
     /// # Errors
     /// Reports invalid surface opacity, retaining the current appearance.
     pub fn install(&self, prepared: theme::Prepared) -> Result<theme::Applied, theme::Error> {
+        theme::validate_opacity("content_opacity", prepared.appearance().content_opacity)?;
+        theme::validate_opacity("sidebar_opacity", prepared.appearance().sidebar_opacity)?;
+        self.cancel_portal_refresh();
         install_prepared(self.prepared, prepared)
     }
 
@@ -275,6 +368,7 @@ impl Theme {
     pub fn update_opacity(&self, content: f32, sidebar: f32) -> Result<(), theme::Error> {
         theme::validate_opacity("content_opacity", content)?;
         theme::validate_opacity("sidebar_opacity", sidebar)?;
+        self.cancel_portal_refresh();
         self.prepared.update(|p| {
             let _ = p.set_opacity(content, sidebar);
         });
@@ -285,6 +379,7 @@ impl Theme {
     }
 
     pub fn update_window_corners(&self, rounded: bool) {
+        self.cancel_portal_refresh();
         self.prepared.update(|p| p.set_rounded_corners(rounded));
         if let Some(reload) = self.reload.borrow().as_ref() {
             reload.sync_rounded_corners(rounded);
@@ -292,6 +387,7 @@ impl Theme {
     }
 
     pub fn configure_hot_reload(&self, appearance: theme::Appearance) {
+        self.cancel_portal_refresh();
         let mut reload = self.reload.borrow_mut();
         match reload.as_ref() {
             Some(reload) => reload.configure(appearance),
@@ -313,6 +409,7 @@ impl Theme {
     /// Update or start hot-reload source watches for an already-prepared palette without
     /// scheduling a redundant immediate background reload.
     pub fn adopt_hot_reload(&self, prepared: &theme::Prepared) {
+        self.cancel_portal_refresh();
         let mut reload = self.reload.borrow_mut();
         match reload.as_ref() {
             Some(reload) => reload.adopt(prepared),
@@ -382,6 +479,20 @@ impl Theme {
                 }));
             });
         }
+    }
+}
+
+fn is_system_unavailable(error: &theme::Error) -> bool {
+    match error {
+        theme::Error::UnsupportedDesktop | theme::Error::NoUserDirectories => true,
+        theme::Error::Read { source, .. } => source.kind() == std::io::ErrorKind::NotFound,
+        theme::Error::Json { .. }
+        | theme::Error::Ini { .. }
+        | theme::Error::Invalid { .. }
+        | theme::Error::InvalidOpacity { .. }
+        | theme::Error::Cancelled
+        | theme::Error::Provider { .. }
+        | theme::Error::ProviderRetry { .. } => false,
     }
 }
 
@@ -467,36 +578,38 @@ impl Typography {
         let resolved = preferences.resolve()?;
         Ok(self.install_resolved(resolved))
     }
-}
 
-#[cfg(any(target_os = "linux", target_os = "freebsd"))]
-struct PortalContext {
-    owner: Owner,
-    tasks: Tasks,
-    theme: Theme,
-    listener: RefCell<Option<TaskOwner>>,
+    /// Applies startup typography, falling back to default metrics when stored metrics are out of
+    /// range while leaving the stored preference untouched.
+    pub fn apply_startup(&self, preferences: &typography::Preferences) -> Option<String> {
+        match self.apply(preferences) {
+            Ok(applied) => {
+                if let Some(unavailable) = applied.unavailable {
+                    tracing::warn!(
+                        "Font family {unavailable:?} is not installed; using the system font."
+                    );
+                }
+                None
+            }
+            Err(error) => {
+                if let Err(fallback) = self.apply(&typography::Preferences::default()) {
+                    tracing::error!(error = %fallback, "cannot initialize the default font");
+                }
+                Some(error.to_string())
+            }
+        }
+    }
 }
 
 #[derive(Clone, Copy)]
 pub struct Motion {
     policy: RwSignal<motion::Policy, LocalStorage>,
-    #[cfg(any(target_os = "linux", target_os = "freebsd"))]
-    portal: StoredValue<PortalContext, LocalStorage>,
 }
 
 impl Motion {
-    fn new(owner: Owner, tasks: Tasks, theme: Theme) -> Self {
-        #[cfg(not(any(target_os = "linux", target_os = "freebsd")))]
-        let _ = (owner, tasks, theme);
+    fn new() -> Self {
         Self {
             policy: RwSignal::new_local(motion::Policy::default()),
-            #[cfg(any(target_os = "linux", target_os = "freebsd"))]
-            portal: StoredValue::new_local(PortalContext {
-                owner,
-                tasks,
-                theme,
-                listener: RefCell::new(None),
-            }),
         }
     }
 
@@ -514,40 +627,6 @@ impl Motion {
 
     pub fn set_enabled(&self, enabled: bool) {
         self.policy.update(|policy| policy.enabled = enabled);
-    }
-
-    pub fn follow_system(&self) {
-        #[cfg(any(target_os = "linux", target_os = "freebsd"))]
-        self.portal.with_value(|ctx| {
-            if ctx.listener.borrow().is_some() {
-                return;
-            }
-            let motion = *self;
-            let theme = ctx.theme.clone();
-            motion.system_changed(theme.desktop.snapshot().reduced_motion);
-            ctx.owner.with(|| {
-                let listener = ctx.tasks.scope().named_child("Desktop appearance portal");
-                let mut last_seen = crate::appearance::portal::PortalState::default();
-                crate::appearance::portal::follow(theme.desktop.clone(), &listener, move |state| {
-                    motion.system_changed(state.snapshot.reduced_motion);
-                    let appearance_changed = state.appearance_rev != last_seen.appearance_rev;
-                    let contrast_changed = state.contrast_rev != last_seen.contrast_rev;
-                    #[cfg(feature = "ui")]
-                    let icon_theme_changed = state.icon_theme_rev != last_seen.icon_theme_rev;
-                    last_seen = state;
-                    if contrast_changed {
-                        theme.refresh_for_portal(theme::PortalRefresh::Contrast);
-                    } else if appearance_changed {
-                        theme.refresh_for_portal(theme::PortalRefresh::ColorScheme);
-                    }
-                    #[cfg(feature = "ui")]
-                    if icon_theme_changed && let Some(gds) = crate::app::Gds::try_current() {
-                        gds.ui().icon_theme().refresh();
-                    }
-                });
-                *ctx.listener.borrow_mut() = Some(listener);
-            });
-        });
     }
 
     #[cfg(any(target_os = "linux", target_os = "freebsd"))]

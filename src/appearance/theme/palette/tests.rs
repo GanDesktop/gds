@@ -66,3 +66,35 @@ fn switch_and_control_palette_tokens_are_emitted_and_contrast_across_all_builtin
         }
     }
 }
+
+#[test]
+fn write_css_declarations_uses_explicit_mode_matching_tokens_theme() {
+    let typo = typography::Preferences::default()
+        .resolve()
+        .expect("default typography");
+    let motion_policy = motion::Policy::default();
+    let prepared = Appearance {
+        source: Source::Builtin,
+        builtin: BuiltinTheme::Bamboo,
+        mode: ModePreference::Dark,
+        ..Appearance::default()
+    }
+    .prepare(Mode::Dark)
+    .expect("prepare dark builtin theme");
+    let palette = prepared.colors();
+    assert_ne!(
+        palette.switch_thumb_off_for(Mode::Light),
+        palette.switch_thumb_off_for(Mode::Dark)
+    );
+
+    let contrast = crate::appearance::theme::Contrast::Normal;
+    let mut css = String::new();
+    palette.write_css_declarations(Mode::Light, contrast, &mut css);
+    let tokens = palette.tokens_theme(Mode::Light, &typo, motion_policy, false, contrast);
+
+    assert!(css.contains(&format!("--gds-switch-off: {};", tokens.control.switch_off)));
+    assert!(css.contains(&format!(
+        "--gds-switch-thumb-off: {};",
+        tokens.control.switch_thumb
+    )));
+}

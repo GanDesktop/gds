@@ -13,7 +13,9 @@ use zgui_ui_primitives::Binding;
 
 use super::{Chrome, install_chrome_stylesheets, node_contains_focus, track_language};
 use crate::pages::workspace::{
-    navigation::Navigator, projection::UiState, state::context::FilterFocusMode,
+    navigation::Navigator,
+    projection::UiState,
+    state::context::{FilterFocusMode, local_memo},
 };
 use crate::shared::ui::actions::Command;
 
@@ -96,14 +98,14 @@ pub(super) fn install_stylesheet() {
 impl Chrome<'_> {
     pub(in crate::pages::workspace) fn folder_filter(&self) -> AnyView {
         install_chrome_stylesheets();
-        let filter_sig = self.0.0.filter;
-        let filter_node = self.0.0.filter_node;
-        let focus_req = self.0.0.filter_focus_request;
+        let filter_sig = self.0.inputs().filter;
+        let filter_node = self.0.focus().filter;
+        let focus_req = self.0.inputs().filter_focus_request;
         let available_ctx = self.0.clone();
         let change_ctx = self.0.clone();
         let wrap_ref = NodeRef::new();
 
-        let visible = Signal::derive_local(move || UiState(&available_ctx).filter_available());
+        let visible = local_memo(move || UiState(&available_ctx).filter_available());
         keytips::stage_shortcut(
             wrap_ref,
             Command::Filter.shortcut(),
@@ -147,15 +149,14 @@ impl Chrome<'_> {
     /// floating pill when Save-picker mode occupies the footer status slot (`floating = true`).
     pub(in crate::pages::workspace) fn micro_filter(&self, floating: bool) -> AnyView {
         install_chrome_stylesheets();
-        let filter_sig = self.0.0.filter;
-        let filter_node = self.0.0.filter_node;
-        let footer_open = self.0.0.footer_filter_open;
-        let focus_req = self.0.0.filter_focus_request;
+        let filter_sig = self.0.inputs().filter;
+        let filter_node = self.0.focus().filter;
+        let footer_open = self.0.inputs().footer_filter_open;
+        let focus_req = self.0.inputs().filter_focus_request;
         let open_ctx = self.0.clone();
         let change_ctx = self.0.clone();
         let clear_ctx = self.0.clone();
-        let expanded =
-            Signal::derive_local(move || footer_open.get() || !filter_sig.get().is_empty());
+        let expanded = local_memo(move || footer_open.get() || !filter_sig.get().is_empty());
 
         AnyView::new(view! {
             row(
@@ -194,7 +195,7 @@ impl Chrome<'_> {
                                             }),
                                             on_clear = UnsyncCallback::new(move |()| {
                                                 Navigator(&clear_c).filter(String::new());
-                                                clear_c.0.footer_filter_open.set(false);
+                                                clear_c.inputs().footer_filter_open.set(false);
                                                 clear_c.focus_content();
                                             }),
                                             on:focus_out = move |_| {

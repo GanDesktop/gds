@@ -1,6 +1,6 @@
 //! Shared top-bar window drag, double-press maximize, and native window-menu gesture controller.
 
-use std::cell::{Cell, RefCell};
+use std::cell::Cell;
 use std::rc::Rc;
 use std::time::Duration;
 
@@ -11,6 +11,7 @@ use zgui::view::{EventCx, ListenerGuard, ListenerOptions, events};
 use zgui::vocab::{PointerButton, PointerId, Timestamp};
 
 use crate::ui::interaction::drag::DRAG_THRESHOLD;
+use crate::ui::support::attach_window_root_listeners;
 
 const DOUBLE_PRESS_WINDOW: Duration = Duration::from_millis(400);
 const DOUBLE_PRESS_SLOP: f32 = 4.0;
@@ -51,7 +52,8 @@ pub(crate) enum DragAction {
 
 #[cfg(test)]
 thread_local! {
-    static TEST_DRAG_ACTIONS: RefCell<Option<Vec<DragAction>>> = const { RefCell::new(None) };
+    static TEST_DRAG_ACTIONS: std::cell::RefCell<Option<Vec<DragAction>>> =
+        const { std::cell::RefCell::new(None) };
 }
 
 #[cfg(test)]
@@ -157,19 +159,12 @@ fn trigger_window_menu(window: Option<&WindowHandle>, position: Point<CssPx, Css
     }
 }
 
-fn install_root_listeners(
+fn bind_root_listeners(
+    root: NodeRef,
     bar_ref: NodeRef,
     window: &Option<WindowHandle>,
     state: &Rc<DragSurfaceState>,
-    guards: &Rc<RefCell<Vec<ListenerGuard>>>,
-) {
-    if !guards.borrow().is_empty() || bar_ref.get_untracked().is_none() {
-        return;
-    }
-    let Some(root) = bar_ref.window_root() else {
-        return;
-    };
-
+) -> Vec<ListenerGuard> {
     let mut installed = Vec::with_capacity(5);
 
     let down_state = Rc::clone(state);
@@ -270,7 +265,7 @@ fn install_root_listeners(
         installed.push(g);
     }
 
-    *guards.borrow_mut() = installed;
+    installed
 }
 
 /// Attaches threshold-based top-bar window dragging, empty-area double-press maximize, and
@@ -284,18 +279,11 @@ pub(crate) fn attach_window_drag(
     window: Option<WindowHandle>,
 ) -> impl Fn(&mut EventCx<'_, events::PointerDown>) {
     let state = Rc::new(DragSurfaceState::default());
-    let guards: Rc<RefCell<Vec<ListenerGuard>>> = Rc::new(RefCell::new(Vec::new()));
 
-    let attach_fx = RenderEffect::new({
+    let ensure_listeners = attach_window_root_listeners(bar_ref, {
         let state = Rc::clone(&state);
-        let guards = Rc::clone(&guards);
         let window = window.clone();
-        move |_| {
-            if bar_ref.get().is_none() || !guards.borrow().is_empty() {
-                return;
-            }
-            install_root_listeners(bar_ref, &window, &state, &guards);
-        }
+        move |root| bind_root_listeners(root, bar_ref, &window, &state)
     });
 
     let focus_fx = window.as_ref().map(|win| {
@@ -309,11 +297,8 @@ pub(crate) fn attach_window_drag(
         })
     });
 
-    let cleanup_guards = Rc::clone(&guards);
     on_cleanup_local(move || {
-        drop(attach_fx);
         drop(focus_fx);
-        cleanup_guards.borrow_mut().clear();
     });
 
     move |ev: &mut EventCx<'_, events::PointerDown>| {
@@ -333,7 +318,7 @@ pub(crate) fn attach_window_drag(
                 }
             }
             Some(PointerButton::Primary) if ev.primary => {
-                install_root_listeners(bar_ref, &window, &state, &guards);
+                ensure_listeners();
                 if !interactive {
                     let is_double = state.last_empty_press.get().is_some_and(|(when, prev)| {
                         ev.timestamp.saturating_since(when) <= DOUBLE_PRESS_WINDOW

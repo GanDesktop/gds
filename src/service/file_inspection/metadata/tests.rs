@@ -877,3 +877,48 @@ fn probe_path_seeks_past_large_mdat_to_trailing_moov() {
         }))
     );
 }
+
+#[test]
+fn valid_utf8_sample_rejects_invalid_bytes_and_only_allows_truncated_split_codepoints() {
+    // Invalid UTF-8 bytes must be rejected regardless of sample length or truncation.
+    assert!(!valid_utf8_sample(b"abc\xff", false));
+    assert!(!valid_utf8_sample(b"abc\xff", true));
+    assert!(!valid_utf8_sample(b"\xff\xff\xff\xff", false));
+    assert!(!valid_utf8_sample(b"\xff\xff\xff\xff", true));
+    assert_eq!(
+        probe_file(
+            Some(4),
+            ProbeHint {
+                text: true,
+                audio: false,
+            },
+            b"abc\xff",
+        ),
+        Metadata::File(FileFacts::Unknown)
+    );
+    assert_eq!(
+        probe_file(
+            Some(4),
+            ProbeHint {
+                text: true,
+                audio: false,
+            },
+            b"\xff\xff\xff\xff",
+        ),
+        Metadata::File(FileFacts::Unknown)
+    );
+
+    // An incomplete trailing multi-byte UTF-8 sequence (first 2 bytes of '中') is only valid
+    // when the sample was truncated at the prefix boundary.
+    let split_char = b"hello\xe4\xb8";
+    assert!(!valid_utf8_sample(split_char, false));
+    assert!(valid_utf8_sample(split_char, true));
+    assert!(text_facts(split_char, false).is_none());
+    assert_eq!(
+        text_facts(split_char, true),
+        Some(TextFacts {
+            encoding: TextEncoding::Utf8,
+            line_endings: None,
+        })
+    );
+}

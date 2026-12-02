@@ -1062,3 +1062,57 @@ fn fifo_sources_and_cached_entries_are_rejected_without_blocking() {
     .expect("mkfifo cache entry");
     assert!(read_png(&cache_fifo, EDGE).is_err());
 }
+
+#[cfg(unix)]
+#[test]
+fn private_directory_rejects_symlinks_without_modifying_target_permissions() {
+    use std::os::unix::fs::{PermissionsExt, symlink};
+
+    let dir = tempfile::tempdir().expect("tempdir");
+    let target = dir.path().join("target-dir");
+    fs::create_dir(&target).expect("create target dir");
+    fs::set_permissions(&target, fs::Permissions::from_mode(0o755)).expect("chmod 755");
+    let link = dir.path().join("cache-link");
+    symlink(&target, &link).expect("create symlink");
+
+    let err = private_directory(&link).expect_err("symlink cache dir must be rejected");
+    assert_eq!(err.kind(), io::ErrorKind::InvalidInput);
+    assert_eq!(
+        fs::metadata(&target)
+            .expect("target meta")
+            .permissions()
+            .mode()
+            & 0o777,
+        0o755,
+        "symlink target permissions must not be altered"
+    );
+}
+
+#[test]
+fn interrupted_generation_skips_fallback_cache_lookup() {
+    let fixture = Fixture::new();
+    fixture.image([10, 20, 30], UNIX_EPOCH + Duration::from_secs(10));
+    let identity = fixture.identity();
+    let fallback_dir = fixture.cache.root.join("large");
+    private_directory(&fallback_dir).expect("create large dir");
+    fs::write(
+        fallback_dir.join(identity.filename()),
+        external_png(&identity),
+    )
+    .expect("seed large fallback thumbnail");
+
+    let source = Source {
+        path: fixture.path.clone(),
+        kind: Kind::Image,
+        mime: None,
+        mime_ancestors: Vec::new(),
+        size: None,
+        modified: None,
+    };
+    let fp = source.generator_fingerprint(&Options::default());
+    let err = load_with(source.thumbnail_target(), &fp, Some(&fixture.cache), || {
+        Err(Error::Io(io::Error::from(io::ErrorKind::Interrupted)))
+    })
+    .expect_err("cancelled generation must not fall back to disk cache");
+    assert!(matches!(err, Error::Io(io_err) if io_err.kind() == io::ErrorKind::Interrupted));
+}

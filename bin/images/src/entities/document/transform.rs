@@ -8,6 +8,8 @@ use gds::service::image::{
     ops::{OrthogonalRotation, TransformSpec},
 };
 
+use super::annotation::SpatialTransformOp;
+
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub struct TransformState {
     pub spec: TransformSpec,
@@ -32,6 +34,39 @@ impl TransformState {
 
     pub fn is_identity(self) -> bool {
         self.spec == TransformSpec::default()
+    }
+
+    /// Composes a spatial transform after `self` in the dihedral group $D_4$ and
+    /// canonicalizes the resulting [`TransformSpec`] to a unique representative for
+    /// each of the 8 group elements.
+    ///
+    /// `ops::apply_transform` evaluates `rotation -> flip_h -> flip_v`, so commuting
+    /// a ±90° rotation across an existing flip swaps `flip_h` and `flip_v`.
+    pub fn apply_spatial_transform(mut self, op: SpatialTransformOp) -> Self {
+        match op {
+            SpatialTransformOp::RotateCw => {
+                std::mem::swap(&mut self.spec.flip_h, &mut self.spec.flip_v);
+                self.spec.rotation = self.spec.rotation.rotate_cw();
+                if let Some((w, h)) = self.spec.resize {
+                    self.spec.resize = Some((h, w));
+                }
+            }
+            SpatialTransformOp::RotateCcw => {
+                std::mem::swap(&mut self.spec.flip_h, &mut self.spec.flip_v);
+                self.spec.rotation = self.spec.rotation.rotate_ccw();
+                if let Some((w, h)) = self.spec.resize {
+                    self.spec.resize = Some((h, w));
+                }
+            }
+            SpatialTransformOp::FlipHorizontal => {
+                self.spec.flip_h = !self.spec.flip_h;
+            }
+            SpatialTransformOp::FlipVertical => {
+                self.spec.flip_v = !self.spec.flip_v;
+            }
+        }
+        canonicalize_dihedral(&mut self.spec);
+        self
     }
 
     /// Converts a selection rectangle drawn on the currently transformed canvas back into
@@ -111,6 +146,24 @@ impl TransformState {
             dh,
         )
         .clamp_to(base_w, base_h)
+    }
+}
+
+fn canonicalize_dihedral(spec: &mut TransformSpec) {
+    if spec.flip_h && spec.flip_v {
+        spec.rotation = spec.rotation.rotate_cw().rotate_cw();
+        spec.flip_h = false;
+        spec.flip_v = false;
+        return;
+    }
+    if (spec.flip_h || spec.flip_v)
+        && matches!(
+            spec.rotation,
+            OrthogonalRotation::Deg180 | OrthogonalRotation::Deg270
+        )
+    {
+        spec.rotation = spec.rotation.rotate_cw().rotate_cw();
+        std::mem::swap(&mut spec.flip_h, &mut spec.flip_v);
     }
 }
 

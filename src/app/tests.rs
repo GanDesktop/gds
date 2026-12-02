@@ -70,8 +70,12 @@ fn application_root_releases_services_after_its_last_client_drops() {
     let root = Mounted::new();
     let owner = root.owner().clone();
     let service = root.with(|| Gds::install(Default::default()));
-    let weak = Rc::downgrade(service.services.as_ref().unwrap());
-    let usage = root.with(zgui::reactive::use_local_context::<Gds>).unwrap();
+    let weak = Rc::downgrade(&service.services);
+    assert!(
+        root.with(zgui::reactive::use_local_context::<super::RootContext>)
+            .is_some()
+    );
+    let usage = root.with(Gds::try_current).unwrap();
     assert!(std::ptr::eq(usage.services(), service.services()));
     drop(usage);
     drop(service);
@@ -87,4 +91,35 @@ fn application_root_releases_services_after_its_last_client_drops() {
     assert!(owner.with(Gds::try_current).is_none());
     assert!(next.with(Gds::try_current).is_some());
     next.unmount();
+}
+
+#[test]
+fn application_service_lives_with_owner_and_drops_on_unmount() {
+    use super::ApplicationService;
+    use std::rc::Rc;
+
+    install().expect("install reactive runtime");
+    let root = Mounted::new();
+    let owner = root.owner().clone();
+    let weak = root.with(|| {
+        let value = Rc::new(42_u32);
+        let weak = Rc::downgrade(&value);
+        ApplicationService::install(value);
+        weak
+    });
+
+    let child = root.with(Mounted::new);
+    assert_eq!(
+        child.with(ApplicationService::<Rc<u32>>::get).as_deref(),
+        Some(&42)
+    );
+    child.unmount();
+    assert_eq!(
+        root.with(ApplicationService::<Rc<u32>>::get).as_deref(),
+        Some(&42)
+    );
+
+    root.unmount();
+    assert!(owner.with(ApplicationService::<Rc<u32>>::get).is_none());
+    assert!(weak.upgrade().is_none());
 }

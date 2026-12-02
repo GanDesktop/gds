@@ -1,29 +1,40 @@
 use std::{cell::Cell, path::PathBuf, rc::Rc};
 
 use gds::service::remote::Address;
-use zgui::prelude::{AnyView, GetUntracked as _};
+use zgui::prelude::{AnyView, GetUntracked as _, Set as _};
+use zgui::reactive::prelude::IsDisposed as _;
 
 use super::{
-    devices::pending_removals_include,
+    devices::{DeviceOps, ensure_device_drain_observer, pending_removals_include},
     lifecycle::{Lifecycle, preview_slice},
+    local::{CopyTarget, LocalOps, resolve_copy_target},
     paste::DropTargetDisposition,
-    remote::{classify_uri_payload, renamed_remote_address, server_affected_tab_ids},
+    remote::{RemoteOps, classify_uri_payload, renamed_remote_address, server_affected_tab_ids},
 };
 use crate::{
-    entities::location::{
-        Location,
-        places::Places,
-        volumes::{DeviceAction, DeviceKind, Drive, Snapshot, Volume, VolumeId},
+    entities::{
+        file::directory::{Entry, EntryDetails, EntryKind},
+        location::{
+            Location,
+            places::Places,
+            volumes::{DeviceAction, DeviceKind, Drive, Snapshot, Volume, VolumeId},
+        },
     },
     features::file_operations::{
         history,
         paste::{Inspection, PasteJob},
-        transfer,
+        recycle, transfer,
     },
     pages::workspace::{
+        navigation::Navigator,
+        projection::Rows,
         shell::chrome::tests::run_browser_harness,
-        state::model::{FILES_TASK_KEY, Prompt, Tab},
+        state::{
+            menus::Surface,
+            model::{Contents, FILES_TASK_KEY, Prompt, Row, Tab, remote_task_key},
+        },
     },
+    shared::lib::selection::SelectionBacking,
 };
 
 fn sample_volume(attachment: &str, drive: &str) -> Volume {
@@ -348,7 +359,7 @@ fn fifo_prompt_queue_preserves_active_conflict_and_footer_cancel_settles_and_adv
             // overwriting and stranding the active paste!
             ctx.open_prompt(Prompt::About);
             assert!(matches!(
-                ctx.0.prompt.get_untracked(),
+                ctx.prompts().active().get_untracked(),
                 Prompt::Conflict { .. }
             ));
             assert_eq!(ctx.queued_prompt_count(), 1);
@@ -359,7 +370,10 @@ fn fifo_prompt_queue_preserves_active_conflict_and_footer_cancel_settles_and_adv
             assert!(ctx.cancel_background_task(FILES_TASK_KEY));
             assert!(cancelled_flag.get());
             assert!(!ctx.is_background_task_busy_untracked(FILES_TASK_KEY));
-            assert!(matches!(ctx.0.prompt.get_untracked(), Prompt::About));
+            assert!(matches!(
+                ctx.prompts().active().get_untracked(),
+                Prompt::About
+            ));
             assert_eq!(ctx.queued_prompt_count(), 0);
 
             // A conflict prompt queued behind an active prompt can also be cancelled directly
@@ -374,16 +388,393 @@ fn fifo_prompt_queue_preserves_active_conflict_and_footer_cancel_settles_and_adv
                     queued_flag.set(true);
                 },
             );
-            assert!(matches!(ctx.0.prompt.get_untracked(), Prompt::About));
+            assert!(matches!(
+                ctx.prompts().active().get_untracked(),
+                Prompt::About
+            ));
             assert_eq!(ctx.queued_prompt_count(), 1);
 
             assert!(ctx.cancel_conflict_prompt(queued_id));
             assert!(queued_cancelled.get());
-            assert!(matches!(ctx.0.prompt.get_untracked(), Prompt::About));
+            assert!(matches!(
+                ctx.prompts().active().get_untracked(),
+                Prompt::About
+            ));
             assert_eq!(ctx.queued_prompt_count(), 0);
 
             ctx.cancel_prompt();
-            assert!(matches!(ctx.0.prompt.get_untracked(), Prompt::Closed));
+            assert!(matches!(
+                ctx.prompts().active().get_untracked(),
+                Prompt::Closed
+            ));
+        },
+    );
+}
+
+#[test]
+fn drain_device_removals_short_circuits_without_bumping_revision_when_tasks_busy() {
+    let temp = tempfile::tempdir().expect("tempdir");
+    let volume = sample_volume("sdb1", "usb-drive-1");
+
+    run_browser_harness(
+        temp.path(),
+        (800.0, 600.0),
+        Snapshot::default(),
+        |browser| AnyView::new(browser.view()),
+        |harness, browser| {
+            let ctx = browser.context();
+            let lease = Lifecycle(ctx)
+                .acquire_operation("Copying files")
+                .expect("acquire files lease");
+            ctx.update(|state| {
+                state
+                    .pending_device_removals
+                    .push(DeviceAction::Unmount(volume.id.clone()));
+            });
+            ensure_device_drain_observer(ctx);
+            harness.settle(4);
+
+            let rev_before = ctx.0.revision.get_untracked();
+            DeviceOps(ctx).drain_device_removals();
+            harness.settle(8);
+
+            assert_eq!(ctx.0.revision.get_untracked(), rev_before);
+            assert_eq!(
+                ctx.read_untracked(|state| state.pending_device_removals.len()),
+                1
+            );
+
+            // Clear pending removal before releasing lease so teardown does not invoke UDisks.
+            ctx.update(|state| state.pending_device_removals.clear());
+            lease.finish();
+        },
+    );
+}
+
+#[test]
+fn closing_remote_tab_detaches_running_task_and_blocks_server_disconnect_until_finished() {
+    let temp = tempfile::tempdir().expect("tempdir");
+    let addr = Address::parse("sftp://alice@alpha.example/srv").expect("valid remote address");
+    let conn_key = addr.connection_key();
+
+    run_browser_harness(
+        temp.path(),
+        (800.0, 600.0),
+        Snapshot::default(),
+        |browser| AnyView::new(browser.view()),
+        |_harness, browser| {
+            let ctx = browser.context();
+            let (remote_tab_id, remote_tab_index) = ctx.update(|state| {
+                let id = state.next_tab;
+                state.next_tab += 1;
+                let tab = Tab::new(id, Location::Remote(addr.clone()), &state.places, false);
+                state.tabs.push(tab);
+                (id, state.tabs.len() - 1)
+            });
+            let task_key = remote_task_key(remote_tab_id);
+            let lease = ctx
+                .acquire_cancellable_task(task_key.clone(), "Transferring 1 item")
+                .expect("acquire remote task lease");
+            lease.bind_remote_connections(vec![conn_key.clone()]);
+
+            // Closing the remote tab leaves the running transfer detached in the footer.
+            Navigator(ctx).close_tab(remote_tab_index);
+            assert!(ctx.read_untracked(|state| state.tabs.iter().all(|t| t.id != remote_tab_id)));
+            assert!(ctx.is_background_task_busy_untracked(&task_key));
+            assert!(ctx.has_background_task_for_connection_untracked(&conn_key));
+
+            // Disconnecting the server is blocked while the detached transfer is still active.
+            ctx.chrome().notice.set(None);
+            RemoteOps(ctx).disconnect_remote_address(addr.clone());
+            assert!(ctx.chrome().notice.get_untracked().is_some());
+
+            // Cancelling from the footer triggers the detached task's token, and finishing its
+            // lease clears both the footer entry and the server connection guard.
+            assert!(ctx.cancel_background_task(&task_key));
+            assert!(lease.is_cancelled());
+            lease.finish();
+            assert!(!ctx.is_background_task_busy_untracked(&task_key));
+            assert!(!ctx.has_background_task_for_connection_untracked(&conn_key));
+        },
+    );
+}
+
+#[test]
+fn cancel_all_background_tasks_runs_hooks_outside_signal_borrow() {
+    let temp = tempfile::tempdir().expect("tempdir");
+
+    run_browser_harness(
+        temp.path(),
+        (800.0, 600.0),
+        Snapshot::default(),
+        |browser| AnyView::new(browser.view()),
+        |_harness, browser| {
+            let ctx = browser.context();
+            let lease = Lifecycle(ctx)
+                .acquire_operation("Pasting files")
+                .expect("acquire files lease");
+            let hook_ran = Rc::new(Cell::new(false));
+            let hook_flag = Rc::clone(&hook_ran);
+            let weak = ctx.downgrade();
+            lease.set_on_cancel(Some(Rc::new(move || {
+                hook_flag.set(true);
+                // Re-entering `background_tasks` inside an `on_cancel` hook must not panic.
+                if let Some(ctx) = weak.upgrade() {
+                    ctx.set_background_task_detail(FILES_TASK_KEY, Some("cancelling".to_owned()));
+                }
+            })));
+
+            ctx.cancel_all_background_tasks();
+            assert!(hook_ran.get());
+            assert!(lease.is_cancelled());
+            lease.finish();
+        },
+    );
+}
+
+#[test]
+fn menus_close_and_set_surface_dispose_columns_signals() {
+    let temp = tempfile::tempdir().expect("tempdir");
+
+    run_browser_harness(
+        temp.path(),
+        (800.0, 600.0),
+        Snapshot::default(),
+        |browser| AnyView::new(browser.view()),
+        |_harness, browser| {
+            let ctx = browser.context();
+            ctx.0
+                .state
+                .borrow_mut()
+                .tab_mut()
+                .navigation
+                .cancel_pending();
+            let rows = Rows(ctx);
+
+            rows.configure_columns();
+            let Surface::Columns {
+                layout: layout_1,
+                scope: scope_1,
+                ..
+            } = ctx.services().menus.surface.get_untracked()
+            else {
+                panic!("expected Surface::Columns after configure_columns");
+            };
+            assert!(!layout_1.is_disposed());
+            assert!(!scope_1.is_disposed());
+
+            // Replacing an open Columns surface disposes the outgoing signals.
+            rows.configure_columns();
+            assert!(layout_1.is_disposed());
+            assert!(scope_1.is_disposed());
+
+            let Surface::Columns {
+                layout: layout_2,
+                scope: scope_2,
+                ..
+            } = ctx.services().menus.surface.get_untracked()
+            else {
+                panic!("expected replacement Surface::Columns");
+            };
+            assert!(!layout_2.is_disposed());
+            assert!(!scope_2.is_disposed());
+
+            // Closing the menu disposes the active Columns signals.
+            ctx.services().menus.close();
+            assert!(layout_2.is_disposed());
+            assert!(scope_2.is_disposed());
+        },
+    );
+}
+
+#[test]
+fn copy_in_trash_ignores_selected_trash_rows_and_does_not_stage_live_path() {
+    let temp = tempfile::tempdir().expect("tempdir");
+    let live_path = temp.path().join("recreated.txt");
+    std::fs::write(&live_path, b"live content").expect("write recreated live file");
+
+    let places = Places::default();
+    let trash_entry = recycle::Entry::test_fixture("trash-copy-guard", live_path.clone());
+    let trash_row = Row::Trash(trash_entry.clone());
+    let trash_key = trash_row.key();
+
+    // Pure resolution excludes Contents::Trash and Row::Trash even when original_path exists on disk.
+    let mut trash_tab = Tab::new(1, Location::Trash, &places, false);
+    trash_tab.contents = Contents::Trash(vec![trash_entry.clone()]);
+    trash_tab.rows = vec![trash_row.clone()];
+    trash_tab.backing = SelectionBacking::from_items([trash_key.clone()]);
+    trash_tab
+        .navigation
+        .view_mut()
+        .selection
+        .set_single(trash_key.clone());
+    assert_eq!(resolve_copy_target(&trash_tab), CopyTarget::Empty);
+
+    // Non-file rows (e.g. Places) also resolve cleanly to Empty instead of failing in Batch::new.
+    let place_row = Row::Place(Location::from(temp.path()));
+    let place_key = place_row.key();
+    let mut places_tab = Tab::new(2, Location::Favorites, &places, false);
+    places_tab.contents = Contents::Places(vec![Location::from(temp.path())]);
+    places_tab.rows = vec![place_row];
+    places_tab.backing = SelectionBacking::from_items([place_key.clone()]);
+    places_tab
+        .navigation
+        .view_mut()
+        .selection
+        .set_single(place_key);
+    assert_eq!(resolve_copy_target(&places_tab), CopyTarget::Empty);
+
+    // Regular live file rows still resolve to their live local path.
+    let file_row = Row::File(Entry::new(
+        live_path.clone(),
+        "recreated.txt".into(),
+        EntryKind::File,
+        Some(12),
+        None,
+        EntryDetails::default(),
+    ));
+    let file_key = file_row.key();
+    let mut dir_tab = Tab::new(3, Location::from(temp.path()), &places, false);
+    dir_tab.rows = vec![file_row];
+    dir_tab.backing = SelectionBacking::from_items([file_key.clone()]);
+    dir_tab.navigation.view_mut().selection.set_single(file_key);
+    assert_eq!(
+        resolve_copy_target(&dir_tab),
+        CopyTarget::Local(vec![live_path.clone()])
+    );
+
+    // End-to-end LocalOps::copy(false / true) on a Trash tab raises no error notice and leaves
+    // the live file at `original_path` unstaged.
+    run_browser_harness(
+        temp.path(),
+        (800.0, 600.0),
+        Snapshot::default(),
+        |browser| AnyView::new(browser.view()),
+        |harness, browser| {
+            let ctx = browser.context();
+            ctx.update(|state| {
+                let tab = state.tab_mut();
+                tab.navigation.cancel_pending();
+                tab.contents = Contents::Trash(vec![trash_entry.clone()]);
+                tab.rows = vec![trash_row.clone()];
+                tab.backing = SelectionBacking::from_items([trash_key.clone()]);
+                tab.navigation
+                    .view_mut()
+                    .selection
+                    .set_single(trash_key.clone());
+            });
+            ctx.chrome().notice.set(None);
+
+            LocalOps(ctx).copy(false);
+            LocalOps(ctx).copy(true);
+            harness.settle(4);
+
+            assert!(ctx.chrome().notice.get_untracked().is_none());
+            assert!(ctx.services().clipboard.snapshot_untracked().is_none());
+        },
+    );
+}
+
+#[test]
+fn select_context_updates_selection_without_bumping_structural_revision() {
+    let temp = tempfile::tempdir().expect("tempdir");
+    let file_a = temp.path().join("alpha.txt");
+    let file_b = temp.path().join("beta.txt");
+    std::fs::write(&file_a, b"a").expect("write alpha");
+    std::fs::write(&file_b, b"b").expect("write beta");
+
+    run_browser_harness(
+        temp.path(),
+        (800.0, 600.0),
+        Snapshot::default(),
+        |browser| AnyView::new(browser.view()),
+        |_harness, browser| {
+            let ctx = browser.context();
+            let row_a = Row::File(Entry::new(
+                file_a,
+                "alpha.txt".into(),
+                EntryKind::File,
+                Some(1),
+                None,
+                EntryDetails::default(),
+            ));
+            let row_b = Row::File(Entry::new(
+                file_b,
+                "beta.txt".into(),
+                EntryKind::File,
+                Some(1),
+                None,
+                EntryDetails::default(),
+            ));
+            let key_a = row_a.key();
+            let key_b = row_b.key();
+            ctx.update(|state| {
+                let tab = state.tab_mut();
+                tab.navigation.cancel_pending();
+                tab.rows = vec![row_a, row_b];
+                tab.backing = SelectionBacking::from_items([key_a, key_b.clone()]);
+                tab.navigation.view_mut().selection.clear();
+                tab.navigation.view_mut().cursor = None;
+            });
+
+            let rev_before = ctx.0.revision.get_untracked();
+            let sel_before = ctx.0.selection.get_untracked();
+
+            LocalOps(ctx).select_context(1);
+
+            assert_eq!(ctx.0.revision.get_untracked(), rev_before);
+            assert_eq!(ctx.0.selection.get_untracked(), sel_before + 1);
+            ctx.read_untracked(|state| {
+                let view = state.tab().navigation.view();
+                assert!(view.selection.contains(&key_b));
+                assert_eq!(view.cursor.as_ref(), Some(&key_b));
+            });
+
+            // Re-selecting the already-focused row is a complete no-op.
+            let sel_after = ctx.0.selection.get_untracked();
+            LocalOps(ctx).select_context(1);
+            assert_eq!(ctx.0.revision.get_untracked(), rev_before);
+            assert_eq!(ctx.0.selection.get_untracked(), sel_after);
+        },
+    );
+}
+
+#[test]
+fn atomic_and_cancellable_leases_drive_files_busy_state_and_release_on_drop() {
+    let temp = tempfile::tempdir().expect("tempdir");
+
+    run_browser_harness(
+        temp.path(),
+        (800.0, 600.0),
+        Snapshot::default(),
+        |browser| AnyView::new(browser.view()),
+        |_harness, browser| {
+            let ctx = browser.context();
+            let lifecycle = Lifecycle(ctx);
+            assert!(!ctx.is_files_task_busy_untracked());
+
+            // Atomic lease marks files busy, blocks concurrent acquisition, and refuses cancel.
+            let atomic = lifecycle
+                .acquire_atomic_operation("Applying permissions")
+                .expect("acquire atomic lease");
+            assert!(ctx.is_files_task_busy_untracked());
+            assert!(lifecycle.acquire_operation("Concurrent paste").is_none());
+            assert!(!ctx.cancel_background_task(FILES_TASK_KEY));
+            drop(atomic);
+            assert!(!ctx.is_files_task_busy_untracked());
+
+            // Cancellable lease provides a live token directly without Option unwrapping.
+            let cancellable = lifecycle
+                .acquire_operation("Copying files")
+                .expect("acquire cancellable lease");
+            let token = cancellable.token();
+            assert!(!token.is_cancelled());
+            assert!(ctx.is_files_task_busy_untracked());
+            assert!(ctx.cancel_background_task(FILES_TASK_KEY));
+            assert!(token.is_cancelled());
+            assert!(cancellable.is_cancelled());
+            cancellable.finish();
+            assert!(!ctx.is_files_task_busy_untracked());
         },
     );
 }

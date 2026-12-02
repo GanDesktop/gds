@@ -13,7 +13,10 @@ use zgui_ui_primitives::Binding;
 
 #[cfg(unix)]
 use crate::features::file_operations::ownership::{self, FileIdentity};
-use crate::pages::workspace::state::context::{Context, WeakContext};
+use crate::pages::workspace::{
+    panes::ImeComposition,
+    state::context::{Context, WeakContext},
+};
 
 use super::editor::{StepOutcome, TabPhase};
 
@@ -64,7 +67,7 @@ struct CommentEditorInner {
     draft: RwSignal<String, LocalStorage>,
     original: RefCell<Option<String>>,
     phase: RwSignal<TabPhase, LocalStorage>,
-    composing: RwSignal<bool, LocalStorage>,
+    ime: ImeComposition,
     pending_focus: RefCell<Option<FrameHandle>>,
 }
 
@@ -82,7 +85,7 @@ impl CommentEditor {
                 draft: RwSignal::new_local(String::new()),
                 original: RefCell::new(None),
                 phase: RwSignal::new_local(TabPhase::Loading),
-                composing: RwSignal::new_local(false),
+                ime: ImeComposition::new(),
                 pending_focus: RefCell::new(None),
             }))
         });
@@ -253,7 +256,9 @@ impl CommentEditor {
         install_comment_stylesheet();
         let phase_sig = self.0.phase;
         let draft = self.0.draft;
-        let composing = self.0.composing;
+        let ime = self.0.ime.clone();
+        ime.reset();
+        let ime_attrs = ime.attrs();
         let input_ref = self.0.input_ref;
         let submit = Rc::new(on_enter_submit);
         let disabled =
@@ -280,20 +285,9 @@ impl CommentEditor {
                     placeholder = i18n::text("details-comment-placeholder"),
                     disabled = disabled,
                     invalid = invalid,
-                    on:ime_start = move |_| {
-                        let _ = composing.try_set(true);
-                    },
-                    on:ime_preedit = move |ev: &mut zgui::view::EventCx<'_, zgui::view::events::ImePreedit>| {
-                        let _ = composing.try_set(ev.is_composing());
-                    },
-                    on:ime_commit = move |_| {
-                        let _ = composing.try_set(false);
-                    },
-                    on:ime_end = move |_| {
-                        let _ = composing.try_set(false);
-                    },
+                    {..ime_attrs},
                     on:key_down = move |ev: &mut zgui::view::EventCx<'_, zgui::view::events::KeyDown>| {
-                        if ev.repeat || composing.try_get_untracked().unwrap_or(false) {
+                        if ev.repeat || ime.is_active() {
                             return;
                         }
                         if ev.key == Key::Named(NamedKey::Enter)

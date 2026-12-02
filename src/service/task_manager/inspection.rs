@@ -10,7 +10,6 @@ use std::{
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Execution {
     Supervisor,
-    GpuiBackground,
     Tokio,
     Blocking,
     Thread,

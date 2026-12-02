@@ -14,6 +14,7 @@ use super::{GlobMatch, NOGLOBS_SENTINEL};
 
 const HEADER_LEN: usize = 40;
 pub(super) const MAX_MIME_CACHE_BYTES: u64 = 16 * 1024 * 1024;
+const MAX_MATCHLET_DEPTH: u8 = 32;
 const SUPPORTED_MAJOR: u16 = 1;
 const SUPPORTED_MINOR: u16 = 2;
 const CASE_SENSITIVE_FLAG: u32 = 0x100;
@@ -189,7 +190,7 @@ impl MimeCache {
     }
 
     pub(super) fn match_data(&self, sample: &[u8]) -> Option<(&str, u32)> {
-        if sample.is_empty() {
+        if sample.is_empty() || self.magic_list_offset < HEADER_LEN {
             return None;
         }
         let data = self.data();
@@ -197,12 +198,14 @@ impl MimeCache {
         let first_match_offset = read_u32(data, self.magic_list_offset + 8)? as usize;
 
         for index in 0..count {
-            let entry_offset = first_match_offset.checked_add(index * 16)?;
+            let entry_offset = index
+                .checked_mul(16)
+                .and_then(|delta| first_match_offset.checked_add(delta))?;
             let priority = read_u32(data, entry_offset)?;
             let mime_offset = read_u32(data, entry_offset + 4)? as usize;
             let n_matchlets = read_u32(data, entry_offset + 8)? as usize;
             let matchlets_offset = read_u32(data, entry_offset + 12)? as usize;
-            if matchlets_match(data, matchlets_offset, n_matchlets, sample) {
+            if matchlets_match(data, matchlets_offset, n_matchlets, sample, 0) {
                 let mime = read_cstr(data, mime_offset)?;
                 return Some((mime, priority));
             }
@@ -597,19 +600,28 @@ fn binary_search_u32(data: &[u8], list_offset: usize, key: &str) -> Option<u32> 
     None
 }
 
-fn matchlets_match(data: &[u8], offset: usize, count: usize, sample: &[u8]) -> bool {
+fn matchlets_match(data: &[u8], offset: usize, count: usize, sample: &[u8], depth: u8) -> bool {
+    if depth >= MAX_MATCHLET_DEPTH {
+        return false;
+    }
     for index in 0..count {
-        let Some(entry) = offset.checked_add(index * 32) else {
+        let Some(entry) = index
+            .checked_mul(32)
+            .and_then(|delta| offset.checked_add(delta))
+        else {
             return false;
         };
-        if matchlet_matches(data, entry, sample) {
+        if entry.saturating_add(32) > data.len() {
+            return false;
+        }
+        if matchlet_matches(data, entry, sample, depth) {
             return true;
         }
     }
     false
 }
 
-fn matchlet_matches(data: &[u8], entry: usize, sample: &[u8]) -> bool {
+fn matchlet_matches(data: &[u8], entry: usize, sample: &[u8], depth: u8) -> bool {
     let (
         Some(range_start),
         Some(range_length),
@@ -667,7 +679,13 @@ fn matchlet_matches(data: &[u8], entry: usize, sample: &[u8]) -> bool {
             if n_children == 0 {
                 return true;
             }
-            if matchlets_match(data, children_offset as usize, n_children as usize, sample) {
+            if matchlets_match(
+                data,
+                children_offset as usize,
+                n_children as usize,
+                sample,
+                depth + 1,
+            ) {
                 return true;
             }
         }

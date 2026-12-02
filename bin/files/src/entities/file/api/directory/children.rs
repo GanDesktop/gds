@@ -28,7 +28,7 @@ impl ChildCount {
         Self::from_path_with_limit(path, DEFAULT_CHILD_COUNT_LIMIT)
     }
 
-    pub(super) fn from_path_with_limit(path: &Path, limit: u32) -> Option<Self> {
+    pub(crate) fn from_path_with_limit(path: &Path, limit: u32) -> Option<Self> {
         Self::count_with_limit(path, limit.max(1))
     }
 

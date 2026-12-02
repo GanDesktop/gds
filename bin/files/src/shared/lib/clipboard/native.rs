@@ -188,20 +188,8 @@ impl NativeClipboard {
     /// Rejects malformed copy/cut markers or invalid URI lists.
     pub(super) fn decode_uris(offer: &ClipboardMimeOffer) -> Result<Option<DecodedUris>, Error> {
         if let Some(bytes) = Self::bytes(offer, GNOME_FILES) {
-            let text =
-                std::str::from_utf8(bytes).map_err(|e| Error::InvalidPayload(e.to_string()))?;
-            let (intent, uris) = text
-                .split_once('\n')
-                .ok_or_else(|| Error::InvalidPayload("missing copy intent".into()))?;
-            let mode = match intent.trim_end_matches('\r') {
-                "copy" => Mode::Copy,
-                "cut" => Mode::Cut,
-                _ => return Err(Error::InvalidPayload("invalid copy intent".into())),
-            };
-            return Ok(Some(DecodedUris {
-                mode,
-                uris: Formats::parse_uri_list(uris)?,
-            }));
+            let (mode, uris) = Formats::parse_gnome_uris(bytes)?;
+            return Ok(Some(DecodedUris { mode, uris }));
         }
         let Some(bytes) = Self::bytes(offer, URI_LIST) else {
             return Ok(None);

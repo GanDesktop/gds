@@ -9,6 +9,7 @@ pub mod forms;
 pub mod interaction;
 pub mod layout;
 pub mod primitives;
+pub(crate) mod support;
 pub mod views;
 
 pub use controls::{button, disclosure, list, menu, time};
@@ -18,7 +19,7 @@ pub(crate) use interaction::shortcut;
 pub use interaction::{actions, drag, keytips, region};
 pub use layout::{frame, navigation, page, sidebar, split, window};
 pub(crate) use primitives::metadata;
-pub use primitives::{capacity, icon, styles, surface, themed_icon, tooltip};
+pub use primitives::{capacity, icon, spinner, styles, surface, themed_icon, tooltip};
 pub use views::{about, file_inspection, help, logs, picker, task_manager, terminal, thumbnail};
 
 pub use actions::command_tooltip;
@@ -45,5 +46,6 @@ pub use shortcut::{
 pub use sidebar::{
     SidebarPresentation, SidebarState, use_sidebar_presentation, use_sidebar_presentation_widths,
 };
+pub use spinner::{Spinner, SpinnerProps};
 pub use surface::{CardSurface, CardSurfaceProps, GlassPanel, GlassPanelProps};
 pub use themed_icon::{IconCandidates, IconThemeRegistry, ThemedIcon, ThemedIconProps};

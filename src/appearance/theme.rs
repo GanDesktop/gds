@@ -27,7 +27,7 @@ use thiserror::Error;
 use tokio_util::sync::CancellationToken;
 use zgui_ui_tokens::{Theme as TokensTheme, theme_sheet};
 
-use super::{DesktopAppearance, DesktopSnapshot, motion, tokens, typography};
+use super::{DesktopSnapshot, motion, tokens, typography};
 use provider::Loaded;
 
 /// Source category shown separately from the selected palette.
@@ -132,8 +132,6 @@ pub enum Error {
     Invalid { field: String, detail: String },
     #[error("{name} must be finite and between 0 and 1, got {value}")]
     InvalidOpacity { name: &'static str, value: f32 },
-    #[error("apply an appearance before updating its opacity")]
-    MaterialNotInitialized,
     #[error("theme preparation was cancelled")]
     Cancelled,
     #[error("theme provider {provider} step `{operation}` failed: {detail}")]
@@ -280,7 +278,7 @@ impl Prepared {
         );
         self.loaded
             .palette
-            .write_css_declarations(self.contrast, &mut out);
+            .write_css_declarations(self.loaded.mode, self.contrast, &mut out);
         self.material().write_css_declarations(&mut out);
         tokens::write_css_declarations(&mut out, typography.scale());
         typography.write_css_declarations(&mut out);
@@ -313,20 +311,6 @@ pub(crate) fn validate_opacity(name: &'static str, value: f32) -> Result<(), Err
 }
 
 impl Appearance {
-    /// Prime the active application's desktop session, or return a new session for a standalone
-    /// caller. Pass its snapshot to `prepare_for_desktop` when working outside the UI root.
-    pub fn prime_session(
-        &self,
-    ) -> impl Future<Output = DesktopAppearance> + Send + 'static + use<> {
-        let desktop = crate::app::Gds::try_current()
-            .map(|gds| gds.appearance().desktop().clone())
-            .unwrap_or_default();
-        async move {
-            desktop.prime().await;
-            desktop
-        }
-    }
-
     /// Provider inputs; a prepared palette adds its resolved palette file.
     pub fn source_paths(&self) -> Vec<PathBuf> {
         self.source.source_paths()

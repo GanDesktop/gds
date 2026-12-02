@@ -28,7 +28,7 @@ fn tasks_show_cancellation_until_cleanup_and_preserve_log_state() {
         let root = gds.tasks().scope();
         let owner = root.named_child("Terminal");
         let completion = owner
-            .register_named("PTY cleanup", Execution::GpuiBackground)
+            .register_named("PTY cleanup", Execution::Blocking)
             .expect("register test background task");
         let snapshot = root.snapshot();
         let baseline_scopes = snapshot.scopes.len();

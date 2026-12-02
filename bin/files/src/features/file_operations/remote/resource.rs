@@ -121,29 +121,50 @@ impl Resource {
         cancel: &'a CancellationToken,
     ) -> Pin<Box<dyn Future<Output = Result<(), Error>> + Send + 'a>> {
         Box::pin(async move {
-            if cancel.is_cancelled() {
-                return Err(Error::Cancelled);
-            }
-            let kind = self.kind().await?;
+            let kind = cancel
+                .run_until_cancelled(self.kind())
+                .await
+                .ok_or(Error::Cancelled)??;
             if kind == EntryKind::Directory {
-                for child in self.children().await? {
+                let children = cancel
+                    .run_until_cancelled(self.children())
+                    .await
+                    .ok_or(Error::Cancelled)??;
+                for child in children {
                     child.remove_tree(cancel).await?;
                 }
             }
-            if cancel.is_cancelled() {
-                return Err(Error::Cancelled);
-            }
-            self.remove(kind).await
+            cancel
+                .run_until_cancelled(self.remove(kind))
+                .await
+                .ok_or(Error::Cancelled)?
         })
     }
 
     /// Open an existing local or remote file for sequential reading.
     ///
+    /// Local files are opened off the async worker pool with `O_NOFOLLOW | O_NONBLOCK`
+    /// and verified via `fstat` to be regular files, preventing symlink/FIFO TOCTOU races.
+    ///
     /// # Errors
-    /// Reports stream open failures on local or remote storage.
-    pub(super) async fn open_read(&self) -> Result<ReadStream, Error> {
+    /// Reports stream open, regular-file verification, or task scheduling failures.
+    pub(super) async fn open_read(
+        &self,
+        tasks: &gds::service::task_manager::Scope,
+    ) -> Result<ReadStream, Error> {
         Ok(match self {
-            Self::Local(path) => ReadStream::Local(tokio::fs::File::open(path).await?),
+            Self::Local(path) => {
+                let path = path.clone();
+                let opened = tasks
+                    .spawn_blocking_named("Open local upload source", move || {
+                        gds::persistence::regular_file::open(
+                            &path,
+                            gds::persistence::regular_file::SymlinkPolicy::Reject,
+                        )
+                    })
+                    .await??;
+                ReadStream::Local(tokio::fs::File::from_std(opened.file))
+            }
             Self::Remote { address, session } => ReadStream::Remote(session.open(address).await?),
         })
     }

@@ -3,7 +3,7 @@
 use std::collections::HashMap;
 
 use gds::{
-    i18n::text_untracked as text,
+    i18n::text,
     ui::{
         IconButtonProps, IconName, IconProps,
         field::{InputFieldProps, SearchChoiceButtonProps},
@@ -17,7 +17,8 @@ use super::super::{ActivePopover, Page};
 use crate::{
     entities::document::RgbaColor,
     features::edit_canvas::{
-        ActiveInteraction, MARKER_DIAMETER_RANGE, PropertyValue, StyleApplyOutcome, StyleTarget,
+        ActiveInteraction, BLUR_RADIUS_RANGE, FONT_SIZE_RANGE, MARKER_DIAMETER_RANGE,
+        MOSAIC_BLOCK_SIZE_RANGE, PropertyValue, STROKE_WIDTH_RANGE, StyleApplyOutcome, StyleTarget,
         ToolMode, ToolSettings,
     },
     widgets::color_selector::ColorSelectorProps,
@@ -120,8 +121,8 @@ impl Dimension {
     fn bounds(self) -> SizeBounds {
         match self {
             Self::Stroke => SizeBounds {
-                min: 1.0,
-                max: 32.0,
+                min: *STROKE_WIDTH_RANGE.start(),
+                max: *STROKE_WIDTH_RANGE.end(),
                 integer_only: false,
             },
             Self::Marker => SizeBounds {
@@ -130,18 +131,18 @@ impl Dimension {
                 integer_only: false,
             },
             Self::Font => SizeBounds {
-                min: 8.0,
-                max: 160.0,
+                min: *FONT_SIZE_RANGE.start(),
+                max: *FONT_SIZE_RANGE.end(),
                 integer_only: false,
             },
             Self::Mosaic => SizeBounds {
-                min: 2.0,
-                max: 64.0,
+                min: *MOSAIC_BLOCK_SIZE_RANGE.start() as f32,
+                max: *MOSAIC_BLOCK_SIZE_RANGE.end() as f32,
                 integer_only: true,
             },
             Self::Blur => SizeBounds {
-                min: 1.0,
-                max: 64.0,
+                min: *BLUR_RADIUS_RANGE.start() as f32,
+                max: *BLUR_RADIUS_RANGE.end() as f32,
                 integer_only: true,
             },
         }
@@ -296,7 +297,6 @@ fn SizeRow(
 ) -> impl IntoView {
     let current = Memo::new(move |_| values.get().size(dimension));
     let key = dimension.key();
-    let label = text(key);
     let presets = dimension.presets();
     let bounds = dimension.bounds();
     let memory = page.window().custom_sizes;
@@ -367,20 +367,21 @@ fn SizeRow(
         open.write(!currently_open);
     };
     let popup = Scoped::new(move || {
-        OverlayState::new(open, false, None)
+        let overlay = OverlayState::new(open, false, None)
             .anchored_to(anchor)
             .provide();
+        gds::ui::dialog::register_transient_overlay(overlay);
         view! {
             PopoverContent(
                 placement = Placement::new(Side::Left, Align::Start),
                 class = "images-size-popover",
             ) {
-                text(class = "images-heading") {{text(key)}}
+                text(class = "images-heading") {{move || text(key)}}
                 row(class = "images-size-input") {
                     InputField(
                         compact = true,
                         node_ref = input,
-                        label = text(key),
+                        label = Signal::derive_local(move || text(key)),
                         value = Binding::from(draft),
                         placeholder = format!("{}–{}", bounds.min, bounds.max),
                         invalid = Signal::derive_local(move || {
@@ -396,7 +397,7 @@ fn SizeRow(
                     )
                     IconButton(
                         icon = IconName::Check,
-                        label = text("dialog-confirm"),
+                        label = Signal::derive_local(|| text("dialog-confirm")),
                         disabled = Signal::derive_local(move || valid.get().is_none()),
                         on:click = move |_| commit(),
                     )
@@ -423,13 +424,13 @@ fn SizeRow(
                     tabindex = Focus::Sequential,
                     a11y:role = Role::Button,
                     a11y:toggled_on = selected,
-                    a11y:label = format!("{} {preset}", text(key)),
+                    a11y:label = move || format!("{} {preset}", text(key)),
                     on:click = move |_| {
                         open.write(false);
                         remember(custom_value.get_untracked(), false);
                         dimension.apply(page, preset as f32);
                     },
-                ) {{text(size_key)}}
+                ) {{move || text(size_key)}}
             }
         })
         .collect();
@@ -439,13 +440,13 @@ fn SizeRow(
             text(
                 class = "images-field-label",
                 a11y:role = Role::Label,
-                a11y:label = label.clone(),
-            ) {{label}}
+                a11y:label = move || text(key),
+            ) {{move || text(key)}}
             row(class = "images-style-options") {
                 {move || {
                     (current.get() == PropertyValue::Mixed).then(|| {
                         view! {
-                            text(a11y:label = text("inspector-mixed")) {"—"}
+                            text(a11y:label = move || text("inspector-mixed")) {"—"}
                         }
                     })
                 }}
@@ -457,7 +458,7 @@ fn SizeRow(
                     a11y:toggled_on = custom_selected,
                     tabindex = Focus::Sequential,
                     a11y:role = Role::Button,
-                    a11y:label = format!("{} · {}", text(key), text("size-custom")),
+                    a11y:label = move || format!("{} · {}", text(key), text("size-custom")),
                     a11y:description = display,
                     a11y:expanded = is_open,
                     on:click = move |_| trigger(),
@@ -548,21 +549,20 @@ pub(super) fn StyleControls(page: Page, target: StyleTarget) -> impl IntoView {
                 .into_view()
             })}
             {show_family.then(|| {
-                let label = text("annotation-font");
                 view! {
                     row(class = "images-field-row") {
                         text(
                             class = "images-field-label",
                             a11y:role = Role::Label,
-                            a11y:label = label.clone(),
-                        ) {{label}}
+                            a11y:label = move || text("annotation-font"),
+                        ) {{move || text("annotation-font")}}
                         SearchChoiceButton(
                             value = font_family,
                             options = Signal::derive_local(move || font_options.get()),
-                            label = text("annotation-font"),
-                            search_label = text("font-search"),
-                            empty_text = text("font-no-results"),
-                            placeholder = text("inspector-mixed"),
+                            label = Signal::derive_local(|| text("annotation-font")),
+                            search_label = Signal::derive_local(|| text("font-search")),
+                            empty_text = Signal::derive_local(|| text("font-no-results")),
+                            placeholder = Signal::derive_local(|| text("inspector-mixed")),
                         )
                     }
                 }

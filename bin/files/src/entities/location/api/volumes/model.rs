@@ -1,4 +1,55 @@
-use std::{fmt, path::PathBuf};
+use std::{
+    fmt,
+    path::{Path, PathBuf},
+};
+
+/// Mount subtrees reserved for OS, boot, package, or container runtimes.
+const HIDDEN_SYSTEM_MOUNT_PREFIXES: &[&str] = &[
+    "/boot",
+    "/efi",
+    "/nix",
+    "/snap",
+    "/var/snap",
+    "/var/lib/snapd",
+    "/var/lib/docker",
+    "/var/lib/containers",
+    "/var/lib/flatpak",
+    "/run/snapd",
+    "/run/live",
+    "/run/archiso",
+    "/run/initramfs",
+    "/run/ostree",
+    "/sysroot",
+];
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(super) enum MountRole {
+    /// Internal OS/runtime mount point: hidden from volume lists and non-unmountable.
+    HiddenSystem,
+    /// Primary browsable OS mount (`/` or home): visible, yet non-unmountable.
+    VisibleSystem,
+    /// Regular user/data mount point: visible and unmountable.
+    User,
+}
+
+pub(super) fn classify_mount_point(path: &Path) -> MountRole {
+    if matches!(
+        path.to_str(),
+        Some("/" | "/home" | "/usr/home" | "/var/home")
+    ) {
+        return MountRole::VisibleSystem;
+    }
+    if matches!(
+        path.to_str(),
+        Some("/usr" | "/var" | "/var/log" | "/var/cache" | "/var/tmp" | "/tmp" | "/etc" | "/rofs")
+    ) || HIDDEN_SYSTEM_MOUNT_PREFIXES
+        .iter()
+        .any(|prefix| path.starts_with(prefix))
+    {
+        return MountRole::HiddenSystem;
+    }
+    MountRole::User
+}
 
 /// Stable identity, when the medium supplies one, plus the observed attachment.
 /// The attachment prevents a newly inserted disk reusing a device node from
@@ -77,6 +128,54 @@ impl Volume {
         self.hint_symbolic_icon_name
             .as_deref()
             .or(self.hint_icon_name.as_deref())
+    }
+
+    /// User-browsable mount points, omitting internal OS/runtime submounts
+    /// (such as `/nix/store` or `/var/lib/docker/...`) whenever a primary or
+    /// user mount is present. Falls back to all mount points if a hidden
+    /// system volume is queried directly.
+    pub fn browsable_mount_points(&self) -> Vec<&Path> {
+        let mut visible = Vec::new();
+        for mount in &self.mount_points {
+            let path = mount.as_path();
+            if classify_mount_point(path) != MountRole::HiddenSystem && !visible.contains(&path) {
+                visible.push(path);
+            }
+        }
+        if !visible.is_empty() {
+            return visible;
+        }
+        let mut fallback = Vec::new();
+        for mount in &self.mount_points {
+            let path = mount.as_path();
+            if !fallback.contains(&path) {
+                fallback.push(path);
+            }
+        }
+        fallback
+    }
+
+    /// Canonical default mount point: the shallowest browsable mount point,
+    /// breaking ties lexicographically so UDisks2 enumeration order cannot
+    /// shift capacity probes or default navigation targets.
+    pub fn default_mount_point(&self) -> Option<&Path> {
+        self.active_mount_point(None)
+    }
+
+    /// Active mount point, honoring `preferred` when it remains one of this
+    /// volume's browsable mount points and falling back to [`Self::default_mount_point`].
+    pub fn active_mount_point(&self, preferred: Option<&Path>) -> Option<&Path> {
+        let candidates = self.browsable_mount_points();
+        preferred
+            .and_then(|target| candidates.iter().copied().find(|&mount| mount == target))
+            .or_else(|| {
+                candidates.into_iter().min_by(|left, right| {
+                    left.components()
+                        .count()
+                        .cmp(&right.components().count())
+                        .then_with(|| left.cmp(right))
+                })
+            })
     }
 }
 

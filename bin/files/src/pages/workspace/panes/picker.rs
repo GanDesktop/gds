@@ -1,14 +1,12 @@
 //! Native chooser controls integrated into the 36px workspace footer.
 
-use std::{cell::Cell, rc::Rc};
-
 use gds::ui::button::{ButtonProps as GdsButtonProps, ButtonSize, ButtonVariant};
 use gds::ui::keytips::{HintPlacement, KeytipRegistry};
 use gds::ui::{IconName, Shortcut};
 use zgui::prelude::*;
 use zgui::reactive::{RenderEffect, Signal, on_cleanup_local};
 use zgui::view::{EventCx, current_host, events, install_stylesheet};
-use zgui::vocab::{ImeEvent, Key, KeyEvent, Modifiers, NamedKey};
+use zgui::vocab::{Key, KeyEvent, Modifiers, NamedKey};
 use zgui::{css, view};
 use zgui_ui::{
     CheckboxProps, Checked, InputProps, LabelProps, SelectContentProps, SelectItemProps,
@@ -20,6 +18,7 @@ use super::super::{
     operations::{PickerOps, picker::save_stem_end},
     state::context::Context,
 };
+use super::ImeComposition;
 use crate::{features::pick_files::Session, shared::i18n};
 
 const PICKER_SHEET: &str = "gds-files-picker-footer";
@@ -173,11 +172,10 @@ impl PickerView<'_> {
                 .unwrap_or_default()
         });
         if choices_data.is_empty() {
-            return AnyView::new(view! { box(style:display = "none") });
+            return AnyView::new(());
         }
         install_picker_stylesheet();
 
-        let revision = self.0.0.revision;
         let ctx_choice_bool = self.0.clone();
         let ctx_choice_select = self.0.clone();
 
@@ -193,7 +191,6 @@ impl PickerView<'_> {
                     let write_id = choice_id;
                     let checked = Binding::controlled(
                         Signal::derive_local(move || {
-                            let _ = revision.get();
                             let active = read_ctx.read(|state| {
                                 state.picker.as_ref().is_some_and(|picker| {
                                     picker.choice_selected(&read_id) == Some("true")
@@ -227,7 +224,6 @@ impl PickerView<'_> {
                     let write_id = choice_id;
                     let selected_binding = Binding::controlled(
                         Signal::derive_local(move || {
-                            let _ = revision.get();
                             read_ctx.read(|state| {
                                 state
                                     .picker
@@ -294,9 +290,9 @@ impl PickerView<'_> {
             return None;
         }
         install_picker_stylesheet();
-        let save_input_node = self.0.0.save_input_node;
-        let save_name = self.0.0.save_name;
-        let save_composing = Rc::new(Cell::new(false));
+        let save_input_node = self.0.focus().save_input;
+        let save_name = self.0.inputs().save_name;
+        let save_ime = ImeComposition::new();
         let save_focus_ctx = self.0.clone();
         let avail_ctx = self.0.clone();
         let disabled_input =
@@ -306,7 +302,7 @@ impl PickerView<'_> {
             let mounted = save_input_node.get().is_some();
             if mounted && prev != Some(true) {
                 save_input_node.focus();
-                let name = save_focus_ctx.0.save_name.get_untracked();
+                let name = save_focus_ctx.inputs().save_name.get_untracked();
                 let stem_end = save_stem_end(&name);
                 save_input_node.set_value(&name);
                 save_input_node.set_selection(0..stem_end);
@@ -315,11 +311,7 @@ impl PickerView<'_> {
         });
         on_cleanup_local(move || drop(save_effect));
 
-        let c_start = Rc::clone(&save_composing);
-        let c_pre = Rc::clone(&save_composing);
-        let c_commit = Rc::clone(&save_composing);
-        let c_end = Rc::clone(&save_composing);
-        let c_blur = Rc::clone(&save_composing);
+        let ime_attrs = save_ime.attrs();
         let ctx_accept = self.0.clone();
         let ctx_cancel = self.0.clone();
         let file_name_label = i18n::text("picker-file-name");
@@ -333,19 +325,9 @@ impl PickerView<'_> {
                     placeholder = file_name_label.clone(),
                     label = file_name_label,
                     node_ref = save_input_node,
-                    on:ime_start = move |_| c_start.set(true),
-                    on:ime_preedit = move |event| {
-                        let active = match &**event {
-                            ImeEvent::Preedit { text, .. } => !text.is_empty(),
-                            _ => event.is_composing(),
-                        };
-                        c_pre.set(active);
-                    },
-                    on:ime_commit = move |_| c_commit.set(false),
-                    on:ime_end = move |_| c_end.set(false),
-                    on:focus_out = move |_| c_blur.set(false),
+                    {..ime_attrs},
                     on:key_down = move |event: &mut EventCx<'_, events::KeyDown>| {
-                        if save_composing.get() {
+                        if save_ime.is_active() {
                             return;
                         }
                         if event.key == Key::Named(NamedKey::Enter)
@@ -378,10 +360,9 @@ impl PickerView<'_> {
         }
         install_picker_stylesheet();
 
-        let revision = self.0.0.revision;
         let show_read_only = self.0.read_untracked(|state| {
             state.picker.as_ref().is_some_and(|picker| {
-                picker.supports_read_only() && self.0.0.picker_result.is_none()
+                picker.supports_read_only() && self.0.services().picker_result.is_none()
             })
         });
         let filters: Vec<(String, String)> = self.0.read_untracked(|state| {
@@ -414,7 +395,6 @@ impl PickerView<'_> {
         let filter_ctx = self.0.clone();
         let active_filter_value = Binding::controlled(
             Signal::derive_local(move || {
-                let _ = revision.get();
                 filter_ctx.read(|state| {
                     state.picker.as_ref().map_or_else(
                         || "0".to_owned(),
@@ -436,7 +416,6 @@ impl PickerView<'_> {
         let ro_write_ctx = self.0.clone();
         let read_only_binding = Binding::controlled(
             Signal::derive_local(move || {
-                let _ = revision.get();
                 if ro_read_ctx
                     .read(|state| state.picker.as_ref().is_some_and(Session::is_read_only))
                 {
@@ -446,15 +425,12 @@ impl PickerView<'_> {
                 }
             }),
             move |checked: Checked| {
-                let updated = ro_write_ctx.update(|state| {
+                let _ = ro_write_ctx.update(|state| {
                     state
                         .picker
                         .as_mut()
                         .is_some_and(|picker| picker.set_read_only(checked == Checked::Yes))
                 });
-                if updated {
-                    ro_write_ctx.changed();
-                }
             },
         );
 
@@ -636,7 +612,7 @@ impl PickerView<'_> {
             return true;
         }
 
-        if ch == 'r' && self.0.0.picker_result.is_none() {
+        if ch == 'r' && self.0.services().picker_result.is_none() {
             let toggled = self.0.update(|state| {
                 state
                     .picker

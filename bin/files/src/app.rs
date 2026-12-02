@@ -7,7 +7,7 @@ mod desktop;
 mod ui;
 mod windows;
 
-use std::{cell::RefCell, process::ExitCode, rc::Rc, sync::Arc};
+use std::{cell::RefCell, path::PathBuf, process::ExitCode, rc::Rc, sync::Arc};
 
 use anyhow::Context as _;
 use clap::Parser;
@@ -18,56 +18,33 @@ use gds::{
         logs::{self, Store},
         task_manager::Scope,
     },
+    ui::notifications::{Level, Report},
 };
-use tokio::sync::mpsc;
 use zgui::prelude::*;
 use zgui::reactive::on_cleanup_local;
 
 use crate::{
-    entities::location::places::{Error as PlacesError, Places, Storage},
-    features::{file_operations::transfer::PreviewSession, pick_files as picker},
+    entities::{
+        file::directory::MimeCatalog,
+        location::{
+            Location,
+            places::{Error as PlacesError, Places, Storage},
+        },
+        preferences,
+    },
+    features::{file_operations::PreviewSession, pick_files as picker},
+    shared::{APP_ID, PICKER_APP_ID},
 };
-
-pub(super) const APP_ID: &str = "io.github.GanDesktop.GdsFiles";
-pub(super) const PICKER_APP_ID: &str = "io.github.GanDesktop.GdsFiles.Picker";
-pub(super) const APP_NAME: &str = "Files";
 
 pub(crate) fn run() -> ExitCode {
     #[cfg(feature = "files-e2e")]
-    if let Ok(mode) = std::env::var("GDS_E2E_MODE")
-        && matches!(mode.as_str(), "driven" | "gallery")
-    {
-        let gallery = mode == "gallery";
-        let result = (|| -> anyhow::Result<_> {
-            let logs = if gallery {
-                logs::init_tracing("info,gds=debug,gds_files=debug", true)?
-            } else {
-                None
-            };
-            let process = Rc::new(FilesProcess::new(gallery, logs)?);
-            futures_lite::future::block_on(
-                process
-                    .mime
-                    .load_initial(&process.common.supervisor.scope()),
-            )?;
-            process.log_resources();
-            let ui = process.clone();
-            let result = crate::pages::workspace::e2e::run(
-                &mode,
-                move || ui.install_gds(),
-                process.previews.clone(),
-            );
-            process.shutdown();
-            Ok(result)
-        })();
-        return result.unwrap_or_else(|error| {
-            eprintln!("Files E2E {mode} startup failed: {error:#}");
-            ExitCode::FAILURE
-        });
+    if let Some(code) = try_run_e2e() {
+        return code;
     }
+
     let arguments = cli::Arguments::parse();
     let picking = arguments.is_picker();
-    match Bootstrap::init(arguments).and_then(Bootstrap::run_event_loop) {
+    match launch(arguments) {
         Ok(Some(outcome)) => ExitCode::from(outcome),
         Ok(None) => ExitCode::SUCCESS,
         Err(error) => {
@@ -81,22 +58,114 @@ pub(crate) fn run() -> ExitCode {
     }
 }
 
-/// Standalone headless windows bypass FilesProcess and explicitly install its MIME fixture.
-#[cfg(test)]
-pub(crate) fn with_test_mime(app: Gds) -> Gds {
-    crate::entities::file::directory::MimeCatalog::with_fixture(&app);
-    app
+#[cfg(feature = "files-e2e")]
+fn try_run_e2e() -> Option<ExitCode> {
+    let mode = std::env::var("GDS_E2E_MODE").ok()?;
+    let gallery = match mode.as_str() {
+        "driven" => false,
+        "gallery" => true,
+        _ => return None,
+    };
+    Some(run_e2e(&mode, gallery).unwrap_or_else(|error| {
+        eprintln!("Files E2E {mode} startup failed: {error:#}");
+        ExitCode::FAILURE
+    }))
 }
 
-struct Bootstrap {
+#[cfg(feature = "files-e2e")]
+fn run_e2e(mode: &str, gallery: bool) -> anyhow::Result<ExitCode> {
+    if gallery && crate::pages::workspace::e2e::reexec_gallery_sandbox()? {
+        return Ok(ExitCode::SUCCESS);
+    }
+    let logs = if gallery {
+        logs::init_tracing("info,gds=debug,gds_files=debug", true)?
+    } else {
+        None
+    };
+    let process = Rc::new(FilesProcess::new(gallery, logs)?);
+    let result = drive_e2e(mode, &process);
+    process.shutdown();
+    result
+}
+
+#[cfg(feature = "files-e2e")]
+fn drive_e2e(mode: &str, process: &Rc<FilesProcess>) -> anyhow::Result<ExitCode> {
+    let scope = process.common.supervisor.scope();
+    process.common.supervisor.block_on_named(
+        "Load initial MIME database",
+        process.mime.load_initial(&scope),
+    )??;
+    process.log_resources();
+    let ui = process.clone();
+    Ok(crate::pages::workspace::e2e::run(
+        mode,
+        move || ui.install_gds(),
+        process.previews.clone(),
+    ))
+}
+
+fn launch(arguments: cli::Arguments) -> anyhow::Result<Option<picker::Outcome>> {
+    let config = Config::load(arguments)?;
+    let logs = logs::init_tracing("warn,gds=debug,gds_files=debug", config.enable_logs)?;
+    let process = Rc::new(FilesProcess::new(config.enable_logs, logs)?);
+    let outcome = run_event_loop(config, &process);
+    process.shutdown();
+    outcome
+}
+
+fn run_event_loop(
     config: Config,
-    process: Rc<FilesProcess>,
+    process: &Rc<FilesProcess>,
+) -> anyhow::Result<Option<picker::Outcome>> {
+    let Some(prepared) = prepare_launch(config, process)? else {
+        return Ok(None);
+    };
+    let app_id = prepared.app_id();
+    let outcome = prepared.picker_outcome();
+    let ui_process = process.clone();
+    let startup_error: Rc<RefCell<Option<anyhow::Error>>> = Rc::new(RefCell::new(None));
+    let error_slot = startup_error.clone();
+
+    let result = zgui::app()
+        .with_application_id(app_id)
+        .without_primary_window()
+        .with_exit_policy(ExitPolicy::Explicit)
+        .with_context(move || {
+            let app = ui_process.install_gds();
+            app.tasks().bind_termination_signals();
+            ui_process.log_resources();
+            if let Err(error) = prepared.mount(&app, ui_process.previews.clone()) {
+                tracing::error!(%error, "Cannot start Files");
+                *error_slot.borrow_mut() = Some(error);
+                app.tasks().request_quit();
+            }
+        })
+        .run(|| ());
+
+    result.map_err(anyhow::Error::msg)?;
+    if let Some(error) = startup_error.borrow_mut().take() {
+        return Err(error);
+    }
+    Ok(outcome.map(|slot| slot.get()))
+}
+
+fn prepare_launch(
+    config: Config,
+    process: &FilesProcess,
+) -> anyhow::Result<Option<PreparedLaunch>> {
+    let scope = process.common.supervisor.scope();
+    let desktop_appearance = process.common.desktop_appearance.clone();
+    let mime = process.mime.clone();
+    process.common.supervisor.block_on_named(
+        "Prepare Files startup",
+        PreparedLaunch::prepare(config, scope, desktop_appearance, mime),
+    )?
 }
 
 struct FilesProcess {
     common: ProcessResources,
     previews: PreviewSession,
-    mime: crate::entities::file::directory::MimeCatalog,
+    mime: MimeCatalog,
 }
 
 impl FilesProcess {
@@ -105,32 +174,19 @@ impl FilesProcess {
             common: ProcessResources::new(inspect, logs)
                 .context("cannot start the application task supervisor")?,
             previews: PreviewSession::default(),
-            mime: crate::entities::file::directory::MimeCatalog::new(),
+            mime: MimeCatalog::new(),
         })
     }
 
     fn log_resources(&self) {
         tracing::debug!(
-            concat!(
-                "FilesProcess\n",
-                "├── ProcessResources\n",
-                "│   ├── Supervisor\n",
-                "│   │   ├── Tokio Runtime\n",
-                "│   │   └── Root Scope\n",
-                "│   ├── Memory logs ({})\n",
-                "│   ├── Desktop appearance snapshot\n",
-                "│   ├── System fonts (Fontconfig and SVG database)\n",
-                "│   ├── External thumbnail quota\n",
-                "│   └── Keyring endpoint locks\n",
-                "├── MIME catalog\n",
-                "│   └── Current generation (database, ancestors, descriptions)\n",
-                "└── Remote preview session",
-            ),
-            if self.common.logs.is_some() {
-                "enabled"
-            } else {
-                "disabled"
-            }
+            "FilesProcess\n\
+             ├── ProcessResources\n\
+             {}\
+             ├── MIME catalog\n\
+             │   └── Current generation (database, ancestors, descriptions)\n\
+             └── Remote preview session",
+            self.common.describe_tree("│   "),
         );
     }
 
@@ -146,204 +202,201 @@ impl FilesProcess {
     }
 }
 
-impl Bootstrap {
-    fn init(arguments: cli::Arguments) -> anyhow::Result<Self> {
-        let config = Config::load(arguments)?;
-        let logs = logs::init_tracing("warn,gds=debug,gds_files=debug", config.enable_logs)?;
-        let process = Rc::new(FilesProcess::new(config.enable_logs, logs)?);
-        Ok(Self { config, process })
+struct PreparedLaunch {
+    home: PathBuf,
+    startup: preferences::StartupRead,
+    storage: Arc<Storage>,
+    mode: PreparedMode,
+    desktop_notice: Option<String>,
+}
+
+enum PreparedMode {
+    Browser {
+        start: PathBuf,
+        locations: Vec<Location>,
+        places: Result<Places, PlacesError>,
+        #[cfg(any(target_os = "linux", target_os = "freebsd"))]
+        desktop: Option<desktop::DesktopIntegration>,
+    },
+    Picker {
+        start: PathBuf,
+        options: picker::Options,
+        places: Result<Places, PlacesError>,
+    },
+    #[cfg(any(target_os = "linux", target_os = "freebsd"))]
+    Service {
+        desktop: desktop::DesktopIntegration,
+    },
+}
+
+impl PreparedMode {
+    fn app_id(&self) -> &'static str {
+        match self {
+            Self::Picker { .. } => PICKER_APP_ID,
+            Self::Browser { .. } => APP_ID,
+            #[cfg(any(target_os = "linux", target_os = "freebsd"))]
+            Self::Service { .. } => APP_ID,
+        }
     }
 
-    async fn prepare_io(
-        mut config: Config,
+    fn keep_alive(&self) -> bool {
+        match self {
+            Self::Browser { .. } | Self::Picker { .. } => false,
+            #[cfg(any(target_os = "linux", target_os = "freebsd"))]
+            Self::Service { .. } => true,
+        }
+    }
+}
+
+impl PreparedLaunch {
+    async fn prepare(
+        config: Config,
         tasks: Scope,
         desktop_appearance: gds::appearance::DesktopAppearance,
-        mime: crate::entities::file::directory::MimeCatalog,
-    ) -> anyhow::Result<Option<PreparedIo>> {
+        mime: MimeCatalog,
+    ) -> anyhow::Result<Option<Self>> {
+        let Config {
+            home,
+            state_path,
+            startup,
+            mode,
+            ..
+        } = config;
+
         #[cfg(any(target_os = "linux", target_os = "freebsd"))]
-        let desktop =
-            match desktop::DesktopIntegration::acquire(&config.mode, &mut config.notices).await? {
-                desktop::Acquire::Delegated => return Ok(None),
-                desktop::Acquire::Continue(desktop) => desktop,
-            };
-        let storage = Storage::start(config.state_path.clone(), &tasks);
-        let load_places = async {
-            if config.mode.needs_initial_window() {
-                Some(storage.load(&tasks).await)
-            } else {
-                None
+        let (desktop, desktop_notice) = match desktop::DesktopIntegration::acquire(&mode).await? {
+            desktop::Acquire::Delegated => return Ok(None),
+            desktop::Acquire::Owned(desktop) => (Some(desktop), None),
+            desktop::Acquire::Standalone { notice } => (None, notice),
+        };
+        #[cfg(not(any(target_os = "linux", target_os = "freebsd")))]
+        let desktop_notice = None;
+
+        let storage = Storage::start(state_path, &tasks);
+        let mode = match mode {
+            Mode::Browser {
+                start, locations, ..
+            } => {
+                let (loaded, (), places) = tokio::join!(
+                    mime.load_initial(&tasks),
+                    desktop_appearance.prime(),
+                    storage.load(&tasks),
+                );
+                loaded?;
+                PreparedMode::Browser {
+                    start,
+                    locations,
+                    places,
+                    #[cfg(any(target_os = "linux", target_os = "freebsd"))]
+                    desktop,
+                }
+            }
+            Mode::Picker { start, mut options } => {
+                options.bind_outcome();
+                let (loaded, (), places) = tokio::join!(
+                    mime.load_initial(&tasks),
+                    desktop_appearance.prime(),
+                    storage.load(&tasks),
+                );
+                loaded?;
+                PreparedMode::Picker {
+                    start,
+                    options,
+                    places,
+                }
+            }
+            #[cfg(any(target_os = "linux", target_os = "freebsd"))]
+            Mode::Service => {
+                let (loaded, ()) =
+                    tokio::join!(mime.load_initial(&tasks), desktop_appearance.prime());
+                loaded?;
+                PreparedMode::Service {
+                    desktop: desktop.expect("service mode requires session-bus ownership"),
+                }
             }
         };
-        let (loaded, (), places) = tokio::join!(
-            mime.load_initial(&tasks),
-            desktop_appearance.prime(),
-            load_places
-        );
-        loaded?;
-        Ok(Some(PreparedIo {
-            config,
+
+        Ok(Some(Self {
+            home,
+            startup,
             storage,
-            places,
-            #[cfg(any(target_os = "linux", target_os = "freebsd"))]
-            desktop,
+            mode,
+            desktop_notice,
         }))
     }
 
-    fn run_event_loop(self) -> anyhow::Result<Option<picker::Outcome>> {
-        let Self {
-            mut config,
-            process,
-        } = self;
-        let outcome = match &mut config.mode {
-            Mode::Picker { options, .. } => Some(options.bind_outcome()),
-            _ => None,
-        };
-        let app_id = if outcome.is_some() {
-            PICKER_APP_ID
-        } else {
-            APP_ID
-        };
-        let tasks = process.common.supervisor.scope();
-        let ui_process = process.clone();
-        let startup_error: Rc<RefCell<Option<anyhow::Error>>> = Rc::new(RefCell::new(None));
-        let error_slot = startup_error.clone();
-
-        let result = zgui::app()
-            .with_application_id(app_id)
-            .without_primary_window()
-            .with_exit_policy(ExitPolicy::Explicit)
-            .with_context(move || {
-                let app = ui_process.install_gds();
-                let previews = ui_process.previews.clone();
-                Self::bind_signals(&tasks);
-                let mount_tasks = tasks.clone();
-                app.tasks().spawn_ui(
-                    "Start Files services",
-                    Self::prepare_io(
-                        config,
-                        tasks.clone(),
-                        ui_process.common.desktop_appearance.clone(),
-                        ui_process.mime.clone(),
-                    ),
-                    move |prepared| {
-                        if mount_tasks.token().is_cancelled() {
-                            return;
-                        }
-                        let result = (|| {
-                            let Some(prepared) = prepared?? else {
-                                if let Some(windows) = try_use_windows() {
-                                    windows.quit();
-                                }
-                                return Ok(());
-                            };
-                            ui_process.log_resources();
-                            prepared.mount(&mount_tasks, previews)
-                        })();
-                        if let Err(error) = result {
-                            tracing::error!(%error, "Cannot start Files");
-                            *error_slot.borrow_mut() = Some(error);
-                            if let Some(windows) = try_use_windows() {
-                                windows.quit();
-                            }
-                        }
-                    },
-                );
-            })
-            .run(|| ());
-
-        process.shutdown();
-        result.map_err(|error| anyhow::anyhow!(error.to_string()))?;
-        if let Some(error) = startup_error.borrow_mut().take() {
-            return Err(error);
-        }
-        Ok(outcome.map(|slot| slot.get()))
+    fn app_id(&self) -> &'static str {
+        self.mode.app_id()
     }
 
-    fn bind_signals(tasks: &Scope) {
-        #[cfg(unix)]
-        {
-            let (tx, rx) = mpsc::channel(1);
-            zgui::tokio::spawn_receiver(rx, |()| {
-                if let Some(windows) = try_use_windows() {
-                    windows.quit();
-                }
-            });
-            let cancel = tasks.token();
-            let watcher = tasks.spawn_named("Listen for termination signals", async move {
-                let mut terminate =
-                    tokio::signal::unix::signal(tokio::signal::unix::SignalKind::terminate())?;
-                let mut interrupt =
-                    tokio::signal::unix::signal(tokio::signal::unix::SignalKind::interrupt())?;
-                enum Event {
-                    Cancelled,
-                    Terminate,
-                }
-                let event = tokio::select! {
-                    _ = cancel.cancelled() => Event::Cancelled,
-                    _ = terminate.recv() => Event::Terminate,
-                    _ = interrupt.recv() => Event::Terminate,
-                };
-                if matches!(event, Event::Terminate) {
-                    let _ = tx.send(()).await;
-                }
-                Ok::<_, std::io::Error>(())
-            });
-            zgui::task::spawn_local(async move {
-                if let Err(error) = watcher
-                    .await
-                    .map_err(|error| error.to_string())
-                    .and_then(|result| result.map_err(|error| error.to_string()))
-                {
-                    tracing::error!(%error, "cannot listen for termination signals");
-                }
-            });
-        }
-    }
-}
-
-struct PreparedIo {
-    config: Config,
-    storage: Arc<Storage>,
-    places: Option<Result<Places, PlacesError>>,
-    #[cfg(any(target_os = "linux", target_os = "freebsd"))]
-    desktop: Option<desktop::DesktopIntegration>,
-}
-
-impl PreparedIo {
-    fn mount(self, tasks: &Scope, previews: PreviewSession) -> anyhow::Result<()> {
-        let Self {
-            mut config,
-            storage,
-            places,
+    fn picker_outcome(&self) -> Option<picker::OutcomeSlot> {
+        match &self.mode {
+            PreparedMode::Picker { options, .. } => options.outcome.clone(),
+            PreparedMode::Browser { .. } => None,
             #[cfg(any(target_os = "linux", target_os = "freebsd"))]
-            desktop,
-        } = self;
-        ui::Initializer::new(Gds::current()).run(tasks, config.startup, &mut config.notices)?;
-        storage.install_directory_icons();
-        previews.spawn_startup_sweep(tasks);
-        let windows = windows::Host::new(
-            previews,
-            tasks.clone(),
-            config.home,
+            PreparedMode::Service { .. } => None,
+        }
+    }
+
+    fn mount(self, app: &Gds, previews: PreviewSession) -> anyhow::Result<()> {
+        let app_id = self.app_id();
+        let keep_alive = self.mode.keep_alive();
+        let Self {
+            home,
+            startup,
             storage,
-            config.notices,
-            config.mode.keep_alive(),
-        );
-        match (config.mode, places) {
-            (
-                Mode::Browser {
-                    start, locations, ..
-                },
-                Some(places),
-            ) => windows.open_initial(places, start, locations, None),
-            (Mode::Picker { start, options }, Some(places)) => {
-                windows.open_initial(places, start, Vec::new(), Some(options))
+            mode,
+            desktop_notice,
+        } = self;
+
+        let tasks = app.tasks().scope();
+        ui::Initializer::new(app.clone()).run(&tasks, app_id, startup)?;
+        if let Some(notice) = desktop_notice {
+            app.ui()
+                .notifications()
+                .report(Report::new(Level::Error, notice));
+        }
+        storage.install_directory_icons();
+        previews.spawn_startup_sweep(&tasks);
+        let windows =
+            windows::Host::new(app_id, previews, tasks.clone(), home, storage, keep_alive);
+        #[cfg(any(target_os = "linux", target_os = "freebsd"))]
+        let desktop = match mode {
+            PreparedMode::Browser {
+                start,
+                locations,
+                places,
+                desktop,
+            } => {
+                windows.open_initial(places, start, locations, None);
+                desktop
             }
-            _ => {}
+            PreparedMode::Picker {
+                start,
+                options,
+                places,
+            } => {
+                windows.open_initial(places, start, Vec::new(), Some(options));
+                None
+            }
+            PreparedMode::Service { desktop } => Some(desktop),
+        };
+        #[cfg(not(any(target_os = "linux", target_os = "freebsd")))]
+        match mode {
+            PreparedMode::Browser {
+                start,
+                locations,
+                places,
+            } => windows.open_initial(places, start, locations, None),
+            PreparedMode::Picker {
+                start,
+                options,
+                places,
+            } => windows.open_initial(places, start, Vec::new(), Some(options)),
         }
         #[cfg(any(target_os = "linux", target_os = "freebsd"))]
         if let Some(desktop) = desktop {
-            desktop.listen(tasks, windows.clone());
+            desktop.listen(&tasks, windows.clone());
         }
         on_cleanup_local(move || drop(windows));
         tracing::info!(

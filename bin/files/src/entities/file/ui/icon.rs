@@ -121,17 +121,7 @@ impl FileIcon {
 
     /// Whether `entry` displays with directory styling (directories and resolved directory links).
     pub(crate) fn is_directory(entry: &Entry) -> bool {
-        entry.kind == EntryKind::Directory
-            || (entry.kind == EntryKind::SymbolicLink
-                && entry.details.target.as_ref().is_some_and(|target| {
-                    matches!(
-                        target,
-                        LinkTarget::Resolved {
-                            kind: EntryKind::Directory,
-                            ..
-                        }
-                    )
-                }))
+        entry.is_directory_target()
     }
 
     /// Icon for a drag that carries several entries.

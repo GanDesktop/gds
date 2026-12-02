@@ -3,10 +3,10 @@ use std::future::Future;
 use std::path::PathBuf;
 use std::pin::Pin;
 use std::sync::{
-    Arc, Condvar, Mutex, PoisonError,
+    Arc, Mutex,
     atomic::{AtomicUsize, Ordering},
 };
-use std::time::{Duration, Instant};
+use std::time::Duration;
 
 use gds::app::Gds;
 use gds::service::file_inspection::{ExternalProbeReport, SandboxError};
@@ -15,55 +15,11 @@ use tokio::sync::oneshot;
 use zgui::prelude::*;
 use zgui::reactive::{FrameWaker, Mounted, RwSignal, TestWaker, flush, install, set_frame_waker};
 
-use super::{Probe, State};
+use super::Probe;
 use crate::entities::preferences::{Preferences, ThumbnailerCommands};
+use crate::widgets::settings::ui::probe::{NotifyWaker, ProbeState};
 
 type BoxProbeFuture = Pin<Box<dyn Future<Output = ExternalProbeReport> + Send>>;
-
-#[derive(Default)]
-struct NotifyWaker {
-    wakes: Mutex<u64>,
-    notify: Condvar,
-}
-
-impl FrameWaker for NotifyWaker {
-    fn wake(&self) {
-        let mut wakes = self.wakes.lock().unwrap_or_else(PoisonError::into_inner);
-        *wakes += 1;
-        self.notify.notify_all();
-    }
-}
-
-impl NotifyWaker {
-    fn wait_until(&self, timeout: Duration, mut settled: impl FnMut() -> bool) {
-        let deadline = Instant::now() + timeout;
-        loop {
-            let seen = *self.wakes.lock().unwrap_or_else(PoisonError::into_inner);
-            let outcome = flush();
-            if settled() {
-                return;
-            }
-            if outcome.needs_another_frame {
-                continue;
-            }
-            let mut wakes = self.wakes.lock().unwrap_or_else(PoisonError::into_inner);
-            while *wakes == seen {
-                let remaining = deadline
-                    .checked_duration_since(Instant::now())
-                    .expect("UI frame waker timed out waiting for thumbnailer probe");
-                let (guard, wait_result) = self
-                    .notify
-                    .wait_timeout(wakes, remaining)
-                    .unwrap_or_else(PoisonError::into_inner);
-                wakes = guard;
-                assert!(
-                    !wait_result.timed_out() || *wakes != seen,
-                    "UI frame waker timed out waiting for thumbnailer probe"
-                );
-            }
-        }
-    }
-}
 
 struct DropSignal {
     dropped: Arc<AtomicUsize>,
@@ -122,7 +78,7 @@ fn changing_bwrap_command_cancels_stale_inflight_probe_and_ignores_unrelated_edi
     root.with(|| {
         let _gds = Gds::install(supervisor.scope());
         let prefs = RwSignal::new_local(Preferences::default());
-        let probe = Probe::new_with(prefs.read_only(), move |_cmds, _cancel| {
+        let probe = Probe::new_with(prefs.read_only(), move |_cmds, _scope, _cancel| {
             started_probe.fetch_add(1, Ordering::SeqCst);
             queue_probe
                 .lock()
@@ -130,6 +86,12 @@ fn changing_bwrap_command_cancels_stale_inflight_probe_and_ignores_unrelated_edi
                 .pop_front()
                 .expect("queued probe future")
         });
+        flush();
+        assert_eq!(started.load(Ordering::SeqCst), 0);
+        assert_eq!(probe.state_untracked(), ProbeState::Idle);
+        assert!(!probe.checking_untracked(prefs.read_only()));
+
+        probe.activate();
         flush();
         assert_eq!(started.load(Ordering::SeqCst), 1);
         assert!(probe.checking_untracked(prefs.read_only()));
@@ -171,14 +133,16 @@ fn changing_bwrap_command_cancels_stale_inflight_probe_and_ignores_unrelated_edi
             !probe.checking_untracked(prefs.read_only())
         });
         assert_eq!(
-            probe.state.get_untracked(),
-            State::Done {
-                commands: ThumbnailerCommands {
+            probe.state_untracked(),
+            ProbeState::Done {
+                key: ThumbnailerCommands {
                     bwrap: Some(custom.clone()),
                 },
-                sandbox: Err(SandboxError::NotFound(custom)),
-                discovered: Vec::new(),
-                mime_count: 0,
+                value: ExternalProbeReport {
+                    discovered: Vec::new(),
+                    mime_count: 0,
+                    sandbox: Err(SandboxError::NotFound(custom)),
+                },
             }
         );
         assert!(!probe.bwrap_ready_untracked(prefs.read_only()));
@@ -209,15 +173,18 @@ fn format_summaries_hide_raw_mime_soup_and_bound_tooltips() {
 
         Signal::derive_local(move || {
             assert_eq!(
-                super::summarize_entry_formats(&["image/avif".into()]),
+                super::summary::summarize_entry_formats(&["image/avif".into()]),
                 "AVIF"
             );
             assert_eq!(
-                super::summarize_entry_formats(&["image/heif".into(), "image/avif".into()]),
+                super::summary::summarize_entry_formats(&[
+                    "image/heif".into(),
+                    "image/avif".into()
+                ]),
                 "HEIF、AVIF"
             );
             assert_eq!(
-                super::summarize_entry_formats(&["application/epub+zip".into()]),
+                super::summary::summarize_entry_formats(&["application/epub+zip".into()]),
                 "EPUB"
             );
 
@@ -227,7 +194,7 @@ fn format_summaries_hide_raw_mime_soup_and_bound_tooltips() {
                 "video/x-matroska".into(),
                 "application/ogg".into(),
             ];
-            let video_summary = super::summarize_entry_formats(&video_mimes);
+            let video_summary = super::summary::summarize_entry_formats(&video_mimes);
             assert_eq!(video_summary, "视频 · 4 种格式");
             assert!(!video_summary.contains("video/"));
 
@@ -237,7 +204,7 @@ fn format_summaries_hide_raw_mime_soup_and_bound_tooltips() {
                 "image/vnd.djvu".into(),
                 "image/tiff".into(),
             ];
-            let papers_summary = super::summarize_entry_formats(&papers_mimes);
+            let papers_summary = super::summary::summarize_entry_formats(&papers_mimes);
             assert_eq!(papers_summary, "PDF、漫画、文档 · 4 种格式");
             assert!(!papers_summary.contains("application/"));
 
@@ -249,7 +216,7 @@ fn format_summaries_hide_raw_mime_soup_and_bound_tooltips() {
                 mime_types: many_mimes,
                 user_override: false,
             };
-            let tooltip = super::format_entry_tooltip(&entry);
+            let tooltip = super::summary::format_entry_tooltip(&entry);
             assert_eq!(tooltip.lines().count(), 2);
             assert!(tooltip.contains("audio/fmt-0"));
             assert!(tooltip.contains("audio/fmt-4"));
@@ -269,16 +236,14 @@ impl super::View {
         let commands = self
             .preferences
             .with_untracked(|p| p.thumbnailers.commands.clone());
-        self.thumbnailers = Probe {
-            state: RwSignal::new_local(State::Done {
-                commands,
+        self.thumbnailers = Probe::seeded(
+            commands,
+            ExternalProbeReport {
                 sandbox: Ok(PathBuf::from("/test/bwrap")),
                 mime_count: entry.mime_types.len(),
                 discovered: vec![entry],
-            }),
-            refresh: RwSignal::new_local(0),
-            discovered_open: RwSignal::new_local(false),
-        };
+            },
+        );
         self.page.set(super::super::Page::Extensions);
         self.content()
     }

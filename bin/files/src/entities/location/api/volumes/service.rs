@@ -262,6 +262,9 @@ impl Service {
     }
 
     fn sample_capacity(&self) {
+        let Some(app) = Gds::try_current() else {
+            return;
+        };
         let requests = self.0.usage.borrow_mut().requests(
             self.0.observation.borrow().discovery.snapshot(),
             Instant::now(),
@@ -273,7 +276,7 @@ impl Service {
                 .tasks
                 .spawn_blocking_named("Read filesystem capacity", move || worker.read());
             let service = self.clone();
-            let app = Gds::current();
+            let app = app.clone();
             app.with(|| {
                 app.tasks().deliver_ui(work, move |result| {
                     let result = result

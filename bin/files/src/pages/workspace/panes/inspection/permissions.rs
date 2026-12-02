@@ -292,8 +292,8 @@ impl PermissionEditor {
 
         let done = RefCell::new(Some(Box::new(on_done) as Box<dyn FnOnce(StepOutcome)>));
         if recursive {
-            let Some(cancel) =
-                Lifecycle(&ctx).begin_operation(&i18n::text_untracked("permissions-saving"))
+            let Some(lease) =
+                Lifecycle(&ctx).acquire_operation(&i18n::text_untracked("permissions-saving"))
             else {
                 let _ = self.0.phase.try_set(TabPhase::Ready { error: None });
                 if let Some(cb) = done.borrow_mut().take() {
@@ -301,6 +301,7 @@ impl PermissionEditor {
                 }
                 return;
             };
+            let cancel = lease.token();
             ctx.blocking(
                 "Apply recursive permissions",
                 move || {
@@ -314,7 +315,7 @@ impl PermissionEditor {
                     Ok(permissions::apply_cancellable(&path, access, true, &cancel))
                 },
                 move |ctx, result| {
-                    Lifecycle(ctx).end_operation();
+                    lease.finish();
                     let Some(inner) = weak.upgrade() else {
                         return;
                     };

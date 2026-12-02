@@ -2,7 +2,7 @@
 
 mod translate;
 
-pub use crate::t;
+pub use crate::{t, t_untracked};
 pub use fluent_bundle::FluentArgs;
 
 use fluent_bundle::{FluentResource, concurrent::FluentBundle};
@@ -10,7 +10,7 @@ use fluent_syntax::ast::Entry;
 use serde::{Deserialize, Serialize};
 use std::{
     collections::{HashMap, HashSet},
-    sync::{Arc, Mutex},
+    sync::Mutex,
 };
 use thiserror::Error;
 use unic_langid::LanguageIdentifier;
@@ -55,17 +55,18 @@ pub enum Error {
 }
 
 /// A Fluent catalog composed of suite messages and the owning application's resources.
-/// Static labels are cached in shared string storage for fast UI lookups.
+/// Static labels are cached in compact string storage for fast UI lookups.
 pub struct Catalog {
     language: Language,
     bundle: FluentBundle<FluentResource>,
-    labels: HashMap<String, Arc<str>>,
+    labels: HashMap<String, Box<str>>,
     reported_missing: Mutex<HashSet<String>>,
 }
 
 impl Catalog {
     /// # Errors
-    /// Returns an error for invalid Fluent or duplicate message IDs.
+    /// Returns an error for invalid Fluent or duplicate message IDs within suite or application
+    /// resources.
     pub fn new(language: Language, application: &[&str]) -> Result<Self, Error> {
         let core = match language {
             Language::English => include_str!("i18n/assets/en-US/core.ftl"),
@@ -87,6 +88,10 @@ impl Catalog {
             Language::English => include_str!("i18n/assets/en-US/about.ftl"),
             Language::Chinese => include_str!("i18n/assets/zh-CN/about.ftl"),
         };
+        let settings = match language {
+            Language::English => include_str!("i18n/assets/en-US/settings.ftl"),
+            Language::Chinese => include_str!("i18n/assets/zh-CN/settings.ftl"),
+        };
         let locale: LanguageIdentifier = language
             .locale()
             .parse()
@@ -95,11 +100,8 @@ impl Catalog {
         // Disable BiDi isolating marks before pre-formatting cached labels so
         // zero-argument lookups match runtime formatting.
         bundle.set_use_isolating(false);
-        let sources = [core, time, terminal, logs, about]
-            .into_iter()
-            .chain(application.iter().copied());
         let mut ids = Vec::new();
-        for source in sources {
+        for source in [core, time, terminal, logs, about, settings] {
             let resource = FluentResource::try_new(source.to_owned())
                 .map_err(|(_, errors)| Error::Resource(format!("{errors:?}")))?;
             ids.extend(resource.entries().filter_map(|entry| match entry {
@@ -110,6 +112,28 @@ impl Catalog {
                 .add_resource(resource)
                 .map_err(|errors| Error::Bundle(format!("{errors:?}")))?;
         }
+        let mut app_ids = HashSet::new();
+        for &source in application {
+            let resource = FluentResource::try_new(source.to_owned())
+                .map_err(|(_, errors)| Error::Resource(format!("{errors:?}")))?;
+            let mut duplicates = Vec::new();
+            for entry in resource.entries() {
+                if let Entry::Message(message) = entry {
+                    let name = message.id.name.to_owned();
+                    if !app_ids.insert(name.clone()) {
+                        duplicates.push(name.clone());
+                    }
+                    ids.push(name);
+                }
+            }
+            if !duplicates.is_empty() {
+                return Err(Error::Bundle(format!(
+                    "duplicate application message IDs: {duplicates:?}"
+                )));
+            }
+            // Application resources may intentionally override suite defaults.
+            bundle.add_resource_overriding(resource);
+        }
         let mut catalog = Self {
             language,
             bundle,
@@ -118,7 +142,7 @@ impl Catalog {
         };
         for id in ids {
             if let Some(value) = catalog.format(&id, &FluentArgs::new()) {
-                catalog.labels.insert(id, Arc::from(value));
+                catalog.labels.insert(id, value.into_boxed_str());
             }
         }
         Ok(catalog)
@@ -188,14 +212,6 @@ pub fn text(id: &str) -> String {
 #[cfg(feature = "app")]
 pub fn text_untracked(id: &str) -> String {
     crate::app::Gds::current().i18n().text_untracked(id)
-}
-
-#[cfg(feature = "app")]
-#[doc(hidden)]
-pub fn deferred(
-    callback: impl FnOnce(&crate::app::Gds) -> String,
-) -> impl FnOnce(&crate::app::Gds) -> String {
-    callback
 }
 
 #[cfg(feature = "app")]

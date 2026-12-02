@@ -2,7 +2,6 @@
 
 use std::{
     cell::{Cell, RefCell},
-    collections::VecDeque,
     ops::Deref,
     path::PathBuf,
     rc::Rc,
@@ -16,39 +15,44 @@ use gds::{
 };
 use zgui::prelude::*;
 use zgui::reactive::RenderEffect;
-use zgui::view;
 
 use super::super::{
     navigation::{EnrichmentRunner, Navigator},
     operations::PickerOps,
-    panes::{DragHost, Inspection, TerminalDock, inspection::PropertiesWindows},
+    panes::{
+        DragHost, Inspection, MenuHost, TerminalDock,
+        inspection::{
+            PropertiesWindows,
+            thumbnailers::{self, ThumbnailerTarget},
+        },
+        menus::LocalRevealTarget,
+    },
     projection::Rows,
     state::{
         context::{
-            Context, DragSources, LaunchOptions, LazySettings, WeakContext, Workspace,
-            observe_window_title, resolve_initial_height, resolve_initial_widths,
-            sample_workspace_sidebar,
+            BackgroundTaskHost, ChromeLayout, Context, DragState, FilterInputs, FocusAndRefs,
+            InspectionHost, LaunchOptions, LazySettings, PromptHost, SidebarChrome, WeakContext,
+            Workspace, WorkspaceServices, observe_window_title, resolve_initial_height,
+            resolve_initial_widths,
         },
         dock::Dock,
         menus::Menus,
-        model::{
-            AddressPresentation, BackgroundTasks, Contents, Operation, Pages, Prompt, State, Tab,
-        },
-        name_form::PromptDecisionSlot,
-        ui_flags::{AccordionSelection, OpenPickerWindow},
+        model::{AddressPresentation, Contents, Pages, State, Tab, TabStrip},
+        ui_flags::OpenPickerWindow,
     },
 };
 #[cfg(test)]
-use super::super::{operations::PasteOps, projection::Geometry};
+use super::super::{
+    operations::{PasteOps, PasteRequest},
+    projection::Geometry,
+};
 use super::view::WorkspaceView;
-#[cfg(test)]
-use crate::features::file_operations::paste;
 use crate::{
     entities::{
         location::{Location, places::Places, volumes},
         preferences,
     },
-    features::{file_operations::transfer::PreviewSession, pick_files},
+    features::{file_operations::PreviewSession, pick_files},
     shared::lib::clipboard::Clipboard,
 };
 
@@ -169,7 +173,7 @@ impl Browser {
         let tasks = Gds::current().tasks().scope().named_child("Files window");
         let connector = crate::features::connect_server::Connector::new((*tasks).clone());
         let preference_service = preferences::Service::current();
-        let inspections = RwSignal::new_local(gds::ui::file_inspection::Cache::with_scope(
+        let inspections = InspectionHost::new(gds::ui::file_inspection::Cache::with_scope(
             (*tasks).clone(),
             preference_service.snapshot().files.preview.cache_options(),
         ));
@@ -189,9 +193,7 @@ impl Browser {
         );
         let window_width = RwSignal::new_local(initial_width);
         let window_height = RwSignal::new_local(initial_height);
-        let sidebar = RwSignal::new_local(true);
-        let (sidebar_presentation, sidebar_width) =
-            owner.with(|| sample_workspace_sidebar(sidebar, window_width));
+        let sidebar = SidebarChrome::new(&owner, window_width);
         let initial_widths = Context::column_widths_map(&places, &location);
         let picker_previews = previews.clone();
         let picker_volumes = volumes.clone();
@@ -208,7 +210,7 @@ impl Browser {
             windows.open(window_opts, move || {
                 let _ = Gds::current().appearance().install_window_sheet();
                 let Some(launch) = launch_slot.borrow_mut().take() else {
-                    return AnyView::new(view! { box() });
+                    return AnyView::new(());
                 };
                 let browser = Browser::new_with_picker_result(
                     previews.clone(),
@@ -220,117 +222,71 @@ impl Browser {
                 WorkspaceView(&browser.ctx).view()
             });
         });
+        let drag = DragState::new(&owner);
+        let details_visible = places.details_visible(location.clone());
         let browser = Self::from_context(Context(Rc::new(Workspace {
-            previews,
-            clipboard: Clipboard::for_application(&Gds::current()),
             alive: Cell::new(true),
-            details: RwSignal::new_local(places.details_visible(location.clone())),
-            details_revision: RwSignal::new_local(0),
-            state: RefCell::new(State {
-                tabs,
-                active,
+            state: RefCell::new(State::new(
+                TabStrip::new(tabs, active),
                 next_tab,
                 home,
                 places,
-                history: Default::default(),
-                picker: picker.map(pick_files::Session::new),
-                operation: Operation::Idle,
-                saving_places: false,
-                favorites_reload: None,
-                pending_device_removals: Vec::new(),
-            }),
+                picker.map(pick_files::Session::new),
+            )),
             revision: RwSignal::new_local(0),
             selection: RwSignal::new_local(0),
-            column_widths: RwSignal::new_local(initial_widths),
-            pages: RwSignal::new_local(Pages::default()),
-            window_width,
-            window_height,
-            content_width: RwSignal::new_local(initial_content_width),
-            footer_filter_open: RwSignal::new_local(false),
-            filter_focus_request: RwSignal::new_local(None),
-            sidebar_in_accordion: RwSignal::new_local(false),
-            sidebar_accordion: RwSignal::new_local(AccordionSelection::Auto),
-            address_presentation: RwSignal::new_local(AddressPresentation::Breadcrumbs),
-            settings,
+            chrome: ChromeLayout {
+                pages: RwSignal::new_local(Pages::default()),
+                window_width,
+                window_height,
+                content_width: RwSignal::new_local(initial_content_width),
+                column_widths: RwSignal::new_local(initial_widths),
+                address_presentation: RwSignal::new_local(AddressPresentation::Breadcrumbs),
+                settings,
+                details: RwSignal::new_local(details_visible),
+                details_revision: RwSignal::new_local(0),
+                terminal: RwSignal::new_local(false),
+                notice,
+            },
             sidebar,
-            sidebar_presentation,
-            sidebar_width,
-            terminal: RwSignal::new_local(false),
-            background_tasks: RwSignal::new_local(BackgroundTasks::default()),
-            background_tasks_revision: RwSignal::new_local(0),
-            device_drain_observer_started: Cell::new(false),
-            drag_sources: owner.with(|| DragSources::for_application(&Gds::current())),
-            native_drag_active: Cell::new(false),
-            notice,
-            prompt: RwSignal::new_local(Prompt::Closed),
-            prompt_generation: RwSignal::new_local(0),
-            prompt_queue: RefCell::new(VecDeque::new()),
-            prompt_decisions: PromptDecisionSlot::default(),
-            address: RwSignal::new_local(location.display_address()),
-            filter: RwSignal::new_local(String::new()),
-            save_name: RwSignal::new_local(save_name),
-            save_input_node: NodeRef::new(),
-            list: NodeRef::new(),
-            content_focus: NodeRef::new(),
-            root_focus: NodeRef::new(),
-            list_focused: Cell::new(false),
-            list_focus_visible: RwSignal::new_local(false),
-            settings_node: NodeRef::new(),
-            address_node: NodeRef::new(),
-            filter_node: NodeRef::new(),
-            tabs_node: NodeRef::new(),
-            quick_access_node: NodeRef::new(),
-            locations_node: NodeRef::new(),
-            volumes_node: NodeRef::new(),
-            sidebar_content_node: NodeRef::new(),
-            locations_region_node: NodeRef::new(),
-            sidebar_region: RwSignal::new_local(None),
-            sidebar_cursor: RwSignal::new_local(None),
-            sidebar_reveal_quick_access: RwSignal::new_local(false),
-            sidebar_reveal_volumes: RwSignal::new_local(false),
-            tasks,
-            connector,
+            inputs: FilterInputs::new(location.display_address(), save_name),
+            focus: FocusAndRefs::new(),
+            prompts: PromptHost::new(),
+            background: BackgroundTaskHost::new(),
+            drag,
             inspections,
-            external_thumbnailers: RefCell::new(None),
-            external_thumbnailer_probe: RefCell::new(None),
-            external_thumbnailer_gen: Cell::new(0),
-            terminals,
-            menus: Menus::new(),
-            picker_result,
-            pending_focus: RefCell::new(None),
-            typeahead: RefCell::new(Default::default()),
-            owner,
-            window: window.clone(),
-            volumes,
-            preferences: preference_service,
-            new_window,
-            open_picker_window,
+            services: WorkspaceServices {
+                tasks,
+                owner,
+                window: window.clone(),
+                volumes,
+                device_drain_observer_started: Cell::new(false),
+                previews,
+                clipboard: Clipboard::for_application(&Gds::current()),
+                preferences: preference_service,
+                terminals,
+                connector,
+                menus: Menus::new(),
+                new_window,
+                open_picker_window,
+                picker_result,
+            },
         })));
         Inspection(&browser).install_dialog_slots();
         DragHost(&browser).install_coordinator();
-        browser
-            .0
-            .state
-            .borrow()
-            .places
-            .drain_on_close(&Gds::current().tasks().scope(), browser.0.tasks.token());
+        browser.0.state.borrow().places.drain_on_close(
+            &Gds::current().tasks().scope(),
+            browser.services().tasks.token(),
+        );
         let weak = browser.downgrade();
         on_cleanup_local(move || {
             if let Some(browser) = weak.upgrade() {
                 browser.0.alive.set(false);
                 browser.drain_prompt_queue();
-                *browser.0.pending_focus.borrow_mut() = None;
-                *browser.0.external_thumbnailer_probe.borrow_mut() = None;
-                browser
-                    .0
-                    .background_tasks
-                    .with_untracked(BackgroundTasks::cancel_all);
-                browser.0.state.borrow().operation.cancel();
-                browser
-                    .0
-                    .inspections
-                    .with_untracked(gds::ui::file_inspection::Cache::retire);
-                browser.0.tasks.cancel();
+                browser.focus().clear_pending_focus();
+                browser.cancel_all_background_tasks();
+                browser.inspections().retire();
+                browser.services().tasks.cancel();
             }
         });
         if window.is_some() {
@@ -345,7 +301,7 @@ impl Browser {
         }
         if let Some(win) = window {
             let focused = win.focused();
-            let clipboard = browser.0.clipboard.clone();
+            let clipboard = browser.services().clipboard.clone();
             let focus_effect = RenderEffect::new(move |_| {
                 if focused.get() {
                     clipboard.refresh();
@@ -356,7 +312,7 @@ impl Browser {
             if !has_portal_title {
                 let ready_win = win.clone();
                 let title_win = win;
-                let prefs = browser.0.preferences.state();
+                let prefs = browser.services().preferences.state();
                 let presented = ready_win.presented();
                 observe_window_title(
                     prefs,
@@ -382,81 +338,10 @@ impl Browser {
     }
 
     fn sync_external_thumbnailers(&self, preferences: &preferences::Preferences) {
-        let probe_gen = self.0.external_thumbnailer_gen.get().wrapping_add(1);
-        self.0.external_thumbnailer_gen.set(probe_gen);
-        drop(self.0.external_thumbnailer_probe.borrow_mut().take());
-
-        if !preferences.thumbnailers.enabled {
-            let had_runner = self.0.external_thumbnailers.borrow_mut().take().is_some();
-            if had_runner {
-                self.0.inspections.with_untracked(|cache| {
-                    cache.reconfigure(preferences.files.preview.cache_options_with(None));
-                });
-                self.bump_details_revision();
-                self.changed();
-            }
-            return;
-        }
-
-        let probe_owner = self.0.tasks.named_child("Load external thumbnailers");
-        let cancel = probe_owner.token();
-        let use_bwrap = preferences.thumbnailers.use_bwrap;
-        let bwrap = preferences.thumbnailers.commands.bwrap.clone();
-        let quota = Gds::current().thumbnail_quota();
-        let task = probe_owner.spawn_cancellable_named("Load external thumbnailers", async move {
-            gds::service::file_inspection::ExternalThumbnailers::load(
-                quota,
-                use_bwrap,
-                bwrap.as_deref(),
-                &cancel,
-            )
-            .await
-        });
-        *self.0.external_thumbnailer_probe.borrow_mut() = Some(probe_owner);
+        let loader = thumbnailers::default_loader();
         let weak = self.downgrade();
-        self.0.owner.with(move || {
-            drop(zgui::reactive::spawn_local(async move {
-                let result = task.await;
-                let Some(browser) = weak.upgrade() else {
-                    return;
-                };
-                if browser.0.external_thumbnailer_gen.get() != probe_gen {
-                    return;
-                }
-                drop(browser.0.external_thumbnailer_probe.borrow_mut().take());
-                let prefs = browser.0.preferences.snapshot();
-                if !prefs.thumbnailers.enabled {
-                    return;
-                }
-                let next = match result {
-                    Ok(Ok(runner)) => Some(std::sync::Arc::new(runner)),
-                    Ok(Err(error)) => {
-                        let detail = format_sandbox_error(&error);
-                        tracing::warn!(
-                            ?error,
-                            detail = %detail,
-                            "failed to load external thumbnailers"
-                        );
-                        browser.report_notice(detail);
-                        None
-                    }
-                    Err(gds::service::task_manager::Error::Closed(_)) => return,
-                    Err(error) => {
-                        tracing::warn!(%error, "external thumbnailer loader task failed");
-                        browser.report_notice(error.to_string());
-                        None
-                    }
-                };
-                let changed = *browser.0.external_thumbnailers.borrow() != next;
-                *browser.0.external_thumbnailers.borrow_mut() = next.clone();
-                if changed {
-                    browser.0.inspections.with_untracked(|cache| {
-                        cache.reconfigure(prefs.files.preview.cache_options_with(next));
-                    });
-                    browser.bump_details_revision();
-                    browser.changed();
-                }
-            }));
+        thumbnailers::sync_external_thumbnailers(self, preferences, &loader, move || {
+            weak.upgrade()
         });
     }
 
@@ -466,32 +351,36 @@ impl Browser {
             let Some(browser) = weak.upgrade() else {
                 return;
             };
-            browser.0.inspections.with_untracked(|cache| cache.clear());
+            browser.inspections().with_cache(|cache| cache.clear());
             browser.bump_details_revision();
             Navigator(&browser.ctx).refresh_after_mime_reload();
         });
-        let initial_prefs = self.0.preferences.snapshot();
+        let initial_prefs = self.services().preferences.snapshot();
         if initial_prefs.thumbnailers.enabled {
             self.sync_external_thumbnailers(&initial_prefs);
         }
         let previous = RefCell::new(initial_prefs);
         let browser = self.clone();
         let pref_fx = RenderEffect::new(move |_| {
-            let preferences = browser.0.preferences.state().get();
+            let preferences = browser.services().preferences.state().get();
             let prior = previous.replace(preferences.clone());
             if prior.files.sidebar.show_quick_access != preferences.files.sidebar.show_quick_access
             {
-                browser.0.sidebar_reveal_quick_access.set(false);
+                browser.sidebar().reveal_quick_access.set(false);
             }
             if prior.files.sidebar.show_volumes != preferences.files.sidebar.show_volumes {
-                browser.0.sidebar_reveal_volumes.set(false);
+                browser.sidebar().reveal_volumes.set(false);
             }
             TerminalDock(&browser.ctx).apply_terminal_preferences(&preferences);
             if prior.thumbnailers != preferences.thumbnailers {
                 browser.sync_external_thumbnailers(&preferences);
             } else if prior.files.preview != preferences.files.preview {
-                let external = browser.0.external_thumbnailers.borrow().clone();
-                browser.0.inspections.with_untracked(|cache| {
+                let external = browser
+                    .inspections()
+                    .external_thumbnailers()
+                    .borrow()
+                    .clone();
+                browser.inspections().with_cache(|cache| {
                     cache.reconfigure(preferences.files.preview.cache_options_with(external));
                 });
                 browser.bump_details_revision();
@@ -559,7 +448,7 @@ impl Browser {
 
         let browser = self.clone();
         let volume_fx = RenderEffect::new(move |_| {
-            let _ = browser.0.volumes.snapshot();
+            let _ = browser.services().volumes.snapshot();
             let rows = Rows(&browser.ctx);
             let (collections, restored) = {
                 let state = browser.0.state.borrow();
@@ -591,14 +480,6 @@ impl Browser {
         on_cleanup_local(move || drop(volume_fx));
 
         let browser = self.clone();
-        let error_fx = RenderEffect::new(move |_| {
-            if let Some(error) = browser.0.preferences.error().get() {
-                browser.report_notice(error);
-            }
-        });
-        on_cleanup_local(move || drop(error_fx));
-
-        let browser = self.clone();
         let lang_fx = RenderEffect::new(move |_| {
             let _ = gds::app::Gds::current().i18n().language();
             let ids = browser
@@ -627,7 +508,7 @@ impl Browser {
             Request::Activate { .. } => {
                 self.show_files();
                 self.focus_content();
-                if let Some(window) = &self.0.window {
+                if let Some(window) = &self.services().window {
                     if !command.startup_id.is_empty() {
                         gds::ui::window::activate_with_token(window, &command.startup_id);
                     } else {
@@ -645,10 +526,13 @@ impl Browser {
                 self.open_locations(uris, false, &command.startup_id);
             }
             Request::NewWindow { directory } => {
-                self.apply_local_targets(Target::folders(vec![directory]), &command.startup_id);
+                self.apply_local_targets(
+                    LocalRevealTarget::folders(vec![directory]),
+                    &command.startup_id,
+                );
             }
             Request::ShowItems { paths } => {
-                self.apply_local_targets(Target::items(paths), &command.startup_id);
+                self.apply_local_targets(LocalRevealTarget::items(paths), &command.startup_id);
             }
         }
     }
@@ -687,42 +571,16 @@ impl Browser {
         }
         self.focus_content();
         if !startup_id.is_empty()
-            && let Some(window) = &self.0.window
+            && let Some(window) = &self.services().window
         {
             gds::ui::window::activate_with_token(window, startup_id);
         }
     }
 
-    fn apply_local_targets(&self, targets: Vec<Target>, startup_id: &str) {
-        let navigator = Navigator(&self.ctx);
-        self.show_files();
-        let rows = Rows(&self.ctx);
-        for target in targets {
-            let existing = self.read_untracked(|state| {
-                state
-                    .tabs
-                    .iter()
-                    .position(|tab| tab.navigation.path() == Some(target.directory.as_path()))
-            });
-            if let Some(index) = existing {
-                navigator.select_tab(index);
-            } else {
-                navigator.new_tab(Some(Location::from(target.directory.as_path())));
-            }
-            let reveal_dotfiles = selection_has_dotfile(&target.selection);
-            self.update(|state| {
-                let tab = state.tab_mut();
-                tab.navigation.view_mut().filter.clear();
-                tab.reveal_hidden = reveal_dotfiles;
-            });
-            self.0.filter.set(String::new());
-            navigator.reveal_paths(target.selection);
-            rows.sync_address();
-            navigator.refresh();
-        }
-        self.focus_content();
+    fn apply_local_targets(&self, targets: Vec<LocalRevealTarget>, startup_id: &str) {
+        MenuHost(&self.ctx).reveal_local_targets(targets);
         if !startup_id.is_empty()
-            && let Some(window) = &self.0.window
+            && let Some(window) = &self.services().window
         {
             gds::ui::window::activate_with_token(window, startup_id);
         }
@@ -747,82 +605,52 @@ impl Browser {
         PasteOps(&self.ctx).handle_external_file_drop(destination, drop);
     }
 
-    pub(in crate::pages::workspace) fn inspect_paste(
+    pub(in crate::pages::workspace) fn inspect_paste(&self, request: PasteRequest) {
+        PasteOps(&self.ctx).inspect_paste(request);
+    }
+}
+
+impl ThumbnailerTarget for Browser {
+    fn external_thumbnailers(
         &self,
-        transfer: paste::PasteJob,
-        cut: bool,
-        history: bool,
-        finish: Option<Vec<String>>,
+    ) -> &RefCell<Option<std::sync::Arc<gds::service::file_inspection::ExternalThumbnailers>>> {
+        self.inspections().external_thumbnailers()
+    }
+
+    fn external_thumbnailer_probe(&self) -> &RefCell<Option<gds::service::task_manager::Owner>> {
+        self.inspections().external_thumbnailer_probe()
+    }
+
+    fn external_thumbnailer_gen(&self) -> &Cell<u64> {
+        self.inspections().external_thumbnailer_gen()
+    }
+
+    fn thumbnailer_scope(&self) -> gds::service::task_manager::Scope {
+        self.scope()
+    }
+
+    fn thumbnailer_owner(&self) -> &zgui::reactive::Owner {
+        &self.services().owner
+    }
+
+    fn thumbnailer_preferences(&self) -> &preferences::Service {
+        &self.services().preferences
+    }
+
+    fn apply_external_thumbnailers(
+        &self,
+        preferences: &preferences::Preferences,
+        external: Option<std::sync::Arc<gds::service::file_inspection::ExternalThumbnailers>>,
     ) {
-        PasteOps(&self.ctx).inspect_paste(transfer, cut, history, finish);
-    }
-}
-
-fn format_sandbox_error(error: &gds::service::file_inspection::SandboxError) -> String {
-    use gds::service::file_inspection::SandboxError;
-
-    match error {
-        SandboxError::UnsupportedPlatform => gds::i18n::text("thumbnailers-unsupported-platform"),
-        SandboxError::NotFound(path) => {
-            gds::t!("thumbnailers-not-found", path = path.display().to_string())
-        }
-        SandboxError::NotExecutable(path) => {
-            gds::t!(
-                "thumbnailers-not-executable",
-                path = path.display().to_string()
-            )
-        }
-        SandboxError::ProbeFailed(detail) => {
-            gds::t!("thumbnailers-probe-failed", detail = detail.as_str())
-        }
-    }
-}
-
-fn selection_has_dotfile(paths: &[PathBuf]) -> bool {
-    paths.iter().any(|path| {
-        path.file_name()
-            .is_some_and(|name| name.as_encoded_bytes().starts_with(b"."))
-    })
-}
-
-struct Target {
-    directory: PathBuf,
-    selection: Vec<PathBuf>,
-}
-
-impl Target {
-    fn folders(directories: Vec<PathBuf>) -> Vec<Self> {
-        let mut targets = Vec::<Self>::new();
-        for directory in directories {
-            if !targets.iter().any(|target| target.directory == directory) {
-                targets.push(Self {
-                    directory,
-                    selection: Vec::new(),
-                });
-            }
-        }
-        targets
+        self.inspections().with_cache(|cache| {
+            cache.reconfigure(preferences.files.preview.cache_options_with(external));
+        });
+        self.bump_details_revision();
+        self.changed();
     }
 
-    fn items(paths: Vec<PathBuf>) -> Vec<Self> {
-        let mut targets = Vec::<Self>::new();
-        for path in paths {
-            let directory = path.parent().unwrap_or(&path).to_owned();
-            if let Some(target) = targets
-                .iter_mut()
-                .find(|target| target.directory == directory)
-            {
-                if !target.selection.contains(&path) {
-                    target.selection.push(path);
-                }
-            } else {
-                targets.push(Self {
-                    directory,
-                    selection: vec![path],
-                });
-            }
-        }
-        targets
+    fn report_thumbnailer_error(&self, message: String) {
+        self.report_notice(message);
     }
 }
 

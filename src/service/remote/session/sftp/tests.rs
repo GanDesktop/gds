@@ -25,6 +25,7 @@ async fn known_hosts_lookup_and_record_run_through_scope() {
     let (tx, _rx) = mpsc::channel(1);
     let verifier = Verifier {
         scope: scope.clone(),
+        cancel: scope.token().child_token(),
         host: "example.test".into(),
         port: 22,
         known_hosts: known_hosts.clone(),
@@ -37,6 +38,7 @@ async fn known_hosts_lookup_and_record_run_through_scope() {
 
     let custom_port = Verifier {
         scope: scope.clone(),
+        cancel: scope.token().child_token(),
         host: "example.test".into(),
         port: 2222,
         known_hosts: known_hosts.clone(),
@@ -76,6 +78,7 @@ async fn cancelled_scope_refuses_to_write_known_hosts() {
     let (tx, _rx) = mpsc::channel(1);
     let verifier = Verifier {
         scope: scope.clone(),
+        cancel: scope.token().child_token(),
         host: "cancelled.example".into(),
         port: 22,
         known_hosts: known_hosts.clone(),
@@ -94,6 +97,41 @@ async fn cancelled_scope_refuses_to_write_known_hosts() {
     assert!(
         !known_hosts.exists(),
         "known_hosts must not be created after cancellation"
+    );
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn dropped_handshake_guard_prevents_detached_known_hosts_write() {
+    let scope = Scope::with_handle(tokio::runtime::Handle::current(), false);
+    let dir = tempfile::tempdir().expect("tempdir");
+    let known_hosts = dir.path().join("known_hosts");
+    let key = keys::PublicKey::from_openssh(SAMPLE_ED25519_KEY).expect("parse sample key");
+    let (tx, _rx) = mpsc::channel(1);
+    let handshake_cancel = scope.token().child_token();
+    let guard = HandshakeGuard::new(handshake_cancel.clone());
+    let verifier = Verifier {
+        scope: scope.clone(),
+        cancel: handshake_cancel,
+        host: "aborted.example".into(),
+        port: 22,
+        known_hosts: known_hosts.clone(),
+        challenges: tx,
+    };
+
+    // Dropping the guard cancels the child handshake token even while the parent scope stays open.
+    drop(guard);
+    assert!(!scope.token().is_cancelled());
+    let err = verifier
+        .record_known_host(&key)
+        .await
+        .expect_err("aborted handshake must refuse known_hosts write");
+    assert!(matches!(
+        err.downcast_ref::<Error>(),
+        Some(Error::Cancelled)
+    ));
+    assert!(
+        !known_hosts.exists(),
+        "known_hosts must not be written after handshake abort"
     );
 }
 
@@ -283,6 +321,7 @@ async fn ssh_config_sets_keepalive_and_connect_timeout_maps_errors() {
 
     let timed_out = connect_with_timeout(
         Duration::from_millis(10),
+        &CancellationToken::new(),
         std::future::pending::<Result<(), anyhow::Error>>(),
     )
     .await;
@@ -294,7 +333,7 @@ async fn ssh_config_sets_keepalive_and_connect_timeout_maps_errors() {
         })
     ));
 
-    let failed = connect_with_timeout(Duration::from_secs(1), async {
+    let failed = connect_with_timeout(Duration::from_secs(1), &CancellationToken::new(), async {
         Err::<(), _>(anyhow::anyhow!("refused"))
     })
     .await;
@@ -305,6 +344,16 @@ async fn ssh_config_sets_keepalive_and_connect_timeout_maps_errors() {
             ..
         })
     ));
+
+    let cancel = CancellationToken::new();
+    cancel.cancel();
+    let cancelled = connect_with_timeout(
+        Duration::from_secs(5),
+        &cancel,
+        std::future::pending::<Result<(), anyhow::Error>>(),
+    )
+    .await;
+    assert!(matches!(cancelled, Err(Error::Cancelled)));
 }
 
 #[cfg(unix)]

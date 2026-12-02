@@ -1,6 +1,11 @@
 //! One history for filesystem and virtual locations. Loads commit atomically.
 use super::address::Location;
-use crate::entities::file::x::location::{DirectorySnapshot, ReadOptions, directory};
+#[cfg(test)]
+use crate::entities::file::x::location::{ChildCount, read_directory, read_directory_base_in};
+use crate::entities::file::x::location::{
+    DirectoryEntry, DirectoryError, DirectorySnapshot, EntryWarning, MimeGeneration, ReadOptions,
+    StreamOptions, read_directory_base_streaming_in,
+};
 use std::{
     path::{Path, PathBuf},
     sync::{
@@ -94,32 +99,27 @@ impl LoadRequest {
     /// # Errors
     /// Reports a failed filesystem read. Virtual and unavailable locations do no I/O.
     #[cfg(test)]
-    pub fn load(&self) -> Result<Option<Arc<DirectorySnapshot>>, directory::Error> {
+    pub fn load(&self) -> Result<Option<Arc<DirectorySnapshot>>, DirectoryError> {
         self.path
             .as_ref()
-            .map(|path| directory::read_directory(path, self.options).map(Arc::new))
+            .map(|path| read_directory(path, self.options).map(Arc::new))
             .transpose()
     }
     /// Read the requested local directory's base metadata without secondary child-count,
     /// header-sniff, or symlink-target probes.
     ///
     /// # Errors
-    /// Reports [`directory::Error::Cancelled`] when `cancel` fires, or a failed filesystem read.
+    /// Reports [`DirectoryError::Cancelled`] when `cancel` fires, or a failed filesystem read.
     #[cfg(test)]
     pub fn load_base(
         &self,
         cancel: &CancellationToken,
-    ) -> Result<Option<Arc<DirectorySnapshot>>, directory::Error> {
+    ) -> Result<Option<Arc<DirectorySnapshot>>, DirectoryError> {
         self.path
             .as_ref()
             .map(|path| {
-                directory::read_directory_base_in(
-                    &directory::MimeGeneration::fixture(),
-                    path,
-                    self.options,
-                    cancel,
-                )
-                .map(Arc::new)
+                read_directory_base_in(&MimeGeneration::fixture(), path, self.options, cancel)
+                    .map(Arc::new)
             })
             .transpose()
     }
@@ -127,18 +127,18 @@ impl LoadRequest {
     /// through `on_progress` when enumeration exceeds `stream` thresholds.
     ///
     /// # Errors
-    /// Reports [`directory::Error::Cancelled`] when `cancel` fires, or a failed filesystem read.
+    /// Reports [`DirectoryError::Cancelled`] when `cancel` fires, or a failed filesystem read.
     pub fn load_base_streaming(
         &self,
-        mime: &directory::MimeGeneration,
-        stream: directory::StreamOptions,
+        mime: &MimeGeneration,
+        stream: StreamOptions,
         cancel: &CancellationToken,
         on_progress: impl FnMut(Arc<DirectorySnapshot>),
-    ) -> Result<Option<Arc<DirectorySnapshot>>, directory::Error> {
+    ) -> Result<Option<Arc<DirectorySnapshot>>, DirectoryError> {
         self.path
             .as_ref()
             .map(|path| {
-                directory::read_directory_base_streaming_in(
+                read_directory_base_streaming_in(
                     mime,
                     path,
                     self.options,
@@ -178,7 +178,7 @@ pub enum Error {
     #[error("the base directory must be absolute: {path}")]
     RelativeBase { path: PathBuf },
     #[error(transparent)]
-    Load(#[from] directory::Error),
+    Load(#[from] DirectoryError),
     #[error("the loaded directory does not match the requested location")]
     UnexpectedSnapshot,
 }
@@ -316,10 +316,10 @@ impl<V: HistoryView> Navigation<V> {
     pub fn directory_entry_count(&self) -> Option<usize> {
         self.directory.as_ref().map(|dir| dir.entries.len())
     }
-    pub fn directory_entries(&self) -> Option<&[directory::Entry]> {
+    pub fn directory_entries(&self) -> Option<&[DirectoryEntry]> {
         self.directory.as_deref().map(|dir| dir.entries.as_ref())
     }
-    pub fn directory_warnings(&self) -> &[directory::EntryWarning] {
+    pub fn directory_warnings(&self) -> &[EntryWarning] {
         self.directory
             .as_deref()
             .map_or(&[], |dir| dir.warnings.as_slice())
@@ -509,7 +509,7 @@ impl<V: HistoryView> Navigation<V> {
     pub fn finish_load(
         &mut self,
         request: &LoadRequest,
-        result: Result<Option<Arc<DirectorySnapshot>>, directory::Error>,
+        result: Result<Option<Arc<DirectorySnapshot>>, DirectoryError>,
     ) -> Result<LoadOutcome, Error> {
         if !self.is_current_request(request) {
             return Ok(LoadOutcome::Stale);

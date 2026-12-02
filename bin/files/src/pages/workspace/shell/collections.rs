@@ -3,7 +3,7 @@
 mod network;
 
 use std::ffi::OsStr;
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use std::time::SystemTime;
 
 use gds::service::remote;
@@ -13,7 +13,7 @@ use gds::ui::feedback::tooltip::{HintTooltipProps, wrap_tokens};
 use gds::ui::menu::MenuFocusParkProps;
 use gds::ui::page::PageNoticeProps;
 use gds::ui::time::Timestamp;
-use gds::ui::{IconName, IconProps, ThemedIconProps};
+use gds::ui::{IconName, IconProps, SpinnerProps, ThemedIconProps};
 use gds::{i18n, t};
 use zgui::prelude::*;
 use zgui::reactive::{LocalStorage, Signal};
@@ -22,7 +22,7 @@ use zgui::vocab::{Role, SharedString};
 use zgui::{css, view};
 use zgui_ui::{
     ButtonProps, DropdownMenuContentProps, DropdownMenuProps, DropdownMenuTriggerProps,
-    MenuCheckboxItemProps, SpinnerProps,
+    MenuCheckboxItemProps,
 };
 use zgui_ui_primitives::Binding;
 
@@ -37,6 +37,7 @@ use crate::entities::location::{Location, scheme::TagAddress, volumes};
 use crate::pages::workspace::{
     navigation::Navigator,
     operations::{DeviceOps, Dispatch},
+    panes::Inspection,
     projection::{Geometry, Rows, UiState},
     state::{
         context::Context,
@@ -424,7 +425,7 @@ impl CollectionBodyState {
                     reconnect: false,
                 },
                 Location::Tags(_) => {
-                    let enabled = ctx.0.preferences.state().with(|p| p.tags.enabled);
+                    let enabled = ctx.services().preferences.state().with(|p| p.tags.enabled);
                     Self {
                         icon: Some(IconName::Tag),
                         title: if enabled {
@@ -473,7 +474,7 @@ impl CollectionBodyState {
         }
 
         if is_volumes && empty_rows {
-            if ctx.0.volumes.discovering() {
+            if ctx.services().volumes.discovering() {
                 return Some(Self {
                     icon: None,
                     title: i18n::text("device-discovering"),
@@ -483,7 +484,7 @@ impl CollectionBodyState {
                     reconnect: false,
                 });
             }
-            if let Some(error) = ctx.0.volumes.error() {
+            if let Some(error) = ctx.services().volumes.error() {
                 return Some(Self {
                     icon: Some(IconName::HardDrive),
                     title: i18n::text("device-operation-failed"),
@@ -504,7 +505,9 @@ impl CollectionBodyState {
         let reconnect_ctx = ctx.clone();
         let title_for_spinner = self.title.clone();
         let status_mark = if self.loading {
-            Some(AnyView::new(view! { Spinner(label = title_for_spinner) }))
+            Some(AnyView::new(view! {
+                Spinner(size = 28.0, label = title_for_spinner)
+            }))
         } else {
             self.icon.map(|icon| {
                 AnyView::new(view! {
@@ -548,22 +551,112 @@ impl CollectionBodyState {
     }
 }
 
-fn location_table_columns(viewport: f32, compact: bool) -> Vec<(&'static str, f32)> {
-    let modified_w = if compact { 140.0 } else { 160.0 };
-    let type_w = if compact { 96.0 } else { 110.0 };
-    let size_w = if compact { 88.0 } else { 100.0 };
-    let loc_min = if compact { 180.0 } else { 240.0 };
-    let fixed = modified_w + type_w + size_w;
-    let remaining = (viewport - fixed).max(180.0 + loc_min);
-    let name_w = (remaining * 0.45).max(180.0);
-    let loc_w = (viewport - fixed - name_w).max(loc_min);
-    vec![
-        ("name", name_w),
-        ("modified", modified_w),
-        ("type", type_w),
-        ("size", size_w),
-        ("place-location", loc_w),
-    ]
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum NoticeSurface {
+    Other,
+    Tags,
+    Volumes,
+}
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum CollectionTable {
+    Location,
+    Trash,
+    TagCatalogue,
+    Remote,
+    Volumes,
+}
+
+impl CollectionTable {
+    fn for_tab(contents: &Contents, rows: &[Row]) -> Option<Self> {
+        match contents {
+            Contents::Places(_) | Contents::Recent(_) => Some(Self::Location),
+            Contents::Trash(_) => Some(Self::Trash),
+            Contents::Tags { .. } => {
+                // Pure tag catalogues never show file metadata columns (testing.md:73).
+                if rows.iter().any(|row| matches!(row, Row::File(_))) {
+                    Some(Self::Location)
+                } else {
+                    Some(Self::TagCatalogue)
+                }
+            }
+            Contents::Remote { .. } => Some(Self::Remote),
+            Contents::Volumes => Some(Self::Volumes),
+            Contents::Directory
+            | Contents::EmptyRemote
+            | Contents::Unavailable(_)
+            | Contents::Network { .. } => None,
+        }
+    }
+
+    const fn column_ids(self) -> &'static [&'static str] {
+        match self {
+            Self::Location => &["name", "modified", "type", "size", "place-location"],
+            Self::Trash => &[
+                "name",
+                "recycle-original-location",
+                "recycle-deleted-at",
+                "size",
+            ],
+            Self::TagCatalogue => &["name"],
+            Self::Remote => &["name", "modified", "type", "size"],
+            Self::Volumes => &[
+                "name",
+                "volume-format",
+                "volume-space",
+                "volume-default-mount",
+            ],
+        }
+    }
+
+    fn widths(self, viewport: f32, compact: bool) -> Vec<f32> {
+        match self {
+            Self::Location => {
+                let modified_w = if compact { 140.0 } else { 160.0 };
+                let type_w = if compact { 96.0 } else { 110.0 };
+                let size_w = if compact { 88.0 } else { 100.0 };
+                let loc_min = if compact { 180.0 } else { 240.0 };
+                let fixed = modified_w + type_w + size_w;
+                let remaining = (viewport - fixed).max(180.0 + loc_min);
+                let name_w = (remaining * 0.45).max(180.0);
+                let loc_w = (viewport - fixed - name_w).max(loc_min);
+                vec![name_w, modified_w, type_w, size_w, loc_w]
+            }
+            Self::Trash => {
+                let orig_min = if compact { 170.0 } else { 240.0 };
+                let deleted_w = if compact { 140.0 } else { 160.0 };
+                let size_w = if compact { 96.0 } else { 120.0 };
+                let fixed = deleted_w + size_w;
+                let remaining = (viewport - fixed).max(200.0 + orig_min);
+                let name_w = (remaining * 0.46).max(200.0);
+                let orig_w = (viewport - fixed - name_w).max(orig_min);
+                vec![name_w, orig_w, deleted_w, size_w]
+            }
+            Self::TagCatalogue => vec![viewport],
+            Self::Remote => {
+                let modified_w = if compact { 140.0 } else { 170.0 };
+                let type_w = if compact { 100.0 } else { 120.0 };
+                let size_w = if compact { 90.0 } else { 110.0 };
+                let name_w = (viewport - modified_w - type_w - size_w).max(200.0);
+                vec![name_w, modified_w, type_w, size_w]
+            }
+            Self::Volumes => {
+                let format_w = if compact { 90.0 } else { 110.0 };
+                let space_w = if compact { 170.0 } else { 220.0 };
+                let mount_w = if compact { 160.0 } else { 210.0 };
+                let name_w = (viewport - format_w - space_w - mount_w).max(180.0);
+                vec![name_w, format_w, space_w, mount_w]
+            }
+        }
+    }
+
+    fn columns(self, viewport: f32, compact: bool) -> Vec<(&'static str, f32)> {
+        self.column_ids()
+            .iter()
+            .copied()
+            .zip(self.widths(viewport, compact))
+            .collect()
+    }
 }
 
 fn collection_artwork(
@@ -614,7 +707,6 @@ fn name_cell_view(
     artwork: AnyView,
     label: String,
     tooltip: Option<String>,
-    _hidden: bool,
     selected: Signal<bool, LocalStorage>,
     col_class: &'static str,
 ) -> AnyView {
@@ -752,7 +844,7 @@ fn volume_device_icon(volume: &volumes::Volume, snapshot: &volumes::Snapshot) ->
 
 fn active_mount_point(ctx: &Context, volume: &volumes::Volume) -> Option<PathBuf> {
     let preferred = volume.id.stable.as_ref().and_then(|id| {
-        ctx.0
+        ctx.services()
             .preferences
             .snapshot()
             .files
@@ -760,15 +852,9 @@ fn active_mount_point(ctx: &Context, volume: &volumes::Volume) -> Option<PathBuf
             .get(id)
             .cloned()
     });
-    preferred
-        .filter(|candidate| volume.mount_points.contains(candidate))
-        .or_else(|| {
-            volume
-                .mount_points
-                .iter()
-                .min_by(|left, right| left.components().count().cmp(&right.components().count()))
-                .cloned()
-        })
+    volume
+        .active_mount_point(preferred.as_deref())
+        .map(Path::to_path_buf)
 }
 
 fn volume_capacity_cell(
@@ -777,7 +863,7 @@ fn volume_capacity_cell(
     selected: Signal<bool, LocalStorage>,
     col_index: usize,
 ) -> AnyView {
-    let state = ctx.0.volumes.capacity(&volume.id);
+    let state = ctx.services().volumes.capacity(&volume.id);
     let (label, fraction, unavailable) = match state {
         None | Some(volumes::CapacityState::Loading) => {
             if volume.locked {
@@ -824,7 +910,12 @@ fn volume_capacity_cell(
 }
 
 fn volume_mount_point_cell(ctx: &Context, volume: &volumes::Volume, col_index: usize) -> AnyView {
-    if volume.mount_points.is_empty() {
+    let mount_points: Vec<PathBuf> = volume
+        .browsable_mount_points()
+        .into_iter()
+        .map(Path::to_path_buf)
+        .collect();
+    if mount_points.is_empty() {
         let text = if !volume.mountable && volume.filesystem.is_empty() {
             i18n::text("device-not-browsable")
         } else {
@@ -833,8 +924,8 @@ fn volume_mount_point_cell(ctx: &Context, volume: &volumes::Volume, col_index: u
         return meta_text_cell(text, false, false, None, col_index);
     }
 
-    if volume.mount_points.len() == 1 {
-        let path_text = volume.mount_points[0].display().to_string();
+    if mount_points.len() == 1 {
+        let path_text = mount_points[0].display().to_string();
         let tooltip = wrap_tokens(&path_text);
         return meta_text_cell(path_text, false, true, Some(tooltip), col_index);
     }
@@ -847,7 +938,6 @@ fn volume_mount_point_cell(ctx: &Context, volume: &volumes::Volume, col_index: u
     let stable_id = volume.id.stable.clone();
     let can_select = stable_id.is_some();
 
-    let mount_points = volume.mount_points.clone();
     let menu_ctx = ctx.clone();
     let col_class = collection_column_class(col_index);
 
@@ -915,23 +1005,23 @@ fn volume_mount_point_cell(ctx: &Context, volume: &volumes::Volume, col_index: u
 
 fn collection_notice(ctx: &Context) -> Option<AnyView> {
     install_surfaces_stylesheet();
-    let (location, contents_kind, has_rows) = ctx.read(|state| {
+    let (location, surface, has_rows) = ctx.read(|state| {
         let tab = state.tab();
-        let kind = match &tab.contents {
-            Contents::Tags { .. } => 1_u8,
-            Contents::Volumes => 2_u8,
-            _ => 0_u8,
+        let surface = match &tab.contents {
+            Contents::Tags { .. } => NoticeSurface::Tags,
+            Contents::Volumes => NoticeSurface::Volumes,
+            _ => NoticeSurface::Other,
         };
         (
             tab.navigation.location().clone(),
-            kind,
+            surface,
             !tab.rows.is_empty(),
         )
     });
 
     if matches!(location, Location::Tags(_))
-        && !ctx.0.preferences.state().with(|p| p.tags.enabled)
-        && contents_kind == 1
+        && !ctx.services().preferences.state().with(|p| p.tags.enabled)
+        && surface == NoticeSurface::Tags
     {
         let c = ctx.clone();
         return Some(AnyView::new(view! {
@@ -948,8 +1038,8 @@ fn collection_notice(ctx: &Context) -> Option<AnyView> {
         }));
     }
 
-    if contents_kind == 2 && has_rows {
-        if let Some(error) = ctx.0.volumes.error() {
+    if surface == NoticeSurface::Volumes && has_rows {
+        if let Some(error) = ctx.services().volumes.error() {
             let c = ctx.clone();
             return Some(AnyView::new(view! {
                 PageNotice(class = "gds-files-collection-notice gds-files-collection-notice--error") {
@@ -964,7 +1054,7 @@ fn collection_notice(ctx: &Context) -> Option<AnyView> {
                 }
             }));
         }
-        if ctx.0.volumes.discovering() {
+        if ctx.services().volumes.discovering() {
             let discovering_label = i18n::text("device-discovering");
             return Some(AnyView::new(view! {
                 PageNotice(class = "gds-files-collection-notice") {
@@ -981,77 +1071,13 @@ fn collection_notice(ctx: &Context) -> Option<AnyView> {
 }
 
 fn collection_columns(ctx: &Context) -> Option<Vec<(&'static str, f32)>> {
-    let dimensions = || {
-        (
-            Geometry(ctx).table_viewport_width().max(240.0),
-            Geometry(ctx).narrow_collection(),
-        )
-    };
-    let _ = ctx.0.revision.get();
-    let state = ctx.0.state.borrow();
-    let tab = state.tab();
-    match &tab.contents {
-        Contents::Places(_) | Contents::Recent(_) => {
-            let (viewport, compact) = dimensions();
-            Some(location_table_columns(viewport, compact))
-        }
-        Contents::Trash(_) => {
-            let (viewport, compact) = dimensions();
-            let orig_min = if compact { 170.0 } else { 240.0 };
-            let deleted_w = if compact { 140.0 } else { 160.0 };
-            let size_w = if compact { 96.0 } else { 120.0 };
-            let fixed = deleted_w + size_w;
-            let remaining = (viewport - fixed).max(200.0 + orig_min);
-            let name_w = (remaining * 0.46).max(200.0);
-            let orig_w = (viewport - fixed - name_w).max(orig_min);
-            Some(vec![
-                ("name", name_w),
-                ("recycle-original-location", orig_w),
-                ("recycle-deleted-at", deleted_w),
-                ("size", size_w),
-            ])
-        }
-        Contents::Tags { .. } => {
-            let (viewport, compact) = dimensions();
-            // Pure tag catalogues never show file metadata columns (testing.md:73).
-            let has_files = tab.rows.iter().any(|row| matches!(row, Row::File(_)));
-            if has_files {
-                Some(location_table_columns(viewport, compact))
-            } else {
-                Some(vec![("name", viewport)])
-            }
-        }
-        Contents::Remote { .. } => {
-            let (viewport, compact) = dimensions();
-            let modified_w = if compact { 140.0 } else { 170.0 };
-            let type_w = if compact { 100.0 } else { 120.0 };
-            let size_w = if compact { 90.0 } else { 110.0 };
-            let name_w = (viewport - modified_w - type_w - size_w).max(200.0);
-            Some(vec![
-                ("name", name_w),
-                ("modified", modified_w),
-                ("type", type_w),
-                ("size", size_w),
-            ])
-        }
-        Contents::Volumes => {
-            let (viewport, compact) = dimensions();
-            let format_w = if compact { 90.0 } else { 110.0 };
-            let space_w = if compact { 170.0 } else { 220.0 };
-            let mount_w = if compact { 160.0 } else { 210.0 };
-            let name_w = (viewport - format_w - space_w - mount_w).max(180.0);
-            Some(vec![
-                ("name", name_w),
-                ("volume-format", format_w),
-                ("volume-space", space_w),
-                ("volume-default-mount", mount_w),
-            ])
-        }
-        Contents::Directory
-        | Contents::EmptyRemote
-        | Contents::Unavailable(_)
-        | Contents::Network { .. } => None,
-    }
+    let table = ctx.read_structure(|state| {
+        let tab = state.tab();
+        CollectionTable::for_tab(&tab.contents, &tab.rows)
+    })?;
+    let viewport = Geometry(ctx).table_viewport_width().max(240.0);
+    let compact = Geometry(ctx).narrow_collection();
+    Some(table.columns(viewport, compact))
 }
 
 fn collection_header(ctx: &Context) -> Option<AnyView> {
@@ -1061,7 +1087,8 @@ fn collection_header(ctx: &Context) -> Option<AnyView> {
     let sort = ctx.read(|state| state.tab().sort);
 
     let cells: Vec<AnyView> = columns
-        .into_iter()
+        .iter()
+        .copied()
         .enumerate()
         .map(|(idx, label_id)| {
             let is_name_col = idx == 0;
@@ -1163,7 +1190,7 @@ fn collection_cells(ctx: &Context, row: &Row, selected: Binding<bool>) -> Option
             let icon = FileIcon::for_entry(entry);
             let artwork = collection_artwork(
                 icon.base(),
-                FileIcon::candidates_for_entry(entry),
+                Inspection(ctx).row_icon_candidates(row),
                 icon.badge(),
                 FileIcon::is_directory(entry),
                 sel_bool,
@@ -1173,7 +1200,6 @@ fn collection_cells(ctx: &Context, row: &Row, selected: Binding<bool>) -> Option
                 artwork,
                 entry.label().to_owned(),
                 Some(address.clone()),
-                entry.is_hidden,
                 sel_bool,
                 collection_column_class(0),
             );
@@ -1189,7 +1215,7 @@ fn collection_cells(ctx: &Context, row: &Row, selected: Binding<bool>) -> Option
             let rows = Rows(ctx);
             let entry = rows.place_entry(location);
             let address = location.display_address();
-            let (name, artwork, modified, kind_label, size_label, hidden) = match &entry {
+            let (name, artwork, modified, kind_label, size_label) = match &entry {
                 Some(entry) => {
                     let icon = FileIcon::for_entry(entry);
                     let label = if matches!(
@@ -1215,7 +1241,6 @@ fn collection_cells(ctx: &Context, row: &Row, selected: Binding<bool>) -> Option
                         entry.modified,
                         EntryPresentation::type_label(entry),
                         EntryPresentation::size_label(entry),
-                        entry.is_hidden,
                     )
                 }
                 None => {
@@ -1223,7 +1248,7 @@ fn collection_cells(ctx: &Context, row: &Row, selected: Binding<bool>) -> Option
                         matches!(location, Location::Directory(_) | Location::Volume { .. });
                     let art = collection_artwork(
                         location.icon(),
-                        location.icon_candidates(),
+                        Inspection(ctx).row_icon_candidates(row),
                         None,
                         is_dir,
                         sel_bool,
@@ -1235,7 +1260,6 @@ fn collection_cells(ctx: &Context, row: &Row, selected: Binding<bool>) -> Option
                         None,
                         fallback_place_type_label(location),
                         UNKNOWN_VALUE.to_owned(),
-                        false,
                     )
                 }
             };
@@ -1244,7 +1268,6 @@ fn collection_cells(ctx: &Context, row: &Row, selected: Binding<bool>) -> Option
                 artwork,
                 name,
                 Some(address.clone()),
-                hidden,
                 sel_bool,
                 collection_column_class(0),
             );
@@ -1258,21 +1281,18 @@ fn collection_cells(ctx: &Context, row: &Row, selected: Binding<bool>) -> Option
         }
         Row::Trash(entry) => {
             let (base, badge, is_dir) = trash_entry_artwork(entry);
-            let candidates = match entry.kind {
-                EntryKind::Directory => gds::ui::IconCandidates::from("folder"),
-                EntryKind::File => FileIcon::candidates_for_content(
-                    content_type_from_filename(&entry.name).as_ref(),
-                ),
-                EntryKind::SymbolicLink | EntryKind::Unknown => gds::ui::IconCandidates::empty(),
-                EntryKind::Other => gds::ui::IconCandidates::from("application-octet-stream"),
-            };
-            let artwork = collection_artwork(base, candidates, badge, is_dir, sel_bool);
+            let artwork = collection_artwork(
+                base,
+                Inspection(ctx).row_icon_candidates(row),
+                badge,
+                is_dir,
+                sel_bool,
+            );
             let name = entry.name.to_string_lossy().into_owned();
             let name_cell = name_cell_view(
                 artwork,
                 name.clone(),
                 Some(wrap_tokens(&name)),
-                false,
                 sel_bool,
                 collection_column_class(0),
             );
@@ -1296,7 +1316,7 @@ fn collection_cells(ctx: &Context, row: &Row, selected: Binding<bool>) -> Option
         Row::Tag(tag) => {
             let artwork = collection_artwork(
                 IconName::Tag,
-                crate::entities::location::Collection::Tags.icon_candidates(),
+                Inspection(ctx).row_icon_candidates(row),
                 None,
                 false,
                 sel_bool,
@@ -1311,7 +1331,6 @@ fn collection_cells(ctx: &Context, row: &Row, selected: Binding<bool>) -> Option
                 artwork,
                 leaf,
                 Some(tip),
-                false,
                 sel_bool,
                 collection_column_class(0),
             );
@@ -1334,25 +1353,17 @@ fn collection_cells(ctx: &Context, row: &Row, selected: Binding<bool>) -> Option
         }
         Row::Remote(entry) => {
             let (base, badge, is_dir) = remote_entry_artwork(entry);
-            let candidates = match entry.kind {
-                remote::EntryKind::Directory => gds::ui::IconCandidates::from("folder"),
-                remote::EntryKind::File => FileIcon::candidates_for_content(
-                    content_type_from_filename(OsStr::new(&entry.name)).as_ref(),
-                ),
-                remote::EntryKind::SymbolicLink => {
-                    content_type_from_filename(OsStr::new(&entry.name))
-                        .map_or_else(gds::ui::IconCandidates::empty, |ct| {
-                            FileIcon::candidates_for_content(Some(&ct))
-                        })
-                }
-                remote::EntryKind::Other => gds::ui::IconCandidates::empty(),
-            };
-            let artwork = collection_artwork(base, candidates, badge, is_dir, sel_bool);
+            let artwork = collection_artwork(
+                base,
+                Inspection(ctx).row_icon_candidates(row),
+                badge,
+                is_dir,
+                sel_bool,
+            );
             let name_cell = name_cell_view(
                 artwork,
                 entry.name.clone(),
                 Some(wrap_tokens(&entry.name)),
-                entry.name.starts_with('.'),
                 sel_bool,
                 collection_column_class(0),
             );
@@ -1373,10 +1384,15 @@ fn collection_cells(ctx: &Context, row: &Row, selected: Binding<bool>) -> Option
             ])
         }
         Row::Volume(volume) => {
-            let snapshot = ctx.0.volumes.snapshot_untracked();
+            let snapshot = ctx.services().volumes.snapshot_untracked();
             let base_icon = volume_device_icon(volume, &snapshot);
-            let candidates = crate::entities::location::volume_icon_candidates(volume, &snapshot);
-            let artwork = collection_artwork(base_icon, candidates, None, false, sel_bool);
+            let artwork = collection_artwork(
+                base_icon,
+                Inspection(ctx).row_icon_candidates(row),
+                None,
+                false,
+                sel_bool,
+            );
             let name_label = collection_name_label(volume.name.clone(), sel_bool);
             let busy = DeviceOps(ctx).device_is_busy(&volume.id);
             let busy_spinner = busy.then(|| {
@@ -1440,7 +1456,7 @@ impl Collections<'_> {
     }
 
     pub(super) fn collection_empty_label(&self) -> Option<&'static str> {
-        let filtered = !self.0.0.filter.with(String::is_empty);
+        let filtered = !self.0.inputs().filter.with(String::is_empty);
         self.0.read(|state| {
             let tab = state.tab();
             if !tab.rows.is_empty() {
@@ -1462,39 +1478,10 @@ impl Collections<'_> {
         })
     }
 
-    pub(super) fn collection_column_ids(&self) -> Option<Vec<&'static str>> {
+    pub(super) fn collection_column_ids(&self) -> Option<&'static [&'static str]> {
         self.0.read_structure(|state| {
             let tab = state.tab();
-            match &tab.contents {
-                Contents::Places(_) | Contents::Recent(_) => {
-                    Some(vec!["name", "modified", "type", "size", "place-location"])
-                }
-                Contents::Trash(_) => Some(vec![
-                    "name",
-                    "recycle-original-location",
-                    "recycle-deleted-at",
-                    "size",
-                ]),
-                Contents::Tags { .. } => {
-                    let has_files = tab.rows.iter().any(|row| matches!(row, Row::File(_)));
-                    if has_files {
-                        Some(vec!["name", "modified", "type", "size", "place-location"])
-                    } else {
-                        Some(vec!["name"])
-                    }
-                }
-                Contents::Remote { .. } => Some(vec!["name", "modified", "type", "size"]),
-                Contents::Volumes => Some(vec![
-                    "name",
-                    "volume-format",
-                    "volume-space",
-                    "volume-default-mount",
-                ]),
-                Contents::Directory
-                | Contents::EmptyRemote
-                | Contents::Unavailable(_)
-                | Contents::Network { .. } => None,
-            }
+            CollectionTable::for_tab(&tab.contents, &tab.rows).map(CollectionTable::column_ids)
         })
     }
 

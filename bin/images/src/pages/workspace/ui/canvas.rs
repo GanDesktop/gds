@@ -4,18 +4,18 @@ use super::*;
 use crate::{
     entities::document::AnnotationKind,
     features::edit_canvas::{
-        ActiveInteraction, HandleKind, HoverTarget, PointerDownInput, PointerDownOutcome,
-        PointerModifiers, PointerMoveOutcome, ToolFsm, ToolMode, handles_for_item,
-        hover_test_canvas,
+        ActiveInteraction, FinishOutcome, HandleKind, HoverTarget, PointerDownInput,
+        PointerDownOutcome, PointerModifiers, PointerMoveOutcome, ToolFsm, ToolMode,
+        handles_for_item, hover_test_canvas,
     },
     shared::geometry::Rect2,
 };
+use gds::ui::SpinnerProps;
 use zgui::{
     geom::{Css, CssPx, Point},
     view::{Either, events},
     vocab::{Modifiers, PointerButton, Role},
 };
-use zgui_ui::SpinnerProps;
 
 mod render;
 mod tile;
@@ -33,7 +33,8 @@ const OVERLAY_HANDLE_MARGIN_PX: f32 = 8.0;
 enum PointerUpOutcome {
     None,
     PanEnded,
-    Committed,
+    OverlayOnly,
+    NeedsRender,
 }
 
 impl Page {
@@ -116,14 +117,25 @@ impl Page {
             }
             s.tool
                 .on_pointer_move(doc, pt, s.transform.viewport_to_image(pt), modifiers(mods));
-            s.tool.on_pointer_up(doc, &mut s.history, s.transform.scale);
+            let had_preview = s.preview_objects.is_some();
+            let finish = s.tool.on_pointer_up(doc, &mut s.history, s.transform.scale);
             s.gesture += 1;
-            PointerUpOutcome::Committed
+            match finish {
+                FinishOutcome::Committed => PointerUpOutcome::NeedsRender,
+                FinishOutcome::None if had_preview => PointerUpOutcome::NeedsRender,
+                FinishOutcome::SelectionChanged
+                | FinishOutcome::CropStaged(_)
+                | FinishOutcome::None => PointerUpOutcome::OverlayOnly,
+            }
         });
         match outcome {
             PointerUpOutcome::None => {}
             PointerUpOutcome::PanEnded => self.changed(),
-            PointerUpOutcome::Committed => {
+            PointerUpOutcome::OverlayOnly => {
+                self.changed();
+                self.repaint();
+            }
+            PointerUpOutcome::NeedsRender => {
                 self.render();
                 self.changed();
                 self.repaint();
@@ -186,8 +198,8 @@ fn px(value: f32) -> String {
     format!("{value}px")
 }
 
-fn outline(rect: Rect2, class: &'static str) -> AnyView {
-    AnyView::new(view! {
+fn outline_box(rect: Rect2, class: &'static str) -> impl IntoView {
+    view! {
         box(
             class = class,
             style:left = px(rect.x),
@@ -195,7 +207,11 @@ fn outline(rect: Rect2, class: &'static str) -> AnyView {
             style:width = px(rect.width),
             style:height = px(rect.height),
         )
-    })
+    }
+}
+
+fn outline(rect: Rect2, class: &'static str) -> AnyView {
+    AnyView::new(outline_box(rect, class))
 }
 
 /// Draw two paths for the visible part of the image, regardless of its zoomed dimensions.
@@ -350,12 +366,14 @@ fn push_selection_overlays(
         && let Some(id) = tool.selection.primary()
         && let Some(item) = items.iter().find(|item| item.id == id)
     {
-        match &item.kind {
+        // Isolate line/arrow vs rectangular selection boxes via `Either` so `AnyView::rebuild`
+        // never leaks `style:transform` or `style:height` across differing selection shapes.
+        views.push(AnyView::new(match &item.kind {
             AnnotationKind::Line { start, end, .. } | AnnotationKind::Arrow { start, end, .. } => {
-                let a = tf.image_to_viewport(Point2::new(start[0], start[1]));
-                let b = tf.image_to_viewport(Point2::new(end[0], end[1]));
+                let a = tf.image_to_viewport(*start);
+                let b = tf.image_to_viewport(*end);
                 let (dx, dy) = (b.x - a.x, b.y - a.y);
-                views.push(AnyView::new(view! {
+                Either::Left(view! {
                     box(
                         class = "images-line-selection",
                         style:left = px(a.x),
@@ -363,13 +381,16 @@ fn push_selection_overlays(
                         style:width = px(dx.hypot(dy)),
                         style:transform = format!("rotate({}rad)", dy.atan2(dx)),
                     )
-                }));
+                })
             }
-            _ => views.push(outline(
-                tf.image_rect_to_viewport(item.visual_bounds()),
-                "images-outline",
-            )),
-        }
+            _ => Either::Right(
+                outline_box(
+                    tf.image_rect_to_viewport(item.visual_bounds()),
+                    "images-outline",
+                )
+                .into_view(),
+            ),
+        }));
         if tool.tool == ToolMode::Pointer {
             let half = HANDLE_SIZE_PX * 0.5;
             for (_, point) in handles_for_item(item) {
@@ -503,7 +524,7 @@ pub(super) fn CanvasView(page: Page) -> impl IntoView {
             s.doc
                 .as_ref()
                 .map(|d| d.decoded.origin.display_name())
-                .unwrap_or_else(|| text("empty-title"))
+                .unwrap_or_else(|| gds::i18n::text("empty-title"))
         })
     };
     let surfaces = RefCell::new(tile::Tiles::default());
@@ -568,7 +589,7 @@ pub(super) fn CanvasView(page: Page) -> impl IntoView {
                 if !ev.primary
                     || page.read(|s| s.doc.is_none())
                     || page.window().busy.get_untracked()
-                    || page.window().loading.get_untracked()
+                    || page.is_loading_untracked()
                 {
                     return;
                 }
@@ -635,11 +656,11 @@ pub(super) fn CanvasView(page: Page) -> impl IntoView {
             {move || overlays(page, hover)}
             {move || (!has_doc.get()).then(|| view! { EmptyState(page = page) }.into_view())}
             {move || {
-                (page.window().loading.get() && has_doc.get()).then(|| {
+                (page.is_loading() && has_doc.get()).then(|| {
                     view! {
                         row(class = "images-loading-pill", a11y:role = Role::Status) {
-                            Spinner()
-                            text { {text("loading-image")} }
+                            Spinner(size = 14.0)
+                            text { {move || gds::i18n::text("loading-image")} }
                         }
                     }
                 })
@@ -650,39 +671,56 @@ pub(super) fn CanvasView(page: Page) -> impl IntoView {
 
 fn clipboard_banner(page: Page) -> Option<AnyView> {
     use crate::shared::clipboard::ClipboardOfferKind;
-    use gds::ui::{IconButtonProps, IconName, IconProps, button::ButtonProps};
+    use gds::ui::{
+        IconButtonProps, IconName, IconProps,
+        button::{ButtonProps, ButtonSize, ButtonVariant},
+    };
 
     page.window().version.track();
-    let offer = page.window().clipboard_offer.borrow().clone()?;
+    let offer = match &*page.window().clipboard.borrow() {
+        ClipboardBannerState::Offered(offer) => offer.clone(),
+        ClipboardBannerState::Idle
+        | ClipboardBannerState::Probing
+        | ClipboardBannerState::Dismissed => return None,
+    };
     let message = match offer {
         ClipboardOfferKind::LocalImageFile(path) => {
             let name = path
                 .file_name()
                 .map(|name| name.to_string_lossy().into_owned())
                 .unwrap_or_else(|| path.display().to_string());
-            format!("{} {name}", text("clipboard-banner-file"))
+            format!("{} {name}", gds::i18n::text("clipboard-banner-file"))
         }
-        ClipboardOfferKind::RawImageMime(_) => text("clipboard-banner-image"),
+        ClipboardOfferKind::RawImageMime(_) => gds::i18n::text("clipboard-banner-image"),
     };
     Some(AnyView::new(view! {
-        row(class = "images-banner") {
-            Icon(name = IconName::Clipboard, size = 18.0) {}
-            text { {message} }
-            Button(on:click = move |_| {
-                page.window().clipboard_offer.replace(None);
-                page.changed();
-                page.open_clipboard();
-            }) {
-                {text("clipboard-banner-open")}
+        row(class = "images-empty-banner-slot") {
+            row(class = "images-banner") {
+                Icon(name = IconName::Clipboard, size = 16.0) {}
+                text(class = "images-banner-text") { {message} }
+                Button(
+                    size = ButtonSize::Sm,
+                    variant = ButtonVariant::Outline,
+                    on:click = move |_| {
+                        page.window().clipboard.replace(ClipboardBannerState::Idle);
+                        page.changed();
+                        page.open_clipboard();
+                    },
+                ) {
+                    {move || gds::i18n::text("clipboard-banner-open")}
+                }
+                IconButton(
+                    icon = IconName::X,
+                    size = ButtonSize::IconSm,
+                    label = Signal::derive_local(|| gds::i18n::text("close")),
+                    on:click = move |_| {
+                        page.window()
+                            .clipboard
+                            .replace(ClipboardBannerState::Dismissed);
+                        page.changed();
+                    },
+                )
             }
-            IconButton(
-                icon = IconName::X,
-                label = text("close"),
-                on:click = move |_| {
-                    page.window().clipboard_offer.replace(None);
-                    page.changed();
-                },
-            )
         }
     }))
 }
@@ -695,31 +733,46 @@ fn EmptyState(page: Page) -> impl IntoView {
         button::{ButtonProps, ButtonVariant},
     };
 
-    let loading = page.window().loading;
     move || {
-        if loading.get() {
+        if page.is_loading() {
             Either::Left(view! {
                 column(class = "images-empty") {
-                    Spinner()
-                    text { {text("loading-image")} }
+                    Spinner(size = 28.0)
+                    text { {move || gds::i18n::text("loading-image")} }
                 }
             })
         } else {
             Either::Right(view! {
                 column(class = "images-empty") {
                     {move || clipboard_banner(page)}
-                    Icon(name = IconName::Image, size = 48.0) {}
-                    text(class = "images-empty-title") { {text("empty-title")} }
-                    text(class = "images-empty-help") { {text("empty-subtitle")} }
+                    box(class = "images-empty-icon") {
+                        Icon(name = IconName::Image, size = 48.0) {}
+                    }
+                    text(class = "images-empty-title") { {move || gds::i18n::text("empty-title")} }
+                    text(class = "images-empty-help") { {move || gds::i18n::text("empty-subtitle")} }
                     row(class = "images-empty-actions") {
-                        Button(on:click = move |_| page.action(Command::Open)) {
-                            {Command::Open.label()}
+                        Button(
+                            icon = Command::Open.icon(),
+                            shortcut = Command::Open.shortcut(),
+                            on:click = move |_| page.action(Command::Open),
+                        ) {
+                            {move || Command::Open.label()}
                         }
                         Button(
                             variant = ButtonVariant::Outline,
+                            icon = Command::OpenFolder.icon(),
+                            shortcut = Command::OpenFolder.shortcut(),
+                            on:click = move |_| page.action(Command::OpenFolder),
+                        ) {
+                            {move || Command::OpenFolder.label()}
+                        }
+                        Button(
+                            variant = ButtonVariant::Outline,
+                            icon = Command::Paste.icon(),
+                            shortcut = Command::Paste.shortcut(),
                             on:click = move |_| page.action(Command::Paste),
                         ) {
-                            {Command::Paste.label()}
+                            {move || Command::Paste.label()}
                         }
                     }
                 }

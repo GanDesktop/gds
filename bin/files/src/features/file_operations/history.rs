@@ -315,8 +315,9 @@ impl Step {
     fn apply(
         &self,
         kind: Kind,
+        tracker: &mut recycle::Tracker,
         cancel: &tokio_util::sync::CancellationToken,
-    ) -> Result<Self, Error> {
+    ) -> Result<StepOutcome, Error> {
         if cancel.is_cancelled() {
             return Err(Error::Cancelled);
         }
@@ -360,19 +361,22 @@ impl Step {
                     Some(snapshot) => snapshot,
                     None => inspect_snapshot(destination)?,
                 };
-                Ok(Self::Move {
+                Ok(StepOutcome::Inverse(Self::Move {
                     source: destination.clone(),
                     destination: source.clone(),
                     expected: next,
-                })
+                }))
             }
-            Self::Trash { path, .. } => {
+            Self::Trash { path, previous, .. } => {
                 self.verify_trash()?;
                 let invalidation =
                     gds::service::file_inspection::ThumbnailInvalidation::capture(path);
-                let receipt = recycle::trash_cancellable(path, cancel)?;
+                let original = tracker.delete(path, cancel)?;
                 invalidation.invalidate();
-                Ok(Self::Restore(receipt.entry?))
+                Ok(StepOutcome::Trashed(PendingTrash {
+                    previous: previous.clone(),
+                    original,
+                }))
             }
             Self::Restore(entry) => {
                 let outcome = recycle::perform_cancellable(
@@ -392,12 +396,12 @@ impl Step {
                 } else {
                     TrashPolicy::Unmodified
                 };
-                Ok(Self::Trash {
+                Ok(StepOutcome::Inverse(Self::Trash {
                     path: entry.original_path.clone(),
                     previous: Some(entry.id.clone()),
                     expected,
                     policy,
-                })
+                }))
             }
             #[cfg(unix)]
             Self::RemoveSymlink {
@@ -411,10 +415,10 @@ impl Step {
                     source,
                 })?;
                 gds::service::file_inspection::invalidate_thumbnail_cache(path);
-                Ok(Self::CreateSymlink {
+                Ok(StepOutcome::Inverse(Self::CreateSymlink {
                     path: path.clone(),
                     target: target.clone(),
-                })
+                }))
             }
             #[cfg(unix)]
             Self::CreateSymlink { path, target } => {
@@ -429,11 +433,11 @@ impl Step {
                     }
                 })?;
                 let expected = inspect_snapshot(path)?;
-                Ok(Self::RemoveSymlink {
+                Ok(StepOutcome::Inverse(Self::RemoveSymlink {
                     path: path.clone(),
                     target: target.clone(),
                     expected,
-                })
+                }))
             }
         }
     }
@@ -467,8 +471,12 @@ pub struct Entry {
     pub steps: Vec<Step>,
 }
 
+enum StepOutcome {
+    Inverse(Step),
+    Trashed(PendingTrash),
+}
+
 struct PendingTrash {
-    step: Step,
     previous: Option<OsString>,
     original: PathBuf,
 }
@@ -501,30 +509,12 @@ impl Entry {
                 report.remaining.push(step);
                 continue;
             }
-            if let Step::Trash { path, previous, .. } = &step {
-                let deleted = step.verify_trash().and_then(|()| {
-                    let invalidation =
-                        gds::service::file_inspection::ThumbnailInvalidation::capture(path);
-                    let original = tracker.delete(path, cancel).map_err(Error::from)?;
-                    invalidation.invalidate();
-                    Ok(original)
-                });
-                match deleted {
-                    Ok(original) => pending_trash.push(PendingTrash {
-                        previous: previous.clone(),
-                        step,
-                        original,
-                    }),
-                    Err(error) => {
-                        report.errors.push(error.to_string());
-                        report.remaining.push(step);
-                    }
-                }
-                continue;
-            }
-            match step.apply(self.kind, cancel) {
-                Ok(inverse) => {
+            match step.apply(self.kind, &mut tracker, cancel) {
+                Ok(StepOutcome::Inverse(inverse)) => {
                     report.inverse.push(inverse);
+                }
+                Ok(StepOutcome::Trashed(pending)) => {
+                    pending_trash.push(pending);
                 }
                 Err(error) => {
                     report.errors.push(error.to_string());
@@ -548,8 +538,9 @@ impl Entry {
                     report.inverse.push(Step::Restore(current));
                 }
                 Err(error) => {
+                    // `tracker.delete` already moved this item into trash; only receipt lookup
+                    // failed, so do not re-enqueue the completed `Step::Trash` on `remaining`.
                     report.errors.push(error.to_string());
-                    report.remaining.push(pending.step);
                 }
             }
         }

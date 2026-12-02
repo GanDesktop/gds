@@ -31,19 +31,7 @@ pub(in crate::pages::workspace) struct Dispatch<'a>(pub &'a Context);
 impl Dispatch<'_> {
     pub(in crate::pages::workspace) fn open_selected(&self) {
         let in_picker = self.0.read_untracked(|state| state.picker.is_some());
-        let selected = self.0.read_untracked(|state| {
-            let tab = state.tab();
-            let view = tab.navigation.view();
-            tab.rows
-                .iter()
-                .enumerate()
-                .filter_map(|(idx, row)| {
-                    view.selection
-                        .contains(&row.key())
-                        .then_some((idx, row.clone()))
-                })
-                .collect::<Vec<_>>()
-        });
+        let selected = self.0.read_untracked(|state| state.tab().selected());
         if selected.is_empty() {
             if in_picker {
                 PickerOps(self.0).accept_picker();
@@ -51,15 +39,15 @@ impl Dispatch<'_> {
             return;
         }
         if selected.len() == 1 {
-            let (index, row) = &selected[0];
+            let row = selected.into_iter().next().expect("single selected row");
             if in_picker
-                && let Row::File(entry) = row
+                && let Row::File(entry) = &row
                 && !pick_files::Projection::is_directory(entry)
             {
                 PickerOps(self.0).accept_picker();
                 return;
             }
-            self.open_row(*index, false);
+            self.open_row_value(row, false);
             return;
         }
         if in_picker {
@@ -69,7 +57,7 @@ impl Dispatch<'_> {
         let rows = Rows(self.0);
         let navigator = Navigator(self.0);
         let lifecycle = Lifecycle(self.0);
-        for (idx, row) in selected {
+        for row in selected {
             match row {
                 Row::File(entry) if pick_files::Projection::is_directory(&entry) => {
                     let location = rows.local_location(&entry.path);
@@ -81,18 +69,22 @@ impl Dispatch<'_> {
                 Row::File(entry) => {
                     lifecycle.open_file(entry.path.clone(), OpenMode::DefaultApplication);
                 }
-                _ => self.open_row(idx, false),
+                other => self.open_row_value(other, true),
             }
         }
     }
 
     pub(in crate::pages::workspace) fn open_row(&self, index: usize, new_tab: bool) {
-        let (row, in_picker) = self
+        let row = self
             .0
-            .read_untracked(|state| (state.tab().rows.get(index).cloned(), state.picker.is_some()));
-        let Some(row) = row else {
-            return;
-        };
+            .read_untracked(|state| state.tab().rows.get(index).cloned());
+        if let Some(row) = row {
+            self.open_row_value(row, new_tab);
+        }
+    }
+
+    fn open_row_value(&self, row: Row, new_tab: bool) {
+        let in_picker = self.0.read_untracked(|state| state.picker.is_some());
         let navigator = Navigator(self.0);
         match row {
             Row::File(entry) => {
@@ -135,10 +127,10 @@ impl Dispatch<'_> {
     }
 
     pub(in crate::pages::workspace) fn rename(&self) {
+        if self.0.is_files_task_busy_untracked() {
+            return;
+        }
         let target = self.0.read_untracked(|state| {
-            if state.operation.busy() {
-                return None;
-            }
             let selected = state.tab().selected();
             if selected.len() != 1 {
                 return None;
@@ -195,7 +187,7 @@ impl Dispatch<'_> {
                     DeleteTarget::Trash(false)
                 };
             }
-            if state.operation.busy() {
+            if self.0.is_files_task_busy_untracked() {
                 return DeleteTarget::None;
             }
             match tab.contents {
@@ -206,7 +198,7 @@ impl Dispatch<'_> {
                 Contents::Directory | Contents::Recent(_) | Contents::Tags { .. } => {
                     let paths = selected
                         .into_iter()
-                        .filter_map(|row| row.path().map(Path::to_path_buf))
+                        .filter_map(|row| row.live_local_path().map(Path::to_path_buf))
                         .collect();
                     DeleteTarget::Local(paths)
                 }
@@ -237,10 +229,10 @@ impl Dispatch<'_> {
     }
 
     pub(in crate::pages::workspace) fn paste(&self) {
+        if self.0.is_files_task_busy_untracked() {
+            return;
+        }
         let destination = self.0.read_untracked(|state| {
-            if state.operation.busy() {
-                return None;
-            }
             let tab = state.tab();
             if !matches!(tab.contents, Contents::Directory) {
                 return None;
@@ -250,9 +242,9 @@ impl Dispatch<'_> {
         let Some(destination) = destination else {
             return;
         };
-        let clipboard = self.0.0.clipboard.clone();
+        let clipboard = self.0.services().clipboard.clone();
         let weak = self.0.downgrade();
-        self.0.0.owner.with(|| {
+        self.0.services().owner.with(|| {
             drop(spawn_local(async move {
                 let payload = clipboard.read_payload().await;
                 let Some(ctx) = weak.upgrade() else {

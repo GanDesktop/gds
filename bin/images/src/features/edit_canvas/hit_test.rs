@@ -72,10 +72,7 @@ pub fn handles_for_item(item: &AnnotationItem) -> Vec<(HandleKind, Point2)> {
         | AnnotationKind::GaussianBlur { region: rect, .. } => box_handles(*rect),
         AnnotationKind::Brush { .. } => box_handles(item.visual_bounds()),
         AnnotationKind::Arrow { start, end, .. } | AnnotationKind::Line { start, end, .. } => {
-            vec![
-                (HandleKind::LineStart, Point2::new(start[0], start[1])),
-                (HandleKind::LineEnd, Point2::new(end[0], end[1])),
-            ]
+            vec![(HandleKind::LineStart, *start), (HandleKind::LineEnd, *end)]
         }
         AnnotationKind::Number { .. } | AnnotationKind::Text { .. } => {
             let b = item.visual_bounds();
@@ -185,12 +182,7 @@ pub fn marquee_hits(annotations: &[AnnotationItem], marquee: Rect2) -> Vec<Annot
                 ..
             } => {
                 let pad = stroke_width.max(1.0) * 0.5;
-                clip_segment_to_rect(
-                    Point2::new(start[0], start[1]),
-                    Point2::new(end[0], end[1]),
-                    norm.expand(pad),
-                )
-                .is_some()
+                clip_segment_to_rect(*start, *end, norm.expand(pad)).is_some()
             }
             AnnotationKind::Brush {
                 points,
@@ -200,15 +192,10 @@ pub fn marquee_hits(annotations: &[AnnotationItem], marquee: Rect2) -> Vec<Annot
                 let expanded = norm.expand(stroke_width.max(1.0) * 0.5);
                 match points.as_slice() {
                     [] => false,
-                    [only] => expanded.contains(Point2::new(only[0], only[1])),
-                    many => many.windows(2).any(|seg| {
-                        clip_segment_to_rect(
-                            Point2::new(seg[0][0], seg[0][1]),
-                            Point2::new(seg[1][0], seg[1][1]),
-                            expanded,
-                        )
-                        .is_some()
-                    }),
+                    [only] => expanded.contains(*only),
+                    many => many
+                        .windows(2)
+                        .any(|seg| clip_segment_to_rect(seg[0], seg[1], expanded).is_some()),
                 }
             }
             _ => item.visual_bounds().intersects_inclusive(norm),
@@ -266,11 +253,7 @@ fn hit_test_body(item: &AnnotationItem, pt: Point2, stroke_pad: f32, text_pad: f
             ..
         } => {
             let pad = stroke_width.max(1.0) * 0.5 + stroke_pad;
-            point_to_segment_distance(
-                pt,
-                Point2::new(start[0], start[1]),
-                Point2::new(end[0], end[1]),
-            ) <= pad
+            point_to_segment_distance(pt, *start, *end) <= pad
         }
         AnnotationKind::Arrow {
             start,
@@ -286,14 +269,10 @@ fn hit_test_body(item: &AnnotationItem, pt: Point2, stroke_pad: f32, text_pad: f
             let pad = stroke_width.max(1.0) * 0.5 + stroke_pad;
             match points.as_slice() {
                 [] => false,
-                [only] => (pt.x - only[0]).hypot(pt.y - only[1]) <= pad,
-                many => many.windows(2).any(|seg| {
-                    point_to_segment_distance(
-                        pt,
-                        Point2::new(seg[0][0], seg[0][1]),
-                        Point2::new(seg[1][0], seg[1][1]),
-                    ) <= pad
-                }),
+                [only] => (pt.x - only.x).hypot(pt.y - only.y) <= pad,
+                many => many
+                    .windows(2)
+                    .any(|seg| point_to_segment_distance(pt, seg[0], seg[1]) <= pad),
             }
         }
         AnnotationKind::Number { center, radius, .. } => {
@@ -340,21 +319,13 @@ fn ellipse_hit(pt: Point2, n: Rect2, pad: f32, include_interior: bool) -> bool {
     inner >= 1.0
 }
 
-fn arrow_hit(
-    pt: Point2,
-    start: [f32; 2],
-    end: [f32; 2],
-    stroke_width: f32,
-    stroke_pad: f32,
-) -> bool {
-    let p0 = Point2::new(start[0], start[1]);
-    let p1 = Point2::new(end[0], end[1]);
+fn arrow_hit(pt: Point2, start: Point2, end: Point2, stroke_width: f32, stroke_pad: f32) -> bool {
     let sw = stroke_width.max(1.0);
-    if point_to_segment_distance(pt, p0, p1) <= sw * 0.5 + stroke_pad {
+    if point_to_segment_distance(pt, start, end) <= sw * 0.5 + stroke_pad {
         return true;
     }
-    let dx = end[0] - start[0];
-    let dy = end[1] - start[1];
+    let dx = end.x - start.x;
+    let dy = end.y - start.y;
     let len = dx.hypot(dy);
     if !len.is_finite() || len < 1e-3 {
         return false;
@@ -363,13 +334,13 @@ fn arrow_hit(
     let uy = dy / len;
     let head = (sw * 3.5).clamp(10.0, 32.0).min(len * 0.85);
     let wing = head * 0.55;
-    let bx = end[0] - ux * head;
-    let by = end[1] - uy * head;
+    let bx = end.x - ux * head;
+    let by = end.y - uy * head;
     let w1 = Point2::new(bx - uy * wing, by + ux * wing);
     let w2 = Point2::new(bx + uy * wing, by - ux * wing);
-    point_in_triangle(pt, p1, w1, w2)
-        || point_to_segment_distance(pt, p1, w1) <= stroke_pad
-        || point_to_segment_distance(pt, p1, w2) <= stroke_pad
+    point_in_triangle(pt, end, w1, w2)
+        || point_to_segment_distance(pt, end, w1) <= stroke_pad
+        || point_to_segment_distance(pt, end, w2) <= stroke_pad
         || point_to_segment_distance(pt, w1, w2) <= stroke_pad
 }
 

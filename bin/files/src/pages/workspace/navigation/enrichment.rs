@@ -457,6 +457,19 @@ pub(super) fn apply_enrichment_done(
     }
 }
 
+pub(super) fn apply_enrichment_aborted(tab: &mut Tab, worker_id: u64, revision: u64) -> bool {
+    if tab.navigation.revision() != revision
+        || !tab
+            .enrichment
+            .as_ref()
+            .is_some_and(|active| active.is_running_worker(revision, worker_id))
+    {
+        return false;
+    }
+    tab.enrichment = None;
+    true
+}
+
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(super) enum EnrichmentStartPlan {
     CompleteEmpty(EnrichmentNeed),
@@ -584,7 +597,7 @@ impl EnrichmentRunner<'_> {
     }
 
     fn preload_mime_descriptions(&self, id: u64) {
-        let details_open = self.0.0.details.get_untracked();
+        let details_open = self.0.chrome().details.get_untracked();
         let (generation, missing) = {
             let state = self.0.0.state.borrow();
             let Some(tab) = state.tabs.iter().find(|tab| tab.id == id) else {
@@ -622,12 +635,12 @@ impl EnrichmentRunner<'_> {
         let weak = self.0.downgrade();
         let task = self
             .0
-            .0
+            .services()
             .tasks
             .spawn_blocking_named("Load MIME descriptions", move || {
                 generation.descriptions().preload_many(missing)
             });
-        self.0.0.owner.with(|| {
+        self.0.services().owner.with(|| {
             drop(spawn_local(async move {
                 let Ok(true) = task.await else {
                     return;
@@ -659,11 +672,10 @@ impl EnrichmentRunner<'_> {
         let top = position.y.0.max(0.0);
         let geometry = Geometry(self.0);
         let grid = geometry.grid_geometry_untracked();
-        let row_h = geometry.row_height_untracked();
-        let scale = self.0.0.list.scale().max(1.0);
+        let scale = self.0.focus().list.scale().max(1.0);
         let viewport_h = self.viewport_height_css();
-        let details_open = self.0.0.details.get_untracked();
-        let files_prefs = self.0.0.preferences.snapshot().files;
+        let details_open = self.0.chrome().details.get_untracked();
+        let files_prefs = self.0.services().preferences.snapshot().files;
         let probe_budget = files_prefs.probe_budget;
         let content_probing = files_prefs.enrichment.content_probing;
         let child_count_limit = files_prefs.enrichment.child_count_limit;
@@ -678,14 +690,12 @@ impl EnrichmentRunner<'_> {
                 .picker
                 .as_ref()
                 .is_some_and(|picker| picker.projection().narrows());
-            let active = state.active;
-            let Some(tab) = state.tabs.get_mut(active) else {
-                return;
-            };
+            let tab = state.tab_mut();
             tab.navigation.view_mut().scroll = top;
             if !matches!(tab.contents, Contents::Directory) || tab.navigation.is_loading() {
                 return;
             }
+            let row_h = geometry.row_height_for(tab.mode);
             let revision = tab.navigation.revision();
             let visible = viewport_entries_from(tab, &grid, scale, row_h, viewport_h, top);
             if visible.is_empty() {
@@ -738,12 +748,9 @@ impl EnrichmentRunner<'_> {
     }
 
     fn current_scroll_top_css(&self, id: u64) -> f32 {
-        let is_active = self
-            .0
-            .read_untracked(|state| state.tabs.get(state.active).is_some_and(|tab| tab.id == id));
-        if is_active {
-            let scale = self.0.0.list.scale().max(1.0);
-            let offset = self.0.0.list.scroll_offset().y.0 / scale;
+        if self.0.is_active_tab(id) {
+            let scale = self.0.focus().list.scale().max(1.0);
+            let offset = self.0.focus().list.scroll_offset().y.0 / scale;
             if offset > 0.0 {
                 return offset;
             }
@@ -751,28 +758,26 @@ impl EnrichmentRunner<'_> {
         self.0.read_untracked(|state| {
             state
                 .tabs
-                .iter()
-                .find(|tab| tab.id == id)
+                .by_id(id)
                 .map_or(0.0, |tab| tab.navigation.view().scroll.max(0.0))
         })
     }
 
     fn viewport_height_css(&self) -> f32 {
-        let scale = self.0.0.list.scale().max(1.0);
-        (self.0.0.list.scroll_position().scrollport.height.0 / scale).max(400.0)
+        let scale = self.0.focus().list.scale().max(1.0);
+        (self.0.focus().list.scroll_position().scrollport.height.0 / scale).max(400.0)
     }
 
     fn start_enrichment(&self, id: u64, scroll_top_css: f32, viewport_only: bool) {
         let geometry = Geometry(self.0);
         let grid = geometry.grid_geometry_untracked();
-        let row_h = geometry.row_height_untracked();
-        let scale = self.0.0.list.scale().max(1.0);
+        let scale = self.0.focus().list.scale().max(1.0);
         let viewport_h = self.viewport_height_css();
-        let details_open = self.0.0.details.get_untracked();
-        let files_prefs = self.0.0.preferences.snapshot().files;
+        let details_open = self.0.chrome().details.get_untracked();
+        let files_prefs = self.0.services().preferences.snapshot().files;
         let probe_budget = files_prefs.probe_budget;
         let prefs = files_prefs.enrichment;
-        let plan = {
+        let (plan, work_scope, cancel) = {
             let mut state = self.0.0.state.borrow_mut();
             let has_picker_filter = state
                 .picker
@@ -789,6 +794,7 @@ impl EnrichmentRunner<'_> {
                 tab.enrichment = None;
                 return;
             };
+            let row_h = geometry.row_height_for(tab.mode);
             let (base_need, sort_depends_on_metadata) = enrichment_need_of(
                 tab,
                 EnrichmentContext {
@@ -855,7 +861,13 @@ impl EnrichmentRunner<'_> {
             }
             #[cfg(test)]
             ENRICH_QUEUE_ADMISSIONS.with(|slot| slot.borrow_mut().push(queue.counts()));
-            let work = self.0.0.tasks.named_child("Enrich directory metadata");
+            let work = self
+                .0
+                .services()
+                .tasks
+                .named_child("Enrich directory metadata");
+            let work_scope = (*work).clone();
+            let cancel = work.token();
             let worker_id = next_worker_id();
             let queue = Arc::new(Mutex::new(queue));
             let preferred_locale =
@@ -882,26 +894,11 @@ impl EnrichmentRunner<'_> {
                 _work: work,
                 queue,
             });
-            plan
+            (plan, work_scope, cancel)
         };
 
-        let (work_scope, cancel) = {
-            let state = self.0.0.state.borrow();
-            let Some(tab) = state.tabs.iter().find(|tab| tab.id == id) else {
-                return;
-            };
-            let Some(Enrichment::Running {
-                worker_id, _work, ..
-            }) = tab.enrichment.as_ref()
-            else {
-                return;
-            };
-            if *worker_id != plan.worker_id {
-                return;
-            }
-            ((**_work).clone(), _work.token())
-        };
-
+        let expected_worker_id = plan.worker_id;
+        let expected_revision = plan.revision;
         let (tx, mut rx) = mpsc::unbounded_channel();
         let worker_scope = work_scope.clone();
         let probe_fn = Arc::new(
@@ -921,8 +918,9 @@ impl EnrichmentRunner<'_> {
         ));
 
         let weak = self.0.downgrade();
-        self.0.0.owner.with(|| {
+        self.0.services().owner.with(|| {
             drop(spawn_local(async move {
+                let mut received_done = false;
                 while let Some(msg) = rx.recv().await {
                     let Some(ctx) = weak.upgrade() else {
                         break;
@@ -936,20 +934,19 @@ impl EnrichmentRunner<'_> {
                         } => {
                             let geometry = Geometry(&ctx);
                             let grid = geometry.grid_geometry_untracked();
-                            let row_h = geometry.row_height_untracked();
-                            let scale = ctx.0.list.scale().max(1.0);
+                            let scale = ctx.focus().list.scale().max(1.0);
                             let runner = EnrichmentRunner(&ctx);
                             let viewport_h = runner.viewport_height_css();
                             let scroll_top_css = runner.current_scroll_top_css(id);
                             let outcome = {
                                 let mut state = ctx.0.state.borrow_mut();
-                                let is_active =
-                                    state.tabs.get(state.active).is_some_and(|tab| tab.id == id);
+                                let is_active = state.tab().id == id;
                                 let picker_projection =
                                     state.picker.as_ref().map(|picker| picker.projection());
                                 let Some(tab) = state.tab_by_id(id) else {
                                     break;
                                 };
+                                let row_h = geometry.row_height_for(tab.mode);
                                 let viewport_range = viewport_row_range(
                                     tab,
                                     &grid,
@@ -986,6 +983,7 @@ impl EnrichmentRunner<'_> {
                             revision,
                             need,
                         } => {
+                            received_done = true;
                             let outcome = {
                                 let mut state = ctx.0.state.borrow_mut();
                                 let Some(tab) = state.tab_by_id(id) else {
@@ -1000,6 +998,12 @@ impl EnrichmentRunner<'_> {
                             }
                             break;
                         }
+                    }
+                }
+                if !received_done && let Some(ctx) = weak.upgrade() {
+                    let mut state = ctx.0.state.borrow_mut();
+                    if let Some(tab) = state.tab_by_id(id) {
+                        apply_enrichment_aborted(tab, expected_worker_id, expected_revision);
                     }
                 }
             }));

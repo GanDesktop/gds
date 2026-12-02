@@ -11,10 +11,10 @@ use gds::ui::feedback::dialog::{
     DialogActionsProps, DialogDecision, DialogFooterProps, DialogHeaderProps, DialogTitleProps,
 };
 use gds::ui::feedback::tooltip::HintTooltipProps;
-use gds::ui::menu::{AnchoredMenuProps, MenuEntry, render_entries};
+use gds::ui::menu::MenuEntry;
 use gds::ui::{IconName, IconProps};
 use zgui::prelude::*;
-use zgui::reactive::{RwSignal, UnsyncCallback};
+use zgui::reactive::{RwSignal, UnsyncCallback, enter_non_reactive_zone};
 use zgui::view::{EventCx, current_host, events, install_stylesheet};
 use zgui::vocab::PointerButton;
 use zgui::{css, view};
@@ -23,6 +23,8 @@ use zgui_ui::{
     SelectTriggerSize, SelectValueProps,
 };
 use zgui_ui_primitives::{Align, Binding, Placement, Side};
+
+use super::surface::anchored_menu_surface;
 
 use crate::{
     entities::{
@@ -37,7 +39,7 @@ use crate::{
         navigation::EnrichmentRunner,
         projection::Rows,
         state::{
-            context::Context,
+            context::{Context, local_memo},
             menus::{ColumnScope, Surface},
         },
     },
@@ -305,10 +307,6 @@ fn apply_column_reorder(layout: &mut Layout, column: Column, slot: ColumnDropSlo
     move_column_pinned(layout, column, target_idx);
 }
 
-fn configurable_columns(ctx: &Context) -> bool {
-    Rows(ctx).configurable_columns()
-}
-
 fn apply_tab_sort(ctx: &Context, update_sort: impl FnOnce(Sort) -> Sort) {
     let id = Rows(ctx).apply_tab_sort(update_sort);
     EnrichmentRunner(ctx).enrich_directory(id);
@@ -333,40 +331,40 @@ fn toggle_sort_direction(ctx: &Context) {
 
 pub(super) fn column_menu(ctx: &Context) -> AnyView {
     let ctx = ctx.clone();
-    AnyView::new(view! {
-        row(class = "gds-files-column-controls") {
-            {move || column_controls(&ctx)}
+    let flags = local_memo({
+        let ctx = ctx.clone();
+        move || {
+            let _ = ctx.0.revision.get();
+            let configurable = Rows(&ctx).configurable_columns_untracked();
+            let grid = ctx.read_untracked(|state| state.tab().mode == ViewMode::Grid);
+            let sortable = !Rows(&ctx).sortable_columns_untracked().is_empty();
+            (sortable, configurable, grid)
         }
+    });
+    AnyView::new(move || {
+        let (sortable, configurable, grid) = flags.get();
+        let _z = enter_non_reactive_zone();
+        column_controls(&ctx, sortable, configurable, grid)
     })
 }
 
-fn column_controls(ctx: &Context) -> AnyView {
+fn column_controls(ctx: &Context, sortable: bool, configurable: bool, grid: bool) -> AnyView {
     let anchor = NodeRef::new();
     let columns_ctx = ctx.clone();
     let sort_click = ctx.clone();
     let entries_ctx = ctx.clone();
     let close_ctx = ctx.clone();
-    let configurable = configurable_columns(ctx);
-    let grid = ctx.read(|state| state.tab().mode == ViewMode::Grid);
-    let sortable = !Rows(ctx).sortable_columns().is_empty();
     let open = Signal::derive_local({
         let ctx = ctx.clone();
-        move || matches!(ctx.0.menus.surface.get(), Surface::Sort)
+        move || matches!(ctx.services().menus.surface.get(), Surface::Sort)
     });
-    let sort_menu = AnyView::new(view! {
-        AnchoredMenu(
-            anchor = anchor,
-            placement = Placement::new(Side::Bottom, Align::End),
-            class = "gds-files-menu-content",
-            open = Binding::controlled(open, move |next: bool| {
-                if !next {
-                    close_ctx.0.menus.close();
-                }
-            }),
-        ) {
-            {render_entries(sort_entries(&entries_ctx))}
-        }
-    });
+    let sort_menu = anchored_menu_surface(
+        anchor,
+        open,
+        UnsyncCallback::new(move |()| close_ctx.services().menus.close()),
+        Placement::new(Side::Bottom, Align::End),
+        Rc::new(move || sort_entries(&entries_ctx)),
+    );
 
     AnyView::new(view! {
         row(class = "gds-files-column-controls") {
@@ -413,7 +411,7 @@ pub(super) fn sort_entries(ctx: &Context) -> Vec<MenuEntry> {
                 disabled: false,
                 on_toggle: UnsyncCallback::new(move |_| {
                     if let Some(ctx) = weak.upgrade() {
-                        ctx.0.owner.with(|| set_sort_key(&ctx, column));
+                        ctx.services().owner.with(|| set_sort_key(&ctx, column));
                     }
                 }),
             }
@@ -429,7 +427,7 @@ pub(super) fn sort_entries(ctx: &Context) -> Vec<MenuEntry> {
         disabled: false,
         on_toggle: UnsyncCallback::new(move |_| {
             if let Some(ctx) = weak.upgrade() {
-                ctx.0.owner.with(|| toggle_sort_direction(&ctx));
+                ctx.services().owner.with(|| toggle_sort_direction(&ctx));
             }
         }),
     });
@@ -440,7 +438,7 @@ pub(super) fn show_sort_menu(ctx: &Context) {
     if Rows(ctx).sortable_columns_untracked().is_empty() {
         return;
     }
-    ctx.0.menus.surface.update(|surface| {
+    ctx.services().menus.surface.update(|surface| {
         *surface = if matches!(surface, Surface::Sort) {
             Surface::Closed
         } else {
@@ -617,9 +615,9 @@ pub(super) fn columns_dialog(ctx: &Context) -> AnyView {
         location,
         layout,
         scope,
-    } = ctx.0.menus.surface.get()
+    } = ctx.services().menus.surface.get()
     else {
-        return AnyView::new(view! { box() });
+        return AnyView::new(());
     };
 
     let apply_ctx = ctx.clone();
@@ -724,27 +722,25 @@ pub(super) fn columns_dialog(ctx: &Context) -> AnyView {
                         .collect::<Vec<_>>();
 
                     view! {
-                        column(class = "gds-files-columns-list") {
-                            text(class = "gds-files-columns-group-heading") {
-                                {i18n::count("columns-visible-group", len)}
-                            }
-                            {visible_views}
-                            box(
-                                class = "gds-files-columns-drop-end",
-                                attr:data-drop-end = move || {
-                                    (drop_slot.get() == Some(ColumnDropSlot::End))
-                                        .then(|| "true".to_owned())
-                                },
-                            ) {}
-                            {(hidden_len > 0).then(|| view! {
-                                column(style:gap = "4px") {
-                                    text(class = "gds-files-columns-group-heading") {
-                                        {i18n::count("columns-hidden-group", hidden_len)}
-                                    }
-                                    {hidden_views}
-                                }
-                            })}
+                        text(class = "gds-files-columns-group-heading") {
+                            {i18n::count("columns-visible-group", len)}
                         }
+                        {visible_views}
+                        box(
+                            class = "gds-files-columns-drop-end",
+                            attr:data-drop-end = move || {
+                                (drop_slot.get() == Some(ColumnDropSlot::End))
+                                    .then(|| "true".to_owned())
+                            },
+                        ) {}
+                        {(hidden_len > 0).then(|| view! {
+                            column(style:gap = "4px") {
+                                text(class = "gds-files-columns-group-heading") {
+                                    {i18n::count("columns-hidden-group", hidden_len)}
+                                }
+                                {hidden_views}
+                            }
+                        })}
                     }
                 }}}
             }
@@ -786,7 +782,7 @@ pub(super) fn columns_dialog(ctx: &Context) -> AnyView {
                                         scope.get_untracked(),
                                     ),
                                     DialogDecision::Cancel | DialogDecision::Dismiss => {
-                                        confirm.0.menus.close();
+                                        confirm.services().menus.close();
                                     }
                                 }
                             })
@@ -828,7 +824,7 @@ pub(super) fn apply_columns(
         }
     });
     ctx.save_places();
-    ctx.0.menus.close();
+    ctx.services().menus.close();
     let tabs = ctx.read_untracked(|state| state.tabs.iter().map(|tab| tab.id).collect::<Vec<_>>());
     let rows = Rows(ctx);
     let enrichment = EnrichmentRunner(ctx);

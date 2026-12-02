@@ -10,6 +10,7 @@ use gds::i18n as gds_i18n;
 use gds::service::{
     desktop::OpenMode,
     remote::{self, EntryKind},
+    task_manager::Scope,
 };
 use gds::ui::IconName;
 use tokio::sync::{mpsc, watch};
@@ -24,7 +25,8 @@ use super::super::{
     },
 };
 use super::{
-    lifecycle::{Lifecycle, RecentPolicy, preview_slice},
+    launch::RecentPolicy,
+    lifecycle::{Lifecycle, preview_slice},
     paste::PasteOps,
 };
 use crate::{
@@ -115,25 +117,101 @@ struct RemoteCopyRequest {
     history: RemoteHistoryPolicy,
 }
 
+pub(super) fn format_transfer_progress(p: &remote_transfer::Progress) -> Option<String> {
+    Some(format!(
+        "{} · {} · {}",
+        p.files,
+        EntryPresentation::format_size(p.bytes),
+        p.current
+    ))
+}
+
+/// RAII guard offloading preview directory cleanup onto `scope.spawn_blocking_named` on both
+/// explicit cancellation/failure and unexpected future drop, preventing synchronous filesystem
+/// cleanup on a Tokio async worker thread.
+struct PreviewDirGuard<T: Send + 'static> {
+    scope: Scope,
+    dir: Option<T>,
+    cleanup: fn(T),
+}
+
+impl<T: Send + 'static> PreviewDirGuard<T> {
+    fn new(scope: Scope, dir: T, cleanup: fn(T)) -> Self {
+        Self {
+            scope,
+            dir: Some(dir),
+            cleanup,
+        }
+    }
+
+    fn dir(&self) -> Option<&T> {
+        self.dir.as_ref()
+    }
+
+    fn take(&mut self) -> Option<T> {
+        self.dir.take()
+    }
+
+    async fn cleanup_now(&mut self) {
+        if let Some(dir) = self.dir.take() {
+            let cleanup = self.cleanup;
+            let _ = self
+                .scope
+                .spawn_blocking_named("Clean up remote preview", move || cleanup(dir))
+                .await;
+        }
+    }
+}
+
+impl<T: Send + 'static> Drop for PreviewDirGuard<T> {
+    fn drop(&mut self) {
+        if let Some(dir) = self.dir.take() {
+            let cleanup = self.cleanup;
+            drop(
+                self.scope
+                    .spawn_blocking_named("Clean up dropped remote preview", move || cleanup(dir)),
+            );
+        }
+    }
+}
+
 enum PreviewOutcome {
     Ready(PathBuf),
     Cancelled,
     Failed(String),
 }
 
+fn remote_connection_keys<'a>(resources: impl IntoIterator<Item = &'a Resource>) -> Vec<String> {
+    let mut keys = Vec::new();
+    for resource in resources {
+        if let Resource::Remote { address, .. } = resource {
+            let key = address.connection_key();
+            if !keys.contains(&key) {
+                keys.push(key);
+            }
+        }
+    }
+    keys
+}
+
 pub(in crate::pages::workspace) struct RemoteOps<'a>(pub &'a Context);
 
 impl RemoteOps<'_> {
     pub(in crate::pages::workspace) fn connect_server(&self) {
-        self.0.0.menus.close();
-        let ctx = self.0.clone();
+        self.0.services().menus.close();
+        let weak = self.0.downgrade();
         self.0
-            .0
+            .services()
             .connector
-            .prompt(None, Intent::Open, move |result| match result {
-                Ok(address) => Navigator(&ctx).open(Location::Remote(address)),
-                Err(error) if !error.is_empty() => ctx.report_notice(error),
-                Err(_) => {}
+            .prompt(None, Intent::Open, move |result| {
+                let Some(ctx) = weak.upgrade() else {
+                    return;
+                };
+                match result {
+                    Ok(address) => Navigator(&ctx).open(Location::Remote(address)),
+                    Err(error) if !error.is_empty() => ctx.report_notice(error),
+                    Err(_) => {}
+                }
             });
     }
 
@@ -180,7 +258,7 @@ impl RemoteOps<'_> {
                 Contents::Remote { session, .. } => Some(session.clone()),
                 _ => None,
             })
-            .or_else(|| self.0.0.connector.session(first));
+            .or_else(|| self.0.services().connector.session(first));
         let Some(session) = session else {
             self.0
                 .report_notice(i18n::text_untracked("remote-connect-source"));
@@ -193,7 +271,6 @@ impl RemoteOps<'_> {
             return;
         }
 
-        let ctx = self.0.clone();
         self.open_transfer_picker(
             i18n::text_untracked("remote-download"),
             pick_files::Options {
@@ -201,7 +278,7 @@ impl RemoteOps<'_> {
                 multiple: false,
                 ..pick_files::Options::new(Vec::new(), false)
             },
-            move |paths| {
+            move |ctx, paths| {
                 let Some(dest) = paths.into_iter().next() else {
                     return;
                 };
@@ -213,7 +290,7 @@ impl RemoteOps<'_> {
                         session: session.clone(),
                     })
                     .collect();
-                RemoteOps(&ctx).run_remote_copy(RemoteCopyRequest {
+                RemoteOps(ctx).run_remote_copy(RemoteCopyRequest {
                     task_key: task_key.clone(),
                     origin_tab: Some(tab_id),
                     sources,
@@ -240,28 +317,29 @@ impl RemoteOps<'_> {
                 .report_notice(i18n::text_untracked("remote-task-running"));
             return;
         };
+        lease.bind_remote_connections(vec![address.connection_key()]);
         let scope = self.0.scope();
         lease.begin_transfer_inhibit(&scope, i18n::text_untracked("transfer-inhibit-reason"));
-        let cancel = lease.token().expect("cancellable remote preview lease");
+        let cancel = lease.token();
         let buffer_size = self
             .0
-            .0
+            .services()
             .preferences
             .snapshot()
             .files
             .transfer
             .remote_buffer_bytes();
-        let previews = self.0.0.previews.clone();
+        let previews = self.0.services().previews.clone();
         let spawn_scope = scope.clone();
         let (tx, mut rx) = mpsc::unbounded_channel();
-        let (updates_tx, mut updates_rx) = watch::channel(remote_transfer::Progress::default());
+        let (updates_tx, updates_rx) = watch::channel(remote_transfer::Progress::default());
         drop(
             spawn_scope.spawn_named("Download remote preview", async move {
                 let outcome = async {
                     if cancel.is_cancelled() {
                         return PreviewOutcome::Cancelled;
                     }
-                    let preview_dir = match scope
+                    let allocated = match scope
                         .spawn_blocking_named("Prepare remote preview cache", move || {
                             previews.store()?.allocate()
                         })
@@ -271,15 +349,18 @@ impl RemoteOps<'_> {
                         Ok(Err(error)) => return PreviewOutcome::Failed(error.to_string()),
                         Err(error) => return PreviewOutcome::Failed(error.to_string()),
                     };
+                    let mut preview_guard = PreviewDirGuard::new(scope.clone(), allocated, |dir| {
+                        let _ = dir.cleanup();
+                    });
                     if cancel.is_cancelled() {
-                        let _ = scope
-                            .spawn_blocking_named("Clean up cancelled remote preview", move || {
-                                preview_dir.cleanup()
-                            })
-                            .await;
+                        preview_guard.cleanup_now().await;
                         return PreviewOutcome::Cancelled;
                     }
-                    let dir_path = preview_dir.path().to_path_buf();
+                    let dir_path = preview_guard
+                        .dir()
+                        .expect("allocated preview directory")
+                        .path()
+                        .to_path_buf();
                     let expected_file = dir_path.join(address.name());
                     let report = remote_transfer::copy(
                         scope.clone(),
@@ -291,19 +372,11 @@ impl RemoteOps<'_> {
                     )
                     .await;
                     if report.cancelled {
-                        let _ = scope
-                            .spawn_blocking_named("Clean up cancelled remote preview", move || {
-                                preview_dir.cleanup()
-                            })
-                            .await;
+                        preview_guard.cleanup_now().await;
                         return PreviewOutcome::Cancelled;
                     }
                     if !report.failures.is_empty() || report.completed.is_empty() {
-                        let _ = scope
-                            .spawn_blocking_named("Clean up failed remote preview", move || {
-                                preview_dir.cleanup()
-                            })
-                            .await;
+                        preview_guard.cleanup_now().await;
                         let detail = report
                             .failures
                             .into_iter()
@@ -312,6 +385,9 @@ impl RemoteOps<'_> {
                             .join("\n");
                         return PreviewOutcome::Failed(detail);
                     }
+                    let preview_dir = preview_guard
+                        .take()
+                        .expect("preview directory available for sealing");
                     match scope
                         .spawn_blocking_named("Seal remote preview", move || {
                             preview_dir.seal_and_register(&expected_file)
@@ -328,27 +404,10 @@ impl RemoteOps<'_> {
             }),
         );
 
-        let progress_key = task_key;
-        let progress_weak = self.0.downgrade();
+        self.0
+            .bind_task_progress(task_key, updates_rx, format_transfer_progress);
         let weak = self.0.downgrade();
-        self.0.0.owner.with(|| {
-            drop(spawn_local(async move {
-                while updates_rx.changed().await.is_ok() {
-                    let Some(ctx) = progress_weak.upgrade() else {
-                        break;
-                    };
-                    let detail = {
-                        let p = updates_rx.borrow();
-                        format!(
-                            "{} · {} · {}",
-                            p.files,
-                            EntryPresentation::format_size(p.bytes),
-                            p.current
-                        )
-                    };
-                    ctx.set_background_task_detail(&progress_key, Some(detail));
-                }
-            }));
+        self.0.services().owner.with(|| {
             drop(spawn_local(async move {
                 let outcome = rx.recv().await;
                 lease.finish();
@@ -390,7 +449,7 @@ impl RemoteOps<'_> {
                         );
                     }
                 }
-                ctx.focus_content();
+                ctx.restore_content_focus_if_idle();
             }));
         });
     }
@@ -414,7 +473,6 @@ impl RemoteOps<'_> {
                 .report_notice(i18n::text_untracked("remote-task-running"));
             return;
         }
-        let ctx = self.0.clone();
         self.open_transfer_picker(
             i18n::text_untracked("remote-upload"),
             pick_files::Options {
@@ -422,12 +480,12 @@ impl RemoteOps<'_> {
                 multiple: true,
                 ..pick_files::Options::new(Vec::new(), false)
             },
-            move |paths| {
+            move |ctx, paths| {
                 if paths.is_empty() {
                     return;
                 }
                 let sources = paths.into_iter().map(Resource::Local).collect();
-                RemoteOps(&ctx).run_remote_copy(RemoteCopyRequest {
+                RemoteOps(ctx).run_remote_copy(RemoteCopyRequest {
                     task_key: task_key.clone(),
                     origin_tab: Some(tab_id),
                     sources,
@@ -461,22 +519,30 @@ impl RemoteOps<'_> {
         let affected_tabs = self
             .0
             .read_untracked(|state| server_affected_tab_ids(&state.tabs, &key));
-        if affected_tabs.iter().any(|id| {
-            self.0
-                .is_background_task_busy_untracked(&remote_task_key(*id))
-        }) {
+        let has_active_task = self.0.has_background_task_for_connection_untracked(&key)
+            || affected_tabs.iter().any(|id| {
+                self.0
+                    .is_background_task_busy_untracked(&remote_task_key(*id))
+            });
+        if has_active_task {
             self.0
                 .report_notice(i18n::text_untracked("remote-task-running"));
             return;
         }
 
-        let ctx = self.0.clone();
-        self.0.0.connector.disconnect(address, move |result| {
-            if let Err(error) = result {
-                ctx.report_notice(error);
-            }
-            ctx.changed();
-        });
+        let weak = self.0.downgrade();
+        self.0
+            .services()
+            .connector
+            .disconnect(address, move |result| {
+                let Some(ctx) = weak.upgrade() else {
+                    return;
+                };
+                if let Err(error) = result {
+                    ctx.report_notice(error);
+                }
+                ctx.changed();
+            });
 
         let navigator = Navigator(self.0);
         for tab_id in &affected_tabs {
@@ -528,8 +594,11 @@ impl RemoteOps<'_> {
             gds::t_untracked!("rename-title", name = current_name.clone()),
             OsString::from(&current_name),
         );
-        let ctx = self.0.clone();
+        let weak = self.0.downgrade();
         self.0.name_form(form, move |new_os_name| {
+            let Some(ctx) = weak.upgrade() else {
+                return;
+            };
             let Some(new_name) = new_os_name.to_str() else {
                 ctx.report_notice(i18n::text_untracked("rename-not-text"));
                 return;
@@ -547,6 +616,7 @@ impl RemoteOps<'_> {
             else {
                 return;
             };
+            lease.bind_remote_connections(vec![from.connection_key()]);
             let session = session.clone();
             let from = from.clone();
             let display_name = new_name.to_owned();
@@ -556,7 +626,7 @@ impl RemoteOps<'_> {
                 let _ = tx.send(result);
             }));
             let weak = ctx.downgrade();
-            ctx.0.owner.with(|| {
+            ctx.services().owner.with(|| {
                 drop(spawn_local(async move {
                     let result = rx.recv().await;
                     lease.finish();
@@ -581,7 +651,7 @@ impl RemoteOps<'_> {
                             ));
                         }
                     }
-                    ctx.focus_content();
+                    ctx.restore_content_focus_if_idle();
                 }));
             });
         });
@@ -603,7 +673,7 @@ impl RemoteOps<'_> {
         // disconnected host fails atomically rather than stranding half the paste.
         let mut resources = Vec::with_capacity(parsed.remote.len());
         for address in parsed.remote {
-            let Some(session) = self.0.0.connector.session(&address) else {
+            let Some(session) = self.0.services().connector.session(&address) else {
                 self.0
                     .report_notice(i18n::text_untracked("remote-connect-source"));
                 return;
@@ -674,41 +744,35 @@ impl RemoteOps<'_> {
             items,
             overflow_count,
         };
-        let ctx = self.0.clone();
+        let weak = self.0.downgrade();
         self.0
             .confirm_with_options(title, message, primary, options, move || {
+                let Some(ctx) = weak.upgrade() else {
+                    return;
+                };
                 let Some(mut lease) = ctx.acquire_cancellable_task(
                     task_key.clone(),
                     gds_i18n::count_untracked("delete-working", count),
                 ) else {
                     return;
                 };
+                lease.bind_remote_connections(remote_connection_keys(&resources));
                 lease.begin_transfer_inhibit(
                     &ctx.scope(),
                     i18n::text_untracked("transfer-inhibit-reason"),
                 );
-                let cancel = lease.token().expect("cancellable remote delete lease");
+                let cancel = lease.token();
                 let progress_key = task_key.clone();
                 let to_delete = resources.clone();
                 let (tx, mut rx) = mpsc::unbounded_channel();
-                let (updates_tx, mut updates_rx) =
-                    watch::channel(remote_transfer::Progress::default());
+                let (updates_tx, updates_rx) = watch::channel(remote_transfer::Progress::default());
                 drop(ctx.scope().spawn_named("Delete remote files", async move {
                     let report = remote_transfer::delete(to_delete, cancel, updates_tx).await;
                     let _ = tx.send(report);
                 }));
-                let progress_weak = ctx.downgrade();
+                ctx.bind_task_progress(progress_key, updates_rx, |p| Some(p.current.clone()));
                 let weak = ctx.downgrade();
-                ctx.0.owner.with(|| {
-                    drop(spawn_local(async move {
-                        while updates_rx.changed().await.is_ok() {
-                            let Some(ctx) = progress_weak.upgrade() else {
-                                break;
-                            };
-                            let detail = updates_rx.borrow().current.clone();
-                            ctx.set_background_task_detail(&progress_key, Some(detail));
-                        }
-                    }));
+                ctx.services().owner.with(|| {
                     drop(spawn_local(async move {
                         let report = rx.recv().await;
                         lease.finish();
@@ -739,7 +803,7 @@ impl RemoteOps<'_> {
                                 report.completed.len(),
                             ));
                         }
-                        ctx.focus_content();
+                        ctx.restore_content_focus_if_idle();
                     }));
                 });
             });
@@ -749,7 +813,7 @@ impl RemoteOps<'_> {
         &self,
         title: String,
         options: pick_files::Options,
-        on_picked: impl Fn(Vec<PathBuf>) + 'static,
+        on_picked: impl Fn(&Context, Vec<PathBuf>) + 'static,
     ) {
         let (snapshot, home) = self
             .0
@@ -762,8 +826,13 @@ impl RemoteOps<'_> {
             home,
             picker: Some(options),
         };
-        let callback: Rc<dyn Fn(Vec<PathBuf>)> = Rc::new(on_picked);
-        (self.0.0.open_picker_window)(title, launch, callback);
+        let weak = self.0.downgrade();
+        let callback: Rc<dyn Fn(Vec<PathBuf>)> = Rc::new(move |paths| {
+            if let Some(ctx) = weak.upgrade() {
+                on_picked(&ctx, paths);
+            }
+        });
+        (self.0.services().open_picker_window)(title, launch, callback);
     }
 
     fn run_remote_copy(&self, request: RemoteCopyRequest) {
@@ -781,16 +850,19 @@ impl RemoteOps<'_> {
                 .report_notice(i18n::text_untracked("remote-task-running"));
             return;
         };
+        lease.bind_remote_connections(remote_connection_keys(
+            sources.iter().chain(std::iter::once(&destination)),
+        ));
         let scope = self.0.scope();
         lease.begin_transfer_inhibit(&scope, i18n::text_untracked("transfer-inhibit-reason"));
-        let cancel = lease.token().expect("cancellable remote copy lease");
-        let local_dest = match &destination {
-            Resource::Local(path) => Some(path.clone()),
-            Resource::Remote { .. } => None,
+        let cancel = lease.token();
+        let (local_dest, remote_dest_loc) = match &destination {
+            Resource::Local(path) => (Some(path.clone()), None),
+            Resource::Remote { address, .. } => (None, Some(Location::Remote(address.clone()))),
         };
         let buffer_size = self
             .0
-            .0
+            .services()
             .preferences
             .snapshot()
             .files
@@ -798,7 +870,7 @@ impl RemoteOps<'_> {
             .remote_buffer_bytes();
         let spawn_scope = scope.clone();
         let (tx, mut rx) = mpsc::unbounded_channel();
-        let (updates_tx, mut updates_rx) = watch::channel(remote_transfer::Progress::default());
+        let (updates_tx, updates_rx) = watch::channel(remote_transfer::Progress::default());
         drop(spawn_scope.spawn_named("Remote file transfer", async move {
             let report = remote_transfer::copy(
                 scope,
@@ -812,27 +884,10 @@ impl RemoteOps<'_> {
             let _ = tx.send(report);
         }));
 
-        let progress_key = task_key;
-        let progress_weak = self.0.downgrade();
+        self.0
+            .bind_task_progress(task_key, updates_rx, format_transfer_progress);
         let weak = self.0.downgrade();
-        self.0.0.owner.with(|| {
-            drop(spawn_local(async move {
-                while updates_rx.changed().await.is_ok() {
-                    let Some(ctx) = progress_weak.upgrade() else {
-                        break;
-                    };
-                    let detail = {
-                        let p = updates_rx.borrow();
-                        format!(
-                            "{} · {} · {}",
-                            p.files,
-                            EntryPresentation::format_size(p.bytes),
-                            p.current
-                        )
-                    };
-                    ctx.set_background_task_detail(&progress_key, Some(detail));
-                }
-            }));
+        self.0.services().owner.with(|| {
             drop(spawn_local(async move {
                 let report = rx.recv().await;
                 lease.finish();
@@ -848,7 +903,13 @@ impl RemoteOps<'_> {
                 }
                 let navigator = Navigator(&ctx);
                 if let Some(tab_id) = origin_tab {
-                    navigator.refresh_tab(tab_id);
+                    let origin_open =
+                        ctx.read_untracked(|state| state.tabs.iter().any(|tab| tab.id == tab_id));
+                    if origin_open {
+                        navigator.refresh_tab(tab_id);
+                    } else if let Some(dest_loc) = &remote_dest_loc {
+                        navigator.refresh_location(dest_loc);
+                    }
                 } else {
                     navigator.refresh();
                 }
@@ -885,7 +946,7 @@ impl RemoteOps<'_> {
                         false,
                     );
                 }
-                ctx.focus_content();
+                ctx.restore_content_focus_if_idle();
             }));
         });
     }

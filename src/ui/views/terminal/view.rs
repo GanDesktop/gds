@@ -19,12 +19,12 @@ use zgui::geom::{Css, CssPx, Point};
 use zgui::prelude::*;
 use zgui::reactive::{
     LocalStorage, RenderEffect, RwSignal, Signal, StoredValue, UnsyncCallback, on_cleanup_local,
-    use_context, use_local_context,
+    use_context,
 };
 use zgui::view::install_stylesheet;
 use zgui::view::time::{IntervalHandle, set_interval};
 use zgui::vocab::{ImeEvent, Key, Modifiers, NamedKey, PointerButton, ScrollDelta, Timestamp};
-use zgui::{component, view};
+use zgui::{component, css, view};
 
 use super::Terminal;
 use super::geometry::GridGeometry;
@@ -39,7 +39,8 @@ const SHEET: &str = "gds-terminal";
 const BLINK_INTERVAL: Duration = Duration::from_millis(600);
 const DOUBLE_CLICK_TIMEOUT: Duration = Duration::from_millis(450);
 
-pub(super) const TERMINAL_CSS: &str = "
+pub(super) const TERMINAL_CSS: &str = css!(
+    r#"
 .gds-terminal-root {
     display: flex;
     flex-direction: column;
@@ -83,7 +84,7 @@ pub(super) const TERMINAL_CSS: &str = "
     background-color: transparent;
     color: var(--gds-muted-foreground);
 }
-.gds-terminal-root[data-paint-surface=\"true\"] .gds-terminal-status-line {
+.gds-terminal-root[data-paint-surface="true"] .gds-terminal-status-line {
     background-color: var(--gds-content-bg, var(--gds-content));
 }
 .gds-terminal-error-line {
@@ -92,10 +93,11 @@ pub(super) const TERMINAL_CSS: &str = "
     background-color: transparent;
     color: var(--gds-error);
 }
-.gds-terminal-root[data-paint-surface=\"true\"] .gds-terminal-error-line {
+.gds-terminal-root[data-paint-surface="true"] .gds-terminal-error-line {
     background-color: var(--gds-content-bg, var(--gds-content));
 }
-";
+"#
+);
 
 #[cfg(test)]
 thread_local! {
@@ -298,8 +300,6 @@ pub fn TerminalView(
     let gds = Gds::try_current();
     let fonts = use_context::<Fonts>().unwrap_or_else(Fonts::system);
     let clipboard = try_use_clipboard();
-    let context_path_drag =
-        use_local_context::<crate::ui::drag::DragOverlayState<Vec<std::path::PathBuf>>>();
 
     let initial_prefs = terminal.preferences().get_untracked();
     let focused_sig = terminal.focused_signal();
@@ -624,10 +624,12 @@ pub fn TerminalView(
             let geometry = geom_ref.get();
             let (local_x, local_y) =
                 pointer_local_dev(canvas_ref, ev.position, &geometry, ev.bounds());
-            let mut state = pointer.borrow_mut();
-            let click_count = state.clicks.press(ev.button, ev.position, ev.timestamp);
             let button = mouse_button_code(ev.button);
-            state.pressed_button = Some(button);
+            let click_count = {
+                let mut state = pointer.borrow_mut();
+                state.pressed_button = Some(button);
+                state.clicks.press(ev.button, ev.position, ev.timestamp)
+            };
 
             if let Some(session) = terminal.session() {
                 let (mode, display_offset) =
@@ -635,13 +637,13 @@ pub fn TerminalView(
                 let (point, side, column, row) =
                     grid::grid_point(geometry, display_offset, local_x, local_y);
                 if mode.intersects(TermMode::MOUSE_MODE) && !ev.modifiers.shift() {
+                    pointer.borrow_mut().selecting = false;
                     if let Some(bytes) =
                         input::mouse_bytes(button, column, row, false, ev.modifiers, mode)
                         && session.is_running()
                     {
                         terminal.write(&bytes);
                     }
-                    state.selecting = false;
                 } else if ev.button == Some(PointerButton::Primary) {
                     let ty = match click_count {
                         2 => SelectionType::Semantic,
@@ -652,10 +654,11 @@ pub fn TerminalView(
                     session.with_term(|term| {
                         term.selection = Some(Selection::new(ty, point, side));
                     });
-                    state.selecting = true;
+                    pointer.borrow_mut().selecting = true;
                 } else if ev.button == Some(PointerButton::Middle)
                     && let Some(clip) = clipboard.as_ref()
                 {
+                    pointer.borrow_mut().selecting = false;
                     let term = terminal.clone();
                     clip.read_text(ClipboardKind::Primary, move |maybe_text| {
                         if let Some(text) = maybe_text {
@@ -663,7 +666,6 @@ pub fn TerminalView(
                             term.request_redraw();
                         }
                     });
-                    state.selecting = false;
                 }
             }
             terminal.request_redraw();
@@ -679,11 +681,14 @@ pub fn TerminalView(
             let geometry = geom_ref.get();
             let (local_x, local_y) =
                 pointer_local_dev(canvas_ref, ev.position, &geometry, ev.bounds());
-            let state = pointer.borrow();
+            let (selecting, pressed_button) = {
+                let state = pointer.borrow();
+                (state.selecting, state.pressed_button)
+            };
             let Some(session) = terminal.session() else {
                 return;
             };
-            if state.selecting {
+            if selecting {
                 session.with_term(|term| {
                     let display_offset = term.grid().display_offset();
                     let (point, side, _, _) =
@@ -702,11 +707,11 @@ pub fn TerminalView(
                 let (mode, display_offset) =
                     session.with_term(|term| (*term.mode(), term.grid().display_offset()));
                 if mode.contains(TermMode::MOUSE_MOTION)
-                    || (mode.contains(TermMode::MOUSE_DRAG) && state.pressed_button.is_some())
+                    || (mode.contains(TermMode::MOUSE_DRAG) && pressed_button.is_some())
                 {
                     let (_, _, column, row) =
                         grid::grid_point(geometry, display_offset, local_x, local_y);
-                    let report_button = 32 + state.pressed_button.unwrap_or(3);
+                    let report_button = 32 + pressed_button.unwrap_or(3);
                     if let Some(bytes) =
                         input::mouse_bytes(report_button, column, row, false, ev.modifiers, mode)
                         && session.is_running()
@@ -724,8 +729,7 @@ pub fn TerminalView(
         let pointer = Rc::clone(&pointer_state);
         let clipboard = clipboard.clone();
         move |ev: &mut EventCx<'_, zgui::view::events::PointerUp>| {
-            let active_drag = drag_active.is_some_and(|sig| sig.get_untracked())
-                || context_path_drag.is_some_and(|drag| drag.is_active().get_untracked());
+            let active_drag = drag_active.is_some_and(|sig| sig.get_untracked());
             let (was_selecting, pressed) = {
                 let mut state = pointer.borrow_mut();
                 let selecting = state.selecting;
@@ -797,10 +801,13 @@ pub fn TerminalView(
                 ScrollDelta::Pixels(pixels) => -pixels.height.0 / cell_css_h,
                 _ => 0.0,
             };
-            let mut state = pointer.borrow_mut();
-            state.scroll_remainder += delta;
-            let lines = state.scroll_remainder.trunc() as i32;
-            state.scroll_remainder -= lines as f32;
+            let lines = {
+                let mut state = pointer.borrow_mut();
+                state.scroll_remainder += delta;
+                let lines = state.scroll_remainder.trunc() as i32;
+                state.scroll_remainder -= lines as f32;
+                lines
+            };
             if lines == 0 {
                 ev.stop_propagation();
                 return;
@@ -893,22 +900,44 @@ pub fn TerminalView(
         let error = error_sig.get();
         let non_duplicate_error =
             error.filter(|err| !matches!(&status, Status::Failed(failed_msg) if failed_msg == err));
+        let app = Gds::try_current();
         let status_notice = match status {
             Status::Starting | Status::Running => None,
-            Status::Stopping => Some((crate::i18n::text("gds-terminal-stopping"), false)),
-            Status::Closed => Some((crate::i18n::text("gds-terminal-exited"), false)),
-            Status::Failed(msg) => Some((
-                format!("{}: {msg}", crate::i18n::text("gds-terminal-io-failed")),
-                true,
-            )),
-            Status::Exited { code, signal } => Some((
-                crate::t!(
-                    "gds-terminal-exit-status",
-                    code = code,
-                    signal = signal.unwrap_or_else(|| "—".to_owned())
+            Status::Stopping => Some((
+                app.as_ref().map_or_else(
+                    || "Stopping session…".to_owned(),
+                    |gds| gds.i18n().text("gds-terminal-stopping"),
                 ),
                 false,
             )),
+            Status::Closed => Some((
+                app.as_ref().map_or_else(
+                    || "Session ended".to_owned(),
+                    |gds| gds.i18n().text("gds-terminal-exited"),
+                ),
+                false,
+            )),
+            Status::Failed(msg) => {
+                let prefix = app.as_ref().map_or_else(
+                    || "Terminal I/O failed".to_owned(),
+                    |gds| gds.i18n().text("gds-terminal-io-failed"),
+                );
+                Some((format!("{prefix}: {msg}"), true))
+            }
+            Status::Exited { code, signal } => {
+                let signal_str = signal.unwrap_or_else(|| "—".to_owned());
+                let label = if let Some(gds) = app.as_ref() {
+                    crate::t!(
+                        @gds,
+                        "gds-terminal-exit-status",
+                        code = code,
+                        signal = signal_str
+                    )
+                } else {
+                    format!("Session ended · exit code {code} · signal {signal_str}")
+                };
+                Some((label, false))
+            }
         };
 
         if non_duplicate_error.is_none() && status_notice.is_none() {

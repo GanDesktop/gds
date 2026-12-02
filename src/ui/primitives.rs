@@ -3,6 +3,7 @@ pub mod capacity;
 pub(crate) mod container;
 pub mod icon;
 pub(crate) mod metadata;
+pub mod spinner;
 pub mod styles;
 pub mod surface;
 pub mod themed_icon;

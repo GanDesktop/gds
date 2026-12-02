@@ -7,22 +7,19 @@ pub mod surface;
 mod tests;
 
 use std::any::TypeId;
-use std::cell::RefCell;
 use std::collections::{BTreeSet, HashMap};
-use std::rc::Rc;
 use std::time::Duration;
 
 pub use interaction::{close_all, close_current, focus, is_focused};
 pub use routing::Notifications;
 use zgui::prelude::*;
 use zgui::reactive::{
-    LocalStorage, RenderEffect, RwSignal, Signal, on_cleanup_local, provide_local_context,
-    use_local_context,
+    LocalStorage, RenderEffect, RwSignal, Signal, StoredValue, on_cleanup_local,
+    provide_local_context, use_local_context,
 };
 use zgui::view::time::Timers;
 use zgui::view::{
-    HostHandle, ListenerGuard, OverlayLayer, PortalProps, ShowProps, TimeoutHandle, current_host,
-    events,
+    HostHandle, OverlayLayer, PortalProps, ShowProps, TimeoutHandle, current_host, events,
 };
 use zgui::vocab::{FocusCause, Key, Live, Modifiers, NamedKey, Role};
 use zgui::{component, css, view};
@@ -33,11 +30,13 @@ use crate::ui::actions::{ActionDispatcher, Command};
 use crate::ui::keytips::{
     HintPlacement, has_active_modal_scope, register_occlusion_surface, stage_shortcut,
 };
+use crate::ui::support::attach_window_root_listeners;
 
 pub const TOP_OFFSET: f32 = TOOLBAR_HEIGHT + NOTIFICATION_TOP_GAP;
 pub const MAX_CONTENT_HEIGHT: f32 = 240.0;
 pub const DETAIL_LIMIT: usize = 4;
 pub const AUTO_DISMISS_DELAY: Duration = Duration::from_secs(5);
+const EXIT_FALLBACK_DELAY: Duration = Duration::from_millis(280);
 
 const HOST_SHEET: &str = css!(
     r#"
@@ -58,6 +57,10 @@ const HOST_SHEET: &str = css!(
         overflow-x: hidden;
         overflow-y: auto;
         pointer-events: auto;
+    }
+
+    .gds-notification-column[data-has-live="false"] {
+        pointer-events: none;
     }
     "#
 );
@@ -100,7 +103,7 @@ impl Level {
     }
 
     /// Info, Success, and Warning autohide after [`AUTO_DISMISS_DELAY`]; only `Error` stays
-    /// mounted until explicitly dismissed (`main:notifications.rs:1360`).
+    /// mounted until explicitly dismissed.
     #[must_use]
     pub const fn default_autohide(self) -> bool {
         !matches!(self, Self::Error)
@@ -207,7 +210,7 @@ impl Report {
     }
 }
 
-/// Reusable status toast slot and batch builder for background operations (`main:notifications.rs`).
+/// Reusable status toast slot and batch builder for background operations.
 #[derive(Clone, Debug, Default)]
 pub struct Operation {
     summary: String,
@@ -292,9 +295,19 @@ pub struct Notification {
     pub autohide: bool,
 }
 
+/// Mounted visual card entry kept briefly present while a dismissed notification runs its exit
+/// animation. Logical queue state (`items`, focus, shortcuts, occlusion) excludes leaving rows.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub(crate) struct PresentedNotification {
+    pub id: u64,
+    pub report: Report,
+    pub leaving: bool,
+}
+
 #[derive(Default)]
 struct QueueRuntime {
     timers: HashMap<u64, TimeoutHandle>,
+    exit_timers: HashMap<u64, TimeoutHandle>,
     slot_ids: HashMap<TypeId, u64>,
     card_refs: HashMap<u64, NodeRef>,
     host_ref: Option<NodeRef>,
@@ -306,34 +319,31 @@ struct QueueRuntime {
 #[derive(Clone, Copy)]
 pub(crate) struct NotificationQueue {
     items: RwSignal<Vec<Notification>, LocalStorage>,
+    presented: RwSignal<Vec<PresentedNotification>, LocalStorage>,
     next_id: RwSignal<u64, LocalStorage>,
     focused: RwSignal<bool, LocalStorage>,
     focus_visible: RwSignal<bool, LocalStorage>,
     selected_id: RwSignal<Option<u64>, LocalStorage>,
     hovered_ids: RwSignal<BTreeSet<u64>, LocalStorage>,
-    runtime: RwSignal<Option<Rc<RefCell<QueueRuntime>>>, LocalStorage>,
+    runtime: StoredValue<QueueRuntime, LocalStorage>,
 }
 
 impl NotificationQueue {
     fn new() -> Self {
-        let rt = Rc::new(RefCell::new(QueueRuntime::default()));
         Self {
             items: RwSignal::new_local(Vec::new()),
+            presented: RwSignal::new_local(Vec::new()),
             next_id: RwSignal::new_local(1),
             focused: RwSignal::new_local(false),
             focus_visible: RwSignal::new_local(false),
             selected_id: RwSignal::new_local(None),
             hovered_ids: RwSignal::new_local(BTreeSet::new()),
-            runtime: RwSignal::new_local(Some(rt)),
+            runtime: StoredValue::new_local(QueueRuntime::default()),
         }
     }
 
     fn is_alive(self) -> bool {
         self.next_id.try_get_untracked().is_some()
-    }
-
-    fn runtime_rc(self) -> Option<Rc<RefCell<QueueRuntime>>> {
-        self.runtime.try_get_untracked().flatten()
     }
 
     fn local() -> Option<Self> {
@@ -348,23 +358,24 @@ impl NotificationQueue {
     }
 
     fn register_host_ref(self, node_ref: NodeRef) {
-        if let Some(rt) = self.runtime_rc() {
-            let mut rt_mut = rt.borrow_mut();
-            rt_mut.host_ref = Some(node_ref);
-            rt_mut.host_handle = current_host();
-            rt_mut.timers_api = Timers::current();
-        }
+        self.runtime.try_update_value(|rt| {
+            rt.host_ref = Some(node_ref);
+            rt.host_handle = current_host();
+            rt.timers_api = Timers::current();
+        });
     }
 
     fn host_handle(self) -> Option<HostHandle> {
-        self.runtime_rc()
-            .and_then(|rt| rt.borrow().host_handle.clone())
+        self.runtime
+            .try_with_value(|rt| rt.host_handle.clone())
+            .flatten()
             .or_else(|| zgui::reactive::is_ui_thread().then(current_host).flatten())
     }
 
     fn timers_api(self) -> Option<Timers> {
-        self.runtime_rc()
-            .and_then(|rt| rt.borrow().timers_api.clone())
+        self.runtime
+            .try_with_value(|rt| rt.timers_api.clone())
+            .flatten()
             .or_else(|| {
                 zgui::reactive::is_ui_thread()
                     .then(Timers::current)
@@ -373,9 +384,9 @@ impl NotificationQueue {
     }
 
     pub(crate) fn register_card_ref(self, id: u64, node_ref: NodeRef) {
-        if let Some(rt) = self.runtime_rc() {
-            rt.borrow_mut().card_refs.insert(id, node_ref);
-        }
+        self.runtime.try_update_value(|rt| {
+            rt.card_refs.insert(id, node_ref);
+        });
     }
 
     fn push(self, report: Report) {
@@ -385,28 +396,35 @@ impl NotificationQueue {
             .unwrap_or_else(|| report.level.default_autohide());
 
         let replaced_id = slot.and_then(|slot_key| {
-            self.runtime_rc()
-                .and_then(|rt| rt.borrow().slot_ids.get(&slot_key).copied())
+            self.runtime
+                .try_with_value(|rt| rt.slot_ids.get(&slot_key).copied())
+                .flatten()
         });
 
         let id = if let Some(existing_id) = replaced_id
             && self
                 .items
-                .get_untracked()
-                .iter()
-                .any(|item| item.id == existing_id)
+                .with_untracked(|items| items.iter().any(|item| item.id == existing_id))
         {
             self.cancel_timer(existing_id);
+            let updated_report = report.clone();
             self.items.update(|items| {
                 if let Some(entry) = items.iter_mut().find(|item| item.id == existing_id) {
                     entry.report = report;
                     entry.autohide = autohide;
                 }
             });
+            self.presented.update(|rows| {
+                if let Some(row) = rows.iter_mut().find(|row| row.id == existing_id) {
+                    row.report = updated_report;
+                    row.leaving = false;
+                }
+            });
             existing_id
         } else {
             let id = self.next_id.get_untracked();
             self.next_id.set(id.saturating_add(1));
+            let presented_report = report.clone();
             self.items.update(|items| {
                 items.insert(
                     0,
@@ -417,10 +435,20 @@ impl NotificationQueue {
                     },
                 );
             });
-            if let Some(slot_key) = slot
-                && let Some(rt) = self.runtime_rc()
-            {
-                rt.borrow_mut().slot_ids.insert(slot_key, id);
+            self.presented.update(|rows| {
+                rows.insert(
+                    0,
+                    PresentedNotification {
+                        id,
+                        report: presented_report,
+                        leaving: false,
+                    },
+                );
+            });
+            if let Some(slot_key) = slot {
+                self.runtime.try_update_value(|rt| {
+                    rt.slot_ids.insert(slot_key, id);
+                });
             }
             id
         };
@@ -439,10 +467,7 @@ impl NotificationQueue {
 
         let prev_index = self
             .items
-            .get_untracked()
-            .iter()
-            .position(|item| item.id == id)
-            .unwrap_or(0);
+            .with_untracked(|items| items.iter().position(|item| item.id == id).unwrap_or(0));
 
         self.items.update(|items| {
             items.retain(|item| item.id != id);
@@ -451,31 +476,33 @@ impl NotificationQueue {
             set.remove(&id);
         });
 
-        let remaining = self.items.get_untracked();
-        if self.selected_id.get_untracked() == Some(id) {
-            let next_id = if remaining.is_empty() {
-                None
+        let (remaining_empty, fallback_next_id) = self.items.with_untracked(|items| {
+            if items.is_empty() {
+                (true, None)
             } else {
-                Some(remaining[prev_index.min(remaining.len() - 1)].id)
-            };
-            self.selected_id.set(next_id);
+                (false, Some(items[prev_index.min(items.len() - 1)].id))
+            }
+        });
+        if self.selected_id.get_untracked() == Some(id) {
+            self.selected_id.set(fallback_next_id);
         }
 
-        if let Some(rt) = self.runtime_rc() {
-            let mut rt_mut = rt.borrow_mut();
-            rt_mut.card_refs.remove(&id);
-            rt_mut.slot_ids.retain(|_, existing| *existing != id);
-            if remaining.is_empty() {
-                restore_node = rt_mut.previous_focus.take();
-            } else if self.focused.get_untracked()
-                && let Some(target_id) = self.selected_id.get_untracked()
-                && let Some(node_ref) = rt_mut.card_refs.get(&target_id)
+        let is_focused = self.focused.get_untracked();
+        let selected_target = self.selected_id.get_untracked();
+        self.runtime.try_update_value(|rt| {
+            rt.card_refs.remove(&id);
+            rt.slot_ids.retain(|_, existing| *existing != id);
+            if remaining_empty {
+                restore_node = rt.previous_focus.take();
+            } else if is_focused
+                && let Some(target_id) = selected_target
+                && let Some(node_ref) = rt.card_refs.get(&target_id)
             {
                 next_focus_target = Some((target_id, *node_ref));
             }
-        }
+        });
 
-        if remaining.is_empty() {
+        if remaining_empty {
             let was_focused = self.focused.get_untracked();
             self.focused.set(false);
             self.focus_visible.set(false);
@@ -489,19 +516,31 @@ impl NotificationQueue {
             self.selected_id.set(Some(target_id));
             node_ref.focus();
         }
+
+        if self.should_animate_exit() {
+            self.begin_exit(id);
+        } else {
+            self.finish_exit(id);
+        }
     }
 
     pub(crate) fn dismiss_all(self) {
         let mut drained_timers = Vec::new();
         let mut restore_node = None;
+        let animate_exit = self.should_animate_exit();
+        let live_ids: Vec<u64> = self
+            .items
+            .with_untracked(|items| items.iter().map(|item| item.id).collect());
 
-        if let Some(rt) = self.runtime_rc() {
-            let mut rt_mut = rt.borrow_mut();
-            drained_timers.extend(rt_mut.timers.drain().map(|(_, handle)| handle));
-            rt_mut.card_refs.clear();
-            rt_mut.slot_ids.clear();
-            restore_node = rt_mut.previous_focus.take();
-        }
+        self.runtime.try_update_value(|rt| {
+            drained_timers.extend(rt.timers.drain().map(|(_, handle)| handle));
+            if !animate_exit {
+                drained_timers.extend(rt.exit_timers.drain().map(|(_, handle)| handle));
+            }
+            rt.card_refs.clear();
+            rt.slot_ids.clear();
+            restore_node = rt.previous_focus.take();
+        });
         drop(drained_timers);
 
         let was_focused = self.focused.get_untracked();
@@ -511,6 +550,14 @@ impl NotificationQueue {
         self.focused.set(false);
         self.focus_visible.set(false);
 
+        if animate_exit {
+            for id in live_ids {
+                self.begin_exit(id);
+            }
+        } else {
+            self.presented.update(Vec::clear);
+        }
+
         if was_focused
             && let Some(prev) = restore_node
             && let Some(host) = self.host_handle()
@@ -519,8 +566,89 @@ impl NotificationQueue {
         }
     }
 
+    fn should_animate_exit(self) -> bool {
+        let reduced =
+            Gds::try_current().is_some_and(|gds| gds.appearance().motion().reduced_untracked());
+        !reduced && self.timers_api().is_some()
+    }
+
+    fn begin_exit(self, id: u64) {
+        let mut started = false;
+        self.presented.update(|rows| {
+            if let Some(row) = rows.iter_mut().find(|row| row.id == id)
+                && !row.leaving
+            {
+                row.leaving = true;
+                started = true;
+            }
+        });
+        if !started {
+            return;
+        }
+
+        let Some(timers_api) = self.timers_api() else {
+            self.finish_exit(id);
+            return;
+        };
+        let handle = timers_api.set_timeout(EXIT_FALLBACK_DELAY, move || {
+            self.finish_exit(id);
+        });
+        let old = self
+            .runtime
+            .try_update_value(|rt| rt.exit_timers.insert(id, handle))
+            .flatten();
+        drop(old);
+    }
+
+    pub(crate) fn is_leaving(self, id: u64) -> bool {
+        self.presented.with(|rows| {
+            rows.iter()
+                .find(|row| row.id == id)
+                .is_none_or(|row| row.leaving)
+        })
+    }
+
+    pub(crate) fn is_leaving_untracked(self, id: u64) -> bool {
+        self.presented.with_untracked(|rows| {
+            rows.iter()
+                .find(|row| row.id == id)
+                .is_none_or(|row| row.leaving)
+        })
+    }
+
+    pub(crate) fn presented_report(self, id: u64) -> Option<Report> {
+        self.presented.with(|rows| {
+            rows.iter()
+                .find(|row| row.id == id)
+                .map(|row| row.report.clone())
+        })
+    }
+
+    pub(crate) fn presented_report_untracked(self, id: u64) -> Option<Report> {
+        self.presented.with_untracked(|rows| {
+            rows.iter()
+                .find(|row| row.id == id)
+                .map(|row| row.report.clone())
+        })
+    }
+
+    pub(crate) fn finish_exit(self, id: u64) {
+        let removed = self
+            .runtime
+            .try_update_value(|rt| rt.exit_timers.remove(&id))
+            .flatten();
+        drop(removed);
+        self.presented.try_update(|rows| {
+            rows.retain(|row| row.id != id);
+        });
+    }
+
     pub(crate) fn items(self) -> RwSignal<Vec<Notification>, LocalStorage> {
         self.items
+    }
+
+    pub(crate) fn presented(self) -> RwSignal<Vec<PresentedNotification>, LocalStorage> {
+        self.presented
     }
 
     pub(crate) fn focused(self) -> RwSignal<bool, LocalStorage> {
@@ -538,15 +666,13 @@ impl NotificationQueue {
     /// Returns the ID that `Alt+X` would currently dismiss (selected card when focused, or newest
     /// card when unfocused).
     pub(crate) fn target_id(self) -> Option<u64> {
-        let items = self.items.get();
-        if self.focused.get() {
-            self.selected_id
-                .get()
+        let focused = self.focused.get();
+        let selected = focused.then(|| self.selected_id.get()).flatten();
+        self.items.with(|items| {
+            selected
                 .filter(|id| items.iter().any(|item| item.id == *id))
                 .or_else(|| items.first().map(|item| item.id))
-        } else {
-            items.first().map(|item| item.id)
-        }
+        })
     }
 
     pub(crate) fn set_hovered(self, id: u64, hovered: bool) {
@@ -582,10 +708,10 @@ impl NotificationQueue {
     }
 
     pub(crate) fn clear_focus(self, restore_focus: bool) {
-        let mut restore_node = None;
-        if let Some(rt) = self.runtime_rc() {
-            restore_node = rt.borrow_mut().previous_focus.take();
-        }
+        let restore_node = self
+            .runtime
+            .try_update_value(|rt| rt.previous_focus.take())
+            .flatten();
         self.focused.set(false);
         self.focus_visible.set(false);
         self.resume_unhovered_timers();
@@ -603,8 +729,9 @@ impl NotificationQueue {
         self.focus_visible.set(true);
         self.pause_all_timers();
         let card = self
-            .runtime_rc()
-            .and_then(|rt| rt.borrow().card_refs.get(&id).copied());
+            .runtime
+            .try_with_value(|rt| rt.card_refs.get(&id).copied())
+            .flatten();
         if let Some(card_ref) = card {
             card_ref.focus();
         }
@@ -617,42 +744,41 @@ impl NotificationQueue {
         let Some(active) = host.focused().get_untracked() else {
             return;
         };
-        let Some(rt) = self.runtime_rc() else {
-            return;
-        };
-        let mut rt_mut = rt.borrow_mut();
-        let inside_notifications = rt_mut
-            .host_ref
-            .as_ref()
-            .is_some_and(|r| r.get_untracked() == Some(active) || r.contains(active));
-        if !inside_notifications && rt_mut.previous_focus.is_none() {
-            rt_mut.previous_focus = Some(active);
-        }
+        self.runtime.try_update_value(|rt| {
+            let inside_notifications = rt
+                .host_ref
+                .as_ref()
+                .is_some_and(|r| r.get_untracked() == Some(active) || r.contains(active));
+            if !inside_notifications && rt.previous_focus.is_none() {
+                rt.previous_focus = Some(active);
+            }
+        });
     }
 
     fn cancel_timer(self, id: u64) {
         let removed = self
-            .runtime_rc()
-            .and_then(|rt| rt.borrow_mut().timers.remove(&id));
+            .runtime
+            .try_update_value(|rt| rt.timers.remove(&id))
+            .flatten();
         drop(removed);
     }
 
     fn pause_all_timers(self) {
         let mut drained = Vec::new();
-        if let Some(rt) = self.runtime_rc() {
-            drained.extend(rt.borrow_mut().timers.drain().map(|(_, handle)| handle));
-        }
+        self.runtime.try_update_value(|rt| {
+            drained.extend(rt.timers.drain().map(|(_, handle)| handle));
+        });
         drop(drained);
     }
 
     fn resume_unhovered_timers(self) {
-        let candidates: Vec<u64> = self
-            .items
-            .get_untracked()
-            .into_iter()
-            .filter(|item| item.autohide)
-            .map(|item| item.id)
-            .collect();
+        let candidates: Vec<u64> = self.items.with_untracked(|items| {
+            items
+                .iter()
+                .filter(|item| item.autohide)
+                .map(|item| item.id)
+                .collect()
+        });
         for id in candidates {
             self.schedule_autohide_if_eligible(id);
         }
@@ -662,58 +788,63 @@ impl NotificationQueue {
         let Some(timers_api) = self.timers_api() else {
             return;
         };
-        if self.focused.get_untracked() || self.hovered_ids.get_untracked().contains(&id) {
+        if self.focused.get_untracked() || self.hovered_ids.with_untracked(|set| set.contains(&id))
+        {
             return;
         }
-        let should_autohide = self
-            .items
-            .get_untracked()
-            .into_iter()
-            .find(|item| item.id == id)
-            .is_some_and(|item| item.autohide);
+        let should_autohide = self.items.with_untracked(|items| {
+            items
+                .iter()
+                .find(|item| item.id == id)
+                .is_some_and(|item| item.autohide)
+        });
         if !should_autohide {
             return;
         }
 
         self.cancel_timer(id);
         let handle = timers_api.set_timeout(AUTO_DISMISS_DELAY, move || {
-            if self.focused.get_untracked() || self.hovered_ids.get_untracked().contains(&id) {
+            if self.focused.get_untracked()
+                || self.hovered_ids.with_untracked(|set| set.contains(&id))
+            {
                 return;
             }
             self.dismiss(id);
         });
-        if let Some(rt) = self.runtime_rc() {
-            let old = rt.borrow_mut().timers.insert(id, handle);
-            drop(old);
-        }
+        let old = self
+            .runtime
+            .try_update_value(|rt| rt.timers.insert(id, handle))
+            .flatten();
+        drop(old);
     }
 
     fn clear_timers(self) {
         let mut drained = Vec::new();
-        if let Some(rt) = self.runtime_rc() {
-            drained.extend(rt.borrow_mut().timers.drain().map(|(_, handle)| handle));
-        }
+        self.runtime.try_update_value(|rt| {
+            drained.extend(rt.timers.drain().map(|(_, handle)| handle));
+            drained.extend(rt.exit_timers.drain().map(|(_, handle)| handle));
+        });
         drop(drained);
     }
 }
 
 fn handle_window_shortcut(queue: NotificationQueue, ev: &mut EventCx<'_, events::KeyDown>) {
-    if has_active_modal_scope() {
+    if has_active_modal_scope() || queue.items().with_untracked(Vec::is_empty) {
         return;
     }
     let dispatcher = ActionDispatcher::commands();
     match dispatcher.match_event(ev, ev.modifiers) {
-        Some(Command::FocusNotifications) if !queue.items().get_untracked().is_empty() => {
+        Some(Command::FocusNotifications) => {
             interaction::focus_in(queue);
             ev.prevent_default();
             ev.stop_propagation();
         }
-        Some(Command::CloseNotification) if !queue.items().get_untracked().is_empty() => {
+        Some(Command::CloseNotification) => {
             interaction::close_current_in(queue);
             ev.prevent_default();
             ev.stop_propagation();
         }
-        Some(Command::CloseAllNotifications) if !queue.items().get_untracked().is_empty() => {
+        Some(Command::CloseAllNotifications) => {
             interaction::close_all_in(queue);
             ev.prevent_default();
             ev.stop_propagation();
@@ -782,6 +913,7 @@ pub fn NotificationHost(children: Children) -> impl IntoView {
     let queue = NotificationQueue::new();
     provide_local_context(queue);
     let items = queue.items();
+    let presented = queue.presented();
 
     let host_ref = NodeRef::new();
     let column_ref = NodeRef::new();
@@ -790,7 +922,7 @@ pub fn NotificationHost(children: Children) -> impl IntoView {
         app.ui().notifications().register(window, queue);
     }
 
-    let has_items = Signal::derive_local(move || !items.get().is_empty());
+    let has_items = Signal::derive_local(move || !items.with(Vec::is_empty));
     register_occlusion_surface(host_ref, column_ref, has_items);
     stage_shortcut(
         column_ref,
@@ -805,24 +937,15 @@ pub fn NotificationHost(children: Children) -> impl IntoView {
         has_items,
     );
 
-    let root_guard: Rc<RefCell<Option<ListenerGuard>>> = Rc::new(RefCell::new(None));
-    let watch = {
-        let root_guard = Rc::clone(&root_guard);
-        RenderEffect::new(move |_| {
-            if host_ref.get().is_none() || root_guard.borrow().is_some() {
-                return;
-            }
-            let Some(root) = host_ref.window_root() else {
-                return;
-            };
-            let guard = root.listen(
-                events::KEY_DOWN,
-                ListenerOptions::CAPTURE,
-                move |ev: &mut EventCx<'_, events::KeyDown>| handle_window_shortcut(queue, ev),
-            );
-            *root_guard.borrow_mut() = guard;
-        })
-    };
+    let _ = attach_window_root_listeners(host_ref, move |root| {
+        root.listen(
+            events::KEY_DOWN,
+            ListenerOptions::CAPTURE,
+            move |ev: &mut EventCx<'_, events::KeyDown>| handle_window_shortcut(queue, ev),
+        )
+        .into_iter()
+        .collect()
+    });
 
     if let Some(host) = current_host() {
         let host_focus = host.focused();
@@ -842,8 +965,6 @@ pub fn NotificationHost(children: Children) -> impl IntoView {
     }
 
     on_cleanup_local(move || {
-        drop(watch);
-        drop(root_guard.borrow_mut().take());
         queue.clear_timers();
     });
 
@@ -851,10 +972,13 @@ pub fn NotificationHost(children: Children) -> impl IntoView {
         box(node_ref = host_ref, class = "gds-notification-root") {
             {children.into_view_once()}
             Portal(layer = OverlayLayer::Toast) {
-                Show(when = move || !items.get().is_empty()) {
+                Show(when = move || !presented.with(Vec::is_empty)) {
                     column(
                         node_ref = column_ref,
                         class = "gds-notification-column",
+                        attr:data-has-live = move || {
+                            Some(if has_items.get() { "true" } else { "false" }.to_owned())
+                        },
                         on:key_down = move |ev: &mut EventCx<'_, events::KeyDown>| {
                             handle_stack_key_down(queue, ev);
                         },
@@ -864,7 +988,7 @@ pub fn NotificationHost(children: Children) -> impl IntoView {
                             }
                         }
                     ) {
-                        for entry in move || items.get(), key = |n| n.id {
+                        for entry in move || presented.get(), key = |n| n.id {
                             {surface::render_notification(queue, entry)}
                         }
                     }

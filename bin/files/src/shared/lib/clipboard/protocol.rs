@@ -1,4 +1,6 @@
 use std::path::{Component, PathBuf};
+
+use gds::service::desktop::file_uri;
 use url::Url;
 
 use super::{Error, Identity, Mode, Snapshot};
@@ -141,10 +143,32 @@ impl Formats {
         let text = std::str::from_utf8(bytes).map_err(|_| {
             Error::InvalidPayload("URI list must be UTF-8 with percent-encoded path bytes".into())
         })?;
-        let hostname = gds::service::desktop::recent_files::local_hostname();
-        let paths = text
-            .lines()
-            .filter(|line| !line.is_empty() && !line.starts_with('#'))
+        Self::snapshot_from_uri_lines(file_uri::parse_uri_list(text), mode)
+    }
+
+    fn parse_gnome_payload(bytes: &[u8]) -> Result<(Mode, Vec<&str>), Error> {
+        if bytes.len() > MAX_PAYLOAD_BYTES {
+            return Err(Error::TooLarge);
+        }
+        let text = std::str::from_utf8(bytes).map_err(|_| {
+            Error::InvalidPayload("URI list must be UTF-8 with percent-encoded path bytes".into())
+        })?;
+        let Some((action, uris)) = file_uri::parse_gnome_copied_files(text) else {
+            return Err(Error::InvalidPayload(
+                "GNOME file clipboard intent must be copy or cut".into(),
+            ));
+        };
+        let mode = match action {
+            file_uri::GnomeCopiedAction::Copy => Mode::Copy,
+            file_uri::GnomeCopiedAction::Cut => Mode::Cut,
+        };
+        Ok((mode, uris))
+    }
+
+    fn snapshot_from_uri_lines(lines: Vec<&str>, mode: Mode) -> Result<Snapshot, Error> {
+        let hostname = file_uri::local_hostname();
+        let paths = lines
+            .into_iter()
             .map(|uri| Self::local_file_uri_with_host(uri, hostname.as_deref()))
             .collect::<Result<Vec<_>, _>>()?;
         Ok(Snapshot {
@@ -157,23 +181,17 @@ impl Formats {
     /// # Errors
     /// Requires a copy/cut intent and a valid local URI list.
     pub fn decode_gnome(bytes: &[u8]) -> Result<Snapshot, Error> {
-        let mut lines = bytes.splitn(2, |byte| *byte == b'\n');
-        let intent = lines.next().expect("splitn yields at least one slice");
-        let Some(uris) = lines.next() else {
-            return Err(Error::InvalidPayload(
-                "GNOME file clipboard has no intent line".into(),
-            ));
-        };
-        let mode = match intent.strip_suffix(b"\r").unwrap_or(intent) {
-            b"copy" => Mode::Copy,
-            b"cut" => Mode::Cut,
-            _ => {
-                return Err(Error::InvalidPayload(
-                    "GNOME file clipboard intent must be copy or cut".into(),
-                ));
-            }
-        };
-        Self::decode_uris(uris, mode)
+        let (mode, lines) = Self::parse_gnome_payload(bytes)?;
+        Self::snapshot_from_uri_lines(lines, mode)
+    }
+
+    /// Parse a `x-special/gnome-copied-files` payload into its copy/cut mode and validated URIs.
+    ///
+    /// # Errors
+    /// Rejects oversized, non-UTF-8, malformed, empty, or password-bearing URI payloads.
+    pub fn parse_gnome_uris(bytes: &[u8]) -> Result<(Mode, Vec<String>), Error> {
+        let (mode, lines) = Self::parse_gnome_payload(bytes)?;
+        Ok((mode, Self::validate_uri_lines(lines)?))
     }
 
     /// # Errors
@@ -198,9 +216,12 @@ impl Formats {
         if text.len() > MAX_PAYLOAD_BYTES {
             return Err(Error::TooLarge);
         }
-        let uris = text
-            .lines()
-            .filter(|line| !line.is_empty() && !line.starts_with('#'))
+        Self::validate_uri_lines(file_uri::parse_uri_list(text))
+    }
+
+    fn validate_uri_lines(lines: Vec<&str>) -> Result<Vec<String>, Error> {
+        let uris = lines
+            .into_iter()
             .map(|line| {
                 let uri =
                     Url::parse(line).map_err(|error| Error::InvalidPayload(error.to_string()))?;
@@ -219,10 +240,7 @@ impl Formats {
     }
 
     pub fn copyable_uris(uris: &[String]) -> bool {
-        Self::copyable_uris_with_host(
-            uris,
-            gds::service::desktop::recent_files::local_hostname().as_deref(),
-        )
+        Self::copyable_uris_with_host(uris, file_uri::local_hostname().as_deref())
     }
 
     fn copyable_uris_with_host(uris: &[String], local_hostname: Option<&str>) -> bool {
@@ -237,11 +255,8 @@ impl Formats {
         text: &str,
         local_hostname: Option<&str>,
     ) -> Result<PathBuf, Error> {
-        gds::service::desktop::recent_files::parse_strict_local_file_url_with_host(
-            text,
-            local_hostname,
-        )
-        .ok_or_else(|| Error::InvalidUri(text.into()))
+        file_uri::parse_strict_local_file_url_with_host(text, local_hostname)
+            .ok_or_else(|| Error::InvalidUri(text.into()))
     }
 }
 

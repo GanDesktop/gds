@@ -275,3 +275,23 @@ fn portal_file_transfer_offer_enables_paste_without_consuming_payload() {
     assert!(cache.reconcile(gen3, Ok(ProbedOffer::Empty)));
     assert!(!cache.can_paste());
 }
+
+#[test]
+fn portal_file_transfer_survives_unreadable_uri_offer() {
+    let offer = ClipboardMimeOffer {
+        revision: 10,
+        offered_mime_types: vec![GNOME_FILES.to_owned(), PORTAL_FILE_TRANSFER.to_owned()],
+        entries: vec![ClipboardMime::new(GNOME_FILES, b"\xff\xfe")],
+    };
+    assert!(NativeClipboard::decode_uris(&offer).is_err());
+    let probed = Clipboard::interpret_offer(&offer)
+        .expect("portal fallback must stay reachable when URI offer is unreadable");
+    assert_eq!(
+        probed,
+        ProbedOffer::Available(OfferContents {
+            snapshot: None,
+            remote_copy: false,
+            portal_transfer: true,
+        })
+    );
+}

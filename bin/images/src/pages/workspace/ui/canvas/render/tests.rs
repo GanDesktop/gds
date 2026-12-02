@@ -8,7 +8,7 @@ use crate::{
         AnnotationId, AnnotationItem, AnnotationKind, RgbaColor, TransformState,
         build_render_textures,
     },
-    shared::geometry::Rect2,
+    shared::geometry::{Point2, Rect2},
 };
 
 use super::{
@@ -59,8 +59,8 @@ fn committing_overlapping_vector_annotation_restores_exact_pixels() {
     let overlapping_arrow = AnnotationItem {
         id: AnnotationId(2),
         kind: AnnotationKind::Arrow {
-            start: [20.0, 18.0],
-            end: [96.0, 72.0],
+            start: Point2::new(20.0, 18.0),
+            end: Point2::new(96.0, 72.0),
             color: RgbaColor::BLUE,
             stroke_width: 4.5,
         },

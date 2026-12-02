@@ -75,6 +75,49 @@ pub struct Entry {
     snapshot: Snapshot,
 }
 
+#[cfg(test)]
+impl Entry {
+    pub(crate) fn test_fixture(id: impl Into<OsString>, original_path: PathBuf) -> Self {
+        let name = original_path
+            .file_name()
+            .map(OsString::from)
+            .unwrap_or_default();
+        let original_parent = original_path
+            .parent()
+            .map(PathBuf::from)
+            .unwrap_or_default();
+        Self {
+            id: id.into(),
+            name,
+            original_path,
+            deleted_at: None,
+            size: None,
+            items: None,
+            kind: EntryKind::File,
+            info: PathBuf::new(),
+            payload: PathBuf::new(),
+            original_parent,
+            #[cfg(any(target_os = "linux", target_os = "freebsd"))]
+            snapshot: Snapshot {
+                info: Identity {
+                    device: 0,
+                    inode: 0,
+                    length: 0,
+                    modified: 0,
+                    modified_nanos: 0,
+                },
+                payload: Identity {
+                    device: 0,
+                    inode: 0,
+                    length: 0,
+                    modified: 0,
+                    modified_nanos: 0,
+                },
+            },
+        }
+    }
+}
+
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Action {
     Restore,
@@ -133,11 +176,6 @@ pub enum Error {
         #[source]
         source: io::Error,
     },
-}
-
-/// A deletion can succeed even if reading its recovery record subsequently fails.
-pub struct Receipt {
-    pub entry: Result<Entry, Error>,
 }
 
 /// Tracks pre-existing trash IDs once across a batch of deletions so that
@@ -273,24 +311,6 @@ impl Tracker {
                 path: path.to_owned(),
             })?))
     }
-}
-
-/// Move one file to trash with cancellation support and capture its exact new
-/// record, not an older deletion with the same original path.
-///
-/// # Errors
-/// Reports cancellation, listing, path resolution or deletion failure before a receipt exists.
-pub fn trash_cancellable(
-    path: &std::path::Path,
-    cancel: &tokio_util::sync::CancellationToken,
-) -> Result<Receipt, Error> {
-    let mut tracker = Tracker::new();
-    let original = tracker.delete(path, cancel)?;
-    let entry = tracker
-        .finish(vec![original.clone()])
-        .pop()
-        .unwrap_or(Err(Error::MissingReceipt { path: original }));
-    Ok(Receipt { entry })
 }
 
 /// List every trash record that can still be acted on.

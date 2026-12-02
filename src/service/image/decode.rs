@@ -94,58 +94,7 @@ fn render_svg_tree(
     width: u32,
     height: u32,
 ) -> Result<image::RgbaImage, Error> {
-    use resvg::{tiny_skia, usvg};
-
-    let src = tree.size();
-    let src_w = src.width();
-    let src_h = src.height();
-    if !src_w.is_finite() || !src_h.is_finite() || src_w <= 0.0 || src_h <= 0.0 {
-        return Err(Error::Svg(usvg::Error::InvalidSize));
-    }
-
-    let out_w = width.max(1);
-    let out_h = height.max(1);
-    let sx = out_w as f32 / src_w;
-    let sy = out_h as f32 / src_h;
-
-    let mut pixmap = tiny_skia::Pixmap::new(out_w, out_h).ok_or(Error::TooLarge {
-        limit_bytes: u64::from(u32::MAX),
-        actual_bytes: u64::from(out_w)
-            .saturating_mul(u64::from(out_h))
-            .saturating_mul(4),
-    })?;
-    resvg::render(
-        tree,
-        tiny_skia::Transform::from_scale(sx, sy),
-        &mut pixmap.as_mut(),
-    );
-
-    demultiply_rgba_in_place(pixmap.data_mut());
-    let raw = pixmap.take();
-
-    image::RgbaImage::from_raw(out_w, out_h, raw).ok_or(Error::TooLarge {
-        limit_bytes: u64::from(u32::MAX),
-        actual_bytes: u64::from(out_w)
-            .saturating_mul(u64::from(out_h))
-            .saturating_mul(4),
-    })
-}
-
-pub(crate) fn demultiply_rgba_in_place(data: &mut [u8]) {
-    for px in data.as_chunks_mut::<4>().0 {
-        let a = px[3];
-        if a == 0 {
-            px[0] = 0;
-            px[1] = 0;
-            px[2] = 0;
-        } else if a < 255 {
-            let alpha = u32::from(a);
-            let half = alpha / 2;
-            px[0] = ((u32::from(px[0]) * 255 + half) / alpha).min(255) as u8;
-            px[1] = ((u32::from(px[1]) * 255 + half) / alpha).min(255) as u8;
-            px[2] = ((u32::from(px[2]) * 255 + half) / alpha).min(255) as u8;
-        }
-    }
+    crate::service::svg::render_tree_exact(tree, width, height).map_err(Error::from_svg_error)
 }
 
 fn decode_internal(

@@ -1,18 +1,13 @@
-use std::cell::Cell;
-use std::rc::Rc;
-
-use zgui::geom::{Css, CssPx, Point, Rect, Size};
 use zgui::prelude::*;
-use zgui::reactive::{LocalStorage, RenderEffect, Signal, UnsyncCallback};
-use zgui::view::{Either, ListenerOptions, events, focus_is_text_entry};
-use zgui::vocab::{Key, NamedKey, PointerButton, Role};
+use zgui::reactive::{LocalStorage, Memo, Signal, UnsyncCallback};
+use zgui::view::{Either, events, focus_is_text_entry};
+use zgui::vocab::{Key, NamedKey, Role};
 use zgui::{component, css, view};
 use zgui_ui::{
     BreadcrumbItemProps, BreadcrumbLinkProps, BreadcrumbListProps, BreadcrumbPageProps,
     BreadcrumbProps, BreadcrumbSeparatorProps, ButtonSize, ButtonVariant, EmptyContentProps,
-    EmptyDescriptionProps, EmptyHeaderProps, EmptyProps, EmptyTitleProps, InputGroupAddonAlign,
-    InputGroupAddonProps, InputGroupButtonProps, InputGroupButtonSize, InputGroupInputProps,
-    InputGroupProps, InputProps, SpinnerProps, VirtualListProps,
+    EmptyDescriptionProps, EmptyHeaderProps, EmptyProps, EmptyTitleProps, InputProps,
+    VirtualListProps,
 };
 use zgui_ui_primitives::Binding;
 
@@ -29,11 +24,14 @@ use crate::ui::dialog::{
     DialogActionsProps, DialogAnchor, DialogDecision, DialogFooterProps, DialogHeaderProps,
     DialogSize, DialogTitleProps, ModalDialogProps,
 };
+use crate::ui::field::InputFieldProps;
 use crate::ui::icon::{IconName, IconProps};
-use crate::ui::list::{ListGeometry, ListSurfaceProps};
+use crate::ui::list::ListSurfaceProps;
 use crate::ui::picker::{
     PickerContentProps, PickerLocationProps, PickerProps, PickerStatusProps, PickerToolbarProps,
 };
+use crate::ui::spinner::SpinnerProps;
+use crate::ui::support::i18n_signal_or;
 use crate::ui::tooltip::{HintTooltipProps, wrap_tokens};
 
 const SHEET: &str = css!(
@@ -85,21 +83,6 @@ const SHEET: &str = css!(
     .gds-picker-search-wrap {
         flex: 1 1 0%;
         min-width: 0px;
-    }
-
-    .gds-picker-search-group.gds-picker-search-group {
-        width: 100%;
-        height: 32px;
-        border-radius: 6px;
-        background-color: var(--gds-content);
-        border: 1px solid var(--gds-outline);
-        box-shadow: none;
-    }
-
-    .gds-picker-search-group.gds-picker-search-group:focus-within {
-        border-color: var(--gds-primary);
-        box-shadow: none;
-        outline: none;
     }
 
     .gds-picker-table-host {
@@ -263,14 +246,6 @@ fn install_directory_picker_stylesheets() {
     }
 }
 
-fn text_or(key: &'static str, fallback: &'static str) -> String {
-    Gds::try_current().map_or_else(|| fallback.to_owned(), |gds| gds.i18n().text(key))
-}
-
-fn text_or_untracked(key: &'static str, fallback: &'static str) -> String {
-    Gds::try_current().map_or_else(|| fallback.to_owned(), |gds| gds.i18n().text_untracked(key))
-}
-
 fn picker_body_height() -> f32 {
     if let Some(window) = zgui::prelude::try_use_window() {
         let win_h = window.size().get().height.0;
@@ -373,16 +348,13 @@ fn handle_picker_keys(
     }
 }
 
-fn device_to_css_bounds(node: NodeRef) -> Option<Rect<CssPx, Css>> {
-    let dev = node.window_bounds()?;
-    let scale = node.scale().max(0.01);
-    Some(Rect::new(
-        Point::new(CssPx(dev.origin.x.0 / scale), CssPx(dev.origin.y.0 / scale)),
-        Size::new(
-            CssPx(dev.size.width.0 / scale),
-            CssPx(dev.size.height.0 / scale),
-        ),
-    ))
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum ContentState {
+    Loading,
+    Failed,
+    Idle,
+    Empty,
+    List,
 }
 
 /// Directory chooser view component driven by [`DirectoryPicker`].
@@ -394,6 +366,10 @@ pub fn DirectoryPickerView(
     install_directory_picker_stylesheets();
 
     picker.start();
+    let picker_cleanup = picker.clone();
+    on_cleanup_local(move || {
+        picker_cleanup.cancel_loading();
+    });
 
     let address_ref = NodeRef::new();
     let filter_ref = NodeRef::new();
@@ -415,28 +391,21 @@ pub fn DirectoryPickerView(
     let can_parent = picker.can_go_parent();
     let chosen_path = picker.chosen_path();
 
-    let back_label = Signal::derive_local(|| text_or(PickerCommand::Back.label_id(), "Back"));
-    let forward_label =
-        Signal::derive_local(|| text_or(PickerCommand::Forward.label_id(), "Forward"));
-    let parent_label =
-        Signal::derive_local(|| text_or(PickerCommand::Up.label_id(), "Parent folder"));
-    let location_label =
-        Signal::derive_local(|| text_or(PickerCommand::EditLocation.label_id(), "Edit location"));
-    let stop_label = Signal::derive_local(|| text_or("picker-stop", "Stop loading"));
-    let refresh_label =
-        Signal::derive_local(|| text_or(PickerCommand::Refresh.label_id(), "Refresh"));
-    let filter_placeholder =
-        Signal::derive_local(|| text_or(PickerCommand::Filter.label_id(), "Filter folders…"));
-    let clear_filter_label = Signal::derive_local(|| text_or("close", "Clear"));
-    let hidden_label =
-        Signal::derive_local(|| text_or(PickerCommand::Hidden.label_id(), "Show hidden folders"));
-    let loading_label = Signal::derive_local(|| text_or("picker-loading", "Loading folders…"));
-    let failed_title = Signal::derive_local(|| text_or("picker-failed", "Cannot open this folder"));
-    let retry_label = Signal::derive_local(|| text_or("picker-retry", "Retry"));
-    let empty_title = Signal::derive_local(|| text_or("picker-empty", "No visible folders"));
-    let no_matches_title =
-        Signal::derive_local(|| text_or("picker-no-matches", "No matching folders"));
-    let name_header_label = Signal::derive_local(|| text_or("picker-name", "Name"));
+    let back_label = i18n_signal_or(PickerCommand::Back.label_id(), "Back");
+    let forward_label = i18n_signal_or(PickerCommand::Forward.label_id(), "Forward");
+    let parent_label = i18n_signal_or(PickerCommand::Up.label_id(), "Parent folder");
+    let location_label = i18n_signal_or(PickerCommand::EditLocation.label_id(), "Edit location");
+    let stop_label = i18n_signal_or("picker-stop", "Stop loading");
+    let refresh_label = i18n_signal_or(PickerCommand::Refresh.label_id(), "Refresh");
+    let filter_placeholder = i18n_signal_or(PickerCommand::Filter.label_id(), "Filter folders…");
+    let hidden_label = i18n_signal_or(PickerCommand::Hidden.label_id(), "Show hidden folders");
+    let loading_label = i18n_signal_or("picker-loading", "Loading folders…");
+    let failed_title = i18n_signal_or("picker-failed", "Cannot open this folder");
+    let retry_label = i18n_signal_or("picker-retry", "Retry");
+    let empty_title = i18n_signal_or("picker-empty", "No visible folders");
+    let no_matches_title = i18n_signal_or("picker-no-matches", "No matching folders");
+    let name_header_label = i18n_signal_or("picker-name", "Name");
+    let folders_label = i18n_signal_or("picker-folders", "Folders");
 
     let picker_keys = picker.clone();
     let addr_key_ref = address_ref;
@@ -450,7 +419,6 @@ pub fn DirectoryPickerView(
     let picker_stop_or_refresh = picker.clone();
     let picker_hidden = picker.clone();
     let picker_filter = picker.clone();
-    let picker_filter_clear = picker.clone();
     let picker_addr_input = picker.clone();
     let picker_addr_submit = picker.clone();
     let picker_addr_cancel = picker.clone();
@@ -463,6 +431,52 @@ pub fn DirectoryPickerView(
 
     let row_count = Signal::derive_local(move || rows.with(DirectoryRows::len));
     let any_pending = Signal::derive_local(move || is_loading.get() || loading_more.get());
+    let show_address_input =
+        Memo::new(move |_| editing.get() || phase.with(|p| p.active_page().is_none()));
+    let content_state = Memo::new(move |_| {
+        phase.with(|p| match p {
+            LoadPhase::Loading { .. } => ContentState::Loading,
+            LoadPhase::Failed { .. } => ContentState::Failed,
+            LoadPhase::Idle => ContentState::Idle,
+            LoadPhase::Loaded { pagination, .. } => {
+                let has_pagination_error = matches!(pagination, PaginationPhase::Failed { .. });
+                if rows.with(DirectoryRows::is_empty) && !has_pagination_error {
+                    ContentState::Empty
+                } else {
+                    ContentState::List
+                }
+            }
+        })
+    });
+    let loading_target = Memo::new(move |_| {
+        phase.with(|p| match p {
+            LoadPhase::Loading { request, .. } => {
+                request.path.as_deref().map(wrap_tokens).unwrap_or_default()
+            }
+            LoadPhase::Idle | LoadPhase::Loaded { .. } | LoadPhase::Failed { .. } => String::new(),
+        })
+    });
+    let failed_error = Memo::new(move |_| {
+        phase.with(|p| match p {
+            LoadPhase::Failed { error, .. } => wrap_tokens(error),
+            LoadPhase::Idle | LoadPhase::Loading { .. } | LoadPhase::Loaded { .. } => String::new(),
+        })
+    });
+    let pagination_error = Memo::new(move |_| {
+        phase.with(|p| match p {
+            LoadPhase::Loaded {
+                pagination: PaginationPhase::Failed { error, .. },
+                ..
+            } => Some(wrap_tokens(error)),
+            LoadPhase::Idle
+            | LoadPhase::Loading { .. }
+            | LoadPhase::Loaded {
+                pagination: PaginationPhase::Idle | PaginationPhase::LoadingMore { .. },
+                ..
+            }
+            | LoadPhase::Failed { .. } => None,
+        })
+    });
     let scaled_row_height = Signal::derive_local(|| {
         Gds::try_current().map_or(ROW_HEIGHT, |gds| {
             gds.appearance().typography().scaled(ROW_HEIGHT)
@@ -476,31 +490,9 @@ pub fn DirectoryPickerView(
         })
     });
 
-    let blank_press_attrs = Attrs::new().listener(
-        events::POINTER_DOWN,
-        ListenerOptions::CAPTURE,
-        move |ev: &mut EventCx<'_, events::PointerDown>| {
-            if ev.button != Some(PointerButton::Primary) {
-                return;
-            }
-            let Some(bounds) = device_to_css_bounds(surface_ref) else {
-                return;
-            };
-            let scale = list_ref.scale().max(1.0);
-            let scroll_y = CssPx(list_ref.scroll_position().offset.y.0 / scale);
-            let geometry = ListGeometry {
-                rows: row_count.get_untracked(),
-                row_height: scaled_row_height.get_untracked(),
-                header_height: scaled_header_height.get_untracked(),
-                inset_x: 0.0,
-                bottom_inset: 0.0,
-                scrollbar_width: DataListStyle::SCROLLBAR_LANE,
-            };
-            if geometry.is_blank(bounds, ev.position, scroll_y) {
-                picker_blank.clear_selection();
-            }
-        },
-    );
+    let on_blank_press = UnsyncCallback::new(move |()| {
+        picker_blank.clear_selection();
+    });
 
     view! {
         Picker(
@@ -540,87 +532,93 @@ pub fn DirectoryPickerView(
 
                 PickerLocation {
                     {move || {
-                        if editing.get() || page.with(Option::is_none) {
+                        if show_address_input.get() {
                             let p_input = picker_addr_input.clone();
                             let p_key_enter = picker_addr_submit.clone();
                             let p_key_esc = picker_addr_cancel.clone();
-                            AnyView::new(view! {
-                                Input(
-                                    node_ref = address_ref,
-                                    class = "gds-picker-address-input",
-                                    value = Binding::controlled(
-                                        address_text,
-                                        move |next| p_input.set_address(next),
-                                    ),
-                                    label = text_or_untracked(PickerCommand::EditLocation.label_id(), "Edit location"),
-                                    on:key_down = move |ev: &mut EventCx<'_, events::KeyDown>| {
-                                        if ev.key == Key::Named(NamedKey::Enter) && !ev.repeat {
-                                            p_key_enter.apply_address(address_text.get_untracked());
-                                            ev.prevent_default();
-                                            ev.stop_propagation();
-                                        } else if ev.key == Key::Named(NamedKey::Escape) && !ev.repeat {
-                                            p_key_esc.cancel_edit_location();
-                                            ev.prevent_default();
-                                            ev.stop_propagation();
+                            Either::Left(
+                                view! {
+                                    Input(
+                                        node_ref = address_ref,
+                                        class = "gds-picker-address-input",
+                                        value = Binding::controlled(
+                                            address_text,
+                                            move |next| p_input.set_address(next),
+                                        ),
+                                        a11y:label = move || location_label.get(),
+                                        on:key_down = move |ev: &mut EventCx<'_, events::KeyDown>| {
+                                            if ev.key == Key::Named(NamedKey::Enter) && !ev.repeat {
+                                                p_key_enter.apply_address(address_text.get_untracked());
+                                                ev.prevent_default();
+                                                ev.stop_propagation();
+                                            } else if ev.key == Key::Named(NamedKey::Escape) && !ev.repeat {
+                                                p_key_esc.cancel_edit_location();
+                                                ev.prevent_default();
+                                                ev.stop_propagation();
+                                            }
                                         }
-                                    }
-                                )
-                            })
+                                    )
+                                }
+                                .into_view(),
+                            )
                         } else {
                             let p_crumb = picker_crumb.clone();
                             let full_path = Signal::derive_local(move || {
                                 page.with(|p| p.as_ref().map(|loc| loc.location.path.clone()))
                                     .unwrap_or_default()
                             });
-                            AnyView::new(view! {
-                                HintTooltip(text = full_path) {
-                                    box(
-                                        class = "gds-picker-location-scroll",
-                                        attr:data-testid = "picker-location",
-                                    ) {
-                                        Breadcrumb(
-                                            class = "gds-picker-breadcrumbs",
-                                            label = text_or_untracked(PickerCommand::EditLocation.label_id(), "Edit location"),
+                            Either::Right(
+                                view! {
+                                    HintTooltip(text = full_path) {
+                                        box(
+                                            class = "gds-picker-location-scroll",
+                                            attr:data-testid = "picker-location",
                                         ) {
-                                            BreadcrumbList {
-                                                {move || {
-                                                    let Some(current_page) = page.get() else {
-                                                        return AnyView::new(());
-                                                    };
-                                                    let current_path = current_page.location.path.clone();
-                                                    let current_label = current_page.location.label;
-                                                    let ancestors: Vec<(usize, Location)> = current_page
-                                                        .ancestors
-                                                        .into_iter()
-                                                        .filter(|loc| loc.path != current_path)
-                                                        .enumerate()
-                                                        .collect();
-                                                    let p_nav = Signal::stored_local(p_crumb.clone());
-                                                    AnyView::new(view! {
-                                                        for item in move || ancestors.clone(), key = |(idx, loc)| (*idx, loc.path.clone()) {
+                                            Breadcrumb(
+                                                class = "gds-picker-breadcrumbs",
+                                                a11y:label = move || location_label.get(),
+                                            ) {
+                                                BreadcrumbList {
+                                                    {move || {
+                                                        let Some(current_page) = page.get() else {
+                                                            return AnyView::new(());
+                                                        };
+                                                        let current_path = current_page.location.path.clone();
+                                                        let current_label = current_page.location.label;
+                                                        let ancestors: Vec<(usize, Location)> = current_page
+                                                            .ancestors
+                                                            .into_iter()
+                                                            .filter(|loc| loc.path != current_path)
+                                                            .enumerate()
+                                                            .collect();
+                                                        let p_nav = Signal::stored_local(p_crumb.clone());
+                                                        AnyView::new(view! {
+                                                            for item in move || ancestors.clone(), key = |(idx, loc)| (*idx, loc.path.clone()) {
+                                                                BreadcrumbItem {
+                                                                    BreadcrumbLink(
+                                                                        on:click = {
+                                                                            let nav_path = item.1.path.clone();
+                                                                            let nav_picker = p_nav.get_untracked();
+                                                                            move |_| nav_picker.navigate(nav_path.clone())
+                                                                        },
+                                                                    ) {{item.1.label}}
+                                                                }
+                                                                BreadcrumbSeparator()
+                                                            }
                                                             BreadcrumbItem {
-                                                                BreadcrumbLink(
-                                                                    on:click = {
-                                                                        let nav_path = item.1.path.clone();
-                                                                        let nav_picker = p_nav.get_untracked();
-                                                                        move |_| nav_picker.navigate(nav_path.clone())
-                                                                    },
-                                                                ) {{item.1.label}}
+                                                                BreadcrumbPage(class = "gds-picker-current-crumb") {
+                                                                    {current_label}
+                                                                }
                                                             }
-                                                            BreadcrumbSeparator()
-                                                        }
-                                                        BreadcrumbItem {
-                                                            BreadcrumbPage(class = "gds-picker-current-crumb") {
-                                                                {current_label}
-                                                            }
-                                                        }
-                                                    })
-                                                }}
+                                                        })
+                                                    }}
+                                                }
                                             }
                                         }
                                     }
                                 }
-                            })
+                                .into_view(),
+                            )
                         }
                     }}
                 }
@@ -670,44 +668,18 @@ pub fn DirectoryPickerView(
 
             PickerToolbar {
                 box(class = "gds-picker-search-wrap") {
-                    InputGroup(class = "gds-picker-search-group") {
-                        InputGroupAddon {
-                            Icon(name = IconName::Search, size = 16.0)
-                        }
-                        InputGroupInput(
-                            node_ref = filter_ref,
-                            placeholder = text_or_untracked(PickerCommand::Filter.label_id(), "Filter folders…"),
-                            a11y:label = move || filter_placeholder.get(),
-                            value = Binding::controlled(
-                                filter_query,
-                                move |next| picker_filter.set_filter(next),
-                            ),
-                        ) {}
-                        {move || {
-                            if filter_query.get().is_empty() {
-                                return None;
-                            }
-                            let p_clear = picker_filter_clear.clone();
-                            let f_ref = filter_ref;
-                            Some(
-                                view! {
-                                    InputGroupAddon(align = InputGroupAddonAlign::InlineEnd) {
-                                        InputGroupButton(
-                                            size = InputGroupButtonSize::IconXs,
-                                            a11y:label = move || clear_filter_label.get(),
-                                            on:click = move |_| {
-                                                p_clear.set_filter(String::new());
-                                                f_ref.focus();
-                                            },
-                                        ) {
-                                            Icon(name = IconName::X, size = 14.0)
-                                        }
-                                    }
-                                }
-                                .into_view(),
-                            )
-                        }}
-                    }
+                    InputField(
+                        node_ref = filter_ref,
+                        compact = true,
+                        leading_icon = IconName::Search,
+                        clearable = true,
+                        placeholder = filter_placeholder,
+                        label = filter_placeholder,
+                        value = Binding::controlled(
+                            filter_query,
+                            move |next| picker_filter.set_filter(next),
+                        ),
+                    )
                 }
                 IconButton(
                     icon = IconName::Eye,
@@ -720,23 +692,27 @@ pub fn DirectoryPickerView(
             }
 
             PickerContent {
-                {move || match phase.get() {
-                    LoadPhase::Loading { request, .. } => {
-                        let target_path = request.path.unwrap_or_default();
-                        let wrapped_target = wrap_tokens(&target_path);
+                {move || match content_state.get() {
+                    ContentState::Loading => {
                         let p_cancel = picker_cancel_load.clone();
                         Either::Left(Either::Left(Either::Left(view! {
                             box(class = "gds-picker-center", attr:data-testid = "picker-loading") {
                                 Empty {
-                                    Spinner(label = text_or_untracked("picker-loading", "Loading folders…"))
+                                    Spinner(
+                                        size = 24.0,
+                                        label = loading_label,
+                                    )
                                     EmptyHeader {
-                                        EmptyTitle {{loading_label.get()}}
-                                        {(!wrapped_target.is_empty()).then(|| {
-                                            view! {
-                                                EmptyDescription {{wrapped_target}}
-                                            }
-                                            .into_view()
-                                        })}
+                                        EmptyTitle {{move || loading_label.get()}}
+                                        {move || {
+                                            let target = loading_target.get();
+                                            (!target.is_empty()).then(|| {
+                                                view! {
+                                                    EmptyDescription {{target}}
+                                                }
+                                                .into_view()
+                                            })
+                                        }}
                                     }
                                     EmptyContent {
                                         Button(
@@ -745,22 +721,21 @@ pub fn DirectoryPickerView(
                                             on:click = move |_| p_cancel.cancel_loading(),
                                         ) {
                                             Icon(name = IconName::X, size = 16.0)
-                                            text {{stop_label.get()}}
+                                            text {{move || stop_label.get()}}
                                         }
                                     }
                                 }
                             }
                         })))
                     }
-                    LoadPhase::Failed { error: err_msg, .. } => {
+                    ContentState::Failed => {
                         let p_retry = picker_retry.clone();
-                        let wrapped_err = wrap_tokens(&err_msg);
                         Either::Left(Either::Left(Either::Right(view! {
                             box(class = "gds-picker-center", attr:data-testid = "picker-failed") {
                                 Empty {
                                     EmptyHeader {
-                                        EmptyTitle {{failed_title.get()}}
-                                        EmptyDescription {{wrapped_err}}
+                                        EmptyTitle {{move || failed_title.get()}}
+                                        EmptyDescription {{move || failed_error.get()}}
                                     }
                                     EmptyContent {
                                         Button(
@@ -770,14 +745,14 @@ pub fn DirectoryPickerView(
                                             on:click = move |_| p_retry.refresh(),
                                         ) {
                                             Icon(name = IconName::RefreshCw, size = 16.0)
-                                            text {{retry_label.get()}}
+                                            text {{move || retry_label.get()}}
                                         }
                                     }
                                 }
                             }
                         })))
                     }
-                    LoadPhase::Idle => {
+                    ContentState::Idle => {
                         let p_reload = picker_retry.clone();
                         Either::Left(Either::Right(view! {
                             box(class = "gds-picker-center", attr:data-testid = "picker-idle") {
@@ -791,113 +766,158 @@ pub fn DirectoryPickerView(
                                             on:click = move |_| p_reload.refresh(),
                                         ) {
                                             Icon(name = IconName::RefreshCw, size = 16.0)
-                                            text {{refresh_label.get()}}
+                                            text {{move || refresh_label.get()}}
                                         }
                                     }
                                 }
                             }
                         }))
                     }
-                    LoadPhase::Loaded { pagination, .. } => {
-                        let pagination_error = match pagination {
-                            PaginationPhase::Failed { error, .. } => Some(error),
-                            PaginationPhase::Idle | PaginationPhase::LoadingMore { .. } => None,
-                        };
-
-                        if rows.with(DirectoryRows::is_empty) && pagination_error.is_none() {
-                            let msg = if filter_query.get().is_empty() {
-                                empty_title.get()
-                            } else {
-                                no_matches_title.get()
-                            };
-                            Either::Right(Either::Left(view! {
-                                box(class = "gds-picker-center", attr:data-testid = "picker-empty") {
-                                    Empty {
-                                        Icon(name = IconName::Folder, size = 24.0)
-                                        EmptyHeader {
-                                            EmptyTitle {{msg}}
-                                        }
+                    ContentState::Empty => {
+                        Either::Right(Either::Left(view! {
+                            box(class = "gds-picker-center", attr:data-testid = "picker-empty") {
+                                Empty {
+                                    Icon(name = IconName::Folder, size = 24.0)
+                                    EmptyHeader {
+                                        EmptyTitle {{move || {
+                                            if filter_query.get().is_empty() {
+                                                empty_title.get()
+                                            } else {
+                                                no_matches_title.get()
+                                            }
+                                        }}}
                                     }
                                 }
-                            }))
-                        } else {
-                            let p_row = picker_row.clone();
-                            let p_scroll = picker_scroll.clone();
-                            let p_retry_more = picker_retry.clone();
-                            let l_ref = list_ref;
-                            let blank_attrs = blank_press_attrs.clone();
-                            Either::Right(Either::Right(view! {
-                                box(class = "gds-picker-table-host") {
-                                    ListSurface(
-                                        node_ref = surface_ref,
-                                        row_height = scaled_row_height,
-                                        header_height = scaled_header_height,
-                                        class = "gds-picker-list-surface",
-                                        attr:data-style = "plain",
-                                        {..blank_attrs}
-                                    ) {
-                                        box(class = "gds-picker-header") {
-                                            text {{move || name_header_label.get()}}
-                                        }
-                                        VirtualList(
-                                            node_ref = list_ref,
-                                            class = "gds-picker-list",
-                                            count = row_count,
-                                            row_size = scaled_row_height,
-                                            overscan = 4,
-                                            label = text_or_untracked("picker-folders", "Folders"),
-                                            on:scroll = move |_| {
-                                                let pos = l_ref.scroll_position();
-                                                if pos.content_size.height.0 > 0.0
-                                                    && pos.remaining().height.0
-                                                        <= scaled_row_height.get_untracked()
-                                                            * (TABLE_LOAD_MORE_THRESHOLD as f32)
-                                                            * l_ref.scale()
-                                                {
-                                                    p_scroll.load_more();
+                            }
+                        }))
+                    }
+                    ContentState::List => {
+                        let p_row = picker_row.clone();
+                        let p_scroll = picker_scroll.clone();
+                        let p_retry_more = picker_retry.clone();
+                        let l_ref = list_ref;
+                        Either::Right(Either::Right(view! {
+                            box(class = "gds-picker-table-host") {
+                                ListSurface(
+                                    node_ref = surface_ref,
+                                    scroll_ref = list_ref,
+                                    rows = row_count,
+                                    row_height = scaled_row_height,
+                                    header_height = scaled_header_height,
+                                    inset_x = 0.0_f32,
+                                    bottom_inset = 0.0_f32,
+                                    on_blank_press = on_blank_press,
+                                    class = "gds-picker-list-surface",
+                                ) {
+                                    box(class = "gds-picker-header") {
+                                        text {{move || name_header_label.get()}}
+                                    }
+                                    VirtualList(
+                                        node_ref = list_ref,
+                                        class = "gds-picker-list",
+                                        count = row_count,
+                                        row_size = scaled_row_height,
+                                        overscan = 4,
+                                        a11y:label = move || folders_label.get(),
+                                        on:scroll = move |_| {
+                                            let pos = l_ref.scroll_position();
+                                            if pos.content_size.height.0 > 0.0
+                                                && pos.remaining().height.0
+                                                    <= scaled_row_height.get_untracked()
+                                                        * (TABLE_LOAD_MORE_THRESHOLD as f32)
+                                                        * l_ref.scale()
+                                            {
+                                                p_scroll.load_more();
+                                            }
+                                        },
+                                        row = move |index: usize| {
+                                            let row_entry =
+                                                Memo::new(move |_| rows.with(|r| r.get(index).cloned()));
+                                            let has_entry =
+                                                Memo::new(move |_| row_entry.with(Option::is_some));
+                                            let tip_path = Signal::derive_local(move || {
+                                                row_entry.with(|entry| {
+                                                    entry
+                                                        .as_ref()
+                                                        .map(|item| item.location.path.clone())
+                                                        .unwrap_or_default()
+                                                })
+                                            });
+                                            let p_click = p_row.clone();
+                                            let p_dbl = p_row.clone();
+                                            move || {
+                                                if !has_entry.get() {
+                                                    return Either::Left(());
                                                 }
-                                            },
-                                            row = move |index: usize| {
-                                                let entry = rows.with(|r| r.get(index).cloned());
-                                                let Some(entry) = entry else {
-                                                    return AnyView::new(());
-                                                };
-                                                let path = entry.location.path;
-                                                let label = entry.location.label;
-                                                let is_hidden = entry.hidden;
-                                                let p_click = p_row.clone();
-                                                let p_dbl = p_row.clone();
-                                                let open_path = path.clone();
-                                                let tip_path = Signal::stored_local(path);
-                                                AnyView::new(view! {
-                                                    HintTooltip(text = tip_path) {
-                                                        control(
-                                                            class = "gds-picker-row",
-                                                            tabindex = Focus::Sequential,
-                                                            a11y:role = Role::ListItem,
-                                                            a11y:label = label.clone(),
-                                                            attr:data-hidden = is_hidden.then(|| "true".to_owned()),
-                                                            attr:data-selected = move || {
-                                                                (selected_index.get() == Some(index)).then(|| "true".to_owned())
-                                                            },
-                                                            on:click = move |_| p_click.select_row(index),
-                                                            on:double_click = move |_| p_dbl.navigate(open_path.clone()),
-                                                        ) {
-                                                            Icon(
-                                                                name = IconName::Folder,
-                                                                size = SIDEBAR_ICON_SIZE,
-                                                                class = "gds-picker-row__icon",
-                                                            )
-                                                            text(class = "gds-picker-row__label") {{label}}
+                                                let p_click = p_click.clone();
+                                                let p_dbl = p_dbl.clone();
+                                                Either::Right(
+                                                    view! {
+                                                        HintTooltip(text = tip_path) {
+                                                            control(
+                                                                class = "gds-picker-row",
+                                                                tabindex = Focus::Sequential,
+                                                                a11y:role = Role::ListItem,
+                                                                a11y:label = move || {
+                                                                    row_entry.with(|entry| {
+                                                                        entry
+                                                                            .as_ref()
+                                                                            .map(|item| item.location.label.clone())
+                                                                            .unwrap_or_default()
+                                                                    })
+                                                                },
+                                                                attr:data-hidden = move || {
+                                                                    row_entry
+                                                                        .with(|entry| {
+                                                                            entry
+                                                                                .as_ref()
+                                                                                .is_some_and(|item| item.hidden)
+                                                                        })
+                                                                        .then(|| "true".to_owned())
+                                                                },
+                                                                attr:data-selected = move || {
+                                                                    (selected_index.get() == Some(index))
+                                                                        .then(|| "true".to_owned())
+                                                                },
+                                                                on:click = move |_| p_click.select_row(index),
+                                                                on:double_click = move |_| {
+                                                                    if let Some(open_path) = row_entry
+                                                                        .try_with_untracked(|entry| {
+                                                                            entry
+                                                                                .as_ref()
+                                                                                .map(|item| item.location.path.clone())
+                                                                        })
+                                                                        .flatten()
+                                                                    {
+                                                                        p_dbl.navigate(open_path);
+                                                                    }
+                                                                },
+                                                            ) {
+                                                                Icon(
+                                                                    name = IconName::Folder,
+                                                                    size = SIDEBAR_ICON_SIZE,
+                                                                    class = "gds-picker-row__icon",
+                                                                )
+                                                                text(class = "gds-picker-row__label") {{move || {
+                                                                    row_entry.with(|entry| {
+                                                                        entry
+                                                                            .as_ref()
+                                                                            .map(|item| item.location.label.clone())
+                                                                            .unwrap_or_default()
+                                                                    })
+                                                                }}}
+                                                            }
                                                         }
                                                     }
-                                                })
+                                                    .into_view(),
+                                                )
                                             }
-                                        )
-                                    }
-                                    {pagination_error.map(move |err_msg| {
-                                        let wrapped_err = wrap_tokens(&err_msg);
-                                        let p_retry = p_retry_more.clone();
+                                        }
+                                    )
+                                }
+                                {move || {
+                                    let p_retry = p_retry_more.clone();
+                                    pagination_error.get().map(move |wrapped_err| {
                                         view! {
                                             row(
                                                 class = "gds-picker-pagination-error",
@@ -911,15 +931,15 @@ pub fn DirectoryPickerView(
                                                     on:click = move |_| p_retry.refresh(),
                                                 ) {
                                                     Icon(name = IconName::RefreshCw, size = 14.0)
-                                                    text {{retry_label.get()}}
+                                                    text {{move || retry_label.get()}}
                                                 }
                                             }
                                         }
                                         .into_view()
-                                    })}
-                                }
-                            }))
-                        }
+                                    })
+                                }}
+                            }
+                        }))
                     }
                 }}
             }
@@ -928,7 +948,10 @@ pub fn DirectoryPickerView(
                 {move || {
                     any_pending.get().then(|| {
                         view! {
-                            Spinner(label = text_or_untracked("picker-loading", "Loading folders…"))
+                            Spinner(
+                                size = 14.0,
+                                label = loading_label,
+                            )
                         }
                         .into_view()
                     })
@@ -957,22 +980,11 @@ pub fn DirectoryPickerDialog(
 ) -> impl IntoView {
     install_directory_picker_stylesheets();
 
-    let title =
-        title.unwrap_or_else(|| Signal::derive_local(|| text_or("picker-title", "Select folder")));
-    let confirm_label = confirm_label
-        .unwrap_or_else(|| Signal::derive_local(|| text_or("picker-select", "Select folder")));
-    let cancel_label = Signal::derive_local(|| text_or("dialog-cancel", "Cancel"));
+    let title = title.unwrap_or_else(|| i18n_signal_or("picker-title", "Select folder"));
+    let confirm_label =
+        confirm_label.unwrap_or_else(|| i18n_signal_or("picker-select", "Select folder"));
+    let cancel_label = i18n_signal_or("dialog-cancel", "Cancel");
 
-    let settled = Rc::new(Cell::new(false));
-    let reset_settled = {
-        let settled = Rc::clone(&settled);
-        RenderEffect::new(move |_| {
-            if open.get() == Some(true) {
-                settled.set(false);
-            }
-        })
-    };
-    on_cleanup_local(move || drop(reset_settled));
     let picker_confirm = picker.clone();
     let picker_cancel_close = picker.clone();
     let can_accept = picker.can_accept();
@@ -980,36 +992,19 @@ pub fn DirectoryPickerDialog(
     let editing_loc = picker.is_editing_location();
     let dismiss_on_escape = Signal::derive_local(move || !editing_loc.get());
 
-    let on_decision = {
-        let settled = Rc::clone(&settled);
-        UnsyncCallback::new(move |decision: DialogDecision| {
-            match decision {
-                DialogDecision::Confirm => {
-                    let Some(location) = picker_confirm.selected_location() else {
-                        return;
-                    };
-                    if settled.replace(true) {
-                        return;
-                    }
-                    open.write(false);
-                    on_select.run(location);
-                }
-                DialogDecision::Cancel | DialogDecision::Dismiss => {
-                    if settled.replace(true) {
-                        return;
-                    }
-                    picker_cancel_close.cancel_loading();
-                    open.write(false);
-                    if let Some(on_cancel) = on_cancel {
-                        on_cancel.run(());
-                    }
-                }
+    let on_decision = UnsyncCallback::new(move |decision: DialogDecision| match decision {
+        DialogDecision::Confirm => {
+            if let Some(location) = picker_confirm.selected_location() {
+                on_select.run(location);
             }
-            if let Some(anchor) = anchor {
-                anchor.restore();
+        }
+        DialogDecision::Cancel | DialogDecision::Dismiss => {
+            picker_cancel_close.cancel_loading();
+            if let Some(on_cancel) = on_cancel {
+                on_cancel.run(());
             }
-        })
-    };
+        }
+    });
 
     view! {
         ModalDialog(
@@ -1017,7 +1012,6 @@ pub fn DirectoryPickerDialog(
             size = DialogSize::Lg,
             disabled = disabled,
             dismiss_on_escape = dismiss_on_escape,
-            close_on_confirm = false,
             anchor = anchor,
             on_decision = on_decision,
             class = "gds-picker-dialog",
@@ -1034,7 +1028,6 @@ pub fn DirectoryPickerDialog(
                             confirm_label = confirm_label,
                             cancel_label = cancel_label,
                             disabled = disabled,
-                            on_decision = on_decision,
                         )
                     }
                 }

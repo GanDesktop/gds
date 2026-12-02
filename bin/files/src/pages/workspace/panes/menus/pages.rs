@@ -5,12 +5,13 @@ use gds::ui::IconName;
 use gds::ui::button::IconButtonProps;
 use gds::ui::menu::MenuEntry;
 use zgui::prelude::*;
-use zgui::reactive::UnsyncCallback;
+use zgui::reactive::{UnsyncCallback, enter_non_reactive_zone};
 use zgui::view;
 
 use super::super::inspection::Inspection;
 use super::actions::{change_volume, place_location};
 use super::columns::{column_menu, sort_entries};
+use super::surface::page_menu;
 use crate::{
     entities::{
         file::ViewMode,
@@ -21,7 +22,7 @@ use crate::{
         operations::{DeviceOps, Dispatch, LocalOps, RemoteOps},
         projection::{Geometry, Rows, UiState},
         state::{
-            context::Context,
+            context::{Context, local_memo},
             model::{Contents, Row, TRASH_TASK_KEY, remote_task_key},
         },
     },
@@ -88,7 +89,7 @@ fn page_menu_item(
         destructive: false,
         on_select: UnsyncCallback::new(move |()| {
             if let Some(ctx) = weak.upgrade() {
-                ctx.0.owner.with(|| action(&ctx));
+                ctx.services().owner.with(|| action(&ctx));
             }
         }),
     }
@@ -108,11 +109,9 @@ fn special_actions(ctx: &Context) -> Option<Vec<Action>> {
         location,
         contents_loaded,
         loading,
-        file_busy,
         grid,
         selected,
         empty,
-        reloading,
         pure_tag_catalogue,
         in_picker,
     ) = ctx.read(|state| {
@@ -128,15 +127,14 @@ fn special_actions(ctx: &Context) -> Option<Vec<Action>> {
             tab.navigation.location().clone(),
             contents_loaded,
             loading,
-            state.operation.busy(),
             tab.mode == ViewMode::Grid,
             tab.selected(),
             tab.rows.is_empty(),
-            state.favorites_reload.is_some(),
             tab.is_pure_tag_catalogue(),
             state.picker.is_some(),
         )
     });
+    let file_busy = ctx.is_files_task_busy();
     let trash_busy = ctx.is_background_task_busy(TRASH_TASK_KEY) || loading;
     let busy = file_busy || loading;
     let one = if let [row] = selected.as_slice() {
@@ -179,7 +177,7 @@ fn special_actions(ctx: &Context) -> Option<Vec<Action>> {
             ),
         ],
         Location::Volumes => {
-            let snapshot = ctx.0.volumes.snapshot();
+            let snapshot = ctx.services().volumes.snapshot();
             let devices = DeviceOps(ctx);
             let volume = one.and_then(|row| match row {
                 Row::Volume(volume) if !devices.device_is_busy(&volume.id) => Some(volume),
@@ -239,7 +237,7 @@ fn special_actions(ctx: &Context) -> Option<Vec<Action>> {
                     "remote-add-location",
                     IconName::Plus,
                     |c| RemoteOps(c).connect_server(),
-                    !ctx.0.connector.is_connecting(),
+                    !ctx.services().connector.is_connecting(),
                 ));
             }
             actions
@@ -248,7 +246,11 @@ fn special_actions(ctx: &Context) -> Option<Vec<Action>> {
         Location::Remote(_) => {
             let remote_busy = busy || ctx.is_background_task_busy(&remote_task_key(tab_id));
             let favorite = ctx.read(|state| state.places.is_favorite(&location));
-            let show_hidden = ctx.0.preferences.state().with(|p| p.files.show_hidden);
+            let show_hidden = ctx
+                .services()
+                .preferences
+                .state()
+                .with(|p| p.files.show_hidden);
             vec![
                 Action::new(
                     if grid { "view-list" } else { "view-grid" },
@@ -334,7 +336,7 @@ fn special_actions(ctx: &Context) -> Option<Vec<Action>> {
                 .as_ref()
                 .is_some_and(|place| ctx.read(|state| state.places.is_favorite(place)));
             let details_permitted = Geometry(ctx).details_permitted();
-            let details_visible = ctx.0.details.get();
+            let details_visible = ctx.chrome().details.get();
             let has_selected_tag = selected.iter().any(|row| matches!(row, Row::Tag(_)));
 
             let mut actions = vec![
@@ -369,7 +371,7 @@ fn special_actions(ctx: &Context) -> Option<Vec<Action>> {
                     details_permitted && !pure_tag_catalogue,
                 )
                 .checked(details_visible && details_permitted && !pure_tag_catalogue),
-                refresh(!busy && !reloading),
+                refresh(!busy),
             ];
             if recent {
                 actions.push(Action::new(
@@ -395,43 +397,49 @@ fn special_actions(ctx: &Context) -> Option<Vec<Action>> {
     Some(actions)
 }
 
-fn special_page_entries(ctx: &Context) -> Option<Vec<MenuEntry>> {
-    Some(
-        special_actions(ctx)?
-            .into_iter()
-            .map(|action| {
-                let weak = ctx.downgrade();
-                let run = action.run;
-                let on_select = UnsyncCallback::new(move |()| {
-                    if let Some(ctx) = weak.upgrade() {
-                        ctx.0.owner.with(|| run(&ctx));
-                    }
-                });
-                if action.checked && action.command != Some(Command::Favorite) {
-                    MenuEntry::Checkbox {
-                        label: i18n::text(action.label),
-                        shortcut: action.command.map(Command::shortcut),
-                        checked: true,
-                        disabled: !action.enabled,
-                        on_toggle: UnsyncCallback::new(move |_| on_select.run(())),
-                    }
-                } else {
-                    let icon = if action.checked && action.command == Some(Command::Favorite) {
-                        IconName::StarOff
-                    } else {
-                        action.icon
-                    };
-                    MenuEntry::Item {
-                        label: i18n::text(action.label),
-                        icon: Some(icon),
-                        shortcut: action.command.map(Command::shortcut),
-                        disabled: !action.enabled,
-                        destructive: false,
-                        on_select,
-                    }
+fn action_entries(ctx: &Context, actions: impl IntoIterator<Item = Action>) -> Vec<MenuEntry> {
+    actions
+        .into_iter()
+        .map(|action| {
+            let weak = ctx.downgrade();
+            let run = action.run;
+            let on_select = UnsyncCallback::new(move |()| {
+                if let Some(ctx) = weak.upgrade() {
+                    ctx.services().owner.with(|| run(&ctx));
                 }
-            })
-            .collect(),
+            });
+            if action.checked && action.command != Some(Command::Favorite) {
+                MenuEntry::Checkbox {
+                    label: i18n::text(action.label),
+                    shortcut: action.command.map(Command::shortcut),
+                    checked: true,
+                    disabled: !action.enabled,
+                    on_toggle: UnsyncCallback::new(move |_| on_select.run(())),
+                }
+            } else {
+                let icon = if action.checked && action.command == Some(Command::Favorite) {
+                    IconName::StarOff
+                } else {
+                    action.icon
+                };
+                MenuEntry::Item {
+                    label: i18n::text(action.label),
+                    icon: Some(icon),
+                    shortcut: action.command.map(Command::shortcut),
+                    disabled: !action.enabled,
+                    destructive: action.command == Some(Command::DeletePermanent),
+                    on_select,
+                }
+            }
+        })
+        .collect()
+}
+
+fn remote_more_entries(ctx: &Context) -> Vec<MenuEntry> {
+    let actions = special_actions(ctx).into_iter().flatten();
+    action_entries(
+        ctx,
+        actions.filter(|action| action.command != Some(Command::ViewMode)),
     )
 }
 
@@ -440,7 +448,8 @@ pub(super) fn page_entries(ctx: &Context) -> Vec<MenuEntry> {
     let ui_state = UiState(ctx);
     let include_filter = geometry.height_tier_untracked() == gds::ui::window::HeightTier::Micro
         && ui_state.filter_available_untracked();
-    if let Some(mut entries) = special_page_entries(ctx) {
+    if let Some(actions) = special_actions(ctx) {
+        let mut entries = action_entries(ctx, actions);
         if include_filter {
             entries.insert(
                 0,
@@ -469,7 +478,7 @@ pub(super) fn page_entries(ctx: &Context) -> Vec<MenuEntry> {
     let favorite =
         ctx.read_untracked(|state| state.places.is_favorite(state.tab().navigation.location()));
     let columns = Rows(ctx).configurable_columns_untracked();
-    let show_hidden = ctx.0.preferences.snapshot().files.show_hidden;
+    let show_hidden = ctx.services().preferences.snapshot().files.show_hidden;
     let details_disabled =
         !geometry.details_permitted_untracked() || !ui_state.details_available_structure();
 
@@ -524,12 +533,11 @@ pub(super) fn page_entries(ctx: &Context) -> Vec<MenuEntry> {
         let weak = ctx.downgrade();
         move || {
             if let Some(ctx) = weak.upgrade() {
-                ctx.0.owner.with(|| {
-                    let visible = ctx.0.preferences.snapshot().files.show_hidden;
+                ctx.services().owner.with(|| {
+                    let visible = ctx.services().preferences.snapshot().files.show_hidden;
                     ctx.edit_preferences(|preferences| {
                         preferences.files.show_hidden = !visible;
                     });
-                    Navigator(&ctx).refresh();
                 });
             }
         }
@@ -579,37 +587,113 @@ pub(super) fn page_entries(ctx: &Context) -> Vec<MenuEntry> {
     entries
 }
 
-pub(super) fn special_page_actions(ctx: &Context) -> Option<AnyView> {
-    let actions = special_actions(ctx)?;
-    let is_remote = ctx.read(|state| {
-        matches!(state.tab().navigation.location(), Location::Remote(_))
-            && matches!(state.tab().contents, Contents::Remote { .. })
+pub(super) fn has_special_page_actions(ctx: &Context) -> bool {
+    !ctx.read_structure(|state| {
+        matches!(
+            state.tab().navigation.location(),
+            Location::Directory(_) | Location::Volume { .. }
+        )
+    })
+}
+
+pub(super) fn special_page_actions(ctx: &Context) -> AnyView {
+    let ctx = ctx.clone();
+    let is_remote = local_memo({
+        let ctx = ctx.clone();
+        move || {
+            ctx.read_structure(|state| {
+                matches!(state.tab().navigation.location(), Location::Remote(_))
+                    && matches!(state.tab().contents, Contents::Remote { .. })
+            })
+        }
     });
-    let mut buttons = Vec::with_capacity(actions.len() + usize::from(is_remote));
-    if is_remote {
-        buttons.push(column_menu(ctx));
-    }
-    buttons.extend(actions.into_iter().map(|action| {
-        let click_ctx = ctx.clone();
-        let run = action.run;
-        AnyView::new(view! {
-            IconButton(
-                icon = action.icon,
-                label = i18n::text(action.label),
-                active = Signal::stored_local(action.checked),
-                disabled = Signal::stored_local(!action.enabled),
-                shortcut = action.command.map(Command::shortcut),
-                on:click = move |_| {
-                    if action.enabled {
-                        run(&click_ctx);
-                    }
+    let remote_mode = local_memo({
+        let ctx = ctx.clone();
+        move || {
+            let (loaded_remote, tab_id, loading, grid) = ctx.read_structure(|state| {
+                let tab = state.tab();
+                (
+                    matches!(tab.navigation.location(), Location::Remote(_))
+                        && matches!(tab.contents, Contents::Remote { .. }),
+                    tab.id,
+                    tab.navigation.is_loading(),
+                    tab.mode == ViewMode::Grid,
+                )
+            });
+            if !loaded_remote {
+                return (false, false);
+            }
+            let busy = loading
+                || ctx.is_files_task_busy()
+                || ctx.is_background_task_busy(&remote_task_key(tab_id));
+            (grid, busy)
+        }
+    });
+    let remote_grid = local_memo(move || remote_mode.get().0);
+    let remote_busy = local_memo(move || remote_mode.get().1);
+
+    AnyView::new(move || {
+        if is_remote.get() {
+            let _z = enter_non_reactive_zone();
+            let toggle_ctx = ctx.clone();
+            let view_toggle = AnyView::new(move || {
+                let grid = remote_grid.get();
+                let click_ctx = toggle_ctx.clone();
+                view! {
+                    IconButton(
+                        icon = if grid { IconName::List } else { IconName::LayoutGrid },
+                        label = Signal::derive_local(move || {
+                            i18n::text(if grid { "view-list" } else { "view-grid" })
+                        }),
+                        disabled = remote_busy,
+                        shortcut = Some(Command::ViewMode.shortcut()),
+                        on:click = move |_| {
+                            if !remote_busy.get_untracked() {
+                                Navigator(&click_ctx).toggle_view();
+                            }
+                        }
+                    )
                 }
-            )
+            });
+            return AnyView::new(view! {
+                row(class = "gds-files-page-action-strip") {
+                    {{column_menu(&ctx)}}
+                    {view_toggle}
+                    {{page_menu(&ctx, remote_more_entries)}}
+                }
+            });
+        }
+        let dyn_ctx = ctx.clone();
+        AnyView::new(move || {
+            let Some(actions) = special_actions(&dyn_ctx) else {
+                return AnyView::new(());
+            };
+            let buttons = actions
+                .into_iter()
+                .map(|action| {
+                    let click_ctx = dyn_ctx.clone();
+                    let run = action.run;
+                    AnyView::new(view! {
+                        IconButton(
+                            icon = action.icon,
+                            label = i18n::text(action.label),
+                            active = Signal::stored_local(action.checked),
+                            disabled = Signal::stored_local(!action.enabled),
+                            shortcut = action.command.map(Command::shortcut),
+                            on:click = move |_| {
+                                if action.enabled {
+                                    run(&click_ctx);
+                                }
+                            }
+                        )
+                    })
+                })
+                .collect::<Vec<_>>();
+            AnyView::new(view! {
+                row(class = "gds-files-page-action-strip") {{buttons}}
+            })
         })
-    }));
-    Some(AnyView::new(view! {
-        row(class = "gds-files-page-action-strip") {{buttons}}
-    }))
+    })
 }
 
 fn toggle_remote_hidden(ctx: &Context) {
@@ -660,7 +744,7 @@ fn selected_or_current_volume(ctx: &Context) -> Option<volumes::Volume> {
     })
 }
 
-fn mount_selected_volume(ctx: &Context) {
+pub(super) fn mount_selected_volume(ctx: &Context) {
     if let Some(volume) = selected_or_current_volume(ctx)
         && volume.mount_points.is_empty()
         && volume.mountable
@@ -670,7 +754,7 @@ fn mount_selected_volume(ctx: &Context) {
     }
 }
 
-fn unmount_selected_volume(ctx: &Context) {
+pub(super) fn unmount_selected_volume(ctx: &Context) {
     if let Some(volume) = selected_or_current_volume(ctx)
         && volume.can_unmount()
     {

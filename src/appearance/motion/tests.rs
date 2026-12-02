@@ -128,17 +128,19 @@ fn reactive_motion_zeroes_durations_in_css_when_reduced() {
 
         motion.set_enabled(false);
         assert!(!motion.enabled());
-        let css = gds.appearance().gds_stylesheet_css();
-        assert!(css.contains("--gds-motion-reduced: 1;"));
-        assert!(css.contains("--gds-motion-fast: 0ms;"));
-        assert!(css.contains("--gds-motion-inline: 0ms;"));
-        assert!(css.contains("--gds-motion-normal: 0ms;"));
-        assert!(css.contains("--gds-motion-slow: 0ms;"));
-        assert!(css.contains("--zui-motion-duration-fast: 0ms;"));
-        assert!(css.contains("--zui-motion-duration-normal: 0ms;"));
-        assert!(css.contains("--zui-motion-duration-slow: 0ms;"));
-        assert!(css.contains("--zui-motion-duration-slower: 0ms;"));
-        assert!(css.contains("--zui-motion-duration-slowest: 0ms;"));
+        let gds_css = gds.appearance().gds_stylesheet_css();
+        assert!(gds_css.contains("--gds-motion-reduced: 1;"));
+        assert!(gds_css.contains("--gds-motion-fast: 0ms;"));
+        assert!(gds_css.contains("--gds-motion-inline: 0ms;"));
+        assert!(gds_css.contains("--gds-motion-normal: 0ms;"));
+        assert!(gds_css.contains("--gds-motion-slow: 0ms;"));
+        assert!(!gds_css.contains("--zui-motion-duration-"));
+        let full_css = gds.appearance().full_stylesheet_css();
+        assert!(full_css.contains("--zui-motion-duration-fast: 0ms;"));
+        assert!(full_css.contains("--zui-motion-duration-normal: 0ms;"));
+        assert!(full_css.contains("--zui-motion-duration-slow: 0ms;"));
+        assert!(full_css.contains("--zui-motion-duration-slower: 0ms;"));
+        assert!(full_css.contains("--zui-motion-duration-slowest: 0ms;"));
         assert_eq!(
             gds.appearance().tokens_theme().motion.duration_normal,
             "0ms"

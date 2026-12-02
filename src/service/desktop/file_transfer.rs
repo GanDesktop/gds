@@ -122,14 +122,80 @@ pub fn is_sandboxed() -> bool {
 
 #[cfg(any(target_os = "linux", target_os = "freebsd"))]
 mod unix_portal {
-    use std::{collections::HashSet, os::fd::OwnedFd, path::PathBuf, time::Duration};
+    use std::{
+        collections::HashSet,
+        future::Future,
+        os::fd::OwnedFd,
+        path::PathBuf,
+        sync::atomic::{AtomicBool, Ordering},
+        time::Duration,
+    };
 
     use ashpd::documents::file_transfer::{
         AddFilesOptions, FileTransfer, RetrieveFilesOptions, StartTransferOptions,
     };
     use rustix::fs::{Mode, OFlags};
+    use tokio::time::Instant;
+    use tokio_util::sync::CancellationToken;
 
     use super::{ADD_FILES_BATCH_SIZE, Error, ExportOptions, TransferAccess};
+    use crate::service::task_manager::{self, Scope};
+
+    const ROLLBACK_TIMEOUT: Duration = Duration::from_secs(1);
+
+    async fn await_bounded<F: Future>(
+        cancel: &CancellationToken,
+        deadline: Option<Instant>,
+        fut: F,
+    ) -> Result<F::Output, Error> {
+        if cancel.is_cancelled() {
+            return Err(Error::Cancelled);
+        }
+        enum WaitEvent<T> {
+            Cancelled,
+            TimedOut,
+            Ready(T),
+        }
+        let event = match deadline {
+            Some(deadline) => tokio::select! {
+                biased;
+                () = cancel.cancelled() => WaitEvent::Cancelled,
+                () = tokio::time::sleep_until(deadline) => WaitEvent::TimedOut,
+                output = fut => WaitEvent::Ready(output),
+            },
+            None => tokio::select! {
+                biased;
+                () = cancel.cancelled() => WaitEvent::Cancelled,
+                output = fut => WaitEvent::Ready(output),
+            },
+        };
+        match event {
+            WaitEvent::Cancelled => Err(Error::Cancelled),
+            WaitEvent::TimedOut => Err(Error::Timeout),
+            WaitEvent::Ready(output) => Ok(output),
+        }
+    }
+
+    async fn rollback_transfer(proxy: &FileTransfer, key: &str, reason: &str) {
+        match tokio::time::timeout(ROLLBACK_TIMEOUT, proxy.stop_transfer(key)).await {
+            Ok(Ok(())) => {}
+            Ok(Err(stop_err)) => {
+                tracing::debug!(
+                    %stop_err,
+                    key = %key,
+                    reason,
+                    "failed to roll back portal file transfer"
+                );
+            }
+            Err(_) => {
+                tracing::debug!(
+                    key = %key,
+                    reason,
+                    "timed out rolling back portal file transfer"
+                );
+            }
+        }
+    }
 
     pub(super) fn open_path_fds(paths: &[PathBuf]) -> Result<Vec<OwnedFd>, Error> {
         if paths.is_empty() {
@@ -161,34 +227,94 @@ mod unix_portal {
         Ok(fds)
     }
 
+    pub(super) async fn open_path_fds_in(
+        scope: &Scope,
+        paths: &[PathBuf],
+        cancel: &CancellationToken,
+        deadline: Option<Instant>,
+    ) -> Result<Vec<OwnedFd>, Error> {
+        if paths.is_empty() {
+            return Err(Error::EmptyPaths);
+        }
+        if cancel.is_cancelled() {
+            return Err(Error::Cancelled);
+        }
+        let owned = paths.to_vec();
+        let open_task = scope.spawn_blocking_named("Open portal file transfer paths", move || {
+            open_path_fds(&owned)
+        });
+        match await_bounded(cancel, deadline, open_task).await? {
+            Ok(result) => result,
+            Err(task_manager::Error::Closed(_)) => Err(Error::Cancelled),
+            Err(error) => Err(Error::Open {
+                path: paths.first().cloned().unwrap_or_default(),
+                source: std::io::Error::other(error),
+            }),
+        }
+    }
+
     pub(super) async fn export_files_with_proxy(
         proxy: &FileTransfer,
-        paths: &[PathBuf],
+        fds: Vec<OwnedFd>,
         options: ExportOptions,
+        cancel: &CancellationToken,
+        deadline: Option<Instant>,
     ) -> Result<String, Error> {
-        let fds = open_path_fds(paths)?;
-        let key = proxy
-            .start_transfer(
-                StartTransferOptions::default()
-                    .set_writeable(options.access.is_writable())
-                    .set_auto_stop(options.auto_stop),
+        if fds.is_empty() {
+            return Err(Error::EmptyPaths);
+        }
+        if cancel.is_cancelled() {
+            return Err(Error::Cancelled);
+        }
+        if deadline.is_some_and(|limit| Instant::now() >= limit) {
+            return Err(Error::Timeout);
+        }
+        let start_started = AtomicBool::new(false);
+        let start_fut = async {
+            start_started.store(true, Ordering::Relaxed);
+            proxy
+                .start_transfer(
+                    StartTransferOptions::default()
+                        .set_writeable(options.access.is_writable())
+                        .set_auto_stop(options.auto_stop),
+                )
+                .await
+        };
+        tokio::pin!(start_fut);
+        let key = match await_bounded(cancel, deadline, start_fut.as_mut()).await {
+            Ok(Ok(key)) => key,
+            Ok(Err(error)) => return Err(Error::Portal(error)),
+            Err(abort_error) => {
+                if start_started.load(Ordering::Relaxed)
+                    && let Ok(Ok(key)) = tokio::time::timeout(ROLLBACK_TIMEOUT, start_fut).await
+                {
+                    rollback_transfer(proxy, &key, "aborted during StartTransfer").await;
+                }
+                return Err(abort_error);
+            }
+        };
+        for batch in fds.chunks(ADD_FILES_BATCH_SIZE) {
+            match await_bounded(
+                cancel,
+                deadline,
+                proxy.add_files(&key, batch, AddFilesOptions::default()),
             )
             .await
-            .map_err(Error::Portal)?;
-        for batch in fds.chunks(ADD_FILES_BATCH_SIZE) {
-            if let Err(error) = proxy
-                .add_files(&key, batch, AddFilesOptions::default())
-                .await
             {
-                if let Err(stop_err) = proxy.stop_transfer(&key).await {
-                    tracing::debug!(
-                        %stop_err,
-                        key = %key,
-                        "failed to roll back portal file transfer after AddFiles error"
-                    );
+                Ok(Ok(())) => {}
+                Ok(Err(error)) => {
+                    rollback_transfer(proxy, &key, "AddFiles error").await;
+                    return Err(Error::Portal(error));
                 }
-                return Err(Error::Portal(error));
+                Err(abort_error) => {
+                    rollback_transfer(proxy, &key, "aborted during AddFiles").await;
+                    return Err(abort_error);
+                }
             }
+        }
+        if cancel.is_cancelled() {
+            rollback_transfer(proxy, &key, "cancelled after AddFiles").await;
+            return Err(Error::Cancelled);
         }
         Ok(key)
     }
@@ -225,18 +351,50 @@ mod unix_portal {
         Ok(resolved)
     }
 
+    async fn export_files_in_bounded(
+        scope: &Scope,
+        paths: &[PathBuf],
+        options: ExportOptions,
+        deadline: Option<Instant>,
+    ) -> Result<String, Error> {
+        let cancel = scope.token();
+        let fds = open_path_fds_in(scope, paths, &cancel, deadline).await?;
+        let connection = await_bounded(&cancel, deadline, zbus::Connection::session())
+            .await?
+            .map_err(Error::Connection)?;
+        let proxy = await_bounded(&cancel, deadline, FileTransfer::with_connection(connection))
+            .await?
+            .map_err(Error::Portal)?;
+        export_files_with_proxy(&proxy, fds, options, &cancel, deadline).await
+    }
+
+    /// Exports local files and directories through `org.freedesktop.portal.FileTransfer`,
+    /// opening path descriptors on `scope`'s blocking pool and observing `scope` cancellation.
+    ///
+    /// # Errors
+    /// Reports invalid/unopenable paths, cancellation, D-Bus connection failures, or portal
+    /// rejections.
+    pub async fn export_files_in(
+        scope: &Scope,
+        paths: &[PathBuf],
+        options: ExportOptions,
+    ) -> Result<String, Error> {
+        export_files_in_bounded(scope, paths, options, None).await
+    }
+
     /// Exports local files and directories through `org.freedesktop.portal.FileTransfer`.
     ///
     /// # Errors
     /// Reports invalid/unopenable paths, D-Bus connection failures, or portal rejections.
     pub async fn export_files(paths: &[PathBuf], options: ExportOptions) -> Result<String, Error> {
+        let fds = open_path_fds(paths)?;
         let connection = zbus::Connection::session()
             .await
             .map_err(Error::Connection)?;
         let proxy = FileTransfer::with_connection(connection)
             .await
             .map_err(Error::Portal)?;
-        export_files_with_proxy(&proxy, paths, options).await
+        export_files_with_proxy(&proxy, fds, options, &CancellationToken::new(), None).await
     }
 
     /// Retrieves exported file paths for a `org.freedesktop.portal.FileTransfer` session `key`.
@@ -258,31 +416,15 @@ mod unix_portal {
     /// peer pipe closes cleanly.
     #[must_use]
     pub fn export_files_blocking(
-        scope: &crate::service::task_manager::Scope,
+        scope: &Scope,
         paths: &[PathBuf],
         access: TransferAccess,
         timeout: Duration,
     ) -> Option<Vec<u8>> {
-        enum ExportEvent {
-            Cancelled,
-            Completed(Result<Result<String, Error>, tokio::time::error::Elapsed>),
-        }
-
-        let cancel = scope.token();
         let options = ExportOptions::new(access);
         let result = scope.block_on_named("Export portal file transfer", async {
-            let event = tokio::select! {
-                biased;
-                () = cancel.cancelled() => ExportEvent::Cancelled,
-                completed = tokio::time::timeout(timeout, export_files(paths, options)) => {
-                    ExportEvent::Completed(completed)
-                }
-            };
-            match event {
-                ExportEvent::Cancelled => Err(Error::Cancelled),
-                ExportEvent::Completed(Ok(inner)) => inner,
-                ExportEvent::Completed(Err(_)) => Err(Error::Timeout),
-            }
+            let deadline = Instant::now() + timeout;
+            export_files_in_bounded(scope, paths, options, Some(deadline)).await
         });
         match result {
             Ok(Ok(key)) => Some(key.into_bytes()),
@@ -314,7 +456,22 @@ mod unix_portal {
 }
 
 #[cfg(any(target_os = "linux", target_os = "freebsd"))]
-pub use unix_portal::{all_paths_accessible, export_files, export_files_blocking, retrieve_files};
+pub use unix_portal::{
+    all_paths_accessible, export_files, export_files_blocking, export_files_in, retrieve_files,
+};
+
+#[cfg(not(any(target_os = "linux", target_os = "freebsd")))]
+/// Exports local files through `org.freedesktop.portal.FileTransfer` (unsupported on this OS).
+///
+/// # Errors
+/// Always returns [`Error::UnsupportedPlatform`].
+pub async fn export_files_in(
+    _scope: &crate::service::task_manager::Scope,
+    _paths: &[PathBuf],
+    _options: ExportOptions,
+) -> Result<String, Error> {
+    Err(Error::UnsupportedPlatform)
+}
 
 #[cfg(not(any(target_os = "linux", target_os = "freebsd")))]
 /// Exports local files through `org.freedesktop.portal.FileTransfer` (unsupported on this OS).

@@ -3,7 +3,7 @@
 #[cfg(test)]
 mod tests;
 
-use std::{fs, io, os::unix::fs::MetadataExt as _, path::Path};
+use std::{fs, io, path::Path};
 
 use gds::service::image::source::Format;
 use tokio_util::sync::CancellationToken;
@@ -80,14 +80,25 @@ pub fn scan_siblings(target: &Path, cancel: &CancellationToken) -> io::Result<Ca
     })
 }
 
-pub fn first_in_folder(
-    dir: &Path,
-    cancel: &CancellationToken,
-) -> io::Result<Option<std::path::PathBuf>> {
-    Ok(scan_directory(dir, cancel)?
+/// Scans `dir` for supported images sorted naturally, selecting the first entry when non-empty.
+///
+/// # Errors
+/// Returns an I/O error if reading `dir` fails or if `cancel` is triggered
+/// (`io::ErrorKind::Interrupted`).
+pub fn scan_folder(dir: &Path, cancel: &CancellationToken) -> io::Result<CatalogState> {
+    if cancel.is_cancelled() {
+        return Err(cancelled_error());
+    }
+    let entries: Vec<CatalogEntry> = scan_directory(dir, cancel)?
         .into_iter()
-        .next()
-        .map(|item| item.entry.path))
+        .map(|item| item.entry)
+        .collect();
+    let current_index = (!entries.is_empty()).then_some(0);
+    Ok(CatalogState {
+        directory: Some(dir.to_path_buf()),
+        entries,
+        current_index,
+    })
 }
 
 fn scan_directory(dir: &Path, cancel: &CancellationToken) -> io::Result<Vec<ScannedEntry>> {
@@ -115,13 +126,13 @@ fn scan_directory(dir: &Path, cancel: &CancellationToken) -> io::Result<Vec<Scan
                 continue;
             }
             (
-                Some((m.dev(), m.ino())),
+                metadata_file_id(&m),
                 CatalogEntryMeta::new(&path, Some(m.len()), m.modified().ok()),
             )
         } else if ft.is_file() {
             match entry.metadata() {
                 Ok(m) => (
-                    Some((m.dev(), m.ino())),
+                    metadata_file_id(&m),
                     CatalogEntryMeta::new(&path, Some(m.len()), m.modified().ok()),
                 ),
                 Err(_) => (None, CatalogEntryMeta::new(&path, None, None)),
@@ -169,15 +180,28 @@ fn find_target_index(
         .or_else(|| target_id.and_then(|tid| items.iter().position(|item| item.id == Some(tid))))
 }
 
+fn metadata_file_id(metadata: &fs::Metadata) -> Option<FileId> {
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::MetadataExt as _;
+        Some((metadata.dev(), metadata.ino()))
+    }
+    #[cfg(not(unix))]
+    {
+        let _ = metadata;
+        None
+    }
+}
+
 fn file_id(path: &Path) -> Option<FileId> {
-    fs::metadata(path).ok().map(|m| (m.dev(), m.ino()))
+    fs::metadata(path).ok().and_then(|m| metadata_file_id(&m))
 }
 
 fn inspect_target(path: &Path) -> (Option<FileId>, CatalogEntryMeta, bool) {
     let is_symlink = fs::symlink_metadata(path).is_ok_and(|m| m.file_type().is_symlink());
     match fs::metadata(path) {
         Ok(m) => (
-            Some((m.dev(), m.ino())),
+            metadata_file_id(&m),
             CatalogEntryMeta::new(path, Some(m.len()), m.modified().ok()),
             is_symlink,
         ),

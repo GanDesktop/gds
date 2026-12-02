@@ -15,13 +15,13 @@ use gds::{
 use zgui::prelude::*;
 use zgui_ui_primitives::Binding;
 
-use crate::entities::preferences::{Preferences, Service};
+use crate::entities::preferences::{MAX_JPEG_QUALITY, MIN_JPEG_QUALITY, Preferences, Service};
 
-const JPEG_QUALITY_MIN: f64 = 10.0;
-const JPEG_QUALITY_MAX: f64 = 100.0;
+const JPEG_QUALITY_MIN: f64 = MIN_JPEG_QUALITY as f64;
+const JPEG_QUALITY_MAX: f64 = MAX_JPEG_QUALITY as f64;
 const JPEG_QUALITY_RANGE: NumberRange = NumberRange {
-    min: JPEG_QUALITY_MIN as f32,
-    max: JPEG_QUALITY_MAX as f32,
+    min: MIN_JPEG_QUALITY as f32,
+    max: MAX_JPEG_QUALITY as f32,
     step: 1.0,
 };
 
@@ -157,7 +157,7 @@ impl View {
         AnyView::new(view! {
             SettingsNavigation(
                 presentation = presentation,
-                label = i18n::text_untracked("settings-title"),
+                label = Signal::derive_local(|| i18n::text("settings-title")),
                 on:key_down = move |event| navigation.handle_cycle_shortcut(event),
             ) {
                 {items}

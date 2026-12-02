@@ -203,7 +203,7 @@ impl Authentication {
 }
 
 #[derive(Clone, PartialEq)]
-pub(super) enum InitialAuth {
+pub(in crate::features::connect_server) enum InitialAuth {
     Password,
     Key { path: String },
 }
@@ -260,7 +260,7 @@ impl Drop for FormInner {
 }
 
 #[derive(Clone)]
-pub(super) struct Form(Rc<FormInner>);
+pub(in crate::features::connect_server) struct Form(Rc<FormInner>);
 
 impl PartialEq for Form {
     fn eq(&self, other: &Self) -> bool {
@@ -659,7 +659,7 @@ impl Fields {
                                 }
                             })
                         }
-                        Authentication::Guest => AnyView::new(view! { box() }),
+                        Authentication::Guest => AnyView::new(()),
                     }
                 }}
                 {move || {
@@ -805,7 +805,7 @@ impl Form {
     }
 
     #[cfg(test)]
-    pub(super) fn populate_sftp_credentials_for_test(&self, host: &str, user: &str, pw: &str) {
+    pub(super) fn populate_password_for_test(&self, host: &str, user: &str, pw: &str) {
         if let Some(fields) = self.0.fields.try_get_untracked().flatten() {
             let _ = fields.0.host.try_set(host.to_owned());
             let _ = fields.0.user.try_set(user.to_owned());

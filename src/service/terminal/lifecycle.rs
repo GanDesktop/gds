@@ -29,16 +29,15 @@ impl Status {
     }
 }
 
-enum Phase {
+enum Lifecycle {
     Starting,
-    Ready(Session),
-    Failed(String),
+    CancellingStartup,
     Cancelled,
-}
-struct Lifecycle {
-    phase: Phase,
-    closing: bool,
-    closed: bool,
+    Ready(Session),
+    Stopping(Session),
+    Failed(String),
+    ClosingAfterFailure(String),
+    Closed,
 }
 struct State {
     lifecycle: Mutex<Lifecycle>,
@@ -49,10 +48,26 @@ impl State {
     fn stop(&self) {
         let session = {
             let mut state = lock(&self.lifecycle);
-            state.closing = true;
-            match &state.phase {
-                Phase::Ready(session) => Some(session.clone()),
-                _ => None,
+            match &mut *state {
+                Lifecycle::Starting => {
+                    *state = Lifecycle::CancellingStartup;
+                    None
+                }
+                Lifecycle::Ready(session) => {
+                    let session = session.clone();
+                    *state = Lifecycle::Stopping(session.clone());
+                    Some(session)
+                }
+                Lifecycle::Stopping(session) => Some(session.clone()),
+                Lifecycle::Failed(error) => {
+                    let error = std::mem::take(error);
+                    *state = Lifecycle::ClosingAfterFailure(error);
+                    None
+                }
+                Lifecycle::CancellingStartup
+                | Lifecycle::Cancelled
+                | Lifecycle::ClosingAfterFailure(_)
+                | Lifecycle::Closed => None,
             }
         };
         if let Some(session) = session {
@@ -60,9 +75,14 @@ impl State {
         }
     }
     fn session(&self) -> Option<Session> {
-        match &lock(&self.lifecycle).phase {
-            Phase::Ready(session) => Some(session.clone()),
-            _ => None,
+        match &*lock(&self.lifecycle) {
+            Lifecycle::Ready(session) | Lifecycle::Stopping(session) => Some(session.clone()),
+            Lifecycle::Starting
+            | Lifecycle::CancellingStartup
+            | Lifecycle::Cancelled
+            | Lifecycle::Failed(_)
+            | Lifecycle::ClosingAfterFailure(_)
+            | Lifecycle::Closed => None,
         }
     }
 }
@@ -89,34 +109,59 @@ pub struct Launch {
 impl Launch {
     /// Start the native session. Startup errors are available through [`Terminal::status`].
     pub fn run(mut self) {
-        if lock(&self.state.lifecycle).closing {
-            lock(&self.state.lifecycle).phase = Phase::Cancelled;
-            return;
+        {
+            let mut state = lock(&self.state.lifecycle);
+            if matches!(*state, Lifecycle::CancellingStartup) {
+                *state = Lifecycle::Cancelled;
+                return;
+            }
+            if !matches!(*state, Lifecycle::Starting) {
+                return;
+            }
         }
         let options = self.options.take().expect("a launch is consumed only once");
         let result = Session::spawn_with_palette(&self.tasks, options, self.state.palette.clone());
-        let mut state = lock(&self.state.lifecycle);
-        state.phase = match result {
-            Ok(session) => {
-                if state.closing {
-                    session.terminate();
+        let mut terminate = None;
+        {
+            let mut state = lock(&self.state.lifecycle);
+            match (result, &*state) {
+                (Ok(session), Lifecycle::Starting) => {
+                    *state = Lifecycle::Ready(session);
                 }
-                Phase::Ready(session)
+                (Ok(session), Lifecycle::CancellingStartup) => {
+                    terminate = Some(session.clone());
+                    *state = Lifecycle::Stopping(session);
+                }
+                (Ok(session), _) => {
+                    terminate = Some(session);
+                }
+                (Err(error), Lifecycle::Starting) => {
+                    *state = Lifecycle::Failed(error.to_string());
+                }
+                (Err(error), Lifecycle::CancellingStartup) => {
+                    *state = Lifecycle::ClosingAfterFailure(error.to_string());
+                }
+                (Err(_), _) => {}
             }
-            Err(error) => Phase::Failed(error.to_string()),
-        };
+        }
+        if let Some(session) = terminate {
+            session.terminate();
+        }
     }
 }
 impl Drop for Launch {
     fn drop(&mut self) {
         let mut state = lock(&self.state.lifecycle);
-        if matches!(state.phase, Phase::Starting) {
-            state.phase = if state.closing {
-                Phase::Cancelled
-            } else {
-                Phase::Failed("Terminal startup was cancelled".into())
-            };
+        match *state {
+            Lifecycle::Starting => {
+                *state = Lifecycle::Failed("Terminal startup was cancelled".into());
+            }
+            Lifecycle::CancellingStartup => {
+                *state = Lifecycle::Cancelled;
+            }
+            _ => {}
         }
+        drop(state);
         self.state.ready.send_replace(true);
     }
 }
@@ -129,11 +174,7 @@ impl Terminal {
     ) -> (Self, Launch) {
         let (ready, _) = watch::channel(false);
         let state = Arc::new(State {
-            lifecycle: Mutex::new(Lifecycle {
-                phase: Phase::Starting,
-                closing: false,
-                closed: false,
-            }),
+            lifecycle: Mutex::new(Lifecycle::Starting),
             ready,
             palette: QueryPalette::new(options.palette),
         });
@@ -163,19 +204,24 @@ impl Terminal {
         &self.0.cwd
     }
     pub fn is_closing(&self) -> bool {
-        lock(&self.0.state.lifecycle).closing
+        matches!(
+            *lock(&self.0.state.lifecycle),
+            Lifecycle::CancellingStartup
+                | Lifecycle::Cancelled
+                | Lifecycle::Stopping(_)
+                | Lifecycle::ClosingAfterFailure(_)
+                | Lifecycle::Closed
+        )
     }
     pub fn status(&self) -> Status {
-        let state = lock(&self.0.state.lifecycle);
-        if state.closed {
-            return Status::Closed;
-        }
-        match &state.phase {
-            Phase::Starting if state.closing => Status::Stopping,
-            Phase::Starting => Status::Starting,
-            Phase::Cancelled => Status::Stopping,
-            Phase::Failed(error) => Status::Failed(error.clone()),
-            Phase::Ready(session) => match session.status() {
+        match &*lock(&self.0.state.lifecycle) {
+            Lifecycle::Closed => Status::Closed,
+            Lifecycle::Starting => Status::Starting,
+            Lifecycle::CancellingStartup | Lifecycle::Cancelled => Status::Stopping,
+            Lifecycle::Failed(error) | Lifecycle::ClosingAfterFailure(error) => {
+                Status::Failed(error.clone())
+            }
+            Lifecycle::Ready(session) | Lifecycle::Stopping(session) => match session.status() {
                 ProcessStatus::Running => Status::Running,
                 ProcessStatus::Stopping => Status::Stopping,
                 ProcessStatus::Exited { code, signal } => Status::Exited { code, signal },
@@ -195,9 +241,8 @@ impl Terminal {
         let state = self.0.state.clone();
         async move {
             let _ = state.ready.subscribe().wait_for(|ready| *ready).await;
-            let lifecycle = lock(&state.lifecycle);
-            match &lifecycle.phase {
-                Phase::Ready(session) if !lifecycle.closing => Some(session.clone()),
+            match &*lock(&state.lifecycle) {
+                Lifecycle::Ready(session) => Some(session.clone()),
                 _ => None,
             }
         }
@@ -212,7 +257,7 @@ impl Terminal {
                 session.terminate();
                 session.wait_stopped().await;
             }
-            lock(&state.lifecycle).closed = true;
+            *lock(&state.lifecycle) = Lifecycle::Closed;
         })
     }
 }

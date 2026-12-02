@@ -33,8 +33,7 @@ use crate::{
     features::file_operations::{paste::PasteJob, transfer},
     pages::workspace::{
         navigation::{Navigator, QuickAccess},
-        operations::{DropTargetDisposition, PasteOps},
-        projection::geometry::Grid,
+        operations::{DropTargetDisposition, PasteOps, PasteRequest},
         state::{
             context::Context,
             model::{Contents, Row, RowKey},
@@ -174,9 +173,18 @@ pub(super) fn install_drag_preview_stylesheet() {
 pub(super) fn render_file_drag_card_body(
     count: usize,
     items: Vec<DragItem>,
-    copy_hint: Option<String>,
+    copy_mode: Option<Signal<bool, LocalStorage>>,
 ) -> AnyView {
     install_drag_preview_stylesheet();
+    let copy_footer = copy_mode.map(|copy_mode| {
+        AnyView::new(move || {
+            copy_mode.get().then(|| {
+                view! {
+                    row(class = "gds-drag-card__footer") {{i18n::text("copy-files")}}
+                }
+            })
+        })
+    });
     if count <= 1 {
         let (icon, label) = items
             .into_iter()
@@ -190,16 +198,14 @@ pub(super) fn render_file_drag_card_body(
                     text(class = "gds-files-drag-item__name") {{label}}
                 }
             }
-            {copy_hint.map(|hint| view! {
-                row(class = "gds-drag-card__footer") {{hint}}
-            })}
+            {copy_footer}
         })
     } else {
-        let footer_text = if count > PREVIEW_VISIBLE_ITEMS {
-            Some("…".to_owned())
-        } else {
-            copy_hint
-        };
+        let overflow_footer = (count > PREVIEW_VISIBLE_ITEMS).then(|| {
+            view! {
+                row(class = "gds-drag-card__footer") { "…" }
+            }
+        });
         let rows = items
             .into_iter()
             .take(PREVIEW_VISIBLE_ITEMS)
@@ -229,9 +235,8 @@ pub(super) fn render_file_drag_card_body(
                 }
             }
             column(class = "gds-drag-card__content") {{rows}}
-            {footer_text.map(|more| view! {
-                row(class = "gds-drag-card__footer") {{more}}
-            })}
+            {overflow_footer}
+            {copy_footer}
         })
     }
 }
@@ -243,16 +248,15 @@ pub(super) fn render_file_drag_card(
 ) -> AnyView {
     let count = drag.count();
     let items = drag.preview_items();
-    let copy_hint = copy_mode.get().then(|| i18n::text("copy-files"));
-    let body = render_file_drag_card_body(count, items, copy_hint);
+    let body = render_file_drag_card_body(count, items, Some(copy_mode));
     AnyView::new(view! {
         DragCard(position = position) {{body}}
     })
 }
 
 pub(super) fn can_drop_directories_on_gap(ctx: &Context, ev: &zgui::vocab::DropEvent) -> bool {
-    if ctx.0.drag_sources.has_active_sources() {
-        return ctx.0.drag_sources.all_sources_are_directories();
+    if ctx.drag().sources.has_active_sources() {
+        return ctx.drag().sources.all_sources_are_directories();
     }
     !ev.paths.is_empty() || ev.offers_mime("text/uri-list")
 }
@@ -292,15 +296,15 @@ fn folder_drop_target_attrs(
         }
         gate_coord.clear_sidebar_gap();
         if gate_ctx
-            .0
-            .drag_sources
+            .drag()
+            .sources
             .is_strict_descendant_of_source(&gate_dest)
         {
             record_pending_drag_rejection(&gate_ctx, DragRejectReason::IntoSelf);
             FileDropBehavior::Reject
-        } else if gate_ctx.0.drag_sources.is_source(&gate_dest) {
+        } else if gate_ctx.drag().sources.is_source(&gate_dest) {
             FileDropBehavior::Reject
-        } else if gate_ctx.0.drag_sources.all_sources_have_parent(&gate_dest)
+        } else if gate_ctx.drag().sources.all_sources_have_parent(&gate_dest)
             && ev.action != Some(DragAction::Copy)
         {
             FileDropBehavior::AcceptQuiet
@@ -339,10 +343,10 @@ fn folder_drop_target_attrs(
         clear_pending_drag_rejection(&reject_ctx);
         if matches!(rejection, FileDropRejection::Disallowed)
             && !reject_ctx
-                .0
-                .drag_sources
+                .drag()
+                .sources
                 .is_strict_descendant_of_source(&destination)
-            && reject_ctx.0.drag_sources.is_source(&destination)
+            && reject_ctx.drag().sources.is_source(&destination)
         {
             return;
         }
@@ -428,6 +432,39 @@ pub(super) fn background_drop_target(ctx: &Context, view: AnyView) -> AnyView {
         box(class = "gds-files-drop-background", {..drop_attrs}) {
             {view}
         }
+    })
+}
+
+pub(super) fn terminal_drop_target_attrs(
+    ctx: &Context,
+    node: NodeRef,
+    is_visible: Rc<dyn Fn() -> bool>,
+    on_internal_drop: Rc<dyn Fn(&[PathBuf])>,
+    on_external_drop: UnsyncCallback<ExternalFileDrop>,
+) -> Attrs {
+    install_drag_preview_stylesheet();
+    let coord = coordinator_for(ctx);
+    let instance = coord.alloc_token();
+    let target_key = format!("terminal-pane:{instance}");
+    let target_token = coord.register_target(
+        target_key.clone(),
+        node,
+        TargetKind::TerminalPane {
+            is_visible,
+            on_drop: on_internal_drop,
+        },
+    );
+    let cleanup_coord = Rc::clone(&coord);
+    on_cleanup_local(move || {
+        cleanup_coord.unregister_target(target_token);
+    });
+    file_drop_target_attrs(FileDropTarget {
+        active: coord.hovered_signal(target_key),
+        options: FileDropOptions::copy_only(),
+        evaluate: None,
+        on_hover_change: None,
+        on_drop: Some(on_external_drop),
+        on_reject: None,
     })
 }
 
@@ -529,12 +566,7 @@ pub(super) fn unsupported_file_drop_target(
     })
 }
 
-pub(super) fn file_row_drag(
-    ctx: &Context,
-    view: AnyView,
-    row: &Row,
-    _grid: Option<Grid>,
-) -> AnyView {
+pub(super) fn file_row_drag(ctx: &Context, view: AnyView, row: &Row) -> AnyView {
     let Row::File(entry) = row else {
         return view;
     };
@@ -630,12 +662,12 @@ fn evaluate_background(ctx: &Context, action: Option<DragAction>) -> BackgroundE
             return BackgroundEvaluation::RejectWith(DragRejectReason::UnsupportedDestination);
         }
         match tab.navigation.path() {
-            Some(dest) if ctx.0.drag_sources.is_strict_descendant_of_source(dest) => {
+            Some(dest) if ctx.drag().sources.is_strict_descendant_of_source(dest) => {
                 BackgroundEvaluation::RejectWith(DragRejectReason::IntoSelf)
             }
-            Some(dest) if ctx.0.drag_sources.is_source(dest) => BackgroundEvaluation::RejectSilent,
+            Some(dest) if ctx.drag().sources.is_source(dest) => BackgroundEvaluation::RejectSilent,
             Some(dest)
-                if ctx.0.drag_sources.all_sources_have_parent(dest)
+                if ctx.drag().sources.all_sources_have_parent(dest)
                     && action != Some(DragAction::Copy) =>
             {
                 BackgroundEvaluation::AcceptQuiet
@@ -653,7 +685,7 @@ fn try_start_native_file_drag(
     paths: &[PathBuf],
 ) -> bool {
     let Some(window) = ctx
-        .0
+        .services()
         .window
         .as_ref()
         .filter(|window| window.capabilities().drag_source)
@@ -697,7 +729,6 @@ fn try_start_native_file_drag(
     }
     match window.start_drag(request) {
         Ok(session) => {
-            let _ = ctx.0.terminals.cancel_drag_hover();
             coord.begin_native_drag(ctx, session, paths.to_vec(), drag.all_directories());
             true
         }
@@ -719,6 +750,10 @@ fn deliver_internal_file_drop(ctx: &Context, outcome: FileDropOutcome) {
             let _ = Navigator(ctx).open_new_tabs_at_directories(paths, index);
             return;
         }
+        TargetKind::TerminalPane { on_drop, .. } => {
+            on_drop(&paths);
+            return;
+        }
         _ => {}
     }
     let destination = match outcome.kind {
@@ -731,7 +766,10 @@ fn deliver_internal_file_drop(ctx: &Context, outcome: FileDropOutcome) {
                 .filter(|tab| matches!(tab.contents, Contents::Directory))
                 .and_then(|tab| tab.navigation.path().map(Path::to_path_buf))
         }),
-        TargetKind::Unsupported | TargetKind::QuickAccessGap(_) | TargetKind::TabGap(_) => None,
+        TargetKind::Unsupported
+        | TargetKind::QuickAccessGap(_)
+        | TargetKind::TabGap(_)
+        | TargetKind::TerminalPane { .. } => None,
     };
     let Some(destination) = destination else {
         ctx.report_notice(DragRejectReason::UnsupportedDestination.message());
@@ -750,7 +788,7 @@ fn deliver_internal_file_drop(ctx: &Context, outcome: FileDropOutcome) {
         DropTargetDisposition::Transfer => {
             if !paths.is_empty() {
                 let job = PasteJob::new(destination, mode, paths);
-                PasteOps(ctx).inspect_paste(job, false, true, None);
+                PasteOps(ctx).inspect_paste(PasteRequest::new(job));
             }
         }
     }

@@ -15,8 +15,8 @@ use crate::i18n::Language;
 use crate::service::task_manager::Scope;
 
 use super::{
-    APPLICATIONS, AboutDialogProps, AboutProps, AboutViewProps, Application, Section, display_url,
-    is_back_key, is_http_url, localized, open_about_dialog,
+    APPLICATIONS, AboutDialogProps, AboutProps, AboutViewProps, Application, DetailsPage, Section,
+    display_url, is_back_key, is_http_url, localized, open_about_dialog,
 };
 
 struct AboutProbe {
@@ -273,7 +273,7 @@ fn escape_and_alt_left_return_from_subpages_before_dismissing_about_dialog() {
                 let borrowed = slot.borrow();
                 let probe = borrowed.as_ref().expect("about probe");
                 assert_eq!(probe.section.get_untracked(), Section::Overview);
-                probe.section.set(Section::License);
+                probe.section.set(Section::Details(DetailsPage::License));
                 probe.root_ref.focus();
             });
             for _ in 0..4 {
@@ -301,7 +301,7 @@ fn escape_and_alt_left_return_from_subpages_before_dismissing_about_dialog() {
             PROBE.with(|slot| {
                 let borrowed = slot.borrow();
                 let probe = borrowed.as_ref().expect("about probe");
-                probe.section.set(Section::Credits);
+                probe.section.set(Section::Details(DetailsPage::Credits));
                 probe.root_ref.focus();
             });
             for _ in 0..4 {

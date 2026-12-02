@@ -18,6 +18,10 @@ impl Point2 {
     pub const fn new(x: f32, y: f32) -> Self {
         Self { x, y }
     }
+
+    pub const fn to_array(self) -> [f32; 2] {
+        [self.x, self.y]
+    }
 }
 
 #[derive(Clone, Copy, Debug, PartialEq)]
@@ -320,17 +324,5 @@ impl ViewportTransform {
         let x1 = start.x.max(end.x);
         let y1 = start.y.max(end.y);
         Rect2::new(x0, y0, (x1 - x0).max(0.0), (y1 - y0).max(0.0))
-    }
-
-    pub fn clamp_image_rect(rect: Rect2, image: Size2) -> Option<PixelRect> {
-        let bounds_w = image.width.max(0.0).round() as u32;
-        let bounds_h = image.height.max(0.0).round() as u32;
-        let x0 = rect.x.max(0.0).floor() as u32;
-        let y0 = rect.y.max(0.0).floor() as u32;
-        let x1 = (rect.x + rect.width).max(0.0).ceil() as u32;
-        let y1 = (rect.y + rect.height).max(0.0).ceil() as u32;
-        let width = x1.saturating_sub(x0);
-        let height = y1.saturating_sub(y0);
-        PixelRect::new(x0, y0, width, height).clamp_to(bounds_w, bounds_h)
     }
 }

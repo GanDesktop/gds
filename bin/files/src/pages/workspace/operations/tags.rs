@@ -25,7 +25,7 @@ pub(in crate::pages::workspace) struct TagOps<'a>(pub &'a Context);
 
 impl TagOps<'_> {
     pub(in crate::pages::workspace) fn delete_tags(&self, rows: Vec<Row>) {
-        if self.0.read_untracked(|state| state.operation.busy()) {
+        if self.0.is_files_task_busy_untracked() {
             return;
         }
         let tags_to_delete: Vec<String> = rows
@@ -42,7 +42,7 @@ impl TagOps<'_> {
             Contents::Tags { backend, .. } => Some(backend.clone()),
             _ => None,
         });
-        let commands = self.0.0.preferences.snapshot().tags.commands;
+        let commands = self.0.services().preferences.snapshot().tags.commands;
         let count = tags_to_delete.len();
         let (items, overflow_count) = preview_slice(tags_to_delete.clone());
         let title = i18n::text_untracked("tags-delete-title");
@@ -55,15 +55,18 @@ impl TagOps<'_> {
             items,
             overflow_count,
         };
-        let ctx = self.0.clone();
+        let weak = self.0.downgrade();
         self.0
             .confirm_with_options(title, message, primary, options, move || {
+                let Some(ctx) = weak.upgrade() else {
+                    return;
+                };
                 let Some(lease) = Lifecycle(&ctx)
                     .acquire_operation(&gds_i18n::count_untracked("delete-working", count))
                 else {
                     return;
                 };
-                let cancel = lease.token().expect("cancellable tag delete lease");
+                let cancel = lease.token();
                 let tags_list = tags_to_delete.clone();
                 let existing_backend = backend.clone();
                 let cmds = commands.clone();
@@ -83,7 +86,9 @@ impl TagOps<'_> {
                             tokio::select! {
                                 biased;
                                 () = cancel.cancelled() => Ok(None),
-                                connected = tags::connect(&cmds) => connected.map(Some),
+                                connected = tags::connect(&cmds) => {
+                                    connected.map(Some).map_err(|err| err.to_string())
+                                }
                             }
                         }
                     };
@@ -102,7 +107,7 @@ impl TagOps<'_> {
                                     cancelled = true;
                                     break;
                                 }
-                                match backend.delete_tag(&tag).await {
+                                match backend.remove_tag(&tag).await {
                                     Ok(()) => deleted += 1,
                                     Err(err) => failures.push(format!("{tag}: {err}")),
                                 }
@@ -118,7 +123,7 @@ impl TagOps<'_> {
                     let _ = tx.send(outcome);
                 }));
                 let weak = ctx.downgrade();
-                ctx.0.owner.with(|| {
+                ctx.services().owner.with(|| {
                     drop(spawn_local(async move {
                         let outcome = rx.recv().await;
                         lease.finish();
@@ -158,7 +163,7 @@ impl TagOps<'_> {
                             }
                             Err(err) => ctx.report_notice(err),
                         }
-                        ctx.focus_content();
+                        ctx.restore_content_focus_if_idle();
                     }));
                 });
             });

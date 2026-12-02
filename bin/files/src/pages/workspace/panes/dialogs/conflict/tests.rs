@@ -21,7 +21,7 @@ use super::{ConflictKind, take_conflict_test_hooks};
 use crate::entities::location::{places::Places, volumes};
 use crate::entities::preferences;
 use crate::features::file_operations::{paste::PasteJob, transfer};
-use crate::pages::workspace::{shell::Browser, state::LaunchOptions};
+use crate::pages::workspace::{operations::PasteRequest, shell::Browser, state::LaunchOptions};
 use crate::shared::i18n as files_i18n;
 
 #[derive(Default)]
@@ -133,14 +133,13 @@ fn conflict_dialog_progressive_rename_live_validation_folder_merge_and_abort() {
         let _ = take_conflict_test_hooks();
 
         // 1. Same-directory copy auto-renames without opening any conflict dialog.
-        browser.inspect_paste(
-            PasteJob::new(dst.clone(), transfer::Mode::Copy, vec![dst.join("doc.txt")]),
-            false,
-            true,
-            None,
-        );
+        browser.inspect_paste(PasteRequest::new(PasteJob::new(
+            dst.clone(),
+            transfer::Mode::Copy,
+            vec![dst.join("doc.txt")],
+        )));
         wait_until(&mut harness, Duration::from_secs(3), || {
-            !browser.read_untracked(|state| state.operation.busy())
+            !browser.is_files_task_busy_untracked()
         });
         assert!(take_conflict_test_hooks().is_none());
         assert_eq!(
@@ -150,20 +149,15 @@ fn conflict_dialog_progressive_rename_live_validation_folder_merge_and_abort() {
 
         // 2. Multi-item cross-folder copy exercising progressive rename, live collision check,
         //    Back button, Folder Merge + Apply-to-all, nested relative_dir, Skip, TypeMismatch.
-        browser.inspect_paste(
-            PasteJob::new(
-                dst.clone(),
-                transfer::Mode::Copy,
-                vec![
-                    src.join("doc.txt"),
-                    src.join("Folder"),
-                    src.join("clash_dir"),
-                ],
-            ),
-            false,
-            true,
-            None,
-        );
+        browser.inspect_paste(PasteRequest::new(PasteJob::new(
+            dst.clone(),
+            transfer::Mode::Copy,
+            vec![
+                src.join("doc.txt"),
+                src.join("Folder"),
+                src.join("clash_dir"),
+            ],
+        )));
 
         // Prompt 1: doc.txt (FileIntoFile) -> starts with Rename collapsed!
         let mut hooks = None;
@@ -244,7 +238,7 @@ fn conflict_dialog_progressive_rename_live_validation_folder_merge_and_abort() {
         (h4.confirm_rename)();
 
         wait_until(&mut harness, Duration::from_secs(3), || {
-            !browser.read_untracked(|state| state.operation.busy())
+            !browser.is_files_task_busy_untracked()
         });
 
         assert_eq!(
@@ -271,13 +265,12 @@ fn conflict_dialog_progressive_rename_live_validation_folder_merge_and_abort() {
 
         // 3. Aborting a single-file conflict prompt cancels cleanly without changing files.
         fs::write(dst.join("doc.txt"), b"keep-before-abort").expect("reset doc.txt");
-        browser.0.notice.set(None);
-        browser.inspect_paste(
-            PasteJob::new(dst.clone(), transfer::Mode::Copy, vec![src.join("doc.txt")]),
-            false,
-            true,
-            None,
-        );
+        browser.chrome().notice.set(None);
+        browser.inspect_paste(PasteRequest::new(PasteJob::new(
+            dst.clone(),
+            transfer::Mode::Copy,
+            vec![src.join("doc.txt")],
+        )));
         let mut hooks = None;
         wait_until(&mut harness, Duration::from_secs(3), || {
             hooks = take_conflict_test_hooks();
@@ -288,14 +281,14 @@ fn conflict_dialog_progressive_rename_live_validation_folder_merge_and_abort() {
         assert_eq!(h_abort.remaining_after_current, 0);
         (h_abort.abort)();
         wait_until(&mut harness, Duration::from_secs(3), || {
-            !browser.read_untracked(|state| state.operation.busy())
+            !browser.is_files_task_busy_untracked()
         });
         assert_eq!(
             fs::read(dst.join("doc.txt")).expect("aborted target untouched"),
             b"keep-before-abort"
         );
         assert_eq!(
-            browser.0.notice.get_untracked(),
+            browser.chrome().notice.get_untracked(),
             Some(files_i18n::text_untracked("paste-cancelled"))
         );
 
@@ -313,7 +306,9 @@ fn conflict_dialog_progressive_rename_live_validation_folder_merge_and_abort() {
         }))
         .run_on(driver, move || {
             let scope = bg_scope.clone();
-            let app = crate::app::with_test_mime(Gds::install(scope.clone()));
+            let app = crate::entities::file::directory::MimeCatalog::install_fixture(Gds::install(
+                scope.clone(),
+            ));
             app.appearance().motion().set_enabled(false);
             let _ = app.appearance().install_window_sheet();
             app.i18n()

@@ -6,7 +6,10 @@ use gds::service::{
         decode::DecodedImage,
         encode::{EncodeOptions, encode_rgba},
         io::SaveMode,
-        metadata::{EditableFields, ExifSummary, MetadataBundle, SanitizePolicy, TechnicalFacts},
+        metadata::{
+            EditableFields, ExifSummary, GpsCoords, MetadataBundle, SanitizePolicy, TechnicalFacts,
+            inspect_bytes,
+        },
         source::{FileStamp, Format, MemoryOrigin, Origin},
     },
 };
@@ -286,4 +289,170 @@ fn overwrite_and_save_as_preserve_and_sync_user_xdg_tags() {
         file_tags::read(&save_as_copy).expect("read save_as_copy tags"),
         vec!["keep", "new"]
     );
+}
+
+#[test]
+fn staged_privacy_clear_and_draft_edits_commit_losslessly_on_save() {
+    let dir = tempfile::tempdir().expect("tempdir");
+    let path = dir.path().join("private.png");
+    let rgba = RgbaImage::from_pixel(8, 8, Rgba([40, 120, 200, 255]));
+    let initial_edits = EditableFields {
+        title: Some("Harbor".to_owned()),
+        artist: Some("Alice".to_owned()),
+        copyright: Some("Copyright Alice".to_owned()),
+        gps: Some(GpsCoords {
+            latitude: 35.6762,
+            longitude: 139.6503,
+        }),
+        ..EditableFields::default()
+    };
+    let initial_bytes = encode_rgba(
+        &rgba,
+        &EncodeOptions {
+            format: Format::Png,
+            jpeg_quality: 92,
+            png_fast: true,
+            existing_exif: None,
+            metadata_edits: Some(&initial_edits),
+            sanitize_policy: SanitizePolicy::PreserveWithEdits,
+            jpeg_matte: [255, 255, 255],
+        },
+    )
+    .expect("encode PNG with privacy metadata");
+    fs::write(&path, &initial_bytes).expect("write PNG");
+    let stamp = FileStamp::capture(&path).expect("stamp");
+    let bundle = inspect_bytes(
+        &initial_bytes,
+        Format::Png,
+        Some(initial_bytes.len() as u64),
+    )
+    .expect("inspect initial PNG");
+    assert_eq!(bundle.editable.artist.as_deref(), Some("Alice"));
+    assert_eq!(
+        bundle.editable.copyright.as_deref(),
+        Some("Copyright Alice")
+    );
+    assert!(bundle.editable.gps.is_some());
+
+    let decoded = DecodedImage {
+        origin: Origin::LocalFile {
+            path: path.clone(),
+            stamp: Some(stamp),
+        },
+        format: Format::Png,
+        rgba: Arc::new(rgba),
+        metadata: bundle.clone(),
+        was_color_managed: false,
+        is_preview_downscaled: false,
+        source_bytes: Arc::from(initial_bytes.as_slice()),
+    };
+    let doc = DocumentState::from_decoded(decoded);
+    let mut meta = MetadataState::from_bundle(bundle, Vec::new());
+
+    // Staging Clear Metadata dirties draft state without touching the file on disk.
+    meta.clear_privacy();
+    meta.draft.title = Some("Harbor Cleaned".to_owned());
+    assert!(meta.is_dirty());
+    assert_eq!(
+        fs::read(&path).expect("disk unchanged before save"),
+        initial_bytes
+    );
+
+    let plan = build_save_plan(
+        path,
+        SaveMode::Overwrite { expected: None },
+        &doc,
+        &meta,
+        &Preferences::default(),
+    );
+    assert!(matches!(
+        plan,
+        SavePlan::LosslessMetadataRewrite {
+            policy: SanitizePolicy::StripPrivacy,
+            ..
+        }
+    ));
+
+    let outcome = execute_save_blocking(plan).expect("lossless metadata save");
+    assert!(outcome.composited_rgba.is_none());
+    let saved_bundle = inspect_bytes(
+        &outcome.source_bytes,
+        Format::Png,
+        Some(outcome.source_bytes.len() as u64),
+    )
+    .expect("inspect saved PNG");
+    assert_eq!(
+        saved_bundle.editable.title.as_deref(),
+        Some("Harbor Cleaned")
+    );
+    assert!(saved_bundle.editable.artist.is_none());
+    assert!(saved_bundle.editable.copyright.is_none());
+    assert!(saved_bundle.editable.gps.is_none());
+
+    // Save As onto a new file also honors staged privacy clearing during pixel encoding.
+    let copy_path = dir.path().join("export_clean.png");
+    let copy_plan = build_save_plan(
+        copy_path,
+        SaveMode::SaveAs,
+        &doc,
+        &meta,
+        &Preferences::default(),
+    );
+    assert!(matches!(
+        copy_plan,
+        SavePlan::PixelEncodeSave {
+            policy: SanitizePolicy::StripPrivacy,
+            ..
+        }
+    ));
+    let copy_outcome = execute_save_blocking(copy_plan).expect("pixel encode save as");
+    assert!(copy_outcome.composited_rgba.is_some());
+    let copy_bundle = inspect_bytes(
+        &copy_outcome.source_bytes,
+        Format::Png,
+        Some(copy_outcome.source_bytes.len() as u64),
+    )
+    .expect("inspect copied PNG");
+    assert!(copy_bundle.editable.artist.is_none());
+    assert!(copy_bundle.editable.copyright.is_none());
+    assert!(copy_bundle.editable.gps.is_none());
+}
+
+#[test]
+fn non_rewritable_format_uses_pixel_encode_save_instead_of_lossless_rewrite() {
+    let dir = tempfile::tempdir().expect("tempdir");
+    let bmp_path = dir.path().join("sample.bmp");
+    let (mut doc, mut meta) = local_png_doc(&dir.path().join("seed.png"), Vec::new());
+    doc.decoded.format = Format::Bmp;
+    doc.decoded.origin = Origin::LocalFile {
+        path: bmp_path.clone(),
+        stamp: None,
+    };
+    meta.clear_privacy();
+
+    let plan = build_save_plan(
+        bmp_path,
+        SaveMode::Overwrite { expected: None },
+        &doc,
+        &meta,
+        &Preferences::default(),
+    );
+    assert!(matches!(
+        plan,
+        SavePlan::PixelEncodeSave {
+            format: Format::Bmp,
+            policy: SanitizePolicy::StripPrivacy,
+            ..
+        }
+    ));
+}
+
+#[test]
+fn apply_saved_pixels_clears_preview_downscaled_flag() {
+    let mut doc = doc_with_red_square(16, 16);
+    doc.decoded.is_preview_downscaled = true;
+    let saved = Arc::new(RgbaImage::from_pixel(16, 16, Rgba([10, 20, 30, 255])));
+    doc.apply_saved_pixels(saved);
+    assert!(!doc.decoded.is_preview_downscaled);
+    assert!(!doc.is_dirty());
 }

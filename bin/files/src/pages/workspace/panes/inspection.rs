@@ -12,6 +12,7 @@ pub(in crate::pages::workspace) mod editor;
 mod info;
 mod permissions;
 mod tags;
+pub(in crate::pages::workspace) mod thumbnailers;
 
 #[cfg(test)]
 pub(in crate::pages::workspace) use artwork::tests;

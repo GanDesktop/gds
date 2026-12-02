@@ -59,6 +59,25 @@ impl Error {
     pub(crate) fn io(path: Option<PathBuf>, source: std::io::Error) -> Self {
         Self::Io { path, source }
     }
+
+    pub(crate) fn from_svg_error(err: crate::service::svg::SvgError) -> Self {
+        match err {
+            crate::service::svg::SvgError::TooLarge {
+                limit_bytes,
+                actual_bytes,
+            } => Self::TooLarge {
+                limit_bytes,
+                actual_bytes,
+            },
+            crate::service::svg::SvgError::AllocationFailed { width, height } => Self::TooLarge {
+                limit_bytes: u64::from(u32::MAX),
+                actual_bytes: u64::from(width)
+                    .saturating_mul(u64::from(height))
+                    .saturating_mul(4),
+            },
+            crate::service::svg::SvgError::Usvg(err) => Self::Svg(err),
+        }
+    }
 }
 
 /// Unsigned integer rectangle in decoded document or canvas pixel coordinates.
@@ -116,5 +135,5 @@ impl PixelRect {
 }
 
 pub(crate) fn system_fonts() -> std::sync::Arc<resvg::usvg::fontdb::Database> {
-    crate::service::fonts::SystemFonts::with_current(|fonts| fonts.svg().db.clone())
+    crate::service::fonts::SystemFonts::with_current(|fonts| fonts.svg().database())
 }

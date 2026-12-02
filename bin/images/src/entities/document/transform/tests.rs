@@ -1,10 +1,13 @@
+use std::collections::HashSet;
+
 use gds::service::image::{
     PixelRect,
     ops::{OrthogonalRotation, TransformSpec, apply_transform},
 };
-use image::{Rgba, RgbaImage};
+use image::{Rgba, RgbaImage, imageops};
 
 use super::TransformState;
+use crate::entities::document::SpatialTransformOp;
 
 fn unique_pixel_grid(width: u32, height: u32) -> RgbaImage {
     let mut img = RgbaImage::new(width, height);
@@ -146,4 +149,129 @@ fn map_output_rect_handles_stacked_crops_and_resize() {
         rotated_resized.map_output_rect_to_base_crop(PixelRect::new(2, 4, 6, 8), 20, 10),
         Some(PixelRect::new(2, 6, 4, 3))
     );
+}
+
+fn apply_sequential_ops(base: &RgbaImage, ops: &[SpatialTransformOp]) -> RgbaImage {
+    ops.iter().fold(base.clone(), |img, &op| match op {
+        SpatialTransformOp::RotateCw => imageops::rotate90(&img),
+        SpatialTransformOp::RotateCcw => imageops::rotate270(&img),
+        SpatialTransformOp::FlipHorizontal => imageops::flip_horizontal(&img),
+        SpatialTransformOp::FlipVertical => imageops::flip_vertical(&img),
+    })
+}
+
+fn assert_canonical_spec(spec: TransformSpec) {
+    assert!(
+        !(spec.flip_h && spec.flip_v),
+        "non-canonical double flip: {spec:?}"
+    );
+    if spec.flip_h || spec.flip_v {
+        assert!(
+            matches!(
+                spec.rotation,
+                OrthogonalRotation::Deg0 | OrthogonalRotation::Deg90
+            ),
+            "non-canonical reflected rotation: {spec:?}"
+        );
+    }
+}
+
+fn assert_dihedral_sequence(base: &RgbaImage, ops: &[SpatialTransformOp]) -> TransformState {
+    let tf = ops.iter().copied().fold(
+        TransformState::default(),
+        TransformState::apply_spatial_transform,
+    );
+    assert_canonical_spec(tf.spec);
+    let actual = apply_transform(base, &tf.spec).expect("apply canonical transform");
+    let expected = apply_sequential_ops(base, ops);
+    assert_eq!(actual, expected, "pixel mismatch for sequence {ops:?}");
+    tf
+}
+
+fn verify_d4_closure(base: &RgbaImage) {
+    use SpatialTransformOp::{FlipHorizontal, FlipVertical, RotateCcw, RotateCw};
+
+    let generators = [RotateCw, RotateCcw, FlipHorizontal, FlipVertical];
+    let elements: [(&[SpatialTransformOp], TransformState); 8] = [
+        (&[], assert_dihedral_sequence(base, &[])),
+        (&[RotateCw], assert_dihedral_sequence(base, &[RotateCw])),
+        (
+            &[RotateCw, RotateCw],
+            assert_dihedral_sequence(base, &[RotateCw, RotateCw]),
+        ),
+        (&[RotateCcw], assert_dihedral_sequence(base, &[RotateCcw])),
+        (
+            &[FlipHorizontal],
+            assert_dihedral_sequence(base, &[FlipHorizontal]),
+        ),
+        (
+            &[FlipVertical],
+            assert_dihedral_sequence(base, &[FlipVertical]),
+        ),
+        (
+            &[FlipHorizontal, RotateCw],
+            assert_dihedral_sequence(base, &[FlipHorizontal, RotateCw]),
+        ),
+        (
+            &[FlipVertical, RotateCw],
+            assert_dihedral_sequence(base, &[FlipVertical, RotateCw]),
+        ),
+    ];
+
+    let canonical_set: HashSet<(u16, bool, bool)> = elements
+        .iter()
+        .map(|(_, tf)| (tf.spec.rotation.degrees(), tf.spec.flip_h, tf.spec.flip_v))
+        .collect();
+    assert_eq!(canonical_set.len(), 8, "all 8 D4 elements must be distinct");
+
+    for (prefix, state) in elements {
+        for op in generators {
+            let composed = state.apply_spatial_transform(op);
+            assert_canonical_spec(composed.spec);
+            assert!(canonical_set.contains(&(
+                composed.spec.rotation.degrees(),
+                composed.spec.flip_h,
+                composed.spec.flip_v,
+            )));
+            let mut full_seq = prefix.to_vec();
+            full_seq.push(op);
+            let actual = apply_transform(base, &composed.spec).expect("apply composed");
+            let expected = apply_sequential_ops(base, &full_seq);
+            assert_eq!(actual, expected, "closure mismatch for {full_seq:?}");
+        }
+    }
+}
+
+#[test]
+fn spatial_transform_composes_dihedral_group_canonically() {
+    use SpatialTransformOp::{FlipHorizontal, FlipVertical, RotateCcw, RotateCw};
+
+    let base = unique_pixel_grid(12, 8);
+
+    let fh_cw = assert_dihedral_sequence(&base, &[FlipHorizontal, RotateCw]);
+    let fv_ccw = assert_dihedral_sequence(&base, &[FlipVertical, RotateCcw]);
+    assert_eq!(fh_cw, fv_ccw);
+
+    let fv_cw = assert_dihedral_sequence(&base, &[FlipVertical, RotateCw]);
+    let fh_ccw = assert_dihedral_sequence(&base, &[FlipHorizontal, RotateCcw]);
+    assert_eq!(fv_cw, fh_ccw);
+
+    assert_eq!(
+        assert_dihedral_sequence(&base, &[FlipHorizontal, RotateCw, RotateCw]),
+        assert_dihedral_sequence(&base, &[FlipVertical]),
+    );
+    assert_eq!(
+        assert_dihedral_sequence(&base, &[FlipVertical, RotateCw, RotateCw]),
+        assert_dihedral_sequence(&base, &[FlipHorizontal]),
+    );
+
+    let id_double_flip =
+        assert_dihedral_sequence(&base, &[FlipHorizontal, FlipVertical, RotateCw, RotateCw]);
+    assert!(id_double_flip.is_identity());
+
+    let id_conjugate =
+        assert_dihedral_sequence(&base, &[FlipHorizontal, RotateCw, RotateCw, FlipVertical]);
+    assert!(id_conjugate.is_identity());
+
+    verify_d4_closure(&base);
 }

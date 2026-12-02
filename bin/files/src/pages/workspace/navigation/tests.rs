@@ -9,14 +9,14 @@ use gds::service::{
 use super::{
     enrichment::{
         EnrichmentBatchApply, EnrichmentBatchOutcome, EnrichmentDoneOutcome,
-        apply_enrichment_batch, apply_enrichment_done, reset_enrich_queue_admissions,
-        take_enrich_queue_admissions,
+        apply_enrichment_aborted, apply_enrichment_batch, apply_enrichment_done,
+        reset_enrich_queue_admissions, take_enrich_queue_admissions,
     },
+    loader::{DirLoadMsg, apply_aborted_load, coalesce_dir_load_msg},
     remote::{RemotePromptCancelAction, apply_remote_prompt_cancelled},
-    tabs::{
-        DirLoadMsg, DirectoryWatchOutcome, apply_directory_watch_reconcile, apply_reorder_tab,
-        apply_toggle_pin, coalesce_dir_load_msg, should_refresh_collection_watch,
-        toggle_tab_or_selected_favorite,
+    tabs::toggle_tab_or_selected_favorite,
+    watchers::{
+        DirectoryWatchOutcome, apply_directory_watch_reconcile, should_refresh_collection_watch,
     },
 };
 use crate::entities::{
@@ -29,7 +29,6 @@ use crate::entities::{
     },
     location::{Location, navigation::LoadPhase, places::Places, scheme::TagAddress},
 };
-use crate::features::file_operations::history::History;
 use crate::pages::workspace::{
     projection::rows::{
         filter_remote_entries, location_supports_grid, pinned_tab_locations, sort_remote_entries,
@@ -37,7 +36,7 @@ use crate::pages::workspace::{
     },
     state::{
         enrichment::{EnrichQueue, Enrichment, next_worker_id},
-        model::{Contents, Operation, Row, State, Tab},
+        model::{Contents, Row, State, Tab, TabStrip},
     },
 };
 
@@ -54,19 +53,14 @@ fn remote_item(name: &str, kind: RemoteKind, size: Option<u64>, secs: u64) -> Re
 }
 
 fn make_state(tabs: Vec<Tab>, active: usize, places: Places) -> State {
-    State {
-        next_tab: (tabs.len() as u64) + 1,
-        tabs,
-        active,
-        home: PathBuf::from("/home/tester"),
+    let next_tab = (tabs.len() as u64) + 1;
+    State::new(
+        TabStrip::new(tabs, active),
+        next_tab,
+        PathBuf::from("/home/tester"),
         places,
-        history: History::default(),
-        picker: None,
-        operation: Operation::Idle,
-        saving_places: false,
-        favorites_reload: None,
-        pending_device_removals: Vec::new(),
-    }
+        None,
+    )
 }
 
 #[test]
@@ -159,23 +153,25 @@ fn toggle_pin_repartitions_tabs_and_preserves_active_tab_identity() {
     let loc_a = Location::from(PathBuf::from("/tmp/a").as_path());
     let loc_b = Location::from(PathBuf::from("/tmp/b").as_path());
     let loc_c = Location::from(PathBuf::from("/tmp/c").as_path());
-    let mut tabs = vec![
-        Tab::new(1, loc_a.clone(), &places, true),
-        Tab::new(2, loc_b, &places, false),
-        Tab::new(3, loc_c.clone(), &places, false),
-    ];
-    let mut active = 1_usize;
+    let mut strip = TabStrip::new(
+        vec![
+            Tab::new(1, loc_a.clone(), &places, true),
+            Tab::new(2, loc_b, &places, false),
+            Tab::new(3, loc_c.clone(), &places, false),
+        ],
+        1,
+    );
 
-    let pinned_outcome = apply_toggle_pin(&mut tabs, &mut active, 2);
+    let pinned_outcome = strip.toggle_pin(2);
     assert_eq!(pinned_outcome, Some((loc_c.clone(), true)));
-    assert_eq!(pinned_tab_locations(&tabs), vec![loc_a.clone(), loc_c]);
-    assert_eq!(tabs[active].id, 2);
+    assert_eq!(pinned_tab_locations(&strip), vec![loc_a.clone(), loc_c]);
+    assert_eq!(strip.active().id, 2);
 
-    let unpinned_outcome = apply_toggle_pin(&mut tabs, &mut active, 0);
+    let unpinned_outcome = strip.toggle_pin(0);
     assert_eq!(unpinned_outcome, Some((loc_a, false)));
-    assert_eq!(tabs[0].id, 3);
-    assert_eq!(tabs[1].id, 1);
-    assert_eq!(tabs[active].id, 2);
+    assert_eq!(strip[0].id, 3);
+    assert_eq!(strip[1].id, 1);
+    assert_eq!(strip.active().id, 2);
 }
 
 #[test]
@@ -185,24 +181,26 @@ fn reorder_tab_clamps_within_pinned_and_unpinned_partitions() {
     let loc_b = Location::from(PathBuf::from("/tmp/b").as_path());
     let loc_c = Location::from(PathBuf::from("/tmp/c").as_path());
     let loc_d = Location::from(PathBuf::from("/tmp/d").as_path());
-    let mut tabs = vec![
-        Tab::new(1, loc_a, &places, true),
-        Tab::new(2, loc_b, &places, true),
-        Tab::new(3, loc_c, &places, false),
-        Tab::new(4, loc_d, &places, false),
-    ];
-    let mut active = 0_usize;
+    let mut strip = TabStrip::new(
+        vec![
+            Tab::new(1, loc_a, &places, true),
+            Tab::new(2, loc_b, &places, true),
+            Tab::new(3, loc_c, &places, false),
+            Tab::new(4, loc_d, &places, false),
+        ],
+        0,
+    );
 
-    let moved_pinned = apply_reorder_tab(&mut tabs, &mut active, 0, 3);
+    let moved_pinned = strip.reorder(0, 3);
     assert_eq!(moved_pinned, Some(true));
-    assert_eq!(tabs[0].id, 2);
-    assert_eq!(tabs[1].id, 1);
-    assert_eq!(active, 1);
+    assert_eq!(strip[0].id, 2);
+    assert_eq!(strip[1].id, 1);
+    assert_eq!(strip.active_index(), 1);
 
-    let moved_unpinned = apply_reorder_tab(&mut tabs, &mut active, 3, 0);
+    let moved_unpinned = strip.reorder(3, 0);
     assert_eq!(moved_unpinned, Some(false));
-    assert_eq!(tabs[2].id, 4);
-    assert_eq!(tabs[3].id, 3);
+    assert_eq!(strip[2].id, 4);
+    assert_eq!(strip[3].id, 3);
 }
 
 #[test]
@@ -615,7 +613,6 @@ fn streaming_partial_rows_stay_visible_and_cancel_preserves_committed_contents()
     use std::cell::RefCell;
     use std::rc::Rc;
     use std::sync::Arc;
-    use std::time::Instant;
 
     use gds::app::Gds;
     use gds::i18n::Language;
@@ -635,7 +632,7 @@ fn streaming_partial_rows_stay_visible_and_cancel_preserves_committed_contents()
     use crate::pages::workspace::{
         navigation::Navigator,
         projection::Rows,
-        shell::{Browser, view::WorkspaceView},
+        shell::{Browser, view::WorkspaceView, view::tests::wait_for_ui},
         state::LaunchOptions,
     };
     use crate::shared::i18n as files_i18n;
@@ -698,19 +695,12 @@ fn streaming_partial_rows_stay_visible_and_cancel_preserves_committed_contents()
             DevicePx(960.0),
             DevicePx(640.0),
         )));
-        harness.settle(12);
-
         let browser = browser_slot.borrow().clone().expect("browser constructed");
-        let deadline = Instant::now() + Duration::from_secs(3);
-        while browser.read_untracked(|state| {
-            state.tab().navigation.is_loading() || state.tab().rows.is_empty()
-        }) {
-            assert!(Instant::now() < deadline, "timed out loading initial home");
-            harness.advance(Duration::from_millis(20));
-            harness.pump();
-            std::thread::sleep(Duration::from_millis(5));
-        }
-        harness.settle(4);
+        wait_for_ui(&mut harness, "initial directory rows", |_| {
+            browser.read_untracked(|state| {
+                !state.tab().navigation.is_loading() && state.tab().rows.len() >= 2
+            })
+        });
 
         let initial_rows = browser.read_untracked(|state| state.tab().rows.len());
         assert!(initial_rows >= 2);
@@ -723,17 +713,17 @@ fn streaming_partial_rows_stay_visible_and_cancel_preserves_committed_contents()
                 .navigation
                 .prepare_open(Location::Trash, None, ReadOptions::default())
         });
-        browser.changed();
-        harness.settle(2);
-        assert!(WorkspaceView(&browser).is_body_loading());
+        wait_for_ui(&mut harness, "pending Trash view", |_| {
+            WorkspaceView(&browser).is_body_loading()
+        });
         assert!(
             browser.read_untracked(|state| state.tab().navigation.is_current_request(&trash_req))
         );
 
         Navigator(&browser).cancel_location_load();
-        harness.settle(4);
-        assert!(!WorkspaceView(&browser).is_body_loading());
-        assert!(WorkspaceView(&browser).is_body_list());
+        wait_for_ui(&mut harness, "directory view after cancellation", |_| {
+            WorkspaceView(&browser).is_body_list()
+        });
         assert_eq!(
             browser.read_untracked(|state| {
                 let tab = state.tab();
@@ -776,9 +766,9 @@ fn streaming_partial_rows_stay_visible_and_cancel_preserves_committed_contents()
             .expect("local snapshot");
         assert!(!partials.is_empty());
 
-        browser.changed();
-        harness.settle(2);
-        assert!(WorkspaceView(&browser).is_body_loading());
+        wait_for_ui(&mut harness, "pending directory view", |_| {
+            WorkspaceView(&browser).is_body_loading()
+        });
 
         browser.update(|state| {
             let tab = state.tab_mut();
@@ -792,11 +782,9 @@ fn streaming_partial_rows_stay_visible_and_cancel_preserves_committed_contents()
             tab.contents = Contents::Directory;
         });
         Rows(&browser).reproject(tab_id);
-        harness.settle(4);
-
-        assert!(!WorkspaceView(&browser).is_body_loading());
-        assert!(WorkspaceView(&browser).is_body_list());
-        assert!(WorkspaceView(&browser).has_page_notice());
+        wait_for_ui(&mut harness, "partial list with streaming notice", |_| {
+            WorkspaceView(&browser).is_body_list() && WorkspaceView(&browser).has_page_notice()
+        });
         assert_eq!(
             browser.read_untracked(|state| state.tab().rows.len()),
             partials[0].entries.len()
@@ -815,11 +803,13 @@ fn streaming_partial_rows_stay_visible_and_cancel_preserves_committed_contents()
             );
         });
         Rows(&browser).reproject(tab_id);
-        harness.settle(4);
-
-        assert!(!WorkspaceView(&browser).is_body_loading());
-        assert!(WorkspaceView(&browser).is_body_list());
-        assert!(!WorkspaceView(&browser).has_page_notice());
+        wait_for_ui(
+            &mut harness,
+            "completed list without streaming notice",
+            |_| {
+                WorkspaceView(&browser).is_body_list() && !WorkspaceView(&browser).has_page_notice()
+            },
+        );
         assert_eq!(browser.read_untracked(|state| state.tab().rows.len()), 4);
 
         harness.shut_down();
@@ -836,7 +826,9 @@ fn streaming_partial_rows_stay_visible_and_cancel_preserves_committed_contents()
         }))
         .run_on(driver, move || {
             let scope = bg_scope.clone();
-            let app = crate::app::with_test_mime(Gds::install(scope.clone()));
+            let app = crate::entities::file::directory::MimeCatalog::install_fixture(Gds::install(
+                scope.clone(),
+            ));
             app.appearance().motion().set_enabled(false);
             let _ = app.appearance().install_window_sheet();
             app.i18n()
@@ -982,7 +974,9 @@ fn run_headless_browser(
         }))
         .run_on(driver, move || {
             let scope = bg_scope.clone();
-            let app = crate::app::with_test_mime(Gds::install(scope.clone()));
+            let app = crate::entities::file::directory::MimeCatalog::install_fixture(Gds::install(
+                scope.clone(),
+            ));
             app.appearance().motion().set_enabled(false);
             let _ = app.appearance().install_window_sheet();
             app.i18n()
@@ -1242,8 +1236,8 @@ fn seven_hundred_subdirs_enrich_without_sorting_and_scroll_never_respends_offscr
 
         // Scroll the real list viewport to row 420 and wait for viewport-only enrichment.
         let row_h = Geometry(browser).row_height_untracked().max(1.0);
-        let scale = browser.0.list.scale().max(1.0);
-        browser.0.list.scroll_to(
+        let scale = browser.focus().list.scale().max(1.0);
+        browser.focus().list.scroll_to(
             ScrollTarget::Offset(Point::new(DevicePx(0.0), DevicePx(420.0 * row_h * scale))),
             ScrollBehavior::Instant,
         );
@@ -1271,7 +1265,7 @@ fn seven_hundred_subdirs_enrich_without_sorting_and_scroll_never_respends_offscr
         // Move one row farther (row 421): probes the newly exposed row with 0 offscreen probes
         // and MUST NOT re-spend the 256 offscreen budget.
         let newly_exposed = 420 + first_scroll_visible;
-        browser.0.list.scroll_to(
+        browser.focus().list.scroll_to(
             ScrollTarget::Offset(Point::new(DevicePx(0.0), DevicePx(421.0 * row_h * scale))),
             ScrollBehavior::Instant,
         );
@@ -1447,7 +1441,7 @@ fn refreshing_from_picker_publishes_one_dataset_to_open_workspaces() {
         path.clone(),
         Preferences::default(),
         move |browser, harness| {
-            let picker_window = browser.0.owner.with(Mounted::new);
+            let picker_window = browser.services().owner.with(Mounted::new);
             let picker = picker_window.with(|| {
                 Browser::new(
                     Default::default(),
@@ -1460,7 +1454,7 @@ fn refreshing_from_picker_publishes_one_dataset_to_open_workspaces() {
                             false,
                         )),
                     },
-                    browser.0.volumes.clone(),
+                    browser.services().volumes.clone(),
                     Rc::new(|_| {}),
                 )
             });
@@ -1499,4 +1493,148 @@ fn refreshing_from_picker_publishes_one_dataset_to_open_workspaces() {
             picker_window.unmount();
         },
     );
+}
+
+#[test]
+fn aborted_load_and_enrichment_clear_only_matching_active_work() {
+    use std::sync::{Arc, Mutex};
+
+    let places = Places::default();
+    let dir_a = PathBuf::from("/tmp/abort-a");
+    let dir_b = PathBuf::from("/tmp/abort-b");
+    let mut tab = Tab::new(1, Location::from(dir_a.as_path()), &places, false);
+    let scope = TaskScope::default();
+
+    let loc_b = Location::from(dir_b.as_path());
+    let req_1 = tab
+        .navigation
+        .prepare_open(loc_b, Some(dir_b), ReadOptions::default());
+    tab.set_load_work(req_1.id(), scope.named_child("Load 1"));
+    let req_2 = tab
+        .navigation
+        .prepare_open(Location::Recent, None, ReadOptions::default());
+    tab.set_load_work(req_2.id(), scope.named_child("Load 2"));
+
+    // Stale abort from req_1 must leave req_2 intact.
+    assert!(!apply_aborted_load(&mut tab, &req_1));
+    assert!(tab.navigation.is_current_request(&req_2));
+    assert!(tab.has_active_load());
+
+    // Current abort from req_2 clears pending state and load work.
+    assert!(apply_aborted_load(&mut tab, &req_2));
+    assert_eq!(tab.navigation.load_phase(), LoadPhase::Idle);
+    assert!(!tab.has_active_load());
+
+    // Enrichment abort clears matching (worker_id, revision) without clobbering a newer worker.
+    let revision = tab.navigation.revision();
+    let worker_1 = next_worker_id();
+    let worker_2 = next_worker_id();
+    tab.enrichment = Some(Enrichment::Running {
+        worker_id: worker_2,
+        revision,
+        need: EnrichmentNeed::default(),
+        completed: None,
+        _work: scope.named_child("Enrich worker 2"),
+        queue: Arc::new(Mutex::new(EnrichQueue::default())),
+    });
+    assert!(!apply_enrichment_aborted(&mut tab, worker_1, revision));
+    assert!(tab.enrichment.is_some());
+    assert!(apply_enrichment_aborted(&mut tab, worker_2, revision));
+    assert!(tab.enrichment.is_none());
+}
+
+#[test]
+fn background_unmounted_volume_updates_navigation_without_clobbering_active_chrome() {
+    use std::ffi::OsString;
+    use zgui::prelude::{GetUntracked as _, Set as _};
+
+    use crate::entities::location::VolumeIdentity;
+    use crate::entities::preferences::Preferences;
+    use crate::pages::workspace::{
+        navigation::Navigator,
+        projection::rows::{Loaded, Rows},
+        state::model::AddressPresentation,
+    };
+
+    let temp = tempfile::tempdir().expect("tempdir");
+    let home = temp.path().join("home");
+    let other = temp.path().join("other");
+    std::fs::create_dir_all(&home).expect("create home");
+    std::fs::create_dir_all(&other).expect("create other");
+    let home_for_test = home.clone();
+
+    run_headless_browser(home, Preferences::default(), move |browser, _harness| {
+        let nav = Navigator(browser);
+        let rows = Rows(browser);
+
+        // Open a second tab, then return focus to tab 0 and start editing its address bar.
+        let tab0_id = browser.read_untracked(|state| state.tab().id);
+        nav.new_tab(Some(Location::from(other.as_path())));
+        let tab1_id = browser.read_untracked(|state| state.tab().id);
+        assert_ne!(tab0_id, tab1_id);
+        nav.select_tab(0);
+
+        let editing = AddressPresentation::Editing {
+            original: home_for_test.display().to_string(),
+        };
+        browser.chrome().address_presentation.set(editing.clone());
+        browser
+            .inputs()
+            .address
+            .set("/typed/in/progress".to_owned());
+
+        // Navigate the background tab to an unmounted volume.
+        let unmounted = Location::Volume {
+            identity: VolumeIdentity::Stable("missing-uuid".to_owned()),
+            relative: OsString::new(),
+        };
+        nav.open_in_tab(tab1_id, unmounted.clone());
+
+        // Background tab navigation coherently reflects the unmounted volume while active
+        // tab's in-progress address edit stays untouched.
+        browser.read_untracked(|state| {
+            let bg = state
+                .tabs
+                .iter()
+                .find(|tab| tab.id == tab1_id)
+                .expect("background tab exists");
+            assert_eq!(bg.navigation.location(), &unmounted);
+            assert!(bg.navigation.path().is_none());
+            assert!(matches!(bg.contents, Contents::Unavailable(_)));
+        });
+        assert_eq!(
+            browser.chrome().address_presentation.get_untracked(),
+            editing
+        );
+        assert_eq!(
+            browser.inputs().address.get_untracked(),
+            "/typed/in/progress"
+        );
+
+        // Stale collection finish returns `false`; current request returns `true`.
+        let (stale_req, current_req) = browser.update(|state| {
+            let bg = state.tab_by_id(tab1_id).expect("background tab");
+            let r1 = bg
+                .navigation
+                .prepare_open(Location::Recent, None, ReadOptions::default());
+            let r2 = bg
+                .navigation
+                .prepare_open(Location::Volumes, None, ReadOptions::default());
+            (r1, r2)
+        });
+        assert!(!rows.finish_collection_load(tab1_id, &stale_req, Loaded::Recent(Vec::new())));
+        assert!(rows.finish_collection_load(tab1_id, &current_req, Loaded::Volumes));
+
+        // Reprojecting Contents::Directory with directory_entries() == None still notifies revision.
+        let rev_before = browser.0.revision.get_untracked();
+        browser
+            .0
+            .state
+            .borrow_mut()
+            .tab_by_id(tab1_id)
+            .expect("bg")
+            .contents = Contents::Directory;
+        rows.reproject(tab1_id);
+        assert!(browser.0.revision.get_untracked() > rev_before);
+    });
 }

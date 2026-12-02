@@ -12,7 +12,7 @@ use gds::ui::feedback::tooltip::HintTooltipProps;
 use zgui::prelude::*;
 use zgui::reactive::{LocalStorage, Owner, RwSignal};
 use zgui::view::{FrameHandle, current_host, events, install_stylesheet, request_frame};
-use zgui::vocab::{ImeEvent, Key, Modifiers, NamedKey};
+use zgui::vocab::{Key, Modifiers, NamedKey};
 use zgui::{css, view};
 use zgui_ui::{CheckboxProps, Checked, InputProps, LabelProps};
 #[cfg(unix)]
@@ -31,6 +31,7 @@ use super::editor::{BasicSaveOutcome, CommittedRename, OwnershipOutcome, TabPhas
 use crate::pages::workspace::{
     navigation::Navigator,
     operations::Lifecycle,
+    panes::ImeComposition,
     state::context::{Context, WeakContext},
 };
 
@@ -182,6 +183,71 @@ const BASIC_CSS: &str = css!(
     "#
 );
 
+#[cfg(unix)]
+fn ownership_select_field(
+    label_key: &'static str,
+    selected: RwSignal<Option<u32>, LocalStorage>,
+    options: RwSignal<Vec<IdentityOption>, LocalStorage>,
+    can_change: RwSignal<bool, LocalStorage>,
+    phase_sig: RwSignal<TabPhase, LocalStorage>,
+) -> AnyView {
+    let label_ref = NodeRef::new();
+    let disabled = Signal::derive_local(move || {
+        !phase_sig.try_with(TabPhase::is_ready).unwrap_or(false)
+            || !can_change.try_get().unwrap_or(false)
+    });
+    let value = Signal::derive_local(move || {
+        selected
+            .try_get()
+            .flatten()
+            .map(|id| id.to_string())
+            .unwrap_or_default()
+    });
+    let display = Signal::derive_local(move || {
+        let current = selected.try_get().flatten();
+        options
+            .try_with(|opts| {
+                current
+                    .and_then(|id| opts.iter().find(|opt| opt.id == id))
+                    .map(|opt| opt.label.clone())
+                    .or_else(|| current.map(|id| id.to_string()))
+                    .unwrap_or_else(|| "—".to_owned())
+            })
+            .unwrap_or_else(|| "—".to_owned())
+    });
+
+    AnyView::new(view! {
+        column(class = "gds-files-basic-field") {
+            Label(
+                node_ref = label_ref,
+                class = "gds-files-basic-label",
+            ) {{move || i18n::text(label_key)}}
+            Select(
+                value = Binding::controlled(value, move |next: String| {
+                    if let Ok(id) = next.parse::<u32>() {
+                        let _ = selected.try_set(Some(id));
+                        let _ = phase_sig.try_set(TabPhase::Ready { error: None });
+                    }
+                })
+            ) {
+                SelectTrigger(
+                    class = "gds-files-basic-select",
+                    disabled = disabled,
+                    label = i18n::text_untracked(label_key),
+                    labelled_by = Some(label_ref),
+                ) {
+                    text(class = "gds-files-basic-select-value") {{move || display.get()}}
+                }
+                SelectContent {
+                    for opt in move || options.try_get().unwrap_or_default(), key = |opt| (opt.id, opt.label.clone()) {
+                        SelectItem(value = opt.id.to_string()) {{opt.label}}
+                    }
+                }
+            }
+        }
+    })
+}
+
 fn install_basic_stylesheet() {
     if current_host().is_some() {
         install_stylesheet(BASIC_SHEET, BASIC_CSS);
@@ -242,7 +308,7 @@ struct BasicEditorInner {
     original_name: RefCell<String>,
     name_draft: RwSignal<String, LocalStorage>,
     name_input_ref: NodeRef,
-    composing: RwSignal<bool, LocalStorage>,
+    ime: ImeComposition,
     original_favorite: RefCell<bool>,
     favorite: RwSignal<bool, LocalStorage>,
     #[cfg(unix)]
@@ -345,7 +411,7 @@ impl BasicEditor {
                 original_name: RefCell::new(initial_name.clone()),
                 name_draft: RwSignal::new_local(initial_name),
                 name_input_ref: NodeRef::new(),
-                composing: RwSignal::new_local(false),
+                ime: ImeComposition::new(),
                 original_favorite: RefCell::new(initial_favorite),
                 favorite: RwSignal::new_local(initial_favorite),
                 #[cfg(unix)]
@@ -825,7 +891,9 @@ impl BasicEditor {
         install_basic_stylesheet();
         let name_draft = self.0.name_draft;
         let name_input_ref = self.0.name_input_ref;
-        let composing_sig = self.0.composing;
+        let ime = self.0.ime.clone();
+        ime.reset();
+        let ime_attrs = ime.attrs();
         let phase_sig = self.0.phase;
         let can_rename = self.0.can_rename;
         let name_label_ref = NodeRef::new();
@@ -841,127 +909,24 @@ impl BasicEditor {
         let submit = Rc::new(on_enter_submit);
 
         #[cfg(unix)]
-        let ownership_view = {
-            let selected_uid = self.0.selected_uid;
-            let selected_gid = self.0.selected_gid;
-            let owner_options = self.0.owner_options;
-            let group_options = self.0.group_options;
-            let can_change_owner = self.0.can_change_owner;
-            let can_change_group = self.0.can_change_group;
-
-            let owner_label_ref = NodeRef::new();
-            let group_label_ref = NodeRef::new();
-
-            let owner_disabled = Signal::derive_local(move || {
-                !phase_sig.try_with(TabPhase::is_ready).unwrap_or(false)
-                    || !can_change_owner.try_get().unwrap_or(false)
-            });
-            let group_disabled = Signal::derive_local(move || {
-                !phase_sig.try_with(TabPhase::is_ready).unwrap_or(false)
-                    || !can_change_group.try_get().unwrap_or(false)
-            });
-
-            let owner_value = Signal::derive_local(move || {
-                selected_uid
-                    .try_get()
-                    .flatten()
-                    .map(|id| id.to_string())
-                    .unwrap_or_default()
-            });
-            let group_value = Signal::derive_local(move || {
-                selected_gid
-                    .try_get()
-                    .flatten()
-                    .map(|id| id.to_string())
-                    .unwrap_or_default()
-            });
-
-            let owner_display = Signal::derive_local(move || {
-                let current = selected_uid.try_get().flatten();
-                owner_options
-                    .try_with(|opts| {
-                        current
-                            .and_then(|id| opts.iter().find(|opt| opt.id == id))
-                            .map(|opt| opt.label.clone())
-                            .or_else(|| current.map(|id| id.to_string()))
-                            .unwrap_or_else(|| "—".to_owned())
-                    })
-                    .unwrap_or_else(|| "—".to_owned())
-            });
-            let group_display = Signal::derive_local(move || {
-                let current = selected_gid.try_get().flatten();
-                group_options
-                    .try_with(|opts| {
-                        current
-                            .and_then(|id| opts.iter().find(|opt| opt.id == id))
-                            .map(|opt| opt.label.clone())
-                            .or_else(|| current.map(|id| id.to_string()))
-                            .unwrap_or_else(|| "—".to_owned())
-                    })
-                    .unwrap_or_else(|| "—".to_owned())
-            });
-
-            Some(AnyView::new(view! {
-                row(class = "gds-files-basic-ownership") {
-                    column(class = "gds-files-basic-field") {
-                        Label(
-                            node_ref = owner_label_ref,
-                            class = "gds-files-basic-label",
-                        ) {{move || i18n::text("permissions-owner")}}
-                        Select(
-                            value = Binding::controlled(owner_value, move |next: String| {
-                                if let Ok(id) = next.parse::<u32>() {
-                                    let _ = selected_uid.try_set(Some(id));
-                                    let _ = phase_sig.try_set(TabPhase::Ready { error: None });
-                                }
-                            })
-                        ) {
-                            SelectTrigger(
-                                class = "gds-files-basic-select",
-                                disabled = owner_disabled,
-                                label = i18n::text_untracked("permissions-owner"),
-                                labelled_by = Some(owner_label_ref),
-                            ) {
-                                text(class = "gds-files-basic-select-value") {{move || owner_display.get()}}
-                            }
-                            SelectContent {
-                                for opt in move || owner_options.try_get().unwrap_or_default(), key = |opt| (opt.id, opt.label.clone()) {
-                                    SelectItem(value = opt.id.to_string()) {{opt.label}}
-                                }
-                            }
-                        }
-                    }
-                    column(class = "gds-files-basic-field") {
-                        Label(
-                            node_ref = group_label_ref,
-                            class = "gds-files-basic-label",
-                        ) {{move || i18n::text("permissions-group")}}
-                        Select(
-                            value = Binding::controlled(group_value, move |next: String| {
-                                if let Ok(id) = next.parse::<u32>() {
-                                    let _ = selected_gid.try_set(Some(id));
-                                    let _ = phase_sig.try_set(TabPhase::Ready { error: None });
-                                }
-                            })
-                        ) {
-                            SelectTrigger(
-                                class = "gds-files-basic-select",
-                                disabled = group_disabled,
-                                label = i18n::text_untracked("permissions-group"),
-                                labelled_by = Some(group_label_ref),
-                            ) {
-                                text(class = "gds-files-basic-select-value") {{move || group_display.get()}}
-                            }
-                            SelectContent {
-                                for opt in move || group_options.try_get().unwrap_or_default(), key = |opt| (opt.id, opt.label.clone()) {
-                                    SelectItem(value = opt.id.to_string()) {{opt.label}}
-                                }
-                            }
-                        }
-                    }
-                }
-            }))
-        };
+        let ownership_view = Some(AnyView::new(view! {
+            row(class = "gds-files-basic-ownership") {
+                {ownership_select_field(
+                    "permissions-owner",
+                    self.0.selected_uid,
+                    self.0.owner_options,
+                    self.0.can_change_owner,
+                    phase_sig,
+                )}
+                {ownership_select_field(
+                    "permissions-group",
+                    self.0.selected_gid,
+                    self.0.group_options,
+                    self.0.can_change_group,
+                    phase_sig,
+                )}
+            }
+        }));
         #[cfg(not(unix))]
         let ownership_view: Option<AnyView> = None;
 
@@ -1002,24 +967,9 @@ impl BasicEditor {
                             let _ = name_draft.try_set(next);
                             let _ = phase_sig.try_set(TabPhase::Ready { error: None });
                         }),
-                        on:ime_start = move |_| {
-                            let _ = composing_sig.try_set(true);
-                        },
-                        on:ime_preedit = move |ev: &mut EventCx<'_, events::ImePreedit>| {
-                            let active = match &**ev {
-                                ImeEvent::Preedit { text, .. } => !text.is_empty(),
-                                _ => ev.is_composing(),
-                            };
-                            let _ = composing_sig.try_set(active);
-                        },
-                        on:ime_commit = move |_| {
-                            let _ = composing_sig.try_set(false);
-                        },
-                        on:ime_end = move |_| {
-                            let _ = composing_sig.try_set(false);
-                        },
+                        {..ime_attrs},
                         on:key_down = move |ev: &mut EventCx<'_, events::KeyDown>| {
-                            if composing_sig.try_get_untracked().unwrap_or(false) {
+                            if ime.is_active() {
                                 return;
                             }
                             if ev.key == Key::Named(NamedKey::Enter) && ev.modifiers == Modifiers::NONE {

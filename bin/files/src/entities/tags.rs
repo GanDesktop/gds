@@ -2,7 +2,7 @@
 mod baloo;
 pub(crate) mod x;
 
-pub use baloo::Baloo;
+pub use baloo::{Baloo, Error};
 use serde::{Deserialize, Serialize};
 use std::path::PathBuf;
 
@@ -44,10 +44,10 @@ pub struct Listing {
 ///
 /// # Errors
 ///
-/// Returns an error description when the configured backend executables are missing,
+/// Returns [`Error`] when the configured backend executables are missing,
 /// disabled, or fail to respond.
-pub async fn connect(commands: &Commands) -> Result<Baloo, String> {
+pub async fn connect(commands: &Commands) -> Result<Baloo, Error> {
     match commands.backend {
-        Backend::Baloo => Baloo::connect(commands).await.map_err(Into::into),
+        Backend::Baloo => Baloo::connect(commands).await,
     }
 }

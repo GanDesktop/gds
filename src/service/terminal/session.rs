@@ -183,7 +183,7 @@ impl Session {
     /// Rejects invalid/unrepresentable paths, unsupported shells, unverified
     /// shell input (`ShellBusy`), or a stopped terminal.
     pub async fn change_directory(&self, path: &std::path::Path) -> Result<(), Error> {
-        let command = super::directory::command(path)?;
+        let _ = super::directory::validate_path(path)?;
         let (result, received) = oneshot::channel();
         let state = &self.0.shared.state;
         {
@@ -193,9 +193,6 @@ impl Session {
             }
             if control.directory_change.is_some() || control.input_bytes != 0 {
                 return Err(Error::ShellBusy);
-            }
-            if command.len() > MAX_INPUT_BYTES {
-                return Err(Error::InputQueueFull);
             }
             control.directory_change = Some(DirectoryChange { result });
         }

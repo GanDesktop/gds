@@ -6,7 +6,7 @@ use gds::persistence::regular_file::{self, SymlinkPolicy};
 use std::{
     ffi::OsString,
     fs::{self, OpenOptions},
-    io::{self, Read as _, Write as _},
+    io::{self, Write as _},
     path::{Path, PathBuf},
 };
 use tokio_util::sync::CancellationToken;
@@ -193,19 +193,16 @@ impl Request {
 
             let mut buffer = vec![0u8; COPY_CHUNK_BYTES];
             loop {
-                if cancel.is_cancelled() {
-                    return Err(Error::Cancelled);
-                }
-                let count = opened
-                    .file
-                    .read(&mut buffer)
-                    .map_err(|source| Error::Filesystem {
-                        path: self.template.clone(),
-                        source,
-                    })?;
-                if count == 0 {
-                    break;
-                }
+                let count =
+                    match super::super::read_interruptible(&mut opened.file, &mut buffer, cancel)
+                        .map_err(|source| Error::Filesystem {
+                            path: self.template.clone(),
+                            source,
+                        })? {
+                        super::super::ReadOutcome::Bytes(0) => break,
+                        super::super::ReadOutcome::Bytes(count) => count,
+                        super::super::ReadOutcome::Cancelled => return Err(Error::Cancelled),
+                    };
                 if cancel.is_cancelled() {
                     return Err(Error::Cancelled);
                 }

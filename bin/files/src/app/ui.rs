@@ -2,15 +2,15 @@
 
 use gds::{
     app::Gds,
-    appearance::{theme, typography},
     service::task_manager::Scope,
     ui::notifications::{Level, Report},
 };
 use zgui::reactive::{RenderEffect, on_cleanup_local, prelude::*};
 
-use super::{APP_ID, APP_NAME};
-use crate::entities::preferences;
-use crate::shared::i18n;
+use crate::{
+    entities::preferences,
+    shared::{APP_NAME, i18n},
+};
 
 pub(super) struct Initializer {
     app: Gds,
@@ -30,36 +30,60 @@ impl Initializer {
     pub fn run(
         &mut self,
         tasks: &Scope,
+        app_id: &'static str,
         mut startup: preferences::StartupRead,
-        notices: &mut Vec<String>,
     ) -> anyhow::Result<()> {
         self.app
             .appearance()
             .motion()
             .set_enabled(startup.preferences.animations_enabled.unwrap_or(true));
-        self.app.appearance().motion().follow_system();
+        self.app.appearance().follow_system();
         self.app
             .ui()
             .icon_theme()
             .apply_source(startup.preferences.icon_theme.clone());
         if self.app.ui().logs().is_enabled() {
             gds::ui::logs::init(gds::ui::logs::Options {
-                app_id: Some(APP_ID.into()),
+                app_id: Some(app_id.into()),
                 app_name: APP_NAME.into(),
                 ignored_contexts: &["GdsTerminal", "Input", "textarea", "input"],
             });
         }
 
         self.install_i18n(startup.preferences.language)?;
+        if let Some(notice) = startup.notice.take() {
+            self.report_error(notice);
+        }
         gds::ui::time::apply(startup.preferences.time_format);
-        self.apply_theme(&mut startup.preferences.appearance, notices)?;
-        self.apply_typography(&startup.preferences.font, notices);
+        if let Some(notice) = self
+            .app
+            .appearance()
+            .theme()
+            .apply_startup(&mut startup.preferences.appearance)?
+        {
+            self.report_error(notice);
+        }
+        if let Some(notice) = self
+            .app
+            .appearance()
+            .typography()
+            .apply_startup(&startup.preferences.font)
+        {
+            self.report_error(notice);
+        }
         self.app
             .appearance()
             .theme()
             .configure_hot_reload(startup.preferences.appearance.clone());
         self.install_preferences(startup, tasks);
         Ok(())
+    }
+
+    fn report_error(&self, message: String) {
+        self.app
+            .ui()
+            .notifications()
+            .report(Report::new(Level::Error, message));
     }
 
     /// # Errors
@@ -69,61 +93,6 @@ impl Initializer {
             .inspect_err(|error| tracing::error!("Cannot load application messages: {error}"))?;
         self.app.i18n().install_catalog(catalog);
         Ok(())
-    }
-
-    /// # Errors
-    /// Returns an error if both the requested theme and the built-in fallback fail to apply.
-    fn apply_theme(
-        &mut self,
-        appearance: &mut theme::Appearance,
-        notices: &mut Vec<String>,
-    ) -> anyhow::Result<()> {
-        let Err(error) = self.app.appearance().theme().apply(appearance) else {
-            return Ok(());
-        };
-        // Missing desktop theme integration degrades quietly and updates the active runtime source;
-        // an invalid user-selected theme surfaces a startup notice while keeping the stored preference
-        // intact so the user can inspect or repair it.
-        let unavailable_system = appearance.source == theme::Source::System;
-        if unavailable_system {
-            tracing::warn!(%error, "system theme unavailable; using built-in theme");
-        } else {
-            notices.push(error.to_string());
-        }
-        let fallback = appearance.builtin_fallback();
-        if let Err(error) = self.app.appearance().theme().apply(&fallback) {
-            tracing::error!("Cannot initialize the built-in theme: {error}");
-            return Err(error.into());
-        }
-        if unavailable_system {
-            *appearance = fallback;
-        }
-        Ok(())
-    }
-
-    fn apply_typography(&mut self, font: &typography::Preferences, notices: &mut Vec<String>) {
-        match self.app.appearance().typography().apply(font) {
-            Ok(applied) => {
-                if let Some(unavailable) = applied.unavailable {
-                    tracing::error!(
-                        "Font family {unavailable:?} is not installed; using the system font."
-                    );
-                }
-            }
-            Err(error) => {
-                notices.push(error.to_string());
-                // An out-of-range stored font size must not block window creation; apply the default
-                // metrics for this session while leaving the stored preference untouched.
-                if let Err(fallback) = self
-                    .app
-                    .appearance()
-                    .typography()
-                    .apply(&typography::Preferences::default())
-                {
-                    tracing::error!("Cannot initialize the default font: {fallback}");
-                }
-            }
-        }
     }
 
     fn install_preferences(&mut self, startup: preferences::StartupRead, tasks: &Scope) {

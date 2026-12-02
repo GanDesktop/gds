@@ -14,6 +14,7 @@ window-restore = Restore window
 
 form-default = System default
 form-search = Search…
+form-clear = Clear
 form-no-matches = No matches
 form-reset = Reset to default
 form-font-family = Font family

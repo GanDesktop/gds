@@ -3,7 +3,7 @@ use super::{
     Filter, Options, Outcome,
     model::{OutcomeSlot, PickerMode},
 };
-use crate::entities::file::directory::{Entry, EntryKind, LinkTarget, MimeGeneration};
+use crate::entities::file::directory::{Entry, MimeGeneration};
 use gds::service::desktop::protocol::chooser;
 use std::{
     ffi::OsString,
@@ -217,19 +217,7 @@ impl Projection {
 
     /// Whether an entry is a folder, following a link only for navigation.
     pub(crate) fn is_directory(entry: &Entry) -> bool {
-        match entry.kind {
-            EntryKind::Directory => true,
-            EntryKind::SymbolicLink => entry.details.target.as_ref().is_some_and(|target| {
-                matches!(
-                    target,
-                    LinkTarget::Resolved {
-                        kind: EntryKind::Directory,
-                        ..
-                    }
-                )
-            }),
-            _ => false,
-        }
+        entry.is_directory_target()
     }
 }
 
@@ -308,6 +296,16 @@ impl PendingOutput {
     }
 }
 
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+enum SessionPhase {
+    #[default]
+    Idle,
+    Submitting,
+    /// A confirmed selection is being written and must only be reported once.
+    Completing,
+    Finished(Outcome),
+}
+
 pub(crate) struct Session {
     options: Arc<Options>,
     active_filter: usize,
@@ -315,10 +313,7 @@ pub(crate) struct Session {
     choices: Vec<chooser::Choice>,
     /// Lossless spelling retained while the filename input still displays this name.
     save_name: Option<OsString>,
-    submitting: bool,
-    /// A confirmed selection must only be reported once.
-    completing: bool,
-    outcome: Option<Outcome>,
+    phase: SessionPhase,
 }
 
 impl Session {
@@ -348,9 +343,7 @@ impl Session {
             choices,
             options: Arc::new(options),
             active_filter: 0,
-            submitting: false,
-            completing: false,
-            outcome: None,
+            phase: SessionPhase::Idle,
         }
     }
 
@@ -363,7 +356,7 @@ impl Session {
     }
 
     pub(crate) fn is_busy(&self) -> bool {
-        self.submitting || self.completing
+        !matches!(self.phase, SessionPhase::Idle)
     }
 
     pub(crate) fn supports_read_only(&self) -> bool {
@@ -574,36 +567,42 @@ impl Session {
                     .unwrap_or(chooser::Mode::Save {
                         name: OsString::new(),
                     });
-                self.submitting = true;
+                self.phase = SessionPhase::Submitting;
                 Some(AcceptPlan::Save { mode, target })
             }
             PickerMode::SaveFiles { names } => {
                 let folder = candidates.into_iter().next()?;
                 let names = names.to_vec();
-                self.submitting = true;
+                self.phase = SessionPhase::Submitting;
                 Some(AcceptPlan::SaveFiles {
                     mode: chooser::Mode::SaveFiles { names },
                     folder,
                 })
             }
             PickerMode::Open { .. } => {
-                self.submitting = true;
+                self.phase = SessionPhase::Submitting;
                 Some(AcceptPlan::Open { paths: candidates })
             }
         }
     }
 
     pub(crate) fn begin_validation(&mut self, accepted_in_table: Vec<PathBuf>) -> SelectionCheck {
-        self.submitting = true;
+        if matches!(self.phase, SessionPhase::Idle) {
+            self.phase = SessionPhase::Submitting;
+        }
         self.selection_check(MimeGeneration::current(), accepted_in_table)
     }
 
     pub(crate) fn finish_submit(&mut self) {
-        self.submitting = false;
+        if matches!(self.phase, SessionPhase::Submitting) {
+            self.phase = SessionPhase::Idle;
+        }
     }
 
     pub(crate) fn mark_completing(&mut self) {
-        self.completing = true;
+        if !matches!(self.phase, SessionPhase::Finished(_)) {
+            self.phase = SessionPhase::Completing;
+        }
     }
 
     pub(crate) fn projection(&self) -> Projection {
@@ -643,11 +642,10 @@ impl Session {
     }
 
     fn record_outcome(&mut self, outcome: Outcome) -> bool {
-        if self.outcome.is_some() {
+        if matches!(self.phase, SessionPhase::Finished(_)) {
             return false;
         }
-        self.completing = true;
-        self.outcome = Some(outcome);
+        self.phase = SessionPhase::Finished(outcome);
         if let Some(slot) = &self.options.outcome {
             slot.record(outcome);
         }
@@ -656,7 +654,12 @@ impl Session {
 
     #[cfg(test)]
     pub(crate) fn outcome(&self) -> Outcome {
-        self.outcome.unwrap_or_default()
+        match self.phase {
+            SessionPhase::Finished(outcome) => outcome,
+            SessionPhase::Idle | SessionPhase::Submitting | SessionPhase::Completing => {
+                Outcome::default()
+            }
+        }
     }
 
     /// Freeze the confirmed picker response and mark completion in progress without
@@ -664,10 +667,13 @@ impl Session {
     ///
     /// Returns `None` if completion or cancellation has already started.
     pub(crate) fn begin_complete(&mut self, paths: Vec<PathBuf>) -> Option<PendingOutput> {
-        if self.completing || self.outcome.is_some() {
+        if matches!(
+            self.phase,
+            SessionPhase::Completing | SessionPhase::Finished(_)
+        ) {
             return None;
         }
-        self.completing = true;
+        self.phase = SessionPhase::Completing;
         let payload = if self.options.portal.is_some() {
             OutputPayload::Portal(self.portal_result(&paths))
         } else {
@@ -706,7 +712,10 @@ impl Session {
     }
 
     pub(crate) fn cancel(&mut self) -> bool {
-        if self.completing {
+        if matches!(
+            self.phase,
+            SessionPhase::Completing | SessionPhase::Finished(_)
+        ) {
             return false;
         }
         self.record_outcome(Outcome::Cancelled)

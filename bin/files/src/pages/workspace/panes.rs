@@ -2,6 +2,7 @@
 
 pub(in crate::pages::workspace) mod dialogs;
 pub(in crate::pages::workspace) mod drag;
+pub(in crate::pages::workspace) mod ime;
 pub(in crate::pages::workspace) mod inspection;
 pub(in crate::pages::workspace) mod marquee;
 pub(in crate::pages::workspace) mod menus;
@@ -13,6 +14,7 @@ pub(in crate::pages::workspace) use dialogs::{
     render_conflict_dialog, render_name_form, render_unlock_volume_dialog,
 };
 pub(in crate::pages::workspace) use drag::DragHost;
+pub(in crate::pages::workspace) use ime::ImeComposition;
 pub(in crate::pages::workspace) use inspection::Inspection;
 pub(in crate::pages::workspace) use marquee::Marquee;
 pub(in crate::pages::workspace) use menus::MenuHost;

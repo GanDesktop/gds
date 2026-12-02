@@ -6,9 +6,7 @@ use std::{
     sync::Arc,
 };
 
-use gds::{
-    app::Gds, i18n::Language, service::task_manager::Scope, ui::sidebar::SidebarPresentation,
-};
+use gds::{app::Gds, i18n::Language, service::task_manager::Scope};
 use zgui::{
     app::Fonts,
     atlas::{SinkError, TextureFormat, TextureId, TextureSink},
@@ -332,7 +330,7 @@ fn resize_browser(
     width: f32,
     height: f32,
 ) {
-    let scale = browser.0.root_focus.scale();
+    let scale = browser.focus().root.scale();
     harness.deliver_to_first(SurfaceEvent::Resized(Size::new(
         DevicePx(width * scale),
         DevicePx(height * scale),
@@ -341,8 +339,8 @@ fn resize_browser(
         harness,
         "workspace resize",
         || {
-            browser.0.window_width.get_untracked() == width
-                && browser.0.window_height.get_untracked() == height
+            browser.chrome().window_width.get_untracked() == width
+                && browser.chrome().window_height.get_untracked() == height
         },
     );
 }
@@ -360,7 +358,7 @@ fn run_chrome_harness(dir: &Path, check: impl FnOnce(&mut Harness<Box<dyn AppHan
                         {chrome.toolbar_controls()}
                     }
                     row(style:flex = "1 1 0%", style:width = "100%", style:min-height = "0px") {
-                        {chrome.sidebar(SidebarPresentation::default())}
+                        {chrome.sidebar()}
                         {chrome.folder_filter()}
                     }
                 }
@@ -412,7 +410,9 @@ pub(in crate::pages::workspace) fn run_browser_harness(
         .with_size(size.0, size.1)
         .run_on(driver, move || {
             let scope = scope.clone();
-            let app = crate::app::with_test_mime(Gds::install(scope.clone()));
+            let app = crate::entities::file::directory::MimeCatalog::install_fixture(Gds::install(
+                scope.clone(),
+            ));
             app.appearance().motion().set_enabled(false);
             let _ = app.appearance().install_window_sheet();
             app.i18n()

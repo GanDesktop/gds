@@ -11,6 +11,9 @@ use std::{
 };
 use tokio::sync::mpsc;
 
+#[cfg(test)]
+mod tests;
+
 /// Which XDG Settings Portal appearance property triggered a live theme refresh.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum PortalRefresh {
@@ -41,12 +44,29 @@ enum ReloadEvent {
     },
 }
 
-pub struct HotReload(Rc<State>);
+pub struct HotReload {
+    state: Rc<State>,
+    receiver: Option<zgui::reactive::Task>,
+}
+
+impl Drop for HotReload {
+    fn drop(&mut self) {
+        self.state
+            .generation
+            .set(self.state.generation.get().wrapping_add(1));
+        self.state.scope.cancel();
+        drop(self.state.request_owner.borrow_mut().take());
+        drop(self.state.sources.borrow_mut().take());
+        if let Some(receiver) = self.receiver.take() {
+            receiver.cancel();
+        }
+    }
+}
 
 struct State {
     desktop: crate::appearance::DesktopAppearance,
     appearance: RefCell<Appearance>,
-    sources: RefCell<Sources>,
+    sources: RefCell<Option<Sources>>,
     scope: Owner,
     request_owner: RefCell<Option<Owner>>,
     generation: Cell<u64>,
@@ -92,7 +112,7 @@ impl HotReload {
         let state = Rc::new(State {
             desktop,
             appearance: RefCell::new(appearance),
-            sources: RefCell::new(Sources::new(notify)),
+            sources: RefCell::new(Some(Sources::new(notify))),
             scope,
             request_owner: RefCell::new(None),
             generation: Cell::new(0),
@@ -101,12 +121,19 @@ impl HotReload {
         });
         state.watch(initial_paths);
 
-        let state_ui = Rc::clone(&state);
-        drop(zgui::tokio::spawn_receiver(
-            events_rx,
-            move |event| match event {
+        let state_ui = Rc::downgrade(&state);
+        let receiver = zgui::tokio::spawn_receiver(events_rx, move |event| {
+            let Some(state_ui) = state_ui.upgrade() else {
+                return;
+            };
+            if state_ui.scope.token().is_cancelled() {
+                return;
+            }
+            match event {
                 ReloadEvent::FilesChanged => {
-                    if let Err(error) = state_ui.sources.borrow_mut().refresh() {
+                    if let Some(sources) = state_ui.sources.borrow_mut().as_mut()
+                        && let Err(error) = sources.refresh()
+                    {
                         tracing::warn!(%error, "cannot refresh appearance watches");
                     }
                     state_ui.request();
@@ -117,7 +144,22 @@ impl HotReload {
                     }
                     drop(state_ui.request_owner.borrow_mut().take());
                     match result {
-                        Ok(Ok(prepared)) => {
+                        Ok(Ok(mut prepared)) => {
+                            let (content_opacity, sidebar_opacity, rounded_corners) = {
+                                let current = state_ui.appearance.borrow();
+                                (
+                                    current.content_opacity,
+                                    current.sidebar_opacity,
+                                    current.rounded_corners,
+                                )
+                            };
+                            if let Err(error) =
+                                prepared.set_opacity(content_opacity, sidebar_opacity)
+                            {
+                                state_ui.report(error.to_string());
+                                return;
+                            }
+                            prepared.set_rounded_corners(rounded_corners);
                             state_ui.watch(prepared.source_paths());
                             match install(prepared) {
                                 Ok(()) => *state_ui.error.borrow_mut() = None,
@@ -129,8 +171,8 @@ impl HotReload {
                         Err(error) => state_ui.report(error.to_string()),
                     }
                 }
-            },
-        ));
+            }
+        });
 
         let cancel = state.scope.token();
         drop(
@@ -153,54 +195,60 @@ impl HotReload {
                     }
                 }),
         );
-        Self(state)
+        Self {
+            state,
+            receiver: Some(receiver),
+        }
     }
 
     pub fn configure(&self, appearance: Appearance) {
-        let changed = *self.0.appearance.borrow() != appearance;
-        *self.0.appearance.borrow_mut() = appearance;
+        let changed = *self.state.appearance.borrow() != appearance;
+        *self.state.appearance.borrow_mut() = appearance;
         if changed {
-            self.0.watch(self.0.appearance.borrow().source_paths());
-            self.0.request();
+            let paths = self.state.appearance.borrow().source_paths();
+            self.state.watch(paths);
+            self.state.request();
         }
     }
 
     /// Record an already-prepared palette and update watched sources without scheduling a
     /// redundant background reload.
     pub fn adopt(&self, prepared: &Prepared) {
-        self.0
+        self.state
             .generation
-            .set(self.0.generation.get().wrapping_add(1));
-        drop(self.0.request_owner.borrow_mut().take());
-        *self.0.appearance.borrow_mut() = prepared.appearance().clone();
-        self.0.watch(prepared.source_paths());
-        *self.0.error.borrow_mut() = None;
+            .set(self.state.generation.get().wrapping_add(1));
+        drop(self.state.request_owner.borrow_mut().take());
+        *self.state.appearance.borrow_mut() = prepared.appearance().clone();
+        self.state.watch(prepared.source_paths());
+        *self.state.error.borrow_mut() = None;
     }
 
     pub(crate) fn sync_opacity(&self, content: f32, sidebar: f32) {
-        let mut appearance = self.0.appearance.borrow_mut();
+        let mut appearance = self.state.appearance.borrow_mut();
         appearance.content_opacity = content;
         appearance.sidebar_opacity = sidebar;
     }
 
     pub(crate) fn sync_rounded_corners(&self, rounded: bool) {
-        self.0.appearance.borrow_mut().rounded_corners = rounded;
+        self.state.appearance.borrow_mut().rounded_corners = rounded;
     }
 
     pub fn refresh(&self) {
-        self.0.request();
+        self.state.request();
     }
 
     pub fn refresh_for_portal(&self, trigger: PortalRefresh) {
-        if trigger.affects(&self.0.appearance.borrow()) {
-            self.0.request();
+        if trigger.affects(&self.state.appearance.borrow()) {
+            self.state.request();
         }
     }
 }
 
 impl State {
     fn watch(&self, paths: Vec<PathBuf>) {
-        if let Err(error) = self.sources.borrow_mut().set_paths(paths) {
+        if let Some(sources) = self.sources.borrow_mut().as_mut()
+            && let Err(error) = sources.set_paths(paths)
+        {
             tracing::warn!(%error, "cannot watch appearance sources");
         }
     }

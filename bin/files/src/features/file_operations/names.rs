@@ -17,6 +17,8 @@ const MAX_NAME_ATTEMPTS: u32 = 10_000;
 
 #[derive(Debug, thiserror::Error)]
 pub enum Error {
+    #[error("operation cancelled")]
+    Cancelled,
     #[error(transparent)]
     Task(#[from] gds::service::task_manager::Error),
     #[error(transparent)]

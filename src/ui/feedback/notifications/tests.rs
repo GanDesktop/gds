@@ -531,3 +531,99 @@ fn headless_notifications_alt_n_toggles_focus_restoration_and_alt_x_dismisses() 
         })
         .expect("headless notifications test ran");
 }
+
+#[test]
+fn notifications_stage_exit_animation_until_animation_end_and_skip_when_reduced_motion() {
+    use std::time::Duration;
+    use zgui::geom::{DevicePx, Size};
+
+    use crate::app::Gds;
+    use crate::service::task_manager::Scope;
+
+    let queue_slot: Rc<RefCell<Option<NotificationQueue>>> = Rc::new(RefCell::new(None));
+    let queue_v = Rc::clone(&queue_slot);
+    let queue_d = Rc::clone(&queue_slot);
+    let motion_slot: Rc<RefCell<Option<crate::app::appearance::Motion>>> =
+        Rc::new(RefCell::new(None));
+    let motion_v = Rc::clone(&motion_slot);
+    let motion_d = Rc::clone(&motion_slot);
+
+    let driver = move |handler: Box<dyn AppHandler>| -> Result<(), PlatformError> {
+        let mut harness = Harness::new(handler);
+        harness.deliver_to_first(SurfaceEvent::Resized(Size::new(
+            DevicePx(640.0),
+            DevicePx(480.0),
+        )));
+        harness.settle(4);
+
+        let queue = queue_d.borrow().expect("queue captured");
+        let motion = motion_d.borrow().expect("motion captured");
+
+        // 1. Animated path: push -> entrance completes -> dismiss enters exit state ->
+        //    animation_end unmounts the leaving row before the 280ms fallback timeout.
+        queue.push(Report::new(Level::Info, "Saved file").autohide(false));
+        harness.run_for(Duration::from_millis(200), Duration::from_millis(16));
+        let id = queue.items().get_untracked()[0].id;
+        assert_eq!(queue.presented().get_untracked().len(), 1);
+        assert!(!queue.is_leaving_untracked(id));
+
+        queue.dismiss(id);
+        assert!(
+            queue.items().get_untracked().is_empty(),
+            "logical items must clear synchronously on dismiss"
+        );
+        assert_eq!(
+            queue.presented().get_untracked().len(),
+            1,
+            "visual card must stay mounted while exit animation runs"
+        );
+        assert!(queue.is_leaving_untracked(id));
+
+        // 140ms exit animation finishes via on:animation_end well before the 280ms fallback.
+        harness.run_for(Duration::from_millis(200), Duration::from_millis(16));
+        assert!(
+            queue.presented().get_untracked().is_empty(),
+            "leaving card must unmount once gds-notification-out ends"
+        );
+
+        // 2. Reduced motion path: dismiss removes visual card synchronously without staging exit.
+        motion.set_enabled(false);
+        harness.settle(4);
+        queue.push(Report::new(Level::Warning, "Disk almost full").autohide(false));
+        harness.settle(4);
+        let reduced_id = queue.items().get_untracked()[0].id;
+        queue.dismiss(reduced_id);
+        assert!(queue.items().get_untracked().is_empty());
+        assert!(
+            queue.presented().get_untracked().is_empty(),
+            "reduced-motion dismiss must unmount immediately"
+        );
+
+        harness.shut_down();
+        Ok(())
+    };
+
+    zgui::app()
+        .with_title("gds-notifications-motion-test")
+        .with_size(640.0, 480.0)
+        .with_renderer(Box::new(|_surface: &Arc<dyn Surface>, target| {
+            let mut renderer = HeadlessSink::default();
+            zgui::render::Renderer::configure(&mut renderer, target);
+            Ok::<_, AppError>(Box::new(renderer) as Box<dyn zgui::render::Renderer>)
+        }))
+        .run_on(driver, move || {
+            let gds = Gds::try_current().unwrap_or_else(|| Gds::install(Scope::default()));
+            gds.appearance().motion().set_enabled(true);
+            let _ = gds.appearance().install_window_sheet();
+            *motion_v.borrow_mut() = Some(*gds.appearance().motion());
+            let q = Rc::clone(&queue_v);
+            view! {
+                NotificationHost {
+                    {{
+                        *q.borrow_mut() = NotificationQueue::current();
+                    }}
+                }
+            }
+        })
+        .expect("headless notifications motion test ran");
+}

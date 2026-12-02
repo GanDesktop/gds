@@ -7,9 +7,9 @@ use std::time::Duration;
 use zgui::prelude::*;
 use zgui::reactive::{LocalStorage, Memo, RwSignal, Signal, StoredValue, on_cleanup_local};
 use zgui::view::time::{IntervalHandle, set_interval};
-use zgui::view::{events, install_stylesheet};
+use zgui::view::{Either, events, install_stylesheet};
 use zgui::vocab::{Key, Modifiers, NamedKey, Role};
-use zgui::{component, view};
+use zgui::{component, css, view};
 use zgui_ui::prelude::*;
 
 use crate::app::Gds;
@@ -24,7 +24,8 @@ pub(crate) const REFRESH: Duration = Duration::from_millis(250);
 const ROW_HEIGHT: f32 = 30.0;
 const SHEET: &str = "gds-task-manager";
 
-const TASK_MANAGER_CSS: &str = "
+const TASK_MANAGER_CSS: &str = css!(
+    r#"
 .gds-tasks-root {
     display: flex;
     flex-direction: column;
@@ -66,9 +67,9 @@ const TASK_MANAGER_CSS: &str = "
     white-space: nowrap;
     color: var(--gds-muted-foreground);
 }
-.gds-tasks-row[data-selected=\"true\"] .gds-tasks-col-exec,
-.gds-tasks-row[data-selected=\"true\"] .gds-tasks-col-age,
-.gds-tasks-row[data-selected=\"true\"] .gds-tasks-row-id {
+.gds-tasks-row[data-selected="true"] .gds-tasks-col-exec,
+.gds-tasks-row[data-selected="true"] .gds-tasks-col-age,
+.gds-tasks-row[data-selected="true"] .gds-tasks-row-id {
     color: inherit;
 }
 .gds-tasks-body {
@@ -113,7 +114,7 @@ const TASK_MANAGER_CSS: &str = "
 .gds-tasks-row-status[data-cancelling] {
     color: var(--gds-error);
 }
-.gds-tasks-row[data-selected=\"true\"] .gds-tasks-row-status {
+.gds-tasks-row[data-selected="true"] .gds-tasks-row-status {
     color: inherit;
 }
 .gds-tasks-row-name {
@@ -155,16 +156,47 @@ const TASK_MANAGER_CSS: &str = "
     overflow-wrap: anywhere;
     user-select: text;
 }
-";
+"#
+);
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 enum Row {
     Scope {
+        id: u64,
         index: usize,
         depth: usize,
         has_children: bool,
     },
-    Task(usize, usize),
+    Task {
+        id: u64,
+        index: usize,
+        depth: usize,
+    },
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum RowKind {
+    Empty,
+    Scope,
+    Task,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+struct ScopeRowData {
+    id: u64,
+    depth: usize,
+    has_children: bool,
+    name: String,
+    cancelling: bool,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+struct TaskRowMeta {
+    id: u64,
+    depth: usize,
+    name: String,
+    cancelling: bool,
+    execution: Execution,
 }
 
 fn build_rows(snapshot: &TaskSnapshot, collapsed: &HashSet<u64>) -> Vec<Row> {
@@ -182,6 +214,7 @@ fn build_rows(snapshot: &TaskSnapshot, collapsed: &HashSet<u64>) -> Vec<Row> {
             }
             let has_children = parents.contains(&scope.id);
             out.push(Row::Scope {
+                id: scope.id,
                 index,
                 depth,
                 has_children,
@@ -191,7 +224,11 @@ fn build_rows(snapshot: &TaskSnapshot, collapsed: &HashSet<u64>) -> Vec<Row> {
             }
             for (task_index, task) in snapshot.tasks.iter().enumerate() {
                 if task.scope == scope.id {
-                    out.push(Row::Task(task_index, depth + 1));
+                    out.push(Row::Task {
+                        id: task.id,
+                        index: task_index,
+                        depth: depth + 1,
+                    });
                 }
             }
             visit(snapshot, collapsed, parents, Some(scope.id), depth + 1, out);
@@ -212,7 +249,6 @@ fn build_rows(snapshot: &TaskSnapshot, collapsed: &HashSet<u64>) -> Vec<Row> {
 fn execution_label(execution: Execution) -> String {
     match execution {
         Execution::Supervisor => i18n::text("logs-tasks-supervisor"),
-        Execution::GpuiBackground => i18n::text("logs-tasks-gpui-background"),
         Execution::Tokio => i18n::text("logs-tasks-tokio"),
         Execution::Blocking => i18n::text("logs-tasks-blocking"),
         Execution::Thread => i18n::text("logs-tasks-thread"),
@@ -250,6 +286,289 @@ fn select_with_keyboard(
         selected.update(|sel| *sel = toggle_selected_id(*sel, id));
         ev.prevent_default();
         ev.stop_propagation();
+    }
+}
+
+fn render_scope_row(
+    row_entry: Memo<Option<Row>>,
+    snapshot: RwSignal<TaskSnapshot, LocalStorage>,
+    collapsed: RwSignal<HashSet<u64>, LocalStorage>,
+    selected: RwSignal<Option<u64>, LocalStorage>,
+) -> impl IntoView {
+    let scope_data = Memo::new(move |_| {
+        let Some(Row::Scope {
+            id,
+            index,
+            depth,
+            has_children,
+        }) = row_entry.get()
+        else {
+            return None;
+        };
+        snapshot.with(|snap| {
+            let scope = snap
+                .scopes
+                .get(index)
+                .filter(|s| s.id == id)
+                .or_else(|| snap.scopes.iter().find(|s| s.id == id))?;
+            Some(ScopeRowData {
+                id,
+                depth,
+                has_children,
+                name: scope.name.clone(),
+                cancelling: scope.cancelling,
+            })
+        })
+    });
+    let has_children = Memo::new(move |_| {
+        scope_data.with(|data| data.as_ref().is_some_and(|scope| scope.has_children))
+    });
+    let chevron = Signal::derive_local(move || {
+        let is_collapsed = scope_data.with(|data| {
+            data.as_ref()
+                .is_some_and(|scope| collapsed.with(|hidden| hidden.contains(&scope.id)))
+        });
+        if is_collapsed {
+            IconName::ChevronRight
+        } else {
+            IconName::ChevronDown
+        }
+    });
+    let is_selected = Memo::new(move |_| {
+        let sel = selected.get();
+        scope_data.with(|data| data.as_ref().is_some_and(|scope| sel == Some(scope.id)))
+    });
+    let badge_label = Signal::derive_local(move || {
+        scope_data.with(|data| {
+            let Some(scope) = data.as_ref() else {
+                return String::new();
+            };
+            if scope.cancelling {
+                i18n::text("logs-tasks-scope-closing")
+            } else if !scope.has_children {
+                i18n::text("logs-tasks-scope-idle")
+            } else {
+                i18n::text("logs-tasks-scope-open")
+            }
+        })
+    });
+
+    view! {
+        box(
+            class = "gds-list-row gds-tasks-row",
+            attr:data-selected = move || is_selected.get().then(|| "true".to_owned()),
+            style:padding-left = move || {
+                let depth = scope_data
+                    .with(|data| data.as_ref().map_or(0, |scope| scope.depth));
+                Some(format!("{}px", 12.0 + depth as f32 * 16.0))
+            },
+            tabindex = Focus::Sequential,
+            a11y:role = Role::Button,
+            a11y:label = move || {
+                let name = scope_data
+                    .with(|data| data.as_ref().map_or_else(String::new, |scope| scope.name.clone()));
+                let badge = badge_label.get();
+                format!("{name}, {badge}")
+            },
+            attr:data-task-scope = move || {
+                scope_data.with(|data| data.as_ref().map(|scope| scope.id.to_string()))
+            },
+            on:click = move |_| {
+                if let Some(Row::Scope { id, .. }) = row_entry.get_untracked() {
+                    selected.update(|sel| *sel = toggle_selected_id(*sel, id));
+                }
+            },
+            on:key_down = move |ev: &mut EventCx<'_, events::KeyDown>| {
+                let Some(Row::Scope { id, has_children, .. }) = row_entry.get_untracked() else {
+                    return;
+                };
+                if has_children
+                    && ev.modifiers == Modifiers::NONE
+                    && matches!(ev.key, Key::Named(NamedKey::ArrowLeft | NamedKey::ArrowRight))
+                {
+                    collapsed.update(|hidden| {
+                        if ev.key == Key::Named(NamedKey::ArrowLeft) {
+                            hidden.insert(id);
+                        } else {
+                            hidden.remove(&id);
+                        }
+                    });
+                    ev.prevent_default();
+                    ev.stop_propagation();
+                } else {
+                    select_with_keyboard(ev, selected, id);
+                }
+            },
+        ) {
+            box(class = "gds-tasks-row-name") {
+                {move || {
+                    if has_children.get() {
+                        Either::Left(view! {
+                            box(
+                                class = "gds-tasks-chevron",
+                                on:click = move |ev: &mut EventCx<'_, events::Click>| {
+                                    ev.stop_propagation();
+                                    if let Some(Row::Scope { id, .. }) = row_entry.get_untracked() {
+                                        collapsed.update(|hidden| {
+                                            if !hidden.remove(&id) {
+                                                hidden.insert(id);
+                                            }
+                                        });
+                                    }
+                                },
+                            ) {
+                                Icon(name = chevron, size = 12.0)
+                            }
+                        })
+                    } else {
+                        Either::Right(view! { box(class = "gds-tasks-chevron") {} })
+                    }
+                }}
+                text(class = "gds-tasks-row-title") {{move || {
+                    scope_data.with(|data| {
+                        data.as_ref()
+                            .map_or_else(String::new, |scope| scope.name.clone())
+                    })
+                }}}
+                text(class = "gds-tasks-row-id") {{move || {
+                    scope_data.with(|data| {
+                        data.as_ref()
+                            .map_or_else(String::new, |scope| format!("#{}", scope.id))
+                    })
+                }}}
+                text(
+                    class = "gds-tasks-row-status",
+                    attr:data-cancelling = move || {
+                        scope_data
+                            .with(|data| data.as_ref().is_some_and(|scope| scope.cancelling))
+                            .then(|| "true".to_owned())
+                    },
+                ) {{move || badge_label.get()}}
+            }
+        }
+    }
+}
+
+fn render_task_row(
+    row_entry: Memo<Option<Row>>,
+    snapshot: RwSignal<TaskSnapshot, LocalStorage>,
+    selected: RwSignal<Option<u64>, LocalStorage>,
+) -> impl IntoView {
+    let task_meta = Memo::new(move |_| {
+        let Some(Row::Task { id, index, depth }) = row_entry.get() else {
+            return None;
+        };
+        snapshot.with(|snap| {
+            let task = snap
+                .tasks
+                .get(index)
+                .filter(|t| t.id == id)
+                .or_else(|| snap.tasks.iter().find(|t| t.id == id))?;
+            Some(TaskRowMeta {
+                id,
+                depth,
+                name: task_name(task),
+                cancelling: task.cancelling,
+                execution: task.execution,
+            })
+        })
+    });
+    let age_text = Memo::new(move |_| {
+        let Some(Row::Task { id, index, .. }) = row_entry.get() else {
+            return String::new();
+        };
+        snapshot.with(|snap| {
+            snap.tasks
+                .get(index)
+                .filter(|t| t.id == id)
+                .or_else(|| snap.tasks.iter().find(|t| t.id == id))
+                .map_or_else(String::new, |task| {
+                    format!("{:.1} s", task.age.as_secs_f64())
+                })
+        })
+    });
+    let is_selected = Memo::new(move |_| {
+        let sel = selected.get();
+        task_meta.with(|data| data.as_ref().is_some_and(|task| sel == Some(task.id)))
+    });
+    let status_label = Signal::derive_local(move || {
+        task_meta.with(|data| {
+            let Some(task) = data.as_ref() else {
+                return String::new();
+            };
+            if task.cancelling {
+                i18n::text("logs-tasks-cancelling")
+            } else {
+                i18n::text("logs-tasks-active")
+            }
+        })
+    });
+    let exec_text = Signal::derive_local(move || {
+        task_meta.with(|data| {
+            data.as_ref()
+                .map_or_else(String::new, |task| execution_label(task.execution))
+        })
+    });
+
+    view! {
+        box(
+            class = "gds-list-row gds-tasks-row",
+            attr:data-selected = move || is_selected.get().then(|| "true".to_owned()),
+            style:padding-left = move || {
+                let depth = task_meta
+                    .with(|data| data.as_ref().map_or(0, |task| task.depth));
+                Some(format!("{}px", 12.0 + depth as f32 * 16.0))
+            },
+            tabindex = Focus::Sequential,
+            a11y:role = Role::Button,
+            a11y:label = move || {
+                let name = task_meta
+                    .with(|data| data.as_ref().map_or_else(String::new, |task| task.name.clone()));
+                let exec = exec_text.get();
+                let status = status_label.get();
+                format!("{name}, {exec}, {status}")
+            },
+            attr:data-task-entry = move || {
+                task_meta.with(|data| data.as_ref().map(|task| task.id.to_string()))
+            },
+            on:key_down = move |ev: &mut EventCx<'_, events::KeyDown>| {
+                if let Some(Row::Task { id, .. }) = row_entry.get_untracked() {
+                    select_with_keyboard(ev, selected, id);
+                }
+            },
+            on:click = move |_| {
+                if let Some(Row::Task { id, .. }) = row_entry.get_untracked() {
+                    selected.update(|current| {
+                        *current = toggle_selected_id(*current, id);
+                    });
+                }
+            },
+        ) {
+            box(class = "gds-tasks-row-name") {
+                text(class = "gds-tasks-row-title") {{move || {
+                    task_meta.with(|data| {
+                        data.as_ref()
+                            .map_or_else(String::new, |task| task.name.clone())
+                    })
+                }}}
+                text(class = "gds-tasks-row-id") {{move || {
+                    task_meta.with(|data| {
+                        data.as_ref()
+                            .map_or_else(String::new, |task| format!("#{}", task.id))
+                    })
+                }}}
+                text(
+                    class = "gds-tasks-row-status",
+                    attr:data-cancelling = move || {
+                        task_meta
+                            .with(|data| data.as_ref().is_some_and(|task| task.cancelling))
+                            .then(|| "true".to_owned())
+                    },
+                ) {{move || status_label.get()}}
+            }
+            text(class = "gds-tasks-col-exec") {{move || exec_text.get()}}
+            text(class = "gds-tasks-col-age") {{move || age_text.get()}}
+        }
     }
 }
 
@@ -295,6 +614,7 @@ pub fn TaskManagerView() -> impl IntoView {
     let rows: Memo<Vec<Row>> =
         Memo::new(move |_| snapshot.with(|snap| collapsed.with(|hidden| build_rows(snap, hidden))));
     let row_count: Signal<usize, LocalStorage> = Signal::derive_local(move || rows.with(Vec::len));
+    let has_rows: Memo<bool> = Memo::new(move |_| row_count.get() > 0);
     let tasks_empty: Signal<bool, LocalStorage> =
         Signal::derive_local(move || snapshot.with(|snap| snap.tasks.is_empty()));
 
@@ -302,9 +622,16 @@ pub fn TaskManagerView() -> impl IntoView {
         let inspector = insp.clone();
         set_interval(REFRESH, move || {
             let next = inspector.snapshot();
-            collapsed.update(|hidden| {
-                hidden.retain(|id| next.scopes.iter().any(|scope| scope.id == *id));
+            let has_stale_collapsed = collapsed.with_untracked(|hidden| {
+                hidden
+                    .iter()
+                    .any(|id| !next.scopes.iter().any(|scope| scope.id == *id))
             });
+            if has_stale_collapsed {
+                collapsed.update(|hidden| {
+                    hidden.retain(|id| next.scopes.iter().any(|scope| scope.id == *id));
+                });
+            }
             if let Some(current_selected) = selected.get_untracked()
                 && !next.tasks.iter().any(|task| task.id == current_selected)
                 && !next.scopes.iter().any(|scope| scope.id == current_selected)
@@ -341,139 +668,42 @@ pub fn TaskManagerView() -> impl IntoView {
     });
 
     let list_view = move || {
-        if row_count.get() == 0 {
-            return AnyView::new(());
+        if !has_rows.get() {
+            return Either::Left(());
         }
 
-        AnyView::new(view! {
-            VirtualList(
-                node_ref = list_ref,
-                count = row_count,
-                row_size = ROW_HEIGHT,
-                overscan = 4,
-                label = "Tasks",
-                class = "gds-tasks-list",
-                row = move |index| {
-                    let row_content = move || {
-                        let row = rows.with(|items| items.get(index).copied())?;
-                        match row {
-                            Row::Scope { index: scope_idx, depth, has_children } => {
-                                let (id, name, cancelling) = snapshot.with(|snap| {
-                                    let scope = snap.scopes.get(scope_idx)?;
-                                    Some((scope.id, scope.name.clone(), scope.cancelling))
-                                })?;
-                                let is_collapsed = collapsed.with(|hidden| hidden.contains(&id));
-                                let indent_style = format!("padding-left: {}px;", 12.0 + depth as f32 * 16.0);
-                                let chevron = if is_collapsed {
-                                    IconName::ChevronRight
-                                } else {
-                                    IconName::ChevronDown
-                                };
-                                let disclosure = if has_children {
-                                    AnyView::new(view! {
-                                        box(class = "gds-tasks-chevron",
-                                            on:click = move |ev: &mut EventCx<'_, events::Click>| {
-                                                ev.stop_propagation();
-                                                collapsed.update(|hidden| {
-                                                    if !hidden.remove(&id) { hidden.insert(id); }
-                                                });
-                                            },
-                                        ) { Icon(name = chevron, size = 12.0) }
-                                    })
-                                } else {
-                                    AnyView::new(view! { box(class = "gds-tasks-chevron") {} })
-                                };
-                                let is_selected = selected.get() == Some(id);
-                                let badge_label = if cancelling {
-                                    i18n::text("logs-tasks-scope-closing")
-                                } else if !has_children {
-                                    i18n::text("logs-tasks-scope-idle")
-                                } else {
-                                    i18n::text("logs-tasks-scope-open")
-                                };
-                                Some(AnyView::new(view! {
-                                    box(
-                                        class = "gds-list-row gds-tasks-row",
-                                        attr:data-selected = is_selected.then(|| "true".to_owned()),
-                                        style = indent_style,
-                                        tabindex = Focus::Sequential,
-                                        a11y:role = Role::Button,
-                                        a11y:label = format!("{name}, {badge_label}"),
-                                        attr:data-task-scope = {id.to_string()},
-                                        on:click = move |_| selected.update(|sel| *sel = toggle_selected_id(*sel, id)),
-                                        on:key_down = move |ev: &mut EventCx<'_, events::KeyDown>| {
-                                            if has_children && ev.modifiers == Modifiers::NONE &&
-                                                matches!(ev.key, Key::Named(NamedKey::ArrowLeft | NamedKey::ArrowRight)) {
-                                                collapsed.update(|hidden| {
-                                                    if ev.key == Key::Named(NamedKey::ArrowLeft) { hidden.insert(id); }
-                                                    else { hidden.remove(&id); }
-                                                });
-                                                ev.prevent_default();
-                                                ev.stop_propagation();
-                                            } else { select_with_keyboard(ev, selected, id); }
-                                        },
-                                    ) {
-                                        box(class = "gds-tasks-row-name") {
-                                            {disclosure}
-                                            text(class = "gds-tasks-row-title") {{name}}
-                                            text(class = "gds-tasks-row-id") {{format!("#{id}")}}
-                                            text(class = "gds-tasks-row-status", attr:data-cancelling = cancelling.then(|| "true".to_owned())) {{badge_label}}
-                                        }
-                                    }
-                                }))
-                            }
-                            Row::Task(task_idx, depth) => {
-                                let (id, name, cancelling, exec, age_secs) = snapshot.with(|snap| {
-                                    let task = snap.tasks.get(task_idx)?;
-                                    Some((
-                                        task.id,
-                                        task_name(task),
-                                        task.cancelling,
-                                        task.execution,
-                                        task.age.as_secs_f64(),
-                                    ))
-                                })?;
-                                let is_selected = selected.get() == Some(id);
-                                let indent_style = format!("padding-left: {}px;", 12.0 + depth as f32 * 16.0);
-                                let status_label = if cancelling {
-                                    i18n::text("logs-tasks-cancelling")
-                                } else {
-                                    i18n::text("logs-tasks-active")
-                                };
-                                let exec_text = execution_label(exec);
-                                let aria = format!("{name}, {exec_text}, {status_label}");
-                                Some(AnyView::new(view! {
-                                    box(
-                                        class = "gds-list-row gds-tasks-row",
-                                        attr:data-selected = is_selected.then(|| "true".to_owned()),
-                                        style = indent_style,
-                                        tabindex = Focus::Sequential,
-                                        a11y:role = Role::Button,
-                                        a11y:label = aria,
-                                        on:key_down = move |ev: &mut EventCx<'_, events::KeyDown>| select_with_keyboard(ev, selected, id),
-                                        attr:data-task-entry = {id.to_string()},
-                                        on:click = move |_| {
-                                            selected.update(|current| {
-                                                *current = toggle_selected_id(*current, id);
-                                            });
-                                        },
-                                    ) {
-                                        box(class = "gds-tasks-row-name") {
-                                            text(class = "gds-tasks-row-title") {{name}}
-                                            text(class = "gds-tasks-row-id") {{format!("#{id}")}}
-                                            text(class = "gds-tasks-row-status", attr:data-cancelling = cancelling.then(|| "true".to_owned())) {{status_label}}
-                                        }
-                                        text(class = "gds-tasks-col-exec") {{exec_text}}
-                                        text(class = "gds-tasks-col-age") {{format!("{age_secs:.1} s")}}
-                                    }
-                                }))
-                            }
+        Either::Right(
+            view! {
+                VirtualList(
+                    node_ref = list_ref,
+                    count = row_count,
+                    row_size = ROW_HEIGHT,
+                    overscan = 4,
+                    label = "Tasks",
+                    class = "gds-tasks-list",
+                    row = move |index| {
+                        let row_entry =
+                            Memo::new(move |_| rows.with(|items| items.get(index).copied()));
+                        let row_kind = Memo::new(move |_| match row_entry.get() {
+                            Some(Row::Scope { .. }) => RowKind::Scope,
+                            Some(Row::Task { .. }) => RowKind::Task,
+                            None => RowKind::Empty,
+                        });
+                        move || match row_kind.get() {
+                            RowKind::Empty => Either::Left(()),
+                            RowKind::Scope => Either::Right(Either::Left(
+                                render_scope_row(row_entry, snapshot, collapsed, selected)
+                                    .into_view(),
+                            )),
+                            RowKind::Task => Either::Right(Either::Right(
+                                render_task_row(row_entry, snapshot, selected).into_view(),
+                            )),
                         }
-                    };
-                    view! { {row_content} }
-                },
-            )
-        })
+                    },
+                )
+            }
+            .into_view(),
+        )
     };
 
     let empty_view = move || {

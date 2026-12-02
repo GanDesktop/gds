@@ -5,8 +5,9 @@ use std::{
 
 use super::network::{
     FreebsdMountKind, classify_freebsd_mount, discover_network_mounts, is_gvfs_network_entry,
-    mounts_from, unescape,
+    mounts_from,
 };
+use gds::service::desktop::mountinfo::unescape_octal as unescape;
 
 #[test]
 fn unescape_decodes_mountinfo_octal_sequences() {
@@ -429,6 +430,258 @@ async fn udisks_parse_handles_locked_and_unlocked_luks_volumes_and_icon_hints() 
     ));
 }
 
+#[cfg(any(target_os = "linux", target_os = "freebsd"))]
+#[tokio::test]
+async fn udisks_parse_filters_system_loops_virtual_images_and_auxiliary_system_mounts() {
+    use zbus::zvariant::{ObjectPath, OwnedObjectPath, OwnedValue, Str, Value};
+
+    use super::udisks::{Interfaces, Objects, Properties, parse};
+
+    fn path(raw: &str) -> OwnedObjectPath {
+        ObjectPath::try_from(raw).expect("valid object path").into()
+    }
+
+    fn path_val(raw: &str) -> OwnedValue {
+        Value::from(ObjectPath::try_from(raw).expect("valid object path"))
+            .try_to_owned()
+            .expect("owned object path value")
+    }
+
+    fn str_val(raw: &str) -> OwnedValue {
+        OwnedValue::from(Str::from(raw))
+    }
+
+    fn mount_val(paths: &[&[u8]]) -> OwnedValue {
+        let entries: Vec<Vec<u8>> = paths
+            .iter()
+            .map(|raw| {
+                let mut bytes = raw.to_vec();
+                bytes.push(0);
+                bytes
+            })
+            .collect();
+        Value::from(entries)
+            .try_to_owned()
+            .expect("mount points value")
+    }
+
+    let mut objects = Objects::new();
+
+    let mut internal_drive = Properties::new();
+    internal_drive.insert("Vendor".into(), str_val("Samsung"));
+    internal_drive.insert("Model".into(), str_val("990 PRO"));
+    internal_drive.insert("ConnectionBus".into(), str_val(""));
+    internal_drive.insert("Removable".into(), OwnedValue::from(false));
+    objects.insert(
+        path("/org/freedesktop/UDisks2/drives/nvme0"),
+        Interfaces::from([("org.freedesktop.UDisks2.Drive".into(), internal_drive)]),
+    );
+
+    // 1. Ubuntu Snap squashfs loop device (`SetupByUID = 0`, `HintIgnore = false`, `HintSystem = true`).
+    let mut snap_block = Properties::new();
+    snap_block.insert("Drive".into(), path_val("/"));
+    snap_block.insert("IdType".into(), str_val("squashfs"));
+    snap_block.insert("ReadOnly".into(), OwnedValue::from(true));
+    snap_block.insert("HintIgnore".into(), OwnedValue::from(false));
+    snap_block.insert("HintSystem".into(), OwnedValue::from(true));
+    let mut snap_loop = Properties::new();
+    snap_loop.insert("SetupByUID".into(), OwnedValue::from(0u32));
+    let mut snap_fs = Properties::new();
+    snap_fs.insert("MountPoints".into(), mount_val(&[b"/snap/firefox/4848"]));
+    objects.insert(
+        path("/org/freedesktop/UDisks2/block_devices/loop0"),
+        Interfaces::from([
+            ("org.freedesktop.UDisks2.Block".into(), snap_block),
+            ("org.freedesktop.UDisks2.Loop".into(), snap_loop),
+            ("org.freedesktop.UDisks2.Filesystem".into(), snap_fs),
+        ]),
+    );
+
+    // 2. Non-loop virtual read-only image (`Drive = "/"`, `erofs`, no Loop interface).
+    let mut erofs_block = Properties::new();
+    erofs_block.insert("Drive".into(), path_val("/"));
+    erofs_block.insert("IdType".into(), str_val("erofs"));
+    erofs_block.insert("ReadOnly".into(), OwnedValue::from(true));
+    erofs_block.insert("HintSystem".into(), OwnedValue::from(true));
+    let mut erofs_fs = Properties::new();
+    erofs_fs.insert("MountPoints".into(), mount_val(&[b"/run/ostree/ro"]));
+    objects.insert(
+        path("/org/freedesktop/UDisks2/block_devices/dm_2d9"),
+        Interfaces::from([
+            ("org.freedesktop.UDisks2.Block".into(), erofs_block),
+            ("org.freedesktop.UDisks2.Filesystem".into(), erofs_fs),
+        ]),
+    );
+
+    // 3. User-attached ISO loop image (`SetupByUID = 1000`).
+    let mut user_iso_block = Properties::new();
+    user_iso_block.insert("Drive".into(), path_val("/"));
+    user_iso_block.insert("IdLabel".into(), str_val("UBUNTU_ISO"));
+    user_iso_block.insert("IdType".into(), str_val("iso9660"));
+    user_iso_block.insert("ReadOnly".into(), OwnedValue::from(true));
+    user_iso_block.insert("HintSystem".into(), OwnedValue::from(false));
+    let mut user_iso_loop = Properties::new();
+    user_iso_loop.insert("SetupByUID".into(), OwnedValue::from(1000u32));
+    let mut user_iso_fs = Properties::new();
+    user_iso_fs.insert(
+        "MountPoints".into(),
+        mount_val(&[b"/run/media/alice/UBUNTU_ISO"]),
+    );
+    objects.insert(
+        path("/org/freedesktop/UDisks2/block_devices/loop1"),
+        Interfaces::from([
+            ("org.freedesktop.UDisks2.Block".into(), user_iso_block),
+            ("org.freedesktop.UDisks2.Loop".into(), user_iso_loop),
+            ("org.freedesktop.UDisks2.Filesystem".into(), user_iso_fs),
+        ]),
+    );
+
+    // 4. User-attached partitioned disk image: partition `loop2p1` inherits `Loop` from `loop2`.
+    let mut user_img_table_block = Properties::new();
+    user_img_table_block.insert("Drive".into(), path_val("/"));
+    user_img_table_block.insert("HintSystem".into(), OwnedValue::from(true));
+    let mut user_img_loop = Properties::new();
+    user_img_loop.insert("SetupByUID".into(), OwnedValue::from(1000u32));
+    objects.insert(
+        path("/org/freedesktop/UDisks2/block_devices/loop2"),
+        Interfaces::from([
+            ("org.freedesktop.UDisks2.Block".into(), user_img_table_block),
+            ("org.freedesktop.UDisks2.Loop".into(), user_img_loop),
+        ]),
+    );
+    let mut user_img_part_block = Properties::new();
+    user_img_part_block.insert("Drive".into(), path_val("/"));
+    user_img_part_block.insert("IdLabel".into(), str_val("DISK_IMG"));
+    user_img_part_block.insert("IdType".into(), str_val("ext4"));
+    user_img_part_block.insert("HintSystem".into(), OwnedValue::from(true));
+    let mut user_img_part = Properties::new();
+    user_img_part.insert(
+        "Table".into(),
+        path_val("/org/freedesktop/UDisks2/block_devices/loop2"),
+    );
+    objects.insert(
+        path("/org/freedesktop/UDisks2/block_devices/loop2p1"),
+        Interfaces::from([
+            ("org.freedesktop.UDisks2.Block".into(), user_img_part_block),
+            ("org.freedesktop.UDisks2.Partition".into(), user_img_part),
+            (
+                "org.freedesktop.UDisks2.Filesystem".into(),
+                Properties::new(),
+            ),
+        ]),
+    );
+
+    // 5. Internal EFI system partition mounted at `/boot/efi` -> hidden and non-unmountable.
+    let mut efi_block = Properties::new();
+    efi_block.insert(
+        "Drive".into(),
+        path_val("/org/freedesktop/UDisks2/drives/nvme0"),
+    );
+    efi_block.insert("IdLabel".into(), str_val("EFI"));
+    efi_block.insert("IdType".into(), str_val("vfat"));
+    efi_block.insert("HintSystem".into(), OwnedValue::from(true));
+    let mut efi_fs = Properties::new();
+    efi_fs.insert("MountPoints".into(), mount_val(&[b"/boot/efi"]));
+    objects.insert(
+        path("/org/freedesktop/UDisks2/block_devices/nvme0n1p1"),
+        Interfaces::from([
+            ("org.freedesktop.UDisks2.Block".into(), efi_block),
+            ("org.freedesktop.UDisks2.Filesystem".into(), efi_fs),
+        ]),
+    );
+
+    // 6. Btrfs root partition sharing `/` alongside `/nix` and `/var` -> stays visible and protected.
+    let mut btrfs_root_block = Properties::new();
+    btrfs_root_block.insert(
+        "Drive".into(),
+        path_val("/org/freedesktop/UDisks2/drives/nvme0"),
+    );
+    btrfs_root_block.insert("IdLabel".into(), str_val("nixos"));
+    btrfs_root_block.insert("IdType".into(), str_val("btrfs"));
+    btrfs_root_block.insert("HintSystem".into(), OwnedValue::from(true));
+    let mut btrfs_root_fs = Properties::new();
+    btrfs_root_fs.insert(
+        "MountPoints".into(),
+        mount_val(&[b"/var", b"/nix", b"/home", b"/"]),
+    );
+    objects.insert(
+        path("/org/freedesktop/UDisks2/block_devices/nvme0n1p2"),
+        Interfaces::from([
+            ("org.freedesktop.UDisks2.Block".into(), btrfs_root_block),
+            ("org.freedesktop.UDisks2.Filesystem".into(), btrfs_root_fs),
+        ]),
+    );
+
+    // 7. Internal data partition mounted at `/snapshots` (not under `/snap`) -> visible and unmountable.
+    let mut data_block = Properties::new();
+    data_block.insert(
+        "Drive".into(),
+        path_val("/org/freedesktop/UDisks2/drives/nvme0"),
+    );
+    data_block.insert("IdLabel".into(), str_val("Data"));
+    data_block.insert("IdType".into(), str_val("ext4"));
+    data_block.insert("HintSystem".into(), OwnedValue::from(true));
+    let mut data_fs = Properties::new();
+    data_fs.insert("MountPoints".into(), mount_val(&[b"/snapshots"]));
+    objects.insert(
+        path("/org/freedesktop/UDisks2/block_devices/nvme0n1p3"),
+        Interfaces::from([
+            ("org.freedesktop.UDisks2.Block".into(), data_block),
+            ("org.freedesktop.UDisks2.Filesystem".into(), data_fs),
+        ]),
+    );
+
+    let snapshot = parse(&objects).await;
+
+    let snap = snapshot
+        .volume_by_object("/org/freedesktop/UDisks2/block_devices/loop0")
+        .expect("snap loop volume");
+    assert!(!snap.visible);
+    assert!(snap.system_mount);
+    assert!(!snap.can_unmount());
+
+    let erofs = snapshot
+        .volume_by_object("/org/freedesktop/UDisks2/block_devices/dm_2d9")
+        .expect("virtual erofs volume");
+    assert!(!erofs.visible);
+    assert!(erofs.system_mount);
+    assert!(!erofs.can_unmount());
+
+    let user_iso = snapshot
+        .volume_by_object("/org/freedesktop/UDisks2/block_devices/loop1")
+        .expect("user ISO loop volume");
+    assert!(user_iso.visible);
+    assert!(!user_iso.system_mount);
+    assert!(user_iso.can_unmount());
+
+    let user_img = snapshot
+        .volume_by_object("/org/freedesktop/UDisks2/block_devices/loop2p1")
+        .expect("partition inside user loop disk image");
+    assert!(user_img.visible);
+    assert!(!user_img.system_mount);
+
+    let efi = snapshot
+        .volume_by_object("/org/freedesktop/UDisks2/block_devices/nvme0n1p1")
+        .expect("EFI partition retained in snapshot for drive removal");
+    assert!(!efi.visible);
+    assert!(efi.system_mount);
+    assert!(!efi.can_unmount());
+
+    let btrfs_root = snapshot
+        .volume_by_object("/org/freedesktop/UDisks2/block_devices/nvme0n1p2")
+        .expect("btrfs root volume");
+    assert!(btrfs_root.visible);
+    assert!(btrfs_root.system_mount);
+    assert!(!btrfs_root.can_unmount());
+
+    let data = snapshot
+        .volume_by_object("/org/freedesktop/UDisks2/block_devices/nvme0n1p3")
+        .expect("internal data volume");
+    assert!(data.visible);
+    assert!(!data.system_mount);
+    assert!(data.can_unmount());
+}
+
 #[test]
 fn volume_icon_respects_lock_state_hints_and_drive_fallback() {
     use gds::ui::IconName;
@@ -504,7 +757,7 @@ async fn live_udisks_reports_capacity_for_the_expected_mount() {
         .expect("refresh UDisks volumes");
     snapshot
         .volumes
-        .retain(|volume| volume.mount_points.first() == Some(&mount));
+        .retain(|volume| volume.default_mount_point() == Some(mount.as_path()));
     let [volume] = snapshot.volumes.as_slice() else {
         panic!(
             "expected exactly one UDisks volume mounted at {}",
@@ -524,6 +777,78 @@ async fn live_udisks_reports_capacity_for_the_expected_mount() {
         usage.get(&volume.id),
         Some(&super::usage::CapacityState::Ready(capacity))
     );
+}
+
+#[test]
+fn volume_mount_selection_omits_hidden_system_submounts_and_drives_capacity_probes() {
+    // 1. NixOS root (`["/nix/store", "/"]` in arbitrary UDisks2 order) strips `/nix/store`.
+    let nixos_root =
+        sample_mountable_snapshot(vec![PathBuf::from("/nix/store"), PathBuf::from("/")]);
+    let root_vol = &nixos_root.volumes[0];
+    assert_eq!(root_vol.browsable_mount_points(), vec![Path::new("/")]);
+    assert_eq!(root_vol.default_mount_point(), Some(Path::new("/")));
+    assert_eq!(
+        root_vol.active_mount_point(Some(Path::new("/nix/store"))),
+        Some(Path::new("/"))
+    );
+
+    // 2. Btrfs root with system submounts keeps only browsable mounts and defaults to `/`.
+    let btrfs_root = sample_mountable_snapshot(vec![
+        PathBuf::from("/var"),
+        PathBuf::from("/nix"),
+        PathBuf::from("/home"),
+        PathBuf::from("/"),
+    ]);
+    let btrfs_vol = &btrfs_root.volumes[0];
+    assert_eq!(
+        btrfs_vol.browsable_mount_points(),
+        vec![Path::new("/home"), Path::new("/")]
+    );
+    assert_eq!(btrfs_vol.default_mount_point(), Some(Path::new("/")));
+    assert_eq!(
+        btrfs_vol.active_mount_point(Some(Path::new("/home"))),
+        Some(Path::new("/home"))
+    );
+
+    // 3. Multi-mount user disk preserves all user mounts, defaults to shallowest, honors preference.
+    let multi_user = sample_mountable_snapshot(vec![
+        PathBuf::from("/var/lib/libvirt/images"),
+        PathBuf::from("/mnt/nvme1t8"),
+        PathBuf::from("/mnt/nvme1t8"),
+    ]);
+    let multi_vol = &multi_user.volumes[0];
+    assert_eq!(
+        multi_vol.browsable_mount_points(),
+        vec![
+            Path::new("/var/lib/libvirt/images"),
+            Path::new("/mnt/nvme1t8")
+        ]
+    );
+    assert_eq!(
+        multi_vol.default_mount_point(),
+        Some(Path::new("/mnt/nvme1t8"))
+    );
+    assert_eq!(
+        multi_vol.active_mount_point(Some(Path::new("/var/lib/libvirt/images"))),
+        Some(Path::new("/var/lib/libvirt/images"))
+    );
+
+    // 4. Capacity probing skips a leading hidden runtime mount and probes the browsable mount.
+    let mount = tempfile::tempdir().expect("browsable mount fixture");
+    let snapshot = sample_mountable_snapshot(vec![
+        PathBuf::from("/var/lib/docker/nonexistent-overlay"),
+        mount.path().to_path_buf(),
+    ]);
+    let mut usage = super::usage::UsageCache::default();
+    let now = std::time::Instant::now();
+    let [request]: [_; 1] = usage
+        .requests(&snapshot, now)
+        .try_into()
+        .expect("one capacity request");
+    let capacity = request
+        .read()
+        .expect("capacity probe must target the browsable mount, not the hidden runtime prefix");
+    assert!(capacity.total > 0);
 }
 
 fn sample_mountable_snapshot(mount_points: Vec<PathBuf>) -> super::Snapshot {

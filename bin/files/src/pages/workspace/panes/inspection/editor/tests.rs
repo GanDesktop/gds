@@ -100,7 +100,7 @@ fn with_test_browser(run: impl FnOnce(&Browser, &PathBuf) + 'static) {
 
         let browser = browser_slot.borrow().clone().expect("browser constructed");
         if let Some(body) = body_slot.borrow_mut().take() {
-            browser.0.owner.with(|| body(&browser, &root_dir));
+            browser.services().owner.with(|| body(&browser, &root_dir));
         }
         harness.settle(4);
         harness.shut_down();
@@ -113,7 +113,9 @@ fn with_test_browser(run: impl FnOnce(&Browser, &PathBuf) + 'static) {
         .with_size(1280.0, 800.0)
         .run_on(driver, move || {
             let scope = bg_scope.clone();
-            let app = crate::app::with_test_mime(Gds::install(scope.clone()));
+            let app = crate::entities::file::directory::MimeCatalog::install_fixture(Gds::install(
+                scope.clone(),
+            ));
             app.appearance().motion().set_enabled(false);
             let mut initial = Preferences::default();
             initial.appearance.source = theme::Source::Builtin;
@@ -162,7 +164,7 @@ fn picker_dialogs_close_with_their_own_workspace() {
                     home: dir.clone(),
                     picker: Some(Default::default()),
                 },
-                browser.0.volumes.clone(),
+                browser.services().volumes.clone(),
                 Rc::new(|_| {}),
             )
         });
@@ -182,8 +184,7 @@ fn dropping_item_editor_cleans_up_its_child_owner_arena_signals() {
         let file = dir.join("sample.txt");
         std::fs::write(&file, b"hello").expect("write sample file");
 
-        let editor =
-            ItemEditor::from_path(browser.context(), file, Some(EditTab::Basic)).expect("editor");
+        let editor = ItemEditor::from_path(browser.context(), file, Some(EditTab::Basic));
         let current_path_sig = editor.0.current_path;
         let active_tab_sig = editor.0.active_tab;
         assert!(current_path_sig.try_get_untracked().is_some());
@@ -214,8 +215,7 @@ fn rename_followed_by_ownership_error_propagates_new_path_and_keeps_dialog_open(
         let new_identity = crate::features::file_operations::ownership::identity_of(&new_path)
             .expect("read new file identity");
 
-        let editor = ItemEditor::from_path(browser.context(), old_path, Some(EditTab::Basic))
-            .expect("editor");
+        let editor = ItemEditor::from_path(browser.context(), old_path, Some(EditTab::Basic));
         let closed = Rc::new(Cell::new(false));
         let closed_flag = Rc::clone(&closed);
 
@@ -271,8 +271,7 @@ fn rename_with_lost_identity_halts_dependent_tabs_and_preserves_new_path() {
         let new_path = dir.join("b.txt");
         std::fs::write(&old_path, b"payload").expect("write old file");
 
-        let editor = ItemEditor::from_path(browser.context(), old_path, Some(EditTab::Basic))
-            .expect("editor");
+        let editor = ItemEditor::from_path(browser.context(), old_path, Some(EditTab::Basic));
         let closed = Rc::new(Cell::new(false));
         let closed_flag = Rc::clone(&closed);
 
@@ -306,8 +305,8 @@ fn rename_with_lost_identity_halts_dependent_tabs_and_preserves_new_path() {
             "dialog must remain open when identity is lost"
         );
         assert_eq!(
-            editor.0.active_tab.try_get_untracked().as_deref(),
-            Some("basic")
+            editor.0.active_tab.try_get_untracked(),
+            Some(EditTab::Basic)
         );
     });
 }
@@ -319,8 +318,7 @@ fn cancelled_permissions_step_keeps_dialog_open_on_permissions_tab() {
         let folder = dir.join("folder");
         std::fs::create_dir(&folder).expect("create folder");
 
-        let editor =
-            ItemEditor::from_path(browser.context(), folder, Some(EditTab::Basic)).expect("editor");
+        let editor = ItemEditor::from_path(browser.context(), folder, Some(EditTab::Basic));
         let closed = Rc::new(Cell::new(false));
         let closed_flag = Rc::clone(&closed);
 
@@ -345,8 +343,8 @@ fn cancelled_permissions_step_keeps_dialog_open_on_permissions_tab() {
             "cancelling recursive permissions must not close the Properties dialog"
         );
         assert_eq!(
-            editor.0.active_tab.try_get_untracked().as_deref(),
-            Some("permissions")
+            editor.0.active_tab.try_get_untracked(),
+            Some(EditTab::Permissions)
         );
     });
 }

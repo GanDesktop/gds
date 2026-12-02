@@ -23,19 +23,20 @@ use zgui_ui_primitives::{Align, Binding, Placement, RovingContext, Side};
 
 use crate::app::ui::register_transient_overlay;
 use crate::ui::icon::{IconName, IconProps};
+use crate::ui::support::{device_rect_to_css, node_css_bounds, node_scale};
 use crate::ui::{Shortcut, ShortcutBadgeProps};
 
 /// Preferred default width (in CSS px) of a popup or context menu surface.
 pub const WIDTH: f32 = 320.0;
-/// Minimum width (in CSS px) of a popup or context menu surface (`main:menu.rs`).
+/// Minimum width (in CSS px) of a popup or context menu surface.
 pub const MIN_WIDTH: f32 = 220.0;
-/// Maximum width (in CSS px) of a popup or context menu surface (`main:menu.rs`).
+/// Maximum width (in CSS px) of a popup or context menu surface.
 pub const MAX_WIDTH: f32 = 500.0;
-/// Maximum height (in CSS px) of a compact dropdown popup menu surface (`main:menu.rs`).
+/// Maximum height (in CSS px) of a compact dropdown popup menu surface.
 pub const MAX_HEIGHT: f32 = 360.0;
-/// Window edge margin (in CSS px) reserved around context menus (`main:menu.rs`).
+/// Window edge margin (in CSS px) reserved around context menus.
 pub const EDGE_MARGIN: f32 = 8.0;
-/// Surface border thickness (in CSS px) around popup and context menus (`main:menu.rs`).
+/// Surface border thickness (in CSS px) around popup and context menus.
 pub const SURFACE_BORDER: f32 = 1.0;
 /// Horizontal gap (in CSS px) between an item label and its trailing [`ShortcutBadge`].
 pub const SHORTCUT_GAP: f32 = 24.0;
@@ -582,18 +583,17 @@ fn keyboard_context_anchor(host_ref: &NodeRef) -> Point<CssPx, Css> {
         && let Some(focused) = host.focused().get_untracked()
         && let Some(bounds) = host.window_box(focused)
     {
-        let scale = host_ref.scale().max(0.01);
+        let bounds = device_rect_to_css(bounds, node_scale(host_ref));
         return Point::new(
-            CssPx((bounds.origin.x.0 + bounds.size.width.0 * 0.25) / scale),
-            CssPx((bounds.origin.y.0 + bounds.size.height.0) / scale),
+            CssPx(bounds.origin.x.0 + bounds.size.width.0 * 0.25),
+            CssPx(bounds.origin.y.0 + bounds.size.height.0),
         );
     }
 
-    if let Some(bounds) = host_ref.window_bounds() {
-        let scale = host_ref.scale().max(0.01);
+    if let Some(bounds) = node_css_bounds(host_ref) {
         return Point::new(
-            CssPx((bounds.origin.x.0 + bounds.size.width.0 * 0.5) / scale),
-            CssPx((bounds.origin.y.0 + bounds.size.height.0 * 0.5) / scale),
+            CssPx(bounds.origin.x.0 + bounds.size.width.0 * 0.5),
+            CssPx(bounds.origin.y.0 + bounds.size.height.0 * 0.5),
         );
     }
 

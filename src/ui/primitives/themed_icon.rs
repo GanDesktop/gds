@@ -15,13 +15,17 @@ use std::{
     collections::{HashMap, HashSet, VecDeque},
     path::PathBuf,
     rc::Rc,
-    sync::Arc,
+    sync::{Arc, Weak},
     time::Duration,
 };
 
 use tokio::sync::mpsc;
 use zgui::prelude::*;
-use zgui::reactive::{LocalStorage, Memo, Owner, RwSignal, Signal, Task, spawn_local};
+use zgui::reactive::{
+    ArcTrigger, LocalStorage, Memo, Owner, RenderEffect, RwSignal, Signal, StoredValue, Task,
+    spawn_local,
+};
+use zgui::view::Either;
 use zgui::vocab::{PropValue, SharedString};
 use zgui::{component, css, view};
 use zgui_image::ImageBytes;
@@ -58,6 +62,8 @@ const THEMED_ICON_CSS: &str = css!(
 );
 
 const MAX_CACHED_ASSETS: usize = 512;
+const LRU_COMPACT_MIN_LEN: usize = 64;
+const LRU_COMPACT_FACTOR: usize = 4;
 const WATCH_DEBOUNCE: Duration = Duration::from_millis(150);
 
 /// Ordered list of FreeDesktop Icon Naming Spec candidate names (most specific first).
@@ -164,7 +170,28 @@ impl PartialEq for DecodedAsset {
 
 struct CachedAsset {
     request_id: u64,
+    lru_seq: u64,
     state: DecodedAsset,
+    trigger: Arc<ArcTrigger>,
+}
+
+fn touch_lru_entry(
+    assets: &mut HashMap<AssetKey, CachedAsset>,
+    lru: &mut VecDeque<(u64, AssetKey)>,
+    clock: &Cell<u64>,
+    key: &AssetKey,
+) {
+    let Some(entry) = assets.get_mut(key) else {
+        return;
+    };
+    let seq = clock.get().wrapping_add(1);
+    clock.set(seq);
+    entry.lru_seq = seq;
+    lru.push_back((seq, key.clone()));
+    let limit = assets.len().max(LRU_COMPACT_MIN_LEN) * LRU_COMPACT_FACTOR;
+    if lru.len() > limit {
+        lru.retain(|(recorded, k)| assets.get(k).is_some_and(|e| e.lru_seq == *recorded));
+    }
 }
 
 #[cfg(any(target_os = "linux", target_os = "freebsd"))]
@@ -181,11 +208,11 @@ struct RegistryInner {
     source: RwSignal<IconThemeSource, LocalStorage>,
     enabled: RwSignal<bool, LocalStorage>,
     revision: RwSignal<u64, LocalStorage>,
-    asset_revision: RwSignal<u64, LocalStorage>,
     index: RefCell<Option<Arc<IconThemeIndex>>>,
     pinned_theme: RefCell<Option<String>>,
     theme_generation: Cell<u64>,
     next_request_id: Cell<u64>,
+    lru_clock: Cell<u64>,
     decode_owner: RefCell<TaskOwner>,
     decode_tasks: RefCell<HashMap<AssetKey, Task>>,
     refresh_owner: RefCell<TaskOwner>,
@@ -195,7 +222,8 @@ struct RegistryInner {
     loading_index: Cell<bool>,
     refresh_queued: Cell<bool>,
     assets: RefCell<HashMap<AssetKey, CachedAsset>>,
-    lru: RefCell<VecDeque<AssetKey>>,
+    triggers: RefCell<HashMap<AssetKey, Weak<ArcTrigger>>>,
+    lru: RefCell<VecDeque<(u64, AssetKey)>>,
     #[cfg(test)]
     test_roots: RefCell<Option<(Vec<PathBuf>, Vec<PathBuf>)>>,
     #[cfg(test)]
@@ -224,11 +252,11 @@ impl IconThemeRegistry {
                 source: RwSignal::new_local(IconThemeSource::default()),
                 enabled: RwSignal::new_local(true),
                 revision: RwSignal::new_local(0),
-                asset_revision: RwSignal::new_local(0),
                 index: RefCell::new(None),
                 pinned_theme: RefCell::new(None),
                 theme_generation: Cell::new(0),
                 next_request_id: Cell::new(0),
+                lru_clock: Cell::new(0),
                 decode_owner: RefCell::new(decode_owner),
                 decode_tasks: RefCell::new(HashMap::new()),
                 refresh_owner: RefCell::new(refresh_owner),
@@ -238,6 +266,7 @@ impl IconThemeRegistry {
                 loading_index: Cell::new(false),
                 refresh_queued: Cell::new(false),
                 assets: RefCell::new(HashMap::new()),
+                triggers: RefCell::new(HashMap::new()),
                 lru: RefCell::new(VecDeque::new()),
                 #[cfg(test)]
                 test_roots: RefCell::new(None),
@@ -597,40 +626,63 @@ impl IconThemeRegistry {
             .drain()
             .map(|(_, task)| task)
             .collect();
-        self.0.assets.borrow_mut().clear();
+        let dropped_assets: Vec<(AssetKey, CachedAsset)> =
+            self.0.assets.borrow_mut().drain().collect();
         self.0.lru.borrow_mut().clear();
+        let triggers: Vec<Arc<ArcTrigger>> = self
+            .0
+            .triggers
+            .borrow_mut()
+            .drain()
+            .filter_map(|(_, weak)| weak.upgrade())
+            .collect();
         for task in cancelled_tasks {
             task.cancel();
         }
+        drop(dropped_assets);
         drop(previous_owner);
-        self.bump_asset_revision();
+        for trigger in triggers {
+            trigger.notify();
+        }
     }
 
     fn bump_revision(&self) {
         self.0.revision.update(|rev| *rev = rev.wrapping_add(1));
     }
 
-    fn bump_asset_revision(&self) {
-        self.0
-            .asset_revision
-            .update(|rev| *rev = rev.wrapping_add(1));
-    }
-
-    fn touch_lru(&self, key: &AssetKey) {
-        let mut lru = self.0.lru.borrow_mut();
-        if let Some(pos) = lru.iter().position(|existing| existing == key) {
-            lru.remove(pos);
+    fn asset_key(resolved: &ResolvedIcon, logical_size: f32) -> AssetKey {
+        if resolved.is_symbolic && resolved.format == IconFormat::Svg {
+            AssetKey::SymbolicSvg(resolved.path.clone())
+        } else {
+            AssetKey::Raster {
+                path: resolved.path.clone(),
+                raster_px: decode::bucket_raster_px(logical_size),
+            }
         }
-        lru.push_back(key.clone());
     }
 
-    /// Reactively resolves `candidates` and returns the cached/in-flight decoded asset state.
-    fn lookup_asset(
+    fn trigger_for_key(&self, key: &AssetKey) -> Arc<ArcTrigger> {
+        let capacity = self.max_cached_assets().max(1);
+        let mut triggers = self.0.triggers.borrow_mut();
+        if let Some(existing) = triggers.get(key).and_then(Weak::upgrade) {
+            return existing;
+        }
+        let trigger = Arc::new(ArcTrigger::new());
+        triggers.insert(key.clone(), Arc::downgrade(&trigger));
+        let limit = capacity.max(LRU_COMPACT_MIN_LEN) * LRU_COMPACT_FACTOR;
+        if triggers.len() > limit {
+            triggers.retain(|_, weak| weak.strong_count() > 0);
+        }
+        trigger
+    }
+
+    /// Pure reactive theme-index lookup (subscribes only to theme enable/source/revision).
+    fn resolve_icon(
         &self,
         candidates: &IconCandidates,
         logical_size: f32,
         style: IconStyle,
-    ) -> Option<DecodedAsset> {
+    ) -> Option<(u64, ResolvedIcon)> {
         if !self.0.enabled.get()
             || matches!(self.0.source.get(), IconThemeSource::Lucide)
             || candidates.is_empty()
@@ -638,64 +690,114 @@ impl IconThemeRegistry {
             return None;
         }
         let _rev = self.0.revision.get();
-        let _asset_rev = self.0.asset_revision.get();
+        let theme_gen = self.0.theme_generation.get();
         let index = self.0.index.borrow().clone()?;
         let wanted_size = logical_size.round().clamp(16.0, 256.0) as u32;
         let resolved = index.resolve_first(&candidates.0, wanted_size, 1, style)?;
-        Some(self.request_asset(&resolved, logical_size))
+        Some((theme_gen, resolved))
     }
 
-    fn request_asset(&self, resolved: &ResolvedIcon, logical_size: f32) -> DecodedAsset {
-        let key = if resolved.is_symbolic && resolved.format == IconFormat::Svg {
-            AssetKey::SymbolicSvg(resolved.path.clone())
-        } else {
-            AssetKey::Raster {
-                path: resolved.path.clone(),
-                raster_px: decode::bucket_raster_px(logical_size),
+    /// Pure reactive cache read tracking only this asset's per-key [`ArcTrigger`].
+    fn read_asset(
+        &self,
+        resolved: &ResolvedIcon,
+        logical_size: f32,
+    ) -> (Option<DecodedAsset>, Arc<ArcTrigger>) {
+        let key = Self::asset_key(resolved, logical_size);
+        let trigger = self.trigger_for_key(&key);
+        let state = {
+            let mut assets = self.0.assets.borrow_mut();
+            let mut lru = self.0.lru.borrow_mut();
+            let state = assets.get(&key).map(|entry| entry.state.clone());
+            if state.is_some() {
+                touch_lru_entry(&mut assets, &mut lru, &self.0.lru_clock, &key);
             }
+            state
         };
+        trigger.track();
+        (state, trigger)
+    }
 
-        if let Some(existing) = self
-            .0
-            .assets
-            .borrow()
-            .get(&key)
-            .map(|entry| entry.state.clone())
+    /// Reactively resolves `candidates`, schedules decoding on miss, and tracks only that asset key.
+    #[cfg(test)]
+    fn lookup_asset(
+        &self,
+        candidates: &IconCandidates,
+        logical_size: f32,
+        style: IconStyle,
+    ) -> Option<DecodedAsset> {
+        let (_, resolved) = self.resolve_icon(candidates, logical_size, style)?;
+        let (state, trigger) = self.ensure_asset(&resolved, logical_size);
+        trigger.track();
+        Some(state)
+    }
+
+    /// Ensures `resolved` is cached or actively decoding on Tokio (non-tracking).
+    fn ensure_asset(
+        &self,
+        resolved: &ResolvedIcon,
+        logical_size: f32,
+    ) -> (DecodedAsset, Arc<ArcTrigger>) {
+        let key = Self::asset_key(resolved, logical_size);
+
         {
-            self.touch_lru(&key);
-            return existing;
+            let mut assets = self.0.assets.borrow_mut();
+            let mut lru = self.0.lru.borrow_mut();
+            if let Some(hit) = assets
+                .get(&key)
+                .map(|entry| (entry.state.clone(), Arc::clone(&entry.trigger)))
+            {
+                touch_lru_entry(&mut assets, &mut lru, &self.0.lru_clock, &key);
+                return hit;
+            }
         }
 
+        let trigger = self.trigger_for_key(&key);
         let theme_gen = self.0.theme_generation.get();
         let request_id = self.0.next_request_id.get().wrapping_add(1);
         self.0.next_request_id.set(request_id);
         let capacity = self.max_cached_assets().max(1);
-        let evicted_tasks = {
+        let (evicted_assets, evicted_tasks) = {
             let mut assets = self.0.assets.borrow_mut();
             let mut lru = self.0.lru.borrow_mut();
             let mut decode_tasks = self.0.decode_tasks.borrow_mut();
+            let mut removed_assets = Vec::new();
             let mut cancelled = Vec::new();
-            while lru.len() >= capacity {
-                if let Some(evicted) = lru.pop_front() {
-                    assets.remove(&evicted);
-                    if let Some(task) = decode_tasks.remove(&evicted) {
-                        cancelled.push(task);
-                    }
+            while assets.len() >= capacity {
+                let Some((seq, evicted)) = lru.pop_front() else {
+                    break;
+                };
+                let is_current = assets
+                    .get(&evicted)
+                    .is_some_and(|entry| entry.lru_seq == seq);
+                if !is_current {
+                    continue;
+                }
+                if let Some(asset) = assets.remove(&evicted) {
+                    removed_assets.push(asset);
+                }
+                if let Some(task) = decode_tasks.remove(&evicted) {
+                    cancelled.push(task);
                 }
             }
+            let seq = self.0.lru_clock.get().wrapping_add(1);
+            self.0.lru_clock.set(seq);
             assets.insert(
                 key.clone(),
                 CachedAsset {
                     request_id,
+                    lru_seq: seq,
                     state: DecodedAsset::Loading,
+                    trigger: Arc::clone(&trigger),
                 },
             );
-            lru.push_back(key.clone());
-            cancelled
+            lru.push_back((seq, key.clone()));
+            (removed_assets, cancelled)
         };
         for task in evicted_tasks {
             task.cancel();
         }
+        drop(evicted_assets);
 
         let path = resolved.path.clone();
         let format = resolved.format;
@@ -726,7 +828,7 @@ impl IconThemeRegistry {
                 let Some(inner) = weak.upgrade() else {
                     return;
                 };
-                let updated = {
+                let notify_trigger = {
                     if inner.theme_generation.get() != theme_gen {
                         return;
                     }
@@ -736,15 +838,13 @@ impl IconThemeRegistry {
                         && entry.request_id == request_id
                     {
                         entry.state = decoded;
-                        true
+                        Some(Arc::clone(&entry.trigger))
                     } else {
-                        false
+                        None
                     }
                 };
-                if updated {
-                    inner
-                        .asset_revision
-                        .update(|rev| *rev = rev.wrapping_add(1));
+                if let Some(trigger) = notify_trigger {
+                    trigger.notify();
                 }
             })
         });
@@ -761,7 +861,7 @@ impl IconThemeRegistry {
         };
         drop(previous);
 
-        DecodedAsset::Loading
+        (DecodedAsset::Loading, trigger)
     }
 }
 
@@ -801,11 +901,37 @@ pub fn ThemedIcon(
         None => A11yBinding::new(Role::Image).hidden(true),
     });
 
-    let resolved = Memo::new(move |_| {
+    let target = Memo::new(move |_| {
         let names = candidates.get();
-        let asset = Gds::try_current()
-            .and_then(|gds| gds.ui().icon_theme().lookup_asset(&names, size, icon_style));
-        (names, asset)
+        Gds::try_current()
+            .and_then(|gds| gds.ui().icon_theme().resolve_icon(&names, size, icon_style))
+    });
+    let fetch_effect = RenderEffect::new(move |_| {
+        if let Some((_, icon)) = target.get()
+            && let Some(gds) = Gds::try_current()
+        {
+            let _ = gds.ui().icon_theme().ensure_asset(&icon, size);
+        }
+    });
+    let _fetch_effect = StoredValue::new_local(fetch_effect);
+    let active_trigger: StoredValue<Option<Arc<ArcTrigger>>> = StoredValue::new(None);
+    let asset = Memo::new(move |_| {
+        let Some((_, icon)) = target.get() else {
+            let _ = active_trigger.try_update_value(|slot| *slot = None);
+            return None;
+        };
+        let Some(gds) = Gds::try_current() else {
+            let _ = active_trigger.try_update_value(|slot| *slot = None);
+            return None;
+        };
+        let (state, trigger) = gds.ui().icon_theme().read_asset(&icon, size);
+        let _ = active_trigger.try_update_value(|slot| *slot = Some(trigger));
+        state
+    });
+    let fallback_name = Signal::derive_local(move || {
+        candidates
+            .with(|names| resolve_lucide_icon(&names.0))
+            .unwrap_or_else(|| fallback.get())
     });
 
     view! {
@@ -817,33 +943,35 @@ pub fn ThemedIcon(
             {..semantics},
             {..attrs},
         ) {
-            {move || {
-                let (names, asset) = resolved.get();
-                match asset {
-                    Some(DecodedAsset::Raster(bytes)) => AnyView::new(view! {
+            {move || match asset.get() {
+                Some(DecodedAsset::Raster(bytes)) => Either::Left(
+                    view! {
                         image(
                             class = "gds-themed-icon__img",
                             src = {Some(bytes.url())},
                             a11y:hidden = true,
                         )
-                    }),
-                    Some(DecodedAsset::SymbolicSvg(svg)) => AnyView::new(view! {
+                    }
+                    .into_view(),
+                ),
+                Some(DecodedAsset::SymbolicSvg(svg)) => Either::Right(Either::Left(
+                    view! {
                         vector(
                             class = "gds-icon",
                             var:--gds-icon-size = size_px.clone(),
                             prop:svg = PropValue::from(svg),
                             a11y:hidden = true,
                         )
-                    }),
-                    Some(DecodedAsset::Loading | DecodedAsset::Failed) | None => {
-                        let lucide = resolve_lucide_icon(&names.0);
-                        let resolved_name = Signal::derive_local(move || {
-                            lucide.unwrap_or_else(|| fallback.get())
-                        });
-                        AnyView::new(view! {
-                            Icon(name = resolved_name, size = size)
-                        })
                     }
+                    .into_view(),
+                )),
+                Some(DecodedAsset::Loading | DecodedAsset::Failed) | None => {
+                    Either::Right(Either::Right(
+                        view! {
+                            Icon(name = fallback_name, size = size)
+                        }
+                        .into_view(),
+                    ))
                 }
             }}
         }

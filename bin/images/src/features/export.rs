@@ -25,7 +25,7 @@ use image::RgbaImage;
 use crate::entities::{
     document::{AnnotationItem, DocumentState, TransformState},
     metadata::{self, MetadataState},
-    preferences::Preferences,
+    preferences::{DEFAULT_JPEG_QUALITY, Preferences},
 };
 
 /// Pixel source passed to background export/clipboard workers so stale render caches never
@@ -365,7 +365,7 @@ pub fn encode_clipboard_png_blocking(
     };
     let options = EncodeOptions {
         format: Format::Png,
-        jpeg_quality: 92,
+        jpeg_quality: DEFAULT_JPEG_QUALITY,
         png_fast: true,
         existing_exif,
         metadata_edits: edits,

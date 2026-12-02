@@ -4,7 +4,6 @@ fn sample(path: &Path) -> (SvgFonts, Sources) {
     (
         SvgFonts {
             db: Arc::default(),
-            #[cfg(feature = "image-engine")]
             bounds: Mutex::default(),
         },
         Sources {

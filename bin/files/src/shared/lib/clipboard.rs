@@ -391,10 +391,20 @@ impl Clipboard {
 
     fn interpret_offer(offer: &ClipboardMimeOffer) -> Result<ProbedOffer, Error> {
         let portal_transfer = NativeClipboard::offers_portal_transfer(offer);
-        let remote_copy =
-            NativeClipboard::decode_uris(offer)?.is_some_and(|DecodedUris { mode, uris }| {
+        let remote_copy = match NativeClipboard::decode_uris(offer) {
+            Ok(Some(DecodedUris { mode, uris })) => {
                 mode == Mode::Copy && Formats::copyable_uris(&uris)
-            });
+            }
+            Ok(None) => false,
+            Err(error) if portal_transfer => {
+                tracing::debug!(
+                    %error,
+                    "ignoring unreadable URI offer while portal file transfer is available"
+                );
+                false
+            }
+            Err(error) => return Err(error),
+        };
         match NativeClipboard::decode_snapshot(offer) {
             Ok(snapshot) => Ok(OfferProbe {
                 snapshot,
@@ -518,14 +528,18 @@ impl Clipboard {
                             }
                         }
                         Ok(None) => {}
-                        Err(Error::InvalidUri(_)) => {
-                            if let Some(DecodedUris { mode, uris }) =
-                                NativeClipboard::decode_uris(&offer)?
-                                && (!offers_portal || Formats::copyable_uris(&uris))
+                        Err(Error::InvalidUri(_)) => match NativeClipboard::decode_uris(&offer) {
+                            Ok(Some(DecodedUris { mode, uris }))
+                                if !offers_portal || Formats::copyable_uris(&uris) =>
                             {
                                 return Ok(Payload::Uris { mode, uris });
                             }
-                        }
+                            Ok(_) => {}
+                            Err(error) if offers_portal => {
+                                deferred_error = Some(error);
+                            }
+                            Err(error) => return Err(error),
+                        },
                         Err(error) if offers_portal => {
                             deferred_error = Some(error);
                         }

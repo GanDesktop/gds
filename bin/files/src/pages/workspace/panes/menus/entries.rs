@@ -63,7 +63,7 @@ fn menu_action(ctx: &Context, action: impl Fn(&Context) + 'static) -> UnsyncCall
     let weak = ctx.downgrade();
     UnsyncCallback::new(move |()| {
         if let Some(ctx) = weak.upgrade() {
-            ctx.0.owner.with(|| action(&ctx));
+            ctx.services().owner.with(|| action(&ctx));
         }
     })
 }
@@ -81,7 +81,7 @@ fn labeled_item(
         icon,
         shortcut: shortcut.map(Command::shortcut),
         disabled,
-        destructive: false,
+        destructive: shortcut == Some(Command::DeletePermanent),
         on_select: menu_action(ctx, action),
     }
 }
@@ -121,7 +121,7 @@ fn paste_item(ctx: &Context) -> MenuEntry {
         i18n::text_untracked(Command::Paste.label_id()),
         Some(IconName::ClipboardPaste),
         Some(Command::Paste),
-        !ctx.0.clipboard.can_paste_untracked(),
+        !ctx.services().clipboard.can_paste_untracked(),
         |c| Dispatch(c).paste(),
     )
 }
@@ -325,7 +325,7 @@ fn directory_entries(ctx: &Context, target: DirectoryTarget) -> Vec<MenuEntry> {
         ),
         MenuEntry::Separator,
     ]);
-    if ctx.0.preferences.snapshot().terminal_enabled() {
+    if ctx.services().preferences.snapshot().terminal_enabled() {
         if ctx.read_untracked(|state| state.picker.is_none()) {
             entries.push(item(
                 DirectoryAction::InternalTerminal,
@@ -495,7 +495,7 @@ fn volume_entries(ctx: &Context, volume: &volumes::Volume) -> Vec<MenuEntry> {
             move |c| DeviceOps(c).forget_volume_passphrase(uuid.clone()),
         ));
     }
-    let snapshot = ctx.0.volumes.snapshot_untracked();
+    let snapshot = ctx.services().volumes.snapshot_untracked();
     if let Some(drive) = volume.drive.as_ref().and_then(|id| snapshot.drive(id)) {
         if drive.can_eject {
             let id = volume.id.clone();
@@ -528,7 +528,7 @@ fn remote_entries(ctx: &Context, entry: &gds::service::remote::Entry) -> Vec<Men
         let tab = state.tab();
         (
             tab.selected(),
-            state.operation.busy()
+            ctx.is_files_task_busy_untracked()
                 || tab.navigation.is_loading()
                 || ctx.is_background_task_busy_untracked(&remote_task_key(tab.id)),
         )
@@ -741,9 +741,7 @@ fn place_entries(ctx: &Context, row: &Row) -> Vec<MenuEntry> {
     entries.push(command_item(ctx, Command::CopyPaths, copy_selected_paths));
     entries.push(MenuEntry::Separator);
     entries.push(favorite_toggle_entry(ctx, location.clone(), favorite));
-    if let Some(path) = local
-        && Inspection(ctx).can_edit_item_properties()
-    {
+    if let Some(path) = local {
         let edit_path = path.to_owned();
         entries.push(menu_item_entry(
             ctx,
@@ -780,7 +778,7 @@ fn recent_file_entries(ctx: &Context, entry: &Entry) -> Vec<MenuEntry> {
         (
             tab.selected(),
             state.picker.is_some(),
-            state.operation.busy() || tab.navigation.is_loading(),
+            ctx.is_files_task_busy_untracked() || tab.navigation.is_loading(),
         )
     });
     let count = selected.len();
@@ -837,7 +835,7 @@ fn recent_file_entries(ctx: &Context, entry: &Entry) -> Vec<MenuEntry> {
     entries.push(MenuEntry::Separator);
     if !many {
         entries.push(favorite_toggle_entry(ctx, location, favorite));
-        if entry.kind != EntryKind::SymbolicLink && Inspection(ctx).can_edit_item_properties() {
+        if entry.kind != EntryKind::SymbolicLink {
             entries.push(edit_properties_entry(ctx, entry, busy));
         }
         entries.push(MenuEntry::Separator);
@@ -868,7 +866,7 @@ fn file_entries(ctx: &Context, entry: &Entry) -> Vec<MenuEntry> {
         (
             tab.selected(),
             state.picker.is_some(),
-            state.operation.busy() || tab.navigation.is_loading(),
+            ctx.is_files_task_busy_untracked() || tab.navigation.is_loading(),
             tab.navigation.path().map(ToOwned::to_owned),
         )
     });
@@ -877,7 +875,7 @@ fn file_entries(ctx: &Context, entry: &Entry) -> Vec<MenuEntry> {
     let unavailable = selected
         .iter()
         .filter_map(Row::path)
-        .any(|path| ctx.0.volumes.removal_in_progress(path));
+        .any(|path| ctx.services().volumes.removal_in_progress(path));
     let directories = selected
         .iter()
         .all(|row| matches!(row, Row::File(file) if FileIcon::is_directory(file)));
@@ -969,10 +967,10 @@ fn file_entries(ctx: &Context, entry: &Entry) -> Vec<MenuEntry> {
     ));
     let paste_dir_unavailable = current_dir
         .as_ref()
-        .is_none_or(|path| ctx.0.volumes.removal_in_progress(path));
+        .is_none_or(|path| ctx.services().volumes.removal_in_progress(path));
     if !many {
         let paste_disabled =
-            busy || paste_dir_unavailable || !ctx.0.clipboard.can_paste_untracked();
+            busy || paste_dir_unavailable || !ctx.services().clipboard.can_paste_untracked();
         entries.push(menu_item_entry(
             ctx,
             "paste-files",
@@ -1012,7 +1010,7 @@ fn file_entries(ctx: &Context, entry: &Entry) -> Vec<MenuEntry> {
                 move |c| LocalOps(c).create_symlink(entry_link.clone()),
             ));
         }
-        if entry.kind != EntryKind::SymbolicLink && Inspection(ctx).can_edit_item_properties() {
+        if entry.kind != EntryKind::SymbolicLink {
             entries.push(edit_properties_entry(ctx, entry, busy || unavailable));
         }
         entries.push(MenuEntry::Separator);
@@ -1029,7 +1027,7 @@ fn file_entries(ctx: &Context, entry: &Entry) -> Vec<MenuEntry> {
         |c| Dispatch(c).delete(true),
         busy,
     ));
-    if !many && ctx.0.preferences.snapshot().terminal_enabled() {
+    if !many && ctx.services().preferences.snapshot().terminal_enabled() {
         let target = if directories {
             Some(entry.path.as_path())
         } else {

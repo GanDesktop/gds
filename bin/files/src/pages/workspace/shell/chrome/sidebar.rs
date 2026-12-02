@@ -17,7 +17,7 @@ use gds::ui::feedback::tooltip::{TOOLTIP_DELAY, TooltipTextProps};
 use gds::ui::interaction::{keytips, region};
 use gds::ui::sidebar::{
     SideBarFooterProps, SideBarProps, SideBarSectionContentProps, SideBarSectionHeaderProps,
-    SideBarSectionProps, SideBarSectionTitleProps, SidebarPresentation,
+    SideBarSectionProps, SideBarSectionTitleProps,
 };
 use gds::ui::split::{SplitDividerProps, SplitRange, SplitVariant};
 use gds::ui::window::HeightTier;
@@ -68,11 +68,52 @@ const TABS_COMFORT_FRACTION: f32 = 0.24;
 const MIN_RESIZABLE_BODY_HEIGHT: f32 = SIDEBAR_ITEM_HEIGHT;
 const UNMOUNTED_VOLUME_ROW_HEIGHT: f32 = 52.0;
 const MOUNTED_VOLUME_ROW_HEIGHT: f32 = 62.0;
+const FALLBACK_HEADER_HEIGHT: f32 = 48.0;
 
 const SIDEBAR_SHEET: &str = "gds-files-chrome-sidebar";
 
 const SIDEBAR_CSS: &str = css!(
     r#"
+    .gds-files-sidebar-root.gds-files-sidebar-root {
+        display: flex;
+        flex-direction: column;
+        flex: 1 1 0px;
+        width: 100%;
+        height: 100%;
+        min-width: 0px;
+        min-height: 0px;
+        overflow: hidden;
+    }
+
+    .gds-files-sidebar-tabs-pane.gds-files-sidebar-tabs-pane {
+        display: flex;
+        flex-direction: column;
+        flex: 1 1 0px;
+        width: 100%;
+        min-width: 0px;
+        overflow: hidden;
+    }
+
+    .gds-files-sidebar-tabs-region.gds-files-sidebar-tabs-region {
+        display: flex;
+        flex-direction: column;
+        flex: 1 1 0px;
+        width: 100%;
+        height: 100%;
+        min-width: 0px;
+        min-height: 0px;
+    }
+
+    .gds-files-sidebar-collapsible-region.gds-files-sidebar-collapsible-region {
+        display: flex;
+        flex-direction: column;
+        flex: 0 0 auto;
+        width: 100%;
+        min-width: 0px;
+        min-height: 0px;
+        overflow: hidden;
+    }
+
     .gds-files-sidebar-tabs-section.gds-files-sidebar-tabs-section {
         display: flex;
         flex-direction: column;
@@ -409,17 +450,189 @@ fn default_volumes_body_height(visible_count: usize, mounted_count: usize) -> f3
 }
 
 impl Chrome<'_> {
-    pub(in crate::pages::workspace) fn sidebar(
-        &self,
-        _presentation: SidebarPresentation,
-    ) -> AnyView {
-        sidebar(self.0, _presentation)
+    pub(in crate::pages::workspace) fn sidebar(&self) -> AnyView {
+        sidebar(self.0)
     }
 }
 
-fn sidebar(ctx: &Context, _presentation: SidebarPresentation) -> AnyView {
+fn sidebar(ctx: &Context) -> AnyView {
     let ctx = ctx.clone();
     AnyView::new(Scoped::new(move || sidebar_scoped(&ctx)))
+}
+
+const fn section_region(section: CollapsibleSection) -> SidebarRegion {
+    match section {
+        CollapsibleSection::QuickAccess => SidebarRegion::QuickAccess,
+        CollapsibleSection::Volumes => SidebarRegion::Volumes,
+        CollapsibleSection::Locations => SidebarRegion::Locations,
+    }
+}
+
+const fn section_slot(section: CollapsibleSection) -> usize {
+    match section {
+        CollapsibleSection::QuickAccess => 0,
+        CollapsibleSection::Volumes => 1,
+        CollapsibleSection::Locations => 2,
+    }
+}
+
+fn section_collapsed_flag(
+    prefs: &crate::entities::preferences::Preferences,
+    section: CollapsibleSection,
+) -> bool {
+    match section {
+        CollapsibleSection::QuickAccess => prefs.files.sidebar.quick_access_collapsed,
+        CollapsibleSection::Volumes => prefs.files.sidebar.volumes_collapsed,
+        CollapsibleSection::Locations => prefs.files.sidebar.locations_collapsed,
+    }
+}
+
+fn section_collapsed_flag_mut(
+    prefs: &mut crate::entities::preferences::Preferences,
+    section: CollapsibleSection,
+) -> &mut bool {
+    match section {
+        CollapsibleSection::QuickAccess => &mut prefs.files.sidebar.quick_access_collapsed,
+        CollapsibleSection::Volumes => &mut prefs.files.sidebar.volumes_collapsed,
+        CollapsibleSection::Locations => &mut prefs.files.sidebar.locations_collapsed,
+    }
+}
+
+fn section_expanded(
+    ctx: &Context,
+    section: CollapsibleSection,
+    visible: Option<Signal<bool, LocalStorage>>,
+    transient_mode: Signal<bool, LocalStorage>,
+    accordion_active: Signal<Option<CollapsibleSection>, LocalStorage>,
+) -> Signal<bool, LocalStorage> {
+    let c = ctx.clone();
+    let region = section_region(section);
+    Signal::derive_local(move || {
+        if visible.is_some_and(|sig| !sig.get()) {
+            return false;
+        }
+        let focused = c.sidebar().region.get() == Some(region);
+        if transient_mode.get() {
+            accordion_active.get() == Some(section) || focused
+        } else {
+            !c.services()
+                .preferences
+                .state()
+                .with(|p| section_collapsed_flag(p, section))
+                || focused
+        }
+    })
+}
+
+struct CollapsibleSectionSpec {
+    ctx: Context,
+    section: CollapsibleSection,
+    label: &'static str,
+    region_ref: NodeRef,
+    scroll_node: NodeRef,
+    curtain_ref: Option<NodeRef>,
+    expanded: Signal<bool, LocalStorage>,
+    progress: Signal<f32, LocalStorage>,
+    allocated_heights: Signal<[f32; 3], LocalStorage>,
+    is_collapsed_rail: Signal<bool, LocalStorage>,
+    transient_mode: Signal<bool, LocalStorage>,
+    accordion_active: Signal<Option<CollapsibleSection>, LocalStorage>,
+}
+
+fn collapsible_section(spec: CollapsibleSectionSpec, body: AnyView) -> AnyView {
+    let CollapsibleSectionSpec {
+        ctx,
+        section,
+        label,
+        region_ref,
+        scroll_node,
+        curtain_ref,
+        expanded,
+        progress,
+        allocated_heights,
+        is_collapsed_rail,
+        transient_mode,
+        accordion_active,
+    } = spec;
+    let region = section_region(section);
+    let slot = section_slot(section);
+    let toggle_c = ctx.clone();
+    let focus_c = ctx.clone();
+    let out_c = ctx;
+    let curtain_node = curtain_ref.unwrap_or_default();
+
+    AnyView::new(view! {
+        column(
+            node_ref = region_ref,
+            class = "gds-files-sidebar-collapsible-region",
+        ) {
+            SideBarSection(
+                class = "gds-files-sidebar-collapsible-section",
+                style:gap = move || Some(format!("{:.2}px", ROW_GAP * progress.get()))
+            ) {
+                {{sidebar_heading(
+                    label,
+                    COLLAPSIBLE_HEADER_HEIGHT,
+                    expanded,
+                    is_collapsed_rail,
+                    move || {
+                        let focused = toggle_c.sidebar().region.get_untracked() == Some(region)
+                            || node_contains_focus(scroll_node);
+                        if transient_mode.get_untracked() {
+                            let currently_open =
+                                accordion_active.get_untracked() == Some(section) || focused;
+                            toggle_c.sidebar().accordion.set(if currently_open {
+                                AccordionSelection::AllCollapsed
+                            } else {
+                                AccordionSelection::Expanded(section)
+                            });
+                        } else {
+                            toggle_c.edit_preferences(|p| {
+                                let flag = section_collapsed_flag_mut(p, section);
+                                *flag = !*flag || focused;
+                            });
+                        }
+                        if focused {
+                            UiState(&toggle_c).sidebar_focus_changed(region, false);
+                            toggle_c.focus_content();
+                        }
+                    },
+                )}}
+                scroll(
+                    node_ref = scroll_node,
+                    class = "gds-files-sidebar-locations",
+                    a11y:label = move || SharedString::from(i18n::text(label)),
+                    style:display = move || (progress.get() <= 1e-4).then(|| "none".to_owned()),
+                    style:height = move || {
+                        Some(format!("{:.2}px", allocated_heights.get()[slot]))
+                    },
+                    style:overflow-y = move || {
+                        Some(section_overflow_y(progress.get()).to_owned())
+                    },
+                    {..region::surface(scroll_node)},
+                    on:focus_in = move |_| {
+                        UiState(&focus_c).sidebar_focus_changed(region, true);
+                    },
+                    on:focus_out = move |_| {
+                        if !node_contains_focus(scroll_node) {
+                            UiState(&out_c).sidebar_focus_changed(region, false);
+                        }
+                    }
+                ) {
+                    column(
+                        node_ref = curtain_node,
+                        class = "gds-files-sidebar-curtain",
+                        style:opacity = move || {
+                            Some(format!("{:.3}", progress.get().clamp(0.0, 1.0)))
+                        },
+                        style:transform = move || section_curtain_transform(progress.get())
+                    ) {
+                        {body}
+                    }
+                }
+            }
+        }
+    })
 }
 
 fn sidebar_scoped(ctx: &Context) -> AnyView {
@@ -433,11 +646,11 @@ fn sidebar_scoped(ctx: &Context) -> AnyView {
     let sections = local_memo({
         let ctx = ctx.clone();
         move || {
-            let preferences = ctx.0.preferences.state().get();
+            let preferences = ctx.services().preferences.state().get();
             (
                 preferences.files.sidebar.show_quick_access
-                    || ctx.0.sidebar_reveal_quick_access.get(),
-                preferences.files.sidebar.show_volumes || ctx.0.sidebar_reveal_volumes.get(),
+                    || ctx.sidebar().reveal_quick_access.get(),
+                preferences.files.sidebar.show_volumes || ctx.sidebar().reveal_volumes.get(),
                 preferences.tags.enabled,
             )
         }
@@ -452,7 +665,7 @@ fn sidebar_scoped(ctx: &Context) -> AnyView {
     let volumes_counts = local_memo({
         let c = ctx.clone();
         move || {
-            let snapshot = c.0.volumes.snapshot();
+            let snapshot = c.services().volumes.snapshot();
             let visible_count = snapshot.volumes.iter().filter(|v| v.visible).count();
             let mounted_count = snapshot
                 .volumes
@@ -470,17 +683,17 @@ fn sidebar_scoped(ctx: &Context) -> AnyView {
             .count()
     });
 
-    let sidebar_root_ref = ctx.0.sidebar_content_node;
+    let sidebar_root_ref = ctx.focus().sidebar_content;
     let sidebar_size = sidebar_root_ref.observe_border_size();
     let sidebar_height = Signal::derive_local({
-        let win_h = ctx.0.window_height;
+        let win_h = ctx.chrome().window_height;
         move || {
             let scale = sidebar_root_ref.scale().max(1.0);
             sidebar_size
                 .get()
                 .map(|sz| (sz.height.0 / scale).max(0.0))
                 .filter(|h| *h > 1.0)
-                .unwrap_or_else(|| (win_h.get() - 48.0).max(0.0))
+                .unwrap_or_else(|| (win_h.get() - FALLBACK_HEADER_HEIGHT).max(0.0))
         }
     });
 
@@ -500,8 +713,8 @@ fn sidebar_scoped(ctx: &Context) -> AnyView {
     });
     let transient_mode = local_memo(move || in_accordion.get() || single_micro_collapse.get());
 
-    let accordion_sig = ctx.0.sidebar_accordion;
-    let in_accordion_sig = ctx.0.sidebar_in_accordion;
+    let accordion_sig = ctx.sidebar().accordion;
+    let in_accordion_sig = ctx.sidebar().in_accordion;
     let sync_accordion_fx = RenderEffect::new(move |_| {
         let transient = transient_mode.get();
         if in_accordion_sig.get_untracked() != transient {
@@ -526,24 +739,26 @@ fn sidebar_scoped(ctx: &Context) -> AnyView {
                 CollapsibleSection::Volumes => show_vol,
                 CollapsibleSection::Locations => true,
             };
-            match c.0.sidebar_accordion.get() {
+            match c.sidebar().accordion.get() {
                 AccordionSelection::Expanded(sec) if is_visible(sec) => Some(sec),
                 AccordionSelection::AllCollapsed => None,
                 AccordionSelection::Auto | AccordionSelection::Expanded(_) => {
                     if single_micro_collapse.get() {
                         return None;
                     }
-                    let (qa_pref, vol_pref, loc_pref) = c.0.preferences.state().with(|p| {
-                        (
-                            !p.files.sidebar.quick_access_collapsed,
-                            !p.files.sidebar.volumes_collapsed,
-                            !p.files.sidebar.locations_collapsed,
-                        )
-                    });
-                    let focused =
-                        c.0.sidebar_region
-                            .get()
-                            .and_then(CollapsibleSection::from_region);
+                    let (qa_pref, vol_pref, loc_pref) =
+                        c.services().preferences.state().with(|p| {
+                            (
+                                !p.files.sidebar.quick_access_collapsed,
+                                !p.files.sidebar.volumes_collapsed,
+                                !p.files.sidebar.locations_collapsed,
+                            )
+                        });
+                    let focused = c
+                        .sidebar()
+                        .region
+                        .get()
+                        .and_then(CollapsibleSection::from_region);
                     default_accordion_section(
                         focused,
                         CollapsibleMeta {
@@ -567,54 +782,27 @@ fn sidebar_scoped(ctx: &Context) -> AnyView {
         }
     });
 
-    let qa_expanded = Signal::derive_local({
-        let c = ctx.clone();
-        move || {
-            if !show_quick_access_sig.get() {
-                return false;
-            }
-            let focused = c.0.sidebar_region.get() == Some(SidebarRegion::QuickAccess);
-            if transient_mode.get() {
-                accordion_active.get() == Some(CollapsibleSection::QuickAccess) || focused
-            } else {
-                !c.0.preferences
-                    .state()
-                    .with(|p| p.files.sidebar.quick_access_collapsed)
-                    || focused
-            }
-        }
-    });
-    let vol_expanded = Signal::derive_local({
-        let c = ctx.clone();
-        move || {
-            if !show_volumes_sig.get() {
-                return false;
-            }
-            let focused = c.0.sidebar_region.get() == Some(SidebarRegion::Volumes);
-            if transient_mode.get() {
-                accordion_active.get() == Some(CollapsibleSection::Volumes) || focused
-            } else {
-                !c.0.preferences
-                    .state()
-                    .with(|p| p.files.sidebar.volumes_collapsed)
-                    || focused
-            }
-        }
-    });
-    let loc_expanded = Signal::derive_local({
-        let c = ctx.clone();
-        move || {
-            let focused = c.0.sidebar_region.get() == Some(SidebarRegion::Locations);
-            if transient_mode.get() {
-                accordion_active.get() == Some(CollapsibleSection::Locations) || focused
-            } else {
-                !c.0.preferences
-                    .state()
-                    .with(|p| p.files.sidebar.locations_collapsed)
-                    || focused
-            }
-        }
-    });
+    let qa_expanded = section_expanded(
+        ctx,
+        CollapsibleSection::QuickAccess,
+        Some(show_quick_access_sig),
+        transient_mode,
+        accordion_active,
+    );
+    let vol_expanded = section_expanded(
+        ctx,
+        CollapsibleSection::Volumes,
+        Some(show_volumes_sig),
+        transient_mode,
+        accordion_active,
+    );
+    let loc_expanded = section_expanded(
+        ctx,
+        CollapsibleSection::Locations,
+        None,
+        transient_mode,
+        accordion_active,
+    );
 
     let qa_progress = use_transition(
         Signal::derive_local(move || if qa_expanded.get() { 1.0 } else { 0.0 }),
@@ -630,13 +818,13 @@ fn sidebar_scoped(ctx: &Context) -> AnyView {
     );
 
     let qa_height_override = RwSignal::new_local(
-        ctx.0
+        ctx.services()
             .preferences
             .state()
             .with_untracked(|p| p.files.sidebar.quick_access_height),
     );
     let vol_height_override = RwSignal::new_local(
-        ctx.0
+        ctx.services()
             .preferences
             .state()
             .with_untracked(|p| p.files.sidebar.volumes_height),
@@ -646,7 +834,7 @@ fn sidebar_scoped(ctx: &Context) -> AnyView {
         let c = ctx.clone();
         let dragging = Rc::clone(&dragging_split);
         move |_| {
-            let (pref_qa, pref_vol) = c.0.preferences.state().with(|p| {
+            let (pref_qa, pref_vol) = c.services().preferences.state().with(|p| {
                 (
                     p.files.sidebar.quick_access_height,
                     p.files.sidebar.volumes_height,
@@ -667,7 +855,8 @@ fn sidebar_scoped(ctx: &Context) -> AnyView {
     let legacy_tabs_height = local_memo({
         let c = ctx.clone();
         move || {
-            c.0.preferences
+            c.services()
+                .preferences
                 .state()
                 .with(|p| p.files.sidebar.tabs_height)
         }
@@ -937,7 +1126,7 @@ fn sidebar_scoped(ctx: &Context) -> AnyView {
     let tabs_region_ref = NodeRef::new();
     let quick_access_region_ref = NodeRef::new();
     let volumes_region_ref = NodeRef::new();
-    let locations_region_ref = ctx.0.locations_region_node;
+    let locations_region_ref = ctx.focus().locations_region;
     keytips::anchor(tabs_region_ref, Command::FocusTabs.shortcut());
     keytips::anchor_when(
         quick_access_region_ref,
@@ -956,7 +1145,7 @@ fn sidebar_scoped(ctx: &Context) -> AnyView {
         let focus_c = ctx.clone();
         let out_c = ctx.clone();
         let new_tab_c = ctx.clone();
-        let tabs_node = ctx.0.tabs_node;
+        let tabs_node = ctx.focus().tabs;
         move || {
             let tabs_c = tabs_c.clone();
             let focus_c = focus_c.clone();
@@ -965,13 +1154,7 @@ fn sidebar_scoped(ctx: &Context) -> AnyView {
             view! {
                 column(
                     node_ref = tabs_region_ref,
-                    style:display = "flex",
-                    style:flex-direction = "column",
-                    style:flex = "1 1 0px",
-                    style:width = "100%",
-                    style:height = "100%",
-                    style:min-width = "0px",
-                    style:min-height = "0px"
+                    class = "gds-files-sidebar-tabs-region",
                 ) {
                 SideBarSection(
                     class = "gds-files-sidebar-tabs-section"
@@ -1041,121 +1224,45 @@ fn sidebar_scoped(ctx: &Context) -> AnyView {
 
     let quick_access_section = {
         let qa_c = ctx.clone();
-        let quick_access_node = ctx.0.quick_access_node;
+        let quick_access_node = ctx.focus().quick_access;
         move || {
-            let toggle_c = qa_c.clone();
-            let focus_c = qa_c.clone();
-            let out_c = qa_c.clone();
             let rows_c = qa_c.clone();
             let menu_c = qa_c.clone();
             let drop_c = qa_c.clone();
-
-            let inner = AnyView::new(view! {
-                column(
-                    node_ref = quick_access_region_ref,
-                    style:display = "flex",
-                    style:flex-direction = "column",
-                    style:flex = "0 0 auto",
-                    style:width = "100%",
-                    style:min-width = "0px",
-                    style:min-height = "0px",
-                    style:overflow = "hidden"
-                ) {
-                    SideBarSection(
-                        class = "gds-files-sidebar-collapsible-section",
-                        style:gap = move || Some(format!("{:.2}px", ROW_GAP * qa_progress.get()))
-                    ) {
-                        {{sidebar_heading(
-                            "quick-access",
-                            COLLAPSIBLE_HEADER_HEIGHT,
-                            qa_expanded,
-                            is_collapsed_rail,
-                            move || {
-                                let focused = toggle_c.0.sidebar_region.get_untracked()
-                                    == Some(SidebarRegion::QuickAccess)
-                                    || node_contains_focus(quick_access_node);
-                                if transient_mode.get_untracked() {
-                                    let currently_open = accordion_active.get_untracked()
-                                        == Some(CollapsibleSection::QuickAccess)
-                                        || focused;
-                                    toggle_c.0.sidebar_accordion.set(if currently_open {
-                                        AccordionSelection::AllCollapsed
-                                    } else {
-                                        AccordionSelection::Expanded(
-                                            CollapsibleSection::QuickAccess,
-                                        )
-                                    });
-                                } else {
-                                    toggle_c.edit_preferences(|p| {
-                                        p.files.sidebar.quick_access_collapsed =
-                                            !p.files.sidebar.quick_access_collapsed || focused;
-                                    });
-                                }
-                                if focused {
-                                    UiState(&toggle_c).sidebar_focus_changed(
-                                        SidebarRegion::QuickAccess,
-                                        false,
-                                    );
-                                    toggle_c.focus_content();
-                                }
-                            },
-                        )}}
-                        scroll(
-                            node_ref = quick_access_node,
-                            class = "gds-files-sidebar-locations",
-                            a11y:label = move || SharedString::from(i18n::text("quick-access")),
-                            style:display = move || {
-                                (qa_progress.get() <= 1e-4).then(|| "none".to_owned())
-                            },
-                            style:height = move || {
-                                Some(format!("{:.2}px", allocated_heights.get()[0]))
-                            },
-                            style:overflow-y = move || {
-                                Some(section_overflow_y(qa_progress.get()).to_owned())
-                            },
-                            {..region::surface(quick_access_node)},
-                            on:focus_in = move |_| {
-                                UiState(&focus_c).sidebar_focus_changed(SidebarRegion::QuickAccess, true);
-                            },
-                            on:focus_out = move |_| {
-                                if !node_contains_focus(quick_access_node) {
-                                    UiState(&out_c).sidebar_focus_changed(
-                                        SidebarRegion::QuickAccess,
-                                        false,
-                                    );
-                                }
+            let body = AnyView::new(view! {
+                {{move || {
+                    let paths = quick_access_paths.get();
+                    if paths.is_empty() {
+                        vec![AnyView::new(view! {
+                            text(class = "gds-files-sidebar-empty") {
+                                {move || i18n::text("quick-access-empty")}
                             }
-                        ) {
-                            column(
-                                node_ref = qa_curtain_ref,
-                                class = "gds-files-sidebar-curtain",
-                                style:opacity = move || {
-                                    Some(format!("{:.3}", qa_progress.get().clamp(0.0, 1.0)))
-                                },
-                                style:transform = move || {
-                                    section_curtain_transform(qa_progress.get())
-                                }
-                            ) {
-                                {{move || {
-                                    let paths = quick_access_paths.get();
-                                    if paths.is_empty() {
-                                        vec![AnyView::new(view! {
-                                            text(class = "gds-files-sidebar-empty") {
-                                                {move || i18n::text("quick-access-empty")}
-                                            }
-                                        })]
-                                    } else {
-                                        paths
-                                            .into_iter()
-                                            .map(|path| items::sidebar_quick_access_item(&rows_c, path))
-                                            .collect::<Vec<_>>()
-                                    }
-                                }}}
-                            }
-                        }
+                        })]
+                    } else {
+                        paths
+                            .into_iter()
+                            .map(|path| items::sidebar_quick_access_item(&rows_c, path))
+                            .collect::<Vec<_>>()
                     }
-                }
+                }}}
             });
+            let inner = collapsible_section(
+                CollapsibleSectionSpec {
+                    ctx: qa_c.clone(),
+                    section: CollapsibleSection::QuickAccess,
+                    label: "quick-access",
+                    region_ref: quick_access_region_ref,
+                    scroll_node: quick_access_node,
+                    curtain_ref: Some(qa_curtain_ref),
+                    expanded: qa_expanded,
+                    progress: qa_progress,
+                    allocated_heights,
+                    is_collapsed_rail,
+                    transient_mode,
+                    accordion_active,
+                },
+                body,
+            );
             DragHost(&drop_c)
                 .quick_access_drop_zone(MenuHost(&menu_c).sidebar_quick_access_section_menu(inner))
         }
@@ -1163,7 +1270,7 @@ fn sidebar_scoped(ctx: &Context) -> AnyView {
 
     let volumes_section = {
         let vol_c = ctx.clone();
-        let volumes_node = ctx.0.volumes_node;
+        let volumes_node = ctx.focus().volumes;
         let active_volume = local_memo({
             let c = ctx.clone();
             move || {
@@ -1176,126 +1283,103 @@ fn sidebar_scoped(ctx: &Context) -> AnyView {
             }
         });
         move || {
-            let toggle_c = vol_c.clone();
-            let focus_c = vol_c.clone();
-            let out_c = vol_c.clone();
             let rows_c = vol_c.clone();
-            AnyView::new(view! {
-                column(
-                    node_ref = volumes_region_ref,
-                    style:display = "flex",
-                    style:flex-direction = "column",
-                    style:flex = "0 0 auto",
-                    style:width = "100%",
-                    style:min-width = "0px",
-                    style:min-height = "0px",
-                    style:overflow = "hidden"
-                ) {
-                SideBarSection(
-                    class = "gds-files-sidebar-collapsible-section",
-                    style:gap = move || Some(format!("{:.2}px", ROW_GAP * vol_progress.get()))
-                ) {
-                    {{sidebar_heading(
-                        "volumes",
-                        COLLAPSIBLE_HEADER_HEIGHT,
-                        vol_expanded,
-                        is_collapsed_rail,
-                        move || {
-                            let focused = toggle_c.0.sidebar_region.get_untracked()
-                                == Some(SidebarRegion::Volumes)
-                                || node_contains_focus(volumes_node);
-                            if transient_mode.get_untracked() {
-                                let currently_open = accordion_active.get_untracked()
-                                    == Some(CollapsibleSection::Volumes)
-                                    || focused;
-                                toggle_c.0.sidebar_accordion.set(if currently_open {
-                                    AccordionSelection::AllCollapsed
-                                } else {
-                                    AccordionSelection::Expanded(CollapsibleSection::Volumes)
-                                });
-                            } else {
-                                toggle_c.edit_preferences(|p| {
-                                    p.files.sidebar.volumes_collapsed =
-                                        !p.files.sidebar.volumes_collapsed || focused;
-                                });
+            let body = AnyView::new(view! {
+                {{move || {
+                    let snapshot = rows_c.services().volumes.snapshot();
+                    let visible_volumes = snapshot
+                        .volumes
+                        .iter()
+                        .filter(|volume| volume.visible)
+                        .collect::<Vec<_>>();
+                    if visible_volumes.is_empty() {
+                        vec![AnyView::new(view! {
+                            text(class = "gds-files-sidebar-empty") {
+                                {move || i18n::text("device-none")}
                             }
-                            if focused {
-                                UiState(&toggle_c).sidebar_focus_changed(SidebarRegion::Volumes, false);
-                                toggle_c.focus_content();
-                            }
-                        },
-                    )}}
-                    scroll(
-                        node_ref = volumes_node,
-                        class = "gds-files-sidebar-locations",
-                        a11y:label = move || SharedString::from(i18n::text("volumes")),
-                        style:display = move || {
-                            (vol_progress.get() <= 1e-4).then(|| "none".to_owned())
-                        },
-                        style:height = move || {
-                            Some(format!("{:.2}px", allocated_heights.get()[1]))
-                        },
-                        style:overflow-y = move || {
-                            Some(section_overflow_y(vol_progress.get()).to_owned())
-                        },
-                        {..region::surface(volumes_node)},
-                        on:focus_in = move |_| {
-                            UiState(&focus_c).sidebar_focus_changed(SidebarRegion::Volumes, true);
-                        },
-                        on:focus_out = move |_| {
-                            if !node_contains_focus(volumes_node) {
-                                UiState(&out_c).sidebar_focus_changed(SidebarRegion::Volumes, false);
-                            }
-                        }
-                    ) {
-                        column(
-                            node_ref = vol_curtain_ref,
-                            class = "gds-files-sidebar-curtain",
-                            style:opacity = move || {
-                                Some(format!("{:.3}", vol_progress.get().clamp(0.0, 1.0)))
-                            },
-                            style:transform = move || {
-                                section_curtain_transform(vol_progress.get())
-                            }
-                        ) {
-                            {{move || {
-                                let snapshot = rows_c.0.volumes.snapshot();
-                                let visible_volumes = snapshot
-                                    .volumes
-                                    .iter()
-                                    .filter(|volume| volume.visible)
-                                    .collect::<Vec<_>>();
-                                if visible_volumes.is_empty() {
-                                    vec![AnyView::new(view! {
-                                        text(class = "gds-files-sidebar-empty") {
-                                            {move || i18n::text("device-none")}
-                                        }
-                                    })]
-                                } else {
-                                    visible_volumes
-                                        .into_iter()
-                                        .map(|volume| {
-                                            items::sidebar_volume(
-                                                &rows_c,
-                                                volume,
-                                                &snapshot,
-                                                active_volume,
-                                                compact_capacity,
-                                            )
-                                        })
-                                        .collect::<Vec<_>>()
-                                }
-                            }}}
-                        }
+                        })]
+                    } else {
+                        visible_volumes
+                            .into_iter()
+                            .map(|volume| {
+                                items::sidebar_volume(
+                                    &rows_c,
+                                    volume,
+                                    &snapshot,
+                                    active_volume,
+                                    compact_capacity,
+                                )
+                            })
+                            .collect::<Vec<_>>()
                     }
-                }
-                }
-            })
+                }}}
+            });
+            collapsible_section(
+                CollapsibleSectionSpec {
+                    ctx: vol_c.clone(),
+                    section: CollapsibleSection::Volumes,
+                    label: "volumes",
+                    region_ref: volumes_region_ref,
+                    scroll_node: volumes_node,
+                    curtain_ref: Some(vol_curtain_ref),
+                    expanded: vol_expanded,
+                    progress: vol_progress,
+                    allocated_heights,
+                    is_collapsed_rail,
+                    transient_mode,
+                    accordion_active,
+                },
+                body,
+            )
         }
     };
 
-    let locations_node = ctx.0.locations_node;
-    let locs_ctx = ctx.clone();
+    let locations_node = ctx.focus().locations;
+    let locations_section = {
+        let rows_c = ctx.clone();
+        let home = rows_c.read_untracked(|state| state.home.clone());
+        let body = AnyView::new(view! {
+            for entry in move || {
+                let tags_enabled = sections.get().2;
+                LocationTarget::ALL
+                    .iter()
+                    .copied()
+                    .enumerate()
+                    .filter(|(_, target)| {
+                        tags_enabled
+                            || !matches!(target, LocationTarget::Collection(Collection::Tags))
+                    })
+                    .collect::<Vec<_>>()
+            }, key = |entry: &(usize, LocationTarget)| entry.0 {
+                {{
+                    let target = entry.1;
+                    let loc = target.location(&home);
+                    let item = items::sidebar_location(&rows_c, target, loc.clone());
+                    match loc.local_path() {
+                        Some(path) => DragHost(&rows_c).file_drag_target(item, path.to_owned()),
+                        None => DragHost(&rows_c).unsupported_file_drop_target(item),
+                    }
+                }}
+            }
+        });
+        collapsible_section(
+            CollapsibleSectionSpec {
+                ctx: ctx.clone(),
+                section: CollapsibleSection::Locations,
+                label: "locations",
+                region_ref: locations_region_ref,
+                scroll_node: locations_node,
+                curtain_ref: None,
+                expanded: loc_expanded,
+                progress: loc_progress,
+                allocated_heights,
+                is_collapsed_rail,
+                transient_mode,
+                accordion_active,
+            },
+            body,
+        )
+    };
 
     AnyView::new(view! {
             SideBar(
@@ -1341,23 +1425,11 @@ fn sidebar_scoped(ctx: &Context) -> AnyView {
             ) {
                 column(
                     node_ref = sidebar_root_ref,
-                    style:display = "flex",
-                    style:flex-direction = "column",
-                    style:flex = "1 1 0px",
-                    style:width = "100%",
-                    style:height = "100%",
-                    style:min-width = "0px",
-                    style:min-height = "0px",
-                    style:overflow = "hidden"
+                    class = "gds-files-sidebar-root",
                 ) {
                     column(
-                        style:display = "flex",
-                        style:flex-direction = "column",
-                        style:flex = "1 1 0px",
-                        style:width = "100%",
-                        style:min-width = "0px",
+                        class = "gds-files-sidebar-tabs-pane",
                         style:min-height = format!("{MIN_TABS_HEIGHT:.1}px"),
-                        style:overflow = "hidden"
                     ) {
                         {tabs_section()}
                     }
@@ -1401,148 +1473,7 @@ fn sidebar_scoped(ctx: &Context) -> AnyView {
                         Show(when = move || show_quick_access_sig.get() || show_volumes_sig.get()) {
                             box(class = "gds-files-sidebar-split-gap", a11y:hidden = true) {}
                         }
-                        column(
-                            node_ref = locations_region_ref,
-                            style:display = "flex",
-                            style:flex-direction = "column",
-                            style:flex = "0 0 auto",
-                            style:width = "100%",
-                            style:min-width = "0px",
-                            style:min-height = "0px",
-                            style:overflow = "hidden"
-                        ) {
-                            SideBarSection(
-                                class = "gds-files-sidebar-collapsible-section",
-                                style:gap = move || Some(format!("{:.2}px", ROW_GAP * loc_progress.get()))
-                            ) {
-                                {{sidebar_heading(
-                                    "locations",
-                                    COLLAPSIBLE_HEADER_HEIGHT,
-                                    loc_expanded,
-                                    is_collapsed_rail,
-                                    {
-                                        let toggle_c = locs_ctx.clone();
-                                        move || {
-                                            let focused = toggle_c.0.sidebar_region.get_untracked()
-                                                == Some(SidebarRegion::Locations)
-                                                || node_contains_focus(locations_node);
-                                            if transient_mode.get_untracked() {
-                                                let currently_open = accordion_active.get_untracked()
-                                                    == Some(CollapsibleSection::Locations)
-                                                    || focused;
-                                                toggle_c.0.sidebar_accordion.set(if currently_open {
-                                                    AccordionSelection::AllCollapsed
-                                                } else {
-                                                    AccordionSelection::Expanded(
-                                                        CollapsibleSection::Locations,
-                                                    )
-                                                });
-                                            } else {
-                                                toggle_c.edit_preferences(|p| {
-                                                    p.files.sidebar.locations_collapsed =
-                                                        !p.files.sidebar.locations_collapsed
-                                                            || focused;
-                                                });
-                                            }
-                                            if focused {
-                                                UiState(&toggle_c).sidebar_focus_changed(
-                                                    SidebarRegion::Locations,
-                                                    false,
-                                                );
-                                                toggle_c.focus_content();
-                                            }
-                                        }
-                                    },
-                                )}}
-                                {{
-                                    let focus_c = locs_ctx.clone();
-                                    let out_c = locs_ctx.clone();
-                                    let rows_c = locs_ctx.clone();
-                                    let home = rows_c.read_untracked(|state| state.home.clone());
-                                    view! {
-                                        scroll(
-                                            node_ref = locations_node,
-                                            class = "gds-files-sidebar-locations",
-                                            a11y:label = move || SharedString::from(i18n::text("locations")),
-                                            style:display = move || {
-                                                (loc_progress.get() <= 1e-4).then(|| "none".to_owned())
-                                            },
-                                            style:height = move || {
-                                                Some(format!("{:.2}px", allocated_heights.get()[2]))
-                                            },
-                                            style:overflow-y = move || {
-                                                Some(section_overflow_y(loc_progress.get()).to_owned())
-                                            },
-                                            {..region::surface(locations_node)},
-                                            on:focus_in = move |_| {
-                                                UiState(&focus_c).sidebar_focus_changed(
-                                                    SidebarRegion::Locations,
-                                                    true,
-                                                );
-                                            },
-                                            on:focus_out = move |_| {
-                                                if !node_contains_focus(locations_node) {
-                                                    UiState(&out_c).sidebar_focus_changed(
-                                                        SidebarRegion::Locations,
-                                                        false,
-                                                    );
-                                                }
-                                            }
-                                        ) {
-                                            column(
-                                                class = "gds-files-sidebar-curtain",
-                                                style:opacity = move || {
-                                                    Some(format!(
-                                                        "{:.3}",
-                                                        loc_progress.get().clamp(0.0, 1.0)
-                                                    ))
-                                                },
-                                                style:transform = move || {
-                                                    section_curtain_transform(loc_progress.get())
-                                                }
-                                            ) {
-                                                for entry in move || {
-                                                    let tags_enabled = sections.get().2;
-                                                    LocationTarget::ALL
-                                                        .iter()
-                                                        .copied()
-                                                        .enumerate()
-                                                        .filter(|(_, target)| {
-                                                            tags_enabled
-                                                                || !matches!(
-                                                                    target,
-                                                                    LocationTarget::Collection(
-                                                                        Collection::Tags
-                                                                    )
-                                                                )
-                                                        })
-                                                        .collect::<Vec<_>>()
-                                                }, key = |entry: &(usize, LocationTarget)| entry.0 {
-                                                    {{
-                                                        let target = entry.1;
-                                                        let loc = target.location(&home);
-                                                        let item = items::sidebar_location(
-                                                            &rows_c,
-                                                            target,
-                                                            loc.clone(),
-                                                        );
-                                                        match loc.local_path() {
-                                                            Some(path) => DragHost(&rows_c)
-                                                                .file_drag_target(
-                                                                    item,
-                                                                    path.to_owned(),
-                                                                ),
-                                                            None => DragHost(&rows_c)
-                                                                .unsupported_file_drop_target(item),
-                                                        }
-                                                    }}
-                                                }
-                                            }
-                                        }
-                                    }
-                                }}
-                            }
-                        }
+                        {locations_section}
                     }
                 }
             }

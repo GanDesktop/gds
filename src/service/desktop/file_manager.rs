@@ -74,16 +74,16 @@ fn invalid_uri(uri: &str) -> zbus::fdo::Error {
 }
 
 fn local_path(uri: &str) -> zbus::fdo::Result<PathBuf> {
-    local_path_with_host(uri, super::recent_files::local_hostname().as_deref())
+    local_path_with_host(uri, super::file_uri::local_hostname().as_deref())
 }
 
 fn local_path_with_host(uri: &str, local_hostname: Option<&str>) -> zbus::fdo::Result<PathBuf> {
-    super::recent_files::parse_strict_local_file_url_with_host(uri, local_hostname)
+    super::file_uri::parse_strict_local_file_url_with_host(uri, local_hostname)
         .ok_or_else(|| invalid_uri(uri))
 }
 
 fn local_paths(uris: &[String]) -> zbus::fdo::Result<Vec<PathBuf>> {
-    let hostname = super::recent_files::local_hostname();
+    let hostname = super::file_uri::local_hostname();
     uris.iter()
         .map(|uri| local_path_with_host(uri, hostname.as_deref()))
         .collect()
@@ -128,7 +128,7 @@ fn folder_uris_with_host(
 }
 
 fn folder_uris(uris: &[String]) -> zbus::fdo::Result<Vec<String>> {
-    folder_uris_with_host(uris, super::recent_files::local_hostname().as_deref())
+    folder_uris_with_host(uris, super::file_uri::local_hostname().as_deref())
 }
 
 async fn dispatch(
@@ -217,7 +217,10 @@ impl Launcher {
         }
         dispatch(
             &self.sender,
-            Request::OpenLocations { uris, new_window },
+            Request::OpenLocations {
+                uris: folder_uris(&uris)?,
+                new_window,
+            },
             startup_id,
         )
         .await

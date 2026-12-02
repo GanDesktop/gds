@@ -13,7 +13,7 @@ use zgui::view::install_stylesheet as install_sheet;
 use zgui::{css, view};
 
 use super::{Chrome, install_chrome_stylesheets};
-use crate::entities::location::{Location, scheme};
+use crate::entities::location::scheme;
 use crate::pages::workspace::{
     navigation::Navigator,
     panes::MenuHost,
@@ -175,7 +175,7 @@ impl Chrome<'_> {
                         })
                     }
                     Pane::Settings => subpage_toolbar_title("settings"),
-                    Pane::Help => AnyView::new(view! { box() }),
+                    Pane::Help => AnyView::new(()),
                 }}}
             }
         })
@@ -183,43 +183,37 @@ impl Chrome<'_> {
 
     fn navigation_buttons(&self) -> AnyView {
         let ctx = self.0.clone();
-        let state_sig = Signal::derive_local(move || {
-            ctx.read(|state| {
+        let nav_state = local_memo(move || {
+            ctx.read_structure(|state| {
                 let tab = state.tab();
-                let backward = tab.navigation.back_entries();
-                let forward = tab.navigation.forward_entries();
+                let can_back = tab.navigation.back_target().is_some();
+                let can_forward = tab.navigation.forward_target().is_some();
                 let can_up = scheme::parent(tab.navigation.location()).is_some()
                     || tab.navigation.path().and_then(Path::parent).is_some();
-                (tab.id, backward, forward, can_up)
+                (can_back, can_forward, can_up)
             })
         });
+        let back_disabled = local_memo(move || !nav_state.get().0);
+        let forward_disabled = local_memo(move || !nav_state.get().1);
+        let up_disabled = local_memo(move || !nav_state.get().2);
         let parent_ctx = self.0.clone();
 
         AnyView::new(view! {
             row(class = "gds-files-nav-group") {
-                {{move || {
-                    let (tab, backward, forward, can_up) = state_sig.get();
-                    let c_click = parent_ctx.clone();
-                    view! {
-                        row(class = "gds-files-nav-group") {
-                            {{Chrome(&parent_ctx).history_button(tab, backward, false)}}
-                            {{Chrome(&parent_ctx).history_button(tab, forward, true)}}
-                            IconButton(
-                                icon = IconName::ArrowUp,
-                                label = Signal::derive_local(|| i18n::text("parent")),
-                                disabled = Signal::stored_local(!can_up),
-                                shortcut = Some(Command::Parent.shortcut()),
-                                on:click = move |_| Navigator(&c_click).parent()
-                            )
-                        }
-                    }
-                }}}
+                {{Chrome(self.0).history_button(back_disabled, false)}}
+                {{Chrome(self.0).history_button(forward_disabled, true)}}
+                IconButton(
+                    icon = IconName::ArrowUp,
+                    label = Signal::derive_local(|| i18n::text("parent")),
+                    disabled = up_disabled,
+                    shortcut = Some(Command::Parent.shortcut()),
+                    on:click = move |_| Navigator(&parent_ctx).parent()
+                )
             }
         })
     }
 
-    fn history_button(&self, tab: u64, visits: Vec<(usize, Location)>, forward: bool) -> AnyView {
-        let disabled = visits.is_empty();
+    fn history_button(&self, disabled: Signal<bool, LocalStorage>, forward: bool) -> AnyView {
         let icon = if forward {
             IconName::ArrowRight
         } else {
@@ -237,15 +231,12 @@ impl Chrome<'_> {
             IconButton(
                 icon = icon,
                 label = Signal::derive_local(move || i18n::text(label_key)),
-                disabled = Signal::stored_local(disabled),
+                disabled = disabled,
                 shortcut = Some(shortcut),
                 on:click = move |_| Navigator(&click_ctx).history(forward)
             )
         });
-        if disabled {
-            return button;
-        }
 
-        MenuHost(self.0).history_menu(button, tab, visits)
+        MenuHost(self.0).history_menu(button, forward)
     }
 }

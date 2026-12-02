@@ -30,18 +30,6 @@ pub(super) enum Mode {
 }
 
 impl Mode {
-    pub fn keep_alive(&self) -> bool {
-        match self {
-            Self::Browser { .. } | Self::Picker { .. } => false,
-            #[cfg(any(target_os = "linux", target_os = "freebsd"))]
-            Self::Service => true,
-        }
-    }
-
-    pub fn needs_initial_window(&self) -> bool {
-        !self.keep_alive()
-    }
-
     /// # Errors
     /// Returns an error if a `--portal-request` payload on stdin cannot be parsed or the starting
     /// directory cannot be resolved against the current working directory.
@@ -76,8 +64,7 @@ impl Mode {
                 .targets
                 .into_iter()
                 .next()
-                .map(Self::parse_picker_path)
-                .transpose()?;
+                .map(Self::parse_picker_path);
             let start = Self::resolve_start(first, suggested, home)?;
             return Ok(Self::Picker { start, options });
         }
@@ -95,15 +82,15 @@ impl Mode {
         })
     }
 
-    fn parse_picker_path(raw: OsString) -> anyhow::Result<PathBuf> {
+    fn parse_picker_path(raw: OsString) -> PathBuf {
         if let Some(text) = raw.to_str()
             && scheme::recognizes(text)
             && let Ok(location) = scheme::parse(text)
             && let Some(path) = location.local_path()
         {
-            return Ok(path.to_path_buf());
+            return path.to_path_buf();
         }
-        Ok(PathBuf::from(raw))
+        PathBuf::from(raw)
     }
 
     fn resolve_targets(targets: Vec<OsString>) -> anyhow::Result<Vec<Location>> {
@@ -162,7 +149,6 @@ pub(super) struct Config {
     pub home: PathBuf,
     pub state_path: PathBuf,
     pub startup: configuration::StartupRead,
-    pub notices: Vec<String>,
     pub enable_logs: bool,
     pub mode: Mode,
 }
@@ -182,18 +168,12 @@ impl Config {
             .join("gds/files/state.sqlite");
         let enable_logs = arguments.enable_logs;
         let mode = Mode::resolve(arguments, &home)?;
-
-        let mut notices = Vec::new();
-        let mut startup = configuration::read_startup()?;
-        if let Some(notice) = startup.notice.take() {
-            notices.push(notice);
-        }
+        let startup = configuration::read_startup()?;
 
         Ok(Self {
             home,
             state_path,
             startup,
-            notices,
             enable_logs,
             mode,
         })

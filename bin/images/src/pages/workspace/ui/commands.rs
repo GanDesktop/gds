@@ -1,4 +1,7 @@
 //! Shared dispatch for the toolbar, inspector, application menu and keyboard.
+#[cfg(test)]
+mod tests;
+
 use super::*;
 use crate::{
     entities::document::SpatialTransformOp as Op,
@@ -22,10 +25,18 @@ macro_rules! commands {
         }
 
         impl Command {
-            pub(super) fn label(self) -> String {
-                text(match self {
+            const fn key(self) -> &'static str {
+                match self {
                     $(Self::$name => $key),*
-                })
+                }
+            }
+
+            pub(super) fn label(self) -> String {
+                gds::i18n::text(self.key())
+            }
+
+            pub(super) fn label_untracked(self) -> String {
+                gds::i18n::text_untracked(self.key())
             }
 
             pub(super) fn icon(self) -> IconName {
@@ -38,8 +49,8 @@ macro_rules! commands {
 }
 
 commands! {
-    Open => ("action-open", FolderOpen),
-    OpenFolder => ("action-open-folder", Folder),
+    Open => ("action-open", FileImage),
+    OpenFolder => ("action-open-folder", FolderOpen),
     Paste => ("action-open-clipboard", Clipboard),
     Save => ("action-save", Save),
     SaveAs => ("action-save-as", Download),
@@ -90,15 +101,15 @@ impl Command {
             Prev => "Left",
             Next => "Right",
             Filmstrip => "Ctrl+B",
-            Inspector => "Ctrl+I",
+            Inspector => "Ctrl+P",
             ZoomIn => "+",
             ZoomOut => "-",
             Fit => "F",
             Actual => "Ctrl+1",
-            Cw => "R",
-            Ccw => "Shift+R",
-            FlipH => "H",
-            FlipV => "V",
+            Cw => "Ctrl+R",
+            Ccw => "Ctrl+Shift+R",
+            FlipH => "Ctrl+M",
+            FlipV => "Ctrl+Shift+M",
             Undo => "Ctrl+Z",
             Redo => "Ctrl+Shift+Z",
             Crop => "Enter",
@@ -117,6 +128,32 @@ impl Command {
     }
 }
 
+const fn tool_shortcut_key(mode: ToolMode) -> &'static str {
+    match mode {
+        ToolMode::Pointer => "V",
+        ToolMode::Pan => "H",
+        ToolMode::Crop => "C",
+        ToolMode::Mosaic => "M",
+        ToolMode::Blur => "B",
+        ToolMode::Arrow => "A",
+        ToolMode::Rect => "R",
+        ToolMode::Ellipse => "O",
+        ToolMode::Line => "L",
+        ToolMode::Brush => "P",
+        ToolMode::Text => "T",
+        ToolMode::Number => "N",
+    }
+}
+
+pub(super) fn tool_shortcut(mode: ToolMode) -> Option<gds::ui::Shortcut> {
+    gds::ui::Shortcut::parse(tool_shortcut_key(mode))
+}
+
+fn tool_for_key(letter: &str) -> Option<ToolMode> {
+    use strum::IntoEnumIterator as _;
+    ToolMode::iter().find(|&tool| tool_shortcut_key(tool).eq_ignore_ascii_case(letter))
+}
+
 fn is_node_focused(node: NodeRef) -> bool {
     zgui::view::focused_node()
         .get_untracked()
@@ -131,11 +168,18 @@ impl Page {
             return false;
         }
         self.read(|s| match c {
-            Open | OpenFolder | Paste | Filmstrip | Inspector | Settings | About => true,
+            Open | OpenFolder | Paste | Settings | About => true,
+            Filmstrip => {
+                w.settings.get_untracked()
+                    || s.doc
+                        .as_ref()
+                        .is_some_and(|d| d.decoded.origin.path().is_some())
+            }
+            Inspector => !w.settings.get_untracked() && s.doc.is_some(),
             Logs => gds::ui::logs::is_enabled(),
             Prev => s.catalog.can_step_prev(),
             Next => s.catalog.can_step_next(),
-            _ if w.loading.get_untracked() || s.doc.is_none() => false,
+            _ if self.is_loading_untracked() || s.doc.is_none() => false,
             Undo => s.history.can_undo(),
             Redo => s.history.can_redo(),
             Crop => s.tool.staged_crop.is_some(),
@@ -204,9 +248,13 @@ impl Page {
     }
 
     pub(super) fn action(self, c: Command) {
+        let _ = self.try_action(c);
+    }
+
+    fn try_action(self, c: Command) -> bool {
         use Command::*;
         if !self.enabled(c) {
-            return;
+            return false;
         }
         let w = self.window();
         match c {
@@ -314,6 +362,7 @@ impl Page {
                 tool.reorder_selection(ReorderOp::SendToBack, doc, hist);
             }),
         }
+        true
     }
 
     pub(super) fn zoom_changed(self) {
@@ -342,17 +391,23 @@ impl Page {
     }
 
     pub(super) fn cancel_gesture(self) {
-        let active = self.change(|s| {
-            s.pan = None;
+        let (needs_render, needs_repaint) = self.change(|s| {
+            let had_pan = s.pan.take().is_some();
             if !s.tool.is_pointer_gesture() {
-                return false;
+                return (false, had_pan);
             }
-            s.tool.cancel_pointer_gesture(&mut s.history);
+            let had_preview = s.preview_objects.is_some();
+            let cancel = s.tool.cancel_pointer_gesture(&mut s.history);
             s.gesture += 1;
-            true
+            (
+                cancel == CancelOutcome::NeedsRestoreComplete || had_preview,
+                true,
+            )
         });
-        if active {
+        if needs_render {
             self.render();
+        }
+        if needs_repaint {
             self.repaint();
         }
     }
@@ -366,21 +421,39 @@ impl Page {
         } else if w.settings.get_untracked() {
             w.settings.set(false);
         } else {
-            self.change(|s| {
-                if s.tool.cancel_active(&mut s.history) == CancelOutcome::None {
+            let (needs_render, changed) = self.change(|s| {
+                let had_pan = s.pan.take().is_some();
+                let had_preview = s.preview_objects.is_some();
+                let cancel = s.tool.cancel_active(&mut s.history);
+                let changed_selection_or_tool = if cancel == CancelOutcome::None {
                     if s.tool.selection.clear() {
                         s.history.break_coalesce();
-                    } else {
+                        true
+                    } else if s.tool.tool != ToolMode::Pointer {
                         s.tool.set_tool(ToolMode::Pointer, &mut s.history);
+                        true
+                    } else {
+                        false
                     }
+                } else {
+                    true
+                };
+                if cancel != CancelOutcome::None || had_pan {
+                    s.gesture += 1;
                 }
-                s.gesture += 1;
-                s.pan = None;
+                let needs_render = cancel == CancelOutcome::NeedsRestoreComplete || had_preview;
+                let changed = needs_render || changed_selection_or_tool || had_pan;
+                (needs_render, changed)
             });
+            let closed_text = self.text_editor_node().is_some();
             self.close_text_editor();
-            self.changed();
-            self.render();
-            self.repaint();
+            if changed || closed_text {
+                self.changed();
+                if needs_render {
+                    self.render();
+                }
+                self.repaint();
+            }
         }
         self.focus();
     }
@@ -389,7 +462,7 @@ impl Page {
         use Command::*;
         use NamedKey as K;
         let w = self.window();
-        if w.confirm_open.get_untracked()
+        if w.confirm.is_open_untracked()
             || w.about.get_untracked()
             || w.busy.get_untracked()
             || gds::ui::keytips::has_active_modal_scope()
@@ -408,14 +481,20 @@ impl Page {
         if ev.key == Key::Named(K::Escape) && !ctrl && !alt {
             self.escape();
         } else if ctrl && shift && !alt && letter == "l" && !entry && gds::ui::logs::is_enabled() {
-            self.action(Logs);
+            if !self.try_action(Logs) {
+                return;
+            }
         } else if ctrl && !shift && !alt && letter == "q" {
             self.request(Pending::Quit);
         } else if ctrl && !shift && !alt && letter == "," {
-            self.action(Settings);
+            if !self.try_action(Settings) {
+                return;
+            }
         } else if w.settings.get_untracked() {
             if ctrl && !shift && !alt && letter == "b" {
-                self.action(Filmstrip);
+                if !self.try_action(Filmstrip) {
+                    return;
+                }
             } else if alt && !ctrl && !shift && ev.key == Key::Named(K::ArrowLeft) {
                 self.escape();
             } else {
@@ -443,15 +522,20 @@ impl Page {
             (true, true, "v") => Some(Paste),
             (true, true, "s") => Some(SaveAs),
             (true, true, "z") => Some(Redo),
+            (true, true, "o") => Some(OpenFolder),
+            (true, true, "r") => Some(Ccw),
+            (true, true, "m") => Some(FlipV),
             (true, false, "s") => Some(Save),
             (true, false, "c") => Some(Copy),
             (true, false, "o") => Some(Open),
             (true, false, "z") => Some(Undo),
             (true, false, "y") => Some(Redo),
             (true, false, "b") => Some(Filmstrip),
-            (true, false, "i") => Some(Inspector),
+            (true, false, "p") => Some(Inspector),
             (true, false, "l") => Some(Rename),
             (true, false, "d") => Some(Duplicate),
+            (true, false, "r") => Some(Cw),
+            (true, false, "m") => Some(FlipH),
             (true, _, "]") | (_, true, "}") => Some(Front),
             (true, _, "[") | (_, true, "{") => Some(Back),
             (false, false, "]") => Some(Forward),
@@ -460,16 +544,15 @@ impl Page {
             (_, _, "-") => Some(ZoomOut),
             (true, false, "0") | (false, false, "f") => Some(Fit),
             (true, false, "1") => Some(Actual),
-            (false, true, "r") => Some(Ccw),
-            (false, false, "r") => Some(Cw),
-            (false, false, "h") => Some(FlipH),
-            (false, false, "v") => Some(FlipV),
-            (false, false, "i") => Some(Inspector),
-            (true, true, "o") => Some(OpenFolder),
             _ => None,
         } {
-            self.action(cmd);
+            if !self.try_action(cmd) {
+                return;
+            }
         } else if ctrl && !shift && letter == "a" {
+            if !self.enabled(Copy) {
+                return;
+            }
             self.cancel_gesture();
             self.change(|s| {
                 if let Some(doc) = &s.doc {
@@ -480,38 +563,40 @@ impl Page {
             self.repaint();
         } else if !ctrl
             && !shift
-            && let Some(t) = match letter.as_str() {
-                "1" => Some(ToolMode::Pointer),
-                "2" => Some(ToolMode::Pan),
-                "3" => Some(ToolMode::Crop),
-                "4" => Some(ToolMode::Rect),
-                "5" => Some(ToolMode::Ellipse),
-                "6" => Some(ToolMode::Arrow),
-                "7" => Some(ToolMode::Line),
-                "b" => Some(ToolMode::Brush),
-                "8" => Some(ToolMode::Text),
-                "9" => Some(ToolMode::Mosaic),
-                "0" => Some(ToolMode::Blur),
-                "n" => Some(ToolMode::Number),
-                _ => None,
-            }
+            && let Some(t) = tool_for_key(letter.as_str())
         {
+            if !self.enabled(Copy) {
+                return;
+            }
             self.select_tool(t);
         } else {
             match ev.key {
-                Key::Named(K::Delete) if ctrl && !shift => self.action(Trash),
-                Key::Named(K::Delete | K::Backspace) if !ctrl && !shift => self.action(Delete),
-                Key::Named(K::Enter) if !ctrl && !shift => self.action(Crop),
+                Key::Named(K::Delete) if ctrl && !shift => {
+                    if !self.try_action(Trash) {
+                        return;
+                    }
+                }
+                Key::Named(K::Delete | K::Backspace) if !ctrl && !shift => {
+                    if !self.try_action(Delete) {
+                        return;
+                    }
+                }
+                Key::Named(K::Enter) if !ctrl && !shift => {
+                    if !self.try_action(Crop) {
+                        return;
+                    }
+                }
                 Key::Named(K::Home | K::End) if !ctrl && !shift => {
-                    if let Some(path) = self.read(|s| {
+                    let Some(path) = self.read(|s| {
                         if ev.key == Key::Named(K::Home) {
                             s.catalog.first()
                         } else {
                             s.catalog.last()
                         }
-                    }) {
-                        self.open_path(path);
-                    }
+                    }) else {
+                        return;
+                    };
+                    self.open_path(path);
                 }
                 Key::Named(k @ (K::ArrowUp | K::ArrowLeft | K::ArrowRight | K::ArrowDown))
                     if !ctrl =>
@@ -521,11 +606,22 @@ impl Page {
                             return;
                         }
                         match k {
-                            K::ArrowLeft => self.action(Prev),
-                            K::ArrowRight => self.action(Next),
+                            K::ArrowLeft => {
+                                if !self.try_action(Prev) {
+                                    return;
+                                }
+                            }
+                            K::ArrowRight => {
+                                if !self.try_action(Next) {
+                                    return;
+                                }
+                            }
                             _ => return,
                         }
                     } else {
+                        if !self.enabled(Copy) {
+                            return;
+                        }
                         let step = if shift { 10. } else { 1. };
                         let (dx, dy) = match k {
                             K::ArrowUp => (0., -step),
@@ -533,11 +629,14 @@ impl Page {
                             K::ArrowRight => (step, 0.),
                             _ => (0., step),
                         };
-                        self.change(|s| {
-                            if let Some(doc) = &mut s.doc {
-                                s.tool.nudge_selection(dx, dy, doc, &mut s.history);
-                            }
+                        let nudged = self.change(|s| {
+                            s.doc.as_mut().is_some_and(|doc| {
+                                s.tool.nudge_selection(dx, dy, doc, &mut s.history)
+                            })
                         });
+                        if !nudged {
+                            return;
+                        }
                         self.changed();
                         self.render();
                     }

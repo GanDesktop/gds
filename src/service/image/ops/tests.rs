@@ -352,14 +352,17 @@ fn measure_text_bounds_distinguishes_widths_multiline_cjk_and_rejects_blank() {
     assert!(cjk[2] > cjk_single[2] && cjk[3] > 0.0);
 
     // Deterministic sandbox fallback metrics behave identically regardless of system fonts.
-    let fb_narrow = fallback_text_bounds([12.0, 24.0], "iiii", 20.0);
-    let fb_wide = fallback_text_bounds([12.0, 24.0], "WWWW", 20.0);
+    let fb_narrow =
+        crate::service::fonts::SvgFonts::fallback_text_bounds([12.0, 24.0], "iiii", 20.0);
+    let fb_wide = crate::service::fonts::SvgFonts::fallback_text_bounds([12.0, 24.0], "WWWW", 20.0);
     assert!(fb_narrow[2] < fb_wide[2]);
-    let fb_multi = fallback_text_bounds([10.0, 15.0], "a\nb", 20.0);
-    let fb_trailing_nl = fallback_text_bounds([10.0, 15.0], "a\n", 20.0);
+    let fb_multi =
+        crate::service::fonts::SvgFonts::fallback_text_bounds([10.0, 15.0], "a\nb", 20.0);
+    let fb_trailing_nl =
+        crate::service::fonts::SvgFonts::fallback_text_bounds([10.0, 15.0], "a\n", 20.0);
     assert_eq!(fb_multi[3], 2.0 * 20.0 * 1.25);
     assert_eq!(fb_trailing_nl[3], 2.0 * 20.0 * 1.25);
-    let fb_cjk = fallback_text_bounds([0.0, 0.0], "中文", 20.0);
+    let fb_cjk = crate::service::fonts::SvgFonts::fallback_text_bounds([0.0, 0.0], "中文", 20.0);
     assert_eq!(fb_cjk[2], 40.0);
 
     // Dirty bounds expand measure_text_bounds by 4.0 on all sides.

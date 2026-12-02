@@ -9,12 +9,12 @@ use gds::ui::page::{
     ContentPageProps, PageActionsProps, PageContentProps, PageHeaderProps, PageNoticeProps,
     PageTitleProps,
 };
-use gds::ui::{IconButtonProps, IconName, IconProps};
+use gds::ui::{IconButtonProps, IconName, IconProps, SpinnerProps};
 use zgui::prelude::*;
+use zgui::reactive::enter_non_reactive_zone;
 use zgui::view::{EventCx, current_host, events, install_stylesheet};
 use zgui::vocab::{Key, Modifiers, NamedKey, Role};
 use zgui::{css, view};
-use zgui_ui::SpinnerProps;
 
 use crate::entities::location::Location;
 use crate::features::connect_server::Intent;
@@ -23,7 +23,10 @@ use crate::pages::workspace::{
     operations::RemoteOps,
     panes::MenuHost,
     projection::Geometry,
-    state::{context::Context, model::Contents},
+    state::{
+        context::{Context, local_memo},
+        model::Contents,
+    },
 };
 use crate::shared::ui::actions::Command;
 
@@ -217,7 +220,7 @@ fn address_server_detail(address: &Address) -> String {
 
 fn open_add_location_prompt(ctx: Context) {
     let target = ctx.clone();
-    ctx.0
+    ctx.services()
         .connector
         .prompt(None, Intent::Add, move |result| match result {
             Ok(address) => {
@@ -226,7 +229,6 @@ fn open_add_location_prompt(ctx: Context) {
                 });
                 target.save_places();
                 Navigator(&target).refresh_favorites_tabs();
-                target.changed();
             }
             Err(message) => {
                 if !message.is_empty() {
@@ -320,7 +322,7 @@ fn remote_location_row(
             }
             row(class = "gds-files-network-row__status") {
                 {{connecting.then(|| view! {
-                    Spinner(label = status.clone())
+                    Spinner(size = 14.0, label = status.clone())
                 }.into_view())}}
                 text {{status}}
             }
@@ -350,8 +352,7 @@ fn remote_location_row(
                     on:click = move |_| {
                         let notice_ctx = forget_ctx.clone();
                         forget_ctx
-                            .0
-                            .connector
+                            .services().connector
                             .forget_credentials(forget_addr.clone(), move |result| match result {
                                 Ok(true) => notice_ctx.report_notice(
                                     i18n::text_untracked("remote-credentials-forgotten"),
@@ -372,7 +373,6 @@ fn remote_location_row(
                         });
                         fav_ctx.save_places();
                         Navigator(&fav_ctx).refresh_favorites_tabs();
-                        fav_ctx.changed();
                     },
                 ) {}
             }
@@ -445,13 +445,45 @@ fn network_section(title_key: &'static str, rows: Vec<AnyView>) -> AnyView {
     })
 }
 
-pub(super) fn network_content(ctx: &Context) -> AnyView {
-    install_network_stylesheet();
-    ctx.track();
+#[derive(Clone, PartialEq)]
+struct NetworkNoticesState {
+    pending: Option<(Address, Intent)>,
+    discovery_loading: bool,
+    error: Option<String>,
+}
 
-    let show_header = Geometry(ctx).height_tier() == gds::ui::window::HeightTier::Normal;
-    let actions_collapsed = Geometry(ctx).actions_collapsed();
-    let (in_picker, saved, mounts, error, discovery_loading) = ctx.read(|state| {
+#[derive(Clone, PartialEq)]
+struct NetworkBodyState {
+    in_picker: bool,
+    saved: Vec<(Address, bool)>,
+    connected_extra: Vec<Address>,
+    mounts: Vec<PathBuf>,
+    pending_key: Option<String>,
+    connecting: bool,
+    discovery_loading: bool,
+}
+
+fn read_network_notices(ctx: &Context) -> NetworkNoticesState {
+    let (error, discovery_loading) = ctx.read_structure(|state| {
+        let tab = state.tab();
+        let error = match &tab.contents {
+            Contents::Network { error, .. } => error.clone(),
+            Contents::Unavailable(err) => Some(err.clone()),
+            _ => None,
+        };
+        let discovery_loading = tab.has_active_load() || tab.navigation.is_loading();
+        (error, discovery_loading)
+    });
+    let pending = ctx.services().connector.pending();
+    NetworkNoticesState {
+        pending,
+        discovery_loading,
+        error,
+    }
+}
+
+fn read_network_body(ctx: &Context) -> NetworkBodyState {
+    let (in_picker, saved_addrs, mounts, discovery_loading) = ctx.read_structure(|state| {
         let in_picker = state.picker.is_some();
         let saved: Vec<Address> = if in_picker {
             Vec::new()
@@ -467,31 +499,52 @@ pub(super) fn network_content(ctx: &Context) -> AnyView {
                 .collect()
         };
         let tab = state.tab();
-        let (mounts, error) = match &tab.contents {
-            Contents::Network { mounts, error } => (mounts.clone(), error.clone()),
-            Contents::Unavailable(err) => (Vec::new(), Some(err.clone())),
-            _ => (Vec::new(), None),
+        let mounts = match &tab.contents {
+            Contents::Network { mounts, .. } => mounts.clone(),
+            _ => Vec::new(),
         };
         let discovery_loading = tab.has_active_load() || tab.navigation.is_loading();
-        (in_picker, saved, mounts, error, discovery_loading)
+        (in_picker, saved, mounts, discovery_loading)
     });
 
-    let connecting = ctx.0.connector.is_connecting();
-    let pending = ctx.0.connector.pending();
-    let pending_key = pending.as_ref().map(|(addr, _)| addr.connection_key());
+    let connecting = ctx.services().connector.is_connecting();
+    let pending_key = ctx
+        .services()
+        .connector
+        .pending()
+        .map(|(addr, _)| addr.connection_key());
     let connections = if in_picker {
         Vec::new()
     } else {
-        ctx.0.connector.connections()
+        ctx.services().connector.connections()
     };
 
-    let saved_keys: HashSet<String> = saved.iter().map(Address::connection_key).collect();
+    let saved_keys: HashSet<String> = saved_addrs.iter().map(Address::connection_key).collect();
+    let saved: Vec<(Address, bool)> = saved_addrs
+        .into_iter()
+        .map(|address| {
+            let is_connected = ctx.services().connector.session(&address).is_some();
+            (address, is_connected)
+        })
+        .collect();
     let connected_extra: Vec<Address> = connections
         .into_iter()
         .filter(|addr| !saved_keys.contains(&addr.connection_key()))
         .collect();
 
-    let pending_notice = pending.map(|(address, intent)| {
+    NetworkBodyState {
+        in_picker,
+        saved,
+        connected_extra,
+        mounts,
+        pending_key,
+        connecting,
+        discovery_loading,
+    }
+}
+
+fn render_network_notices(ctx: &Context, state: NetworkNoticesState) -> AnyView {
+    let pending_notice = state.pending.map(|(address, intent)| {
         let title = i18n::text(if intent == Intent::Add {
             "remote-adding"
         } else {
@@ -510,14 +563,14 @@ pub(super) fn network_content(ctx: &Context) -> AnyView {
                     IconButton(
                         icon = IconName::X,
                         label = i18n::text("operation-cancel"),
-                        on:click = move |_| cancel_ctx.0.connector.cancel(),
+                        on:click = move |_| cancel_ctx.services().connector.cancel(),
                     )
                 }
             }
         })
     });
 
-    let loading_notice = discovery_loading.then(|| {
+    let loading_notice = state.discovery_loading.then(|| {
         let label = i18n::text("network-loading");
         AnyView::new(view! {
             PageNotice {
@@ -529,7 +582,7 @@ pub(super) fn network_content(ctx: &Context) -> AnyView {
         })
     });
 
-    let error_notice = error.map(|message| {
+    let error_notice = state.error.map(|message| {
         AnyView::new(view! {
             PageNotice {
                 text(class = "gds-files-network-notice__error") {{message}}
@@ -537,109 +590,167 @@ pub(super) fn network_content(ctx: &Context) -> AnyView {
         })
     });
 
+    AnyView::new(view! {
+        {pending_notice}
+        {loading_notice}
+        {error_notice}
+    })
+}
+
+fn render_network_body(ctx: &Context, state: NetworkBodyState) -> AnyView {
     let mut sections = Vec::new();
-    if !saved.is_empty() {
-        let rows = saved
+    if !state.saved.is_empty() {
+        let rows = state
+            .saved
             .into_iter()
-            .map(|address| {
-                let is_connected = ctx.0.connector.session(&address).is_some();
-                let is_connecting = pending_key.as_deref() == Some(&address.connection_key());
+            .map(|(address, is_connected)| {
+                let is_connecting = state.pending_key.as_deref() == Some(&address.connection_key());
                 remote_location_row(ctx.clone(), address, true, is_connected, is_connecting)
             })
             .collect();
         sections.push(network_section("remote-saved-locations", rows));
     }
 
-    if !connected_extra.is_empty() {
-        let rows = connected_extra
+    if !state.connected_extra.is_empty() {
+        let rows = state
+            .connected_extra
             .into_iter()
             .map(|address| {
-                let is_connecting = pending_key.as_deref() == Some(&address.connection_key());
+                let is_connecting = state.pending_key.as_deref() == Some(&address.connection_key());
                 remote_location_row(ctx.clone(), address, false, true, is_connecting)
             })
             .collect();
         sections.push(network_section("remote-connected-servers", rows));
     }
 
-    if !mounts.is_empty() {
-        let rows = mounts
+    if !state.mounts.is_empty() {
+        let rows = state
+            .mounts
             .into_iter()
             .map(|path| mounted_location_row(ctx.clone(), path))
             .collect();
         sections.push(network_section("remote-mounted-folders", rows));
     }
 
-    let empty = sections.is_empty();
-    let add_header_ctx = ctx.clone();
-    let refresh_ctx = ctx.clone();
-    let menu_ctx = ctx.clone();
-
-    let header = show_header.then(move || {
-        let actions = if actions_collapsed {
-            MenuHost(&menu_ctx).page_menu()
+    if sections.is_empty() && !state.connecting && !state.discovery_loading {
+        let empty_msg = if state.in_picker {
+            i18n::text("network-empty")
         } else {
-            let add_action = (!in_picker).then(move || {
-                view! {
-                    IconButton(
-                        icon = IconName::Plus,
-                        label = i18n::text("remote-add-location"),
-                        disabled = connecting,
-                        on:click = move |_| open_add_location_prompt(add_header_ctx.clone()),
-                    )
-                }
-                .into_view()
-            });
-            AnyView::new(view! {
-                {add_action}
-                IconButton(
-                    icon = IconName::RefreshCw,
-                    label = i18n::text("refresh"),
-                    shortcut = Some(Command::Refresh.shortcut()),
-                    disabled = discovery_loading,
-                    on:click = move |_| Navigator(&refresh_ctx).refresh(),
-                )
-            })
+            i18n::text("remote-network-empty")
         };
         AnyView::new(view! {
-            PageHeader {
-                PageTitle {{i18n::text("network")}}
-                PageActions {
-                    {actions}
-                }
+            column(class = "gds-files-network-empty") {
+                Icon(
+                    name = IconName::Network,
+                    size = 32.0,
+                    class = "gds-files-network-empty__icon",
+                )
+                text(class = "gds-files-network-empty__text") {{empty_msg}}
             }
         })
+    } else {
+        AnyView::new(view! {
+            column(class = "gds-files-network-scroll") {
+                {sections}
+            }
+        })
+    }
+}
+
+pub(super) fn network_content(ctx: &Context) -> AnyView {
+    install_network_stylesheet();
+    let normal_height = local_memo({
+        let ctx = ctx.clone();
+        move || Geometry(&ctx).height_tier() == gds::ui::window::HeightTier::Normal
     });
+    let header_actions_mode = local_memo({
+        let ctx = ctx.clone();
+        move || {
+            let collapsed = Geometry(&ctx).actions_collapsed();
+            let in_picker = ctx.read_structure(|state| state.picker.is_some());
+            (collapsed, in_picker)
+        }
+    });
+    let connecting_sig = local_memo({
+        let ctx = ctx.clone();
+        move || ctx.services().connector.is_connecting()
+    });
+    let discovery_loading_sig = local_memo({
+        let ctx = ctx.clone();
+        move || {
+            ctx.read_structure(|state| {
+                let tab = state.tab();
+                tab.has_active_load() || tab.navigation.is_loading()
+            })
+        }
+    });
+    let notices_state = local_memo({
+        let ctx = ctx.clone();
+        move || read_network_notices(&ctx)
+    });
+    let body_state = local_memo({
+        let ctx = ctx.clone();
+        move || read_network_body(&ctx)
+    });
+
+    let header_ctx = ctx.clone();
+    let notices_ctx = ctx.clone();
+    let body_ctx = ctx.clone();
 
     AnyView::new(view! {
         ContentPage {
-            {header}
-            {pending_notice}
-            {loading_notice}
-            {error_notice}
-            PageContent {
-                {if empty && !connecting && !discovery_loading {
-                    let empty_msg = if in_picker {
-                        i18n::text("network-empty")
-                    } else {
-                        i18n::text("remote-network-empty")
-                    };
-                    AnyView::new(view! {
-                        column(class = "gds-files-network-empty") {
-                            Icon(
-                                name = IconName::Network,
-                                size = 32.0,
-                                class = "gds-files-network-empty__icon",
-                            )
-                            text(class = "gds-files-network-empty__text") {{empty_msg}}
+            Show(when = move || normal_height.get()) {
+                {{
+                    let actions_ctx = header_ctx.clone();
+                    view! {
+                        PageHeader {
+                            PageTitle {{move || i18n::text("network")}}
+                            PageActions {
+                                {{move || {
+                                    let (collapsed, in_picker) = header_actions_mode.get();
+                                    let _z = enter_non_reactive_zone();
+                                    if collapsed {
+                                        MenuHost(&actions_ctx).page_menu()
+                                    } else {
+                                        let add_header_ctx = actions_ctx.clone();
+                                        let refresh_ctx = actions_ctx.clone();
+                                        let add_action = (!in_picker).then(move || {
+                                            view! {
+                                                IconButton(
+                                                    icon = IconName::Plus,
+                                                    label = Signal::derive_local(|| i18n::text("remote-add-location")),
+                                                    disabled = connecting_sig,
+                                                    on:click = move |_| open_add_location_prompt(add_header_ctx.clone()),
+                                                )
+                                            }
+                                            .into_view()
+                                        });
+                                        AnyView::new(view! {
+                                            {add_action}
+                                            IconButton(
+                                                icon = IconName::RefreshCw,
+                                                label = Signal::derive_local(|| i18n::text("refresh")),
+                                                shortcut = Some(Command::Refresh.shortcut()),
+                                                disabled = discovery_loading_sig,
+                                                on:click = move |_| Navigator(&refresh_ctx).refresh(),
+                                            )
+                                        })
+                                    }
+                                }}}
+                            }
                         }
-                    })
-                } else {
-                    AnyView::new(view! {
-                        column(class = "gds-files-network-scroll") {
-                            {sections}
-                        }
-                    })
+                    }
                 }}
+            }
+            {{move || {
+                let state = notices_state.get();
+                render_network_notices(&notices_ctx, state)
+            }}}
+            PageContent {
+                {{move || {
+                    let state = body_state.get();
+                    render_network_body(&body_ctx, state)
+                }}}
             }
         }
     })

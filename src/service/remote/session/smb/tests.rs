@@ -406,3 +406,130 @@ async fn failed_reconnect_and_failed_retry_preserve_both_initial_and_recovery_er
         "expected retry error in: {message}"
     );
 }
+
+#[test]
+fn smb_auth_status_maps_logon_errors_to_authentication() {
+    use ::smb::{Error as SmbError, Status};
+
+    assert!(matches!(
+        map_smb_error(
+            "SMB share connection",
+            SmbError::UnexpectedMessageStatus(Status::U32_LOGON_FAILURE),
+            true,
+        ),
+        Error::Authentication
+    ));
+    assert!(matches!(
+        map_smb_error(
+            "SMB share connection",
+            SmbError::UnexpectedMessageStatus(0xC000_006A),
+            true,
+        ),
+        Error::Authentication
+    ));
+    assert!(matches!(
+        map_smb_error(
+            "SMB share connection",
+            SmbError::UnexpectedMessageStatus(Status::U32_USER_ACCOUNT_LOCKED_OUT),
+            true,
+        ),
+        Error::Authentication
+    ));
+    assert!(matches!(
+        map_smb_error(
+            "SMB share connection",
+            SmbError::UnexpectedMessageStatus(Status::U32_ACCESS_DENIED),
+            true,
+        ),
+        Error::Authentication
+    ));
+    assert!(matches!(
+        map_smb_error(
+            "SMB stat",
+            SmbError::UnexpectedMessageStatus(Status::U32_ACCESS_DENIED),
+            false,
+        ),
+        Error::Protocol {
+            operation: "SMB stat",
+            ..
+        }
+    ));
+    assert!(matches!(
+        map_smb_error(
+            "SMB share connection",
+            SmbError::UnexpectedMessageStatus(Status::U32_BAD_NETWORK_NAME),
+            true,
+        ),
+        Error::Protocol {
+            operation: "SMB share connection",
+            ..
+        }
+    ));
+}
+
+#[tokio::test]
+async fn connect_completing_after_rotation_closes_stale_client_before_retrying() {
+    let pool = Arc::new(SharePool::new(FakeBackend::new()));
+    let (slow_entered, slow_release) = pool.backend.block_share("slow_share");
+    let entered_wait = slow_entered.notified();
+
+    let pool_slow = Arc::clone(&pool);
+    let slow_task = tokio::spawn(async move { pool_slow.acquire_share("slow_share").await });
+
+    entered_wait.await;
+    // Rotate generation 0 -> 1 while `slow_share` is still connecting on generation 0.
+    pool.rotate_generation(0).await;
+    assert_eq!(pool.backend.close_calls.load(Ordering::SeqCst), 1);
+
+    // Unblock generation 0's in-flight connect so it completes and retries on generation 1.
+    *pool.backend.slow_share.lock().expect("slow_share lock") = None;
+    slow_release.notify_waiters();
+
+    let lease = slow_task
+        .await
+        .expect("join slow task")
+        .expect("retries on generation 1");
+    assert_eq!(lease.generation_id, 1);
+    assert_eq!(
+        pool.backend.close_calls.load(Ordering::SeqCst),
+        2,
+        "late connect on rotated generation must close stale client before retrying"
+    );
+}
+
+#[tokio::test]
+async fn initial_share_connect_respects_cancellation_and_timeout() {
+    let pool = SharePool::new(FakeBackend::new());
+    let (entered, _release) = pool.backend.block_share("slow_share");
+    let entered_wait = entered.clone().notified_owned();
+    let cancel = CancellationToken::new();
+
+    let cancel_trigger = cancel.clone();
+    let trigger = tokio::spawn(async move {
+        entered_wait.await;
+        cancel_trigger.cancel();
+    });
+    let cancelled = acquire_initial_share(&pool, "slow_share", &cancel, Duration::from_secs(5))
+        .await
+        .expect_err("cancelled connect fails");
+    trigger.await.expect("join cancel trigger");
+    assert!(matches!(cancelled, Error::Cancelled));
+
+    let pool = SharePool::new(FakeBackend::new());
+    let (_entered, _release) = pool.backend.block_share("slow_share");
+    let timed_out = acquire_initial_share(
+        &pool,
+        "slow_share",
+        &CancellationToken::new(),
+        Duration::from_millis(10),
+    )
+    .await
+    .expect_err("timed out connect fails");
+    assert!(matches!(
+        timed_out,
+        Error::Protocol {
+            operation: "SMB connection timeout",
+            ..
+        }
+    ));
+}

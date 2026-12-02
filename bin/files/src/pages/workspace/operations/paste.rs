@@ -15,11 +15,13 @@ use zgui::reactive::spawn_local;
 
 use super::super::{
     navigation::Navigator,
-    state::context::{Context, TaskLease},
+    state::{
+        context::{CancellableTaskLease, Context},
+        model::FILES_TASK_KEY,
+    },
 };
-use super::lifecycle::Lifecycle;
+use super::{lifecycle::Lifecycle, remote::format_transfer_progress};
 use crate::{
-    entities::file::ui::EntryPresentation,
     features::file_operations::{
         history,
         paste::{self, Inspection, PassOutcome, PasteJob},
@@ -71,11 +73,6 @@ enum HistoryPolicy {
     Skip,
 }
 
-enum ClipboardCutSource {
-    None,
-    Owned(clipboard::Snapshot),
-}
-
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 enum BatchCompletion {
     Finished,
@@ -107,21 +104,73 @@ enum InspectWorkerOutcome {
     Inspected(Inspection),
 }
 
-struct PasteOptions {
-    cut_source: ClipboardCutSource,
-    history: HistoryPolicy,
-    drop: DropSettlement,
-    drop_validation: Option<DropTargetValidation>,
-    remote_leg: Option<RemotePasteLeg>,
+/// Named request for [`PasteOps::inspect_paste`], replacing positional booleans and unused legacy
+/// finish arguments.
+pub(in crate::pages::workspace) struct PasteRequest {
+    pub job: paste::PasteJob,
+    pub record_history: bool,
+}
+
+impl PasteRequest {
+    pub(in crate::pages::workspace) fn new(job: paste::PasteJob) -> Self {
+        Self {
+            job,
+            record_history: true,
+        }
+    }
+}
+
+/// Mutually exclusive source origin of an active paste job.
+enum PasteOrigin {
+    LocalCopy,
+    LocalCut(clipboard::Snapshot),
+    ExternalDrop {
+        drop: DropSettlement,
+        validation: Option<DropTargetValidation>,
+    },
+    MixedUri(Option<RemotePasteLeg>),
+}
+
+impl PasteOrigin {
+    fn settle_drop(&self, outcome: DropOutcome) {
+        if let Self::ExternalDrop { drop, .. } = self {
+            drop.settle(outcome);
+        }
+    }
+
+    fn take_drop_validation(&mut self) -> Option<DropTargetValidation> {
+        match self {
+            Self::ExternalDrop { validation, .. } => validation.take(),
+            _ => None,
+        }
+    }
+
+    fn cut_snapshot(&self) -> Option<&clipboard::Snapshot> {
+        match self {
+            Self::LocalCut(snapshot) => Some(snapshot),
+            _ => None,
+        }
+    }
+
+    fn remote_leg(&self) -> Option<&RemotePasteLeg> {
+        match self {
+            Self::MixedUri(leg) => leg.as_ref(),
+            _ => None,
+        }
+    }
+
+    fn take_remote_leg(&mut self) -> Option<RemotePasteLeg> {
+        match self {
+            Self::MixedUri(leg) => leg.take(),
+            _ => None,
+        }
+    }
 }
 
 struct ActivePaste {
-    cut_source: ClipboardCutSource,
+    origin: PasteOrigin,
     history: HistoryPolicy,
-    drop: DropSettlement,
-    drop_validation: Option<DropTargetValidation>,
-    lease: TaskLease,
-    remote_leg: Option<RemotePasteLeg>,
+    lease: CancellableTaskLease,
 }
 
 /// Outcome of pre-validating a local file drop against its destination directory.
@@ -236,39 +285,20 @@ pub(in crate::pages::workspace) struct PasteOps<'a>(pub &'a Context);
 
 impl PasteOps<'_> {
     pub(super) fn start_local_paste(&self, destination: PathBuf, snapshot: clipboard::Snapshot) {
-        let mode = match snapshot.mode {
-            clipboard::Mode::Cut => transfer::Mode::Move,
-            clipboard::Mode::Copy => transfer::Mode::Copy,
-        };
-        let cut_source = match snapshot.mode {
-            clipboard::Mode::Cut => ClipboardCutSource::Owned(snapshot.clone()),
-            clipboard::Mode::Copy => ClipboardCutSource::None,
+        let (mode, origin) = match snapshot.mode {
+            clipboard::Mode::Cut => (
+                transfer::Mode::Move,
+                PasteOrigin::LocalCut(snapshot.clone()),
+            ),
+            clipboard::Mode::Copy => (transfer::Mode::Copy, PasteOrigin::LocalCopy),
         };
         let job = PasteJob::new(destination, mode, snapshot.paths);
-        self.start_paste_job(
-            job,
-            PasteOptions {
-                cut_source,
-                history: HistoryPolicy::Record,
-                drop: DropSettlement::new(None),
-                drop_validation: None,
-                remote_leg: None,
-            },
-        );
+        self.start_paste_job(job, origin, HistoryPolicy::Record);
     }
 
     pub(super) fn start_copy_paste(&self, destination: PathBuf, paths: Vec<PathBuf>) {
         let job = PasteJob::new(destination, transfer::Mode::Copy, paths);
-        self.start_paste_job(
-            job,
-            PasteOptions {
-                cut_source: ClipboardCutSource::None,
-                history: HistoryPolicy::Record,
-                drop: DropSettlement::new(None),
-                drop_validation: None,
-                remote_leg: None,
-            },
-        );
+        self.start_paste_job(job, PasteOrigin::LocalCopy, HistoryPolicy::Record);
     }
 
     pub(super) fn start_mixed_uri_paste(
@@ -280,16 +310,11 @@ impl PasteOps<'_> {
         let job = PasteJob::new(destination.clone(), transfer::Mode::Copy, local_paths);
         self.start_paste_job(
             job,
-            PasteOptions {
-                cut_source: ClipboardCutSource::None,
-                history: HistoryPolicy::Record,
-                drop: DropSettlement::new(None),
-                drop_validation: None,
-                remote_leg: Some(RemotePasteLeg {
-                    sources: remote_sources,
-                    destination,
-                }),
-            },
+            PasteOrigin::MixedUri(Some(RemotePasteLeg {
+                sources: remote_sources,
+                destination,
+            })),
+            HistoryPolicy::Record,
         );
     }
 
@@ -373,7 +398,7 @@ impl PasteOps<'_> {
             let _ = tx.send(payload);
         });
         let weak = self.0.downgrade();
-        self.0.0.owner.with(|| {
+        self.0.services().owner.with(|| {
             drop(spawn_local(async move {
                 let maybe_payload = rx.await.ok().flatten();
                 let Some(ctx) = weak.upgrade() else {
@@ -407,7 +432,7 @@ impl PasteOps<'_> {
                 file_transfer::retrieve_files(&key).await
             });
         let weak = self.0.downgrade();
-        self.0.0.owner.with(|| {
+        self.0.services().owner.with(|| {
             drop(spawn_local(async move {
                 let result = task.await;
                 let Some(ctx) = weak.upgrade() else {
@@ -485,53 +510,28 @@ impl PasteOps<'_> {
         let job = PasteJob::new(destination, mode, paths);
         self.start_paste_job(
             job,
-            PasteOptions {
-                cut_source: ClipboardCutSource::None,
-                history: HistoryPolicy::Record,
+            PasteOrigin::ExternalDrop {
                 drop: settlement,
-                drop_validation: Some(validation),
-                remote_leg: None,
+                validation: Some(validation),
             },
+            HistoryPolicy::Record,
         );
     }
 
-    pub(in crate::pages::workspace) fn inspect_paste(
-        &self,
-        transfer: paste::PasteJob,
-        cut: bool,
-        history: bool,
-        finish: Option<Vec<String>>,
-    ) {
-        let cut_source = if cut && finish.is_some() {
-            match self.0.0.clipboard.snapshot_untracked() {
-                Some(snap) => ClipboardCutSource::Owned((*snap).clone()),
-                None => ClipboardCutSource::None,
-            }
-        } else {
-            ClipboardCutSource::None
-        };
-        let history_policy = if history {
+    pub(in crate::pages::workspace) fn inspect_paste(&self, request: PasteRequest) {
+        let history_policy = if request.record_history {
             HistoryPolicy::Record
         } else {
             HistoryPolicy::Skip
         };
-        self.start_paste_job(
-            transfer,
-            PasteOptions {
-                cut_source,
-                history: history_policy,
-                drop: DropSettlement::new(None),
-                drop_validation: None,
-                remote_leg: None,
-            },
-        );
+        self.start_paste_job(request.job, PasteOrigin::LocalCopy, history_policy);
     }
 
-    fn start_paste_job(&self, job: PasteJob, options: PasteOptions) {
+    fn start_paste_job(&self, job: PasteJob, origin: PasteOrigin, history: HistoryPolicy) {
         let Some(mut lease) =
             Lifecycle(self.0).acquire_operation(&i18n::text_untracked("paste-working"))
         else {
-            options.drop.settle(DropOutcome::Rejected);
+            origin.settle_drop(DropOutcome::Rejected);
             self.0
                 .report_notice(i18n::text_untracked("file-operation-busy"));
             return;
@@ -540,13 +540,24 @@ impl PasteOps<'_> {
             &self.0.scope(),
             i18n::text_untracked("transfer-inhibit-reason"),
         );
+        if let Some(remote_leg) = origin.remote_leg() {
+            let mut keys = Vec::new();
+            for resource in &remote_leg.sources {
+                if let Resource::Remote { address, .. } = resource {
+                    let key = address.connection_key();
+                    if !keys.contains(&key) {
+                        keys.push(key);
+                    }
+                }
+            }
+            if !keys.is_empty() {
+                lease.bind_remote_connections(keys);
+            }
+        }
         let active = ActivePaste {
-            cut_source: options.cut_source,
-            history: options.history,
-            drop: options.drop,
-            drop_validation: options.drop_validation,
+            origin,
+            history,
             lease,
-            remote_leg: options.remote_leg,
         };
         self.inspect_paste_step(job, active);
     }
@@ -558,8 +569,8 @@ impl PasteOps<'_> {
             self.after_local_paste(job, active, BatchCompletion::Cancelled);
             return;
         }
-        let cancel = active.lease.token().expect("cancellable paste lease");
-        let drop_validation = active.drop_validation.take();
+        let cancel = active.lease.token();
+        let drop_validation = active.origin.take_drop_validation();
         let task = self
             .0
             .scope()
@@ -579,7 +590,7 @@ impl PasteOps<'_> {
                 InspectWorkerOutcome::Inspected(job.inspect_cancellable(&cancel))
             });
         let weak = self.0.downgrade();
-        self.0.0.owner.with(|| {
+        self.0.services().owner.with(|| {
             drop(spawn_local(async move {
                 let result = task.await;
                 let Some(ctx) = weak.upgrade() else {
@@ -587,7 +598,7 @@ impl PasteOps<'_> {
                     return;
                 };
                 let Ok(worker_outcome) = result else {
-                    active.drop.settle(DropOutcome::Rejected);
+                    active.origin.settle_drop(DropOutcome::Rejected);
                     active.lease.finish();
                     if let Err(error) = result {
                         ctx.report_notice(error.to_string());
@@ -598,7 +609,7 @@ impl PasteOps<'_> {
                     InspectWorkerOutcome::DropDisposition(
                         DropTargetDisposition::IntoDescendant,
                     ) => {
-                        active.drop.settle(DropOutcome::Rejected);
+                        active.origin.settle_drop(DropOutcome::Rejected);
                         active.lease.finish();
                         ctx.report_notice(i18n::text_untracked("drop-into-self"));
                         return;
@@ -606,7 +617,7 @@ impl PasteOps<'_> {
                     InspectWorkerOutcome::DropDisposition(
                         DropTargetDisposition::SilentNoop | DropTargetDisposition::Transfer,
                     ) => {
-                        active.drop.settle(DropOutcome::Rejected);
+                        active.origin.settle_drop(DropOutcome::Rejected);
                         active.lease.finish();
                         return;
                     }
@@ -629,7 +640,7 @@ impl PasteOps<'_> {
                     }
                     Inspection::Failed { mut job, error } => {
                         if !job.has_disk_progress() {
-                            active.drop.settle(DropOutcome::Rejected);
+                            active.origin.settle_drop(DropOutcome::Rejected);
                             active.lease.finish();
                             ctx.report_notice(error.to_string());
                         } else {
@@ -690,7 +701,7 @@ impl PasteOps<'_> {
                 };
                 // Cancelling a conflict prompt means the batch did not finish cleanly; reject any
                 // pending Wayland drop offer immediately so a move source never deletes files.
-                active.drop.settle(DropOutcome::Rejected);
+                active.origin.settle_drop(DropOutcome::Rejected);
                 active.lease.set_on_cancel(None);
                 cancelled_job.abort_remaining();
                 let Some(ctx) = cancel_weak.upgrade() else {
@@ -711,14 +722,22 @@ impl PasteOps<'_> {
         );
 
         // Wire footer Tasks cancellation so cancelling "files" dismisses an active or queued
-        // conflict prompt and settles the paste cleanly.
-        if let Some((_, active)) = shared.borrow().as_ref() {
+        // conflict prompt and settles the paste cleanly. Release `shared.borrow()` before updating
+        // `background_tasks` so re-entrant cancellation hooks cannot hit `BorrowMutError`.
+        let task_key = shared
+            .borrow()
+            .as_ref()
+            .map(|(_, active)| active.lease.key().to_owned());
+        if let Some(task_key) = task_key {
             let task_cancel_weak = self.0.downgrade();
-            active.lease.set_on_cancel(Some(Rc::new(move || {
-                if let Some(ctx) = task_cancel_weak.upgrade() {
-                    let _ = ctx.cancel_conflict_prompt(conflict_id);
-                }
-            })));
+            self.0.set_background_task_on_cancel(
+                &task_key,
+                Some(Rc::new(move || {
+                    if let Some(ctx) = task_cancel_weak.upgrade() {
+                        let _ = ctx.cancel_conflict_prompt(conflict_id);
+                    }
+                })),
+            );
         }
     }
 
@@ -726,7 +745,7 @@ impl PasteOps<'_> {
         active.lease.set_on_cancel(None);
         let buffer_bytes = self
             .0
-            .0
+            .services()
             .preferences
             .snapshot()
             .files
@@ -739,7 +758,7 @@ impl PasteOps<'_> {
             Ok(batch) => batch,
             Err(error) => {
                 if !job.has_disk_progress() {
-                    active.drop.settle(DropOutcome::Rejected);
+                    active.origin.settle_drop(DropOutcome::Rejected);
                     active.lease.finish();
                     self.0.report_notice(error.to_string());
                 } else {
@@ -750,7 +769,7 @@ impl PasteOps<'_> {
             }
         };
 
-        let task_cancel = active.lease.token().expect("cancellable paste lease");
+        let task_cancel = active.lease.token();
         let task = self
             .0
             .scope()
@@ -765,7 +784,7 @@ impl PasteOps<'_> {
                 }
             });
         let weak = self.0.downgrade();
-        self.0.0.owner.with(|| {
+        self.0.services().owner.with(|| {
             drop(spawn_local(async move {
                 let result = task.await;
                 let Some(ctx) = weak.upgrade() else {
@@ -786,7 +805,7 @@ impl PasteOps<'_> {
                         paste_ops.inspect_paste_step(next_job, active);
                     }
                     Err(error) => {
-                        active.drop.settle(DropOutcome::Rejected);
+                        active.origin.settle_drop(DropOutcome::Rejected);
                         active.lease.finish();
                         ctx.report_notice(error.to_string());
                     }
@@ -798,13 +817,13 @@ impl PasteOps<'_> {
     fn after_local_paste(&self, job: PasteJob, active: ActivePaste, completion: BatchCompletion) {
         active.lease.set_on_cancel(None);
         let destination = job.destination.clone();
-        if let ClipboardCutSource::Owned(snap) = &active.cut_source
+        if let Some(snap) = active.origin.cut_snapshot()
             && let Some(moved) = job.completed_cut_paths()
         {
             let snap = snap.clone();
             let weak = self.0.downgrade();
-            let clipboard = self.0.0.clipboard.clone();
-            self.0.0.owner.with(|| {
+            let clipboard = self.0.services().clipboard.clone();
+            self.0.services().owner.with(|| {
                 drop(spawn_local(async move {
                     let clipboard_error = clipboard
                         .finish_cut(snap, moved)
@@ -839,7 +858,7 @@ impl PasteOps<'_> {
     ) {
         let should_run_remote =
             completion.is_clean() && !summary.cancelled && !active.lease.is_cancelled();
-        if should_run_remote && let Some(remote_leg) = active.remote_leg.take() {
+        if should_run_remote && let Some(remote_leg) = active.origin.take_remote_leg() {
             self.continue_remote_paste_leg(summary, destination, remote_leg, active);
             return;
         }
@@ -860,7 +879,7 @@ impl PasteOps<'_> {
     ) {
         let buffer_size = self
             .0
-            .0
+            .services()
             .preferences
             .snapshot()
             .files
@@ -868,10 +887,10 @@ impl PasteOps<'_> {
             .remote_buffer_bytes();
         let scope = self.0.scope();
         let spawn_scope = scope.clone();
-        let cancel = active.lease.token().expect("cancellable mixed paste lease");
+        let cancel = active.lease.token();
         let remote_destination = remote_leg.destination.clone();
         let (tx, mut rx) = mpsc::unbounded_channel();
-        let (updates_tx, mut updates_rx) = watch::channel(remote_transfer::Progress::default());
+        let (updates_tx, updates_rx) = watch::channel(remote_transfer::Progress::default());
         drop(
             spawn_scope.spawn_named("Remote paste transfer", async move {
                 let report = remote_transfer::copy(
@@ -887,29 +906,10 @@ impl PasteOps<'_> {
             }),
         );
 
-        let progress_weak = self.0.downgrade();
+        self.0
+            .bind_task_progress(FILES_TASK_KEY, updates_rx, format_transfer_progress);
         let weak = self.0.downgrade();
-        self.0.0.owner.with(|| {
-            drop(spawn_local(async move {
-                while updates_rx.changed().await.is_ok() {
-                    let Some(ctx) = progress_weak.upgrade() else {
-                        break;
-                    };
-                    let detail = {
-                        let p = updates_rx.borrow();
-                        format!(
-                            "{} · {} · {}",
-                            p.files,
-                            EntryPresentation::format_size(p.bytes),
-                            p.current
-                        )
-                    };
-                    ctx.set_background_task_detail(
-                        super::super::state::model::FILES_TASK_KEY,
-                        Some(detail),
-                    );
-                }
-            }));
+        self.0.services().owner.with(|| {
             drop(spawn_local(async move {
                 let Some(report) = rx.recv().await else {
                     drop(active);
@@ -955,7 +955,7 @@ impl PasteOps<'_> {
             && !aborted
             && summary.skipped == 0
             && (!summary.succeeded.is_empty() || summary.merged_dirs > 0);
-        active.drop.settle(if whole_batch_succeeded {
+        active.origin.settle_drop(if whole_batch_succeeded {
             DropOutcome::Completed
         } else {
             DropOutcome::Rejected
@@ -1070,6 +1070,6 @@ impl PasteOps<'_> {
             self.0
                 .report_info(gds_i18n::count_untracked("paste-skipped", summary.skipped));
         }
-        self.0.focus_content();
+        self.0.restore_content_focus_if_idle();
     }
 }

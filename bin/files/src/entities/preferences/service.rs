@@ -33,22 +33,106 @@ type Queue = Arc<Mutex<Option<mpsc::UnboundedSender<Preferences>>>>;
 #[derive(Clone)]
 pub struct Service(Rc<State>);
 
+#[derive(Default)]
+struct PrepareSlot {
+    owner: RefCell<Option<TaskOwner>>,
+    task: RefCell<Option<zgui::reactive::Task>>,
+    generation: Cell<u64>,
+}
+
+impl PrepareSlot {
+    fn begin(&self, owner: TaskOwner) -> u64 {
+        let generation = self.generation.get().wrapping_add(1);
+        self.generation.set(generation);
+        let previous_owner = self.owner.borrow_mut().replace(owner);
+        drop(previous_owner);
+        generation
+    }
+
+    fn set_task(&self, generation: u64, task: zgui::reactive::Task) {
+        if self.generation.get() != generation {
+            task.cancel();
+            return;
+        }
+        if let Some(previous_task) = self.task.borrow_mut().replace(task) {
+            previous_task.cancel();
+        }
+    }
+
+    fn complete(&self, generation: u64) -> bool {
+        if self.generation.get() != generation {
+            return false;
+        }
+        drop(self.owner.borrow_mut().take());
+        drop(self.task.borrow_mut().take());
+        true
+    }
+}
+
+impl Drop for PrepareSlot {
+    fn drop(&mut self) {
+        if let Some(task) = self.task.borrow_mut().take() {
+            task.cancel();
+        }
+        drop(self.owner.borrow_mut().take());
+    }
+}
+
 struct State {
     current: RwSignal<Preferences, LocalStorage>,
     error: RwSignal<Option<String>, LocalStorage>,
     queue: Queue,
     tasks: Scope,
-    prepare_owner: RefCell<Option<TaskOwner>>,
-    prepare_task: RefCell<Option<zgui::reactive::Task>>,
-    prepare_gen: Cell<u64>,
+    theme_prepare: PrepareSlot,
+    font_prepare: PrepareSlot,
 }
 
-impl Drop for State {
-    fn drop(&mut self) {
-        if let Some(task) = self.prepare_task.borrow_mut().take() {
-            task.cancel();
+impl State {
+    fn enqueue(&self, snapshot: &Preferences) -> bool {
+        let queue = self.queue.lock().expect("preferences queue lock");
+        match queue.as_ref() {
+            Some(sender) if !self.tasks.token().is_cancelled() && !sender.is_closed() => {
+                sender.send(snapshot.clone()).is_ok()
+            }
+            _ => false,
         }
-        drop(self.prepare_owner.borrow_mut().take());
+    }
+
+    fn commit_prepared(&self, next: Preferences, install: impl FnOnce()) {
+        if !self.enqueue(&next) {
+            return;
+        }
+        install();
+        if self
+            .current
+            .try_with_untracked(|current| *current != next)
+            .unwrap_or(false)
+        {
+            self.current.try_set(next);
+        }
+        self.error.try_set(None);
+    }
+
+    fn report_prepare_outcome<T>(
+        &self,
+        outcome: Result<Result<T, presentation::Error>, task_manager::Error>,
+        label: &str,
+    ) -> Option<T> {
+        match outcome {
+            Ok(Ok(prepared)) => Some(prepared),
+            Ok(Err(presentation::Error::Theme(theme::Error::Cancelled)))
+            | Err(task_manager::Error::Closed(_)) => None,
+            Ok(Err(error)) => {
+                tracing::warn!(%error, "failed to prepare {label} preferences");
+                self.error.try_set(Some(error.to_string()));
+                None
+            }
+            Err(error) => {
+                tracing::warn!(%error, "{label} preparation task failed");
+                self.error.try_set(Some(error.to_string()));
+                None
+            }
+        }
     }
 }
 
@@ -191,9 +275,8 @@ impl Service {
             error,
             queue,
             tasks: tasks.clone(),
-            prepare_owner: RefCell::new(None),
-            prepare_task: RefCell::new(None),
-            prepare_gen: Cell::new(0),
+            theme_prepare: PrepareSlot::default(),
+            font_prepare: PrepareSlot::default(),
         }))
     }
 
@@ -202,18 +285,20 @@ impl Service {
     pub fn update(&self, preferences: Preferences) -> Result<(), Error> {
         let previous = self.0.current.try_get_untracked().ok_or(Error::Closed)?;
         let mut prepared = presentation::SyncPrepared::new(&preferences, &previous)?;
-        let async_job = prepared.take_async_job();
+        let theme_job = prepared.take_theme_job();
+        let font_job = prepared.take_font_job();
 
         let mut immediate = preferences;
-        if let Some(job) = &async_job {
-            if job.has_appearance() {
-                immediate.appearance = previous.appearance.clone();
-            }
-            if job.has_font() {
-                immediate.font = previous.font.clone();
-            }
+        if theme_job.is_some() {
+            immediate.appearance.source = previous.appearance.source.clone();
+            immediate.appearance.builtin = previous.appearance.builtin;
+            immediate.appearance.mode = previous.appearance.mode;
         }
-        let persist_immediate = async_job.is_none() || immediate != previous;
+        if font_job.is_some() {
+            immediate.font = previous.font.clone();
+        }
+        let has_async = theme_job.is_some() || font_job.is_some();
+        let persist_immediate = !has_async || immediate != previous;
 
         {
             let queue = self.0.queue.lock().expect("preferences queue lock");
@@ -237,23 +322,20 @@ impl Service {
             self.0.current.set(immediate);
         }
 
-        if let Some(job) = async_job {
-            self.spawn_async_prepare(job);
+        if let Some(job) = theme_job {
+            self.spawn_theme_prepare(job);
+        }
+        if let Some(job) = font_job {
+            self.spawn_font_prepare(job);
         }
         Ok(())
     }
 
-    fn spawn_async_prepare(&self, job: presentation::AsyncJob) {
-        let job_gen = self.0.prepare_gen.get().wrapping_add(1);
-        self.0.prepare_gen.set(job_gen);
-        let child = self.0.tasks.named_child("Prepare appearance");
+    fn spawn_theme_prepare(&self, job: presentation::ThemeJob) {
+        let child = self.0.tasks.named_child("Prepare theme");
         let cancel = child.token();
-        let fonts = Gds::current().fonts();
-        let blocking = child.spawn_blocking_named("Prepare appearance", move || {
-            fonts.scope(|| job.run(&cancel))
-        });
-        let previous_owner = self.0.prepare_owner.borrow_mut().replace(child);
-        drop(previous_owner);
+        let blocking = child.spawn_blocking_named("Prepare theme", move || job.run(&cancel));
+        let job_gen = self.0.theme_prepare.begin(child);
 
         let weak = Rc::downgrade(&self.0);
         let ui_task = Gds::current().with(move || {
@@ -262,57 +344,61 @@ impl Service {
                 let Some(state) = weak.upgrade() else {
                     return;
                 };
-                if state.prepare_gen.get() != job_gen {
+                if !state.theme_prepare.complete(job_gen) {
                     return;
                 }
-                drop(state.prepare_owner.borrow_mut().take());
-                drop(state.prepare_task.borrow_mut().take());
-                match outcome {
-                    Ok(Ok(async_prepared)) => {
-                        let mut next = state.current.get_untracked();
-                        if let Some(appearance) = async_prepared.appearance() {
-                            next.appearance = appearance.clone();
-                        }
-                        if let Some(font) = async_prepared.font() {
-                            next.font = font.clone();
-                        }
-                        let enqueued = {
-                            let queue = state.queue.lock().expect("preferences queue lock");
-                            match queue.as_ref() {
-                                Some(sender)
-                                    if !state.tasks.token().is_cancelled()
-                                        && !sender.is_closed() =>
-                                {
-                                    sender.send(next.clone()).is_ok()
-                                }
-                                _ => false,
-                            }
-                        };
-                        if !enqueued {
-                            return;
-                        }
-                        async_prepared.install();
-                        if state.current.with_untracked(|current| *current != next) {
-                            state.current.set(next);
-                        }
-                        state.error.try_set(None);
-                    }
-                    Ok(Err(presentation::Error::Theme(theme::Error::Cancelled)))
-                    | Err(task_manager::Error::Closed(_)) => {}
-                    Ok(Err(error)) => {
-                        tracing::warn!(%error, "failed to prepare appearance preferences");
-                        state.error.try_set(Some(error.to_string()));
-                    }
-                    Err(error) => {
-                        tracing::warn!(%error, "appearance preparation task failed");
-                        state.error.try_set(Some(error.to_string()));
-                    }
-                }
+                let Some(prepared) = state.report_prepare_outcome(outcome, "theme") else {
+                    return;
+                };
+                let Some(mut next) = state.current.try_get_untracked() else {
+                    return;
+                };
+                let prepared_appearance = prepared.appearance();
+                next.appearance.source = prepared_appearance.source.clone();
+                next.appearance.builtin = prepared_appearance.builtin;
+                next.appearance.mode = prepared_appearance.mode;
+                let content_opacity = next.appearance.content_opacity;
+                let sidebar_opacity = next.appearance.sidebar_opacity;
+                let rounded_corners = next.appearance.rounded_corners;
+                state.commit_prepared(next, move || {
+                    prepared.install(content_opacity, sidebar_opacity, rounded_corners);
+                });
             })
         });
-        if let Some(previous_task) = self.0.prepare_task.borrow_mut().replace(ui_task) {
-            previous_task.cancel();
-        }
+        self.0.theme_prepare.set_task(job_gen, ui_task);
+    }
+
+    fn spawn_font_prepare(&self, job: presentation::FontJob) {
+        let child = self.0.tasks.named_child("Prepare font");
+        let cancel = child.token();
+        let fonts = Gds::current().fonts();
+        let blocking =
+            child.spawn_blocking_named("Prepare font", move || fonts.scope(|| job.run(&cancel)));
+        let job_gen = self.0.font_prepare.begin(child);
+
+        let weak = Rc::downgrade(&self.0);
+        let ui_task = Gds::current().with(move || {
+            zgui::reactive::spawn_local(async move {
+                let outcome = blocking.await;
+                let Some(state) = weak.upgrade() else {
+                    return;
+                };
+                if !state.font_prepare.complete(job_gen) {
+                    return;
+                }
+                let Some(prepared) = state.report_prepare_outcome(outcome, "font") else {
+                    return;
+                };
+                let Some(mut next) = state.current.try_get_untracked() else {
+                    return;
+                };
+                next.font = prepared.preferences().clone();
+                state.commit_prepared(next, move || {
+                    prepared.install();
+                });
+            })
+        });
+        self.0.font_prepare.set_task(job_gen, ui_task);
     }
 
     /// # Errors

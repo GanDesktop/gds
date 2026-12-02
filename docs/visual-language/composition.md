@@ -19,7 +19,7 @@ view! {
 }
 ```
 
-- **Blank-area deselection & loading**: Wrap data tables in `PageTableArea` to preserve blank-area deselection and context menus. While loading a directory or remote target, show `zgui_ui::Spinner` with the target address and a cancel action without presenting stale entries under the new heading.
+- **Blank-area deselection & loading**: Wrap data tables in `PageTableArea` to preserve blank-area deselection and context menus. While loading a directory or remote target, show `gds::ui::Spinner` with the target address and a cancel action without presenting stale entries under the new heading.
 - **Responsive header folding**: When central content width drops below `620 px` (or window width `< 600 px`), inline `PageActions` compress into a single `Ellipsis` (`...`) menu. When window height drops below `520 px` (`HeightTier::Micro`), `PageHeader` folds away completely—moving page actions into a `...` button at the trailing end of the toolbar address bar and relocating `Ctrl+F` directory filtering into the `32 px` footer's left slot (`24 px` compact height).
 
 ## `SettingRow` & Form Controls (`gds::ui::forms::*`)
@@ -70,8 +70,9 @@ Single-item drags render `DragCardContent` (`16 px` category icon + filename, pl
 - **`ModalDialog`, `ConfirmDialog`, `AboutDialog` & `DialogSize` (`gds::ui::feedback::dialog::*`)**: Mount **every** modal surface through `ModalDialog`, `ConfirmDialog`, or `AboutDialog` rather than raw `zgui_ui::Dialog` + `DialogContent` so `DialogScope` keytip isolation, `Alt+A` / `Enter` and `Alt+C` / `Esc` / scrim dismissal, idempotent settlement, and `DialogAnchor` focus restoration stay uniform across the suite:
   - **Three canonical `DialogSize` presets** (all clamped to `max-width: calc(100vw - 32px)` on `Micro` windows): **`Sm` (`420 px`)** for confirmations, single-input rename/new-folder prompts, and `AboutDialog`; **`Md` (`500 px`, default)** for standard forms (`Columns`, `TagEditor`, `PermissionEditor`, `ConnectServer`, conflict resolution); and **`Lg` (`640 px`)** for composite browsers (`DirectoryPickerDialog`, `HelpDialog`).
   - **`ConfirmDialog` & `DialogActions`**: Supports optional header warning icons, bounded affected-item preview cards (`+N more`), and `DialogFooter { DialogActions(primary_label = ..., primary_icon = IconName::Check, cancel_label = ..., destructive = ..., on_decision = ...) }`.
-- **`CapacityBar` (`gds::ui::capacity::CapacityBar`)**: `4 px` storage usage track with `160 ms` width interpolation, `1200 ms` indeterminate loading sweep, and automatic compact remaining-free `%` readout below `120 px`.
-- **Direct `zgui_ui` primitives**: Reuse `zgui_ui`'s `Empty`, `Spinner`, `Select`, `NativeSelect`, `Slider`, `ScrollArea`, and `Collapsible` alongside GDS's `ToggleSwitch`, `InputField`, `SearchChoiceField`, `ShortcutBadge`, and clipboard helpers.
+- **`Spinner` (`gds::ui::Spinner`)**: Single-quad analytical SDF coverage ring matching Lucide's optical weight (`16 px` inline default, `14 px` compact pills/status rows, `24–28 px` centered loading stages), sweeping a round-capped breathing arc over a subtle `14%` concentric track via a `1450 ms` `cubic-bezier(0.4, 0, 0.2, 1)` head/tail cycle and `2200 ms` orbital rotation without invoking the vector path rasterizer, and freezing to a static `260°` arc with zero frame requests under reduced motion.
+- **`CapacityBar` (`gds::ui::capacity::CapacityBar`)**: `4 px` storage usage track with `160 ms` determinate width interpolation, a `1650 ms` analytical SDF dual-wave elastic loading sweep (freezing to a centered `36%` muted pill under reduced motion so measuring never masquerades as usage), and automatic compact remaining-free `%` readout below `120 px`.
+- **Direct `zgui_ui` primitives**: Reuse `zgui_ui`'s `Empty`, `Select`, `NativeSelect`, `Slider`, `ScrollArea`, and `Collapsible` alongside GDS's `Spinner`, `ToggleSwitch`, `InputField`, `SearchChoiceField`, `ShortcutBadge`, and clipboard helpers.
 
 ## Status Popovers & Remote `DirectoryPicker`
 

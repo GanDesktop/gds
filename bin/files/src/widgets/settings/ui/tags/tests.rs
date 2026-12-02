@@ -7,14 +7,17 @@ use std::sync::{
     atomic::{AtomicUsize, Ordering},
 };
 
+use std::time::Duration;
+
 use gds::app::Gds;
 use gds::service::task_manager::Supervisor;
 use tokio::sync::oneshot;
 use zgui::prelude::*;
-use zgui::reactive::{Mounted, RwSignal, TestWaker, flush, install, set_frame_waker};
+use zgui::reactive::{FrameWaker, Mounted, RwSignal, flush, install, set_frame_waker};
 
-use super::{Probe, State};
+use super::Probe;
 use crate::entities::preferences::Preferences;
+use crate::widgets::settings::ui::probe::{NotifyWaker, ProbeState};
 
 type BoxProbeFuture = Pin<Box<dyn Future<Output = Result<(), String>> + Send>>;
 
@@ -35,7 +38,8 @@ impl Drop for DropSignal {
 #[test]
 fn changing_tag_commands_cancels_stale_inflight_probe_and_ignores_unrelated_edits() {
     let _ = install();
-    set_frame_waker(Arc::new(TestWaker::default()));
+    let waker = Arc::new(NotifyWaker::default());
+    set_frame_waker(Arc::clone(&waker) as Arc<dyn FrameWaker>);
     let supervisor = Supervisor::new(false).expect("start test supervisor");
 
     let started = Arc::new(AtomicUsize::new(0));
@@ -80,6 +84,12 @@ fn changing_tag_commands_cancels_stale_inflight_probe_and_ignores_unrelated_edit
         });
 
         flush();
+        assert_eq!(started.load(Ordering::SeqCst), 0);
+        assert_eq!(probe.state_untracked(), ProbeState::Idle);
+        assert!(!probe.checking_untracked(prefs.read_only()));
+
+        probe.activate();
+        flush();
         supervisor
             .block_on(first_started_rx)
             .expect("supervisor active")
@@ -110,15 +120,18 @@ fn changing_tag_commands_cancels_stale_inflight_probe_and_ignores_unrelated_edit
             .block_on(second_done_rx)
             .expect("supervisor active")
             .expect("second probe finished");
-        // Yield once so Tokio completes the wrapper future and wakes the local UI task.
-        supervisor
-            .block_on(tokio::task::yield_now())
-            .expect("supervisor yield");
-        flush();
-        flush();
+        waker.wait_until(Duration::from_secs(5), || {
+            !probe.checking_untracked(prefs.read_only())
+        });
 
         let expected_cmds = prefs.with_untracked(|p| p.tags.commands.clone());
-        assert_eq!(probe.state.get_untracked(), State::Ready(expected_cmds));
+        assert_eq!(
+            probe.state_untracked(),
+            ProbeState::Done {
+                key: expected_cmds,
+                value: Ok(()),
+            }
+        );
         assert!(probe.ready_untracked(prefs.read_only()));
     });
     root.unmount();

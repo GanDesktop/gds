@@ -15,7 +15,7 @@ use gds::{
 };
 use zgui::prelude::*;
 use zgui::reactive::{LocalStorage, RwSignal};
-use zgui::view::{FrameHandle, ListenerGuard};
+use zgui::view::FrameHandle;
 
 pub(in crate::pages::workspace) const MIN_DOCK_HEIGHT: f32 = 160.0;
 pub(in crate::pages::workspace) const DEFAULT_DOCK_HEIGHT: f32 = 280.0;
@@ -96,13 +96,6 @@ pub(in crate::pages::workspace) struct RenameDialogState {
     pub(in crate::pages::workspace) input_ref: NodeRef,
 }
 
-#[derive(Clone)]
-pub(in crate::pages::workspace) struct InternalFileDrag {
-    pub(in crate::pages::workspace) start: (f32, f32),
-    pub(in crate::pages::workspace) active: bool,
-    pub(in crate::pages::workspace) paths: Vec<PathBuf>,
-}
-
 pub(in crate::pages::workspace) struct DockInner {
     pub(in crate::pages::workspace) revision: RwSignal<u64, LocalStorage>,
     pub(in crate::pages::workspace) next_id: Cell<u64>,
@@ -119,9 +112,6 @@ pub(in crate::pages::workspace) struct DockInner {
     pub(in crate::pages::workspace) rename_dialog:
         RwSignal<Option<RenameDialogState>, LocalStorage>,
     pub(in crate::pages::workspace) pending_rename_focus: RefCell<Option<FrameHandle>>,
-    pub(in crate::pages::workspace) internal_drag: RefCell<Option<InternalFileDrag>>,
-    pub(in crate::pages::workspace) internal_drop_hover: RwSignal<bool, LocalStorage>,
-    pub(in crate::pages::workspace) drag_listeners: RefCell<Vec<ListenerGuard>>,
 }
 
 impl Drop for DockInner {
@@ -171,9 +161,6 @@ impl Dock {
                 pane_node: NodeRef::new(),
                 rename_dialog: RwSignal::new_local(None),
                 pending_rename_focus: RefCell::new(None),
-                internal_drag: RefCell::new(None),
-                internal_drop_hover: RwSignal::new_local(false),
-                drag_listeners: RefCell::new(Vec::new()),
             }),
         }
     }
@@ -239,30 +226,11 @@ impl Dock {
         self.inner.sessions.borrow().clone()
     }
 
-    pub(in crate::pages::workspace) fn cancel_drag_hover(&self) -> bool {
-        let was_active = self
-            .inner
-            .internal_drag
-            .borrow_mut()
-            .take()
-            .is_some_and(|drag| drag.active);
-        if self
-            .inner
-            .internal_drop_hover
-            .try_get_untracked()
-            .unwrap_or(false)
-        {
-            let _ = self.inner.internal_drop_hover.try_set(false);
-        }
-        was_active
-    }
-
     pub(in crate::pages::workspace) fn shutdown_all(&self, scope: Option<&Scope>) {
         if self.inner.sealed.replace(true) {
             return;
         }
         *self.inner.pending_rename_focus.borrow_mut() = None;
-        self.inner.drag_listeners.borrow_mut().clear();
         let drained: Vec<SessionEntry> = self.inner.sessions.borrow_mut().drain(..).collect();
         if drained.is_empty() {
             return;

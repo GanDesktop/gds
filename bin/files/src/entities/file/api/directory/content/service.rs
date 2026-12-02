@@ -140,11 +140,13 @@ impl MimeCatalog {
         });
     }
 
+    /// Installs an XDG MIME fixture on a standalone test `Gds` root that bypasses `FilesProcess`.
     #[cfg(test)]
-    pub(crate) fn with_fixture(app: &Gds) {
+    pub(crate) fn install_fixture(app: Gds) -> Gds {
         let catalog = Self::new();
         catalog.publish(MimeGeneration::new(MimeDatabase::from_xdg()));
-        catalog.install(app);
+        catalog.install(&app);
+        app
     }
 
     async fn load(tasks: &Scope) -> Result<MimeGeneration, Error> {

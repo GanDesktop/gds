@@ -14,7 +14,6 @@ use std::{
 use gds::app::Gds;
 use gds::appearance::motion::{WORKSPACE_DURATION_MS, ease_out_cubic, use_transition};
 use gds::i18n;
-use gds::ui::IconName;
 use gds::ui::button::{ButtonSize, IconButtonProps};
 use gds::ui::feedback::notifications::{NotificationHostProps, error as notify_error};
 use gds::ui::frame::{FooterProps, FrameProps, ToolbarProps, WorkspaceFrameProps};
@@ -27,13 +26,14 @@ use gds::ui::page::{
     PageTableAreaProps, PageTitleProps,
 };
 use gds::ui::window::{HeightTier, WindowControlsProps};
+use gds::ui::{IconName, SpinnerProps};
 use zgui::prelude::*;
 use zgui::reactive::{RenderEffect, RwSignal, Signal, enter_non_reactive_zone, on_cleanup_local};
 use zgui::view::time::{FrameHandle, Timers};
 use zgui::view::{Scoped, current_host, events, install_stylesheet};
 use zgui::vocab::{Role, Timestamp};
 use zgui::{css, view};
-use zgui_ui::{ButtonProps, ButtonVariant, SpinnerProps};
+use zgui_ui::{ButtonProps, ButtonVariant};
 
 use super::{
     chrome::{Chrome, subpage_toolbar_title},
@@ -319,28 +319,21 @@ fn use_tab_enter_opacity(active_tab_id: Signal<u64, LocalStorage>) -> Signal<f32
     #[derive(Default)]
     struct TabFadeState {
         started_at: Cell<Option<Timestamp>>,
-        last_frame_at: Cell<Option<Timestamp>>,
         frame_handle: RefCell<Option<FrameHandle>>,
     }
 
     impl TabFadeState {
         fn reset(&self) {
             self.started_at.set(None);
-            self.last_frame_at.set(None);
             let old = self.frame_handle.borrow_mut().take();
             drop(old);
         }
 
         fn step(&self, at: Timestamp) -> (f32, bool) {
-            let start = match self.started_at.get() {
-                Some(start) => start,
-                None => {
-                    let base = self.last_frame_at.get().unwrap_or(at);
-                    self.started_at.set(Some(base));
-                    base
-                }
-            };
-            self.last_frame_at.set(Some(at));
+            let start = self.started_at.get().unwrap_or_else(|| {
+                self.started_at.set(Some(at));
+                at
+            });
             let elapsed = (at - start).as_secs_f32();
             let duration = (WORKSPACE_DURATION_MS as f32) / 1000.0;
             let progress = (elapsed / duration).clamp(0.0, 1.0);
@@ -418,7 +411,6 @@ fn use_tab_enter_opacity(active_tab_id: Signal<u64, LocalStorage>) -> Signal<f32
 enum FileBody {
     Loading(Location),
     Empty(&'static str),
-    Network,
     Collection(CollectionBodyState),
     List,
     Grid,
@@ -439,7 +431,7 @@ impl WorkspaceView<'_> {
         let keytip_active = RwSignal::new_local(false);
         let hint_context = ctx.clone();
         let keytip_guard_fx = RenderEffect::new(move |_| {
-            let menu_open = !matches!(hint_context.0.menus.surface.get(), Surface::Closed);
+            let menu_open = !matches!(hint_context.services().menus.surface.get(), Surface::Closed);
             if menu_open && keytip_active.get_untracked() {
                 keytip_active.set(false);
             }
@@ -448,8 +440,8 @@ impl WorkspaceView<'_> {
 
         // `WindowHandle::size()` is already in `CssPx` and starts `(0.0, 0.0)` before Wayland
         // configure; ignore non-positive dimensions and do not divide by scale (#114).
-        let width_sig = ctx.0.window_width;
-        let height_sig = ctx.0.window_height;
+        let width_sig = ctx.chrome().window_width;
+        let height_sig = ctx.chrome().window_height;
         let apply_window_size = move |width: f32, height: f32| {
             if width.is_finite() && width > 0.0 {
                 width_sig.set(width);
@@ -458,7 +450,7 @@ impl WorkspaceView<'_> {
                 height_sig.set(height);
             }
         };
-        if let Some(window) = ctx.0.window.clone() {
+        if let Some(window) = ctx.services().window.clone() {
             let size = window.size();
             let win_fx = RenderEffect::new(move |_| {
                 let sz = size.get();
@@ -466,7 +458,7 @@ impl WorkspaceView<'_> {
             });
             on_cleanup_local(move || drop(win_fx));
         } else {
-            let root = ctx.0.root_focus;
+            let root = ctx.focus().root;
             let root_size = root.observe_border_size();
             let root_fx = RenderEffect::new(move |_| {
                 if let Some(sz) = root_size.get() {
@@ -482,15 +474,15 @@ impl WorkspaceView<'_> {
             move || ctx.pane() == Pane::Help
         });
 
-        let root_focus = ctx.0.root_focus;
-        let notice_sig = ctx.0.notice;
+        let root_focus = ctx.focus().root;
+        let notice_sig = ctx.chrome().notice;
 
         let keyboard = ctx.clone();
         let init_focus_ctx = ctx.clone();
         let mouse = ctx.clone();
         let main_ctx = ctx.clone();
         let prompt_ctx = ctx.clone();
-        let connector_view = ctx.0.connector.view();
+        let connector_view = ctx.services().connector.view();
         let menu_overlay = MenuHost(ctx).menu_overlay();
 
         view! {
@@ -521,12 +513,12 @@ impl WorkspaceView<'_> {
                             drop(shortcut_guard.borrow_mut().take());
                         });
 
-                        let content_focus = init_focus_ctx.0.content_focus;
+                        let content_focus = init_focus_ctx.focus().content;
                         let init_focus_fx = RenderEffect::new(move |_| {
                             if content_focus.get().is_some()
                                 && init_focus_ctx.pane_untracked() == Pane::Files
                                 && matches!(
-                                    init_focus_ctx.0.address_presentation.get_untracked(),
+                                    init_focus_ctx.chrome().address_presentation.get_untracked(),
                                     AddressPresentation::Breadcrumbs
                                 )
                                 && !gds::ui::keytips::has_active_modal_scope()
@@ -576,7 +568,7 @@ impl WorkspaceView<'_> {
     }
 
     fn help_view(&self) -> AnyView {
-        let root_ref = self.0.0.settings_node;
+        let root_ref = self.0.focus().settings;
         let back_click = self.0.clone();
 
         let back_button = AnyView::new(view! {
@@ -603,7 +595,7 @@ impl WorkspaceView<'_> {
                 FilesHelp()
             }
         });
-        let empty_status = AnyView::new(view! { box() });
+        let empty_status = AnyView::new(());
 
         AnyView::new(view! {
             Frame(without_sidebar = true, class = "gds-files-frame") {
@@ -640,7 +632,7 @@ impl WorkspaceView<'_> {
 
         let workspace_col = NodeRef::new();
         let workspace_size = workspace_col.observe_border_size();
-        let window_scale = ctx.0.window.as_ref().map(|window| window.scale());
+        let window_scale = ctx.services().window.as_ref().map(|window| window.scale());
         let workspace_width = Signal::derive_local(move || {
             let size = workspace_size.get()?;
             let scale = window_scale.map_or_else(|| workspace_col.scale(), |scale| scale.get());
@@ -649,7 +641,9 @@ impl WorkspaceView<'_> {
         let resize_ctx = ctx.clone();
         let term_size_fx = RenderEffect::new(move |_| {
             if let Some(sz) = workspace_size.get() {
-                let s = workspace_col.scale().max(1.0);
+                let s = window_scale
+                    .map_or_else(|| workspace_col.scale(), |scale| scale.get())
+                    .max(1.0);
                 let w = sz.width.0 / s;
                 let h = sz.height.0 / s;
                 if w.is_finite() && h.is_finite() && w > 0.0 && h > 0.0 {
@@ -731,7 +725,7 @@ impl WorkspaceView<'_> {
                         let settings_sidebar = settings.sidebar(pres_initial);
                         let settings_content = AnyView::new(view! {
                             box(
-                                node_ref = cb.0.settings_node,
+                                node_ref = cb.focus().settings,
                                 tabindex = Focus::Sequential,
                                 class = "gds-files-settings-host"
                             ) {
@@ -748,8 +742,7 @@ impl WorkspaceView<'_> {
                         })
                     }
                     Pane::Files => {
-                        let pres_initial = sidebar_pres.get_untracked();
-                        let files_sidebar = Chrome(&sidebar_ctx).sidebar(pres_initial);
+                        let files_sidebar = Chrome(&sidebar_ctx).sidebar();
                         let files_content =
                             WorkspaceView(&content_ctx).file_content(workspace_width);
                         let drag_overlay = DragHost(&content_ctx).drag_overlay();
@@ -767,7 +760,7 @@ impl WorkspaceView<'_> {
                                         class = "gds-files-workspace-frame"
                                     ) {}
                                     Show(when = move || picker_is_none.get()) {
-                                        {{TerminalDock(&term_ctx).terminal_view(pres_initial)}}
+                                        {{TerminalDock(&term_ctx).terminal_view()}}
                                     }
                                     {drag_overlay}
                                 }
@@ -787,7 +780,7 @@ impl WorkspaceView<'_> {
 
     fn footer_controls(&self) -> AnyView {
         let ctx = self.0;
-        let terminal_sig = ctx.0.terminal;
+        let terminal_sig = ctx.chrome().terminal;
         let click_ctx = ctx.clone();
         let terminal_toggled = Signal::derive_local(move || terminal_sig.get());
         let terminal_label = Signal::derive_local(move || {
@@ -799,7 +792,12 @@ impl WorkspaceView<'_> {
         });
         let terminal_enabled = local_memo({
             let ctx = ctx.clone();
-            move || ctx.0.preferences.state().with(|p| p.terminal_enabled())
+            move || {
+                ctx.services()
+                    .preferences
+                    .state()
+                    .with(|p| p.terminal_enabled())
+            }
         });
         let visible = Signal::derive_local({
             let ctx = ctx.clone();
@@ -886,16 +884,16 @@ impl WorkspaceView<'_> {
         let search_text_ctx = ctx.clone();
         let search_ime_ctx = ctx.clone();
 
-        let content_ref = ctx.0.content_focus;
+        let content_ref = ctx.focus().content;
 
         let region_attrs =
             surface_with_shortcut(content_ref, Some(Command::FocusContent.shortcut()));
         let keyboard_modality = use_keyboard_modality(content_ref);
         let direct_focus_visible = use_focus_visible(content_ref);
-        let visible_sig = ctx.0.list_focus_visible;
+        let visible_sig = ctx.focus().list_focus_visible;
         {
             let sync_ctx = ctx.clone();
-            let list_ref = ctx.0.list;
+            let list_ref = ctx.focus().list;
             let host_focus = current_host().map(|host| host.focused());
             let focus_sync_fx = RenderEffect::new(move |_| {
                 let direct_ring = direct_focus_visible.get();
@@ -906,7 +904,7 @@ impl WorkspaceView<'_> {
                     let direct = self_id.is_some() && active == self_id;
                     let inside =
                         active.is_some_and(|id| self_id == Some(id) || content_ref.contains(id));
-                    sync_ctx.0.list_focused.set(inside);
+                    sync_ctx.focus().list_focused.set(inside);
                     let on_surface = direct
                         || active.is_some_and(|id| {
                             list_ref.get_untracked() == Some(id) || list_ref.contains(id)
@@ -938,13 +936,27 @@ impl WorkspaceView<'_> {
             let ctx = ctx.clone();
             move || WorkspaceView(&ctx).file_body()
         });
-        let is_network = local_memo(move || matches!(body.get(), FileBody::Network));
+        let is_network = local_memo({
+            let ctx = ctx.clone();
+            move || {
+                let filter_empty = ctx.inputs().filter.with(String::is_empty);
+                ctx.read_structure(|state| {
+                    let tab = state.tab();
+                    let loading_screen = match tab.navigation.load_phase() {
+                        LoadPhase::PendingInitial(_) => true,
+                        LoadPhase::StreamingPartial(_) => tab.rows.is_empty() && filter_empty,
+                        LoadPhase::Idle => false,
+                    };
+                    !loading_screen && matches!(tab.contents, Contents::Network { .. })
+                })
+            }
+        });
 
         let details_goal = Signal::derive_local({
             let ctx = ctx.clone();
             move || {
                 if Geometry(&ctx).details_permitted()
-                    && ctx.0.details.get()
+                    && ctx.chrome().details.get()
                     && UiState(&ctx).details_available_structure()
                 {
                     1.0_f32
@@ -967,7 +979,7 @@ impl WorkspaceView<'_> {
             }
         });
 
-        let content_width = ctx.0.content_width;
+        let content_width = ctx.chrome().content_width;
         let sidebar_width = ctx.sidebar_width();
         // Use the same pane widths as layout so column and grid bindings settle before layout.
         let size_fx = RenderEffect::new(move |_| {
@@ -1022,11 +1034,15 @@ impl WorkspaceView<'_> {
                 ) {
                     {{move || {
                         if is_network.get() {
-                            // `collections/network.rs` renders its own `ContentPage` and `HeightTier::Normal` `PageHeader`.
+                            let _z = enter_non_reactive_zone();
+                            // `collections/network.rs` renders a stable `ContentPage` with its own
+                            // `HeightTier::Normal` `PageHeader`, notices, and memoized body hole.
                             let picker_footer = PickerView(&content_ctx).picker_footer();
+                            let network = DragHost(&content_ctx)
+                                .background_drop_target(Collections(&content_ctx).network_content());
                             AnyView::new(view! {
                                 column(class = "gds-files-workspace-column") {
-                                    {{Collections(&content_ctx).network_content()}}
+                                    {network}
                                     {picker_footer}
                                 }
                             })
@@ -1055,7 +1071,7 @@ impl WorkspaceView<'_> {
                                                     }
                                                     PageActions(class = "gds-files-page-actions") {
                                                         {filter_view}
-                                                        {move || WorkspaceView(&actions_ctx).page_actions()}
+                                                        {WorkspaceView(&actions_ctx).page_actions()}
                                                     }
                                                 }
                                             }
@@ -1113,7 +1129,7 @@ impl WorkspaceView<'_> {
     }
 
     fn page_notice(&self) -> Option<AnyView> {
-        let filter_empty = self.0.0.filter.with(String::is_empty);
+        let filter_empty = self.0.inputs().filter.with(String::is_empty);
         if let Some(location) = self.0.read(|state| {
             let tab = state.tab();
             match tab.navigation.load_phase() {
@@ -1147,7 +1163,7 @@ impl WorkspaceView<'_> {
     }
 
     fn file_body(&self) -> FileBody {
-        let filter_empty = self.0.0.filter.with(String::is_empty);
+        let filter_empty = self.0.inputs().filter.with(String::is_empty);
         if let Some(location) = self.0.read(|state| {
             let tab = state.tab();
             match tab.navigation.load_phase() {
@@ -1165,21 +1181,16 @@ impl WorkspaceView<'_> {
         }
         self.0.read(|state| {
             let tab = state.tab();
-            match &tab.contents {
-                Contents::Network { .. } => FileBody::Network,
-                _ => {
-                    if tab.rows.is_empty() {
-                        FileBody::Empty(if filter_empty {
-                            "empty-directory"
-                        } else {
-                            "empty-filter"
-                        })
-                    } else if tab.mode == ViewMode::Grid {
-                        FileBody::Grid
-                    } else {
-                        FileBody::List
-                    }
-                }
+            if tab.rows.is_empty() {
+                FileBody::Empty(if filter_empty {
+                    "empty-directory"
+                } else {
+                    "empty-filter"
+                })
+            } else if tab.mode == ViewMode::Grid {
+                FileBody::Grid
+            } else {
+                FileBody::List
             }
         })
     }
@@ -1189,7 +1200,6 @@ impl WorkspaceView<'_> {
         match body {
             FileBody::Loading(location) => self.location_loading(&location),
             FileBody::Collection(state) => drag.background_drop_target(state.view(self.0)),
-            FileBody::Network => drag.background_drop_target(Collections(self.0).network_content()),
             FileBody::Empty(message) => {
                 let target = self.empty_view(message);
                 MenuHost(self.0).directory_menu(drag.background_drop_target(target))
@@ -1220,7 +1230,7 @@ impl WorkspaceView<'_> {
         let cancel = self.0.clone();
         AnyView::new(view! {
             column(class = "gds-files-state-center") {
-                Spinner()
+                Spinner(size = 28.0)
                 text {{message}}
                 Button(
                     variant = ButtonVariant::Outline,
@@ -1231,7 +1241,7 @@ impl WorkspaceView<'_> {
     }
 
     fn empty_view(&self, message: &'static str) -> AnyView {
-        let focus_visible = self.0.0.list_focus_visible;
+        let focus_visible = self.0.focus().list_focus_visible;
         AnyView::new(view! {
             PageTableArea(class = "gds-files-table-area") {
                 column(
@@ -1245,15 +1255,28 @@ impl WorkspaceView<'_> {
     }
 
     fn page_actions(&self) -> AnyView {
-        if Geometry(self.0).actions_collapsed() {
-            return MenuHost(self.0).page_menu();
+        #[derive(Clone, Copy, PartialEq, Eq)]
+        enum PageActionsMode {
+            Collapsed,
+            Special,
+            Standard,
         }
-        if let Some(actions) = MenuHost(self.0).special_page_actions() {
-            return actions;
-        }
+
         let ctx = self.0.clone();
+        let mode = local_memo({
+            let ctx = ctx.clone();
+            move || {
+                if Geometry(&ctx).actions_collapsed() {
+                    PageActionsMode::Collapsed
+                } else if MenuHost(&ctx).has_special_page_actions() {
+                    PageActionsMode::Special
+                } else {
+                    PageActionsMode::Standard
+                }
+            }
+        });
         let layout = local_memo({
-            let ctx = self.0.clone();
+            let ctx = ctx.clone();
             move || {
                 let grid = ctx.read_structure(|state| state.tab().mode == ViewMode::Grid);
                 let details_avail = Geometry(&ctx).details_permitted()
@@ -1261,81 +1284,93 @@ impl WorkspaceView<'_> {
                 (grid, details_avail)
             }
         });
-        AnyView::new(view! {
-            {{move || {
-                let (grid, details_avail) = layout.get();
-                let _z = enter_non_reactive_zone();
-                let fav_ctx = ctx.clone();
-                let favorite = Signal::derive_local(move || {
-                    fav_ctx.read_structure(|state| {
-                        state.places.is_favorite(state.tab().navigation.location())
-                    })
-                });
-                let prefs = ctx.0.preferences.state();
-                let hidden = Signal::derive_local(move || prefs.with(|p| p.files.show_hidden));
-                let details: Signal<bool, LocalStorage> = ctx.0.details.into();
-                let view_host = WorkspaceView(&ctx);
-                let details_button = details_avail.then(|| {
-                    view_host.control(
-                        IconName::Info,
-                        "details-toggle",
-                        |c| Inspection(c).toggle_details(),
-                        Some(Command::Details),
-                        Some(details),
-                    )
-                });
+        AnyView::new(move || {
+            let current_mode = mode.get();
+            let _z = enter_non_reactive_zone();
+            match current_mode {
+                PageActionsMode::Collapsed => MenuHost(&ctx).page_menu(),
+                PageActionsMode::Special => MenuHost(&ctx).special_page_actions(),
+                PageActionsMode::Standard => {
+                    let ctx = ctx.clone();
+                    AnyView::new(view! {
+                        {{move || {
+                            let (grid, details_avail) = layout.get();
+                            let _z = enter_non_reactive_zone();
+                            let fav_ctx = ctx.clone();
+                            let favorite = Signal::derive_local(move || {
+                                fav_ctx.read_structure(|state| {
+                                    state.places.is_favorite(state.tab().navigation.location())
+                                })
+                            });
+                            let prefs = ctx.services().preferences.state();
+                            let hidden =
+                                Signal::derive_local(move || prefs.with(|p| p.files.show_hidden));
+                            let details: Signal<bool, LocalStorage> = ctx.chrome().details.into();
+                            let view_host = WorkspaceView(&ctx);
+                            let details_button = details_avail.then(|| {
+                                view_host.control(
+                                    IconName::Info,
+                                    "details-toggle",
+                                    |c| Inspection(c).toggle_details(),
+                                    Some(Command::Details),
+                                    Some(details),
+                                )
+                            });
 
-                view! {
-                    row(class = "gds-files-page-action-strip") {
-                        {{view_host.control(
-                            if grid { IconName::List } else { IconName::LayoutGrid },
-                            "view-toggle",
-                            |c| Navigator(c).toggle_view(),
-                            Some(Command::ViewMode),
-                            None,
-                        )}}
-                        {{view_host.control(
-                            IconName::Star,
-                            "favorite-toggle",
-                            |c| Navigator(c).favorite(),
-                            Some(Command::Favorite),
-                            Some(favorite),
-                        )}}
-                        {{MenuHost(&ctx).column_menu()}}
-                        {{view_host.control(
-                            IconName::Eye,
-                            "show-hidden",
-                            |c| c.edit_preferences(|preferences| {
-                                preferences.files.show_hidden = !preferences.files.show_hidden;
-                            }),
-                            Some(Command::Hidden),
-                            Some(hidden),
-                        )}}
-                        {details_button}
-                        {{view_host.control(
-                            IconName::RefreshCw,
-                            "refresh",
-                            |c| Navigator(c).refresh_mime_and_files(),
-                            Some(Command::Refresh),
-                            None,
-                        )}}
-                    }
+                            view! {
+                                row(class = "gds-files-page-action-strip") {
+                                    {{view_host.control(
+                                        if grid { IconName::List } else { IconName::LayoutGrid },
+                                        "view-toggle",
+                                        |c| Navigator(c).toggle_view(),
+                                        Some(Command::ViewMode),
+                                        None,
+                                    )}}
+                                    {{view_host.control(
+                                        IconName::Star,
+                                        "favorite-toggle",
+                                        |c| Navigator(c).favorite(),
+                                        Some(Command::Favorite),
+                                        Some(favorite),
+                                    )}}
+                                    {{MenuHost(&ctx).column_menu()}}
+                                    {{view_host.control(
+                                        IconName::Eye,
+                                        "show-hidden",
+                                        |c| c.edit_preferences(|preferences| {
+                                            preferences.files.show_hidden = !preferences.files.show_hidden;
+                                        }),
+                                        Some(Command::Hidden),
+                                        Some(hidden),
+                                    )}}
+                                    {details_button}
+                                    {{view_host.control(
+                                        IconName::RefreshCw,
+                                        "refresh",
+                                        |c| Navigator(c).refresh_mime_and_files(),
+                                        Some(Command::Refresh),
+                                        None,
+                                    )}}
+                                }
+                            }
+                        }}}
+                    })
                 }
-            }}}
+            }
         })
     }
 
     fn status(&self) -> String {
         let visible_volumes = self
             .0
-            .0
+            .services()
             .volumes
             .snapshot()
             .volumes
             .iter()
             .filter(|volume| volume.visible)
             .count();
-        let filter = self.0.0.filter.get();
+        let filter = self.0.inputs().filter.get();
         self.0.read(|state| {
             let tab = state.tab();
             match tab.navigation.load_phase() {

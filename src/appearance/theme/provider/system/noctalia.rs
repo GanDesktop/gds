@@ -10,7 +10,7 @@ use serde::{Deserialize, Serialize};
 use tokio_util::sync::CancellationToken;
 use zgui::canvas::zgui_color::Color;
 
-use super::super::{Loaded, color::hex_color, read};
+use super::super::{Loaded, color::hex_color};
 use super::material::{self, Parsed};
 use crate::{
     appearance::theme::{Error, ModePreference, TerminalColors},
@@ -21,6 +21,8 @@ pub(super) const TEMPLATE: &str = include_str!("noctalia/assets/gds.json");
 const SCHEMA_VERSION: u64 = 1;
 const PROVIDER_NAME: &str = "Noctalia";
 const MAX_NOCTALIA_EXPORT_BYTES: u64 = 2 * 1024 * 1024;
+#[cfg(unix)]
+const MAX_IPC_RESPONSE_BYTES: u64 = 64 * 1024;
 const MANAGED_HEADER: &str =
     "# Automatically managed by GDS. Remove this comment to keep custom edits.\n";
 
@@ -94,9 +96,9 @@ enum SyncOutcome {
 }
 
 #[cfg(unix)]
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(Debug, PartialEq, Eq)]
 enum WaitOutcome {
-    Ready,
+    Ready(Vec<u8>),
     TimedOut,
 }
 
@@ -193,20 +195,36 @@ pub(super) fn load_with_cancel(
     };
 
     #[cfg(unix)]
-    if output_missing && render_queued {
-        let _ = wait_for_file(&output, None, cancel)?;
-    }
+    let waited_bytes = if output_missing && render_queued {
+        match wait_for_file(&output, None, cancel)? {
+            WaitOutcome::Ready(bytes) => Some(bytes),
+            WaitOutcome::TimedOut => None,
+        }
+    } else {
+        None
+    };
 
     if cancel.is_some_and(CancellationToken::is_cancelled) {
         return Err(Error::Cancelled);
     }
 
-    let first_snapshot =
-        regular_file::read_bounded(&output, MAX_NOCTALIA_EXPORT_BYTES, SymlinkPolicy::Follow)
-            .ok()
-            .map(|read| read.contents);
+    #[cfg(unix)]
+    let first_bytes = match waited_bytes {
+        Some(bytes) => Ok(bytes),
+        None => read_export(&output),
+    };
+    #[cfg(not(unix))]
+    let first_bytes = read_export(&output);
 
-    match read(&output).and_then(|contents| parse(&contents, &output, preference)) {
+    let (first_snapshot, initial) = match first_bytes {
+        Ok(bytes) => {
+            let parsed = parse_bytes(&bytes, &output, preference);
+            (Some(bytes), parsed)
+        }
+        Err(error) => (None, Err(error)),
+    };
+
+    match initial {
         Ok(parsed) => Ok(Loaded {
             palette: parsed.palette,
             mode: parsed.mode,
@@ -214,31 +232,42 @@ pub(super) fn load_with_cancel(
         }),
         #[cfg(unix)]
         Err(initial_error) if render_queued => {
-            let wait_outcome = wait_for_file(&output, first_snapshot.as_deref(), cancel)?;
-            match read(&output).and_then(|contents| parse(&contents, &output, preference)) {
-                Ok(parsed) => Ok(Loaded {
-                    palette: parsed.palette,
-                    mode: parsed.mode,
-                    source_path: Some(output),
-                }),
-                Err(retry_error) => {
-                    let retry = match wait_outcome {
-                        WaitOutcome::Ready => retry_error,
-                        WaitOutcome::TimedOut => Error::provider(
-                            PROVIDER_NAME,
-                            "wait_for_render",
-                            format!(
-                                "timed out after {}ms waiting for {}; last error: {retry_error}",
-                                RENDER_WAIT_BUDGET.as_millis(),
-                                output.display()
-                            ),
-                        ),
-                    };
-                    Err(Error::ProviderRetry {
+            match wait_for_file(&output, first_snapshot.as_deref(), cancel)? {
+                WaitOutcome::Ready(bytes) => match parse_bytes(&bytes, &output, preference) {
+                    Ok(parsed) => Ok(Loaded {
+                        palette: parsed.palette,
+                        mode: parsed.mode,
+                        source_path: Some(output),
+                    }),
+                    Err(retry_error) => Err(Error::ProviderRetry {
                         provider: PROVIDER_NAME,
                         initial: Box::new(initial_error),
-                        retry: Box::new(retry),
-                    })
+                        retry: Box::new(retry_error),
+                    }),
+                },
+                WaitOutcome::TimedOut => {
+                    match read_export(&output)
+                        .and_then(|bytes| parse_bytes(&bytes, &output, preference))
+                    {
+                        Ok(parsed) => Ok(Loaded {
+                            palette: parsed.palette,
+                            mode: parsed.mode,
+                            source_path: Some(output),
+                        }),
+                        Err(retry_error) => Err(Error::ProviderRetry {
+                            provider: PROVIDER_NAME,
+                            initial: Box::new(initial_error),
+                            retry: Box::new(Error::provider(
+                                PROVIDER_NAME,
+                                "wait_for_render",
+                                format!(
+                                    "timed out after {}ms waiting for {}; last error: {retry_error}",
+                                    RENDER_WAIT_BUDGET.as_millis(),
+                                    output.display()
+                                ),
+                            )),
+                        }),
+                    }
                 }
             }
         }
@@ -255,6 +284,25 @@ pub(super) fn load_with_cancel(
             }
         }
     }
+}
+
+#[cfg(any(unix, test))]
+fn read_export(path: &Path) -> Result<Vec<u8>, Error> {
+    regular_file::read_bounded(path, MAX_NOCTALIA_EXPORT_BYTES, SymlinkPolicy::Follow)
+        .map(|read| read.contents)
+        .map_err(|source| Error::Read {
+            path: path.to_owned(),
+            source,
+        })
+}
+
+#[cfg(any(unix, test))]
+fn parse_bytes(bytes: &[u8], path: &Path, preference: ModePreference) -> Result<Parsed, Error> {
+    let contents = std::str::from_utf8(bytes).map_err(|error| Error::Read {
+        path: path.to_owned(),
+        source: std::io::Error::new(std::io::ErrorKind::InvalidData, error),
+    })?;
+    parse(contents, path, preference)
 }
 
 #[cfg(any(unix, test))]
@@ -396,16 +444,19 @@ fn send_ipc(socket: &Path, command: &str) -> Result<(), Error> {
         )
     })?;
     let mut response = String::new();
-    stream.read_to_string(&mut response).map_err(|error| {
-        Error::provider(
-            PROVIDER_NAME,
-            "ipc_read",
-            format!(
-                "failed reading `{command}` reply from {}: {error}",
-                socket.display()
-            ),
-        )
-    })?;
+    stream
+        .take(MAX_IPC_RESPONSE_BYTES)
+        .read_to_string(&mut response)
+        .map_err(|error| {
+            Error::provider(
+                PROVIDER_NAME,
+                "ipc_read",
+                format!(
+                    "failed reading `{command}` reply from {}: {error}",
+                    socket.display()
+                ),
+            )
+        })?;
     if response.starts_with("ok") {
         Ok(())
     } else {
@@ -437,7 +488,7 @@ fn wait_for_file(
             && !read.contents.is_empty()
             && previous != Some(read.contents.as_slice())
         {
-            return Ok(WaitOutcome::Ready);
+            return Ok(WaitOutcome::Ready(read.contents));
         }
         let now = Instant::now();
         if now >= deadline {

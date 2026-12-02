@@ -127,10 +127,10 @@ fn footer_terminal_node() -> Option<NodeRef> {
 }
 
 fn assert_content_width_matches_layout(browser: &Browser) {
-    let node = browser.0.content_focus;
+    let node = browser.focus().content;
     let bounds = node.bounds().expect("file content has completed layout");
     let measured = bounds.size.width.0;
-    let expected = browser.0.content_width.get_untracked() * node.scale();
+    let expected = browser.chrome().content_width.get_untracked() * node.scale();
     assert!(
         (measured - expected).abs() <= 1.0,
         "file content width was {measured} device pixels, expected {expected}"

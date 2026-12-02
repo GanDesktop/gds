@@ -113,7 +113,7 @@ fn text_hits_cached_labels_without_isolating_marks() {
             let mut cached = Catalog::new(Language::English, &[]).expect("bundled fluent");
             cached
                 .labels
-                .insert("test-cache-only".to_owned(), Arc::from("from-cache"));
+                .insert("test-cache-only".to_owned(), Box::from("from-cache"));
             gds.i18n().install_catalog(cached);
             assert_eq!(text("test-cache-only"), "from-cache");
 
@@ -142,4 +142,61 @@ fn text_hits_cached_labels_without_isolating_marks() {
             assert!(reported.contains("test-param-msg"));
         });
     root.unmount();
+}
+
+#[test]
+fn bundled_settings_and_form_keys_resolve_and_allow_application_overrides() {
+    for language in [Language::English, Language::Chinese] {
+        let catalog = Catalog::new(language, &[]).expect("bundled suite catalog");
+        for key in [
+            "form-clear",
+            "settings-appearance",
+            "settings-reset-default",
+            "settings-auto-apply",
+            "appearance-rounded-corners",
+            "appearance-animations",
+            "theme-source",
+            "theme-system",
+            "theme-builtin",
+            "theme-custom",
+            "theme-builtin-selection",
+            "theme-custom-selection",
+            "theme-search",
+            "theme-mode",
+            "theme-mode-system",
+            "theme-light",
+            "theme-dark",
+            "theme-opacity",
+            "sidebar-opacity",
+            "theme-bamboo",
+            "theme-retro",
+            "theme-neon",
+            "theme-macaron",
+            "theme-high-contrast",
+            "theme-aero",
+            "font-sample",
+        ] {
+            assert!(
+                catalog.text(key).is_some_and(|v| !v.is_empty()),
+                "missing bundled key `{key}` for {language:?}"
+            );
+        }
+        let mut args = FluentArgs::new();
+        args.set("error", "disk full");
+        for key in ["settings-apply-failed", "settings-save-failed"] {
+            assert!(
+                catalog
+                    .format(key, &args)
+                    .is_some_and(|v| v.contains("disk full")),
+                "missing parameterized bundled key `{key}` for {language:?}"
+            );
+        }
+    }
+
+    let overridden = Catalog::new(Language::English, &["theme-source = Custom source"])
+        .expect("application resources may override suite defaults");
+    assert_eq!(overridden.text("theme-source"), Some("Custom source"));
+
+    let duplicate = Catalog::new(Language::English, &["app-dup = First", "app-dup = Second"]);
+    assert!(matches!(duplicate, Err(Error::Bundle(_))));
 }

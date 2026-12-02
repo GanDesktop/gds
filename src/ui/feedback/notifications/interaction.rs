@@ -17,16 +17,21 @@ pub(crate) fn focus_in(queue: NotificationQueue) {
         queue.clear_focus(true);
         return;
     }
-    let items = queue.items().get_untracked();
-    if items.is_empty() {
+    let selected = queue.selected_id().get_untracked();
+    let target_id = queue.items().with_untracked(|items| {
+        if items.is_empty() {
+            return None;
+        }
+        Some(
+            selected
+                .filter(|id| items.iter().any(|item| item.id == *id))
+                .unwrap_or(items[0].id),
+        )
+    });
+    let Some(target_id) = target_id else {
         return;
-    }
+    };
     queue.capture_previous_focus();
-    let target_id = queue
-        .selected_id()
-        .get_untracked()
-        .filter(|id| items.iter().any(|item| item.id == *id))
-        .unwrap_or(items[0].id);
     queue.focus_notification(target_id);
 }
 
@@ -38,16 +43,15 @@ pub fn close_current() {
 }
 
 pub(crate) fn close_current_in(queue: NotificationQueue) {
-    let items = queue.items().get_untracked();
-    let target = if queue.focused().get_untracked() {
-        queue
-            .selected_id()
-            .get_untracked()
+    let focused = queue.focused().get_untracked();
+    let selected = focused
+        .then(|| queue.selected_id().get_untracked())
+        .flatten();
+    let target = queue.items().with_untracked(|items| {
+        selected
             .filter(|id| items.iter().any(|item| item.id == *id))
             .or_else(|| items.first().map(|item| item.id))
-    } else {
-        items.first().map(|item| item.id)
-    };
+    });
     if let Some(id) = target {
         queue.dismiss(id);
     }
@@ -86,46 +90,56 @@ pub(crate) fn select_prev_in(queue: NotificationQueue) {
 }
 
 pub(crate) fn select_first_in(queue: NotificationQueue) {
-    if let Some(first) = queue.items().get_untracked().first() {
-        queue.focus_notification(first.id);
+    if let Some(id) = queue
+        .items()
+        .with_untracked(|items| items.first().map(|item| item.id))
+    {
+        queue.focus_notification(id);
     }
 }
 
 pub(crate) fn select_last_in(queue: NotificationQueue) {
-    if let Some(last) = queue.items().get_untracked().last() {
-        queue.focus_notification(last.id);
+    if let Some(id) = queue
+        .items()
+        .with_untracked(|items| items.last().map(|item| item.id))
+    {
+        queue.focus_notification(id);
     }
 }
 
 pub(crate) fn copy_selected_in(queue: NotificationQueue) {
-    let items = queue.items().get_untracked();
-    let target = queue
-        .selected_id()
-        .get_untracked()
-        .and_then(|id| items.iter().find(|item| item.id == id))
-        .or_else(|| items.first());
-    if let Some(entry) = target
+    let selected = queue.selected_id().get_untracked();
+    let copied = queue.items().with_untracked(|items| {
+        selected
+            .and_then(|id| items.iter().find(|item| item.id == id))
+            .or_else(|| items.first())
+            .map(|entry| entry.report.copy_text())
+    });
+    if let Some(text) = copied
         && let Some(clipboard) = try_use_clipboard()
     {
-        clipboard.set_text(ClipboardKind::Standard, entry.report.copy_text());
+        clipboard.set_text(ClipboardKind::Standard, text);
     }
 }
 
 fn move_selection(queue: NotificationQueue, delta: isize) {
-    let items = queue.items().get_untracked();
-    if items.is_empty() {
-        return;
+    let selected = queue.selected_id().get_untracked();
+    let next_id = queue.items().with_untracked(|items| {
+        if items.is_empty() {
+            return None;
+        }
+        let current_index = selected
+            .and_then(|id| items.iter().position(|item| item.id == id))
+            .unwrap_or(0);
+        let len = items.len();
+        let next_index = if delta >= 0 {
+            (current_index + 1).min(len - 1)
+        } else {
+            current_index.saturating_sub(1)
+        };
+        Some(items[next_index].id)
+    });
+    if let Some(id) = next_id {
+        queue.focus_notification(id);
     }
-    let current_index = queue
-        .selected_id()
-        .get_untracked()
-        .and_then(|id| items.iter().position(|item| item.id == id))
-        .unwrap_or(0);
-    let len = items.len();
-    let next_index = if delta >= 0 {
-        (current_index + 1).min(len - 1)
-    } else {
-        current_index.saturating_sub(1)
-    };
-    queue.focus_notification(items[next_index].id);
 }

@@ -12,13 +12,12 @@ use gds::{
 use zgui::prelude::*;
 use zgui::reactive::{Owner, on_cleanup_local};
 
-use super::{APP_ID, PICKER_APP_ID};
 use crate::{
     entities::location::{
         places::{Error as PlacesError, Places, Storage},
         volumes,
     },
-    features::pick_files as picker,
+    features::{file_operations::PreviewSession, pick_files as picker},
     pages::workspace::{Browser, LaunchOptions, PropertiesWindows, WeakBrowser},
 };
 
@@ -26,8 +25,9 @@ use crate::{
 pub(super) struct Host(Rc<Windows>);
 
 struct Windows {
+    app_id: &'static str,
     properties: PropertiesWindows,
-    previews: super::PreviewSession,
+    previews: PreviewSession,
     tasks: Scope,
     home: PathBuf,
     storage: Arc<Storage>,
@@ -38,7 +38,6 @@ struct Windows {
 }
 
 struct State {
-    notices: Vec<String>,
     windows: Vec<OpenWindow>,
     pending: usize,
 }
@@ -71,15 +70,16 @@ impl OpenWindow {
 
 impl Host {
     pub fn new(
-        previews: super::PreviewSession,
+        app_id: &'static str,
+        previews: PreviewSession,
         tasks: Scope,
         home: PathBuf,
         storage: Arc<Storage>,
-        notices: Vec<String>,
         keep_alive: bool,
     ) -> Self {
         let volumes = volumes::Service::new(tasks.clone());
         Self(Rc::new(Windows {
+            app_id,
             properties: PropertiesWindows::default(),
             previews,
             tasks,
@@ -93,7 +93,6 @@ impl Host {
                     .filter(|token| !token.is_empty()),
             ),
             state: RefCell::new(State {
-                notices,
                 windows: Vec::new(),
                 pending: 0,
             }),
@@ -161,8 +160,7 @@ impl Host {
             .as_ref()
             .and_then(|cmd| (!cmd.startup_id.is_empty()).then(|| cmd.startup_id.clone()))
             .or(startup_token);
-        let app_id = if picking { PICKER_APP_ID } else { APP_ID };
-        let mut options = gds::ui::window::workspace_options(title, Some(app_id));
+        let mut options = gds::ui::window::workspace_options(title, Some(self.0.app_id));
         if let Some((parent, modal)) = parent {
             options = options.with_external_parent(parent, modal);
         }
@@ -196,7 +194,7 @@ impl Host {
                 host.0.volumes.clone(),
                 Rc::new(move |start| request_host.request(start, None)),
             );
-            let notices = {
+            {
                 let mut state = host.0.state.borrow_mut();
                 state.pending = state.pending.saturating_sub(1);
                 state.windows.push(OpenWindow {
@@ -204,10 +202,6 @@ impl Host {
                     owner,
                     browser: browser.downgrade(),
                 });
-                std::mem::take(&mut state.notices)
-            };
-            for notice in notices {
-                browser.report_notice(notice);
             }
             if let Some(command) = command_slot.borrow_mut().take() {
                 browser.apply_desktop_command(&host.0.properties, command);
@@ -260,90 +254,125 @@ impl Host {
         });
     }
 
-    pub fn dispatch_desktop(&self, command: Command) {
-        if let Request::ShowProperties { paths } = command.request {
-            // Standalone properties windows are self-contained and must not spawn, focus, or
-            // mutate tabs/details state in any main browser window.
-            self.0.properties.open(paths, &command.startup_id);
-            return;
-        }
-        let force_new_window = matches!(
-            command.request,
-            Request::Activate { new_window: true }
-                | Request::NewWindow { .. }
-                | Request::OpenLocations {
-                    new_window: true,
-                    ..
-                }
-        );
-        if !force_new_window {
-            let candidates = self.0.state.borrow().windows.clone();
-            if let Some(window) = candidates
-                .iter()
-                .rev()
-                .find(|window| window.active())
-                .or_else(|| {
-                    candidates
-                        .iter()
-                        .rev()
-                        .find(|window| window.browser().is_some())
-                })
-            {
-                window.apply(&self.0.properties, command);
-                return;
-            }
-        }
-        let mut command = command;
-        match command.request {
-            Request::OpenLocations {
-                ref mut new_window, ..
-            } => {
-                *new_window = true;
-            }
-            Request::ShowFolders { uris } => {
-                command.request = Request::OpenLocations {
-                    uris,
-                    new_window: true,
-                };
-            }
-            _ => {}
-        }
-        let start = match &command.request {
-            Request::Activate { .. } => None,
-            Request::NewWindow { directory } => Some(directory.clone()),
-            Request::OpenLocations { uris, .. } | Request::ShowFolders { uris } => {
-                let parser = crate::entities::location::scheme::Parser::default();
-                uris.iter().find_map(|uri| {
-                    parser
-                        .parse(uri)
-                        .ok()
-                        .and_then(|loc| loc.local_path().map(std::path::Path::to_path_buf))
-                })
-            }
-            Request::ShowItems { paths } | Request::ShowProperties { paths } => paths
-                .first()
-                .map(|path| path.parent().unwrap_or(path).to_path_buf()),
-        }
-        .unwrap_or_else(|| self.0.home.clone());
-        self.request(start, Some(command));
-    }
-
-    pub fn report_notice(&self, message: String) {
-        let candidate = self
-            .0
-            .state
-            .borrow()
-            .windows
+    fn existing_window(&self) -> Option<OpenWindow> {
+        let candidates = self.0.state.borrow().windows.clone();
+        candidates
             .iter()
             .rev()
-            .find(|window| window.browser().is_some())
-            .cloned();
-        if let Some(window) = candidate
-            && let Some(browser) = window.browser()
-        {
-            window.owner.with(|| browser.report_notice(message));
-        } else {
-            self.0.state.borrow_mut().notices.push(message);
-        }
+            .find(|window| window.active())
+            .or_else(|| {
+                candidates
+                    .iter()
+                    .rev()
+                    .find(|window| window.handle.is_open() && window.browser().is_some())
+            })
+            .cloned()
+    }
+
+    fn first_local_uri_path(uris: &[String]) -> Option<PathBuf> {
+        let parser = crate::entities::location::scheme::Parser::default();
+        uris.iter().find_map(|uri| {
+            parser
+                .parse(uri)
+                .ok()
+                .and_then(|loc| loc.local_path().map(std::path::Path::to_path_buf))
+        })
+    }
+
+    pub fn dispatch_desktop(&self, command: Command) {
+        let Command {
+            request,
+            startup_id,
+        } = command;
+        let (request, start) = match request {
+            Request::ShowProperties { paths } => {
+                // Standalone properties windows are self-contained and must not spawn, focus, or
+                // mutate tabs/details state in any main browser window.
+                self.0.properties.open(paths, &startup_id);
+                return;
+            }
+            Request::Activate { new_window } => {
+                let request = Request::Activate { new_window };
+                if !new_window && let Some(window) = self.existing_window() {
+                    window.apply(
+                        &self.0.properties,
+                        Command {
+                            request,
+                            startup_id,
+                        },
+                    );
+                    return;
+                }
+                (request, None)
+            }
+            Request::NewWindow { directory } => {
+                let start = Some(directory.clone());
+                (Request::NewWindow { directory }, start)
+            }
+            Request::OpenLocations { uris, new_window } => {
+                if !new_window && let Some(window) = self.existing_window() {
+                    window.apply(
+                        &self.0.properties,
+                        Command {
+                            request: Request::OpenLocations { uris, new_window },
+                            startup_id,
+                        },
+                    );
+                    return;
+                }
+                let start = Self::first_local_uri_path(&uris);
+                (
+                    Request::OpenLocations {
+                        uris,
+                        new_window: true,
+                    },
+                    start,
+                )
+            }
+            Request::ShowFolders { uris } => {
+                if let Some(window) = self.existing_window() {
+                    window.apply(
+                        &self.0.properties,
+                        Command {
+                            request: Request::ShowFolders { uris },
+                            startup_id,
+                        },
+                    );
+                    return;
+                }
+                let start = Self::first_local_uri_path(&uris);
+                (
+                    Request::OpenLocations {
+                        uris,
+                        new_window: true,
+                    },
+                    start,
+                )
+            }
+            Request::ShowItems { paths } => {
+                if let Some(window) = self.existing_window() {
+                    window.apply(
+                        &self.0.properties,
+                        Command {
+                            request: Request::ShowItems { paths },
+                            startup_id,
+                        },
+                    );
+                    return;
+                }
+                let start = paths
+                    .first()
+                    .map(|path| path.parent().unwrap_or(path).to_path_buf());
+                (Request::ShowItems { paths }, start)
+            }
+        };
+        let start = start.unwrap_or_else(|| self.0.home.clone());
+        self.request(
+            start,
+            Some(Command {
+                request,
+                startup_id,
+            }),
+        );
     }
 }

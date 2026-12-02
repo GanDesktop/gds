@@ -96,6 +96,27 @@ fn relative_cli_file_and_output_paths_resolve_against_cwd() {
 }
 
 #[test]
+fn directory_cli_path_resolves_to_open_directory_mode() {
+    let dir = tempfile::tempdir().expect("tempdir");
+    let args = Arguments {
+        file: Some(dir.path().to_path_buf()),
+        ..base_args()
+    };
+    let StartupOutcome::Launch(cfg) =
+        resolve_startup_with_reader(&args, Cursor::new(Vec::<u8>::new()))
+            .expect("directory launch")
+    else {
+        panic!("expected launch for directory");
+    };
+    assert_eq!(cfg.app_id, STANDARD_APP_ID);
+    assert!(!cfg.is_capture);
+    assert_eq!(
+        cfg.mode,
+        LaunchMode::OpenDirectory(dir.path().to_path_buf())
+    );
+}
+
+#[test]
 fn bounded_stdin_rejects_oversized_payload() {
     let err =
         read_bounded_stdin(Cursor::new(vec![1u8; 32]), 16).expect_err("oversized stdin must fail");

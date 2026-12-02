@@ -72,7 +72,12 @@ pub(crate) fn resolve_startup_with_reader<R: Read>(
     } else if args.clipboard {
         LaunchMode::Clipboard
     } else if let Some(path) = &args.file {
-        LaunchMode::OpenFile(resolve_cli_path(path)?)
+        let resolved = resolve_cli_path(path)?;
+        if resolved.is_dir() {
+            LaunchMode::OpenDirectory(resolved)
+        } else {
+            LaunchMode::OpenFile(resolved)
+        }
     } else {
         LaunchMode::EmptySmartState
     };

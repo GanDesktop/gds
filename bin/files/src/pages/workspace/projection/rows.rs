@@ -24,6 +24,7 @@ use crate::{
             columns::Column,
             directory::{self, MimeGeneration},
             sorting::{self, Sort},
+            ui::EntryPresentation,
         },
         location::{
             Location, VolumeIdentity,
@@ -99,7 +100,7 @@ impl Rows<'_> {
                 let volume = find_volume(identity)?;
                 let preferred = volume.id.stable.as_ref().and_then(|id| {
                     self.0
-                        .0
+                        .services()
                         .preferences
                         .snapshot()
                         .files
@@ -107,17 +108,11 @@ impl Rows<'_> {
                         .get(id)
                         .cloned()
                 });
-                preferred
-                    .as_ref()
-                    .filter(|preferred| volume.mount_points.contains(preferred))
-                    .or_else(|| {
-                        volume.mount_points.iter().min_by(|left, right| {
-                            left.components().count().cmp(&right.components().count())
-                        })
-                    })
+                volume
+                    .active_mount_point(preferred.as_deref())
                     .map(|mount| {
                         if relative.as_os_str().is_empty() {
-                            mount.clone()
+                            mount.to_path_buf()
                         } else {
                             mount.join(relative)
                         }
@@ -131,14 +126,14 @@ impl Rows<'_> {
         &self,
         identity: &VolumeIdentity,
     ) -> Option<volumes::Volume> {
-        Self::find_volume_in_snapshot(self.0.0.volumes.snapshot(), identity)
+        Self::find_volume_in_snapshot(self.0.services().volumes.snapshot(), identity)
     }
 
     pub(in crate::pages::workspace) fn volume_at_location_untracked(
         &self,
         identity: &VolumeIdentity,
     ) -> Option<volumes::Volume> {
-        Self::find_volume_in_snapshot(self.0.0.volumes.snapshot_untracked(), identity)
+        Self::find_volume_in_snapshot(self.0.services().volumes.snapshot_untracked(), identity)
     }
 
     fn find_volume_in_snapshot(
@@ -203,22 +198,18 @@ impl Rows<'_> {
         self.0.read_untracked(sortable_columns_for)
     }
 
-    pub(in crate::pages::workspace) fn configurable_columns(&self) -> bool {
-        self.0.read(is_configurable_columns)
-    }
-
     pub(in crate::pages::workspace) fn configurable_columns_untracked(&self) -> bool {
         self.0.read_untracked(is_configurable_columns)
     }
 
     pub(in crate::pages::workspace) fn reproject(&self, id: u64) {
-        let volumes_snapshot = self.0.0.volumes.snapshot_untracked().volumes;
-        let pref_show_hidden = self.0.0.preferences.snapshot().files.show_hidden;
+        let volumes_snapshot = self.0.services().volumes.snapshot_untracked().volumes;
+        let pref_show_hidden = self.0.services().preferences.snapshot().files.show_hidden;
         let reveal_scroll_idx = {
             let mut state = self.0.0.state.borrow_mut();
             let in_picker = state.picker.is_some();
             let picker_projection = state.picker.as_ref().map(|picker| picker.projection());
-            let is_active = state.tabs.get(state.active).is_some_and(|tab| tab.id == id);
+            let is_active = state.tab().id == id;
             let Some(tab) = state.tab_by_id(id) else {
                 return;
             };
@@ -233,65 +224,66 @@ impl Rows<'_> {
             }
             let rows: Vec<Row> = match &tab.contents {
                 Contents::Directory => {
-                    let Some(entries) = tab.navigation.directory_entries() else {
-                        tab.sort_cache = None;
-                        tab.rows.clear();
-                        tab.backing = SelectionBacking::from_items(std::iter::empty());
-                        return;
-                    };
-                    let keep_entry = |entry: &directory::Entry| -> bool {
-                        if let Some(projection) = picker_projection.as_ref()
-                            && !projection.keeps(entry)
+                    if let Some(entries) = tab.navigation.directory_entries() {
+                        let keep_entry = |entry: &directory::Entry| -> bool {
+                            if let Some(projection) = picker_projection.as_ref()
+                                && !projection.keeps(entry)
+                            {
+                                return false;
+                            }
+                            filter_lower.is_empty() || entry.matches_filter(&filter_lower)
+                        };
+                        if entries.is_empty() {
+                            tab.sort_cache = None;
+                            Vec::new()
+                        } else if sort.is_canonical()
+                            && entries.iter().all(directory::Entry::label_matches_name)
                         {
-                            return false;
+                            tab.sort_cache = None;
+                            entries
+                                .iter()
+                                .filter(|entry| keep_entry(entry))
+                                .cloned()
+                                .map(Row::File)
+                                .collect()
+                        } else {
+                            let revision = tab.navigation.revision();
+                            let loading = tab.navigation.is_loading();
+                            let entries_len = entries.len();
+                            let project_from = |indices: &[usize]| -> Vec<Row> {
+                                indices
+                                    .iter()
+                                    .filter_map(|&idx| {
+                                        let entry = &entries[idx];
+                                        keep_entry(entry).then(|| Row::File(entry.clone()))
+                                    })
+                                    .collect()
+                            };
+                            if let Some(cached) = tab.sort_cache.as_ref().filter(|cached| {
+                                cached.matches(revision, loading, entries_len, sort)
+                            }) {
+                                project_from(&cached.indices)
+                            } else {
+                                let mut indices: Vec<usize> = (0..entries_len).collect();
+                                sort.sort_indices_with_key(
+                                    entries,
+                                    &mut indices,
+                                    EntryPresentation::detailed_type_sort_key,
+                                );
+                                let rows = project_from(&indices);
+                                tab.sort_cache = Some(CachedSortOrder {
+                                    revision,
+                                    loading,
+                                    entries_len,
+                                    sort,
+                                    indices,
+                                });
+                                rows
+                            }
                         }
-                        filter_lower.is_empty() || entry.matches_filter(&filter_lower)
-                    };
-                    if entries.is_empty() {
+                    } else {
                         tab.sort_cache = None;
                         Vec::new()
-                    } else if sort.is_canonical()
-                        && entries.iter().all(directory::Entry::label_matches_name)
-                    {
-                        tab.sort_cache = None;
-                        entries
-                            .iter()
-                            .filter(|entry| keep_entry(entry))
-                            .cloned()
-                            .map(Row::File)
-                            .collect()
-                    } else {
-                        let revision = tab.navigation.revision();
-                        let loading = tab.navigation.is_loading();
-                        let entries_len = entries.len();
-                        let project_from = |indices: &[usize]| -> Vec<Row> {
-                            indices
-                                .iter()
-                                .filter_map(|&idx| {
-                                    let entry = &entries[idx];
-                                    keep_entry(entry).then(|| Row::File(entry.clone()))
-                                })
-                                .collect()
-                        };
-                        if let Some(cached) = tab
-                            .sort_cache
-                            .as_ref()
-                            .filter(|cached| cached.matches(revision, loading, entries_len, sort))
-                        {
-                            project_from(&cached.indices)
-                        } else {
-                            let mut indices: Vec<usize> = (0..entries_len).collect();
-                            sort.sort_indices(entries, &mut indices);
-                            let rows = project_from(&indices);
-                            tab.sort_cache = Some(CachedSortOrder {
-                                revision,
-                                loading,
-                                entries_len,
-                                sort,
-                                indices,
-                            });
-                            rows
-                        }
                     }
                 }
                 Contents::Tags {
@@ -321,7 +313,11 @@ impl Rows<'_> {
                             Some(idx)
                         })
                         .collect();
-                    sort.sort_indices(entries, &mut indices);
+                    sort.sort_indices_with_key(
+                        entries,
+                        &mut indices,
+                        EntryPresentation::detailed_type_sort_key,
+                    );
                     out.extend(
                         indices
                             .into_iter()
@@ -410,7 +406,7 @@ impl Rows<'_> {
                 if !tab.reveal.is_empty() {
                     let mut revealed_keys = Vec::new();
                     for (row_idx, row) in tab.rows.iter().enumerate() {
-                        if let Some(path) = row.path()
+                        if let Some(path) = row.live_local_path()
                             && tab.reveal.iter().any(|target| target == path)
                         {
                             if scroll_to_reveal.is_none() {
@@ -425,8 +421,8 @@ impl Rows<'_> {
                         view.selection.replace(revealed_keys);
                         view.anchor = Some(first.clone());
                         view.cursor = Some(first);
-                        tab.reveal.clear();
                     }
+                    tab.reveal.clear();
                 }
                 let backing = Arc::clone(&tab.backing);
                 let view = tab.navigation.view_mut();
@@ -450,10 +446,7 @@ impl Rows<'_> {
         };
 
         self.0.changed();
-        if self
-            .0
-            .read_untracked(|state| state.tabs.get(state.active).is_some_and(|tab| tab.id == id))
-        {
+        if self.0.is_active_tab(id) {
             self.0.update_selection(|_| {});
             self.sync_address();
             if let Some(row_idx) = reveal_scroll_idx {
@@ -470,7 +463,7 @@ impl Rows<'_> {
                 .unwrap_or_else(|| tab.navigation.location())
                 .display_address()
         });
-        self.0.0.address.set(address);
+        self.0.inputs().address.set(address);
     }
 
     pub(in crate::pages::workspace) fn sync_active_chrome(&self) {
@@ -491,10 +484,10 @@ impl Rows<'_> {
                 widths,
             )
         });
-        self.0.0.address.set(address);
-        self.0.0.filter.set(filter);
-        self.0.0.details.set(details);
-        self.0.0.column_widths.set(widths);
+        self.0.inputs().address.set(address);
+        self.0.inputs().filter.set(filter);
+        self.0.chrome().details.set(details);
+        self.0.chrome().column_widths.set(widths);
     }
 
     pub(in crate::pages::workspace) fn apply_location_view_settings(
@@ -504,7 +497,7 @@ impl Rows<'_> {
     ) {
         let is_active = {
             let mut state = self.0.0.state.borrow_mut();
-            let is_active = state.tabs.get(state.active).is_some_and(|tab| tab.id == id);
+            let is_active = state.tab().id == id;
             let mode = if location_supports_grid(location) {
                 state.places.effective_view_mode(location)
             } else {
@@ -529,16 +522,16 @@ impl Rows<'_> {
         id: u64,
         request: &LoadRequest,
         loaded: Loaded,
-    ) {
+    ) -> bool {
         let mut need_save = false;
         let loc_opt = {
             let mut state = self.0.0.state.borrow_mut();
             let Some(tab) = state.tab_by_id(id) else {
-                return;
+                return false;
             };
             let prior_pin = tab.pinned.then(|| tab.navigation.location().clone());
             match tab.navigation.finish_load(request, Ok(None)) {
-                Ok(LoadOutcome::Stale) | Err(_) => return,
+                Ok(LoadOutcome::Stale) | Err(_) => return false,
                 Ok(LoadOutcome::Applied) => {}
             }
             tab.clear_load_work(request.id());
@@ -588,14 +581,15 @@ impl Rows<'_> {
         }
         self.apply_location_view_settings(id, &loc_opt);
         self.reproject(id);
-        self.restore_active_scroll();
+        self.restore_active_scroll_if(id);
+        true
     }
 
     pub(in crate::pages::workspace) fn scroll_row_into_view(&self, index: usize) {
         let geometry = Geometry(self.0);
         let row_h = geometry.row_height_untracked().max(1.0);
         let grid = geometry.grid_geometry_untracked();
-        let scale = self.0.0.list.scale().max(1.0);
+        let scale = self.0.focus().list.scale().max(1.0);
         let mode = self.0.read_untracked(|state| state.tab().mode);
         let (item_top, item_bottom) = match mode {
             ViewMode::List => {
@@ -607,7 +601,7 @@ impl Rows<'_> {
                 (rect.y, rect.y + rect.height)
             }
         };
-        let pos = self.0.0.list.scroll_position();
+        let pos = self.0.focus().list.scroll_position();
         let cur_top = pos.offset.y.0 / scale;
         let viewport_h = pos.scrollport.height.0 / scale;
         if viewport_h <= 0.0 {
@@ -621,7 +615,7 @@ impl Rows<'_> {
             None
         };
         if let Some(top) = target_top {
-            self.0.0.list.scroll_to(
+            self.0.focus().list.scroll_to(
                 ScrollTarget::Offset(Point::new(DevicePx(0.0), DevicePx(top * scale))),
                 ScrollBehavior::Instant,
             );
@@ -629,16 +623,20 @@ impl Rows<'_> {
     }
 
     pub(in crate::pages::workspace) fn save_active_scroll(&self) {
-        let scale = self.0.0.list.scale().max(1.0);
-        let top = (self.0.0.list.scroll_offset().y.0 / scale).max(0.0);
-        self.0.update(|state| {
-            state.tab_mut().navigation.view_mut().scroll = top;
-        });
+        let scale = self.0.focus().list.scale().max(1.0);
+        let top = (self.0.focus().list.scroll_offset().y.0 / scale).max(0.0);
+        self.0
+            .0
+            .state
+            .borrow_mut()
+            .tab_mut()
+            .navigation
+            .view_mut()
+            .scroll = top;
     }
 
     pub(in crate::pages::workspace) fn save_active_scroll_if(&self, id: u64) {
-        let is_active = self.0.read_untracked(|state| state.tab().id == id);
-        if is_active {
+        if self.0.is_active_tab(id) {
             self.save_active_scroll();
         }
     }
@@ -647,11 +645,17 @@ impl Rows<'_> {
         let top = self
             .0
             .read_untracked(|state| state.tab().navigation.view().scroll.max(0.0));
-        let scale = self.0.0.list.scale().max(1.0);
-        self.0.0.list.scroll_to(
+        let scale = self.0.focus().list.scale().max(1.0);
+        self.0.focus().list.scroll_to(
             ScrollTarget::Offset(Point::new(DevicePx(0.0), DevicePx(top * scale))),
             ScrollBehavior::Instant,
         );
+    }
+
+    pub(in crate::pages::workspace) fn restore_active_scroll_if(&self, id: u64) {
+        if self.0.is_active_tab(id) {
+            self.restore_active_scroll();
+        }
     }
 
     pub(in crate::pages::workspace) fn apply_tab_sort(
@@ -695,13 +699,13 @@ impl Rows<'_> {
             };
             (loc, cols, scope)
         });
-        let (layout_sig, scope_sig) = self.0.0.owner.with(|| {
+        let (layout_sig, scope_sig) = self.0.services().owner.with(|| {
             (
                 RwSignal::new_local(layout),
                 RwSignal::new_local(default_scope),
             )
         });
-        self.0.0.menus.surface.set(Surface::Columns {
+        self.0.services().menus.set_surface(Surface::Columns {
             location,
             layout: layout_sig,
             scope: scope_sig,

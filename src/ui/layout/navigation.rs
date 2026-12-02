@@ -24,13 +24,10 @@ use std::rc::Rc;
 
 use zgui::prelude::*;
 use zgui::reactive::{LocalStorage, UnsyncCallback, provide_local_context, use_local_context};
-use zgui::view::{AttrName, CustomPropertyName};
 use zgui::vocab::PointerButton;
 use zgui::{component, css, view};
 
-use crate::appearance::tokens::{
-    COLLAPSED_SIDEBAR_WIDTH, ICON_BUTTON_SIZE, SIDEBAR_ICON_SIZE, SIDEBAR_PADDING,
-};
+use crate::appearance::tokens::{COLLAPSED_SIDEBAR_WIDTH, ICON_BUTTON_SIZE};
 use crate::ui::actions::Command;
 use crate::ui::shortcut::{Shortcut, ShortcutHintProps};
 use crate::ui::sidebar::{SidebarContext, SidebarPresentation};
@@ -55,18 +52,22 @@ const NAVIGATION_SHEET: &str = "gds-ui-navigation";
 const NAVIGATION_CSS: &str = css!(
     ".gds-nav-item {
         position: relative;
+        display: flex;
+        flex-direction: row;
+        align-items: center;
         flex-shrink: 0;
         width: 100%;
         max-width: 100%;
         min-width: 0px;
         min-height: var(--gds-sidebar-item-height, 36px);
-        padding-left: var(--gds-nav-item-pad-left, 8px);
-        padding-right: var(--gds-nav-item-pad-right, 8px);
+        padding: 0 var(--gds-nav-item-pad-right, 8px) 0 var(--gds-nav-item-pad-left, 8px);
         gap: var(--gds-nav-item-gap, 8px);
         box-sizing: border-box;
         overflow: hidden;
         border: none;
         border-radius: var(--gds-radius-control, 6px);
+        color: inherit;
+        cursor: pointer;
         user-select: none;
         --gds-nav-label-ink: var(--gds-foreground);
         transition:
@@ -76,7 +77,12 @@ const NAVIGATION_CSS: &str = css!(
     .gds-sidebar .gds-nav-item {
         --gds-nav-label-ink: var(--gds-sidebar-foreground);
     }
+    .gds-nav-item:hover {
+        background-color: var(--gds-sidebar-hover);
+    }
     .gds-nav-item[data-selected=\"true\"] {
+        background-color: var(--gds-selection);
+        color: var(--gds-selection-foreground);
         --gds-nav-label-ink: var(--gds-selection-foreground);
     }
     .gds-nav-item[data-compact=\"true\"] {
@@ -195,6 +201,15 @@ const NAVIGATION_CSS: &str = css!(
         pointer-events: none;
         visibility: hidden;
     }
+    .gds-hover-slot {
+        position: relative;
+        display: flex;
+        align-items: center;
+        justify-content: center;
+        width: var(--gds-icon-button-size, 32px);
+        height: var(--gds-icon-button-size, 32px);
+        flex-shrink: 0;
+    }
     .gds-hover-slot__status {
         display: flex;
         align-items: center;
@@ -204,6 +219,11 @@ const NAVIGATION_CSS: &str = css!(
         transition: opacity var(--gds-motion-fast, 100ms) var(--gds-motion-ease-out, cubic-bezier(0, 0, 0.2, 1));
     }
     .gds-hover-slot__action {
+        position: absolute;
+        inset: 0;
+        display: flex;
+        align-items: center;
+        justify-content: center;
         opacity: 0;
         pointer-events: none;
         transition: opacity var(--gds-motion-fast, 100ms) var(--gds-motion-ease-out, cubic-bezier(0, 0, 0.2, 1));
@@ -214,6 +234,12 @@ const NAVIGATION_CSS: &str = css!(
     .gds-nav-item:not([data-collapsed=\"true\"]):focus-within .gds-hover-slot[data-has-action=\"true\"] .gds-hover-slot__action {
         opacity: 1;
         pointer-events: auto;
+    }
+    .gds-hover-slot[data-has-action=\"true\"]:hover .gds-hover-slot__status,
+    .gds-hover-slot[data-has-action=\"true\"][data-revealed=\"true\"] .gds-hover-slot__status,
+    .gds-nav-item:not([data-collapsed=\"true\"]):hover .gds-hover-slot[data-has-action=\"true\"] .gds-hover-slot__status,
+    .gds-nav-item:not([data-collapsed=\"true\"]):focus-within .gds-hover-slot[data-has-action=\"true\"] .gds-hover-slot__status {
+        opacity: 0;
     }
     .gds-hover-slot:not([data-has-action=\"true\"]):hover .gds-hover-slot__status,
     .gds-hover-slot:not([data-has-action=\"true\"])[data-revealed=\"true\"] .gds-hover-slot__status,
@@ -267,6 +293,25 @@ const NAVIGATION_CSS: &str = css!(
     .gds-corner-button .gds-icon {
         width: 11px;
         height: 11px;
+    }
+    .gds-pinned-icon {
+        position: relative;
+        display: inline-flex;
+        align-items: center;
+        justify-content: center;
+        width: var(--gds-sidebar-icon-size, 18px);
+        height: var(--gds-sidebar-icon-size, 18px);
+        flex-shrink: 0;
+    }
+    .gds-pinned-icon__badge {
+        position: absolute;
+        left: -6px;
+        top: -6px;
+        width: var(--gds-small-icon-size, 12px);
+        height: var(--gds-small-icon-size, 12px);
+        display: flex;
+        align-items: center;
+        justify-content: center;
     }"
 );
 
@@ -316,90 +361,10 @@ pub fn NavItem(
 
     provide_local_context(NavItemContext { trailing_reserve });
 
-    let collapsed_icon_inset =
-        (COLLAPSED_SIDEBAR_WIDTH - 2.0 * SIDEBAR_PADDING - SIDEBAR_ICON_SIZE) * 0.5;
     let standalone_attrs = if in_sidebar {
         Attrs::new()
     } else {
-        Attrs::new()
-            .custom_property(CustomPropertyName::new("gds-sidebar-progress"), move || {
-                Some(format!("{:.4}", effective_presentation.get().progress()))
-            })
-            .custom_property(
-                CustomPropertyName::new("gds-sidebar-label-opacity"),
-                move || {
-                    Some(format!(
-                        "{:.3}",
-                        effective_presentation.get().label_opacity()
-                    ))
-                },
-            )
-            .custom_property(
-                CustomPropertyName::new("gds-sidebar-label-pct"),
-                move || {
-                    Some(format!(
-                        "{:.2}%",
-                        effective_presentation.get().label_opacity() * 100.0
-                    ))
-                },
-            )
-            .custom_property(
-                CustomPropertyName::new("gds-sidebar-selected-details-pct"),
-                move || {
-                    Some(format!(
-                        "{:.2}%",
-                        effective_presentation.get().label_opacity() * 85.0
-                    ))
-                },
-            )
-            .custom_property(
-                CustomPropertyName::new("gds-sidebar-actions-opacity"),
-                move || {
-                    Some(format!(
-                        "{:.3}",
-                        effective_presentation.get().actions_opacity()
-                    ))
-                },
-            )
-            .custom_property(
-                CustomPropertyName::new("gds-nav-item-pad-left"),
-                move || {
-                    let inset = effective_presentation
-                        .get()
-                        .interpolate(ITEM_GAP, collapsed_icon_inset);
-                    Some(format!("{inset:.2}px"))
-                },
-            )
-            .custom_property(
-                CustomPropertyName::new("gds-nav-item-pad-right"),
-                move || {
-                    let pad = effective_presentation.get().interpolate(ITEM_GAP, 0.0);
-                    Some(format!("{pad:.2}px"))
-                },
-            )
-            .custom_property(CustomPropertyName::new("gds-nav-item-gap"), move || {
-                let gap = effective_presentation.get().interpolate(ITEM_GAP, 0.0);
-                Some(format!("{gap:.2}px"))
-            })
-            .attribute(AttrName::new("data-collapsed"), move || {
-                effective_presentation
-                    .get()
-                    .is_collapsed()
-                    .then(|| "true".to_owned())
-            })
-            .attribute(AttrName::new("data-expanded"), move || {
-                (!effective_presentation.get().is_collapsed()).then(|| "true".to_owned())
-            })
-            .attribute(AttrName::new("data-actions-visible"), move || {
-                Some(
-                    if effective_presentation.get().actions_visible() {
-                        "true"
-                    } else {
-                        "false"
-                    }
-                    .to_owned(),
-                )
-            })
+        SidebarPresentation::attrs(effective_presentation, COLLAPSED_SIDEBAR_WIDTH, ITEM_GAP)
     };
     let resolved_ref = node_ref.unwrap_or_default();
 

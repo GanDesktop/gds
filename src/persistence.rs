@@ -1,6 +1,10 @@
 //! Atomic application-owned files. Schemas and migrations stay with each application.
 
 pub mod regular_file;
+#[cfg(feature = "persistence-settings")]
+pub mod settings;
+#[cfg(feature = "persistence-settings")]
+pub use settings::{SettingsError, SettingsStore, StartupRead};
 
 use std::{
     fs::{self, OpenOptions},
@@ -92,7 +96,12 @@ fn lock_open_error(path: &Path, error: io::Error) -> Error {
     io_error(path, error)
 }
 
-fn check_writable(path: &Path, metadata: &fs::Metadata) -> Result<(), Error> {
+/// Verify that `path` (described by `metadata`) is writable by the current process.
+///
+/// # Errors
+/// Returns [`Error::ReadOnly`] when the path is read-only or lacks write permission,
+/// or [`Error::Io`] if probing permissions fails.
+pub fn check_writable(path: &Path, metadata: &fs::Metadata) -> Result<(), Error> {
     let readonly = metadata.permissions().readonly();
     #[cfg(unix)]
     let readonly = {

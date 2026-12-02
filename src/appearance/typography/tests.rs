@@ -76,6 +76,22 @@ fn only_installed_or_unverifiable_families_are_used_directly() {
     assert_eq!(unverified.unavailable, None);
 }
 
+#[test]
+fn css_font_stack_escapes_backslashes_quotes_and_newlines() {
+    use super::css_font_stack;
+
+    assert_eq!(css_font_stack("", "sans-serif"), "sans-serif");
+    assert_eq!(css_font_stack("   ", "sans-serif"), "sans-serif");
+    assert_eq!(
+        css_font_stack("Noto Sans", "sans-serif"),
+        "\"Noto Sans\", sans-serif"
+    );
+    assert_eq!(
+        css_font_stack("Bad\\\"Font\nNext\rLine\0", "sans-serif"),
+        "\"Bad\\\\\\\"Font\\a Next\\d Line\", sans-serif"
+    );
+}
+
 #[cfg(any(target_os = "linux", target_os = "freebsd"))]
 mod fontconfig_cache_tests {
     use super::super::fontconfig;

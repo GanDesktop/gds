@@ -6,19 +6,17 @@ mod sidebar;
 #[cfg(test)]
 mod tests;
 
-use std::path::PathBuf;
+use std::{path::PathBuf, rc::Rc};
 
-use gds::ui::IconName;
-use zgui::prelude::{AnyView, Attrs};
+use gds::ui::{IconName, drag::ExternalFileDrop};
+use zgui::prelude::{AnyView, Attrs, NodeRef};
+use zgui::reactive::{LocalStorage, Signal, UnsyncCallback};
 use zgui::view;
 use zgui::view::{EventCx, events};
 
 pub(in crate::pages::workspace) use coordinator::{SidebarGapSection, take_row_pointer_down};
 
-use super::super::{
-    projection::geometry::Grid,
-    state::{context::Context, model::Row},
-};
+use super::super::state::{context::Context, model::Row};
 use coordinator::{WindowDragPayload, coordinator_for};
 
 pub(in crate::pages::workspace) struct DragHost<'a>(pub &'a Context);
@@ -59,6 +57,35 @@ impl DragHost<'_> {
         files::background_drop_target(self.0, view)
     }
 
+    pub(in crate::pages::workspace) fn terminal_drop_target_attrs(
+        &self,
+        node: NodeRef,
+        is_visible: impl Fn() -> bool + 'static,
+        on_internal_drop: impl Fn(&[PathBuf]) + 'static,
+        on_external_drop: UnsyncCallback<ExternalFileDrop>,
+    ) -> Attrs {
+        files::terminal_drop_target_attrs(
+            self.0,
+            node,
+            Rc::new(is_visible),
+            Rc::new(on_internal_drop),
+            on_external_drop,
+        )
+    }
+
+    pub(in crate::pages::workspace) fn drag_active(&self) -> Signal<bool, LocalStorage> {
+        coordinator_for(self.0).is_drag_active()
+    }
+
+    pub(in crate::pages::workspace) fn cancel_active_drag(&self) -> bool {
+        let had_overlay = coordinator_for(self.0).cancel_active_drag();
+        let had_sources = !self.0.drag().sources.is_empty_untracked();
+        if (had_overlay || had_sources) && !self.0.drag().native_active.get() {
+            self.0.drag().sources.clear();
+        }
+        had_overlay || had_sources
+    }
+
     pub(in crate::pages::workspace) fn file_drag_target(
         &self,
         view: AnyView,
@@ -91,13 +118,8 @@ impl DragHost<'_> {
         files::unsupported_file_drop_target(self.0, view, Some(section))
     }
 
-    pub(in crate::pages::workspace) fn file_row_drag(
-        &self,
-        view: AnyView,
-        row: &Row,
-        grid: Option<Grid>,
-    ) -> AnyView {
-        files::file_row_drag(self.0, view, row, grid)
+    pub(in crate::pages::workspace) fn file_row_drag(&self, view: AnyView, row: &Row) -> AnyView {
+        files::file_row_drag(self.0, view, row)
     }
 
     pub(in crate::pages::workspace) fn mouse_navigation(

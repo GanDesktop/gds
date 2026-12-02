@@ -25,6 +25,9 @@ All animated transitions use **`ease-out cubic`** (`cubic-bezier(0, 0, 0.2, 1)`)
 | **Section chevrons (`DisclosureIcon`)** | `140 ms` | Rotates a right-facing chevron 90° on expand inside fixed-size icon/label slots (`DisclosureIcon(expanded = ...)`). |
 | **Sidebar width (`use_sidebar_presentation`)** | `160 ms` | Sampled once by the workspace host and shared across the entire left column (see [Sidebar Anatomy](sidebar.md)). |
 | **Files panels & footer controls** | `160 ms` | Details panel width (`0 ↔ 280 px`), terminal dock height (including maximize/restore), sidebar group curtains, footer `Ctrl+F` search input, and compact/expanded footer status pills. |
+| **Loading indicator (`gds::ui::Spinner`)** | `1450 ms` sweep / `2200 ms` orbit | Analytical SDF round-capped arc breathing smoothly (`54° ↔ 280°`, `cubic-bezier(0.4, 0, 0.2, 1)` with 270° per-cycle advance) over a `14%` concentric track; freezes to a static `260°` arc with zero frame scheduling under reduced motion. |
+| **Indeterminate capacity bar (`CapacityBar`)** | `1650 ms` dual-wave | Analytical SDF dual round-capped waves (`cubic-bezier(0.4, 0, 0.2, 1)`) gliding inside the `4 px` track; freezes to a centered `36%` muted pill with zero frame scheduling under reduced motion. |
+| **Toast notifications (`NotificationHost`)** | `160 ms` in / `140 ms` out | Enters downward from `-8 px` (`scale 0.985 → 1`, `opacity 0 → 1`, `ease-out cubic`) and exits rightward `+14 px` (`scale 1 → 0.985`, `opacity 1 → 0`, `ease-in`); logical queue, focus, and occlusion release immediately while the leaving card unmounts on `animationend` (instant under reduced motion). |
 | **Files selection & grid reflow** | `160 ms` | Tab, row, and grid-tile highlight crossfades; visible grid tiles interpolate bounds by stable file path; switched tabs fade in from `88%` opacity (initial window render is immediate). |
 
 ## Never Animated

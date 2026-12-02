@@ -487,22 +487,26 @@ fn write_lock_blocks_when_external_holder_locks_file() {
     assert_eq!(entries[0].path, PathBuf::from("/tmp/locked.txt"));
 }
 
-#[cfg(unix)]
 #[test]
-fn non_utf8_unix_path_round_trips_through_file_uri() {
-    use std::os::unix::ffi::OsStringExt as _;
+fn write_lock_is_scoped_per_path_without_cross_path_contention() {
+    let dir = tempfile::tempdir().expect("tempdir");
+    let first = dir.path().join("first.xbel");
+    let second = dir.path().join("second.xbel");
 
-    let raw = PathBuf::from(OsString::from_vec(b"/tmp/raw-\xff-name.bin".to_vec()));
-    let uri = encode_local_file_uri(&raw);
-    assert_eq!(uri, "file:///tmp/raw-%FF-name.bin");
-    assert_eq!(parse_local_file_uri(&uri), Some(raw.clone()));
-    assert_eq!(
-        parse_local_file_uri_with_host(
-            "file://workstation/tmp/raw-%FF-name.bin",
-            Some("Workstation"),
-        ),
-        Some(raw),
+    let held = acquire_write_lock_with_budget(&first, Duration::ZERO).expect("lock first xbel");
+
+    // Same path in-process contends cleanly with WouldBlock when budget is zero.
+    let same_path = acquire_write_lock_with_budget(&first, Duration::ZERO);
+    assert!(
+        matches!(same_path, Err(ref err) if err.kind() == io::ErrorKind::WouldBlock),
+        "same xbel path must serialize in-process writers"
     );
+
+    // Distinct xbel path does not contend with the held lock on `first`.
+    let other_path =
+        acquire_write_lock_with_budget(&second, Duration::ZERO).expect("lock second xbel");
+    drop(other_path);
+    drop(held);
 }
 
 #[test]
@@ -530,79 +534,28 @@ fn a_hostname_change_applies_to_the_next_bookmark_batch() {
 }
 
 #[test]
-fn parse_local_file_uri_matches_rfc8089_local_hosts_only() {
-    assert_eq!(
-        parse_local_file_uri_with_host("file:///tmp/doc.txt", Some("workstation")),
-        Some(PathBuf::from("/tmp/doc.txt"))
-    );
-    assert_eq!(
-        parse_local_file_uri_with_host("file://localhost/tmp/doc.txt", Some("workstation")),
-        Some(PathBuf::from("/tmp/doc.txt"))
-    );
-    assert_eq!(
-        parse_local_file_uri_with_host("file://LOCALHOST/tmp/doc.txt", None),
-        Some(PathBuf::from("/tmp/doc.txt"))
-    );
-    assert_eq!(
-        parse_local_file_uri_with_host("file://workstation/tmp/doc.txt", Some("workstation")),
-        Some(PathBuf::from("/tmp/doc.txt"))
-    );
-    assert_eq!(
-        parse_local_file_uri_with_host("file://WORKSTATION/tmp/doc.txt", Some("workstation")),
-        Some(PathBuf::from("/tmp/doc.txt"))
-    );
-    assert_eq!(
-        parse_local_file_uri_with_host("file://other-host/tmp/doc.txt", Some("workstation")),
-        None
-    );
-    assert_eq!(
-        parse_local_file_uri_with_host("file://user@workstation/tmp/doc.txt", Some("workstation")),
-        None
-    );
-    assert_eq!(
-        parse_local_file_uri_with_host("file://workstation:8080/tmp/doc.txt", Some("workstation")),
-        None
-    );
-    assert_eq!(
-        parse_local_file_uri_with_host("file://workstation/tmp/bad%00name", Some("workstation")),
-        None
-    );
-    assert_eq!(
-        parse_local_file_uri_with_host("smb://workstation/share", Some("workstation")),
-        None
-    );
-    assert!(is_local_file_host_with("", Some("workstation")));
-    assert!(is_local_file_host_with("LocalHost", None));
-    assert!(is_local_file_host_with("WorkStation", Some("workstation")));
-    assert!(!is_local_file_host_with("other-host", Some("workstation")));
+fn escape_xml_attr_strips_illegal_xml10_control_characters() {
+    let raw = "a\x00\x01\x07\x08\x0B\x0C\x0E\x1Fb\t\n\rc&<\"'>";
+    let escaped = escape_xml_attr(raw);
+    assert_eq!(escaped, "ab\t\n\rc&amp;&lt;&quot;&apos;&gt;");
 
-    assert_eq!(
-        parse_strict_local_file_url_with_host(
-            "file://WORKSTATION/tmp/doc.txt",
-            Some("workstation")
-        ),
-        Some(PathBuf::from("/tmp/doc.txt"))
-    );
-    assert_eq!(
-        parse_strict_local_file_url_with_host("file://other-host/tmp/doc.txt", Some("workstation")),
-        None
-    );
-    assert_eq!(
-        parse_strict_local_file_url_with_host(
-            "file://workstation/tmp/doc.txt?q=1",
-            Some("workstation")
-        ),
-        None
-    );
-    assert_eq!(
-        parse_strict_local_file_url_with_host(
-            "file://workstation/tmp/doc.txt#frag",
-            Some("workstation")
-        ),
-        None
-    );
-    assert_eq!(
-        parse_strict_local_file_url_with_host("file:relative/doc.txt", Some("workstation")),
-        None
-    );
+    // Recording an app name containing C0 control characters still produces parseable XBEL XML.
+    let dir = tempfile::tempdir().expect("tempdir");
+    let xbel = dir.path().join("recently-used.xbel");
+    record_at_timestamp(
+        &xbel,
+        Path::new("/tmp/control-test.txt"),
+        Some("text/plain"),
+        "GDS\x00\x07Files\x1F",
+        "'gds-files' %u",
+        "2026-11-24T12:00:00Z",
+    )
+    .expect("record with control characters in app name");
+    let xml = fs::read_to_string(&xbel).expect("read written xbel");
+    let doc = roxmltree::Document::parse(&xml).expect("written xbel must remain valid XML 1.0");
+    assert!(doc.descendants().any(|node| {
+        node.is_element()
+            && node.tag_name().name() == "application"
+            && node.attribute("name") == Some("GDSFiles")
+    }));
 }

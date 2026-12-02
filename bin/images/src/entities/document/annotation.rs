@@ -3,12 +3,20 @@
 #[cfg(test)]
 mod tests;
 
+use std::ops::RangeInclusive;
+
 use gds::service::image::{
     PixelRect,
     ops::{RasterOp, measure_text_bounds_in_family},
 };
 
 use crate::shared::geometry::{Point2, Rect2, clip_segment_to_rect};
+
+pub const STROKE_WIDTH_RANGE: RangeInclusive<f32> = 1.0..=32.0;
+pub const MARKER_DIAMETER_RANGE: RangeInclusive<f32> = 16.0..=160.0;
+pub const FONT_SIZE_RANGE: RangeInclusive<f32> = 8.0..=160.0;
+pub const MOSAIC_BLOCK_SIZE_RANGE: RangeInclusive<u32> = 2..=64;
+pub const BLUR_RADIUS_RANGE: RangeInclusive<u32> = 1..=64;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub struct AnnotationId(pub u64);
@@ -74,19 +82,19 @@ pub enum AnnotationKind {
         fill: Option<RgbaColor>,
     },
     Arrow {
-        start: [f32; 2],
-        end: [f32; 2],
+        start: Point2,
+        end: Point2,
         color: RgbaColor,
         stroke_width: f32,
     },
     Line {
-        start: [f32; 2],
-        end: [f32; 2],
+        start: Point2,
+        end: Point2,
         color: RgbaColor,
         stroke_width: f32,
     },
     Brush {
-        points: Vec<[f32; 2]>,
+        points: Vec<Point2>,
         color: RgbaColor,
         stroke_width: f32,
     },
@@ -98,7 +106,7 @@ pub enum AnnotationKind {
     },
     Text {
         family: String,
-        position: [f32; 2],
+        position: Point2,
         content: String,
         color: RgbaColor,
         font_size: f32,
@@ -121,18 +129,19 @@ pub struct AnnotationItem {
 
 /// Returns memoized SVG layout bounds for text at `position`, falling back to a minimum
 /// clickable placeholder box for whitespace-only content.
-pub fn measure_text_rect(position: [f32; 2], content: &str, font_size: f32, family: &str) -> Rect2 {
-    if !position[0].is_finite() || !position[1].is_finite() {
+pub fn measure_text_rect(position: Point2, content: &str, font_size: f32, family: &str) -> Rect2 {
+    if !position.x.is_finite() || !position.y.is_finite() {
         return Rect2::new(0.0, 0.0, 0.0, 0.0);
     }
+    let min_font = *FONT_SIZE_RANGE.start();
     let size = if font_size.is_finite() {
-        font_size.max(8.0)
+        font_size.max(min_font)
     } else {
-        8.0
+        min_font
     };
     if content.trim().is_empty() {
         let lines = content.split('\n').count().max(1) as f32;
-        return Rect2::new(position[0], position[1], size, lines * size * 1.25);
+        return Rect2::new(position.x, position.y, size, lines * size * 1.25);
     }
 
     let measured = if let Some(app) = gds::app::Gds::try_current() {
@@ -149,8 +158,8 @@ pub fn measure_text_rect(position: [f32; 2], content: &str, font_size: f32, fami
     });
 
     Rect2::new(
-        position[0] + measured[0],
-        position[1] + measured[1],
+        position.x + measured[0],
+        position.y + measured[1],
         measured[2],
         measured[3],
     )
@@ -199,8 +208,8 @@ impl AnnotationItem {
                 color,
                 stroke_width,
             } => Some(RasterOp::Arrow {
-                start: *start,
-                end: *end,
+                start: start.to_array(),
+                end: end.to_array(),
                 color: color.to_array(),
                 stroke_width: *stroke_width,
             }),
@@ -210,8 +219,8 @@ impl AnnotationItem {
                 color,
                 stroke_width,
             } => Some(RasterOp::Line {
-                start: *start,
-                end: *end,
+                start: start.to_array(),
+                end: end.to_array(),
                 color: color.to_array(),
                 stroke_width: *stroke_width,
             }),
@@ -220,7 +229,7 @@ impl AnnotationItem {
                 color,
                 stroke_width,
             } => (!points.is_empty()).then(|| RasterOp::Polyline {
-                points: points.clone(),
+                points: points.iter().copied().map(Point2::to_array).collect(),
                 color: color.to_array(),
                 stroke_width: *stroke_width,
                 opacity: 1.0,
@@ -231,7 +240,7 @@ impl AnnotationItem {
                 radius,
                 color,
             } => Some(RasterOp::StepBadge {
-                center: [center.x, center.y],
+                center: center.to_array(),
                 number: *number,
                 radius: *radius,
                 fill: color.to_array(),
@@ -248,7 +257,7 @@ impl AnnotationItem {
                 color,
                 font_size,
             } => Some(RasterOp::Text {
-                position: *position,
+                position: position.to_array(),
                 family: family.clone(),
                 content: content.clone(),
                 font_size: *font_size,
@@ -279,10 +288,10 @@ impl AnnotationItem {
             | AnnotationKind::Mosaic { region: rect, .. }
             | AnnotationKind::GaussianBlur { region: rect, .. } => rect.normalized(),
             AnnotationKind::Arrow { start, end, .. } | AnnotationKind::Line { start, end, .. } => {
-                let x0 = start[0].min(end[0]);
-                let y0 = start[1].min(end[1]);
-                let x1 = start[0].max(end[0]);
-                let y1 = start[1].max(end[1]);
+                let x0 = start.x.min(end.x);
+                let y0 = start.y.min(end.y);
+                let x1 = start.x.max(end.x);
+                let y1 = start.y.max(end.y);
                 Rect2::new(x0, y0, (x1 - x0).max(0.0), (y1 - y0).max(0.0))
             }
             AnnotationKind::Brush { points, .. } => {
@@ -290,12 +299,12 @@ impl AnnotationItem {
                     return Rect2::new(0.0, 0.0, 0.0, 0.0);
                 };
                 let (mut min_x, mut min_y, mut max_x, mut max_y) =
-                    (first[0], first[1], first[0], first[1]);
+                    (first.x, first.y, first.x, first.y);
                 for pt in &points[1..] {
-                    min_x = min_x.min(pt[0]);
-                    min_y = min_y.min(pt[1]);
-                    max_x = max_x.max(pt[0]);
-                    max_y = max_y.max(pt[1]);
+                    min_x = min_x.min(pt.x);
+                    min_y = min_y.min(pt.y);
+                    max_x = max_x.max(pt.x);
+                    max_y = max_y.max(pt.y);
                 }
                 Rect2::new(
                     min_x,
@@ -344,7 +353,7 @@ impl AnnotationItem {
                 ..
             } => {
                 let sw = stroke_width.max(1.0);
-                let len = (end[0] - start[0]).hypot(end[1] - start[1]);
+                let len = (end.x - start.x).hypot(end.y - start.y);
                 let head = (sw * 3.5).clamp(10.0, 32.0).min(len * 0.85);
                 let wing = head * 0.55;
                 let pad = wing.max(sw * 0.5) + 3.0;
@@ -389,8 +398,8 @@ impl AnnotationItem {
                 color,
                 stroke_width,
             } => AnnotationKind::Arrow {
-                start: [start[0] + dx, start[1] + dy],
-                end: [end[0] + dx, end[1] + dy],
+                start: Point2::new(start.x + dx, start.y + dy),
+                end: Point2::new(end.x + dx, end.y + dy),
                 color: *color,
                 stroke_width: *stroke_width,
             },
@@ -400,8 +409,8 @@ impl AnnotationItem {
                 color,
                 stroke_width,
             } => AnnotationKind::Line {
-                start: [start[0] + dx, start[1] + dy],
-                end: [end[0] + dx, end[1] + dy],
+                start: Point2::new(start.x + dx, start.y + dy),
+                end: Point2::new(end.x + dx, end.y + dy),
                 color: *color,
                 stroke_width: *stroke_width,
             },
@@ -410,7 +419,10 @@ impl AnnotationItem {
                 color,
                 stroke_width,
             } => AnnotationKind::Brush {
-                points: points.iter().map(|pt| [pt[0] + dx, pt[1] + dy]).collect(),
+                points: points
+                    .iter()
+                    .map(|pt| Point2::new(pt.x + dx, pt.y + dy))
+                    .collect(),
                 color: *color,
                 stroke_width: *stroke_width,
             },
@@ -432,7 +444,7 @@ impl AnnotationItem {
                 color,
                 font_size,
             } => AnnotationKind::Text {
-                position: [position[0] + dx, position[1] + dy],
+                position: Point2::new(position.x + dx, position.y + dy),
                 family: family.clone(),
                 content: content.clone(),
                 color: *color,
@@ -520,15 +532,12 @@ impl AnnotationItem {
                 number,
                 radius,
                 color,
-            } => {
-                let [x, y] = transform_point([center.x, center.y], op, wf, hf);
-                AnnotationKind::Number {
-                    center: Point2::new(x, y),
-                    number: *number,
-                    radius: *radius,
-                    color: *color,
-                }
-            }
+            } => AnnotationKind::Number {
+                center: transform_point(*center, op, wf, hf),
+                number: *number,
+                radius: *radius,
+                color: *color,
+            },
             AnnotationKind::Text {
                 family,
                 position,
@@ -539,11 +548,11 @@ impl AnnotationItem {
                 // Keep text upright while preserving exact group involutions via visual-center bijection.
                 let bounds = measure_text_rect(*position, content, *font_size, family);
                 let center = bounds.center();
-                let next_center = transform_point([center.x, center.y], op, wf, hf);
-                let next_position = [
-                    position[0] + (next_center[0] - center.x),
-                    position[1] + (next_center[1] - center.y),
-                ];
+                let next_center = transform_point(center, op, wf, hf);
+                let next_position = Point2::new(
+                    position.x + (next_center.x - center.x),
+                    position.y + (next_center.y - center.y),
+                );
                 AnnotationKind::Text {
                     position: next_position,
                     family: family.clone(),
@@ -575,12 +584,7 @@ impl AnnotationItem {
                 ..
             } => {
                 let pad = stroke_width.max(1.0) * 0.5 + 2.0;
-                clip_segment_to_rect(
-                    Point2::new(start[0], start[1]),
-                    Point2::new(end[0], end[1]),
-                    canvas_rect.expand(pad),
-                )
-                .is_some()
+                clip_segment_to_rect(*start, *end, canvas_rect.expand(pad)).is_some()
             }
             AnnotationKind::Brush {
                 points,
@@ -591,15 +595,10 @@ impl AnnotationItem {
                 let expanded = canvas_rect.expand(pad);
                 match points.as_slice() {
                     [] => false,
-                    [only] => expanded.contains(Point2::new(only[0], only[1])),
-                    many => many.windows(2).any(|seg| {
-                        clip_segment_to_rect(
-                            Point2::new(seg[0][0], seg[0][1]),
-                            Point2::new(seg[1][0], seg[1][1]),
-                            expanded,
-                        )
-                        .is_some()
-                    }),
+                    [only] => expanded.contains(*only),
+                    many => many
+                        .windows(2)
+                        .any(|seg| clip_segment_to_rect(seg[0], seg[1], expanded).is_some()),
                 }
             }
             AnnotationKind::Arrow {
@@ -609,15 +608,10 @@ impl AnnotationItem {
                 ..
             } => {
                 let sw = stroke_width.max(1.0);
-                let len = (end[0] - start[0]).hypot(end[1] - start[1]);
+                let len = (end.x - start.x).hypot(end.y - start.y);
                 let head = (sw * 3.5).clamp(10.0, 32.0).min(len * 0.85);
                 let pad = (head * 0.55).max(sw * 0.5) + 2.0;
-                clip_segment_to_rect(
-                    Point2::new(start[0], start[1]),
-                    Point2::new(end[0], end[1]),
-                    canvas_rect.expand(pad),
-                )
-                .is_some()
+                clip_segment_to_rect(*start, *end, canvas_rect.expand(pad)).is_some()
             }
             AnnotationKind::Mosaic { .. } | AnnotationKind::GaussianBlur { .. } => {
                 translated.to_raster_op(crop.width, crop.height).is_some()
@@ -647,6 +641,7 @@ impl AnnotationItem {
     }
 
     pub fn with_color(&self, next_color: RgbaColor) -> Option<Self> {
+        self.color()?;
         let mut updated = self.clone();
         match &mut updated.kind {
             AnnotationKind::Rect { stroke, .. } | AnnotationKind::Ellipse { stroke, .. } => {
@@ -679,6 +674,7 @@ impl AnnotationItem {
     }
 
     pub fn with_stroke_width(&self, next_width: f32) -> Option<Self> {
+        self.stroke_width()?;
         let mut updated = self.clone();
         match &mut updated.kind {
             AnnotationKind::Rect { stroke_width, .. }
@@ -704,6 +700,7 @@ impl AnnotationItem {
     }
 
     pub fn with_marker_diameter(&self, diameter: f32) -> Option<Self> {
+        self.marker_diameter()?;
         let mut item = self.clone();
         let AnnotationKind::Number { radius, .. } = &mut item.kind else {
             return None;
@@ -720,6 +717,9 @@ impl AnnotationItem {
     }
 
     pub fn with_font_family(&self, next: &str) -> Option<Self> {
+        if !matches!(self.kind, AnnotationKind::Text { .. }) {
+            return None;
+        }
         let mut item = self.clone();
         let AnnotationKind::Text { family, .. } = &mut item.kind else {
             return None;
@@ -735,6 +735,7 @@ impl AnnotationItem {
     }
 
     pub fn with_font_size(&self, next_size: f32) -> Option<Self> {
+        self.font_size()?;
         let mut updated = self.clone();
         match &mut updated.kind {
             AnnotationKind::Text { font_size, .. } => {
@@ -753,6 +754,7 @@ impl AnnotationItem {
     }
 
     pub fn with_mosaic_block_size(&self, next_block_size: u32) -> Option<Self> {
+        self.mosaic_block_size()?;
         let mut updated = self.clone();
         match &mut updated.kind {
             AnnotationKind::Mosaic { block_size, .. } => {
@@ -771,6 +773,7 @@ impl AnnotationItem {
     }
 
     pub fn with_blur_radius(&self, next_radius: u32) -> Option<Self> {
+        self.blur_radius()?;
         let mut updated = self.clone();
         match &mut updated.kind {
             AnnotationKind::GaussianBlur { radius, .. } => {
@@ -782,22 +785,22 @@ impl AnnotationItem {
     }
 }
 
-fn transform_point(pt: [f32; 2], op: SpatialTransformOp, w: f32, h: f32) -> [f32; 2] {
+fn transform_point(pt: Point2, op: SpatialTransformOp, w: f32, h: f32) -> Point2 {
     match op {
-        SpatialTransformOp::RotateCw => [h - pt[1], pt[0]],
-        SpatialTransformOp::RotateCcw => [pt[1], w - pt[0]],
-        SpatialTransformOp::FlipHorizontal => [w - pt[0], pt[1]],
-        SpatialTransformOp::FlipVertical => [pt[0], h - pt[1]],
+        SpatialTransformOp::RotateCw => Point2::new(h - pt.y, pt.x),
+        SpatialTransformOp::RotateCcw => Point2::new(pt.y, w - pt.x),
+        SpatialTransformOp::FlipHorizontal => Point2::new(w - pt.x, pt.y),
+        SpatialTransformOp::FlipVertical => Point2::new(pt.x, h - pt.y),
     }
 }
 
 fn transform_rect(rect: Rect2, op: SpatialTransformOp, w: f32, h: f32) -> Rect2 {
     let n = rect.normalized();
-    let p0 = transform_point([n.x, n.y], op, w, h);
-    let p1 = transform_point([n.right(), n.bottom()], op, w, h);
-    let x0 = p0[0].min(p1[0]);
-    let y0 = p0[1].min(p1[1]);
-    let x1 = p0[0].max(p1[0]);
-    let y1 = p0[1].max(p1[1]);
+    let p0 = transform_point(Point2::new(n.x, n.y), op, w, h);
+    let p1 = transform_point(Point2::new(n.right(), n.bottom()), op, w, h);
+    let x0 = p0.x.min(p1.x);
+    let y0 = p0.y.min(p1.y);
+    let x1 = p0.x.max(p1.x);
+    let y1 = p0.y.max(p1.y);
     Rect2::new(x0, y0, (x1 - x0).max(0.0), (y1 - y0).max(0.0))
 }

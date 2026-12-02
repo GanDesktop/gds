@@ -15,7 +15,8 @@ use zgui::reactive::{
     Mounted, RenderEffect, RwSignal, Signal, flush, install, on_cleanup_local, prelude::*,
 };
 
-use super::{Browser, Target, selection_has_dotfile};
+use super::super::super::panes::menus::{LocalRevealTarget as Target, selection_has_dotfile};
+use super::Browser;
 use crate::{
     entities::{
         location::{Location, places::Places, volumes},
@@ -56,7 +57,9 @@ fn workspace_sidebar_signal_synchronizes_manual_toggle_and_micro_breakpoint() {
     let _ = install();
     let root = Mounted::new();
     root.with(|| {
-        let app = crate::app::with_test_mime(Gds::install(Scope::default()));
+        let app = crate::entities::file::directory::MimeCatalog::install_fixture(Gds::install(
+            Scope::default(),
+        ));
         app.appearance().motion().set_enabled(false);
 
         let sidebar = RwSignal::new_local(true);
@@ -97,7 +100,9 @@ fn live_window_title_effect_tracks_language_changes_without_redundant_writes() {
     let titles_out = Rc::clone(&titles);
 
     root.with(|| {
-        let app = crate::app::with_test_mime(Gds::install(Scope::default()));
+        let app = crate::entities::file::directory::MimeCatalog::install_fixture(Gds::install(
+            Scope::default(),
+        ));
         app.i18n()
             .install_catalog(i18n::prepare(Language::English).expect("English catalog"));
         let prefs = RwSignal::new_local(Preferences::default());
@@ -306,7 +311,7 @@ fn with_headless_browser(start: PathBuf, body: impl FnOnce(&Browser) + 'static) 
 
         let browser = browser_slot.borrow().clone().expect("browser constructed");
         if let Some(body) = body_slot.borrow_mut().take() {
-            browser.0.owner.with(|| body(&browser));
+            browser.services().owner.with(|| body(&browser));
         }
         harness.settle(4);
         harness.shut_down();
@@ -319,7 +324,9 @@ fn with_headless_browser(start: PathBuf, body: impl FnOnce(&Browser) + 'static) 
         .with_size(1280.0, 800.0)
         .run_on(driver, move || {
             let scope = bg_scope.clone();
-            let app = crate::app::with_test_mime(Gds::install(scope.clone()));
+            let app = crate::entities::file::directory::MimeCatalog::install_fixture(Gds::install(
+                scope.clone(),
+            ));
             app.appearance().motion().set_enabled(false);
             let _ = app.appearance().install_window_sheet();
             app.i18n()
@@ -356,8 +363,11 @@ fn show_properties_command_has_no_browser_tab_page_or_details_side_effects() {
     let dir_b_path = dir_b.path().to_path_buf();
 
     with_headless_browser(dir_a_path.clone(), move |browser| {
-        browser.0.pages.update(|pages| pages.open(Pane::Settings));
-        assert!(!browser.0.details.get_untracked());
+        browser
+            .chrome()
+            .pages
+            .update(|pages| pages.open(Pane::Settings));
+        assert!(!browser.chrome().details.get_untracked());
 
         browser.apply_desktop_command(
             &Default::default(),
@@ -389,11 +399,15 @@ fn show_properties_command_has_no_browser_tab_page_or_details_side_effects() {
             "ShowProperties must not change the active tab location"
         );
         assert!(
-            browser.0.pages.with_untracked(|pages| pages.current()) == Pane::Settings,
+            browser
+                .chrome()
+                .pages
+                .with_untracked(|pages| pages.current())
+                == Pane::Settings,
             "ShowProperties must not call show_files or exit settings"
         );
         assert!(
-            !browser.0.details.get_untracked(),
+            !browser.chrome().details.get_untracked(),
             "ShowProperties must not enable the main window details pane"
         );
         assert!(
@@ -457,7 +471,7 @@ fn activate_command_preserves_tabs_and_returns_to_files_view() {
         );
         let expected_tabs = browser.read_untracked(|state| {
             (
-                state.active,
+                state.active_index(),
                 state
                     .tabs
                     .iter()
@@ -467,7 +481,10 @@ fn activate_command_preserves_tabs_and_returns_to_files_view() {
         });
         assert_eq!(expected_tabs.1.len(), 2);
 
-        browser.0.pages.update(|pages| pages.open(Pane::Settings));
+        browser
+            .chrome()
+            .pages
+            .update(|pages| pages.open(Pane::Settings));
         assert!(browser.pane_untracked() == Pane::Settings);
 
         browser.apply_desktop_command(
@@ -483,7 +500,7 @@ fn activate_command_preserves_tabs_and_returns_to_files_view() {
         );
         let actual_tabs = browser.read_untracked(|state| {
             (
-                state.active,
+                state.active_index(),
                 state
                     .tabs
                     .iter()
@@ -496,7 +513,10 @@ fn activate_command_preserves_tabs_and_returns_to_files_view() {
             "Activate must not alter existing tabs or active selection"
         );
 
-        browser.0.pages.update(|pages| pages.open(Pane::Settings));
+        browser
+            .chrome()
+            .pages
+            .update(|pages| pages.open(Pane::Settings));
         browser.apply_desktop_command(
             &Default::default(),
             Command {
@@ -510,7 +530,7 @@ fn activate_command_preserves_tabs_and_returns_to_files_view() {
         );
         let actual_tabs = browser.read_untracked(|state| {
             (
-                state.active,
+                state.active_index(),
                 state
                     .tabs
                     .iter()
@@ -630,7 +650,9 @@ fn with_inspected_headless_browser(
         .with_size(1280.0, 800.0)
         .run_on(driver, move || {
             let scope = bg_scope.clone();
-            let app = crate::app::with_test_mime(Gds::install(scope.clone()));
+            let app = crate::entities::file::directory::MimeCatalog::install_fixture(Gds::install(
+                scope.clone(),
+            ));
             app.appearance().motion().set_enabled(false);
             let _ = app.appearance().install_window_sheet();
             app.i18n()
@@ -751,7 +773,7 @@ fn opening_browser_and_picker_windows_defers_settings_probes_until_settings_open
         };
 
         assert!(
-            !browser.0.settings.is_initialized(),
+            !browser.chrome().settings.is_initialized(),
             "Settings view must remain uninitialized on browser window startup"
         );
         assert!(
@@ -760,12 +782,15 @@ fn opening_browser_and_picker_windows_defers_settings_probes_until_settings_open
         );
 
         // Opening Help must not eagerly initialize Settings or start Settings probes.
-        browser.0.owner.with(|| {
-            browser.0.pages.update(|pages| pages.open(Pane::Help));
+        browser.services().owner.with(|| {
+            browser
+                .chrome()
+                .pages
+                .update(|pages| pages.open(Pane::Help));
         });
         harness.settle(8);
         assert!(
-            !browser.0.settings.is_initialized(),
+            !browser.chrome().settings.is_initialized(),
             "opening Help must not initialize Settings"
         );
         assert!(
@@ -774,12 +799,15 @@ fn opening_browser_and_picker_windows_defers_settings_probes_until_settings_open
         );
 
         // Opening Settings lazily constructs the view under the window owner and starts probes.
-        browser.0.owner.with(|| {
-            browser.0.pages.update(|pages| pages.open(Pane::Settings));
+        browser.services().owner.with(|| {
+            browser
+                .chrome()
+                .pages
+                .update(|pages| pages.open(Pane::Settings));
         });
         harness.settle(8);
         assert!(
-            browser.0.settings.is_initialized(),
+            browser.chrome().settings.is_initialized(),
             "opening Pane::Settings must initialize Settings lazily"
         );
         let snap = scope.snapshot();
@@ -802,7 +830,7 @@ fn opening_browser_and_picker_windows_defers_settings_probes_until_settings_open
         Some(picker_opts),
         |browser, scope, _harness| {
             assert!(
-                !browser.0.settings.is_initialized(),
+                !browser.chrome().settings.is_initialized(),
                 "file-picker window startup must not construct Settings view"
             );
             let snap = scope.snapshot();

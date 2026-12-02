@@ -13,12 +13,16 @@ pub use icon::{MAX_PREVIEW_ITEMS, render_drag_card_icon};
 use std::cell::Cell;
 use std::path::PathBuf;
 use std::rc::Rc;
+#[cfg(target_os = "linux")]
+use std::sync::OnceLock;
 
 use zgui::prelude::*;
 use zgui::reactive::{LocalStorage, RwSignal, Signal, UnsyncCallback};
 use zgui::view::{AttrName, OverlayLayer, Portal, events};
 use zgui::vocab::PointerButton;
 use zgui::{component, css, view};
+
+use crate::ui::support::node_css_bounds;
 
 /// Pointer offset in CSS pixels separating the cursor from the floating [`DragCard`].
 pub const POINTER_GAP: f32 = 12.0;
@@ -337,18 +341,15 @@ impl<T: Clone + 'static> DragOverlayState<T> {
 /// Returns `true` when window CSS pointer coordinate `(x, y)` lies inside `node`'s rendered box.
 #[must_use]
 pub fn drop_hit_test(node: &NodeRef, position: (f32, f32)) -> bool {
-    let Some(bounds) = node.window_bounds() else {
+    let Some(bounds) = node_css_bounds(node) else {
         return false;
     };
-    let scale = node.scale().max(0.01);
-    let left = bounds.origin.x.0 / scale;
-    let top = bounds.origin.y.0 / scale;
-    let width = bounds.size.width.0 / scale;
-    let height = bounds.size.height.0 / scale;
+    let left = bounds.origin.x.0;
+    let top = bounds.origin.y.0;
     position.0 >= left
-        && position.0 <= left + width
+        && position.0 <= left + bounds.size.width.0
         && position.1 >= top
-        && position.1 <= top + height
+        && position.1 <= top + bounds.size.height.0
 }
 
 /// MIME type used by `org.freedesktop.portal.FileTransfer` for sandboxed file transfers.
@@ -357,7 +358,10 @@ pub const PORTAL_FILE_TRANSFER_MIME: &str = "application/vnd.portal.filetransfer
 fn is_sandboxed_process() -> bool {
     #[cfg(target_os = "linux")]
     {
-        std::path::Path::new("/.flatpak-info").exists() || std::env::var_os("SNAP").is_some()
+        static SANDBOXED: OnceLock<bool> = OnceLock::new();
+        *SANDBOXED.get_or_init(|| {
+            std::path::Path::new("/.flatpak-info").exists() || std::env::var_os("SNAP").is_some()
+        })
     }
     #[cfg(not(target_os = "linux"))]
     {

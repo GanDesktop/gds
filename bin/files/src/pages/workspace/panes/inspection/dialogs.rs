@@ -57,7 +57,7 @@ struct DialogSlots {
 }
 
 fn dialog_slots(ctx: &Context) -> DialogSlots {
-    ctx.0
+    ctx.services()
         .owner
         .with(zgui::reactive::use_local_context::<DialogSlots>)
         .expect("item editor slot installed with the workspace")
@@ -94,7 +94,7 @@ fn save_editor(
 
 impl Inspection<'_> {
     pub(in crate::pages::workspace) fn install_dialog_slots(&self) {
-        self.0.0.owner.with(|| {
+        self.0.services().owner.with(|| {
             let editor = RwSignal::new_local(None);
             zgui::reactive::provide_local_context(DialogSlots { editor });
             on_cleanup_local(move || replace_editor(editor, None));
@@ -116,16 +116,12 @@ impl Inspection<'_> {
         false
     }
 
-    pub(in crate::pages::workspace) fn can_edit_item_properties(&self) -> bool {
-        editor::has_editable_tabs(self.0)
-    }
-
     pub(in crate::pages::workspace) fn edit_item_properties(
         &self,
         entry: Entry,
         initial_tab: Option<EditTab>,
     ) {
-        self.0.0.menus.close();
+        self.0.services().menus.close();
         let slots = dialog_slots(self.0);
         if slots
             .editor
@@ -135,9 +131,10 @@ impl Inspection<'_> {
         {
             return;
         }
-        if let Some(item_editor) = editor::ItemEditor::from_entry(self.0, entry, initial_tab) {
-            replace_editor(slots.editor, Some(item_editor));
-        }
+        replace_editor(
+            slots.editor,
+            Some(editor::ItemEditor::from_entry(self.0, entry, initial_tab)),
+        );
     }
 
     pub(in crate::pages::workspace) fn edit_path_properties(
@@ -145,7 +142,7 @@ impl Inspection<'_> {
         path: PathBuf,
         initial_tab: Option<EditTab>,
     ) {
-        self.0.0.menus.close();
+        self.0.services().menus.close();
         let slots = dialog_slots(self.0);
         if slots
             .editor
@@ -155,9 +152,10 @@ impl Inspection<'_> {
         {
             return;
         }
-        if let Some(item_editor) = editor::ItemEditor::from_path(self.0, path, initial_tab) {
-            replace_editor(slots.editor, Some(item_editor));
-        }
+        replace_editor(
+            slots.editor,
+            Some(editor::ItemEditor::from_path(self.0, path, initial_tab)),
+        );
     }
 
     #[cfg(feature = "files-e2e")]
@@ -251,12 +249,6 @@ impl Inspection<'_> {
                                 save_editor(submit_sig, &active);
                             }
                         });
-                        let disabled = Signal::derive_local(move || {
-                            !editor_sig
-                                .get()
-                                .as_ref()
-                                .is_some_and(editor::ItemEditor::can_save)
-                        });
                         AnyView::new(view! {
                             column(class = "gds-files-dialog-body") {
                                 DialogHeader {
@@ -274,7 +266,7 @@ impl Inspection<'_> {
                                     DialogActions(
                                         primary_label = i18n::text("permissions-save"),
                                         cancel_label = i18n::text("operation-cancel"),
-                                        disabled = disabled,
+                                        disabled = modal_disabled,
                                         on_decision = on_modal_decision,
                                     )
                                 }

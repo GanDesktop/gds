@@ -304,6 +304,7 @@ pub(super) fn build_exif_tiff(existing: Option<&[u8]>, options: TiffBuildOptions
 }
 
 fn apply_editable_fields(model: &mut ParsedIfd, fields: &EditableFields) {
+    let fields = fields.normalized();
     set_or_remove(
         &mut model.ifd0,
         TAG_XP_TITLE,
@@ -329,7 +330,7 @@ fn apply_editable_fields(model: &mut ParsedIfd, fields: &EditableFields) {
     set_or_remove(
         &mut model.ifd0,
         TAG_RATING,
-        fields.rating.map(|r| TagValue::short(u16::from(r.min(5)))),
+        fields.rating.map(|r| TagValue::short(u16::from(r))),
     );
     set_or_remove(
         &mut model.exif_ifd,
@@ -638,6 +639,9 @@ fn normalize_to_le(raw: &[u8], field_type: u16, endian: Endian) -> Vec<u8> {
 
 fn read_u16_le(map: &BTreeMap<u16, TagValue>, tag: u16) -> Option<u16> {
     let val = map.get(&tag)?;
+    if val.field_type != TYPE_SHORT {
+        return None;
+    }
     let bytes: [u8; 2] = val.bytes.get(..2)?.try_into().ok()?;
     Some(u16::from_le_bytes(bytes))
 }
@@ -663,6 +667,9 @@ fn read_rational_le(map: &BTreeMap<u16, TagValue>, tag: u16) -> Option<(u32, u32
 
 fn read_rational_at(map: &BTreeMap<u16, TagValue>, tag: u16, idx: usize) -> Option<(u32, u32)> {
     let val = map.get(&tag)?;
+    if val.field_type != TYPE_RATIONAL {
+        return None;
+    }
     let base = idx.checked_mul(8)?;
     let num: [u8; 4] = val.bytes.get(base..base + 4)?.try_into().ok()?;
     let den: [u8; 4] = val.bytes.get(base + 4..base + 8)?.try_into().ok()?;
@@ -785,28 +792,31 @@ fn serialize_le_tiff(model: &ParsedIfd) -> Vec<u8> {
         ifd0.insert(TAG_GPS_IFD_POINTER, TagValue::long(0));
     }
 
-    let ifd0_ptr_exif = write_ifd_placeholder(
+    let ifd0_patch = write_ifd(
         &mut out,
         &ifd0,
-        has_exif.then_some(TAG_EXIF_IFD_POINTER),
-        has_gps.then_some(TAG_GPS_IFD_POINTER),
+        DeferredIfdPointers {
+            exif: has_exif,
+            gps: has_gps,
+            thumb: false,
+        },
     );
-    let ifd0_next_offset_pos = ifd0_ptr_exif.next_ifd_pos;
+    let ifd0_next_offset_pos = ifd0_patch.next_ifd_pos;
 
     if has_exif {
         let exif_offset = out.len() as u32;
-        if let Some(pos) = ifd0_ptr_exif.exif_ptr_pos {
+        if let Some(pos) = ifd0_patch.exif_ptr_pos {
             out[pos..pos + 4].copy_from_slice(&exif_offset.to_le_bytes());
         }
-        write_ifd_block(&mut out, &model.exif_ifd, None);
+        let _ = write_ifd(&mut out, &model.exif_ifd, DeferredIfdPointers::default());
     }
 
     if has_gps {
         let gps_offset = out.len() as u32;
-        if let Some(pos) = ifd0_ptr_exif.gps_ptr_pos {
+        if let Some(pos) = ifd0_patch.gps_ptr_pos {
             out[pos..pos + 4].copy_from_slice(&gps_offset.to_le_bytes());
         }
-        write_ifd_block(&mut out, &model.gps_ifd, None);
+        let _ = write_ifd(&mut out, &model.gps_ifd, DeferredIfdPointers::default());
     }
 
     if let Some((ifd1_tags, thumb_bytes)) = &model.ifd1
@@ -818,7 +828,22 @@ fn serialize_le_tiff(model: &ParsedIfd) -> Vec<u8> {
         let mut tags = ifd1_tags.clone();
         tags.insert(TAG_JPEG_OFFSET, TagValue::long(0));
         tags.insert(TAG_JPEG_LENGTH, TagValue::long(thumb_bytes.len() as u32));
-        write_ifd_block(&mut out, &tags, Some(thumb_bytes));
+        let ifd1_patch = write_ifd(
+            &mut out,
+            &tags,
+            DeferredIfdPointers {
+                thumb: true,
+                ..Default::default()
+            },
+        );
+        if let Some(pos) = ifd1_patch.thumb_offset_pos {
+            let offset = out.len() as u32;
+            out[pos..pos + 4].copy_from_slice(&offset.to_le_bytes());
+            out.extend_from_slice(thumb_bytes);
+            if thumb_bytes.len() % 2 == 1 {
+                out.push(0);
+            }
+        }
     }
 
     out
@@ -827,14 +852,21 @@ fn serialize_le_tiff(model: &ParsedIfd) -> Vec<u8> {
 struct IfdPatchPositions {
     exif_ptr_pos: Option<usize>,
     gps_ptr_pos: Option<usize>,
+    thumb_offset_pos: Option<usize>,
     next_ifd_pos: usize,
 }
 
-fn write_ifd_placeholder(
+#[derive(Clone, Copy, Default)]
+struct DeferredIfdPointers {
+    exif: bool,
+    gps: bool,
+    thumb: bool,
+}
+
+fn write_ifd(
     out: &mut Vec<u8>,
     entries: &BTreeMap<u16, TagValue>,
-    exif_ptr_tag: Option<u16>,
-    gps_ptr_tag: Option<u16>,
+    deferred: DeferredIfdPointers,
 ) -> IfdPatchPositions {
     let entry_count = entries.len() as u16;
     out.extend_from_slice(&entry_count.to_le_bytes());
@@ -845,6 +877,7 @@ fn write_ifd_placeholder(
 
     let mut exif_ptr_pos = None;
     let mut gps_ptr_pos = None;
+    let mut thumb_offset_pos = None;
 
     for (idx, (&tag, val)) in entries.iter().enumerate() {
         let rec = table_start + idx * 12;
@@ -852,12 +885,16 @@ fn write_ifd_placeholder(
         out[rec + 2..rec + 4].copy_from_slice(&val.field_type.to_le_bytes());
         out[rec + 4..rec + 8].copy_from_slice(&val.count.to_le_bytes());
 
-        if Some(tag) == exif_ptr_tag {
+        if deferred.exif && tag == TAG_EXIF_IFD_POINTER {
             exif_ptr_pos = Some(rec + 8);
             continue;
         }
-        if Some(tag) == gps_ptr_tag {
+        if deferred.gps && tag == TAG_GPS_IFD_POINTER {
             gps_ptr_pos = Some(rec + 8);
+            continue;
+        }
+        if deferred.thumb && tag == TAG_JPEG_OFFSET {
+            thumb_offset_pos = Some(rec + 8);
             continue;
         }
 
@@ -876,50 +913,7 @@ fn write_ifd_placeholder(
     IfdPatchPositions {
         exif_ptr_pos,
         gps_ptr_pos,
+        thumb_offset_pos,
         next_ifd_pos,
-    }
-}
-
-fn write_ifd_block(
-    out: &mut Vec<u8>,
-    entries: &BTreeMap<u16, TagValue>,
-    thumb_bytes: Option<&[u8]>,
-) {
-    let entry_count = entries.len() as u16;
-    out.extend_from_slice(&entry_count.to_le_bytes());
-    let table_start = out.len();
-    out.resize(table_start + entries.len() * 12 + 4, 0);
-
-    let mut thumb_offset_pos = None;
-    for (idx, (&tag, val)) in entries.iter().enumerate() {
-        let rec = table_start + idx * 12;
-        out[rec..rec + 2].copy_from_slice(&tag.to_le_bytes());
-        out[rec + 2..rec + 4].copy_from_slice(&val.field_type.to_le_bytes());
-        out[rec + 4..rec + 8].copy_from_slice(&val.count.to_le_bytes());
-
-        if tag == TAG_JPEG_OFFSET && thumb_bytes.is_some() {
-            thumb_offset_pos = Some(rec + 8);
-            continue;
-        }
-
-        if val.bytes.len() <= 4 {
-            out[rec + 8..rec + 8 + val.bytes.len()].copy_from_slice(&val.bytes);
-        } else {
-            let data_offset = out.len() as u32;
-            out[rec + 8..rec + 12].copy_from_slice(&data_offset.to_le_bytes());
-            out.extend_from_slice(&val.bytes);
-            if val.bytes.len() % 2 == 1 {
-                out.push(0);
-            }
-        }
-    }
-
-    if let (Some(thumb), Some(pos)) = (thumb_bytes, thumb_offset_pos) {
-        let offset = out.len() as u32;
-        out[pos..pos + 4].copy_from_slice(&offset.to_le_bytes());
-        out.extend_from_slice(thumb);
-        if thumb.len() % 2 == 1 {
-            out.push(0);
-        }
     }
 }

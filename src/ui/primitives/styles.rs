@@ -191,144 +191,6 @@ const STATIC_BASE_CSS: &str = r#"
     color: var(--gds-sidebar-foreground);
 }
 
-.gds-nav-item {
-    display: flex;
-    flex-direction: row;
-    align-items: center;
-    flex-shrink: 0;
-    gap: var(--gds-nav-item-gap, 8px);
-    min-height: var(--gds-sidebar-item-height, 36px);
-    padding: 0 var(--gds-nav-item-pad-right, 8px) 0 var(--gds-nav-item-pad-left, 8px);
-    border: none;
-    border-radius: var(--gds-radius-control, 6px);
-    color: inherit;
-    cursor: pointer;
-}
-
-.gds-nav-item:hover {
-    background-color: var(--gds-sidebar-hover);
-}
-
-.gds-nav-item:active {
-    background-color: var(--gds-pressed);
-}
-
-.gds-nav-item[data-selected="true"] {
-    background-color: var(--gds-selection);
-    color: var(--gds-selection-foreground);
-}
-
-.gds-nav-item[data-drop-target="true"] {
-    background-color: var(--gds-drag-target);
-    outline: 1px solid var(--gds-primary);
-    outline-offset: -1px;
-}
-
-.gds-nav-item:focus:not(:focus-visible) {
-    outline: none;
-}
-
-.gds-nav-item:focus-visible {
-    outline: 1px solid var(--gds-primary);
-    outline-offset: -1px;
-}
-
-.gds-hover-slot {
-    position: relative;
-    display: flex;
-    align-items: center;
-    justify-content: center;
-    width: var(--gds-icon-button-size, 32px);
-    height: var(--gds-icon-button-size, 32px);
-    flex-shrink: 0;
-}
-
-.gds-hover-slot__action {
-    position: absolute;
-    inset: 0;
-    display: flex;
-    align-items: center;
-    justify-content: center;
-    opacity: 0;
-    pointer-events: none;
-}
-
-.gds-hover-slot[data-has-action="true"]:hover .gds-hover-slot__action,
-.gds-hover-slot[data-has-action="true"][data-revealed="true"] .gds-hover-slot__action,
-.gds-nav-item:not([data-collapsed="true"]):hover .gds-hover-slot[data-has-action="true"] .gds-hover-slot__action,
-.gds-nav-item:not([data-collapsed="true"]):focus-within .gds-hover-slot[data-has-action="true"] .gds-hover-slot__action {
-    opacity: 1;
-    pointer-events: auto;
-}
-
-.gds-hover-slot[data-has-action="true"]:hover .gds-hover-slot__status,
-.gds-hover-slot[data-has-action="true"][data-revealed="true"] .gds-hover-slot__status,
-.gds-nav-item:not([data-collapsed="true"]):hover .gds-hover-slot[data-has-action="true"] .gds-hover-slot__status,
-.gds-nav-item:not([data-collapsed="true"]):focus-within .gds-hover-slot[data-has-action="true"] .gds-hover-slot__status {
-    opacity: 0;
-}
-
-.gds-sidebar[data-collapsed="true"] .gds-nav-item .gds-hover-slot,
-.gds-sidebar[data-collapsed="true"] .gds-nav-item .gds-hover-slot .gds-hover-slot__action,
-.gds-nav-item[data-collapsed="true"] .gds-hover-slot,
-.gds-nav-item[data-collapsed="true"] .gds-hover-slot .gds-hover-slot__action {
-    opacity: 0;
-    pointer-events: none;
-}
-
-.gds-corner-action {
-    position: absolute;
-    top: 1px;
-    right: 1px;
-    opacity: 0;
-    pointer-events: none;
-    visibility: hidden;
-}
-
-.gds-sidebar[data-collapsed="true"] .gds-corner-action,
-.gds-nav-item[data-collapsed="true"] .gds-corner-action {
-    visibility: visible;
-}
-
-.gds-sidebar[data-collapsed="true"] .gds-corner-action[data-revealed="true"],
-.gds-sidebar[data-collapsed="true"] .gds-nav-item:hover .gds-corner-action,
-.gds-sidebar[data-collapsed="true"] .gds-nav-item:focus-within .gds-corner-action,
-.gds-nav-item[data-collapsed="true"] .gds-corner-action[data-revealed="true"],
-.gds-nav-item[data-collapsed="true"]:hover .gds-corner-action,
-.gds-nav-item[data-collapsed="true"]:focus-within .gds-corner-action {
-    opacity: 1;
-    pointer-events: auto;
-    visibility: visible;
-}
-
-.gds-sidebar[data-expanded="true"] .gds-corner-action,
-.gds-nav-item[data-expanded="true"] .gds-corner-action {
-    opacity: 0;
-    pointer-events: none;
-    visibility: hidden;
-}
-
-.gds-pinned-icon {
-    position: relative;
-    display: inline-flex;
-    align-items: center;
-    justify-content: center;
-    width: var(--gds-sidebar-icon-size, 18px);
-    height: var(--gds-sidebar-icon-size, 18px);
-    flex-shrink: 0;
-}
-
-.gds-pinned-icon__badge {
-    position: absolute;
-    left: -6px;
-    top: -6px;
-    width: var(--gds-small-icon-size, 12px);
-    height: var(--gds-small-icon-size, 12px);
-    display: flex;
-    align-items: center;
-    justify-content: center;
-}
-
 .gds-list-surface {
     display: flex;
     flex-direction: column;
@@ -352,126 +214,10 @@ const STATIC_BASE_CSS: &str = r#"
     box-shadow: none;
 }
 
-.zui-button .gds-icon {
+.zui-button .gds-icon,
+.zui-button .gds-spinner {
     pointer-events: none;
     flex: none;
-}
-
-.gds-button:not(:disabled),
-.gds-icon-button:not(:disabled) {
-    cursor: pointer;
-}
-
-.gds-button[data-toggled="true"],
-.gds-button[data-active="true"] {
-    background-color: var(--gds-selection);
-    color: var(--gds-selection-foreground);
-    border-color: transparent;
-}
-
-.gds-button[data-loading="true"] {
-    opacity: 0.85;
-}
-
-.gds-icon-button {
-    padding: 0;
-    display: inline-flex;
-    align-items: center;
-    justify-content: center;
-    position: relative;
-}
-
-.gds-icon-button:not([data-size="icon-xs"]):not([data-size="icon-sm"]):not([data-size="icon-lg"]) {
-    width: var(--gds-icon-button-size, 32px);
-    height: var(--gds-icon-button-size, 32px);
-}
-
-.gds-icon-button[data-toggled="true"],
-.gds-icon-button[data-active="true"] {
-    background-color: var(--gds-selection);
-    color: var(--gds-selection-foreground);
-    border-color: transparent;
-}
-
-.gds-icon-button__artwork {
-    position: relative;
-    display: flex;
-    align-items: center;
-    justify-content: center;
-    width: 100%;
-    height: 100%;
-    pointer-events: none;
-}
-
-.gds-icon-button__primary {
-    opacity: 1;
-    transform: scale(1);
-    transition:
-        opacity var(--gds-motion-fast, 100ms) var(--gds-motion-ease-out, ease-out),
-        transform var(--gds-motion-fast, 100ms) var(--gds-motion-ease-out, ease-out);
-}
-
-.gds-icon-button__hover {
-    position: absolute;
-    opacity: 0;
-    transform: scale(0.92);
-    transition:
-        opacity var(--gds-motion-fast, 100ms) var(--gds-motion-ease-out, ease-out),
-        transform var(--gds-motion-fast, 100ms) var(--gds-motion-ease-out, ease-out);
-}
-
-.gds-icon-button:hover .gds-icon-button__primary {
-    opacity: 0;
-    transform: scale(0.92);
-}
-
-.gds-icon-button:hover .gds-icon-button__hover {
-    opacity: 1;
-    transform: scale(1);
-}
-
-.gds-app-menu-button__artwork {
-    position: relative;
-    display: flex;
-    align-items: center;
-    justify-content: center;
-    width: var(--gds-app-menu-icon-size, 24px);
-    height: var(--gds-app-menu-icon-size, 24px);
-    pointer-events: none;
-}
-
-.gds-app-menu-button__brand {
-    display: flex;
-    align-items: center;
-    justify-content: center;
-    width: var(--gds-app-menu-icon-size, 24px);
-    height: var(--gds-app-menu-icon-size, 24px);
-    color: var(--gds-foreground);
-    opacity: 1;
-    transform: scale(1);
-    transition:
-        opacity var(--gds-motion-fast, 100ms) var(--gds-motion-ease-out, ease-out),
-        transform var(--gds-motion-fast, 100ms) var(--gds-motion-ease-out, ease-out);
-}
-
-.gds-app-menu-button__glyph {
-    position: absolute;
-    opacity: 0;
-    transform: scale(0.85);
-    color: var(--gds-foreground);
-    transition:
-        opacity var(--gds-motion-fast, 100ms) var(--gds-motion-ease-out, ease-out),
-        transform var(--gds-motion-fast, 100ms) var(--gds-motion-ease-out, ease-out);
-}
-
-.gds-app-menu-button:hover .gds-app-menu-button__brand {
-    opacity: 0;
-    transform: scale(0.88);
-}
-
-.gds-app-menu-button:hover .gds-app-menu-button__glyph {
-    opacity: 1;
-    transform: scale(1);
 }
 
 .zui-menu__item.zui-menu__item:not(.zui-menu__item--destructive):hover,
@@ -604,25 +350,16 @@ fn base_css() -> &'static str {
     box-shadow: none;
 }}
 
-.zui-button.{btn}[data-variant=\"ghost\"]:hover,
-.zui-button.{btn}[data-variant=\"outline\"]:hover {{
+.zui-button.{btn}[data-variant=\"ghost\"]:not([data-toggled=\"true\"]):not([data-active=\"true\"]):hover,
+.zui-button.{btn}[data-variant=\"outline\"]:not([data-toggled=\"true\"]):not([data-active=\"true\"]):hover {{
     background-color: var(--gds-hover);
     color: inherit;
 }}
 
-.zui-button.{btn}[data-variant=\"ghost\"]:active,
-.zui-button.{btn}[data-variant=\"outline\"]:active {{
+.zui-button.{btn}[data-variant=\"ghost\"]:not([data-toggled=\"true\"]):not([data-active=\"true\"]):active,
+.zui-button.{btn}[data-variant=\"outline\"]:not([data-toggled=\"true\"]):not([data-active=\"true\"]):active {{
     background-color: var(--gds-pressed);
     color: inherit;
-}}
-
-.zui-button.{btn}.gds-button[data-toggled=\"true\"],
-.zui-button.{btn}.gds-button[data-toggled=\"true\"]:hover,
-.zui-button.{btn}.gds-icon-button[data-toggled=\"true\"],
-.zui-button.{btn}.gds-icon-button[data-toggled=\"true\"]:hover {{
-    background-color: var(--gds-selection);
-    color: var(--gds-selection-foreground);
-    border-color: transparent;
 }}
 
 .zui-button.{btn}:focus-visible {{

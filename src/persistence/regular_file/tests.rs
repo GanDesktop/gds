@@ -17,6 +17,18 @@ fn reads_regular_file_and_enforces_size_limit() {
 
     let prefix = read_prefix(&path, 5, SymlinkPolicy::Follow).expect("prefix read succeeds");
     assert_eq!(prefix.contents, b"hello");
+
+    let mut opened = open(&path, SymlinkPolicy::Follow).expect("open regular file");
+    assert_eq!(
+        opened.read_bounded(32).expect("opened bounded read"),
+        b"hello world"
+    );
+
+    let mut opened_small = open(&path, SymlinkPolicy::Follow).expect("reopen regular file");
+    let small_err = opened_small
+        .read_bounded(5)
+        .expect_err("opened bounded read exceeds limit");
+    assert_eq!(small_err.kind(), ErrorKind::InvalidData);
 }
 
 #[cfg(unix)]

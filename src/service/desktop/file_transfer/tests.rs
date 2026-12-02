@@ -75,6 +75,8 @@ async fn mock_file_transfer_portal_batches_files_and_dirs_and_rolls_back_on_erro
     use std::os::fd::AsRawFd;
     use std::sync::{Arc, Mutex};
     use tokio::net::UnixStream;
+    use tokio::sync::Notify;
+    use tokio_util::sync::CancellationToken;
     use zbus::{
         conn::Builder,
         interface,
@@ -88,6 +90,7 @@ async fn mock_file_transfer_portal_batches_files_and_dirs_and_rolls_back_on_erro
         batch_sizes: Vec<usize>,
         stopped: Vec<String>,
         fail_on_batch: Option<usize>,
+        block_on_batch: Option<(usize, Arc<Notify>, Arc<Notify>)>,
         stored_paths: HashMap<String, Vec<String>>,
     }
 
@@ -108,12 +111,25 @@ async fn mock_file_transfer_portal_batches_files_and_dirs_and_rolls_back_on_erro
             format!("key-{}", state.next_id)
         }
 
-        fn add_files(
+        async fn add_files(
             &self,
             key: String,
             fds: Vec<ZbusOwnedFd>,
             _options: HashMap<String, OwnedValue>,
         ) -> zbus::fdo::Result<()> {
+            let gate = {
+                let state = self.state.lock().expect("state lock");
+                let batch_index = state.batch_sizes.len() + 1;
+                state
+                    .block_on_batch
+                    .as_ref()
+                    .filter(|(target, _, _)| *target == batch_index)
+                    .map(|(_, entered, release)| (Arc::clone(entered), Arc::clone(release)))
+            };
+            if let Some((entered, release)) = gate {
+                entered.notify_waiters();
+                release.notified().await;
+            }
             let mut state = self.state.lock().expect("state lock");
             let batch_index = state.batch_sizes.len() + 1;
             if state.fail_on_batch == Some(batch_index) {
@@ -183,7 +199,9 @@ async fn mock_file_transfer_portal_batches_files_and_dirs_and_rolls_back_on_erro
         .await
         .expect("proxy connected");
 
-    // 1. Export 18 files + 2 directories (20 total -> 16 + 4 batches).
+    // 1. Export 18 files + 2 directories (20 total -> 16 + 4 batches) using scoped blocking open.
+    let scope =
+        crate::service::task_manager::Scope::with_handle(tokio::runtime::Handle::current(), false);
     let temp = tempfile::tempdir().expect("tempdir");
     let mut paths = Vec::new();
     for idx in 0..18 {
@@ -197,10 +215,16 @@ async fn mock_file_transfer_portal_batches_files_and_dirs_and_rolls_back_on_erro
         paths.push(d);
     }
 
+    let cancel = CancellationToken::new();
+    let fds = unix_portal::open_path_fds_in(&scope, &paths, &cancel, None)
+        .await
+        .expect("open descriptors on blocking pool");
     let key = unix_portal::export_files_with_proxy(
         &proxy,
-        &paths,
+        fds,
         ExportOptions::new(TransferAccess::Writable),
+        &cancel,
+        None,
     )
     .await
     .expect("20 entries exported in two batches");
@@ -224,10 +248,13 @@ async fn mock_file_transfer_portal_batches_files_and_dirs_and_rolls_back_on_erro
         guard.batch_sizes.clear();
         guard.fail_on_batch = Some(2);
     }
+    let fds = unix_portal::open_path_fds(&paths).expect("open descriptors");
     let err = unix_portal::export_files_with_proxy(
         &proxy,
-        &paths,
+        fds,
         ExportOptions::new(TransferAccess::ReadOnly),
+        &cancel,
+        None,
     )
     .await
     .expect_err("second batch fails");
@@ -236,5 +263,71 @@ async fn mock_file_transfer_portal_batches_files_and_dirs_and_rolls_back_on_erro
         let guard = state.lock().expect("state lock");
         assert_eq!(guard.batch_sizes, vec![16]);
         assert_eq!(guard.stopped, vec!["key-2".to_owned()]);
+    }
+
+    // 3. Simulate cancellation during batch-2 AddFiles -> must roll back key-3 via StopTransfer.
+    let cancel_entered = Arc::new(Notify::new());
+    let cancel_release = Arc::new(Notify::new());
+    let entered_wait = cancel_entered.clone().notified_owned();
+    {
+        let mut guard = state.lock().expect("state lock");
+        guard.batch_sizes.clear();
+        guard.fail_on_batch = None;
+        guard.block_on_batch = Some((2, Arc::clone(&cancel_entered), Arc::clone(&cancel_release)));
+    }
+    let cancel_token = CancellationToken::new();
+    let cancel_trigger = cancel_token.clone();
+    let trigger_task = tokio::spawn(async move {
+        entered_wait.await;
+        cancel_trigger.cancel();
+    });
+    let fds = unix_portal::open_path_fds(&paths).expect("open descriptors");
+    let err = unix_portal::export_files_with_proxy(
+        &proxy,
+        fds,
+        ExportOptions::new(TransferAccess::ReadOnly),
+        &cancel_token,
+        None,
+    )
+    .await
+    .expect_err("cancellation aborts export");
+    trigger_task.await.expect("join cancel trigger");
+    cancel_release.notify_waiters();
+    assert!(matches!(err, Error::Cancelled));
+    {
+        let guard = state.lock().expect("state lock");
+        assert_eq!(guard.stopped, vec!["key-2".to_owned(), "key-3".to_owned()]);
+    }
+
+    // 4. Simulate timeout during batch-2 AddFiles -> must roll back key-4 via StopTransfer.
+    let timeout_entered = Arc::new(Notify::new());
+    let timeout_release = Arc::new(Notify::new());
+    {
+        let mut guard = state.lock().expect("state lock");
+        guard.batch_sizes.clear();
+        guard.block_on_batch = Some((
+            2,
+            Arc::clone(&timeout_entered),
+            Arc::clone(&timeout_release),
+        ));
+    }
+    let fds = unix_portal::open_path_fds(&paths).expect("open descriptors");
+    let err = unix_portal::export_files_with_proxy(
+        &proxy,
+        fds,
+        ExportOptions::new(TransferAccess::ReadOnly),
+        &CancellationToken::new(),
+        Some(tokio::time::Instant::now() + Duration::from_millis(150)),
+    )
+    .await
+    .expect_err("timeout aborts export");
+    timeout_release.notify_waiters();
+    assert!(matches!(err, Error::Timeout));
+    {
+        let guard = state.lock().expect("state lock");
+        assert_eq!(
+            guard.stopped,
+            vec!["key-2".to_owned(), "key-3".to_owned(), "key-4".to_owned()]
+        );
     }
 }

@@ -3,7 +3,7 @@
 mod model;
 mod wheel;
 
-use gds::{i18n::text_untracked as text, ui::field::InputFieldProps};
+use gds::{i18n::text, ui::field::InputFieldProps};
 use zgui::{
     elements::kurbo::Vec2,
     geom::{Css, CssPx, Point},
@@ -51,6 +51,7 @@ pub fn ColorSelector(
     on_change: UnsyncCallback<RgbaColor>,
 ) -> impl IntoView {
     let overlay = OverlayState::new(open, false, None).provide();
+    gds::ui::dialog::register_transient_overlay(overlay);
     let anchor = overlay.trigger();
     let display = move || {
         value
@@ -116,9 +117,9 @@ pub fn ColorSelector(
             text(
                 class = "images-field-label",
                 a11y:role = Role::Label,
-                a11y:label = text("inspector-style-color"),
+                a11y:label = move || text("inspector-style-color"),
             ) {
-                {text("inspector-style-color")}
+                {move || text("inspector-style-color")}
             }
             row(class = "images-style-options images-palette-row") {
                 {swatches}
@@ -128,7 +129,7 @@ pub fn ColorSelector(
                     class:images-swatch-selected = move || custom_selected.get(),
                     tabindex = Focus::Sequential,
                     a11y:role = Role::Button,
-                    a11y:label = text("color-choose"),
+                    a11y:label = move || text("color-choose"),
                     a11y:description = display,
                     a11y:toggled_on = move || custom_selected.get(),
                     a11y:expanded = move || overlay.is_open(),
@@ -308,8 +309,8 @@ fn ColorPickerPopover(
                 class = "images-wheel",
                 tabindex = Focus::Sequential,
                 a11y:role = Role::Group,
-                a11y:label = text("color-selector"),
-                a11y:description = text("color-selector-keys"),
+                a11y:label = move || text("color-selector"),
+                a11y:description = move || text("color-selector-keys"),
                 on:pointer_down = on_pointer_down,
                 on:pointer_move = on_pointer_move,
                 on:pointer_up = on_pointer_up,
@@ -319,7 +320,7 @@ fn ColorPickerPopover(
                 {wheel.class("images-wheel-paint")}
             }
             InputField(
-                label = text("tool-custom-color"),
+                label = Signal::derive_local(|| text("tool-custom-color")),
                 leading = swatch,
                 value = Binding::from(field),
                 placeholder = "#RRGGBB",

@@ -8,27 +8,11 @@ app-menu = 菜单
 page-tools = 页面操作
 settings = 设置
 settings-general = 常规
-settings-appearance = 外观
 settings-terminal = 终端
 settings-files = 文件浏览
 settings-extensions = 拓展功能
 settings-performance = 性能参数
-appearance-animations = 界面动画
 appearance-animations-help = 应用于全部 Files 窗口；开启时仍遵循系统减少动效设置。
-theme-source = 主题来源
-theme-builtin = 内置
-theme-system = 跟随系统
-theme-custom = 自定义
-settings-reset-default = 恢复默认值
-theme-dark = 深色
-theme-light = 浅色
-theme-mode = 明暗模式
-theme-mode-system = 跟随系统
-theme-opacity = 主界面背景不透明度
-sidebar-opacity = 侧边栏背景不透明度
-settings-auto-apply = 更改立即生效并自动保存
-settings-apply-failed = 未应用更改：{ $error }
-settings-save-failed = 更改已生效，但未能保存：{ $error }
 network-loading = 正在读取网络目录…
 network-empty = 暂无已挂载的网络目录
 place-location = 位置
@@ -270,14 +254,6 @@ picker-not-file = 只能选择普通文件；请先进入文件夹。
 picker-filter-mismatch = 所选文件不符合当前类型筛选。
 picker-empty-files = 当前类型筛选下没有文件。
 
-theme-bamboo = 竹林
-theme-retro = 怀旧
-theme-neon = 霓虹
-theme-macaron = 马卡龙
-theme-high-contrast = 高对比
-theme-aero = Aero
-theme-builtin-selection = 内置配色
-
 view-list = 列表视图
 view-grid = 网格视图
 sort = 文件排序
@@ -312,14 +288,9 @@ unpin-close-title = 取消固定并关闭页签？
 unpin-close-message = “{ $name }”已固定。
 unpin-close-confirm = 取消固定并关闭
 
-appearance-rounded-corners = 窗口圆角
-
 loading-volume = 卷 { $name }
 
 new-window = 新建窗口
-
-theme-search = 搜索主题…
-theme-custom-selection = 自定义主题
 
 tags-title = 标签
 tags-enabled = 启用标签

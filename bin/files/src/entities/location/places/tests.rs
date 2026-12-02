@@ -454,3 +454,91 @@ async fn live_sync_xdg_user_dirs_updates_open_store_and_emits_watch_snapshots() 
 
     tasks.shutdown().await;
 }
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn accept_rebases_in_flight_edits_and_writers_serialize_without_empty_transactions() {
+    use gds::service::storage::{Database, TransactionMode};
+    use toasty_driver_sqlite::Sqlite;
+
+    let root = tempfile::tempdir().expect("fixture");
+    let path = root.path().join("state.sqlite");
+    let tasks =
+        gds::service::task_manager::Scope::with_handle(tokio::runtime::Handle::current(), false);
+    let store = Store::open_at(&tasks, &path).await.expect("store");
+    let mut places = Places {
+        store: Some(Arc::new(store.clone())),
+        ..Default::default()
+    };
+
+    // Hold a SQLite write lock to prove empty flushes never open a write transaction.
+    let mut blocker = Database::builder()
+        .build(Sqlite::open(&path))
+        .await
+        .expect("second connection");
+    let transaction = blocker
+        .transaction_builder()
+        .mode(TransactionMode::Immediate)
+        .begin()
+        .await
+        .expect("hold writer");
+
+    let empty_shutdown = places.shutdown().expect("shutdown handle");
+    tokio::time::timeout(Duration::from_secs(1), empty_shutdown.run())
+        .await
+        .expect("empty shutdown must not wait on SQLite writer lock")
+        .expect("empty shutdown succeeds");
+
+    // Start an in-flight edit that blocks on SQLite while an external snapshot arrives.
+    places.set_favorite(Path::new("/in-flight-favorite").into(), true);
+    places.set_view_mode(Path::new("/ordered"), ViewMode::Grid);
+    let save = places.take_save().expect("pending save");
+    let mut work = std::pin::pin!(save.run());
+    assert!(
+        futures_lite::future::poll_once(work.as_mut())
+            .await
+            .is_none()
+    );
+    assert!(!places.has_pending());
+
+    // Accepting a pre-commit external snapshot must preserve the in-flight optimistic edits.
+    let mut external = Snapshot::default();
+    external
+        .quick_access
+        .push(Location::from(Path::new("/xdg")));
+    places.accept(external);
+    assert!(places.is_favorite(Path::new("/in-flight-favorite")));
+    assert_eq!(
+        places.effective_view_mode(Path::new("/ordered")),
+        ViewMode::Grid
+    );
+    assert_eq!(places.quick_access, vec![Location::from(Path::new("/xdg"))]);
+
+    // Queue a newer edit and launch a concurrent shutdown flush; writers must serialize.
+    places.set_view_mode(Path::new("/ordered"), ViewMode::List);
+    let shutdown = places.shutdown().expect("shutdown handle");
+    let mut shutdown_work = std::pin::pin!(shutdown.run());
+    assert!(
+        futures_lite::future::poll_once(shutdown_work.as_mut())
+            .await
+            .is_none()
+    );
+
+    transaction.rollback().await.expect("release writer");
+    let (saved, flushed) = tokio::join!(work, shutdown_work);
+    let committed = saved.expect("save completes");
+    flushed.expect("shutdown completes after serialized writer");
+
+    places.accept(committed);
+    assert!(places.is_favorite(Path::new("/in-flight-favorite")));
+    assert_eq!(
+        places.effective_view_mode(Path::new("/ordered")),
+        ViewMode::List
+    );
+
+    let persisted = store.read().await.expect("persisted snapshot");
+    assert!(persisted.is_favorite(Path::new("/in-flight-favorite")));
+    assert_eq!(
+        persisted.effective_view_mode(Path::new("/ordered")),
+        ViewMode::List
+    );
+}

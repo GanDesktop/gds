@@ -65,10 +65,10 @@ fn parse_kde(ini: &Ini, mode: Mode) -> Result<Palette, Error> {
     palette.selection_foreground = required(ini, "Colors:Selection", "ForegroundNormal")?;
     palette.primary = palette.selection;
     palette.primary_foreground = palette.selection_foreground;
-    palette.surface =
-        optional(ini, "Colors:Button", "BackgroundNormal")?.unwrap_or(palette.sidebar);
-    palette.surface_foreground =
-        optional(ini, "Colors:Button", "ForegroundNormal")?.unwrap_or(palette.sidebar_foreground);
+    let button_bg = optional(ini, "Colors:Button", "BackgroundNormal")?;
+    let button_fg = optional(ini, "Colors:Button", "ForegroundNormal")?;
+    palette.surface = button_bg.unwrap_or(palette.sidebar);
+    palette.surface_foreground = button_fg.unwrap_or(palette.sidebar_foreground);
     palette.muted_foreground =
         optional(ini, "Colors:View", "ForegroundInactive")?.unwrap_or(palette.foreground);
     palette.border =
@@ -82,10 +82,9 @@ fn parse_kde(ini: &Ini, mode: Mode) -> Result<Palette, Error> {
         optional(ini, "Colors:Tooltip", "ForegroundNormal")?.unwrap_or(palette.sidebar_foreground);
     palette.link = optional(ini, "Colors:View", "ForegroundLink")?.unwrap_or(palette.primary);
     palette.sync_material_defaults(mode);
-    if let Some(button_bg) = optional(ini, "Colors:Button", "BackgroundNormal")? {
+    if let Some(button_bg) = button_bg {
         palette.control = button_bg;
-        palette.control_foreground =
-            optional(ini, "Colors:Button", "ForegroundNormal")?.unwrap_or(palette.foreground);
+        palette.control_foreground = button_fg.unwrap_or(palette.foreground);
     }
     palette.terminal_fallback(mode);
     Ok(palette)

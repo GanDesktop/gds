@@ -15,7 +15,7 @@ use image::RgbaImage;
 use tokio_util::sync::CancellationToken;
 
 use super::{
-    annotation::{AnnotationItem, AnnotationKind},
+    annotation::{AnnotationItem, AnnotationKind, BLUR_RADIUS_RANGE},
     transform::TransformState,
 };
 use crate::shared::geometry::Rect2;
@@ -394,7 +394,11 @@ impl GestureSession {
                     }
                     AnnotationKind::GaussianBlur { region, radius } => {
                         let r = region.normalized();
-                        let halo = ((*radius).clamp(1, 64) as f32) * 3.0 + 4.0;
+                        let halo = ((*radius)
+                            .clamp(*BLUR_RADIUS_RANGE.start(), *BLUR_RADIUS_RANGE.end())
+                            as f32)
+                            * 3.0
+                            + 4.0;
                         if r.expand(halo).intersects_inclusive(expanded) {
                             expanded = expanded.union(r.expand(1.0));
                         }

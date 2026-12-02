@@ -91,19 +91,21 @@ required-features = ["portal"]
 # uses directly.
 default = []
 system-fonts = ["dep:scoped-tls"]
-app = ["task-manager", "dep:zgui", "dep:zgui-ui-tokens", "dep:tracing"]
+app = ["task-manager", "dep:zgui", "dep:tracing"]
 task-manager = ["dep:tokio", "dep:tokio-util", "dep:thiserror", "dep:nix"]
 desktop-protocol = ["dep:serde"]
+file-uri = ["dep:url", "dep:percent-encoding", "dep:nix", "nix/hostname"]
 persistence = ["dep:thiserror", "dep:tempfile", "dep:nix"]
+persistence-settings = ["persistence", "dep:serde", "dep:toml"]
 watch = ["dep:notify", "dep:tokio", "dep:tracing"]
 desktop = [
-    "desktop-protocol", "persistence", "task-manager", "watch", "dep:tokio", "dep:tracing", "dep:infer",
+    "desktop-protocol", "file-tags", "file-uri", "persistence", "task-manager", "watch", "dep:tokio", "dep:tracing", "dep:infer",
     "dep:open", "dep:thiserror", "dep:url", "dep:ashpd", "dep:zbus",
     "dep:rustix", "dep:chrono", "dep:directories", "dep:percent-encoding",
     "dep:roxmltree", "dep:sha2", "dep:tempfile", "dep:freedesktop-desktop-entry",
-    "dep:globset", "dep:xdg-mime", "nix/hostname",
+    "dep:globset", "dep:xdg-mime",
 ]
-file-tags = ["desktop", "dep:rustix"]
+file-tags = ["dep:rustix", "dep:tracing"]
 storage = [
     "task-manager",
     "dep:toasty", "dep:toasty-driver-sqlite", "dep:toasty-core",
@@ -119,7 +121,7 @@ file-inspection = [
     "system-fonts", "dep:fontconfig-parser",
     "persistence", "task-manager",
     "dep:lofty", "dep:mp4-atom",
-    "dep:tracing", "dep:directories", "dep:image", "dep:png", "dep:resvg",
+    "dep:tracing", "dep:directories", "dep:flate2", "dep:image", "dep:png", "dep:resvg",
     "dep:thiserror", "dep:tempfile", "dep:url", "dep:md-5",
 ]
 remote = [
@@ -137,7 +139,7 @@ appearance = [
 i18n = ["dep:fluent-bundle", "dep:fluent-syntax", "dep:serde", "dep:thiserror", "dep:unic-langid"]
 ui = [
     "app",
-    "appearance", "i18n", "persistence", "logs", "terminal", "file-inspection",
+    "appearance", "i18n", "persistence", "persistence-settings", "logs", "terminal", "file-inspection",
     "dep:zgui", "dep:zgui-ui", "dep:zgui-ui-tokens", "dep:zgui-ui-primitives", "dep:zgui-ui-icons",
     "dep:zgui-image",
     "dep:gds-settings-derive", "dep:anyhow",
@@ -150,12 +152,13 @@ files = [
     "dep:tokio-util", "dep:walkdir", "dep:which",
 ]
 images = [
-    "ui", "image-engine", "dep:clap", "dep:directories", "dep:serde",
+    "ui", "desktop", "image-engine", "dep:clap", "dep:directories", "dep:serde",
     "dep:strum", "dep:toml", "dep:trash", "dep:url", "ashpd/file_chooser",
 ]
 image-engine = [
     "system-fonts", "dep:fontconfig-parser",
     "file-tags",
+    "persistence",
     "dep:crc32fast",
     "dep:flate2",
     "dep:image",

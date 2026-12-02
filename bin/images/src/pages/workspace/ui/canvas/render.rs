@@ -320,9 +320,13 @@ impl Compositor {
 impl Page {
     pub(in crate::pages::workspace::ui) fn render(self) {
         let w = self.window();
-        if w.rendering.get() {
-            w.queued.set(true);
-            return;
+        match w.render_schedule.get() {
+            RenderSchedule::Idle => {}
+            RenderSchedule::Running => {
+                w.render_schedule.set(RenderSchedule::RunningQueued);
+                return;
+            }
+            RenderSchedule::RunningQueued => return,
         }
         let Some((request, revision, gesture, previous)) = self.change(|s| {
             Some((
@@ -337,12 +341,13 @@ impl Page {
         let preview = request.transient.as_ref().map(|(_, items)| items.clone());
         let epoch = w.epoch.get();
         let cancel = w.cancel.borrow().clone();
-        w.rendering.set(true);
+        w.render_schedule.set(RenderSchedule::Running);
         self.background(
             "Composite image frame",
             move || Ok(request.compose(previous, &cancel)?),
             move |result| {
-                w.rendering.set(false);
+                let rerun = w.render_schedule.replace(RenderSchedule::Idle)
+                    == RenderSchedule::RunningQueued;
                 if w.epoch.get() == epoch {
                     match result {
                         Ok((compositor, display)) => {
@@ -389,7 +394,7 @@ impl Page {
                         }
                     }
                 }
-                if w.queued.replace(false) {
+                if rerun {
                     self.render();
                 }
             },

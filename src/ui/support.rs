@@ -1,0 +1,154 @@
+//! Shared internal UI helpers for CSS bounds scaling, window-root listeners, and guarded i18n.
+
+use std::cell::RefCell;
+use std::rc::Rc;
+
+use zgui::geom::{Css, CssPx, Device, DevicePx, Point, Rect, Size};
+use zgui::prelude::*;
+use zgui::reactive::{LocalStorage, RenderEffect, Signal, StoredValue, on_cleanup_local};
+use zgui::view::ListenerGuard;
+
+use crate::app::Gds;
+
+/// Returns `node`'s finite positive device-to-CSS scale factor, falling back to `1.0`.
+#[must_use]
+pub(crate) fn node_scale(node: &NodeRef) -> f32 {
+    let scale = node.scale();
+    if scale.is_finite() && scale > 0.0 {
+        scale
+    } else {
+        1.0
+    }
+}
+
+/// Converts a device-pixel rectangle into CSS pixels using `scale` (falling back to `1.0`).
+#[must_use]
+pub(crate) fn device_rect_to_css(bounds: Rect<DevicePx, Device>, scale: f32) -> Rect<CssPx, Css> {
+    let scale = if scale.is_finite() && scale > 0.0 {
+        scale
+    } else {
+        1.0
+    };
+    Rect::new(
+        Point::new(
+            CssPx(bounds.origin.x.0 / scale),
+            CssPx(bounds.origin.y.0 / scale),
+        ),
+        Size::new(
+            CssPx(bounds.size.width.0 / scale),
+            CssPx(bounds.size.height.0 / scale),
+        ),
+    )
+}
+
+/// Returns `node`'s window-space border box converted from device pixels into CSS pixels.
+#[must_use]
+pub(crate) fn node_css_bounds(node: &NodeRef) -> Option<Rect<CssPx, Css>> {
+    let bounds = node.window_bounds()?;
+    Some(device_rect_to_css(bounds, node_scale(node)))
+}
+
+fn attach_listeners_resolved(
+    node: NodeRef,
+    resolve: impl Fn(NodeRef) -> Option<NodeRef> + 'static,
+    attach: impl Fn(NodeRef) -> Vec<ListenerGuard> + 'static,
+) -> Rc<dyn Fn()> {
+    let guards: Rc<RefCell<Vec<ListenerGuard>>> = Rc::new(RefCell::new(Vec::new()));
+    let ensure: Rc<dyn Fn()> = Rc::new({
+        let guards = Rc::clone(&guards);
+        move || {
+            if !guards.borrow().is_empty() || node.get_untracked().is_none() {
+                return;
+            }
+            let Some(target) = resolve(node) else {
+                return;
+            };
+            let installed = attach(target);
+            if !installed.is_empty() {
+                *guards.borrow_mut() = installed;
+            }
+        }
+    });
+
+    let ensure_for_fx = Rc::clone(&ensure);
+    let fx = RenderEffect::new(move |_| {
+        if node.get().is_none() {
+            return;
+        }
+        ensure_for_fx();
+    });
+    on_cleanup_local(move || {
+        drop(fx);
+        guards.borrow_mut().clear();
+    });
+
+    ensure
+}
+
+/// Attaches listeners to `node`'s enclosing window root once `node` mounts, cleaning them up
+/// automatically when the current reactive owner unmounts.
+///
+/// Returns an `ensure` callback for callers that may need to attach synchronously before the
+/// initial `RenderEffect` pass runs (for example, on an immediate pointer press).
+pub(crate) fn attach_window_root_listeners(
+    node: NodeRef,
+    attach: impl Fn(NodeRef) -> Vec<ListenerGuard> + 'static,
+) -> Rc<dyn Fn()> {
+    attach_listeners_resolved(node, |mounted| mounted.window_root(), attach)
+}
+
+/// Attaches listeners directly to `node` once `node` mounts, cleaning them up when the current
+/// reactive owner unmounts.
+pub(crate) fn attach_node_listeners(
+    node: NodeRef,
+    attach: impl Fn(NodeRef) -> Vec<ListenerGuard> + 'static,
+) {
+    let _ = attach_listeners_resolved(node, Some, attach);
+}
+
+/// Attaches listeners to `node`'s enclosing window root once into a window-scoped `guards` store,
+/// dropping only the mount observer when the current reactive owner unmounts.
+pub(crate) fn attach_window_root_listeners_into(
+    node: NodeRef,
+    guards: StoredValue<Vec<ListenerGuard>, LocalStorage>,
+    attach: impl Fn(NodeRef) -> Vec<ListenerGuard> + 'static,
+) {
+    let fx = RenderEffect::new(move |_| {
+        if guards
+            .try_with_value(|list| !list.is_empty())
+            .unwrap_or(true)
+            || node.get().is_none()
+        {
+            return;
+        }
+        let Some(root) = node.window_root() else {
+            return;
+        };
+        let installed = attach(root);
+        if !installed.is_empty() {
+            guards.try_update_value(|list| {
+                if list.is_empty() {
+                    *list = installed;
+                }
+            });
+        }
+    });
+    on_cleanup_local(move || drop(fx));
+}
+
+/// Looks up localized text for `key` reactively under the current [`Gds`] app, falling back to
+/// `fallback` when rendered outside a [`Gds`] root.
+#[must_use]
+pub(crate) fn i18n_text_or(key: &str, fallback: &str) -> String {
+    Gds::try_current().map_or_else(|| fallback.to_owned(), |gds| gds.i18n().text(key))
+}
+
+/// Reactive signal resolving localized text for `key` under the current [`Gds`] app, falling back
+/// to `fallback` when rendered outside a [`Gds`] root.
+#[must_use]
+pub(crate) fn i18n_signal_or(
+    key: &'static str,
+    fallback: &'static str,
+) -> Signal<String, LocalStorage> {
+    Signal::derive_local(move || i18n_text_or(key, fallback))
+}

@@ -8,7 +8,7 @@ use std::sync::Arc;
 
 use tokio_util::sync::CancellationToken;
 
-use super::{ChildCount, DirectorySnapshot, Entry, EntryData, EntryKind, Error, LinkTarget};
+use super::{ChildCount, DirectorySnapshot, Entry, EntryData, EntryKind, Error, LinkTarget, Probe};
 
 /// Off-screen entries probed per enrichment pass when unbounded probing is not required.
 pub const DEFAULT_PROBE_BUDGET: usize = 256;
@@ -175,13 +175,14 @@ impl Entry {
         match self.kind {
             EntryKind::Directory => self.needs_child_count_enrichment(need),
             EntryKind::File => {
-                (need.content && !self.content_probed)
-                    || (need.desktop_entries && !self.desktop_probed)
+                (need.content && !self.probes.content.is_complete())
+                    || (need.desktop_entries && !self.probes.desktop.is_complete())
             }
             EntryKind::SymbolicLink => {
-                (!self.target_probed && (need.symlinks || need.content || need.desktop_entries))
-                    || (need.content && !self.content_probed)
-                    || (need.desktop_entries && !self.desktop_probed)
+                (!self.probes.target.is_complete()
+                    && (need.symlinks || need.content || need.desktop_entries))
+                    || (need.content && !self.probes.content.is_complete())
+                    || (need.desktop_entries && !self.probes.desktop.is_complete())
             }
             EntryKind::Other | EntryKind::Unknown => false,
         }
@@ -191,7 +192,7 @@ impl Entry {
         if self.kind != EntryKind::Directory || !need.children {
             return false;
         }
-        if !self.children_probed {
+        if !self.probes.children.is_complete() {
             return true;
         }
         let limit = need.normalized_child_count_limit();
@@ -262,40 +263,42 @@ pub fn probe_batch_with_limit(
                 if entry.needs_child_count_enrichment(effective_need) {
                     data.details.children =
                         ChildCount::from_path_with_limit(&data.path, child_count_limit);
-                    data.children_probed = true;
+                    data.probes.children = Probe::Complete;
                 }
             }
             EntryKind::File => {
-                if need.content && !data.content_probed {
+                if need.content && !data.probes.content.is_complete() {
                     data.details.content = data
                         .mime_generation
                         .probe_content(&data.name, &data.path)
                         .or(data.details.content);
-                    data.content_probed = true;
+                    data.probes.content = Probe::Complete;
                 }
-                if need.desktop_entries && !data.desktop_probed {
+                if need.desktop_entries && !data.probes.desktop.is_complete() {
                     if gds::service::desktop::entry::is_desktop_file(&data.path) {
                         data.details.desktop_entry =
                             super::probe_desktop_entry(&data.path, preferred_locale);
                     }
-                    data.desktop_probed = true;
+                    data.probes.desktop = Probe::Complete;
                 }
             }
             EntryKind::SymbolicLink => {
-                if !data.target_probed && (need.symlinks || need.content || need.desktop_entries) {
+                if !data.probes.target.is_complete()
+                    && (need.symlinks || need.content || need.desktop_entries)
+                {
                     if need.content {
                         data.details.target =
                             Some(LinkTarget::from_path(&data.mime_generation, &data.path));
-                        data.target_probed = true;
-                        data.content_probed = true;
+                        data.probes.target = Probe::Complete;
+                        data.probes.content = Probe::Complete;
                     } else {
                         let (target, content_probed) =
                             LinkTarget::from_path_base(&data.mime_generation, &data.path);
                         data.details.target = Some(target);
-                        data.target_probed = true;
-                        data.content_probed = content_probed;
+                        data.probes.target = Probe::Complete;
+                        data.probes.content = Probe::from_bool(content_probed);
                     }
-                } else if need.content && !data.content_probed {
+                } else if need.content && !data.probes.content.is_complete() {
                     if let Some(LinkTarget::Resolved {
                         kind: EntryKind::File,
                         content,
@@ -310,14 +313,14 @@ pub fn probe_batch_with_limit(
                             .probe_content(name, &data.path)
                             .or_else(|| content.take());
                     }
-                    data.content_probed = true;
+                    data.probes.content = Probe::Complete;
                 }
-                if need.desktop_entries && !data.desktop_probed {
+                if need.desktop_entries && !data.probes.desktop.is_complete() {
                     if super::is_desktop_symlink_target(&data.path, data.details.target.as_ref()) {
                         data.details.desktop_entry =
                             super::probe_desktop_entry(&data.path, preferred_locale);
                     }
-                    data.desktop_probed = true;
+                    data.probes.desktop = Probe::Complete;
                 }
             }
             EntryKind::Other | EntryKind::Unknown => (),

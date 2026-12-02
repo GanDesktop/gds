@@ -39,14 +39,14 @@ impl UiState<'_> {
                 Rows::location_address(navigation.location(), navigation.path())
             }
         });
-        self.0.0.address.set(value.clone());
+        self.0.inputs().address.set(value.clone());
         self.0
-            .0
+            .chrome()
             .address_presentation
             .set(AddressPresentation::Editing {
                 original: value.clone(),
             });
-        let node = self.0.0.address_node;
+        let node = self.0.focus().address;
         if node.is_bound() {
             node.set_value(&value);
             node.focus();
@@ -56,15 +56,15 @@ impl UiState<'_> {
 
     pub(in crate::pages::workspace) fn finish_address_edit(&self) {
         let AddressPresentation::Editing { original } =
-            self.0.0.address_presentation.get_untracked()
+            self.0.chrome().address_presentation.get_untracked()
         else {
             return;
         };
         self.0
-            .0
+            .chrome()
             .address_presentation
             .set(AddressPresentation::Breadcrumbs);
-        self.0.0.address.set(original);
+        self.0.inputs().address.set(original);
     }
 
     pub(in crate::pages::workspace) fn activate_filter(&self) {
@@ -72,15 +72,15 @@ impl UiState<'_> {
             return;
         }
         if Geometry(self.0).height_tier_untracked() == HeightTier::Micro {
-            self.0.0.footer_filter_open.set(true);
+            self.0.inputs().footer_filter_open.set(true);
         }
-        let node = self.0.0.filter_node;
+        let node = self.0.focus().filter;
         if node.is_bound() {
             node.focus();
             node.select_all();
         } else {
             self.0
-                .0
+                .inputs()
                 .filter_focus_request
                 .set(Some(FilterFocusMode::SelectAll));
         }
@@ -121,35 +121,35 @@ impl UiState<'_> {
         focused: bool,
     ) {
         if focused {
-            self.0.0.sidebar_region.set(Some(region));
-        } else if self.0.0.sidebar_region.get_untracked() == Some(region) {
-            self.0.0.sidebar_region.set(None);
+            self.0.sidebar().region.set(Some(region));
+        } else if self.0.sidebar().region.get_untracked() == Some(region) {
+            self.0.sidebar().region.set(None);
         }
     }
 
     pub(in crate::pages::workspace) fn focused_sidebar_region(&self) -> Option<SidebarRegion> {
         let focused = zgui::view::current_host()
             .and_then(|host| host.focused().try_get_untracked().flatten());
-        if focused.is_some_and(|node| self.0.0.tabs_node.contains(node)) {
+        if focused.is_some_and(|node| self.0.focus().tabs.contains(node)) {
             Some(SidebarRegion::Tabs)
-        } else if focused.is_some_and(|node| self.0.0.quick_access_node.contains(node)) {
+        } else if focused.is_some_and(|node| self.0.focus().quick_access.contains(node)) {
             Some(SidebarRegion::QuickAccess)
-        } else if focused.is_some_and(|node| self.0.0.locations_node.contains(node)) {
+        } else if focused.is_some_and(|node| self.0.focus().locations.contains(node)) {
             Some(SidebarRegion::Locations)
-        } else if focused.is_some_and(|node| self.0.0.volumes_node.contains(node)) {
+        } else if focused.is_some_and(|node| self.0.focus().volumes.contains(node)) {
             Some(SidebarRegion::Volumes)
         } else {
             self.0
-                .0
-                .sidebar_region
+                .sidebar()
+                .region
                 .get_untracked()
-                .filter(|_| !self.0.0.list_focused.get())
+                .filter(|_| !self.0.focus().list_focused.get())
         }
     }
 
     pub(in crate::pages::workspace) fn open_page(&self, pane: Pane) {
         self.finish_address_edit();
-        self.0.0.pages.update(|pages| pages.open(pane));
+        self.0.chrome().pages.update(|pages| pages.open(pane));
         self.0.focus_page_after_mount();
     }
 
@@ -163,12 +163,12 @@ impl UiState<'_> {
             return false;
         };
         [
-            self.0.0.sidebar_content_node,
-            self.0.0.locations_region_node,
-            self.0.0.tabs_node,
-            self.0.0.quick_access_node,
-            self.0.0.volumes_node,
-            self.0.0.locations_node,
+            self.0.focus().sidebar_content,
+            self.0.focus().locations_region,
+            self.0.focus().tabs,
+            self.0.focus().quick_access,
+            self.0.focus().volumes,
+            self.0.focus().locations,
         ]
         .into_iter()
         .any(|node| node.get_untracked() == Some(focused) || node.contains(focused))
@@ -178,15 +178,15 @@ impl UiState<'_> {
         if Geometry(self.0).width_tier_untracked() == WidthTier::Micro {
             return;
         }
-        let next = !self.0.0.sidebar.get_untracked();
+        let next = !self.0.sidebar().open.get_untracked();
         let restore_focus = !next && self.sidebar_contains_focus();
-        self.0.0.sidebar.set(next);
+        self.0.sidebar().open.set(next);
         if restore_focus {
-            self.0.0.sidebar_region.set(None);
+            self.0.sidebar().region.set(None);
             if self.0.pane_untracked() == Pane::Files {
                 self.0.focus_content();
-            } else if self.0.0.settings_node.is_bound() {
-                self.0.0.settings_node.focus();
+            } else if self.0.focus().settings.is_bound() {
+                self.0.focus().settings.focus();
             } else {
                 self.0.focus_content();
             }

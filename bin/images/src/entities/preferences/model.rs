@@ -6,6 +6,8 @@ mod tests;
 use gds::appearance::{theme, typography};
 use serde::{Deserialize, Serialize};
 
+pub const MIN_JPEG_QUALITY: u8 = 10;
+pub const MAX_JPEG_QUALITY: u8 = 100;
 pub const DEFAULT_JPEG_QUALITY: u8 = 92;
 
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
