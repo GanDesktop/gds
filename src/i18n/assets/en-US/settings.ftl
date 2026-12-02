@@ -2,6 +2,7 @@ settings-appearance = Appearance
 settings-reset-default = Reset to default
 settings-auto-apply = Changes apply and save automatically
 settings-apply-failed = Changes were not applied: { $error }
+settings-load-failed = Could not read saved settings ({ $error }); using defaults until changes are saved.
 settings-save-failed = Changes are active but could not be saved: { $error }
 
 appearance-rounded-corners = Rounded window corners

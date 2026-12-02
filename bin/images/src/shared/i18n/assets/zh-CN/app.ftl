@@ -83,7 +83,6 @@ action-back = 返回
 settings-title = 设置
 settings-viewer = 查看器
 settings-export = 导出与隐私
-settings-load-failed = 无法读取已保存的设置（{ $error }）；在您保存更改前将使用默认设置。
 pref-jpeg-quality = JPEG 导出质量
 pref-checkerboard-desc = 在透明像素区域背后显示棋盘格背景。
 pref-strip-on-copy-desc = 将图像复制到剪贴板时移除相机 EXIF 与 GPS 位置信息。

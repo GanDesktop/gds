@@ -61,6 +61,19 @@ impl Notifications {
         Destination::Window(self.queue(window.id())).report(report);
     }
 
+    #[cfg(test)]
+    pub(crate) fn pending_summaries(&self) -> Vec<String> {
+        self.0
+            .try_with_value(|r| {
+                r.pending
+                    .borrow()
+                    .iter()
+                    .map(|report| report.summary.clone())
+                    .collect()
+            })
+            .unwrap_or_default()
+    }
+
     fn queue(&self, id: WindowId) -> Option<NotificationQueue> {
         self.0.try_with_value(|r| r.queue(id)).flatten()
     }

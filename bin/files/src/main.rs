@@ -8,5 +8,5 @@ mod shared;
 mod widgets;
 
 fn main() -> std::process::ExitCode {
-    app::run()
+    app::main()
 }

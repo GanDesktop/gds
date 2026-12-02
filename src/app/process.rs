@@ -57,27 +57,42 @@ impl ProcessResources {
         )
     }
 
+    /// Runs `body` with this process resource bundle and unconditionally shuts down the
+    /// [`Supervisor`] before returning, including when pre-window preparation fails early.
+    pub fn run_scoped<R>(
+        self: &std::rc::Rc<Self>,
+        body: impl FnOnce(&std::rc::Rc<Self>) -> R,
+    ) -> R {
+        let result = body(self);
+        self.supervisor.shutdown();
+        result
+    }
+
     /// Formats the resources owned by this structure as an indented diagnostic tree.
     pub fn describe_tree(&self, indent: &str) -> String {
-        let mut entries: Vec<(&str, &[&str])> =
-            vec![("Supervisor", &["Tokio Runtime", "Root Scope"])];
-        #[cfg(feature = "logs")]
-        entries.push((
-            if self.logs.is_some() {
-                "Memory logs (enabled)"
-            } else {
-                "Memory logs (disabled)"
-            },
-            &[],
-        ));
-        #[cfg(feature = "appearance")]
-        entries.push(("Desktop appearance snapshot", &[]));
-        #[cfg(feature = "system-fonts")]
-        entries.push(("System fonts (Fontconfig and SVG database)", &[]));
-        #[cfg(feature = "file-inspection")]
-        entries.push(("External thumbnail quota", &[]));
-        #[cfg(feature = "remote")]
-        entries.push(("Keyring endpoint locks", &[]));
+        let entries: Vec<(&str, &[&str])> = [
+            Some(("Supervisor", &["Tokio Runtime", "Root Scope"][..])),
+            #[cfg(feature = "logs")]
+            Some((
+                if self.logs.is_some() {
+                    "Memory logs (enabled)"
+                } else {
+                    "Memory logs (disabled)"
+                },
+                &[][..],
+            )),
+            #[cfg(feature = "appearance")]
+            Some(("Desktop appearance snapshot", &[][..])),
+            #[cfg(feature = "system-fonts")]
+            Some(("System fonts (Fontconfig and SVG database)", &[][..])),
+            #[cfg(feature = "file-inspection")]
+            Some(("External thumbnail quota", &[][..])),
+            #[cfg(feature = "remote")]
+            Some(("Keyring endpoint locks", &[][..])),
+        ]
+        .into_iter()
+        .flatten()
+        .collect();
 
         let mut out = String::new();
         for (index, (label, children)) in entries.iter().enumerate() {

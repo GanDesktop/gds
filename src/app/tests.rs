@@ -123,3 +123,153 @@ fn application_service_lives_with_owner_and_drops_on_unmount() {
     assert!(owner.with(ApplicationService::<Rc<u32>>::get).is_none());
     assert!(weak.upgrade().is_none());
 }
+
+#[test]
+fn process_resources_run_scoped_shuts_down_supervisor_on_early_error() {
+    use super::ProcessResources;
+    use std::rc::Rc;
+
+    #[cfg(feature = "logs")]
+    let process = Rc::new(ProcessResources::new(false, None).expect("process resources"));
+    #[cfg(not(feature = "logs"))]
+    let process = Rc::new(ProcessResources::new(false).expect("process resources"));
+
+    let token = process.supervisor.scope().token();
+    let result: Result<(), &str> = process.run_scoped(|_| Err("early failure"));
+    assert_eq!(result, Err("early failure"));
+    assert!(
+        token.is_cancelled(),
+        "run_scoped must shut down the supervisor even when startup fails early"
+    );
+}
+
+#[cfg(feature = "ui")]
+#[test]
+fn bootstrap_initializes_i18n_before_notices_and_deduplicates_settings_errors() {
+    use super::bootstrap::{UiBootstrap, observe_settings_errors, setup_ui};
+    use crate::appearance::{theme, typography};
+    use crate::i18n::{Catalog, Language};
+
+    install().expect("install reactive runtime");
+    let supervisor = Supervisor::new(false).expect("supervisor");
+    let root = Mounted::new();
+    let (app, error_sig) = root.with(|| {
+        let app = Gds::install(supervisor.scope());
+        let catalog = Catalog::new(Language::Chinese, &[]).expect("bundled Chinese catalog");
+        let mut appearance = theme::Appearance::default();
+        let font = typography::Preferences::default();
+        setup_ui(
+            &app,
+            UiBootstrap {
+                catalog,
+                logs: None,
+                settings_load_error: Some("bad toml".to_owned()),
+                appearance: &mut appearance,
+                font: &font,
+                animations_enabled: Some(false),
+            },
+        )
+        .expect("bootstrap ui");
+
+        let error_sig = RwSignal::new_local(None::<String>);
+        observe_settings_errors(&app, error_sig.read_only());
+        (app, error_sig)
+    });
+    flush();
+
+    let items = app.ui().notifications().pending_summaries();
+    assert_eq!(items.len(), 1);
+    assert!(
+        items[0].contains("无法读取已保存的设置") && items[0].contains("bad toml"),
+        "startup settings notice must localize via installed catalog, got: {}",
+        items[0]
+    );
+
+    error_sig.set(Some("disk full".to_owned()));
+    flush();
+    assert_eq!(app.ui().notifications().pending_summaries().len(), 2);
+
+    // Repeating the same error string must not spam duplicate notifications.
+    error_sig.set(Some("disk full".to_owned()));
+    flush();
+    assert_eq!(app.ui().notifications().pending_summaries().len(), 2);
+
+    // A distinct error string reports a fresh localized save failure.
+    error_sig.set(Some("permission denied".to_owned()));
+    flush();
+    let final_items = app.ui().notifications().pending_summaries();
+    assert_eq!(final_items.len(), 3);
+    assert!(
+        final_items
+            .iter()
+            .any(|summary| summary.contains("更改已生效") && summary.contains("permission denied")),
+        "settings save error must localize via bundled settings-save-failed key"
+    );
+
+    drop(app);
+    root.unmount();
+    supervisor.shutdown();
+}
+
+#[cfg(feature = "ui")]
+#[test]
+fn application_trait_installs_gds_before_mount_and_propagates_errors() {
+    use super::bootstrap::{Application, EventLoopConfig, mount_for_test};
+    use super::{ApplicationService, ProcessResources};
+    use std::cell::Cell;
+    use std::rc::Rc;
+
+    struct TestApp {
+        process: Rc<ProcessResources>,
+        mounted: Rc<Cell<bool>>,
+        fail: bool,
+    }
+
+    impl Application for TestApp {
+        fn event_loop(&self) -> EventLoopConfig {
+            EventLoopConfig::new("io.github.GanDesktop.Test")
+        }
+
+        fn process(&self) -> &ProcessResources {
+            &self.process
+        }
+
+        fn mount(self, app: &Gds) -> anyhow::Result<()> {
+            assert!(
+                Gds::try_current().is_some(),
+                "Gds must be installed before mount runs"
+            );
+            app.with(|| ApplicationService::install(Rc::new(7_u32)));
+            assert_eq!(
+                app.with(ApplicationService::<Rc<u32>>::get).as_deref(),
+                Some(&7)
+            );
+            self.mounted.set(true);
+            if self.fail {
+                anyhow::bail!("mount failed");
+            }
+            Ok(())
+        }
+    }
+
+    install().expect("install reactive runtime");
+    let process = Rc::new(ProcessResources::new(false, None).expect("process"));
+    let mounted = Rc::new(Cell::new(false));
+    let root = Mounted::new();
+    let result = root.with(|| {
+        mount_for_test(TestApp {
+            process: process.clone(),
+            mounted: mounted.clone(),
+            fail: true,
+        })
+    });
+    assert!(mounted.get(), "mount must execute");
+    assert!(
+        result
+            .expect_err("mount error must propagate")
+            .to_string()
+            .contains("mount failed")
+    );
+    root.unmount();
+    process.supervisor.shutdown();
+}

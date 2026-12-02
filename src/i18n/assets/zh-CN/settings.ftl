@@ -2,6 +2,7 @@ settings-appearance = 外观
 settings-reset-default = 恢复默认值
 settings-auto-apply = 更改立即生效并自动保存
 settings-apply-failed = 未应用更改：{ $error }
+settings-load-failed = 无法读取已保存的设置（{ $error }）；在您保存更改前将使用默认设置。
 settings-save-failed = 更改已生效，但未能保存：{ $error }
 
 appearance-rounded-corners = 窗口圆角

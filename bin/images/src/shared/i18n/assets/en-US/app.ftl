@@ -83,7 +83,6 @@ action-back = Back
 settings-title = Settings
 settings-viewer = Viewer
 settings-export = Export & Privacy
-settings-load-failed = Could not read saved settings ({ $error }); using defaults until changes are saved.
 pref-jpeg-quality = JPEG Export Quality
 pref-checkerboard-desc = Display a checkerboard pattern behind transparent pixels.
 pref-strip-on-copy-desc = Remove camera EXIF and GPS tags when copying images to the clipboard.

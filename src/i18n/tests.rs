@@ -183,7 +183,11 @@ fn bundled_settings_and_form_keys_resolve_and_allow_application_overrides() {
         }
         let mut args = FluentArgs::new();
         args.set("error", "disk full");
-        for key in ["settings-apply-failed", "settings-save-failed"] {
+        for key in [
+            "settings-apply-failed",
+            "settings-load-failed",
+            "settings-save-failed",
+        ] {
             assert!(
                 catalog
                     .format(key, &args)

@@ -18,6 +18,8 @@ pub mod i18n;
 #[cfg(feature = "i18n")]
 pub use i18n::I18n;
 #[cfg(feature = "ui")]
+pub mod bootstrap;
+#[cfg(feature = "ui")]
 pub mod ui;
 #[cfg(feature = "ui")]
 pub use ui::Ui;
