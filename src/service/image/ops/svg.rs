@@ -1,39 +1,96 @@
 //! SVG markup emission and `resvg` overlay rasterization onto the RGBA8 canvas.
 
-use std::fmt::Write as _;
+use std::fmt::{self, Write as _};
 
 use image::RgbaImage;
 use resvg::{tiny_skia, usvg};
 
-use crate::service::svg::{svg_hex, write_text_svg_elements_styled};
+use crate::service::svg::write_text_svg_elements_styled;
 
 use super::{
     super::{Error, PixelRect, system_fonts},
     RasterOp, SpotlightShape, StrokeStyle,
     redact::{apply_solid_fill, blend_premultiplied_multiply, blend_premultiplied_over},
+    transform::MAX_RESIZE_RGBA_BYTES,
     vector::{
         clamp_f32_bounds, clip_target, finite_slice, intersect_rect, measure_text_bounds_in_family,
         normalize_rect, op_dirty_bounds, union_rect,
     },
 };
 
-fn dash_attr(style: StrokeStyle, stroke_width: f32, emit_round_cap: bool) -> String {
+const MAX_SPOTLIGHT_MASK_BYTES: u64 = MAX_RESIZE_RGBA_BYTES / 4;
+
+#[derive(Clone, Copy)]
+struct HexColor([u8; 4]);
+
+impl fmt::Display for HexColor {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        write!(f, "#{:02x}{:02x}{:02x}", self.0[0], self.0[1], self.0[2])
+    }
+}
+
+const fn open_stroke_linecap(style: StrokeStyle) -> &'static str {
+    match style {
+        StrokeStyle::Dashed => "butt",
+        StrokeStyle::Solid | StrokeStyle::Dotted => "round",
+    }
+}
+
+fn write_dash_attr(out: &mut String, style: StrokeStyle, stroke_width: f32, emit_round_cap: bool) {
     let sw = stroke_width.max(1.0);
     match style {
-        StrokeStyle::Solid => String::new(),
-        StrokeStyle::Dashed => format!(" stroke-dasharray=\"{} {}\"", sw * 3.0, sw * 2.0),
+        StrokeStyle::Solid => {}
+        StrokeStyle::Dashed => {
+            let _ = write!(out, " stroke-dasharray=\"{} {}\"", sw * 3.0, sw * 2.0);
+        }
         StrokeStyle::Dotted => {
-            let cap = if emit_round_cap {
-                " stroke-linecap=\"round\""
-            } else {
-                ""
-            };
-            format!(
-                " stroke-dasharray=\"{} {}\"{cap}",
+            let _ = write!(
+                out,
+                " stroke-dasharray=\"{} {}\"",
                 (sw * 0.1).max(0.25),
                 sw * 2.0
-            )
+            );
+            if emit_round_cap {
+                out.push_str(" stroke-linecap=\"round\"");
+            }
         }
+    }
+}
+
+fn write_fill_attr(out: &mut String, fill: Option<[u8; 4]>) {
+    if let Some(c) = fill {
+        let _ = write!(
+            out,
+            "fill=\"{}\" fill-opacity=\"{:.3}\"",
+            HexColor(c),
+            f32::from(c[3]) / 255.0
+        );
+    } else {
+        out.push_str("fill=\"none\"");
+    }
+}
+
+fn write_stroke_attr(
+    out: &mut String,
+    color: [u8; 4],
+    stroke_width: f32,
+    stroke_style: StrokeStyle,
+    round_linejoin: bool,
+) {
+    if stroke_width > 0.0 && color[3] > 0 {
+        let sw = stroke_width.max(1.0);
+        let _ = write!(
+            out,
+            "stroke=\"{}\" stroke-opacity=\"{:.3}\" stroke-width=\"{sw}\"",
+            HexColor(color),
+            f32::from(color[3]) / 255.0,
+        );
+        if round_linejoin {
+            out.push_str(" stroke-linejoin=\"round\"");
+        }
+        write_dash_attr(out, stroke_style, sw, true);
+    } else {
+        out.push_str("stroke=\"none\"");
     }
 }
 
@@ -75,6 +132,12 @@ pub(super) fn apply_multiply_polyline(
     op: &RasterOp,
     clip_rect: Option<PixelRect>,
 ) -> Result<(), Error> {
+    let RasterOp::Polyline { color, opacity, .. } = op else {
+        return Ok(());
+    };
+    if color[3] == 0 || !opacity.is_finite() || *opacity <= 0.0 {
+        return Ok(());
+    }
     let Some(render_rect) = op_dirty_bounds(op)
         .and_then(|bounds| clamp_f32_bounds(bounds, canvas.width(), canvas.height()))
     else {
@@ -130,29 +193,58 @@ struct SpotlightCutout {
 }
 
 fn spotlight_cutout_svg(cutout: &SpotlightCutout) -> String {
+    let mut out = String::with_capacity(96);
     match cutout.shape {
         SpotlightShape::Rect => {
             let r = cutout
                 .corner_radius
                 .clamp(0.0, cutout.nw.min(cutout.nh) * 0.5);
-            let rx_attr = if r > 0.0 {
-                format!(" rx=\"{r}\" ry=\"{r}\"")
-            } else {
-                String::new()
-            };
-            format!(
-                "<rect x=\"{}\" y=\"{}\" width=\"{}\" height=\"{}\"{rx_attr} fill=\"#ffffff\"/>",
+            let _ = write!(
+                out,
+                "<rect x=\"{}\" y=\"{}\" width=\"{}\" height=\"{}\"",
                 cutout.nx, cutout.ny, cutout.nw, cutout.nh
-            )
+            );
+            if r > 0.0 {
+                let _ = write!(out, " rx=\"{r}\" ry=\"{r}\"");
+            }
+            out.push_str(" fill=\"#ffffff\"/>");
         }
         SpotlightShape::Ellipse => {
             let cx = cutout.nx + cutout.nw * 0.5;
             let cy = cutout.ny + cutout.nh * 0.5;
             let rx = (cutout.nw * 0.5).max(0.5);
             let ry = (cutout.nh * 0.5).max(0.5);
-            format!("<ellipse cx=\"{cx}\" cy=\"{cy}\" rx=\"{rx}\" ry=\"{ry}\" fill=\"#ffffff\"/>")
+            let _ = write!(
+                out,
+                "<ellipse cx=\"{cx}\" cy=\"{cy}\" rx=\"{rx}\" ry=\"{ry}\" fill=\"#ffffff\"/>"
+            );
         }
     }
+    out
+}
+
+pub(super) fn allocate_spotlight_mask(width: u32, height: u32) -> Result<Vec<u8>, Error> {
+    let actual_bytes = u64::from(width).saturating_mul(u64::from(height));
+    if actual_bytes > MAX_SPOTLIGHT_MASK_BYTES {
+        return Err(Error::TooLarge {
+            limit_bytes: MAX_SPOTLIGHT_MASK_BYTES,
+            actual_bytes,
+        });
+    }
+    let len = usize::try_from(width)
+        .ok()
+        .and_then(|w| usize::try_from(height).ok()?.checked_mul(w))
+        .ok_or(Error::TooLarge {
+            limit_bytes: MAX_SPOTLIGHT_MASK_BYTES,
+            actual_bytes,
+        })?;
+    let mut mask = Vec::new();
+    mask.try_reserve_exact(len).map_err(|_| Error::TooLarge {
+        limit_bytes: MAX_SPOTLIGHT_MASK_BYTES,
+        actual_bytes,
+    })?;
+    mask.resize(len, 0u8);
+    Ok(mask)
 }
 
 fn fill_outside_strips(
@@ -340,7 +432,7 @@ pub(super) fn apply_spotlights(
 
     let inner_w = inner.width as usize;
     let inner_h = inner.height as usize;
-    let mut mask = vec![0u8; inner_w.saturating_mul(inner_h)];
+    let mut mask = allocate_spotlight_mask(inner.width, inner.height)?;
 
     for cutout in &active_cutouts {
         let Some(overlap) = intersect_rect(inner, cutout.cutout_box) else {
@@ -463,17 +555,19 @@ pub(super) fn append_svg_op(out: &mut String, op: &RasterOp) {
                 return;
             }
             let sw = stroke_width.max(1.0);
-            let dash = dash_attr(*stroke_style, sw, false);
+            let linecap = open_stroke_linecap(*stroke_style);
             let _ = write!(
                 out,
-                "<line x1=\"{}\" y1=\"{}\" x2=\"{}\" y2=\"{}\" stroke=\"{}\" stroke-opacity=\"{:.3}\" stroke-width=\"{sw}\" stroke-linecap=\"round\"{dash}/>",
+                "<line x1=\"{}\" y1=\"{}\" x2=\"{}\" y2=\"{}\" stroke=\"{}\" stroke-opacity=\"{:.3}\" stroke-width=\"{sw}\" stroke-linecap=\"{linecap}\"",
                 start[0],
                 start[1],
                 end[0],
                 end[1],
-                svg_hex(*color),
+                HexColor(*color),
                 f32::from(color[3]) / 255.0,
             );
+            write_dash_attr(out, *stroke_style, sw, false);
+            out.push_str("/>");
         }
         RasterOp::Arrow {
             start,
@@ -504,14 +598,19 @@ pub(super) fn append_svg_op(out: &mut String, op: &RasterOp) {
             let p2y = by - ux * wing;
             let line_end_x = end[0] - ux * (head * 0.7);
             let line_end_y = end[1] - uy * (head * 0.7);
-            let hex = svg_hex(*color);
+            let hex = HexColor(*color);
             let alpha = f32::from(color[3]) / 255.0;
-            let dash = dash_attr(*stroke_style, sw, false);
+            let linecap = open_stroke_linecap(*stroke_style);
             let _ = write!(
                 out,
-                "<line x1=\"{}\" y1=\"{}\" x2=\"{}\" y2=\"{}\" stroke=\"{hex}\" stroke-opacity=\"{alpha:.3}\" stroke-width=\"{sw}\" stroke-linecap=\"round\"{dash}/>\
-                 <polygon points=\"{},{} {},{} {},{}\" fill=\"{hex}\" fill-opacity=\"{alpha:.3}\"/>",
-                start[0], start[1], line_end_x, line_end_y, end[0], end[1], p1x, p1y, p2x, p2y
+                "<line x1=\"{}\" y1=\"{}\" x2=\"{}\" y2=\"{}\" stroke=\"{hex}\" stroke-opacity=\"{alpha:.3}\" stroke-width=\"{sw}\" stroke-linecap=\"{linecap}\"",
+                start[0], start[1], line_end_x, line_end_y,
+            );
+            write_dash_attr(out, *stroke_style, sw, false);
+            let _ = write!(
+                out,
+                "/><polygon points=\"{},{} {},{} {},{}\" fill=\"{hex}\" fill-opacity=\"{alpha:.3}\"/>",
+                end[0], end[1], p1x, p1y, p2x, p2y,
             );
         }
         RasterOp::Rect {
@@ -529,36 +628,19 @@ pub(super) fn append_svg_op(out: &mut String, op: &RasterOp) {
                 return;
             }
             let (nx, ny, nw, nh) = normalize_rect(*x, *y, *width, *height);
-            let fill_attr = fill
-                .map(|c| {
-                    format!(
-                        "fill=\"{}\" fill-opacity=\"{:.3}\"",
-                        svg_hex(c),
-                        f32::from(c[3]) / 255.0
-                    )
-                })
-                .unwrap_or_else(|| "fill=\"none\"".to_owned());
-            let stroke_attr = if *stroke_width > 0.0 && color[3] > 0 {
-                let sw = stroke_width.max(1.0);
-                let dash = dash_attr(*stroke_style, sw, true);
-                format!(
-                    "stroke=\"{}\" stroke-opacity=\"{:.3}\" stroke-width=\"{sw}\" stroke-linejoin=\"round\"{dash}",
-                    svg_hex(*color),
-                    f32::from(color[3]) / 255.0,
-                )
-            } else {
-                "stroke=\"none\"".to_owned()
-            };
             let r = corner_radius.clamp(0.0, nw.min(nh) * 0.5);
-            let rx_attr = if r > 0.0 {
-                format!(" rx=\"{r}\" ry=\"{r}\"")
-            } else {
-                String::new()
-            };
             let _ = write!(
                 out,
-                "<rect x=\"{nx}\" y=\"{ny}\" width=\"{nw}\" height=\"{nh}\"{rx_attr} {fill_attr} {stroke_attr}/>",
+                "<rect x=\"{nx}\" y=\"{ny}\" width=\"{nw}\" height=\"{nh}\""
             );
+            if r > 0.0 {
+                let _ = write!(out, " rx=\"{r}\" ry=\"{r}\"");
+            }
+            out.push(' ');
+            write_fill_attr(out, *fill);
+            out.push(' ');
+            write_stroke_attr(out, *color, *stroke_width, *stroke_style, true);
+            out.push_str("/>");
         }
         RasterOp::Ellipse {
             x,
@@ -578,30 +660,14 @@ pub(super) fn append_svg_op(out: &mut String, op: &RasterOp) {
             let cy = ny + nh * 0.5;
             let rx = (nw * 0.5).max(0.5);
             let ry = (nh * 0.5).max(0.5);
-            let fill_attr = fill
-                .map(|c| {
-                    format!(
-                        "fill=\"{}\" fill-opacity=\"{:.3}\"",
-                        svg_hex(c),
-                        f32::from(c[3]) / 255.0
-                    )
-                })
-                .unwrap_or_else(|| "fill=\"none\"".to_owned());
-            let stroke_attr = if *stroke_width > 0.0 && color[3] > 0 {
-                let sw = stroke_width.max(1.0);
-                let dash = dash_attr(*stroke_style, sw, true);
-                format!(
-                    "stroke=\"{}\" stroke-opacity=\"{:.3}\" stroke-width=\"{sw}\"{dash}",
-                    svg_hex(*color),
-                    f32::from(color[3]) / 255.0,
-                )
-            } else {
-                "stroke=\"none\"".to_owned()
-            };
             let _ = write!(
                 out,
-                "<ellipse cx=\"{cx}\" cy=\"{cy}\" rx=\"{rx}\" ry=\"{ry}\" {fill_attr} {stroke_attr}/>",
+                "<ellipse cx=\"{cx}\" cy=\"{cy}\" rx=\"{rx}\" ry=\"{ry}\" "
             );
+            write_fill_attr(out, *fill);
+            out.push(' ');
+            write_stroke_attr(out, *color, *stroke_width, *stroke_style, false);
+            out.push_str("/>");
         }
         RasterOp::Polyline {
             points,
@@ -619,7 +685,7 @@ pub(super) fn append_svg_op(out: &mut String, op: &RasterOp) {
                 return;
             }
             let sw = stroke_width.max(1.0);
-            let hex = svg_hex(*color);
+            let hex = HexColor(*color);
             let alpha = (f32::from(color[3]) / 255.0) * opacity.clamp(0.0, 1.0);
             let first = points[0];
             if points
@@ -683,11 +749,11 @@ pub(super) fn append_svg_op(out: &mut String, op: &RasterOp) {
                  <text x=\"{}\" y=\"{}\" text-anchor=\"middle\" dominant-baseline=\"central\" font-size=\"{font_size}\" font-weight=\"700\" font-family=\"sans-serif\" fill=\"{}\" fill-opacity=\"{:.3}\">{number}</text>",
                 center[0],
                 center[1],
-                svg_hex(*fill),
+                HexColor(*fill),
                 f32::from(fill[3]) / 255.0,
                 center[0],
                 center[1],
-                svg_hex(*text_color),
+                HexColor(*text_color),
                 f32::from(text_color[3]) / 255.0
             );
         }
@@ -715,7 +781,7 @@ pub(super) fn append_svg_op(out: &mut String, op: &RasterOp) {
                     by - pad_y,
                     bw + pad_x * 2.0,
                     bh + pad_y * 2.0,
-                    svg_hex(bg),
+                    HexColor(bg),
                     f32::from(bg[3]) / 255.0,
                 );
             }

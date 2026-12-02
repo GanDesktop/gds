@@ -428,7 +428,8 @@ pub struct ExportOptions {
     pub strip_exif: bool,
 }
 
-/// Encodes `rgba` into target format bytes honoring resize, JPEG quality, and EXIF stripping.
+/// Encodes `rgba` into target format bytes honoring resize, JPEG quality, EXIF stripping, and
+/// staged privacy metadata clearing.
 ///
 /// # Errors
 /// Returns resize limit errors or codec/EXIF serialization errors.
@@ -437,6 +438,7 @@ pub fn encode_export_bytes_blocking(
     options: &ExportOptions,
     existing_exif: Option<&[u8]>,
     edits: Option<&EditableFields>,
+    strip_privacy_on_save: bool,
 ) -> Result<Vec<u8>, Error> {
     let resized_storage;
     let source = if let Some((tw, th)) = options.resize
@@ -454,7 +456,9 @@ pub fn encode_export_bytes_blocking(
         rgba
     };
     let (exif, metadata_edits, policy) = if options.strip_exif {
-        (None, None, SanitizePolicy::StripPrivacy)
+        (None, None, SanitizePolicy::StripAll)
+    } else if strip_privacy_on_save {
+        (existing_exif, edits, SanitizePolicy::StripPrivacy)
     } else {
         (existing_exif, edits, SanitizePolicy::KeepSafeOnPixelExport)
     };
@@ -483,15 +487,6 @@ pub fn write_exported_bytes_blocking(
     let stamp = atomic_save(path, bytes, save_mode)?;
     let saved_tags = sync_tags_after_save(path, tags)?;
     Ok((stamp, saved_tags))
-}
-
-pub fn suggested_save_filename(doc: &DocumentState) -> String {
-    let format = if doc.format().capabilities().can_encode {
-        doc.format()
-    } else {
-        Format::Png
-    };
-    suggested_export_filename(doc, format)
 }
 
 pub fn suggested_export_filename(doc: &DocumentState, format: Format) -> String {

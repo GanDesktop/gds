@@ -241,7 +241,19 @@ pub(super) enum ExternalFileNotice {
 
 struct ActiveDirectoryWatch {
     dir: PathBuf,
-    scope: Scope,
+    owner: gds::service::task_manager::Owner,
+    generation: u64,
+}
+
+#[derive(Clone)]
+pub(super) struct CachedExport {
+    pub(super) epoch: u64,
+    pub(super) edit_revision: u64,
+    pub(super) strip_privacy_on_save: bool,
+    pub(super) edits: gds::service::image::metadata::EditableFields,
+    pub(super) options: crate::features::export::ExportOptions,
+    pub(super) bytes: Arc<[u8]>,
+    pub(super) rgba: Arc<image::RgbaImage>,
 }
 
 struct Workspace {
@@ -260,12 +272,15 @@ struct Workspace {
     confirm: ConfirmState,
     resize_dialog: DialogToggleState,
     export_dialog: DialogToggleState,
+    export_attach_on_save: Cell<bool>,
+    export_picker_active: Cell<bool>,
     active_popover: RwSignal<ActivePopover, LocalStorage>,
     inline_edit: RwSignal<InlineEdit, LocalStorage>,
     inline_value: RwSignal<String, LocalStorage>,
     custom_sizes: RwSignal<inspector::CustomSizes, LocalStorage>,
     fonts: RwSignal<Vec<gds::ui::field::SearchOption>, LocalStorage>,
     viewport: NodeRef,
+    pointer: RwSignal<Option<Point2>, LocalStorage>,
     size: Cell<Size2>,
     load_state: RwSignal<LoadState, LocalStorage>,
     busy: RwSignal<bool, LocalStorage>,
@@ -274,9 +289,11 @@ struct Workspace {
     render_schedule: Cell<RenderSchedule>,
     clipboard: RefCell<ClipboardBannerState>,
     external_notice: RwSignal<ExternalFileNotice, LocalStorage>,
-    dismissed_external_stamp: RefCell<Option<FileStamp>>,
+    dismissed_external_notice: RefCell<Option<ExternalFileNotice>>,
     directory_watch: RefCell<Option<ActiveDirectoryWatch>>,
     playback: playback::PlaybackState,
+    watch_generation: Cell<u64>,
+    deferred_watch_rescan: Cell<bool>,
 }
 
 impl Workspace {
@@ -306,12 +323,15 @@ impl Workspace {
             confirm: ConfirmState::new(),
             resize_dialog: DialogToggleState::new(),
             export_dialog: DialogToggleState::new(),
+            export_attach_on_save: Cell::new(false),
+            export_picker_active: Cell::new(false),
             active_popover: RwSignal::new_local(ActivePopover::default()),
             inline_edit: RwSignal::new_local(InlineEdit::default()),
             inline_value: RwSignal::new_local(String::new()),
             custom_sizes: RwSignal::new_local(inspector::CustomSizes::default()),
             fonts: RwSignal::new_local(initial_fonts),
             viewport: NodeRef::new(),
+            pointer: RwSignal::new_local(None),
             size: Cell::new(initial_size),
             load_state: RwSignal::new_local(LoadState::Idle),
             busy: RwSignal::new_local(false),
@@ -320,9 +340,11 @@ impl Workspace {
             render_schedule: Cell::new(RenderSchedule::Idle),
             clipboard: RefCell::new(ClipboardBannerState::Idle),
             external_notice: RwSignal::new_local(ExternalFileNotice::None),
-            dismissed_external_stamp: RefCell::new(None),
+            dismissed_external_notice: RefCell::new(None),
             directory_watch: RefCell::new(None),
             playback: playback::PlaybackState::new(),
+            watch_generation: Cell::new(0),
+            deferred_watch_rescan: Cell::new(false),
         }
     }
 }
@@ -463,7 +485,7 @@ impl Page {
 
     fn clear_external_notice(self) {
         let w = self.window();
-        *w.dismissed_external_stamp.borrow_mut() = None;
+        *w.dismissed_external_notice.borrow_mut() = None;
         if w.external_notice.get_untracked() != ExternalFileNotice::None {
             w.external_notice.set(ExternalFileNotice::None);
         }
@@ -471,8 +493,9 @@ impl Page {
 
     fn dismiss_external_notice(self) {
         let w = self.window();
-        if let ExternalFileNotice::Modified { stamp } = w.external_notice.get_untracked() {
-            *w.dismissed_external_stamp.borrow_mut() = Some(stamp);
+        let current = w.external_notice.get_untracked();
+        if current != ExternalFileNotice::None {
+            *w.dismissed_external_notice.borrow_mut() = Some(current);
         }
         w.external_notice.set(ExternalFileNotice::None);
     }
@@ -584,33 +607,38 @@ impl Page {
         }
     }
 
-    pub(super) fn open_resize_dialog(self) {
+    fn prepare_modal_dialog(self, require_editable: bool) -> bool {
         if self.window().busy.get_untracked() || self.is_loading_untracked() {
-            return;
+            return false;
         }
-        if !self.read(|s| s.doc.as_ref().is_some_and(DocumentState::supports_editing)) {
-            return;
+        let allowed = self.read(|s| {
+            s.doc
+                .as_ref()
+                .is_some_and(|doc| !require_editable || doc.supports_editing())
+        });
+        if !allowed {
+            return false;
         }
         self.dismiss_popovers();
         self.flush_text();
         self.cancel_gesture();
         self.close_rename();
-        self.window().resize_dialog.show();
+        true
     }
 
-    pub(super) fn open_export_dialog(self) {
-        if self.window().busy.get_untracked() || self.is_loading_untracked() {
-            return;
+    pub(super) fn open_resize_dialog(self) {
+        if self.prepare_modal_dialog(true) {
+            self.window().resize_dialog.show();
         }
-        if self.read(|s| s.doc.is_none()) {
-            return;
+    }
+
+    pub(super) fn open_export_dialog(self, attach_on_save: bool) {
+        if self.prepare_modal_dialog(false) {
+            self.pause_playback();
+            let w = self.window();
+            w.export_attach_on_save.set(attach_on_save);
+            w.export_dialog.show();
         }
-        self.pause_playback();
-        self.dismiss_popovers();
-        self.flush_text();
-        self.cancel_gesture();
-        self.close_rename();
-        self.window().export_dialog.show();
     }
 
     pub(super) fn apply_resize_dimensions(self, target_w: u32, target_h: u32) {
@@ -708,6 +736,7 @@ pub fn mount(
                     p.probe_clipboard();
                 }
             } else {
+                p.window().pointer.set(None);
                 p.close_rename();
                 p.dismiss_popovers();
                 p.cancel_gesture();

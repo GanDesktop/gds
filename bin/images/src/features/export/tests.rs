@@ -535,6 +535,7 @@ fn interactive_export_supports_format_quality_resize_and_exif_stripping() {
         },
         exif,
         Some(&edits),
+        false,
     )
     .expect("high-quality JPEG");
     let low_q = super::encode_export_bytes_blocking(
@@ -547,6 +548,7 @@ fn interactive_export_supports_format_quality_resize_and_exif_stripping() {
         },
         exif,
         Some(&edits),
+        false,
     )
     .expect("low-quality resized stripped JPEG");
 
@@ -561,6 +563,7 @@ fn interactive_export_supports_format_quality_resize_and_exif_stripping() {
     assert_eq!(bundle_high.editable.description.as_deref(), Some("Caption"));
     let bundle_low = inspect_bytes(&low_q, Format::Jpeg, Some(low_q.len() as u64))
         .expect("inspect stripped JPEG");
+    assert!(bundle_low.raw_exif.is_none());
     assert!(bundle_low.editable.description.is_none());
     assert!(bundle_low.editable.artist.is_none());
 
@@ -576,6 +579,7 @@ fn interactive_export_supports_format_quality_resize_and_exif_stripping() {
             },
             None,
             None,
+            false,
         )
         .expect("encode supported export format");
         assert!(!encoded.is_empty());
@@ -625,4 +629,150 @@ fn clipboard_and_export_pixel_source_use_active_animation_frame_and_invalidate_c
         .expect("decode clipboard png")
         .to_rgba8();
     assert_eq!(*decoded.get_pixel(4, 4), Rgba([20, 220, 40, 255]));
+}
+
+fn push_le_ifd_entry(
+    out: &mut Vec<u8>,
+    tag: u16,
+    field_type: u16,
+    count: u32,
+    value_or_offset: [u8; 4],
+) {
+    out.extend_from_slice(&tag.to_le_bytes());
+    out.extend_from_slice(&field_type.to_le_bytes());
+    out.extend_from_slice(&count.to_le_bytes());
+    out.extend_from_slice(&value_or_offset);
+}
+
+fn sample_exif_with_privacy_tags() -> Vec<u8> {
+    // Little-Endian TIFF with IFD0 (Make + ExifIFD) and ExifIFD (MakerNote + BodySerialNumber).
+    let mut buf = Vec::new();
+    buf.extend_from_slice(b"II*\0");
+    buf.extend_from_slice(&8u32.to_le_bytes());
+
+    let make_str = b"Fujifilm\0\0"; // 10 bytes (even)
+    let maker_note = b"SECRET-MAKERNOTE"; // 16 bytes (even)
+    let serial_str = b"SN-998877\0"; // 10 bytes (even)
+
+    // IFD0 at 8: 2 count + 2*12 entries + 4 next_ifd = 30 bytes -> ends at 38
+    let make_offset = 38u32;
+    let exif_ifd_offset = make_offset + make_str.len() as u32;
+    // ExifIFD: 2 count + 2*12 entries + 4 next_ifd = 30 bytes
+    let maker_note_offset = exif_ifd_offset + 30;
+    let serial_offset = maker_note_offset + maker_note.len() as u32;
+
+    buf.extend_from_slice(&2u16.to_le_bytes());
+    push_le_ifd_entry(&mut buf, 0x010F, 2, 9, make_offset.to_le_bytes());
+    push_le_ifd_entry(&mut buf, 0x8769, 4, 1, exif_ifd_offset.to_le_bytes());
+    buf.extend_from_slice(&0u32.to_le_bytes());
+
+    buf.extend_from_slice(make_str);
+
+    assert_eq!(buf.len() as u32, exif_ifd_offset);
+    buf.extend_from_slice(&2u16.to_le_bytes());
+    push_le_ifd_entry(
+        &mut buf,
+        0x927C,
+        7,
+        maker_note.len() as u32,
+        maker_note_offset.to_le_bytes(),
+    );
+    push_le_ifd_entry(
+        &mut buf,
+        0xA431,
+        2,
+        serial_str.len() as u32,
+        serial_offset.to_le_bytes(),
+    );
+    buf.extend_from_slice(&0u32.to_le_bytes());
+
+    assert_eq!(buf.len() as u32, maker_note_offset);
+    buf.extend_from_slice(maker_note);
+    assert_eq!(buf.len() as u32, serial_offset);
+    buf.extend_from_slice(serial_str);
+    buf
+}
+
+#[test]
+fn interactive_export_honors_staged_privacy_clear_and_full_exif_strip() {
+    let rgba = RgbaImage::from_pixel(16, 16, Rgba([40, 120, 200, 255]));
+    let raw_exif = sample_exif_with_privacy_tags();
+    let edits = EditableFields {
+        title: Some("Harbor".to_owned()),
+        description: Some("Sunset".to_owned()),
+        artist: Some("Alice".to_owned()),
+        copyright: Some("Copyright Alice".to_owned()),
+        gps: Some(GpsCoords {
+            latitude: 35.6762,
+            longitude: 139.6503,
+        }),
+        ..EditableFields::default()
+    };
+
+    // With `strip_exif: false` + `strip_privacy_on_save: true`, privacy tags (GPS, artist,
+    // copyright, MakerNote, serial) are stripped while title, description, and safe camera tags stay.
+    let privacy_cleared = super::encode_export_bytes_blocking(
+        &rgba,
+        &super::ExportOptions {
+            format: Format::Jpeg,
+            jpeg_quality: 90,
+            resize: None,
+            strip_exif: false,
+        },
+        Some(&raw_exif),
+        Some(&edits),
+        true,
+    )
+    .expect("privacy-stripped JPEG");
+    let cleared_bundle = inspect_bytes(
+        &privacy_cleared,
+        Format::Jpeg,
+        Some(privacy_cleared.len() as u64),
+    )
+    .expect("inspect privacy-stripped JPEG");
+    let kept_exif = cleared_bundle
+        .raw_exif
+        .as_deref()
+        .expect("safe EXIF retained when only stripping privacy");
+    assert!(
+        !kept_exif
+            .windows(b"SECRET-MAKERNOTE".len())
+            .any(|w| w == b"SECRET-MAKERNOTE")
+    );
+    assert!(
+        !kept_exif
+            .windows(b"SN-998877".len())
+            .any(|w| w == b"SN-998877")
+    );
+    assert!(cleared_bundle.editable.gps.is_none());
+    assert!(cleared_bundle.editable.artist.is_none());
+    assert!(cleared_bundle.editable.copyright.is_none());
+    assert_eq!(cleared_bundle.editable.title.as_deref(), Some("Harbor"));
+    assert_eq!(
+        cleared_bundle.editable.description.as_deref(),
+        Some("Sunset")
+    );
+    assert_eq!(cleared_bundle.exif.camera_make.as_deref(), Some("Fujifilm"));
+
+    // With `strip_exif: true`, the entire EXIF segment is omitted even when raw EXIF + edits exist.
+    let stripped_all = super::encode_export_bytes_blocking(
+        &rgba,
+        &super::ExportOptions {
+            format: Format::Jpeg,
+            jpeg_quality: 90,
+            resize: None,
+            strip_exif: true,
+        },
+        Some(&raw_exif),
+        Some(&edits),
+        false,
+    )
+    .expect("strip-all JPEG");
+    let stripped_bundle =
+        inspect_bytes(&stripped_all, Format::Jpeg, Some(stripped_all.len() as u64))
+            .expect("inspect strip-all JPEG");
+    assert!(stripped_bundle.raw_exif.is_none());
+    assert!(stripped_bundle.editable.title.is_none());
+    assert!(stripped_bundle.editable.description.is_none());
+    assert!(stripped_bundle.exif.camera_make.is_none());
 }

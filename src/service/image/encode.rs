@@ -47,7 +47,8 @@ impl Default for EncodeOptions<'_> {
 /// Encodes a composited Straight-RGBA8 buffer according to `options`.
 ///
 /// Decoded images are already normalized to sRGB, so no original wide-gamut ICC profile is
-/// re-attached to re-encoded pixel buffers.
+/// re-attached to re-encoded pixel buffers. When `options.sanitize_policy` is
+/// [`SanitizePolicy::StripAll`] (or produces no EXIF tags), no EXIF chunk or segment is written.
 ///
 /// # Errors
 /// Returns [`Error::UnsupportedOperation`] for read-only formats or [`Error::Decode`] if the

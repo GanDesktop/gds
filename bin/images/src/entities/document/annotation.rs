@@ -229,7 +229,11 @@ fn shape_fill_and_stroke(
     match fill_mode {
         ShapeFillMode::Outline => (stroke.to_array(), stroke_width, None),
         ShapeFillMode::Translucent => {
-            let tint_a = ((u32::from(stroke.a) * 64) / 255).max(1) as u8;
+            let tint_a = if stroke.a == 0 {
+                0
+            } else {
+                ((u32::from(stroke.a) * 64) / 255).max(1) as u8
+            };
             (
                 stroke.to_array(),
                 stroke_width,
@@ -469,13 +473,24 @@ impl AnnotationItem {
     pub fn dirty_bounds(&self) -> Rect2 {
         match &self.kind {
             AnnotationKind::Rect {
-                rect, stroke_width, ..
+                rect,
+                stroke_width,
+                fill_mode,
+                ..
             }
             | AnnotationKind::Ellipse {
-                rect, stroke_width, ..
+                rect,
+                stroke_width,
+                fill_mode,
+                ..
             } => {
-                let pad = stroke_width.max(1.0) * 0.5 + 3.0;
-                rect.normalized().expand(pad)
+                let stroke_pad = match fill_mode {
+                    ShapeFillMode::Solid => 0.0,
+                    ShapeFillMode::Outline | ShapeFillMode::Translucent => {
+                        stroke_width.max(1.0) * 0.5
+                    }
+                };
+                rect.normalized().expand(stroke_pad + 3.0)
             }
             AnnotationKind::Line { stroke_width, .. }
             | AnnotationKind::Brush { stroke_width, .. }
@@ -798,14 +813,30 @@ impl AnnotationItem {
 
     /// Scales annotation coordinates and stroke/font metrics proportionally when the canvas resizes.
     pub fn apply_scale(&self, sx: f32, sy: f32) -> Self {
-        let uniform = (sx.abs() * sy.abs()).sqrt();
+        if !sx.is_finite() || !sy.is_finite() || sx <= 0.0 || sy <= 0.0 {
+            return self.clone();
+        }
+        let uniform = (sx * sy).sqrt();
+        if !uniform.is_finite() || uniform <= 0.0 {
+            return self.clone();
+        }
         let scale_pt = |pt: Point2| Point2::new(pt.x * sx, pt.y * sy);
         let scale_rect = |r: Rect2| Rect2::new(r.x * sx, r.y * sy, r.width * sx, r.height * sy);
         let scale_f32 = |v: f32, range: std::ops::RangeInclusive<f32>| {
-            (v * uniform).clamp(*range.start(), *range.end())
+            let scaled = v * uniform;
+            if scaled.is_finite() {
+                scaled.clamp(*range.start(), *range.end())
+            } else {
+                *range.end()
+            }
         };
         let scale_u32 = |v: u32, range: std::ops::RangeInclusive<u32>| {
-            ((v as f32 * uniform).round() as u32).clamp(*range.start(), *range.end())
+            let scaled = (v as f32 * uniform).round();
+            if scaled.is_finite() {
+                scaled.clamp(*range.start() as f32, *range.end() as f32) as u32
+            } else {
+                *range.end()
+            }
         };
         let kind = match &self.kind {
             AnnotationKind::Rect {
@@ -1032,12 +1063,22 @@ impl AnnotationItem {
 
     pub const fn stroke_width(&self) -> Option<f32> {
         match &self.kind {
-            AnnotationKind::Rect { stroke_width, .. }
-            | AnnotationKind::Ellipse { stroke_width, .. }
+            AnnotationKind::Rect {
+                stroke_width,
+                fill_mode: ShapeFillMode::Outline | ShapeFillMode::Translucent,
+                ..
+            }
+            | AnnotationKind::Ellipse {
+                stroke_width,
+                fill_mode: ShapeFillMode::Outline | ShapeFillMode::Translucent,
+                ..
+            }
             | AnnotationKind::Arrow { stroke_width, .. }
             | AnnotationKind::Line { stroke_width, .. }
             | AnnotationKind::Brush { stroke_width, .. } => Some(*stroke_width),
-            AnnotationKind::Highlighter { .. }
+            AnnotationKind::Rect { .. }
+            | AnnotationKind::Ellipse { .. }
+            | AnnotationKind::Highlighter { .. }
             | AnnotationKind::Number { .. }
             | AnnotationKind::Text { .. }
             | AnnotationKind::Mosaic { .. }
@@ -1110,8 +1151,16 @@ impl AnnotationItem {
 
     pub const fn stroke_style(&self) -> Option<StrokeStyle> {
         match &self.kind {
-            AnnotationKind::Rect { stroke_style, .. }
-            | AnnotationKind::Ellipse { stroke_style, .. }
+            AnnotationKind::Rect {
+                stroke_style,
+                fill_mode: ShapeFillMode::Outline | ShapeFillMode::Translucent,
+                ..
+            }
+            | AnnotationKind::Ellipse {
+                stroke_style,
+                fill_mode: ShapeFillMode::Outline | ShapeFillMode::Translucent,
+                ..
+            }
             | AnnotationKind::Arrow { stroke_style, .. }
             | AnnotationKind::Line { stroke_style, .. } => Some(*stroke_style),
             _ => None,

@@ -13,11 +13,12 @@ use gds::service::image::{
 use image::{Rgba, RgbaImage, imageops};
 
 use super::{
-    ActiveInteraction, CoalesceKey, EditCommand, EditHistory, FinishOutcome, HandleKind, HitTarget,
-    HoverTarget, MAX_UNDO_DEPTH, PointerDownInput, PointerModifiers, PointerMoveOutcome,
-    PropertyValue, ReorderOp, ResizeModifiers, SelectionSet, ShapeFillMode, TextBackdrop, ToolFsm,
-    ToolMode, handles_for_item, hit_test_canvas, hit_test_cycle_stack, hover_test_canvas,
-    marquee_hits, reorder_annotations, resize_item_with_handle, translate_group,
+    ActiveInteraction, CoalesceKey, CropAspect, EditCommand, EditHistory, FinishOutcome,
+    HandleKind, HitTarget, HoverTarget, MAX_UNDO_DEPTH, PointerDownInput, PointerModifiers,
+    PointerMoveOutcome, PropertyValue, ReorderOp, ResizeModifiers, SelectionSet, ShapeFillMode,
+    TextBackdrop, ToolFsm, ToolMode, crop_drag_rect, handles_for_item, hit_test_canvas,
+    hit_test_cycle_stack, hover_test_canvas, marquee_hits, reorder_annotations,
+    resize_item_with_handle, translate_group,
 };
 use crate::{
     entities::document::{
@@ -1383,4 +1384,313 @@ fn multiple_spotlights_group_automatically_and_sync_scrim_opacity() {
         doc.annotations[1].kind,
         AnnotationKind::Arrow { .. }
     ));
+}
+
+#[test]
+fn coalesced_multiselection_color_and_mixed_spotlight_opacity_undo_cleanly() {
+    // 1. Multi-selected [R1(RED), R2(BLUE)] -> RED -> GREEN within 600ms -> Undo restores BOTH.
+    let mut doc = dummy_document(200, 200);
+    let r1 = rect_item(
+        1,
+        Rect2::new(10.0, 10.0, 30.0, 30.0),
+        RgbaColor::RED,
+        ShapeFillMode::Outline,
+    );
+    let r2 = rect_item(
+        2,
+        Rect2::new(60.0, 10.0, 30.0, 30.0),
+        RgbaColor::BLUE,
+        ShapeFillMode::Outline,
+    );
+    doc.annotations = vec![r1, r2];
+    doc.next_annotation_id = 3;
+    doc.mark_clean();
+
+    let mut history = EditHistory::default();
+    let mut fsm = ToolFsm {
+        tool: ToolMode::Pointer,
+        selection: SelectionSet::from_ids([AnnotationId(1), AnnotationId(2)]),
+        ..Default::default()
+    };
+
+    // First click RED changes only R2; second click GREEN within coalesce window changes both.
+    fsm.apply_color(RgbaColor::RED, Some(&mut doc), &mut history);
+    fsm.apply_color(RgbaColor::GREEN, Some(&mut doc), &mut history);
+    assert_eq!(doc.annotations[0].color(), Some(RgbaColor::GREEN));
+    assert_eq!(doc.annotations[1].color(), Some(RgbaColor::GREEN));
+    assert!(doc.is_dirty());
+
+    assert!(history.undo(&mut doc));
+    assert!(!history.can_undo());
+    assert_eq!(doc.annotations[0].color(), Some(RgbaColor::RED));
+    assert_eq!(doc.annotations[1].color(), Some(RgbaColor::BLUE));
+    assert!(!doc.is_dirty());
+
+    assert!(history.redo(&mut doc));
+    assert_eq!(doc.annotations[0].color(), Some(RgbaColor::GREEN));
+    assert_eq!(doc.annotations[1].color(), Some(RgbaColor::GREEN));
+
+    // 2. Mixed-opacity contiguous spotlights [S1(140), S2(192)] -> 140 -> 96 -> Undo restores BOTH.
+    let mut sp_doc = dummy_document(200, 200);
+    sp_doc.annotations = vec![
+        AnnotationItem {
+            id: AnnotationId(1),
+            kind: AnnotationKind::Spotlight {
+                region: Rect2::new(10.0, 10.0, 40.0, 40.0),
+                shape: SpotlightShape::Rect,
+                corner_radius: 0.0,
+                dim_opacity: 140,
+            },
+        },
+        AnnotationItem {
+            id: AnnotationId(2),
+            kind: AnnotationKind::Spotlight {
+                region: Rect2::new(80.0, 10.0, 40.0, 40.0),
+                shape: SpotlightShape::Rect,
+                corner_radius: 0.0,
+                dim_opacity: 192,
+            },
+        },
+    ];
+    sp_doc.next_annotation_id = 3;
+    sp_doc.mark_clean();
+
+    let mut sp_history = EditHistory::default();
+    let mut sp_fsm = ToolFsm {
+        tool: ToolMode::Pointer,
+        selection: SelectionSet::single(AnnotationId(1)),
+        ..Default::default()
+    };
+    let initial_default_opacity = sp_fsm.settings.spotlight_opacity;
+
+    sp_fsm.apply_spotlight_opacity(140, Some(&mut sp_doc), &mut sp_history);
+    sp_fsm.apply_spotlight_opacity(96, Some(&mut sp_doc), &mut sp_history);
+    assert_eq!(sp_doc.annotations[0].spotlight_opacity(), Some(96));
+    assert_eq!(sp_doc.annotations[1].spotlight_opacity(), Some(96));
+    // Editing existing objects must never overwrite tool default spotlight opacity.
+    assert_eq!(sp_fsm.settings.spotlight_opacity, initial_default_opacity);
+
+    assert!(sp_history.undo(&mut sp_doc));
+    assert!(!sp_history.can_undo());
+    assert_eq!(sp_doc.annotations[0].spotlight_opacity(), Some(140));
+    assert_eq!(sp_doc.annotations[1].spotlight_opacity(), Some(192));
+    assert!(!sp_doc.is_dirty());
+
+    assert!(sp_history.redo(&mut sp_doc));
+    assert_eq!(sp_doc.annotations[0].spotlight_opacity(), Some(96));
+    assert_eq!(sp_doc.annotations[1].spotlight_opacity(), Some(96));
+}
+
+#[test]
+fn apply_resize_enforces_budget_and_roundtrips_with_rotate_crop_and_undo() {
+    let mut doc = dummy_document(200, 100);
+    doc.annotations.push(rect_item(
+        1,
+        Rect2::new(20.0, 10.0, 40.0, 20.0),
+        RgbaColor::RED,
+        ShapeFillMode::Outline,
+    ));
+    doc.next_annotation_id = 2;
+    doc.mark_clean();
+
+    let mut history = EditHistory::default();
+    let mut fsm = ToolFsm::default();
+
+    // Reject zero, >32768 edge, and >1 GiB RGBA8 dimensions without mutating doc or history.
+    assert!(!fsm.apply_resize(0, 100, &mut doc, &mut history));
+    assert!(!fsm.apply_resize(32_769, 100, &mut doc, &mut history));
+    assert!(!fsm.apply_resize(20_000, 20_000, &mut doc, &mut history));
+    assert!(!history.can_undo());
+    assert_eq!(doc.output_dimensions(), (200, 100));
+
+    // Valid resize -> rotate -> staged crop cleared on transform -> crop -> full undo stack.
+    assert!(fsm.set_staged_crop(PixelRect::new(10, 10, 80, 60), 200, 100));
+    assert!(fsm.apply_resize(400, 200, &mut doc, &mut history));
+    assert!(fsm.staged_crop.is_none());
+    assert_eq!(doc.output_dimensions(), (400, 200));
+    assert_eq!(
+        doc.annotations[0].visual_bounds(),
+        Rect2::new(40.0, 20.0, 80.0, 40.0)
+    );
+
+    assert!(fsm.set_staged_crop(PixelRect::new(20, 20, 200, 100), 400, 200));
+    fsm.apply_spatial_transform(SpatialTransformOp::RotateCw, &mut doc, &mut history);
+    assert!(fsm.staged_crop.is_none());
+    assert_eq!(doc.output_dimensions(), (200, 400));
+
+    assert!(fsm.set_staged_crop(PixelRect::new(20, 20, 160, 200), 200, 400));
+    assert!(fsm.apply_staged_crop(&mut doc, &mut history));
+    assert_eq!(doc.output_dimensions(), (160, 200));
+
+    assert!(history.undo(&mut doc));
+    assert_eq!(doc.output_dimensions(), (200, 400));
+    assert!(history.undo(&mut doc));
+    assert_eq!(doc.output_dimensions(), (400, 200));
+    assert!(history.undo(&mut doc));
+    assert_eq!(doc.output_dimensions(), (200, 100));
+    assert_eq!(
+        doc.annotations[0].visual_bounds(),
+        Rect2::new(20.0, 10.0, 40.0, 20.0)
+    );
+    assert!(!doc.is_dirty());
+}
+
+#[test]
+fn set_crop_aspect_never_shrinks_on_repeated_toggles_and_crop_drag_clamps_preserving_ratio() {
+    let mut fsm = ToolFsm::default();
+    assert!(fsm.set_crop_aspect(CropAspect::Ratio16x9, 1000, 800));
+    let first_16x9 = fsm.staged_crop.expect("16:9 crop staged");
+    assert_eq!(first_16x9.width, 1000);
+    assert_eq!(first_16x9.height, 563);
+
+    assert!(fsm.set_crop_aspect(CropAspect::Ratio4x3, 1000, 800));
+    assert_eq!(fsm.staged_crop, Some(PixelRect::new(0, 25, 1000, 750)));
+
+    assert!(fsm.set_crop_aspect(CropAspect::Square, 1000, 800));
+    assert_eq!(fsm.staged_crop, Some(PixelRect::new(100, 0, 800, 800)));
+
+    // Toggling back to 16:9 restores the exact full centered 16:9 box without shrinking.
+    assert!(fsm.set_crop_aspect(CropAspect::Ratio16x9, 1000, 800));
+    assert_eq!(fsm.staged_crop, Some(first_16x9));
+
+    // Dragging an aspect-locked crop past the right canvas edge stays within bounds and preserves 16:9.
+    let clamped = crop_drag_rect(
+        Point2::new(150.0, 10.0),
+        Point2::new(260.0, 90.0),
+        false,
+        CropAspect::Ratio16x9,
+        200,
+        100,
+    );
+    assert!((clamped.x - 150.0).abs() < 1e-3);
+    assert!((clamped.y - 10.0).abs() < 1e-3);
+    assert!(clamped.right() <= 200.0 + 1e-3);
+    assert!(clamped.bottom() <= 100.0 + 1e-3);
+    assert!((clamped.width / clamped.height - (16.0 / 9.0)).abs() < 1e-3);
+
+    // Dragging top-left past (0, 0) with Shift (1:1) stays inside canvas and remains square.
+    let clamped_sq = crop_drag_rect(
+        Point2::new(40.0, 60.0),
+        Point2::new(-30.0, -20.0),
+        true,
+        CropAspect::Free,
+        200,
+        100,
+    );
+    assert!(clamped_sq.x >= 0.0);
+    assert!(clamped_sq.y >= 0.0);
+    assert!((clamped_sq.width - 40.0).abs() < 1e-3);
+    assert!((clamped_sq.height - 40.0).abs() < 1e-3);
+}
+
+#[test]
+fn rounded_rect_hit_test_and_degenerate_stroke_resize_behave_cleanly() {
+    let rounded = AnnotationItem {
+        id: AnnotationId(1),
+        kind: AnnotationKind::Rect {
+            rect: Rect2::new(0.0, 0.0, 100.0, 80.0),
+            stroke: RgbaColor::RED,
+            stroke_width: 3.0,
+            fill_mode: ShapeFillMode::Outline,
+            stroke_style: StrokeStyle::Solid,
+            corner_radius: 24.0,
+        },
+    };
+    // Point directly on the 45-degree rounded arc: 24 * (1 - 1/sqrt(2)) ≈ 7.03.
+    let arc_offset = 24.0 * (1.0 - std::f32::consts::FRAC_1_SQRT_2);
+    assert_eq!(
+        hit_test_canvas(
+            std::slice::from_ref(&rounded),
+            &SelectionSet::empty(),
+            Point2::new(arc_offset, arc_offset),
+            ToolMode::Pointer,
+            4.0,
+        ),
+        Some(HitTarget::Body {
+            id: AnnotationId(1)
+        })
+    );
+    // Sharp outer corner (0, 0) is ~9.94px outside the rounded arc and misses at 4x zoom.
+    assert_eq!(
+        hit_test_canvas(
+            std::slice::from_ref(&rounded),
+            &SelectionSet::empty(),
+            Point2::new(0.0, 0.0),
+            ToolMode::Pointer,
+            4.0,
+        ),
+        None
+    );
+
+    // Solid rect has zero stroke half-width, so a click outside by 4px at 4x zoom (pad=1.5) misses
+    // even if stored `stroke_width` is large (24px).
+    let solid = AnnotationItem {
+        id: AnnotationId(2),
+        kind: AnnotationKind::Rect {
+            rect: Rect2::new(20.0, 20.0, 40.0, 40.0),
+            stroke: RgbaColor::BLUE,
+            stroke_width: 24.0,
+            fill_mode: ShapeFillMode::Solid,
+            stroke_style: StrokeStyle::Solid,
+            corner_radius: 0.0,
+        },
+    };
+    assert_eq!(
+        hit_test_canvas(
+            std::slice::from_ref(&solid),
+            &SelectionSet::empty(),
+            Point2::new(16.0, 40.0),
+            ToolMode::Pointer,
+            4.0,
+        ),
+        None
+    );
+
+    // Horizontal 1D brush stroke resizes X cleanly without drifting Y to midpoint or blowing up on Ctrl.
+    let horiz = AnnotationItem {
+        id: AnnotationId(3),
+        kind: AnnotationKind::Brush {
+            points: vec![Point2::new(20.0, 50.0), Point2::new(80.0, 50.0)],
+            color: RgbaColor::GREEN,
+            stroke_width: 4.0,
+        },
+    };
+    let resized_horiz = resize_item_with_handle(
+        &horiz,
+        HandleKind::Se,
+        Point2::new(140.0, 90.0),
+        ResizeModifiers {
+            ctrl: true,
+            ..Default::default()
+        },
+    );
+    let AnnotationKind::Brush { points, .. } = resized_horiz.kind else {
+        panic!("expected brush");
+    };
+    assert_eq!(
+        points,
+        vec![Point2::new(20.0, 50.0), Point2::new(140.0, 50.0)]
+    );
+
+    // Single-point brush dot stays anchored on handle drag instead of jumping to midpoint.
+    let dot = AnnotationItem {
+        id: AnnotationId(4),
+        kind: AnnotationKind::Brush {
+            points: vec![Point2::new(50.0, 50.0)],
+            color: RgbaColor::GREEN,
+            stroke_width: 4.0,
+        },
+    };
+    assert_eq!(
+        resize_item_with_handle(
+            &dot,
+            HandleKind::Se,
+            Point2::new(100.0, 100.0),
+            ResizeModifiers {
+                ctrl: true,
+                ..Default::default()
+            },
+        ),
+        dot
+    );
 }

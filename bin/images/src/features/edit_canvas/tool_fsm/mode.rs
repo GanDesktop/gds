@@ -129,7 +129,8 @@ impl CropAspect {
     }
 }
 
-/// Computes the crop drag rectangle in image coordinates honoring `aspect` or `shift` (1:1).
+/// Computes the crop drag rectangle in image coordinates honoring `aspect` or `shift` (1:1),
+/// clamped to canvas bounds `(out_w, out_h)` without distorting the locked aspect ratio.
 pub fn crop_drag_rect(
     start: Point2,
     current: Point2,
@@ -138,26 +139,56 @@ pub fn crop_drag_rect(
     out_w: u32,
     out_h: u32,
 ) -> Rect2 {
+    if !start.x.is_finite()
+        || !start.y.is_finite()
+        || !current.x.is_finite()
+        || !current.y.is_finite()
+        || out_w == 0
+        || out_h == 0
+    {
+        return Rect2::new(0.0, 0.0, 0.0, 0.0);
+    }
+    let ow = out_w as f32;
+    let oh = out_h as f32;
+    let start = Point2::new(start.x.clamp(0.0, ow), start.y.clamp(0.0, oh));
     let target_ratio = if shift {
         Some(1.0)
     } else {
         aspect.ratio(out_w, out_h)
     };
-    let Some(ratio) = target_ratio else {
-        return ViewportTransform::normalize_drag_rect(start, current);
+    let Some(ratio) = target_ratio.filter(|r| r.is_finite() && *r > 0.0) else {
+        let end = Point2::new(current.x.clamp(0.0, ow), current.y.clamp(0.0, oh));
+        return ViewportTransform::normalize_drag_rect(start, end);
     };
     let dx = current.x - start.x;
     let dy = current.y - start.y;
+    let sx = if dx < 0.0 || (dx == 0.0 && start.x >= ow) {
+        -1.0
+    } else {
+        1.0
+    };
+    let sy = if dy < 0.0 || (dy == 0.0 && start.y >= oh) {
+        -1.0
+    } else {
+        1.0
+    };
+    let avail_w = if sx < 0.0 { start.x } else { ow - start.x };
+    let avail_h = if sy < 0.0 { start.y } else { oh - start.y };
     let abs_w = dx.abs();
     let abs_h = dy.abs();
-    let (w, h) = if abs_w >= abs_h * ratio {
-        (abs_w, abs_w / ratio)
+    let desired_h = if abs_w >= abs_h * ratio {
+        abs_w / ratio
     } else {
-        (abs_h * ratio, abs_h)
+        abs_h
     };
-    let sx = if dx < 0.0 { -1.0 } else { 1.0 };
-    let sy = if dy < 0.0 { -1.0 } else { 1.0 };
-    ViewportTransform::normalize_drag_rect(start, Point2::new(start.x + sx * w, start.y + sy * h))
+    let max_h = avail_h.min(avail_w / ratio);
+    let h = desired_h.min(max_h);
+    let w = h * ratio;
+    let end = Point2::new(
+        (start.x + sx * w).clamp(0.0, ow),
+        (start.y + sy * h).clamp(0.0, oh),
+    );
+    ViewportTransform::normalize_drag_rect(start, end)
 }
 
 #[derive(Clone, Debug, PartialEq)]

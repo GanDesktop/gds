@@ -304,6 +304,10 @@ fn should_strip_jpeg_segment<'a>(
     policy: SanitizePolicy,
     existing_exif: &mut Option<&'a [u8]>,
 ) -> bool {
+    let strips_privacy_or_all = matches!(
+        policy,
+        SanitizePolicy::StripPrivacy | SanitizePolicy::StripAll
+    );
     if marker == 0xE1 && payload.starts_with(JPEG_EXIF_HEADER) {
         if existing_exif.is_none() {
             *existing_exif = Some(&payload[JPEG_EXIF_HEADER.len()..]);
@@ -311,13 +315,13 @@ fn should_strip_jpeg_segment<'a>(
         return true;
     }
     if marker == 0xE1
-        && (has_edits || policy == SanitizePolicy::StripPrivacy)
+        && (has_edits || strips_privacy_or_all)
         && (payload.starts_with(b"http://ns.adobe.com/xap/1.0/\0")
             || payload.starts_with(b"http://ns.adobe.com/xmp/extension/\0"))
     {
         return true;
     }
-    policy == SanitizePolicy::StripPrivacy && matches!(marker, 0xED | 0xFE)
+    strips_privacy_or_all && matches!(marker, 0xED | 0xFE)
 }
 
 struct PngChunk<'a> {
@@ -419,6 +423,9 @@ fn rewrite_png(
         }
         if matches!(&chunk.kind, b"tEXt" | b"iTXt" | b"zTXt") {
             let key = png_text_keyword(chunk.data);
+            if policy == SanitizePolicy::StripAll {
+                continue;
+            }
             if policy == SanitizePolicy::StripPrivacy {
                 if edits.is_some() || !matches!(key, Some("Title" | "Description")) {
                     continue;
@@ -439,7 +446,12 @@ fn rewrite_png(
                 continue;
             }
         }
-        if chunk.kind == *b"tIME" && policy == SanitizePolicy::StripPrivacy {
+        if chunk.kind == *b"tIME"
+            && matches!(
+                policy,
+                SanitizePolicy::StripPrivacy | SanitizePolicy::StripAll
+            )
+        {
             continue;
         }
         if chunk.kind == *b"IDAT" {
@@ -484,7 +496,9 @@ fn rewrite_png(
     if !new_tiff.is_empty() {
         write_png_chunk(&mut out, *b"eXIf", &new_tiff)?;
     }
-    if let Some(fields) = edits {
+    if policy != SanitizePolicy::StripAll
+        && let Some(fields) = edits
+    {
         let mut pairs = vec![
             ("Title", fields.title.as_deref()),
             ("Description", fields.description.as_deref()),
@@ -586,7 +600,12 @@ fn rewrite_webp(
                 existing_exif = Some(strip_exif_header(payload));
             }
             b"XMP " => {
-                if edits.is_none() && policy != SanitizePolicy::StripPrivacy {
+                if edits.is_none()
+                    && !matches!(
+                        policy,
+                        SanitizePolicy::StripPrivacy | SanitizePolicy::StripAll
+                    )
+                {
                     xmp_chunk = Some(payload);
                 }
             }

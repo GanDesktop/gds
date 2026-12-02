@@ -12,7 +12,10 @@ use image::RgbaImage;
 use super::{Error, PixelRect};
 
 pub use redact::{apply_gaussian_blur, apply_gaussian_blur_from, apply_mosaic, apply_solid_fill};
-pub use transform::{OrthogonalRotation, TransformSpec, apply_transform};
+pub use transform::{
+    MAX_RESIZE_EDGE_PX, MAX_RESIZE_RGBA_BYTES, OrthogonalRotation, TransformSpec, apply_transform,
+    validate_resize_dimensions,
+};
 pub use vector::{measure_text_bounds, measure_text_bounds_in_family};
 
 use redact::apply_mosaic_clipped;

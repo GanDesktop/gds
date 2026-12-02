@@ -1,11 +1,13 @@
 use gds::service::image::{
     PixelRect,
-    ops::{SpotlightShape, StrokeStyle},
+    ops::{RasterOp, SpotlightShape, StrokeStyle},
 };
 
 use super::{
-    AnnotationId, AnnotationItem, AnnotationKind, RgbaColor, ShapeFillMode, SpatialTransformOp,
-    TextBackdrop, measure_text_rect,
+    AnnotationId, AnnotationItem, AnnotationKind, BLUR_RADIUS_RANGE, CORNER_RADIUS_RANGE,
+    FONT_SIZE_RANGE, HIGHLIGHTER_WIDTH_RANGE, MARKER_DIAMETER_RANGE, MOSAIC_BLOCK_SIZE_RANGE,
+    RgbaColor, STROKE_WIDTH_RANGE, ShapeFillMode, SpatialTransformOp, TextBackdrop,
+    measure_text_rect,
 };
 use crate::shared::geometry::{Point2, Rect2};
 
@@ -259,4 +261,165 @@ fn highlighter_spotlight_and_styled_shapes_preserve_d4_involutions() {
         .expect("text supports backdrop");
     let plain_text = sample_text_item(12, Point2::new(20.0, 20.0), "Tag", 20.0);
     assert!(pill_text.dirty_bounds().width > plain_text.dirty_bounds().width);
+}
+
+#[test]
+fn apply_scale_scales_coordinates_clamps_metrics_and_guards_invalid_factors() {
+    let rect = AnnotationItem {
+        id: AnnotationId(20),
+        kind: AnnotationKind::Rect {
+            rect: Rect2::new(10.0, 20.0, 40.0, 30.0),
+            stroke: RgbaColor::RED,
+            stroke_width: 4.0,
+            fill_mode: ShapeFillMode::Outline,
+            stroke_style: StrokeStyle::Dashed,
+            corner_radius: 6.0,
+        },
+    };
+    let scaled_rect = rect.apply_scale(2.0, 0.5);
+    assert_eq!(
+        scaled_rect.visual_bounds(),
+        Rect2::new(20.0, 10.0, 80.0, 15.0)
+    );
+    // Geometric mean uniform scale = sqrt(2.0 * 0.5) = 1.0 keeps stroke & radius unchanged.
+    assert_eq!(scaled_rect.stroke_width(), Some(4.0));
+    assert_eq!(scaled_rect.corner_radius(), Some(6.0));
+
+    let doubled_rect = rect.apply_scale(2.0, 2.0);
+    assert_eq!(doubled_rect.stroke_width(), Some(8.0));
+    assert_eq!(doubled_rect.corner_radius(), Some(12.0));
+
+    // Extreme scale factors clamp metrics into documented ranges without overflowing.
+    let huge_rect = rect.apply_scale(100.0, 100.0);
+    assert_eq!(huge_rect.stroke_width(), Some(*STROKE_WIDTH_RANGE.end()));
+    assert_eq!(huge_rect.corner_radius(), Some(*CORNER_RADIUS_RANGE.end()));
+
+    let tiny_rect = rect.apply_scale(0.01, 0.01);
+    assert_eq!(tiny_rect.stroke_width(), Some(*STROKE_WIDTH_RANGE.start()));
+    assert!((tiny_rect.corner_radius().expect("scaled corner radius") - 0.06).abs() < 1e-4);
+
+    // Highlighter, Number, Text, Mosaic, Blur, and Spotlight scale and clamp properly.
+    let highlighter = AnnotationItem {
+        id: AnnotationId(21),
+        kind: AnnotationKind::Highlighter {
+            points: vec![Point2::new(10.0, 20.0), Point2::new(30.0, 40.0)],
+            color: RgbaColor::AMBER,
+            stroke_width: 20.0,
+            opacity: 0.48,
+        },
+    };
+    assert_eq!(
+        highlighter.apply_scale(10.0, 10.0).highlighter_width(),
+        Some(*HIGHLIGHTER_WIDTH_RANGE.end())
+    );
+
+    let badge = AnnotationItem {
+        id: AnnotationId(22),
+        kind: AnnotationKind::Number {
+            center: Point2::new(15.0, 25.0),
+            number: 3,
+            radius: 16.0,
+            color: RgbaColor::BLUE,
+        },
+    };
+    let scaled_badge = badge.apply_scale(2.0, 2.0);
+    assert_eq!(scaled_badge.marker_diameter(), Some(64.0));
+    assert_eq!(
+        badge.apply_scale(20.0, 20.0).marker_diameter(),
+        Some(*MARKER_DIAMETER_RANGE.end())
+    );
+
+    let text = sample_text_item(23, Point2::new(12.0, 18.0), "Hi", 20.0);
+    assert_eq!(text.apply_scale(2.0, 2.0).font_size(), Some(40.0));
+    assert_eq!(
+        text.apply_scale(0.1, 0.1).font_size(),
+        Some(*FONT_SIZE_RANGE.start())
+    );
+
+    let mosaic = AnnotationItem {
+        id: AnnotationId(24),
+        kind: AnnotationKind::Mosaic {
+            region: Rect2::new(5.0, 10.0, 20.0, 30.0),
+            block_size: 10,
+        },
+    };
+    assert_eq!(mosaic.apply_scale(2.0, 2.0).mosaic_block_size(), Some(20));
+    assert_eq!(
+        mosaic.apply_scale(0.05, 0.05).mosaic_block_size(),
+        Some(*MOSAIC_BLOCK_SIZE_RANGE.start())
+    );
+
+    let blur = AnnotationItem {
+        id: AnnotationId(25),
+        kind: AnnotationKind::GaussianBlur {
+            region: Rect2::new(5.0, 10.0, 20.0, 30.0),
+            radius: 8,
+        },
+    };
+    assert_eq!(blur.apply_scale(2.0, 2.0).blur_radius(), Some(16));
+    assert_eq!(
+        blur.apply_scale(50.0, 50.0).blur_radius(),
+        Some(*BLUR_RADIUS_RANGE.end())
+    );
+
+    // Non-finite or non-positive scale factors leave the annotation untouched.
+    for (sx, sy) in [
+        (0.0, 2.0),
+        (2.0, 0.0),
+        (-1.0, 1.0),
+        (f32::NAN, 1.0),
+        (1.0, f32::INFINITY),
+        (f32::NEG_INFINITY, 1.0),
+    ] {
+        assert_eq!(rect.apply_scale(sx, sy), rect);
+        assert_eq!(badge.apply_scale(sx, sy), badge);
+    }
+}
+
+#[test]
+fn solid_shape_omits_stroke_properties_and_zero_alpha_translucent_tint_stays_transparent() {
+    let solid_rect = AnnotationItem {
+        id: AnnotationId(30),
+        kind: AnnotationKind::Rect {
+            rect: Rect2::new(20.0, 20.0, 40.0, 30.0),
+            stroke: RgbaColor::RED,
+            stroke_width: 24.0,
+            fill_mode: ShapeFillMode::Solid,
+            stroke_style: StrokeStyle::Dashed,
+            corner_radius: 0.0,
+        },
+    };
+    assert_eq!(solid_rect.stroke_width(), None);
+    assert_eq!(solid_rect.stroke_style(), None);
+    assert_eq!(solid_rect.with_stroke_width(8.0), None);
+    assert_eq!(solid_rect.with_stroke_style(StrokeStyle::Dotted), None);
+    // Solid shape dirty bounds include only the 3px AA margin, not 12px half-stroke.
+    assert_eq!(
+        solid_rect.dirty_bounds(),
+        Rect2::new(17.0, 17.0, 46.0, 36.0)
+    );
+
+    let zero_alpha_tint = AnnotationItem {
+        id: AnnotationId(31),
+        kind: AnnotationKind::Rect {
+            rect: Rect2::new(10.0, 10.0, 30.0, 20.0),
+            stroke: RgbaColor {
+                r: 255,
+                g: 0,
+                b: 0,
+                a: 0,
+            },
+            stroke_width: 3.0,
+            fill_mode: ShapeFillMode::Translucent,
+            stroke_style: StrokeStyle::Solid,
+            corner_radius: 0.0,
+        },
+    };
+    assert!(matches!(
+        zero_alpha_tint.to_raster_op(100, 100),
+        Some(RasterOp::Rect {
+            fill: Some([255, 0, 0, 0]),
+            ..
+        })
+    ));
 }

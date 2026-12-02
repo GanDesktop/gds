@@ -201,7 +201,17 @@ impl GestureSession {
         }
 
         let (canvas_w, canvas_h) = transformed_base.dimensions();
-        let clamped_idx = input.first_changed_idx.min(input.initial_annotations.len());
+        let mut clamped_idx = input.first_changed_idx.min(input.initial_annotations.len());
+        // Never split a contiguous spotlight group across `prefix_rgba` and the incremental
+        // suffix, since consecutive spotlights share a single unioned dim scrim.
+        while clamped_idx > 0
+            && matches!(
+                input.initial_annotations[clamped_idx - 1].kind,
+                AnnotationKind::Spotlight { .. }
+            )
+        {
+            clamped_idx -= 1;
+        }
         let valid_complete = input
             .complete_rgba
             .filter(|img| img.dimensions() == (canvas_w, canvas_h));
@@ -431,6 +441,9 @@ impl GestureSession {
 /// (e.g. first spotlight added, last spotlight removed, scrim opacity changed, or multiple
 /// non-contiguous spotlight groups present).
 fn spotlight_requires_full_canvas(prev: &[AnnotationItem], next: &[AnnotationItem]) -> bool {
+    if prev == next {
+        return false;
+    }
     let summarize = |items: &[AnnotationItem]| -> (usize, u8) {
         let mut groups = 0usize;
         let mut max_opacity = 0u8;

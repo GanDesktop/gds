@@ -319,7 +319,10 @@ impl Values {
                     Unsupported
                 },
                 marker_number_custom: tool == Number && state.tool.next_number_override.is_some(),
-                stroke: if is_shape {
+                stroke: if is_shape
+                    && !(matches!(tool, Rect | Ellipse)
+                        && settings.shape_fill_mode == ShapeFillMode::Solid)
+                {
                     Uniform(settings.stroke_width)
                 } else {
                     Unsupported
@@ -341,7 +344,10 @@ impl Values {
                 } else {
                     Unsupported
                 },
-                stroke_style: if matches!(tool, Rect | Ellipse | Arrow | Line) {
+                stroke_style: if matches!(tool, Arrow | Line)
+                    || (matches!(tool, Rect | Ellipse)
+                        && settings.shape_fill_mode != ShapeFillMode::Solid)
+                {
                     Uniform(settings.stroke_style)
                 } else {
                     Unsupported
@@ -540,6 +546,13 @@ fn SizeRow(
         })
         .collect();
 
+    on_cleanup_local(move || {
+        let active = page.window().active_popover;
+        if active.get_untracked() == ActivePopover::CustomSize(dimension) {
+            active.set(ActivePopover::None);
+        }
+    });
+
     view! {
         row(class = "images-field-row") {
             text(
@@ -583,11 +596,13 @@ fn CropControls(page: Page) -> impl IntoView {
     let y_text = RwSignal::new_local(String::new());
     let w_text = RwSignal::new_local(String::new());
     let h_text = RwSignal::new_local(String::new());
+    let x_node = NodeRef::new();
+    let y_node = NodeRef::new();
+    let w_node = NodeRef::new();
+    let h_node = NodeRef::new();
 
-    let sync_from_state = RenderEffect::new(move |_: Option<()>| {
-        page.window().version.track();
-        page.window().paint.track();
-        let rect = page.read(|s| {
+    let current_crop_rect = move || {
+        page.read(|s| {
             let doc = s.doc.as_ref()?;
             let (ow, oh) = doc.output_dimensions();
             Some(s.tool.staged_crop.unwrap_or(PixelRect {
@@ -596,62 +611,106 @@ fn CropControls(page: Page) -> impl IntoView {
                 width: ow,
                 height: oh,
             }))
-        });
-        if let Some(r) = rect {
-            x_text.set(r.x.to_string());
-            y_text.set(r.y.to_string());
-            w_text.set(r.width.to_string());
-            h_text.set(r.height.to_string());
+        })
+    };
+    let write_rect_inputs = move |r: PixelRect| {
+        x_text.set(r.x.to_string());
+        y_text.set(r.y.to_string());
+        w_text.set(r.width.to_string());
+        h_text.set(r.height.to_string());
+    };
+
+    let sync_from_state = RenderEffect::new(move |prev: Option<Option<PixelRect>>| {
+        page.window().version.track();
+        let rect = current_crop_rect();
+        if prev != Some(rect)
+            && let Some(r) = rect
+        {
+            write_rect_inputs(r);
         }
+        rect
     });
     on_cleanup_local(move || drop(sync_from_state));
 
+    let parsed_rect = Memo::new(move |_| {
+        let x = x_text.get().trim().parse::<u32>().ok()?;
+        let y = y_text.get().trim().parse::<u32>().ok()?;
+        let width = w_text
+            .get()
+            .trim()
+            .parse::<u32>()
+            .ok()
+            .filter(|&v| v >= 2)?;
+        let height = h_text
+            .get()
+            .trim()
+            .parse::<u32>()
+            .ok()
+            .filter(|&v| v >= 2)?;
+        Some(PixelRect {
+            x,
+            y,
+            width,
+            height,
+        })
+    });
+    let apply_disabled =
+        Signal::derive_local(move || page.window().busy.get() || parsed_rect.get().is_none());
+
     let apply_exact = move || {
-        let Ok(x) = x_text.get_untracked().trim().parse::<u32>() else {
+        if page.window().busy.get_untracked() {
+            return;
+        }
+        let Some(rect) = parsed_rect.get_untracked() else {
             return;
         };
-        let Ok(y) = y_text.get_untracked().trim().parse::<u32>() else {
-            return;
-        };
-        let Ok(width) = w_text.get_untracked().trim().parse::<u32>() else {
-            return;
-        };
-        let Ok(height) = h_text.get_untracked().trim().parse::<u32>() else {
-            return;
-        };
-        let changed = page.change(|s| {
+        let (changed, effective) = page.change(|s| {
             let Some(doc) = s.doc.as_ref() else {
-                return false;
+                return (false, None);
             };
             let (ow, oh) = doc.output_dimensions();
-            s.tool.set_staged_crop(
-                PixelRect {
-                    x,
-                    y,
-                    width,
-                    height,
-                },
-                ow,
-                oh,
-            )
+            let changed = s.tool.set_staged_crop(rect, ow, oh);
+            let effective = s.tool.staged_crop.unwrap_or(PixelRect {
+                x: 0,
+                y: 0,
+                width: ow,
+                height: oh,
+            });
+            (changed, Some(effective))
         });
+        if let Some(r) = effective {
+            write_rect_inputs(r);
+        }
         if changed {
             page.changed();
             page.repaint();
         }
     };
 
-    let make_dim_input = |signal: RwSignal<String, LocalStorage>, label: &'static str| {
+    let make_dim_input = |signal: RwSignal<String, LocalStorage>,
+                          node: NodeRef,
+                          min_value: u32,
+                          label: &'static str| {
         let binding = Binding::controlled(
             Signal::derive_local(move || signal.get()),
             move |next: String| signal.set(next),
         );
+        let invalid = Signal::derive_local(move || {
+            signal
+                .get()
+                .trim()
+                .parse::<u32>()
+                .ok()
+                .is_none_or(|v| v < min_value)
+        });
         view! {
             row(class = "images-crop-dim-item") {
                 text(class = "images-field-label") { {label} }
                 InputField(
+                    node_ref = node,
                     value = binding,
                     compact = true,
+                    invalid = invalid,
                     label = Signal::stored_local(label.to_owned()),
                     on:key_down = move |ev: &mut EventCx<'_, zgui::view::events::KeyDown>| {
                         if ev.key == zgui::vocab::Key::Named(zgui::vocab::NamedKey::Enter) {
@@ -665,43 +724,46 @@ fn CropControls(page: Page) -> impl IntoView {
         }
     };
 
-    let ratio_chips = move || {
+    let active_aspect = Memo::new(move |_| {
         page.window().version.track();
-        let active = page.read(|s| s.tool.settings.crop_aspect);
-        CropAspect::ALL
-            .into_iter()
-            .map(|aspect| {
-                let selected = active == aspect;
-                let key = aspect.label_key();
-                view! {
-                    control(
-                        class = "images-chip images-sort-chip",
-                        class:images-chip-selected = selected,
-                        tabindex = Focus::Sequential,
-                        a11y:role = Role::Button,
-                        a11y:toggled_on = selected,
-                        a11y:label = move || text(key),
-                        on:click = move |_| {
-                            let changed = page.change(|s| {
-                                let Some(doc) = s.doc.as_ref() else {
-                                    return false;
-                                };
-                                let (ow, oh) = doc.output_dimensions();
-                                s.tool.set_crop_aspect(aspect, ow, oh)
-                            });
-                            if changed {
-                                page.changed();
-                                page.repaint();
-                            }
-                        },
-                    ) {
-                        text { {move || text(key)} }
-                    }
+        page.read(|s| s.tool.settings.crop_aspect)
+    });
+    let ratio_chips: Vec<_> = CropAspect::ALL
+        .into_iter()
+        .map(|aspect| {
+            let selected = move || active_aspect.get() == aspect;
+            let key = aspect.label_key();
+            view! {
+                control(
+                    class = "images-chip images-sort-chip",
+                    class:images-chip-selected = selected,
+                    tabindex = Focus::Sequential,
+                    a11y:role = Role::Button,
+                    a11y:toggled_on = selected,
+                    a11y:label = move || text(key),
+                    on:click = move |_| {
+                        if page.window().busy.get_untracked() {
+                            return;
+                        }
+                        let changed = page.change(|s| {
+                            let Some(doc) = s.doc.as_ref() else {
+                                return false;
+                            };
+                            let (ow, oh) = doc.output_dimensions();
+                            s.tool.set_crop_aspect(aspect, ow, oh)
+                        });
+                        if changed {
+                            page.changed();
+                            page.repaint();
+                        }
+                    },
+                ) {
+                    text { {move || text(key)} }
                 }
-                .into_view()
-            })
-            .collect::<Vec<_>>()
-    };
+            }
+            .into_view()
+        })
+        .collect();
 
     view! {
         column(class = "images-fields") {
@@ -711,17 +773,18 @@ fn CropControls(page: Page) -> impl IntoView {
             }
             column(class = "images-crop-grid") {
                 row(class = "images-crop-grid-row") {
-                    {make_dim_input(x_text, "X")}
-                    {make_dim_input(y_text, "Y")}
+                    {make_dim_input(x_text, x_node, 0, "X")}
+                    {make_dim_input(y_text, y_node, 0, "Y")}
                 }
                 row(class = "images-crop-grid-row") {
-                    {make_dim_input(w_text, "W")}
-                    {make_dim_input(h_text, "H")}
+                    {make_dim_input(w_text, w_node, 2, "W")}
+                    {make_dim_input(h_text, h_node, 2, "H")}
                 }
             }
             row(class = "images-crop-panel-actions") {
                 IconButton(
                     icon = IconName::Check,
+                    disabled = apply_disabled,
                     label = Signal::derive_local(|| text("crop-set-region")),
                     on:click = move |_| apply_exact(),
                 )
@@ -841,6 +904,9 @@ fn NumberStepperRow(page: Page, target: StyleTarget, values: Memo<Values>) -> im
         }
     };
     let reset = move || {
+        if page.window().busy.get_untracked() {
+            return;
+        }
         if page.change(|s| s.tool.set_next_number(None)) {
             page.changed();
         }
@@ -942,17 +1008,22 @@ pub(super) fn StyleControls(page: Page, target: StyleTarget) -> impl IntoView {
     let show_color = initial.color != PropertyValue::Unsupported;
     let show_family = initial.family != PropertyValue::Unsupported;
     let show_fill = initial.fill_mode != PropertyValue::Unsupported;
-    let show_stroke_style = initial.stroke_style != PropertyValue::Unsupported;
     let show_text_backdrop = initial.text_backdrop != PropertyValue::Unsupported;
     let show_spotlight_shape = initial.spotlight_shape != PropertyValue::Unsupported;
     let show_spotlight_opacity = initial.spotlight_opacity != PropertyValue::Unsupported;
     let show_marker_number = initial.marker_number != PropertyValue::Unsupported;
+    let show_stroke_width = Memo::new(move |_| values.get().stroke != PropertyValue::Unsupported);
+    let show_stroke_style =
+        Memo::new(move |_| values.get().stroke_style != PropertyValue::Unsupported);
     let show_corner_radius =
         Memo::new(move |_| values.get().corner_radius != PropertyValue::Unsupported);
 
     let size_rows: Vec<_> = Dimension::ALL
         .into_iter()
-        .filter(|&d| d != Dimension::CornerRadius && initial.size(d) != PropertyValue::Unsupported)
+        .filter(|&d| {
+            !matches!(d, Dimension::Stroke | Dimension::CornerRadius)
+                && initial.size(d) != PropertyValue::Unsupported
+        })
         .map(|dimension| {
             view! {
                 SizeRow(
@@ -966,94 +1037,68 @@ pub(super) fn StyleControls(page: Page, target: StyleTarget) -> impl IntoView {
         })
         .collect();
 
+    fn style_choice_row<T: Copy + PartialEq + Send + Sync + 'static>(
+        page: Page,
+        values: Memo<Values>,
+        heading_key: &'static str,
+        options: &'static [(T, &'static str)],
+        project: fn(&Values) -> PropertyValue<T>,
+        apply: fn(
+            &mut crate::features::edit_canvas::ToolFsm,
+            T,
+            Option<&mut crate::entities::document::DocumentState>,
+            &mut crate::features::edit_canvas::EditHistory,
+        ) -> StyleApplyOutcome,
+    ) -> AnyView {
+        let current = Memo::new(move |_| values.with(project));
+        choice_row(heading_key, options, current, move |value| {
+            if page.window().busy.get_untracked() {
+                return;
+            }
+            let outcome =
+                page.change(|s| apply(&mut s.tool, value, s.doc.as_mut(), &mut s.history));
+            apply_style_outcome(page, outcome);
+        })
+    }
+
     let fill_row = show_fill.then(|| {
-        let current = Memo::new(move |_| values.get().fill_mode);
-        choice_row(
+        style_choice_row(
+            page,
+            values,
             "inspector-style-fill",
             &FILL_OPTIONS,
-            current,
-            move |mode| {
-                if page.window().busy.get_untracked() {
-                    return;
-                }
-                let outcome = page.change(|s| {
-                    s.tool
-                        .apply_shape_fill_mode(mode, s.doc.as_mut(), &mut s.history)
-                });
-                apply_style_outcome(page, outcome);
-            },
-        )
-    });
-    let stroke_style_row = show_stroke_style.then(|| {
-        let current = Memo::new(move |_| values.get().stroke_style);
-        choice_row(
-            "inspector-style-dash",
-            &STROKE_STYLE_OPTIONS,
-            current,
-            move |style| {
-                if page.window().busy.get_untracked() {
-                    return;
-                }
-                let outcome = page.change(|s| {
-                    s.tool
-                        .apply_stroke_style(style, s.doc.as_mut(), &mut s.history)
-                });
-                apply_style_outcome(page, outcome);
-            },
+            |v| v.fill_mode,
+            crate::features::edit_canvas::ToolFsm::apply_shape_fill_mode,
         )
     });
     let text_backdrop_row = show_text_backdrop.then(|| {
-        let current = Memo::new(move |_| values.get().text_backdrop);
-        choice_row(
+        style_choice_row(
+            page,
+            values,
             "inspector-style-backdrop",
             &TEXT_BACKDROP_OPTIONS,
-            current,
-            move |backdrop| {
-                if page.window().busy.get_untracked() {
-                    return;
-                }
-                let outcome = page.change(|s| {
-                    s.tool
-                        .apply_text_backdrop(backdrop, s.doc.as_mut(), &mut s.history)
-                });
-                apply_style_outcome(page, outcome);
-            },
+            |v| v.text_backdrop,
+            crate::features::edit_canvas::ToolFsm::apply_text_backdrop,
         )
     });
     let spotlight_shape_row = show_spotlight_shape.then(|| {
-        let current = Memo::new(move |_| values.get().spotlight_shape);
-        choice_row(
+        style_choice_row(
+            page,
+            values,
             "inspector-style-spotlight-shape",
             &SPOTLIGHT_SHAPE_OPTIONS,
-            current,
-            move |shape| {
-                if page.window().busy.get_untracked() {
-                    return;
-                }
-                let outcome = page.change(|s| {
-                    s.tool
-                        .apply_spotlight_shape(shape, s.doc.as_mut(), &mut s.history)
-                });
-                apply_style_outcome(page, outcome);
-            },
+            |v| v.spotlight_shape,
+            crate::features::edit_canvas::ToolFsm::apply_spotlight_shape,
         )
     });
     let spotlight_dim_row = show_spotlight_opacity.then(|| {
-        let current = Memo::new(move |_| values.get().spotlight_opacity);
-        choice_row(
+        style_choice_row(
+            page,
+            values,
             "inspector-style-spotlight-dim",
             &SPOTLIGHT_DIM_PRESETS,
-            current,
-            move |opacity| {
-                if page.window().busy.get_untracked() {
-                    return;
-                }
-                let outcome = page.change(|s| {
-                    s.tool
-                        .apply_spotlight_opacity(opacity, s.doc.as_mut(), &mut s.history)
-                });
-                apply_style_outcome(page, outcome);
-            },
+            |v| v.spotlight_opacity,
+            crate::features::edit_canvas::ToolFsm::apply_spotlight_opacity,
         )
     });
 
@@ -1088,9 +1133,33 @@ pub(super) fn StyleControls(page: Page, target: StyleTarget) -> impl IntoView {
                     }
                 }
             })}
+            {move || {
+                show_stroke_width.get().then(|| {
+                    view! {
+                        SizeRow(
+                            page = page,
+                            target = target,
+                            dimension = Dimension::Stroke,
+                            values = values,
+                        )
+                    }
+                    .into_view()
+                })
+            }}
             {size_rows}
             {fill_row}
-            {stroke_style_row}
+            {move || {
+                show_stroke_style.get().then(|| {
+                    style_choice_row(
+                        page,
+                        values,
+                        "inspector-style-dash",
+                        &STROKE_STYLE_OPTIONS,
+                        |v| v.stroke_style,
+                        crate::features::edit_canvas::ToolFsm::apply_stroke_style,
+                    )
+                })
+            }}
             {text_backdrop_row}
             {spotlight_shape_row}
             {spotlight_dim_row}

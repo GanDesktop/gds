@@ -13,7 +13,7 @@ use super::Error;
 pub const SUPPORTED_EXTENSIONS: &[&str] = &[
     "png", "apng", "jpg", "jpeg", "jpe", "webp", "gif", "avif", "avis", "heic", "heif", "hif",
     "heics", "heifs", "jxl", "svg", "svgz", "bmp", "dib", "ico", "cur", "tif", "tiff", "qoi",
-    "tga", "icb", "vda", "vst", "pbm", "pgm", "ppm", "pam", "pnm",
+    "tga", "icb", "vda", "vst", "tpic", "pbm", "pgm", "ppm", "pam", "pnm",
 ];
 
 /// Supported clipboard and desktop MIME types in preference order.
@@ -141,7 +141,18 @@ pub struct Capabilities {
 impl Format {
     pub fn from_path(path: &Path) -> Option<Self> {
         let ext = path.extension()?.to_str()?;
-        Self::from_extension(ext)
+        if let Some(format) = Self::from_extension(ext) {
+            return Some(format);
+        }
+        if ext.eq_ignore_ascii_case("gz")
+            && Path::new(path.file_stem()?)
+                .extension()?
+                .to_str()?
+                .eq_ignore_ascii_case("svg")
+        {
+            return Some(Self::Svg);
+        }
+        None
     }
 
     pub fn from_extension(ext: &str) -> Option<Self> {
@@ -159,7 +170,7 @@ impl Format {
             "ico" | "cur" => Some(Self::Ico),
             "tif" | "tiff" => Some(Self::Tiff),
             "qoi" => Some(Self::Qoi),
-            "tga" | "icb" | "vda" | "vst" => Some(Self::Tga),
+            "tga" | "icb" | "vda" | "vst" | "tpic" => Some(Self::Tga),
             "pbm" | "pgm" | "ppm" | "pam" | "pnm" => Some(Self::Pnm),
             _ => None,
         }
@@ -384,6 +395,42 @@ impl Origin {
                 kind: MemoryOrigin::Clipboard,
                 ..
             } => "clipboard".to_owned(),
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use std::path::Path;
+
+    use super::{Format, SUPPORTED_EXTENSIONS};
+
+    #[test]
+    fn from_path_and_extension_handle_compound_svg_gz_and_tpic() {
+        assert_eq!(
+            Format::from_path(Path::new("logo.svg.gz")),
+            Some(Format::Svg)
+        );
+        assert_eq!(
+            Format::from_path(Path::new("/tmp/assets/ICON.SVG.GZ")),
+            Some(Format::Svg)
+        );
+        assert_eq!(Format::from_path(Path::new("archive.tar.gz")), None);
+        assert_eq!(Format::from_path(Path::new("svg.gz")), None);
+        assert_eq!(Format::from_path(Path::new("dir.svg/file.gz")), None);
+
+        assert_eq!(Format::from_extension("tpic"), Some(Format::Tga));
+        assert_eq!(Format::from_extension(".TPIC"), Some(Format::Tga));
+        assert_eq!(
+            Format::from_path(Path::new("texture.tpic")),
+            Some(Format::Tga)
+        );
+
+        for &ext in SUPPORTED_EXTENSIONS {
+            assert!(
+                Format::from_extension(ext).is_some(),
+                "SUPPORTED_EXTENSIONS entry {ext:?} must map to a Format"
+            );
         }
     }
 }

@@ -167,6 +167,7 @@ pub(super) fn CropActionBar(page: Page) -> impl IntoView {
         })
     });
     let visible = Memo::new(move |_| position.get().is_some());
+    let busy = Signal::derive_local(move || page.window().busy.get());
     move || {
         visible.get().then(|| {
             view! {
@@ -179,18 +180,21 @@ pub(super) fn CropActionBar(page: Page) -> impl IntoView {
                     Button(
                         size = ButtonSize::Sm,
                         icon = IconName::Check,
+                        disabled = busy,
                         on:click = move |_| page.action(Command::Crop),
                     ) {{move || gds::i18n::text("tool-apply-crop")}}
                     Button(
                         size = ButtonSize::Sm,
                         variant = ButtonVariant::Outline,
                         icon = IconName::Copy,
+                        disabled = busy,
                         on:click = move |_| page.action(Command::Copy),
                     ) {{move || gds::i18n::text("tool-copy-crop")}}
                     Button(
                         size = ButtonSize::Sm,
                         variant = ButtonVariant::Ghost,
                         icon = IconName::X,
+                        disabled = busy,
                         on:click = move |_| page.escape(),
                     ) {{move || gds::i18n::text("tool-clear-crop")}}
                 }

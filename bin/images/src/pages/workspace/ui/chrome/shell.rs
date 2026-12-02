@@ -107,6 +107,10 @@ fn WorkspaceBody(page: Page) -> impl IntoView {
         })),
     });
     let inline_edit = w.inline_edit;
+    let has_doc = Memo::new(move |_| {
+        page.window().version.track();
+        page.read(|s| s.doc.is_some())
+    });
     let text_editor = move || match inline_edit.get() {
         InlineEdit::Text { value, node } => AnyView::new(view! {
             TextAnnotationEditor(page = page, value = value, node = node)
@@ -117,6 +121,7 @@ fn WorkspaceBody(page: Page) -> impl IntoView {
         row(class = "images-body", {..drops}) {
             column(class = "images-center") {
                 CanvasView(page = page) {}
+                {move || has_doc.get().then(|| canvas::external_file_banner(page))}
                 {text_editor}
                 CropActionBar(page = page) {}
             }

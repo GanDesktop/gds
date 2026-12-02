@@ -221,3 +221,139 @@ fn sort_by_size_and_modified_and_upsert_preserve_active_selection() {
     assert_eq!(catalog.current_path(), Some(&PathBuf::from("/tmp/a.png")));
     assert_eq!(catalog.current_index, Some(3));
 }
+
+#[test]
+fn apply_delta_batches_upserts_and_removals_and_preserves_sort_and_selection() {
+    let mut catalog = sample_catalog(Some(2)); // active: c.png (300 B)
+    assert!(catalog.set_sort(CatalogSort::new(
+        CatalogSortKey::Size,
+        CatalogSortDirection::Ascending
+    )));
+    assert_eq!(catalog.current_path(), Some(&PathBuf::from("/tmp/c.png")));
+
+    // Empty or no-op delta returns false without changing state.
+    assert!(!catalog.apply_delta(Vec::new()));
+    assert!(!catalog.apply_delta(vec![(PathBuf::from("/tmp/missing.png"), None)]));
+
+    let e_path = PathBuf::from("/tmp/e.png");
+    let b_path = PathBuf::from("/tmp/b.png");
+    let a_path = PathBuf::from("/tmp/a.png");
+    assert!(catalog.apply_delta(vec![
+        (a_path, None),
+        (
+            b_path.clone(),
+            Some(CatalogEntry::new(
+                b_path.clone(),
+                CatalogEntryMeta::new(&b_path, Some(500), None),
+            )),
+        ),
+        (
+            e_path.clone(),
+            Some(CatalogEntry::new(
+                e_path.clone(),
+                CatalogEntryMeta::new(&e_path, Some(50), None),
+            )),
+        ),
+    ]));
+
+    let names: Vec<_> = catalog
+        .entries
+        .iter()
+        .map(|entry| entry.meta.display_name.as_ref())
+        .collect();
+    // Sizes: e=50, c=300, d=400, b=500.
+    assert_eq!(names, vec!["e.png", "c.png", "d.png", "b.png"]);
+    assert_eq!(catalog.current_path(), Some(&PathBuf::from("/tmp/c.png")));
+    assert_eq!(catalog.current_index, Some(1));
+}
+
+#[test]
+fn missing_metadata_sorts_last_under_both_ascending_and_descending() {
+    let t1 = UNIX_EPOCH + Duration::from_secs(10);
+    let t2 = UNIX_EPOCH + Duration::from_secs(20);
+    let mut catalog = CatalogState {
+        directory: Some(PathBuf::from("/tmp")),
+        entries: vec![
+            CatalogEntry::new(
+                PathBuf::from("/tmp/unknown.png"),
+                CatalogEntryMeta::new(Path::new("/tmp/unknown.png"), None, None),
+            ),
+            CatalogEntry::new(
+                PathBuf::from("/tmp/small.png"),
+                CatalogEntryMeta::new(Path::new("/tmp/small.png"), Some(100), Some(t1)),
+            ),
+            CatalogEntry::new(
+                PathBuf::from("/tmp/large.png"),
+                CatalogEntryMeta::new(Path::new("/tmp/large.png"), Some(500), Some(t2)),
+            ),
+        ],
+        current_index: Some(0),
+        sort: CatalogSort::default(),
+    };
+
+    for (key, dir, expected) in [
+        (
+            CatalogSortKey::Size,
+            CatalogSortDirection::Ascending,
+            vec!["small.png", "large.png", "unknown.png"],
+        ),
+        (
+            CatalogSortKey::Size,
+            CatalogSortDirection::Descending,
+            vec!["large.png", "small.png", "unknown.png"],
+        ),
+        (
+            CatalogSortKey::Modified,
+            CatalogSortDirection::Ascending,
+            vec!["small.png", "large.png", "unknown.png"],
+        ),
+        (
+            CatalogSortKey::Modified,
+            CatalogSortDirection::Descending,
+            vec!["large.png", "small.png", "unknown.png"],
+        ),
+    ] {
+        catalog.set_sort(CatalogSort::new(key, dir));
+        let names: Vec<_> = catalog
+            .entries
+            .iter()
+            .map(|entry| entry.meta.display_name.as_ref())
+            .collect();
+        assert_eq!(names, expected);
+    }
+}
+
+#[test]
+fn can_step_prev_and_next_match_peek_when_unselected_or_selected() {
+    let unselected = sample_catalog(None);
+    assert!(!unselected.can_step_prev());
+    assert!(!unselected.can_step_next());
+    assert_eq!(unselected.peek_prev(), None);
+    assert_eq!(unselected.peek_next(), None);
+
+    let out_of_bounds = sample_catalog(Some(99));
+    assert!(!out_of_bounds.can_step_prev());
+    assert!(!out_of_bounds.can_step_next());
+    assert_eq!(out_of_bounds.peek_prev(), None);
+    assert_eq!(out_of_bounds.peek_next(), None);
+
+    let selected = sample_catalog(Some(0));
+    assert!(selected.can_step_prev());
+    assert!(selected.can_step_next());
+    assert_eq!(selected.peek_prev(), Some(PathBuf::from("/tmp/d.png")));
+    assert_eq!(selected.peek_next(), Some(PathBuf::from("/tmp/b.png")));
+
+    let single = CatalogState {
+        directory: Some(PathBuf::from("/tmp")),
+        entries: vec![CatalogEntry::new(
+            PathBuf::from("/tmp/only.png"),
+            CatalogEntryMeta::new(Path::new("/tmp/only.png"), Some(10), None),
+        )],
+        current_index: Some(0),
+        sort: CatalogSort::default(),
+    };
+    assert!(!single.can_step_prev());
+    assert!(!single.can_step_next());
+    assert_eq!(single.peek_prev(), None);
+    assert_eq!(single.peek_next(), None);
+}

@@ -254,19 +254,23 @@ fn scale_points_to_bounds(
     orig_bounds: Rect2,
     resize_region: impl FnOnce(Rect2) -> Rect2,
 ) -> Vec<Point2> {
-    let next_bounds = resize_region(orig_bounds);
+    let orig = orig_bounds.normalized();
+    if points.len() <= 1 || (orig.width <= 1e-4 && orig.height <= 1e-4) {
+        return points.to_vec();
+    }
+    let next_bounds = resize_region(orig);
     points
         .iter()
         .map(|&pt| {
-            let nx = if orig_bounds.width > 1e-4 {
-                next_bounds.x + ((pt.x - orig_bounds.x) / orig_bounds.width) * next_bounds.width
+            let nx = if orig.width > 1e-4 {
+                next_bounds.x + ((pt.x - orig.x) / orig.width) * next_bounds.width
             } else {
-                next_bounds.x + next_bounds.width * 0.5
+                pt.x
             };
-            let ny = if orig_bounds.height > 1e-4 {
-                next_bounds.y + ((pt.y - orig_bounds.y) / orig_bounds.height) * next_bounds.height
+            let ny = if orig.height > 1e-4 {
+                next_bounds.y + ((pt.y - orig.y) / orig.height) * next_bounds.height
             } else {
-                next_bounds.y + next_bounds.height * 0.5
+                pt.y
             };
             Point2::new(nx, ny)
         })
@@ -365,6 +369,9 @@ fn resize_box(
 ) -> Rect2 {
     use HandleKind::*;
     let rect = rect.normalized();
+    if !target.x.is_finite() || !target.y.is_finite() {
+        return rect;
+    }
     let center = rect.center();
     let moves_x = !matches!(handle, N | S);
     let moves_y = !matches!(handle, E | W);
@@ -395,12 +402,17 @@ fn resize_box(
     };
     if moves_x && moves_y {
         if modifiers.shift {
-            width = width.max(height);
+            width = width.max(height).clamp(*limits.start(), *limits.end());
             height = width;
-        } else if modifiers.ctrl && rect.width > 0. && rect.height > 0. {
-            let scale = (width / rect.width).max(height / rect.height);
-            width = rect.width * scale;
-            height = rect.height * scale;
+        } else if modifiers.ctrl && rect.width > 1e-3 && rect.height > 1e-3 {
+            let min_scale = (*limits.start() / rect.width).max(*limits.start() / rect.height);
+            let max_scale = (*limits.end() / rect.width).min(*limits.end() / rect.height);
+            let mut scale = (width / rect.width).max(height / rect.height);
+            if max_scale >= min_scale {
+                scale = scale.clamp(min_scale, max_scale);
+            }
+            width = (rect.width * scale).clamp(*limits.start(), *limits.end());
+            height = (rect.height * scale).clamp(*limits.start(), *limits.end());
         }
     }
     let x = if modifiers.alt {

@@ -50,6 +50,7 @@ impl ToolFsm {
     pub fn effective_next_number(&self, doc: &DocumentState) -> u32 {
         self.next_number_override
             .unwrap_or_else(|| next_number(doc))
+            .clamp(1, 999)
     }
 
     /// Returns `(first_changed_idx, snapshot)` whenever the active interaction modifies canvas
@@ -272,16 +273,22 @@ pub(super) fn build_annotation_from_drag(
     id: AnnotationId,
     next_badge_number: u32,
 ) -> Option<AnnotationItem> {
+    if !current.x.is_finite() || !current.y.is_finite() {
+        return None;
+    }
     if tool == ToolMode::Number {
         return Some(AnnotationItem {
             id,
             kind: AnnotationKind::Number {
                 center: current,
-                number: next_badge_number,
+                number: next_badge_number.clamp(1, 999),
                 radius: settings.marker_diameter * 0.5,
                 color: settings.color,
             },
         });
+    }
+    if !start.x.is_finite() || !start.y.is_finite() {
+        return None;
     }
     let end = if shift && matches!(tool, ToolMode::Arrow | ToolMode::Line) {
         snap_angle_15(start, current)
@@ -301,17 +308,24 @@ pub(super) fn build_annotation_from_drag(
     } else {
         current
     };
+    if !end.x.is_finite() || !end.y.is_finite() {
+        return None;
+    }
 
     let dx = (end.x - start.x).abs();
     let dy = (end.y - start.y).abs();
-    if dx < MIN_DRAW_DRAG_PX && dy < MIN_DRAW_DRAG_PX {
+    if !dx.is_finite() || !dy.is_finite() || (dx < MIN_DRAW_DRAG_PX && dy < MIN_DRAW_DRAG_PX) {
         return None;
     }
 
     let kind = match tool {
         ToolMode::Rect => {
             let norm = ViewportTransform::normalize_drag_rect(start, end);
-            if norm.width < 1.0 || norm.height < 1.0 {
+            if !norm.width.is_finite()
+                || !norm.height.is_finite()
+                || norm.width < 1.0
+                || norm.height < 1.0
+            {
                 return None;
             }
             AnnotationKind::Rect {
@@ -325,7 +339,11 @@ pub(super) fn build_annotation_from_drag(
         }
         ToolMode::Ellipse => {
             let norm = ViewportTransform::normalize_drag_rect(start, end);
-            if norm.width < 1.0 || norm.height < 1.0 {
+            if !norm.width.is_finite()
+                || !norm.height.is_finite()
+                || norm.width < 1.0
+                || norm.height < 1.0
+            {
                 return None;
             }
             AnnotationKind::Ellipse {
@@ -352,7 +370,11 @@ pub(super) fn build_annotation_from_drag(
         },
         ToolMode::Mosaic => {
             let norm = ViewportTransform::normalize_drag_rect(start, end);
-            if norm.width < 1. || norm.height < 1. {
+            if !norm.width.is_finite()
+                || !norm.height.is_finite()
+                || norm.width < 1.0
+                || norm.height < 1.0
+            {
                 return None;
             }
             AnnotationKind::Mosaic {
@@ -362,7 +384,11 @@ pub(super) fn build_annotation_from_drag(
         }
         ToolMode::Blur => {
             let norm = ViewportTransform::normalize_drag_rect(start, end);
-            if norm.width < 1. || norm.height < 1. {
+            if !norm.width.is_finite()
+                || !norm.height.is_finite()
+                || norm.width < 1.0
+                || norm.height < 1.0
+            {
                 return None;
             }
             AnnotationKind::GaussianBlur {
@@ -372,7 +398,11 @@ pub(super) fn build_annotation_from_drag(
         }
         ToolMode::Spotlight => {
             let norm = ViewportTransform::normalize_drag_rect(start, end);
-            if norm.width < 1. || norm.height < 1. {
+            if !norm.width.is_finite()
+                || !norm.height.is_finite()
+                || norm.width < 1.0
+                || norm.height < 1.0
+            {
                 return None;
             }
             AnnotationKind::Spotlight {
@@ -400,9 +430,10 @@ pub(super) fn build_annotation_from_drag(
 pub(super) fn finish_brush_points(points: &[Point2], current_img: Point2) -> Vec<Point2> {
     let mut out = points.to_vec();
     if current_img.x.is_finite() && current_img.y.is_finite() {
-        let should_push = out
-            .last()
-            .is_none_or(|last| (current_img.x - last.x).hypot(current_img.y - last.y) >= 0.25);
+        let should_push = out.last().is_none_or(|last| {
+            let dist = (current_img.x - last.x).hypot(current_img.y - last.y);
+            dist.is_finite() && dist >= 0.25
+        });
         if should_push {
             out.push(current_img);
         }
@@ -420,11 +451,12 @@ pub(super) fn next_number(doc: &DocumentState) -> u32 {
         .max()
         .unwrap_or(0)
         .saturating_add(1)
+        .min(999)
 }
 
 pub(super) fn renumber_copy(item: &mut AnnotationItem, next: &mut u32) {
     if let AnnotationKind::Number { number, .. } = &mut item.kind {
-        *number = *next;
-        *next = next.saturating_add(1);
+        *number = (*next).clamp(1, 999);
+        *next = next.saturating_add(1).min(999);
     }
 }

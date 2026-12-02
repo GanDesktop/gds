@@ -2,6 +2,7 @@
 
 use std::{
     collections::VecDeque,
+    sync::Arc,
     time::{Duration, Instant},
 };
 
@@ -89,14 +90,34 @@ impl EditHistory {
         if self.redo_stack.is_empty()
             && within_window
             && let EditCommand::UpdateAnnotations {
-                after: new_after, ..
+                before: new_before,
+                after: new_after,
             } = &command
             && let Some(EditCommand::UpdateAnnotations {
-                after: prev_after, ..
+                before: prev_before,
+                after: prev_after,
             }) = self.undo_stack.back_mut()
         {
             command.apply(doc);
-            *prev_after = std::sync::Arc::clone(new_after);
+            let mut merged_before = prev_before.to_vec();
+            for item in new_before.iter() {
+                if !merged_before.iter().any(|existing| existing.id == item.id) {
+                    merged_before.push(item.clone());
+                }
+            }
+            let mut merged_after = prev_after.to_vec();
+            for item in new_after.iter() {
+                if let Some(slot) = merged_after
+                    .iter_mut()
+                    .find(|existing| existing.id == item.id)
+                {
+                    *slot = item.clone();
+                } else {
+                    merged_after.push(item.clone());
+                }
+            }
+            *prev_before = Arc::from(merged_before);
+            *prev_after = Arc::from(merged_after);
             self.active_coalesce = Some(CoalesceSession { key, last_at: now });
             return;
         }

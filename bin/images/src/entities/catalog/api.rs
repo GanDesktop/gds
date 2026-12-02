@@ -1,4 +1,4 @@
-//! Cancellable sibling directory enumeration using supported image extensions and natural sort.
+//! Cancellable sibling/folder directory enumeration and single-entry metadata inspection.
 
 #[cfg(test)]
 mod tests;
@@ -146,6 +146,12 @@ pub fn inspect_entry(path: &Path) -> Option<CatalogEntry> {
     ))
 }
 
+/// Returns `true` when the final path component is a hidden dotfile (name starting with `.`).
+pub(super) fn is_hidden_path(path: &Path) -> bool {
+    path.file_name()
+        .is_some_and(|name| name.as_encoded_bytes().starts_with(b"."))
+}
+
 fn scan_directory(
     dir: &Path,
     sort: CatalogSort,
@@ -160,7 +166,7 @@ fn scan_directory(
             continue;
         };
         let path = entry.path();
-        if Format::from_path(&path).is_none() {
+        if is_hidden_path(&path) || Format::from_path(&path).is_none() {
             continue;
         }
         let Ok(ft) = entry.file_type() else {

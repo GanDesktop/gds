@@ -238,15 +238,19 @@ fn hit_test_body(item: &AnnotationItem, pt: Point2, stroke_pad: f32, text_pad: f
             rect,
             stroke_width,
             fill_mode,
+            corner_radius,
             ..
         } => {
             let n = rect.normalized();
-            let pad = stroke_width.max(1.0) * 0.5 + stroke_pad;
-            let hit_interior = *fill_mode != ShapeFillMode::Outline;
-            if hit_interior {
-                n.expand(pad).contains(pt)
-            } else {
-                min_dist_to_rect_perimeter(pt, n) <= pad
+            let stroke_half = match fill_mode {
+                ShapeFillMode::Solid => 0.0,
+                ShapeFillMode::Outline | ShapeFillMode::Translucent => stroke_width.max(1.0) * 0.5,
+            };
+            let pad = stroke_half + stroke_pad;
+            let dist = signed_dist_to_rounded_rect(pt, n, *corner_radius);
+            match fill_mode {
+                ShapeFillMode::Outline => dist.abs() <= pad,
+                ShapeFillMode::Translucent | ShapeFillMode::Solid => dist <= pad,
             }
         }
         AnnotationKind::Ellipse {
@@ -256,7 +260,11 @@ fn hit_test_body(item: &AnnotationItem, pt: Point2, stroke_pad: f32, text_pad: f
             ..
         } => {
             let n = rect.normalized();
-            let pad = stroke_width.max(1.0) * 0.5 + stroke_pad;
+            let stroke_half = match fill_mode {
+                ShapeFillMode::Solid => 0.0,
+                ShapeFillMode::Outline | ShapeFillMode::Translucent => stroke_width.max(1.0) * 0.5,
+            };
+            let pad = stroke_half + stroke_pad;
             let hit_interior = *fill_mode != ShapeFillMode::Outline;
             ellipse_hit(pt, n, pad, hit_interior)
         }
@@ -311,25 +319,39 @@ fn hit_test_body(item: &AnnotationItem, pt: Point2, stroke_pad: f32, text_pad: f
         AnnotationKind::Mosaic { region, .. } | AnnotationKind::GaussianBlur { region, .. } => {
             region.normalized().expand(stroke_pad).contains(pt)
         }
-        AnnotationKind::Spotlight { region, shape, .. } => {
+        AnnotationKind::Spotlight {
+            region,
+            shape,
+            corner_radius,
+            ..
+        } => {
             let n = region.normalized();
             match shape {
-                SpotlightShape::Rect => n.expand(stroke_pad).contains(pt),
+                SpotlightShape::Rect => {
+                    signed_dist_to_rounded_rect(pt, n, *corner_radius) <= stroke_pad
+                }
                 SpotlightShape::Ellipse => ellipse_hit(pt, n, stroke_pad, true),
             }
         }
     }
 }
 
-fn min_dist_to_rect_perimeter(pt: Point2, r: Rect2) -> f32 {
-    let tl = Point2::new(r.x, r.y);
-    let tr = Point2::new(r.right(), r.y);
-    let br = Point2::new(r.right(), r.bottom());
-    let bl = Point2::new(r.x, r.bottom());
-    point_to_segment_distance(pt, tl, tr)
-        .min(point_to_segment_distance(pt, tr, br))
-        .min(point_to_segment_distance(pt, br, bl))
-        .min(point_to_segment_distance(pt, bl, tl))
+fn signed_dist_to_rounded_rect(pt: Point2, r: Rect2, corner_radius: f32) -> f32 {
+    if !pt.x.is_finite() || !pt.y.is_finite() {
+        return f32::INFINITY;
+    }
+    let hx = r.width * 0.5;
+    let hy = r.height * 0.5;
+    let radius = if corner_radius.is_finite() {
+        corner_radius.max(0.0).min(hx).min(hy)
+    } else {
+        0.0
+    };
+    let qx = (pt.x - (r.x + hx)).abs() - (hx - radius);
+    let qy = (pt.y - (r.y + hy)).abs() - (hy - radius);
+    let outside = qx.max(0.0).hypot(qy.max(0.0));
+    let inside = qx.max(qy).min(0.0);
+    outside + inside - radius
 }
 
 fn ellipse_hit(pt: Point2, n: Rect2, pad: f32, include_interior: bool) -> bool {

@@ -6,7 +6,10 @@ use super::{
     EditableFields, GpsCoords, SanitizePolicy, build_export_exif, exif_ifd, inspect_bytes,
     rewrite_container_metadata,
 };
-use crate::service::image::source::Format;
+use crate::service::image::{
+    encode::{EncodeOptions, encode_rgba},
+    source::Format,
+};
 
 fn sample_rgba_pattern() -> RgbaImage {
     let mut img = RgbaImage::new(8, 6);
@@ -857,4 +860,165 @@ fn exif_apply_editable_fields_normalizes_inputs_and_readers_validate_field_types
     assert_eq!(parsed_bad.orientation, 1);
     assert_eq!(parsed_bad.editable.rating, None);
     assert_eq!(parsed_bad.exif.exposure_time, None);
+}
+
+fn has_png_chunk(bytes: &[u8], target: [u8; 4]) -> bool {
+    let mut pos = 8usize;
+    while pos + 12 <= bytes.len() {
+        let len = u32::from_be_bytes([bytes[pos], bytes[pos + 1], bytes[pos + 2], bytes[pos + 3]])
+            as usize;
+        if bytes[pos + 4..pos + 8] == target {
+            return true;
+        }
+        let Some(next) = pos.checked_add(12).and_then(|off| off.checked_add(len)) else {
+            break;
+        };
+        pos = next;
+    }
+    false
+}
+
+fn has_webp_chunk(bytes: &[u8], target: [u8; 4]) -> bool {
+    let mut pos = 12usize;
+    while pos + 8 <= bytes.len() {
+        if bytes[pos..pos + 4] == target {
+            return true;
+        }
+        let len = u32::from_le_bytes([
+            bytes[pos + 4],
+            bytes[pos + 5],
+            bytes[pos + 6],
+            bytes[pos + 7],
+        ]) as usize;
+        let Some(next) = pos
+            .checked_add(8)
+            .and_then(|off| off.checked_add(len))
+            .and_then(|off| off.checked_add(len % 2))
+        else {
+            break;
+        };
+        pos = next;
+    }
+    false
+}
+
+fn has_jpeg_app1_exif(bytes: &[u8]) -> bool {
+    if bytes.len() < 4 || bytes[0] != 0xFF || bytes[1] != 0xD8 {
+        return false;
+    }
+    let mut pos = 2usize;
+    while pos + 1 < bytes.len() {
+        if bytes[pos] != 0xFF {
+            break;
+        }
+        while pos < bytes.len() && bytes[pos] == 0xFF {
+            pos += 1;
+        }
+        let Some(&marker) = bytes.get(pos) else {
+            break;
+        };
+        pos += 1;
+        if marker == 0xD9 || marker == 0xDA {
+            break;
+        }
+        if matches!(marker, 0x01 | 0xD0..=0xD7) {
+            continue;
+        }
+        if pos + 2 > bytes.len() {
+            break;
+        }
+        let seg_len = usize::from(u16::from_be_bytes([bytes[pos], bytes[pos + 1]]));
+        if seg_len < 2 || pos + seg_len > bytes.len() {
+            break;
+        }
+        if marker == 0xE1 && bytes[pos + 2..pos + seg_len].starts_with(b"Exif\0\0") {
+            return true;
+        }
+        pos += seg_len;
+    }
+    false
+}
+
+#[test]
+fn strip_all_emits_zero_exif_bytes_for_jpeg_png_and_webp() {
+    let raw_tiff = synthesize_tiff_with_orientation_thumb_and_serial();
+    let edits = sample_edits();
+
+    assert!(
+        build_export_exif(
+            Some(&raw_tiff),
+            Some(&edits),
+            SanitizePolicy::StripAll,
+            Some((8, 6)),
+        )
+        .is_empty(),
+        "StripAll must emit zero EXIF bytes even with existing EXIF and edits"
+    );
+    assert!(
+        build_export_exif(None, None, SanitizePolicy::StripPrivacy, Some((8, 6))).is_empty(),
+        "StripPrivacy with no tags must not synthesize an Orientation-only EXIF chunk"
+    );
+
+    let rgba = sample_rgba_pattern();
+    for format in [Format::Jpeg, Format::Png, Format::WebP] {
+        let encoded = encode_rgba(
+            &rgba,
+            &EncodeOptions {
+                format,
+                existing_exif: Some(&raw_tiff),
+                metadata_edits: Some(&edits),
+                sanitize_policy: SanitizePolicy::StripAll,
+                ..EncodeOptions::default()
+            },
+        )
+        .expect("encode with StripAll");
+
+        let bundle =
+            inspect_bytes(&encoded, format, Some(encoded.len() as u64)).expect("inspect encoded");
+        assert_eq!(
+            bundle.raw_exif, None,
+            "{format:?} must have no raw EXIF under StripAll"
+        );
+        assert!(bundle.exif.is_empty());
+        assert!(bundle.editable.is_empty());
+
+        match format {
+            Format::Jpeg => assert!(
+                !has_jpeg_app1_exif(&encoded),
+                "JPEG must omit APP1 EXIF segment under StripAll"
+            ),
+            Format::Png => assert!(
+                !has_png_chunk(&encoded, *b"eXIf"),
+                "PNG must omit eXIf chunk under StripAll"
+            ),
+            Format::WebP => {
+                assert!(
+                    !has_webp_chunk(&encoded, *b"EXIF"),
+                    "WebP must omit EXIF chunk under StripAll"
+                );
+                assert!(
+                    !has_webp_chunk(&encoded, *b"VP8X"),
+                    "WebP must omit VP8X header when EXIF is stripped"
+                );
+            }
+            _ => unreachable!(),
+        }
+
+        // Lossless container rewrite under StripAll also drops EXIF and text/XMP completely.
+        let seeded = rewrite_container_metadata(
+            &encode_sample(format),
+            format,
+            Some(&edits),
+            SanitizePolicy::PreserveWithEdits,
+        )
+        .expect("seed metadata");
+        let stripped =
+            rewrite_container_metadata(&seeded, format, Some(&edits), SanitizePolicy::StripAll)
+                .expect("rewrite with StripAll");
+        let stripped_bundle = inspect_bytes(&stripped, format, Some(stripped.len() as u64))
+            .expect("inspect rewritten");
+        assert_eq!(stripped_bundle.raw_exif, None);
+        assert!(stripped_bundle.exif.is_empty());
+        assert!(stripped_bundle.editable.is_empty());
+    }
 }

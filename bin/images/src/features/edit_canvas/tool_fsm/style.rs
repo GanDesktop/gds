@@ -334,7 +334,6 @@ impl ToolFsm {
         if after.is_empty() {
             return StyleApplyOutcome::None;
         }
-        self.settings.spotlight_opacity = opacity;
         history.apply_coalesced(
             CoalesceKey::StyleChange {
                 selection_hash: self.selection.selection_hash(),

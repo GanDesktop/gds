@@ -303,7 +303,7 @@ impl Page {
         let w = self.window();
         match c {
             Open | OpenFolder => self.pick(c),
-            SaveAs => self.open_export_dialog(),
+            SaveAs => self.open_export_dialog(false),
             Paste => self.open_clipboard(),
             Save => self.save(),
             Copy => self.copy(),
@@ -369,10 +369,12 @@ impl Page {
             Actual => self.apply_zoom_preset(ZoomPreset::Actual),
             Undo => self.edit_document(|doc, tool, hist| {
                 hist.undo(doc);
+                tool.staged_crop = None;
                 tool.selection.reconcile(&doc.annotations);
             }),
             Redo => self.edit_document(|doc, tool, hist| {
                 hist.redo(doc);
+                tool.staged_crop = None;
                 tool.selection.reconcile(&doc.annotations);
             }),
             Crop => self.edit_document(|doc, tool, hist| {
@@ -618,6 +620,7 @@ impl Page {
             {
                 return;
             }
+            self.flush_text();
             self.cancel_gesture();
             self.change(|s| {
                 if let Some(doc) = &s.doc {
@@ -652,7 +655,9 @@ impl Page {
                     }
                 }
                 Key::Named(K::Enter) if !ctrl && !shift => {
-                    if !self.try_action(Crop) {
+                    let on_canvas = zgui::view::focused_node().get_untracked().is_none()
+                        || is_node_focused(w.viewport);
+                    if !on_canvas || !self.try_action(Crop) {
                         return;
                     }
                 }

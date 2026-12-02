@@ -9,7 +9,11 @@ use std::{
 
 use gds::{
     i18n::{text, text_untracked},
-    service::image::{metadata::EditableFields, source::Format},
+    service::image::{
+        metadata::EditableFields,
+        ops::{MAX_RESIZE_EDGE_PX, MAX_RESIZE_RGBA_BYTES, validate_resize_dimensions},
+        source::Format,
+    },
     ui::{
         IconButtonProps, IconName, SpinnerProps, ToggleSwitchProps, ToggleSwitchSize,
         button::ButtonSize,
@@ -27,40 +31,82 @@ use zgui::{
     prelude::*,
     reactive::{RenderEffect, UnsyncCallback},
     view,
+    vocab::{Key, NamedKey},
 };
 use zgui_ui::{SelectContentProps, SelectItemProps, SelectProps, SelectTriggerProps, SliderProps};
 use zgui_ui_primitives::Binding;
 
-use super::super::Page;
+use super::super::{CachedExport, Page};
 use crate::{
     entities::preferences::{MAX_JPEG_QUALITY, MIN_JPEG_QUALITY},
     features::export::{self, EXPORT_FORMATS, ExportOptions, PixelSource},
     shared::format::format_byte_size,
 };
 
-const MAX_RESIZE_EDGE: u32 = 32_768;
-const MAX_SCALE_PERCENT: f64 = 1000.0;
 const ESTIMATE_DEBOUNCE_MS: u64 = 180;
 
 pub(super) fn parse_positive_dimension(text: &str) -> Option<u32> {
     text.trim()
         .parse::<u32>()
         .ok()
-        .filter(|&value| (1..=MAX_RESIZE_EDGE).contains(&value))
+        .filter(|&value| (1..=MAX_RESIZE_EDGE_PX).contains(&value))
 }
 
-pub(super) fn parse_scale_percent(text: &str) -> Option<f64> {
+pub(super) fn max_scale_percent_for((ow, oh): (u32, u32)) -> f64 {
+    let ow = f64::from(ow.max(1));
+    let oh = f64::from(oh.max(1));
+    let max_by_edge =
+        (f64::from(MAX_RESIZE_EDGE_PX) / ow).min(f64::from(MAX_RESIZE_EDGE_PX) / oh) * 100.0;
+    let max_by_bytes = ((MAX_RESIZE_RGBA_BYTES as f64 / 4.0) / (ow * oh)).sqrt() * 100.0;
+    max_by_edge.min(max_by_bytes).max(100.0)
+}
+
+pub(super) fn parse_scale_percent(text: &str, source_dims: (u32, u32)) -> Option<f64> {
+    let limit = max_scale_percent_for(source_dims) + 0.5;
     text.trim()
         .trim_end_matches('%')
         .trim()
         .parse::<f64>()
         .ok()
-        .filter(|&value| value.is_finite() && value > 0.0 && value <= MAX_SCALE_PERCENT)
+        .filter(|&value| value.is_finite() && value > 0.0 && value <= limit)
 }
 
-pub(super) fn scale_dimension_preserving_aspect(value: u32, from: u32, to: u32) -> u32 {
+fn clamp_aspect_pair((ow, oh): (u32, u32), desired_w: f64, desired_h: f64) -> (u32, u32) {
+    let ow = f64::from(ow.max(1));
+    let oh = f64::from(oh.max(1));
+    let mut w = desired_w.max(1.0);
+    let mut h = desired_h.max(1.0);
+    let edge_cap = f64::from(MAX_RESIZE_EDGE_PX);
+    if w > edge_cap || h > edge_cap {
+        let shrink = (edge_cap / w).min(edge_cap / h);
+        w *= shrink;
+        h *= shrink;
+    }
+    let max_pixels = (MAX_RESIZE_RGBA_BYTES / 4) as f64;
+    if w * h > max_pixels {
+        let shrink = (max_pixels / (w * h)).sqrt();
+        w *= shrink;
+        h *= shrink;
+    }
+    let mut tw = (w.round() as u32).clamp(1, MAX_RESIZE_EDGE_PX);
+    let mut th = (h.round() as u32).clamp(1, MAX_RESIZE_EDGE_PX);
+    while validate_resize_dimensions(tw, th).is_err() && (tw > 1 || th > 1) {
+        if f64::from(tw) / ow >= f64::from(th) / oh && tw > 1 {
+            tw -= 1;
+        } else if th > 1 {
+            th -= 1;
+        } else {
+            tw -= 1;
+        }
+    }
+    (tw, th)
+}
+
+pub(super) fn scale_dimension_preserving_aspect(value: u32, from: u32, to: u32) -> (u32, u32) {
     let ratio = f64::from(to.max(1)) / f64::from(from.max(1));
-    ((f64::from(value) * ratio).round() as u32).clamp(1, MAX_RESIZE_EDGE)
+    let desired_primary = f64::from(value.max(1));
+    let desired_secondary = desired_primary * ratio;
+    clamp_aspect_pair((from, to), desired_primary, desired_secondary)
 }
 
 fn format_scale_percent(pct: f64) -> String {
@@ -72,11 +118,9 @@ fn format_scale_percent(pct: f64) -> String {
     }
 }
 
-fn apply_percent_to_dims((ow, oh): (u32, u32), pct: f64) -> (u32, u32) {
+pub(super) fn apply_percent_to_dims((ow, oh): (u32, u32), pct: f64) -> (u32, u32) {
     let factor = pct / 100.0;
-    let tw = ((f64::from(ow) * factor).round() as u32).clamp(1, MAX_RESIZE_EDGE);
-    let th = ((f64::from(oh) * factor).round() as u32).clamp(1, MAX_RESIZE_EDGE);
-    (tw, th)
+    clamp_aspect_pair((ow, oh), f64::from(ow) * factor, f64::from(oh) * factor)
 }
 
 const fn format_key(format: Format) -> &'static str {
@@ -142,8 +186,14 @@ impl DimensionSignals {
 
     fn parsed_dims(self) -> Memo<Option<(u32, u32)>> {
         Memo::new(move |_| {
+            let source = self.source_dims.get();
+            let raw_scale = self.scale_text.get();
+            if !raw_scale.trim().is_empty() && parse_scale_percent(&raw_scale, source).is_none() {
+                return None;
+            }
             let tw = parse_positive_dimension(&self.width_text.get())?;
             let th = parse_positive_dimension(&self.height_text.get())?;
+            validate_resize_dimensions(tw, th).ok()?;
             Some((tw, th))
         })
     }
@@ -161,19 +211,25 @@ fn sync_scale_from_dims(dims: DimensionSignals, tw: u32, th: u32) {
 }
 
 #[component]
-fn DimensionsScaleFields(dims: DimensionSignals) -> impl IntoView {
+fn DimensionsScaleFields(dims: DimensionSignals, on_submit: UnsyncCallback<()>) -> impl IntoView {
     let width_binding = Binding::controlled(
         Signal::derive_local(move || dims.width_text.get()),
         move |next: String| {
             dims.width_text.set(next.clone());
             if let Some(tw) = parse_positive_dimension(&next) {
                 let (ow, oh) = dims.source_dims.get_untracked();
-                let th = if dims.lock_aspect.get_untracked() {
-                    let scaled = scale_dimension_preserving_aspect(tw, ow, oh);
-                    dims.height_text.set(scaled.to_string());
-                    scaled
+                let (tw, th) = if dims.lock_aspect.get_untracked() {
+                    let (clamped_w, clamped_h) = scale_dimension_preserving_aspect(tw, ow, oh);
+                    if clamped_w != tw {
+                        dims.width_text.set(clamped_w.to_string());
+                    }
+                    dims.height_text.set(clamped_h.to_string());
+                    (clamped_w, clamped_h)
                 } else {
-                    parse_positive_dimension(&dims.height_text.get_untracked()).unwrap_or(oh)
+                    (
+                        tw,
+                        parse_positive_dimension(&dims.height_text.get_untracked()).unwrap_or(oh),
+                    )
                 };
                 sync_scale_from_dims(dims, tw, th);
             }
@@ -185,12 +241,18 @@ fn DimensionsScaleFields(dims: DimensionSignals) -> impl IntoView {
             dims.height_text.set(next.clone());
             if let Some(th) = parse_positive_dimension(&next) {
                 let (ow, oh) = dims.source_dims.get_untracked();
-                let tw = if dims.lock_aspect.get_untracked() {
-                    let scaled = scale_dimension_preserving_aspect(th, oh, ow);
-                    dims.width_text.set(scaled.to_string());
-                    scaled
+                let (tw, th) = if dims.lock_aspect.get_untracked() {
+                    let (clamped_h, clamped_w) = scale_dimension_preserving_aspect(th, oh, ow);
+                    if clamped_h != th {
+                        dims.height_text.set(clamped_h.to_string());
+                    }
+                    dims.width_text.set(clamped_w.to_string());
+                    (clamped_w, clamped_h)
                 } else {
-                    parse_positive_dimension(&dims.width_text.get_untracked()).unwrap_or(ow)
+                    (
+                        parse_positive_dimension(&dims.width_text.get_untracked()).unwrap_or(ow),
+                        th,
+                    )
                 };
                 sync_scale_from_dims(dims, tw, th);
             }
@@ -200,22 +262,42 @@ fn DimensionsScaleFields(dims: DimensionSignals) -> impl IntoView {
         Signal::derive_local(move || dims.scale_text.get()),
         move |next: String| {
             dims.scale_text.set(next.clone());
-            if let Some(pct) = parse_scale_percent(&next) {
-                let (tw, th) = apply_percent_to_dims(dims.source_dims.get_untracked(), pct);
+            let source = dims.source_dims.get_untracked();
+            if let Some(pct) = parse_scale_percent(&next, source) {
+                let (tw, th) = apply_percent_to_dims(source, pct);
                 dims.width_text.set(tw.to_string());
                 dims.height_text.set(th.to_string());
             }
         },
     );
 
-    let width_invalid =
-        Signal::derive_local(move || parse_positive_dimension(&dims.width_text.get()).is_none());
-    let height_invalid =
-        Signal::derive_local(move || parse_positive_dimension(&dims.height_text.get()).is_none());
+    let budget_exceeded = Memo::new(move |_| {
+        let Some(tw) = parse_positive_dimension(&dims.width_text.get()) else {
+            return false;
+        };
+        let Some(th) = parse_positive_dimension(&dims.height_text.get()) else {
+            return false;
+        };
+        validate_resize_dimensions(tw, th).is_err()
+    });
+    let width_invalid = Signal::derive_local(move || {
+        parse_positive_dimension(&dims.width_text.get()).is_none() || budget_exceeded.get()
+    });
+    let height_invalid = Signal::derive_local(move || {
+        parse_positive_dimension(&dims.height_text.get()).is_none() || budget_exceeded.get()
+    });
     let scale_invalid = Signal::derive_local(move || {
         let raw = dims.scale_text.get();
-        !raw.trim().is_empty() && parse_scale_percent(&raw).is_none()
+        !raw.trim().is_empty() && parse_scale_percent(&raw, dims.source_dims.get()).is_none()
     });
+
+    let submit_on_enter = move |ev: &mut EventCx<'_, zgui::view::events::KeyDown>| {
+        if ev.key == Key::Named(NamedKey::Enter) {
+            on_submit.run(());
+            ev.prevent_default();
+            ev.stop_propagation();
+        }
+    };
 
     let px_unit = || {
         AnyView::new(view! {
@@ -238,6 +320,7 @@ fn DimensionsScaleFields(dims: DimensionSignals) -> impl IntoView {
                     trailing = pct_unit,
                     invalid = scale_invalid,
                     label = Signal::derive_local(|| text("resize-scale")),
+                    on:key_down = submit_on_enter,
                 )
             }
             row(class = "images-dims-stack") {
@@ -251,6 +334,7 @@ fn DimensionsScaleFields(dims: DimensionSignals) -> impl IntoView {
                             trailing = px_unit(),
                             invalid = width_invalid,
                             label = Signal::derive_local(|| text("resize-width")),
+                            on:key_down = submit_on_enter,
                         )
                     }
                     row(class = "images-form-row") {
@@ -262,6 +346,7 @@ fn DimensionsScaleFields(dims: DimensionSignals) -> impl IntoView {
                             trailing = px_unit(),
                             invalid = height_invalid,
                             label = Signal::derive_local(|| text("resize-height")),
+                            on:key_down = submit_on_enter,
                         )
                     }
                 }
@@ -289,9 +374,13 @@ fn DimensionsScaleFields(dims: DimensionSignals) -> impl IntoView {
                                     parse_positive_dimension(&dims.width_text.get_untracked())
                             {
                                 let (ow, oh) = dims.source_dims.get_untracked();
-                                let th = scale_dimension_preserving_aspect(tw, ow, oh);
-                                dims.height_text.set(th.to_string());
-                                sync_scale_from_dims(dims, tw, th);
+                                let (clamped_w, clamped_h) =
+                                    scale_dimension_preserving_aspect(tw, ow, oh);
+                                if clamped_w != tw {
+                                    dims.width_text.set(clamped_w.to_string());
+                                }
+                                dims.height_text.set(clamped_h.to_string());
+                                sync_scale_from_dims(dims, clamped_w, clamped_h);
                             }
                         },
                     )
@@ -333,10 +422,6 @@ pub(super) fn ResizeDialog(page: Page) -> impl IntoView {
         target == dims.source_dims.get()
     });
 
-    let open_binding = Binding::controlled(
-        Signal::derive_local(move || open_signal.get()),
-        move |next| open_signal.set(next),
-    );
     let on_decision = UnsyncCallback::new(move |decision: DialogDecision| {
         if decision == DialogDecision::Confirm
             && let Some((tw, th)) = parsed_dims.get_untracked()
@@ -345,10 +430,17 @@ pub(super) fn ResizeDialog(page: Page) -> impl IntoView {
         }
         page.focus();
     });
+    let on_submit = UnsyncCallback::new(move |()| {
+        if confirm_disabled.get_untracked() {
+            return;
+        }
+        open_signal.set(false);
+        on_decision.run(DialogDecision::Confirm);
+    });
 
     view! {
         ModalDialog(
-            open = open_binding,
+            open = open_signal,
             size = DialogSize::Md,
             generation = generation,
             disabled = confirm_disabled,
@@ -369,12 +461,11 @@ pub(super) fn ResizeDialog(page: Page) -> impl IntoView {
                 }
             }
             column(class = "images-dialog-body") {
-                DimensionsScaleFields(dims = dims)
+                DimensionsScaleFields(dims = dims, on_submit = on_submit)
             }
             DialogFooter {
                 DialogActions(
                     confirm_label = Signal::derive_local(|| text("dialog-resize-confirm")),
-                    cancel_label = Signal::derive_local(|| text("dialog-trash-cancel")),
                     disabled = confirm_disabled,
                 )
             }
@@ -392,9 +483,18 @@ enum EstimateState {
 
 struct ExportSnapshot {
     open_gen: u64,
+    epoch: u64,
+    edit_revision: u64,
+    strip_privacy_on_save: bool,
     rgba: Arc<RgbaImage>,
     existing_exif: Option<Vec<u8>>,
     edits: EditableFields,
+}
+
+enum PrepState {
+    Pending,
+    Ready(ExportSnapshot),
+    Failed,
 }
 
 #[component]
@@ -410,12 +510,13 @@ pub(super) fn ExportDialog(page: Page) -> impl IntoView {
     let snapshot_rev = RwSignal::new_local(0u64);
     let estimate = RwSignal::new_local(EstimateState::Idle);
 
-    let snapshot = StoredValue::new_local(Rc::new(RefCell::new(None::<ExportSnapshot>)));
-    let cached_encoded =
-        StoredValue::new_local(Rc::new(RefCell::new(None::<(ExportOptions, Arc<[u8]>)>)));
+    let snapshot = StoredValue::new_local(Rc::new(RefCell::new(PrepState::Pending)));
+    let cached_encoded = StoredValue::new_local(Rc::new(RefCell::new(None::<CachedExport>)));
     let prep_cancel = StoredValue::new_local(Rc::new(RefCell::new(CancellationToken::new())));
     let est_cancel = StoredValue::new_local(Rc::new(RefCell::new(CancellationToken::new())));
     let est_gen = StoredValue::new_local(Rc::new(Cell::new(0u64)));
+    let est_busy = StoredValue::new_local(Rc::new(Cell::new(false)));
+    let est_retrigger = RwSignal::new_local(0u64);
 
     let sync_on_open = RenderEffect::new(move |prev: Option<(bool, u64)>| {
         let state = (open_signal.get(), generation.get());
@@ -427,9 +528,10 @@ pub(super) fn ExportDialog(page: Page) -> impl IntoView {
                 .replace(cancel_token.clone())
                 .cancel();
             est_cancel.get_value().borrow().cancel();
-            *snapshot.get_value().borrow_mut() = None;
+            *snapshot.get_value().borrow_mut() = PrepState::Pending;
             *cached_encoded.get_value().borrow_mut() = None;
 
+            let epoch = page.window().epoch.get();
             let init = page.read(|s| {
                 let doc = s.doc.as_ref()?;
                 let (ow, oh) = doc.output_dimensions();
@@ -438,7 +540,8 @@ pub(super) fn ExportDialog(page: Page) -> impl IntoView {
                 } else {
                     Format::Png
                 };
-                let strip = s.metadata.as_ref().is_some_and(|m| m.strip_privacy_on_save);
+                let strip_privacy_on_save =
+                    s.metadata.as_ref().is_some_and(|m| m.strip_privacy_on_save);
                 let edits = s
                     .metadata
                     .as_ref()
@@ -448,13 +551,24 @@ pub(super) fn ExportDialog(page: Page) -> impl IntoView {
                     ow,
                     oh,
                     fmt,
-                    strip,
+                    strip_privacy_on_save,
+                    doc.edit_revision,
                     PixelSource::from_document(doc),
                     doc.decoded.metadata.raw_exif.clone(),
                     edits,
                 ))
             });
-            if let Some((ow, oh, fmt, strip, pixels, existing_exif, edits)) = init {
+            if let Some((
+                ow,
+                oh,
+                fmt,
+                strip_privacy_on_save,
+                edit_revision,
+                pixels,
+                existing_exif,
+                edits,
+            )) = init
+            {
                 let default_q = page
                     .window()
                     .prefs
@@ -463,7 +577,7 @@ pub(super) fn ExportDialog(page: Page) -> impl IntoView {
                 dims.reset((ow, oh));
                 format.set(fmt);
                 jpeg_quality.set(default_q);
-                strip_exif.set(strip);
+                strip_exif.set(false);
                 estimate.set(EstimateState::Computing);
 
                 let snap_rc = snapshot.get_value();
@@ -479,15 +593,21 @@ pub(super) fn ExportDialog(page: Page) -> impl IntoView {
                         }
                         match result {
                             Ok(rgba) => {
-                                *snap_rc.borrow_mut() = Some(ExportSnapshot {
+                                *snap_rc.borrow_mut() = PrepState::Ready(ExportSnapshot {
                                     open_gen,
+                                    epoch,
+                                    edit_revision,
+                                    strip_privacy_on_save,
                                     rgba,
                                     existing_exif,
                                     edits,
                                 });
                                 snapshot_rev.update(|v| *v += 1);
                             }
-                            Err(_) => estimate.set(EstimateState::Error),
+                            Err(_) => {
+                                *snap_rc.borrow_mut() = PrepState::Failed;
+                                estimate.set(EstimateState::Error);
+                            }
                         }
                     },
                 );
@@ -512,6 +632,7 @@ pub(super) fn ExportDialog(page: Page) -> impl IntoView {
         let is_open = open_signal.get();
         let open_gen = generation.get();
         let _rev = snapshot_rev.get();
+        let _retry = est_retrigger.get();
         let opts = current_options.get();
 
         est_cancel.get_value().borrow().cancel();
@@ -522,28 +643,59 @@ pub(super) fn ExportDialog(page: Page) -> impl IntoView {
             estimate.set(EstimateState::Idle);
             return;
         };
-        if let Some((cached_opts, cached_bytes)) = cached_encoded.get_value().borrow().as_ref()
-            && *cached_opts == opts
-        {
-            estimate.set(EstimateState::Ready(cached_bytes.len() as u64));
-            return;
-        }
-        let snap_parts = {
-            let guard = snapshot.get_value();
+        let cached_len = {
+            let guard = cached_encoded.get_value();
             let borrow = guard.borrow();
             borrow
                 .as_ref()
-                .filter(|snap| snap.open_gen == open_gen)
-                .map(|snap| {
-                    (
-                        Arc::clone(&snap.rgba),
-                        snap.existing_exif.clone(),
-                        snap.edits.clone(),
-                    )
-                })
+                .filter(|entry| entry.options == opts)
+                .map(|entry| entry.bytes.len() as u64)
         };
-        let Some((rgba, existing_exif, edits)) = snap_parts else {
-            estimate.set(EstimateState::Computing);
+        if let Some(len) = cached_len {
+            estimate.set(EstimateState::Ready(len));
+            return;
+        }
+        enum SnapRead {
+            Pending,
+            Failed,
+            Ready {
+                epoch: u64,
+                edit_revision: u64,
+                strip_privacy_on_save: bool,
+                rgba: Arc<RgbaImage>,
+                existing_exif: Option<Vec<u8>>,
+                edits: EditableFields,
+            },
+        }
+        let snap_read = {
+            let guard = snapshot.get_value();
+            match &*guard.borrow() {
+                PrepState::Pending => SnapRead::Pending,
+                PrepState::Failed => SnapRead::Failed,
+                PrepState::Ready(snap) if snap.open_gen == open_gen => SnapRead::Ready {
+                    epoch: snap.epoch,
+                    edit_revision: snap.edit_revision,
+                    strip_privacy_on_save: snap.strip_privacy_on_save,
+                    rgba: Arc::clone(&snap.rgba),
+                    existing_exif: snap.existing_exif.clone(),
+                    edits: snap.edits.clone(),
+                },
+                PrepState::Ready(_) => SnapRead::Pending,
+            }
+        };
+        let SnapRead::Ready {
+            epoch,
+            edit_revision,
+            strip_privacy_on_save,
+            rgba,
+            existing_exif,
+            edits,
+        } = snap_read
+        else {
+            estimate.set(match snap_read {
+                SnapRead::Failed => EstimateState::Error,
+                _ => EstimateState::Computing,
+            });
             return;
         };
 
@@ -553,7 +705,12 @@ pub(super) fn ExportDialog(page: Page) -> impl IntoView {
         est_cancel.get_value().replace(token.clone()).cancel();
         estimate.set(EstimateState::Computing);
 
+        if est_busy.get_value().get() {
+            return;
+        }
+
         let est_gen_rc = est_gen.get_value();
+        let est_busy_rc = est_busy.get_value();
         let cached_rc = cached_encoded.get_value();
         page.local(async move {
             tokio::select! {
@@ -565,24 +722,42 @@ pub(super) fn ExportDialog(page: Page) -> impl IntoView {
             {
                 return;
             }
+            if est_busy_rc.replace(true) {
+                return;
+            }
+            let encode_rgba = Arc::clone(&rgba);
+            let encode_edits = edits.clone();
             let result = page
                 .spawn_blocking("Estimate export file size", move || {
                     Ok(export::encode_export_bytes_blocking(
-                        &rgba,
+                        &encode_rgba,
                         &opts,
                         existing_exif.as_deref(),
-                        Some(&edits),
+                        Some(&encode_edits),
+                        strip_privacy_on_save,
                     )?)
                 })
                 .await;
-            if token.is_cancelled() || est_gen_rc.get() != next_gen || !open_signal.get_untracked()
-            {
+            est_busy_rc.set(false);
+            if !open_signal.get_untracked() {
+                return;
+            }
+            if token.is_cancelled() || est_gen_rc.get() != next_gen {
+                est_retrigger.update(|v| *v += 1);
                 return;
             }
             match result {
                 Ok(bytes) => {
                     let len = bytes.len() as u64;
-                    *cached_rc.borrow_mut() = Some((opts, Arc::from(bytes)));
+                    *cached_rc.borrow_mut() = Some(CachedExport {
+                        epoch,
+                        edit_revision,
+                        strip_privacy_on_save,
+                        edits,
+                        options: opts,
+                        bytes: Arc::from(bytes),
+                        rgba,
+                    });
                     estimate.set(EstimateState::Ready(len));
                 }
                 Err(_) => estimate.set(EstimateState::Error),
@@ -595,7 +770,7 @@ pub(super) fn ExportDialog(page: Page) -> impl IntoView {
         drop(estimate_fx);
         prep_cancel.get_value().borrow().cancel();
         est_cancel.get_value().borrow().cancel();
-        *snapshot.get_value().borrow_mut() = None;
+        *snapshot.get_value().borrow_mut() = PrepState::Pending;
         *cached_encoded.get_value().borrow_mut() = None;
     });
 
@@ -623,28 +798,34 @@ pub(super) fn ExportDialog(page: Page) -> impl IntoView {
         Signal::derive_local(move || strip_exif.get()),
         move |next: bool| strip_exif.set(next),
     );
-    let open_binding = Binding::controlled(
-        Signal::derive_local(move || open_signal.get()),
-        move |next| open_signal.set(next),
-    );
     let format_label_ref = NodeRef::new();
+    let strip_label_ref = NodeRef::new();
 
     let on_decision = UnsyncCallback::new(move |decision: DialogDecision| {
         prep_cancel.get_value().borrow().cancel();
         est_cancel.get_value().borrow().cancel();
         let cached = cached_encoded.get_value().borrow_mut().take();
-        *snapshot.get_value().borrow_mut() = None;
+        *snapshot.get_value().borrow_mut() = PrepState::Pending;
         if decision == DialogDecision::Confirm
             && let Some(opts) = current_options.get_untracked()
         {
             page.export_with_options(opts, cached);
+        } else {
+            page.window().export_attach_on_save.set(false);
         }
         page.focus();
+    });
+    let on_submit = UnsyncCallback::new(move |()| {
+        if confirm_disabled.get_untracked() {
+            return;
+        }
+        open_signal.set(false);
+        on_decision.run(DialogDecision::Confirm);
     });
 
     view! {
         ModalDialog(
-            open = open_binding,
+            open = open_signal,
             size = DialogSize::Md,
             generation = generation,
             disabled = confirm_disabled,
@@ -709,7 +890,7 @@ pub(super) fn ExportDialog(page: Page) -> impl IntoView {
                                                 min = f64::from(MIN_JPEG_QUALITY),
                                                 max = f64::from(MAX_JPEG_QUALITY),
                                                 step = 1.0,
-                                                label = text("export-quality"),
+                                                label = text_untracked("export-quality"),
                                             )
                                         }
                                         text(class = "images-quality-value") {
@@ -722,14 +903,17 @@ pub(super) fn ExportDialog(page: Page) -> impl IntoView {
                     }}
                 }
                 box(class = "images-dialog-divider") {}
-                DimensionsScaleFields(dims = dims)
+                DimensionsScaleFields(dims = dims, on_submit = on_submit)
                 box(class = "images-dialog-divider") {}
                 row(class = "images-export-row") {
-                    text(class = "images-export-toggle-label") { {move || text("export-strip-exif")} }
+                    text(node_ref = strip_label_ref, class = "images-export-toggle-label") {
+                        {move || text("export-strip-exif")}
+                    }
                     ToggleSwitch(
                         checked = strip_binding,
                         size = ToggleSwitchSize::Sm,
-                        label = text("export-strip-exif"),
+                        label = text_untracked("export-strip-exif"),
+                        labelled_by = Some(strip_label_ref),
                     )
                 }
                 row(class = "images-export-row images-export-summary") {
@@ -755,7 +939,6 @@ pub(super) fn ExportDialog(page: Page) -> impl IntoView {
             DialogFooter {
                 DialogActions(
                     confirm_label = Signal::derive_local(|| text("dialog-export-confirm")),
-                    cancel_label = Signal::derive_local(|| text("dialog-trash-cancel")),
                     disabled = confirm_disabled,
                 )
             }

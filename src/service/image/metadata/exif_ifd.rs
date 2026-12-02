@@ -238,6 +238,10 @@ pub(super) fn parse_exif(bytes: &[u8]) -> ParsedExif {
 }
 
 pub(super) fn build_exif_tiff(existing: Option<&[u8]>, options: TiffBuildOptions<'_>) -> Vec<u8> {
+    if options.policy == SanitizePolicy::StripAll {
+        return Vec::new();
+    }
+
     let mut model = existing
         .map(strip_exif_header)
         .and_then(parse_tiff)
@@ -269,6 +273,15 @@ pub(super) fn build_exif_tiff(existing: Option<&[u8]>, options: TiffBuildOptions
             strip_thumbnail(&mut model);
             strip_privacy_tags(&mut model);
         }
+        SanitizePolicy::StripAll => return Vec::new(),
+    }
+
+    if model.ifd0.is_empty()
+        && model.exif_ifd.is_empty()
+        && model.gps_ifd.is_empty()
+        && model.ifd1.is_none()
+    {
+        return Vec::new();
     }
 
     if !options.preserve_orientation || options.policy == SanitizePolicy::KeepSafeOnPixelExport {
@@ -290,14 +303,6 @@ pub(super) fn build_exif_tiff(existing: Option<&[u8]>, options: TiffBuildOptions
                 .exif_ifd
                 .insert(TAG_PIXEL_Y_DIM, TagValue::long(height));
         }
-    }
-
-    if model.ifd0.is_empty()
-        && model.exif_ifd.is_empty()
-        && model.gps_ifd.is_empty()
-        && model.ifd1.is_none()
-    {
-        return Vec::new();
     }
 
     serialize_le_tiff(&model)

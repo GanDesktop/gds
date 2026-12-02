@@ -72,10 +72,23 @@ def restore(path, backup):
     metadata.unlink()
 
 
+def desktop_string(value):
+    return (
+        str(value)
+        .replace("\\", "\\\\")
+        .replace("\n", "\\n")
+        .replace("\r", "\\r")
+        .replace("\t", "\\t")
+    )
+
+
 def desktop_argument(path):
-    escaped = str(path).replace("\\", "\\\\").replace('"', '\\"')
-    escaped = escaped.replace("`", "\\`").replace("$", "\\$").replace("%", "%%")
-    return f'"{escaped}"'
+    # Desktop Entry Spec 1.5 applies general string escaping before Exec quoting,
+    # and does not expand field codes (`%...`) inside double-quoted arguments.
+    escaped = str(path)
+    for char in ("\\", '"', "`", "$"):
+        escaped = escaped.replace(char, f"\\{char}")
+    return desktop_string(f'"{escaped}"')
 
 
 def refresh_desktop_database(applications):
@@ -162,7 +175,7 @@ Exec={desktop_argument(launcher)} --new-window
 Type=Application
 {desktop_labels}
 Exec={desktop_argument(launcher)}{arguments}
-Icon={icon}
+Icon={desktop_string(icon)}
 Categories={categories}
 StartupWMClass={app_id}
 Terminal=false

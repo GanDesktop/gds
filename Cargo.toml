@@ -152,7 +152,7 @@ files = [
     "dep:tokio-util", "dep:walkdir", "dep:which",
 ]
 images = [
-    "ui", "desktop", "watch", "image-engine", "dep:clap", "dep:directories", "dep:notify",
+    "ui", "desktop", "image-engine", "dep:clap", "dep:directories", "dep:notify",
     "dep:serde", "dep:strum", "dep:toml", "dep:trash", "dep:url", "ashpd/file_chooser",
 ]
 image-engine = [

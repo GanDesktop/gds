@@ -14,7 +14,7 @@ in {
     (lib.mkIf cfg.defaultImageViewer {
       xdg.mime.enable = true;
       xdg.mime.defaultApplications = lib.genAttrs mimeTypes (_: lib.mkDefault [ desktopFile ]);
-      xdg.mime.addedAssociations = lib.genAttrs mimeTypes (_: [ desktopFile ]);
+      xdg.mime.addedAssociations = lib.genAttrs mimeTypes (_: lib.mkDefault [ desktopFile ]);
     })
   ]);
 }

@@ -106,8 +106,9 @@ fn wants_stdin(args: &Arguments) -> bool {
 fn resolve_input_path(path: &Path) -> anyhow::Result<PathBuf> {
     if let Some(text) = path.to_str()
         && text
-            .get(..7)
-            .is_some_and(|prefix| prefix.eq_ignore_ascii_case("file://"))
+            .as_bytes()
+            .get(..6)
+            .is_some_and(|prefix| prefix.eq_ignore_ascii_case(b"file:/"))
     {
         let resolved = parse_strict_local_file_url(text)
             .ok_or_else(|| anyhow::anyhow!("unsupported or invalid file URI: {text}"))?;

@@ -1,6 +1,9 @@
 use std::{collections::HashSet, io::Cursor, path::PathBuf, sync::Arc};
 
-use gds::service::{desktop::file_uri::encode_local_file_uri, image::source::Format};
+use gds::service::{
+    desktop::file_uri::{encode_local_file_uri, local_hostname},
+    image::source::Format,
+};
 use serde::Deserialize;
 
 use super::{
@@ -157,6 +160,38 @@ fn local_file_uri_cli_argument_decodes_to_local_path_or_directory() {
         localhost_cfg.mode,
         LaunchMode::OpenFile(PathBuf::from("/tmp/photo.webp"))
     );
+
+    let single_slash_args = Arguments {
+        file: Some(PathBuf::from("file:/tmp/photo.png")),
+        ..base_args()
+    };
+    let StartupOutcome::Launch(single_slash_cfg) =
+        resolve_startup_with_reader(&single_slash_args, Cursor::new(Vec::<u8>::new()))
+            .expect("RFC 8089 single-slash file URI")
+    else {
+        panic!("expected launch for single-slash file URI");
+    };
+    assert_eq!(
+        single_slash_cfg.mode,
+        LaunchMode::OpenFile(PathBuf::from("/tmp/photo.png"))
+    );
+
+    if let Some(host) = local_hostname() {
+        let host_args = Arguments {
+            file: Some(PathBuf::from(format!("file://{host}/tmp/local%20shot.png"))),
+            ..base_args()
+        };
+        let StartupOutcome::Launch(host_cfg) =
+            resolve_startup_with_reader(&host_args, Cursor::new(Vec::<u8>::new()))
+                .expect("local hostname file URI")
+        else {
+            panic!("expected launch for local hostname file URI");
+        };
+        assert_eq!(
+            host_cfg.mode,
+            LaunchMode::OpenFile(PathBuf::from("/tmp/local shot.png"))
+        );
+    }
 
     let dir = tempfile::tempdir().expect("tempdir");
     let dir_uri = encode_local_file_uri(dir.path());

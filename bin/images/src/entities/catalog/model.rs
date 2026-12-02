@@ -1,4 +1,4 @@
-//! Ordered sibling list, cached metadata labels, and O(log N) cursor helpers.
+//! Ordered sibling list, cached metadata labels, batch reconciliation, and cursor helpers.
 
 #[cfg(test)]
 mod tests;
@@ -148,6 +148,59 @@ impl CatalogState {
         self.resort_preserving_current();
         true
     }
+
+    /// Applies a batch of upserts (`Some`) and removals (`None`), re-sorting at most once
+    /// while preserving the active selection.
+    pub fn apply_delta(&mut self, updates: Vec<(PathBuf, Option<CatalogEntry>)>) -> bool {
+        if updates.is_empty() {
+            return false;
+        }
+        let active_path = self.current_path().cloned();
+        let active_idx_before = self.current_index;
+        let mut changed = false;
+        let mut needs_sort = false;
+
+        for (path, inspected) in updates {
+            match inspected {
+                Some(entry) => {
+                    if let Some(pos) = self.find_index(&entry.path) {
+                        if self.entries[pos] != entry {
+                            self.entries[pos] = entry;
+                            changed = true;
+                            needs_sort = true;
+                        }
+                    } else {
+                        self.entries.push(entry);
+                        changed = true;
+                        needs_sort = true;
+                    }
+                }
+                None => {
+                    if let Some(pos) = self.find_index(&path) {
+                        self.entries.remove(pos);
+                        changed = true;
+                    }
+                }
+            }
+        }
+
+        if !changed {
+            return false;
+        }
+        if needs_sort {
+            let sort = self.sort;
+            self.entries.sort_by(|a, b| compare_entries(a, b, sort));
+        }
+        if self.entries.is_empty() {
+            self.current_index = None;
+        } else if let Some(active) = active_path {
+            self.current_index = self
+                .find_index(&active)
+                .or_else(|| active_idx_before.map(|idx| idx.min(self.entries.len() - 1)));
+        }
+        true
+    }
+
     pub fn position_display(&self) -> Option<(usize, usize)> {
         let index = self.current_index?;
         (!self.entries.is_empty()).then_some((index + 1, self.entries.len()))
@@ -181,15 +234,19 @@ impl CatalogState {
     }
 
     pub fn can_step_prev(&self) -> bool {
-        self.entries.len() > 1
+        self.current_index
+            .is_some_and(|idx| idx < self.entries.len())
+            && self.entries.len() > 1
     }
 
     pub fn can_step_next(&self) -> bool {
-        self.entries.len() > 1
+        self.current_index
+            .is_some_and(|idx| idx < self.entries.len())
+            && self.entries.len() > 1
     }
 
     pub fn peek_prev(&self) -> Option<PathBuf> {
-        let current = self.current_index?;
+        let current = self.current_index.filter(|&idx| idx < self.entries.len())?;
         if self.entries.len() <= 1 {
             return None;
         }
@@ -202,7 +259,7 @@ impl CatalogState {
     }
 
     pub fn peek_next(&self) -> Option<PathBuf> {
-        let current = self.current_index?;
+        let current = self.current_index.filter(|&idx| idx < self.entries.len())?;
         if self.entries.len() <= 1 {
             return None;
         }

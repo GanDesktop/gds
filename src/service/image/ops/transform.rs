@@ -9,8 +9,42 @@ use image::{
 
 use super::super::{Error, PixelRect};
 
-const MAX_RESIZE_EDGE_PX: u32 = 32_768;
-const MAX_RESIZE_RGBA_BYTES: u64 = 1024 * 1024 * 1024;
+/// Maximum allowed width or height in pixels for an explicit image resize.
+pub const MAX_RESIZE_EDGE_PX: u32 = 32_768;
+
+/// Maximum allowed decoded RGBA8 footprint in bytes (1 GiB) for an explicit image resize.
+pub const MAX_RESIZE_RGBA_BYTES: u64 = 1024 * 1024 * 1024;
+
+/// Validates target dimensions for an explicit resize against edge and RGBA8 byte limits.
+///
+/// # Errors
+/// Returns [`Error::UnsupportedOperation`] when either dimension is `0`,
+/// [`Error::DimensionsTooLarge`] when either edge exceeds [`MAX_RESIZE_EDGE_PX`], or
+/// [`Error::TooLarge`] when the RGBA8 byte footprint exceeds [`MAX_RESIZE_RGBA_BYTES`].
+pub fn validate_resize_dimensions(width: u32, height: u32) -> Result<(), Error> {
+    if width == 0 || height == 0 {
+        return Err(Error::UnsupportedOperation(
+            "resize dimensions must be greater than zero",
+        ));
+    }
+    if width > MAX_RESIZE_EDGE_PX || height > MAX_RESIZE_EDGE_PX {
+        return Err(Error::DimensionsTooLarge {
+            width,
+            height,
+            max_edge: MAX_RESIZE_EDGE_PX,
+        });
+    }
+    let decoded_bytes = u64::from(width)
+        .saturating_mul(u64::from(height))
+        .saturating_mul(4);
+    if decoded_bytes > MAX_RESIZE_RGBA_BYTES {
+        return Err(Error::TooLarge {
+            limit_bytes: MAX_RESIZE_RGBA_BYTES,
+            actual_bytes: decoded_bytes,
+        });
+    }
+    Ok(())
+}
 
 /// Orthogonal rotation steps guaranteed lossless in pixel grid coordinates.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
@@ -68,7 +102,9 @@ pub struct TransformSpec {
 /// Applies document crop, orthogonal rotation/flip, and optional resize in exact order.
 ///
 /// # Errors
-/// Returns [`Error::UnsupportedOperation`] if a crop yields zero area or resize specifies `0`.
+/// Returns [`Error::UnsupportedOperation`] if a crop yields zero area or resize specifies `0`,
+/// [`Error::DimensionsTooLarge`] if resize exceeds [`MAX_RESIZE_EDGE_PX`], or [`Error::TooLarge`]
+/// if the resized RGBA8 footprint exceeds [`MAX_RESIZE_RGBA_BYTES`].
 pub fn apply_transform(source: &RgbaImage, spec: &TransformSpec) -> Result<RgbaImage, Error> {
     let mut current: Cow<'_, RgbaImage> = if let Some(crop) = spec.crop {
         let clamped = crop
@@ -109,24 +145,7 @@ pub fn apply_transform(source: &RgbaImage, spec: &TransformSpec) -> Result<RgbaI
     }
 
     if let Some((target_w, target_h)) = spec.resize {
-        if target_w == 0 || target_h == 0 {
-            return Err(Error::UnsupportedOperation(
-                "resize dimensions must be greater than zero",
-            ));
-        }
-        let decoded_bytes = u64::from(target_w)
-            .saturating_mul(u64::from(target_h))
-            .saturating_mul(4);
-        if target_w > MAX_RESIZE_EDGE_PX
-            || target_h > MAX_RESIZE_EDGE_PX
-            || decoded_bytes > MAX_RESIZE_RGBA_BYTES
-        {
-            return Err(Error::DimensionsTooLarge {
-                width: target_w,
-                height: target_h,
-                max_edge: MAX_RESIZE_EDGE_PX,
-            });
-        }
+        validate_resize_dimensions(target_w, target_h)?;
         if (target_w, target_h) != current.dimensions() {
             current = Cow::Owned(imageops::resize(
                 current.as_ref(),

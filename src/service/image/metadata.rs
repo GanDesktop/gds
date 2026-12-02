@@ -121,6 +121,8 @@ pub enum SanitizePolicy {
     /// Strip GPS coordinates, author/copyright, serial numbers, MakerNotes, XMP/IPTC/comments,
     /// and thumbnails while keeping color profiles and safe camera exposure facts.
     StripPrivacy,
+    /// Strip all EXIF and text/XMP metadata completely, emitting no EXIF chunks or segments.
+    StripAll,
 }
 
 /// Full metadata bundle inspected for the currently loaded image.
@@ -414,13 +416,17 @@ fn probe_apng_frames(bytes: &[u8]) -> Option<u32> {
 /// Builds a sanitized Little-Endian TIFF payload suitable for `ImageEncoder::set_exif_metadata`.
 ///
 /// Exported pixel buffers have already had EXIF orientation baked in, so `Orientation` is always
-/// normalized to `1` and any stale IFD1 embedded thumbnail is stripped.
+/// normalized to `1` and any stale IFD1 embedded thumbnail is stripped. Under
+/// [`SanitizePolicy::StripAll`], returns an empty buffer so encoders omit EXIF chunks completely.
 pub fn build_export_exif(
     existing_exif: Option<&[u8]>,
     edits: Option<&EditableFields>,
     policy: SanitizePolicy,
     pixel_dims: Option<(u32, u32)>,
 ) -> Vec<u8> {
+    if policy == SanitizePolicy::StripAll {
+        return Vec::new();
+    }
     exif_ifd::build_exif_tiff(
         existing_exif,
         exif_ifd::TiffBuildOptions {

@@ -51,7 +51,7 @@ Enable only the components you need. The individual modules are listed above;
   (including PNG/APNG, JPEG, WebP, GIF, AVIF, HEIF/HEIC, JPEG XL, SVG, and
   classic raster formats). Set
   `programs.gds-images.defaultImageViewer = false` to keep existing image
-  associations.
+  associations, or override the package with `programs.gds-images.package`.
 - Portal installs the GDS backend and routes FileChooser to it. Other backends
   and interface routing belong in your desktop configuration. Files is installed
   separately. `services.gds-portal.desktops` defaults to `[ "niri" ]` alongside
@@ -94,7 +94,7 @@ environment.pathsToLink = [ "/share/applications" "/share/xdg-desktop-portal" ];
 }
 ```
 
-The default module registers all options without enabling components. Import individual modules when only some components are needed. Packages use the project's locked nixpkgs; setting `gds.inputs.nixpkgs.follows` is unnecessary. Override a component with its corresponding `package` option.
+`nixosModules.default` registers options for Files and Portal without enabling them; `nixosModules.gds-images` is opt-in and must be imported separately. Import individual modules when only some components are needed. Packages use the project's locked nixpkgs; setting `gds.inputs.nixpkgs.follows` is unnecessary. Override a component with its corresponding `package` option (such as `programs.gds-files.package`, `programs.gds-images.package`, or `services.gds-portal.package`).
 
 Run in the system configuration repository, replacing `myhost`:
 

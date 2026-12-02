@@ -418,3 +418,118 @@ fn gesture_session_spotlight_creation_drag_and_opacity_change_match_full_composi
         full_two.composited_rgba.as_raw()
     );
 }
+
+#[test]
+fn gesture_session_preserves_trailing_spotlight_group_when_appending_at_len() {
+    let base = Arc::new(RgbaImage::from_fn(80, 60, |x, y| {
+        Rgba([
+            ((x * 5 + 30) % 256) as u8,
+            ((y * 4 + 40) % 256) as u8,
+            ((x + y) * 3) as u8,
+            255,
+        ])
+    }));
+    let cancel = CancellationToken::new();
+
+    let bottom_rect = AnnotationItem {
+        id: AnnotationId(1),
+        kind: AnnotationKind::Rect {
+            rect: Rect2::new(6.0, 6.0, 24.0, 20.0),
+            stroke: RgbaColor::RED,
+            stroke_width: 3.0,
+            fill_mode: ShapeFillMode::Solid,
+            stroke_style: StrokeStyle::Solid,
+            corner_radius: 0.0,
+        },
+    };
+    let trailing_spotlight = AnnotationItem {
+        id: AnnotationId(2),
+        kind: AnnotationKind::Spotlight {
+            region: Rect2::new(10.0, 10.0, 28.0, 22.0),
+            shape: SpotlightShape::Rect,
+            corner_radius: 6.0,
+            dim_opacity: 160,
+        },
+    };
+    let initial = vec![bottom_rect.clone(), trailing_spotlight.clone()];
+    let initial_complete = build_render_textures(
+        Arc::clone(&base),
+        None,
+        TransformState::default(),
+        &initial,
+        &cancel,
+    )
+    .expect("initial complete build");
+
+    // Passing `first_changed_idx == initial.len()` when `initial` ends with a Spotlight must back
+    // up across the contiguous spotlight group so appending a second spotlight never double-dims.
+    let mut session = GestureSession::prepare(
+        GesturePrepareInput {
+            base_rgba: Arc::clone(&base),
+            transform: TransformState::default(),
+            cached_base: Some((TransformState::default(), Arc::clone(&base))),
+            display: Some(initial_complete.payload.clone()),
+            complete_rgba: Some(Arc::clone(&initial_complete.composited_rgba)),
+            initial_annotations: &initial,
+            first_changed_idx: initial.len(),
+        },
+        &cancel,
+    )
+    .expect("prepare gesture session with trailing spotlight");
+
+    for next_region in [
+        Rect2::new(26.0, 20.0, 34.0, 24.0),
+        Rect2::new(42.0, 28.0, 28.0, 22.0),
+    ] {
+        let appended = vec![
+            bottom_rect.clone(),
+            trailing_spotlight.clone(),
+            AnnotationItem {
+                id: AnnotationId(3),
+                kind: AnnotationKind::Spotlight {
+                    region: next_region,
+                    shape: SpotlightShape::Ellipse,
+                    corner_radius: 0.0,
+                    dim_opacity: 160,
+                },
+            },
+        ];
+        let frame = session
+            .step(&appended, &cancel)
+            .expect("append spotlight step");
+        let full = build_render_textures(
+            Arc::clone(&base),
+            None,
+            TransformState::default(),
+            &appended,
+            &cancel,
+        )
+        .expect("full composite with appended spotlight");
+        assert_eq!(frame.tiles[0].1.as_raw(), full.composited_rgba.as_raw());
+
+        // Identical follow-up step is a clean no-op even with spotlight annotations present.
+        let steady = session
+            .step(&appended, &cancel)
+            .expect("steady spotlight step");
+        assert!(Arc::ptr_eq(&steady.tiles[0].1, &frame.tiles[0].1));
+    }
+
+    // `spotlight_requires_full_canvas` returns `false` when `prev == next` even across split groups.
+    let split_groups = [
+        trailing_spotlight.clone(),
+        bottom_rect,
+        AnnotationItem {
+            id: AnnotationId(4),
+            kind: AnnotationKind::Spotlight {
+                region: Rect2::new(40.0, 24.0, 24.0, 20.0),
+                shape: SpotlightShape::Rect,
+                corner_radius: 0.0,
+                dim_opacity: 160,
+            },
+        },
+    ];
+    assert!(!super::spotlight_requires_full_canvas(
+        &split_groups,
+        &split_groups
+    ));
+}

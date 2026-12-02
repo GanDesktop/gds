@@ -693,3 +693,189 @@ fn styled_shapes_and_text_backdrop_render_with_exact_clip_parity() {
     assert_eq!(full.get_pixel(12, 12).0, base.get_pixel(12, 12).0);
     verify_slice_clip(&base, &full, &ops, PixelRect::new(20, 10, 120, 95));
 }
+
+#[test]
+fn validate_resize_dimensions_enforces_zero_edge_and_byte_budget() {
+    assert!(matches!(
+        validate_resize_dimensions(0, 16),
+        Err(Error::UnsupportedOperation(_))
+    ));
+    assert!(matches!(
+        validate_resize_dimensions(16, 0),
+        Err(Error::UnsupportedOperation(_))
+    ));
+    assert!(matches!(
+        validate_resize_dimensions(MAX_RESIZE_EDGE_PX + 1, 1),
+        Err(Error::DimensionsTooLarge {
+            width,
+            height: 1,
+            max_edge,
+        }) if width == MAX_RESIZE_EDGE_PX + 1 && max_edge == MAX_RESIZE_EDGE_PX
+    ));
+    assert!(matches!(
+        validate_resize_dimensions(1, MAX_RESIZE_EDGE_PX + 1),
+        Err(Error::DimensionsTooLarge {
+            width: 1,
+            height,
+            max_edge,
+        }) if height == MAX_RESIZE_EDGE_PX + 1 && max_edge == MAX_RESIZE_EDGE_PX
+    ));
+    assert!(matches!(
+        validate_resize_dimensions(20_000, 20_000),
+        Err(Error::TooLarge {
+            limit_bytes,
+            actual_bytes: 1_600_000_000,
+        }) if limit_bytes == MAX_RESIZE_RGBA_BYTES
+    ));
+    assert!(validate_resize_dimensions(16_384, 16_384).is_ok());
+    assert!(validate_resize_dimensions(MAX_RESIZE_EDGE_PX, 8_192).is_ok());
+
+    let img = solid_canvas(4, 2, [10, 20, 30, 255]);
+    assert!(matches!(
+        apply_transform(
+            &img,
+            &TransformSpec {
+                resize: Some((0, 4)),
+                ..Default::default()
+            }
+        ),
+        Err(Error::UnsupportedOperation(_))
+    ));
+    assert!(matches!(
+        apply_transform(
+            &img,
+            &TransformSpec {
+                resize: Some((MAX_RESIZE_EDGE_PX + 1, 4)),
+                ..Default::default()
+            }
+        ),
+        Err(Error::DimensionsTooLarge {
+            max_edge,
+            ..
+        }) if max_edge == MAX_RESIZE_EDGE_PX
+    ));
+    assert!(matches!(
+        apply_transform(
+            &img,
+            &TransformSpec {
+                resize: Some((20_000, 20_000)),
+                ..Default::default()
+            }
+        ),
+        Err(Error::TooLarge {
+            limit_bytes,
+            actual_bytes: 1_600_000_000,
+        }) if limit_bytes == MAX_RESIZE_RGBA_BYTES
+    ));
+}
+
+#[test]
+fn spotlight_mask_guard_dashed_linecap_parity_and_transparent_multiply_noop() {
+    // Spotlight mask guard rejects allocations exceeding the byte cap without aborting.
+    assert!(matches!(
+        svg::allocate_spotlight_mask(20_000, 20_000),
+        Err(Error::TooLarge { .. })
+    ));
+    assert!(matches!(
+        svg::allocate_spotlight_mask(u32::MAX, u32::MAX),
+        Err(Error::TooLarge { .. })
+    ));
+    let small_mask = svg::allocate_spotlight_mask(16, 8).expect("small spotlight mask");
+    assert_eq!(small_mask.len(), 128);
+    assert!(small_mask.iter().all(|&b| b == 0));
+
+    // Dashed Line and Arrow emit `stroke-linecap="butt"`, while Solid and Dotted keep `"round"`.
+    for (style, expected_cap) in [
+        (StrokeStyle::Solid, "stroke-linecap=\"round\""),
+        (StrokeStyle::Dashed, "stroke-linecap=\"butt\""),
+        (StrokeStyle::Dotted, "stroke-linecap=\"round\""),
+    ] {
+        let mut line_svg = String::new();
+        svg::append_svg_op(
+            &mut line_svg,
+            &RasterOp::Line {
+                start: [10.0, 20.0],
+                end: [110.0, 20.0],
+                color: [220, 40, 40, 255],
+                stroke_width: 4.0,
+                stroke_style: style,
+            },
+        );
+        assert!(
+            line_svg.contains(expected_cap),
+            "Line ({style:?}) expected {expected_cap} in {line_svg}"
+        );
+
+        let mut arrow_svg = String::new();
+        svg::append_svg_op(
+            &mut arrow_svg,
+            &RasterOp::Arrow {
+                start: [10.0, 50.0],
+                end: [110.0, 50.0],
+                color: [40, 120, 220, 255],
+                stroke_width: 4.0,
+                stroke_style: style,
+            },
+        );
+        assert!(
+            arrow_svg.contains(expected_cap),
+            "Arrow ({style:?}) expected {expected_cap} in {arrow_svg}"
+        );
+    }
+
+    // Rendered dashed Line & Arrow keep crisp butt gaps and exact clipped parity.
+    let base = solid_canvas(140, 80, [255, 255, 255, 255]);
+    let dashed_ops = vec![
+        RasterOp::Line {
+            start: [10.0, 20.0],
+            end: [110.0, 20.0],
+            color: [220, 40, 40, 255],
+            stroke_width: 4.0,
+            stroke_style: StrokeStyle::Dashed,
+        },
+        RasterOp::Arrow {
+            start: [10.0, 50.0],
+            end: [110.0, 50.0],
+            color: [40, 120, 220, 255],
+            stroke_width: 4.0,
+            stroke_style: StrokeStyle::Dashed,
+        },
+    ];
+    let mut full = base.clone();
+    composite_ops(&mut full, &dashed_ops).expect("dashed line and arrow composite");
+    // Dash 1 spans x=[10, 22]; gap 1 spans x=[22, 30] (butt caps leave x=23 untouched white).
+    assert_eq!(full.get_pixel(16, 20).0, [220, 40, 40, 255]);
+    assert_eq!(full.get_pixel(23, 20).0, [255, 255, 255, 255]);
+    assert_eq!(full.get_pixel(16, 50).0, [40, 120, 220, 255]);
+    assert_eq!(full.get_pixel(23, 50).0, [255, 255, 255, 255]);
+    verify_slice_clip(&base, &full, &dashed_ops, PixelRect::new(15, 10, 80, 55));
+
+    // Zero-alpha or non-positive-opacity Multiply polylines short-circuit without altering pixels.
+    let mut untouched = textured_canvas(40, 30);
+    let expected = untouched.clone();
+    let noop_ops = vec![
+        RasterOp::Polyline {
+            points: vec![[5.0, 10.0], [35.0, 20.0]],
+            color: [255, 230, 0, 0],
+            stroke_width: 12.0,
+            opacity: 0.7,
+            blend_mode: BlendMode::Multiply,
+        },
+        RasterOp::Polyline {
+            points: vec![[5.0, 10.0], [35.0, 20.0]],
+            color: [255, 230, 0, 255],
+            stroke_width: 12.0,
+            opacity: 0.0,
+            blend_mode: BlendMode::Multiply,
+        },
+        RasterOp::Polyline {
+            points: vec![[5.0, 10.0], [35.0, 20.0]],
+            color: [255, 230, 0, 255],
+            stroke_width: 12.0,
+            opacity: -0.25,
+            blend_mode: BlendMode::Multiply,
+        },
+    ];
+    composite_ops(&mut untouched, &noop_ops).expect("zero-alpha multiply polyline noop");
+    assert_eq!(untouched.as_raw(), expected.as_raw());
+}

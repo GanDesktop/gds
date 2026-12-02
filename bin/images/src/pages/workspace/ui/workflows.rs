@@ -78,7 +78,13 @@ impl Page {
                 }
                 self.window().load_state.set(LoadState::Idle);
                 match result {
-                    Ok(catalog) => {
+                    Ok(mut catalog) => {
+                        let current_sort = self
+                            .window()
+                            .prefs
+                            .state()
+                            .with_untracked(|p| p.catalog_sort);
+                        catalog.set_sort(current_sort);
                         if let Some(first) = catalog.current_path().cloned() {
                             self.request(Pending::Open {
                                 origin: Origin::LocalFile {
@@ -200,8 +206,12 @@ impl Page {
                         self.render();
                         self.focus();
                         self.decode_animation_for_current(epoch);
+                        self.flush_deferred_watch_rescan();
                     }
-                    Err(e) => self.error(t_untracked!("toast-load-failed", error = e.to_string())),
+                    Err(e) => {
+                        self.error(t_untracked!("toast-load-failed", error = e.to_string()));
+                        self.flush_deferred_watch_rescan();
+                    }
                 }
                 self.changed();
             },
@@ -226,7 +236,13 @@ impl Page {
                     return;
                 }
                 match result {
-                    Ok(list) => {
+                    Ok(mut list) => {
+                        let current_sort = self
+                            .window()
+                            .prefs
+                            .state()
+                            .with_untracked(|p| p.catalog_sort);
+                        list.set_sort(current_sort);
                         self.change(|s| s.catalog = list);
                         self.catalog_changed();
                         self.sync_directory_watch();
@@ -261,23 +277,42 @@ impl Page {
         {
             return;
         }
-        if let Some(previous) = w.directory_watch.borrow_mut().take() {
-            previous.scope.cancel();
-        }
+        let _ = w.directory_watch.borrow_mut().take();
+        w.deferred_watch_rescan.set(false);
+        let watch_gen = w.watch_generation.get().wrapping_add(1);
+        w.watch_generation.set(watch_gen);
         let Some(dir) = target_dir else {
             return;
         };
-        let watch_scope = w.scope.named_child("Watch image directory");
-        let Ok(mut watch) = catalog::spawn_directory_watcher(dir.clone(), &watch_scope) else {
-            watch_scope.cancel();
-            return;
-        };
+        let watch_owner = w.scope.named_child("Watch image directory");
+        let watch_scope: Scope = (*watch_owner).clone();
         *w.directory_watch.borrow_mut() = Some(ActiveDirectoryWatch {
             dir: dir.clone(),
-            scope: watch_scope.clone(),
+            owner: watch_owner,
+            generation: watch_gen,
         });
         let cancel = watch_scope.token();
+        let start_dir = dir.clone();
+        let start_scope = watch_scope.clone();
+        let watcher_scope = watch_scope.clone();
         self.local(async move {
+            let started = start_scope
+                .spawn_blocking_named("Start image directory watch", move || {
+                    catalog::spawn_directory_watcher(start_dir, &watcher_scope)
+                })
+                .await;
+            let mut watch = match started {
+                Ok(Ok(watch)) => watch,
+                Ok(Err(error)) => {
+                    tracing::warn!(
+                        path = %dir.display(),
+                        error = %error,
+                        "failed to start image directory watcher"
+                    );
+                    return;
+                }
+                Err(_) => return,
+            };
             loop {
                 enum Event {
                     Cancelled,
@@ -290,26 +325,65 @@ impl Page {
                 };
                 match ev {
                     Event::Cancelled | Event::Batch(None) => break,
-                    Event::Batch(Some(batch)) => self.handle_watch_batch(dir.clone(), batch),
+                    Event::Batch(Some(batch)) => {
+                        self.reconcile_watch_batch(
+                            dir.clone(),
+                            watch_scope.clone(),
+                            watch_gen,
+                            batch,
+                        )
+                        .await;
+                    }
                 }
             }
         });
     }
 
-    fn handle_watch_batch(self, watched_dir: PathBuf, batch: catalog::WatchBatch) {
+    pub(super) fn flush_deferred_watch_rescan(self) {
         let w = self.window();
-        if w.busy.get_untracked()
-            || self.is_loading_untracked()
+        if !w.deferred_watch_rescan.get() || w.busy.get_untracked() || self.is_loading_untracked() {
+            return;
+        }
+        let active = w
+            .directory_watch
+            .borrow()
+            .as_ref()
+            .map(|watch| (watch.dir.clone(), (*watch.owner).clone(), watch.generation));
+        let Some((dir, scope, watch_gen)) = active else {
+            w.deferred_watch_rescan.set(false);
+            return;
+        };
+        w.deferred_watch_rescan.set(false);
+        self.local(async move {
+            self.reconcile_watch_batch(dir, scope, watch_gen, catalog::WatchBatch::FullRescan)
+                .await;
+        });
+    }
+
+    async fn reconcile_watch_batch(
+        self,
+        watched_dir: PathBuf,
+        watch_scope: Scope,
+        watch_gen: u64,
+        batch: catalog::WatchBatch,
+    ) {
+        let w = self.window();
+        if w.watch_generation.get() != watch_gen
             || self.read(|s| s.catalog.directory.as_ref() != Some(&watched_dir))
         {
             return;
         }
+        if w.busy.get_untracked() || self.is_loading_untracked() {
+            w.deferred_watch_rescan.set(true);
+            return;
+        }
+        let doc_epoch = w.epoch.get();
         let active_local = self.read(|s| match s.doc.as_ref().map(|d| &d.decoded.origin) {
             Some(Origin::LocalFile { path, stamp }) => Some((path.clone(), stamp.clone())),
             _ => None,
         });
         let sort = w.prefs.state().with_untracked(|p| p.catalog_sort);
-        let cancel = w.scope.token().child_token();
+        let cancel = watch_scope.token().child_token();
         enum CatalogUpdate {
             Full(CatalogState),
             Delta(Vec<(PathBuf, Option<catalog::CatalogEntry>)>),
@@ -323,118 +397,117 @@ impl Page {
         let active_path_for_bg = active_local.as_ref().map(|(path, _)| path.clone());
         let active_stamp_for_bg = active_local.as_ref().and_then(|(_, stamp)| stamp.clone());
         let watched_for_bg = watched_dir.clone();
-        self.background(
-            "Reconcile watched image directory",
-            move || {
-                let update = match batch {
-                    catalog::WatchBatch::FullRescan => {
-                        let scanned = if let Some(active) = active_path_for_bg.as_deref() {
-                            catalog::scan_siblings_with_sort(active, sort, &cancel)?
-                        } else {
-                            catalog::scan_folder_with_sort(&watched_for_bg, sort, &cancel)?
+        let fonts = Gds::try_current()
+            .map(|app| app.fonts())
+            .unwrap_or_default();
+        let job =
+            watch_scope.spawn_blocking_named("Reconcile watched image directory", move || {
+                fonts.scope(
+                    move || -> anyhow::Result<(CatalogUpdate, ActiveDiskStatus)> {
+                        let update = match batch {
+                            catalog::WatchBatch::FullRescan => {
+                                let scanned = if let Some(active) = active_path_for_bg.as_deref() {
+                                    catalog::scan_siblings_with_sort(active, sort, &cancel)?
+                                } else {
+                                    catalog::scan_folder_with_sort(&watched_for_bg, sort, &cancel)?
+                                };
+                                CatalogUpdate::Full(scanned)
+                            }
+                            catalog::WatchBatch::Paths(paths) => {
+                                let entries = paths
+                                    .into_iter()
+                                    .filter(|path| path.parent() == Some(watched_for_bg.as_path()))
+                                    .map(|path| {
+                                        let entry = catalog::inspect_entry(&path);
+                                        (path, entry)
+                                    })
+                                    .collect();
+                                CatalogUpdate::Delta(entries)
+                            }
                         };
-                        CatalogUpdate::Full(scanned)
-                    }
-                    catalog::WatchBatch::Paths(paths) => {
-                        let entries = paths
-                            .into_iter()
-                            .map(|path| {
-                                let entry = catalog::inspect_entry(&path);
-                                (path, entry)
-                            })
-                            .collect();
-                        CatalogUpdate::Delta(entries)
-                    }
-                };
-                let disk_status = match active_path_for_bg.as_deref() {
-                    None => ActiveDiskStatus::None,
-                    Some(active) => match FileStamp::capture(active) {
-                        Ok(disk_stamp) => {
-                            if active_stamp_for_bg.as_ref() == Some(&disk_stamp) {
-                                ActiveDiskStatus::Unchanged
-                            } else {
-                                ActiveDiskStatus::Modified(disk_stamp)
-                            }
-                        }
-                        Err(engine::Error::Io { source, .. })
-                            if source.kind() == std::io::ErrorKind::NotFound =>
-                        {
-                            ActiveDiskStatus::Deleted
-                        }
-                        Err(_) => ActiveDiskStatus::Unchanged,
+                        let disk_status = match active_path_for_bg.as_deref() {
+                            None => ActiveDiskStatus::None,
+                            Some(active) => match FileStamp::capture(active) {
+                                Ok(disk_stamp) => {
+                                    if active_stamp_for_bg.as_ref() == Some(&disk_stamp) {
+                                        ActiveDiskStatus::Unchanged
+                                    } else {
+                                        ActiveDiskStatus::Modified(disk_stamp)
+                                    }
+                                }
+                                Err(engine::Error::Io { source, .. })
+                                    if source.kind() == std::io::ErrorKind::NotFound =>
+                                {
+                                    ActiveDiskStatus::Deleted
+                                }
+                                Err(_) => ActiveDiskStatus::Unchanged,
+                            },
+                        };
+                        Ok((update, disk_status))
                     },
-                };
-                Ok((update, disk_status))
-            },
-            move |result| {
-                let Ok((update, disk_status)) = result else {
-                    return;
-                };
-                let w = self.window();
-                if w.busy.get_untracked()
-                    || self.is_loading_untracked()
-                    || self.read(|s| s.catalog.directory.as_ref() != Some(&watched_dir))
-                {
-                    return;
+                )
+            });
+        let Ok(Ok((update, disk_status))) = job.await else {
+            return;
+        };
+        let w = self.window();
+        if w.watch_generation.get() != watch_gen
+            || self.read(|s| s.catalog.directory.as_ref() != Some(&watched_dir))
+        {
+            return;
+        }
+        if w.busy.get_untracked() || self.is_loading_untracked() {
+            w.deferred_watch_rescan.set(true);
+            return;
+        }
+        let current_sort = w.prefs.state().with_untracked(|p| p.catalog_sort);
+        let active_path = self.path();
+        let catalog_mutated = self.change(|s| match update {
+            CatalogUpdate::Full(mut scanned) => {
+                if scanned.sort != current_sort {
+                    scanned.set_sort(current_sort);
                 }
-                let active_path = self.path();
-                let catalog_mutated = self.change(|s| match update {
-                    CatalogUpdate::Full(mut scanned) => {
-                        if let Some(active) = active_path.as_deref() {
-                            let _ = scanned.select_path(active);
-                        }
-                        let changed = s.catalog != scanned;
-                        s.catalog = scanned;
-                        changed
-                    }
-                    CatalogUpdate::Delta(items) => {
-                        let mut changed = false;
-                        for (path, inspected) in items {
-                            match inspected {
-                                Some(entry) => {
-                                    if s.catalog.upsert_entry(entry) {
-                                        changed = true;
-                                    }
-                                }
-                                None => {
-                                    if active_path.as_deref() != Some(path.as_path())
-                                        && s.catalog.remove_path(&path).is_some()
-                                    {
-                                        changed = true;
-                                    }
-                                }
-                            }
-                        }
-                        changed
-                    }
-                });
-                if catalog_mutated {
-                    self.catalog_changed();
-                    self.prefetch_neighbor_thumbnails();
+                if let Some(active) = active_path.as_deref() {
+                    let _ = scanned.select_path(active);
                 }
-                if active_path == active_local.as_ref().map(|(path, _)| path.clone()) {
-                    match disk_status {
-                        ActiveDiskStatus::None => {}
-                        ActiveDiskStatus::Unchanged => {
-                            if w.external_notice.get_untracked() != ExternalFileNotice::None {
-                                w.external_notice.set(ExternalFileNotice::None);
-                            }
-                        }
-                        ActiveDiskStatus::Modified(stamp) => {
-                            let dismissed =
-                                w.dismissed_external_stamp.borrow().as_ref() == Some(&stamp);
-                            if !dismissed {
-                                w.external_notice
-                                    .set(ExternalFileNotice::Modified { stamp });
-                            }
-                        }
-                        ActiveDiskStatus::Deleted => {
-                            w.external_notice.set(ExternalFileNotice::Deleted);
-                        }
+                let changed = s.catalog != scanned;
+                s.catalog = scanned;
+                changed
+            }
+            CatalogUpdate::Delta(items) => s.catalog.apply_delta(items),
+        });
+        if catalog_mutated {
+            self.catalog_changed();
+            self.prefetch_neighbor_thumbnails();
+        }
+        let current_local = self.read(|s| match s.doc.as_ref().map(|d| &d.decoded.origin) {
+            Some(Origin::LocalFile { path, stamp }) => Some((path.clone(), stamp.clone())),
+            _ => None,
+        });
+        if w.epoch.get() == doc_epoch && current_local == active_local {
+            match disk_status {
+                ActiveDiskStatus::None => {}
+                ActiveDiskStatus::Unchanged => {
+                    if w.external_notice.get_untracked() != ExternalFileNotice::None {
+                        w.external_notice.set(ExternalFileNotice::None);
                     }
                 }
-            },
-        );
+                ActiveDiskStatus::Modified(stamp) => {
+                    let notice = ExternalFileNotice::Modified { stamp };
+                    let dismissed = w.dismissed_external_notice.borrow().as_ref() == Some(&notice);
+                    if !dismissed && w.external_notice.get_untracked() != notice {
+                        w.external_notice.set(notice);
+                    }
+                }
+                ActiveDiskStatus::Deleted => {
+                    let notice = ExternalFileNotice::Deleted;
+                    let dismissed = w.dismissed_external_notice.borrow().as_ref() == Some(&notice);
+                    if !dismissed && w.external_notice.get_untracked() != notice {
+                        w.external_notice.set(notice);
+                    }
+                }
+            }
+        }
     }
 
     pub(super) fn prefetch_neighbor_thumbnails(self) {
@@ -556,12 +629,9 @@ impl Page {
         });
     }
 
-    pub(super) fn pick(self, command: Command) {
+    fn initial_picker_directory(self) -> Option<PathBuf> {
         let w = self.window();
-        if w.busy.get_untracked() {
-            return;
-        }
-        let directory = self.read(|s| match s.doc.as_ref().map(|d| &d.decoded.origin) {
+        self.read(|s| match s.doc.as_ref().map(|d| &d.decoded.origin) {
             Some(Origin::LocalFile { path, .. }) => path.parent().map(ToOwned::to_owned),
             Some(Origin::Memory { .. }) => w
                 .workflow
@@ -570,25 +640,21 @@ impl Page {
                 .and_then(Path::parent)
                 .map(ToOwned::to_owned),
             None => None,
-        });
+        })
+    }
+
+    pub(super) fn pick(self, command: Command) {
+        let w = self.window();
+        if w.busy.get_untracked() {
+            return;
+        }
+        let directory = self.initial_picker_directory();
         let mode = match command {
             Command::Open => PickMode::OpenImage { directory },
             Command::OpenFolder => PickMode::OpenFolder { directory },
-            Command::SaveAs => {
-                let Some(suggested_name) =
-                    self.read(|s| s.doc.as_ref().map(export::suggested_save_filename))
-                else {
-                    return;
-                };
-                PickMode::SaveImage {
-                    suggested_name,
-                    directory,
-                }
-            }
             _ => return,
         };
         let is_folder = command == Command::OpenFolder;
-        let is_save = command == Command::SaveAs;
         let title = command.label_untracked();
         let parent_window = self.open_context().parent_window;
         let task = w.scope.spawn_named(
@@ -606,7 +672,6 @@ impl Page {
             }
             match result {
                 Ok(Some(dir)) if is_folder => self.open_directory(dir),
-                Ok(Some(path)) if is_save => self.save_to(path),
                 Ok(Some(path)) => self.open_path(path),
                 Ok(None) => {}
                 Err(e) => self.error(e),
@@ -645,6 +710,7 @@ impl Page {
                 Err(e) => Err(e),
             };
             w.busy.set(false);
+            self.flush_deferred_watch_rescan();
             match result {
                 Ok(()) => {
                     self.notice(text(if is_region {
@@ -684,29 +750,21 @@ impl Page {
         if let Some(path) = target {
             self.save_to(path);
         } else {
-            self.open_export_dialog();
+            self.open_export_dialog(true);
         }
     }
 
     pub(super) fn export_with_options(
         self,
         options: export::ExportOptions,
-        cached: Option<(export::ExportOptions, Arc<[u8]>)>,
+        cached: Option<CachedExport>,
     ) {
         let w = self.window();
-        if w.busy.get_untracked() || self.is_loading_untracked() {
+        if w.busy.get_untracked() || self.is_loading_untracked() || w.export_picker_active.get() {
             return;
         }
-        let directory = self.read(|s| match s.doc.as_ref().map(|d| &d.decoded.origin) {
-            Some(Origin::LocalFile { path, .. }) => path.parent().map(ToOwned::to_owned),
-            Some(Origin::Memory { .. }) => w
-                .workflow
-                .output
-                .as_deref()
-                .and_then(Path::parent)
-                .map(ToOwned::to_owned),
-            None => None,
-        });
+        let attach_on_save = w.export_attach_on_save.replace(false);
+        let directory = self.initial_picker_directory();
         let Some(suggested_name) = self.read(|s| {
             s.doc
                 .as_ref()
@@ -716,6 +774,7 @@ impl Page {
         };
         let title = Command::SaveAs.label_untracked();
         let parent_window = self.open_context().parent_window;
+        w.export_picker_active.set(true);
         let task = w.scope.spawn_named(
             "Choose export path",
             desktop_actions::pick_path(
@@ -733,22 +792,24 @@ impl Page {
                 .await
                 .map_err(anyhow::Error::from)
                 .and_then(std::convert::identity);
+            w.export_picker_active.set(false);
             if w.epoch.get() != epoch {
                 return;
             }
             match result {
-                Ok(Some(path)) => self.write_export_to(path, options, cached),
+                Ok(Some(path)) => self.write_export_to(path, options, cached, attach_on_save),
                 Ok(None) => {}
                 Err(e) => self.error(e),
             }
         });
     }
 
-    fn write_export_to(
+    pub(super) fn write_export_to(
         self,
         path: PathBuf,
         options: export::ExportOptions,
-        cached: Option<(export::ExportOptions, Arc<[u8]>)>,
+        cached: Option<CachedExport>,
+        attach_on_save: bool,
     ) {
         let w = self.window();
         if w.busy.get_untracked() || self.is_loading_untracked() {
@@ -756,66 +817,128 @@ impl Page {
         }
         self.flush_text();
         self.cancel_gesture();
-        let Some((pixels, existing_exif, edits, tags, save_mode, same_file, is_exact_replace)) =
-            self.read(|s| {
-                let doc = s.doc.as_ref()?;
-                let meta = s.metadata.as_ref()?;
-                let same_file = matches!(
-                    &doc.decoded.origin,
-                    Origin::LocalFile { path: old, .. } if old == &path
-                );
-                let save_mode = match &doc.decoded.origin {
-                    Origin::LocalFile { path: old, stamp } if old == &path => SaveMode::Overwrite {
-                        expected: stamp.clone(),
-                    },
-                    _ => SaveMode::SaveAs,
-                };
-                let is_exact_replace = same_file
-                    && options
-                        .resize
-                        .is_none_or(|dims| dims == doc.output_dimensions())
-                    && options.format == doc.format();
-                let tags = export::TagSavePlan {
-                    same_file_overwrite: same_file,
-                    tags_dirty: meta.tags_dirty,
-                    original_tags: meta.original_tags.clone(),
-                    edited_tags: meta.tags.clone(),
-                };
-                Some((
-                    export::PixelSource::from_document(doc),
-                    doc.decoded.metadata.raw_exif.clone(),
-                    meta.draft.normalized(),
-                    tags,
-                    save_mode,
-                    same_file,
-                    is_exact_replace,
-                ))
-            })
+        if let Some(ext_format) = engine::source::Format::from_path(&path)
+            && ext_format != options.format
+        {
+            self.report_save_error(
+                engine::Error::UnsupportedOperation(
+                    "destination file extension does not match export format",
+                )
+                .into(),
+            );
+            return;
+        }
+        let epoch = w.epoch.get();
+        let Some((
+            pixels,
+            existing_exif,
+            edits,
+            strip_privacy_on_save,
+            doc_edit_revision,
+            tags,
+            save_mode,
+            same_file,
+            adopt_into_doc,
+            previous_dims,
+        )) = self.read(|s| {
+            let doc = s.doc.as_ref()?;
+            let meta = s.metadata.as_ref()?;
+            let is_memory = matches!(&doc.decoded.origin, Origin::Memory { .. });
+            let same_file = matches!(
+                &doc.decoded.origin,
+                Origin::LocalFile { path: old, .. } if old == &path
+            );
+            let save_mode = match &doc.decoded.origin {
+                Origin::LocalFile { path: old, stamp } if old == &path => SaveMode::Overwrite {
+                    expected: stamp.clone(),
+                },
+                _ => SaveMode::SaveAs,
+            };
+            let adopt_into_doc =
+                same_file || attach_on_save || (is_memory && options.resize.is_none());
+            let tags = export::TagSavePlan {
+                same_file_overwrite: same_file,
+                tags_dirty: meta.tags_dirty,
+                original_tags: meta.original_tags.clone(),
+                edited_tags: meta.tags.clone(),
+            };
+            Some((
+                export::PixelSource::from_document(doc),
+                doc.decoded.metadata.raw_exif.clone(),
+                meta.draft.normalized(),
+                meta.strip_privacy_on_save,
+                doc.edit_revision,
+                tags,
+                save_mode,
+                same_file,
+                adopt_into_doc,
+                doc.output_dimensions(),
+            ))
+        })
         else {
             return;
         };
-        let pre_encoded = cached.and_then(|(opts, bytes)| (opts == options).then_some(bytes));
+        let pre_encoded = cached.and_then(|entry| {
+            (entry.epoch == epoch
+                && entry.edit_revision == doc_edit_revision
+                && entry.strip_privacy_on_save == strip_privacy_on_save
+                && entry.edits == edits
+                && entry.options == options)
+                .then_some((entry.bytes, entry.rgba))
+        });
         w.busy.set(true);
         let write_path = path.clone();
         self.background(
             "Export image",
             move || {
                 let (bytes, materialized): (Arc<[u8]>, Option<Arc<image::RgbaImage>>) =
-                    if let Some(cached_bytes) = pre_encoded {
-                        (cached_bytes, None)
+                    if let Some((cached_bytes, cached_rgba)) = pre_encoded {
+                        let adopted_rgba = if adopt_into_doc {
+                            if let Some((tw, th)) = options.resize
+                                && (tw, th) != cached_rgba.dimensions()
+                            {
+                                let resized = engine::ops::apply_transform(
+                                    &cached_rgba,
+                                    &engine::ops::TransformSpec {
+                                        resize: Some((tw, th)),
+                                        ..Default::default()
+                                    },
+                                )?;
+                                Some(Arc::new(resized))
+                            } else {
+                                Some(cached_rgba)
+                            }
+                        } else {
+                            None
+                        };
+                        (cached_bytes, adopted_rgba)
                     } else {
-                        let rgba = pixels.materialize_blocking()?;
+                        let base_rgba = pixels.materialize_blocking()?;
+                        let final_rgba = if let Some((tw, th)) = options.resize
+                            && (tw, th) != base_rgba.dimensions()
+                        {
+                            Arc::new(engine::ops::apply_transform(
+                                &base_rgba,
+                                &engine::ops::TransformSpec {
+                                    resize: Some((tw, th)),
+                                    ..Default::default()
+                                },
+                            )?)
+                        } else {
+                            base_rgba
+                        };
                         let encoded = export::encode_export_bytes_blocking(
-                            &rgba,
+                            &final_rgba,
                             &options,
                             existing_exif.as_deref(),
                             Some(&edits),
+                            strip_privacy_on_save,
                         )?;
-                        (Arc::from(encoded), Some(rgba))
+                        (Arc::from(encoded), adopt_into_doc.then_some(final_rgba))
                     };
                 let (stamp, saved_tags) =
                     export::write_exported_bytes_blocking(&write_path, &bytes, save_mode, &tags)?;
-                let bundle = if is_exact_replace {
+                let bundle = if adopt_into_doc {
                     Some(inspect_bytes(&bytes, options.format, Some(stamp.size))?)
                 } else {
                     None
@@ -831,11 +954,14 @@ impl Page {
                 w.busy.set(false);
                 match result {
                     Ok((stamp, bytes, materialized, saved_tags, bundle, new_entry)) => {
-                        let catalog_updated = self.change(|s| {
-                            if is_exact_replace
+                        let (catalog_updated, needs_scan, dims_changed) = self.change(|s| {
+                            if adopt_into_doc
                                 && let Some(doc) = &mut s.doc
                                 && let Some(bundle) = bundle
                             {
+                                let dims_changed = materialized
+                                    .as_ref()
+                                    .is_some_and(|img| img.dimensions() != previous_dims);
                                 if let Some(rgba) = materialized {
                                     doc.apply_saved_pixels(rgba);
                                     s.history.clear();
@@ -858,22 +984,30 @@ impl Page {
                                 doc.decoded.format = options.format;
                                 doc.decoded.metadata = bundle.clone();
                                 s.metadata = Some(MetadataState::from_bundle(bundle, saved_tags));
-                                s.catalog
-                                    .update_entry_meta(&path, stamp.size, stamp.modified)
+                                let cached =
+                                    s.catalog
+                                        .update_entry_meta(&path, stamp.size, stamp.modified)
+                                        && s.catalog.select_path(&path);
+                                (cached, !cached, dims_changed)
                             } else if let Some(entry) = new_entry
                                 && s.catalog.directory.as_deref() == path.parent()
                             {
-                                s.catalog.upsert_entry(entry)
+                                (s.catalog.upsert_entry(entry), false, false)
                             } else {
-                                false
+                                (false, false, false)
                             }
                         });
-                        if is_exact_replace {
+                        if adopt_into_doc {
                             self.stop_playback();
                             self.clear_external_notice();
+                            if dims_changed {
+                                self.fit();
+                            }
                             self.render();
                         }
-                        if catalog_updated {
+                        if needs_scan {
+                            self.scan(Some(path.clone()));
+                        } else if catalog_updated {
                             self.catalog_changed();
                             self.prefetch_neighbor_thumbnails();
                         }
@@ -882,22 +1016,30 @@ impl Page {
                             "toast-save-success",
                             path = path.display().to_string()
                         ));
+                        self.flush_deferred_watch_rescan();
                         if w.workflow.copy_on_save {
                             self.copy();
                         } else if w.workflow.early_exit {
                             Gds::current().tasks().request_quit();
                         }
                     }
-                    Err(e) => match e.downcast_ref::<engine::Error>() {
-                        Some(engine::Error::ExternalConflict(path)) => self.error(t_untracked!(
-                            "toast-save-conflict",
-                            path = path.display().to_string()
-                        )),
-                        _ => self.error(t_untracked!("toast-save-failed", error = e.to_string())),
-                    },
+                    Err(e) => {
+                        self.report_save_error(e);
+                        self.flush_deferred_watch_rescan();
+                    }
                 }
             },
         );
+    }
+
+    fn report_save_error(self, error: anyhow::Error) {
+        match error.downcast_ref::<engine::Error>() {
+            Some(engine::Error::ExternalConflict(path)) => self.error(t_untracked!(
+                "toast-save-conflict",
+                path = path.display().to_string()
+            )),
+            _ => self.error(t_untracked!("toast-save-failed", error = error.to_string())),
+        }
     }
 
     fn save_to(self, path: PathBuf) {
@@ -978,19 +1120,17 @@ impl Page {
                             "toast-save-success",
                             path = path.display().to_string()
                         ));
+                        self.flush_deferred_watch_rescan();
                         if w.workflow.copy_on_save {
                             self.copy();
                         } else if w.workflow.early_exit {
                             Gds::current().tasks().request_quit();
                         }
                     }
-                    Err(e) => match e.downcast_ref::<engine::Error>() {
-                        Some(engine::Error::ExternalConflict(path)) => self.error(t_untracked!(
-                            "toast-save-conflict",
-                            path = path.display().to_string()
-                        )),
-                        _ => self.error(t_untracked!("toast-save-failed", error = e.to_string())),
-                    },
+                    Err(e) => {
+                        self.report_save_error(e);
+                        self.flush_deferred_watch_rescan();
+                    }
                 }
             },
         );
@@ -1050,6 +1190,7 @@ impl Page {
                     }
                 }
                 self.focus();
+                self.flush_deferred_watch_rescan();
             },
         );
     }
@@ -1074,12 +1215,16 @@ impl Page {
                     Ok(()) => {
                         let next = self.change(|s| {
                             let next = s.catalog.remove_path(&path);
+                            if next.is_none() {
+                                s.catalog = CatalogState::default();
+                            }
                             s.clear_document();
                             next
                         });
                         w.epoch.set(w.epoch.get() + 1);
                         self.stop_playback();
                         self.close_inline_edit();
+                        self.clear_external_notice();
                         self.catalog_changed();
                         self.changed();
                         self.repaint();
@@ -1089,6 +1234,7 @@ impl Page {
                                 stamp: None,
                             });
                         } else {
+                            self.sync_directory_watch();
                             w.clipboard.replace(ClipboardBannerState::Idle);
                             self.probe_clipboard();
                         }
@@ -1097,7 +1243,10 @@ impl Page {
                             path = path.display().to_string()
                         ));
                     }
-                    Err(e) => self.error(t_untracked!("toast-trash-failed", error = e.to_string())),
+                    Err(e) => {
+                        self.error(t_untracked!("toast-trash-failed", error = e.to_string()));
+                        self.flush_deferred_watch_rescan();
+                    }
                 }
             },
         );

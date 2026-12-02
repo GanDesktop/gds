@@ -53,15 +53,7 @@ fn sample_canvas_rgba(state: &State, img_pt: Point2) -> Option<(u32, u32, RgbaCo
     }
     let px = (img_pt.x.floor() as u32).min(out_w - 1);
     let py = (img_pt.y.floor() as u32).min(out_h - 1);
-    let raw = if let Some(complete) = doc
-        .cache
-        .complete_at(doc.edit_revision)
-        .filter(|img| img.dimensions() == (out_w, out_h))
-    {
-        Some(complete.get_pixel(px, py).0)
-    } else if !doc.has_unbaked_ops() && doc.active_frame_rgba().dimensions() == (out_w, out_h) {
-        Some(doc.active_frame_rgba().get_pixel(px, py).0)
-    } else if let Some(frame) = state.frame.as_ref().filter(|f| f.width > 0 && f.height > 0) {
+    let sample_frame = |frame: &PreparedPayload| {
         let fx = ((img_pt.x / out_w as f32) * frame.width as f32)
             .floor()
             .clamp(0.0, (frame.width - 1) as f32) as u32;
@@ -78,6 +70,28 @@ fn sample_canvas_rgba(state: &State, img_pt: Point2) -> Option<(u32, u32, RgbaCo
                     && fy < spec.y + spec.height
             })
             .map(|(spec, tile)| tile.get_pixel(fx - spec.x, fy - spec.y).0)
+    };
+    let prefer_zoomed_svg_frame = doc.format() == gds::service::image::source::Format::Svg
+        && !doc.has_unbaked_ops()
+        && state
+            .frame
+            .as_ref()
+            .is_some_and(|f| f.width > 0 && f.height > 0 && (f.width, f.height) != (out_w, out_h));
+    let raw = if prefer_zoomed_svg_frame
+        && let Some(frame) = state.frame.as_ref()
+        && let Some(pixel) = sample_frame(frame)
+    {
+        Some(pixel)
+    } else if let Some(complete) = doc
+        .cache
+        .complete_at(doc.edit_revision)
+        .filter(|img| img.dimensions() == (out_w, out_h))
+    {
+        Some(complete.get_pixel(px, py).0)
+    } else if !doc.has_unbaked_ops() && doc.active_frame_rgba().dimensions() == (out_w, out_h) {
+        Some(doc.active_frame_rgba().get_pixel(px, py).0)
+    } else if let Some(frame) = state.frame.as_ref().filter(|f| f.width > 0 && f.height > 0) {
+        sample_frame(frame)
     } else {
         None
     }?;
@@ -123,8 +137,9 @@ impl Page {
             });
             if let Some(color) = picked {
                 let hex = format_hex_rgb(color);
-                let _ = clipboard::write_text(hex.clone());
-                self.notice(gds::t_untracked!("toast-eyedropper-copied", hex = hex));
+                if clipboard::write_text(hex.clone()) {
+                    self.notice(gds::t_untracked!("toast-eyedropper-copied", hex = hex));
+                }
                 self.changed();
             }
             return;
@@ -617,7 +632,11 @@ pub(super) fn CanvasView(page: Page) -> impl IntoView {
         })
     };
     let surfaces = RefCell::new(tile::Tiles::default());
-    let pointer = RwSignal::new_local(None::<Point2>);
+    let pointer = page.window().pointer;
+    let is_eyedropper = Memo::new(move |_| {
+        page.window().version.track();
+        page.read(|s| s.doc.is_some() && s.tool.tool == ToolMode::Eyedropper)
+    });
     let hover = Memo::new(move |_| {
         let Some(pt) = pointer.get() else {
             return HoverTarget::None;
@@ -743,9 +762,8 @@ pub(super) fn CanvasView(page: Page) -> impl IntoView {
             {checkerboard(page)}
             {move || image_tiles(page, &surfaces)}
             {move || overlays(page, hover)}
-            {move || eyedropper_loupe(page, pointer)}
+            {move || eyedropper_loupe(page, is_eyedropper, pointer)}
             {move || (!has_doc.get()).then(|| view! { EmptyState(page = page) }.into_view())}
-            {move || has_doc.get().then(|| external_file_banner(page))}
             {move || {
                 (page.is_loading() && has_doc.get()).then(|| {
                     view! {
@@ -762,19 +780,19 @@ pub(super) fn CanvasView(page: Page) -> impl IntoView {
 
 fn eyedropper_loupe(
     page: Page,
+    is_eyedropper: Memo<bool>,
     pointer: RwSignal<Option<Point2>, LocalStorage>,
 ) -> Option<AnyView> {
+    if !is_eyedropper.get() {
+        return None;
+    }
     let w = page.window();
     w.version.track();
     w.paint.track();
     let vp_pt = pointer.get()?;
     let size = w.size.get();
-    let (px_x, px_y, color) = page.read(|s| {
-        if s.tool.tool != ToolMode::Eyedropper {
-            return None;
-        }
-        sample_canvas_rgba(s, s.transform.viewport_to_image(vp_pt))
-    })?;
+    let (px_x, px_y, color) =
+        page.read(|s| sample_canvas_rgba(s, s.transform.viewport_to_image(vp_pt)))?;
     let hex = format_hex_rgb(color);
     let label = if color.a < 255 {
         let pct = (u32::from(color.a) * 100 + 127) / 255;
@@ -782,7 +800,18 @@ fn eyedropper_loupe(
     } else {
         format!("{hex} · {px_x},{px_y}")
     };
-    let approx_w = 156.0;
+    let swatch_color = if color.a < 255 {
+        format!(
+            "rgba({}, {}, {}, {:.3})",
+            color.r,
+            color.g,
+            color.b,
+            f32::from(color.a) / 255.0
+        )
+    } else {
+        hex
+    };
+    let approx_w = (label.chars().count() as f32 * 7.2 + 34.0).max(120.0);
     let approx_h = 28.0;
     let left = if vp_pt.x + 16.0 + approx_w <= size.width - 8.0 {
         vp_pt.x + 16.0
@@ -802,14 +831,14 @@ fn eyedropper_loupe(
         ) {
             box(
                 class = "images-eyedropper-swatch",
-                style:background-color = hex,
+                style:background-color = swatch_color,
             )
             text(class = "images-eyedropper-text") { {label} }
         }
     }))
 }
 
-fn external_file_banner(page: Page) -> Option<AnyView> {
+pub(super) fn external_file_banner(page: Page) -> Option<AnyView> {
     use gds::ui::{
         IconButtonProps, IconName, IconProps,
         button::{ButtonProps, ButtonSize, ButtonVariant},

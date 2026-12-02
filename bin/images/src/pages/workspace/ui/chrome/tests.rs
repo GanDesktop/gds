@@ -1291,3 +1291,354 @@ fn animated_images_show_playback_controls_and_disable_editing_and_annotations() 
         })
         .expect("headless images playback test ran");
 }
+
+#[test]
+fn dialog_dimension_math_enforces_byte_budget_and_preserves_aspect_on_clamp() {
+    use super::dialogs::{
+        apply_percent_to_dims, max_scale_percent_for, parse_positive_dimension,
+        parse_scale_percent, scale_dimension_preserving_aspect,
+    };
+    use gds::service::image::ops::{MAX_RESIZE_EDGE_PX, validate_resize_dimensions};
+
+    assert_eq!(parse_positive_dimension("0"), None);
+    assert_eq!(parse_positive_dimension(" 1920 "), Some(1920));
+    assert_eq!(
+        parse_positive_dimension(&(MAX_RESIZE_EDGE_PX + 1).to_string()),
+        None
+    );
+
+    // Small images can validly scale beyond 1000% (e.g. 100x100 -> 1500x1500) without flagging invalid.
+    assert!(max_scale_percent_for((100, 100)) > 1500.0);
+    assert_eq!(parse_scale_percent("1500%", (100, 100)), Some(1500.0));
+    assert_eq!(parse_scale_percent("abc", (100, 100)), None);
+    assert_eq!(parse_scale_percent("0", (100, 100)), None);
+
+    // Proportional clamping preserves 2:1 aspect ratio and stays within the 1 GiB RGBA budget.
+    let (clamped_w, clamped_h) = scale_dimension_preserving_aspect(30_000, 2000, 1000);
+    assert!(validate_resize_dimensions(clamped_w, clamped_h).is_ok());
+    let ratio = f64::from(clamped_w) / f64::from(clamped_h);
+    assert!(
+        (ratio - 2.0).abs() < 0.02,
+        "expected ~2.0 ratio, got {ratio}"
+    );
+
+    let (pct_w, pct_h) = apply_percent_to_dims((4000, 2000), 1000.0);
+    assert!(validate_resize_dimensions(pct_w, pct_h).is_ok());
+    let pct_ratio = f64::from(pct_w) / f64::from(pct_h);
+    assert!(
+        (pct_ratio - 2.0).abs() < 0.02,
+        "expected ~2.0 ratio after percent clamp, got {pct_ratio}"
+    );
+}
+
+#[test]
+fn directory_watch_banner_click_and_cached_export_workflows() {
+    use super::super::{CachedExport, ExternalFileNotice};
+    use crate::entities::document::{AnnotationItem, AnnotationKind, RgbaColor, ShapeFillMode};
+    use crate::features::export::{self, ExportOptions};
+    use crate::shared::geometry::Rect2;
+    use gds::service::image::ops::StrokeStyle;
+    use gds::service::image::source::Format;
+
+    let tmp = tempfile::tempdir().expect("tempdir");
+    let config_path = tmp.path().join("images.toml");
+    let gallery = tmp.path().join("gallery");
+    std::fs::create_dir_all(&gallery).expect("gallery dir");
+    let photo1 = gallery.join("photo1.png");
+    let photo2 = gallery.join("photo2.png");
+    let photo3 = gallery.join("photo3.png");
+    let mem_saved = tmp.path().join("clipboard-saved.png");
+
+    let encode_solid = |w: u32, h: u32, px: [u8; 4]| -> Vec<u8> {
+        let img = image::RgbaImage::from_pixel(w, h, image::Rgba(px));
+        let mut cursor = std::io::Cursor::new(Vec::new());
+        img.write_to(&mut cursor, image::ImageFormat::Png)
+            .expect("encode fixture png");
+        cursor.into_inner()
+    };
+
+    let initial_bytes = encode_solid(48, 32, [20, 40, 200, 255]);
+    let updated_bytes = encode_solid(64, 48, [220, 40, 20, 255]);
+    let extra_bytes = encode_solid(24, 24, [40, 180, 60, 255]);
+    std::fs::write(&photo1, &initial_bytes).expect("write photo1");
+
+    let supervisor = Supervisor::new(false).expect("supervisor");
+    let tasks = supervisor.scope();
+    let page_cell: Rc<RefCell<Option<Page>>> = Rc::new(RefCell::new(None));
+    let page_view = Rc::clone(&page_cell);
+    let photo1_driver = photo1.clone();
+    let photo2_driver = photo2.clone();
+    let photo3_driver = photo3.clone();
+    let mem_saved_driver = mem_saved.clone();
+    let updated_for_driver = updated_bytes.clone();
+
+    let click_node = |harness: &mut Harness<Box<dyn AppHandler>>, node: &LiveNode, ms: u64| {
+        let pos = Point::new(
+            CssPx(((node.x0 + node.x1) * 0.5) as f32),
+            CssPx(((node.y0 + node.y1) * 0.5) as f32),
+        );
+        harness.deliver_to_first(SurfaceEvent::Pointer {
+            action: PointerAction::Moved,
+            event: PointerEvent::mouse(pos),
+            modifiers: Modifiers::NONE,
+            timestamp: Timestamp::from_origin(Duration::from_millis(ms)),
+        });
+        harness.deliver_to_first(SurfaceEvent::Pointer {
+            action: PointerAction::Pressed,
+            event: PointerEvent::mouse(pos).with_button(PointerButton::Primary),
+            modifiers: Modifiers::NONE,
+            timestamp: Timestamp::from_origin(Duration::from_millis(ms)),
+        });
+        harness.settle(6);
+        harness.deliver_to_first(SurfaceEvent::Pointer {
+            action: PointerAction::Released,
+            event: PointerEvent::mouse(pos).with_button(PointerButton::Primary),
+            modifiers: Modifiers::NONE,
+            timestamp: Timestamp::from_origin(Duration::from_millis(ms + 20)),
+        });
+        harness.settle(16);
+    };
+
+    let driver = move |handler: Box<dyn AppHandler>| -> Result<(), PlatformError> {
+        let mut harness = Harness::new(handler);
+        let surface = harness.platform().offscreens()[0].clone();
+        surface.set_a11y_listener(true);
+        harness.deliver_to_first(SurfaceEvent::Resized(Size::new(
+            DevicePx(1200.0),
+            DevicePx(760.0),
+        )));
+        harness.settle(16);
+        let page = page_cell.borrow().expect("page mounted");
+
+        wait_until(
+            &mut harness,
+            || {
+                page.path().as_ref() == Some(&photo1_driver)
+                    && page.window().directory_watch.borrow().is_some()
+            },
+            "initial image and directory watcher active",
+        );
+        // Ensure watcher owner stayed alive (not immediately cancelled on return).
+        {
+            let win = page.window();
+            let guard = win.directory_watch.borrow();
+            let active = guard.as_ref().expect("active directory watch");
+            assert!(
+                !active.owner.token().is_cancelled(),
+                "directory watch Owner must stay alive after sync_directory_watch returns"
+            );
+        }
+
+        // Allow async notify registration to bind, then add photo2.png and modify photo1.png.
+        std::thread::sleep(Duration::from_millis(120));
+        std::fs::write(&photo2_driver, &extra_bytes).expect("write photo2");
+        std::fs::write(&photo1_driver, &updated_for_driver).expect("modify photo1");
+
+        wait_until(
+            &mut harness,
+            || {
+                page.read(|s| s.catalog.entries.len() == 2)
+                    && matches!(
+                        page.window().external_notice.get_untracked(),
+                        ExternalFileNotice::Modified { .. }
+                    )
+            },
+            "watcher detects new sibling and external modification",
+        );
+        harness.settle(16);
+
+        // Clicking Reload inside external_file_banner must work by mouse (not stolen by canvas capture).
+        let reload_label = gds::i18n::text_untracked("external-banner-reload");
+        let nodes = collect_live_nodes(&surface);
+        let reload_btn = nodes
+            .iter()
+            .find(|n| n.role == Role::Button && n.label == reload_label)
+            .expect("Reload button visible in external file banner");
+        click_node(&mut harness, reload_btn, 100);
+
+        wait_until(
+            &mut harness,
+            || {
+                !page.is_loading_untracked()
+                    && page.read(|s| {
+                        s.doc
+                            .as_ref()
+                            .is_some_and(|d| d.output_dimensions() == (64, 48))
+                    })
+                    && page.window().external_notice.get_untracked() == ExternalFileNotice::None
+            },
+            "clicking Reload loads updated 64x48 image and clears external banner",
+        );
+
+        // Cached Export overwrite of the active file must bake annotations & clear history/dirty.
+        page.change(|s| {
+            let doc = s.doc.as_mut().expect("doc");
+            let item = AnnotationItem {
+                id: doc.allocate_annotation_id(),
+                kind: AnnotationKind::Rect {
+                    rect: Rect2::new(4.0, 4.0, 20.0, 16.0),
+                    stroke: RgbaColor::rgb(255, 0, 0),
+                    stroke_width: 2.0,
+                    corner_radius: 0.0,
+                    fill_mode: ShapeFillMode::Outline,
+                    stroke_style: StrokeStyle::Solid,
+                },
+            };
+            s.history.apply(
+                crate::features::edit_canvas::EditCommand::AddAnnotations(Arc::from([item])),
+                doc,
+            );
+        });
+        assert!(page.dirty());
+        let opts = ExportOptions {
+            format: Format::Png,
+            jpeg_quality: 92,
+            resize: None,
+            strip_exif: false,
+        };
+        let cached = page.read(|s| {
+            let doc = s.doc.as_ref().expect("doc");
+            let meta = s.metadata.as_ref().expect("meta");
+            let rgba = export::PixelSource::from_document(doc)
+                .materialize_blocking()
+                .expect("materialize");
+            let edits = meta.draft.normalized();
+            let bytes = export::encode_export_bytes_blocking(
+                &rgba,
+                &opts,
+                doc.decoded.metadata.raw_exif.as_deref(),
+                Some(&edits),
+                meta.strip_privacy_on_save,
+            )
+            .expect("encode");
+            CachedExport {
+                epoch: page.window().epoch.get(),
+                edit_revision: doc.edit_revision,
+                strip_privacy_on_save: meta.strip_privacy_on_save,
+                edits,
+                options: opts,
+                bytes: Arc::from(bytes),
+                rgba,
+            }
+        });
+        page.write_export_to(photo1_driver.clone(), opts, Some(cached), false);
+        wait_until(
+            &mut harness,
+            || !page.window().busy.get_untracked() && !page.dirty(),
+            "cached export overwrite bakes pixels and clears dirty state",
+        );
+        page.read(|s| {
+            let doc = s.doc.as_ref().expect("doc");
+            assert!(
+                !doc.has_unbaked_ops(),
+                "annotations must be baked on overwrite"
+            );
+            assert!(
+                !s.history.can_undo(),
+                "history must be cleared after baking"
+            );
+        });
+
+        // External deletion banner stays dismissed even after another file event in the same folder.
+        std::fs::remove_file(&photo1_driver).expect("delete photo1");
+        wait_until(
+            &mut harness,
+            || page.window().external_notice.get_untracked() == ExternalFileNotice::Deleted,
+            "watcher detects external deletion",
+        );
+        page.dismiss_external_notice();
+        assert_eq!(
+            page.window().external_notice.get_untracked(),
+            ExternalFileNotice::None
+        );
+        std::fs::write(&photo3_driver, &extra_bytes).expect("write photo3");
+        wait_until(
+            &mut harness,
+            || page.read(|s| s.catalog.entries.iter().any(|e| e.path == photo3_driver)),
+            "watcher picks up photo3",
+        );
+        assert_eq!(
+            page.window().external_notice.get_untracked(),
+            ExternalFileNotice::None,
+            "dismissed Deleted notice must not resurface on unrelated directory events"
+        );
+
+        // Saving a Memory image through write_export_to (Ctrl+S -> Export path) attaches origin & clears dirty.
+        page.load(Origin::Memory {
+            kind: MemoryOrigin::Clipboard,
+            bytes: Arc::from(initial_bytes.clone()),
+            format_hint: None,
+        });
+        wait_until(
+            &mut harness,
+            || {
+                !page.is_loading_untracked()
+                    && page.read(|s| {
+                        s.doc
+                            .as_ref()
+                            .is_some_and(|d| matches!(d.decoded.origin, Origin::Memory { .. }))
+                    })
+            },
+            "memory image loaded",
+        );
+        // Edit the memory image so it is dirty, then save through write_export_to
+        // (Ctrl+S -> Export path) and verify it attaches the local file, bakes edits, and clears dirty.
+        page.action(Command::Cw);
+        assert!(page.dirty());
+        page.write_export_to(mem_saved_driver.clone(), opts, None, true);
+        wait_until(
+            &mut harness,
+            || {
+                !page.window().busy.get_untracked()
+                    && page.path().as_ref() == Some(&mem_saved_driver)
+                    && !page.dirty()
+            },
+            "memory image save via export attaches local file and clears dirty state",
+        );
+        page.read(|s| {
+            let doc = s.doc.as_ref().expect("saved doc");
+            assert!(!doc.has_unbaked_ops(), "memory edits must be baked on save");
+            assert_eq!(doc.output_dimensions(), (32, 48));
+        });
+
+        harness.shut_down();
+        Ok(())
+    };
+
+    zgui::app()
+        .with_fonts(Fonts::shipped_only())
+        .with_renderer(Box::new(noop_renderer))
+        .with_size(1200.0, 760.0)
+        .run_on(driver, move || {
+            let app = Gds::install(tasks.clone());
+            app.appearance().motion().set_enabled(false);
+            let _ = app.appearance().install_window_sheet();
+            let catalog = Catalog::new(Language::English, &[i18n::resource_for(Language::English)])
+                .expect("English catalog");
+            app.i18n().install_catalog(catalog);
+            let startup = preferences::read_startup_from(config_path.clone());
+            let prefs = preferences::Service::install(startup, &tasks);
+            let scope = app.tasks().owner_scope("Images watch and export test");
+            let cache = Cache::with_scope(scope.clone(), Default::default());
+            let page = Page(StoredValue::new_local(Rc::new(Workspace::new(
+                Owner::current().expect("window owner"),
+                scope.clone(),
+                cache,
+                CaptureWorkflow {
+                    output: None,
+                    copy_on_save: false,
+                    early_exit: false,
+                },
+                prefs,
+                Size2::new(1200.0, 760.0),
+                Vec::new(),
+            ))));
+            page.load(Origin::LocalFile {
+                path: photo1.clone(),
+                stamp: None,
+            });
+            *page_view.borrow_mut() = Some(page);
+            view! { WorkspaceView(page = page) }
+        })
+        .expect("headless images watch and export test ran");
+}

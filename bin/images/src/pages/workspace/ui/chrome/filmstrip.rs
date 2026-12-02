@@ -42,19 +42,19 @@ pub(super) fn Filmstrip(
             .max(1.) as usize
     });
     let prefs_state = w.prefs.state();
+    let current_sort = Memo::new(move |_| prefs_state.with(|p| p.catalog_sort));
     let sort_bar = move || {
         (!rail.get()).then(|| {
-            let current_sort = prefs_state.with(|p| p.catalog_sort);
-            let dir_icon = match current_sort.direction {
+            let dir_icon = Signal::derive_local(move || match current_sort.get().direction {
                 CatalogSortDirection::Ascending => IconName::ArrowUp,
                 CatalogSortDirection::Descending => IconName::ArrowDown,
-            };
-            let dir_label = match current_sort.direction {
+            });
+            let dir_label = Signal::derive_local(move || match current_sort.get().direction {
                 CatalogSortDirection::Ascending => text("sort-direction-asc"),
                 CatalogSortDirection::Descending => text("sort-direction-desc"),
-            };
+            });
             let sort_chip = |key: CatalogSortKey, label_key: &'static str| {
-                let selected = current_sort.key == key;
+                let selected = move || current_sort.get().key == key;
                 view! {
                     control(
                         class = "images-chip images-sort-chip",
@@ -64,7 +64,7 @@ pub(super) fn Filmstrip(
                         a11y:toggled_on = selected,
                         a11y:label = move || text(label_key),
                         on:click = move |_| {
-                            let cur = page.window().prefs.state().with_untracked(|p| p.catalog_sort);
+                            let cur = current_sort.get_untracked();
                             page.set_catalog_sort(cur.select_key(key));
                         },
                     ) {
@@ -82,9 +82,9 @@ pub(super) fn Filmstrip(
                     IconButton(
                         icon = dir_icon,
                         size = ButtonSize::IconSm,
-                        label = Signal::stored_local(dir_label),
+                        label = dir_label,
                         on:click = move |_| {
-                            let cur = page.window().prefs.state().with_untracked(|p| p.catalog_sort);
+                            let cur = current_sort.get_untracked();
                             page.set_catalog_sort(cur.toggled_direction());
                         },
                     )
