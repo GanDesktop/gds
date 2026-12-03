@@ -1,11 +1,11 @@
 # Install GDS with Nix
 
-The release flake exports `gds-files` and `xdg-desktop-portal-gds` for `x86_64-linux` and `aarch64-linux`.
+The release flake exports `gds-files`, `gds-images`, and `xdg-desktop-portal-gds` for `x86_64-linux` and `aarch64-linux`.
 
 | Component | Package | NixOS module | Home Manager module | Enable option |
 | --- | --- | --- | --- | --- |
 | GDS Files | `gds-files` | `nixosModules.gds-files` | `homeManagerModules.gds-files` | `programs.gds-files.enable` |
-| GDS Images *(dev)* | `devPackages.<system>.gds-images` | `nixosModules.gds-images` | `homeManagerModules.gds-images` | `programs.gds-images.enable` |
+| GDS Images | `gds-images` | `nixosModules.gds-images` | `homeManagerModules.gds-images` | `programs.gds-images.enable` |
 | GDS Portal | `xdg-desktop-portal-gds` | `nixosModules.gds-portal` | `homeManagerModules.gds-portal` | `services.gds-portal.enable` |
 
 ## Build, install and run
@@ -14,13 +14,15 @@ From the repository:
 
 ```sh
 nix build .#gds-files
+nix build .#gds-images
 nix build .#xdg-desktop-portal-gds
 
-nix profile add .#gds-files
+nix profile add .#gds-files .#gds-images
 nix run .#gds-files -- "$HOME"
+nix run .#gds-images -- /path/to/photo.png
 ```
 
-`nix build` and `nix run` default to `gds-files`. Use `just install files` or `just install portal` for a release component. From a source checkout, `just install images` selects the development output `devPackages.<system>.gds-images`. Packaged executables include their library wrappers; optional runtime helpers such as `xdg-terminal-exec`, `xdg-utils`, `bubblewrap`, and external `.thumbnailer` providers (e.g. `ffmpegthumbnailer`) are resolved from your environment `PATH` and XDG data directories when needed.
+`nix build` and `nix run` default to `gds-files`. Use `just install files`, `just install images`, `just install portal`, or `just install all` to install release components from a checkout. Packaged executables include their library wrappers; optional runtime helpers such as `xdg-terminal-exec`, `xdg-utils`, `bubblewrap`, and external `.thumbnailer` providers (e.g. `ffmpegthumbnailer`) are resolved from your environment `PATH` and XDG data directories when needed.
 
 ## Home Manager
 
@@ -33,18 +35,18 @@ programs.gds-files = {
   enable = true;
   fileManager1.enable = true;
 };
+programs.gds-images.enable = true;
 services.gds-portal.enable = true;
 ```
 
 Enable only the components you need. The individual modules are listed above;
-`homeManagerModules.default` registers options for Files and Portal.
+`homeManagerModules.default` registers options for Files, Images, and Portal.
 
 - Files becomes the default folder application. Set
   `programs.gds-files.defaultFileManager = false` to leave directory associations
   unchanged. `fileManager1.enable` is off by default; enable it to handle
   requests such as "Show in Folder" when Files is not running.
-- When importing `gds.homeManagerModules.gds-images` (or `gds.nixosModules.gds-images`)
-  and enabling `programs.gds-images.enable = true`, Images becomes the default
+- When enabling `programs.gds-images.enable = true`, Images becomes the default
   viewer for its supported MIME types in `assets/images/mime-types.toml`
   (including PNG/APNG, JPEG, WebP, GIF, AVIF, HEIF/HEIC, JPEG XL, SVG, and
   classic raster formats). Set
@@ -54,7 +56,8 @@ Enable only the components you need. The individual modules are listed above;
   and interface routing belong in your desktop configuration. Files is installed
   separately. `services.gds-portal.desktops` defaults to `[ "niri" ]` alongside
   the common configuration; set it for your desktop when needed.
-- Override packages with `programs.gds-files.package` or `services.gds-portal.package`.
+- Override packages with `programs.gds-files.package`, `programs.gds-images.package`,
+  or `services.gds-portal.package`.
 - Removable-drive support requires UDisks2 and a polkit agent. The Home Manager
   module does not enable system services.
 
@@ -82,6 +85,7 @@ environment.pathsToLink = [ "/share/applications" "/share/xdg-desktop-portal" ];
         gds.nixosModules.default
         {
           programs.gds-files.enable = true;
+          programs.gds-images.enable = true;
           services.gds-portal.enable = true;
         }
       ];
@@ -110,8 +114,8 @@ Application packages, NixOS modules (`module.nix`) and Home Manager modules (`ho
 
 ## NUR releases
 
-The 0.0.7 NUR release exports `gds-files` and `xdg-desktop-portal-gds`, using
-the caller's `pkgs`. Images is available from the source flake’s development outputs. NUR does not provide a binary cache; users
+The 0.0.7 NUR release exports `gds-files`, `gds-images`, and `xdg-desktop-portal-gds`, using
+the caller's `pkgs`. NUR does not provide a binary cache; users
 may need to compile these packages.
 
 NUR registration is a separate, one-time step. The presence of this entry point
@@ -119,16 +123,19 @@ does not mean that GDS has already been accepted into NUR. After registration
 under `gandesktop`, users with the NUR overlay configured can install:
 
 ```nix
-environment.systemPackages = [ pkgs.nur.repos.gandesktop.gds-files ];
+environment.systemPackages = [
+  pkgs.nur.repos.gandesktop.gds-files
+  pkgs.nur.repos.gandesktop.gds-images
+];
 ```
 
 Modules remain available through the GDS flake. To use a NUR-built package with
-an imported module, set `programs.gds-files.package` (or the equivalent Portal
-package option) to the corresponding NUR package.
+an imported module, set `programs.gds-files.package` (or the equivalent Images /
+Portal package option) to the corresponding NUR package.
 
 ### Publication and first registration
 
-The release workflow checks NUR's restricted evaluation and builds Files
+The release workflow checks NUR's restricted evaluation and builds Files, Images,
 and Portal on `x86_64-linux` against `nixpkgs-unstable`. After those checks
 and native release uploads succeed, it advances the `nur` branch to the release
 tag's commit. This push uses the workflow's built-in `GITHUB_TOKEN` with
@@ -160,5 +167,5 @@ new version is already indexed. See the
 To build the same package set locally with your selected nixpkgs:
 
 ```sh
-nix-build packaging/nix/nur.nix -A gds-files -A xdg-desktop-portal-gds --no-out-link
+nix-build packaging/nix/nur.nix -A gds-files -A gds-images -A xdg-desktop-portal-gds --no-out-link
 ```

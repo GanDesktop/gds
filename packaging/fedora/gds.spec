@@ -1,5 +1,5 @@
 # The host-side build script supplies the source, cache and package metadata.
-%bcond images 0
+%bcond images 1
 %global debug_package %{nil}
 %if "%{gds_profile}" == "dev"
 %global _binary_payload w3.zstdio
@@ -111,6 +111,7 @@ desktop-file-validate %{buildroot}%{_datadir}/applications/io.github.GanDesktop.
 %{_datadir}/applications/io.github.GanDesktop.GdsImages.desktop
 %{_datadir}/gds-images/noctalia/gds.json
 %{_datadir}/icons/hicolor/scalable/apps/io.github.GanDesktop.GdsImages.svg
+%{_datadir}/metainfo/io.github.GanDesktop.GdsImages.metainfo.xml
 
 %endif
 

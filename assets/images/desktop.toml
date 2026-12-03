@@ -2,8 +2,10 @@
 Name = "Images"
 GenericName = "Image Viewer"
 Comment = "View, annotate, and edit images"
+Keywords = "image;photo;picture;viewer;screenshot;annotate;crop;gif;"
 
 [zh_CN]
 Name = "图片"
 GenericName = "图片查看器"
 Comment = "浏览、标注与编辑图片"
+Keywords = "图片;照片;查看器;截图;标注;裁剪;动图;"

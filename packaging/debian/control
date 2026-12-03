@@ -21,13 +21,12 @@ Description: native zgui file manager for Linux desktops
  with file operations, previews and embedded terminals.
 
 Package: gds-images
-Build-Profiles: <pkg.gds.images>
 Architecture: any
 Depends: ${shlibs:Depends}, ${misc:Depends}, libwayland-client0, libxkbcommon0,
- libfontconfig1, libegl1, libvulkan1, xdg-desktop-portal
-Description: native image viewer and annotation editor
- Browse, crop and annotate images, edit screenshot captures, and export them
- to disk or the desktop clipboard.
+ libfontconfig1, libxkbcommon-x11-0, libegl1, libvulkan1, xdg-desktop-portal
+Description: native zgui image viewer and annotation editor
+ Browse photos, animated GIF/WebP/APNG, AVIF/HEIF/JXL, and SVG/SVGZ images,
+ crop and annotate screenshots, edit metadata, and export to disk or clipboard.
 
 Package: xdg-desktop-portal-gds
 Architecture: any

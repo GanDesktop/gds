@@ -1,8 +1,9 @@
 # Arch Linux packages and AUR recipe
 
-The recipe builds two independent native packages:
+The recipe builds three independent native packages:
 
-- `gds-files`: Files, its desktop entry and icon.
+- `gds-files`: Files, its desktop entry, metainfo, and icon.
+- `gds-images`: Images, its desktop entry, metainfo, and icon.
 - `xdg-desktop-portal-gds`: the optional FileChooser portal backend.
 
 The build script renders `packaging/arch/PKGBUILD.in` from the Cargo version. A tagged build pins the SHA-256 of the GitHub source archive. Prebuilt packages are available from [GitHub Releases](https://github.com/GanDesktop/gds/releases).
@@ -27,12 +28,13 @@ On the target Arch machine, install the selected package files:
 ```sh
 sudo pacman -U ./gds-files-*.pkg.tar.zst
 # Optional, install separately:
+sudo pacman -U ./gds-images-*.pkg.tar.zst
 sudo pacman -U ./xdg-desktop-portal-gds-*.pkg.tar.zst
 ```
 
 Keep only the intended version in the directory when using wildcards. Install
-newer builds with the same command; remove with `pacman -R gds-files` or
-`pacman -R xdg-desktop-portal-gds`. User settings and data are retained.
+newer builds with the same command; remove with `pacman -R gds-files`,
+`pacman -R gds-images`, or `pacman -R xdg-desktop-portal-gds`. User settings and data are retained.
 
 ## Build from the upstream recipe / prepare AUR publication
 

@@ -2,9 +2,31 @@
 
 GDS Images is a native [`zgui`](https://github.com/GanDesktop/zgui/tree/gds-0.1.0) image viewer, screenshot annotator, and metadata editor sharing GDS's visual language, theme engine, and Fluent translations.
 
-> **Release status**: Official `0.0.7` release packages ship **GDS Files** and **GDS Portal**. GDS Images is currently distributed as a source / Nix development build (`devPackages.<system>.gds-images`).
+> **Release status**: Official `0.0.7` release packages ship **GDS Files**, **GDS Images** (`gds-images`), and **GDS Portal** across Nix flake `packages`, NUR, Arch/AUR, Debian 13, Ubuntu 24.04/26.04 LTS, Fedora 43/44, and `install.sh`. For end-user installation and feature overview, see the [Images User Guide](../../../bin/images/README.md) ([简体中文](../../../bin/images/docs/i18n/zh-CN/README.md)).
 
-## Running & Installation
+## Installation
+
+### Native Linux packages
+
+Prebuilt `x86_64` packages cover Arch Linux, Debian 13, Ubuntu 24.04 & 26.04 LTS, and Fedora 43 & 44 (plus compatible derivatives):
+
+```sh
+curl -fsSL https://gds.gandesktop.dev/install.sh | bash -s -- --enable images
+# Or interactively choose Files, Images, and optional Portal:
+curl -fsSL https://gds.gandesktop.dev/install.sh | bash
+```
+
+You can also download `.deb`, `.rpm`, and `.pkg.tar.zst` packages directly from [GitHub Releases](https://github.com/GanDesktop/gds/releases).
+
+### Nix, NixOS & Home Manager
+
+```sh
+nix profile add github:GanDesktop/gds#gds-images
+```
+
+For NixOS and Home Manager desktop integration—including registering GDS Images as the default viewer for its supported MIME types in [`assets/images/mime-types.toml`](../../../assets/images/mime-types.toml) via `programs.gds-images.enable = true` and `programs.gds-images.defaultImageViewer`—see [Nix Installation](../../nixos.md).
+
+### From source
 
 ```sh
 just dev images /path/to/photo.png          # Open a photo and its sibling filmstrip
@@ -12,11 +34,9 @@ just dev images /path/to/folder             # Open the first image in a director
 just dev images "file:///path/to/photo.png" # Open a local file:// URI
 just build images                           # Incremental debug build
 just release images                         # Optimized release build
-just install images                         # Install Nix devPackages.<system>.gds-images
+just install images                         # Install Nix packages.<system>.gds-images
 just install-dev images                     # Install local debug desktop launcher
 ```
-
-For NixOS and Home Manager desktop integration—including registering GDS Images as the default viewer for its supported MIME types in [`assets/images/mime-types.toml`](../../../assets/images/mime-types.toml) via `programs.gds-images.defaultImageViewer`—see [Nix Installation](../../nixos.md).
 
 ## CLI & Capture Workflows
 

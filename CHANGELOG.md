@@ -1,6 +1,6 @@
 # Changelog
 
-All notable changes to officially released GDS packages (**GDS Files** and **GDS Portal**) are documented in this file, along with major milestones for source/dev-build companion apps such as **GDS Images** when applicable. The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
+All notable changes to officially released GDS packages (**GDS Files**, **GDS Images**, and **GDS Portal**) are documented in this file. The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
 ## [0.0.7] - 2026-12-03
 
@@ -9,7 +9,8 @@ All notable changes to officially released GDS packages (**GDS Files** and **GDS
 - **GDS Files & shared suite**:
   - Built-in thumbnail rendering now supports compressed `.svgz` files through the shared bounded SVG renderer.
   - Added a unified `Spinner` loading indicator across Files loading states, properties windows, sidebar volumes, network connections, and Images dialogs, respecting reduced-motion preferences.
-- **GDS Images *(dev / source build)***:
+- **GDS Images**:
+  - Promoted **GDS Images** (`gds-images`) to an official release package across Nix flake `packages`, NUR, Arch/AUR split packages, Debian 13, Ubuntu 24.04/26.04, Fedora 43/44, GitHub Releases, and `install.sh`, complete with AppStream metainfo (`io.github.GanDesktop.GdsImages.metainfo.xml`).
   - Added desktop MIME registration (`assets/images/mime-types.toml`), NixOS and Home Manager default image viewer configuration (`programs.gds-images.defaultImageViewer`), and local `file://` URI launch support.
   - Added live directory watching for the sibling filmstrip with external-modification (one-click reload) and external-deletion banners, plus persistent gallery sorting by Name, Date Modified, or Size (ascending/descending).
   - Added an interactive **Resize Image** dialog (pixel dimensions or scale percentage with aspect-ratio lock), crop aspect-ratio presets (`Free`, `Original`, `1:1`, `16:9`, `4:3`, `3:2`) with direct crop bounds input, and **Copy Region** to copy a selected crop directly to the clipboard without altering the image.
@@ -24,7 +25,8 @@ All notable changes to officially released GDS packages (**GDS Files** and **GDS
 - **GDS Files & shared suite**:
   - Closing a tab with an active SFTP or SMB transfer now detaches the task into the footer task popover (keeping progress visible and cancellable) and blocks disconnecting the underlying server until the transfer finishes or is cancelled.
   - Unified shared application bootstrap, settings persistence (`SettingsStore`), desktop URI and `mountinfo` parsing, `oo7` Secret Service keyring access, and shared Fluent settings catalogs across the suite; decoupled `image-engine` from `desktop` dependencies and decomposed oversized workspace, UI, and service modules without altering external behavior.
-- **GDS Images *(dev / source build)***:
+  - Updated `scripts/install.sh` to support installing, upgrading, and uninstalling `files`, `images`, and `portal` via `--enable <components>` (or `all`); fresh installs now start with all components unchecked by default, while re-running without `--enable` upgrades already-installed components in place.
+- **GDS Images**:
   - **Clear Metadata** now stages privacy stripping into the dirty-tracked draft state and applies on Save / Save As instead of mutating files on disk immediately.
   - Updated application icons and unified spatial transforms onto a canonical D4 transform model.
 
@@ -35,7 +37,7 @@ All notable changes to officially released GDS packages (**GDS Files** and **GDS
   - Fixed Files device-observer spin loops, Trash live local-path resolution, concurrent Places save serialization, modal generation guards, `EINTR` file-copy retries, thumbnail invalidation after transfers, and unified IME composition handling.
   - Hardened core desktop and file-service boundaries: `mime.cache` recursion depth limits, D-Bus URI validation and rollback, symlink-safe `user.xdg.tags` writes, executable checks (`X_OK`) and task-scope binding for external thumbnailers, EXIF field normalization, and `InhibitGuard` lifecycle cleanup.
   - Fixed shared UI lifecycle and interaction issues, including `TerminalView` re-entrant borrows, `DirectoryPicker` reference cycles, non-polling modifier keytips, per-key `ThemedIcon` invalidation, `LogViewer` selection behavior, tooltip transient cleanup, and destructive button focus rings.
-- **GDS Images *(dev / source build)***:
+- **GDS Images**:
   - Fixed startup notification queueing, unreadable baseline state handling, zero-pixel clipboard probes, popover transient registration, and XDG portal `WindowIdentifier` forwarding.
 
 ## [0.0.6] - 2026-11-30

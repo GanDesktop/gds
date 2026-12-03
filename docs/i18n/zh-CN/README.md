@@ -18,12 +18,6 @@ GDS Files，一个原生文件管理器，提供熟悉的文件浏览体验、�
 
 ### 图像
 
-0.0.7 的发行包包括 Files 和 Portal。Images 目前以源码/开发构建形式提供。
+GDS Images，一个原生图片查看器与截图标注工具。
 
-GDS Images 可以浏览同一目录的照片、SVG/SVGZ 与截图，支持目录实时监听与排序、裁剪与缩放、多种画布标注与吸管取色、元数据编辑以及交互式导出与剪贴板复制。在源码目录运行 `just dev images /path/to/photo.png`，或用 `just install images` 安装 Nix 开发包。[Images 功能概览](../../apps/images/README.md) · [开发指南](../../development.md) · [Nix 安装说明](../../nixos.md)
-
-## 维护文档
-
-- [已实施的进程、应用和窗口资源归属](../../development/i18n/zh-CN/files-and-shared-resource-lifetimes.md)
-- [测试清理复盘](../../reviews/i18n/zh-CN/files-and-shared-test-cleanup.md)和[静态变量与常量评审](../../reviews/i18n/zh-CN/statics-and-constants.md)
-- [Files 待办与桌面兼容性验证](../../roadmap/files.md)
+[查看详细介绍与安装说明 →](../../../bin/images/docs/i18n/zh-CN/README.md)

@@ -10,7 +10,7 @@ Documentation is organized into **Current State**, **Technical Decisions & Compr
 | --- | --- | --- | --- |
 | **GDS Files** | Native local & SFTP/SMB file manager and picker (`zgui`) | [User Guide](../bin/files/README.md) · [简体中文](../bin/files/docs/i18n/zh-CN/README.md) | [Files Overview](apps/files/README.md) |
 | **GDS Portal** | `org.freedesktop.impl.portal.FileChooser` backend | [Portal README](../bin/portal/README.md) · [NixOS Portal Setup](apps/files/nixos.md#file-chooser-portal) | [File Picker & Protocol](apps/files/picker.md) |
-| **GDS Images** *(dev / source build)* | Native image viewer, annotator, and metadata editor (`zgui`) | `just dev images /path/to/photo.png` · [Nix dev build](nixos.md) | [Images Overview](apps/images/README.md) |
+| **GDS Images** | Native image viewer, annotator, and metadata editor (`zgui`) | [User Guide](../bin/images/README.md) · [简体中文](../bin/images/docs/i18n/zh-CN/README.md) | [Images Overview](apps/images/README.md) |
 | **GDS Agents** *(unmigrated source)* | Native session workspace for an external BAS daemon | [Agents README](../bin/agents/README.md) · [简体中文](../bin/agents/docs/i18n/zh-CN/README.md) | [Agents Overview](apps/agents/README.md) |
 | **GDS Nixes** *(unmigrated source)* | Flake-based Home Manager configuration browser | [Nixes README](../bin/nixes/README.md) | [Nixes Overview](apps/nixes/README.md) |
 

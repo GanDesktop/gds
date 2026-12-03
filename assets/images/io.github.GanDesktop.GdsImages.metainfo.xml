@@ -1,0 +1,63 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<component type="desktop-application">
+  <id>io.github.GanDesktop.GdsImages</id>
+  <metadata_license>CC0-1.0</metadata_license>
+  <project_license>Apache-2.0</project_license>
+  <name>Images</name>
+  <name xml:lang="zh-CN">图片</name>
+  <summary>View, annotate, and edit images</summary>
+  <summary xml:lang="zh-CN">浏览、标注与编辑图片</summary>
+  <description>
+    <p>
+      GDS Images is a native Wayland and X11 image viewer, screenshot annotator, and metadata editor
+      for Linux desktops. It supports sibling filmstrip browsing with live watching, animated
+      GIF/WebP/APNG playback, AVIF/HEIF/JXL and SVG/SVGZ viewing, spatial transforms and cropping,
+      vector annotations and redaction, eyedropper sampling, EXIF/PNG metadata editing, and
+      interactive export.
+    </p>
+    <p xml:lang="zh-CN">
+      GDS 图片是一款面向 Linux 桌面的原生 Wayland/X11 图片查看器、截图标注与元数据编辑工具，支持同目录胶片条实时浏览、GIF/WebP/APNG 动图播放、AVIF/HEIF/JXL 与 SVG/SVGZ 查看、旋转裁剪缩放、矢量标注与打码、吸管取色、EXIF/PNG 元数据编辑及交互式导出。
+    </p>
+  </description>
+  <launchable type="desktop-id">io.github.GanDesktop.GdsImages.desktop</launchable>
+  <categories>
+    <category>Graphics</category>
+    <category>2DGraphics</category>
+    <category>RasterGraphics</category>
+    <category>Viewer</category>
+  </categories>
+  <keywords>
+    <keyword>image</keyword>
+    <keyword>photo</keyword>
+    <keyword>picture</keyword>
+    <keyword>viewer</keyword>
+    <keyword>screenshot</keyword>
+    <keyword>annotate</keyword>
+    <keyword>crop</keyword>
+    <keyword>gif</keyword>
+    <keyword xml:lang="zh-CN">图片</keyword>
+    <keyword xml:lang="zh-CN">照片</keyword>
+    <keyword xml:lang="zh-CN">查看器</keyword>
+    <keyword xml:lang="zh-CN">截图</keyword>
+    <keyword xml:lang="zh-CN">标注</keyword>
+    <keyword xml:lang="zh-CN">裁剪</keyword>
+    <keyword xml:lang="zh-CN">动图</keyword>
+  </keywords>
+  <provides>
+    <binary>gds-images</binary>
+  </provides>
+  <developer id="io.github.gandesktop">
+    <name>GanDesktop</name>
+  </developer>
+  <url type="homepage">https://github.com/GanDesktop/gds</url>
+  <url type="bugtracker">https://github.com/GanDesktop/gds/issues</url>
+  <url type="vcs-browser">https://github.com/GanDesktop/gds</url>
+  <recommends>
+    <control>pointing</control>
+    <control>keyboard</control>
+  </recommends>
+  <content_rating type="oars-1.1"/>
+  <releases>
+    <release version="0.0.7" date="2026-12-03"/>
+  </releases>
+</component>

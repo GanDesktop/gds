@@ -7,7 +7,7 @@
     let
       systems = [ "x86_64-linux" "aarch64-linux" ];
       forEachSystem = nixpkgs.lib.genAttrs systems;
-      applications = [ "files" ];
+      applications = [ "files" "images" ];
       applicationNames = map (name: "gds-${name}") applications;
       buildTag = builtins.substring 0 9 (self.rev or self.dirtyRev or "unknown");
     in {
@@ -17,14 +17,6 @@
           packages = import ./packaging/nix/nur.nix { inherit pkgs buildTag; };
         in packages // {
           default = packages.gds-files;
-        });
-
-      devPackages = forEachSystem (system:
-        let
-          pkgs = import nixpkgs { inherit system; };
-          inherit (pkgs.callPackage ./packaging/nix/rust.nix { }) rustPlatform;
-        in {
-          gds-images = pkgs.callPackage ./packaging/nix/apps/images/package.nix { inherit buildTag rustPlatform; };
         });
 
       apps = forEachSystem (system:
@@ -41,7 +33,6 @@
       nixosModules = nixpkgs.lib.genAttrs applicationNames (name:
         import (./packaging/nix/apps + "/${nixpkgs.lib.removePrefix "gds-" name}/module.nix") self
       ) // {
-        gds-images = import ./packaging/nix/apps/images/module.nix self;
         gds-portal = import ./packaging/nix/portal/module.nix self;
         default = {
           imports = map (name: self.nixosModules.${name}) applicationNames
@@ -52,7 +43,6 @@
       homeManagerModules = nixpkgs.lib.genAttrs applicationNames (name:
         import (./packaging/nix/apps + "/${nixpkgs.lib.removePrefix "gds-" name}/home-manager.nix") self
       ) // {
-        gds-images = import ./packaging/nix/apps/images/home-manager.nix self;
         gds-portal = import ./packaging/nix/portal/module.nix self;
         default = {
           imports = map (name: self.homeManagerModules.${name}) applicationNames

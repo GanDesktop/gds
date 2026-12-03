@@ -69,6 +69,7 @@ rustPlatform.buildRustPackage {
     "--skip=service::file_tags::tests::copy_from_writes_files_and_dirs_and_rejects_symlink_or_fifo_destinations"
     "--skip=service::file_tags::tests::extended_metadata_reads_referrer_email_and_charset_and_filters_invalid_values"
     "--skip=service::file_tags::tests::xattr_probes_distinguish_absence_malformed_values_and_io_failures"
+    "--skip=service::image::io::tests::atomic_save_preserves_unix_permissions_and_xdg_tags"
   ] ++ checkFlags;
   preCheck = ''
     export LD_LIBRARY_PATH="${lib.makeLibraryPath libraries}''${LD_LIBRARY_PATH:+:$LD_LIBRARY_PATH}"

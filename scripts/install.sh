@@ -25,20 +25,30 @@ warn() {
 
 usage() {
     cat <<'HELP'
-Install, upgrade, or remove GDS Files (and optional GDS Portal) for Linux.
+Install, upgrade, or remove GDS applications (Files, Images, and Portal) for Linux.
 
 Usage:
   curl -fsSL https://gds.gandesktop.dev/install.sh | bash
   curl -fsSL https://gds.gandesktop.dev/install.sh | bash -s -- [OPTIONS]
 
+Examples:
+  bash -s -- --enable files,images        Install GDS Files and GDS Images
+  bash -s -- -y --enable all              Install Files, Images, and Portal non-interactively
+  bash -s -- -y --enable images           Install or upgrade GDS Images only
+  bash -s -- -y                           Upgrade already-installed GDS components in place
+  bash -s -- --uninstall --enable images  Remove GDS Images only
+
 Options:
-  -y, --yes, --non-interactive  Skip interactive prompts and apply defaults
+  -y, --yes, --non-interactive  Skip interactive prompts and apply selection
+      --enable <COMPONENTS>     Select components to install, upgrade, or uninstall
+                                (comma-separated or repeatable: files, images, portal, all).
+                                On a fresh install, all components start unchecked by default.
       --with-portal             Include optional xdg-desktop-portal-gds backend
       --without-portal          Exclude xdg-desktop-portal-gds even if installed
-      --portal-only             Target only xdg-desktop-portal-gds (install or uninstall)
+      --portal-only             Shorthand for --enable portal
       --reinstall               Reinstall even when already at the target version
       --distro <ID:VER>         Override native target (e.g. ubuntu:24.04, arch:rolling)
-      --version <TAG>           Install a specific release tag (e.g. v0.0.2)
+      --version <TAG>           Install a specific release tag (e.g. v0.0.7)
       --nix                     Use the existing Nix installation via flake profile
       --dry-run                 Probe system, inspect installed versions, and print plan only
       --uninstall               Remove installed GDS packages (keeps user config and state)
@@ -300,12 +310,38 @@ compare_package_versions() {
     esac
 }
 
+parse_enable_list() {
+    local raw=$1
+    [[ -n $raw && $raw != *, ]] || fail '--enable requires one or more components (files, images, portal, all).'
+    local -a items=()
+    IFS=',' read -r -a items <<< "$raw"
+    local item
+    for item in "${items[@]}"; do
+        item=${item#"${item%%[![:space:]]*}"}
+        item=${item%"${item##*[![:space:]]}"}
+        case "$item" in
+            files) opt_enable_files=true ;;
+            images) opt_enable_images=true ;;
+            portal) opt_enable_portal=true ;;
+            all) opt_enable_all=true ;;
+            *) fail "Invalid --enable component '$item' (expected: files, images, portal, or all)." ;;
+        esac
+    done
+    opt_has_enable=true
+}
+
 parse_args() {
     opt_non_interactive=false
     if [[ ${GDS_NONINTERACTIVE:-} == 1 || ${GDS_NONINTERACTIVE:-} == true ]]; then
         opt_non_interactive=true
     fi
-    opt_portal='auto'
+    opt_has_enable=false
+    opt_enable_files=false
+    opt_enable_images=false
+    opt_enable_portal=false
+    opt_enable_all=false
+    opt_with_portal=false
+    opt_without_portal=false
     opt_portal_only=false
     opt_reinstall=false
     opt_distro=''
@@ -320,21 +356,21 @@ parse_args() {
             -y|--yes|--non-interactive)
                 opt_non_interactive=true
                 shift ;;
+            --enable=*)
+                parse_enable_list "${1#*=}"
+                shift ;;
+            --enable)
+                (($# >= 2)) || fail '--enable requires a component list (files, images, portal, all).'
+                parse_enable_list "$2"
+                shift 2 ;;
             --with-portal)
-                [[ $opt_portal != exclude ]] || fail '--with-portal cannot be combined with --without-portal.'
-                opt_portal='include'
+                opt_with_portal=true
                 shift ;;
             --without-portal)
-                if $opt_portal_only; then
-                    fail '--without-portal cannot be combined with --portal-only.'
-                fi
-                [[ $opt_portal != include ]] || fail '--without-portal cannot be combined with --with-portal.'
-                opt_portal='exclude'
+                opt_without_portal=true
                 shift ;;
             --portal-only)
-                [[ $opt_portal != exclude ]] || fail '--portal-only cannot be combined with --without-portal.'
                 opt_portal_only=true
-                opt_portal='include'
                 shift ;;
             --reinstall)
                 opt_reinstall=true
@@ -377,6 +413,22 @@ parse_args() {
         esac
     done
 
+    if $opt_with_portal && $opt_without_portal; then
+        fail '--with-portal cannot be combined with --without-portal.'
+    fi
+    if $opt_portal_only && $opt_without_portal; then
+        fail '--portal-only cannot be combined with --without-portal.'
+    fi
+    if $opt_portal_only && { $opt_enable_files || $opt_enable_images || $opt_enable_all; }; then
+        fail '--portal-only cannot be combined with other --enable components.'
+    fi
+    if $opt_without_portal && $opt_enable_portal; then
+        fail '--without-portal cannot be combined with --enable portal.'
+    fi
+    if $opt_portal_only; then
+        opt_has_enable=true
+        opt_enable_portal=true
+    fi
     if $opt_purge && ! $opt_uninstall; then
         fail '--purge can only be used with --uninstall.'
     fi
@@ -723,6 +775,10 @@ build_uninstall_lists() {
         remove_pkgs+=("$files_cur")
         display_pkgs+=("gds-files")
     fi
+    if $uninst_images; then
+        remove_pkgs+=("$images_cur")
+        display_pkgs+=("gds-images")
+    fi
     if $uninst_portal; then
         remove_pkgs+=("$portal_cur")
         display_pkgs+=("xdg-desktop-portal-gds")
@@ -738,12 +794,24 @@ print_uninstall_plan() {
     printf '\nGDS Uninstall Plan\n'
     printf '  Backend  : %s\n' "$backend"
     if [[ $show_indices == true ]]; then
-        local mark_files='[ ]' mark_portal='[ ]'
-        if $uninst_files; then mark_files='[x]'; fi
-        if $uninst_portal; then mark_portal='[x]'; fi
         printf '\n'
-        printf '  [1] %s %-24s %s\n' "$mark_files" 'gds-files' "$files_ver"
-        printf '  [2] %s %-24s %s\n' "$mark_portal" 'xdg-desktop-portal-gds' "$portal_ver"
+        local idx=0 comp mark pkg ver
+        for comp in "${uninstall_menu[@]}"; do
+            ((idx += 1))
+            mark='[ ]'
+            case "$comp" in
+                files)
+                    if $uninst_files; then mark='[x]'; fi
+                    pkg='gds-files'; ver=$files_ver ;;
+                images)
+                    if $uninst_images; then mark='[x]'; fi
+                    pkg='gds-images'; ver=$images_ver ;;
+                portal)
+                    if $uninst_portal; then mark='[x]'; fi
+                    pkg='xdg-desktop-portal-gds'; ver=$portal_ver ;;
+            esac
+            printf '  [%d] %s %-24s %s\n' "$idx" "$mark" "$pkg" "$ver"
+        done
         printf '\n'
     fi
     if ((${#display_pkgs[@]} > 0)); then
@@ -763,11 +831,11 @@ print_uninstall_plan() {
 }
 
 run_uninstall() {
-    local files_info portal_info legacy_info
-    local files_cur='' files_ver='' portal_cur='' portal_ver='' legacy_cur=''
-    local has_files=false has_portal=false has_legacy=false
-    local uninst_files=false uninst_portal=false uninst_legacy=false
-    local -a remove_pkgs=() display_pkgs=() purge_dirs=()
+    local files_info images_info portal_info legacy_info
+    local files_cur='' files_ver='' images_cur='' images_ver='' portal_cur='' portal_ver='' legacy_cur=''
+    local has_files=false has_images=false has_portal=false has_legacy=false
+    local uninst_files=false uninst_images=false uninst_portal=false uninst_legacy=false
+    local -a uninstall_menu=() remove_pkgs=() display_pkgs=() purge_dirs=()
 
     if $opt_purge; then
         resolve_purge_dirs
@@ -776,32 +844,70 @@ run_uninstall() {
     if files_info=$(query_installed_pkg 'gds-files'); then
         IFS=$'\t' read -r files_cur files_ver <<< "$files_info"
         has_files=true
+        uninstall_menu+=('files')
+    fi
+    if images_info=$(query_installed_pkg 'gds-images'); then
+        IFS=$'\t' read -r images_cur images_ver <<< "$images_info"
+        has_images=true
+        uninstall_menu+=('images')
     fi
     if portal_info=$(query_installed_pkg 'xdg-desktop-portal-gds'); then
         IFS=$'\t' read -r portal_cur portal_ver <<< "$portal_info"
         has_portal=true
+        uninstall_menu+=('portal')
     fi
     if $use_nix && legacy_info=$(query_legacy_nix_suite); then
         IFS=$'\t' read -r legacy_cur _ <<< "$legacy_info"
         has_legacy=true
     fi
 
-    if $has_legacy && { $opt_portal_only || [[ $opt_portal == exclude ]]; }; then
-        fail "Legacy combined Nix package 'gds' cannot be partially uninstalled. Run --uninstall without --portal-only/--without-portal, or upgrade first to split packages."
+    if $has_legacy; then
+        if $opt_without_portal; then
+            fail "Legacy combined Nix package 'gds' cannot be partially uninstalled. Run --uninstall without --without-portal, or upgrade first to split packages."
+        fi
+        if $opt_has_enable && ! $opt_enable_all; then
+            if { $opt_enable_files && ! { $opt_enable_portal || $opt_with_portal; }; } || \
+               { { $opt_enable_portal || $opt_with_portal; } && ! $opt_enable_files; }; then
+                fail "Legacy combined Nix package 'gds' cannot be partially uninstalled. Run --uninstall without restricting to files or portal, or upgrade first to split packages."
+            fi
+        fi
     fi
 
-    if $opt_portal_only; then
-        uninst_portal=$has_portal
+    if $opt_has_enable; then
+        if $opt_enable_all; then
+            uninst_files=$has_files
+            uninst_images=$has_images
+            uninst_legacy=$has_legacy
+            if ! $opt_without_portal; then
+                uninst_portal=$has_portal
+            fi
+        else
+            if $opt_enable_files; then uninst_files=$has_files; fi
+            if $opt_enable_images; then uninst_images=$has_images; fi
+            if { $opt_enable_portal || $opt_with_portal; } && ! $opt_without_portal; then
+                uninst_portal=$has_portal
+            fi
+            if $has_legacy && $opt_enable_files && { $opt_enable_portal || $opt_with_portal; }; then
+                uninst_legacy=true
+            fi
+        fi
     else
         uninst_files=$has_files
+        uninst_images=$has_images
         uninst_legacy=$has_legacy
-        if [[ $opt_portal != exclude ]]; then
+        if ! $opt_without_portal; then
             uninst_portal=$has_portal
         fi
     fi
 
-    if $opt_purge && { { $has_files && ! $uninst_files; } || { $has_legacy && ! $uninst_legacy; }; }; then
-        fail '--purge cannot be used while keeping gds-files installed.'
+    if $opt_purge; then
+        local -a kept_apps=()
+        if $has_files && ! $uninst_files; then kept_apps+=('gds-files'); fi
+        if $has_images && ! $uninst_images; then kept_apps+=('gds-images'); fi
+        if $has_legacy && ! $uninst_legacy; then kept_apps+=('gds'); fi
+        if ((${#kept_apps[@]} > 0)); then
+            fail "--purge cannot be used while keeping ${kept_apps[*]} installed."
+        fi
     fi
 
     build_uninstall_lists
@@ -810,6 +916,8 @@ run_uninstall() {
         if ! $opt_purge || ((${#purge_dirs[@]} == 0)); then
             if $opt_portal_only; then
                 printf 'xdg-desktop-portal-gds is not currently installed.\n'
+            elif $opt_has_enable && ! $opt_enable_all; then
+                printf 'Selected GDS components are not currently installed.\n'
             else
                 printf 'GDS is not currently installed.\n'
             fi
@@ -824,7 +932,7 @@ run_uninstall() {
     fi
 
     local can_toggle=false
-    if $has_files && $has_portal && ! $has_legacy && ! $opt_portal_only && [[ $opt_portal == auto ]]; then
+    if ((${#uninstall_menu[@]} >= 2)) && ! $has_legacy && ! $opt_has_enable && ! $opt_without_portal; then
         can_toggle=true
     fi
 
@@ -832,11 +940,11 @@ run_uninstall() {
         print_uninstall_plan false
     else
         open_tty_fd
-        local reply=''
+        local reply='' max_idx=${#uninstall_menu[@]}
         while true; do
             print_uninstall_plan "$can_toggle"
             if $can_toggle; then
-                printf '\nToggle [1-2], or proceed with uninstall? [y/N]: '
+                printf '\nToggle [1-%d], a to toggle all, or proceed with uninstall? [y/N]: ' "$max_idx"
             else
                 printf '\nProceed with uninstall? [y/N]: '
             fi
@@ -846,36 +954,64 @@ run_uninstall() {
                 return 0
             fi
             case "$reply" in
-                1)
-                    if $can_toggle; then
-                        if $uninst_files && $opt_purge; then
-                            printf 'Cannot keep gds-files when --purge is enabled.\n'
-                        else
-                            if $uninst_files; then uninst_files=false; else uninst_files=true; fi
-                            build_uninstall_lists
-                        fi
-                    else
-                        close_tty_fd
-                        printf 'Uninstall cancelled.\n'
-                        return 0
-                    fi ;;
-                2)
-                    if $can_toggle; then
-                        if $uninst_portal; then uninst_portal=false; else uninst_portal=true; fi
-                        build_uninstall_lists
-                    else
-                        close_tty_fd
-                        printf 'Uninstall cancelled.\n'
-                        return 0
-                    fi ;;
                 [yY]|[yY][eE][sS])
                     break ;;
                 ''|[nN]|[nN][oO]|[qQ])
                     close_tty_fd
                     printf 'Uninstall cancelled.\n'
                     return 0 ;;
-                *)
+                [aA])
                     if $can_toggle; then
+                        local all_selected=true comp
+                        for comp in "${uninstall_menu[@]}"; do
+                            case "$comp" in
+                                files) if ! $uninst_files; then all_selected=false; fi ;;
+                                images) if ! $uninst_images; then all_selected=false; fi ;;
+                                portal) if ! $uninst_portal; then all_selected=false; fi ;;
+                            esac
+                        done
+                        if $all_selected; then
+                            if $opt_purge && { $has_files || $has_images; }; then
+                                printf 'Cannot keep GDS applications when --purge is enabled.\n'
+                            else
+                                uninst_files=false
+                                uninst_images=false
+                                uninst_portal=false
+                            fi
+                        else
+                            uninst_files=$has_files
+                            uninst_images=$has_images
+                            uninst_portal=$has_portal
+                        fi
+                        build_uninstall_lists
+                    else
+                        close_tty_fd
+                        printf 'Uninstall cancelled.\n'
+                        return 0
+                    fi ;;
+                *)
+                    if $can_toggle && [[ $reply =~ ^[1-9][0-9]*$ ]] && ((reply >= 1 && reply <= max_idx)); then
+                        local chosen=${uninstall_menu[$((reply - 1))]}
+                        case "$chosen" in
+                            files)
+                                if $uninst_files && $opt_purge; then
+                                    printf 'Cannot keep gds-files when --purge is enabled.\n'
+                                else
+                                    if $uninst_files; then uninst_files=false; else uninst_files=true; fi
+                                    build_uninstall_lists
+                                fi ;;
+                            images)
+                                if $uninst_images && $opt_purge; then
+                                    printf 'Cannot keep gds-images when --purge is enabled.\n'
+                                else
+                                    if $uninst_images; then uninst_images=false; else uninst_images=true; fi
+                                    build_uninstall_lists
+                                fi ;;
+                            portal)
+                                if $uninst_portal; then uninst_portal=false; else uninst_portal=true; fi
+                                build_uninstall_lists ;;
+                        esac
+                    elif $can_toggle; then
                         printf 'Invalid choice: %s.\n' "$reply"
                     else
                         close_tty_fd
@@ -943,7 +1079,10 @@ resolve_release() {
 
     if $use_nix; then
         files_tgt_ver=${release_tag#v}
+        images_tgt_ver=${release_tag#v}
         portal_tgt_ver=${release_tag#v}
+        files_available=true
+        images_available=true
         portal_available=true
         return 0
     fi
@@ -973,8 +1112,19 @@ resolve_release() {
         [[ $c_file =~ ^[a-zA-Z0-9][a-zA-Z0-9._~+-]*$ && $c_file != */* && $c_file != .* ]] || fail 'Unsafe MANIFEST filename.'
         [[ $c_sha =~ ^[[:xdigit:]]{64}$ ]] || fail 'Invalid SHA-256 entry in MANIFEST.'
 
-        if [[ $c_comp == files && $c_backend == "$backend" && $c_distro == "$upstream_distro" && $c_arch == "$pkg_arch" ]]; then
-            avail_vers+=("$c_ver")
+        if [[ ( $c_comp == files || $c_comp == images ) && $c_backend == "$backend" && $c_distro == "$upstream_distro" && $c_arch == "$pkg_arch" ]]; then
+            local seen_ver=false existing_ver
+            if ((${#avail_vers[@]} > 0)); then
+                for existing_ver in "${avail_vers[@]}"; do
+                    if [[ $existing_ver == "$c_ver" ]]; then
+                        seen_ver=true
+                        break
+                    fi
+                done
+            fi
+            if ! $seen_ver; then
+                avail_vers+=("$c_ver")
+            fi
         fi
     done < "$GDS_INSTALL_TMP/MANIFEST"
 
@@ -1020,8 +1170,9 @@ resolve_release() {
     fi
 
     files_tgt_ver='' files_filename='' files_sha=''
+    images_tgt_ver='' images_filename='' images_sha=''
     portal_tgt_ver='' portal_filename='' portal_sha=''
-    local files_hits=0 portal_hits=0
+    local files_hits=0 images_hits=0 portal_hits=0
     while IFS= read -r line || [[ -n $line ]]; do
         line=${line%$'\r'}
         [[ -n $line && $line != \#* ]] || continue
@@ -1031,6 +1182,9 @@ resolve_release() {
                 files)
                     files_tgt_ver=$c_pkgver; files_filename=$c_file; files_sha=$c_sha
                     ((files_hits += 1)) ;;
+                images)
+                    images_tgt_ver=$c_pkgver; images_filename=$c_file; images_sha=$c_sha
+                    ((images_hits += 1)) ;;
                 portal)
                     portal_tgt_ver=$c_pkgver; portal_filename=$c_file; portal_sha=$c_sha
                     ((portal_hits += 1)) ;;
@@ -1038,22 +1192,55 @@ resolve_release() {
         fi
     done < "$GDS_INSTALL_TMP/MANIFEST"
 
-    ((files_hits == 1)) || fail "Expected one files package for $upstream_distro:$resolved_ver ($pkg_arch) in $release_tag; found $files_hits."
+    if ((files_hits == 1)); then
+        files_available=true
+    elif ((files_hits == 0)); then
+        files_available=false
+        if $opt_enable_files; then
+            fail "Expected one files package for $upstream_distro:$resolved_ver ($pkg_arch) in $release_tag; found 0."
+        fi
+    else
+        fail "Expected at most one files package for $upstream_distro:$resolved_ver ($pkg_arch) in $release_tag; found $files_hits."
+    fi
+
+    if ((images_hits == 1)); then
+        images_available=true
+    elif ((images_hits == 0)); then
+        images_available=false
+        if $opt_enable_images; then
+            fail "Expected one images package for $upstream_distro:$resolved_ver ($pkg_arch) in $release_tag; found 0."
+        fi
+    else
+        fail "Expected at most one images package for $upstream_distro:$resolved_ver ($pkg_arch) in $release_tag; found $images_hits."
+    fi
+
     if ((portal_hits == 1)); then
         portal_available=true
     elif ((portal_hits == 0)); then
         portal_available=false
-        [[ $opt_portal != include ]] || fail "Expected one portal package for $upstream_distro:$resolved_ver ($pkg_arch) in $release_tag; found 0."
+        if $opt_enable_portal || $opt_with_portal; then
+            fail "Expected one portal package for $upstream_distro:$resolved_ver ($pkg_arch) in $release_tag; found 0."
+        fi
     else
         fail "Expected at most one portal package for $upstream_distro:$resolved_ver ($pkg_arch) in $release_tag; found $portal_hits."
+    fi
+
+    if ! $files_available && ! $images_available && ! $portal_available; then
+        fail "No packages available for $upstream_distro:$resolved_ver ($pkg_arch) in $release_tag."
     fi
 }
 
 inspect_installed() {
     files_cur_pkg=''; files_cur_ver=''; files_state='fresh'
+    images_cur_pkg=''; images_cur_ver=''; images_state='fresh'
     portal_cur_pkg=''; portal_cur_ver=''; portal_state='fresh'
     legacy_nix_pkg=''; legacy_nix_ver=''
-    classify_component_state files 'gds-files' "$files_tgt_ver"
+    if $files_available; then
+        classify_component_state files 'gds-files' "$files_tgt_ver"
+    fi
+    if $images_available; then
+        classify_component_state images 'gds-images' "$images_tgt_ver"
+    fi
     if $portal_available; then
         classify_component_state portal 'xdg-desktop-portal-gds' "$portal_tgt_ver"
     fi
@@ -1062,14 +1249,14 @@ inspect_installed() {
         local legacy_info
         if legacy_info=$(query_legacy_nix_suite); then
             IFS=$'\t' read -r legacy_nix_pkg legacy_nix_ver <<< "$legacy_info"
-            if $opt_portal_only && [[ -z $files_cur_pkg ]]; then
-                fail "Legacy combined Nix package 'gds' cannot be upgraded with --portal-only alone because removing 'gds' would also remove gds-files. Re-run without --portal-only to migrate to split packages."
+            if $opt_has_enable && ! $opt_enable_all && { $opt_enable_portal || $opt_with_portal; } && ! $opt_enable_files && [[ -z $files_cur_pkg ]]; then
+                fail "Legacy combined Nix package 'gds' cannot be upgraded with portal-only selection because removing 'gds' would also remove gds-files. Re-run with --enable files,portal (or without --enable) to migrate to split packages."
             fi
             local legacy_label='legacy gds'
             if [[ $legacy_nix_ver != legacy ]]; then
                 legacy_label="gds $legacy_nix_ver"
             fi
-            if [[ $files_state == fresh ]]; then
+            if $files_available && [[ $files_state == fresh ]]; then
                 files_cur_pkg=$legacy_nix_pkg
                 files_cur_ver=$legacy_label
                 files_state='upgrade'
@@ -1082,23 +1269,50 @@ inspect_installed() {
         fi
     fi
 
-    select_files=true
-    if $opt_portal_only; then
-        select_files=false
-    fi
+    select_files=false
+    select_images=false
     select_portal=false
+    files_auto_included=false
+    images_auto_included=false
     portal_auto_included=false
-    if $portal_available; then
-        case "$opt_portal" in
-            include) select_portal=true ;;
-            exclude) select_portal=false ;;
-            auto)
-                if [[ $portal_state != fresh ]]; then
-                    select_portal=true
-                    portal_auto_included=true
-                fi ;;
-        esac
+
+    if $opt_has_enable; then
+        if $opt_enable_all; then
+            if $files_available; then select_files=true; fi
+            if $images_available; then select_images=true; fi
+            if $portal_available && ! $opt_without_portal; then select_portal=true; fi
+        else
+            if $opt_enable_files && $files_available; then select_files=true; fi
+            if $opt_enable_images && $images_available; then select_images=true; fi
+            if { $opt_enable_portal || $opt_with_portal; } && $portal_available && ! $opt_without_portal; then
+                select_portal=true
+            fi
+        fi
+    else
+        # Fresh installs start with all components unchecked; already-installed
+        # components are auto-included for in-place upgrades.
+        if $files_available && [[ $files_state != fresh ]]; then
+            select_files=true
+            files_auto_included=true
+        fi
+        if $images_available && [[ $images_state != fresh ]]; then
+            select_images=true
+            images_auto_included=true
+        fi
+        if $portal_available; then
+            if $opt_with_portal; then
+                select_portal=true
+            elif ! $opt_without_portal && [[ $portal_state != fresh ]]; then
+                select_portal=true
+                portal_auto_included=true
+            fi
+        fi
     fi
+
+    menu_components=()
+    if $files_available; then menu_components+=('files'); fi
+    if $images_available; then menu_components+=('images'); fi
+    if $portal_available; then menu_components+=('portal'); fi
 }
 
 format_component_status() {
@@ -1145,6 +1359,7 @@ print_summary() {
 
     local -a active_states=()
     if $select_files; then active_states+=("$files_state"); fi
+    if $select_images; then active_states+=("$images_state"); fi
     if $select_portal; then active_states+=("$portal_state"); fi
 
     printf '\nGDS Installer (release %s)\n' "$release_tag"
@@ -1163,43 +1378,68 @@ print_summary() {
         printf '  Action : %s\n\n' "$(overall_action_label)"
     fi
 
-    local mark_files='[ ]' mark_portal='[ ]'
-    if $select_files; then mark_files='[x]'; fi
-    if $select_portal; then mark_portal='[x]'; fi
-
-    local idx1='' idx2=''
-    if $show_indices; then
-        idx1='[1] '
-        idx2='[2] '
-    fi
-
-    printf '  %s%s %-24s %s\n' "$idx1" "$mark_files" 'gds-files' "$(format_component_status "$files_state" "$files_cur_ver" "$files_tgt_ver")"
-    if $portal_available; then
-        local suffix=''
-        if $portal_auto_included && $select_portal; then
+    local idx=0 comp idx_prefix mark pkg state cur tgt auto suffix
+    for comp in "${menu_components[@]}"; do
+        ((idx += 1))
+        idx_prefix=''
+        if [[ $show_indices == true ]]; then
+            idx_prefix="[$idx] "
+        fi
+        mark='[ ]'
+        auto=false
+        case "$comp" in
+            files)
+                if $select_files; then mark='[x]'; fi
+                pkg='gds-files'; state=$files_state; cur=$files_cur_ver; tgt=$files_tgt_ver
+                if $files_auto_included && $select_files; then auto=true; fi ;;
+            images)
+                if $select_images; then mark='[x]'; fi
+                pkg='gds-images'; state=$images_state; cur=$images_cur_ver; tgt=$images_tgt_ver
+                if $images_auto_included && $select_images; then auto=true; fi ;;
+            portal)
+                if $select_portal; then mark='[x]'; fi
+                pkg='xdg-desktop-portal-gds'; state=$portal_state; cur=$portal_cur_ver; tgt=$portal_tgt_ver
+                if $portal_auto_included && $select_portal; then auto=true; fi ;;
+        esac
+        suffix=''
+        if $auto; then
             suffix=' (installed, auto-included)'
         fi
-        printf '  %s%s %-24s %s%s\n' "$idx2" "$mark_portal" 'xdg-desktop-portal-gds' "$(format_component_status "$portal_state" "$portal_cur_ver" "$portal_tgt_ver")" "$suffix"
-    fi
+        printf '  %s%s %-24s %s%s\n' "$idx_prefix" "$mark" "$pkg" "$(format_component_status "$state" "$cur" "$tgt")" "$suffix"
+    done
 }
 
 select_components() {
+    local had_selection=false
+    if $select_files || $select_images || $select_portal; then
+        had_selection=true
+    fi
+
     if $opt_dry_run; then
         print_summary false
+        if ! $had_selection; then
+            printf '\nTip: Pass --enable files,images (or --enable all) to select components.\n'
+        fi
         printf '\nDry run complete; no changes were made.\n'
         return 1
     fi
 
     if $opt_non_interactive; then
+        if ! $had_selection; then
+            fail 'No components selected. Pass --enable files,images (or --enable all) with -y, or run interactively.'
+        fi
         if ! $opt_reinstall; then
             if $select_files && [[ $files_state == same ]]; then
                 select_files=false
+            fi
+            if $select_images && [[ $images_state == same ]]; then
+                select_images=false
             fi
             if $select_portal && [[ $portal_state == same ]]; then
                 select_portal=false
             fi
         fi
-        if ! $select_files && ! $select_portal; then
+        if ! $select_files && ! $select_images && ! $select_portal; then
             printf 'GDS is already up to date (%s). Pass --reinstall to reinstall.\n' "$release_tag"
             return 1
         fi
@@ -1217,11 +1457,11 @@ select_components() {
         fi
     fi
 
-    local choice=''
+    local choice='' max_idx=${#menu_components[@]}
     while true; do
         print_summary true
-        if $portal_available; then
-            printf '\nToggle [1-2], press Enter to continue, or q to cancel: '
+        if ((max_idx > 1)); then
+            printf '\nToggle [1-%d], a to toggle all, press Enter to continue, or q to cancel: ' "$max_idx"
         else
             printf '\nToggle [1], press Enter to continue, or q to cancel: '
         fi
@@ -1232,24 +1472,43 @@ select_components() {
         case "$choice" in
             '')
                 break ;;
-            1)
-                if $select_files; then select_files=false; else select_files=true; fi ;;
-            2)
-                if $portal_available; then
-                    if $select_portal; then select_portal=false; else select_portal=true; fi
+            [aA])
+                local all_selected=true comp
+                for comp in "${menu_components[@]}"; do
+                    case "$comp" in
+                        files) if ! $select_files; then all_selected=false; fi ;;
+                        images) if ! $select_images; then all_selected=false; fi ;;
+                        portal) if ! $select_portal; then all_selected=false; fi ;;
+                    esac
+                done
+                if $all_selected; then
+                    select_files=false
+                    select_images=false
+                    select_portal=false
                 else
-                    printf 'Invalid choice: 2.\n'
+                    if $files_available; then select_files=true; fi
+                    if $images_available; then select_images=true; fi
+                    if $portal_available; then select_portal=true; fi
                 fi ;;
             q|Q)
                 close_tty_fd
                 printf 'Installation cancelled.\n'
                 return 1 ;;
             *)
-                printf 'Invalid choice: %s.\n' "$choice" ;;
+                if [[ $choice =~ ^[1-9][0-9]*$ ]] && ((choice >= 1 && choice <= max_idx)); then
+                    local chosen=${menu_components[$((choice - 1))]}
+                    case "$chosen" in
+                        files) if $select_files; then select_files=false; else select_files=true; fi ;;
+                        images) if $select_images; then select_images=false; else select_images=true; fi ;;
+                        portal) if $select_portal; then select_portal=false; else select_portal=true; fi ;;
+                    esac
+                else
+                    printf 'Invalid choice: %s.\n' "$choice"
+                fi ;;
         esac
     done
 
-    if ! $select_files && ! $select_portal; then
+    if ! $select_files && ! $select_images && ! $select_portal; then
         close_tty_fd
         printf 'No components selected. Cancelled.\n'
         return 1
@@ -1257,6 +1516,7 @@ select_components() {
 
     local all_same=true
     if $select_files && [[ $files_state != same ]]; then all_same=false; fi
+    if $select_images && [[ $images_state != same ]]; then all_same=false; fi
     if $select_portal && [[ $portal_state != same ]]; then all_same=false; fi
 
     if $all_same && ! $opt_reinstall; then
@@ -1269,6 +1529,7 @@ select_components() {
         fi
     elif ! $opt_reinstall; then
         if $select_files && [[ $files_state == same ]]; then select_files=false; fi
+        if $select_images && [[ $images_state == same ]]; then select_images=false; fi
         if $select_portal && [[ $portal_state == same ]]; then select_portal=false; fi
     fi
 
@@ -1286,6 +1547,10 @@ install_selected() {
         if $select_files; then
             if [[ -n $files_cur_pkg ]]; then nix_remove_raw+=("$files_cur_pkg"); fi
             nix_add+=("$flake_ref#gds-files")
+        fi
+        if $select_images; then
+            if [[ -n $images_cur_pkg ]]; then nix_remove_raw+=("$images_cur_pkg"); fi
+            nix_add+=("$flake_ref#gds-images")
         fi
         if $select_portal; then
             if [[ -n $portal_cur_pkg ]]; then nix_remove_raw+=("$portal_cur_pkg"); fi
@@ -1325,6 +1590,14 @@ install_selected() {
         selected_states+=("$files_state")
         if [[ ( $files_cur_pkg == *-git || $files_cur_pkg == *-bin ) && $files_filename != *-git-* && $files_filename != *-bin-* ]]; then
             pac_conflicts+=("$files_cur_pkg")
+        fi
+    fi
+    if $select_images; then
+        selected_files+=("$images_filename")
+        selected_hashes+=("$images_sha")
+        selected_states+=("$images_state")
+        if [[ ( $images_cur_pkg == *-git || $images_cur_pkg == *-bin ) && $images_filename != *-git-* && $images_filename != *-bin-* ]]; then
+            pac_conflicts+=("$images_cur_pkg")
         fi
     fi
     if $select_portal; then
@@ -1416,8 +1689,14 @@ verify_and_report() {
     if $select_files && command -v gds-files >/dev/null 2>&1; then
         gds-files --help >/dev/null
     fi
+    if $select_images && command -v gds-images >/dev/null 2>&1; then
+        gds-images --help >/dev/null
+    fi
     if $select_files; then
         printf '\nGDS Files (%s) is ready. Open it from your application menu or run: gds-files\n' "$release_tag"
+    fi
+    if $select_images; then
+        printf '\nGDS Images (%s) is ready. Open it from your application menu or run: gds-images\n' "$release_tag"
     fi
     if $select_portal; then
         printf 'GDS Portal installed. Desktop routing is unchanged; enable it manually if desired:\n'

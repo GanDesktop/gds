@@ -128,10 +128,10 @@ sudo nixos-rebuild switch --flake .
 Prebuilt `x86_64` packages cover Arch Linux, Debian 13, Ubuntu 24.04 & 26.04 LTS, and Fedora 43 & 44 (as well as compatible rolling, interim Ubuntu, and derivative distributions such as CachyOS, Linux Mint, and Nobara). Run:
 
 ```sh
-curl -fsSL https://gds.gandesktop.dev/install.sh | bash
+curl -fsSL https://gds.gandesktop.dev/install.sh | bash -s -- --enable files
 ```
 
-Interactive terminals let you review install/upgrade state and toggle optional GDS Portal installation; pass `-y` (`bash -s -- -y` or `-y --with-portal`) for non-interactive runs, or `--dry-run` to preview the resolved target without modifying the system. Re-running the same command upgrades an existing installation in place. To remove GDS later, pass `bash -s -- --uninstall` (preserves user settings, state, and cache in `~/.config/gds`, `~/.local/state/gds`, and `~/.cache/gds`), `--uninstall --portal-only` to remove only GDS Portal, or `--uninstall --purge` to also delete GDS user data directories. You can also download packages directly from [GitHub Releases](https://github.com/GanDesktop/gds/releases) and follow the [Portal configuration guide](../../docs/apps/files/fedora.md#optional-gds-portal).
+Interactive terminals let you review install/upgrade state and toggle GDS Files, GDS Images, and optional GDS Portal (`curl -fsSL https://gds.gandesktop.dev/install.sh | bash` starts with all components unchecked on fresh installs); pass `-y --enable files` (or `-y --enable files,portal` / `-y --enable all`) for non-interactive runs, or `--dry-run` to preview the resolved target without modifying the system. Re-running `install.sh` without `--enable` upgrades already-installed components in place. To remove GDS later, pass `bash -s -- --uninstall` (preserves user settings, state, and cache in `~/.config/gds`, `~/.local/state/gds`, and `~/.cache/gds`), `--uninstall --enable portal` (or `--portal-only`) to remove only GDS Portal, or `--uninstall --purge` to also delete GDS user data directories. You can also download packages directly from [GitHub Releases](https://github.com/GanDesktop/gds/releases) and follow the [Portal configuration guide](../../docs/apps/files/fedora.md#optional-gds-portal).
 
 After installation, open **GDS Files** from the application menu or run `gds-files`.
 

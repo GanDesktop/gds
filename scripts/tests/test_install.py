@@ -13,20 +13,26 @@ SCRIPTS_DIR = Path(__file__).resolve().parents[1]
 INSTALLER = SCRIPTS_DIR / 'install.sh'
 MANIFEST_SCRIPT = SCRIPTS_DIR / 'generate-release-manifest.py'
 
-PACKAGES = [
-    'gds-files-1.2.3-1-x86_64.pkg.tar.zst',
-    'xdg-desktop-portal-gds-1.2.3-1-x86_64.pkg.tar.zst',
-    'gds-files_1.2.3-1~debian13_amd64.deb',
-    'xdg-desktop-portal-gds_1.2.3-1~debian13_amd64.deb',
-    'gds-files_1.2.3-1~ubuntu24.04_amd64.deb',
-    'xdg-desktop-portal-gds_1.2.3-1~ubuntu24.04_amd64.deb',
-    'gds-files_1.2.3-1~ubuntu26.04_amd64.deb',
-    'xdg-desktop-portal-gds_1.2.3-1~ubuntu26.04_amd64.deb',
-    'gds-files-1.2.3-1.fc43.x86_64.rpm',
-    'xdg-desktop-portal-gds-1.2.3-1.fc43.x86_64.rpm',
-    'gds-files-1.2.3-1.fc44.x86_64.rpm',
-    'xdg-desktop-portal-gds-1.2.3-1.fc44.x86_64.rpm',
-]
+PACKAGES = {
+    ('arch', 'files'): 'gds-files-1.2.3-1-x86_64.pkg.tar.zst',
+    ('arch', 'images'): 'gds-images-1.2.3-1-x86_64.pkg.tar.zst',
+    ('arch', 'portal'): 'xdg-desktop-portal-gds-1.2.3-1-x86_64.pkg.tar.zst',
+    ('debian-13', 'files'): 'gds-files_1.2.3-1~debian13_amd64.deb',
+    ('debian-13', 'images'): 'gds-images_1.2.3-1~debian13_amd64.deb',
+    ('debian-13', 'portal'): 'xdg-desktop-portal-gds_1.2.3-1~debian13_amd64.deb',
+    ('ubuntu-24.04', 'files'): 'gds-files_1.2.3-1~ubuntu24.04_amd64.deb',
+    ('ubuntu-24.04', 'images'): 'gds-images_1.2.3-1~ubuntu24.04_amd64.deb',
+    ('ubuntu-24.04', 'portal'): 'xdg-desktop-portal-gds_1.2.3-1~ubuntu24.04_amd64.deb',
+    ('ubuntu-26.04', 'files'): 'gds-files_1.2.3-1~ubuntu26.04_amd64.deb',
+    ('ubuntu-26.04', 'images'): 'gds-images_1.2.3-1~ubuntu26.04_amd64.deb',
+    ('ubuntu-26.04', 'portal'): 'xdg-desktop-portal-gds_1.2.3-1~ubuntu26.04_amd64.deb',
+    ('fedora-43', 'files'): 'gds-files-1.2.3-1.fc43.x86_64.rpm',
+    ('fedora-43', 'images'): 'gds-images-1.2.3-1.fc43.x86_64.rpm',
+    ('fedora-43', 'portal'): 'xdg-desktop-portal-gds-1.2.3-1.fc43.x86_64.rpm',
+    ('fedora-44', 'files'): 'gds-files-1.2.3-1.fc44.x86_64.rpm',
+    ('fedora-44', 'images'): 'gds-images-1.2.3-1.fc44.x86_64.rpm',
+    ('fedora-44', 'portal'): 'xdg-desktop-portal-gds-1.2.3-1.fc44.x86_64.rpm',
+}
 
 STUB = r'''#!/usr/bin/env python3
 import itertools
@@ -191,7 +197,7 @@ elif name == 'pacman':
 elif name == 'nix':
     if 'profile' in args and 'list' in args:
         print(os.environ.get('TEST_NIX_PROFILE_JSON', '{"elements":{}}'))
-elif name == 'gds-files':
+elif name in ('gds-files', 'gds-images'):
     sys.exit(0)
 '''
 
@@ -214,7 +220,7 @@ class InstallerTests(unittest.TestCase):
         self.release_dir.mkdir(parents=True)
         self.channels_dir.mkdir(parents=True)
         (self.channels_dir / 'stable').write_text('v1.2.3\n', encoding='utf-8')
-        for name in PACKAGES:
+        for name in PACKAGES.values():
             (self.release_dir / name).write_bytes(name.encode())
 
         manifest_mod = load_manifest_module()
@@ -236,7 +242,7 @@ class InstallerTests(unittest.TestCase):
         bindir.mkdir()
         for command in (
             'curl', 'uname', 'getconf', 'sudo', 'pacman', 'pacman-conf', 'vercmp',
-            'apt-get', 'dpkg', 'dpkg-query', 'dnf', 'rpm', 'nix', 'gds-files',
+            'apt-get', 'dpkg', 'dpkg-query', 'dnf', 'rpm', 'nix', 'gds-files', 'gds-images',
         ):
             stub = bindir / command
             stub_body = STUB.removeprefix('#!/usr/bin/env python3\n')
@@ -312,33 +318,44 @@ class InstallerTests(unittest.TestCase):
                 manifest_mod.build_manifest_and_sums('v1.2.3', bad_path, ('debian', '13'))
 
     def test_tier1_fresh_install_apt_resilience_and_cleanup(self):
+        # Fresh non-interactive install without --enable fails cleanly without invoking package managers.
+        self.write_os_release(ID='ubuntu', VERSION_ID='24.04')
+        result = self.run_installer(['-y'])
+        self.assertNotEqual(result.returncode, 0)
+        self.assertIn('--enable', result.stderr)
+        self.assertEqual(self.commands('apt-get'), [])
+
         cases = [
-            ('arch', '', 'pacman', PACKAGES[0]),
-            ('debian', '13', 'apt-get', PACKAGES[2]),
-            ('ubuntu', '24.04', 'apt-get', PACKAGES[4]),
-            ('ubuntu', '26.04', 'apt-get', PACKAGES[6]),
-            ('fedora', '43', 'dnf', PACKAGES[8]),
-            ('fedora', '44', 'dnf', PACKAGES[10]),
+            ('arch', '', 'pacman', 'arch'),
+            ('debian', '13', 'apt-get', 'debian-13'),
+            ('ubuntu', '24.04', 'apt-get', 'ubuntu-24.04'),
+            ('ubuntu', '26.04', 'apt-get', 'ubuntu-26.04'),
+            ('fedora', '43', 'dnf', 'fedora-43'),
+            ('fedora', '44', 'dnf', 'fedora-44'),
         ]
-        for distro, ver, manager, expected_pkg in cases:
+        for distro, ver, manager, key in cases:
             with self.subTest(distro=distro, ver=ver):
                 self.write_os_release(ID=distro, VERSION_ID=ver)
-                result = self.run_installer(['-y'])
+                result = self.run_installer(['-y', '--enable', 'files,images'])
                 self.assertEqual(result.returncode, 0, result.stderr)
                 mgr_cmds = self.commands(manager)
                 if manager == 'apt-get':
                     # Cached APT lists exist, so direct install succeeds without running apt-get update.
                     self.assertEqual(mgr_cmds[0][1], 'install')
                 paths = [arg for arg in mgr_cmds[-1] if arg.startswith('/')]
-                self.assertEqual([Path(p).name for p in paths], [expected_pkg])
+                self.assertEqual(
+                    [Path(p).name for p in paths],
+                    [PACKAGES[(key, 'files')], PACKAGES[(key, 'images')]],
+                )
                 self.assertTrue(all(not Path(p).exists() for p in paths))
                 self.assertTrue(any(c == ['gds-files', '--help'] for c in self.commands('gds-files')))
+                self.assertTrue(any(c == ['gds-images', '--help'] for c in self.commands('gds-images')))
 
         # When direct apt-get install fails due to stale index, install.sh retries after apt-get update.
         marker = self.root / 'apt-updated'
         self.write_os_release(ID='ubuntu', VERSION_ID='24.04')
         result = self.run_installer(
-            ['-y'],
+            ['-y', '--enable', 'files'],
             extra_env={'TEST_APT_FAIL_DIRECT': '1', 'TEST_APT_UPDATED_MARKER': str(marker)},
         )
         self.assertEqual(result.returncode, 0, result.stderr)
@@ -346,37 +363,37 @@ class InstallerTests(unittest.TestCase):
 
     def test_derivatives_non_lts_and_manual_override(self):
         cases = [
-            ({'ID': 'ubuntu', 'VERSION_ID': '25.10', 'PRETTY_NAME': 'Ubuntu 25.10'}, 'apt-get', PACKAGES[4], {}),
-            ({'ID': 'ubuntu', 'VERSION_ID': '26.10', 'PRETTY_NAME': 'Ubuntu 26.10'}, 'apt-get', PACKAGES[6], {}),
+            ({'ID': 'ubuntu', 'VERSION_ID': '25.10', 'PRETTY_NAME': 'Ubuntu 25.10'}, 'apt-get', PACKAGES[('ubuntu-24.04', 'images')], {}),
+            ({'ID': 'ubuntu', 'VERSION_ID': '26.10', 'PRETTY_NAME': 'Ubuntu 26.10'}, 'apt-get', PACKAGES[('ubuntu-26.04', 'images')], {}),
             (
                 {'ID': 'linuxmint', 'VERSION_ID': '22.1', 'ID_LIKE': 'ubuntu debian', 'UBUNTU_CODENAME': 'noble', 'PRETTY_NAME': 'Linux Mint 22.1'},
                 'apt-get',
-                PACKAGES[4],
+                PACKAGES[('ubuntu-24.04', 'images')],
                 {},
             ),
             (
                 {'ID': 'linuxmint', 'VERSION_ID': '7', 'ID_LIKE': 'debian', 'DEBIAN_CODENAME': 'trixie', 'PRETTY_NAME': 'LMDE 7'},
                 'apt-get',
-                PACKAGES[2],
+                PACKAGES[('debian-13', 'images')],
                 {},
             ),
             (
                 {'ID': 'nobara', 'VERSION_ID': '44', 'ID_LIKE': 'fedora', 'PRETTY_NAME': 'Nobara Linux 44'},
                 'dnf',
-                PACKAGES[10],
+                PACKAGES[('fedora-44', 'images')],
                 {'TEST_RPM_FEDORA': '44'},
             ),
             (
                 {'ID': 'cachyos', 'ID_LIKE': 'arch', 'PRETTY_NAME': 'CachyOS Linux'},
                 'pacman',
-                PACKAGES[0],
+                PACKAGES[('arch', 'images')],
                 {},
             ),
         ]
         for os_fields, manager, expected_pkg, extra in cases:
             with self.subTest(os=os_fields['PRETTY_NAME']):
                 self.write_os_release(**os_fields)
-                result = self.run_installer(['-y'], extra_env=extra)
+                result = self.run_installer(['-y', '--enable', 'images'], extra_env=extra)
                 self.assertEqual(result.returncode, 0, result.stderr)
                 paths = [arg for arg in self.commands(manager)[-1] if arg.startswith('/')]
                 self.assertEqual([Path(p).name for p in paths], [expected_pkg])
@@ -384,27 +401,32 @@ class InstallerTests(unittest.TestCase):
 
         # Unknown derivative succeeds when --distro escape hatch is passed.
         self.write_os_release(ID='exoticlinux', PRETTY_NAME='Exotic Linux')
-        result = self.run_installer(['--distro', 'ubuntu:24.04', '-y'])
+        result = self.run_installer(['--distro', 'ubuntu:24.04', '-y', '--enable', 'files'])
         self.assertEqual(result.returncode, 0, result.stderr)
         self.assertEqual(
             [Path(a).name for a in self.commands('apt-get')[-1] if a.startswith('/')],
-            [PACKAGES[4]],
+            [PACKAGES[('ubuntu-24.04', 'files')]],
         )
 
     def test_upgrade_smart_portal_rc_ignored_and_idempotent_skip(self):
         self.write_os_release(ID='ubuntu', VERSION_ID='24.04')
 
-        # rc (config-only) status must be treated as not installed -> fresh install (Files only).
+        # rc (config-only) status must be treated as not installed -> fresh install requires --enable.
         rc_state = json.dumps({'gds-files': {'status': 'rc ', 'version': '0.0.2-1~ubuntu24.04'}})
         result = self.run_installer(['-y'], extra_env={'TEST_INSTALLED_JSON': rc_state})
+        self.assertNotEqual(result.returncode, 0)
+        self.assertIn('--enable', result.stderr)
+
+        result = self.run_installer(['-y', '--enable', 'files'], extra_env={'TEST_INSTALLED_JSON': rc_state})
         self.assertEqual(result.returncode, 0, result.stderr)
         self.assertIn('Action : Fresh install', result.stdout)
         self.assertEqual(
             [Path(a).name for a in self.commands('apt-get')[-1] if a.startswith('/')],
-            [PACKAGES[4]],
+            [PACKAGES[('ubuntu-24.04', 'files')]],
         )
 
-        # Older Portal installed -> auto-included in upgrade unless --without-portal is specified.
+        # Older Files + Portal installed -> auto-included in upgrade (leaving uninstalled Images unchecked)
+        # unless --without-portal is specified.
         both_old = json.dumps({
             'gds-files': {'status': 'ii ', 'version': '0.0.2-1~ubuntu24.04'},
             'xdg-desktop-portal-gds': {'status': 'ii ', 'version': '0.0.2-1~ubuntu24.04'},
@@ -414,34 +436,44 @@ class InstallerTests(unittest.TestCase):
         self.assertIn('Action : Upgrade', result.stdout)
         self.assertEqual(
             [Path(a).name for a in self.commands('apt-get')[-1] if a.startswith('/')],
-            [PACKAGES[4], PACKAGES[5]],
+            [PACKAGES[('ubuntu-24.04', 'files')], PACKAGES[('ubuntu-24.04', 'portal')]],
         )
 
         result = self.run_installer(['-y', '--without-portal'], extra_env={'TEST_INSTALLED_JSON': both_old})
         self.assertEqual(result.returncode, 0, result.stderr)
         self.assertEqual(
             [Path(a).name for a in self.commands('apt-get')[-1] if a.startswith('/')],
-            [PACKAGES[4]],
+            [PACKAGES[('ubuntu-24.04', 'files')]],
         )
 
-        # Already up to date -> no-op exit 0 unless --reinstall is passed.
+        # Already up to date -> no-op exit 0 unless --reinstall is passed; adding --enable images installs Images.
         up_to_date = json.dumps({'gds-files': {'status': 'ii ', 'version': '1.2.3-1~ubuntu24.04'}})
         result = self.run_installer(['-y'], extra_env={'TEST_INSTALLED_JSON': up_to_date})
         self.assertEqual(result.returncode, 0, result.stderr)
         self.assertIn('already up to date', result.stdout)
         self.assertEqual(self.commands('apt-get'), [])
 
+        result = self.run_installer(['-y', '--enable', 'images'], extra_env={'TEST_INSTALLED_JSON': up_to_date})
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertEqual(
+            [Path(a).name for a in self.commands('apt-get')[-1] if a.startswith('/')],
+            [PACKAGES[('ubuntu-24.04', 'images')]],
+        )
+
         result = self.run_installer(['-y', '--reinstall'], extra_env={'TEST_INSTALLED_JSON': up_to_date})
         self.assertEqual(result.returncode, 0, result.stderr)
         self.assertIn('--reinstall', self.commands('apt-get')[-1])
 
-        # Arch -git migration (v0.0.2 -> v1.2.3 non-git) removes conflicting -git package first.
+        # Arch -git migration (v0.0.2 -> v1.2.3 non-git) removes conflicting -git packages first.
         self.write_os_release(ID='cachyos', ID_LIKE='arch')
-        arch_git = json.dumps({'gds-files-git': {'version': '0.0.2.r150.ge9fe328-1'}})
+        arch_git = json.dumps({
+            'gds-files-git': {'version': '0.0.2.r150.ge9fe328-1'},
+            'gds-images-git': {'version': '0.0.2.r150.ge9fe328-1'},
+        })
         result = self.run_installer(['-y'], extra_env={'TEST_INSTALLED_JSON': arch_git})
         self.assertEqual(result.returncode, 0, result.stderr)
         pac_cmds = [cmd for cmd in self.commands('pacman') if cmd[1] != '-Q']
-        self.assertEqual(pac_cmds[0], ['pacman', '-Rdd', '--noconfirm', 'gds-files-git'])
+        self.assertEqual(pac_cmds[0], ['pacman', '-Rdd', '--noconfirm', 'gds-files-git', 'gds-images-git'])
         self.assertEqual(pac_cmds[1][:3], ['pacman', '-U', '--noconfirm'])
 
     def test_interactive_tty_selection_and_non_tty_guard(self):
@@ -453,15 +485,35 @@ class InstallerTests(unittest.TestCase):
         self.assertIn('Pass -y', result.stderr)
         self.assertEqual(self.commands('apt-get'), [])
 
-        # Simulate interactive user toggling Portal [2] then hitting Enter to confirm.
+        # All components start unchecked on fresh install; hitting Enter immediately cancels cleanly.
         tty_file = self.root / 'tty_input'
-        tty_file.write_text('2\n\n', encoding='utf-8')
+        tty_file.write_text('\n', encoding='utf-8')
+        result = self.run_installer([], extra_env={'GDS_TTY': str(tty_file)})
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertIn('No components selected', result.stdout)
+        self.assertEqual(self.commands('apt-get'), [])
+
+        # Simulate interactive user toggling Files [1] and Portal [3] then hitting Enter to confirm.
+        tty_file.write_text('1\n3\n\n', encoding='utf-8')
         result = self.run_installer([], extra_env={'GDS_TTY': str(tty_file)})
         self.assertEqual(result.returncode, 0, result.stderr)
         self.assertIn('Action : Fresh install', result.stdout)
         self.assertEqual(
             [Path(a).name for a in self.commands('apt-get')[-1] if a.startswith('/')],
-            [PACKAGES[2], PACKAGES[3]],
+            [PACKAGES[('debian-13', 'files')], PACKAGES[('debian-13', 'portal')]],
+        )
+
+        # Pressing 'a' toggles all components on, then Enter installs Files, Images, and Portal.
+        tty_file.write_text('a\n\n', encoding='utf-8')
+        result = self.run_installer([], extra_env={'GDS_TTY': str(tty_file)})
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertEqual(
+            [Path(a).name for a in self.commands('apt-get')[-1] if a.startswith('/')],
+            [
+                PACKAGES[('debian-13', 'files')],
+                PACKAGES[('debian-13', 'images')],
+                PACKAGES[('debian-13', 'portal')],
+            ],
         )
 
         # Pressing 'q' cancels cleanly without touching apt-get or sudo.
@@ -479,7 +531,7 @@ class InstallerTests(unittest.TestCase):
         ]:
             with self.subTest(os=fields['PRETTY_NAME']):
                 self.write_os_release(**fields)
-                result = self.run_installer(['-y'])
+                result = self.run_installer(['-y', '--enable', 'files'])
                 self.assertNotEqual(result.returncode, 0)
                 self.assertIn('older than the minimum supported release', result.stderr)
                 self.assertEqual(self.commands('apt-get'), [])
@@ -487,20 +539,20 @@ class InstallerTests(unittest.TestCase):
         # OSTree immutable host, 32-bit userland, Manjaro non-interactive, and unknown distro.
         self.write_os_release(ID='fedora', VERSION_ID='43', VARIANT_ID='silverblue')
         self.ostree_marker.write_text('')
-        result = self.run_installer(['-y'])
+        result = self.run_installer(['-y', '--enable', 'files'])
         self.assertNotEqual(result.returncode, 0)
         self.assertIn('OSTree', result.stderr)
         self.assertEqual(self.commands('curl'), [])
         self.ostree_marker.unlink()
 
         self.write_os_release(ID='debian', VERSION_ID='13')
-        result = self.run_installer(['-y'], extra_env={'TEST_LONG_BIT': '32'})
+        result = self.run_installer(['-y', '--enable', 'files'], extra_env={'TEST_LONG_BIT': '32'})
         self.assertNotEqual(result.returncode, 0)
         self.assertIn('32-bit', result.stderr)
         self.assertEqual(self.commands('curl'), [])
 
         self.write_os_release(ID='manjaro', ID_LIKE='arch')
-        result = self.run_installer(['-y'])
+        result = self.run_installer(['-y', '--enable', 'files'])
         self.assertNotEqual(result.returncode, 0)
         self.assertIn('Manjaro', result.stderr)
         self.assertEqual(self.commands('curl'), [])
@@ -509,30 +561,36 @@ class InstallerTests(unittest.TestCase):
         self.write_os_release(ID='debian', VERSION_ID='13')
 
         # Tampered package aborts on SHA-256 mismatch before invoking apt-get.
-        pkg_path = self.release_dir / PACKAGES[2]
+        pkg_path = self.release_dir / PACKAGES[('debian-13', 'files')]
         orig_bytes = pkg_path.read_bytes()
         pkg_path.write_bytes(b'corrupted')
-        result = self.run_installer(['-y'])
+        result = self.run_installer(['-y', '--enable', 'files'])
         pkg_path.write_bytes(orig_bytes)
         self.assertNotEqual(result.returncode, 0)
         self.assertIn('Checksum verification failed', result.stderr)
         self.assertEqual(self.commands('apt-get'), [])
 
-        # --dry-run prints plan and never invokes sudo or apt-get.
+        # --dry-run prints plan (with No selection when no --enable passed) and never invokes apt-get.
         result = self.run_installer(['--dry-run'])
         self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertIn('Action : No selection', result.stdout)
+        self.assertIn('--enable', result.stdout)
         self.assertIn('Dry run complete', result.stdout)
         self.assertEqual(self.commands('apt-get'), [])
 
-        # --uninstall removes installed packages without downloading anything.
+        # --uninstall removes all installed packages without downloading anything.
         installed = json.dumps({
             'gds-files': {'status': 'ii ', 'version': '1.2.3-1~debian13'},
+            'gds-images': {'status': 'ii ', 'version': '1.2.3-1~debian13'},
             'xdg-desktop-portal-gds': {'status': 'ii ', 'version': '1.2.3-1~debian13'},
         })
         result = self.run_installer(['--uninstall', '-y'], extra_env={'TEST_INSTALLED_JSON': installed})
         self.assertEqual(result.returncode, 0, result.stderr)
         self.assertEqual(self.commands('curl'), [])
-        self.assertEqual(self.commands('apt-get'), [['apt-get', 'remove', '-y', 'gds-files', 'xdg-desktop-portal-gds']])
+        self.assertEqual(
+            self.commands('apt-get'),
+            [['apt-get', 'remove', '-y', 'gds-files', 'gds-images', 'xdg-desktop-portal-gds']],
+        )
 
         # NixOS & --nix resolve channels/stable (v1.2.3) and replace older profile entries cleanly.
         self.write_os_release(ID='nixos', VERSION_ID='26.05')
@@ -545,7 +603,7 @@ class InstallerTests(unittest.TestCase):
             }
         })
         result = self.run_installer(
-            ['-y', '--with-portal'],
+            ['-y', '--enable', 'all'],
             extra_env={'TEST_ARCH': 'aarch64', 'TEST_NIX_PROFILE_JSON': old_nix},
         )
         self.assertEqual(result.returncode, 0, result.stderr)
@@ -560,6 +618,7 @@ class InstallerTests(unittest.TestCase):
                 'profile',
                 'add',
                 'github:GanDesktop/gds/v1.2.3#gds-files',
+                'github:GanDesktop/gds/v1.2.3#gds-images',
                 'github:GanDesktop/gds/v1.2.3#xdg-desktop-portal-gds',
             ],
         )
@@ -569,6 +628,7 @@ class InstallerTests(unittest.TestCase):
         self.write_os_release(ID='arch')
         arch_bin = json.dumps({
             'gds-files-bin': {'version': '0.0.2-1'},
+            'gds-images-bin': {'version': '0.0.2-1'},
             'xdg-desktop-portal-gds': {'name': 'xdg-desktop-portal-gds-bin', 'version': '0.0.2-1'},
         })
         result = self.run_installer(['-y'], extra_env={'TEST_INSTALLED_JSON': arch_bin})
@@ -576,14 +636,17 @@ class InstallerTests(unittest.TestCase):
         pac_cmds = [cmd for cmd in self.commands('pacman') if cmd[1] != '-Q']
         self.assertEqual(
             pac_cmds[0],
-            ['pacman', '-Rdd', '--noconfirm', 'gds-files-bin', 'xdg-desktop-portal-gds-bin'],
+            ['pacman', '-Rdd', '--noconfirm', 'gds-files-bin', 'gds-images-bin', 'xdg-desktop-portal-gds-bin'],
         )
         self.assertEqual(pac_cmds[1][:3], ['pacman', '-U', '--noconfirm'])
 
         result = self.run_installer(['--uninstall', '-y'], extra_env={'TEST_INSTALLED_JSON': arch_bin})
         self.assertEqual(result.returncode, 0, result.stderr)
         pac_cmds = [cmd for cmd in self.commands('pacman') if cmd[1] != '-Q']
-        self.assertEqual(pac_cmds, [['pacman', '-R', '--noconfirm', 'gds-files-bin', 'xdg-desktop-portal-gds-bin']])
+        self.assertEqual(
+            pac_cmds,
+            [['pacman', '-R', '--noconfirm', 'gds-files-bin', 'gds-images-bin', 'xdg-desktop-portal-gds-bin']],
+        )
 
         # Legacy unversioned Nix `gds` suite store path upgrades cleanly without duplicate remove args.
         self.write_os_release(ID='nixos', VERSION_ID='26.05')
@@ -612,6 +675,12 @@ class InstallerTests(unittest.TestCase):
             ],
         )
 
+        # Installing --enable images alongside legacy `gds` does not remove legacy `gds`.
+        result = self.run_installer(['-y', '--enable', 'images'], extra_env={'TEST_NIX_PROFILE_JSON': legacy_nix})
+        self.assertEqual(result.returncode, 0, result.stderr)
+        nix_cmds = [cmd[3:] for cmd in self.commands('nix') if cmd[3:5] != ['profile', 'list']]
+        self.assertEqual(nix_cmds, [['profile', 'add', 'github:GanDesktop/gds/v1.2.3#gds-images']])
+
         # --without-portal still removes conflicting legacy `gds` before adding `gds-files`.
         result = self.run_installer(['-y', '--without-portal'], extra_env={'TEST_NIX_PROFILE_JSON': legacy_nix})
         self.assertEqual(result.returncode, 0, result.stderr)
@@ -619,8 +688,8 @@ class InstallerTests(unittest.TestCase):
         self.assertEqual(nix_cmds[0], ['profile', 'remove', '/nix/store/v559bxzk270ly3xwq5fj525mzbkcjy7k-gds'])
         self.assertEqual(nix_cmds[1], ['profile', 'add', 'github:GanDesktop/gds/v1.2.3#gds-files'])
 
-        # --portal-only cannot partially upgrade or uninstall legacy combined `gds`.
-        for args in (['-y', '--portal-only'], ['--uninstall', '-y', '--portal-only']):
+        # --portal-only / --enable portal cannot partially upgrade or uninstall legacy combined `gds`.
+        for args in (['-y', '--portal-only'], ['-y', '--enable', 'portal'], ['--uninstall', '-y', '--portal-only']):
             result = self.run_installer(args, extra_env={'TEST_NIX_PROFILE_JSON': legacy_nix})
             self.assertNotEqual(result.returncode, 0)
             self.assertIn('Legacy combined Nix package', result.stderr)
@@ -656,47 +725,88 @@ class InstallerTests(unittest.TestCase):
         for bad_args, snippet in [
             (['--purge'], '--uninstall'),
             (['--portal-only', '--without-portal'], '--portal-only'),
+            (['--enable', 'portal', '--without-portal'], '--without-portal'),
+            (['--enable', 'unknown'], 'Invalid --enable component'),
+            (['--enable', 'files,'], '--enable requires'),
         ]:
             result = self.run_installer(bad_args)
             self.assertNotEqual(result.returncode, 0)
             self.assertIn(snippet, result.stderr)
 
-        # --portal-only installs only xdg-desktop-portal-gds.
+        # --portal-only and repeated --enable install exact requested components.
         result = self.run_installer(['-y', '--portal-only'])
         self.assertEqual(result.returncode, 0, result.stderr)
         self.assertEqual(
             [Path(a).name for a in self.commands('apt-get')[-1] if a.startswith('/')],
-            [PACKAGES[3]],
+            [PACKAGES[('debian-13', 'portal')]],
         )
 
-        installed_both = json.dumps({
+        result = self.run_installer(['-y', '--enable', 'images', '--enable', 'portal'])
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertEqual(
+            [Path(a).name for a in self.commands('apt-get')[-1] if a.startswith('/')],
+            [PACKAGES[('debian-13', 'images')], PACKAGES[('debian-13', 'portal')]],
+        )
+
+        # Older release manifest without `images` rejects `--enable images` cleanly, while `--enable all` installs available packages.
+        legacy_release = self.repo / 'releases' / 'v0.0.6'
+        legacy_release.mkdir(parents=True)
+        for comp in ('files', 'portal'):
+            fname = PACKAGES[('debian-13', comp)]
+            (legacy_release / fname).write_bytes(fname.encode())
+        load_manifest_module().build_manifest_and_sums('v0.0.6', legacy_release)
+
+        result = self.run_installer(['-y', '--version', 'v0.0.6', '--enable', 'images'])
+        self.assertNotEqual(result.returncode, 0)
+        self.assertIn('Expected one images package', result.stderr)
+
+        result = self.run_installer(['-y', '--version', 'v0.0.6', '--enable', 'all'])
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertEqual(
+            [Path(a).name for a in self.commands('apt-get')[-1] if a.startswith('/')],
+            [PACKAGES[('debian-13', 'files')], PACKAGES[('debian-13', 'portal')]],
+        )
+
+        installed_all = json.dumps({
             'gds-files': {'status': 'ii ', 'version': '1.2.3-1~debian13'},
+            'gds-images': {'status': 'ii ', 'version': '1.2.3-1~debian13'},
             'xdg-desktop-portal-gds': {'status': 'ii ', 'version': '1.2.3-1~debian13'},
         })
 
         # Selective uninstall via CLI flags.
-        result = self.run_installer(['--uninstall', '--portal-only', '-y'], extra_env={'TEST_INSTALLED_JSON': installed_both})
+        result = self.run_installer(['--uninstall', '--enable', 'images', '-y'], extra_env={'TEST_INSTALLED_JSON': installed_all})
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertEqual(self.commands('apt-get'), [['apt-get', 'remove', '-y', 'gds-images']])
+
+        result = self.run_installer(['--uninstall', '--portal-only', '-y'], extra_env={'TEST_INSTALLED_JSON': installed_all})
         self.assertEqual(result.returncode, 0, result.stderr)
         self.assertEqual(self.commands('apt-get'), [['apt-get', 'remove', '-y', 'xdg-desktop-portal-gds']])
 
-        result = self.run_installer(['--uninstall', '--without-portal', '-y'], extra_env={'TEST_INSTALLED_JSON': installed_both})
+        result = self.run_installer(['--uninstall', '--without-portal', '-y'], extra_env={'TEST_INSTALLED_JSON': installed_all})
         self.assertEqual(result.returncode, 0, result.stderr)
-        self.assertEqual(self.commands('apt-get'), [['apt-get', 'remove', '-y', 'gds-files']])
+        self.assertEqual(self.commands('apt-get'), [['apt-get', 'remove', '-y', 'gds-files', 'gds-images']])
 
-        # Cannot --purge while keeping gds-files installed.
+        # Cannot --purge while keeping gds-files or gds-images installed.
         result = self.run_installer(
-            ['--uninstall', '--portal-only', '--purge', '-y'],
-            extra_env={'TEST_INSTALLED_JSON': installed_both},
+            ['--uninstall', '--enable', 'files', '--purge', '-y'],
+            extra_env={'TEST_INSTALLED_JSON': installed_all},
         )
         self.assertNotEqual(result.returncode, 0)
-        self.assertIn('keeping gds-files', result.stderr)
+        self.assertIn('keeping gds-images', result.stderr)
 
-        # Interactive uninstall toggles off gds-files [1] and confirms removal of Portal only.
+        result = self.run_installer(
+            ['--uninstall', '--portal-only', '--purge', '-y'],
+            extra_env={'TEST_INSTALLED_JSON': installed_all},
+        )
+        self.assertNotEqual(result.returncode, 0)
+        self.assertIn('keeping gds-files gds-images', result.stderr)
+
+        # Interactive uninstall toggles off gds-files [1] and gds-images [2] and confirms removal of Portal only.
         tty_file = self.root / 'tty_uninstall'
-        tty_file.write_text('1\ny\n', encoding='utf-8')
+        tty_file.write_text('1\n2\ny\n', encoding='utf-8')
         result = self.run_installer(
             ['--uninstall'],
-            extra_env={'TEST_INSTALLED_JSON': installed_both, 'GDS_TTY': str(tty_file)},
+            extra_env={'TEST_INSTALLED_JSON': installed_all, 'GDS_TTY': str(tty_file)},
         )
         self.assertEqual(result.returncode, 0, result.stderr)
         self.assertEqual(self.commands('apt-get'), [['apt-get', 'remove', '-y', 'xdg-desktop-portal-gds']])
@@ -715,7 +825,7 @@ class InstallerTests(unittest.TestCase):
         (thumbs / 'keep.png').write_bytes(b'png')
 
         purge_env = {
-            'TEST_INSTALLED_JSON': installed_both,
+            'TEST_INSTALLED_JSON': installed_all,
             'XDG_CONFIG_HOME': str(custom_cfg),
         }
         result = self.run_installer(['--uninstall', '--purge', '--dry-run'], extra_env=purge_env)
@@ -726,7 +836,10 @@ class InstallerTests(unittest.TestCase):
 
         result = self.run_installer(['--uninstall', '--purge', '-y'], extra_env=purge_env)
         self.assertEqual(result.returncode, 0, result.stderr)
-        self.assertEqual(self.commands('apt-get'), [['apt-get', 'remove', '-y', 'gds-files', 'xdg-desktop-portal-gds']])
+        self.assertEqual(
+            self.commands('apt-get'),
+            [['apt-get', 'remove', '-y', 'gds-files', 'gds-images', 'xdg-desktop-portal-gds']],
+        )
         self.assertFalse(gds_cfg.exists())
         self.assertFalse(gds_state.exists())
         self.assertFalse(gds_cache.exists())

@@ -22,4 +22,6 @@ GDS Files is a native file manager for everyday browsing and organizing, with a 
 
 ### Images
 
-GDS Images opens photos, SVGs, and screenshots. Browse sibling images, crop or rotate, add annotations, and copy or save the result. Run `just dev images /path/to/photo.png` from the checkout or install the Nix package with `just install images`. [Development guide](docs/development.md) · [Nix installation](docs/nixos.md)
+GDS Images is a native image viewer and screenshot editor for everyday viewing and quick annotations.
+
+[Details and installation →](bin/images/README.md)

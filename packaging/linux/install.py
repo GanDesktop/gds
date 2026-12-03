@@ -50,8 +50,9 @@ def main():
             continue
         assets = project / "assets" / app
         install(assets / "icon-desktop.svg", f"usr/share/icons/hicolor/scalable/apps/{app_id}.svg")
-        if app == "files":
-            install(assets / f"{app_id}.metainfo.xml", f"usr/share/metainfo/{app_id}.metainfo.xml")
+        metainfo = assets / f"{app_id}.metainfo.xml"
+        if metainfo.is_file():
+            install(metainfo, f"usr/share/metainfo/{app_id}.metainfo.xml")
         install(project / "src/appearance/theme/provider/system/noctalia/assets/gds.json",
                 f"usr/share/gds-{app}/noctalia/gds.json")
         labels = tomllib.loads((assets / "desktop.toml").read_text())

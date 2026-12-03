@@ -1,6 +1,6 @@
 # Debian and Ubuntu packages
 
-Build two native DEBs: `gds-files` and the optional
+Build three native DEBs: `gds-files`, `gds-images`, and the optional
 `xdg-desktop-portal-gds`. The target machine installs them with APT and does not
 need Rust or Nix. Build separately for each target distribution and release;
 a Debian DEB is not assumed to be compatible with Ubuntu or vice versa.
@@ -48,17 +48,19 @@ then run there:
 
 ```sh
 sudo apt install ./gds-files_*.deb
-# Optional native FileChooser portal:
+# Optional companion apps & native FileChooser portal:
+sudo apt install ./gds-images_*.deb
 sudo apt install ./xdg-desktop-portal-gds_*.deb
 gds-files --help
 ```
 
 Use a directory containing only the intended version when using wildcards.
-Run `gds-files` from the application launcher or a terminal inside a graphical
+Run `gds-files` or `gds-images` from the application launcher or a terminal inside a graphical
 session. Updating uses the same `apt install ./...deb` command. To remove:
 
 ```sh
 sudo apt remove gds-files
+sudo apt remove gds-images
 sudo apt remove xdg-desktop-portal-gds
 ```
 

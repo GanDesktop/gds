@@ -15,6 +15,7 @@ callPackage ../../package.nix {
     startupNotify = true;
   };
   postInstall = ''
+    install -Dm644 assets/images/io.github.GanDesktop.GdsImages.metainfo.xml "$out/share/metainfo/io.github.GanDesktop.GdsImages.metainfo.xml"
     install -Dm644 ${./niri.kdl} "$out/share/gds-images/niri.kdl"
   '';
 }
