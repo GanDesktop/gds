@@ -3,6 +3,7 @@ mod canvas;
 mod chrome;
 mod commands;
 mod inspector;
+mod playback;
 mod workflows;
 
 use gds::{
@@ -275,6 +276,7 @@ struct Workspace {
     external_notice: RwSignal<ExternalFileNotice, LocalStorage>,
     dismissed_external_stamp: RefCell<Option<FileStamp>>,
     directory_watch: RefCell<Option<ActiveDirectoryWatch>>,
+    playback: playback::PlaybackState,
 }
 
 impl Workspace {
@@ -320,6 +322,7 @@ impl Workspace {
             external_notice: RwSignal::new_local(ExternalFileNotice::None),
             dismissed_external_stamp: RefCell::new(None),
             directory_watch: RefCell::new(None),
+            playback: playback::PlaybackState::new(),
         }
     }
 }
@@ -585,7 +588,7 @@ impl Page {
         if self.window().busy.get_untracked() || self.is_loading_untracked() {
             return;
         }
-        if self.read(|s| s.doc.is_none()) {
+        if !self.read(|s| s.doc.as_ref().is_some_and(DocumentState::supports_editing)) {
             return;
         }
         self.dismiss_popovers();
@@ -602,6 +605,7 @@ impl Page {
         if self.read(|s| s.doc.is_none()) {
             return;
         }
+        self.pause_playback();
         self.dismiss_popovers();
         self.flush_text();
         self.cancel_gesture();
@@ -616,6 +620,9 @@ impl Page {
             let Some(doc) = s.doc.as_mut() else {
                 return false;
             };
+            if !doc.supports_editing() {
+                return false;
+            }
             s.tool.apply_resize(target_w, target_h, doc, &mut s.history)
         });
         if changed {
@@ -626,6 +633,7 @@ impl Page {
     }
 
     fn open_confirm(self, prompt: ConfirmPrompt) {
+        self.pause_playback();
         self.dismiss_popovers();
         self.window().confirm.show(prompt);
     }

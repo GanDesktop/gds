@@ -15,8 +15,8 @@ pub use container::rewrite_container_metadata;
 
 #[cfg(test)]
 pub(crate) use crate::service::svg::MAX_SVG_XML_BYTES;
-const MAX_INSPECT_EDGE_PX: u32 = 65_536;
-const MAX_INSPECT_ALLOC_BYTES: u64 = 128 * 1024 * 1024;
+pub(crate) const MAX_INSPECT_EDGE_PX: u32 = 65_536;
+pub(crate) const MAX_INSPECT_ALLOC_BYTES: u64 = 128 * 1024 * 1024;
 
 /// Read-only technical properties extracted from image container headers and profiles.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -173,12 +173,59 @@ pub(crate) fn inspect_svg_tree(
     }
 }
 
+pub(crate) struct ModernMetadataInput {
+    pub format: Format,
+    pub width: u32,
+    pub height: u32,
+    pub file_bytes: Option<u64>,
+    pub color_type: String,
+    pub has_alpha: bool,
+    pub raw_icc: Option<Vec<u8>>,
+    pub raw_exif: Option<Vec<u8>>,
+    pub frame_count: Option<u32>,
+}
+
+pub(crate) fn from_modern_input(input: ModernMetadataInput) -> MetadataBundle {
+    let raw_icc = input.raw_icc.filter(|bytes| !bytes.is_empty());
+    let raw_exif = input
+        .raw_exif
+        .map(|raw| exif_ifd::strip_exif_header(&raw).to_vec())
+        .filter(|bytes| !bytes.is_empty());
+    let parsed = raw_exif
+        .as_deref()
+        .map(exif_ifd::parse_exif)
+        .unwrap_or_default();
+    let icc_name = raw_icc.as_deref().and_then(color::icc_profile_name);
+    let has_icc = raw_icc.is_some();
+
+    MetadataBundle {
+        technical: TechnicalFacts {
+            format: input.format,
+            width: input.width,
+            height: input.height,
+            file_bytes: input.file_bytes,
+            color_type: input.color_type,
+            has_alpha: input.has_alpha,
+            // Modern codec backends apply container/codestream orientation during decode.
+            orientation: 1,
+            icc_profile_name: icc_name,
+            has_icc_profile: has_icc,
+            has_embedded_thumbnail: parsed.has_embedded_thumbnail,
+            frame_count: input.frame_count,
+        },
+        exif: parsed.exif,
+        editable: parsed.editable,
+        raw_exif,
+        raw_icc,
+    }
+}
+
 /// Inspects container headers, EXIF IFDs, PNG text chunks, and ICC profiles without full pixel decoding.
 ///
 /// # Errors
 /// Returns [`Error::UnsupportedFormat`] when the format cannot be probed, [`Error::Svg`] for
 /// invalid SVG XML documents, [`Error::TooLarge`] when an SVG/SVGZ payload exceeds bounds, or
-/// [`Error::Decode`] for malformed raster container headers.
+/// [`Error::Decode`] / [`Error::Codec`] for malformed raster container headers.
 pub fn inspect_bytes(
     bytes: &[u8],
     format: Format,
@@ -187,6 +234,9 @@ pub fn inspect_bytes(
     if format == Format::Svg {
         let tree = parse_svg_tree(bytes, None)?;
         return Ok(inspect_svg_tree(&tree, file_bytes));
+    }
+    if format.is_modern_codec() {
+        return super::codecs::inspect_modern(bytes, format, file_bytes);
     }
 
     let image_format = format

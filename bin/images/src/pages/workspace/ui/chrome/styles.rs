@@ -67,7 +67,7 @@ pub(super) const WORKSPACE_CSS: &str = css!(
     .images-tools {
         flex: none;
     }
-    .images-zoom, .images-position, .images-muted {
+    .images-zoom, .images-frame-counter, .images-position, .images-muted {
         font-size: var(--gds-text-xs);
         color: var(--gds-muted-foreground);
     }
@@ -75,6 +75,12 @@ pub(super) const WORKSPACE_CSS: &str = css!(
         min-width: 38px;
         text-align: center;
         font-weight: 500;
+    }
+    .images-frame-counter {
+        min-width: 44px;
+        text-align: center;
+        font-weight: 500;
+        font-variant-numeric: tabular-nums;
     }
     .images-position {
         width: 100%;
@@ -346,6 +352,122 @@ pub(super) const WORKSPACE_CSS: &str = css!(
     .images-inspector-inner {
         padding: 12px 10px 12px 12px;
         gap: 10px;
+    }
+    .images-editor-panel, .images-playback-panel {
+        width: 100%;
+        gap: 10px;
+    }
+    .images-playback-section {
+        width: 100%;
+        gap: 8px;
+    }
+    .images-playback-header {
+        width: 100%;
+        align-items: center;
+        justify-content: space-between;
+        gap: 6px;
+    }
+    .images-playback-header .images-frame-counter {
+        min-width: 0;
+        text-align: right;
+    }
+    .images-playback-transport {
+        width: 100%;
+        align-items: center;
+        justify-content: center;
+        gap: 8px;
+        padding: 4px 0;
+    }
+    .images-playback-scrubber {
+        width: 100%;
+    }
+    .images-speed-row {
+        width: 100%;
+        align-items: center;
+        justify-content: center;
+        gap: 4px;
+    }
+    .images-speed-row .images-speed-chip {
+        flex: 1 1 auto;
+        min-width: 0;
+        padding: 0 4px;
+        font-size: 11px;
+        font-variant-numeric: tabular-nums;
+    }
+    .images-frames-panel {
+        min-height: 120px;
+        max-height: 248px;
+        flex: 0 1 auto;
+        box-sizing: border-box;
+        overflow: hidden;
+    }
+    .images-frames-panel > .images-heading {
+        flex: none;
+    }
+    .images-frames-scroll {
+        flex: 1 1 0%;
+        width: 100%;
+        min-height: 0;
+        overflow-y: auto;
+    }
+    .images-frames-grid {
+        width: 100%;
+        flex-wrap: wrap;
+        gap: 4px;
+        padding-bottom: 2px;
+    }
+    .images-frame-card {
+        position: relative;
+        display: flex;
+        align-items: center;
+        justify-content: center;
+        width: 43px;
+        height: 43px;
+        flex: none;
+        padding: 2px;
+        box-sizing: border-box;
+        border: 1.5px solid var(--gds-border);
+        border-radius: 5px;
+        background-color: var(--gds-surface-container);
+        cursor: pointer;
+        overflow: hidden;
+    }
+    .images-frame-card:hover {
+        border-color: var(--gds-outline);
+        background-color: var(--gds-hover);
+    }
+    .images-frame-card-selected {
+        border-color: var(--gds-primary);
+        background-color: var(--gds-selection);
+    }
+    .images-frame-thumb {
+        width: 100%;
+        height: 100%;
+        object-fit: contain;
+        pointer-events: none;
+    }
+    .images-frame-badge {
+        position: absolute;
+        right: 2px;
+        bottom: 2px;
+        display: flex;
+        align-items: center;
+        justify-content: center;
+        min-width: 13px;
+        height: 13px;
+        padding: 0 3px;
+        border-radius: 3px;
+        background-color: rgba(0, 0, 0, 0.58);
+        color: white;
+        font-size: 9px;
+        font-weight: 600;
+        line-height: 1;
+        font-variant-numeric: tabular-nums;
+        pointer-events: none;
+    }
+    .images-frame-card-selected .images-frame-badge {
+        background-color: var(--gds-primary);
+        color: var(--gds-primary-foreground);
     }
     .images-tool-section {
         --gds-icon-button-size: 24px;

@@ -120,7 +120,7 @@ impl Request {
             })
             .flatten();
         Some(Self {
-            source: doc.decoded.rgba.clone(),
+            source: doc.active_frame_rgba().clone(),
             transform: doc.transform,
             committed: Arc::from(doc.annotations.as_slice()),
             transient,

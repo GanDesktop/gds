@@ -51,6 +51,19 @@ pub struct DecodedImage {
     pub source_bytes: Arc<[u8]>,
 }
 
+impl DecodedImage {
+    /// Returns `true` when the container header indicates a multi-frame animation worth decoding.
+    #[must_use]
+    pub fn may_be_animated(&self) -> bool {
+        self.format.capabilities().can_play_animation
+            && !self.is_preview_downscaled
+            && match self.format {
+                Format::Gif => self.metadata.technical.frame_count.is_none_or(|n| n > 1),
+                _ => self.metadata.technical.frame_count.is_some_and(|n| n > 1),
+            }
+    }
+}
+
 /// Decodes an [`Origin`] at full resolution under bounded memory/file limits and cancellation.
 ///
 /// # Errors
@@ -137,6 +150,20 @@ fn decode_internal(
         });
     }
 
+    if format.is_modern_codec() {
+        let decoded =
+            super::codecs::decode_modern(&raw_bytes, format, preview_edge, limits, cancel)?;
+        return Ok(DecodedImage {
+            origin: resolved_origin,
+            format,
+            rgba: Arc::new(decoded.rgba),
+            metadata: decoded.metadata,
+            was_color_managed: decoded.was_color_managed,
+            is_preview_downscaled: decoded.is_preview_downscaled,
+            source_bytes: raw_bytes,
+        });
+    }
+
     let mut metadata = metadata::inspect_bytes(&raw_bytes, format, Some(raw_bytes.len() as u64))?;
     check_cancel(cancel)?;
     check_dimension_and_byte_limits(metadata.technical.width, metadata.technical.height, limits)?;
@@ -206,7 +233,52 @@ fn decode_internal(
     })
 }
 
-fn check_dimension_and_byte_limits(
+/// Thumbnail output decoded directly from a modern-codec image (AVIF, HEIF, JXL).
+#[cfg(feature = "file-inspection")]
+pub(crate) struct ModernThumbnail {
+    pub image: image::RgbaImage,
+    pub source_dimensions: Option<(u32, u32)>,
+}
+
+/// Decodes a modern-codec image (AVIF, HEIF, JXL) directly into a thumbnail-sized RGBA8 image.
+///
+/// Returns `None` when `bytes` / `path` is not a modern-codec image so callers can continue with
+/// standard `image` crate decoding.
+#[cfg(feature = "file-inspection")]
+pub(crate) fn decode_modern_thumbnail_bytes(
+    bytes: &[u8],
+    path: Option<&Path>,
+    max_edge: u32,
+    max_decoded_bytes: u64,
+) -> Option<Result<ModernThumbnail, Error>> {
+    let format = super::codecs::sniff_modern_format(bytes).or_else(|| {
+        path.and_then(Format::from_path)
+            .filter(|f| f.is_modern_codec())
+    })?;
+    let limits = DecodeLimits {
+        max_file_bytes: u64::MAX,
+        max_edge_px: 32_768,
+        max_decoded_bytes,
+    };
+    let cancel = CancellationToken::new();
+    let result =
+        super::codecs::decode_modern(bytes, format, Some(max_edge.max(1)), limits, &cancel).map(
+            |decoded| {
+                let dims = (
+                    decoded.metadata.technical.width,
+                    decoded.metadata.technical.height,
+                );
+                let source_dimensions = (dims.0 > 0 && dims.1 > 0).then_some(dims);
+                ModernThumbnail {
+                    image: decoded.rgba,
+                    source_dimensions,
+                }
+            },
+        );
+    Some(result)
+}
+
+pub(super) fn check_dimension_and_byte_limits(
     width: u32,
     height: u32,
     limits: DecodeLimits,
@@ -295,7 +367,7 @@ fn read_bounded_file(
     Ok((Arc::from(out), stamp))
 }
 
-fn fit_dimensions(width: u32, height: u32, max_edge: u32) -> (u32, u32) {
+pub(super) fn fit_dimensions(width: u32, height: u32, max_edge: u32) -> (u32, u32) {
     let long = width.max(height).max(1);
     if long <= max_edge {
         return (width.max(1), height.max(1));
@@ -306,7 +378,7 @@ fn fit_dimensions(width: u32, height: u32, max_edge: u32) -> (u32, u32) {
     (w, h)
 }
 
-fn check_cancel(cancel: &CancellationToken) -> Result<(), Error> {
+pub(super) fn check_cancel(cancel: &CancellationToken) -> Result<(), Error> {
     if cancel.is_cancelled() {
         Err(Error::Cancelled)
     } else {

@@ -20,6 +20,7 @@ use crate::{
     entities::{catalog, metadata},
     features::{
         desktop_actions::{self, PickMode, RenameError},
+        edit_canvas::ToolMode,
         export, metadata_edit,
     },
     shared::clipboard,
@@ -115,6 +116,7 @@ impl Page {
         w.epoch.set(epoch);
         let cancel = w.scope.token().child_token();
         w.cancel.replace(cancel.clone()).cancel();
+        self.pause_playback();
         w.load_state.set(if origin.path().is_some() {
             LoadState::Local
         } else {
@@ -170,12 +172,17 @@ impl Page {
                                 s.catalog = CatalogState::default();
                             }
                             s.clear_document();
-                            s.doc = Some(DocumentState::from_decoded(image));
+                            let doc = DocumentState::from_decoded(image);
+                            if !doc.supports_editing() && s.tool.tool.requires_editing() {
+                                s.tool.set_tool(ToolMode::Pan, &mut s.history);
+                            }
+                            s.doc = Some(doc);
                             s.metadata = Some(meta);
                             !reuse
                         });
                         let w = self.window();
                         w.clipboard.replace(ClipboardBannerState::Idle);
+                        self.stop_playback();
                         if let Some(error) = warning {
                             notifications::warning(t_untracked!(
                                 "toast-preview-fallback",
@@ -192,6 +199,7 @@ impl Page {
                         self.fit();
                         self.render();
                         self.focus();
+                        self.decode_animation_for_current(epoch);
                     }
                     Err(e) => self.error(t_untracked!("toast-load-failed", error = e.to_string())),
                 }
@@ -662,8 +670,11 @@ impl Page {
             if doc.decoded.is_preview_downscaled {
                 return None;
             }
+            let would_flatten_animation = doc.has_unbaked_ops() && doc.is_animated_media();
             match &doc.decoded.origin {
-                Origin::LocalFile { path, .. } if doc.format().capabilities().can_encode => {
+                Origin::LocalFile { path, .. }
+                    if doc.format().capabilities().can_encode && !would_flatten_animation =>
+                {
                     Some(path.clone())
                 }
                 Origin::Memory { .. } => w.workflow.output.clone(),
@@ -831,6 +842,12 @@ impl Page {
                                     s.tool.selection.clear();
                                     s.tool.staged_crop = None;
                                 } else {
+                                    if doc.animation.is_some() {
+                                        doc.decoded.rgba = Arc::clone(doc.active_frame_rgba());
+                                        doc.animation = None;
+                                        doc.frame_index = 0;
+                                        doc.cache.complete = None;
+                                    }
                                     doc.mark_clean();
                                 }
                                 doc.decoded.origin = Origin::LocalFile {
@@ -852,6 +869,7 @@ impl Page {
                             }
                         });
                         if is_exact_replace {
+                            self.stop_playback();
                             self.clear_external_notice();
                             self.render();
                         }
@@ -919,6 +937,7 @@ impl Page {
                 w.busy.set(false);
                 match result {
                     Ok((out, bundle)) => {
+                        let flattened_pixels = out.composited_rgba.is_some();
                         let cached = self.change(|s| {
                             let Some(doc) = &mut s.doc else { return false };
                             let cached = s.catalog.update_entry_meta(
@@ -944,6 +963,9 @@ impl Page {
                             s.metadata = Some(MetadataState::from_bundle(bundle, out.saved_tags));
                             cached
                         });
+                        if flattened_pixels {
+                            self.stop_playback();
+                        }
                         self.clear_external_notice();
                         if cached {
                             self.catalog_changed();
@@ -1034,6 +1056,7 @@ impl Page {
 
     pub(super) fn trash(self, path: PathBuf) {
         let w = self.window();
+        self.pause_playback();
         w.busy.set(true);
         let source = path.clone();
         self.background(
@@ -1055,6 +1078,7 @@ impl Page {
                             next
                         });
                         w.epoch.set(w.epoch.get() + 1);
+                        self.stop_playback();
                         self.close_inline_edit();
                         self.catalog_changed();
                         self.changed();

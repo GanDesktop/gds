@@ -1,8 +1,11 @@
 //! Editing tools, selection style and document properties.
 
+mod animation;
 mod style;
 
 pub(super) use style::{CustomSizes, Dimension};
+
+use animation::AnimationInspectorProps;
 
 use gds::{
     i18n::text,
@@ -19,7 +22,10 @@ use super::{
     commands::{Command, tool_shortcut},
 };
 use crate::{
-    entities::{document::AnnotationId, metadata::MetadataState},
+    entities::{
+        document::{AnnotationId, DocumentState},
+        metadata::MetadataState,
+    },
     features::edit_canvas::{StyleTarget, ToolMode},
     shared::format::format_byte_size,
 };
@@ -75,7 +81,7 @@ fn tool_icon(mode: ToolMode) -> IconName {
 }
 
 #[component]
-fn SectionHeading(#[prop(into)] label: Signal<String, LocalStorage>) -> impl IntoView {
+pub(super) fn SectionHeading(#[prop(into)] label: Signal<String, LocalStorage>) -> impl IntoView {
     view! {
         text(
             class = "images-heading",
@@ -126,6 +132,13 @@ fn build_fact_rows(
                         .file_bytes
                         .map_or_else(|| "—".to_owned(), format_byte_size),
                 ),
+            ),
+            (
+                "field-frames",
+                technical
+                    .frame_count
+                    .filter(|&count| count > 1)
+                    .map(|count| count.to_string()),
             ),
             ("field-color-type", Some(technical.color_type.clone())),
             ("field-color-profile", Some(profile)),
@@ -195,13 +208,20 @@ fn FactsList(page: Page) -> impl IntoView {
 fn ToolButton(page: Page, mode: ToolMode) -> impl IntoView {
     let toggled = Signal::derive_local(move || {
         page.window().version.track();
-        page.read(|state| state.tool.tool == mode)
+        page.read(|state| {
+            state.tool.tool == mode
+                && (!mode.requires_editing()
+                    || state
+                        .doc
+                        .as_ref()
+                        .is_some_and(DocumentState::supports_editing))
+        })
     });
     let disabled = Signal::derive_local(move || {
         page.window().version.track();
         page.window().busy.track();
         page.window().load_state.track();
-        !page.enabled(Command::Copy)
+        !page.tool_enabled(mode)
     });
     view! {
         IconButton(
@@ -224,6 +244,9 @@ pub(super) fn InspectorPanel(page: Page) -> impl IntoView {
         page.window().version.track();
         page.read(|state| {
             let doc = state.doc.as_ref()?;
+            if !doc.supports_editing() {
+                return None;
+            }
             let selected_ids = || {
                 doc.annotations
                     .iter()
@@ -238,6 +261,10 @@ pub(super) fn InspectorPanel(page: Page) -> impl IntoView {
                 StyleTarget::Crop => StyleScope::Crop,
             })
         })
+    });
+    let editing_unsupported = Memo::new(move |_| {
+        page.window().version.track();
+        page.read(|state| state.doc.as_ref().is_some_and(|d| !d.supports_editing()))
     });
     let inspector_popovers = [
         page.popover_binding(ActivePopover::ColorSelector),
@@ -303,11 +330,12 @@ pub(super) fn InspectorPanel(page: Page) -> impl IntoView {
         page.window().load_state.track();
         !page.enabled(Command::Strip)
     });
-
-    view! {
-        box(class = "images-inspector", style:width = format!("{WIDTH}px")) {
-            scroll(class = "images-inspector-scroll") {
-                column(class = "images-inspector-inner") {
+    let primary_section = move || {
+        if editing_unsupported.get() {
+            Either::Left(view! { AnimationInspector(page = page) }.into_view())
+        } else {
+            Either::Right(view! {
+                column(class = "images-editor-panel") {
                     column(class = "images-tool-sections") {
                         row(
                             class = "images-tool-section",
@@ -375,6 +403,16 @@ pub(super) fn InspectorPanel(page: Page) -> impl IntoView {
                             {styles}
                         }
                     }
+                }
+            })
+        }
+    };
+
+    view! {
+        box(class = "images-inspector", style:width = format!("{WIDTH}px")) {
+            scroll(class = "images-inspector-scroll") {
+                column(class = "images-inspector-inner") {
+                    {primary_section}
                     column(class = "images-inspector-group") {
                         SectionHeading(label = Signal::derive_local(|| text("inspector-properties")))
                         FactsList(page = page)

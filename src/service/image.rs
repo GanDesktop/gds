@@ -2,6 +2,8 @@
 //!
 //! Codecs, color management, tile slicing and raster composition run independently of the UI.
 
+pub mod animation;
+mod codecs;
 pub mod color;
 pub mod decode;
 pub mod encode;
@@ -25,6 +27,11 @@ pub enum Error {
     },
     #[error("image codec error: {0}")]
     Decode(#[from] image::ImageError),
+    #[error("{format} decode error: {detail}")]
+    Codec {
+        format: &'static str,
+        detail: String,
+    },
     #[error("SVG rendering error: {0}")]
     Svg(#[from] resvg::usvg::Error),
     #[error("PNG encoding error: {0}")]

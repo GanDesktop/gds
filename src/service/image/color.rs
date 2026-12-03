@@ -1,6 +1,47 @@
 //! ICC color profile inspection and ICC -> sRGB color management.
 
+use std::sync::Arc;
+
 use super::Error;
+
+/// Reusable 8-bit straight-RGBA ICC -> sRGB in-place color transform.
+pub struct IccTransform {
+    executor: Arc<dyn moxcms::InPlaceTransformExecutor<u8> + Send + Sync>,
+}
+
+impl IccTransform {
+    /// Builds an ICC -> sRGB transform from `icc_bytes`, returning `Ok(None)` when empty.
+    ///
+    /// # Errors
+    /// Returns [`Error::ColorTransform`] if the embedded ICC profile is malformed or incompatible
+    /// with 8-bit RGBA layout.
+    pub fn new_to_srgb(icc_bytes: &[u8]) -> Result<Option<Self>, Error> {
+        if icc_bytes.is_empty() {
+            return Ok(None);
+        }
+        let src_profile = moxcms::ColorProfile::new_from_slice(icc_bytes)
+            .map_err(|err| Error::ColorTransform(err.to_string()))?;
+        let dst_profile = moxcms::ColorProfile::new_srgb();
+        let executor = src_profile
+            .create_in_place_transform_8bit(
+                moxcms::Layout::Rgba,
+                &dst_profile,
+                moxcms::TransformOptions::default(),
+            )
+            .map_err(|err| Error::ColorTransform(err.to_string()))?;
+        Ok(Some(Self { executor }))
+    }
+
+    /// Transforms an RGBA8 buffer in place to sRGB.
+    ///
+    /// # Errors
+    /// Returns [`Error::ColorTransform`] if the transform fails on the buffer layout.
+    pub fn apply(&self, image: &mut image::RgbaImage) -> Result<(), Error> {
+        self.executor
+            .transform(image.as_mut())
+            .map_err(|err| Error::ColorTransform(err.to_string()))
+    }
+}
 
 /// Extracts a human-readable ICC color profile description if the profile is valid.
 pub fn icc_profile_name(icc_bytes: &[u8]) -> Option<String> {
@@ -32,22 +73,9 @@ pub fn normalize_icc_to_srgb(
     image: &mut image::RgbaImage,
     icc_bytes: &[u8],
 ) -> Result<bool, Error> {
-    if icc_bytes.is_empty() {
+    let Some(transform) = IccTransform::new_to_srgb(icc_bytes)? else {
         return Ok(false);
-    }
-    let src_profile = moxcms::ColorProfile::new_from_slice(icc_bytes)
-        .map_err(|err| Error::ColorTransform(err.to_string()))?;
-    let dst_profile = moxcms::ColorProfile::new_srgb();
-    let transform = src_profile
-        .create_in_place_transform_8bit(
-            moxcms::Layout::Rgba,
-            &dst_profile,
-            moxcms::TransformOptions::default(),
-        )
-        .map_err(|err| Error::ColorTransform(err.to_string()))?;
-
-    transform
-        .transform(image.as_mut())
-        .map_err(|err| Error::ColorTransform(err.to_string()))?;
+    };
+    transform.apply(image)?;
     Ok(true)
 }

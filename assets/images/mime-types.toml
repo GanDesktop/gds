@@ -2,9 +2,14 @@
 # Keep aligned with `gds::service::image::source::Format` decoders.
 mime_types = [
   "image/png",
+  "image/apng",
   "image/jpeg",
   "image/webp",
   "image/gif",
+  "image/avif",
+  "image/heic",
+  "image/heif",
+  "image/jxl",
   "image/svg+xml",
   "image/svg+xml-compressed",
   "image/bmp",

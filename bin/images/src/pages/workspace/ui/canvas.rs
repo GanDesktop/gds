@@ -59,8 +59,8 @@ fn sample_canvas_rgba(state: &State, img_pt: Point2) -> Option<(u32, u32, RgbaCo
         .filter(|img| img.dimensions() == (out_w, out_h))
     {
         Some(complete.get_pixel(px, py).0)
-    } else if !doc.has_unbaked_ops() && doc.decoded.rgba.dimensions() == (out_w, out_h) {
-        Some(doc.decoded.rgba.get_pixel(px, py).0)
+    } else if !doc.has_unbaked_ops() && doc.active_frame_rgba().dimensions() == (out_w, out_h) {
+        Some(doc.active_frame_rgba().get_pixel(px, py).0)
     } else if let Some(frame) = state.frame.as_ref().filter(|f| f.width > 0 && f.height > 0) {
         let fx = ((img_pt.x / out_w as f32) * frame.width as f32)
             .floor()
@@ -109,7 +109,10 @@ impl Page {
         self.flush_text();
         self.focus();
         if button == Some(PointerButton::Primary)
-            && self.read(|s| s.tool.tool == ToolMode::Eyedropper)
+            && self.read(|s| {
+                s.tool.tool == ToolMode::Eyedropper
+                    && s.doc.as_ref().is_some_and(DocumentState::supports_editing)
+            })
         {
             let picked = self.change(|s| {
                 let img_pt = s.transform.viewport_to_image(pt);
@@ -130,6 +133,9 @@ impl Page {
             let doc = s.doc.as_ref()?;
             if button == Some(PointerButton::Middle) || s.tool.tool == ToolMode::Pan {
                 s.pan = Some(pt);
+                return None;
+            }
+            if !doc.supports_editing() {
                 return None;
             }
             s.gesture += 1;

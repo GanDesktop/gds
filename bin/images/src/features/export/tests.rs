@@ -582,3 +582,47 @@ fn interactive_export_supports_format_quality_resize_and_exif_stripping() {
     }
     let _ = meta;
 }
+
+#[test]
+fn clipboard_and_export_pixel_source_use_active_animation_frame_and_invalidate_cache() {
+    use gds::service::image::animation::{Animation, AnimationFrame, AnimationRepeat};
+    use std::time::Duration;
+
+    let mut doc = doc_with_red_square(8, 8);
+    let red = Arc::new(RgbaImage::from_pixel(8, 8, Rgba([220, 20, 20, 255])));
+    let green = Arc::new(RgbaImage::from_pixel(8, 8, Rgba([20, 220, 40, 255])));
+    doc.set_animation(Arc::new(Animation {
+        frames: vec![
+            AnimationFrame {
+                rgba: Arc::clone(&red),
+                delay: Duration::from_millis(80),
+            },
+            AnimationFrame {
+                rgba: Arc::clone(&green),
+                delay: Duration::from_millis(80),
+            },
+        ],
+        repeat: AnimationRepeat::Infinite,
+        total_duration: Duration::from_millis(160),
+        truncated: false,
+    }));
+    // Prime a cached composite for frame 0, then step to frame 1.
+    doc.cache.complete = Some(CompleteComposite {
+        revision: doc.edit_revision,
+        rgba: red,
+    });
+    assert!(doc.set_frame_index(1));
+    assert!(
+        doc.cache.complete.is_none(),
+        "changing active animation frame must invalidate cached composite"
+    );
+
+    let meta = MetadataState::from_bundle(doc.decoded.metadata.clone(), Vec::new());
+    let prefs = Preferences::default();
+    let plan = build_clipboard_plan(&doc, Some(&meta), &prefs);
+    let png = execute_clipboard_blocking(plan).expect("clipboard encode of active frame");
+    let decoded = image::load_from_memory(&png)
+        .expect("decode clipboard png")
+        .to_rgba8();
+    assert_eq!(*decoded.get_pixel(4, 4), Rgba([20, 220, 40, 255]));
+}

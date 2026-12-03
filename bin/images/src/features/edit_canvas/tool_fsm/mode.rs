@@ -62,6 +62,11 @@ impl ToolMode {
         self.label_key()
     }
 
+    /// Whether this tool is restricted to editable static images.
+    pub const fn requires_editing(self) -> bool {
+        !matches!(self, Self::Pan)
+    }
+
     pub const fn is_configurable(self) -> bool {
         matches!(
             self,

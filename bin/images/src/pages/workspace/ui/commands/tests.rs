@@ -41,6 +41,9 @@ fn panel_and_transform_shortcuts_match_suite_bindings() {
     assert_eq!(Command::FlipV.shortcut(), Shortcut::parse("Ctrl+Shift+M"));
     assert_eq!(Command::Prev.shortcut(), Shortcut::parse("Up"));
     assert_eq!(Command::Next.shortcut(), Shortcut::parse("Down"));
+    assert_eq!(Command::TogglePlay.shortcut(), Shortcut::parse("Space"));
+    assert_eq!(Command::PrevFrame.shortcut(), Shortcut::parse(","));
+    assert_eq!(Command::NextFrame.shortcut(), Shortcut::parse("."));
 }
 
 #[test]

@@ -837,3 +837,457 @@ fn memory_image_auto_collapses_left_sidebar_expands_on_save_and_hides_single_ite
         })
         .expect("headless images memory sidebar test ran");
 }
+
+fn build_test_animated_gif(frames: &[([u8; 4], u32)]) -> Vec<u8> {
+    let mut bytes = Vec::new();
+    {
+        let mut encoder = image::codecs::gif::GifEncoder::new(&mut bytes);
+        encoder
+            .set_repeat(image::codecs::gif::Repeat::Infinite)
+            .expect("gif repeat");
+        for &(color, delay_ms) in frames {
+            let rgba = image::RgbaImage::from_pixel(8, 8, image::Rgba(color));
+            let frame = image::Frame::from_parts(
+                rgba,
+                0,
+                0,
+                image::Delay::from_numer_denom_ms(delay_ms, 1),
+            );
+            encoder.encode_frame(frame).expect("encode gif frame");
+        }
+    }
+    bytes
+}
+
+fn build_test_apng(frames: &[([u8; 4], u16, u16)]) -> Vec<u8> {
+    use image::ImageEncoder as _;
+
+    fn crc32(data: &[u8]) -> u32 {
+        let mut crc = 0xFFFF_FFFFu32;
+        for &byte in data {
+            crc ^= u32::from(byte);
+            for _ in 0..8 {
+                let mask = (crc & 1).wrapping_neg();
+                crc = (crc >> 1) ^ (0xEDB8_8320 & mask);
+            }
+        }
+        !crc
+    }
+
+    fn chunk(kind: &[u8; 4], payload: &[u8]) -> Vec<u8> {
+        let mut out = Vec::with_capacity(12 + payload.len());
+        out.extend_from_slice(&(payload.len() as u32).to_be_bytes());
+        out.extend_from_slice(kind);
+        out.extend_from_slice(payload);
+        out.extend_from_slice(&crc32(&out[4..]).to_be_bytes());
+        out
+    }
+
+    fn extract(png: &[u8], target: &[u8; 4]) -> Vec<u8> {
+        let mut pos = 8usize;
+        let mut out = Vec::new();
+        while pos + 12 <= png.len() {
+            let len =
+                u32::from_be_bytes([png[pos], png[pos + 1], png[pos + 2], png[pos + 3]]) as usize;
+            if &png[pos + 4..pos + 8] == target {
+                out.extend_from_slice(&png[pos + 8..pos + 8 + len]);
+            }
+            pos += 12 + len;
+        }
+        out
+    }
+
+    let encoded: Vec<Vec<u8>> = frames
+        .iter()
+        .map(|&(color, _, _)| {
+            let rgba = image::RgbaImage::from_pixel(8, 8, image::Rgba(color));
+            let mut buf = Vec::new();
+            image::codecs::png::PngEncoder::new(&mut buf)
+                .write_image(rgba.as_raw(), 8, 8, image::ExtendedColorType::Rgba8)
+                .expect("encode png frame");
+            buf
+        })
+        .collect();
+    let ihdr = extract(&encoded[0], b"IHDR");
+
+    let mut out = vec![0x89, b'P', b'N', b'G', 0x0D, 0x0A, 0x1A, 0x0A];
+    out.extend_from_slice(&chunk(b"IHDR", &ihdr));
+    let mut actl = Vec::new();
+    actl.extend_from_slice(&(frames.len() as u32).to_be_bytes());
+    actl.extend_from_slice(&0u32.to_be_bytes());
+    out.extend_from_slice(&chunk(b"acTL", &actl));
+
+    let mut seq = 0u32;
+    for (idx, (&(_, num, den), png)) in frames.iter().zip(&encoded).enumerate() {
+        let idat = extract(png, b"IDAT");
+        let mut fctl = Vec::new();
+        fctl.extend_from_slice(&seq.to_be_bytes());
+        seq += 1;
+        fctl.extend_from_slice(&8u32.to_be_bytes());
+        fctl.extend_from_slice(&8u32.to_be_bytes());
+        fctl.extend_from_slice(&0u32.to_be_bytes());
+        fctl.extend_from_slice(&0u32.to_be_bytes());
+        fctl.extend_from_slice(&num.to_be_bytes());
+        fctl.extend_from_slice(&den.to_be_bytes());
+        fctl.push(0);
+        fctl.push(0);
+        out.extend_from_slice(&chunk(b"fcTL", &fctl));
+        if idx == 0 {
+            out.extend_from_slice(&chunk(b"IDAT", &idat));
+        } else {
+            let mut fdat = Vec::with_capacity(4 + idat.len());
+            fdat.extend_from_slice(&seq.to_be_bytes());
+            seq += 1;
+            fdat.extend_from_slice(&idat);
+            out.extend_from_slice(&chunk(b"fdAT", &fdat));
+        }
+    }
+    out.extend_from_slice(&chunk(b"IEND", &[]));
+    out
+}
+
+#[test]
+fn animated_images_show_playback_controls_and_disable_editing_and_annotations() {
+    use crate::features::edit_canvas::ToolMode;
+
+    let temp = tempfile::tempdir().expect("tempdir");
+    let config_path = temp.path().join("settings.toml");
+    let gif_path = temp.path().join("anim.gif");
+    let apng_path = temp.path().join("anim.apng");
+    let static_path = temp.path().join("still.png");
+    std::fs::write(
+        &gif_path,
+        build_test_animated_gif(&[
+            ([255, 0, 0, 255], 500),
+            ([0, 255, 0, 255], 500),
+            ([0, 0, 255, 255], 500),
+        ]),
+    )
+    .expect("write gif");
+    std::fs::write(
+        &apng_path,
+        build_test_apng(&[
+            ([200, 40, 40, 255], 500, 1000),
+            ([40, 40, 200, 255], 500, 1000),
+        ]),
+    )
+    .expect("write apng");
+    image::RgbaImage::from_pixel(8, 8, image::Rgba([20, 120, 220, 255]))
+        .save(&static_path)
+        .expect("write static png");
+
+    let supervisor = Supervisor::new(false).expect("tokio supervisor");
+    let tasks = supervisor.scope();
+    let page_slot: Rc<RefCell<Option<Page>>> = Rc::new(RefCell::new(None));
+    let page_view = Rc::clone(&page_slot);
+    let page_driver = Rc::clone(&page_slot);
+    let gif_open = gif_path.clone();
+    let apng_open = apng_path.clone();
+    let static_open = static_path.clone();
+
+    let driver = move |handler: Box<dyn AppHandler>| -> Result<(), PlatformError> {
+        let mut harness = Harness::new(handler);
+        let surface = harness.platform().offscreens()[0].clone();
+        surface.set_a11y_listener(true);
+        harness.deliver_to_first(SurfaceEvent::Resized(Size::new(
+            DevicePx(1200.0),
+            DevicePx(760.0),
+        )));
+        harness.settle(16);
+
+        let page = page_driver.borrow().expect("page constructed");
+        wait_until(
+            &mut harness,
+            || page.window().playback.frame_count.get_untracked() == 3,
+            "animated GIF decodes all 3 frames",
+        );
+        harness.settle(16);
+
+        // Autoplay begins active and footer displays transport controls.
+        assert!(page.window().playback.playing.get_untracked());
+        assert!(page.enabled(Command::TogglePlay));
+        assert!(page.enabled(Command::PrevFrame));
+        assert!(page.enabled(Command::NextFrame));
+        let nodes = collect_live_nodes(&surface);
+        let pause_btn = nodes
+            .iter()
+            .find(|n| n.role == Role::Button && n.label == "Pause")
+            .expect("inspector should show Pause button while playing");
+        assert!(
+            pause_btn.x0 >= 950.0 && pause_btn.y0 < 650.0,
+            "playback controls should be mounted inside the right inspector (pos=({}, {}))",
+            pause_btn.x0,
+            pause_btn.y0
+        );
+        assert!(
+            nodes
+                .iter()
+                .any(|n| n.role == Role::Button && n.label == Command::PrevFrame.label()),
+            "inspector should show Previous Frame button"
+        );
+        assert!(
+            nodes
+                .iter()
+                .any(|n| n.role == Role::Button && n.label == Command::NextFrame.label()),
+            "inspector should show Next Frame button"
+        );
+        assert!(
+            nodes
+                .iter()
+                .any(|n| n.role == Role::Heading && n.label == "Playback"),
+            "inspector should display Playback section heading"
+        );
+        let frame2_btn = nodes
+            .iter()
+            .find(|n| n.role == Role::Button && n.label == "Frame 2")
+            .expect("inspector frame selector should render Frame 2 button")
+            .clone();
+        let speed_2x_btn = nodes
+            .iter()
+            .find(|n| n.role == Role::Button && n.label == "2×")
+            .expect("inspector should render 2× playback speed button")
+            .clone();
+        assert!(
+            nodes
+                .iter()
+                .any(|n| n.role == Role::Label && n.label == "Frames"),
+            "inspector should display Frames field for animated image"
+        );
+        assert!(
+            !nodes
+                .iter()
+                .any(|n| n.role == Role::Button && n.label == "Rectangle"),
+            "editing tool buttons must be replaced by frame selector on animated images"
+        );
+
+        // Background per-frame thumbnails register cleanly for all 3 frames.
+        wait_until(
+            &mut harness,
+            || page.frame_thumbnail_url(2).is_some(),
+            "per-frame thumbnails generate for all 3 frames",
+        );
+        for idx in 0..3 {
+            let url = page
+                .frame_thumbnail_url(idx)
+                .expect("frame thumbnail url registered");
+            assert!(url.starts_with("zgui-bytes:"));
+        }
+
+        // Clicking 2× updates playback speed while keeping animation playing.
+        pointer_click(
+            &mut harness,
+            speed_2x_btn.center_x(),
+            speed_2x_btn.center_y(),
+            120,
+        );
+        assert_eq!(
+            page.window().playback.speed.get_untracked(),
+            crate::pages::workspace::ui::playback::PlaybackSpeed::Double
+        );
+        assert!(page.window().playback.playing.get_untracked());
+
+        // Space toggles play/pause.
+        harness.deliver_to_first(SurfaceEvent::Key {
+            state: KeyState::Pressed,
+            event: KeyEvent::named(NamedKey::Space, PhysicalKey::Code(KeyCode::Space)),
+            modifiers: Modifiers::NONE,
+            timestamp: Timestamp::ORIGIN,
+        });
+        harness.deliver_to_first(SurfaceEvent::Key {
+            state: KeyState::Released,
+            event: KeyEvent::named(NamedKey::Space, PhysicalKey::Code(KeyCode::Space)),
+            modifiers: Modifiers::NONE,
+            timestamp: Timestamp::ORIGIN,
+        });
+        harness.settle(12);
+        assert!(!page.window().playback.playing.get_untracked());
+
+        // Stepping forward advances frame index and updates active frame pixels.
+        page.action(Command::NextFrame);
+        harness.settle(12);
+        assert_eq!(page.window().playback.frame_index.get_untracked(), 1);
+        assert_eq!(
+            page.read(|s| *s
+                .doc
+                .as_ref()
+                .expect("doc")
+                .active_frame_rgba()
+                .get_pixel(0, 0)),
+            image::Rgba([0, 255, 0, 255])
+        );
+
+        // Stepping backward wraps cleanly from 0 -> 2.
+        page.action(Command::PrevFrame);
+        page.action(Command::PrevFrame);
+        harness.settle(12);
+        assert_eq!(page.window().playback.frame_index.get_untracked(), 2);
+        assert_eq!(
+            page.read(|s| *s
+                .doc
+                .as_ref()
+                .expect("doc")
+                .active_frame_rgba()
+                .get_pixel(0, 0)),
+            image::Rgba([0, 0, 255, 255])
+        );
+
+        // Clicking Frame 2 in the inspector jumps straight to index 1 and stays paused.
+        pointer_click(
+            &mut harness,
+            frame2_btn.center_x(),
+            frame2_btn.center_y(),
+            200,
+        );
+        assert!(!page.window().playback.playing.get_untracked());
+        assert_eq!(page.window().playback.frame_index.get_untracked(), 1);
+        assert_eq!(
+            page.read(|s| *s
+                .doc
+                .as_ref()
+                .expect("doc")
+                .active_frame_rgba()
+                .get_pixel(0, 0)),
+            image::Rgba([0, 255, 0, 255])
+        );
+
+        // Editing, eyedropper, and annotation commands/tools must all be disabled on animated
+        // images, leaving Pan, Copy, Export, and playback enabled.
+        assert_eq!(page.read(|s| s.tool.tool), ToolMode::Pan);
+        assert!(page.tool_enabled(ToolMode::Pan));
+        for mode in [
+            ToolMode::Pointer,
+            ToolMode::Eyedropper,
+            ToolMode::Crop,
+            ToolMode::Rect,
+            ToolMode::Ellipse,
+            ToolMode::Arrow,
+            ToolMode::Line,
+            ToolMode::Brush,
+            ToolMode::Highlighter,
+            ToolMode::Text,
+            ToolMode::Number,
+            ToolMode::Mosaic,
+            ToolMode::Blur,
+            ToolMode::Spotlight,
+        ] {
+            assert!(
+                !page.tool_enabled(mode),
+                "tool {mode:?} must be disabled on animated GIF"
+            );
+        }
+        for cmd in [
+            Command::Cw,
+            Command::Ccw,
+            Command::FlipH,
+            Command::FlipV,
+            Command::Resize,
+            Command::Undo,
+            Command::Redo,
+            Command::Crop,
+            Command::Delete,
+            Command::Duplicate,
+            Command::Forward,
+            Command::Backward,
+            Command::Front,
+            Command::Back,
+        ] {
+            assert!(
+                !page.enabled(cmd),
+                "command {cmd:?} must be disabled on animated GIF"
+            );
+        }
+
+        // Selecting a disabled annotation tool or invoking Rotate is a no-op and does not dirty doc.
+        page.action(Command::TogglePlay);
+        harness.settle(8);
+        assert!(page.window().playback.playing.get_untracked());
+        page.select_tool(ToolMode::Rect);
+        page.action(Command::Cw);
+        harness.settle(8);
+        assert_eq!(page.read(|s| s.tool.tool), ToolMode::Pan);
+        assert!(!page.dirty());
+        assert!(
+            page.window().playback.playing.get_untracked(),
+            "disabled edit command must not interrupt playback"
+        );
+
+        // APNG likewise disables editing/annotations while supporting multi-frame playback.
+        page.load(Origin::LocalFile {
+            path: apng_open.clone(),
+            stamp: None,
+        });
+        wait_until(
+            &mut harness,
+            || {
+                page.path().as_ref() == Some(&apng_open)
+                    && page.window().playback.frame_count.get_untracked() == 2
+            },
+            "APNG loads and attaches 2 animation frames",
+        );
+        harness.settle(12);
+        assert!(!page.enabled(Command::Cw));
+        assert!(!page.tool_enabled(ToolMode::Rect));
+        assert!(page.enabled(Command::TogglePlay));
+
+        // Switching to a static PNG re-enables editing & annotation tools and hides playback UI.
+        page.load(Origin::LocalFile {
+            path: static_open.clone(),
+            stamp: None,
+        });
+        wait_until(
+            &mut harness,
+            || {
+                page.path().as_ref() == Some(&static_open)
+                    && page.window().playback.frame_count.get_untracked() == 1
+            },
+            "static PNG loads and clears animation state",
+        );
+        harness.settle(12);
+        assert!(page.enabled(Command::Cw));
+        assert!(page.enabled(Command::Resize));
+        assert!(page.tool_enabled(ToolMode::Pointer));
+        assert!(page.tool_enabled(ToolMode::Eyedropper));
+        assert!(page.tool_enabled(ToolMode::Rect));
+        assert!(!page.enabled(Command::TogglePlay));
+
+        harness.shut_down();
+        Ok(())
+    };
+
+    zgui::app()
+        .with_fonts(Fonts::shipped_only())
+        .with_renderer(Box::new(noop_renderer))
+        .with_size(1200.0, 760.0)
+        .run_on(driver, move || {
+            let app = Gds::install(tasks.clone());
+            app.appearance().motion().set_enabled(false);
+            let _ = app.appearance().install_window_sheet();
+            let catalog = Catalog::new(Language::English, &[i18n::resource_for(Language::English)])
+                .expect("English catalog");
+            app.i18n().install_catalog(catalog);
+            let startup = preferences::read_startup_from(config_path.clone());
+            let prefs = preferences::Service::install(startup, &tasks);
+            let scope = app.tasks().owner_scope("Images playback test");
+            let cache = Cache::with_scope(scope.clone(), Default::default());
+            let page = Page(StoredValue::new_local(Rc::new(Workspace::new(
+                Owner::current().expect("window owner"),
+                scope.clone(),
+                cache,
+                CaptureWorkflow {
+                    output: None,
+                    copy_on_save: false,
+                    early_exit: false,
+                },
+                prefs,
+                Size2::new(1200.0, 760.0),
+                Vec::new(),
+            ))));
+            page.load(Origin::LocalFile {
+                path: gif_open.clone(),
+                stamp: None,
+            });
+            *page_view.borrow_mut() = Some(page);
+            view! { WorkspaceView(page = page) }
+        })
+        .expect("headless images playback test ran");
+}

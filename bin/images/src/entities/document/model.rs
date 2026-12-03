@@ -2,7 +2,7 @@
 
 use std::sync::Arc;
 
-use gds::service::image::{decode::DecodedImage, source::Format};
+use gds::service::image::{animation::Animation, decode::DecodedImage, source::Format};
 use image::RgbaImage;
 
 use super::{
@@ -13,6 +13,8 @@ use super::{
 
 pub struct DocumentState {
     pub decoded: DecodedImage,
+    pub animation: Option<Arc<Animation>>,
+    pub frame_index: usize,
     pub transform: TransformState,
     pub annotations: Vec<AnnotationItem>,
     pub next_annotation_id: u64,
@@ -29,6 +31,8 @@ impl DocumentState {
     pub fn from_decoded(decoded: DecodedImage) -> Self {
         Self {
             decoded,
+            animation: None,
+            frame_index: 0,
             transform: TransformState::default(),
             annotations: Vec::new(),
             next_annotation_id: 1,
@@ -44,8 +48,60 @@ impl DocumentState {
         self.decoded.format
     }
 
+    /// Returns the currently displayed animation frame, or the decoded static image.
+    pub fn active_frame_rgba(&self) -> &Arc<RgbaImage> {
+        self.animation
+            .as_ref()
+            .and_then(|anim| anim.frame(self.frame_index))
+            .map_or(&self.decoded.rgba, |frame| &frame.rgba)
+    }
+
+    pub fn frame_count(&self) -> usize {
+        self.animation.as_ref().map_or(1, |anim| anim.frame_count())
+    }
+
+    pub fn is_animated(&self) -> bool {
+        self.frame_count() > 1
+    }
+
+    /// Whether this document is a multi-frame animation based on decoded frames or container headers.
+    pub fn is_animated_media(&self) -> bool {
+        self.is_animated()
+            || self
+                .decoded
+                .metadata
+                .technical
+                .frame_count
+                .is_some_and(|n| n > 1)
+    }
+
+    /// Whether interactive pixel edits and canvas annotations are supported on this document.
+    pub fn supports_editing(&self) -> bool {
+        !self.is_animated_media()
+    }
+
+    pub fn set_animation(&mut self, animation: Arc<Animation>) {
+        self.frame_index = self
+            .frame_index
+            .min(animation.frame_count().saturating_sub(1));
+        self.animation = Some(animation);
+        self.cache.complete = None;
+    }
+
+    pub fn set_frame_index(&mut self, index: usize) -> bool {
+        let count = self.frame_count();
+        if count <= 1 || index >= count || index == self.frame_index {
+            return false;
+        }
+        self.frame_index = index;
+        // Invalidate single-frame export cache so Copy/Export/Eyedropper never sample a stale frame.
+        self.cache.complete = None;
+        true
+    }
+
     pub fn base_dimensions(&self) -> (u32, u32) {
-        (self.decoded.rgba.width(), self.decoded.rgba.height())
+        let rgba = self.active_frame_rgba();
+        (rgba.width(), rgba.height())
     }
 
     pub fn output_dimensions(&self) -> (u32, u32) {
@@ -91,6 +147,8 @@ impl DocumentState {
     pub fn apply_saved_pixels(&mut self, composited: Arc<RgbaImage>) {
         self.decoded.rgba = Arc::clone(&composited);
         self.decoded.is_preview_downscaled = false;
+        self.animation = None;
+        self.frame_index = 0;
         self.transform = TransformState::default();
         self.annotations.clear();
         self.bump_revision();

@@ -46,13 +46,13 @@ impl PixelSource {
     /// when no edits exist.
     pub fn from_document(doc: &DocumentState) -> Self {
         if !doc.has_unbaked_ops() {
-            return Self::Ready(Arc::clone(&doc.decoded.rgba));
+            return Self::Ready(Arc::clone(doc.active_frame_rgba()));
         }
         if let Some(cached) = doc.cache.complete_at(doc.edit_revision) {
             return Self::Ready(Arc::clone(cached));
         }
         Self::NeedsComposite {
-            base: Arc::clone(&doc.decoded.rgba),
+            base: Arc::clone(doc.active_frame_rgba()),
             transform: doc.transform,
             annotations: doc.annotations.clone(),
         }

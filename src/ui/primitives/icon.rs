@@ -170,6 +170,8 @@ icons! {
     Square => "square",
     Star => "star",
     StarOff => "star-off",
+    StepBack => "step-back",
+    StepForward => "step-forward",
     Tag => "tag",
     Terminal => "terminal",
     TextCursor => "text-cursor",

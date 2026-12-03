@@ -87,6 +87,9 @@ commands! {
     Logs => ("action-logs", List),
     About => ("action-about", Info),
     Strip => ("inspector-strip-privacy", Shield),
+    TogglePlay => ("action-play-pause", Play),
+    PrevFrame => ("action-prev-frame", StepBack),
+    NextFrame => ("action-next-frame", StepForward),
 }
 
 impl Command {
@@ -124,6 +127,9 @@ impl Command {
             Trash => "Ctrl+Delete",
             Settings => "Ctrl+,",
             Logs => "Ctrl+Shift+L",
+            TogglePlay => "Space",
+            PrevFrame => ",",
+            NextFrame => ".",
             Width | Height | Resize | Reveal | OpenWith | About | Strip => return None,
         })
     }
@@ -179,31 +185,54 @@ impl Page {
         if w.busy.get_untracked() {
             return false;
         }
-        self.read(|s| match c {
-            Open | OpenFolder | Paste | Settings | About => true,
-            Filmstrip => {
-                w.settings.get_untracked()
-                    || s.doc
-                        .as_ref()
-                        .is_some_and(|d| d.decoded.origin.path().is_some())
+        self.read(|s| {
+            let can_edit = s.doc.as_ref().is_some_and(DocumentState::supports_editing);
+            match c {
+                Open | OpenFolder | Paste | Settings | About => true,
+                Filmstrip => {
+                    w.settings.get_untracked()
+                        || s.doc
+                            .as_ref()
+                            .is_some_and(|d| d.decoded.origin.path().is_some())
+                }
+                Inspector => !w.settings.get_untracked() && s.doc.is_some(),
+                Logs => gds::ui::logs::is_enabled(),
+                Prev => s.catalog.can_step_prev(),
+                Next => s.catalog.can_step_next(),
+                _ if self.is_loading_untracked() || s.doc.is_none() => false,
+                Undo => can_edit && s.history.can_undo(),
+                Redo => can_edit && s.history.can_redo(),
+                Crop => can_edit && s.tool.staged_crop.is_some(),
+                Delete => {
+                    can_edit && (!s.tool.selection.is_empty() || s.tool.staged_crop.is_some())
+                }
+                Duplicate | Forward | Backward | Front | Back => {
+                    can_edit && !s.tool.selection.is_empty()
+                }
+                Cw | Ccw | FlipH | FlipV | Resize => can_edit,
+                Reveal | Rename | Trash | OpenWith => s
+                    .doc
+                    .as_ref()
+                    .is_some_and(|d| d.decoded.origin.path().is_some()),
+                TogglePlay | PrevFrame | NextFrame => {
+                    !w.settings.get_untracked()
+                        && s.doc.as_ref().is_some_and(DocumentState::is_animated)
+                }
+                Save | SaveAs | Copy | ZoomIn | ZoomOut | Fit | Actual | Width | Height | Strip => {
+                    true
+                }
             }
-            Inspector => !w.settings.get_untracked() && s.doc.is_some(),
-            Logs => gds::ui::logs::is_enabled(),
-            Prev => s.catalog.can_step_prev(),
-            Next => s.catalog.can_step_next(),
-            _ if self.is_loading_untracked() || s.doc.is_none() => false,
-            Undo => s.history.can_undo(),
-            Redo => s.history.can_redo(),
-            Crop => s.tool.staged_crop.is_some(),
-            Delete => !s.tool.selection.is_empty() || s.tool.staged_crop.is_some(),
-            Duplicate | Forward | Backward | Front | Back => !s.tool.selection.is_empty(),
-            Reveal | Rename | Trash | OpenWith => s
-                .doc
-                .as_ref()
-                .is_some_and(|d| d.decoded.origin.path().is_some()),
-            Save | SaveAs | Copy | ZoomIn | ZoomOut | Fit | Actual | Width | Height | Cw | Ccw
-            | FlipH | FlipV | Resize | Strip => true,
         })
+    }
+
+    pub(super) fn tool_enabled(self, tool: ToolMode) -> bool {
+        if !self.enabled(Command::Copy) {
+            return false;
+        }
+        if !tool.requires_editing() {
+            return true;
+        }
+        self.read(|s| s.doc.as_ref().is_some_and(DocumentState::supports_editing))
     }
 
     fn edit_document(self, f: impl FnOnce(&mut DocumentState, &mut ToolFsm, &mut EditHistory)) {
@@ -213,6 +242,9 @@ impl Page {
             let Some(doc) = s.doc.as_mut() else {
                 return false;
             };
+            if !doc.supports_editing() {
+                return false;
+            }
             f(doc, &mut s.tool, &mut s.history);
             true
         });
@@ -276,6 +308,7 @@ impl Page {
             Save => self.save(),
             Copy => self.copy(),
             Settings => {
+                self.pause_playback();
                 self.dismiss_popovers();
                 self.flush_text();
                 self.close_rename();
@@ -286,6 +319,7 @@ impl Page {
                 gds::ui::logs::open();
             }
             About => {
+                self.pause_playback();
                 self.dismiss_popovers();
                 w.about.set(true);
             }
@@ -375,6 +409,9 @@ impl Page {
             Back => self.edit_document(|doc, tool, hist| {
                 tool.reorder_selection(ReorderOp::SendToBack, doc, hist);
             }),
+            TogglePlay => self.toggle_playback(),
+            PrevFrame => self.step_frame(-1),
+            NextFrame => self.step_frame(1),
         }
         true
     }
@@ -391,7 +428,7 @@ impl Page {
     }
 
     pub(super) fn select_tool(self, t: ToolMode) {
-        if self.window().busy.get_untracked() {
+        if !self.tool_enabled(t) {
             return;
         }
         self.flush_text();
@@ -439,12 +476,19 @@ impl Page {
                 let had_pan = s.pan.take().is_some();
                 let had_preview = s.preview_objects.is_some();
                 let cancel = s.tool.cancel_active(&mut s.history);
+                let default_tool = s.doc.as_ref().map_or(ToolMode::Pointer, |doc| {
+                    if doc.supports_editing() {
+                        ToolMode::Pointer
+                    } else {
+                        ToolMode::Pan
+                    }
+                });
                 let changed_selection_or_tool = if cancel == CancelOutcome::None {
                     if s.tool.selection.clear() {
                         s.history.break_coalesce();
                         true
-                    } else if s.tool.tool != ToolMode::Pointer {
-                        s.tool.set_tool(ToolMode::Pointer, &mut s.history);
+                    } else if s.tool.tool != default_tool {
+                        s.tool.set_tool(default_tool, &mut s.history);
                         true
                     } else {
                         false
@@ -558,6 +602,9 @@ impl Page {
             (false, false, "[") => Some(Backward),
             (_, _, "+" | "=") => Some(ZoomIn),
             (_, _, "-") => Some(ZoomOut),
+            (false, false, " ") => Some(TogglePlay),
+            (false, false, ",") => Some(PrevFrame),
+            (false, false, ".") => Some(NextFrame),
             (true, false, "0") | (false, false, "f") => Some(Fit),
             (true, false, "1") => Some(Actual),
             _ => None,
@@ -566,7 +613,9 @@ impl Page {
                 return;
             }
         } else if ctrl && !shift && letter == "a" {
-            if !self.enabled(Copy) {
+            if !self.enabled(Copy)
+                || !self.read(|s| s.doc.as_ref().is_some_and(DocumentState::supports_editing))
+            {
                 return;
             }
             self.cancel_gesture();
@@ -581,7 +630,7 @@ impl Page {
             && !shift
             && let Some(t) = tool_for_key(letter.as_str())
         {
-            if !self.enabled(Copy) {
+            if !self.tool_enabled(t) {
                 return;
             }
             self.select_tool(t);
@@ -594,6 +643,11 @@ impl Page {
                 }
                 Key::Named(K::Delete | K::Backspace) if !ctrl && !shift => {
                     if !self.try_action(Delete) {
+                        return;
+                    }
+                }
+                Key::Named(K::Space) if !ctrl && !shift => {
+                    if !self.try_action(TogglePlay) {
                         return;
                     }
                 }

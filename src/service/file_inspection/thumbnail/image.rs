@@ -57,6 +57,29 @@ pub(super) fn load_bytes(
     if is_svg_source(bytes, path) {
         return render_svg(bytes);
     }
+    #[cfg(feature = "image-engine")]
+    if let Some(result) = crate::service::image::decode::decode_modern_thumbnail_bytes(
+        bytes,
+        path,
+        EDGE,
+        MAX_DECODE_BYTES,
+    ) {
+        return result
+            .map(|thumb| Generated {
+                image: thumb.image,
+                source_dimensions: thumb.source_dimensions,
+            })
+            .map_err(|err| match err {
+                crate::service::image::Error::TooLarge { .. }
+                | crate::service::image::Error::DimensionsTooLarge { .. } => Error::TooLarge,
+                other => Error::Image(::image::ImageError::Decoding(
+                    ::image::error::DecodingError::new(
+                        ::image::error::ImageFormatHint::Unknown,
+                        other,
+                    ),
+                )),
+            });
+    }
     let mut reader = ImageReader::new(Cursor::new(bytes)).with_guessed_format()?;
     if reader.format().is_none()
         && let Some(path) = path

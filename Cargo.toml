@@ -159,9 +159,12 @@ image-engine = [
     "system-fonts", "dep:fontconfig-parser",
     "file-tags",
     "persistence",
+    "dep:av1oxide",
     "dep:crc32fast",
     "dep:flate2",
+    "dep:heic-decoder",
     "dep:image",
+    "dep:jxl-oxide",
     "dep:moxcms",
     "dep:nix",
     "dep:png",
@@ -272,6 +275,10 @@ image = { version = "0.25.10", optional = true, default-features = false, featur
     "webp",
 ] }
 moxcms = { version = "0.8.1", features = ["in_place"], optional = true }
+# Pure-Rust decoders for modern image formats (zero C/nasm dependencies).
+av1oxide = { version = "=0.5.1", optional = true }
+heic-decoder = { version = "0.1.1", optional = true }
+jxl-oxide = { version = "0.12.6", features = ["moxcms"], optional = true }
 
 # Remote filesystems.
 russh = { version = "=0.65.0", default-features = false, features = ["ring", "rsa"], optional = true }
