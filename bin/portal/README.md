@@ -1,17 +1,12 @@
 # GDS Portal
 
-An independent desktop portal backend for GDS. It currently provides the native file chooser interface.
+Independent `xdg-desktop-portal` backend for GDS.
 
-## Installation
+| Aspect | Current behavior |
+| --- | --- |
+| **Implemented interface** | `org.freedesktop.impl.portal.FileChooser` (open file, open directory, save file). |
+| **Picker executable** | Launches `gds-files` from `PATH` by default; override with `--file-chooser <EXEC>`. |
+| **Packaging coupling** | Does not hard-depend on `gds-files`; install GDS Files separately to use it as the picker. |
 
-```sh
-nix profile add github:GanDesktop/gds#xdg-desktop-portal-gds
-```
-
-On NixOS, import `gds.nixosModules.gds-portal` and enable:
-
-```nix
-services.gds-portal.enable = true;
-```
-
-The package does not depend on Files. File chooser requests use `gds-files` from PATH, so install Files separately when using this interface. A different executable implementing the native chooser protocol can be selected with `--file-chooser`.
+- For installation and NixOS/Home Manager setup, see [Installation, Data & Debug](../../docs/install.md) and [NixOS Portal Setup](../../docs/apps/files/nixos.md#file-chooser-portal).
+- For CLI picker arguments and JSON protocol, see [File Picker Reference](../../docs/apps/files/picker.md).

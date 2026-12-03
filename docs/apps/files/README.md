@@ -2,13 +2,9 @@
 
 GDS Files is a native Wayland file manager for browsing local directories, removable volumes, tags, and SFTP/SMB servers, paired with a native desktop file chooser.
 
-```sh
-just dev files
-just dev files "/path/to/folder"
-just build files
-```
-
-For end-user installation and system integration, see the [Files User Guide](../../../bin/files/README.md), [NixOS Installation](../../nixos.md), [NixOS Desktop Integration](nixos.md), [Fedora RPMs](fedora.md), [Debian/Ubuntu DEBs](debian.md), and [Arch/AUR Packages](arch.md).
+- **Features**: [GDS Files README](../../../bin/files/README.md) ([简体中文](../../../bin/files/docs/i18n/zh-CN/README.md))
+- **Installation, data paths & `--enable-logs` debug**: [Installation, Data & Debug](../../install.md) ([简体中文](../../i18n/zh-CN/install.md))
+- **Packaging details**: [NixOS Installation](../../nixos.md) · [NixOS Desktop Integration](nixos.md) · [Fedora RPMs](fedora.md) · [Debian/Ubuntu DEBs](debian.md) · [Arch/AUR](arch.md)
 
 ## Navigation & URI Model
 

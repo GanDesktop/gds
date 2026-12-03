@@ -1,142 +1,70 @@
-> 本项目仍处于早期开发阶段，功能与界面会持续调整。
-> 首要支持 **Linux + Wayland**。X11、Windows 和 macOS 的适配仍在完善。
+[English](../../../README.md) | 简体中文
+
+> 本项目仍处于早期开发阶段，功能与界面会持续调整。仅支持 **Linux + Wayland**。
+> 安装方式、数据目录与 `--enable-logs` 调试说明见[安装、数据位置与调试](../../../../../docs/i18n/zh-CN/install.md)。
 
 # <img src="../../../../../assets/images/icon-desktop.svg" alt="GDS Images 图标" width="32" height="32" align="middle"> GDS Images
 
-GDS Images 是基于 zgui 开发的原生图片查看器与截图标注工具。专注于为 Wayland 用户提供一个轻快、美观、顺手的看图与编辑体验。
+基于 `zgui` 开发的原生图片查看器、截图标注与元数据编辑工具。
 
-## 安装与启动
+![浏览图库、画布标注与导出](../../assets/image-editing.gif)
 
-### 让您的agent帮您安装
+## 功能一览
 
-```text
-帮我安装这个图片查看器：https://github.com/GanDesktop/gds/blob/main/bin/images/README.md
-```
-
-### Nix 安装（推荐）
-
-**Profile 安装**：
-
-```sh
-nix profile add github:GanDesktop/gds#gds-images
-```
-
-**Home Manager 安装**：在 `flake.nix` 添加输入，并将 `gds` 加入 `outputs` 参数：
-
-```nix
-inputs.gds.url = "github:GanDesktop/gds";
-```
-
-将以下条目加入 Home Manager 的 `modules` 列表；如果通过 NixOS 集成 Home Manager，则加入 `home-manager.sharedModules`：
-
-```nix
-gds.homeManagerModules.gds-images
-{
-  programs.gds-images.enable = true;
-}
-```
-
-Images 默认会注册为所支持图片 MIME 类型的默认查看器；如果希望保留现有的默认看图应用，可设置 `programs.gds-images.defaultImageViewer = false`。
-
-**NixOS 系统安装**：在 `flake.nix` 添加输入，并将 `gds` 加入 `outputs` 参数：
-
-```nix
-inputs.gds.url = "github:GanDesktop/gds";
-```
-
-在系统的 `modules` 列表中加入：
-
-```nix
-gds.nixosModules.gds-images
-{
-  programs.gds-images = {
-    enable = true; # 安装 Images，默认作为受支持图片格式的默认查看器
-  };
-}
-```
-
-在系统配置目录重建：
-
-```sh
-sudo nixos-rebuild switch --flake .
-```
-
-### 原生安装包
-
-提供 `x86_64` 架构的 Arch Linux、Debian 13、Ubuntu 24.04 / 26.04 LTS 和 Fedora 43 / 44 安装包（同时支持 Ubuntu 非 LTS 中间版本，以及 CachyOS、Linux Mint、Nobara 等兼容衍生版）。运行：
-
-```sh
-curl -fsSL https://gds.gandesktop.dev/install.sh | bash -s -- --enable images
-```
-
-在交互终端中运行（`curl -fsSL https://gds.gandesktop.dev/install.sh | bash`）会自动检测本机已安装版本（区分全新安装、升级或重装），全新安装默认全部不勾选，可按需交互式勾选 GDS Files、GDS Images 与可选的 GDS Portal；非交互环境请追加 `-y --enable images`（例如 `bash -s -- -y --enable files,images` 或 `-y --enable all`），预览计划可使用 `--dry-run`，已安装后不带 `--enable` 重复运行即可原地升级已安装的组件。如需卸载，可传入 `bash -s -- --uninstall --enable images`（仅卸载 Images）或 `--uninstall`（卸载全部已安装的 GDS 组件，追加 `--purge` 一并清理用户配置、状态与缓存）。也可从 [GitHub Releases](https://github.com/GanDesktop/gds/releases) 直接下载对应安装包。
-
-安装后，从应用菜单打开 **GDS Images**，或运行 `gds-images /path/to/photo.png`。
-
-## 定制样式
-
-### 主题
-
-您可以选择跟随系统主题、使用内置主题，或者自定义主题。
-
-| 桌面环境 | 跟随的系统外观 |
+| 模块 | 当前支持的能力 |
 | --- | --- |
-| Noctalia | 系统配色与明暗模式，包括壁纸生成的配色 |
-| DankMaterialShell | 系统配色与明暗模式，包括壁纸生成的配色 |
-| KDE Plasma | 系统配色方案 |
-| GNOME | 系统明暗偏好与 GTK 外观 |
+| **看图与图库浏览** | 侧边栏同目录胶片条（`Ctrl+B`，按文件名自然排序）、异步缩略图预取、键盘与滚轮切图（方向键、`Home`/`End`）、缩放与适配（`+`/`-`/`F`/`Ctrl+1`）、透明棋盘格背景、目录实时监听及外部修改/删除横幅提示。 |
+| **动图播放** | 支持 **GIF**、**动态 WebP** 与 **APNG** 有界多帧播放，提供播放/暂停（`Space`）、逐帧步进（`,` / `.`）、时间轴拖拽、倍速预设（`0.25×`–`2×`）与可点击的逐帧缩略图网格。 |
+| **空间变换与裁剪** | 非破坏性 90° 旋转（`Ctrl+R` / `Ctrl+Shift+R`）、水平/垂直翻转（`Ctrl+M` / `Ctrl+Shift+M`）、**调整图片尺寸**弹窗（像素或缩放百分比，可锁定宽高比），以及**裁剪**（`C`，支持 `Free`/`Original`/`1:1`/`16:9`/`4:3`/`3:2` 比例预设、精确坐标输入与非破坏性**复制选区**）。 |
+| **画布标注** | 矩形（`R`，支持描边/半透填充/实心填充、圆角与实线/虚线/点线）、椭圆（`O`）、箭头（`A`）、直线（`L`）、画笔（`P`）、荧光笔（`K`）、内联文本（`T`，含系统字体选择与无/胶囊/描边底框）、自增序号标记（`N`）、马赛克（`M`）、高斯模糊（`B`）、聚光灯（`S`）与取色器（`E`，取色并复制 `#RRGGBB`）；支持完整撤销/重做、选区调整、复制（`Ctrl+D`）与图层排序（`[` / `]`）。 |
+| **元数据与隐私** | 右侧检查器（`Ctrl+P`）展示容器与 EXIF 信息，可编辑 7 项常用 EXIF/PNG 字段并保留 `user.xdg.tags`，支持将**清除元数据**暂存到草稿并在保存时一并提交。 |
+| **保存与导出** | 带外部改动冲突检查的原子保存（`Ctrl+S`）、仅改元数据时自动无损重写，以及交互式**导出图片**弹窗（`Ctrl+Shift+S`，可切换格式、JPEG 质量 `10–100`、缩放尺寸、剥离 EXIF 并实时预估导出体积）。 |
+| **Wayland 截图工作流** | 通过 `--stdin`、`--clipboard`、`-o <PATH>`、`--copy-on-save`、`--early-exit` 直接对接 `grim` / `slurp`；截图模式使用独立 Wayland App ID（`io.github.GanDesktop.GdsImages.Capture`），便于混成器单独配置浮动规则。 |
 
-### 窗口、看图与导出偏好
+## 支持格式
 
-在 **设置**（`Ctrl+,`）中可随时调整窗口透明度、圆角、字体与字号、界面动画、透明图片棋盘格背景、剪贴板复制时是否剥离隐私元数据，以及默认的 JPEG 导出画质（`10–100`）。
+| 格式 | 解码 / 查看 | 动图播放 | 导出（另存为） | 无损元数据重写 |
+| --- | --- | --- | --- | --- |
+| PNG / APNG | 支持 | 支持（APNG） | 支持 | 支持 |
+| JPEG | 支持 | — | 支持（画质 10–100） | 支持 |
+| WebP | 支持 | 支持 | 支持 | 支持 |
+| GIF | 支持 | 支持 | — | — |
+| AVIF（`.avif`、`.avis`） | 支持 | — | — | — |
+| HEIF / HEIC（`.heic`、`.heif`、`.hif`） | 支持 | — | — | — |
+| JPEG XL（`.jxl`） | 支持 | — | — | — |
+| SVG / `.svgz` | 支持（XML 上限 32 MiB） | — | — | — |
+| BMP、TIFF、QOI | 支持 | — | 支持 | — |
+| ICO / CUR、TGA、PNM | 支持 | — | — | — |
 
-## 设置与数据
+## 截图捕获命令示例
 
-从主菜单进入“设置”（`Ctrl+,`）。设置更改立即生效并自动保存。
-
-Linux 下的数据位置如下；设置了 XDG 环境变量时，使用对应的目录：
-
-| 内容 | 默认位置 |
+| 场景 | 命令 |
 | --- | --- |
-| 应用设置 | `~/.config/gds/app/images/settings.toml` |
-| 标准缩略图缓存 | `~/.cache/thumbnails/` |
+| 框选截图 → 标注 → 保存时复制到剪贴板并退出 | `grim -g "$(slurp)" - \| gds-images --stdin --copy-on-save --early-exit` |
+| 直接打开当前剪贴板中的图片 | `gds-images --clipboard` |
+| 指定保存路径，按 `Ctrl+S` 落盘并退出 | `grim -g "$(slurp)" - \| gds-images --stdin -o "$HOME/Pictures/capture.png" --early-exit` |
 
-## 截图捕获工作流
+取消 `slurp` 框选（标准输入为空 EOF）时，`gds-images --stdin` 会静默退出（退出码 0）而不打开空窗口。
 
-GDS Images 可直接对接 `grim` / `slurp` 等 Wayland 截图工具：
+## 外观与偏好
 
-```sh
-# 框选截图 -> 打开标注 -> 保存时自动复制到剪贴板并退出
-grim -g "$(slurp)" - | gds-images --stdin --copy-on-save --early-exit
+| 设置项（`Ctrl+,`） | 说明 |
+| --- | --- |
+| **跟随系统主题** | 支持 **Noctalia**（配色、明暗模式与壁纸取色）、**DankMaterialShell**（配色、明暗模式与壁纸取色）、**KDE Plasma**（配色方案）与 **GNOME**（明暗偏好与 GTK 外观）。 |
+| **窗口外观** | 支持内置与自定义 TOML 主题、内容区与侧边栏透明度、圆角开关、字体与字号及界面动画开关。 |
+| **看图与导出默认项** | 支持透明棋盘格开关、剪贴板复制时剥离隐私元数据开关与默认 JPEG 导出画质（`10–100`）。 |
 
-# 直接打开当前剪贴板中的图片
-gds-images --clipboard
+## 当前边界与限制
 
-# 指定默认保存路径，按 Ctrl+S 直接落盘并退出
-grim -g "$(slurp)" - | gds-images --stdin -o "$HOME/Pictures/capture.png" --early-exit
-```
+| 范围 | 当前状态 |
+| --- | --- |
+| **动图编辑限制** | 查看 GIF / APNG / 动态 WebP 时禁用像素编辑、空间变换、取色器与标注工具；复制、导出与元数据操作针对当前显示帧生效。 |
+| **导出格式范围** | 保存与导出支持 PNG、JPEG、WebP、BMP、TIFF、QOI；AVIF、HEIF/HEIC、JPEG XL、GIF、SVG、ICO、TGA、PNM 当前仅支持查看。 |
+| **胶片条排序** | 同目录图片固定按文件名自然升序排列，不提供自定义时间/大小排序。 |
+| **动图内存上限** | 多帧解码带有硬上限（`256 MiB` 解码帧预算，默认最多 `600` 帧）。 |
 
-取消框选时（`slurp` 输出空 EOF），`gds-images --stdin` 会静默退出而不会弹出空窗口。通过截图参数启动时会使用独立的 Wayland App ID（`io.github.GanDesktop.GdsImages.Capture`），与常规看图窗口（`io.github.GanDesktop.GdsImages`）区分开来，便于混成器单独配置浮动或居中窗口规则。
+## 相关文档
 
-## Debug
-
-使用以下命令启用本进程的内存日志与日志面板（`Ctrl+Shift+L`）；默认不开启此功能：
-
-```sh
-gds-images --enable-logs
-```
-
-## 许可证
-
-GDS Images 的自有代码采用 [Apache-2.0 许可证](../../../../../LICENSE)，第三方依赖保留各自的许可证。
-
-## 开发与集成
-
-在仓库根目录构建开发版，或启用日志启动：
-
-```sh
-just build images
-just dev images /path/to/photo.png --enable-logs
-```
-
-开发环境与构建方法见[开发指南](../../../../../docs/development.md)；完整格式支持矩阵、CLI 参数与快捷键速查表见 [GDS Images 功能参考](../../../../../docs/apps/images/README.md)。
+- [安装、数据位置与调试](../../../../../docs/i18n/zh-CN/install.md) — Nix、原生包、XDG 路径、`--enable-logs` 与源码构建
+- [Images 功能与快捷键参考](../../../../../docs/apps/images/README.md) — 完整 CLI 参数、快捷键表与架构说明
+- [Apache-2.0 许可证](../../../../../LICENSE)

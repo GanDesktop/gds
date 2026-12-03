@@ -5,7 +5,7 @@ in
 callPackage ../../package.nix {
   inherit buildTag rustPlatform;
   application = "images";
-  description = "Native image viewer and annotation editor for Wayland and X11";
+  description = "Native Wayland image viewer and annotation editor";
   desktopItem = {
     name = "io.github.GanDesktop.GdsImages";
     exec = "gds-images -- %f";

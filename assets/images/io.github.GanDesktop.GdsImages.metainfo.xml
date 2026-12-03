@@ -9,14 +9,14 @@
   <summary xml:lang="zh-CN">浏览、标注与编辑图片</summary>
   <description>
     <p>
-      GDS Images is a native Wayland and X11 image viewer, screenshot annotator, and metadata editor
+      GDS Images is a native Wayland image viewer, screenshot annotator, and metadata editor
       for Linux desktops. It supports sibling filmstrip browsing with live watching, animated
       GIF/WebP/APNG playback, AVIF/HEIF/JXL and SVG/SVGZ viewing, spatial transforms and cropping,
       vector annotations and redaction, eyedropper sampling, EXIF/PNG metadata editing, and
       interactive export.
     </p>
     <p xml:lang="zh-CN">
-      GDS 图片是一款面向 Linux 桌面的原生 Wayland/X11 图片查看器、截图标注与元数据编辑工具，支持同目录胶片条实时浏览、GIF/WebP/APNG 动图播放、AVIF/HEIF/JXL 与 SVG/SVGZ 查看、旋转裁剪缩放、矢量标注与打码、吸管取色、EXIF/PNG 元数据编辑及交互式导出。
+      GDS 图片是一款面向 Linux 桌面的原生 Wayland 图片查看器、截图标注与元数据编辑工具，支持同目录胶片条实时浏览、GIF/WebP/APNG 动图播放、AVIF/HEIF/JXL 与 SVG/SVGZ 查看、旋转裁剪缩放、矢量标注与打码、吸管取色、EXIF/PNG 元数据编辑及交互式导出。
     </p>
   </description>
   <launchable type="desktop-id">io.github.GanDesktop.GdsImages.desktop</launchable>
@@ -58,6 +58,6 @@
   </recommends>
   <content_rating type="oars-1.1"/>
   <releases>
-    <release version="0.0.7" date="2026-12-03"/>
+    <release version="0.0.7" date="2026-12-04"/>
   </releases>
 </component>

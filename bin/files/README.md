@@ -1,229 +1,115 @@
 English | [简体中文](docs/i18n/zh-CN/README.md)
 
-> This project is still in early development. Features and the interface will keep changing.
-> **Linux + Wayland** is the primary support target. Support for X11, Windows, and macOS is still a work in progress.
+> Early development: features and UI continue to evolve. Only **Linux + Wayland** is supported.
+> For installation, data paths, and `--enable-logs` debugging, see [Installation, Data & Debug](../../docs/install.md).
 
 # <img src="../../assets/files/icon-desktop.svg" alt="GDS Files icon" width="32" height="32" align="middle"> GDS Files
 
-GDS Files is a native file manager built with zgui, focused on making file browsing on Wayland beautiful and easy.
+Native file manager and desktop file picker built with `zgui`.
 
-![Overview](docs/assets/overview.png)
+![GDS Files overview](docs/assets/overview.png)
 
-## Key features
+## Features
 
-### Even a gorilla can use it!
+| Area | Current capabilities |
+| --- | --- |
+| **Browsing & views** | List and grid views (`Ctrl+G`), per-folder saved view/sort/column settings, instant current-folder filtering (`Ctrl+F`), live directory watching that preserves selection and scroll position. |
+| **Navigation & tabs** | Vertical tab list, pinned tabs persisted across launches, per-tab back/forward history (`Alt+Left` / `Alt+Right`), editable breadcrumb/address bar (`Ctrl+L`), quick access, favorites, and recent locations. |
+| **File operations** | Copy, cut, paste, undo/redo, rename (`F2`), new folder (`Ctrl+Shift+N`), copy paths (`Ctrl+Shift+C`), non-destructive paste conflict prompts (never silently overwrites), FreeDesktop Trash 1.0 + permanent delete confirmation (`Shift+Delete`). |
+| **Preview & inspection** | Toggleable details pane (`Ctrl+P`) with image (including SVG/SVGZ), video, audio (tags & cover art), and text header previews plus standard `~/.cache/thumbnails/` caching. |
+| **Keyboard navigation** | Full keyboard traversal across sidebar, tabs, content view, menus, and dialogs, with shortcut hints and `Alt` mnemonics. |
+| **Built-in terminal** | Window-owned bottom terminal dock (`Ctrl+\``) tracking the active directory, with configurable shell and font. |
+| **Volumes & network** | Removable volumes via UDisks2 (mount/unmount/unlock), native SFTP (`sftp://`) and SMB (`smb://`) browsing and file copy, optional `user.xdg.tags` / Baloo tags. |
+| **Desktop integration** | `org.freedesktop.FileManager1` ("Show in Folder"), Wayland drag-and-drop and multi-MIME clipboard, native CLI picker (`--pick-file` / `--pick-directory`), and system file dialogs via **GDS Portal**. |
 
-A full file browser with a familiar Windows File Explorer feel. You don't need to be a tech person to get started.
+## Workflows in Action
+
+### Browsing, views, filtering, and preview
 
 ![Browse folders, switch views, and filter files](docs/assets/file-browsing.gif)
 
-### Whoa! A terminal, right here!
-
-On Linux, the terminal might be even more essential than the file manager. So we've included a simple one to make life easier for power users.
-
-![Fastfetch running in the built-in terminal](docs/assets/terminal.png)
-
-### Translucent windows that follow my system theme.
-
-Now you can finally see your anime girl wallpaper. I know how important that is. You can also tweak the font and text size until everything feels just right.
-
-![GDS Files follows the colors of 16 classic wallpapers in light mode](docs/assets/theme-sync.gif)
-
-### Keyboard all the way!
-
-Maybe you really don't have a mouse. We understand your predicament!
+### Keyboard workflow
 
 ![Open tabs, select files, and preview images using the keyboard](docs/assets/keyboard-navigation.gif)
 
-### And the absolute killer feature: **COPY PATH!!!**
-
-Seriously, why do so many file managers still not support copying file paths? How is this even a thing?
+### Copy path
 
 ![Copy path in the context menu](docs/assets/copy-path.png)
 
-[Watch a file path being copied and pasted into the address bar](docs/assets/copy-path.gif).
+[Watch copy path pasted into the address bar](docs/assets/copy-path.gif).
 
-## Install and launch
+### Built-in terminal
 
-### Let your agent install it for you
+![Fastfetch running in the built-in terminal](docs/assets/terminal.png)
 
-```text
-Install this file manager for me: https://github.com/GanDesktop/gds/blob/main/bin/files/README.md
-```
-
-### Nix installation (recommended)
-
-**Install into your profile:**
-
-```sh
-nix profile add github:GanDesktop/gds#gds-files
-```
-
-**Home Manager:** Add this input to `flake.nix` and include `gds` in your
-`outputs` arguments:
-
-```nix
-inputs.gds.url = "github:GanDesktop/gds";
-```
-
-Add these entries to your Home Manager `modules` list (or
-`home-manager.sharedModules` on NixOS):
-
-```nix
-gds.homeManagerModules.gds-files
-{
-  programs.gds-files.enable = true;
-  programs.gds-files.fileManager1.enable = true;
-}
-```
-
-Files becomes the default folder application; `fileManager1.enable` handles
-requests such as "Show in Folder" from other apps.
-
-**Optional: GDS Portal.** To use Files for open/save dialogs in applications that
-use desktop portals, also add these entries to the same module list:
-
-```nix
-gds.homeManagerModules.gds-portal
-{
-  services.gds-portal.enable = true;
-}
-```
-
-With NixOS-integrated Home Manager and `home-manager.useUserPackages = true`,
-also add this to your **NixOS configuration** so Portal can discover the backends:
-
-```nix
-environment.pathsToLink = [ "/share/applications" "/share/xdg-desktop-portal" ];
-```
-
-**Install on NixOS:** Add this input to `flake.nix` and include `gds` in your `outputs` arguments:
-
-```nix
-inputs.gds.url = "github:GanDesktop/gds";
-```
-
-Add the following to your system's `modules` list:
-
-```nix
-gds.nixosModules.gds-files
-gds.nixosModules.gds-portal
-{
-  programs.gds-files = {
-    enable = true;             # Install Files and make it the default folder handler
-    fileManager1.enable = true; # Handle requests such as "Show in Folder" from other apps
-  };
-  services.gds-portal.enable = true; # Install GDS Portal separately for system file dialogs
-}
-```
-
-Rebuild from your system configuration directory:
-
-```sh
-sudo nixos-rebuild switch --flake .
-```
-
-### Native packages
-
-Prebuilt `x86_64` packages cover Arch Linux, Debian 13, Ubuntu 24.04 & 26.04 LTS, and Fedora 43 & 44 (as well as compatible rolling, interim Ubuntu, and derivative distributions such as CachyOS, Linux Mint, and Nobara). Run:
-
-```sh
-curl -fsSL https://gds.gandesktop.dev/install.sh | bash -s -- --enable files
-```
-
-Interactive terminals let you review install/upgrade state and toggle GDS Files, GDS Images, and optional GDS Portal (`curl -fsSL https://gds.gandesktop.dev/install.sh | bash` starts with all components unchecked on fresh installs); pass `-y --enable files` (or `-y --enable files,portal` / `-y --enable all`) for non-interactive runs, or `--dry-run` to preview the resolved target without modifying the system. Re-running `install.sh` without `--enable` upgrades already-installed components in place. To remove GDS later, pass `bash -s -- --uninstall` (preserves user settings, state, and cache in `~/.config/gds`, `~/.local/state/gds`, and `~/.cache/gds`), `--uninstall --enable portal` (or `--portal-only`) to remove only GDS Portal, or `--uninstall --purge` to also delete GDS user data directories. You can also download packages directly from [GitHub Releases](https://github.com/GanDesktop/gds/releases) and follow the [Portal configuration guide](../../docs/apps/files/fedora.md#optional-gds-portal).
-
-After installation, open **GDS Files** from the application menu or run `gds-files`.
-
-## Customize the appearance
-
-### Themes
-
-Follow your system theme, choose a built-in theme, or use a custom theme.
-
-| Desktop environment | System appearance followed |
-| --- | --- |
-| Noctalia | System colors, terminal palette and light/dark mode, including colors generated from the wallpaper |
-| DankMaterialShell | System colors and light/dark mode, including colors generated from the wallpaper |
-| KDE Plasma | System color scheme |
-| GNOME | System light/dark preference and GTK appearance |
-
-![Appearance settings: theme, corners, animations, opacity, and fonts](docs/assets/appearance-settings.png)
-
-### Transparency
-
-Adjust the main area and sidebar opacity separately. Here is the same window against the same wallpaper:
-
-| Opaque | Translucent |
-| --- | --- |
-| ![Main area and sidebar at 100% opacity](docs/assets/opacity-opaque.png) | ![Main area at 65% and sidebar at 35% opacity](docs/assets/opacity-translucent.png) |
-
-### Rounded corners
-
-| Rounded corners off | Rounded corners on |
-| --- | --- |
-| ![Square window corner](docs/assets/corners-square.png) | ![Rounded window corner](docs/assets/corners-rounded.png) |
-
-### Font and text size
-
-Choose your preferred font and text size. This comparison uses the host's font at 14 px and 20 px.
-
-![The same interface at two text sizes](docs/assets/font-size.gif)
-
-### Animations
-
-The sidebar and details panel animate as they expand and collapse. You can turn animations off in the appearance settings.
-
-![Expanding and collapsing the sidebar and details panel](docs/assets/interface-animations.gif)
-
-## Settings and data
-
-Open **Settings** from the main menu. Changes take effect immediately and are saved automatically.
-
-On Linux, data lives in the following locations. If you set XDG environment variables, their directories are used instead:
-
-| Data | Default location |
-| --- | --- |
-| Application settings | `~/.config/gds/app/files/settings.toml` |
-| Favorites, recent locations, and view preferences for each location | `~/.local/state/gds/files/state.sqlite` |
-| Standard thumbnail cache | `~/.cache/thumbnails/` |
-
-## File picker
-
-GDS Portal is GDS's desktop Portal backend. It currently provides the file chooser interface. Once GDS Portal is enabled, apps that use this interface can open Files' native picker, specifying open or save mode, file types, an initial location, and other options.
+### Native file picker (with GDS Portal or CLI)
 
 ![The native image picker with multiple files selected](docs/assets/file-picker.png)
-
-## Debug
-
-Run the following command to enable in-memory logs and the log panel for this process. This feature is off by default:
-
-```sh
-gds-files --enable-logs
-```
-
-## License
-
-GDS Files' own code is licensed under [Apache-2.0](../../LICENSE). Third-party dependencies keep their respective licenses.
-
-## Development and integration
-
-From the repository root, build the development version or launch it with logging enabled:
-
-```sh
-just build files
-just dev files --enable-logs
-```
-
-See the [development guide](../../docs/development.md) for the development environment and build instructions.
-
-You can also call the file picker from the command line when integrating it with another application:
 
 ```sh
 gds-files --pick-file --multiple --filter 'Images:*.png,*.jpg,*.webp'
 gds-files --pick-directory "$HOME/Documents"
 ```
 
-On confirmation, the command-line picker writes JSON to standard output and exits. Canceling returns no selected files. See the [file picker documentation](../../docs/apps/files/picker.md) for arguments and the output format.
+Confirming writes JSON to stdout and exits; canceling outputs no selection. See [File Picker Reference](../../docs/apps/files/picker.md).
 
-See the [capture guide](docs/assets/capture.md) to record the screenshots and GIFs again.
+## Appearance & Themes
+
+| Setting | Behavior |
+| --- | --- |
+| **System theme sync** | Follows **Noctalia** (colors, terminal palette, light/dark, wallpaper palette), **DankMaterialShell** (colors, light/dark, wallpaper palette), **KDE Plasma** (color scheme), and **GNOME** (light/dark & GTK appearance). |
+| **Built-in & custom themes** | Switch between system theme, built-in presets, or custom TOML palettes in **Settings** (`Ctrl+,`). |
+| **Surface opacity** | Adjust main area and sidebar translucency independently. |
+| **Layout & typography** | Toggle rounded corners, choose font family and text size, and enable/disable sidebar and details-pane animations. |
+
+![GDS Files follows the colors of 16 classic wallpapers in light mode](docs/assets/theme-sync.gif)
+
+![Appearance settings: theme, corners, animations, opacity, and fonts](docs/assets/appearance-settings.png)
+
+| Opaque | Translucent |
+| --- | --- |
+| ![Main area and sidebar at 100% opacity](docs/assets/opacity-opaque.png) | ![Main area at 65% and sidebar at 35% opacity](docs/assets/opacity-translucent.png) |
+
+| Rounded corners off | Rounded corners on |
+| --- | --- |
+| ![Square window corner](docs/assets/corners-square.png) | ![Rounded window corner](docs/assets/corners-rounded.png) |
+
+| Font size (`14 px` vs `20 px`) | Interface animations |
+| --- | --- |
+| ![The same interface at two text sizes](docs/assets/font-size.gif) | ![Expanding and collapsing the sidebar and details panel](docs/assets/interface-animations.gif) |
+
+## FreeDesktop / XDG Compliance
+
+| Specification | Status | Notes |
+| --- | --- | --- |
+| **XDG Base Directory & User Dirs (`user-dirs.dirs`)** | Supported | Standard XDG config/state/cache paths; live-synced `user-dirs.dirs` Quick Access and `XDG_TEMPLATES_DIR`. |
+| **Shared MIME-Info (`mime.cache` v1.2)** | Supported | Binary `mime.cache` + plain-text fallback, XML namespace refinement, `application/x-zerosize`, and `<glob-deleteall/>`. |
+| **FreeDesktop Trash 1.0** | Supported | Home and per-volume `.Trash-$uid` / `.Trash/$uid`, `directorysizes`, and live trash watching. |
+| **Thumbnail Managing Standard** | Supported | Standard `~/.cache/thumbnails/` (`x-large` + `large`/`normal` fallback), external `.thumbnailer` providers, read-only `.sh_thumbnails/`, cascade invalidation. |
+| **Icon Theme 0.13 & Icon Naming** | Supported | Pure-Rust system icon theme lookup (`index.theme`, `Inherits=`, `*-symbolic.svg`) alongside built-in Lucide default. |
+| **Desktop Entry 1.5 & `org.freedesktop.Application`** | Supported | `.desktop` launcher parsing & trust gate (`Type=Application`/`Link`), `DBusActivatable=true` (`Activate`, `Open`, `new-window`). |
+| **`org.freedesktop.FileManager1`** | Supported | `ShowFolders`, `ShowItems`, and standalone `ShowItemProperties` window. |
+| **XDG Desktop Portals (`FileChooser`, `OpenURI`, `Inhibit`, `FileTransfer`)** | Partial | **GDS Portal** provides `FileChooser`; bidirectional `FileTransfer` works for sandboxed clipboard/DnD. Wayland DnD `ASK` prompt and live parent-window handle export await upstream `zgui`. |
+| **Desktop Bookmark 1.0 (`recently-used.xbel`)** | Supported | Preserves foreign XML nodes and `<bookmark:private/>` with cross-process `flock`. |
+| **Secret Service 0.2 (`org.freedesktop.secrets`)** | Supported | Stores and unlocks SFTP, SMB, and LUKS credentials across GNOME Keyring, KWallet, and KeePassXC. |
+| **UDisks2 (`Filesystem` / `Encrypted`)** | Supported | Removable drive discovery, mount/unmount, LUKS unlock/lock, and `HintIconName`. |
+| **Common Extended Attributes (`user.xdg.*`, `user.mime_type`)** | Supported | Reads `user.mime_type`, `user.xdg.tags`, `comment`, `origin.url`, `referrer.url`, `origin.email.*`, and `user.charset`. |
+| **DE-specific dialects (`.directory`, GTK/KDE shared bookmarks, `x-gvfs-*`)** | Not implemented | Kept out of core; `.hidden` lists and GNOME/KDE clipboard cut/copy MIME types are supported for interoperability. |
+
+See the full [FreeDesktop / XDG Compliance Review](../../docs/apps/files/freedesktop-compliance.md) for item-by-item details.
+
+## Current Scope & Limitations
+
+| Area | Current status |
+| --- | --- |
+| **Archives** | `.zip`, `.7z`, `.tar`, and `.tar.gz` open in external archive managers; inline archive browsing and extraction are not built in yet. |
+| **Search & batch rename** | `Ctrl+F` filters the current folder only; recursive directory search and multi-file batch rename are not built in yet (`F2` renames one item at a time). |
+| **Remote SFTP / SMB** | Browsing and copying work; remote cut/move, drag-and-drop transfers, SMB server-root share listing, and `~/.ssh/config` `ProxyJump` are not implemented yet. |
+| **Removable volumes** | Requires UDisks2 and a polkit agent running in the session. |
+
+## Related Documentation
+
+- [Installation, Data & Debug](../../docs/install.md) — Nix, `install.sh`, XDG paths, `--enable-logs`, and source builds
+- [Files Technical Overview](../../docs/apps/files/README.md) — URI model, inspection pipeline, clipboard/D&D, and subsystem docs
+- [Capture Guide](docs/assets/capture.md) — reproducing screenshots and GIFs
+- [License (Apache-2.0)](../../LICENSE)

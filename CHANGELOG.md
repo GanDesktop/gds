@@ -2,7 +2,7 @@
 
 All notable changes to officially released GDS packages (**GDS Files**, **GDS Images**, and **GDS Portal**) are documented in this file. The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
-## [0.0.7] - 2026-12-03
+## [0.0.7] - 2026-12-04
 
 ### Added
 
@@ -12,7 +12,7 @@ All notable changes to officially released GDS packages (**GDS Files**, **GDS Im
 - **GDS Images**:
   - Promoted **GDS Images** (`gds-images`) to an official release package across Nix flake `packages`, NUR, Arch/AUR split packages, Debian 13, Ubuntu 24.04/26.04, Fedora 43/44, GitHub Releases, and `install.sh`, complete with AppStream metainfo (`io.github.GanDesktop.GdsImages.metainfo.xml`).
   - Added desktop MIME registration (`assets/images/mime-types.toml`), NixOS and Home Manager default image viewer configuration (`programs.gds-images.defaultImageViewer`), and local `file://` URI launch support.
-  - Added live directory watching for the sibling filmstrip with external-modification (one-click reload) and external-deletion banners, plus persistent gallery sorting by Name, Date Modified, or Size (ascending/descending).
+  - Added live directory watching for the sibling filmstrip with external-modification (one-click reload) and external-deletion banners.
   - Added an interactive **Resize Image** dialog (pixel dimensions or scale percentage with aspect-ratio lock), crop aspect-ratio presets (`Free`, `Original`, `1:1`, `16:9`, `4:3`, `3:2`) with direct crop bounds input, and **Copy Region** to copy a selected crop directly to the clipboard without altering the image.
   - Expanded canvas annotation tools with **Highlighter** (`K`), **Spotlight** (`S`, rectangular or oval cutout with configurable dimming), shape fill modes (`Outline`, `Tint`, `Solid`), rectangle corner radius, solid/dashed/dotted stroke styles, text backdrop styles (`None`, `Pill`, `Outline`), and auto-numbering controls.
   - Added an **Eyedropper** tool (`E`) with a live pixel loupe that picks the active annotation color and copies its `#RRGGBB` hex value to the clipboard.

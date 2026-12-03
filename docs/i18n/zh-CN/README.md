@@ -1,23 +1,28 @@
+[English](../../../README.md) | 简体中文
+
 # GDS（Gan Desktop Suit）
-GDS 是一个旨在为一般人提供一个现代，简单，易用，且美观的wayland桌面的计划。
 
-我们将会围绕一套设计语言，打造一系列在Linux中您每天都会用到的软件，最终让没有专业背景的普通用户也能顺利的使用Linux。
+GDS 是一套围绕统一视觉语言、主题引擎与 `zgui` 界面层构建的原生 Wayland 桌面应用套件。
 
-我们关注软件的视觉体验，特别是个性化的与跟随系统的主题方案。
+仅支持 **Linux + Wayland**（重点适配 Niri / Umbriel + DankMaterialShell / Noctalia、GNOME 与 KDE Plasma）。
 
-在项目的早期，我们会专注Niri + Nixos + DMS这个组合场景。补齐DMS中缺少或不完善的桌面软件。
+- **[安装、数据位置与调试 →](install.md)**（Nix、原生安装包、数据路径、`--enable-logs` 与源码构建）
+- **[完整文档索引 →](../../README.md)**
 
 ## 桌面软件
-### 文件
+
+### 文件（GDS Files）
 
 [![GDS Files 文件管理器](../../../bin/files/docs/assets/file-browsing.gif)](../../../bin/files/docs/i18n/zh-CN/README.md)
 
-GDS Files，一个原生文件管理器，提供熟悉的文件浏览体验、内置终端和全键盘操作，方便日常浏览与整理文件。
+原生文件管理器与系统文件选择器，提供列表/网格视图、纵向页签、详情预览、内置终端、UDisks2 卷管理、SFTP/SMB 浏览与全键盘操作。
 
-[查看详细介绍与安装说明 →](../../../bin/files/docs/i18n/zh-CN/README.md)
+[查看功能介绍 →](../../../bin/files/docs/i18n/zh-CN/README.md) · [安装与调试 →](install.md)
 
-### 图像
+### 图像（GDS Images）
 
-GDS Images，一个原生图片查看器与截图标注工具。
+[![GDS Images 图片查看器与标注工具](../../../bin/images/docs/assets/image-editing.gif)](../../../bin/images/docs/i18n/zh-CN/README.md)
 
-[查看详细介绍与安装说明 →](../../../bin/images/docs/i18n/zh-CN/README.md)
+原生图片查看器、截图标注与元数据编辑工具，支持动图播放（GIF/APNG/WebP）、AVIF/HEIF/JXL/SVG 查看、画布标注、EXIF 编辑与交互式导出。
+
+[查看功能介绍 →](../../../bin/images/docs/i18n/zh-CN/README.md) · [安装与调试 →](install.md)
