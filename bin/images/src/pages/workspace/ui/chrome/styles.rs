@@ -512,9 +512,9 @@ pub(super) const WORKSPACE_CSS: &str = css!(
         width: 162px;
     }
     .images-style-panel {
-        min-height: 148px;
-        max-height: 248px;
-        flex: 0 1 auto;
+        height: 176px;
+        flex: 0 0 176px;
+        min-height: 176px;
         box-sizing: border-box;
         overflow: hidden;
     }

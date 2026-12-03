@@ -449,15 +449,28 @@ pub(super) fn ResizeDialog(page: Page) -> impl IntoView {
             DialogHeader {
                 DialogTitle { {move || text("dialog-resize-title")} }
                 DialogDescription {
-                    {move || {
-                        let (ow, oh) = dims.source_dims.get();
-                        match parsed_dims.get() {
-                            Some((tw, th)) if (tw, th) != (ow, oh) => {
-                                format!("{ow} × {oh} → {tw} × {th} px")
+                    text(
+                        a11y:role = Role::Label,
+                        a11y:label = move || {
+                            let (ow, oh) = dims.source_dims.get();
+                            match parsed_dims.get() {
+                                Some((tw, th)) if (tw, th) != (ow, oh) => {
+                                    format!("{ow} × {oh} → {tw} × {th} px")
+                                }
+                                _ => format!("{ow} × {oh} px"),
                             }
-                            _ => format!("{ow} × {oh} px"),
-                        }
-                    }}
+                        },
+                    ) {
+                        {move || {
+                            let (ow, oh) = dims.source_dims.get();
+                            match parsed_dims.get() {
+                                Some((tw, th)) if (tw, th) != (ow, oh) => {
+                                    format!("{ow} × {oh} → {tw} × {th} px")
+                                }
+                                _ => format!("{ow} × {oh} px"),
+                            }
+                        }}
+                    }
                 }
             }
             column(class = "images-dialog-body") {
@@ -834,16 +847,30 @@ pub(super) fn ExportDialog(page: Page) -> impl IntoView {
             DialogHeader {
                 DialogTitle { {move || text("dialog-export-title")} }
                 DialogDescription {
-                    {move || {
-                        let (ow, oh) = dims.source_dims.get();
-                        match parsed_dims.get() {
-                            Some((tw, th)) if (tw, th) != (ow, oh) => {
-                                format!("{} · {ow} × {oh} → {tw} × {th} px", format.get().label())
+                    text(
+                        a11y:role = Role::Label,
+                        a11y:label = move || {
+                            let (ow, oh) = dims.source_dims.get();
+                            match parsed_dims.get() {
+                                Some((tw, th)) if (tw, th) != (ow, oh) => {
+                                    format!("{} · {ow} × {oh} → {tw} × {th} px", format.get().label())
+                                }
+                                Some((tw, th)) => format!("{} · {tw} × {th} px", format.get().label()),
+                                None => format!("{} · {ow} × {oh} px", format.get().label()),
                             }
-                            Some((tw, th)) => format!("{} · {tw} × {th} px", format.get().label()),
-                            None => format!("{} · {ow} × {oh} px", format.get().label()),
-                        }
-                    }}
+                        },
+                    ) {
+                        {move || {
+                            let (ow, oh) = dims.source_dims.get();
+                            match parsed_dims.get() {
+                                Some((tw, th)) if (tw, th) != (ow, oh) => {
+                                    format!("{} · {ow} × {oh} → {tw} × {th} px", format.get().label())
+                                }
+                                Some((tw, th)) => format!("{} · {tw} × {th} px", format.get().label()),
+                                None => format!("{} · {ow} × {oh} px", format.get().label()),
+                            }
+                        }}
+                    }
                 }
             }
             column(class = "images-dialog-body") {

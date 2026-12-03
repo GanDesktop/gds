@@ -2,6 +2,7 @@
 
 import base64
 import io
+from urllib.parse import quote
 
 from PIL import Image, ImageChops
 import pytest
@@ -879,13 +880,26 @@ def test_I27_settings_layout_matches_files(case):
         case.expect('Restore window', 'button')
 
     def appearance_controls():
+        # Files includes an extra Icon theme row that can trigger a vertical scrollbar on 768px
+        # displays, so compare right-edge inset relative to the page heading and exact control sizes.
+        hx, hy, hw, hh = bounds('Appearance', 'heading')
+        right = hx + hw
+
+        def aligned(name, role):
+            x, y, w, h = bounds(name, role)
+            return right - (x + w), y, w, h
+
+        def sized(name, role):
+            x, _, w, h = bounds(name, role)
+            return right - (x + w), w, h
+
         return {
             'sidebar': bounds('Settings', 'landmark'),
-            'heading': bounds('Appearance', 'heading'),
-            'source': bounds('Theme source', 'combo box'),
-            'mode': bounds('Color mode', 'combo box'),
-            'corners': bounds('Rounded window corners', 'toggle button'),
-            'opacity': bounds('Main background opacity', 'slider'),
+            'heading': (hx, hy, hh),
+            'source': aligned('Theme source', 'combo box'),
+            'mode': aligned('Color mode', 'combo box'),
+            'corners': sized('Rounded window corners', 'toggle button'),
+            'opacity': sized('Main background opacity', 'slider'),
         }
 
     case.sample_image('layout.png')
@@ -956,3 +970,438 @@ def test_I28_brush_freehand_stroke_and_style(case):
         assert saved.getpixel((275, 155)) == original.convert('RGB').getpixel((275, 155))
         assert saved.getpixel((40, 40)) == (34, 197, 94)
         assert saved.getpixel((240, 55)) == (34, 197, 94)
+
+
+def test_I29_file_uri_launch_with_spaces_and_unicode(case):
+    first = case.sample_image('hello world.png', (90, 54))
+    second = case.sample_image('中文 照片 #1.png', (70, 60))
+    first_uri = 'file://' + quote(case.path('hello world.png'), safe='/')
+    case.launch('images', first_uri)
+    case.expect('hello world.png', 'image')
+    case.expect(contains='90 × 54')
+    case.expect('中文 照片 #1.png', 'button')
+    case.expect_image('hello world.png', first)
+    case.quit()
+
+    second_uri = 'file:' + quote(case.path('中文 照片 #1.png'), safe='/')
+    case.launch('images', second_uri)
+    case.expect('中文 照片 #1.png', 'image')
+    case.expect(contains='70 × 60')
+    case.expect_image('中文 照片 #1.png', second)
+
+
+def test_I30_directory_watch_live_updates_and_external_banners(case):
+    case.sample_image('01-watch.png', (80, 48))
+    case.sample_image('02-keep.png', (60, 40))
+    case.launch('images', case.path('01-watch.png'))
+    case.expect('01-watch.png', 'image')
+    case.expect(contains='80 × 48')
+
+    case.sample_image('03-added.png', (90, 50))
+    case.expect('03-added.png', 'button')
+
+    updated = case.sample_image('01-watch.png', (104, 64))
+    case.expect('This image changed on disk.')
+    case.activate('Reload', 'button')
+    case.expect(contains='104 × 64')
+    case.expect('This image changed on disk.', present=False)
+    case.expect_image('01-watch.png', updated)
+
+    case.desktop.call('unlink', path=case.path('01-watch.png'))
+    case.expect('This file was removed from disk; save a copy to keep it.')
+    case.checkpoint('watch-deleted-banner')
+
+    case.activate('03-added.png', 'button')
+    case.expect('03-added.png', 'image')
+    case.expect(contains='90 × 50')
+
+
+def test_I31_gallery_sorting_and_persistence(case):
+    small = Image.new('RGBA', (24, 24), '#336699')
+    buf = io.BytesIO()
+    small.save(buf, format='PNG')
+    small_bytes = buf.getvalue()
+    case.write('a-small-old.png', small_bytes)
+
+    medium = Image.new('RGBA', (100, 72))
+    medium.putdata([((x * 7 + y * 3) % 256, (x * 5) % 256, (y * 11) % 256, 255)
+                    for y in range(72) for x in range(100)])
+    buf = io.BytesIO()
+    medium.save(buf, format='PNG')
+    medium_bytes = buf.getvalue()
+    case.write('c-medium-new.png', medium_bytes)
+
+    large = Image.new('RGBA', (240, 160))
+    large.putdata([((x * 13 + y * 17) % 256, (x * 29 + y) % 256, (x + y * 31) % 256, 255)
+                   for y in range(160) for x in range(240)])
+    buf = io.BytesIO()
+    large.save(buf, format='PNG')
+    large_bytes = buf.getvalue()
+    case.write('b-large-mid.png', large_bytes)
+    assert len(small_bytes) < len(medium_bytes) < len(large_bytes)
+
+    case.touch('a-small-old.png', 1_700_000_100)
+    case.touch('b-large-mid.png', 1_700_000_200)
+    case.touch('c-medium-new.png', 1_700_000_300)
+
+    case.launch('images', case.path('a-small-old.png'))
+    case.expect('a-small-old.png', 'image')
+    case.key('right')
+    case.expect('b-large-mid.png', 'image')
+
+    # Size defaults to descending: b (largest) -> c (medium) -> a (smallest).
+    case.activate('Size', 'toggle button')
+    case.expect_state('Size', 'pressed')
+    case.expect('Sort descending', 'button')
+    case.key('right')
+    case.expect('c-medium-new.png', 'image')
+    case.key('right')
+    case.expect('a-small-old.png', 'image')
+
+    # Flipping to ascending reverses to: a -> c -> b.
+    case.activate('Sort descending', 'button')
+    case.expect('Sort ascending', 'button')
+    case.key('right')
+    case.expect('c-medium-new.png', 'image')
+
+    # Date defaults to descending: c (newest) -> b (mid) -> a (oldest).
+    case.activate('Date', 'toggle button')
+    case.expect_state('Date', 'pressed')
+    case.expect('Sort descending', 'button')
+    case.key('right')
+    case.expect('b-large-mid.png', 'image')
+    case.key('right')
+    case.expect('a-small-old.png', 'image')
+    case.quit()
+
+    case.launch('images', case.path('c-medium-new.png'))
+    case.expect('c-medium-new.png', 'image')
+    case.expect_state('Date', 'pressed')
+    case.expect('Sort descending', 'button')
+    case.key('right')
+    case.expect('b-large-mid.png', 'image')
+
+
+def test_I32_resize_dialog_aspect_lock_undo_and_save(case):
+    case.sample_image('resize.png', (160, 100))
+    case.launch('images', case.path('resize.png'))
+    case.expect('resize.png', 'image')
+    case.expect(contains='160 × 100')
+
+    case.activate('Resize Image', 'button')
+    case.expect('160 × 100 px')
+    case.fill_entry('Scale', '50')
+    case.expect('160 × 100 → 80 × 50 px')
+
+    case.activate('Lock aspect ratio', 'toggle button')
+    case.expect_state('Lock aspect ratio', 'pressed', False)
+    case.fill_entry('Height', '75')
+    case.expect('160 × 100 → 80 × 75 px')
+    case.checkpoint('resize-dialog')
+    case.activate('Resize', 'button')
+    case.expect('Resize', 'button', present=False)
+    case.expect(contains='80 × 75')
+
+    case.key('ctrl+z')
+    case.expect(contains='160 × 100')
+    case.key('ctrl+shift+z')
+    case.expect(contains='80 × 75')
+    case.key('ctrl+s')
+    case.expect(contains='Saved ', role='notification')
+    with case.step('Verify resized dimensions on disk with Pillow'):
+        saved = Image.open(io.BytesIO(case.desktop.read(case.path('resize.png'))))
+        assert saved.size == (80, 75)
+
+
+def test_I33_crop_aspect_numeric_bounds_and_copy_region(case):
+    original = case.coordinate_image('crop-exact.png')
+    case.launch('images', case.path('crop-exact.png'))
+    case.expect('crop-exact.png', 'image')
+
+    case.key('c')
+    case.expect('Aspect ratio')
+    case.activate('1:1', 'toggle button')
+    case.expect_state('1:1', 'pressed')
+    case.expect('Apply Crop', 'button')
+    case.expect('Copy Region', 'button')
+
+    case.activate('Free', 'toggle button')
+    case.fill_entry('X', '50')
+    case.fill_entry('Y', '40')
+    case.fill_entry('W', '120')
+    case.fill_entry('H', '80')
+    case.activate('Apply crop bounds', 'button')
+
+    expected = original.crop((50, 40, 170, 120))
+    case.activate('Copy Region', 'button')
+    case.expect('Copied selected region to clipboard')
+    with case.step('Verify copied crop region matches exact pixels without modifying document'):
+        encoded = case.desktop.call('clipboard', mime='image/png')
+        copied = Image.open(io.BytesIO(base64.b64decode(encoded))).convert('RGBA')
+        assert copied.size == (120, 80)
+        assert copied.tobytes() == expected.tobytes()
+    assert case.image_dimensions() == (320, 200)
+
+    case.activate('Apply Crop', 'button')
+    case.expect('Apply Crop', 'button', present=False)
+    assert case.image_dimensions() == (120, 80)
+    case.key('ctrl+s')
+    case.expect(contains='Saved ', role='notification')
+    case.expect_image('crop-exact.png', expected)
+
+
+def test_I34_eyedropper_samples_canvas_color_and_updates_tool(case):
+    original = case.sample_image('eyedropper.png', (320, 200))
+    case.launch('images', case.path('eyedropper.png'))
+    case.expect('eyedropper.png', 'image')
+    target = case.image_target(original)
+
+    case.key('e')
+    case.expect_state('Eyedropper', 'pressed')
+    x, y = target['x'] + 40, target['y'] + 40
+    case.desktop.pointer(x, y, target['screen'])
+    case.desktop.pointer(x, y, target['screen'], True)
+    case.desktop.pointer(x, y, target['screen'], False)
+    case.expect('Picked and copied #285AE0', role='notification')
+    with case.step('Verify sampled hex color in guest Wayland clipboard'):
+        assert case.clipboard_text() == '#285AE0'
+
+    case.key('r')
+    expect_style_value(case, 'Choose color', '#285AE0')
+    case.drag_image(target, (150, 40), (260, 140))
+    case.key('ctrl+c')
+    case.expect('Copied image to clipboard')
+    with case.step('Verify drawn rectangle uses the sampled color'):
+        encoded = case.desktop.call('clipboard', mime='image/png')
+        copied = Image.open(io.BytesIO(base64.b64decode(encoded))).convert('RGB')
+        assert copied.getpixel((205, 40)) == (0x28, 0x5A, 0xE0)
+
+
+def test_I35_highlighter_and_spotlight_render_and_export(case):
+    original = case.sample_image('effects.png', (320, 200)).convert('RGB')
+    case.launch('images', case.path('effects.png'))
+    case.expect('effects.png', 'image')
+    target = case.image_target(original)
+
+    case.key('k')
+    case.expect_state('Highlighter', 'pressed')
+    case.activate('#22C55E', 'toggle button')
+    case.drag_image(target, (130, 35), (270, 35))
+
+    case.key('s')
+    case.expect_state('Spotlight', 'pressed')
+    case.activate('Cutout · Rect', 'toggle button')
+    case.activate('Dim · Dark', 'toggle button')
+    case.drag_image(target, (140, 90), (260, 170))
+    case.checkpoint('highlighter-spotlight')
+
+    case.key('ctrl+z')
+    case.key('ctrl+c')
+    case.expect('Copied image to clipboard')
+    with case.step('Verify undoing spotlight restores un-dimmed background while keeping translucent highlighter'):
+        copied = Image.open(io.BytesIO(base64.b64decode(
+            case.desktop.call('clipboard', mime='image/png')))).convert('RGB')
+        assert copied.getpixel((20, 20)) == original.getpixel((20, 20))
+        orig_orange = original.getpixel((200, 35))
+        blended = copied.getpixel((200, 35))
+        assert blended != orig_orange
+        assert blended != (34, 197, 94)
+        assert blended[0] < orig_orange[0] - 60
+        assert blended[1] >= orig_orange[1] - 20
+
+    case.key('ctrl+shift+z')
+    case.key('ctrl+s')
+    case.expect(contains='Saved ', role='notification')
+    with case.step('Verify redone spotlight dims outside cutout, preserves cutout, and highlighter multiply-blends'):
+        saved = Image.open(io.BytesIO(case.desktop.read(case.path('effects.png')))).convert('RGB')
+        assert saved.getpixel((200, 130)) == original.getpixel((200, 130))
+        orig_blue = original.getpixel((20, 20))
+        dim_blue = saved.getpixel((20, 20))
+        assert 20 < dim_blue[2] < orig_blue[2] // 2
+        dim_orange = saved.getpixel((200, 65))
+        highlighted = saved.getpixel((200, 35))
+        # Green highlighter uses multiply blend, absorbing red while preserving green.
+        assert highlighted[0] < dim_orange[0] - 15
+        assert abs(highlighted[1] - dim_orange[1]) <= 4
+
+
+def test_I36_shape_fills_dashes_text_backdrop_duplicate_and_zorder(case):
+    original = case.sample_image('shapes.png', (320, 200)).convert('RGB')
+    case.launch('images', case.path('shapes.png'))
+    case.expect('shapes.png', 'image')
+    target = case.image_target(original)
+
+    case.key('r')
+    case.activate('#22C55E', 'toggle button')
+    case.activate('Fill · Solid', 'toggle button')
+    case.drag_image(target, (30, 30), (110, 90))
+    case.key('ctrl+d')
+    case.expect('1 selected')
+    case.key('v')
+    case.expect('Object style', 'heading')
+    case.activate('#3B82F6', 'toggle button')
+
+    def clipboard_image():
+        case.key('ctrl+c')
+        case.expect('Copied image to clipboard')
+        return Image.open(io.BytesIO(base64.b64decode(
+            case.desktop.call('clipboard', mime='image/png')))).convert('RGB')
+
+    front_blue = clipboard_image()
+    assert front_blue.getpixel((80, 65)) == (59, 130, 246)
+    assert front_blue.getpixel((36, 36)) == (34, 197, 94)
+
+    case.key('bracket_left')
+    back_blue = clipboard_image()
+    assert back_blue.getpixel((80, 65)) == (34, 197, 94)
+    assert back_blue.getpixel((118, 98)) == (59, 130, 246)
+
+    case.key('bracket_right')
+
+    case.key('o')
+    case.activate('#EF4444', 'toggle button')
+    case.activate('Fill · Tint', 'toggle button')
+    case.activate('Line · Dash', 'toggle button')
+    case.drag_image(target, (175, 25), (295, 105))
+
+    case.key('a')
+    case.drag_image(target, (30, 155), (140, 155))
+
+    case.key('t')
+    case.activate('Backdrop · Pill', 'toggle button')
+    tx, ty = target['x'] + 180, target['y'] + 145
+    case.desktop.pointer(tx, ty, target['screen'], True)
+    case.desktop.pointer(tx, ty, target['screen'], False)
+    case.expect_entry()
+    case.type('PILL')
+    case.activate('Add Text', 'button')
+    case.checkpoint('shapes-styles-zorder')
+
+    case.key('ctrl+s')
+    case.expect(contains='Saved ', role='notification')
+    with case.step('Verify solid z-order, translucent ellipse tint, arrow, and text pill'):
+        saved = Image.open(io.BytesIO(case.desktop.read(case.path('shapes.png')))).convert('RGB')
+        assert saved.getpixel((80, 65)) == (59, 130, 246)
+        assert saved.getpixel((36, 36)) == (34, 197, 94)
+        tint_center = saved.getpixel((235, 65))
+        assert tint_center != original.getpixel((235, 65))
+        assert tint_center != (239, 68, 68)
+        changes = ImageChops.difference(saved, original)
+        assert changes.crop((40, 145, 135, 165)).getbbox() is not None
+        assert changes.crop((175, 135, 255, 180)).getbbox() is not None
+
+
+def test_I37_number_marker_manual_sequence_and_reset(case):
+    original = case.sample_image('seq.png', (320, 200)).convert('RGB')
+    case.launch('images', case.path('seq.png'))
+    case.expect('seq.png', 'image')
+    target = case.image_target(original)
+
+    case.key('n')
+    case.activate('Increase number', 'button')
+    case.activate('Increase number', 'button')
+    case.expect('Reset auto numbering', 'button')
+    case.drag_image(target, (85, 95), (85, 95))
+    case.drag_image(target, (185, 95), (185, 95))
+
+    case.activate('Reset auto numbering', 'button')
+    case.expect('Reset auto numbering', 'button', present=False)
+
+    case.key('v')
+    case.drag_image(target, (20, 20), (20, 20))
+    case.drag_image(target, (85, 95), (85, 95))
+    case.expect('1 selected')
+    case.expect('Number', 'label')
+    case.activate('Increase number', 'button')
+    case.key('ctrl+z')
+
+    case.key('ctrl+s')
+    case.expect(contains='Saved ', role='notification')
+    with case.step('Verify both manually sequenced markers exported with distinct glyphs'):
+        saved = Image.open(io.BytesIO(case.desktop.read(case.path('seq.png')))).convert('RGB')
+        first_glyph = saved.crop((79, 88, 91, 102))
+        second_glyph = saved.crop((179, 88, 191, 102))
+        assert ImageChops.difference(first_glyph, original.crop((79, 88, 91, 102))).getbbox()
+        assert ImageChops.difference(second_glyph, original.crop((179, 88, 191, 102))).getbbox()
+        assert ImageChops.difference(first_glyph, second_glyph).getbbox()
+
+
+def test_I38_interactive_export_dialog_format_resize_and_exif_strip(case):
+    original = case.sample_image('export-src.png', (200, 120))
+    exif = Image.Exif()
+    exif[315] = 'Photographer'
+    exif[305] = 'Workstation'
+    exif[271] = 'CameraCorp'
+    payload = io.BytesIO()
+    original.save(payload, format='PNG', exif=exif)
+    case.write('export-src.png', payload.getvalue())
+
+    case.launch('images', case.path('export-src.png'))
+    case.expect('export-src.png', 'image')
+    case.expect(contains='200 × 120')
+
+    case.key('ctrl+shift+s')
+    case.expect('Export Image')
+    case.expect('Calculating…', present=False)
+    case.activate('Format', 'combo box')
+    case.activate('JPEG — Lossy')
+    case.expect('Quality', 'slider')
+    case.fill_entry('Scale', '50')
+    case.expect('JPEG · 200 × 120 → 100 × 60 px')
+    case.activate('Strip EXIF metadata', 'toggle button')
+    case.expect_state('Strip EXIF metadata', 'pressed')
+    case.expect('Calculating…', present=False)
+    case.checkpoint('export-dialog')
+
+    case.activate('Export…', 'button')
+    case.expect_external_dialog(contains='export-src.png')
+    case.key('enter')
+    case.expect(contains='Saved ', role='notification')
+    case.expect_file('export-src.jpg')
+
+    with case.step('Verify exported JPEG format, resized dimensions, stripped EXIF, and intact source'):
+        exported = Image.open(io.BytesIO(case.desktop.read(case.path('export-src.jpg'))))
+        assert exported.format == 'JPEG'
+        assert exported.size == (100, 60)
+        exported_exif = exported.getexif()
+        assert 315 not in exported_exif and 305 not in exported_exif and 271 not in exported_exif
+
+        source = Image.open(io.BytesIO(case.desktop.read(case.path('export-src.png'))))
+        assert source.size == (200, 120)
+        assert source.getexif().get(315) == 'Photographer'
+
+
+def test_I39_trash_image_and_open_from_clipboard(case):
+    case.sample_image('01-trash.png', (80, 48))
+    case.sample_image('02-remain.png', (60, 90))
+    case.launch('images', case.path('01-trash.png'))
+    case.expect('01-trash.png', 'image')
+
+    case.key('ctrl+delete')
+    case.expect('Cancel', 'button')
+    case.key('escape')
+    case.expect('Cancel', 'button', present=False)
+    case.expect_file('01-trash.png', exists=True)
+
+    case.key('ctrl+delete')
+    case.expect('Cancel', 'button')
+    case.activate('Move to Trash', 'button')
+    case.expect('02-remain.png', 'image')
+    case.expect_file('01-trash.png', exists=False)
+    with case.step('Verify trashed image moved into isolated Trash'):
+        manifest = case.desktop.call('files', root=case.root + '/data/Trash')
+        assert any('01-trash.png' in path for path in manifest), manifest
+    case.quit()
+
+    clip = case.sample_image('clip-source.png', (110, 70))
+    case.set_clipboard_image('clip-source.png')
+    case.launch('images')
+    case.activate('Open from Clipboard', 'button')
+    case.expect(contains='110 × 70')
+    case.key('ctrl+c')
+    case.expect('Copied image to clipboard')
+    with case.step('Verify clipboard-opened image preserves exact RGBA pixels'):
+        copied = Image.open(io.BytesIO(base64.b64decode(
+            case.desktop.call('clipboard', mime='image/png')))).convert('RGBA')
+        assert copied.size == clip.size
+        assert copied.tobytes() == clip.tobytes()

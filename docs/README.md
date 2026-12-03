@@ -30,6 +30,7 @@ Documentation is organized into **Current State**, **Technical Decisions & Compr
 - [Tags & URI Schemes](apps/files/tags.md) — `user.xdg.tags`, Baloo/KIO integration, and `location:` / `tags:` URIs
 - [Desktop VM Workflows](development/vm-e2e.md) — pytest workflows for Files/Images across QEMU desktops, evidence and replay
 - [Files Testing](apps/files/testing.md) — VM coverage, supplementary Weston runner and unit test boundaries
+- [Images Testing](apps/images/testing.md) — VM workflow coverage (I01–I39), Pillow pixel/EXIF verification and unit test boundaries
 
 ## Architecture & Development
 

@@ -849,7 +849,11 @@ pub(super) fn external_file_banner(page: Page) -> Option<AnyView> {
         ExternalFileNotice::None => None,
         ExternalFileNotice::Modified { .. } => Some(AnyView::new(view! {
             row(class = "images-empty-banner-slot") {
-                row(class = "images-banner", a11y:role = Role::Status) {
+                row(
+                    class = "images-banner",
+                    a11y:role = Role::Status,
+                    a11y:label = move || gds::i18n::text("external-banner-modified"),
+                ) {
                     Icon(name = IconName::RefreshCw, size = 16.0) {}
                     text(class = "images-banner-text") {
                         {move || gds::i18n::text("external-banner-modified")}
@@ -876,7 +880,11 @@ pub(super) fn external_file_banner(page: Page) -> Option<AnyView> {
         })),
         ExternalFileNotice::Deleted => Some(AnyView::new(view! {
             row(class = "images-empty-banner-slot") {
-                row(class = "images-banner", a11y:role = Role::Status) {
+                row(
+                    class = "images-banner",
+                    a11y:role = Role::Status,
+                    a11y:label = move || gds::i18n::text("external-banner-deleted"),
+                ) {
                     Icon(name = IconName::Info, size = 16.0) {}
                     text(class = "images-banner-text") {
                         {move || gds::i18n::text("external-banner-deleted")}
@@ -919,7 +927,11 @@ fn clipboard_banner(page: Page) -> Option<AnyView> {
     };
     Some(AnyView::new(view! {
         row(class = "images-empty-banner-slot") {
-            row(class = "images-banner") {
+            row(
+                class = "images-banner",
+                a11y:role = Role::Status,
+                a11y:label = message.clone(),
+            ) {
                 Icon(name = IconName::Clipboard, size = 16.0) {}
                 text(class = "images-banner-text") { {message} }
                 Button(

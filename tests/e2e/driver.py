@@ -294,6 +294,40 @@ class Workflow:
     def mkdir(self, relative):
         self.desktop.call('mkdir', path=self.path(relative))
 
+    def touch(self, relative, mtime):
+        self.desktop.call('utime', path=self.path(relative), mtime=mtime)
+
+    def clipboard_text(self, mime=None):
+        return base64.b64decode(self.desktop.call('clipboard', mime=mime)).decode('utf-8')
+
+    def set_clipboard_image(self, relative, mime='image/png'):
+        with self.step(f'Offer {relative} on guest Wayland clipboard ({mime})'):
+            label = f'wl-copy-{len(self.processes)}'
+            process = self.desktop.call(
+                'launch',
+                root=self.root,
+                label=label,
+                argv=['wl-copy', '--foreground', '--type', mime],
+                stdin=self.path(relative),
+            )
+            self.processes.append(process)
+            expected = self.desktop.read(self.path(relative))
+
+            def observe():
+                try:
+                    return base64.b64decode(self.desktop.call('clipboard', mime=mime))
+                except RuntimeError:
+                    return None
+
+            eventually(observe, lambda data: data == expected, f'clipboard offers {relative}')
+
+    def fill_entry(self, name, value):
+        with self.step(f'Fill entry {name!r} with {value!r}'):
+            self.activate(name, 'entry', focus=True)
+            self.expect_state(name, 'focused')
+            self.key('ctrl+a')
+            self.type(str(value))
+
     def sample_image(self, relative, size=(80, 48)):
         image = Image.new('RGBA', size, '#e05a28')
         image.paste('#285ae0', (0, 0, size[0] // 3, size[1] // 2))
@@ -382,6 +416,16 @@ class Workflow:
         with self.step('Wait for focused text entry'):
             eventually(self.tree, lambda tree: any(n['role'] == 'entry' and 'focused' in n['states'] for n in tree),
                        'focused text entry')
+
+    def expect_external_dialog(self, *, contains=None):
+        with self.step(f'Wait for active system portal dialog (contains={contains!r})'):
+            def ready():
+                own_active = any(n['role'] == 'frame' and 'active' in n['states'] for n in self.tree())
+                if own_active:
+                    return False
+                return self.desktop.call('external_dialog_ready', pid=self.pid, contains=contains)
+
+            eventually(ready, bool, f'active system portal dialog (contains={contains!r})')
 
     def expect_file(self, relative, content=None, *, exists=True):
         with self.step(f'Expect file {relative}, exists={exists}'):

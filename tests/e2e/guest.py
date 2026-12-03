@@ -78,6 +78,40 @@ def snapshot(pid):
     return nodes
 
 
+def external_dialog_ready(pid, contains=None):
+    spi = atspi()
+    desktop = spi.get_desktop(0)
+    for index in range(desktop.get_child_count()):
+        app = desktop.get_child_at_index(index)
+        if not app or app.get_process_id() == pid:
+            continue
+        for child_index in range(app.get_child_count()):
+            window = app.get_child_at_index(child_index)
+            if not window:
+                continue
+            role = window.get_role_name()
+            states = {state.value_nick for state in window.get_state_set().get_states()}
+            if role not in ('frame', 'dialog') or 'active' not in states or 'showing' not in states:
+                continue
+            has_focused = False
+            has_match = contains is None
+            for node in walk(window):
+                node_states = {state.value_nick for state in node.get_state_set().get_states()}
+                if 'showing' not in node_states:
+                    continue
+                if 'focused' in node_states:
+                    has_focused = True
+                if not has_match:
+                    name = node.get_name() or ''
+                    text_iface = node.get_text_iface()
+                    value = spi.Text.get_text(node, 0, -1) if text_iface else ''
+                    if contains in name or contains in value:
+                        has_match = True
+                if has_focused and has_match:
+                    return True
+    return False
+
+
 def find(pid, query):
     matches = [node for node in walk(application(pid))
                if all(getattr(node, f'get_{key}')() == value for key, value in query.items())]
@@ -133,9 +167,13 @@ def supervise(args):
     env.pop('VK_ICD_FILENAMES', None)
     stem = root / 'logs' / args['label']
     stdin = open(args['stdin'], 'rb') if args.get('stdin') else subprocess.DEVNULL
-    with stem.with_suffix('.stdout').open('wb') as out, stem.with_suffix('.stderr').open('wb') as err:
-        process = subprocess.Popen(args['argv'], env=env, cwd=root / 'work', stdin=stdin,
-                                   stdout=out, stderr=err, start_new_session=True)
+    try:
+        with stem.with_suffix('.stdout').open('wb') as out, stem.with_suffix('.stderr').open('wb') as err:
+            process = subprocess.Popen(args['argv'], env=env, cwd=root / 'work', stdin=stdin,
+                                       stdout=out, stderr=err, start_new_session=True)
+    finally:
+        if stdin is not subprocess.DEVNULL:
+            stdin.close()
     stat = process_stat(process.pid)
     identity = {'pid': process.pid, 'start': stat[0] if stat else None}
     temporary = stem.with_suffix('.pid.tmp')
@@ -243,6 +281,9 @@ def execute(op, args):
     if op == 'snapshot':
         os.environ.update(desktop_environment())
         return snapshot(args['pid'])
+    if op == 'external_dialog_ready':
+        os.environ.update(desktop_environment())
+        return external_dialog_ready(args['pid'], args.get('contains'))
     if op == 'action':
         os.environ.update(desktop_environment())
         return action(args)
@@ -269,13 +310,19 @@ def execute(op, args):
     if op == 'chmod':
         Path(args['path']).chmod(args['mode'])
         return True
+    if op == 'utime':
+        mtime = float(args['mtime'])
+        os.utime(args['path'], (mtime, mtime))
+        return True
     if op == 'files':
         return files(Path(args['root']))
     if op == 'image':
         return image_info(args['path'])
     if op == 'clipboard':
-        data = subprocess.check_output(['wl-paste', '--no-newline', '--type', args['mime']],
-                                       env=desktop_environment(), timeout=10)
+        cmd = ['wl-paste', '--no-newline']
+        if args.get('mime'):
+            cmd.extend(['--type', args['mime']])
+        data = subprocess.check_output(cmd, env=desktop_environment(), timeout=10)
         return base64.b64encode(data).decode()
     if op == 'screenshot':
         data = subprocess.check_output(['grim', '-'], env=desktop_environment(), timeout=15)

@@ -133,8 +133,14 @@ The baseline covers local navigation/history, filtering/hidden files,
 create/rename/undo/redo, clipboard copy/move, conflict cancellation,
 trash/permanent deletion, external changes, view persistence, independent tabs,
 CLI picker, terminal and permission recovery. Images covers gallery navigation,
-transform history, save/reopen, exact clipboard pixels, stdin capture, rename,
-external-edit protection, settings, real-pointer crop and rectangle annotations.
+`file://` URI launch, live directory watching and external-change banners,
+gallery sorting persistence, transform history, resize dialog, save/reopen,
+exact clipboard pixels and clipboard open, stdin capture, rename, trash,
+external-edit protection, settings parity, real-pointer and numeric crop with
+Copy Region, eyedropper, highlighter, spotlight, shape fill/dash/backdrop/z-order,
+brush/blur/text/number annotations, privacy EXIF clearing and interactive
+format/resize/EXIF-stripping export. See [Images Testing](../apps/images/testing.md)
+for the complete `I01`–`I39` workflow matrix.
 Pointer workflows locate the complete synthetic image at 1:1 scale in the
 desktop screenshot, then send QEMU pointer events; no fixed screen coordinates
 or UI golden images are used. Cropping allows one pixel at each pointer-selected
@@ -152,7 +158,7 @@ The additional acceptance work remains explicit:
 | Devices/cross-filesystem/ENOSPC | Disposable disks and controlled filesystems |
 | Tags | Isolated Baloo/KIO index and Dolphin |
 | IME, scaling, large directories | Input method, display and performance profiles |
-| Images metadata/advanced editing | Metadata, remaining annotation tools and export format variants |
+| Images metadata editing & remaining formats | Editable IPTC/XMP fields, WebP/QOI/TIFF export variants, drag-and-drop from Files |
 | Windows/macOS/X11 | Platform adapters and declared capability profiles |
 
 These are not silently skipped cases or included in executed pass counts. They

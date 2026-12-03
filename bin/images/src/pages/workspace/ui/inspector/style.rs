@@ -767,7 +767,11 @@ fn CropControls(page: Page) -> impl IntoView {
 
     view! {
         column(class = "images-fields") {
-            text(class = "images-field-label") { {move || text("crop-aspect-label")} }
+            text(
+                class = "images-field-label",
+                a11y:role = Role::Label,
+                a11y:label = move || text("crop-aspect-label"),
+            ) { {move || text("crop-aspect-label")} }
             row(class = "images-crop-ratios") {
                 {ratio_chips}
             }
@@ -818,7 +822,7 @@ fn choice_row<T: Copy + PartialEq + Send + Sync + 'static>(
                     tabindex = Focus::Sequential,
                     a11y:role = Role::Button,
                     a11y:toggled_on = selected,
-                    a11y:label = move || text(label_key),
+                    a11y:label = move || format!("{} · {}", text(heading_key), text(label_key)),
                     on:click = move |_| on_pick(val),
                 ) {
                     text {{move || text(label_key)}}

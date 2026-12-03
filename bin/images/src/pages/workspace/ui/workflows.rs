@@ -657,10 +657,14 @@ impl Page {
         let is_folder = command == Command::OpenFolder;
         let title = command.label_untracked();
         let parent_window = self.open_context().parent_window;
-        let task = w.scope.spawn_named(
-            "Choose image path",
-            desktop_actions::pick_path(title, mode, parent_window),
-        );
+        let cancel = w.scope.token();
+        let task = w.scope.spawn_named("Choose image path", async move {
+            tokio::select! {
+                biased;
+                () = cancel.cancelled() => Ok(None),
+                result = desktop_actions::pick_path(title, mode, parent_window) => result,
+            }
+        });
         let epoch = w.epoch.get();
         self.local(async move {
             let result = task
@@ -775,17 +779,21 @@ impl Page {
         let title = Command::SaveAs.label_untracked();
         let parent_window = self.open_context().parent_window;
         w.export_picker_active.set(true);
-        let task = w.scope.spawn_named(
-            "Choose export path",
-            desktop_actions::pick_path(
-                title,
-                PickMode::SaveImage {
-                    suggested_name,
-                    directory,
-                },
-                parent_window,
-            ),
-        );
+        let cancel = w.scope.token();
+        let task = w.scope.spawn_named("Choose export path", async move {
+            tokio::select! {
+                biased;
+                () = cancel.cancelled() => Ok(None),
+                result = desktop_actions::pick_path(
+                    title,
+                    PickMode::SaveImage {
+                        suggested_name,
+                        directory,
+                    },
+                    parent_window,
+                ) => result,
+            }
+        });
         let epoch = w.epoch.get();
         self.local(async move {
             let result = task
@@ -1286,12 +1294,18 @@ impl Page {
         let context = self.open_context();
         let scope = self.window().scope.clone();
         let desktop_scope = scope.clone();
+        let cancel = scope.token();
         let job = scope.spawn_named("Open image with chooser", async move {
             use gds::service::desktop::{Desktop, OpenMode};
-            Desktop::new(desktop_scope)
-                .open_file_with_context(&path, OpenMode::ChooseApplication, context)
-                .await?;
-            anyhow::Ok(())
+            let desktop = Desktop::new(desktop_scope);
+            tokio::select! {
+                biased;
+                () = cancel.cancelled() => anyhow::Ok(()),
+                result = desktop.open_file_with_context(&path, OpenMode::ChooseApplication, context) => {
+                    result?;
+                    anyhow::Ok(())
+                }
+            }
         });
         self.local(async move {
             if let Err(e) = job
