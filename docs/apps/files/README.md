@@ -34,7 +34,7 @@ Files offers local selections to other windows on backends with native drag-sour
 [File type detection and display](file-types.md) describes MIME resolution, icon categories and localized labels.
 
 - **Per-location view state**: Saved in `$XDG_STATE_HOME/gds/files/state.sqlite` (`view_settings`), recording list vs grid mode (`Ctrl+G`), sort column/direction (`Alt+Shift+S`), column visibility/order/widths (`Alt+Shift+V`), and details panel state independently per location alongside customizable application defaults.
-- **Background content inspection (`service::file_inspection`)**: Deduplicates image, video, audio (including Lofty tags and embedded cover art), and text header probes (`<= 256 KiB` metadata prefix; `<= 32 MiB` image decode limit) across views, caching thumbnails in `$XDG_CACHE_HOME/thumbnails/x-large/`.
+- **Background content inspection (`service::file_inspection`)**: Deduplicates image (including SVG and `.svgz`), video, audio (including Lofty tags and embedded cover art), and text header probes (`<= 256 KiB` metadata prefix; `<= 32 MiB` image decode limit) across views, caching thumbnails in `$XDG_CACHE_HOME/thumbnails/x-large/`.
 - **Non-disruptive directory watcher**: Coalesces filesystem notifications, ignores pure access events, re-inspects only affected entries on ordinary edits, guards results by navigation revision, and updates rows in place while preserving selection and scroll position.
 
 ## Local Operations, Trash & Desktop Handoff

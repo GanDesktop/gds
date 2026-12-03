@@ -18,11 +18,11 @@ On normal exit Files drains registered work, cleans this session's preview direc
 
 ## Application and window cleanup
 
-The tables below record the implemented owners and teardown behavior. To verify a change, run the repository's `just lint`, `just fmt-check` and `just test` for the affected targets. Use the headless window driver for UI behavior and the Files desktop test entry point for native activation. [Repository checks](../../justfile#L103) · [Files test entry points](../apps/files/testing.md)
+The tables below record the implemented owners and teardown behavior. To verify a change, run the repository's `just lint`, `just fmt-check` and `just test` for the affected targets. Use the headless window driver for UI behavior and the Files desktop test entry point for native activation. [Repository checks](../../justfile#L116) · [Files test entry points](../apps/files/testing.md)
 
 ### Files properties windows
 
-**Implemented.** The Files application host owns the path index used by both desktop commands and browser windows. It holds weak references so requests for the same path can reuse a pending or open window. The window owner releases its registration and cancels its properties scope on close. Cleanup checks the registration identity before removing an entry. [Desktop command dispatch](../../bin/files/src/app/windows.rs#L267) · [Properties windows](../../bin/files/src/pages/workspace/panes/inspection/details.rs#L1200)
+**Implemented.** The Files application host owns the path index used by both desktop commands and browser windows. It holds weak references so requests for the same path can reuse a pending or open window. The window owner releases its registration and cancels its properties scope on close. Cleanup checks the registration identity before removing an entry. [Desktop command dispatch](../../bin/files/src/app/windows.rs#L282) · [Properties windows](../../bin/files/src/pages/workspace/panes/inspection/details/window.rs#L45)
 
 **Acceptance.** Opening A twice yields one properties window and the second request can still activate it with a startup token. Open B and close A. Only B remains registered and usable. Reopen A and trigger delayed cleanup from its predecessor. The new A stays registered. Closing a window cancels its dedicated scope. An uninterruptible read already in progress may finish, and its result must be discarded after close.
 

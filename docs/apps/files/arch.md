@@ -39,7 +39,7 @@ newer builds with the same command; remove with `pacman -R gds-files` or
 To validate an unpublished candidate, supply a local tarball whose top directory is `gds-<version>/`:
 
 ```sh
-python3 scripts/build-linux-package.py arch --profile release --package-release 1 --source-archive /path/to/gds-0.0.6.tar.gz
+python3 scripts/build-linux-package.py arch --profile release --package-release 1 --source-archive /path/to/gds-0.0.7.tar.gz
 ```
 
 The output's `candidate/` directory contains the recipe and generated `.SRCINFO` for those exact bytes. To build it again on Arch, put that archive next to the recipe and run `makepkg --syncdeps --install` as a regular user. The tag workflow creates its AUR recipe separately from the published archive.
@@ -89,7 +89,7 @@ For a local reproduction of the release build, check out its tag in a separate
 worktree and run:
 
 ```sh
-python3 scripts/build-linux-package.py arch --profile release --release-tag v0.0.5
+python3 scripts/build-linux-package.py arch --profile release --release-tag v0.0.7
 ```
 
 Replace the example tag with the intended version. The publication recipe is

@@ -18,7 +18,7 @@ smb://user@host/share/folder
 
 Remote directories support back/forward/parent navigation, refresh, name filtering, hidden-item toggle, bookmarking, new folders, renaming, permanent deletion (no remote trash), and recursive copy/paste across local-to-remote, remote-to-local, and connected remote-to-remote endpoints.
 
-Transfers stream into exclusive temporary entries, close them, and publish without overwriting existing targets—cleaning up temporary entries automatically upon cancellation or conflict. Opening a remote file streams a read-only (`0o400`) preview copy into a private (`0o700`), lifecycle-managed directory under `$XDG_CACHE_HOME/gds/files/remote-preview` before launching the desktop handler, without recording temporary paths in recent history (local edits are not re-uploaded automatically; explicit Download prompts for a user-chosen local folder).
+Transfers stream into exclusive temporary entries, close them, and publish without overwriting existing targets—cleaning up temporary entries automatically upon cancellation or conflict. Closing a tab with a running SFTP or SMB transfer detaches the task into the footer task popover (keeping progress visible and cancellable) and blocks disconnecting that server until the transfer finishes or is cancelled. Opening a remote file streams a read-only (`0o400`) preview copy into a private (`0o700`), lifecycle-managed directory under `$XDG_CACHE_HOME/gds/files/remote-preview` before launching the desktop handler, without recording temporary paths in recent history (local edits are not re-uploaded automatically; explicit Download prompts for a user-chosen local folder).
 
 ## Current Boundaries
 

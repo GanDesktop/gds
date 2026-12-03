@@ -4,7 +4,7 @@ Motion in GDS clarifies spatial transitions without competing with content. Comp
 
 ## Reduced-Motion Policy
 
-Files and Agents each expose an independent **Interface animations** preference (`animations_enabled`, default `true`), combined in `src/appearance` with the desktop's reduced-motion setting:
+Files, Images, and Agents each expose an independent **Interface animations** preference (`animations_enabled`, default `true`), combined in `src/appearance` with the desktop's reduced-motion setting:
 
 ```text
 effective_reduced_motion = !animations_enabled || system_reduced_motion

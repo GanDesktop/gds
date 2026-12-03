@@ -63,17 +63,20 @@ When iterating on desktop integration or UI, `just install-dev files` builds `ta
 
 | Feature | Scope |
 | --- | --- |
+| `system-fonts` | Fontconfig alias resolution and shared SVG `fontdb` database |
 | `desktop-protocol` | Pure Serde IPC types in `service::desktop::protocol` (shared with `portal`) |
-| `persistence` | Atomic config file writes, file locks, and symlink/conflict protection |
+| `file-uri` | Strict local `file://` URI parsing and encoding |
+| `persistence` / `persistence-settings` | Atomic config file writes, file locks, symlink/conflict protection, and `SettingsStore<T>` TOML persistence |
 | `watch` | Filesystem change monitoring, independent of the UI runtime |
-| `desktop` / `file-tags` | OpenURI / AppChooser portals, `FileManager1`, external terminal launch, and optional `user.xdg.tags` xattrs |
+| `desktop` / `file-tags` | OpenURI / AppChooser portals, `FileManager1`, external terminal launch, `mountinfo`, and standalone `user.xdg.tags` xattrs |
 | `storage` | Toasty / SQLite initialization, migrations, and connection supervision |
 | `logs` | Opt-in in-process `tracing` collector (`--enable-logs`) |
 | `task-manager` | `Supervisor`, hierarchical `Scope`s, cancellation, and completion barriers (no UI dependency) |
-| `app` | `Gds` service registry, `Tasks::spawn_ui`, and `zgui-tokio` integration (no `ui` dependency) |
+| `app` | `Gds` service registry, `ProcessResources`, `ApplicationService<T>`, `Tasks::spawn_ui`, and `zgui-tokio` integration (no `ui` dependency) |
 | `terminal` | Local PTY session worker and `alacritty_terminal` state |
-| `file-inspection` | On-demand image/audio/video/text metadata probing and freedesktop PNG thumbnail cache |
-| `remote` | Native Rust SFTP (`russh-sftp`) and SMB (`smb`) services |
+| `file-inspection` | On-demand image/SVG/SVGZ/audio/video/text metadata probing and freedesktop PNG thumbnail cache |
+| `image-engine` | Pure Rust image decoding, transforms, raster/vector compositing, and EXIF/PNG metadata rewriting (no `desktop` dependency) |
+| `remote` | Native Rust SFTP (`russh-sftp`) and SMB (`smb`) services with `oo7` Secret Service keyring integration |
 | `appearance` / `i18n` / `ui` | Stylo `--gds-*` theme/font/token engine, Fluent translations, and reusable `zgui` components |
 | `files` | Full feature bundle for `gds-files` |
 | `images` | Native image viewer, editing workspace, and image engine for `gds-images` |
@@ -99,25 +102,25 @@ app → pages → widgets → features → entities → shared
 - **Strict downward imports**: Higher layers may import any lower layer through `<slice>.rs` public entry points; internal segments (`ui`, `model`, `api`) stay private.
 - **Peer slice isolation**: Slices on the same layer never import each other. Cross-entity relationships use explicit `@x` adapters (`entities/<provider>/x/<consumer>`, e.g., `entities/file/x/location` and `entities/location/x/tags` in Files). `app` and `shared` are segmented by technical role rather than domain slices.
 
-| Layer | Responsibility | Files (`bin/files/src/`) |
-| --- | --- | --- |
-| `app` | CLI, bootstrap, lifecycle, window host, desktop D-Bus | `cli`, `config`, `desktop`, `ui`, `windows` |
-| `pages` | Top-level window workspaces | `workspace` (browser, picker, settings host) |
-| `widgets` | Composable self-contained views | `settings`, `help` |
-| `features` | User workflows & mutations | `file_operations`, `pick_files`, `connect_server` |
-| `entities` | Domain state, storage & protocol models | `file`, `location`, `preferences`, `tags` |
-| `shared` | Domain-agnostic app utilities | `i18n`, `lib` (clipboard/selection), `ui` |
+| Layer | Responsibility | Files (`bin/files/src/`) | Images (`bin/images/src/`) |
+| --- | --- | --- | --- |
+| `app` | CLI, bootstrap, lifecycle, window host, desktop D-Bus | `cli`, `config`, `desktop`, `ui`, `windows` | `cli`, `config` |
+| `pages` | Top-level window workspaces | `workspace` (browser, picker, settings host) | `workspace` (canvas, filmstrip, inspector, dialogs) |
+| `widgets` | Composable self-contained views | `settings`, `help` | `settings`, `color_selector` |
+| `features` | User workflows & mutations | `file_operations`, `pick_files`, `connect_server` | `edit_canvas`, `export`, `metadata_edit`, `navigation`, `desktop_actions` |
+| `entities` | Domain state, storage & protocol models | `file`, `location`, `preferences`, `tags` | `catalog`, `document`, `metadata`, `preferences` |
+| `shared` | Domain-agnostic app utilities | `i18n`, `lib` (clipboard/selection), `ui` | `i18n`, `clipboard`, `format`, `geometry`, `natural_sort`, `sort` |
 
 ## Shared Library Boundaries (`src/`)
 
 `src/lib.rs` exposes six top-level modules:
 
-1. **`app`**: Provides `Gds::current()` / `Gds::try_current()` with inherent accessors `tasks()`, `appearance()`, `i18n()`, and `ui()`. App-wide watchers register via `Gds::with`; window work uses its reactive `Owner`, `Tasks::owner_scope`, and `Tasks::spawn_ui`.
+1. **`app`**: Provides `Gds::current()` / `Gds::try_current()` with inherent accessors `tasks()`, `appearance()`, `i18n()`, and `ui()`, plus `ProcessResources` and `ApplicationService<T>`. App-wide watchers register via `Gds::with`; window work uses its reactive `Owner`, `Tasks::owner_scope`, and `Tasks::spawn_ui`.
 2. **`appearance`**: Owns `theme` (providers, semantic `Palette`, `Observer` hot-reload), `typography` (Fontconfig aliases and scaling), layout `tokens`, and per-window Stylo custom properties (`--gds-*` / `--zui-*`).
-3. **`service`**: Pure Rust / Tokio runtime services (`task_manager`, `desktop`, `remote`, `storage`, `terminal`, `file_inspection`, `logs`, `watch`). **Services never reference `ui` or `zgui` types.**
-4. **`ui`**: Reusable `zgui` components (`frame`, `sidebar`, `page`, `forms`, `feedback`, `interaction`, `terminal`, `logs`, `time`, `about`, `picker`, `drag`, `window`, `styles`) and UI-side caches (`ui::file_inspection::Cache` deduplicating metadata and thumbnail requests).
-5. **`persistence`**: Atomic file replacement, lock files, and protection against clobbering read-only or declaratively managed symlinks.
-6. **`i18n`**: Fluent bundle loading and reactive text helpers (`t!`, `i18n::text`).
+3. **`service`**: Pure Rust / Tokio runtime services (`task_manager`, `desktop`, `file_tags`, `remote`, `storage`, `terminal`, `file_inspection`, `fonts`, `image`, `svg`, `xdg`, `window_id`, `logs`). **Services never reference `ui` or `zgui` types.**
+4. **`ui`**: Reusable `zgui` components (`frame`, `sidebar`, `page`, `forms`, `feedback`, `interaction`, `spinner`, `terminal`, `logs`, `time`, `about`, `picker`, `drag`, `window`, `styles`) and UI-side caches (`ui::file_inspection::Cache` deduplicating metadata and thumbnail requests).
+5. **`persistence`**: Atomic file replacement, lock files, symlink/conflict protection, and `SettingsStore<T>` (`persistence-settings`) for background-serialized TOML preferences.
+6. **`i18n`**: Fluent bundle loading, shared suite `settings.ftl` catalogs, and reactive text helpers (`t!`, `i18n::text`).
 
 ### Execution & Shutdown Model
 

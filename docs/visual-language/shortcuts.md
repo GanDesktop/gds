@@ -21,7 +21,7 @@ Mnemonic letters follow English action semantics and remain invariant across UI 
 
 | Action | Default Binding | Behavior |
 | --- | --- | --- |
-| Focus Locations / Volumes / Tabs | `Alt+L` / `Alt+V` / `Alt+T` | Moves keyboard cursor to the sidebar group (`Alt+V` reveals hidden volumes for the session) |
+| Focus Locations / Quick access / Volumes / Tabs | `Alt+L` / `Alt+Q` / `Alt+V` / `Alt+T` | Moves keyboard cursor to the sidebar group (`Alt+Q` and `Alt+V` reveal hidden groups for the session) |
 | Focus Main Content | `Alt+Space` | Focuses central table/grid or conversation area |
 | Focus Notifications | `Alt+N` | Focuses newest notification; pressing again or `Esc` restores prior focus |
 | Dismiss Current / All Notifications | `Alt+X` / `Alt+Shift+X` | Hides notification(s) without cancelling background tasks |
@@ -53,6 +53,8 @@ Registered exclusively while a modal dialog is open, intercepting keys before ba
 | Trash: Restore / Delete / Empty | `Alt+R` / `Alt+D` / `Alt+Shift+D` | Active only on `trash:///` |
 | Clear Recent / Mount / Unmount | `Alt+C` / `Ctrl+M` / `Ctrl+Shift+M` | Scoped to Recent page and Volumes view/directory |
 | Terminal: Copy / Paste / Return focus | `Ctrl+Shift+C` / `Ctrl+Shift+V` / `F6` | Dragging files into terminal pastes shell-quoted paths without `Enter` |
+
+For **GDS Images** viewer, transform, and canvas tool bindings, see [GDS Images Keyboard Shortcuts](../apps/images/README.md#keyboard-shortcuts).
 
 ## 3. `ShortcutBadge`, Tooltips & Modifier Keytips
 

@@ -11,13 +11,14 @@ GDS separates human-editable configuration files (`gds::persistence`) from struc
 | **GDS Files** | Places & view state | `$XDG_STATE_HOME/gds/files/state.sqlite` | `gds::service::storage` (Toasty SQLite) |
 | **GDS Files** | Accepted SSH host keys | `$XDG_STATE_HOME/gds/files/known_hosts` | `service::remote` |
 | **GDS Files** | Media thumbnails | `$XDG_CACHE_HOME/thumbnails/x-large/*.png` | Freedesktop PNG cache (`file_inspection`) |
+| **GDS Images** | User preferences | `$XDG_CONFIG_HOME/gds/app/images/settings.toml` | `gds::persistence::SettingsStore` (TOML) |
 | **GDS Agents** | Frontend preferences | `$XDG_CONFIG_HOME/gds/app/agents/settings.json` | `gds::persistence` (JSON) |
 | **GDS Agents** | Session navigation state | `$XDG_STATE_HOME/gds-agents/<connection-key>.json` | `gds::persistence` (JSON) |
 | **GDS Agents** | Connection history cache | `$XDG_CACHE_HOME/gds/agents/history-v1/history.sqlite` | `gds::service::storage` (512 MiB LRU budget) |
 
 ## Configuration Persistence (`gds::persistence`)
 
-- **Atomic writes & conflict detection**: Writes stage to a sibling file and replace atomically while serializing queued snapshots through a background Task Manager worker.
+- **Atomic writes & conflict detection**: Writes stage to a sibling file and replace atomically while serializing queued snapshots through a background Task Manager worker. TOML-backed apps (Files and Images) share `SettingsStore<T>` (`persistence-settings`) for startup fallback, dirty-safe saves, and conflict/symlink reporting.
 - **Managed-file safety**: Read-only files and declarative symlinks (e.g., Nix Home Manager links) can be read normally, and runtime changes still apply in memory, but GDS refuses to unlink or overwrite them—surfacing a clear "applied in memory, not saved to disk" notification.
 
 ## SQLite Storage (`gds::service::storage`)

@@ -1,6 +1,6 @@
 # Settings Center
 
-Files and Agents share the Settings Center visual layout, form rows (`SettingRow`), numeric sliders (`NumberControl`), and derived editors (`#[derive(gds::ConfigEditor)]`), while keeping **strictly separate per-application configuration files and preference models**.
+Files, Images, and Agents share the Settings Center visual layout, form rows (`SettingRow`), numeric sliders (`NumberControl`), shared appearance editor (`AppearanceEditor`), and derived editors (`#[derive(gds::ConfigEditor)]`), while keeping **strictly separate per-application configuration files and preference models**.
 
 ## 1. Navigation & Window Hosting
 
@@ -21,6 +21,14 @@ Files and Agents share the Settings Center visual layout, form rows (`SettingRow
 | **Extensions** | Baloo/KIO file tags toggle and optional `balooctl` / `kioclient` binary overrides |
 | **Performance** | Progressive directory loading, metadata probing, preview cache, and transfer tuning parameters (read-only behind an explicit risk confirmation gate) |
 
+### GDS Images (`$XDG_CONFIG_HOME/gds/app/images/settings.toml`)
+
+| Category | Preferences |
+| --- | --- |
+| **Appearance** | Shared suite theme source (`System` / `Built-in` / `Custom`), light/dark mode, UI font family and size, surface opacities, rounded window corners, and interface animations |
+| **Viewer** | Checkerboard transparency backdrop toggle |
+| **Export** | Strip privacy metadata when copying to the clipboard and default JPEG quality (`10–100`) |
+
 ### GDS Agents (`$XDG_CONFIG_HOME/gds/app/agents/settings.json`)
 
 Provides local **Appearance** (matching suite theme, font, opacity, rounded corners, and interface animations), **Session / Input**, and **Terminal** pages alongside **BAS Connections**, **Agent Installation**, and **Service Management** (which explicitly displays the target BAS server address and uses revision-checked RPCs so remote daemon mutations are never confused with local UI preferences).
@@ -35,10 +43,13 @@ Provides local **Appearance** (matching suite theme, font, opacity, rounded corn
 ## 4. Code Organization
 
 ```text
-src/ui/forms/settings.rs + settings/      # SettingRow, NumberControl, typed form state
+src/ui/forms/settings.rs + settings/      # SettingRow, NumberControl, AppearanceEditor, typed form state
+src/persistence/settings.rs               # SettingsStore<T> atomic TOML persistence
 macros/gds-settings-derive/               # #[derive(gds::ConfigEditor)] macro crate
 bin/files/src/widgets/settings/           # Files Settings Center & pages/
-bin/files/src/entities/preferences/       # Files TOML persistence & PreferencesExt
+bin/files/src/entities/preferences/       # Files TOML preference schema & SettingsStore service
+bin/images/src/widgets/settings.rs        # Images Settings Center (Appearance, Viewer, Export)
+bin/images/src/entities/preferences/      # Images TOML preference schema & SettingsStore service
 bin/agents/src/widgets/settings/          # Agents Settings Center, search & BAS management pages
 ```
 

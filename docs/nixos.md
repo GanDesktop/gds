@@ -45,8 +45,9 @@ Enable only the components you need. The individual modules are listed above;
   requests such as "Show in Folder" when Files is not running.
 - When importing `gds.homeManagerModules.gds-images` (or `gds.nixosModules.gds-images`)
   and enabling `programs.gds-images.enable = true`, Images becomes the default
-  viewer for its supported MIME types in `assets/images/mime-types.toml` (leaving
-  unsupported formats such as AVIF/HEIF/JXL unchanged). Set
+  viewer for its supported MIME types in `assets/images/mime-types.toml`
+  (including PNG/APNG, JPEG, WebP, GIF, AVIF, HEIF/HEIC, JPEG XL, SVG, and
+  classic raster formats). Set
   `programs.gds-images.defaultImageViewer = false` to keep existing image
   associations.
 - Portal installs the GDS backend and routes FileChooser to it. Other backends
@@ -109,7 +110,7 @@ Application packages, NixOS modules (`module.nix`) and Home Manager modules (`ho
 
 ## NUR releases
 
-The 0.0.6 NUR release exports `gds-files` and `xdg-desktop-portal-gds`, using
+The 0.0.7 NUR release exports `gds-files` and `xdg-desktop-portal-gds`, using
 the caller's `pkgs`. Images is available from the source flake’s development outputs. NUR does not provide a binary cache; users
 may need to compile these packages.
 

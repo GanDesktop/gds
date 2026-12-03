@@ -18,11 +18,11 @@ Files 启动入口持有 `FilesProcess`，其中包含公共的 `ProcessResource
 
 ## 应用级与窗口级清理
 
-下表记录已经落实的所有者和释放时机。验证每批改动时运行仓库的 `just lint`、`just fmt-check` 和受影响目标的 `just test`。窗口行为用现有无头窗口驱动验证，涉及原生窗口激活时使用 Files 的桌面测试入口。[仓库验证命令](../../../../justfile#L103) · [Files 测试入口](../../../apps/files/testing.md)
+下表记录已经落实的所有者和释放时机。验证每批改动时运行仓库的 `just lint`、`just fmt-check` 和受影响目标的 `just test`。窗口行为用现有无头窗口驱动验证，涉及原生窗口激活时使用 Files 的桌面测试入口。[仓库验证命令](../../../../justfile#L116) · [Files 测试入口](../../../apps/files/testing.md)
 
 ### Files 属性窗口的复用与注销
 
-**已实施。** Files 应用的窗口管理器持有路径索引，桌面命令和浏览器共用这张表。同一路径的请求可复用正在打开或已经打开的窗口。索引只保留弱引用。窗口关闭时会取消属性任务作用域，并在确认表项仍指向自己后移除路径。[桌面命令入口](../../../../bin/files/src/app/windows.rs#L267) · [属性窗口](../../../../bin/files/src/pages/workspace/panes/inspection/details.rs#L1200)
+**已实施。** Files 应用的窗口管理器持有路径索引，桌面命令和浏览器共用这张表。同一路径的请求可复用正在打开或已经打开的窗口。索引只保留弱引用。窗口关闭时会取消属性任务作用域，并在确认表项仍指向自己后移除路径。[桌面命令入口](../../../../bin/files/src/app/windows.rs#L282) · [属性窗口](../../../../bin/files/src/pages/workspace/panes/inspection/details/window.rs#L45)
 
 **验收。** 两次打开路径 A，只出现一个属性窗口，第二次请求仍可用启动令牌激活它。另开 B，关闭 A 后表中只有 B，B 仍可用。重开 A 后，即使旧窗口的清理延迟执行，新 A 也不会被注销。关闭窗口会取消其专属作用域；已经开始且无法中断的读取可以结束，结果不能再投递给已关闭窗口。
 

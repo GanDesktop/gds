@@ -24,11 +24,11 @@ Files owns this tree until its UI loop returns. Images uses the shared `ProcessR
 
 | Owner | What belongs there | When and how to release it |
 | --- | --- | --- |
-| Window | Its UI state, subscriptions, timers and work that only serves that window | Attach them to the window's stable reactive `Owner`. Closing the window removes its registrations and cancels its child task scope. [Window task scopes](../../src/app/task_manager.rs#L34) |
-| Application root | Services used across windows and accepted work that must finish after the initiating window closes | Install reactive services under `Gds::with` and track accepted writes on the application scope. Root teardown requests cancellation, and `Supervisor::shutdown` waits for tracked cleanup. [Root teardown](../../src/app.rs#L129) |
+| Window | Its UI state, subscriptions, timers and work that only serves that window | Attach them to the window's stable reactive `Owner`. Closing the window removes its registrations and cancels its child task scope. [Window task scopes](../../src/app/task_manager.rs#L44) |
+| Application root | Services used across windows and accepted work that must finish after the initiating window closes | Install reactive services under `Gds::with` and track accepted writes on the application scope. Root teardown requests cancellation, and `Supervisor::shutdown` waits for tracked cleanup. [Root teardown](../../src/app.rs#L162) |
 | Process | Resources shared for the entire run, such as Files' session preview directories | The OS reclaims process memory on exit. Rust statics do not run destructors at exit. Put required external cleanup on the normal shutdown path, after the last user of the resource has finished. Files drains the supervisor before removing its session preview directories. [Files shutdown](../../bin/files/src/app.rs) |
 
-A shared registry and its entries can have different owners. The application can own the registry while each window owns its registration. Register the cleanup when inserting the entry and match the window's ID or registration token before removing it. This lets a window close and reopen under the same lookup key without its earlier cleanup removing the new entry. The log window uses this pattern. [Window cleanup](../../src/ui/views/logs/window.rs#L124) · [Identity check](../../src/app/ui.rs#L362)
+A shared registry and its entries can have different owners. The application can own the registry while each window owns its registration. Register the cleanup when inserting the entry and match the window's ID or registration token before removing it. This lets a window close and reopen under the same lookup key without its earlier cleanup removing the new entry. The log window uses this pattern. [Window cleanup](../../src/ui/views/logs/window.rs#L133) · [Identity check](../../src/app/ui.rs#L363)
 
 ## Scope Hierarchy & Admission
 
@@ -78,7 +78,7 @@ let _task = owner.spawn_named("Drain preference snapshots", async move {
 
 ## `zgui` Lifecycle Integration (`Gds` & `Tasks`)
 
-Files and Images attach their reactive root with `ProcessResources::install_gds()`. The UI gets a root scope, the optional log store and handles to the enabled services. An embedded host using `Gds::install` can keep its own background executor across short-lived UI roots. [UI attachment](../../src/app/process.rs#L37)
+Files and Images attach their reactive root with `ProcessResources::install_gds()`. The UI gets a root scope, the optional log store and handles to the enabled services. An embedded host using `Gds::install` can keep its own background executor across short-lived UI roots. [UI attachment](../../src/app/process.rs#L50)
 
 Closing windows cancels their child reactive `Owner`s and derived `Tasks::owner_scope` handles. When the `zgui` event loop exits, `Gds` teardown cancels the root scope and `Supervisor::shutdown` seals admission and drains all tracked service cleanup before dropping the Tokio runtime.
 

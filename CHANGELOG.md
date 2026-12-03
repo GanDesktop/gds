@@ -1,6 +1,42 @@
 # Changelog
 
-All notable changes to officially released GDS packages (**GDS Files** and **GDS Portal**) are documented in this file. The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
+All notable changes to officially released GDS packages (**GDS Files** and **GDS Portal**) are documented in this file, along with major milestones for source/dev-build companion apps such as **GDS Images** when applicable. The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
+
+## [0.0.7] - 2026-12-03
+
+### Added
+
+- **GDS Files & shared suite**:
+  - Built-in thumbnail rendering now supports compressed `.svgz` files through the shared bounded SVG renderer.
+  - Added a unified `Spinner` loading indicator across Files loading states, properties windows, sidebar volumes, network connections, and Images dialogs, respecting reduced-motion preferences.
+- **GDS Images *(dev / source build)***:
+  - Added desktop MIME registration (`assets/images/mime-types.toml`), NixOS and Home Manager default image viewer configuration (`programs.gds-images.defaultImageViewer`), and local `file://` URI launch support.
+  - Added live directory watching for the sibling filmstrip with external-modification (one-click reload) and external-deletion banners, plus persistent gallery sorting by Name, Date Modified, or Size (ascending/descending).
+  - Added an interactive **Resize Image** dialog (pixel dimensions or scale percentage with aspect-ratio lock), crop aspect-ratio presets (`Free`, `Original`, `1:1`, `16:9`, `4:3`, `3:2`) with direct crop bounds input, and **Copy Region** to copy a selected crop directly to the clipboard without altering the image.
+  - Expanded canvas annotation tools with **Highlighter** (`K`), **Spotlight** (`S`, rectangular or oval cutout with configurable dimming), shape fill modes (`Outline`, `Tint`, `Solid`), rectangle corner radius, solid/dashed/dotted stroke styles, text backdrop styles (`None`, `Pill`, `Outline`), and auto-numbering controls.
+  - Added an **Eyedropper** tool (`E`) with a live pixel loupe that picks the active annotation color and copies its `#RRGGBB` hex value to the clipboard.
+  - Added an interactive **Export Image** (`Ctrl+Shift+S`) dialog supporting PNG, JPEG, WebP, BMP, TIFF, and QOI output, quality and resize controls, optional EXIF stripping, and debounced estimated file-size previews.
+  - Added pure-Rust decoding, header inspection, thumbnailing, and desktop MIME registration for **AVIF**, **HEIF/HEIC**, and **JPEG XL (JXL)** with ICC color management, container orientation handling, and premultiplied-alpha normalization.
+  - Added multi-frame animated image playback for **GIF**, **Animated WebP**, and **APNG** with a dedicated Inspector **Playback & Frames** panel (`Space` Play/Pause, `,` / `.` frame stepping, live frame counter, timeline scrubber, `0.25×–2×` playback speed controls, and a clickable per-frame thumbnail grid), active-frame copy/export, and automatic editing/annotation/eyedropper gating on animated documents.
+
+### Changed
+
+- **GDS Files & shared suite**:
+  - Closing a tab with an active SFTP or SMB transfer now detaches the task into the footer task popover (keeping progress visible and cancellable) and blocks disconnecting the underlying server until the transfer finishes or is cancelled.
+  - Unified shared application bootstrap, settings persistence (`SettingsStore`), desktop URI and `mountinfo` parsing, `oo7` Secret Service keyring access, and shared Fluent settings catalogs across the suite; decoupled `image-engine` from `desktop` dependencies and decomposed oversized workspace, UI, and service modules without altering external behavior.
+- **GDS Images *(dev / source build)***:
+  - **Clear Metadata** now stages privacy stripping into the dirty-tracked draft state and applies on Save / Save As instead of mutating files on disk immediately.
+  - Updated application icons and unified spatial transforms onto a canonical D4 transform model.
+
+### Fixed
+
+- **GDS Files & shared services**:
+  - Hardened SMB authentication, session pooling, rotation, and timeout handling, and scoped SSH timeouts cleanly.
+  - Fixed Files device-observer spin loops, Trash live local-path resolution, concurrent Places save serialization, modal generation guards, `EINTR` file-copy retries, thumbnail invalidation after transfers, and unified IME composition handling.
+  - Hardened core desktop and file-service boundaries: `mime.cache` recursion depth limits, D-Bus URI validation and rollback, symlink-safe `user.xdg.tags` writes, executable checks (`X_OK`) and task-scope binding for external thumbnailers, EXIF field normalization, and `InhibitGuard` lifecycle cleanup.
+  - Fixed shared UI lifecycle and interaction issues, including `TerminalView` re-entrant borrows, `DirectoryPicker` reference cycles, non-polling modifier keytips, per-key `ThemedIcon` invalidation, `LogViewer` selection behavior, tooltip transient cleanup, and destructive button focus rings.
+- **GDS Images *(dev / source build)***:
+  - Fixed startup notification queueing, unreadable baseline state handling, zero-pixel clipboard probes, popover transient registration, and XDG portal `WindowIdentifier` forwarding.
 
 ## [0.0.6] - 2026-11-30
 
@@ -103,6 +139,7 @@ All notable changes to officially released GDS packages (**GDS Files** and **GDS
   - Shared visual language supporting System (DMS, KDE Plasma, GNOME) and 6 built-in light/dark palettes, configurable surface opacity, rounded corners, interface motion controls, and English / Simplified Chinese localization.
   - Native packaging for Nix / NixOS, Fedora RPM, Debian / Ubuntu DEB, and Arch Linux.
 
+[0.0.7]: https://github.com/GanDesktop/gds/compare/v0.0.6...v0.0.7
 [0.0.6]: https://github.com/GanDesktop/gds/compare/v0.0.5...v0.0.6
 [0.0.5]: https://github.com/GanDesktop/gds/compare/v0.0.4...v0.0.5
 [0.0.4]: https://github.com/GanDesktop/gds/compare/v0.0.3...v0.0.4
