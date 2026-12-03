@@ -12,11 +12,7 @@ use std::{
 
 use gds::service::image::source::Format;
 
-use crate::shared::{
-    format::format_byte_size,
-    natural_sort,
-    sort::{CatalogSort, CatalogSortDirection, CatalogSortKey},
-};
+use crate::shared::{format::format_byte_size, natural_sort};
 
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct CatalogEntryMeta {
@@ -74,37 +70,9 @@ impl CatalogEntry {
     }
 }
 
-/// Total deterministic comparator ordering catalog entries under `sort`.
-/// Entries with missing metadata (`None`) sort after populated entries regardless of direction.
-pub fn compare_entries(a: &CatalogEntry, b: &CatalogEntry, sort: CatalogSort) -> Ordering {
-    let name_ord = || natural_sort::compare_paths(&a.path, &b.path);
-    let primary = match sort.key {
-        CatalogSortKey::Name => match sort.direction {
-            CatalogSortDirection::Ascending => name_ord(),
-            CatalogSortDirection::Descending => name_ord().reverse(),
-        },
-        CatalogSortKey::Modified => {
-            compare_optional(a.meta.modified, b.meta.modified, sort.direction)
-        }
-        CatalogSortKey::Size => compare_optional(a.meta.bytes, b.meta.bytes, sort.direction),
-    };
-    primary.then_with(name_ord)
-}
-
-fn compare_optional<T: Ord>(
-    a: Option<T>,
-    b: Option<T>,
-    direction: CatalogSortDirection,
-) -> Ordering {
-    match (a, b) {
-        (Some(lhs), Some(rhs)) => match direction {
-            CatalogSortDirection::Ascending => lhs.cmp(&rhs),
-            CatalogSortDirection::Descending => rhs.cmp(&lhs),
-        },
-        (Some(_), None) => Ordering::Less,
-        (None, Some(_)) => Ordering::Greater,
-        (None, None) => Ordering::Equal,
-    }
+/// Deterministic natural name comparator ordering catalog entries.
+pub fn compare_entries(a: &CatalogEntry, b: &CatalogEntry) -> Ordering {
+    natural_sort::compare_paths(&a.path, &b.path)
 }
 
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
@@ -112,23 +80,12 @@ pub struct CatalogState {
     pub directory: Option<PathBuf>,
     pub entries: Vec<CatalogEntry>,
     pub current_index: Option<usize>,
-    pub sort: CatalogSort,
 }
 
 impl CatalogState {
-    pub fn set_sort(&mut self, sort: CatalogSort) -> bool {
-        if self.sort == sort {
-            return false;
-        }
-        self.sort = sort;
-        self.resort_preserving_current();
-        true
-    }
-
     pub fn resort_preserving_current(&mut self) {
         let active = self.current_path().cloned();
-        let sort = self.sort;
-        self.entries.sort_by(|a, b| compare_entries(a, b, sort));
+        self.entries.sort_by(compare_entries);
         if let Some(active) = active {
             self.current_index = self.find_index(&active);
         }
@@ -188,8 +145,7 @@ impl CatalogState {
             return false;
         }
         if needs_sort {
-            let sort = self.sort;
-            self.entries.sort_by(|a, b| compare_entries(a, b, sort));
+            self.entries.sort_by(compare_entries);
         }
         if self.entries.is_empty() {
             self.current_index = None;
@@ -300,8 +256,7 @@ impl CatalogState {
             self.current_path().cloned()
         };
         self.entries[pos] = CatalogEntry::new(new_path, new_meta);
-        let sort = self.sort;
-        self.entries.sort_by(|a, b| compare_entries(a, b, sort));
+        self.entries.sort_by(compare_entries);
         self.current_index = active.as_deref().and_then(|path| self.find_index(path));
     }
 
@@ -318,9 +273,6 @@ impl CatalogState {
         let entry = &mut self.entries[pos];
         let next_modified = modified.or(entry.meta.modified);
         entry.meta = CatalogEntryMeta::new(&entry.path, Some(byte_len), next_modified);
-        if self.sort.key != CatalogSortKey::Name {
-            self.resort_preserving_current();
-        }
         true
     }
 

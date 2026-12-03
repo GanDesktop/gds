@@ -735,7 +735,7 @@ fn CropControls(page: Page) -> impl IntoView {
             let key = aspect.label_key();
             view! {
                 control(
-                    class = "images-chip images-sort-chip",
+                    class = "images-chip images-label-chip",
                     class:images-chip-selected = selected,
                     tabindex = Focus::Sequential,
                     a11y:role = Role::Button,
@@ -817,7 +817,7 @@ fn choice_row<T: Copy + PartialEq + Send + Sync + 'static>(
             let selected = move || current.get() == PropertyValue::Uniform(val);
             view! {
                 control(
-                    class = "images-chip images-sort-chip",
+                    class = "images-chip images-label-chip",
                     class:images-chip-selected = selected,
                     tabindex = Focus::Sequential,
                     a11y:role = Role::Button,

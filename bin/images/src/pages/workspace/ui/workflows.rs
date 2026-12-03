@@ -68,23 +68,14 @@ impl Page {
         self.changed();
         self.background(
             "Open image folder",
-            {
-                let sort = w.prefs.state().with_untracked(|p| p.catalog_sort);
-                move || Ok(catalog::scan_folder_with_sort(&dir, sort, &cancel)?)
-            },
+            move || Ok(catalog::scan_folder(&dir, &cancel)?),
             move |result| {
                 if self.window().epoch.get() != epoch {
                     return;
                 }
                 self.window().load_state.set(LoadState::Idle);
                 match result {
-                    Ok(mut catalog) => {
-                        let current_sort = self
-                            .window()
-                            .prefs
-                            .state()
-                            .with_untracked(|p| p.catalog_sort);
-                        catalog.set_sort(current_sort);
+                    Ok(catalog) => {
                         if let Some(first) = catalog.current_path().cloned() {
                             self.request(Pending::Open {
                                 origin: Origin::LocalFile {
@@ -226,23 +217,16 @@ impl Page {
         let w = self.window();
         let epoch = w.epoch.get();
         let cancel = w.cancel.borrow().clone();
-        let sort = w.prefs.state().with_untracked(|p| p.catalog_sort);
         let target = path.clone();
         self.background(
             "Scan sibling images",
-            move || Ok(catalog::scan_siblings_with_sort(&target, sort, &cancel)?),
+            move || Ok(catalog::scan_siblings(&target, &cancel)?),
             move |result| {
                 if self.window().epoch.get() != epoch || self.path().as_ref() != Some(&path) {
                     return;
                 }
                 match result {
-                    Ok(mut list) => {
-                        let current_sort = self
-                            .window()
-                            .prefs
-                            .state()
-                            .with_untracked(|p| p.catalog_sort);
-                        list.set_sort(current_sort);
+                    Ok(list) => {
                         self.change(|s| s.catalog = list);
                         self.catalog_changed();
                         self.sync_directory_watch();
@@ -252,18 +236,6 @@ impl Page {
                 }
             },
         );
-    }
-
-    pub(super) fn set_catalog_sort(self, sort: crate::shared::sort::CatalogSort) {
-        let w = self.window();
-        if let Err(error) = w.prefs.edit(|p| p.catalog_sort = sort) {
-            self.error(error);
-        }
-        let changed = self.change(|s| s.catalog.set_sort(sort));
-        if changed {
-            self.catalog_changed();
-            self.prefetch_neighbor_thumbnails();
-        }
     }
 
     pub(super) fn sync_directory_watch(self) {
@@ -382,7 +354,6 @@ impl Page {
             Some(Origin::LocalFile { path, stamp }) => Some((path.clone(), stamp.clone())),
             _ => None,
         });
-        let sort = w.prefs.state().with_untracked(|p| p.catalog_sort);
         let cancel = watch_scope.token().child_token();
         enum CatalogUpdate {
             Full(CatalogState),
@@ -407,9 +378,9 @@ impl Page {
                         let update = match batch {
                             catalog::WatchBatch::FullRescan => {
                                 let scanned = if let Some(active) = active_path_for_bg.as_deref() {
-                                    catalog::scan_siblings_with_sort(active, sort, &cancel)?
+                                    catalog::scan_siblings(active, &cancel)?
                                 } else {
-                                    catalog::scan_folder_with_sort(&watched_for_bg, sort, &cancel)?
+                                    catalog::scan_folder(&watched_for_bg, &cancel)?
                                 };
                                 CatalogUpdate::Full(scanned)
                             }
@@ -460,13 +431,9 @@ impl Page {
             w.deferred_watch_rescan.set(true);
             return;
         }
-        let current_sort = w.prefs.state().with_untracked(|p| p.catalog_sort);
         let active_path = self.path();
         let catalog_mutated = self.change(|s| match update {
             CatalogUpdate::Full(mut scanned) => {
-                if scanned.sort != current_sort {
-                    scanned.set_sort(current_sort);
-                }
                 if let Some(active) = active_path.as_deref() {
                     let _ = scanned.select_path(active);
                 }

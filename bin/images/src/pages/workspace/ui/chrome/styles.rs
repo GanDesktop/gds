@@ -743,16 +743,7 @@ pub(super) const WORKSPACE_CSS: &str = css!(
         min-width: 0;
         flex: 1;
     }
-    .images-filmstrip-sort {
-        width: 100%;
-        flex: none;
-        align-items: center;
-        justify-content: space-between;
-        gap: 4px;
-        padding: 0 2px 4px 2px;
-        border-bottom: 1px solid var(--gds-border);
-    }
-    .images-sort-chip {
+    .images-label-chip {
         padding: 0 6px;
     }
     .images-chip {

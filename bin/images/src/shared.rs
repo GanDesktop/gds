@@ -5,4 +5,3 @@ pub mod format;
 pub mod geometry;
 pub mod i18n;
 pub mod natural_sort;
-pub mod sort;

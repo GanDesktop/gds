@@ -2,15 +2,9 @@
 
 use gds::{
     appearance::tokens,
-    i18n::text,
-    ui::{
-        IconButtonProps, IconName, button::ButtonSize, sidebar::SidebarPresentation,
-        thumbnail::ThumbnailProps,
-    },
+    ui::{sidebar::SidebarPresentation, thumbnail::ThumbnailProps},
 };
 use zgui::{component, view, vocab::Role};
-
-use crate::shared::sort::{CatalogSortDirection, CatalogSortKey};
 
 use super::{
     super::{commands::Command, *},
@@ -33,65 +27,12 @@ pub(super) fn Filmstrip(
     });
     let rail = Memo::new(move |_| presentation.get().collapsed());
     let capacity = Memo::new(move |_| {
-        let is_rail = rail.get();
-        let row_height = if is_rail { 42. } else { 54. };
-        let chrome_height = if is_rail { 84. } else { 116. };
-        ((window_height.get() - tokens::TOOLBAR_HEIGHT - tokens::FOOTER_HEIGHT - chrome_height)
+        let row_height = if rail.get() { 42. } else { 54. };
+        ((window_height.get() - tokens::TOOLBAR_HEIGHT - tokens::FOOTER_HEIGHT - 84.)
             / (row_height + 4.))
             .floor()
             .max(1.) as usize
     });
-    let prefs_state = w.prefs.state();
-    let current_sort = Memo::new(move |_| prefs_state.with(|p| p.catalog_sort));
-    let sort_bar = move || {
-        (!rail.get()).then(|| {
-            let dir_icon = Signal::derive_local(move || match current_sort.get().direction {
-                CatalogSortDirection::Ascending => IconName::ArrowUp,
-                CatalogSortDirection::Descending => IconName::ArrowDown,
-            });
-            let dir_label = Signal::derive_local(move || match current_sort.get().direction {
-                CatalogSortDirection::Ascending => text("sort-direction-asc"),
-                CatalogSortDirection::Descending => text("sort-direction-desc"),
-            });
-            let sort_chip = |key: CatalogSortKey, label_key: &'static str| {
-                let selected = move || current_sort.get().key == key;
-                view! {
-                    control(
-                        class = "images-chip images-sort-chip",
-                        class:images-chip-selected = selected,
-                        tabindex = Focus::Sequential,
-                        a11y:role = Role::Button,
-                        a11y:toggled_on = selected,
-                        a11y:label = move || text(label_key),
-                        on:click = move |_| {
-                            let cur = current_sort.get_untracked();
-                            page.set_catalog_sort(cur.select_key(key));
-                        },
-                    ) {
-                        text { {move || text(label_key)} }
-                    }
-                }
-            };
-            view! {
-                row(class = "images-filmstrip-sort") {
-                    row(class = "images-style-options") {
-                        {sort_chip(CatalogSortKey::Name, "sort-by-name")}
-                        {sort_chip(CatalogSortKey::Modified, "sort-by-modified")}
-                        {sort_chip(CatalogSortKey::Size, "sort-by-size")}
-                    }
-                    IconButton(
-                        icon = dir_icon,
-                        size = ButtonSize::IconSm,
-                        label = dir_label,
-                        on:click = move |_| {
-                            let cur = current_sort.get_untracked();
-                            page.set_catalog_sort(cur.toggled_direction());
-                        },
-                    )
-                }
-            }
-        })
-    };
     let can_step = Memo::new(move |_| {
         page.window().catalog_version.track();
         page.read(|s| s.catalog.can_step_prev())
@@ -169,7 +110,6 @@ pub(super) fn Filmstrip(
                 ev.prevent_default();
             },
         ) {
-            {sort_bar}
             {move || can_step.get().then(|| button(page, Command::Prev))}
             column(class = "images-filmstrip-track") {
                 {track_rows}

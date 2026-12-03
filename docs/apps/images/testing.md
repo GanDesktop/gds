@@ -34,7 +34,6 @@ just test-images --collect-only         # Inspect the workflow matrix without to
 | `I24` | Portal **Open Folder** launching a naturally sorted gallery |
 | `I29` | `file://` and RFC 8089 `file:/` URI launches with spaces, `#`, and Unicode filenames |
 | `I30` | Live directory watcher adding siblings to the filmstrip, external modify banner + **Reload**, and external delete banner |
-| `I31` | Gallery sorting (`Name`, `Size`, `Date`) + direction toggle and sort persistence across restarts |
 | `I32` | **Resize Image** dialog scale/width/height sync, aspect-ratio unlock, undo/redo, and Pillow dimension verification |
 | `I34` | **Eyedropper** (`E`) canvas pixel sampling, hex clipboard copy, and tool color adoption |
 | `I35` | **Highlighter** (`K`) translucent blend and **Spotlight** (`S`) cutout dimming + undo |
