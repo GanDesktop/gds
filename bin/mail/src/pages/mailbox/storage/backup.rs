@@ -21,7 +21,7 @@ impl Backup {
         }
     }
     pub(super) fn refresh(self, mail: Mailbox) {
-        mail.run_blocking(
+        mail.tasks.run_blocking(
             "Check for a pending mail restore",
             backup::pending,
             move |r| {
@@ -79,7 +79,7 @@ impl Backup {
                 self.candidate.set(None);
                 self.notice.set(text("mail-backup-checking"));
                 let chosen = path.clone();
-                mail.run_blocking(
+                mail.tasks.run_blocking(
                     "Verify or save mail profile backup",
                     move || {
                         if restoring {
@@ -125,7 +125,7 @@ impl Backup {
         };
         self.busy.set(true);
         self.notice.set(text("mail-backup-checking"));
-        mail.run_blocking(
+        mail.tasks.run_blocking(
             "Prepare verified mail profile restore",
             move || backup::prepare_verified(&path, Some(&fingerprint)),
             move |r| {
@@ -151,7 +151,7 @@ impl Backup {
             return;
         }
         self.busy.set(true);
-        mail.run_blocking(
+        mail.tasks.run_blocking(
             "Cancel prepared mail restore",
             backup::cancel,
             move |r: Result<()>| {

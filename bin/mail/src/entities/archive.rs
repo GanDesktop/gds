@@ -18,6 +18,10 @@ pub(crate) mod transfer;
 
 const APPLICATION: i32 = 1195658561;
 
+pub(crate) fn open() -> Result<Archive> {
+    Archive::open(&crate::shared::data::archive_path()?)
+}
+
 pub(crate) struct Archive(Connection);
 #[derive(Clone, Debug, Serialize)]
 pub(crate) struct Folder {

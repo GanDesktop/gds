@@ -39,17 +39,17 @@ impl Mailbox {
         let receive = move || {
             (incoming && !local && (self.is_mail_folder() || self.search.is_open())).then(|| AnyView::new(view! {
             IconButton(icon = IconName::RefreshCw, label = text("mail-receive"),
-                loading = Signal::derive_local(move || self.fetching.get()), on:click = move |_| self.receive())
+                loading = Signal::derive_local(move || self.folder.fetching.get()), on:click = move |_| self.receive())
         }))
         };
         AnyView::new(view! {
             row(class = "mail-toolbar",class:mail-toolbar-has-search=local || incoming) {
                 {sidebar_toggle(collapsed, choice, rail_only)}
-                for _back in move || (self.single_pane.get() && self.showing_reader.get() && self.is_mail_folder()).then_some(()), key = |_: &()| () {
+                for _back in move || (self.single_pane.get() && self.reader.showing_reader.get() && self.is_mail_folder()).then_some(()), key = |_: &()| () {
                     IconButton(icon = IconName::ArrowLeft, label = text("mail-back-list"),
                         on:click = move |_| self.show_inbox())
                 }
-                {move || (self.profiles.previous_search.with(Option::is_some) && !self.search.is_open() && self.showing_reader.get() && !self.draft.visible.get()).then(|| AnyView::new(view! {
+                {move || (self.profiles.previous_search.with(Option::is_some) && !self.search.is_open() && self.reader.showing_reader.get() && !self.draft.visible.get()).then(|| AnyView::new(view! {
                     IconButton(icon=IconName::List,label=text("mail-results-back"),on:click=move |_| {
                         if let Some(state)=self.profiles.previous_search.get_untracked() { self.search.restore(self,state); }
                     })

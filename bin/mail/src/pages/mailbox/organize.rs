@@ -92,7 +92,7 @@ impl Organize {
             return;
         }
         let account = mail.account.get_value();
-        mail.run_blocking(
+        mail.tasks.run_blocking(
             "Load special mailbox settings",
             move || roles::load(&account),
             move |result| match result {
@@ -118,8 +118,8 @@ impl Organize {
         self.selection.with(|s| s.chosen.contains(&uid))
     }
     pub(super) fn visible(self, mail: Mailbox) -> Vec<u32> {
-        let messages = mail.messages.get_untracked();
-        let visible = mail.matching_indices(&messages, &mail.filter.get_untracked());
+        let messages = mail.reader.messages.get_untracked();
+        let visible = mail.matching_indices(&messages, &mail.folder.filter.get_untracked());
         visible
             .into_iter()
             .filter_map(|idx| messages[idx].remote_id.map(|(_, u)| u))
@@ -127,6 +127,7 @@ impl Organize {
     }
     pub(super) fn click(self, mail: Mailbox, index: usize, modifiers: Modifiers) {
         let id = mail
+            .reader
             .messages
             .with_untracked(|m| m.get(index).and_then(|m| m.remote_id));
         if let Some((_, uid)) = id {
@@ -135,8 +136,8 @@ impl Organize {
                 || self.selection.with_untracked(|s| s.active)
             {
                 let visible = self.visible(mail);
-                let current = mail.messages.with_untracked(|m| {
-                    m.get(mail.selected.get_untracked())
+                let current = mail.reader.messages.with_untracked(|m| {
+                    m.get(mail.reader.selected.get_untracked())
                         .and_then(|m| m.remote_id)
                         .map(|(_, u)| u)
                 });
@@ -158,22 +159,22 @@ impl Organize {
         });
     }
     fn targets(self, mail: Mailbox, single: bool) -> Option<Targets> {
-        let epoch = mail.epoch.get()?;
+        let epoch = mail.folder.epoch.get()?;
         let chosen = self.selection.get();
         let uids = if !single && chosen.active {
             chosen.chosen.into_iter().collect()
         } else {
-            let messages = mail.messages.get();
+            let messages = mail.reader.messages.get();
             vec![
                 messages
-                    .get(mail.selected.get())?
+                    .get(mail.reader.selected.get())?
                     .remote_id
                     .filter(|(e, _)| *e == epoch)?
                     .1,
             ]
         };
         (!uids.is_empty()).then(|| Targets {
-            folder: mail.active_folder.get(),
+            folder: mail.folder.active.get(),
             epoch,
             uids,
         })
@@ -184,7 +185,8 @@ impl Organize {
     fn gmail_archive_here(mail: Mailbox, role: Role, folder: &str) -> bool {
         role == Role::Archive
             && mail
-                .folders
+                .folder
+                .available
                 .with(|fs| fs.iter().any(|f| f.name == folder && f.gmail_all_mail))
     }
     pub(super) fn file_from_keyboard(self, mail: Mailbox, trash: bool) -> bool {
@@ -195,7 +197,10 @@ impl Organize {
             return false;
         };
         let role = if trash { Role::Trash } else { Role::Archive };
-        if self.resolve(&mail.folders.get_untracked(), role).as_deref() == Some(&targets.folder)
+        if self
+            .resolve(&mail.folder.available.get_untracked(), role)
+            .as_deref()
+            == Some(&targets.folder)
             && !Self::gmail_archive_here(mail, role, &targets.folder)
         {
             return false;
@@ -205,7 +210,7 @@ impl Organize {
     }
 
     fn special(self, mail: Mailbox, role: Role, targets: Targets) {
-        let folders = mail.folders.get_untracked();
+        let folders = mail.folder.available.get_untracked();
         if let Some(folder) = self
             .mapped
             .with_untracked(|m| roles::resolve(m, &folders, role))
@@ -231,7 +236,7 @@ impl Organize {
         let action = if role == Role::Trash {
             Action::Trash(folder)
         } else if role == Role::Archive {
-            roles::archive_action(&mail.folders.get_untracked(), folder)
+            roles::archive_action(&mail.folder.available.get_untracked(), folder)
         } else {
             Action::Move(folder)
         };
@@ -267,7 +272,7 @@ impl Organize {
     }
     pub(super) fn refresh(self, mail: Mailbox) {
         let account = mail.account.get_value();
-        mail.run_blocking(
+        mail.tasks.run_blocking(
             "Read mailbox action history",
             move || actions::action_list(&account),
             move |result| match result {
@@ -287,7 +292,7 @@ impl Organize {
         let account = mail.account.get_value();
         let online = !mail.offline.get_untracked();
         let folder = target.folder.clone();
-        mail.run_blocking(
+        mail.tasks.run_blocking(
             "Change selected IMAP messages",
             move || {
                 let batch = match action {
@@ -321,11 +326,11 @@ impl Organize {
                 self.busy.set(false);
                 match result {
                     Ok((entries, flush, batch)) => {
-                        if mail.active_folder.get_untracked() == folder {
+                        if mail.folder.active.get_untracked() == folder {
                             self.reset();
                             mail.reload_list(online);
                         }
-                        mail.sync_revision.update(|v| *v += 1);
+                        mail.folder.sync_revision.update(|v| *v += 1);
                         self.display(mail, entries, &batch);
                         if batch.is_empty() {
                             mail.status.set(text("mail-junk-learned"));
@@ -346,7 +351,7 @@ impl Organize {
         }
         self.busy.set(true);
         let account = mail.account.get_value();
-        mail.run_blocking(
+        mail.tasks.run_blocking(
             "Retry one mailbox change",
             move || {
                 actions::retry_action(&account, id)?;
@@ -370,7 +375,7 @@ impl Organize {
         }
         self.busy.set(true);
         let account = mail.account.get_value();
-        mail.run_blocking(
+        mail.tasks.run_blocking(
             "Record manual review of a mailbox change",
             move || {
                 actions::acknowledge_action(&account, id)?;
@@ -398,7 +403,7 @@ impl Organize {
         self.busy.set(true);
         let account = mail.account.get_value();
         let value = folder.clone();
-        mail.run_blocking(
+        mail.tasks.run_blocking(
             "Save special mailbox mapping",
             move || roles::set(&account, role, value.as_deref()),
             move |result| {
@@ -424,7 +429,7 @@ impl Organize {
         self.busy.set(true);
         let account = mail.account.get_value();
         let name = folder.clone();
-        mail.run_blocking(
+        mail.tasks.run_blocking(
             "Snapshot this account's Trash UIDs",
             move || actions::trash_contents(&account, &name),
             move |result| {
@@ -455,12 +460,12 @@ impl Organize {
         let account = mail.account.get_value();
         let old_name = old.clone();
         let new_name = new.clone();
-        let delimiter = mail.folders.with_untracked(|fs| {
+        let delimiter = mail.folder.available.with_untracked(|fs| {
             fs.iter()
                 .find(|f| Some(&f.name) == old.as_ref())
                 .and_then(|f| f.delimiter.clone())
         });
-        mail.run_blocking(
+        mail.tasks.run_blocking(
             "Edit server mailbox",
             move || {
                 if let Some(old) = old_name {
@@ -473,8 +478,8 @@ impl Organize {
                 self.busy.set(false);
                 match result {
                     Ok(edit) => {
-                        mail.folders.set(edit.folders);
-                        let active = mail.active_folder.get_untracked();
+                        mail.folder.available.set(edit.folders);
+                        let active = mail.folder.active.get_untracked();
                         if let Some(old) = old
                             && (active == old
                                 || delimiter

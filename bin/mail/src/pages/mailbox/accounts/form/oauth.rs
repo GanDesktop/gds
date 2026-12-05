@@ -156,7 +156,7 @@ impl Browser {
         page.busy.set(true);
         self.waiting.set(true);
         page.notice.set(text("mail-oauth-prepare"));
-        page.mail.run_blocking(
+        page.mail.tasks.run_blocking(
             "Prepare browser authorization",
             move || {
                 let (client_id, secret) = if standard_google {
@@ -206,7 +206,7 @@ impl Browser {
                 page.notice.set(text("mail-oauth-wait"));
                 let prior = form.previous.get_value();
                 let query = cancel.clone();
-                page.mail.run_blocking(
+                page.mail.tasks.run_blocking(
                     "Complete browser authorization",
                     move || {
                         let profile = flow.finish(

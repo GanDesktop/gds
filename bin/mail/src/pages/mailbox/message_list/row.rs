@@ -114,7 +114,7 @@ impl Mailbox {
     pub(super) fn entry(self, index: usize, remote: Option<u32>, table: bool) -> AnyView {
         let row_ref = self.listing.row_ref(index);
         let summary = Memo::new(move |_| {
-            self.messages.with(|ms| {
+            self.reader.messages.with(|ms| {
                 ms.get(index)
                     .map(|m| Summary::from_message(m, table))
                     .unwrap_or_default()
@@ -124,12 +124,12 @@ impl Mailbox {
             if self.organize.in_selection() {
                 remote.is_some_and(|uid| self.organize.picked(uid))
             } else {
-                self.selected.get() == index
+                self.reader.selected.get() == index
             }
         });
         AnyView::new(view! {
             ListRow(node_ref=row_ref, index=index, selected=picked, class = "mail-list-row mail-inbox-row", class:mail-org-unread = move || summary.with(|s|s.unread),
-                attr:tabindex = move || Some(if self.selected.get()==index {"0"} else {"-1"}.to_owned()), a11y:role = zgui::vocab::Role::ListBoxOption,
+                attr:tabindex = move || Some(if self.reader.selected.get()==index {"0"} else {"-1"}.to_owned()), a11y:role = zgui::vocab::Role::ListBoxOption,
                 a11y:label = move || summary.with(|s|s.accessible.clone()),
                 on:focus_in = move |_| self.listing.row_focused(index),
                 on:click = move |ev: &mut EventCx<'_, events::Click>| self.organize.click(self,index,ev.modifiers),

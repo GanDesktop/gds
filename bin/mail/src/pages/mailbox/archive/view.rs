@@ -30,26 +30,7 @@ fn focus_when_visible(node: NodeRef, after: impl Fn() + 'static) {
 
 impl LocalFolders {
     fn reading(self, mail: Mailbox, items: Rc<Vec<Message>>) -> AnyView {
-        let mut reader = Mailbox::new(
-            items,
-            mail.single_pane,
-            mail.workspace,
-            true,
-            mail.profiles,
-            super::super::WindowServices {
-                ui: mail.ui,
-                sync: mail.sync.shared(),
-            },
-        );
-        reader.location = mail.location;
-        reader.find_shortcut = mail.find_shortcut;
-        reader.keys.composing = mail.keys.composing;
-        reader.privacy = mail.privacy;
-        reader.draft = mail.draft;
-        reader.files = mail.files;
-        reader.status = mail.status;
-        reader.local_original = true;
-        reader.showing_reader.set(true);
+        let reader = mail.archived_reader(items);
         let active = Memo::new(move |_| reader.key());
         let region = reader.keys.reader;
         focus_when_visible(region, || {});
@@ -68,7 +49,7 @@ impl LocalFolders {
                     ev.stop_propagation();
                 }){
                 row(class="mail-local-back"){Button(size=ButtonSize::Sm,variant=ButtonVariant::Ghost,icon=IconName::ArrowLeft,on:click=move |_|self.back_to_letter()) {{text("mail-local-back")}}}
-                {move || reader.target.get().map(|url|AnyView::new(super::super::reader::link_bar(reader,reader.target,url)))}
+                {move || reader.reader.target.get().map(|url|AnyView::new(super::super::reader::link_bar(reader.reader, url, reader.status, move |url| reader.follow_link(url))))}
                 for key in move || [active.get()],key=|key:&super::super::PageKey|*key {{reader.page(key,active)}}
             }},
         )

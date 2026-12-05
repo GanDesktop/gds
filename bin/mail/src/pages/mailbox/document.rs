@@ -48,18 +48,18 @@ impl Mode {
 
 impl Mailbox {
     pub(super) fn open_passages(self) {
-        let intent = self.selection_intent.get_untracked();
+        let intent = self.folder.selection_intent.get_untracked();
         let read = move || {
-            if self.selection_intent.get_untracked() != intent || !self.reader_present() {
+            if self.folder.selection_intent.get_untracked() != intent || !self.reader_present() {
                 return;
             }
-            if self.mode.get_untracked() != Mode::Passages {
-                self.mode.set(Mode::Passages);
+            if self.reader.mode.get_untracked() != Mode::Passages {
+                self.reader.mode.set(Mode::Passages);
             }
             self.keys.passage_focus.set(true);
         };
-        if self.messages.with_untracked(|ms| {
-            ms.get(self.selected.get_untracked())
+        if self.reader.messages.with_untracked(|ms| {
+            ms.get(self.reader.selected.get_untracked())
                 .is_some_and(|m| m.body_cached)
         }) {
             read();
@@ -68,7 +68,7 @@ impl Mailbox {
         }
     }
     pub(super) fn adjust_zoom(self, direction: i8) {
-        let value = self.zoom.get_untracked();
+        let value = self.reader.zoom.get_untracked();
         let next = match direction {
             -1 => value.saturating_sub(25).max(50),
             1 => value.saturating_add(25).min(300),
@@ -80,8 +80,8 @@ impl Mailbox {
 
     fn respond_current(self, key: PageKey, response: Response) {
         if self.key() == key {
-            self.messages.with_untracked(|messages| {
-                if let Some(message) = messages.get(self.selected.get_untracked()) {
+            self.reader.messages.with_untracked(|messages| {
+                if let Some(message) = messages.get(self.reader.selected.get_untracked()) {
                     self.draft.respond(message, response);
                 }
             });
@@ -99,9 +99,9 @@ impl Mailbox {
         let open = RwSignal::new_local(false);
         let model = move || {
             let mut menu = MenuModel::new();
-            if self.messages.with_untracked(|messages| {
+            if self.reader.messages.with_untracked(|messages| {
                 messages
-                    .get(self.selected.get_untracked())
+                    .get(self.reader.selected.get_untracked())
                     .is_some_and(|m| m.remote_id.is_some())
             }) {
                 menu.item(
@@ -117,7 +117,7 @@ impl Mailbox {
                 );
             }
 
-            if !self.local_original {
+            if !self.reader.archived {
                 menu.item(
                     text("mail-local-store"),
                     Some(IconName::Archive),
@@ -130,9 +130,9 @@ impl Mailbox {
                     }),
                 );
             }
-            if self.epoch.get().is_some()
-                && self.messages.with(|m| {
-                    m.get(self.selected.get())
+            if self.folder.epoch.get().is_some()
+                && self.reader.messages.with(|m| {
+                    m.get(self.reader.selected.get())
                         .is_some_and(|m| m.remote_id.is_some())
                 })
             {
@@ -157,8 +157,8 @@ impl Mailbox {
                 UnsyncCallback::new(move |_| {
                     open.set(false);
                     if self.key() == key {
-                        self.messages.with_untracked(|messages| {
-                            if let Some(m) = messages.get(self.selected.get_untracked()) {
+                        self.reader.messages.with_untracked(|messages| {
+                            if let Some(m) = messages.get(self.reader.selected.get_untracked()) {
                                 super::extensions::show(self, Some(super::extensions::headers(m)));
                             }
                         });
@@ -206,12 +206,12 @@ impl Mailbox {
             for mode in Mode::ALL {
                 reading.checkbox(
                     text(mode.label()),
-                    self.mode.get() == mode,
+                    self.reader.mode.get() == mode,
                     false,
                     UnsyncCallback::new(move |_| {
                         open.set(false);
-                        self.render_notice.set(None);
-                        self.mode.set(mode);
+                        self.reader.render_notice.set(None);
+                        self.reader.mode.set(mode);
                         if mode == Mode::Passages {
                             self.keys.passage_focus.set(true);
                         }
@@ -224,8 +224,8 @@ impl Mailbox {
                 ("mail-zoom-out", -1),
                 ("mail-zoom-reset", 0),
             ] {
-                let value = self.zoom.get();
-                let disabled = self.mode.get() != Mode::Original
+                let value = self.reader.zoom.get();
+                let disabled = self.reader.mode.get() != Mode::Original
                     || match step {
                         -1 => value == 50,
                         1 => value == 300,
@@ -256,8 +256,8 @@ impl Mailbox {
                 false,
                 UnsyncCallback::new(move |_| {
                     open.set(false);
-                    self.messages.with_untracked(|list| {
-                        if let Some(m) = list.get(self.selected.get_untracked()) {
+                    self.reader.messages.with_untracked(|list| {
+                        if let Some(m) = list.get(self.reader.selected.get_untracked()) {
                             self.privacy.show_message(m)
                         }
                     });
@@ -265,9 +265,9 @@ impl Mailbox {
             );
             menu.checkbox(
                 text("mail-links"),
-                self.links.get(),
+                self.reader.links.get(),
                 false,
-                UnsyncCallback::new(move |show| self.links.set(show)),
+                UnsyncCallback::new(move |show| self.reader.links.set(show)),
             );
             menu.separator();
             menu.item(
@@ -331,8 +331,8 @@ impl Mailbox {
     }
 
     pub(super) fn page(self, key: PageKey, active_page: Memo<PageKey>) -> AnyView {
-        let messages = self.messages.get_untracked();
-        let index = self.selected.get_untracked();
+        let messages = self.reader.messages.get_untracked();
+        let index = self.reader.selected.get_untracked();
         let Some(message) = messages.get(index) else {
             return AnyView::new(view! {
                 text(class = "mail-empty", class:mail-hidden = move || self.draft.visible.get()) {{text("mail-empty")}}
@@ -344,9 +344,9 @@ impl Mailbox {
         let links_source = Arc::clone(&raw);
         let title = subject(message);
         let tags = move || {
-            self.messages.with(|messages| {
+            self.reader.messages.with(|messages| {
                 messages
-                    .get(self.selected.get())
+                    .get(self.reader.selected.get())
                     .and_then(|message| super::organize::chips(&message.labels, true))
             })
         };
@@ -394,7 +394,7 @@ impl Mailbox {
         let source = source::Source::new(Arc::clone(&raw), message.headers().len(), &title);
         let source_handle = StoredValue::new_local(source.clone());
         let only_files = !message.has_plain_part && message.html.is_none();
-        let find = find::Find::new(self, !only_files);
+        let find = find::Find::new(self.reader, self.archive.open, !only_files);
         let picture = UnsyncCallback::new(move |(name, bytes)| {
             preview.picture(crate::features::message_files::Export { name, bytes });
         });
@@ -433,7 +433,7 @@ impl Mailbox {
         });
         let native_messages = Rc::clone(&messages);
         let body = move || {
-            let mode = match self.mode.get() {
+            let mode = match self.reader.mode.get() {
                 Mode::Original if find.open.get() => Mode::Simple,
                 mode => mode,
             };
@@ -472,7 +472,7 @@ impl Mailbox {
         };
         let copy = UnsyncCallback::new(move |()| {
             let message = &messages[index];
-            let value = if self.mode.get_untracked() == Mode::Text {
+            let value = if self.reader.mode.get_untracked() == Mode::Text {
                 message.text.clone()
             } else {
                 message
@@ -487,7 +487,7 @@ impl Mailbox {
             open_link: UnsyncCallback::new(move |url: String| self.open_link(&url)),
             copy: UnsyncCallback::new(move |value| reader::copy(value, self.status)),
             adjust_zoom: UnsyncCallback::new(move |direction| self.adjust_zoom(direction)),
-            failed: UnsyncCallback::new(move |reason| self.render_failed(reason)),
+            failed: UnsyncCallback::new(move |reason| self.reader.render_failed(reason)),
         };
         AnyView::new(view! {
             column(class = "mail-document-scroll",on:key_down=move|ev:&mut EventCx<'_,events::KeyDown>| {
@@ -499,7 +499,7 @@ impl Mailbox {
                 }
             }, class:mail-hidden = move || self.draft.visible.get()) {
                 column(class = "mail-document",
-                    class:mail-original-page = move || self.mode.get() == Mode::Original || find.open.get()) {
+                    class:mail-original-page = move || self.reader.mode.get() == Mode::Original || find.open.get()) {
                     {heading(title, list_controls)}
                     row(node_ref=tools, class = "mail-document-tools",
                         class:mail-reader-tools-compact=move || tools_width.get().is_some_and(|size| size.width.0 < 420.)) {
@@ -523,19 +523,19 @@ impl Mailbox {
                         {self.message_actions(key, copy, source_handle, preview)}
                     }
                     for _searching in move || find.open.get().then_some(()), key = |_: &()| () {
-                        {find.bar(self.mode, self.keys.composing)}
+                        {find.bar(self.reader.mode, self.keys.composing)}
                     }
                     {invitation}
                     {receipt}
                     {protection}
                     {attachment_list}
                     {inspected.map(|notice| view! {PageNotice(class="mail-document-notice",a11y:role=zgui::vocab::Role::Status) {{notice}}}.into_view())}
-                    {move || (self.mode.get() == Mode::Simple).then(|| self.render_notice.get()).flatten().map(|notice| view! {
+                    {move || (self.reader.mode.get() == Mode::Simple).then(|| self.reader.render_notice.get()).flatten().map(|notice| view! {
                         PageNotice(class="mail-document-notice",a11y:role=zgui::vocab::Role::Status) {{notice}}
                     }.into_view())}
-                    {move || self.links.get().then(|| self.link_list(&links_source))}
+                    {move || self.reader.links.get().then(|| self.link_list(&links_source))}
                     for _original in move || opened.get().then_some(()), key = |_: &()| () {
-                        OriginalBody(raw = Arc::clone(&raw), zoom = self.zoom,
+                        OriginalBody(raw = Arc::clone(&raw), zoom = self.reader.zoom,
                             visible = Signal::derive_local(move || self.original_visible() && !find.open.get()),
                             current = Signal::derive_local(move || active_page.get() == key),
                             actions = actions)
@@ -559,7 +559,7 @@ impl Mailbox {
             let label = url.clone();
             view! {
                 Button(class = "mail-link-item", size = ButtonSize::Sm, variant = ButtonVariant::Ghost,
-                    on:click = move |_| self.target.set(Some(url.clone()))) {{label}}
+                    on:click = move |_| self.reader.target.set(Some(url.clone()))) {{label}}
             }.into_view()
         }).collect();
         AnyView::new(view! {

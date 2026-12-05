@@ -1,7 +1,12 @@
 //! Spool a full server original to disk, independently of the interactive reader size limit.
-use super::{Account, Protocol, ReadJob};
+use super::{Account, Protocol, ReadJob, actions};
+use crate::entities::{
+    archive::{self, Stored},
+    inbox::normalized_folder,
+};
 use crate::{entities::inbox::Store, shared::data::database_path};
 use anyhow::{Context, Result, ensure};
+use serde::Serialize;
 use serde_json::json;
 use std::{
     env,
@@ -10,7 +15,7 @@ use std::{
 };
 use tempfile::NamedTempFile;
 
-pub(crate) fn spool(
+fn spool(
     account: &Account,
     folder: &str,
     epoch: u32,
@@ -77,4 +82,57 @@ pub(super) fn spool_for_read(
         String::from_utf8_lossy(&result.stderr).trim()
     );
     Ok(file)
+}
+
+#[derive(Debug, Serialize)]
+pub(crate) struct Archived {
+    pub stored: Stored,
+    pub remote_action: Option<actions::Entry>,
+    pub remote_error: Option<String>,
+}
+pub(crate) fn archive_message(
+    account: &Account,
+    folder: &str,
+    epoch: u32,
+    uid: u32,
+    destination: &str,
+    trash: Option<&str>,
+    online: bool,
+) -> Result<Archived> {
+    let key = account.incoming_key()?;
+    let folder = normalized_folder(&key, folder)?;
+    let remote = serde_json::to_string(&(&key, folder, epoch, uid))?;
+    let mut db = archive::open()?;
+    db.require_folder(destination)?;
+    let stored = match db.remote_copy(destination, &remote)? {
+        Some(id) => Stored {
+            id,
+            duplicate: true,
+        },
+        None => {
+            let mut file = spool(account, folder, epoch, uid, online)?;
+            db.put(
+                destination,
+                file.as_file_mut(),
+                &format!("{folder} · UID {uid}"),
+                Some(&remote),
+                &|| true,
+            )?
+        }
+    };
+    let removal = trash
+        .map(|target| actions::archive_removal(account, folder, epoch, uid, target, online))
+        .transpose();
+    Ok(match removal {
+        Ok(remote_action) => Archived {
+            stored,
+            remote_action,
+            remote_error: None,
+        },
+        Err(e) => Archived {
+            stored,
+            remote_action: None,
+            remote_error: Some(format!("{e:#}")),
+        },
+    })
 }

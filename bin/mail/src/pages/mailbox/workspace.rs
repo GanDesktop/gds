@@ -107,14 +107,14 @@ impl Panel {
                 self.layout.set(p);
                 self.error.set(String::new());
                 if matches!(c, Change::Mode(_)) {
-                    mail.mode.set(p.mode);
-                    mail.render_notice.set(None);
+                    mail.reader.mode.set(p.mode);
+                    mail.reader.render_notice.set(None);
                 }
                 if matches!(c, Change::Zoom(_)) {
-                    mail.zoom.set(p.zoom);
+                    mail.reader.zoom.set(p.zoom);
                 }
                 if matches!(c, Change::Split(_)) && !self.split.get_untracked() {
-                    mail.showing_reader.set(false);
+                    mail.reader.showing_reader.set(false);
                     mail.restore_list();
                 }
             }
@@ -275,7 +275,7 @@ impl Mailbox {
     pub(super) fn save_order(self) {
         if let Err(e) = prefs::set_order(
             &self.settings_key(),
-            &self.active_folder.get_untracked(),
+            &self.folder.active.get_untracked(),
             self.listing.order.get_untracked(),
         ) {
             self.status.set(e.to_string());

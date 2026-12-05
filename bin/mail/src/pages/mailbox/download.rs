@@ -84,7 +84,7 @@ impl Downloads {
     }
 
     pub(super) fn show(self, mail: Mailbox) {
-        self.folder.set(mail.active_folder.get_untracked());
+        self.folder.set(mail.folder.active.get_untracked());
         self.open.set(true);
         self.load(mail, false);
     }
@@ -102,7 +102,7 @@ impl Downloads {
         self.account_scope.set(global);
         let folder = self.scope();
         let account = mail.account.get_value();
-        mail.run_blocking(
+        mail.tasks.run_blocking(
             "Read download preferences",
             move || download::status(&account, &folder),
             move |r| self.apply(r),
@@ -166,7 +166,7 @@ impl Downloads {
         let folder = self.folder.get_untracked();
         let online = !mail.offline.get_untracked();
         let account = mail.account.get_value();
-        mail.run_blocking(
+        mail.tasks.run_blocking(
             "Save offline mail preferences",
             move || {
                 download::set(&account, &scope, rule.as_ref())?;
@@ -187,7 +187,7 @@ impl Downloads {
                             retained = r.retained_unverified as i64
                         ),
                     });
-                    mail.sync_revision.update(|v| *v += 1);
+                    mail.folder.sync_revision.update(|v| *v += 1);
                     mail.reload_list(false);
                 }
                 Err(e) => self.apply(Err(e)),

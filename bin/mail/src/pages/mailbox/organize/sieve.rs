@@ -52,7 +52,7 @@ impl Organize {
         let id = uuid::Uuid::new_v4();
         self.show(Dialog::Sieve(Panel::Loading(id)));
         let account = mail.account.get_value();
-        mail.run_blocking(
+        mail.tasks.run_blocking(
             "Server mail rules",
             move || work(account),
             move |result| {

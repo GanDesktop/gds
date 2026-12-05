@@ -166,7 +166,7 @@ impl Search {
         self.run(mail, state.offset, false);
     }
     pub(super) fn refresh_scope(self, mail: Mailbox) {
-        if mail.fetching.get_untracked() {
+        if mail.folder.fetching.get_untracked() {
             return;
         }
         let definition = match self.definition(mail) {
@@ -176,17 +176,17 @@ impl Search {
                 return;
             }
         };
-        let request = mail.request_id();
+        let request = mail.folder.begin_request();
         mail.status.set(text("mail-receiving"));
-        mail.run_blocking(
+        mail.tasks.run_blocking(
             "Refresh searched mail folders",
             move || search::refresh(&definition),
             move |result| {
-                mail.sync_revision.update(|v| *v += 1);
-                if mail.request.get_untracked() != request {
+                mail.folder.sync_revision.update(|v| *v += 1);
+                if mail.folder.request.get_untracked() != request {
                     return;
                 }
-                mail.fetching.set(false);
+                mail.folder.fetching.set(false);
                 match result {
                     Ok(failures) if failures.is_empty() => {
                         mail.status.set(text("mail-unified-updated"));
@@ -229,7 +229,7 @@ impl Search {
         } else {
             Origin::Account {
                 profile: mail.account.with_value(|a| a.profile_key())?,
-                folder: (range == Range::Folder).then(|| mail.active_folder.get_untracked()),
+                folder: (range == Range::Folder).then(|| mail.folder.active.get_untracked()),
             }
         };
         Ok(Definition {
@@ -263,14 +263,14 @@ impl Search {
         let phrase = Binding::controlled(
             Signal::derive_local(move || {
                 if local {
-                    mail.filter.get()
+                    mail.folder.filter.get()
                 } else {
                     self.query.get()
                 }
             }),
             move |value| {
                 if local {
-                    mail.filter.set(value);
+                    mail.folder.filter.set(value);
                     mail.reconcile_filter();
                 } else {
                     let empty = value.trim().is_empty();
@@ -378,28 +378,26 @@ impl Search {
         }));
         let (tx, mut rx) = tokio::sync::watch::channel(None::<Progress>);
         // Only the newest progress snapshot reaches the GUI if indexing runs ahead of a frame.
-        mail.window_owner.with_value(|owner| {
-            owner.with(|| {
-                drop(zgui::task::spawn_local(async move {
-                    while rx.changed().await.is_ok() {
-                        let p = *rx.borrow_and_update();
-                        if self.request.with_value(|r| r.load(Ordering::Relaxed)) != generation
-                            || !self.busy.get_untracked()
-                        {
-                            break;
-                        }
-                        if let Some(p) = p.filter(|p| p.pending != 0) {
-                            self.notice.set(gds::t_untracked!(
-                                "mail-search-progress",
-                                done = p.done as i64,
-                                total = p.pending.max(p.done) as i64
-                            ));
-                        }
+        mail.tasks.with_owner(|| {
+            drop(zgui::task::spawn_local(async move {
+                while rx.changed().await.is_ok() {
+                    let p = *rx.borrow_and_update();
+                    if self.request.with_value(|r| r.load(Ordering::Relaxed)) != generation
+                        || !self.busy.get_untracked()
+                    {
+                        break;
                     }
-                }));
-            })
+                    if let Some(p) = p.filter(|p| p.pending != 0) {
+                        self.notice.set(gds::t_untracked!(
+                            "mail-search-progress",
+                            done = p.done as i64,
+                            total = p.pending.max(p.done) as i64
+                        ));
+                    }
+                }
+            }));
         });
-        mail.run_blocking(
+        mail.tasks.run_blocking(
             "Search saved mail",
             move || {
                 let snapshot = if let Some(limit) = server_limit {

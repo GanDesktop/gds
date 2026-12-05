@@ -8,11 +8,12 @@ impl Controls {
         let d = self.draft();
         self.samples.set(HashMap::new());
         self.preview.set(true);
-        let Some(store) = d.store.get_untracked() else {
+        let Some(store) = d.local.store.get_untracked() else {
             return;
         };
-        let id = d.active.get_untracked();
+        let id = d.local.active.get_untracked();
         let photos = d
+            .form
             .attachments
             .get_untracked()
             .into_iter()
@@ -33,11 +34,11 @@ impl Controls {
                 Ok(bytes)
             },
         );
-        d.with_owner(|| {
+        d.tasks.with_owner(|| {
             drop(zgui::task::spawn_local(async move {
                 let result = task.await.map_err(anyhow::Error::from).and_then(|v| v);
                 if self.preview.try_get_untracked() != Some(true)
-                    || d.active.try_get_untracked() != Some(id)
+                    || d.local.active.try_get_untracked() != Some(id)
                 {
                     return;
                 }
@@ -55,8 +56,8 @@ impl Controls {
     }
     fn formatted(self) -> AnyView {
         let d = self.draft();
-        let body = d.body.get();
-        let format = d.format.get();
+        let body = d.form.body.get();
+        let format = d.form.format.get();
         let pics = self.samples.get();
         let mut number = 0;
         let lines = format.lines(&body).into_iter().map(|line| {

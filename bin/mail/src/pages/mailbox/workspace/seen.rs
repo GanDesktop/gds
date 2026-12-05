@@ -35,14 +35,14 @@ impl Seen {
         }
     }
     pub(in crate::pages::mailbox) fn opened(self, mail: Mailbox, index: usize) {
-        let t = mail.messages.with_untracked(|m| {
+        let t = mail.reader.messages.with_untracked(|m| {
             let x = m.get(index)?;
             let (epoch, uid) = x.remote_id?;
             Some(Target {
-                folder: mail.active_folder.get_untracked(),
+                folder: mail.folder.active.get_untracked(),
                 epoch,
                 uid,
-                open: mail.selection_intent.get_untracked(),
+                open: mail.folder.selection_intent.get_untracked(),
             })
         });
         self.target.set(t);
@@ -51,14 +51,14 @@ impl Seen {
         let Some(t) = self.target.get() else {
             return Read::Idle;
         };
-        if mail.active_folder.get() != t.folder
-            || mail.selection_intent.get() != t.open
+        if mail.folder.active.get() != t.folder
+            || mail.folder.selection_intent.get() != t.open
             || mail.archive.open.get()
             || mail.search.is_open()
             || mail.conversations.is_open()
             || mail.draft.visible.get()
             || mail.subpage().is_some()
-            || (mail.single_pane.get() && !mail.showing_reader.get())
+            || (mail.single_pane.get() && !mail.reader.showing_reader.get())
             || !mail.has_matches()
         {
             return Read::Left;
@@ -67,8 +67,8 @@ impl Seen {
         if p.timing == Timing::Manual {
             return Read::Left;
         }
-        let state = mail.messages.with(|v| {
-            v.get(mail.selected.get()).map(|m| {
+        let state = mail.reader.messages.with(|v| {
+            v.get(mail.reader.selected.get()).map(|m| {
                 (
                     m.remote_id,
                     m.body_cached,
@@ -120,17 +120,17 @@ impl Seen {
         let account = mail.account.get_value();
         let online = !mail.offline.get_untracked();
         let folder = t.folder.clone();
-        mail.run_blocking(
+        mail.tasks.run_blocking(
             "Mark the opened letter as read",
             move || actions::mark_opened(&account, &folder, t.epoch, t.uid, online),
             move |result| {
-                if mail.request.try_get_untracked().is_none() {
+                if mail.folder.request.try_get_untracked().is_none() {
                     return;
                 }
                 match result {
                     Ok(()) => {
-                        mail.sync_revision.update(|n| *n = n.wrapping_add(1));
-                        if mail.active_folder.get_untracked() == t.folder {
+                        mail.folder.sync_revision.update(|n| *n = n.wrapping_add(1));
+                        if mail.folder.active.get_untracked() == t.folder {
                             mail.refresh_read_flags();
                         }
                     }
@@ -145,25 +145,25 @@ impl Mailbox {
     fn refresh_read_flags(self) {
         self.seen.flags_request.update(|n| *n = n.wrapping_add(1));
         let flags_request = self.seen.flags_request.get_untracked();
-        let request = self.request.get_untracked();
-        let folder = self.active_folder.get_untracked();
+        let request = self.folder.request.get_untracked();
+        let folder = self.folder.active.get_untracked();
         let order = self.listing.order.get_untracked();
         let position = self.current_position();
         let account = self.account.get_value();
-        self.run_blocking(
+        self.tasks.run_blocking(
             "Refresh read flags",
             move || crate::features::transport::ordered_page(&account, &folder, order, position),
             move |result| {
                 if self.seen.flags_request.try_get_untracked() != Some(flags_request)
-                    || self.request.try_get_untracked() != Some(request)
+                    || self.folder.request.try_get_untracked() != Some(request)
                     || self.listing.order.get_untracked() != order
                     || self.current_position().anchor != position.anchor
                 {
                     return;
                 }
                 if let Ok(Some((mut page, range))) = result {
-                    self.messages.with_untracked(|v| {
-                        if let Some(m) = v.get(self.selected.get_untracked())
+                    self.reader.messages.with_untracked(|v| {
+                        if let Some(m) = v.get(self.reader.selected.get_untracked())
                             && m.body_cached
                             && let Some((epoch, uid)) = m.remote_id
                         {
@@ -171,9 +171,9 @@ impl Mailbox {
                         }
                     });
                     let status = self.status.get_untracked();
-                    let summary = self.sync_summary.get_untracked();
+                    let summary = self.folder.sync_summary.get_untracked();
                     self.apply_page(page, range, true);
-                    self.sync_summary.set(summary);
+                    self.folder.sync_summary.set(summary);
                     self.status.set(status);
                 }
             },

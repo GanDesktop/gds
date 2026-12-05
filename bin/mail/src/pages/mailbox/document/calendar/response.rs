@@ -19,7 +19,7 @@ pub(super) fn card(mail: Mailbox, event: Meeting, sender: Option<String>) -> Any
     }
     let account = mail.account.get_value();
     let initial = RwSignal::new_local(None::<Result<Option<Prompt>, String>>);
-    mail.run_blocking(
+    mail.tasks.run_blocking(
         "Read invited attendee identity",
         move || rsvp::prompt(&account, event, Some(&sender)),
         move |r| {
@@ -75,7 +75,7 @@ fn controls(mail: Mailbox, prompt: Prompt) -> AnyView {
         let name = target.get_untracked();
         busy.set(true);
         notice.set(String::new());
-        mail.run_blocking(
+        mail.tasks.run_blocking(
             "Update local calendar and meeting response",
             move || match choice {
                 Some(c) => p.choose(&a, Some(&id), &name, c, offline),

@@ -1,10 +1,9 @@
-use anyhow::Result;
 use gds::{app::Gds, i18n::text_untracked as text};
 use std::rc::Rc;
 use url::Url;
 use zgui::{
     prelude::*,
-    reactive::{Owner, StoredValue, Trigger},
+    reactive::{StoredValue, Trigger},
 };
 
 mod accounts;
@@ -39,7 +38,9 @@ mod styles;
 mod subpages;
 mod sync;
 use subpages::{Location, Subpage};
+mod tasks;
 mod window;
+use reader::PageKey;
 mod workspace;
 use crate::{entities::message::Message, features::transport};
 use compose::Draft;
@@ -79,103 +80,40 @@ impl WindowServices {
     }
 }
 
-#[derive(Clone, Copy, Hash, Eq, PartialEq)]
-struct PageKey {
-    revision: u64,
-    selected_key: Selection,
-    policy_generation: u64,
-}
-
-// The active view survives a refresh that shifts its row in the inbox.
-#[derive(Clone, Copy, Hash, Eq, PartialEq)]
-enum Selection {
-    Local(usize),
-    Imap(u32, u32),
-}
-
 #[derive(Clone, Copy)]
 pub(super) struct Mailbox {
+    reader: reader::Reading,
+    folder: folders::FolderState,
+    tasks: tasks::WindowTasks,
     ui: UiState,
-    window_owner: StoredValue<Owner, LocalStorage>,
-    tasks: StoredValue<gds::service::task_manager::Scope, LocalStorage>,
     profiles: profiles::Profiles,
     location: Location,
     pub account: StoredValue<transport::Account, LocalStorage>,
-    messages: RwSignal<Rc<Vec<Message>>, LocalStorage>,
-    revision: RwSignal<u64>,
-    selected: RwSignal<usize>,
     workspace: workspace::Panel,
     seen: workspace::Seen,
-    mode: RwSignal<Mode>,
-    zoom: RwSignal<u16>,
-    find_shortcut: RwSignal<u64>,
     privacy: privacy::Privacy,
     diagnostics: diagnostics::Diagnostics,
     guide: guide::Guide,
     reminders: reminders::Panel,
-    showing_reader: RwSignal<bool>,
     single_pane: Signal<bool, LocalStorage>,
-    filter: RwSignal<String, LocalStorage>,
-    links: RwSignal<bool>,
-    target: reader::LinkTarget,
-    active_folder: RwSignal<String, LocalStorage>,
     archive: archive::LocalFolders,
     contacts: contacts::Contacts,
     migration: migration::Migration,
-    local_original: bool,
     folder_tools: manage::FolderTools,
     downloads: download::Downloads,
     sync: sync::Panel,
     storage: storage::Storage,
     conversations: conversations::Conversations,
     organize: organize::Organize,
-    folders: RwSignal<Vec<crate::entities::inbox::Folder>, LocalStorage>,
-    sync_revision: RwSignal<u64>,
-    request: RwSignal<u64>,
-    selection_intent: RwSignal<u64>,
     offline: RwSignal<bool>,
-    fetching: RwSignal<bool>,
     keys: keyboard::Keyboard,
     listing: list_navigation::Navigation,
-    epoch: RwSignal<Option<u32>>,
     pub status: RwSignal<String>,
-    sync_summary: RwSignal<Option<SyncSummary>, LocalStorage>,
-    render_notice: RwSignal<Option<String>>,
     draft: Draft,
     files: document::FileActions,
     search: search::Search,
 }
 
-#[derive(Clone)]
-struct SyncSummary {
-    cached: bool,
-    count: u32,
-    skipped: usize,
-    unavailable: Vec<String>,
-}
-impl SyncSummary {
-    fn label(&self) -> String {
-        let count = i64::from(self.count);
-        let mut label = if self.cached {
-            gds::t!("mail-sync-cached", count)
-        } else {
-            gds::t!("mail-sync-complete", count)
-        };
-        if self.skipped > 0 {
-            label.push_str(&format!(" · {} {}", text("mail-skipped"), self.skipped));
-        }
-        if !self.unavailable.is_empty() {
-            label.push_str(&format!(
-                " · {}",
-                gds::t!(
-                    "mail-download-unavailable",
-                    folders = self.unavailable.join(", ")
-                )
-            ));
-        }
-        label
-    }
-}
 impl Mailbox {
     fn new(
         messages: Rc<Vec<Message>>,
@@ -188,135 +126,66 @@ impl Mailbox {
         let account = profiles.current();
         let offline = RwSignal::new(offline);
         let status = RwSignal::new(String::new());
+        let tasks = tasks::WindowTasks::new("Mail workspace");
+        let saved_account = StoredValue::new_local(account.clone());
         Self {
+            reader: reader::Reading::new(messages, &workspace.layout.get_untracked()),
+            folder: folders::FolderState::new(),
+            tasks,
             ui: services.ui,
             profiles,
             location: Location::new(),
-            account: StoredValue::new_local(account.clone()),
-            tasks: StoredValue::new_local(Gds::current().tasks().owner_scope("Mail workspace")),
-            window_owner: StoredValue::new_local(
-                Owner::current().expect("mail workspace has a window owner"),
-            ),
-            messages: RwSignal::new_local(messages),
-            revision: RwSignal::new(0),
-            selected: RwSignal::new(0),
+            account: saved_account,
             workspace,
             seen: workspace::Seen::new(),
-            mode: RwSignal::new(workspace.layout.get_untracked().mode),
-            zoom: RwSignal::new(workspace.layout.get_untracked().zoom),
-            find_shortcut: RwSignal::new(0),
             privacy: privacy::Privacy::new(&account, services.ui.privacy_changes),
-            diagnostics: diagnostics::Diagnostics::new(),
+            diagnostics: diagnostics::Diagnostics::new(tasks, saved_account, offline),
             guide: guide::Guide::new(),
             reminders: reminders::Panel::new(),
-            showing_reader: RwSignal::new(false),
             single_pane,
-            filter: RwSignal::new_local(String::new()),
-            links: RwSignal::new(false),
-            target: RwSignal::new(None),
-            active_folder: RwSignal::new_local("INBOX".into()),
             archive: archive::LocalFolders::new(),
             contacts: contacts::Contacts::new(),
             migration: migration::Migration::new(),
-            local_original: false,
             folder_tools: manage::FolderTools::new(),
             downloads: download::Downloads::new(),
             sync: sync::Panel::new(services.sync),
             storage: storage::Storage::new(),
             conversations: conversations::Conversations::new(),
             organize: organize::Organize::new(),
-            folders: RwSignal::new_local(Vec::new()),
-            sync_revision: RwSignal::new(0),
-            request: RwSignal::new(0),
-            selection_intent: RwSignal::new(0),
             offline,
-            fetching: RwSignal::new(false),
             keys: keyboard::Keyboard::new(),
             listing: list_navigation::Navigation::new(),
-            epoch: RwSignal::new(None),
             status,
-            sync_summary: RwSignal::new_local(None),
-            render_notice: RwSignal::new(None),
-            draft: Draft::new(status, account, offline),
+            draft: Draft::new(status, account, offline, tasks),
             files: document::FileActions::new(status),
             search: search::Search::new(),
         }
     }
 
-    pub fn run_blocking<T: Send + 'static>(
-        self,
-        name: &str,
-        work: impl FnOnce() -> Result<T> + Send + 'static,
-        done: impl FnOnce(Result<T>) + 'static,
-    ) {
-        let task = self
-            .tasks
-            .with_value(|scope| scope.spawn_blocking_named(name, work));
-        self.window_owner.with_value(|owner| {
-            owner.with(|| {
-                drop(Gds::current().tasks().deliver_ui(task, move |result| {
-                    done(
-                        result
-                            .map_err(anyhow::Error::from)
-                            .and_then(|result| result),
-                    );
-                }));
-            });
-        });
+    fn archived_reader(self, messages: Rc<Vec<Message>>) -> Self {
+        // The archive reads local originals. Its selection, keyboard focus and I/O end
+        // with this document, while replies and attachment actions belong to the window.
+        let reader = self
+            .reader
+            .archive(messages, &self.workspace.layout.get_untracked());
+        let keys = self.keys.for_document();
+        Self {
+            reader,
+            keys,
+            tasks: tasks::WindowTasks::new("Mail archive reader"),
+            offline: RwSignal::new(true),
+            folder: folders::FolderState::new(),
+            listing: list_navigation::Navigation::new(),
+            organize: organize::Organize::new(),
+            seen: workspace::Seen::new(),
+            ..self
+        }
     }
 
     fn select(self, index: usize) {
         self.files.selection_changed();
-        self.render_notice.set(None);
-        self.links.set(false);
-        self.target.set(None);
-        self.selected.set(index);
-        self.sync_summary.set(None);
-        self.status.set(String::new());
-    }
-
-    fn apply_page(
-        self,
-        page: transport::Page,
-        range: crate::entities::inbox::listing::Range,
-        cached: bool,
-    ) {
-        let old = self.messages.get_untracked();
-        let previous = self.selected.get_untracked();
-        let list_focused = zgui::view::focused_node()
-            .get_untracked()
-            .is_some_and(|id| self.listing.viewport.contains(id));
-        let current = old.get(previous);
-        let keep = current
-            .and_then(|m| m.remote_id)
-            .and_then(|id| page.messages.iter().position(|m| m.remote_id == Some(id)));
-        let same_body = keep
-            .zip(current)
-            .is_some_and(|(i, m)| page.messages[i].raw == m.raw);
-        // zgui flushes these signal writes together on its next frame.
-        let selected = keep.unwrap_or_else(|| previous.min(page.messages.len().saturating_sub(1)));
-        if same_body {
-            self.selected.set(selected);
-        } else {
-            self.select(selected);
-            self.revision.update(|generation| *generation += 1);
-        }
-        if self.epoch.get_untracked() != Some(page.uid_validity) {
-            self.organize.reset();
-        }
-        self.messages.set(Rc::new(page.messages));
-        self.organize.constrain(self.organize.visible(self));
-        self.listing.range.set(range);
-        self.epoch.set(Some(page.uid_validity));
-        if self.reconcile_filter() && list_focused {
-            self.listing.focus_row(self.selected.get_untracked());
-        }
-        self.sync_summary.set(Some(SyncSummary {
-            cached,
-            count: page.mailbox_count,
-            skipped: page.skipped,
-            unavailable: page.unavailable_pins,
-        }));
+        self.reader.select(index);
+        self.folder.sync_summary.set(None);
         self.status.set(String::new());
     }
 
@@ -331,19 +200,10 @@ impl Mailbox {
         }
     }
 
-    fn link_notice(self, url: &Url) -> Option<crate::features::links::Notice> {
-        self.messages.with_untracked(|messages| {
-            let document = messages
-                .get(self.selected.get_untracked())
-                .and_then(|m| m.html.as_ref());
-            crate::features::links::inspect(url, document)
-        })
-    }
-
     pub fn open_link(self, href: &str) {
         let Ok(url) = Url::parse(href) else { return };
-        if self.link_notice(&url).is_some() {
-            self.target.set(Some(url.into()));
+        if self.reader.link_notice(&url).is_some() {
+            self.reader.target.set(Some(url.into()));
         } else {
             self.follow_link(url);
         }
@@ -357,40 +217,19 @@ impl Mailbox {
         }
     }
 
+    fn key(self) -> PageKey {
+        self.reader.key(self.privacy.generation())
+    }
+
     pub fn original_visible(self) -> bool {
-        self.mode.get() == Mode::Original
-            && !self.archive.open.get()
+        self.reader.mode.get() == Mode::Original
+            && self.reader.in_workspace(self.archive.open.get())
             && self.subpage().is_none()
             && !self.conversations.is_open()
             && !self.search.is_open()
             && !self.draft.visible.get()
-            && (!self.single_pane.get() || self.showing_reader.get())
+            && (!self.single_pane.get() || self.reader.showing_reader.get())
             && self.has_matches()
-    }
-
-    fn render_failed(self, reason: String) {
-        eprintln!("Failed to render original message: {reason}");
-        if self.mode.get_untracked() == Mode::Original {
-            self.mode.set(Mode::Simple);
-            self.render_notice.set(Some(text("mail-render-fallback")));
-        }
-        // The next click on Original mounts a new session. Hidden and superseded pages
-        // must never switch the active message or lose an open draft.
-        self.revision.update(|n| *n += 1);
-    }
-
-    fn key(self) -> PageKey {
-        let i = self.selected.get();
-        let selected_key = self
-            .messages
-            .with(|messages| messages.get(i).and_then(|m| m.remote_id))
-            .map(|(epoch, uid)| Selection::Imap(epoch, uid))
-            .unwrap_or(Selection::Local(i));
-        PageKey {
-            revision: self.revision.get(),
-            selected_key,
-            policy_generation: self.privacy.generation(),
-        }
     }
 }
 

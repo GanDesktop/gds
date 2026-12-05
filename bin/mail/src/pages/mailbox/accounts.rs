@@ -90,7 +90,7 @@ impl Page {
         }
         self.busy.set(true);
         self.notice.set(text("mail-account-working"));
-        self.mail.run_blocking(name, work, move |result| {
+        self.mail.tasks.run_blocking(name, work, move |result| {
             if self.busy.try_get_untracked() != Some(true) {
                 return;
             }

@@ -113,7 +113,7 @@ impl Sheet {
             )
         {
             self.proof.set(Proof::Checking);
-            mail.run_blocking(
+            mail.tasks.run_blocking(
                 "Verify mailing-list DKIM signature",
                 move || mailing_list::verify(&raw),
                 move |result| {
@@ -222,7 +222,7 @@ impl Sheet {
                 self.proof.set(Proof::Submitted);
                 self.stage.set(Stage::Posting);
                 let account = mail.account.get_value();
-                mail.run_blocking(
+                mail.tasks.run_blocking(
                     "Submit confirmed list unsubscribe",
                     move || endpoint.submit(&account.network_route()?),
                     move |result| {

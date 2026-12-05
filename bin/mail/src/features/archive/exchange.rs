@@ -1,32 +1,14 @@
-use super::mbox;
-use crate::entities::archive::{Archive, Stored, stream};
+use super::{Report, mbox, staged::publish};
+use crate::entities::archive::{Archive, stream};
 use anyhow::{Context, Result, ensure};
-use serde::Serialize;
 use std::{
     fs::{self, File},
-    io::{BufRead, BufReader, ErrorKind, Read, Seek, Write},
+    io::{BufRead, BufReader, Read, Seek},
     os::unix::fs::MetadataExt,
     path::{Path, PathBuf},
 };
 use tempfile::NamedTempFile;
 
-#[derive(Debug, Default, Serialize)]
-pub(crate) struct Report {
-    pub completed: usize,
-    pub duplicates: Vec<String>,
-    pub failures: Vec<(String, String)>,
-    pub cancelled: bool,
-    pub resumed_after: u64,
-}
-impl Report {
-    fn record(&mut self, result: Result<Stored>, source: String) {
-        match result {
-            Ok(s) if s.duplicate => self.duplicates.push(source),
-            Ok(_) => self.completed += 1,
-            Err(e) => self.failures.push((source, format!("{e:#}"))),
-        }
-    }
-}
 fn fingerprint(file: &File) -> Result<String> {
     let m = file.metadata()?;
     Ok(format!(
@@ -138,36 +120,6 @@ pub(crate) fn import(
     }
     report.cancelled = !running();
     Ok(report)
-}
-pub(super) fn parent(path: &Path) -> &Path {
-    path.parent()
-        .filter(|p| !p.as_os_str().is_empty())
-        .unwrap_or(Path::new("."))
-}
-pub(super) fn publish(
-    mut tmp: NamedTempFile,
-    path: &Path,
-    running: &impl Fn() -> bool,
-) -> Result<bool> {
-    tmp.flush()?;
-    tmp.as_file().sync_all()?;
-    ensure!(running(), "Transfer cancelled");
-    match tmp.persist_noclobber(path) {
-        Ok(_) => {
-            File::open(parent(path))?.sync_all()?;
-            Ok(true)
-        }
-        Err(mut e) if e.error.kind() == ErrorKind::AlreadyExists => {
-            e.file.rewind()?;
-            ensure!(
-                stream(e.file.as_file(), std::io::sink(), running)?
-                    == stream(File::open(path)?, std::io::sink(), running)?,
-                "A different file already exists at the destination"
-            );
-            Ok(false)
-        }
-        Err(e) => Err(e.into()),
-    }
 }
 pub(crate) fn export(
     db: &Archive,

@@ -144,7 +144,7 @@ pub(super) fn start_reminders(mail: Mailbox) {
         let a = account.clone();
         let online = !mail.offline.get_untracked();
         busy.set(true);
-        mail.run_blocking(
+        mail.tasks.run_blocking(
             "Check calendar display reminders",
             move || {
                 let notices = crate::features::calendar::dav::due(&a, online)?;

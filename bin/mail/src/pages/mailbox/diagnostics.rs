@@ -1,7 +1,8 @@
-use super::{Mailbox, text};
+use super::{tasks::WindowTasks, text};
+use crate::features::transport::{Account, probe_connections};
 use crate::{
-    entities::diagnostics::{Check, Event, Level, Outcome},
-    features::{diagnostics, message_files::Export},
+    entities::diagnostics::{Check, Event, Level, Outcome, journal},
+    features::message_files::Export,
 };
 use gds::ui::settings::{SettingDescriptionProps, SettingLabelProps, SettingRowProps};
 use gds::ui::{
@@ -15,6 +16,9 @@ use zgui_ui::TextareaProps;
 
 #[derive(Clone, Copy)]
 pub(super) struct Diagnostics {
+    tasks: WindowTasks,
+    account: StoredValue<Account, LocalStorage>,
+    offline: RwSignal<bool>,
     open: RwSignal<bool, LocalStorage>,
     level: RwSignal<Level>,
     busy: RwSignal<bool>,
@@ -25,8 +29,15 @@ pub(super) struct Diagnostics {
 }
 
 impl Diagnostics {
-    pub(super) fn new() -> Self {
+    pub(super) fn new(
+        tasks: WindowTasks,
+        account: StoredValue<Account, LocalStorage>,
+        offline: RwSignal<bool>,
+    ) -> Self {
         Self {
+            tasks,
+            account,
+            offline,
             open: RwSignal::new_local(false),
             level: RwSignal::new(Level::Errors),
             busy: RwSignal::new(false),
@@ -36,22 +47,20 @@ impl Diagnostics {
             revision: RwSignal::new(0),
         }
     }
-    pub(super) fn show(self, mail: Mailbox) {
+    pub(super) fn show(self) {
         self.revision.update(|r| *r += 1);
         self.snapshot.set(None);
         self.checks.set(Vec::new());
         self.notice.set(String::new());
         self.open.set(true);
         self.work(
-            mail,
             "Read diagnostic preferences",
-            diagnostics::level,
+            || journal()?.level(),
             move |level| self.level.set(level),
         );
     }
     fn work<T: Send + 'static>(
         self,
-        mail: Mailbox,
         name: &str,
         f: impl FnOnce() -> anyhow::Result<T> + Send + 'static,
         done: impl FnOnce(T) + 'static,
@@ -59,7 +68,7 @@ impl Diagnostics {
         self.busy.set(true);
         self.notice.set(String::new());
         let rev = self.revision.get_untracked();
-        mail.run_blocking(name, f, move |result| {
+        self.tasks.run_blocking(name, f, move |result| {
             if !self.open.get_untracked() || self.revision.get_untracked() != rev {
                 return;
             }
@@ -70,39 +79,41 @@ impl Diagnostics {
             }
         });
     }
-    fn set_level(self, mail: Mailbox, level: Level) {
+    fn set_level(self, level: Level) {
         self.work(
-            mail,
             "Change connection logging",
-            move || diagnostics::set_level(level),
+            move || journal()?.set_level(level),
             move |()| self.level.set(level),
         );
     }
-    fn probe(self, mail: Mailbox) {
-        let account = mail.account.get_value();
+    fn probe(self) {
+        let account = self.account.get_value();
         self.work(
-            mail,
             "Test mail connections",
-            move || Ok(diagnostics::probe(&account)),
+            move || Ok(probe_connections(&account)),
             move |checks| self.checks.set(checks),
         );
     }
-    fn preview(self, mail: Mailbox) {
+    fn preview(self) {
         let checks = self.checks.get_untracked();
         self.work(
-            mail,
             "Prepare diagnostic preview",
-            move || diagnostics::preview(&checks),
+            move || journal()?.preview(&checks),
             move |snapshot| self.snapshot.set(Some(snapshot)),
         );
     }
-    fn level_button(self, mail: Mailbox, level: Level, label: &'static str) -> AnyView {
+    fn level_button(self, level: Level, label: &'static str) -> AnyView {
         AnyView::new(
             view! {Button(size=ButtonSize::Sm,variant=ButtonVariant::Outline,disabled=Signal::derive_local(move||self.busy.get()),
-            toggled=Signal::derive_local(move||self.level.get()==level),on:click=move |_|self.set_level(mail,level)) {{text(label)}}},
+            toggled=Signal::derive_local(move||self.level.get()==level),on:click=move |_|self.set_level(level)) {{text(label)}}},
         )
     }
-    pub(super) fn dialog(self, mail: Mailbox) -> AnyView {
+    pub(super) fn dialog(
+        self,
+        save: impl Fn(Export) + Copy + 'static,
+        troubleshoot: impl Fn(&[Event]) + Copy + 'static,
+        privacy: impl Fn() + Copy + 'static,
+    ) -> AnyView {
         AnyView::new(
             view! {ModalDialog(open=self.open,size=DialogSize::Lg,class="mail-source-dialog"){
                 column(class="mail-source-panel"){
@@ -114,7 +125,7 @@ impl Diagnostics {
                             Textarea(default_value=Some(snapshot),read_only=true,label=text("mail-diag-preview"),class="mail-source-text")
                             DialogFooter {
                                 Button(size=ButtonSize::Sm,variant=ButtonVariant::Ghost,on:click=move |_|self.snapshot.set(None)){{text("mail-diag-back")}}
-                                Button(size=ButtonSize::Sm,on:click=move |_|{self.open.set(false);mail.files.save(export.clone());}){{text("mail-diag-export")}}
+                                Button(size=ButtonSize::Sm,on:click=move |_|{self.open.set(false);save(export.clone());}){{text("mail-diag-export")}}
                             }
                         }})
                     }else{
@@ -123,10 +134,10 @@ impl Diagnostics {
                             text {{text("mail-diag-logging")}}
                             SettingDescription {{text("mail-diag-logging-help")}}
                             row(class="mail-source-tools"){
-                                {self.level_button(mail,Level::Off,"mail-diag-off")}
-                                {self.level_button(mail,Level::Errors,"mail-diag-errors")}
-                                {self.level_button(mail,Level::Activity,"mail-diag-activity")}
-                                Button(size=ButtonSize::Sm,variant=ButtonVariant::Ghost,disabled=Signal::derive_local(move||self.busy.get()),on:click=move |_|self.work(mail,"Clear diagnostic history",diagnostics::clear,move |()|self.notice.set(text("mail-diag-cleared")))){{text("mail-diag-clear")}}
+                                {self.level_button(Level::Off,"mail-diag-off")}
+                                {self.level_button(Level::Errors,"mail-diag-errors")}
+                                {self.level_button(Level::Activity,"mail-diag-activity")}
+                                Button(size=ButtonSize::Sm,variant=ButtonVariant::Ghost,disabled=Signal::derive_local(move||self.busy.get()),on:click=move |_|self.work("Clear diagnostic history",|| journal()?.clear(),move |()|self.notice.set(text("mail-diag-cleared")))){{text("mail-diag-clear")}}
                             }
                             }}
                             SettingRow { SettingLabel {
@@ -136,18 +147,18 @@ impl Diagnostics {
                                 text(a11y:role=zgui::vocab::Role::Status,a11y:label=describe(check)) {{describe(check)}}
                             }
                             row(class="mail-source-tools"){
-                                Button(size=ButtonSize::Sm,variant=ButtonVariant::Outline,disabled=Signal::derive_local(move||self.busy.get()||mail.offline.get()),on:click=move |_|self.probe(mail)){{text("mail-diag-probe")}}
+                                Button(size=ButtonSize::Sm,variant=ButtonVariant::Outline,disabled=Signal::derive_local(move||self.busy.get()||self.offline.get()),on:click=move |_|self.probe()){{text("mail-diag-probe")}}
                                 Button(size=ButtonSize::Sm,variant=ButtonVariant::Ghost,on:click=move |_|{
                                     self.open.set(false);
-                                    mail.guide.troubleshoot(mail, &self.checks.get_untracked());
+                                    troubleshoot(&self.checks.get_untracked());
                                 }){{text("mail-guide-diagnosis")}}
-                                Button(size=ButtonSize::Sm,variant=ButtonVariant::Ghost,on:click=move |_|{self.open.set(false);mail.privacy.show_settings();}){{text("mail-diag-images")}}
+                                Button(size=ButtonSize::Sm,variant=ButtonVariant::Ghost,on:click=move |_|{self.open.set(false);privacy();}){{text("mail-diag-images")}}
                             }
                             }}
                             text(class="mail-status",a11y:role=zgui::vocab::Role::Status){{move||if self.busy.get(){text("mail-diag-working")}else{self.notice.get()}}}
                             DialogFooter {
                                 Button(size=ButtonSize::Sm,variant=ButtonVariant::Ghost,on:click=move |_|self.open.set(false)){{text("mail-close")}}
-                                Button(size=ButtonSize::Sm,disabled=Signal::derive_local(move||self.busy.get()),on:click=move |_|self.preview(mail)){{text("mail-diag-preview")}}
+                                Button(size=ButtonSize::Sm,disabled=Signal::derive_local(move||self.busy.get()),on:click=move |_|self.preview()){{text("mail-diag-preview")}}
                             }
                         }})
                     }}

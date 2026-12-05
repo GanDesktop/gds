@@ -94,7 +94,7 @@ impl Guide {
                     m.workspace.show_accounts(m, false)
                 }));
                 actions.push(Self::tool(mail, "mail-diag-title", |m| {
-                    m.diagnostics.show(m)
+                    m.diagnostics.show()
                 }));
             }
             Offline => {
@@ -110,7 +110,7 @@ impl Guide {
                     m.privacy.show_settings()
                 }));
                 actions.push(Self::tool(mail, "mail-diag-title", |m| {
-                    m.diagnostics.show(m)
+                    m.diagnostics.show()
                 }));
             }
             Backup => {

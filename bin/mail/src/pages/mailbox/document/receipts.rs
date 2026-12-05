@@ -25,7 +25,7 @@ pub(super) fn view(mail: Mailbox, message: &Message) -> Option<AnyView> {
         }
         Receipt::Unavailable => note("mail-receipt-unsupported"),
         Receipt::Request(_)
-            if mail.local_original
+            if mail.reader.archived
                 || message.remote_id.is_none()
                 || !mail.account.with_value(|a| a.has_outgoing()) =>
         {
@@ -63,7 +63,7 @@ fn request_view(mail: Mailbox, req: Request, headers: Vec<u8>) -> AnyView {
     let notice = RwSignal::new(String::new());
     let account = mail.account.get_value();
     let destinations = req.destinations.join(", ");
-    mail.run_blocking(
+    mail.tasks.run_blocking(
         "Read message receipt decision",
         move || Prompt::load(&account, req, &headers),
         move |result| {
@@ -90,7 +90,7 @@ fn request_view(mail: Mailbox, req: Request, headers: Vec<u8>) -> AnyView {
         let account = mail.account.get_value();
         let offline = mail.offline.get_untracked();
         busy.set(true);
-        mail.run_blocking(
+        mail.tasks.run_blocking(
             "Record message receipt decision",
             move || p.decide(&account, yes, offline),
             move |res| {

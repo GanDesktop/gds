@@ -1,6 +1,7 @@
 //! Window lifetime and the process-owned inbox monitor, desktop notices and draft checkpoint.
 use super::*;
 use crate::features::lifecycle::{self, Event};
+use anyhow::Result;
 use std::time::Duration;
 use zgui::reactive::on_cleanup_local;
 

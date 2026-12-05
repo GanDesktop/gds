@@ -83,7 +83,7 @@ pub(crate) fn run(command: Command, account: impl FnOnce() -> Result<Account>) -
             cached,
             trash,
         } => {
-            let result = archive::from_server(
+            let result = crate::features::transport::archive_message(
                 &account()?,
                 &folder,
                 uid_validity,

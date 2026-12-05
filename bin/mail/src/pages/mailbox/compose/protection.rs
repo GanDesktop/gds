@@ -15,7 +15,7 @@ const CHOICES: [(&str, Scheme, bool, bool); 7] = [
 ];
 impl Draft {
     pub(super) fn protection_choice(self) -> &'static str {
-        let p = self.protection.get();
+        let p = self.form.protection.get();
         CHOICES
             .iter()
             .find(|(_, scheme, s, e)| (*scheme, *s, *e) == (p.scheme, p.sign, p.encrypt))
@@ -27,7 +27,7 @@ impl Draft {
             Signal::derive_local(move || self.protection_choice().to_owned()),
             move |key: String| {
                 if let Some(&(_, scheme, sign, encrypt)) = CHOICES.iter().find(|a| a.0 == key) {
-                    self.protection.set(Protection {
+                    self.form.protection.set(Protection {
                         scheme,
                         sign,
                         encrypt,
@@ -41,8 +41,8 @@ impl Draft {
                 text(class="mail-calendar-caption"){{text("mail-crypto-title")}}
                 Select(value=mode){SelectTrigger(label=text("mail-crypto-title"),class="mail-identity-trigger"){SelectValue()}
                     SelectContent{{CHOICES.iter().map(|(key,_,_,_)|{let label=text(key);AnyView::new(view!{SelectItem(value=*key,text=label.clone()){{label}}})}).collect::<Vec<_>>()}}}
-                Button(size=ButtonSize::Sm,variant=ButtonVariant::Ghost,on:click=move|_|match self.protection.get_untracked().scheme{Scheme::OpenPgp=>super::super::openpgp::show(mail),Scheme::Smime=>super::super::smime::show(mail)}){{move||text(if self.protection.get().scheme==Scheme::Smime{"mail-crypto-certs"}else{"mail-crypto-keys"})}}
-                {move||self.protection.get().enabled().then(||view!{text(class="mail-calendar-caption"){{text("mail-crypto-local-draft")}}})}
+                Button(size=ButtonSize::Sm,variant=ButtonVariant::Ghost,on:click=move|_|match self.form.protection.get_untracked().scheme{Scheme::OpenPgp=>super::super::openpgp::show(mail),Scheme::Smime=>super::super::smime::show(mail)}){{move||text(if self.form.protection.get().scheme==Scheme::Smime{"mail-crypto-certs"}else{"mail-crypto-keys"})}}
+                {move||self.form.protection.get().enabled().then(||view!{text(class="mail-calendar-caption"){{text("mail-crypto-local-draft")}}})}
             }},
         )
     }

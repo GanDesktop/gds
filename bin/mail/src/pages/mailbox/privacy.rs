@@ -134,7 +134,7 @@ impl Privacy {
         self.pending.update_value(|v| v.push((digest, pin.clone())));
         let raw = Arc::clone(&message.raw);
         let key = pin.clone();
-        mail.run_blocking(
+        mail.tasks.run_blocking(
             "Verify receiving server signature",
             move || privacy::verify(&raw, &key),
             move |result| {
@@ -252,7 +252,7 @@ impl Privacy {
         let Some(account) = self.account.get_value() else {
             return;
         };
-        mail.run_blocking(
+        mail.tasks.run_blocking(
             "Save receiver trust settings",
             move || {
                 let value = value.normalized()?;

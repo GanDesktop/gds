@@ -74,8 +74,8 @@ impl Organize {
         }})
     }
     fn manage_view(self, mail: Mailbox) -> AnyView {
-        let folders = mail.folders.get();
-        let active = mail.active_folder.get();
+        let folders = mail.folder.available.get();
+        let active = mail.folder.active.get();
         let object_mail = mail.account.with_value(|a| a.object_mail());
         let roles=Role::ALL.into_iter().filter(|role|*role!=Role::Sent||!object_mail).map(|role|{
             let current=self.resolve(&folders,role).unwrap_or_else(||text("mail-org-choose-folder"));
@@ -126,7 +126,7 @@ impl Organize {
         let title = role
             .map(|r| format!("{} · {}", text("mail-org-choose-folder"), role_name(r)))
             .unwrap_or_else(|| text("mail-org-choose-folder"));
-        let options=mail.folders.get().into_iter().filter(|f|f.selectable && source.as_ref()!=Some(&f.name) && (role.is_none()||!f.name.eq_ignore_ascii_case("INBOX"))).map(|f|{
+        let options=mail.folder.available.get().into_iter().filter(|f|f.selectable && source.as_ref()!=Some(&f.name) && (role.is_none()||!f.name.eq_ignore_ascii_case("INBOX"))).map(|f|{
             let folder=f.name;let tag=folder.clone();let purpose=purpose.clone();
             AnyView::new(view!{Button(variant=ButtonVariant::Ghost,class="mail-org-option",disabled=Signal::derive_local(move||self.busy.get()),
                 on:click=move |_|match purpose.clone(){

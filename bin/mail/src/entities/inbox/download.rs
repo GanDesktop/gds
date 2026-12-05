@@ -209,8 +209,8 @@ impl Store {
             for (folder, epoch, uid) in ids {
                 let raw:Option<Vec<u8>>=tx.query_row("SELECT raw FROM imap_messages WHERE account=? AND folder=? AND uid_validity=? AND uid=?",params![account,folder,epoch,uid],|r|r.get(0)).optional()?;
                 if let Some(raw) = raw {
-                    let attachment = crate::entities::message::mime::parse(&raw)
-                        .map(|m| crate::entities::message::wire_bytes(&m.root))
+                    let attachment = crate::entities::message::x::inbox::mime::parse(&raw)
+                        .map(|m| crate::entities::message::x::inbox::wire_bytes(&m.root))
                         .unwrap_or(0);
                     tx.execute(
                         "INSERT OR IGNORE INTO imap_download_cost VALUES(?,?,?,?,?,?,0)",

@@ -6,7 +6,7 @@ use rusqlite::{TransactionBehavior, functions::FunctionFlags, named_params, para
 use serde::{Deserialize, Serialize};
 
 use super::Store;
-use crate::entities::message::{Document, decoded_body, mime};
+use crate::entities::message::x::inbox::{Document, decoded_body, mime};
 
 mod coverage;
 mod criteria;
@@ -100,7 +100,7 @@ fn fields(raw: &[u8]) -> Fields {
             .unwrap_or_default(),
         attachment: decoded
             .as_ref()
-            .is_some_and(crate::entities::message::has_file),
+            .is_some_and(crate::entities::message::x::inbox::has_file),
         sender: get("From").unwrap_or_default(),
         subject: get("Subject").unwrap_or_default(),
         sent_at: get("Date").and_then(|s| mailparse::dateparse(&s).ok()),

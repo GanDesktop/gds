@@ -9,7 +9,7 @@ use zgui::{
 };
 use zgui_ui_primitives::Binding;
 
-use super::super::{Mailbox, Mode};
+use super::super::{Mode, reader::Reading};
 
 #[derive(Clone, Copy)]
 pub(in crate::pages::mailbox) struct Find {
@@ -23,8 +23,8 @@ pub(in crate::pages::mailbox) struct Find {
 }
 
 impl Find {
-    pub(super) fn new(mail: Mailbox, searchable: bool) -> Self {
-        let mode = mail.mode;
+    pub(super) fn new(reading: Reading, archive_open: RwSignal<bool>, searchable: bool) -> Self {
+        let mode = reading.mode;
         let find = Self {
             open: RwSignal::new(false),
             query: RwSignal::new_local(String::new()),
@@ -41,10 +41,10 @@ impl Find {
         });
         on_cleanup_local(move || drop(focus));
         let watch = RenderEffect::new(move |previous: Option<u64>| {
-            let stamp = mail.find_shortcut.get();
+            let stamp = reading.find_shortcut.get();
             if searchable
                 && previous.is_some_and(|old| old != stamp)
-                && !mail.archive.open.get_untracked()
+                && reading.in_workspace(archive_open.get_untracked())
             {
                 find.show();
             }

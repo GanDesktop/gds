@@ -71,6 +71,7 @@ impl Picker {
         }
         self.range.set_value(
             self.draft
+                .form
                 .body
                 .with_untracked(|s| selection(s, self.editor.node.selection())),
         );
@@ -85,7 +86,7 @@ impl Picker {
         let request = self.request.get_untracked();
         self.busy.set(true);
         self.notice.set(String::new());
-        self.mail.run_blocking(
+        self.mail.tasks.run_blocking(
             "Read or update message templates",
             move || {
                 let book = snippets::library(&account)?;
@@ -163,7 +164,7 @@ impl Picker {
             {move||(!self.busy.get() && self.list.with(Vec::is_empty)).then(||view!{text(class="mail-compose-hint"){{text("mail-template-empty")}}})}
             Button(size=ButtonSize::Sm,icon=IconName::Plus,disabled=Signal::derive_local(move||self.busy.get()),
                 on:click=move |_|{
-                    let selected=self.draft.body.with_untracked(|s|s.get(self.range.get_value()).unwrap_or_default().to_owned());
+                    let selected=self.draft.form.body.with_untracked(|s|s.get(self.range.get_value()).unwrap_or_default().to_owned());
                     self.edit(Snippet::new(selected));
                 }){{text("mail-template-new")}}
         }})

@@ -60,7 +60,7 @@ impl Contacts {
         self.request.update(|n| *n += 1);
         let request = self.request.get_untracked();
         let account = mail.account.get_value();
-        mail.run_blocking(
+        mail.tasks.run_blocking(
             "Read contacts and recent recipients",
             move || contacts::load(&account),
             move |res| {
@@ -82,7 +82,7 @@ impl Contacts {
             }
             let account = mail.account.get_value();
             running.set(true);
-            mail.run_blocking(
+            mail.tasks.run_blocking(
                 "Synchronize CardDAV directories",
                 move || {
                     let owner = contacts::scope(&account);
@@ -165,7 +165,7 @@ impl Contacts {
         }
         self.busy.set(true);
         self.notice.set(String::new());
-        mail.run_blocking(
+        mail.tasks.run_blocking(
             "Update local contacts",
             move || work(&mut contacts::book()?),
             move |res| {

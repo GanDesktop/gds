@@ -169,7 +169,7 @@ pub(super) fn view(mail: Mailbox, message: &Message) -> AnyView {
     if files.is_empty() {
         return AnyView::new(());
     }
-    let sender = (!mail.local_original && message.remote_id.is_some())
+    let sender = (!mail.reader.archived && message.remote_id.is_some())
         .then(|| message.identity.address.clone())
         .flatten();
     let slots = RwSignal::new_local(None);
@@ -177,7 +177,7 @@ pub(super) fn view(mail: Mailbox, message: &Message) -> AnyView {
         .iter()
         .map(|f| Arc::clone(&f.calendar))
         .collect::<Vec<_>>();
-    mail.run_blocking(
+    mail.tasks.run_blocking(
         "Read meeting invitations",
         move || {
             let mut slots = Vec::new();

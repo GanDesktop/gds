@@ -10,7 +10,7 @@ impl Draft {
                 PageHeader {
                     PageTitle {{text("mail-drafts")}}
                     PageActions {
-                        text(class="mail-compose-hint") {{move ||gds::t!("mail-visible-count",count=self.entries.with(Vec::len) as i64)}}
+                        text(class="mail-compose-hint") {{move ||gds::t!("mail-visible-count",count=self.local.entries.with(Vec::len) as i64)}}
                         {self.server_button()}
                     }
                 }
@@ -18,10 +18,10 @@ impl Draft {
                 {self.compare_dialog()}
                 PageTableArea {
                     {move || {
-                        if self.store.get().is_none() && let Some(error) = self.error.get() {
+                        if self.local.store.get().is_none() && let Some(error) = self.local.error.get() {
                             return AnyView::new(view! { PageNotice(a11y:role=Role::Alert) {{error}} });
                         }
-                        let items=self.entries.get();
+                        let items=self.local.entries.get();
                         if items.is_empty() {
                             return collection::empty(IconName::FilePen, text("mail-compose-no-drafts"), None);
                         }
@@ -63,7 +63,7 @@ impl Draft {
         AnyView::new(view! {
             Button(variant=ButtonVariant::Ghost,class="mail-draft-item",a11y:label=title.clone(),
                 a11y:description=format!("{to} · {snippet}"),on:click=move |_| {
-                if let Some(fields)=self.entries.with_untracked(|items|
+                if let Some(fields)=self.local.entries.with_untracked(|items|
                     items.iter().find(|e|e.id==id).map(|e|e.fields.clone())) {self.activate(id,fields);}
             }){
                 Icon(name=IconName::FilePen,size=19.,class="mail-draft-icon")

@@ -46,13 +46,13 @@ impl FolderTools {
         self.busy.set(true);
         self.notice.set(String::new());
         let account = mail.account.get_value();
-        mail.run_blocking(
+        mail.tasks.run_blocking(
             "Change IMAP subscription",
             move || transport::set_subscription(&account, &folder, subscribed),
             move |result| {
                 self.busy.set(false);
                 match result {
-                    Ok(folders) => mail.folders.set(folders),
+                    Ok(folders) => mail.folder.available.set(folders),
                     Err(error) => self
                         .notice
                         .set(format!("{} · {error:#}", text("mail-subscription-error"))),
@@ -92,9 +92,9 @@ impl FolderTools {
         let target = folder.clone();
         let position = mail.current_position();
         let order = mail.listing.order.get_untracked();
-        let request = mail.request.get_untracked();
+        let request = mail.folder.request.get_untracked();
         let account = mail.account.get_value();
-        mail.run_blocking(
+        mail.tasks.run_blocking(
             "Remove downloaded bodies",
             move || {
                 let count = transport::clear_bodies(&account, &target)?;
@@ -108,9 +108,9 @@ impl FolderTools {
                     .status
                     .set(format!("{} · {error:#}", text("mail-evict-error"))),
                 Ok((count, page)) => {
-                    mail.sync_revision.update(|v| *v += 1);
-                    if mail.active_folder.get_untracked() == folder
-                        && mail.request.get_untracked() == request
+                    mail.folder.sync_revision.update(|v| *v += 1);
+                    if mail.folder.active.get_untracked() == folder
+                        && mail.folder.request.get_untracked() == request
                     {
                         if let Some((page, range)) = page {
                             mail.apply_page(page, range, true);
@@ -138,7 +138,7 @@ impl FolderTools {
                         {move ||mail.offline.get().then(||view!{text(class="mail-list-excerpt") {{text("mail-subscription-offline")}}})}
                         scroll(class="mail-folder-scroll") {
                             column {
-                                {move || mail.folders.get().into_iter().map(|folder|self.row(mail,folder)).collect::<Vec<_>>()}
+                                {move || mail.folder.available.get().into_iter().map(|folder|self.row(mail,folder)).collect::<Vec<_>>()}
                             }
                         }
                         {move || (!self.notice.get().is_empty()).then(||view!{text(a11y:role=zgui::vocab::Role::Status) {{move ||self.notice.get()}}})}

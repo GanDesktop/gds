@@ -32,7 +32,7 @@ impl Mailbox {
     ) -> AnyView {
         let incoming = self.account.with_value(|a| a.has_incoming());
         let inbox_name = Signal::derive_local(move || {
-            text(if local && self.epoch.get().is_none() {
+            text(if local && self.folder.epoch.get().is_none() {
                 "mail-local-files"
             } else if !incoming && !local {
                 "mail-nav-home"
@@ -64,11 +64,11 @@ impl Mailbox {
                         SideBarSectionContent {
                             {if incoming && !local {
                                 AnyView::new(view! { FolderNavigation(
-                                    catalog = self.folders, folded = folded, presentation = presentation,
-                                    active = Signal::derive_local(move || self.is_mail_folder().then(|| self.active_folder.get())),
+                                    catalog = self.folder.available, folded = folded, presentation = presentation,
+                                    active = Signal::derive_local(move || self.is_mail_folder().then(|| self.folder.active.get())),
                                     on_select = UnsyncCallback::new(move |path| self.switch_folder(path))) })
                             } else {
-                                AnyView::new(view! { NavItem(selected = Signal::derive_local(move || self.is_mail_folder() && self.active_folder.with(|f| f == "INBOX")),
+                                AnyView::new(view! { NavItem(selected = Signal::derive_local(move || self.is_mail_folder() && self.folder.active.with(|f| f == "INBOX")),
                                 tooltip = inbox_name, a11y:label = move || inbox_name.get(),
                                 icon = AnyView::new(view! { Icon(name = if incoming || local { IconName::FolderDown } else { IconName::House }, size = 18.) }),
                                 label = AnyView::new(move || inbox_name.get()),

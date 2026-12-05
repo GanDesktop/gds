@@ -1,9 +1,6 @@
 //! Durable mbox export checkpoints. The final path appears only after all records
 //! are committed. A partial final copy can always be rebuilt from the spool.
-use super::{
-    exchange::{Report, parent, publish},
-    mbox,
-};
+use super::{Report, mbox};
 use crate::entities::archive::{Archive, stream};
 use anyhow::{Context, Result, ensure};
 use serde::{Deserialize, Serialize};
@@ -108,4 +105,35 @@ pub(super) fn write(
         fs::remove_file(checkpoint)?;
     }
     Ok(())
+}
+
+pub(super) fn parent(path: &Path) -> &Path {
+    path.parent()
+        .filter(|p| !p.as_os_str().is_empty())
+        .unwrap_or(Path::new("."))
+}
+pub(super) fn publish(
+    mut tmp: NamedTempFile,
+    path: &Path,
+    running: &impl Fn() -> bool,
+) -> Result<bool> {
+    tmp.flush()?;
+    tmp.as_file().sync_all()?;
+    ensure!(running(), "Transfer cancelled");
+    match tmp.persist_noclobber(path) {
+        Ok(_) => {
+            File::open(parent(path))?.sync_all()?;
+            Ok(true)
+        }
+        Err(mut e) if e.error.kind() == std::io::ErrorKind::AlreadyExists => {
+            e.file.rewind()?;
+            ensure!(
+                stream(e.file.as_file(), std::io::sink(), running)?
+                    == stream(File::open(path)?, std::io::sink(), running)?,
+                "A different file already exists at the destination"
+            );
+            Ok(false)
+        }
+        Err(e) => Err(e.into()),
+    }
 }

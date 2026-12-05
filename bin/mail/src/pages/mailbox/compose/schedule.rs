@@ -77,7 +77,7 @@ impl outbox::QueueView {
             }
             working.set(true);
             self.wake.set(i64::MAX);
-            mail.run_blocking(
+            mail.tasks.run_blocking(
                 "Deliver due scheduled mail",
                 transport::service_schedules,
                 move |result| {

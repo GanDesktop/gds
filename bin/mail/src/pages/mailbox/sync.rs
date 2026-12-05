@@ -22,9 +22,6 @@ pub(super) struct Panel {
     notice: RwSignal<String>,
 }
 impl Panel {
-    pub(super) fn shared(self) -> Shared {
-        self.hub
-    }
     pub(super) fn new(hub: Shared) -> Self {
         Self {
             hub,
@@ -39,7 +36,7 @@ impl Panel {
     pub(super) fn accounts(self, mail: Mailbox) {
         let hub = self.hub.get_value();
         let online = !mail.offline.get_untracked();
-        mail.run_blocking(
+        mail.tasks.run_blocking(
             "Update monitored accounts",
             move || hub.reconcile(&search::sources()?, online),
             move |r| {
@@ -67,7 +64,7 @@ impl Panel {
             while changes.changed().await.is_ok() {
                 let rows = hub.list();
                 let key = mail.account.with_value(|a| a.incoming_key().ok());
-                let active = mail.active_folder.get_untracked();
+                let active = mail.folder.active.get_untracked();
                 for row in &rows {
                     let id = (row.key.clone(), row.folder.clone());
                     let previous =
@@ -96,7 +93,7 @@ impl Panel {
                         if row.folder == "INBOX" {
                             mail.conversations.notify_account(mail, row.key.clone());
                         }
-                        mail.sync_revision.update(|v| *v += 1);
+                        mail.folder.sync_revision.update(|v| *v += 1);
                         if selected {
                             mail.refreshed_page(row.unavailable_pins.clone());
                         }
@@ -110,7 +107,7 @@ impl Panel {
                                 | Phase::Cancelled
                         )
                     {
-                        mail.fetching.set(false);
+                        mail.folder.fetching.set(false);
                         mail.status.set(
                             format!("{} · {}", text(state(row.phase)), row.detail)
                                 .trim_end_matches(" · ")
@@ -123,14 +120,14 @@ impl Panel {
         }));
     }
     pub(super) fn request(self, mail: Mailbox, before: Option<u32>) {
-        let folder = mail.active_folder.get_untracked();
-        mail.request_id();
+        let folder = mail.folder.active.get_untracked();
+        mail.folder.begin_request();
         mail.status.set(text("mail-receiving"));
         let result = self
             .hub
             .with_value(|h| mail.account.with_value(|a| h.request(a, &folder, before)));
         if let Err(e) = result {
-            mail.fetching.set(false);
+            mail.folder.fetching.set(false);
             mail.status.set(e.to_string());
         }
     }
@@ -173,7 +170,7 @@ impl Panel {
             .then(|| AnyView::new(view! {text(class="mail-org-help"){{row.detail}}}));
         let push=(row.folder=="INBOX").then(||AnyView::new(view!{Button(size=ButtonSize::Sm,variant=ButtonVariant::Ghost,on:click=move |_|{
             let hub=self.hub.get_value();let key=push_key.clone();
-            mail.run_blocking("Configure automatic mail checks",move||hub.configure(&key,Preferences{push:!settings.push,..settings}),move|r|self.outcome(r));
+            mail.tasks.run_blocking("Configure automatic mail checks",move||hub.configure(&key,Preferences{push:!settings.push,..settings}),move|r|self.outcome(r));
         }){{text(if settings.push{"mail-sync-use-poll"}else{"mail-sync-use-idle"})}}}));
         AnyView::new(view! {column(class="mail-org-log-entry"){
             text(class="mail-list-subject"){{title}}

@@ -50,10 +50,10 @@ impl Checker {
     fn load(self, action: Action) {
         self.serial.update(|n| *n += 1);
         let serial = self.serial.get_untracked();
-        let body = self.editor.draft.body.get_untracked();
+        let body = self.editor.draft.form.body.get_untracked();
         self.busy.set(true);
         self.error.set(String::new());
-        self.mail.run_blocking(
+        self.mail.tasks.run_blocking(
             "Check draft spelling locally",
             move || spelling::review(body, action),
             move |result| {
@@ -67,6 +67,7 @@ impl Checker {
                             && self
                                 .editor
                                 .draft
+                                .form
                                 .body
                                 .with_untracked(|body| *body != view.body) =>
                     {
@@ -218,7 +219,7 @@ impl Checker {
             row(class="mail-template-actions"){
                 Button(size=ButtonSize::Sm,disabled=Signal::derive_local(move||self.busy.get() || replacement.with(String::is_empty)),
                     on:click=move |_|{
-                        let range = self.editor.draft.body.with_untracked(|current| review.replacement_range(current, &target));
+                        let range = self.editor.draft.form.body.with_untracked(|current| review.replacement_range(current, &target));
                         if let Some(range) = range {
                             self.editor.replace(range, replacement.get_untracked(), false);
                         }

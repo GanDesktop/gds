@@ -1,19 +1,52 @@
 //! Network work is scoped to the active folder and navigation request.
+mod state;
 use super::{Mailbox, list_navigation::AfterPage, text, transport};
 use crate::entities::inbox::listing::{Position, Range};
 use anyhow::Context;
+pub(super) use state::FolderState;
+use state::SyncSummary;
 use std::rc::Rc;
 use zgui::prelude::*;
 
 impl Mailbox {
+    pub(super) fn apply_page(
+        self,
+        page: transport::Page,
+        range: crate::entities::inbox::listing::Range,
+        cached: bool,
+    ) {
+        let list_focused = zgui::view::focused_node()
+            .get_untracked()
+            .is_some_and(|id| self.listing.viewport.contains(id));
+        if self.reader.replace_messages(page.messages) {
+            self.files.selection_changed();
+        }
+        if self.folder.epoch.get_untracked() != Some(page.uid_validity) {
+            self.organize.reset();
+        }
+        self.organize.constrain(self.organize.visible(self));
+        self.listing.range.set(range);
+        self.folder.epoch.set(Some(page.uid_validity));
+        if self.reconcile_filter() && list_focused {
+            self.listing.focus_row(self.reader.selected.get_untracked());
+        }
+        self.folder.sync_summary.set(Some(SyncSummary {
+            cached,
+            count: page.mailbox_count,
+            skipped: page.skipped,
+            unavailable: page.unavailable_pins,
+        }));
+        self.status.set(String::new());
+    }
+
     pub(super) fn load_folders(self, online: bool) {
         let account = self.account.get_value();
-        self.run_blocking(
+        self.tasks.run_blocking(
             "Read saved IMAP folders",
             move || transport::folders(&account, false),
             move |result| {
                 if let Ok(folders) = result {
-                    self.folders.set(folders);
+                    self.folder.available.set(folders);
                 }
                 if online {
                     self.discover_folders();
@@ -24,17 +57,17 @@ impl Mailbox {
 
     fn discover_folders(self) {
         let account = self.account.get_value();
-        self.run_blocking(
+        self.tasks.run_blocking(
             "Discover IMAP folders",
             move || transport::folders(&account, true),
             move |result| match result {
                 Ok(folders) => {
-                    let active = self.active_folder.get_untracked();
+                    let active = self.folder.active.get_untracked();
                     let gone = active != "INBOX"
                         && !folders
                             .iter()
                             .any(|item| item.name == active && item.selectable);
-                    self.folders.set(folders);
+                    self.folder.available.set(folders);
                     if gone {
                         self.switch_folder("INBOX".into());
                     }
@@ -47,7 +80,7 @@ impl Mailbox {
     }
 
     pub(super) fn switch_folder(self, folder: String) {
-        let changed = self.active_folder.get_untracked() != folder;
+        let changed = self.folder.active.get_untracked() != folder;
         if changed {
             self.remember_folder();
         }
@@ -57,7 +90,7 @@ impl Mailbox {
         self.close_subpage();
         self.search.leave();
         self.draft.visible.set(false);
-        self.showing_reader.set(false);
+        self.reader.showing_reader.set(false);
         if !changed {
             self.restore_list();
             return;
@@ -81,22 +114,15 @@ impl Mailbox {
     fn reset_folder(self, folder: String) {
         self.organize.reset();
         self.restore_order(&folder);
-        self.active_folder.set(folder);
-        self.request.update(|r| *r += 1);
-        self.epoch.set(None);
-        self.messages.set(Rc::new(Vec::new()));
-        self.revision.update(|r| *r += 1);
+        self.folder.active.set(folder);
+        self.folder.request.update(|r| *r += 1);
+        self.folder.epoch.set(None);
+        self.reader.messages.set(Rc::new(Vec::new()));
+        self.reader.revision.update(|r| *r += 1);
         self.listing.range.set(Range::default());
         self.listing.reset_scroll();
-        self.filter.set(String::new());
+        self.folder.filter.set(String::new());
         self.select(0);
-    }
-
-    pub(super) fn request_id(self) -> u64 {
-        let id = self.request.get_untracked() + 1;
-        self.request.set(id);
-        self.fetching.set(true);
-        id
     }
 
     pub(super) fn receive(self) {
@@ -132,34 +158,34 @@ impl Mailbox {
         refreshed: Option<Vec<String>>,
         after: AfterPage,
     ) {
-        let id = self.request_id();
-        let folder = self.active_folder.get_untracked();
+        let id = self.folder.begin_request();
+        let folder = self.folder.active.get_untracked();
         let account = self.account.get_value();
         let order = self.listing.order.get_untracked();
-        let intent = self.selection_intent.get_untracked();
-        self.run_blocking(
+        let intent = self.folder.selection_intent.get_untracked();
+        self.tasks.run_blocking(
             "Read sorted mailbox",
             move || transport::ordered_page(&account, &folder, order, position),
             move |result| {
-                if self.request.get_untracked() != id {
+                if self.folder.request.get_untracked() != id {
                     return;
                 }
-                self.fetching.set(false);
+                self.folder.fetching.set(false);
                 match result {
                     Ok(Some((mut page, range))) => {
                         let cached = refreshed.is_none();
                         page.unavailable_pins = refreshed.unwrap_or_default();
                         if position.anchor.is_some()
-                            && self.selection_intent.get_untracked() != intent
+                            && self.folder.selection_intent.get_untracked() != intent
                         {
                             // A click while the worker was ranking headers takes precedence.
                             self.reload_list(sync_after);
                             return;
                         }
-                        let previous = self.selected.get_untracked();
+                        let previous = self.reader.selected.get_untracked();
                         let previous_start = self.listing.range.get_untracked().start;
                         self.apply_page(page, range, cached);
-                        let selected = self.selected.get_untracked();
+                        let selected = self.reader.selected.get_untracked();
                         if position.anchor.is_some()
                             && (selected != previous || range.start != previous_start)
                         {
@@ -169,9 +195,9 @@ impl Mailbox {
                             self.restore_bookmark(bookmark);
                         }
                         if let AfterPage::OpenEdge(next) | AfterPage::FocusEdge(next) = after
-                            && self.selection_intent.get_untracked() == intent
+                            && self.folder.selection_intent.get_untracked() == intent
                         {
-                            let len = self.messages.with_untracked(|m| m.len());
+                            let len = self.reader.messages.with_untracked(|m| m.len());
                             if len > 0 {
                                 let i = if next { 0 } else { len - 1 };
                                 if matches!(after, AfterPage::OpenEdge(_)) {
@@ -199,8 +225,8 @@ impl Mailbox {
         self.download_then(|| {});
     }
     pub(super) fn download_then(self, done: impl FnOnce() + 'static) {
-        let Some((epoch, uid)) = self.messages.with_untracked(|ms| {
-            ms.get(self.selected.get_untracked())
+        let Some((epoch, uid)) = self.reader.messages.with_untracked(|ms| {
+            ms.get(self.reader.selected.get_untracked())
                 .filter(|m| !m.body_cached)
                 .and_then(|m| m.remote_id)
         }) else {
@@ -210,8 +236,8 @@ impl Mailbox {
             self.status.set(text("mail-body-offline"));
             return;
         }
-        let folder = self.active_folder.get_untracked();
-        let request = self.request.get_untracked();
+        let folder = self.folder.active.get_untracked();
+        let request = self.folder.request.get_untracked();
         let position = self.current_position();
         let order = self.listing.order.get_untracked();
         let account = self.account.get_value();
@@ -227,11 +253,11 @@ impl Mailbox {
             },
             move |result| {
                 if result.is_some() {
-                    self.sync_revision.update(|v| *v += 1);
+                    self.folder.sync_revision.update(|v| *v += 1);
                 }
-                if self.request.get_untracked() != request
-                    || self.messages.with_untracked(|ms| {
-                        ms.get(self.selected.get_untracked())
+                if self.folder.request.get_untracked() != request
+                    || self.reader.messages.with_untracked(|ms| {
+                        ms.get(self.reader.selected.get_untracked())
                             .and_then(|m| m.remote_id)
                     }) != Some((epoch, uid))
                 {
@@ -252,10 +278,10 @@ impl Mailbox {
         let same_account = self
             .account
             .with_value(|account| account.incoming_key().is_ok_and(|source| source == key));
-        let request = self.request_id();
-        let intent = self.selection_intent.get_untracked();
+        let request = self.folder.begin_request();
+        let intent = self.folder.selection_intent.get_untracked();
         let composing = self.draft.visible.get_untracked();
-        self.run_blocking(
+        self.tasks.run_blocking(
             "Resolve source account",
             move || {
                 crate::features::search::sources()?
@@ -263,11 +289,11 @@ impl Mailbox {
                     .ok_or_else(|| anyhow::anyhow!("The source account is no longer enabled"))
             },
             move |result| {
-                if self.request.get_untracked() != request {
+                if self.folder.request.get_untracked() != request {
                     return;
                 }
-                self.fetching.set(false);
-                if self.selection_intent.get_untracked() != intent
+                self.folder.fetching.set(false);
+                if self.folder.selection_intent.get_untracked() != intent
                     || self.draft.visible.get_untracked() != composing
                 {
                     return;
@@ -288,13 +314,13 @@ impl Mailbox {
 
     pub(super) fn open_cached_hit(self, folder: String, epoch: u32, uid: u32) {
         self.archive.close();
-        let id = self.request_id();
+        let id = self.folder.begin_request();
         let target = folder.clone();
         let order = self.listing.order.get_untracked();
-        let selection_intent = self.selection_intent.get_untracked();
+        let selection_intent = self.folder.selection_intent.get_untracked();
         let was_composing = self.draft.visible.get_untracked();
         let account = self.account.get_value();
-        self.run_blocking(
+        self.tasks.run_blocking(
             "Open cached search result",
             move || {
                 transport::ordered_page(
@@ -310,11 +336,11 @@ impl Mailbox {
                 .context("Missing cached folder")
             },
             move |result| {
-                if self.request.get_untracked() != id {
+                if self.folder.request.get_untracked() != id {
                     return;
                 }
-                self.fetching.set(false);
-                if self.selection_intent.get_untracked() != selection_intent
+                self.folder.fetching.set(false);
+                if self.folder.selection_intent.get_untracked() != selection_intent
                     || self.draft.visible.get_untracked() != was_composing
                 {
                     return;
@@ -328,7 +354,7 @@ impl Mailbox {
                         else {
                             return;
                         };
-                        if folder != self.active_folder.get_untracked() {
+                        if folder != self.folder.active.get_untracked() {
                             self.remember_folder();
                         }
                         self.reset_folder(folder);

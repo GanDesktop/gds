@@ -66,7 +66,7 @@ impl Preview {
             };
             let mail = self.mail;
             let account = mail.account.get_value();
-            mail.run_blocking(
+            mail.tasks.run_blocking(
                 "Read attached email",
                 move || crate::entities::message::Message::nested(&file.bytes, nesting),
                 move |r| match r {
@@ -98,7 +98,7 @@ impl Preview {
         self.pixels.set(None);
         self.notice.set(text("mail-preview-loading"));
         let scope = Gds::current().tasks().scope();
-        self.mail.run_blocking(
+        self.mail.tasks.run_blocking(
             "Rasterize attachment preview",
             move || attachment_preview::render(req.kind, &req.file.bytes, page, &scope),
             move |result| {

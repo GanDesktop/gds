@@ -66,7 +66,7 @@ impl Panel {
     }
     fn reload(self, mail: Mailbox) {
         let a = mail.account.get_value();
-        mail.run_blocking(
+        mail.tasks.run_blocking(
             "List cloud attachments",
             move || Ok((cloud::sites(&a)?, cloud::assets(&a)?)),
             move |r| match r {
@@ -102,7 +102,7 @@ impl Panel {
         );
         self.secret.set(String::new());
         let a = mail.account.get_value();
-        mail.run_blocking(
+        mail.tasks.run_blocking(
             "Authorize the selected Nextcloud service",
             move || cloud::authorize(&a, &base, &login, &pass),
             move |result| {
@@ -128,7 +128,7 @@ impl Panel {
         }) else {
             return;
         };
-        let id = d.active.get_untracked();
+        let id = d.local.active.get_untracked();
         let exp = self.expires.get_untracked();
         let protected = !self.pass.with_untracked(String::is_empty);
         let title = text("mail-cloud-add");
@@ -156,14 +156,14 @@ impl Panel {
                 let Some(path) = path else { return };
                 let a = mail.account.get_value();
                 self.busy.set(true);
-                mail.run_blocking(
+                mail.tasks.run_blocking(
                     "Prepare a cloud attachment",
                     move || cloud::add(&a, id, site.id, &path, &exp, protected),
                     move |r| {
                         self.busy.set(false);
                         match r {
-                            Ok(reference) if d.active.get_untracked() == id => {
-                                d.clouds.update(|list| list.push(reference));
+                            Ok(reference) if d.local.active.get_untracked() == id => {
+                                d.form.clouds.update(|list| list.push(reference));
                                 d.edited();
                                 self.reload(mail);
                             }
@@ -186,7 +186,7 @@ impl Panel {
         let pw = self.pass.get_untracked();
         let a = mail.account.get_value();
         let (tx, mut rx) = tokio::sync::watch::channel(0);
-        d.with_owner(|| {
+        d.tasks.with_owner(|| {
             drop(zgui::task::spawn_local(async move {
                 while rx.changed().await.is_ok() {
                     if self
@@ -199,7 +199,7 @@ impl Panel {
                 }
             }))
         });
-        mail.run_blocking(
+        mail.tasks.run_blocking(
             "Upload and verify Nextcloud share",
             move || {
                 cloud::upload(&a, id, &pw, &c, |v| {
@@ -225,7 +225,7 @@ impl Panel {
     fn revoke(self, mail: Mailbox, id: Uuid) {
         self.busy.set(true);
         let a = mail.account.get_value();
-        mail.run_blocking(
+        mail.tasks.run_blocking(
             "Revoke the Nextcloud link",
             move || cloud::revoke(&a, id),
             move |r: Result<()>| {
@@ -240,7 +240,10 @@ impl Panel {
     }
     fn row(self, d: Draft, mail: Mailbox, r: Reference, asset: Option<Asset>) -> AnyView {
         let id = r.id;
-        let draft = d.clouds.with_untracked(|v| v.iter().any(|v| v.id == id));
+        let draft = d
+            .form
+            .clouds
+            .with_untracked(|v| v.iter().any(|v| v.id == id));
         let caption = format!("{} · {} B", r.name, r.size);
         let summary = asset
             .as_ref()
@@ -279,7 +282,7 @@ impl Panel {
                 {move||(retryable&&draft&&self.current.get()!=Some(id)).then(||AnyView::new(view!{Button(size=ButtonSize::Sm,disabled=Signal::derive_local(move||self.busy.get()||mail.offline.get()),on:click=move |_|self.upload(d,mail,id)){{text("mail-cloud-upload")}}}))}
                 {move||(self.current.get()==Some(id)).then(||AnyView::new(view!{Button(size=ButtonSize::Sm,variant=ButtonVariant::Outline,on:click=move |_|self.control.with_value(|v|{if let Some(c)=v.lock().unwrap_or_else(|e|e.into_inner()).as_ref(){c.cancel();}})){{text("mail-cloud-cancel")}}}))}
                 {managed.then(||AnyView::new(view!{Button(size=ButtonSize::Sm,variant=ButtonVariant::Outline,disabled=Signal::derive_local(move||self.busy.get()||mail.offline.get()),on:click=move |_|self.revoke(mail,id)){{text("mail-cloud-revoke")}}}))}
-                {draft.then(||AnyView::new(view!{Button(size=ButtonSize::Sm,variant=ButtonVariant::Ghost,disabled=Signal::derive_local(move||self.busy.get()||d.sending.get()),on:click=move |_|{d.clouds.update(|v|v.retain(|r|r.id!=id));d.edited();}){{text("mail-cloud-detach")}}}))}
+                {draft.then(||AnyView::new(view!{Button(size=ButtonSize::Sm,variant=ButtonVariant::Ghost,disabled=Signal::derive_local(move||self.busy.get()||d.sending.get()),on:click=move |_|{d.form.clouds.update(|v|v.retain(|r|r.id!=id));d.edited();}){{text("mail-cloud-detach")}}}))}
             }
         }})
     }
@@ -288,8 +291,8 @@ impl Panel {
             view! {ModalDialog(open=self.open,size=DialogSize::Md){column(class="mail-folder-dialog"){
                 DialogTitle{{text("mail-cloud-title")}}
                 scroll(class="mail-folder-scroll"){column(class="mail-org-dialog-content"){
-                    {move||self.assets.with(|items|items.iter().any(|a|!d.clouds.with(|refs|refs.iter().any(|r|r.id==a.reference.id)))).then(||AnyView::new(view!{Button(size=ButtonSize::Sm,variant=ButtonVariant::Ghost,on:click=move |_|self.history.update(|v|*v = !*v)){{text("mail-cloud-history")}}}))}
-                    {move||{let items=self.assets.get();let refs=d.clouds.get();let mut rows:Vec<_>=refs.iter().map(|r|self.row(d,mail,r.clone(),items.iter().find(|a|a.reference.id==r.id).cloned())).collect();
+                    {move||self.assets.with(|items|items.iter().any(|a|!d.form.clouds.with(|refs|refs.iter().any(|r|r.id==a.reference.id)))).then(||AnyView::new(view!{Button(size=ButtonSize::Sm,variant=ButtonVariant::Ghost,on:click=move |_|self.history.update(|v|*v = !*v)){{text("mail-cloud-history")}}}))}
+                    {move||{let items=self.assets.get();let refs=d.form.clouds.get();let mut rows:Vec<_>=refs.iter().map(|r|self.row(d,mail,r.clone(),items.iter().find(|a|a.reference.id==r.id).cloned())).collect();
                         if self.history.get(){rows.extend(items.into_iter().filter(|a|!refs.iter().any(|r|r.id==a.reference.id)).map(|a|self.row(d,mail,a.reference.clone(),Some(a))));}rows}}
                     {move||if self.settings.get(){AnyView::new(view!{column(class="mail-org-dialog-content"){
                         text{{text("mail-cloud-consent")}}

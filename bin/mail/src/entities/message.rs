@@ -12,9 +12,11 @@ use mailparse::{DispositionType, MailHeaderMap, ParsedMail};
 use zgui_image::ImageBytes;
 
 mod attachment;
+mod labels;
 pub(crate) mod mime;
 pub(crate) mod raster;
 pub(crate) mod tnef;
+pub(crate) mod x;
 pub(crate) use attachment::{ReceivedAttachment, filename::safe_name, has_file, wire_bytes};
 mod html;
 pub(crate) mod passages;
@@ -28,7 +30,7 @@ pub struct Message {
     pub has_receiver_signature: bool,
     pub body_cached: bool,
     pub flags: Vec<String>,
-    pub labels: Vec<super::inbox::labels::Tag>,
+    pub labels: Vec<labels::Tag>,
     pub issues: Vec<mime::Issue>,
     pub nesting: u8,
     pub raw: Arc<[u8]>,

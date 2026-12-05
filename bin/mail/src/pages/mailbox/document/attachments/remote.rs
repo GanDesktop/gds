@@ -12,7 +12,7 @@ use zgui::prelude::*;
 pub(in crate::pages::mailbox::document) fn view(mail: Mailbox, epoch: u32, uid: u32) -> AnyView {
     let letter = Letter {
         account: mail.account.get_value(),
-        folder: mail.active_folder.get_untracked(),
+        folder: mail.folder.active.get_untracked(),
         epoch,
         uid,
     };

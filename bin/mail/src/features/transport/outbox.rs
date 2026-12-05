@@ -349,7 +349,7 @@ fn submit(
         Err(e) => super::diagnostics::outcome(e),
         _ => Outcome::Server,
     };
-    crate::features::diagnostics::record(Check::Smtp, diagnostic);
+    crate::entities::diagnostics::record(Check::Smtp, diagnostic);
     match result {
         Ok(Event::Result {
             state,

@@ -3,7 +3,9 @@ use uuid::Uuid;
 mod attachments;
 mod cloud;
 mod editor;
+mod form;
 mod identities;
+mod local;
 mod outbox;
 mod preflight;
 mod protection;
@@ -21,13 +23,9 @@ use gds::{app::Gds, i18n::text_untracked as text};
 use zgui::prelude::*;
 use zgui_ui_primitives::Binding;
 
-use super::Mailbox;
+use super::{Mailbox, tasks::WindowTasks};
 use crate::{
-    entities::{
-        attachment::{Attachment, ThreadHeaders},
-        identity::Identity,
-        message::Message,
-    },
+    entities::{identity::Identity, message::Message},
     features::{
         draft::{Entry, Fields, Store},
         transport::{self, Outgoing},
@@ -59,11 +57,14 @@ enum Pending {
 
 #[derive(Clone, Copy)]
 pub(super) struct Draft {
-    protection: RwSignal<crate::entities::protection::Protection>,
+    form: form::Form,
+    local: local::DraftBook,
+    pending_prefill: RwSignal<Vec<Pending>, LocalStorage>,
+    restore_started: zgui::reactive::StoredValue<bool, LocalStorage>,
+    loading: RwSignal<bool>,
+    tasks: WindowTasks,
     server: replica::Panel,
     cloud: cloud::Panel,
-    clouds: RwSignal<Vec<crate::entities::cloud::Reference>, LocalStorage>,
-    owner: zgui::reactive::StoredValue<zgui::reactive::Owner, LocalStorage>,
     account: zgui::reactive::StoredValue<transport::Account, LocalStorage>,
     pub visible: RwSignal<bool>,
     pub sending: RwSignal<bool>,
@@ -72,31 +73,13 @@ pub(super) struct Draft {
     delivery_choice:
         zgui::reactive::StoredValue<crate::entities::outbox::schedule::Choice, LocalStorage>,
     pub(in crate::pages::mailbox) queue: outbox::QueueView,
-    to: RwSignal<String, LocalStorage>,
-    cc: RwSignal<String, LocalStorage>,
-    bcc: RwSignal<String, LocalStorage>,
-    subject: RwSignal<String, LocalStorage>,
-    body: RwSignal<String, LocalStorage>,
-    format: RwSignal<crate::entities::rich_body::Format, LocalStorage>,
-    restore_started: zgui::reactive::StoredValue<bool, LocalStorage>,
-    loading: RwSignal<bool>,
-    store: RwSignal<Option<Arc<Store>>, LocalStorage>,
-    pending_prefill: RwSignal<Vec<Pending>, LocalStorage>,
     identities: RwSignal<Vec<Identity>, LocalStorage>,
-    sender_hint: RwSignal<Option<String>, LocalStorage>,
-    selected_identity: RwSignal<Option<Identity>, LocalStorage>,
     managing_identities: RwSignal<bool>,
-    entries: RwSignal<Vec<Entry>, LocalStorage>,
-    active: RwSignal<Uuid>,
     folder: RwSignal<bool>,
-    attachments: RwSignal<Vec<Attachment>, LocalStorage>,
-    thread: RwSignal<ThreadHeaders, LocalStorage>,
     confirm: RwSignal<Option<Confirm>>,
     importing: RwSignal<Option<Uuid>>,
     progress: RwSignal<String>,
     status: RwSignal<String>,
-    revision: RwSignal<u64>,
-    error: RwSignal<Option<String>>,
 }
 
 impl Draft {
@@ -110,15 +93,17 @@ impl Draft {
         status: RwSignal<String>,
         account: transport::Account,
         offline: RwSignal<bool>,
+        tasks: WindowTasks,
     ) -> Self {
         Self {
-            protection: RwSignal::new(Default::default()),
+            form: form::Form::new(),
+            pending_prefill: RwSignal::new_local(Vec::new()),
+            restore_started: zgui::reactive::StoredValue::new_local(false),
+            loading: RwSignal::new(true),
+            local: local::DraftBook::new(),
+            tasks,
             server: replica::Panel::new(offline),
             cloud: cloud::Panel::new(),
-            clouds: RwSignal::new_local(vec![]),
-            owner: zgui::reactive::StoredValue::new_local(
-                zgui::reactive::Owner::current().expect("compose requires a workspace owner"),
-            ),
             account: zgui::reactive::StoredValue::new_local(account.clone()),
             visible: RwSignal::new(false),
             sending: RwSignal::new(false),
@@ -128,31 +113,13 @@ impl Draft {
                 crate::entities::outbox::schedule::Choice::Now,
             ),
             queue: outbox::QueueView::new(),
-            to: RwSignal::new_local(String::new()),
-            cc: RwSignal::new_local(String::new()),
-            bcc: RwSignal::new_local(String::new()),
-            subject: RwSignal::new_local(String::new()),
-            body: RwSignal::new_local(String::new()),
-            format: RwSignal::new_local(Default::default()),
-            restore_started: zgui::reactive::StoredValue::new_local(false),
-            loading: RwSignal::new(true),
-            store: RwSignal::new_local(None),
-            pending_prefill: RwSignal::new_local(Vec::new()),
             identities: RwSignal::new_local(Vec::new()),
-            sender_hint: RwSignal::new_local(None),
-            selected_identity: RwSignal::new_local(None),
             managing_identities: RwSignal::new(false),
-            entries: RwSignal::new_local(Vec::new()),
-            active: RwSignal::new(Uuid::new_v4()),
             folder: RwSignal::new(false),
-            attachments: RwSignal::new_local(Vec::new()),
-            thread: RwSignal::new_local(ThreadHeaders::default()),
             confirm: RwSignal::new(None),
             importing: RwSignal::new(None),
             progress: RwSignal::new(String::new()),
             status,
-            revision: RwSignal::new(0),
-            error: RwSignal::new(None),
         }
     }
 
@@ -161,7 +128,7 @@ impl Draft {
             return;
         }
         self.restore_started.set_value(true);
-        self.with_owner(|| self.load());
+        self.tasks.with_owner(|| self.load());
     }
 
     fn load(self) {
@@ -183,7 +150,7 @@ impl Draft {
         });
         let checkpoints =
             zgui::reactive::use_context::<crate::features::draft::checkpoints::Checkpoints>();
-        draft.with_owner(|| {
+        draft.tasks.with_owner(|| {
             drop(zgui::task::spawn_local(async move {
                 match task
                     .await
@@ -193,19 +160,19 @@ impl Draft {
                     Ok((store, entries, identities, conflicts, managed)) => {
                         match identities {
                             Ok(items) => draft.identities.set(items),
-                            Err(error) => draft.disk_error(&error),
+                            Err(error) => draft.local.disk_error(&error),
                         }
                         let store = Arc::new(store);
                         if let Some(checkpoints) = &checkpoints {
                             checkpoints.register(&store);
                         }
-                        draft.store.set(Some(store));
-                        draft.entries.set(entries);
+                        draft.local.store.set(Some(store));
+                        draft.local.entries.set(entries);
                         draft.server.conflicts.set(conflicts);
                         draft.server.managed.set(managed);
                         draft.remove_sources(&draft.queue.accepted_sources());
                     }
-                    Err(error) => draft.disk_error(&error),
+                    Err(error) => draft.local.disk_error(&error),
                 }
                 draft.loading.set(false);
                 let queued = std::mem::take(&mut *draft.pending_prefill.write_untracked());
@@ -224,98 +191,14 @@ impl Draft {
         draft.watch_server();
     }
 
-    fn with_owner(self, f: impl FnOnce()) {
-        self.owner.with_value(|owner| owner.with(f));
-    }
-
-    fn disk_error(self, error: &anyhow::Error) {
-        self.error.set(Some(format!(
-            "{} · {error}",
-            text("mail-draft-storage-error")
-        )));
-    }
-
-    fn fields(self) -> Fields {
-        Fields {
-            sender_hint: self.sender_hint.get_untracked(),
-            to: self.to.get_untracked(),
-            cc: self.cc.get_untracked(),
-            bcc: self.bcc.get_untracked(),
-            subject: self.subject.get_untracked(),
-            body: self.body.get_untracked(),
-            format: self.format.get_untracked(),
-            attachments: self.attachments.get_untracked(),
-            protection: self.protection.get_untracked(),
-            clouds: self.clouds.get_untracked(),
-            thread: self.thread.get_untracked(),
-            identity: self.selected_identity.get_untracked(),
-        }
-    }
-
-    fn install(self, fields: Fields) {
-        self.sender_hint.set(fields.sender_hint);
-        self.selected_identity.set(fields.identity);
-        self.to.set(fields.to);
-        self.cc.set(fields.cc);
-        self.bcc.set(fields.bcc);
-        self.subject.set(fields.subject);
-        self.body.set(fields.body);
-        self.format.set(fields.format);
-        self.attachments.set(fields.attachments);
-        self.protection.set(fields.protection);
-        self.clouds.set(fields.clouds);
-        self.thread.set(fields.thread);
-    }
-
     fn edited(self) {
         self.confirm.set(None);
-        self.revision.update(|r| *r += 1);
-        let entry = Entry {
-            id: self.active.get_untracked(),
-            revision: self.revision.get_untracked(),
-            fields: self.fields(),
-        };
-        self.remember(&entry);
-        self.persist(entry);
+        self.local.save(
+            self.local.active.get_untracked(),
+            self.form.snapshot(),
+            self.tasks,
+        );
         self.defer_server_sync();
-    }
-
-    fn remember(self, entry: &Entry) {
-        self.entries.update(|entries| {
-            if let Some(index) = entries.iter().position(|e| e.id == entry.id) {
-                if entry.fields.is_empty() {
-                    entries.remove(index);
-                } else {
-                    entries[index] = entry.clone();
-                }
-            } else if !entry.fields.is_empty() {
-                entries.insert(0, entry.clone());
-            }
-        });
-    }
-
-    fn persist(self, entry: Entry) {
-        let Some(store) = self.store.get_untracked() else {
-            return;
-        };
-        if store.queue(entry) {
-            let task = Gds::current()
-                .tasks()
-                .scope()
-                .spawn_blocking_named("Save compose draft", move || store.drain());
-            self.with_owner(|| {
-                drop(zgui::task::spawn_local(async move {
-                    match task
-                        .await
-                        .map_err(anyhow::Error::from)
-                        .and_then(|result| result)
-                    {
-                        Ok(()) => self.error.set(None),
-                        Err(error) => self.disk_error(&error),
-                    }
-                }));
-            });
-        }
     }
 
     fn binding(self, field: RwSignal<String, LocalStorage>) -> Binding<String> {
@@ -323,9 +206,12 @@ impl Draft {
             Signal::derive_local(move || field.get()),
             move |next: String| {
                 if field.with_untracked(|old| old != &next) {
-                    if field == self.body && !self.format.with_untracked(|format| format.is_empty())
+                    if field == self.form.body
+                        && !self.form.format.with_untracked(|format| format.is_empty())
                     {
-                        field.with_untracked(|old| self.format.update(|f| f.changed(old, &next)));
+                        field.with_untracked(|old| {
+                            self.form.format.update(|f| f.changed(old, &next))
+                        });
                         self.prune_images();
                     }
                     field.set(next);
@@ -336,15 +222,15 @@ impl Draft {
     }
 
     fn activate(self, id: Uuid, fields: Fields) {
-        if let Some(store) = self.store.get_untracked() {
+        if let Some(store) = self.local.store.get_untracked() {
             store.protect_server_editor(Some(id));
         }
         self.queue.open.set(false);
         self.managing_identities.set(false);
-        self.active.set(id);
+        self.local.active.set(id);
         self.scheduling.set(false);
         self.confirm.set(None);
-        self.install(fields);
+        self.form.install(fields);
         self.folder.set(false);
         self.visible.set(true);
     }
@@ -364,7 +250,7 @@ impl Draft {
     }
     pub fn open_folder(self) {
         self.restore();
-        if let Some(store) = self.store.get_untracked() {
+        if let Some(store) = self.local.store.get_untracked() {
             store.protect_server_editor(None);
         }
         self.server.managed.set(true);
@@ -432,12 +318,12 @@ impl Draft {
         }
     }
     fn discard(self) {
-        self.install(Fields::default());
+        self.form.install(Fields::default());
         self.edited();
         self.open_folder();
     }
     fn warning(self) -> Option<String> {
-        let hints = preflight::warnings(&self.fields());
+        let hints = preflight::warnings(&self.form.snapshot());
         (!hints.is_empty()).then(|| hints.into_iter().map(text).collect::<Vec<_>>().join(" "))
     }
     pub(super) fn is_editor(self) -> bool {
@@ -465,7 +351,7 @@ impl Draft {
     fn send_choice(self, mail: Mailbox, confirmed: bool) {
         if self.loading.get_untracked()
             || self.sending.get_untracked()
-            || self.importing.get_untracked() == Some(self.active.get_untracked())
+            || self.importing.get_untracked() == Some(self.local.active.get_untracked())
         {
             return;
         }
@@ -479,7 +365,7 @@ impl Draft {
             mail.status.set(text("mail-config-smtp"));
             return;
         }
-        let fields = self.fields();
+        let fields = self.form.snapshot();
         let Ok(sender) = fields.delivery_identity(
             &self.identities.get_untracked(),
             account.sender_address().as_deref(),
@@ -498,22 +384,22 @@ impl Draft {
             return;
         }
         self.confirm.set(None);
-        let Some(store) = self.store.get_untracked() else {
+        let Some(store) = self.local.store.get_untracked() else {
             mail.status.set(text("mail-draft-storage-error"));
             return;
         };
-        let id = self.active.get_untracked();
+        let id = self.local.active.get_untracked();
         self.sending.set(true);
         mail.status.set(text("mail-sending"));
         let choice = self.delivery_choice.get_value();
         let held = !matches!(choice, crate::entities::outbox::schedule::Choice::Now);
-        let revision = self.revision.get_untracked();
+        let revision = self.local.revision.get_untracked();
         let entry = Entry {
             id,
             revision,
             fields,
         };
-        mail.run_blocking(
+        mail.tasks.run_blocking(
             "Submit mail via SMTP",
             move || {
                 store.save(&entry)?;
@@ -571,7 +457,7 @@ impl Draft {
                                 format!("{state} · {}", item.detail)
                             });
                             if self.visible.get_untracked()
-                                && self.active.get_untracked() == id
+                                && self.local.active.get_untracked() == id
                                 && matches!(
                                     item.delivery.as_str(),
                                     "queued" | "partial" | "unknown" | "scheduled" | "grace"
@@ -581,24 +467,26 @@ impl Draft {
                             }
                             return;
                         }
-                        let has_edits = self.entries.with_untracked(|items| {
+                        let has_edits = self.local.entries.with_untracked(|items| {
                             items.iter().any(|e| e.id == id && e.revision > revision)
                         });
                         if !has_edits && cleanup.is_ok() {
-                            if let Some(store) = self.store.get_untracked() {
+                            if let Some(store) = self.local.store.get_untracked() {
                                 let cleanup = Gds::current().tasks().scope().spawn_blocking_named(
                                     "Release sent attachment snapshots",
                                     move || store.release_sent(id),
                                 );
-                                self.with_owner(|| {
+                                self.tasks.with_owner(|| {
                                     drop(zgui::task::spawn_local(async move {
                                         let _ = cleanup.await;
                                     }))
                                 });
                             }
-                            self.entries.update(|items| items.retain(|e| e.id != id));
-                            if self.active.get_untracked() == id {
-                                self.install(Fields::default());
+                            self.local
+                                .entries
+                                .update(|items| items.retain(|e| e.id != id));
+                            if self.local.active.get_untracked() == id {
+                                self.form.install(Fields::default());
                                 if self.visible.get_untracked() {
                                     self.open_folder();
                                 }
@@ -635,17 +523,17 @@ impl Draft {
             return;
         }
         self.defer_server_sync();
-        let removed_current = self.entries.with_untracked(|entries| {
+        let removed_current = self.local.entries.with_untracked(|entries| {
             entries
                 .iter()
-                .find(|e| e.id == self.active.get_untracked())
+                .find(|e| e.id == self.local.active.get_untracked())
                 .is_some_and(|e| Store::source(e.id, &e.fields).is_ok_and(|s| sources.contains(&s)))
         });
-        self.entries.update(|entries| {
+        self.local.entries.update(|entries| {
             entries.retain(|e| !Store::source(e.id, &e.fields).is_ok_and(|s| sources.contains(&s)))
         });
         if removed_current {
-            self.install(Fields::default());
+            self.form.install(Fields::default());
             if self.visible.get_untracked() && !self.queue.open.get_untracked() {
                 self.open_folder();
             }

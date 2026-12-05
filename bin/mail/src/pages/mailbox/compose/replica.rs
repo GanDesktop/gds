@@ -42,7 +42,7 @@ impl Draft {
                 && now == (false, false)
                 && (self.server.managed.get_untracked()
                     || self.folder.get_untracked()
-                    || !self.entries.with_untracked(Vec::is_empty))
+                    || !self.local.entries.with_untracked(Vec::is_empty))
             {
                 self.defer_server_sync();
             }
@@ -58,7 +58,7 @@ impl Draft {
             return;
         }
         self.server.timer.set(true);
-        let revision = self.revision.get_untracked();
+        let revision = self.local.revision.get_untracked();
         let wait =
             Gds::current()
                 .tasks()
@@ -66,12 +66,12 @@ impl Draft {
                 .spawn_named("Allow draft typing to settle", async {
                     tokio::time::sleep(std::time::Duration::from_secs(3)).await;
                 });
-        self.with_owner(|| {
+        self.tasks.with_owner(|| {
             drop(zgui::task::spawn_local(async move {
                 if wait.await.is_err() || self.server.timer.try_update(|v| *v = false).is_none() {
                     return;
                 }
-                if self.revision.get_untracked() == revision {
+                if self.local.revision.get_untracked() == revision {
                     self.server_sync();
                 } else {
                     self.defer_server_sync();
@@ -87,7 +87,7 @@ impl Draft {
         if !self.account.with_value(|a| a.has_incoming()) {
             return;
         }
-        let Some(store) = self.store.get_untracked() else {
+        let Some(store) = self.local.store.get_untracked() else {
             return;
         };
         if self.server.busy.get_untracked() {
@@ -95,8 +95,8 @@ impl Draft {
             return;
         }
         let account = self.account.get_value();
-        let revision = self.revision.get_untracked();
-        let protected = self.is_editor().then(|| self.active.get_untracked());
+        let revision = self.local.revision.get_untracked();
+        let protected = self.is_editor().then(|| self.local.active.get_untracked());
         self.server.busy.set(true);
         let task = Gds::current().tasks().scope().spawn_blocking_named(
             "Synchronize server drafts",
@@ -111,7 +111,7 @@ impl Draft {
                 Ok((report, entries, conflicts))
             },
         );
-        self.with_owner(|| {
+        self.tasks.with_owner(|| {
             drop(zgui::task::spawn_local(async move {
                 let result = task.await.map_err(anyhow::Error::from).and_then(|v| v);
                 if self.server.busy.try_update(|v| *v = false).is_none() {
@@ -144,8 +144,9 @@ impl Draft {
         conflicts: Vec<Conflict>,
     ) {
         // An asynchronous response must never replace newer text in the open editor.
-        if self.revision.get_untracked() != started {
+        if self.local.revision.get_untracked() != started {
             for row in self
+                .local
                 .entries
                 .get_untracked()
                 .into_iter()
@@ -155,7 +156,7 @@ impl Draft {
                 entries.insert(0, row);
             }
         }
-        self.entries.set(entries);
+        self.local.entries.set(entries);
         self.server.conflicts.set(conflicts);
     }
     pub(super) fn server_button(self) -> AnyView {
@@ -182,7 +183,8 @@ impl Draft {
             for conflict in self.server.conflicts.get() {
                 let id = conflict.id;
                 let title =
-                    self.entries
+                    self.local
+                        .entries
                         .with(|rows| {
                             rows.iter()
                                 .find(|e| e.id == id)
@@ -244,10 +246,10 @@ impl Draft {
         lines.join("\n")
     }
     fn resolve(self, id: Uuid, choice: Resolution, tag: String) {
-        let Some(store) = self.store.get_untracked() else {
+        let Some(store) = self.local.store.get_untracked() else {
             return;
         };
-        let revision = self.revision.get_untracked();
+        let revision = self.local.revision.get_untracked();
         self.server.open.set(false);
         let task = Gds::current().tasks().scope().spawn_blocking_named(
             "Keep compared draft versions",
@@ -256,7 +258,7 @@ impl Draft {
                 store.server_entries()
             },
         );
-        self.with_owner(|| {
+        self.tasks.with_owner(|| {
             drop(zgui::task::spawn_local(async move {
                 let reply = task.await.map_err(anyhow::Error::from).and_then(|r| r);
                 if self.server.open.try_get_untracked().is_none() {
@@ -279,9 +281,9 @@ impl Draft {
                 {move||{
                     let id=self.server.selected.get()?;
                     let record=self.server.conflicts.with(|v|v.iter().find(|c|c.id==id).cloned())?;
-                    let tag=self.entries.with(|items|Store::comparison_tag(id,items.iter().find(|e|e.id==id).map(|e|&e.fields),&record)).ok()?;
+                    let tag=self.local.entries.with(|items|Store::comparison_tag(id,items.iter().find(|e|e.id==id).map(|e|&e.fields),&record)).ok()?;
                     let original=tag.clone();let all=tag.clone();
-                    let local=self.entries.with(|v|v.iter().find(|e|e.id==id).map(|e|Self::summary(&e.fields,&record.local_files))).unwrap_or_else(||text("mail-server-draft-deleted"));
+                    let local=self.local.entries.with(|v|v.iter().find(|e|e.id==id).map(|e|Self::summary(&e.fields,&record.local_files))).unwrap_or_else(||text("mail-server-draft-deleted"));
                     let mut rows=vec![AnyView::new(view!{text(class="mail-draft-compare-heading"){{text("mail-server-draft-local")}}}),AnyView::new(view!{text(class="mail-draft-compare-text"){{local}}})];
                     if record.variants.is_empty(){rows.push(AnyView::new(view!{text(class="mail-draft-compare-heading"){{text("mail-server-draft-removed")}}}));
                         let tag=tag.clone();

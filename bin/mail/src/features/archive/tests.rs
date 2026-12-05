@@ -1,4 +1,5 @@
 use super::*;
+use crate::entities::archive::Archive;
 use std::{
     fs,
     io::{Cursor, Read, Write},

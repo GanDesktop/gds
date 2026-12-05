@@ -35,7 +35,7 @@ impl Library {
     }
 
     pub(in crate::pages::mailbox) fn reload(self, mail: Mailbox) {
-        mail.run_blocking(
+        mail.tasks.run_blocking(
             "Read saved searches",
             || search::library()?.list(),
             move |result| match result {
@@ -120,7 +120,7 @@ impl Library {
         let remove = self.removing.get_untracked();
         let name = self.name.get_untracked();
         self.busy.set(true);
-        mail.run_blocking(
+        mail.tasks.run_blocking(
             "Store saved search",
             move || {
                 let store = search::library()?;

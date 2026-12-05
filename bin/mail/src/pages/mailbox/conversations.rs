@@ -82,7 +82,7 @@ impl Conversations {
         mail.search.close();
         mail.close_subpage();
         mail.draft.visible.set(false);
-        mail.target.set(None);
+        mail.reader.target.set(None);
         self.account.set(account);
         self.collapsed.set(HashSet::new());
         self.open.set(true);
@@ -95,7 +95,7 @@ impl Conversations {
         self.notify_account(mail, account);
     }
     pub(super) fn notify_account(self, mail: Mailbox, account: String) {
-        mail.run_blocking(
+        mail.tasks.run_blocking(
             "Check new replies to watched conversations",
             move || conversations::notices(&account),
             move |result| {
@@ -113,9 +113,9 @@ impl Conversations {
         );
     }
     pub(super) fn show_current(self, mail: Mailbox) {
-        let id = mail.messages.with_untracked(|messages| {
+        let id = mail.reader.messages.with_untracked(|messages| {
             messages
-                .get(mail.selected.get_untracked())
+                .get(mail.reader.selected.get_untracked())
                 .and_then(|m| m.remote_id)
         });
         let Some((epoch, uid)) = id else { return };
@@ -126,7 +126,7 @@ impl Conversations {
         self.open_thread(
             mail,
             Lookup::Location(Location {
-                folder: mail.active_folder.get_untracked(),
+                folder: mail.folder.active.get_untracked(),
                 epoch,
                 uid,
             }),
@@ -158,18 +158,19 @@ impl Conversations {
         self.request.set(id);
         self.busy.set(true);
         self.notice.set(String::new());
-        mail.run_blocking("Read conversation headers", work, move |result| {
-            if self.request.try_get_untracked() != Some(id)
-                || self.open.try_get_untracked() != Some(true)
-            {
-                return;
-            }
-            self.busy.set(false);
-            match result {
-                Ok(v) => done(v),
-                Err(e) => self.notice.set(format!("{e:#}")),
-            }
-        });
+        mail.tasks
+            .run_blocking("Read conversation headers", work, move |result| {
+                if self.request.try_get_untracked() != Some(id)
+                    || self.open.try_get_untracked() != Some(true)
+                {
+                    return;
+                }
+                self.busy.set(false);
+                match result {
+                    Ok(v) => done(v),
+                    Err(e) => self.notice.set(format!("{e:#}")),
+                }
+            });
     }
     fn refresh(self, mail: Mailbox) {
         let account = self.account.get_untracked();
@@ -212,7 +213,7 @@ impl Conversations {
     }
     pub(super) fn view(self, mail: Mailbox) -> AnyView {
         let refresh = RenderEffect::new(move |previous: Option<(bool, u64)>| {
-            let now = (self.open.get(), mail.sync_revision.get());
+            let now = (self.open.get(), mail.folder.sync_revision.get());
             if now.0 && previous.is_some_and(|p| p.0 && p.1 != now.1) {
                 self.refresh(mail);
             }

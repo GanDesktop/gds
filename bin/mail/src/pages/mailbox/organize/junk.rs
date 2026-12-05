@@ -36,7 +36,7 @@ impl Organize {
         let request = uuid::Uuid::new_v4();
         self.show(Dialog::JunkLoading(request));
         let account = mail.account.get_value();
-        mail.run_blocking(
+        mail.tasks.run_blocking(
             "Update local junk filter",
             move || work(&account),
             move |r| {

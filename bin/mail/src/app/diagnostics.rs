@@ -1,6 +1,6 @@
 use crate::{
-    entities::diagnostics::Level,
-    features::{diagnostics, transport::Account},
+    entities::diagnostics::{Level, journal},
+    features::transport::{Account, probe_connections},
 };
 use anyhow::Result;
 use clap::Subcommand;
@@ -26,22 +26,22 @@ pub(super) fn run(command: Command, account: impl FnOnce() -> Result<Account>) -
     match command {
         Command::Level { level } => {
             if let Some(level) = level {
-                diagnostics::set_level(level)?;
+                journal()?.set_level(level)?;
             }
-            serde_json::to_writer(std::io::stdout().lock(), &diagnostics::level()?)?;
+            serde_json::to_writer(std::io::stdout().lock(), &journal()?.level()?)?;
             writeln!(std::io::stdout().lock())?;
         }
         Command::Preview { check } => {
             let checks = if check {
-                diagnostics::probe(&account()?)
+                probe_connections(&account()?)
             } else {
                 Vec::new()
             };
             std::io::stdout()
                 .lock()
-                .write_all(diagnostics::preview(&checks)?.as_bytes())?;
+                .write_all(journal()?.preview(&checks)?.as_bytes())?;
         }
-        Command::Clear => diagnostics::clear()?,
+        Command::Clear => journal()?.clear()?,
     }
     Ok(())
 }

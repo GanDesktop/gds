@@ -18,7 +18,7 @@ pub(super) fn pages(
 ) -> AnyView {
     let active = Memo::new(move |_| mail.key());
     let reading_alone = Memo::new(move |_| {
-        mail.single_pane.get() && mail.showing_reader.get() && mail.has_matches()
+        mail.single_pane.get() && mail.reader.showing_reader.get() && mail.has_matches()
     });
     let standalone_list =
         Signal::derive_local(move || mail.single_pane.get() || !mail.has_matches());
@@ -42,7 +42,7 @@ pub(super) fn pages(
                 {mail.search.view(mail)}
                 {mail.conversations.view(mail)}
                 column(class = "mail-center", class:mail-hidden = move || mail.archive.active(mail) || mail.search.is_open() || mail.conversations.is_open()) {
-                    {move || mail.target.get().filter(|_| !mail.draft.visible.get()).map(|url| AnyView::new(reader::link_bar(mail, mail.target, url)))}
+                    {move || mail.reader.target.get().filter(|_| !mail.draft.visible.get()).map(|url| AnyView::new(reader::link_bar(mail.reader, url, mail.status, move |url| mail.follow_link(url))))}
                     {move || (welcome && !mail.draft.visible.get()).then(|| welcome::page(mail))}
                     ResizablePanelGroup(on_change=UnsyncCallback::new(move |sizes:Vec<f64>|{
                             if let Some(first)=sizes.first() && can_split.get_untracked() && split.get_untracked(){
@@ -63,7 +63,7 @@ pub(super) fn pages(
                         ResizableHandle(label = text("mail-resize-panes"), class = "mail-pane-divider",
                             class:mail-hidden = move || standalone_list.get())
                         ResizablePanel(default_size = f64::from(100-mail.workspace.layout.get_untracked().pane), class = "mail-reading-slot",
-                            class:mail-hidden = move || !mail.has_matches() || (mail.single_pane.get() && !mail.showing_reader.get())) {
+                            class:mail-hidden = move || !mail.has_matches() || (mail.single_pane.get() && !mail.reader.showing_reader.get())) {
                             column(class="mail-reader-content",node_ref=mail.keys.reader,tabindex=Focus::Programmatic,
                                 a11y:role=Role::Region,a11y:label=text("mail-keys-reader"),a11y:description=text("mail-read-hint")) {
                                 for key in move || mail.has_matches().then(|| active.get()), key = |key: &PageKey| *key {

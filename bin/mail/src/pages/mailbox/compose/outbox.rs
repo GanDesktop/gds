@@ -104,8 +104,8 @@ impl QueueView {
         } else {
             None
         };
-        let drafts = mail.draft.store.get_untracked();
-        mail.run_blocking(
+        let drafts = mail.draft.local.store.get_untracked();
+        mail.tasks.run_blocking(
             "Update mail outbox",
             move || {
                 match (action, id) {
@@ -174,9 +174,10 @@ impl QueueView {
                             self.history.set(history);
                             if self.open.get_untracked()
                                 && let Some(draft) = resume
-                                && let Some(entry) = mail.draft.entries.with_untracked(|items| {
-                                    items.iter().find(|e| e.id == draft).cloned()
-                                })
+                                && let Some(entry) =
+                                    mail.draft.local.entries.with_untracked(|items| {
+                                        items.iter().find(|e| e.id == draft).cloned()
+                                    })
                             {
                                 mail.draft.activate(entry.id, entry.fields);
                                 mail.status.set(text("mail-schedule-restored"));

@@ -60,12 +60,12 @@ impl Panel {
         }
     }
     pub(super) fn offer(self, mail: Mailbox) {
-        let Some((location, title)) = mail.messages.with_untracked(|m| {
-            let message = m.get(mail.selected.get_untracked())?;
+        let Some((location, title)) = mail.reader.messages.with_untracked(|m| {
+            let message = m.get(mail.reader.selected.get_untracked())?;
             let (epoch, uid) = message.remote_id?;
             Some((
                 Location {
-                    folder: mail.active_folder.get_untracked(),
+                    folder: mail.folder.active.get_untracked(),
                     epoch,
                     uid,
                 },
@@ -123,7 +123,7 @@ impl Panel {
         };
         self.generation.update(|n| *n = n.wrapping_add(1));
         let version = self.generation.get_untracked();
-        mail.run_blocking(
+        mail.tasks.run_blocking(
             "Read mail reminders",
             move || reminders::list(&account),
             move |r| {
@@ -150,7 +150,7 @@ impl Panel {
         };
         self.saving.set(true);
         let session = self.session.get_untracked();
-        mail.run_blocking(
+        mail.tasks.run_blocking(
             "Save mail reminder",
             move || work(key),
             move |r| {
@@ -159,7 +159,7 @@ impl Panel {
                 }
                 if r.is_ok() {
                     self.wake.set(0);
-                    mail.sync_revision.update(|v| *v = v.wrapping_add(1));
+                    mail.folder.sync_revision.update(|v| *v = v.wrapping_add(1));
                 }
                 if !self.finish_save(session) {
                     return;
@@ -211,7 +211,7 @@ impl Panel {
             }
             working.set(true);
             self.wake.set(now + 30);
-            mail.run_blocking(
+            mail.tasks.run_blocking(
                 "Check mail reminders",
                 move || reminders::tick(search::sources()?.into_keys()),
                 move |r| {
@@ -236,10 +236,10 @@ impl Panel {
                             }
                             let key = mail.account.with_value(|a| a.incoming_key().ok());
                             if elapsed || notices.iter().any(|(k, _)| Some(k) == key.as_ref()) {
-                                if !mail.fetching.get_untracked() && key.is_some() {
+                                if !mail.folder.fetching.get_untracked() && key.is_some() {
                                     mail.reload_list(false);
                                 }
-                                mail.sync_revision.update(|n| *n = n.wrapping_add(1));
+                                mail.folder.sync_revision.update(|n| *n = n.wrapping_add(1));
                             }
                             if !notices.is_empty() {
                                 Report::new(

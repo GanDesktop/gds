@@ -122,10 +122,10 @@ impl Mailbox {
             return;
         }
         let list_is_visible = (!self.single_pane.get_untracked()
-            || !self.showing_reader.get_untracked())
+            || !self.reader.showing_reader.get_untracked())
             && !self.search.is_open_untracked()
             && !self.draft.visible.get_untracked();
-        let scroll = if !self.filter.with_untracked(|f| f.trim().is_empty()) {
+        let scroll = if !self.folder.filter.with_untracked(|f| f.trim().is_empty()) {
             None
         } else if list_is_visible {
             Some(ScrollTarget::Offset(self.listing.viewport.scroll_offset()))
@@ -135,11 +135,11 @@ impl Mailbox {
         let bookmark = Bookmark {
             position,
             order: self.listing.order.get_untracked(),
-            selected: self.selected.get_untracked(),
+            selected: self.reader.selected.get_untracked(),
             scroll,
         };
         self.listing.bookmarks.update_value(|folders| {
-            folders.insert(self.active_folder.get_untracked(), bookmark);
+            folders.insert(self.folder.active.get_untracked(), bookmark);
         });
     }
 
@@ -150,7 +150,7 @@ impl Mailbox {
     }
 
     pub(super) fn restore_bookmark(self, bookmark: Bookmark) {
-        let index = self.messages.with_untracked(|messages| {
+        let index = self.reader.messages.with_untracked(|messages| {
             messages
                 .iter()
                 .position(|message| message.remote_id == bookmark.position.anchor)
@@ -173,15 +173,16 @@ impl Mailbox {
         if let Some(point) = self.listing.saved.get_value() {
             self.listing.restore.set(Some(point));
         } else {
-            self.listing.reveal_row(self.selected.get_untracked());
+            self.listing
+                .reveal_row(self.reader.selected.get_untracked());
         }
     }
 
     pub(super) fn current_position(self) -> Position {
         Position {
             start: self.listing.range.get_untracked().start,
-            anchor: self.messages.with_untracked(|m| {
-                m.get(self.selected.get_untracked())
+            anchor: self.reader.messages.with_untracked(|m| {
+                m.get(self.reader.selected.get_untracked())
                     .and_then(|m| m.remote_id)
             }),
             require_anchor: false,
@@ -194,7 +195,8 @@ impl Mailbox {
             .update(|order| *order = order.choose(column));
         self.save_order();
         if local {
-            self.listing.reveal_row(self.selected.get_untracked());
+            self.listing
+                .reveal_row(self.reader.selected.get_untracked());
         } else {
             self.read_position(self.current_position(), false, None, AfterPage::Keep);
         }
@@ -223,7 +225,7 @@ impl Mailbox {
         } else {
             range.start.saturating_sub(PAGE_SIZE)
         };
-        self.selection_intent.update(|n| *n += 1);
+        self.folder.selection_intent.update(|n| *n += 1);
         self.listing.reset_scroll();
         self.read_position(
             Position {

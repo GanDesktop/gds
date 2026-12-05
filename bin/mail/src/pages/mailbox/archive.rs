@@ -100,7 +100,7 @@ impl LocalFolders {
         mail.close_subpage();
         mail.search.leave();
         mail.draft.visible.set(false);
-        mail.target.set(None);
+        mail.reader.target.set(None);
         self.open.set(true);
         self.restore_focus.set_value(None);
         self.document.set(None);
@@ -117,11 +117,11 @@ impl LocalFolders {
         }
     }
     pub(super) fn capture(self, mail: Mailbox) {
-        let source = mail.messages.with_untracked(|all| {
-            all.get(mail.selected.get_untracked())
+        let source = mail.reader.messages.with_untracked(|all| {
+            all.get(mail.reader.selected.get_untracked())
                 .map(|m| match m.remote_id {
                     Some((epoch, uid)) => Source::Server {
-                        folder: mail.active_folder.get_untracked(),
+                        folder: mail.folder.active.get_untracked(),
                         epoch,
                         uid,
                     },
@@ -139,7 +139,7 @@ impl LocalFolders {
         let version = self.next();
         self.loading.set(true);
         self.selected.set(preferred.clone());
-        mail.run_blocking(
+        mail.tasks.run_blocking(
             "List local mail folders",
             move || {
                 let db = archive::open()?;
@@ -189,7 +189,7 @@ impl LocalFolders {
     fn read(self, mail: Mailbox, id: String) {
         let version = self.next();
         let origin = id.clone();
-        mail.run_blocking(
+        mail.tasks.run_blocking(
             "Open local mail",
             move || archive::read(&id),
             move |result| {
@@ -230,7 +230,7 @@ impl LocalFolders {
         self.notice.set(String::new());
         let running = self.running.get_value();
         running.store(true, Ordering::Release);
-        mail.run_blocking(
+        mail.tasks.run_blocking(
             "Transfer local mail",
             move || work(running),
             move |result| {

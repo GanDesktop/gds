@@ -38,15 +38,16 @@ pub(super) struct Controls {
 
 impl Draft {
     pub(super) fn prune_images(self) {
-        self.format.with_untracked(|format| {
+        self.form.format.with_untracked(|format| {
             let valid = |a: &crate::entities::attachment::Attachment| {
                 a.inline.is_none_or(|id| format.uses(id))
             };
             if self
+                .form
                 .attachments
                 .with_untracked(|items| items.iter().any(|a| !valid(a)))
             {
-                self.attachments.update(|items| items.retain(valid));
+                self.form.attachments.update(|items| items.retain(valid));
             }
         });
     }
@@ -56,7 +57,7 @@ impl Controls {
     pub fn new(editor: Editor) -> Self {
         Self {
             editor,
-            open: RwSignal::new(!editor.draft.format.get_untracked().is_empty()),
+            open: RwSignal::new(!editor.draft.form.format.get_untracked().is_empty()),
             linking: RwSignal::new_local(false),
             preview: RwSignal::new_local(false),
             target: RwSignal::new_local(None),
@@ -71,17 +72,17 @@ impl Controls {
     }
     fn selection(self) -> Selection {
         let d = self.draft();
-        let text = d.body.get_untracked();
+        let text = d.form.body.get_untracked();
         let range = selection(&text, self.editor.node.selection());
         Selection {
-            id: d.active.get_untracked(),
+            id: d.local.active.get_untracked(),
             text,
             range,
         }
     }
     fn valid(self, t: &Selection) -> bool {
-        self.draft().active.try_get_untracked() == Some(t.id)
-            && self.draft().body.try_with_untracked(|s| s == &t.text) == Some(true)
+        self.draft().local.active.try_get_untracked() == Some(t.id)
+            && self.draft().form.body.try_with_untracked(|s| s == &t.text) == Some(true)
     }
     fn replace(self, t: Selection, fragment: Fragment) {
         if !self.valid(&t) {
@@ -93,11 +94,11 @@ impl Controls {
         let end = start + fragment.body.len();
         let mut body = t.text;
         body.replace_range(t.range.clone(), &fragment.body);
-        d.format.update(|f| {
+        d.form.format.update(|f| {
             f.replaced(t.range, fragment.body.len());
             f.insert(start, fragment.format);
         });
-        d.body.set(body.clone());
+        d.form.body.set(body.clone());
         d.prune_images();
         d.edited();
         self.editor.node.set_value(&body);
@@ -121,6 +122,7 @@ impl Controls {
             return;
         }
         self.draft()
+            .form
             .format
             .update(|f| f.apply(t.range.clone(), style));
         self.draft().edited();
@@ -130,7 +132,7 @@ impl Controls {
     }
     fn link(self) {
         let mut s = self.selection();
-        let prior = self.draft().format.with_untracked(|f| {
+        let prior = self.draft().form.format.with_untracked(|f| {
             f.span(&s.range, |style| matches!(style, Style::Link(_)))
                 .cloned()
         });
@@ -157,7 +159,7 @@ impl Controls {
             return;
         }
         if remove {
-            self.draft().format.update(|f| {
+            self.draft().form.format.update(|f| {
                 f.0.retain(|s| !(matches!(s.style, Style::Link(_)) && s.range == t.range))
             });
             self.draft().edited();
@@ -171,7 +173,7 @@ impl Controls {
                 label = href.clone();
             }
             if label == t.text[t.range.clone()] {
-                self.draft().format.update(|f| {
+                self.draft().form.format.update(|f| {
                     f.0.retain(|s| !(matches!(s.style, Style::Link(_)) && s.range == t.range));
                     f.apply(t.range.clone(), Style::Link(href));
                 });
@@ -209,7 +211,7 @@ impl Controls {
             ],
             rich_body::paste::MAX_BYTES,
         );
-        self.draft().with_owner(|| {
+        self.draft().tasks.with_owner(|| {
             drop(zgui::task::spawn_local(async move {
                 let result = async {
                     let offer = read

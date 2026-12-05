@@ -46,7 +46,7 @@ impl Reader {
         self.busy.set(true);
         let id = self.generation.get_untracked();
         let account = mail.account.get_value();
-        mail.run_blocking(
+        mail.tasks.run_blocking(
             "Inspect protected email",
             move || {
                 let duration = service::lifetime(&account)?;
@@ -124,9 +124,9 @@ pub(super) fn view(mail: Mailbox, msg: &Message) -> Option<AnyView> {
         if mail.draft.visible.get()
             || mail.subpage().is_some()
             || mail.search.is_open()
-            || mail.archive.open.get()
+            || !mail.reader.in_workspace(mail.archive.open.get())
             || mail.conversations.is_open()
-            || (mail.single_pane.get() && !mail.showing_reader.get())
+            || (mail.single_pane.get() && !mail.reader.showing_reader.get())
         {
             reader.hide();
         }
@@ -158,7 +158,7 @@ pub(super) fn view(mail: Mailbox, msg: &Message) -> Option<AnyView> {
             {move||reader.clear.with(Option::is_some).then(||AnyView::new(view!{Button(size=ButtonSize::Sm,variant=ButtonVariant::Ghost,on:click=move|_|reader.hide()){{text("mail-crypto-hide")}}}))}
             Button(size=ButtonSize::Sm,variant=ButtonVariant::Ghost,on:click=move|_|{
                 let seconds=match reader.length.get_untracked(){60=>300,300=>0,_=>60};
-                let a=mail.account.get_value();mail.run_blocking("Set protected message display duration",move||service::set_lifetime(&a,seconds),move|r|{
+                let a=mail.account.get_value();mail.tasks.run_blocking("Set protected message display duration",move||service::set_lifetime(&a,seconds),move|r|{
                     if reader.length.try_get_untracked().is_none(){return}match r{Ok(())=>{reader.length.set(seconds);if reader.clear.with_untracked(Option::is_some){reader.set_deadline();}},Err(e)=>reader.status.set(e.to_string())}
                 });
             }){{move||text(match reader.length.get(){60=>"mail-crypto-minute",300=>"mail-crypto-five",_=>"mail-crypto-until-close"})}}

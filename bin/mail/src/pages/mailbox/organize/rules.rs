@@ -66,7 +66,7 @@ impl Organize {
         let id = uuid::Uuid::new_v4();
         self.show(Dialog::Rules(Panel::Loading(id)));
         let account = mail.account.get_value();
-        mail.run_blocking(
+        mail.tasks.run_blocking(
             "Incoming mail rules",
             move || work(account),
             move |result| {
@@ -178,7 +178,7 @@ impl Organize {
                         }
                     }})
                 }).collect::<Vec<_>>();
-                let folder = mail.active_folder.get_untracked();
+                let folder = mail.folder.active.get_untracked();
                 AnyView::new(view! {column(class="mail-org-dialog-content"){
                     DialogTitle{{text("mail-rules-title")}}
                     text(class="mail-org-help"){{text("mail-rules-help")}}

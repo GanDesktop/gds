@@ -64,6 +64,16 @@ struct Report<'a> {
     recent_events_oldest_first: Vec<Event>,
 }
 
+pub(crate) fn journal() -> Result<Store> {
+    Store::open(&crate::shared::data::data_dir()?)
+}
+pub(crate) fn record(check: Check, outcome: Outcome) {
+    // Diagnostics must never change whether a server operation succeeds or is retried.
+    if let Ok(mut db) = journal() {
+        let _ = db.record(Event { check, outcome });
+    }
+}
+
 impl Store {
     pub(crate) fn open(directory: &Path) -> Result<Self> {
         let db = Connection::open(directory.join("diagnostics.sqlite3"))?;

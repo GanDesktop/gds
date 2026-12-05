@@ -19,15 +19,15 @@ enum Source {
 impl Preview {
     pub(in crate::pages::mailbox) fn print_current(self) {
         let mail = self.mail;
-        let messages = mail.messages.get_untracked();
-        let Some(m) = messages.get(mail.selected.get_untracked()) else {
+        let messages = mail.reader.messages.get_untracked();
+        let Some(m) = messages.get(mail.reader.selected.get_untracked()) else {
             return;
         };
         let source = if m.body_cached {
             Source::Original(m.raw.clone())
         } else if let Some((epoch, uid)) = m.remote_id {
             self.rows(vec![vec![Location {
-                folder: mail.active_folder.get_untracked(),
+                folder: mail.folder.active.get_untracked(),
                 epoch,
                 uid,
             }]])
@@ -71,7 +71,7 @@ impl Preview {
             untitled: text("mail-no-subject"),
         };
         let scope = app.tasks().scope();
-        self.mail.run_blocking(
+        self.mail.tasks.run_blocking(
             "Paginate mail for printing",
             move || match source {
                 Source::Original(raw) => printing::render([Ok(raw)], &subject, labels, &scope),
@@ -120,7 +120,7 @@ impl Preview {
                 }) {{text("mail-print-save")}}
                 Button(size=ButtonSize::Sm,on:click=move |_|{
                     if let Some(req)=self.request.get_untracked(){
-                        self.mail.files.run("Print mail through the desktop portal",printing::system(req.file, self.mail.tasks.get_value()),move|accepted|{
+                        self.mail.files.run("Print mail through the desktop portal",printing::system(req.file, self.mail.tasks.scope()),move|accepted|{
                             if accepted{self.notice.set(text("mail-print-submitted"));}
                         });
                     }

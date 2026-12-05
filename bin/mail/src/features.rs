@@ -30,8 +30,6 @@ pub(crate) mod receipts;
 
 pub(crate) mod calendar;
 
-pub(crate) mod diagnostics;
-
 pub(crate) mod workspace;
 
 pub(crate) mod lifecycle;

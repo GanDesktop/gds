@@ -91,7 +91,7 @@ impl LocalFolders {
                     saved
                 }
                 Source::Server { folder, epoch, uid } => {
-                    let result = archive::from_server(
+                    let result = crate::features::transport::archive_message(
                         &account,
                         &folder,
                         epoch,
@@ -122,7 +122,7 @@ impl LocalFolders {
             return None;
         };
         mail.organize
-            .resolve(&mail.folders.get(), Role::Trash)
+            .resolve(&mail.folder.available.get(), Role::Trash)
             .filter(|name| name != &folder)
     }
     pub(super) fn choose(self, mail: Mailbox, task: Task) {

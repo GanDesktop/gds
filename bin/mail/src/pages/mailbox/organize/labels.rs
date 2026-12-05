@@ -68,7 +68,7 @@ impl Organize {
         let account = mail.account.get_value();
         let source = target.clone();
         self.busy.set(true);
-        mail.run_blocking(
+        mail.tasks.run_blocking(
             "Read labels of selected messages",
             move || actions::labels(&account, &source.folder, source.epoch, &source.uids),
             move |r| {
@@ -148,7 +148,7 @@ impl Organize {
                     let a = mail.account.get_value();
                     let target = selected.clone();
                     self.busy.set(true);
-                    mail.run_blocking(
+                    mail.tasks.run_blocking(
                         "Save label color",
                         move || actions::label_color(&a, scope, &name, &color),
                         move |r| {

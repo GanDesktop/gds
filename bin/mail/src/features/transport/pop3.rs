@@ -4,10 +4,9 @@ use self::session::{Item, Session};
 use crate::{
     entities::accounts::credentials::pop3 as secrets,
     entities::{
-        archive::Archive,
+        archive::{self, Archive},
         pop3::{Candidate, Preview, Settings, Source, Store},
     },
-    features::archive,
     shared::data::data_dir,
 };
 use anyhow::{Context, Result, ensure};

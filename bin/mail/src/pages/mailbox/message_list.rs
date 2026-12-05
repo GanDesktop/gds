@@ -83,15 +83,16 @@ impl Mailbox {
     }
 
     pub(super) fn has_matches(self) -> bool {
-        let query = self.filter.get().trim().to_lowercase();
-        self.messages
+        let query = self.folder.filter.get().trim().to_lowercase();
+        self.reader
+            .messages
             .with(|messages| messages.iter().any(|m| matches(m, &query)))
     }
 
     pub(super) fn reconcile_filter(self) -> bool {
-        let messages = self.messages.get_untracked();
-        let query = self.filter.get_untracked().trim().to_lowercase();
-        let selected = self.selected.get_untracked();
+        let messages = self.reader.messages.get_untracked();
+        let query = self.folder.filter.get_untracked().trim().to_lowercase();
+        let selected = self.reader.selected.get_untracked();
         if messages.get(selected).is_some_and(|m| matches(m, &query)) {
             return true;
         }
@@ -107,9 +108,9 @@ impl Mailbox {
     }
 
     pub(super) fn adjacent(self, next: bool) -> Option<Neighbor> {
-        let filter = self.filter.get();
-        let ids = self.matching_indices(&self.messages.get(), &filter);
-        let selected = self.selected.get();
+        let filter = self.folder.filter.get();
+        let ids = self.matching_indices(&self.reader.messages.get(), &filter);
+        let selected = self.reader.selected.get();
         let position = ids.iter().position(|&i| i == selected)?;
         let adjacent = if next {
             ids.get(position + 1)
@@ -119,7 +120,7 @@ impl Mailbox {
         adjacent.copied().map(Neighbor::Row).or_else(|| {
             let range = self.listing.range.get();
             (filter.trim().is_empty()
-                && !self.fetching.get()
+                && !self.folder.fetching.get()
                 && if next {
                     range.start + PAGE_SIZE < range.total
                 } else {
@@ -140,22 +141,26 @@ impl Mailbox {
     }
 
     pub(super) fn open_message(self, index: usize) {
-        if !self.single_pane.get_untracked() || !self.showing_reader.get_untracked() {
+        if !self.single_pane.get_untracked() || !self.reader.showing_reader.get_untracked() {
             self.listing.capture();
         }
-        self.selection_intent.update(|version| *version += 1);
-        if self.selected.get_untracked() != index || !self.showing_reader.get_untracked() {
-            self.mode.set(self.workspace.layout.get_untracked().mode);
+        self.folder.selection_intent.update(|version| *version += 1);
+        if self.reader.selected.get_untracked() != index
+            || !self.reader.showing_reader.get_untracked()
+        {
+            self.reader
+                .mode
+                .set(self.workspace.layout.get_untracked().mode);
         }
-        if self.selected.get_untracked() != index {
+        if self.reader.selected.get_untracked() != index {
             self.select(index);
         }
-        self.showing_reader.set(true);
+        self.reader.showing_reader.set(true);
         self.draft.visible.set(false);
         self.seen.opened(self, index);
         // Leave mixed messages at their attachment controls. Older headers and normal text,
         // HTML, alternate or related bodies retain automatic, cancellable reading.
-        let mixed = self.messages.with_untracked(|ms| {
+        let mixed = self.reader.messages.with_untracked(|ms| {
             ms.get(index).is_some_and(|m| {
                 use mailparse::MailHeaderMap;
                 mailparse::parse_headers(m.headers())
@@ -191,14 +196,14 @@ impl Mailbox {
             if filtering.get_untracked() {
                 input.focus();
             } else {
-                self.filter.set(String::new());
+                self.folder.filter.set(String::new());
                 self.organize.constrain(self.organize.visible(self));
             }
         };
         let binding = Binding::controlled(
-            Signal::derive_local(move || self.filter.get()),
+            Signal::derive_local(move || self.folder.filter.get()),
             move |value| {
-                self.filter.set(value);
+                self.folder.filter.set(value);
                 self.reconcile_filter();
                 self.organize.constrain(self.organize.visible(self));
             },
@@ -208,10 +213,10 @@ impl Mailbox {
                 PageHeader(class = "mail-folder-heading") {
                     PageTitle {{move || self.folder_name(local)}}
                     {move || {
-                        let filtered = self.filter.with(|f| !f.trim().is_empty());
+                        let filtered = self.folder.filter.with(|f| !f.trim().is_empty());
                         let range = self.listing.range.get();
                         let count = if local || filtered {
-                            Some(self.matching_indices(&self.messages.get(), &self.filter.get()).len())
+                            Some(self.matching_indices(&self.reader.messages.get(), &self.folder.filter.get()).len())
                         } else {
                             range.remote_before.is_none().then_some(range.total)
                         };
@@ -257,8 +262,8 @@ impl Mailbox {
     pub(super) fn list(self, local: bool, table: bool) -> AnyView {
         self.listing.observe_viewport();
         let entries = zgui::reactive::Memo::new(move |_| {
-            let messages = self.messages.get();
-            self.matching_indices(&messages, &self.filter.get())
+            let messages = self.reader.messages.get();
+            self.matching_indices(&messages, &self.folder.filter.get())
                 .into_iter()
                 .map(|index| (index, messages[index].remote_id))
                 .collect::<Vec<_>>()
@@ -277,10 +282,10 @@ impl Mailbox {
                             {self.entry(entry.0,entry.1.map(|(_,uid)|uid),table)}
                         }
                         {move || entries.with(Vec::is_empty).then(|| {
-                            let filtered = self.filter.with(|f| !f.trim().is_empty());
-                            let label = if filtered { "mail-no-match" } else if self.fetching.get() { "mail-receiving" } else { "mail-empty" };
+                            let filtered = self.folder.filter.with(|f| !f.trim().is_empty());
+                            let label = if filtered { "mail-no-match" } else if self.folder.fetching.get() { "mail-receiving" } else { "mail-empty" };
                             let action = filtered.then(|| AnyView::new(view! { Button(size=ButtonSize::Sm, variant=ButtonVariant::Outline, on:click=move |_| {
-                                    self.filter.set(String::new());
+                                    self.folder.filter.set(String::new());
                                     self.reconcile_filter();
                                 }) {{text("mail-clear-page-filter")}} }));
                             collection::empty(if filtered { IconName::Search } else { IconName::FolderDown }, text(label), action)
@@ -292,12 +297,12 @@ impl Mailbox {
                         row(class = "mail-pagination") {
                             text(class="mail-page-range") {{gds::t!("mail-list-range",first=(r.start+1) as i64,last=(r.start+PAGE_SIZE).min(r.total) as i64)}}
                             {r.remote_before.map(|before|view! {
-                                Button(size=ButtonSize::Sm,variant=ButtonVariant::Ghost,disabled=Signal::derive_local(move||self.offline.get() || self.fetching.get()),
+                                Button(size=ButtonSize::Sm,variant=ButtonVariant::Ghost,disabled=Signal::derive_local(move||self.offline.get() || self.folder.fetching.get()),
                                     on:click=move |_|self.sync.request(self,Some(before))) {{text("mail-list-remote-history")}}
                             }.into_view())}
                             box(class="mail-list-spacer") {}
-                            IconButton(icon=IconName::ArrowLeft,label=text("mail-list-previous-page"),disabled=Signal::derive_local(move||self.fetching.get() || r.start==0),on:click=move |_|self.step_page(false,false))
-                            IconButton(icon=IconName::ArrowRight,label=text("mail-list-next-page"),disabled=Signal::derive_local(move||self.fetching.get() || r.start+PAGE_SIZE>=r.total),on:click=move |_|self.step_page(true,false))
+                            IconButton(icon=IconName::ArrowLeft,label=text("mail-list-previous-page"),disabled=Signal::derive_local(move||self.folder.fetching.get() || r.start==0),on:click=move |_|self.step_page(false,false))
+                            IconButton(icon=IconName::ArrowRight,label=text("mail-list-next-page"),disabled=Signal::derive_local(move||self.folder.fetching.get() || r.start+PAGE_SIZE>=r.total),on:click=move |_|self.step_page(true,false))
                         }
                     })
                 }}

@@ -78,30 +78,31 @@ impl Storage {
         self.backup.refresh(mail);
         self.result.set(String::new());
         self.usage.set(text("mail-storage-loading"));
-        mail.run_blocking("Measure local mail storage", storage::usage, move |r| {
-            if self.generation.get_untracked() == g {
-                self.usage.set(match r {
-                    Ok(v) => gds::t_untracked!(
-                        "mail-storage-usage",
-                        cache = amount(v.cache_bytes),
-                        archive = amount(v.archive_bytes),
-                        draft = amount(v.draft_bytes),
-                        outbox = amount(v.outbox_bytes),
-                        other = amount(v.other_bytes),
-                        free = amount(v.available_bytes)
-                    ),
-                    Err(e) => e.to_string(),
-                });
-            }
-        });
+        mail.tasks
+            .run_blocking("Measure local mail storage", storage::usage, move |r| {
+                if self.generation.get_untracked() == g {
+                    self.usage.set(match r {
+                        Ok(v) => gds::t_untracked!(
+                            "mail-storage-usage",
+                            cache = amount(v.cache_bytes),
+                            archive = amount(v.archive_bytes),
+                            draft = amount(v.draft_bytes),
+                            outbox = amount(v.outbox_bytes),
+                            other = amount(v.other_bytes),
+                            free = amount(v.available_bytes)
+                        ),
+                        Err(e) => e.to_string(),
+                    });
+                }
+            });
         let account = mail.account.get_value();
         if !account.has_incoming() || mail.offline.get_untracked() {
             self.quota.set(text("mail-storage-quota-offline"));
             return;
         }
         self.quota.set(text("mail-storage-loading"));
-        let folder = mail.active_folder.get_untracked();
-        mail.run_blocking(
+        let folder = mail.folder.active.get_untracked();
+        mail.tasks.run_blocking(
             "Read IMAP quota",
             move || crate::features::transport::quota::read(&account, &folder),
             move |r| {
@@ -115,7 +116,7 @@ impl Storage {
     fn inspect(self, mail: Mailbox, repair: bool) {
         self.busy.set(true);
         self.result.set(text("mail-storage-loading"));
-        mail.run_blocking(
+        mail.tasks.run_blocking(
             "Inspect mail search storage",
             move || {
                 if repair {

@@ -49,24 +49,22 @@ impl Migration {
                         Err(e) => Err(anyhow::Error::from(e)),
                     }
                 });
-        mail.window_owner.with_value(|owner| {
-            owner.with(|| {
-                drop(zgui::task::spawn_local(async move {
-                    let result = task.await.map_err(anyhow::Error::from).and_then(|r| r);
-                    if !self.finish(id) {
-                        return;
+        mail.tasks.with_owner(|| {
+            drop(zgui::task::spawn_local(async move {
+                let result = task.await.map_err(anyhow::Error::from).and_then(|r| r);
+                if !self.finish(id) {
+                    return;
+                }
+                self.stage.set(Stage::Form);
+                match result {
+                    Ok(Some(path)) => {
+                        self.path.set(path.to_string_lossy().into_owned());
+                        self.picked.set_value(Some(path));
                     }
-                    self.stage.set(Stage::Form);
-                    match result {
-                        Ok(Some(path)) => {
-                            self.path.set(path.to_string_lossy().into_owned());
-                            self.picked.set_value(Some(path));
-                        }
-                        Ok(None) => self.notice.set(text("mail-migration-picker-cancelled")),
-                        Err(e) => self.notice.set(format!("{e:#}")),
-                    }
-                }));
-            })
+                    Ok(None) => self.notice.set(text("mail-migration-picker-cancelled")),
+                    Err(e) => self.notice.set(format!("{e:#}")),
+                }
+            }));
         });
     }
 

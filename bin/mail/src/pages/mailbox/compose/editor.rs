@@ -18,7 +18,7 @@ impl Editor {
         }
     }
     fn write(self, body: String, range: Range<usize>, focus: bool) {
-        self.draft.binding(self.draft.body).write(body.clone());
+        self.draft.binding(self.draft.form.body).write(body.clone());
         self.node.set_value(&body);
         if focus {
             self.node.focus();
@@ -36,7 +36,7 @@ impl Editor {
             return;
         }
         let redo = ev.modifiers.shift() || key.eq_ignore_ascii_case("y");
-        let body = self.draft.body.get_untracked();
+        let body = self.draft.form.body.get_untracked();
         if let Some((value, range)) = self
             .history
             .try_update_value(|h| h.step(body, redo))
@@ -48,7 +48,7 @@ impl Editor {
         }
     }
     pub fn replace(self, range: Range<usize>, value: String, focus: bool) {
-        let body = self.draft.body.get_untracked();
+        let body = self.draft.form.body.get_untracked();
         if let Some((body, caret)) = self
             .history
             .try_update_value(|h| h.insert(body, range, value))

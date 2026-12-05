@@ -103,7 +103,7 @@ impl Conversations {
                     }))
             })
         });
-        let active_folder = mail.active_folder.get_untracked();
+        let active_folder = mail.folder.active.get_untracked();
         let preferred = row
             .copies
             .iter()

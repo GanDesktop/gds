@@ -21,7 +21,7 @@ impl Draft {
             } else if self.folder.get() {
                 self.folder_view()
             } else {
-                let _id = self.active.get();
+                let _id = self.local.active.get();
                 self.editor_view(mail)
             }
         })
@@ -38,18 +38,19 @@ impl Draft {
                 || self.importing.get().is_some()
         });
 
-        let protection_open = RwSignal::new(self.protection.get_untracked().enabled());
+        let protection_open = RwSignal::new(self.form.protection.get_untracked().enabled());
         let expanded = RwSignal::new(
-            self.cc.with_untracked(|v| !v.is_empty()) || self.bcc.with_untracked(|v| !v.is_empty()),
+            self.form.cc.with_untracked(|v| !v.is_empty())
+                || self.form.bcc.with_untracked(|v| !v.is_empty()),
         );
         // The native editor paints each IME candidate and reports that provisional
         // string as an Input. Keep it in the editor until a commit or settled Change.
         let provisional = zgui::reactive::StoredValue::new_local(false);
         let subject_input = NodeRef::new();
-        let subject = self.binding(self.subject);
+        let subject = self.binding(self.form.subject);
         let drop_attrs = self.drop_attrs();
 
-        let body = self.binding(self.body);
+        let body = self.binding(self.form.body);
         let editor = super::editor::Editor::new(self);
         mail.keys.install_editor(editor.node, self.loading);
         let rich = super::rich::Controls::new(editor);
@@ -59,22 +60,22 @@ impl Draft {
             ContentPage(class = "mail-compose-page", {..drop_attrs}) {
                 PageHeader(class="mail-compose-header mail-editor-heading") {
                     IconButton(icon=IconName::ArrowLeft, label=text("mail-drafts"), on:click=move |_|self.open_folder())
-                    PageTitle {{move || if self.thread.with(|t| t.in_reply_to.is_some()) {
+                    PageTitle {{move || if self.form.thread.with(|t| t.in_reply_to.is_some()) {
                         text("mail-reply")
                     } else {
                         text("mail-compose-new-message")
                     }}}
                     PageActions {
                         IconButton(icon=IconName::Shield, size=ButtonSize::IconSm,
-                            label=Signal::derive_local(move || if self.protection.get().enabled() {
+                            label=Signal::derive_local(move || if self.form.protection.get().enabled() {
                                 gds::t!("mail-crypto-settings-active", mode=text(self.protection_choice()))
                             } else { text("mail-crypto-settings") }),
-                            active=Signal::derive_local(move || self.protection.get().enabled()),
+                            active=Signal::derive_local(move || self.form.protection.get().enabled()),
                             a11y:expanded=move || protection_open.get(),
                             on:click=move |_| { completion.close(); protection_open.update(|open| *open = !*open); })
                         row(class="mail-editor-send-group") {
                             Button(class="mail-editor-send", icon=IconName::Send, size=ButtonSize::Sm,
-                                disabled=Signal::derive_local(move || self.send_notice.get().is_some() || self.loading.get() || self.importing.get()==Some(self.active.get())),
+                                disabled=Signal::derive_local(move || self.send_notice.get().is_some() || self.loading.get() || self.importing.get()==Some(self.local.active.get())),
                                 loading=Signal::derive_local(move || self.sending.get()),
                                 on:click=move |_|self.send(mail,false)) {{text("mail-send-now")}}
                             IconButton(class="mail-editor-later", variant=ButtonVariant::Default, icon=IconName::ChevronDown, label=text("mail-send-later"), size=ButtonSize::IconSm,
@@ -97,10 +98,10 @@ impl Draft {
                 {move || self.loading.get().then(|| AnyView::new(view! {
                     PageNotice(a11y:role = Role::Status) {{text("mail-draft-loading")}}
                 }))}
-                {move || self.error.get().map(|msg| AnyView::new(view! {
+                {move || self.local.error.get().map(|msg| AnyView::new(view! {
                     PageNotice(a11y:role = Role::Alert) {
                         text {{msg}}
-                        {move||self.store.get().is_some().then(||AnyView::new(view!{
+                        {move||self.local.store.get().is_some().then(||AnyView::new(view!{
                             Button(size=ButtonSize::Sm,on:click=move |_|self.edited()){{text("mail-storage-draft-retry")}}
                         }))}
                     }
@@ -123,10 +124,10 @@ impl Draft {
                     }) {
                     column(class = "mail-compose-fields") {
                         {self.identity_selector()}
-                        {completion.field(mail,"mail-to",self.to,Some(expanded))}
+                        {completion.field(mail,"mail-to",self.form.to,Some(expanded))}
                         {move||expanded.get().then(||view!{column(class="mail-compose-copies"){
-                            {completion.field(mail,"mail-cc",self.cc,None)}
-                            {completion.field(mail,"mail-bcc",self.bcc,None)}
+                            {completion.field(mail,"mail-cc",self.form.cc,None)}
+                            {completion.field(mail,"mail-bcc",self.form.bcc,None)}
                         }})}
                     }
                     row(class="mail-compose-title-row", on:click=move |_|subject_input.focus()) {
@@ -144,9 +145,9 @@ impl Draft {
                     }
                     {rich.toolbar()}
                     {self.attachment_list()}
-                    {move||(!self.clouds.with(Vec::is_empty)).then(||AnyView::new(view!{
+                    {move||(!self.form.clouds.with(Vec::is_empty)).then(||AnyView::new(view!{
                         Button(variant=ButtonVariant::Outline,size=ButtonSize::Sm,on:click=move |_|self.cloud.show(mail)){{
-                            move||format!("{} ({})",text("mail-cloud-title"),self.clouds.with(Vec::len))
+                            move||format!("{} ({})",text("mail-cloud-title"),self.form.clouds.with(Vec::len))
                         }}
                     }))}
                     column(class = "mail-compose-body") {
@@ -154,7 +155,7 @@ impl Draft {
                             on:key_down:capture=move |ev|{if !rich.paste_key(ev){editor.key(ev);}},
                             placeholder=text("mail-compose-body-placeholder"),disabled=disabled,
                             on:focus_in=move |_|completion.close(),on:change=move |event| body.write(event.value.to_string())) {}
-                        {move || self.selected_identity.get().filter(|item| !item.signature.is_empty()).map(|item| view! {
+                        {move || self.form.selected_identity.get().filter(|item| !item.signature.is_empty()).map(|item| view! {
                             column(class="mail-compose-signature") {
                                 text(class="mail-compose-body-label") {{text("mail-identity-signature")}}
                                 text {{item.signature}}
@@ -193,7 +194,7 @@ impl Draft {
         }
         self.send_notice.set(Some("mail-compose-checking-consent"));
         let editor = StoredValue::new_local(());
-        mail.run_blocking(
+        mail.tasks.run_blocking(
             "Read saved Graph sending permission",
             move || crate::features::accounts::oauth::cached_graph_send(&profile),
             move |result| {

@@ -57,7 +57,7 @@ impl Controls {
                     Ok(Some(snapshot))
                 });
         d.importing.set(Some(t.id));
-        d.with_owner(|| {
+        d.tasks.with_owner(|| {
             drop(zgui::task::spawn_local(async move {
                 let result = task.await.map_err(anyhow::Error::from).and_then(|v| v);
                 if d.importing.try_get_untracked().is_none() {
@@ -73,7 +73,7 @@ impl Controls {
                             return;
                         };
                         if replace.is_some() {
-                            let range = d.format.with_untracked(|format| {
+                            let range = d.form.format.with_untracked(|format| {
                                 format
                                     .0
                                     .iter()
@@ -83,7 +83,7 @@ impl Controls {
                             let Some(range) = range else { return };
                             let label = format!("[{}]", a.name);
                             let len = label.len();
-                            d.attachments.update(|items| {
+                            d.form.attachments.update(|items| {
                                 items.retain(|old| old.inline != Some(id));
                                 items.push(a);
                             });
@@ -100,7 +100,7 @@ impl Controls {
                         } else {
                             let label = format!("[{}]", a.name);
                             let len = label.len();
-                            d.attachments.update(|items| items.push(a));
+                            d.form.attachments.update(|items| items.push(a));
                             self.replace(
                                 t,
                                 Fragment {
@@ -125,7 +125,7 @@ impl Controls {
     fn remove_image(self, id: Uuid) {
         let d = self.draft();
         let mut t = self.selection();
-        let range = d.format.with_untracked(|f| {
+        let range = d.form.format.with_untracked(|f| {
             f.0.iter()
                 .find(|s| s.style == Style::Image(id))
                 .map(|s| s.range.clone())
@@ -137,7 +137,7 @@ impl Controls {
     }
     pub(super) fn image_rows(self) -> AnyView {
         AnyView::new(move || {
-            let list=self.draft().attachments.get().into_iter().filter_map(|a|a.inline.map(|id|(id,a.name))).map(|(id,name)|AnyView::new(view!{
+            let list=self.draft().form.attachments.get().into_iter().filter_map(|a|a.inline.map(|id|(id,a.name))).map(|(id,name)|AnyView::new(view!{
                 row(class="mail-rich-actions"){
                     text(class="mail-status") {{name}}
                     {self.button("mail-rich-replace-image",move||self.choose_image(Some(id)))}

@@ -28,7 +28,7 @@ pub(crate) fn read(account: &Account, folder: &str) -> Result<Quota> {
         )?;
         Ok(serde_json::from_slice(&response)?)
     })();
-    crate::features::diagnostics::record(
+    crate::entities::diagnostics::record(
         Check::ImapQuota,
         match &result {
             Ok(q) => q.outcome(),

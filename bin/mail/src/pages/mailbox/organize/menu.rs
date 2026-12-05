@@ -22,7 +22,7 @@ impl Organize {
                     text("mail-org-select-all"),
                     Some(IconName::ListTodo),
                     None,
-                    mail.messages.with(|m| m.is_empty()),
+                    mail.reader.messages.with(|m| m.is_empty()),
                     false,
                     UnsyncCallback::new(move |_| {
                         open.set(false);
@@ -125,7 +125,7 @@ impl Organize {
                 Box::new(move || self.show(Dialog::Pick(Purpose::Move(t.clone(), copy)))),
             );
         }
-        let folders = mail.folders.get();
+        let folders = mail.folder.available.get();
         for (key, icon, role) in [
             ("mail-org-archive", IconName::Archive, Role::Archive),
             ("mail-org-junk", IconName::CircleAlert, Role::Junk),

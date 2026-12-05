@@ -167,7 +167,7 @@ impl Migration {
         self.report.set(None);
         self.reset_page();
         let (id, gen_id) = self.begin(Stage::Reading);
-        mail.run_blocking(
+        mail.tasks.run_blocking(
             "Preview mail migration",
             move || migration::preview(&options, &|| gen_id.load(Ordering::Acquire) == id),
             move |result| {
@@ -202,7 +202,7 @@ impl Migration {
         };
         let kind = self.kind.get_untracked();
         let (id, gen_id) = self.begin(Stage::Applying);
-        mail.run_blocking(
+        mail.tasks.run_blocking(
             "Apply reviewed mail migration",
             move || migration::apply(&plan, &|| gen_id.load(Ordering::Acquire) == id),
             move |result| {

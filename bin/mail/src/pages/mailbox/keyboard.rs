@@ -34,6 +34,13 @@ pub(super) struct Keyboard {
 }
 
 impl Keyboard {
+    pub(super) fn for_document(self) -> Self {
+        Self {
+            composing: self.composing,
+            ..Self::new()
+        }
+    }
+
     pub(super) fn new() -> Self {
         let mut dispatch = ActionDispatcher::new();
         for (_, bindings) in SECTIONS {
@@ -59,7 +66,7 @@ impl Keyboard {
         let size = self.reader.observe_border_size();
         let effect = RenderEffect::new(move |_| {
             if self.reader_focus.get()
-                && mail.showing_reader.get()
+                && mail.reader.showing_reader.get()
                 && size.get().is_some_and(|s| s.height.0 > 0.)
             {
                 self.reader.focus();
@@ -104,38 +111,40 @@ impl Keyboard {
     pub(super) fn open_row(self, mail: Mailbox, index: usize, modifiers: Modifiers) {
         let _event = zgui::reactive::enter_non_reactive_zone();
         mail.organize.click(mail, index, modifiers);
-        if mail.showing_reader.get_untracked() && !mail.organize.in_selection() {
+        if mail.reader.showing_reader.get_untracked() && !mail.organize.in_selection() {
             self.reader_focus.set(true);
         }
     }
     fn back(self, mail: Mailbox) {
         self.reader_focus.set(false);
         self.editor_focus.set(None);
-        mail.selection_intent.update(|i| *i = i.wrapping_add(1));
+        mail.folder
+            .selection_intent
+            .update(|i| *i = i.wrapping_add(1));
         mail.show_inbox();
         if mail.has_matches() {
-            mail.listing.focus_row(mail.selected.get_untracked());
+            mail.listing.focus_row(mail.reader.selected.get_untracked());
         }
     }
     fn reply(self, mail: Mailbox, reply: Response) {
         let compose = move || {
-            let messages = mail.messages.get_untracked();
-            if let Some(message) = messages.get(mail.selected.get_untracked())
+            let messages = mail.reader.messages.get_untracked();
+            if let Some(message) = messages.get(mail.reader.selected.get_untracked())
                 && message.body_cached
             {
                 self.editor_focus.set(Some(EditorFocus::Body));
                 mail.draft.respond(message, reply);
             }
         };
-        if mail.messages.with_untracked(|ms| {
-            ms.get(mail.selected.get_untracked())
+        if mail.reader.messages.with_untracked(|ms| {
+            ms.get(mail.reader.selected.get_untracked())
                 .is_some_and(|m| m.body_cached)
         }) {
             compose();
         } else {
-            let intent = mail.selection_intent.get_untracked();
+            let intent = mail.folder.selection_intent.get_untracked();
             mail.download_then(move || {
-                if mail.selection_intent.get_untracked() == intent && mail.is_mail_folder() {
+                if mail.folder.selection_intent.get_untracked() == intent && mail.is_mail_folder() {
                     compose();
                 }
             });
@@ -206,15 +215,15 @@ impl Keyboard {
             Command::Open
                 if folder
                     && focus.is_none()
-                    && !mail.showing_reader.get_untracked()
+                    && !mail.reader.showing_reader.get_untracked()
                     && !mail.organize.in_selection()
                     && mail.has_matches() =>
             {
-                self.open_row(mail, mail.selected.get_untracked(), event.modifiers);
+                self.open_row(mail, mail.reader.selected.get_untracked(), event.modifiers);
             }
             Command::Search if mail.search.can_focus() => mail.search.focus(),
             Command::Find if mail.reader_present() && !text_entry => {
-                mail.find_shortcut.update(|n| *n = n.wrapping_add(1))
+                mail.reader.find_shortcut.update(|n| *n = n.wrapping_add(1))
             }
             Command::New => {
                 self.editor_focus.set(Some(EditorFocus::Recipient));
@@ -231,10 +240,11 @@ impl Keyboard {
             Command::Back
                 if folder
                     && !text_entry
-                    && (mail.showing_reader.get_untracked() || mail.organize.in_selection()) =>
+                    && (mail.reader.showing_reader.get_untracked()
+                        || mail.organize.in_selection()) =>
             {
                 mail.organize.reset();
-                if mail.showing_reader.get_untracked()
+                if mail.reader.showing_reader.get_untracked()
                     && let Some(state) = mail.profiles.previous_search.get_untracked()
                 {
                     self.reader_focus.set(false);
@@ -247,7 +257,9 @@ impl Keyboard {
                 let next = command == Command::NextRow;
                 match mail.adjacent(next) {
                     Some(Neighbor::Row(i)) => {
-                        mail.selection_intent.update(|n| *n = n.wrapping_add(1));
+                        mail.folder
+                            .selection_intent
+                            .update(|n| *n = n.wrapping_add(1));
                         mail.select(i);
                         mail.listing.focus_row(i);
                     }
@@ -290,7 +302,8 @@ impl Mailbox {
             && !self.search.is_open_untracked()
             && !self.conversations.is_open_untracked()
             && (self.archive.open.get_untracked()
-                || (!self.single_pane.get_untracked() || self.showing_reader.get_untracked())
+                || (!self.single_pane.get_untracked()
+                    || self.reader.showing_reader.get_untracked())
                     && self.has_matches())
     }
 }

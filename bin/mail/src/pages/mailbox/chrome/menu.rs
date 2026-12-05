@@ -121,7 +121,7 @@ impl Mailbox {
                     false,
                     false,
                     after_close(open, move || {
-                        self.diagnostics.show(self);
+                        self.diagnostics.show();
                     }),
                 );
                 let mut storage = MenuModel::new();
@@ -149,11 +149,11 @@ impl Mailbox {
                     text("mail-evict-title"),
                     None,
                     None,
-                    self.epoch.get().is_none() || self.draft.visible.get(),
+                    self.folder.epoch.get().is_none() || self.draft.visible.get(),
                     false,
                     after_close(open, move || {
                         self.folder_tools
-                            .confirm_eviction(self.active_folder.get_untracked());
+                            .confirm_eviction(self.folder.active.get_untracked());
                     }),
                 );
                 model.push(MenuEntry::Submenu {

@@ -64,20 +64,21 @@ impl Panel {
         }
         self.working.set(true);
         c.notice.set(String::new());
-        mail.run_blocking("Update CardDAV address book", work, move |out| {
-            if self.working.try_get_untracked().is_none() {
-                return;
-            }
-            self.working.set(false);
-            c.refresh(mail);
-            match out {
-                Ok(next) => self.open(next),
-                Err(e) if matches!(carddav::http_status(&e), Some(401 | 403)) => {
-                    c.notice.set(text("mail-dav-access-error"))
+        mail.tasks
+            .run_blocking("Update CardDAV address book", work, move |out| {
+                if self.working.try_get_untracked().is_none() {
+                    return;
                 }
-                Err(e) => c.notice.set(format!("{e:#}")),
-            }
-        })
+                self.working.set(false);
+                c.refresh(mail);
+                match out {
+                    Ok(next) => self.open(next),
+                    Err(e) if matches!(carddav::http_status(&e), Some(401 | 403)) => {
+                        c.notice.set(text("mail-dav-access-error"))
+                    }
+                    Err(e) => c.notice.set(format!("{e:#}")),
+                }
+            })
     }
     pub fn view(self, c: Contacts, mail: Mailbox) -> AnyView {
         AnyView::new(move || match self.screen.get() {

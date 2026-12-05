@@ -114,6 +114,10 @@ app → pages → widgets → features → entities → shared
 | `entities` | Domain state, storage & protocol models | `file`, `location`, `preferences`, `tags` | `catalog`, `document`, `metadata`, `preferences` | `accounts`, `message`, `inbox`, `outbox` |
 | `shared` | Domain-agnostic app utilities | `i18n`, `lib` (clipboard/selection), `ui` | `i18n`, `clipboard`, `format`, `geometry`, `natural_sort`, `sort` | `i18n`, `data`, `keyring`, `network` |
 
+Mail's `Mailbox` composes the window. `Reading` owns message selection and rendering, and `FolderState` owns the active folder and its outstanding requests. An archived message has its own reader and task scope and uses the window's composer and attachment actions. `compose::form::Form` snapshots the editable fields. `compose::local::DraftBook` tracks revisions and queues writes for shutdown checkpoints.
+
+Mail transport records typed connection outcomes in `entities::diagnostics` and writes server originals through `entities::archive`. The inbox consumes message labels and MIME inspection through `entities::message::x::inbox`.
+
 ## Shared Library Boundaries (`src/`)
 
 `src/lib.rs` exposes six top-level modules:

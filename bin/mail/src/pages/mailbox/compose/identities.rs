@@ -23,10 +23,10 @@ impl Draft {
         }
         let selected = Binding::controlled(
             Signal::derive_local(move || {
-                if let Some(item) = self.selected_identity.get() {
+                if let Some(item) = self.form.selected_identity.get() {
                     return item.id.to_string();
                 }
-                if let Some(address) = self.sender_hint.get() {
+                if let Some(address) = self.form.sender_hint.get() {
                     return self.identities.with(|items| {
                         items
                             .iter()
@@ -45,8 +45,8 @@ impl Draft {
                     .identities
                     .with_untracked(|v| v.iter().find(|i| i.id.to_string() == value).cloned())
                 {
-                    self.sender_hint.set(None);
-                    self.selected_identity.set(Some(item));
+                    self.form.sender_hint.set(None);
+                    self.form.selected_identity.set(Some(item));
                     self.edited();
                 }
             },
@@ -59,7 +59,7 @@ impl Draft {
                     SelectContent {
                         {move || {
                             let mut rows=self.identities.get();
-                            if let Some(saved)=self.selected_identity.get() {
+                            if let Some(saved)=self.form.selected_identity.get() {
                                 if let Some(row)=rows.iter_mut().find(|row| row.id==saved.id) { *row=saved; }
                                 else {rows.push(saved);}
                             }
@@ -76,7 +76,7 @@ impl Draft {
         let notice = RwSignal::new(String::new());
         let busy = RwSignal::new(true);
         let account = self.account.get_value();
-        mail.run_blocking(
+        mail.tasks.run_blocking(
             "Read sender identities",
             move || book(&account)?.list(),
             move |result| {
@@ -200,7 +200,7 @@ impl Manager {
         self.busy.set(true);
         self.notice.set(String::new());
         let account = self.draft.account.get_value();
-        self.mail.run_blocking(
+        self.mail.tasks.run_blocking(
             "Save sender identities",
             move || {
                 let mut db = book(&account)?;
@@ -224,10 +224,11 @@ impl Manager {
                         if let Some(item) = updated
                             && self
                                 .draft
+                                .form
                                 .selected_identity
                                 .with_untracked(|v| v.as_ref().is_some_and(|v| v.id == item.id))
                         {
-                            self.draft.selected_identity.set(Some(item));
+                            self.draft.form.selected_identity.set(Some(item));
                             self.draft.edited();
                         }
                         self.editing.set(None);

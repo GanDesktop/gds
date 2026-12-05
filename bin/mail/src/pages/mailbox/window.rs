@@ -52,7 +52,7 @@ fn mount(
                 let local = documents.is_some();
                 let mail = Mailbox::new(documents.unwrap_or_default(), single_pane, workspace, offline, profiles, services);
                 if local {
-                    mail.showing_reader.set(mail.messages.with_untracked(|items| items.len() == 1));
+                    mail.reader.showing_reader.set(mail.reader.messages.with_untracked(|items| items.len() == 1));
                 } else {
                     entry.with_value(|entry| {
                         let host = match entry { Entry::Inbox(host) => Some(host), Entry::Documents(_) => None };

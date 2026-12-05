@@ -28,7 +28,9 @@ impl Search {
                     folder: Some(folder),
                     ..
                 }) => format!("{account} · {folder}"),
-                _ if range == Range::Folder => format!("{account} · {}", mail.active_folder.get()),
+                _ if range == Range::Folder => {
+                    format!("{account} · {}", mail.folder.active.get())
+                }
                 _ => account,
             }
         })
@@ -89,7 +91,7 @@ impl Search {
             cancellation.fetch_add(1, Ordering::Relaxed);
         });
         let refresh = RenderEffect::new(move |before: Option<(bool, u64)>| {
-            let now = (self.open.get(), mail.sync_revision.get());
+            let now = (self.open.get(), mail.folder.sync_revision.get());
             if now.0
                 && before.is_some_and(|p| p.0 && p.1 != now.1)
                 && (self.unified.get_untracked()

@@ -29,11 +29,11 @@ impl Mailbox {
     }
 
     pub(super) fn folder_name(self, local: bool) -> String {
-        let folder = self.active_folder.get();
+        let folder = self.folder.active.get();
         if folder != "INBOX" {
             return folder;
         }
-        text(if local && self.epoch.get().is_none() {
+        text(if local && self.folder.epoch.get().is_none() {
             "mail-local-files"
         } else {
             "mail-folder"
@@ -45,9 +45,9 @@ impl Mailbox {
         self.close_subpage();
         self.search.leave();
         self.draft.visible.set(false);
-        self.showing_reader.set(false);
+        self.reader.showing_reader.set(false);
         self.restore_list();
-        self.target.set(None);
+        self.reader.target.set(None);
     }
 
     pub(super) fn prepare_compose(self) {
@@ -55,7 +55,7 @@ impl Mailbox {
         self.conversations.close();
         self.close_subpage();
         self.search.leave();
-        self.target.set(None);
+        self.reader.target.set(None);
     }
 
     pub(super) fn compose_new(self) {
@@ -147,7 +147,7 @@ pub(super) fn window(
                 mail.archive.footer()
             } else if !status.is_empty() {
                 status
-            } else if let Some(summary)=mail.sync_summary.get(){
+            } else if let Some(summary)=mail.folder.sync_summary.get(){
                 summary.label()
             } else if mail.offline.get() && !local && !welcome {
                 text("mail-work-offline")
@@ -185,7 +185,7 @@ pub(super) fn window(
             AboutDialog(open = about, application = Application::cargo("gds-mail")) {}
             {mail.search.library.dialog(mail)}
             {mail.privacy.dialog(mail)}
-            {mail.diagnostics.dialog(mail)}
+            {mail.diagnostics.dialog(move |export| mail.files.save(export), move |checks| mail.guide.troubleshoot(mail, checks), move || mail.privacy.show_settings())}
             {mail.files.confirmation()}
             {mail.migration.dialog(mail)}
             {folder_dialogs}
