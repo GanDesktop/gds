@@ -133,7 +133,8 @@ pub(super) fn view(
                 if !expanded.get_untracked() || busy.get_untracked() || loaded.with_untracked(Option::is_some) {return;}
                 busy.set(true);
                 let package=Arc::clone(&envelope);
-                files.run("Unpack Outlook attachment",async move {Ok(tokio::task::spawn_blocking(move||package.inspect()).await?)},move|result|{
+                let scope = gds::app::Gds::current().tasks().owner_scope("Outlook attachment");
+                files.run("Unpack Outlook attachment",async move {Ok(scope.spawn_blocking_named("Inspect Outlook attachment", move||package.inspect()).await?)},move|result|{
                     loaded.try_update(|state|*state=Some(result));
                     busy.try_update(|v|*v=false);
                 });

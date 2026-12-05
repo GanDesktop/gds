@@ -1,7 +1,7 @@
 //! A task keeps its connection settings across folder, account and window switches.
 //! The renderer and the parent process never receive a saved profile's passwords.
 use super::Protocol;
-use crate::{entities::accounts::Profile, features::accounts};
+use crate::entities::accounts::{self, Profile, credentials};
 use anyhow::{Context, Result, ensure};
 use std::{env, process::Command, sync::Arc};
 use uuid::Uuid;
@@ -81,11 +81,9 @@ impl Account {
         let Self::Saved(profile) = self else {
             unreachable!()
         };
-        let live = accounts::registry()?.get(profile.id)?;
+        let live = accounts::registry()?.connection(profile)?;
         ensure!(
-            live.enabled
-                && live.revision == profile.revision
-                && live.credential == profile.credential,
+            live.credential == profile.credential,
             "Account settings changed. Reopen this account before Gmail submission"
         );
         Ok(())
@@ -178,12 +176,8 @@ impl Account {
         match self {
             Self::Environment => Ok(Default::default()),
             Self::Saved(p) => {
-                let live = accounts::registry()?.get(p.id)?;
-                ensure!(
-                    live.enabled && live.revision == p.revision,
-                    "Account settings changed before connecting"
-                );
-                accounts::route(Some(&live), &live.settings.network, None)
+                let live = accounts::registry()?.connection(p)?;
+                credentials::route(Some(&live), &live.settings.network, None)
             }
         }
     }
@@ -201,17 +195,9 @@ impl Account {
             }
             return self.configure_network(cmd);
         };
-        let current = accounts::registry()?
-            .list()?
-            .into_iter()
-            .find(|p| p.id == profile.id)
-            .context("Account has been removed")?;
-        ensure!(
-            current.enabled && current.revision == profile.revision,
-            "Account settings changed. Reopen this account before connecting"
-        );
+        let current = accounts::registry()?.connection(profile)?;
         if let Some(g) = current.settings.graph() {
-            let (token, scope) = accounts::oauth::access(&current)?;
+            let (token, scope) = credentials::oauth::access(&current)?;
             super::graph::configure(
                 cmd,
                 &current.settings,
@@ -219,7 +205,7 @@ impl Account {
                 &scope.unwrap_or_else(|| g.scopes()),
                 &current.storage_key(true),
             )?;
-            return accounts::route(Some(&current), &current.settings.network, None)?
+            return credentials::route(Some(&current), &current.settings.network, None)?
                 .configure(cmd);
         }
         let endpoint = match protocol {
@@ -228,9 +214,9 @@ impl Account {
         };
         let oauth = current.settings.oauth.is_some();
         let secret = if oauth {
-            accounts::oauth::token(&current)
+            credentials::oauth::token(&current)
         } else {
-            accounts::passwords(&current).map(|p| match protocol {
+            credentials::passwords(&current).map(|p| match protocol {
                 Protocol::Imap => p.imap,
                 Protocol::Smtp => p.smtp,
             })
@@ -248,7 +234,7 @@ impl Account {
         } else {
             Self::set_worker(cmd, protocol, endpoint, secret, &current.settings.from);
         }
-        accounts::route(Some(&current), &current.settings.network, None)?.configure(cmd)?;
+        credentials::route(Some(&current), &current.settings.network, None)?.configure(cmd)?;
         if oauth {
             cmd.env(format!("GDS_MAIL_{}_AUTH", protocol.name()), "xoauth2");
         }

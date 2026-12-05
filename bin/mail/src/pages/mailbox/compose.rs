@@ -78,6 +78,7 @@ pub(super) struct Draft {
     subject: RwSignal<String, LocalStorage>,
     body: RwSignal<String, LocalStorage>,
     format: RwSignal<crate::entities::rich_body::Format, LocalStorage>,
+    restore_started: zgui::reactive::StoredValue<bool, LocalStorage>,
     loading: RwSignal<bool>,
     store: RwSignal<Option<Arc<Store>>, LocalStorage>,
     pending_prefill: RwSignal<Vec<Pending>, LocalStorage>,
@@ -110,7 +111,7 @@ impl Draft {
         account: transport::Account,
         offline: RwSignal<bool>,
     ) -> Self {
-        let draft = Self {
+        Self {
             protection: RwSignal::new(Default::default()),
             server: replica::Panel::new(offline),
             cloud: cloud::Panel::new(),
@@ -133,6 +134,7 @@ impl Draft {
             subject: RwSignal::new_local(String::new()),
             body: RwSignal::new_local(String::new()),
             format: RwSignal::new_local(Default::default()),
+            restore_started: zgui::reactive::StoredValue::new_local(false),
             loading: RwSignal::new(true),
             store: RwSignal::new_local(None),
             pending_prefill: RwSignal::new_local(Vec::new()),
@@ -151,23 +153,34 @@ impl Draft {
             status,
             revision: RwSignal::new(0),
             error: RwSignal::new(None),
-        };
-        let task = Gds::current().tasks().scope().spawn_blocking_named(
-            "Restore compose draft",
-            move || -> Result<_> {
-                let (store, entries) = Store::for_account(&data_dir()?, &account)?;
-                let identities = if account.sender_address().is_some()
-                    && (account.has_incoming() || account.has_outgoing())
-                {
-                    crate::features::identities::book(&account).and_then(|book| book.list())
-                } else {
-                    Ok(Vec::new())
-                };
-                let (_, conflicts) = store.server_entries()?;
-                let managed = store.has_server_state()?;
-                Ok((store, entries, identities, conflicts, managed))
-            },
-        );
+        }
+    }
+
+    pub(super) fn restore(self) {
+        if self.restore_started.get_value() {
+            return;
+        }
+        self.restore_started.set_value(true);
+        self.with_owner(|| self.load());
+    }
+
+    fn load(self) {
+        let draft = self;
+        let account = self.account.get_value();
+        let scope = Gds::current().tasks().owner_scope("Mail composer");
+        let task = scope.spawn_blocking_named("Restore compose draft", move || -> Result<_> {
+            let (store, entries) = Store::for_account(&data_dir()?, &account)?;
+            let identities = if account.sender_address().is_some()
+                && (account.has_incoming() || account.has_outgoing())
+            {
+                crate::features::identities::book(&account).and_then(|book| book.list())
+            } else {
+                Ok(Vec::new())
+            };
+            let (_, conflicts) = store.server_entries()?;
+            let managed = store.has_server_state()?;
+            Ok((store, entries, identities, conflicts, managed))
+        });
         let checkpoints =
             zgui::reactive::use_context::<crate::features::draft::checkpoints::Checkpoints>();
         draft.with_owner(|| {
@@ -209,7 +222,6 @@ impl Draft {
             }));
         });
         draft.watch_server();
-        draft
     }
 
     fn with_owner(self, f: impl FnOnce()) {
@@ -337,6 +349,7 @@ impl Draft {
         self.visible.set(true);
     }
     pub fn new_message(self) {
+        self.restore();
         if self.loading.get_untracked() {
             self.pending_prefill.update(|q| q.push(Pending::New));
             return;
@@ -350,6 +363,7 @@ impl Draft {
         );
     }
     pub fn open_folder(self) {
+        self.restore();
         if let Some(store) = self.store.get_untracked() {
             store.protect_server_editor(None);
         }
@@ -361,6 +375,7 @@ impl Draft {
         self.server_sync();
     }
     fn prefill(self, mut fields: Fields) {
+        self.restore();
         if self.loading.get_untracked() {
             self.pending_prefill
                 .update(|q| q.push(Pending::Prefill(fields)));
@@ -390,6 +405,7 @@ impl Draft {
         });
     }
     pub fn respond(self, message: &Message, response: Response) {
+        self.restore();
         if self.loading.get_untracked() {
             self.pending_prefill
                 .update(|q| q.push(Pending::Response(message.raw.clone(), response)));

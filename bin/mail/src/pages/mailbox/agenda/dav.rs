@@ -46,6 +46,7 @@ pub(super) fn show(a: Account, offline: RwSignal<bool>, display: super::Preferen
         windows.open(
             gds::ui::window::workspace_options(text("mail-caldav-title"), None),
             move || {
+                crate::pages::mailbox::styles::install();
                 let p = Page {
                     display,
                     account: StoredValue::new_local(a.clone()),

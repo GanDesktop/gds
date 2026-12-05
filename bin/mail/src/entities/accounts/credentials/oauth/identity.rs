@@ -13,18 +13,18 @@ use uuid::Uuid;
 const CONSUMER: &str = "9188040d-6c67-4c5b-b112-36a304b66dad";
 
 #[derive(Clone, Serialize, Deserialize, Eq, PartialEq, Debug)]
-pub(super) struct Principal {
+pub(crate) struct Principal {
     issuer: String,
     subject: String,
 }
 
 impl Principal {
-    pub(super) fn personal(&self) -> bool {
+    pub(crate) fn personal(&self) -> bool {
         self.issuer == format!("https://login.microsoftonline.com/{CONSUMER}/v2.0")
     }
 }
 
-pub(super) fn verify(
+pub(crate) fn verify(
     settings: &Settings,
     grant: &mut Grant,
     nonce: &str,

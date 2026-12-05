@@ -55,6 +55,9 @@ struct Arguments {
     /// Open this build in its own process when another desktop instance is running.
     #[arg(long, conflicts_with = "export_html")]
     new_instance: bool,
+    /// Enable in-memory logs and the desktop task viewer.
+    #[arg(long)]
+    enable_logs: bool,
     /// Open EML paths, local file URIs or editable mailto links.
     #[arg(value_name = "FILE_OR_URI")]
     files: Vec<PathBuf>,
@@ -255,7 +258,12 @@ enum Operation {
     },
 }
 
-fn operate(operation: Operation, account: &transport::Account, offline: bool) -> Result<()> {
+fn operate(
+    operation: Operation,
+    account: &transport::Account,
+    offline: bool,
+    tasks: &gds::service::task_manager::Scope,
+) -> Result<()> {
     match operation {
         Operation::Protection(command) => return protection::run(account, command),
         Operation::Smime(command) => return smime::run(account, command),
@@ -264,7 +272,7 @@ fn operate(operation: Operation, account: &transport::Account, offline: bool) ->
         Operation::Meetings(command) => meetings::run(account, command, offline)?,
         Operation::Diagnostics(command) => diagnostics::run(command, || Ok(account.clone()))?,
         Operation::Contacts(command) => contacts::run(account, command)?,
-        Operation::Migrate(command) => migrate::run(command)?,
+        Operation::Migrate(command) => migrate::run(command, tasks)?,
         Operation::Archive(command) => archive::run(command, || Ok(account.clone()))?,
         Operation::Pop3(command) => pop3::run(command)?,
         Operation::Identities(command) => identities::run(account, command)?,
@@ -281,7 +289,7 @@ fn operate(operation: Operation, account: &transport::Account, offline: bool) ->
             serde_json::to_string_pretty(&transport::jmap::session(account)?)?
         ),
         Operation::Accounts(action) => accounts::run(action)?,
-        Operation::Sync(command) => sync::run(account, command)?,
+        Operation::Sync(command) => sync::run(account, command, tasks)?,
         Operation::Storage(command) => storage::run(account, command)?,
         Operation::Download(command) => download::run(account, command)?,
         Operation::Rules(command) => rules::run(account, command)?,
@@ -558,9 +566,23 @@ pub(crate) fn run(samples: &[&[u8]]) -> Result<()> {
             args.account,
             args.offline,
             args.new_instance,
+            args.enable_logs,
             samples,
         );
     };
+    let supervisor = gds::service::task_manager::Supervisor::new(false)?;
+    let _keyring = crate::shared::keyring::Session::bind(supervisor.scope())?;
+    let result = run_command(operation, args.account, args.offline, &supervisor.scope());
+    supervisor.shutdown();
+    result
+}
+
+fn run_command(
+    operation: Operation,
+    account: Option<uuid::Uuid>,
+    offline: bool,
+    tasks: &gds::service::task_manager::Scope,
+) -> Result<()> {
     let activate = match &operation {
         Operation::Backup(command) => matches!(command, backup::Command::Activate),
         Operation::Outbox {
@@ -572,24 +594,23 @@ pub(crate) fn run(samples: &[&[u8]]) -> Result<()> {
     match operation {
         Operation::Backup(command) => backup::run(command),
         Operation::Diagnostics(command) => {
-            diagnostics::run(command, || transport::Account::start(args.account))
+            diagnostics::run(command, || transport::Account::start(account))
         }
         Operation::Pop3(command) => {
             anyhow::ensure!(
-                args.account.is_none(),
+                account.is_none(),
                 "POP3 commands take a POP3 source ID directly"
             );
             pop3::run(command)
         }
-        Operation::Migrate(command) => migrate::run(command),
-        Operation::Archive(command) => {
-            archive::run(command, || transport::Account::start(args.account))
-        }
+        Operation::Migrate(command) => migrate::run(command, tasks),
+        Operation::Archive(command) => archive::run(command, || transport::Account::start(account)),
         Operation::Accounts(action) => accounts::run(action),
         operation => operate(
             operation,
-            &transport::Account::start(args.account)?,
-            args.offline,
+            &transport::Account::start(account)?,
+            offline,
+            tasks,
         ),
     }
 }

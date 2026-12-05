@@ -1,4 +1,4 @@
-use std::time::SystemTime;
+use std::{rc::Rc, time::SystemTime};
 
 use zgui::prelude::*;
 use zgui::reactive::{LocalStorage, Memo};
@@ -31,6 +31,37 @@ pub(super) fn install_time_stylesheets() {
     zgui::view::install_stylesheet(TIME_SHEET, TIME_CSS);
 }
 
+/// Window-local formatting for calendars and regional date preferences.
+#[derive(Clone)]
+pub struct TimestampFormatter {
+    presentation: Rc<dyn Fn(Format, Option<SystemTime>, SystemTime) -> Presentation>,
+    precise: Rc<dyn Fn(SystemTime) -> String>,
+}
+
+impl TimestampFormatter {
+    pub fn provide(
+        presentation: impl Fn(Format, Option<SystemTime>, SystemTime) -> Presentation + 'static,
+        precise: impl Fn(SystemTime) -> String + 'static,
+    ) {
+        zgui::reactive::provide_local_context(Self {
+            presentation: Rc::new(presentation),
+            precise: Rc::new(precise),
+        });
+    }
+
+    fn presentation(
+        formatter: Option<&Self>,
+        fmt: Format,
+        value: Option<SystemTime>,
+    ) -> Presentation {
+        let now = now();
+        match formatter {
+            Some(f) => (f.presentation)(fmt, value, now),
+            None => fmt.presentation(value, now),
+        }
+    }
+}
+
 /// Timestamp builder usable directly inside `view!` expressions or via [`TimestampView`].
 #[derive(Clone, Copy, Debug)]
 pub struct Timestamp {
@@ -56,7 +87,11 @@ impl Timestamp {
     #[must_use]
     pub fn render_text(self) -> String {
         let fmt = self.override_format.unwrap_or_else(format);
-        format_presentation(fmt.presentation(self.value, now()))
+        format_presentation(TimestampFormatter::presentation(
+            zgui::reactive::use_local_context::<TimestampFormatter>().as_ref(),
+            fmt,
+            self.value,
+        ))
     }
 }
 
@@ -83,19 +118,30 @@ pub fn TimestampView(
     install_time_stylesheets();
     let ticks = tick_signal();
     let has_value = Memo::new(move |_| value.with(Option::is_some));
-    let tooltip_text = Signal::derive_local(move || value.get().map(precise).unwrap_or_default());
+    let formatter = zgui::reactive::use_local_context::<TimestampFormatter>();
+    let tooltip_formatter = formatter.clone();
+    let tooltip_text = Signal::derive_local(move || {
+        value
+            .get()
+            .map(|value| match &tooltip_formatter {
+                Some(f) => (f.precise)(value),
+                None => precise(value),
+            })
+            .unwrap_or_default()
+    });
     let label_ref = node_ref.unwrap_or_default();
 
     move || {
         let label_class = class.clone();
         let label_attrs = attrs.clone();
+        let formatter = formatter.clone();
         let label = view! {
             text(class = "gds-timestamp", node_ref = label_ref, class = label_class, {..label_attrs}) {{move || {
                 let fmt = override_format.unwrap_or_else(format);
                 if fmt == Format::Relative {
                     let _ = ticks.get();
                 }
-                format_presentation(fmt.presentation(value.get(), now()))
+                format_presentation(TimestampFormatter::presentation(formatter.as_ref(), fmt, value.get()))
             }}}
         };
 

@@ -11,6 +11,7 @@ use zgui_ui::{
 
 impl Draft {
     pub(in crate::pages::mailbox) fn manage_identities(self) {
+        self.restore();
         self.visible.set(true);
         self.managing_identities.set(true);
     }

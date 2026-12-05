@@ -17,6 +17,7 @@ MARKER = "# Managed by GDS install-dev"
 APPLICATIONS = {
     "files": ("io.github.GanDesktop.GdsFiles", "System;FileTools;FileManager;"),
     "agents": ("io.github.GanDesktop.GdsAgents", "Development;Utility;"),
+    "mail": ("io.github.GanDesktop.Mail", "Network;Email;"),
     "images": ("io.github.GanDesktop.GdsImages", "Graphics;2DGraphics;RasterGraphics;Viewer;"),
 }
 
@@ -119,10 +120,10 @@ def main():
     applications = Path(os.environ.get("XDG_DATA_HOME") or Path.home() / ".local/share") / "applications"
     selected = [args.application]
     if args.application == "all":
-        selected = list(APPLICATIONS) if args.remove else ["files", "images"]
+        selected = list(APPLICATIONS) if args.remove else ["files", "images", "mail"]
     for app in selected:
         app_id, categories = APPLICATIONS[app]
-        binary = project / "target/debug" / f"gds-{app}"
+        binary = Path(os.environ.get("CARGO_TARGET_DIR") or project / "target") / "debug" / f"gds-{app}"
         launcher = Path.home() / ".local/bin" / f"gds-{app}"
         desktop = applications / f"{app_id}.desktop"
         backups = [(launcher, state / f"{app}-launcher.previous"), (desktop, state / f"{app}-desktop.previous")]
@@ -148,11 +149,12 @@ def main():
                 localized.append(f"{key}{suffix}={value}")
         desktop_labels = "\n".join(localized)
         icon = project / "assets" / app / "icon-desktop.svg"
-        command = shlex.join([runtime, str(binary)])
+        app_runtime = os.environ.get("GDS_MAIL_DEV_RUNTIME", runtime) if app == "mail" else runtime
+        command = shlex.join([app_runtime, str(binary)])
         for path, backup in backups:
             save_original(path, backup)
         write(launcher, f'#!/usr/bin/env bash\n{MARKER}\nexec {command} "$@"\n', 0o755)
-        arguments = " -- %U" if app == "files" else (" -- %f" if app == "images" else "")
+        arguments = " -- %U" if app in ("files", "mail") else (" -- %f" if app == "images" else "")
         if app == "files":
             extra_entries = "MimeType=inode/directory;\nActions=new-window;\nStartupNotify=true\n"
             extra_sections = f"""
@@ -161,6 +163,9 @@ Name=New Window
 Name[zh_CN]=新建窗口
 Exec={desktop_argument(launcher)} --new-window
 """
+        elif app == "mail":
+            extra_entries = "MimeType=x-scheme-handler/mailto;message/rfc822;\nStartupNotify=true\n"
+            extra_sections = ""
         elif app == "images":
             image_mimes = tomllib.loads((project / "assets/images/mime-types.toml").read_text())[
                 "mime_types"

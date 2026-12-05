@@ -19,7 +19,7 @@ dev app *args:
 shell:
     {{ develop }}
 
-# 构建 Files、Images 与 Portal（可指定 files / images / portal / all）。
+# 构建 Files、Images、Mail 与 Portal（可指定 files / images / mail / portal / all）。
 build app="all":
     @just _cargo build "$@"
 
@@ -99,7 +99,11 @@ install-dev app="files":
     just _cargo build "$1" --locked
     runtime_profile="${XDG_STATE_HOME:-$HOME/.local/state}/gds/development/environment"
     mkdir -p "$(dirname "$runtime_profile")"
-    {{ develop }} --profile "$runtime_profile" --command python3 scripts/install-dev.py "$1"
+    if [[ "$1" == mail || "$1" == all ]]; then
+        nix develop --impure --expr 'import ./bin/mail/shell.nix' --profile "$runtime_profile" --command python3 scripts/install-dev.py "$1"
+    else
+        {{ develop }} --profile "$runtime_profile" --command python3 scripts/install-dev.py "$1"
+    fi
 
 # 移除开发版入口，恢复此前的命令和桌面入口。
 uninstall-dev app="all":
@@ -107,19 +111,19 @@ uninstall-dev app="all":
 
 # 检查全部 Rust 目标。
 check:
-    {{ develop }} --command cargo check --workspace --features files,images,portal --all-targets
+    {{ develop }} --command cargo check --workspace --features files,images,mail,portal --all-targets
 
 # 检查代码格式与全部 Clippy 规范门禁。
 lint:
     #!/usr/bin/env bash
     set -euo pipefail
     {{ develop }} --command cargo fmt --all --check
-    {{ develop }} --command cargo clippy --workspace --features gui-tests,files-e2e,images,portal --lib --bins -- -D clippy::disallowed_methods -D warnings
-    {{ develop }} --command cargo clippy --workspace --features gui-tests,files-e2e,images,portal --all-targets -- -D warnings
+    {{ develop }} --command cargo clippy --workspace --features gui-tests,files-e2e,images,mail,portal --lib --bins -- -D clippy::disallowed_methods -D warnings
+    {{ develop }} --command cargo clippy --workspace --features gui-tests,files-e2e,images,mail,portal --all-targets -- -D warnings
 
 # 运行测试，可传测试名称等 Cargo 参数。
 test *args:
-    {{ develop }} --command cargo test --workspace --features files,images,portal "$@"
+    nix develop --impure --expr 'import ./bin/mail/shell.nix' --command cargo test --workspace --features files,images,mail,portal "$@"
 
 # 为真实桌面 VM 构建 Files 和 Images 普通版本，并打包精确源码和运行依赖。
 e2e-build:
@@ -167,21 +171,25 @@ _cargo command app *args:
     case "$app" in
         all)
             if [ "$command" = run ]; then
-                printf '%s\n' '启动时请指定目标：just dev files / images / portal' >&2
+                printf '%s\n' '启动时请指定目标：just dev files / images / mail / portal' >&2
                 exit 2
             fi
-            targets=(--bins --features files,images,portal)
+            targets=(--bins --features files,images,mail,portal)
             ;;
         files) targets=(--bin gds-files --features files) ;;
+        mail) targets=(--bin gds-mail --features mail) ;;
         images) targets=(--bin gds-images --features images) ;;
         portal) targets=(--bin xdg-desktop-portal-gds --features portal) ;;
         *)
-            printf '未知应用：%s；可选 files、images、portal\n' "$app" >&2
+            printf '未知应用：%s；可选 files、images、mail、portal\n' "$app" >&2
             exit 2
             ;;
     esac
     if [ "$command" = run ]; then
         targets+=(--)
+    fi
+    if [[ "$command" == run && "$app" == mail ]]; then
+        exec nix develop --impure --expr 'import ./bin/mail/shell.nix' --command cargo "$command" "${targets[@]}" "$@"
     fi
     {{ develop }} --command cargo "$command" "${targets[@]}" "$@"
 

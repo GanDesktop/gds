@@ -13,6 +13,29 @@ pub enum Error {
     Subscriber(#[from] tracing_subscriber::util::TryInitError),
 }
 
+/// Keeps native-library logging enabled through application shutdown.
+pub struct Session(Option<Store>);
+
+impl Session {
+    /// # Errors
+    /// Reports an invalid filter or an already installed subscriber.
+    pub fn start(default_filter: &str, enable_logs: bool) -> Result<Self, Error> {
+        init_tracing(default_filter, enable_logs).map(Self)
+    }
+
+    pub fn store(&self) -> Option<Store> {
+        self.0.clone()
+    }
+}
+
+impl Drop for Session {
+    fn drop(&mut self) {
+        // EGL vendor destructors can call the log facade after the main thread has
+        // destroyed tracing-subscriber's formatting buffer.
+        log::set_max_level(log::LevelFilter::Off);
+    }
+}
+
 /// Install stderr diagnostics and optionally collect logs for the GUI viewer.
 /// RUST_LOG overrides the defaults. File-picker stdout stays reserved for JSON.
 ///

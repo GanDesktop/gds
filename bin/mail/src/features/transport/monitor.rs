@@ -14,7 +14,7 @@ pub(crate) use lane::{Phase, Snapshot};
 use std::{
     collections::{BTreeMap, HashMap},
     fmt,
-    sync::{Arc, Mutex},
+    sync::{Arc, Mutex, Once},
     time::Duration,
 };
 use tokio::sync::watch;
@@ -50,26 +50,32 @@ fn cause(err: &anyhow::Error) -> Failure {
 
 type Lanes = BTreeMap<(String, String), Arc<Lane>>;
 pub(crate) struct Hub {
+    scope: gds::service::task_manager::Scope,
     shutdown: CancellationToken,
+    listener: Once,
     retired: Mutex<Vec<Arc<Lane>>>,
     lanes: Mutex<Lanes>,
     changed: watch::Sender<u64>,
 }
 impl Hub {
-    pub(crate) fn new() -> Self {
+    pub(crate) fn new(scope: gds::service::task_manager::Scope) -> Self {
         Self {
+            scope,
             shutdown: CancellationToken::new(),
+            listener: Once::new(),
             retired: Mutex::default(),
             lanes: Mutex::default(),
             changed: watch::channel(0).0,
         }
     }
     /// The process scope owns the system listener independently of individual windows.
-    pub(crate) fn listen(self: &Arc<Self>, tasks: &gds::service::task_manager::Scope) {
-        drop(tasks.spawn_cancellable_named(
-            "Listen for network recovery and resume",
-            system::listen(Arc::downgrade(self), self.shutdown.clone()),
-        ));
+    pub(crate) fn listen(self: &Arc<Self>) {
+        self.listener.call_once(|| {
+            drop(self.scope.spawn_cancellable_named(
+                "Listen for network recovery and resume",
+                system::listen(Arc::downgrade(self), self.shutdown.clone()),
+            ))
+        });
     }
     pub(crate) fn subscribe(&self) -> watch::Receiver<u64> {
         self.changed.subscribe()
@@ -122,13 +128,21 @@ impl Hub {
         for (key, folder, account, online) in resume {
             lanes.insert(
                 (key.clone(), folder.clone()),
-                Lane::start(account, key, folder, online, self.changed.clone())?,
+                Lane::start(
+                    &self.scope,
+                    account,
+                    key,
+                    folder,
+                    online,
+                    self.changed.clone(),
+                )?,
             );
         }
         for (key, account) in accounts {
             let id = (key.clone(), "INBOX".to_owned());
             if let std::collections::btree_map::Entry::Vacant(slot) = lanes.entry(id) {
                 slot.insert(Lane::start(
+                    &self.scope,
                     account.clone(),
                     key.clone(),
                     "INBOX".into(),
@@ -166,7 +180,14 @@ impl Hub {
             lane.request(before);
             return Ok(());
         }
-        let lane = Lane::start(account.clone(), key, folder, false, self.changed.clone())?;
+        let lane = Lane::start(
+            &self.scope,
+            account.clone(),
+            key,
+            folder,
+            false,
+            self.changed.clone(),
+        )?;
         lane.request(before);
         lanes.insert(id, lane);
         Ok(())

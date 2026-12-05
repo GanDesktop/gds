@@ -49,5 +49,8 @@ async fn failed_startup_or_closed_host_rejects_the_open_request() {
     let (app, Inbox { requests, ready }) = Application::channel();
     ready.send_replace(true);
     drop(requests);
-    assert!(app.send(request("closed")).await.is_err());
+    assert!(matches!(
+        app.send(request("closed")).await,
+        Err(zbus::fdo::Error::Disconnected(_))
+    ));
 }

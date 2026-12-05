@@ -47,6 +47,7 @@ impl QueueView {
         self.show_item(mail, None);
     }
     pub(super) fn show_item(self, mail: Mailbox, id: Option<Uuid>) {
+        mail.draft.restore();
         mail.draft.visible.set(true);
         self.open.set(true);
         self.selected.set(id);

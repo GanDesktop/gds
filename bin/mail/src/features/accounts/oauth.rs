@@ -3,9 +3,12 @@
 mod callback;
 mod desktop;
 mod google;
-mod identity;
-mod provider;
 use super::{clean_retired, mutation_lock, put, registry, stored};
+use crate::entities::accounts::credentials::oauth::{Endpoints, Grant, verify};
+pub(crate) use crate::entities::accounts::credentials::oauth::{
+    GmailProfileError, cached_graph_send,
+};
+pub(super) use crate::entities::accounts::credentials::oauth::{access, token};
 use crate::entities::accounts::{
     Profile, Settings,
     oauth::{Provider, Registration},
@@ -13,8 +16,7 @@ use crate::entities::accounts::{
 use anyhow::{Context, Result, ensure};
 use callback::Callback;
 pub(crate) use desktop::microsoft_desktop;
-pub(crate) use google::{GmailProfileError, google_desktop};
-use provider::{Endpoints, Grant};
+pub(crate) use google::google_desktop;
 use serde_json::json;
 use std::sync::atomic::{AtomicBool, Ordering};
 use url::Url;
@@ -128,7 +130,7 @@ impl Flow {
             &self.route,
         )?;
         ensure!(!cancel.load(Ordering::Acquire), "Authorization cancelled");
-        identity::verify(
+        verify(
             &self.settings,
             &mut grant,
             &self.identity_nonce,
@@ -139,7 +141,7 @@ impl Flow {
             && grant
                 .principal
                 .as_ref()
-                .is_some_and(identity::Principal::personal)
+                .is_some_and(|principal| principal.personal())
         {
             // A common authority resolves the user's tenant only after the token exchange.
             self.settings.smtp.host = "smtp-mail.outlook.com".into();
@@ -194,75 +196,6 @@ impl Flow {
         clean_retired(&store)?;
         Ok(profile)
     }
-}
-
-pub(crate) fn token(profile: &Profile) -> Result<String> {
-    Ok(access(profile)?.0)
-}
-/// Consult the last token response locally, including any scope reduction during refresh.
-pub(crate) fn cached_graph_send(profile: &Profile) -> Result<bool> {
-    let graph = profile.settings.graph().context("Missing Graph profile")?;
-    let grant: Grant = stored(profile)?;
-    Ok(graph.send
-        && grant
-            .scope
-            .as_deref()
-            .is_none_or(|scope| graph.granted(scope, "Mail.Send")))
-}
-
-pub(crate) fn access(profile: &Profile) -> Result<(String, Option<String>)> {
-    let _lock = mutation_lock()?;
-    let mut store = registry()?;
-    let mut current = store.get(profile.id)?;
-    ensure!(
-        current.enabled && current.revision == profile.revision && !current.credential.is_nil(),
-        "Account disconnected or changed. Reopen Account settings"
-    );
-    let client = current
-        .settings
-        .oauth
-        .as_ref()
-        .context("Missing OAuth registration")?;
-    let mut grant: Grant = stored(&current)?;
-    ensure!(
-        !matches!(client.service, Provider::Microsoft { .. }) || grant.principal.is_some(),
-        "Sign in again in Account settings to verify the Microsoft identity of this older profile"
-    );
-    let route = crate::shared::network::Route {
-        network: current.settings.network.clone(),
-        login: grant.proxy.clone(),
-    };
-    let verify_google = matches!(client.service, Provider::Google)
-        && !grant
-            .google_mailbox
-            .as_ref()
-            .is_some_and(|m| m.eq_ignore_ascii_case(&current.settings.imap.user));
-    if !grant.stale() && !verify_google {
-        return Ok((grant.access_token, grant.scope));
-    }
-    if grant.stale() {
-        let next = match grant.refresh(client, &route) {
-            Err(error) if error.is::<provider::InvalidGrant>() => {
-                current.enabled = false;
-                current.credential = Uuid::nil();
-                store.save(&current)?;
-                clean_retired(&store)?;
-                return Err(error);
-            }
-            result => result?,
-        };
-        // A migrated grant remains unusable for mail until its owner is
-        // verified. Keep a rotated refresh token if the profile API is offline.
-        if verify_google && grant.refresh_token != next.refresh_token {
-            put(&current, &next, true)?;
-        }
-        grant = next;
-    }
-    if verify_google {
-        identity::verify_google(&mut grant, &current.settings.imap.user, &route)?;
-    }
-    put(&current, &grant, true)?;
-    Ok((grant.access_token, grant.scope))
 }
 
 #[derive(Clone, Copy)]

@@ -84,6 +84,7 @@ fn now() -> u64 {
 }
 impl Lane {
     pub fn start(
+        scope: &gds::service::task_manager::Scope,
         account: Account,
         key: String,
         folder: String,
@@ -132,9 +133,11 @@ impl Lane {
             changed,
         });
         let runner = lane.clone();
-        let thread = std::thread::Builder::new()
-            .name("mail-folder-sync".into())
-            .spawn(move || runner.run())?;
+        let thread = scope.spawn_thread_named(
+            "Synchronize mail folder",
+            std::thread::Builder::new().name("mail-folder-sync".into()),
+            move || runner.run(),
+        )?;
         *lane.thread.lock().expect("sync worker") = Some(thread);
         Ok(lane)
     }

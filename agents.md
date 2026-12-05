@@ -12,7 +12,7 @@ Reject keyhole-style local patching:
 
 ## Project Goal & Platform Support
 
-GDS (Gan Desktop Suit) is a suite of native desktop applications built around one shared visual language. Currently, `gds-files` and `gds-images` (on `zgui`) and the UI-independent `xdg-desktop-portal-gds` are active binary targets; `agents` and `nixes` retain their source on disk while excluded from active build, lint, and test targets until migrated.
+GDS (Gan Desktop Suit) is a suite of native desktop applications built around one shared visual language. Currently, `gds-files`, `gds-images` and `gds-mail` (on `zgui`) and the UI-independent `xdg-desktop-portal-gds` are active binary targets; `agents` and `nixes` retain their source on disk while excluded from active build, lint, and test targets until migrated.
 
 - **Primary target**: Linux + Wayland (verified internally first on NixOS + Niri; user-facing docs present Linux + Wayland as the primary target without over-indexing on internal test setups).
 - **Secondary target**: Linux + X11 (`zgui` winit X11 backend).
@@ -27,12 +27,12 @@ GDS (Gan Desktop Suit) is a suite of native desktop applications built around on
 
 ## Repository & Crate Architecture
 
-- **Single root crate**: Shared library code lives in `src/lib.rs` (default features empty). `gds-files` (`bin/files/src/`), `gds-images` (`bin/images/src/`), and `xdg-desktop-portal-gds` (`bin/portal/src/`) are declared as `[[bin]]` targets with `required-features` in the root `Cargo.toml`; unmigrated `bin/agents/` and `bin/nixes/` remain on disk outside active `[[bin]]` targets. Procedural macros live in `macros/` (e.g., `macros/gds-settings-derive`).
+- **Single root crate**: Shared library code lives in `src/lib.rs` (default features empty). `gds-files` (`bin/files/src/`), `gds-images` (`bin/images/src/`), `gds-mail` (`bin/mail/src/`), and `xdg-desktop-portal-gds` (`bin/portal/src/`) are declared as `[[bin]]` targets with `required-features` in the root `Cargo.toml`; unmigrated `bin/agents/` and `bin/nixes/` remain on disk outside active `[[bin]]` targets. Procedural macros live in `macros/` (e.g., `macros/gds-settings-derive`).
 - **Strict feature isolation**: Optional modules and dependencies share capability feature names. `desktop-protocol` stays pure Serde; `portal` must never pull in `zgui`, SQLite, terminal, or remote file backends.
 - **Packaging**: Build and distro definitions live in `packaging/` (`nix/`, `fedora/`, `debian/`, `arch/`, `linux/`, `cloudflare/`). Root `flake.nix`, `flake.lock`, and `shell.nix` delegate to `packaging/nix/`. Build outputs stay in `target/`.
 - **Single license**: All first-party code shares the root `LICENSE` (Apache-2.0). Do not duplicate `LICENSE` or `NOTICE` inside `bin/*`.
 - **Application identity & icons**: Use namespace `io.github.GanDesktop`. In-app identity icons use `assets/<app>/icon-solid.svg`; desktop launchers use `assets/<app>/icon-desktop.svg` and localized entries from `assets/<app>/desktop.toml`.
-- **Product naming**: Use `GDS`, `GDS Files`, `GDS Images`, `GDS Agents`, `GDS Nixes`, and `GDS Portal` externally. Desktop launcher `Name` uses `Files` / `Images` / `Agents` without the `GDS` prefix (`(Dev)` appended for `install-dev`). `FileChooser Portal` refers only to the standard freedesktop interface.
+- **Product naming**: Use `GDS`, `GDS Files`, `GDS Images`, `GDS Mail`, `GDS Agents`, `GDS Nixes`, and `GDS Portal` externally. Desktop launcher `Name` uses `Files` / `Images` / `Mail` / `Agents` without the `GDS` prefix (`(Dev)` appended for `install-dev`). `FileChooser Portal` refers only to the standard freedesktop interface.
 
 ## Dependencies & Runtime Boundaries
 

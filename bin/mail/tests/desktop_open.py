@@ -141,7 +141,7 @@ def session(root, binary, keyboard=False, meetings=False):
                 assert separate.pid != pid and {p for _, p in windows(env)} == {pid, separate.pid}
             finally:
                 separate.terminate()
-                separate.wait(timeout=10)
+                assert separate.wait(timeout=10) == 0, "SIGTERM did not shut down the independent window cleanly"
             os.kill(pid, signal.SIGTERM)
             wait(lambda: not windows(env), "mail windows did not close")
             # Activate the selected file inside the file manager, using its actual default handler.

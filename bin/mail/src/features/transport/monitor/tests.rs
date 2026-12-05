@@ -39,8 +39,8 @@ fn cancelling_a_read_leaves_other_jobs_on_the_same_thread_usable() -> Result<()>
 
 #[test]
 fn stopping_one_application_does_not_wake_another_apps_subscribers() -> Result<()> {
-    let first = Hub::new();
-    let second = Hub::new();
+    let first = Hub::new(Default::default());
+    let second = Hub::new(Default::default());
     let selected = first.subscribe();
     let other = second.subscribe();
     first.stop();

@@ -64,7 +64,11 @@ impl Host {
 
     pub(super) fn start_inbox(&self) {
         if !self.0.inbox_started.replace(true) {
-            Gds::current().with(|| self.listen_for_arrivals(&self.0.services.sync.get_value()));
+            let gds = Gds::current();
+            gds.with(|| {
+                let hub = self.0.services.sync.get_value();
+                self.listen_for_arrivals(&hub);
+            });
         }
     }
     pub(super) fn opening_window(&self) -> Self {

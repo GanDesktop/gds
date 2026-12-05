@@ -4,29 +4,6 @@ use serde::Deserialize;
 
 const PACKAGED: &str = "/usr/share/gds-mail/google-oauth.json";
 
-#[derive(Debug, Deserialize, thiserror::Error)]
-#[serde(rename_all = "lowercase")]
-pub(crate) enum GmailProfileError {
-    #[error(
-        "Enable the Gmail API in the Google Cloud project for this desktop registration, wait a few minutes, then try again"
-    )]
-    Disabled,
-    #[error("Sign in again and grant the requested Gmail mail permission")]
-    Scope,
-    #[error(
-        "Google denied access to the mailbox profile (HTTP 403). Check account or organization access policies"
-    )]
-    Forbidden,
-    #[error("Google rejected the access token. Sign in again")]
-    Unauthenticated,
-    #[error("Gmail is temporarily unavailable or rate-limited. Try again later")]
-    Retry,
-    #[error("Could not connect to Gmail. Check your network and proxy settings")]
-    Connection,
-    #[error("Could not verify the signed-in Gmail mailbox")]
-    Other,
-}
-
 pub(crate) fn google_desktop() -> Result<Option<(String, String)>> {
     super::desktop::read("GDS_MAIL_GOOGLE_OAUTH_FILE", PACKAGED, parse)
 }

@@ -1,8 +1,7 @@
-use anyhow::{Result, anyhow};
+use anyhow::Result;
 use gds::{app::Gds, i18n::text_untracked as text};
 use std::rc::Rc;
 use url::Url;
-use zgui::view::Scoped;
 use zgui::{
     prelude::*,
     reactive::{Owner, StoredValue, Trigger},
@@ -36,10 +35,11 @@ mod reminders;
 mod search;
 mod smime;
 mod storage;
+mod styles;
 mod subpages;
 mod sync;
 use subpages::{Location, Subpage};
-mod webview;
+mod window;
 mod workspace;
 use crate::{entities::message::Message, features::transport};
 use compose::Draft;
@@ -61,10 +61,6 @@ impl UiState {
             display: Preferences::new(display),
             privacy_changes: Trigger::new(),
         })
-    }
-
-    pub(crate) fn apply_display(self, gds: &Gds) -> Result<()> {
-        self.display.apply_initial(gds)
     }
 }
 
@@ -101,6 +97,7 @@ enum Selection {
 pub(super) struct Mailbox {
     ui: UiState,
     window_owner: StoredValue<Owner, LocalStorage>,
+    tasks: StoredValue<gds::service::task_manager::Scope, LocalStorage>,
     profiles: profiles::Profiles,
     location: Location,
     pub account: StoredValue<transport::Account, LocalStorage>,
@@ -196,6 +193,7 @@ impl Mailbox {
             profiles,
             location: Location::new(),
             account: StoredValue::new_local(account.clone()),
+            tasks: StoredValue::new_local(Gds::current().tasks().owner_scope("Mail workspace")),
             window_owner: StoredValue::new_local(
                 Owner::current().expect("mail workspace has a window owner"),
             ),
@@ -251,20 +249,19 @@ impl Mailbox {
         work: impl FnOnce() -> Result<T> + Send + 'static,
         done: impl FnOnce(Result<T>) + 'static,
     ) {
-        let task = Gds::current()
-            .tasks()
-            .scope()
-            .spawn_blocking_named(name, work);
+        let task = self
+            .tasks
+            .with_value(|scope| scope.spawn_blocking_named(name, work));
         self.window_owner.with_value(|owner| {
             owner.with(|| {
-                drop(zgui::task::spawn_local(async move {
+                drop(Gds::current().tasks().deliver_ui(task, move |result| {
                     done(
-                        task.await
-                            .map_err(|e| anyhow!(e.to_string()))
-                            .and_then(|r| r),
+                        result
+                            .map_err(anyhow::Error::from)
+                            .and_then(|result| result),
                     );
                 }));
-            })
+            });
         });
     }
 
@@ -403,62 +400,4 @@ fn subject(message: &Message) -> String {
     } else {
         message.subject.clone()
     }
-}
-
-fn workspace(
-    messages: Rc<Vec<Message>>,
-    start_inbox: bool,
-    offline: bool,
-    account: transport::Account,
-    services: WindowServices,
-    desktop: Option<desktop::Host>,
-) -> AnyView {
-    services.ui.display.setup_timestamps();
-    let desktop = StoredValue::new_local(desktop);
-    let local_files = !start_inbox && !messages.is_empty();
-    let screen = try_use_window().map(|window| window.size());
-    let width = Signal::derive_local(move || {
-        screen.map_or(gds::ui::window::INITIAL_WIDTH, |size| size.get().width.0)
-    });
-    let workspace = workspace::Panel::new(width, services.ui.display);
-    let split = workspace.split;
-    let can_split = workspace.can_split;
-    let single_pane = Signal::derive_local(move || !split.get());
-    let profiles = profiles::Profiles::new(account);
-    let initial_messages = StoredValue::new_local(messages);
-    AnyView::new(view! {
-        for version in move || [profiles.generation.get()], key = |version: &u64| *version {
-            {Scoped::new(move || {
-                let local = version == 0 && local_files;
-                let initial = if local { initial_messages.get_value() } else { Rc::default() };
-                let mail = Mailbox::new(initial.clone(), single_pane, workspace, offline, profiles, services);
-                mail.restore_order("INBOX");
-                mail.seen.observe(mail);
-                mail.showing_reader.set(local && initial.len() == 1);
-                if offline { mail.draft.queue.restore_offline(mail); } else { mail.draft.queue.reconnect(mail); }
-                if !local {mail.sync.start(mail,desktop.with_value(Option::is_none));mail.draft.queue.start_clock(mail);mail.reminders.start(mail);mail.contacts.start_directories(mail);}
-                if !local && profiles.current().has_incoming() {
-                    mail.organize.initialize(mail);
-                    mail.search.library.reload(mail);
-                    mail.load_folders(!offline);
-                    if let Some((folder,epoch,uid)) = profiles.take_target() {
-                        mail.open_cached_hit(folder,epoch,uid);
-                    } else {
-                        mail.reload_list(false);
-                    }
-                }
-                if profiles.has_notice() { mail.workspace.show_accounts(mail, false); }
-                desktop.with_value(|host| {if let Some(host)=host {host.attach(mail);}});
-                AnyView::new(view! {
-                    for language in move || [Gds::current().i18n().language()], key = |language: &gds::i18n::Language| *language {
-                        {Scoped::new(move || {
-                            if !local && let Some(window)=try_use_window() { window.set_title(text("mail-title")); }
-                            let _ = language;
-                            chrome::window(mail,local,width,split,can_split)
-                        })}
-                    }
-                })
-            })}
-        }
-    })
 }

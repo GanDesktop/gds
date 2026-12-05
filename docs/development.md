@@ -1,6 +1,6 @@
 # Development & Architecture Guide
 
-GDS currently builds native `gds-files` and `gds-images` on [`zgui`](https://github.com/GanDesktop/zgui/tree/gds-0.1.0) (`view!`, Stylo `--gds-*`, Wayland + X11) and the UI-independent portal daemon (`xdg-desktop-portal-gds`) from a single Rust crate. Unmigrated companion apps (`bin/agents/`, `bin/nixes/`) retain their source on disk while excluded from active `[[bin]]` targets.
+GDS currently builds native `gds-files`, `gds-images`, and `gds-mail` on [`zgui`](https://github.com/GanDesktop/zgui/tree/gds-0.1.0) (`view!`, Stylo `--gds-*`, Wayland + X11) and the UI-independent portal daemon (`xdg-desktop-portal-gds`) from a single Rust crate. Unmigrated companion apps (`bin/agents/`, `bin/nixes/`) retain their source on disk while excluded from active `[[bin]]` targets.
 
 ## Repository Layout
 
@@ -21,6 +21,7 @@ packaging/
 bin/
 ├── files/                 # GDS Files (FSD application on zgui)
 ├── images/                # Image viewer and annotation editor on zgui
+├── mail/                  # Mailbox and standalone EML reader on zgui
 ├── portal/                # GDS Portal (headless FileChooser D-Bus service)
 ├── agents/                # Retained unmigrated source (excluded from active targets)
 └── nixes/                 # Retained unmigrated source (excluded from active targets)
@@ -37,9 +38,10 @@ just dev files                    # Launch GDS Files in debug mode
 just dev files "/path/to/folder"  # Open a specific folder
 
 just dev images "/path/to/image"  # Open the viewer and sibling filmstrip
-just build [files|images|portal|all]     # Incremental debug build
-just release [files|images|portal|all]   # Optimized release build
-just check                        # Typecheck Files, Images, Portal, and test targets
+just dev mail "/path/to/message.eml"     # Open a local message
+just build [files|images|mail|portal|all]     # Incremental debug build
+just release [files|images|mail|portal|all]   # Optimized release build
+just check                        # Typecheck Files, Images, Mail, Portal, and test targets
 just lint                         # Check formatting and workspace Clippy lint gates
 just fmt-check                    # Check Rust formatting (just fmt to format)
 just test                         # Run workspace unit & integration tests
@@ -80,6 +82,7 @@ When iterating on desktop integration or UI, `just install-dev files` builds `ta
 | `appearance` / `i18n` / `ui` | Stylo `--gds-*` theme/font/token engine, Fluent translations, and reusable `zgui` components |
 | `files` | Full feature bundle for `gds-files` |
 | `images` | Native image viewer, editing workspace, and image engine for `gds-images` |
+| `mail` | Native mail client, account transport, MIME parsing, and Blitz HTML reader |
 | `portal` | Headless `xdg-desktop-portal-gds` bundle (never pulls in `zgui`, SQLite, terminal, or `remote`) |
 | `gui-tests` / `files-e2e` | `zgui-platform-headless` test helpers and isolated Weston E2E runner |
 
@@ -102,14 +105,14 @@ app → pages → widgets → features → entities → shared
 - **Strict downward imports**: Higher layers may import any lower layer through `<slice>.rs` public entry points; internal segments (`ui`, `model`, `api`) stay private.
 - **Peer slice isolation**: Slices on the same layer never import each other. Cross-entity relationships use explicit `@x` adapters (`entities/<provider>/x/<consumer>`, e.g., `entities/file/x/location` and `entities/location/x/tags` in Files). `app` and `shared` are segmented by technical role rather than domain slices.
 
-| Layer | Responsibility | Files (`bin/files/src/`) | Images (`bin/images/src/`) |
-| --- | --- | --- | --- |
-| `app` | CLI, bootstrap, lifecycle, window host, desktop D-Bus | `cli`, `config`, `desktop`, `ui`, `windows` | `cli`, `config` |
-| `pages` | Top-level window workspaces | `workspace` (browser, picker, settings host) | `workspace` (canvas, filmstrip, inspector, dialogs) |
-| `widgets` | Composable self-contained views | `settings`, `help` | `settings`, `color_selector` |
-| `features` | User workflows & mutations | `file_operations`, `pick_files`, `connect_server` | `edit_canvas`, `export`, `metadata_edit`, `navigation`, `desktop_actions` |
-| `entities` | Domain state, storage & protocol models | `file`, `location`, `preferences`, `tags` | `catalog`, `document`, `metadata`, `preferences` |
-| `shared` | Domain-agnostic app utilities | `i18n`, `lib` (clipboard/selection), `ui` | `i18n`, `clipboard`, `format`, `geometry`, `natural_sort`, `sort` |
+| Layer | Responsibility | Files (`bin/files/src/`) | Images (`bin/images/src/`) | Mail (`bin/mail/src/`) |
+| --- | --- | --- | --- | --- |
+| `app` | CLI, bootstrap, lifecycle, window host, desktop D-Bus | `cli`, `config`, `desktop`, `ui`, `windows` | `cli`, `config` | `gui`, `desktop`, CLI commands |
+| `pages` | Top-level window workspaces | `workspace` (browser, picker, settings host) | `workspace` (canvas, filmstrip, inspector, dialogs) | `mailbox` (inbox and EML windows) |
+| `widgets` | Composable self-contained views | `settings`, `help` | `settings`, `color_selector` | `original_body` (Blitz reader) |
+| `features` | User workflows & mutations | `file_operations`, `pick_files`, `connect_server` | `edit_canvas`, `export`, `metadata_edit`, `navigation`, `desktop_actions` | `transport`, `draft`, `render`, `accounts` |
+| `entities` | Domain state, storage & protocol models | `file`, `location`, `preferences`, `tags` | `catalog`, `document`, `metadata`, `preferences` | `accounts`, `message`, `inbox`, `outbox` |
+| `shared` | Domain-agnostic app utilities | `i18n`, `lib` (clipboard/selection), `ui` | `i18n`, `clipboard`, `format`, `geometry`, `natural_sort`, `sort` | `i18n`, `data`, `keyring`, `network` |
 
 ## Shared Library Boundaries (`src/`)
 

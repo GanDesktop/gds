@@ -27,6 +27,9 @@ def exercise(root, binary):
         app_env = env.copy()
         if libraries := env.get("GDS_MAIL_TEST_APP_LIBS"):
             app_env["LD_LIBRARY_PATH"] = libraries
+        # A configured sender makes the inbox inspect its durable queue even when offline.
+        # Opening local files must leave both the queue and the draft store unopened.
+        app_env.update(GDS_MAIL_SMTP_HOST="127.0.0.1", GDS_MAIL_SMTP_USER="reader@localhost")
         app = launch([binary, envelope], app_env)
         wait(lambda: windows(env) == [("Envelope letter", app.pid)], "outer document window")
         previous = None
@@ -63,6 +66,9 @@ def exercise(root, binary):
         run("swaymsg", '[title="^Enclosed letter$"] kill', env=env)
         wait(lambda: app.poll() is not None, "last local document exits")
         assert app.returncode == 0
+        data = Path(app_env["XDG_DATA_HOME"]) / "gds-mail"
+        assert not (data / "outbox" / "queue.sqlite3").exists(), "reading EML opened the outbox"
+        assert not list((data / "drafts").glob("*.sqlite3")), "reading EML restored the composer"
         print("PASS enclosed EML survives its parent, accepts keyboard input, and exits on last close.", flush=True)
 
 

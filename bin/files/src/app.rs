@@ -62,8 +62,8 @@ pub(crate) fn main() -> ExitCode {
 
 fn start(arguments: cli::Arguments) -> anyhow::Result<Option<picker::Outcome>> {
     let config = Config::load(arguments)?;
-    let logs = logs::init_tracing("warn,gds=debug,gds_files=debug", config.enable_logs)?;
-    let process = Rc::new(FilesProcess::new(config.enable_logs, logs)?);
+    let logs = logs::Session::start("warn,gds=debug,gds_files=debug", config.enable_logs)?;
+    let process = Rc::new(FilesProcess::new(config.enable_logs, logs.store())?);
     process.run_scoped(|process| {
         let Some(app) = FilesApp::boot(config, process)? else {
             return Ok(None);

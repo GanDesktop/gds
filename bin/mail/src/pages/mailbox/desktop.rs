@@ -130,14 +130,7 @@ impl Host {
                 Gds::current().appearance().install_window_sheet();
                 host.track_window(true);
                 let account = host.0.account.borrow().clone();
-                workspace(
-                    Rc::default(),
-                    true,
-                    !host.0.online.get(),
-                    account,
-                    host.0.services,
-                    Some(host.clone()),
-                )
+                window::inbox(host.clone(), !host.0.online.get(), account, host.0.services)
             },
         );
     }
@@ -182,14 +175,7 @@ impl Host {
                 {
                     gds::ui::window::activate_with_token(&w, &token);
                 }
-                workspace(
-                    messages.clone(),
-                    false,
-                    true,
-                    account.clone(),
-                    host.0.services,
-                    None,
-                )
+                window::documents(messages.clone(), account.clone(), host.0.services)
             },
         );
     }
@@ -209,6 +195,7 @@ impl Host {
         drop(Gds::current().tasks().scope().spawn_cancellable_named(
             "Desktop new mail notifications",
             notifications::run(
+                Gds::current().tasks().scope(),
                 hub.subscribe(),
                 open,
                 words,

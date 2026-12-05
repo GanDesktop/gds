@@ -2,11 +2,12 @@
 mod session;
 use self::session::{Item, Session};
 use crate::{
+    entities::accounts::credentials::pop3 as secrets,
     entities::{
         archive::Archive,
         pop3::{Candidate, Preview, Settings, Source, Store},
     },
-    features::{accounts::pop3 as secrets, archive},
+    features::archive,
     shared::data::data_dir,
 };
 use anyhow::{Context, Result, ensure};

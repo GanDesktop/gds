@@ -92,15 +92,16 @@ pub(crate) fn render(
     })
 }
 
-pub(crate) async fn system(file: Export) -> Result<bool> {
+pub(crate) async fn system(file: Export, scope: Scope) -> Result<bool> {
     // No PreparePrint token: the portal shows its print dialog for this finished PDF.
-    let data = tokio::task::spawn_blocking(move || -> Result<_> {
-        let mut fd = tempfile::tempfile()?;
-        fd.write_all(&file.bytes)?;
-        fd.rewind()?;
-        Ok(fd)
-    })
-    .await??;
+    let data = scope
+        .spawn_blocking_named("Prepare portal print file", move || -> Result<_> {
+            let mut fd = tempfile::tempfile()?;
+            fd.write_all(&file.bytes)?;
+            fd.rewind()?;
+            Ok(fd)
+        })
+        .await??;
     match PrintProxy::new()
         .await?
         .print(

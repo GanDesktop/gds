@@ -11,7 +11,7 @@ use std::{
 use url::Url;
 
 #[derive(Clone, Serialize, Deserialize)]
-pub(super) struct Endpoints {
+pub(crate) struct Endpoints {
     pub issuer: String,
     #[serde(default)]
     pub authorization_response_iss_parameter_supported: bool,
@@ -186,7 +186,7 @@ impl Endpoints {
 }
 
 #[derive(Serialize, Deserialize)]
-pub(super) struct Grant {
+pub(crate) struct Grant {
     pub endpoints: Endpoints,
     pub access_token: String,
     #[serde(default, skip_serializing_if = "Option::is_none")]

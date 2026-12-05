@@ -1,6 +1,7 @@
 use crate::entities::desktop::Request;
 use anyhow::Result;
-use std::collections::HashMap;
+use futures_lite::StreamExt;
+use std::{collections::HashMap, time::Duration};
 use tokio::sync::{mpsc, watch};
 use zbus::{
     Connection,
@@ -57,7 +58,7 @@ impl Application {
         self.requests
             .send(request)
             .await
-            .map_err(|_| zbus::fdo::Error::Failed("Mail has closed".into()))
+            .map_err(|_| zbus::fdo::Error::Disconnected("Mail has closed".into()))
     }
 }
 #[zbus::interface(name = "org.freedesktop.Application")]
@@ -111,19 +112,49 @@ pub(super) async fn connect(uris: &[String], request: &Request, forward: bool) -
     };
     let (service, inbox) = Application::channel();
     connection.object_server().at(PATH, service).await?;
-    match connection
-        .request_name_with_flags(ID, RequestNameFlags::DoNotQueue.into())
-        .await
-    {
-        Ok(RequestNameReply::PrimaryOwner | RequestNameReply::AlreadyOwner) => {
-            return Ok(Instance::Owner(connection, inbox));
+    loop {
+        match connection
+            .request_name_with_flags(ID, RequestNameFlags::DoNotQueue.into())
+            .await
+        {
+            Ok(RequestNameReply::PrimaryOwner | RequestNameReply::AlreadyOwner) => {
+                return Ok(Instance::Owner(connection, inbox));
+            }
+            Err(zbus::Error::NameTaken) | Ok(_) => {}
+            Err(error) => return Err(error.into()),
         }
-        Err(zbus::Error::NameTaken) | Ok(_) => {}
-        Err(e) => return Err(e.into()),
+        if !forward {
+            return Ok(Instance::Standalone);
+        }
+
+        // An exiting owner can still hold the bus name after its UI receiver closes.
+        // Subscribe before forwarding so we can wait for its release without losing a signal.
+        let bus = zbus::fdo::DBusProxy::new(&connection).await?;
+        let mut owners = bus.receive_name_owner_changed_with_args(&[(0, ID)]).await?;
+        match forward_request(&connection, uris, request)
+            .await
+            .map_err(zbus::fdo::Error::from)
+        {
+            Ok(()) => return Ok(Instance::Forwarded),
+            Err(zbus::fdo::Error::ServiceUnknown(_) | zbus::fdo::Error::NameHasNoOwner(_)) => {}
+            Err(zbus::fdo::Error::Disconnected(reason)) if reason == "Mail has closed" => {
+                if !matches!(
+                    tokio::time::timeout(Duration::from_secs(10), owners.next()).await,
+                    Ok(Some(_))
+                ) {
+                    return Err(zbus::fdo::Error::Disconnected(reason).into());
+                }
+            }
+            Err(error) => return Err(error.into()),
+        }
     }
-    if !forward {
-        return Ok(Instance::Standalone);
-    }
+}
+
+async fn forward_request(
+    connection: &Connection,
+    uris: &[String],
+    request: &Request,
+) -> zbus::Result<()> {
     let mut data: HashMap<&str, zbus::zvariant::Value<'_>> = HashMap::new();
     if !request.token.is_empty() {
         data.insert("activation-token", request.token.as_str().into());
@@ -137,7 +168,7 @@ pub(super) async fn connect(uris: &[String], request: &Request, forward: bool) -
             .call_method(Some(ID), PATH, Some(IFACE), "Open", &(uris, data))
             .await?;
     }
-    Ok(Instance::Forwarded)
+    Ok(())
 }
 
 #[cfg(test)]

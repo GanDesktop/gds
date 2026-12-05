@@ -120,7 +120,7 @@ impl Preview {
                 }) {{text("mail-print-save")}}
                 Button(size=ButtonSize::Sm,on:click=move |_|{
                     if let Some(req)=self.request.get_untracked(){
-                        self.mail.files.run("Print mail through the desktop portal",printing::system(req.file),move|accepted|{
+                        self.mail.files.run("Print mail through the desktop portal",printing::system(req.file, self.mail.tasks.get_value()),move|accepted|{
                             if accepted{self.notice.set(text("mail-print-submitted"));}
                         });
                     }

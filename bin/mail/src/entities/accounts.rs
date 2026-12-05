@@ -1,5 +1,6 @@
 //! Named IMAP/SMTP profiles. This database contains connection metadata and keyring
 //! references. Mail received with different profiles keeps distinct storage identities.
+pub(crate) mod credentials;
 pub(crate) mod ews;
 pub(crate) mod graph;
 pub(crate) mod jmap;
@@ -294,6 +295,10 @@ impl Profile {
 
 pub(crate) struct Profiles(Connection);
 
+pub(crate) fn registry() -> Result<Profiles> {
+    Profiles::open(&crate::shared::data::data_dir()?)
+}
+
 impl Profiles {
     pub fn open(dir: &Path) -> Result<Self> {
         let mut db = Connection::open(dir.join("accounts.sqlite3"))?;
@@ -342,6 +347,16 @@ impl Profiles {
             .into_iter()
             .find(|profile| profile.id == id)
             .context("Account was not found")
+    }
+
+    /// Resolve the current connection settings of a previously opened, enabled profile.
+    pub(crate) fn connection(&self, opened: &Profile) -> Result<Profile> {
+        let current = self.get(opened.id)?;
+        ensure!(
+            current.enabled && current.revision == opened.revision,
+            "Account settings changed. Reopen this account before connecting"
+        );
+        Ok(current)
     }
 
     pub fn active(&self) -> Result<Option<Uuid>> {

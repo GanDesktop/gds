@@ -292,6 +292,7 @@ async fn portal(c: &Connection, group: &Group, words: &Captions, private: bool) 
 }
 
 pub(crate) async fn run(
+    scope: gds::service::task_manager::Scope,
     mut changes: watch::Receiver<u64>,
     open: mpsc::Sender<Open>,
     captions: watch::Receiver<Captions>,
@@ -304,7 +305,9 @@ pub(crate) async fn run(
             return;
         }
         let connected = async {
-            let _exclusive = tokio::task::spawn_blocking(own_publisher).await??;
+            let _exclusive = scope
+                .spawn_blocking_named("Acquire mail notification publisher", own_publisher)
+                .await??;
             let conn = Connection::session().await?;
             let system = tokio::time::timeout(Duration::from_secs(1), Connection::system())
                 .await
@@ -338,13 +341,13 @@ pub(crate) async fn run(
                         if !dirty && now<next_scan {continue;}
                         dirty=false;
                         next_scan=now+retry;
-                        let groups=tokio::task::spawn_blocking(move||ready(enabled)).await??;
+                        let groups=scope.spawn_blocking_named("Read pending mail notifications", move||ready(enabled)).await??;
                         if groups.is_empty(){continue;}
                         let private=privacy(&conn,system.as_ref()).await;
                         for group in groups {
                             let posted=native.send(&conn,&proxy,&group,&words,private).await.is_ok()
                                 || portal(&conn,&group,&words,private).await.is_ok();
-                            tokio::task::spawn_blocking(move||{
+                            scope.spawn_blocking_named("Record mail notification delivery", move||{
                                 let mut db=Store::open(&database_path()?)?;
                                 if posted {db.complete_notice(group.token)} else {db.retry_notice(&group)}
                             }).await??;

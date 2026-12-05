@@ -20,7 +20,7 @@ use zgui::view::{TimeoutHandle, Timers};
 use crate::app::{Gds, Tasks};
 pub use clock::{Clock, ClockProps};
 pub use presentation::{Presentation, precise};
-pub use timestamp::{Timestamp, TimestampView, TimestampViewProps};
+pub use timestamp::{Timestamp, TimestampFormatter, TimestampView, TimestampViewProps};
 
 /// How shared timestamp elements present a value.
 #[derive(

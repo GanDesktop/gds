@@ -51,6 +51,7 @@ impl Panel {
     }
     pub(super) fn start(self, mail: Mailbox, window_alerts: bool) {
         let hub = self.hub.get_value();
+        hub.listen();
         let mut changes = hub.subscribe();
         let initial = hub.list();
         let mut completed = HashMap::new();

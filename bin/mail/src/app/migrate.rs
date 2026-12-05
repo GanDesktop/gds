@@ -2,7 +2,7 @@
 use crate::features::migration::{self, CsvMap, Kind, Options};
 use anyhow::{Result, ensure};
 use clap::{Args, Subcommand, ValueEnum, builder::PossibleValue};
-use gds::service::task_manager::Supervisor;
+use gds::service::task_manager::Scope;
 use std::{
     io::{self, Write},
     path::PathBuf,
@@ -106,10 +106,8 @@ impl Command {
     }
 }
 
-pub(super) fn run(command: Command) -> Result<()> {
-    let supervisor = Supervisor::new(false)?;
-    let scope = supervisor.scope();
-    let result = supervisor.block_on(async {
+pub(super) fn run(command: Command, scope: &Scope) -> Result<()> {
+    scope.block_on_named("Run mail migration", async {
         let live = Arc::new(AtomicBool::new(true));
         let task_live = live.clone();
         let mut job = scope.spawn_blocking_named("Migrate local mail data", move || {
@@ -124,7 +122,5 @@ pub(super) fn run(command: Command) -> Result<()> {
                 result
             }
         }
-    })?;
-    supervisor.shutdown();
-    result
+    })?
 }

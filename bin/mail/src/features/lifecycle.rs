@@ -16,10 +16,8 @@ pub(crate) enum Event {
 
 pub(crate) async fn watch(output: mpsc::Sender<Event>) {
     let signals = async {
-        let mut term = signal(SignalKind::terminate())?;
         let mut hup = signal(SignalKind::hangup())?;
-        let mut interrupt = signal(SignalKind::interrupt())?;
-        tokio::select! { _=term.recv()=>{}, _=hup.recv()=>{}, _=interrupt.recv()=>{} }
+        hup.recv().await;
         let _ = output.send(Event::End).await;
         Ok::<(), std::io::Error>(())
     };

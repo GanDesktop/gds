@@ -65,7 +65,7 @@ pub(crate) fn service_schedules() -> Result<(i64, Vec<String>)> {
     if due.is_empty() {
         return Ok((next, vec![]));
     }
-    let mut accounts: Vec<_> = crate::features::accounts::registry()?
+    let mut accounts: Vec<_> = crate::entities::accounts::registry()?
         .list()?
         .into_iter()
         .filter(|p| p.enabled)

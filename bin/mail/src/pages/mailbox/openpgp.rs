@@ -33,6 +33,7 @@ pub(super) fn show(mail: Mailbox) {
         windows.open(
             gds::ui::window::workspace_options(text("mail-crypto-keys"), None),
             move || {
+                crate::pages::mailbox::styles::install();
                 let status = RwSignal::new(String::new());
                 let p = Panel {
                     account: StoredValue::new_local(account.clone()),

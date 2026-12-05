@@ -12,6 +12,7 @@ impl Controls {
         }
         let t = self.selection();
         let title = text("mail-rich-image");
+        let scope = Gds::current().tasks().owner_scope("Mail inline image");
         let task =
             Gds::current()
                 .tasks()
@@ -33,25 +34,26 @@ impl Controls {
                     let path = url::Url::parse(uri.as_str())?
                         .to_file_path()
                         .map_err(|()| anyhow::anyhow!("Choose a local image"))?;
-                    let snapshot = tokio::task::spawn_blocking(move || -> Result<Attachment> {
-                        let mut a = Attachment::snapshot_limited(
-                            &path,
-                            raster::MAX_RASTER_BYTES as u64,
-                            |_, _| {},
-                        )?;
-                        let bytes = a.bytes.as_deref().context("No image data")?;
-                        let info = raster::inspect(bytes).context(
-                            "Choose a readable PNG, JPEG, GIF or WebP within the image limits",
-                        )?;
-                        ensure!(
-                            image::load_from_memory_with_format(bytes, info.format).is_ok(),
-                            "Unreadable image data"
-                        );
-                        a.mime = Some(info.mime.into());
-                        a.inline = Some(replace.unwrap_or(a.id));
-                        Ok(a)
-                    })
-                    .await??;
+                    let snapshot = scope
+                        .spawn_blocking_named("Read inline image", move || -> Result<Attachment> {
+                            let mut a = Attachment::snapshot_limited(
+                                &path,
+                                raster::MAX_RASTER_BYTES as u64,
+                                |_, _| {},
+                            )?;
+                            let bytes = a.bytes.as_deref().context("No image data")?;
+                            let info = raster::inspect(bytes).context(
+                                "Choose a readable PNG, JPEG, GIF or WebP within the image limits",
+                            )?;
+                            ensure!(
+                                image::load_from_memory_with_format(bytes, info.format).is_ok(),
+                                "Unreadable image data"
+                            );
+                            a.mime = Some(info.mime.into());
+                            a.inline = Some(replace.unwrap_or(a.id));
+                            Ok(a)
+                        })
+                        .await??;
                     Ok(Some(snapshot))
                 });
         d.importing.set(Some(t.id));

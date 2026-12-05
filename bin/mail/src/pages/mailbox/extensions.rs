@@ -57,6 +57,7 @@ pub(super) fn show(mail: Mailbox, selected: Option<Headers>) {
         windows.open(
             gds::ui::window::workspace_options(text("mail-ext-title"), None),
             move || {
+                crate::pages::mailbox::styles::install();
                 let panel = Panel {
                     account: StoredValue::new_local(account.clone()),
                     selected: StoredValue::new_local(selected.clone()),

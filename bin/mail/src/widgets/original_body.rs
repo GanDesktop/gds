@@ -1,23 +1,31 @@
+//! Document-owned Blitz surface shared by inbox and local EML readers.
 use std::sync::Arc;
 
 use gds::{app::Gds, i18n::text_untracked as text};
 use tokio::sync::{mpsc, watch};
 use zgui::{
     prelude::*,
-    reactive::{Memo, RenderEffect, StoredValue, on_cleanup_local},
+    reactive::{RenderEffect, StoredValue, on_cleanup_local},
     surface::{GpuShare, SurfaceConfig, SurfaceEvent, wgpu},
 };
 
-use super::{Mailbox, PageKey, reader};
 use crate::features::render::{self, Input, Pointer, Update};
 
+#[derive(Clone, Copy)]
+pub(crate) struct Actions {
+    pub open_link: UnsyncCallback<String>,
+    pub copy: UnsyncCallback<String>,
+    pub adjust_zoom: UnsyncCallback<i8>,
+    pub failed: UnsyncCallback<String>,
+}
+
 #[component]
-pub(super) fn MailWebView(
+pub(crate) fn OriginalBody(
     raw: Arc<[u8]>,
-    page: PageKey,
-    active_page: Memo<PageKey>,
-    mail: Mailbox,
-    finding: RwSignal<bool>,
+    zoom: RwSignal<u16>,
+    visible: Signal<bool, LocalStorage>,
+    current: Signal<bool, LocalStorage>,
+    actions: Actions,
 ) -> impl IntoView {
     let surface = NodeRef::new();
     let ready = RwSignal::new(false);
@@ -39,7 +47,6 @@ pub(super) fn MailWebView(
         .class("mail-webview-pixels")
         .source(&display)
         .into_view();
-    let visible = move || mail.original_visible() && !finding.get();
     let (requests, inputs) = mpsc::unbounded_channel();
     let (updates, mut events) = mpsc::channel(2);
     let sender = StoredValue::new_local(requests);
@@ -59,12 +66,12 @@ pub(super) fn MailWebView(
                 width: size.width.0.round() as u32,
                 height: size.height.0.round() as u32,
                 scale: surface.scale().max(1.),
-                zoom: mail.zoom.get(),
+                zoom: zoom.get(),
             });
         }
     });
     on_cleanup_local(move || drop(sizing));
-    let scope = Gds::current().tasks().scope();
+    let scope = Gds::current().tasks().owner_scope("Mail document");
     drop(Gds::current().tasks().spawn_ui(
         "Read message body",
         render::read(scope, raw, inputs, updates),
@@ -72,9 +79,9 @@ pub(super) fn MailWebView(
             if let Err(reason) = result
                 .map_err(|e| e.to_string())
                 .and_then(|r| r.map_err(|e| format!("{e:#}")))
-                && active_page.get_untracked() == page
+                && current.get_untracked()
             {
-                mail.render_failed(reason);
+                actions.failed.run(reason);
             }
         },
     ));
@@ -91,9 +98,10 @@ pub(super) fn MailWebView(
                     texture = None;
                 }
                 event = events.recv() => match event {
-                    Some(Update::Frame(image)) => frame = Some(image),
-                    Some(Update::Link(url)) => { if active_page.get_untracked()==page && visible() { mail.open_link(&url); } continue; }
-                    Some(Update::Selection(value)) => { if active_page.get_untracked()==page && visible() { reader::copy(value, mail.status); } continue; }
+                    Some(Update::Frame(image)) if current.get_untracked() => frame = Some(image),
+                    Some(Update::Frame(_)) => continue,
+                    Some(Update::Link(url)) => { if current.get_untracked() && visible.get_untracked() { actions.open_link.run(url); } continue; }
+                    Some(Update::Selection(value)) => { if current.get_untracked() && visible.get_untracked() { actions.copy.run(value); } continue; }
                     None => break,
                 }
             }
@@ -119,7 +127,7 @@ pub(super) fn MailWebView(
         send(Input::Pointer { action, x, y });
     };
     view! {
-        box(class = "mail-webview", class:mail-hidden = move || !visible(), node_ref = surface, tabindex = Focus::Sequential,
+        box(class = "mail-webview", class:mail-hidden = move || !visible.get(), node_ref = surface, tabindex = Focus::Sequential,
             a11y:role = Role::Document, a11y:label = text("mail-original"), a11y:description=text("mail-read-hint"),
             on:pointer_down = move |ev: &mut EventCx<'_,events::PointerDown>| {
                 if ev.button == Some(PointerButton::Primary) {
@@ -153,7 +161,7 @@ pub(super) fn MailWebView(
                     match key.to_ascii_lowercase().as_str() {
                         "c" => Input::Copy,
                         "+" | "=" | "-" | "0" => {
-                            mail.adjust_zoom(match key.as_str() {"-" => -1, "0" => 0, _ => 1});
+                            actions.adjust_zoom.run(match key.as_str() {"-" => -1, "0" => 0, _ => 1});
                             ev.prevent_default(); ev.stop_propagation(); return;
                         }
                         _ => return

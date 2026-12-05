@@ -43,6 +43,7 @@ pub(super) fn show(mail: Mailbox) {
     windows.open(
         gds::ui::window::workspace_options(text("mail-smime-title"), None),
         move || {
+            crate::pages::mailbox::styles::install();
             let page = Page {
                 scope: StoredValue::new_local(protection::scope(&account).unwrap_or_default()),
                 rows: RwSignal::new(vec![]),

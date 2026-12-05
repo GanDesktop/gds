@@ -227,13 +227,6 @@ def run(binary):
             (1100, 740),
         )
 
-        def click(x, y):
-            for down in [1, 0]:
-                ptr.stdin.write(f"{x} {y} {down}\n")
-                ptr.stdin.flush()
-                time.sleep(0.15)
-            time.sleep(0.5)
-
         def launch(*args):
             (root / "monitor").unlink(missing_ok=True)
             app = stack.enter_context(process([binary, *args], env, dest / "mail.log"))
@@ -451,17 +444,12 @@ def run(binary):
             process(["wtype", "-s", "3600000"], env, dest / "keyboard-reopened.log")
         )
 
-        def header():
-            return sp.check_output(
-                ["grim", "-g", "235,60 212x34", "-t", "ppm", "-"], env=env, timeout=5
-            )
+        from cloud_files_gui import Controls
 
-        before = header()
-        click(70, 146)
-        if header() == before:
-            click(70, 146)
+        reopened_ui = Controls(ui.bus, ptr2, (1100, 740))
+        reopened_ui.click("Drafts")
         wait(
-            lambda: header() != before,
+            lambda: any("sway-logout" in name for _, name, _ in reopened_ui.widgets()),
             "reopen saved drafts in the fresh desktop session",
         )
         screenshot("drafts-after-logout")

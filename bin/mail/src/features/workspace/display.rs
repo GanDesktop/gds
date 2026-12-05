@@ -26,13 +26,9 @@ impl Preferences {
         self.0.get_untracked()
     }
 
-    pub(crate) fn apply_initial(self, gds: &Gds) -> Result<()> {
-        apply(gds, None, self.current_untracked())
-    }
-
     pub(crate) fn update(self, change: Update) -> Result<()> {
         let prefs = super::store()?.update_display(change)?;
-        apply(&Gds::current(), Some(self.current_untracked()), prefs)?;
+        apply(&Gds::current(), self.current_untracked(), prefs)?;
         self.0.set(prefs);
         Ok(())
     }
@@ -55,8 +51,8 @@ impl Preferences {
     }
 }
 
-fn apply(gds: &Gds, old: Option<Display>, next: Display) -> Result<()> {
-    if old.is_none_or(|s| s.palette != next.palette) {
+fn apply(gds: &Gds, old: Display, next: Display) -> Result<()> {
+    if old.palette != next.palette {
         let prefs = next.theme();
         let theme = gds.appearance().theme();
         let desktop = gds.appearance().desktop().snapshot();
@@ -66,7 +62,7 @@ fn apply(gds: &Gds, old: Option<Display>, next: Display) -> Result<()> {
         theme.adopt_hot_reload(&prepared);
         theme.install(prepared)?;
     }
-    if old.is_none_or(|s| s.font_size != next.font_size) {
+    if old.font_size != next.font_size {
         gds.appearance()
             .typography()
             .apply(&typography::Preferences {
@@ -74,7 +70,7 @@ fn apply(gds: &Gds, old: Option<Display>, next: Display) -> Result<()> {
                 ..Default::default()
             })?;
     }
-    if old.is_none_or(|s| s.dates != next.dates) {
+    if old.dates != next.dates {
         time::apply(next.dates);
     }
     if gds.i18n().language_untracked() != next.language() {

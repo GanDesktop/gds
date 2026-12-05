@@ -11,7 +11,16 @@ use crate::{
     pages::mailbox,
 };
 use anyhow::{Context, Result};
-use gds::app::ProcessResources;
+use gds::{
+    app::{
+        Gds, ProcessResources,
+        bootstrap::{self, Application, EventLoopConfig, UiBootstrap},
+    },
+    appearance::typography,
+    i18n::Catalog,
+    service::logs,
+    ui::time,
+};
 use std::{path::PathBuf, rc::Rc, sync::Arc};
 
 pub(super) fn launch(
@@ -19,11 +28,14 @@ pub(super) fn launch(
     account: Option<uuid::Uuid>,
     offline: bool,
     new_instance: bool,
+    enable_logs: bool,
     samples: &[&[u8]],
 ) -> Result<()> {
     let uris = crate::entities::desktop::uris(&files)?;
     let first = crate::entities::desktop::initial(&uris)?;
-    let common = ProcessResources::new(false, None).context("Start the mail task supervisor")?;
+    let logs = logs::Session::start("warn,gds=debug,gds_mail=debug", enable_logs)?;
+    let common = ProcessResources::new(enable_logs, logs.store())
+        .context("Start the mail task supervisor")?;
     let instance = if new_instance || !samples.is_empty() {
         Ok(Instance::Standalone)
     } else {
@@ -54,8 +66,18 @@ pub(super) fn launch(
             return Err(error);
         }
     };
+    let _keyring = crate::shared::keyring::Session::bind(common.supervisor.scope())?;
     let process = Rc::new(MailProcess::new(common));
-    let result = process.run(first, inbox, account, offline, samples);
+    let result = MailApp::boot(
+        &process,
+        first,
+        inbox,
+        account,
+        offline,
+        samples,
+        enable_logs,
+    )
+    .and_then(bootstrap::enter);
     let stopped = process.shutdown();
     match (result, stopped) {
         (Err(startup), Err(cleanup)) => {
@@ -74,95 +96,10 @@ struct MailProcess {
 impl MailProcess {
     fn new(common: ProcessResources) -> Self {
         Self {
-            hub: Arc::new(Hub::new()),
+            hub: Arc::new(Hub::new(common.supervisor.scope())),
             checkpoints: Checkpoints::default(),
             common,
         }
-    }
-
-    fn run(
-        self: &Rc<Self>,
-        first: Request,
-        inbox: Option<desktop::Inbox>,
-        account: Option<uuid::Uuid>,
-        offline: bool,
-        samples: &[&[u8]],
-    ) -> Result<()> {
-        let account = Account::start(account)?;
-        let display = display::load().unwrap_or_else(|error| {
-            eprintln!("Cannot load mail display preferences: {error:#}");
-            Default::default()
-        });
-        let catalog = crate::shared::i18n::catalog(display.language())?;
-        let title = catalog.text("mail-title").unwrap_or("GDS Mail").to_owned();
-        let samples = Rc::new(
-            samples
-                .iter()
-                .map(|raw| Message::parse(raw))
-                .collect::<Result<Vec<_>>>()?,
-        );
-        let supervisor = &self.common.supervisor;
-        supervisor.block_on_named(
-            "Read desktop appearance",
-            self.common.desktop_appearance.prime(),
-        )?;
-        let process = self.clone();
-        zgui::app()
-            .without_primary_window()
-            .with_exit_policy(zgui::runtime::ExitPolicy::Explicit)
-            .with_application_id(desktop::ID)
-            .with_stylesheet(concat!(
-                include_str!("../pages/mailbox/document.css"),
-                "\n",
-                include_str!("../pages/mailbox/document/receipts.css"),
-                "\n",
-                include_str!("../pages/mailbox/document/calendar.css"),
-                "\n",
-                include_str!("../pages/mailbox/compose.css"),
-                "\n",
-                include_str!("../pages/mailbox/chrome.css"),
-                "\n",
-                include_str!("../pages/mailbox/inbox.css"),
-                "\n",
-                include_str!("../pages/mailbox/search.css"),
-                "\n",
-                include_str!("../pages/mailbox/conversations.css"),
-                "\n",
-                include_str!("../pages/mailbox/accounts.css"),
-                "\n",
-                include_str!("../pages/mailbox/contacts.css"),
-                "\n",
-                include_str!("../pages/mailbox/migration.css"),
-                "\n",
-                include_str!("../pages/mailbox/archive.css"),
-                "\n",
-                include_str!("../pages/mailbox/organize.css")
-            ))
-            .with_context(move || {
-                let gds = process.common.install_gds();
-                gds.i18n().install_catalog(catalog);
-                let ui = mailbox::UiState::new(&gds, display);
-                if let Err(error) = ui.apply_display(&gds) {
-                    eprintln!("{error:#}");
-                }
-                gds.appearance().motion().follow_system();
-                process.hub.listen(&process.common.supervisor.scope());
-                let host = mailbox::desktop::Host::new(
-                    title,
-                    account,
-                    offline,
-                    inbox.is_some(),
-                    process.checkpoints.clone(),
-                    mailbox::WindowServices::new(ui, process.hub.clone()),
-                );
-                let (requests, ready) = inbox.map(|inbox| (inbox.requests, inbox.ready)).unzip();
-                host.start(first, requests, samples);
-                if let Some(ready) = ready {
-                    ready.send_replace(true);
-                }
-            })
-            .run(|| ())
-            .map_err(|error| anyhow::anyhow!(error.to_string()))
     }
 
     fn shutdown(&self) -> Result<()> {
@@ -171,5 +108,112 @@ impl MailProcess {
         self.hub.join();
         self.common.supervisor.shutdown();
         self.checkpoints.flush().context("Save pending mail drafts")
+    }
+}
+
+struct MailApp {
+    process: Rc<MailProcess>,
+    first: Request,
+    inbox: Option<desktop::Inbox>,
+    account: Account,
+    offline: bool,
+    samples: Rc<Vec<Message>>,
+    display: display::Display,
+    catalog: Catalog,
+    settings_error: Option<String>,
+    enable_logs: bool,
+}
+
+impl MailApp {
+    fn boot(
+        process: &Rc<MailProcess>,
+        first: Request,
+        inbox: Option<desktop::Inbox>,
+        account: Option<uuid::Uuid>,
+        offline: bool,
+        samples: &[&[u8]],
+        enable_logs: bool,
+    ) -> Result<Self> {
+        let account = Account::start(account)?;
+        let (display, settings_error) = match display::load() {
+            Ok(display) => (display, None),
+            Err(error) => (Default::default(), Some(format!("{error:#}"))),
+        };
+        let catalog = crate::shared::i18n::catalog(display.language())?;
+        let samples = samples
+            .iter()
+            .map(|raw| Message::parse(raw))
+            .collect::<Result<Vec<_>>>()?;
+        process.common.supervisor.block_on_named(
+            "Read desktop appearance",
+            process.common.desktop_appearance.prime(),
+        )?;
+        Ok(Self {
+            process: process.clone(),
+            first,
+            inbox,
+            account,
+            offline,
+            samples: Rc::new(samples),
+            display,
+            catalog,
+            settings_error,
+            enable_logs,
+        })
+    }
+}
+
+impl Application for MailApp {
+    fn event_loop(&self) -> EventLoopConfig {
+        EventLoopConfig::new(desktop::ID).with_exit_policy(zgui::runtime::ExitPolicy::Explicit)
+    }
+
+    fn process(&self) -> &ProcessResources {
+        &self.process.common
+    }
+
+    fn mount(self, gds: &Gds) -> Result<()> {
+        let title = self
+            .catalog
+            .text("mail-title")
+            .unwrap_or("GDS Mail")
+            .to_owned();
+        bootstrap::setup_ui(
+            gds,
+            UiBootstrap {
+                catalog: self.catalog,
+                logs: self.enable_logs.then(|| gds::ui::logs::Options {
+                    app_id: Some(desktop::ID.into()),
+                    app_name: "GDS Mail".into(),
+                    ignored_contexts: &["Input", "textarea", "input"],
+                }),
+                settings_load_error: self.settings_error,
+                appearance: &mut self.display.theme(),
+                font: &typography::Preferences {
+                    size: f32::from(self.display.font_size),
+                    ..Default::default()
+                },
+                animations_enabled: None,
+            },
+        )?;
+        time::apply(self.display.dates);
+        let ui = mailbox::UiState::new(gds, self.display);
+        let host = mailbox::desktop::Host::new(
+            title,
+            self.account,
+            self.offline,
+            self.inbox.is_some(),
+            self.process.checkpoints.clone(),
+            mailbox::WindowServices::new(ui, self.process.hub.clone()),
+        );
+        let (requests, ready) = self
+            .inbox
+            .map(|inbox| (inbox.requests, inbox.ready))
+            .unzip();
+        host.start(self.first, requests, self.samples);
+        if let Some(ready) = ready {
+            ready.send_replace(true);
+        }
+        Ok(())
     }
 }

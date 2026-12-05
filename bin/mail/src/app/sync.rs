@@ -40,7 +40,11 @@ struct Request {
     before: Option<u32>,
 }
 
-pub(super) fn run(account: &Account, cmd: Command) -> Result<()> {
+pub(super) fn run(
+    account: &Account,
+    cmd: Command,
+    tasks: &gds::service::task_manager::Scope,
+) -> Result<()> {
     match cmd {
         Command::Preferences { push, poll_seconds } => {
             let mut p = monitor::preferences(account)?;
@@ -68,7 +72,7 @@ pub(super) fn run(account: &Account, cmd: Command) -> Result<()> {
                 Ok(HashMap::from([(fresh.incoming_key()?, fresh)]))
             };
             let mut sources = configured()?;
-            let hub = Arc::new(Hub::new());
+            let hub = Arc::new(Hub::new(tasks.clone()));
             let mut changes = hub.subscribe();
             hub.reconcile(&sources, true)?;
             let quit = AtomicBool::new(false);

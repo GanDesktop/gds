@@ -24,7 +24,10 @@ pub(super) fn show(mail: Mailbox) {
     let display = mail.ui.display;
     windows.open(
         gds::ui::window::workspace_options(text("mail-meeting-agenda"), None),
-        move || agenda(account.clone(), offline, display),
+        move || {
+            super::styles::install();
+            agenda(account.clone(), offline, display)
+        },
     );
 }
 fn agenda(account: Account, offline: RwSignal<bool>, display: Preferences) -> AnyView {

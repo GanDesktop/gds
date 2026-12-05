@@ -29,8 +29,9 @@ use zgui::{
 use zgui_ui_primitives::{Align, Placement, Side};
 
 use super::compose::Response;
-use super::{Mailbox, Mode, PageKey, reader, subject, webview::MailWebViewProps};
+use super::{Mailbox, Mode, PageKey, reader, subject};
 use crate::features::render;
+use crate::widgets::original_body::{self, OriginalBodyProps};
 
 impl Mode {
     const ALL: [Self; 4] = [Self::Original, Self::Simple, Self::Text, Self::Passages];
@@ -482,6 +483,12 @@ impl Mailbox {
             };
             reader::copy(value, self.status);
         });
+        let actions = original_body::Actions {
+            open_link: UnsyncCallback::new(move |url: String| self.open_link(&url)),
+            copy: UnsyncCallback::new(move |value| reader::copy(value, self.status)),
+            adjust_zoom: UnsyncCallback::new(move |direction| self.adjust_zoom(direction)),
+            failed: UnsyncCallback::new(move |reason| self.render_failed(reason)),
+        };
         AnyView::new(view! {
             column(class = "mail-document-scroll",on:key_down=move|ev:&mut EventCx<'_,events::KeyDown>| {
                 if !self.keys.composing.get_untracked() && !zgui::view::focus_is_text_entry() && ev.modifiers.is_empty() && ev.key==Key::Named(NamedKey::F7) {
@@ -528,7 +535,10 @@ impl Mailbox {
                     }.into_view())}
                     {move || self.links.get().then(|| self.link_list(&links_source))}
                     for _original in move || opened.get().then_some(()), key = |_: &()| () {
-                        MailWebView(raw = Arc::clone(&raw), page = key, active_page = active_page, mail = self, finding=find.open)
+                        OriginalBody(raw = Arc::clone(&raw), zoom = self.zoom,
+                            visible = Signal::derive_local(move || self.original_visible() && !find.open.get()),
+                            current = Signal::derive_local(move || active_page.get() == key),
+                            actions = actions)
                     }
                     {body}
                     {source.view(self.files, self.status)}

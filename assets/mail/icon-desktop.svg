@@ -1,0 +1,83 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="256" height="256" viewBox="0 0 512 512">
+  <title>Mail — stacked envelopes</title>
+  <defs>
+    <linearGradient id="rear-paper" x2=".74" y2="1">
+      <stop stop-color="#c3b5c9"/>
+      <stop offset=".52" stop-color="#ad9eb5"/>
+      <stop offset="1" stop-color="#806f8a"/>
+    </linearGradient>
+    <linearGradient id="rear-flap" x2=".82" y2="1">
+      <stop stop-color="#c9bbce"/>
+      <stop offset="1" stop-color="#afa1b7"/>
+    </linearGradient>
+    <linearGradient id="cut-edge" x2=".6" y2="1">
+      <stop stop-color="#f0eaee"/>
+      <stop offset=".4" stop-color="#b2a3ba"/>
+      <stop offset="1" stop-color="#90809a"/>
+    </linearGradient>
+    <linearGradient id="paper" x2=".96" y2=".84">
+      <stop stop-color="#cbbdd0"/>
+      <stop offset=".62" stop-color="#c1b3c8"/>
+      <stop offset="1" stop-color="#b3a5bb"/>
+    </linearGradient>
+    <linearGradient id="pocket-fold" x2=".42" y2="1">
+      <stop stop-color="#baacc2"/>
+      <stop offset="1" stop-color="#c1b3c8"/>
+    </linearGradient>
+    <linearGradient id="inside" x1=".25" y1=".9" x2=".82" y2=".1">
+      <stop stop-color="#54465e"/>
+      <stop offset=".32" stop-color="#3c3346"/>
+      <stop offset=".82" stop-color="#312b3b"/>
+      <stop offset="1" stop-color="#594b63"/>
+    </linearGradient>
+    <linearGradient id="flap" x2=".88" y2="1">
+      <stop stop-color="#e2d9e3"/>
+      <stop offset=".46" stop-color="#dbd0de"/>
+      <stop offset="1" stop-color="#e1d7e2"/>
+    </linearGradient>
+    <radialGradient id="fold-light" cx=".38" cy=".52" r=".68">
+      <stop stop-color="#efe9ed" stop-opacity=".34"/>
+      <stop offset="1" stop-color="#efe9ed" stop-opacity="0"/>
+    </radialGradient>
+    <filter id="cast-shadow" x="-.16" y="-.24" width="1.32" height="1.6">
+      <feGaussianBlur stdDeviation="6"/>
+    </filter>
+    <path id="rear-body" d="M155 86L426 86Q457 86 457 115L458 326Q458 352 433 354L151 351Q126 350 126 326L125 118Q125 87 155 86Z"/>
+    <path id="rear-lid" d="M155 87L426 87Q446 87 450 98Q451 104 441 112L307 214Q294 225 280 215L142 113Q130 104 135 97Q141 87 155 87Z"/>
+    <path id="front-body" d="M86 150L390 149Q422 149 424 177L428 386Q429 417 399 419L87 416Q54 416 53 388L50 185Q50 151 86 150Z"/>
+    <path id="front-lid" d="M86 150L391 150Q411 150 417 162Q422 171 407 179L213 280Q190 292 170 279L65 196Q46 181 56 165Q65 150 86 150Z"/>
+    <path id="mouth" d="M166 271L407 168L419 168Q419 174 407 182L241 293Q220 310 198 294Z"/>
+    <clipPath id="on-rear"><use href="#rear-body"/></clipPath>
+    <clipPath id="on-front"><use href="#front-body"/></clipPath>
+  </defs>
+
+  <g transform="rotate(10 256 256)">
+    <use href="#rear-body" fill="url(#rear-paper)"/>
+    <g clip-path="url(#on-rear)">
+      <use href="#rear-lid" transform="translate(2 3)" fill="#50435a" opacity=".27" filter="url(#cast-shadow)"/>
+      <use href="#rear-lid" transform="translate(.5 1.4)" fill="#93839c"/>
+      <use href="#rear-lid" fill="url(#rear-flap)"/>
+      <path fill="none" stroke="#ece6eb" stroke-opacity=".82" stroke-width="2.3" d="M134 99Q139 87 156 87L427 87Q442 87 449 96"/>
+      <path fill="#83728d" opacity=".14" d="M451 348L312 218L428 354Z"/>
+      <!-- The front letter shades the closed flap and the exposed right side together. -->
+      <use href="#front-body" transform="translate(8 6)" fill="#493e53" opacity=".38" filter="url(#cast-shadow)"/>
+    </g>
+
+    <use href="#front-body" fill="url(#cut-edge)"/>
+    <path fill="url(#paper)" d="M84 151L389 150Q421 150 422 178L425 385Q425 414 399 417L87 414Q55 414 54 388L51 185Q51 153 84 151Z"/>
+    <g clip-path="url(#on-front)">
+      <path fill="url(#pocket-fold)" opacity=".19" d="M64 408L185 302Q212 278 239 300L415 409Q406 417 398 417L88 415Q71 414 64 408Z"/>
+      <g transform="translate(4 10)" fill="#52455c" opacity=".49" filter="url(#cast-shadow)">
+        <use href="#front-lid"/>
+        <use href="#mouth"/>
+      </g>
+      <!-- The lip of the pocket dips below the lifted flap on the right. -->
+      <use href="#mouth" fill="url(#inside)"/>
+    </g>
+    <use href="#front-lid" fill="#a090a8" transform="translate(.2 1.8)"/>
+    <use href="#front-lid" fill="url(#flap)"/>
+    <use href="#front-lid" fill="url(#fold-light)"/>
+    <path fill="none" stroke="#f1ecf0" stroke-width="2.3" stroke-linecap="round" d="M55 169Q62 151 86 151L391 151Q410 151 415 160"/>
+    <path fill="none" stroke="#ebe3ea" stroke-opacity=".75" stroke-width="1.5" d="M168 277Q189 292 213 280L406 179"/>
+  </g>
+</svg>
