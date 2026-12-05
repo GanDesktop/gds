@@ -7,7 +7,9 @@ use std::cell::Cell;
 
 use zgui::geom::{Css, CssPx, Point};
 use zgui::prelude::*;
-use zgui::reactive::{LocalStorage, RenderEffect, Signal, StoredValue, UnsyncCallback};
+use zgui::reactive::{
+    LocalStorage, RenderEffect, RwSignal, Signal, StoredValue, UnsyncCallback, on_cleanup_local,
+};
 use zgui::view::current_host;
 use zgui::vocab::{Key, NamedKey};
 use zgui::{component, css, view};
@@ -529,13 +531,13 @@ fn PointMenuSurface(
 
 /// Point-anchored popup/context menu surface positioned at window CSS coordinate `position`.
 ///
-/// Incrementing `generation` while `open` remains `true` replaces the active menu surface in place
-/// so switching directly from one context target to another rebuilds the menu entries cleanly.
-#[allow(clippy::too_many_arguments)]
+/// Pass `Some(point)` to open the menu at `point` and `None` to close it. The last open
+/// coordinate is retained internally while the exit animation runs so the leaving surface never
+/// jumps back to `(0, 0)`. Incrementing `generation` while open replaces the active menu surface
+/// in place so switching directly from one context target to another rebuilds entries cleanly.
 #[component]
 pub fn PointMenu(
-    #[prop(into)] position: Signal<Point<CssPx, Css>, LocalStorage>,
-    #[prop(into)] open: Binding<bool>,
+    #[prop(into)] position: Binding<Option<Point<CssPx, Css>>>,
     #[prop(default = Placement::new(Side::Bottom, Align::Start))] placement: Placement,
     #[prop(default = 0.0)] offset: f32,
     #[prop(default = true)] context: bool,
@@ -545,6 +547,24 @@ pub fn PointMenu(
 ) -> impl IntoView {
     install_menu_stylesheet();
     let anchor = NodeRef::new();
+    let anchor_position = RwSignal::new_local(position.get_untracked().flatten());
+    let sync_position = RenderEffect::new(move |_| {
+        if let Some(next) = position.get().flatten()
+            && anchor_position.get_untracked() != Some(next)
+        {
+            anchor_position.set(Some(next));
+        }
+    });
+    on_cleanup_local(move || drop(sync_position));
+
+    let open = Binding::controlled(
+        Signal::derive_local(move || position.get().flatten().is_some()),
+        move |next: bool| {
+            if !next {
+                position.write(None);
+            }
+        },
+    );
     let surface_class = if context {
         "gds-menu-content gds-menu-content--context"
     } else {
@@ -558,8 +578,8 @@ pub fn PointMenu(
             box(
                 node_ref = anchor,
                 class = "gds-point-menu-point",
-                style:left = move || Some(format!("{:.1}px", position.get().x.0)),
-                style:top = move || Some(format!("{:.1}px", position.get().y.0)),
+                style:left = move || anchor_position.get().map(|point| format!("{:.1}px", point.x.0)),
+                style:top = move || anchor_position.get().map(|point| format!("{:.1}px", point.y.0)),
                 a11y:hidden = true,
             )
             for _gen in move || [generation.get()], key = |g: &u64| *g {

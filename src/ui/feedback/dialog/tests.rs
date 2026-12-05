@@ -2,7 +2,7 @@ use std::cell::{Cell, RefCell};
 use std::rc::Rc;
 use std::sync::Arc;
 
-use zgui::geom::{CssPx, Point};
+use zgui::geom::{Css, CssPx, Point};
 use zgui::platform::{AppHandler, PlatformError, Surface, SurfaceEvent};
 use zgui::prelude::*;
 use zgui::reactive::{Mounted, RwSignal, UnsyncCallback, flush, install};
@@ -211,8 +211,9 @@ fn headless_modal_dialog_dispatches_alt_a_and_alt_c_and_suppresses_workspace_key
 fn opening_modal_dismisses_open_menus_and_confirm_dialog_restores_anchor_on_external_close() {
     let popup_open_slot: Rc<RefCell<Option<RwSignal<bool, LocalStorage>>>> =
         Rc::new(RefCell::new(None));
-    let point_open_slot: Rc<RefCell<Option<RwSignal<bool, LocalStorage>>>> =
-        Rc::new(RefCell::new(None));
+    let point_position_slot: Rc<
+        RefCell<Option<RwSignal<Option<Point<CssPx, Css>>, LocalStorage>>>,
+    > = Rc::new(RefCell::new(None));
     let confirm_open_slot: Rc<RefCell<Option<RwSignal<bool, LocalStorage>>>> =
         Rc::new(RefCell::new(None));
     let anchor_slot: Rc<RefCell<Option<NodeRef>>> = Rc::new(RefCell::new(None));
@@ -220,7 +221,7 @@ fn opening_modal_dismisses_open_menus_and_confirm_dialog_restores_anchor_on_exte
         Rc::new(RefCell::new(None));
 
     let popup_open_view = Rc::clone(&popup_open_slot);
-    let point_open_view = Rc::clone(&point_open_slot);
+    let point_position_view = Rc::clone(&point_position_slot);
     let confirm_open_view = Rc::clone(&confirm_open_slot);
     let anchor_view = Rc::clone(&anchor_slot);
     let focus_view = Rc::clone(&focus_slot);
@@ -230,18 +231,18 @@ fn opening_modal_dismisses_open_menus_and_confirm_dialog_restores_anchor_on_exte
         harness.settle(6);
 
         let popup_open = popup_open_slot.borrow().expect("popup open");
-        let point_open = point_open_slot.borrow().expect("point open");
+        let point_position = point_position_slot.borrow().expect("point position");
         let confirm_open = confirm_open_slot.borrow().expect("confirm open");
         let anchor_ref = anchor_slot.borrow().expect("anchor ref");
         let host_focus = focus_slot.borrow().expect("host focus");
 
         // Open both PopupMenu and PointMenu.
         popup_open.set(true);
-        point_open.set(true);
+        point_position.set(Some(Point::new(CssPx(80.0), CssPx(80.0))));
         flush();
         harness.settle(6);
         assert!(popup_open.get_untracked());
-        assert!(point_open.get_untracked());
+        assert!(point_position.get_untracked().is_some());
 
         // Opening ConfirmDialog (composed over ModalDialog) automatically dismisses both menus!
         confirm_open.set(true);
@@ -252,7 +253,7 @@ fn opening_modal_dismisses_open_menus_and_confirm_dialog_restores_anchor_on_exte
             "ModalDialog opening must dismiss open PopupMenu"
         );
         assert!(
-            !point_open.get_untracked(),
+            point_position.get_untracked().is_none(),
             "ModalDialog opening must dismiss open PointMenu"
         );
 
@@ -280,12 +281,12 @@ fn opening_modal_dismisses_open_menus_and_confirm_dialog_restores_anchor_on_exte
         }))
         .run_on(driver, move || {
             let popup_open = RwSignal::new_local(false);
-            let point_open = RwSignal::new_local(false);
+            let point_position = RwSignal::new_local(None::<Point<CssPx, Css>>);
             let confirm_open = RwSignal::new_local(false);
             let anchor_ref = NodeRef::new();
 
             *popup_open_view.borrow_mut() = Some(popup_open);
-            *point_open_view.borrow_mut() = Some(point_open);
+            *point_position_view.borrow_mut() = Some(point_position);
             *confirm_open_view.borrow_mut() = Some(confirm_open);
             *anchor_view.borrow_mut() = Some(anchor_ref);
             *focus_view.borrow_mut() = current_host().map(|h| h.focused());
@@ -313,10 +314,7 @@ fn opening_modal_dismisses_open_menus_and_confirm_dialog_restores_anchor_on_exte
                             model = model_sig,
                             trigger = || AnyView::new(view! { text { "Menu" } }),
                         )
-                        PointMenu(
-                            position = Point::new(CssPx(80.0), CssPx(80.0)),
-                            open = point_open,
-                        ) {
+                        PointMenu(position = point_position) {
                             {render_entries(point_entries.clone())}
                         }
                         ConfirmDialog(

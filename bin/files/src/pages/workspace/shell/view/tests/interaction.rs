@@ -1507,3 +1507,260 @@ fn queued_confirm_survives_exiting_name_prompt_retained_render() {
         })
         .expect("queued prompt transition GUI test harness");
 }
+
+fn collect_menu_a11y_rects(
+    surface: &zgui_platform_headless::OffscreenSurface,
+) -> (
+    Vec<(f64, f64, f64, f64)>,
+    HashMap<String, (f64, f64, f64, f64)>,
+) {
+    let mut nodes = HashMap::new();
+    let mut root = None;
+    for update in surface.a11y_log() {
+        if let Some(tree) = update.tree {
+            root = Some(tree.root);
+        }
+        for (id, node) in update.nodes {
+            nodes.insert(id, node);
+        }
+    }
+    let Some(root_id) = root else {
+        return (Vec::new(), HashMap::new());
+    };
+    let mut stack = vec![(root_id, 0.0_f64, 0.0_f64)];
+    let mut seen = HashSet::new();
+    let mut menus = Vec::new();
+    let mut items = HashMap::new();
+    while let Some((id, acc_x, acc_y)) = stack.pop() {
+        if !seen.insert(id) {
+            continue;
+        }
+        let Some(node) = nodes.get(&id) else {
+            continue;
+        };
+        let (tx, ty) = node.transform().map_or((0.0, 0.0), |aff| {
+            let coeffs = aff.as_coeffs();
+            (coeffs[4], coeffs[5])
+        });
+        let next_x = acc_x + tx;
+        let next_y = acc_y + ty;
+        if let Some(rect) = node.bounds() {
+            let window_rect = (
+                next_x + rect.x0,
+                next_y + rect.y0,
+                next_x + rect.x1,
+                next_y + rect.y1,
+            );
+            if node.role() == Role::Menu {
+                menus.push(window_rect);
+            } else if node.role() == Role::MenuItem
+                && let Some(label) = node.label()
+            {
+                items.insert(label.to_owned(), window_rect);
+            }
+        }
+        for &child in node.children().iter().rev() {
+            stack.push((child, next_x, next_y));
+        }
+    }
+    (menus, items)
+}
+
+fn assert_context_menu_exiting_near(
+    harness: &mut Harness<Box<dyn AppHandler>>,
+    surface: &zgui_platform_headless::OffscreenSurface,
+    browser: &Browser,
+    step_ms: u64,
+    expected: (f64, f64, f64, f64),
+) {
+    harness.advance(Duration::from_millis(step_ms));
+    harness.pump();
+    assert!(
+        matches!(
+            browser.services().menus.surface.get_untracked(),
+            Surface::Closed
+        ),
+        "copying path must keep menu surface Closed rather than opening Application menu"
+    );
+    let (menus, _) = collect_menu_a11y_rects(surface);
+    assert_eq!(
+        menus.len(),
+        1,
+        "closing context menu should still be playing its exit animation"
+    );
+    let actual = menus[0];
+    assert!(
+        (actual.0 - expected.0).abs() <= 20.0 && (actual.1 - expected.1).abs() <= 20.0,
+        "closing context menu must stay near right-click origin ({:.1}, {:.1}) instead of jumping to top-left ({:.1}, {:.1})",
+        expected.0,
+        expected.1,
+        actual.0,
+        actual.1
+    );
+}
+
+#[test]
+fn context_menu_copy_path_retains_position_during_exit_animation() {
+    use zgui::view::current_host;
+
+    let temp = tempfile::tempdir().expect("tempdir");
+    let home = temp.path().join("home");
+    std::fs::create_dir_all(&home).expect("create home");
+    std::fs::write(home.join("alpha.txt"), b"hello\n").expect("write alpha.txt");
+    clear_view_probes();
+
+    let supervisor = Supervisor::new(false).expect("tokio supervisor");
+    let bg_scope = supervisor.scope();
+    let browser_slot: Rc<RefCell<Option<Browser>>> = Rc::new(RefCell::new(None));
+    let slot_for_view = Rc::clone(&browser_slot);
+    let focus_slot: Rc<
+        RefCell<
+            Option<
+                zgui::reactive::Signal<Option<zgui::view::NodeId>, zgui::reactive::LocalStorage>,
+            >,
+        >,
+    > = Rc::new(RefCell::new(None));
+    let focus_for_view = Rc::clone(&focus_slot);
+    let start = home;
+
+    let driver = move |handler: Box<dyn AppHandler>| -> Result<(), PlatformError> {
+        let mut harness = Harness::new(handler);
+        let offscreen = harness
+            .platform()
+            .offscreens()
+            .first()
+            .cloned()
+            .expect("offscreen surface");
+        offscreen.set_a11y_listener(true);
+        harness.deliver_to_first(SurfaceEvent::Resized(Size::new(
+            DevicePx(1280.0),
+            DevicePx(800.0),
+        )));
+        harness.settle(16);
+
+        let browser = browser_slot.borrow().clone().expect("browser constructed");
+        let host_focus = focus_slot.borrow().expect("host focus signal");
+        super::wait_for_ui(&mut harness, "alpha.txt row", |_| {
+            browser.read_untracked(|state| !state.tab().rows.is_empty())
+        });
+        harness.settle(8);
+
+        let row_cell = super::row_cell_node(0, crate::entities::file::columns::Column::Name)
+            .expect("recorded row 0 Name cell");
+        let row_bounds = row_cell.window_bounds().expect("measured row 0 bounds");
+        let scale = row_cell.scale().max(1.0);
+        let row_pos = Point::new(
+            CssPx((row_bounds.origin.x.0 + row_bounds.size.width.0 * 0.5) / scale),
+            CssPx((row_bounds.origin.y.0 + row_bounds.size.height.0 * 0.5) / scale),
+        );
+
+        harness.deliver_to_first(SurfaceEvent::Pointer {
+            action: PointerAction::Pressed,
+            event: PointerEvent::mouse(row_pos).with_button(PointerButton::Secondary),
+            modifiers: Modifiers::NONE,
+            timestamp: Timestamp::from_origin(Duration::from_millis(100)),
+        });
+        harness.deliver_to_first(SurfaceEvent::Pointer {
+            action: PointerAction::Released,
+            event: PointerEvent::mouse(row_pos).with_button(PointerButton::Secondary),
+            modifiers: Modifiers::NONE,
+            timestamp: Timestamp::from_origin(Duration::from_millis(140)),
+        });
+        harness.advance(Duration::from_millis(240));
+        harness.settle(16);
+
+        let (open_menus, open_items) = collect_menu_a11y_rects(&offscreen);
+        assert_eq!(
+            open_menus.len(),
+            1,
+            "right-clicking file row must open context menu"
+        );
+        let open_rect = open_menus[0];
+        let copy_path_rect = *open_items
+            .get("Copy path")
+            .expect("Copy path item in file context menu");
+        let copy_pos = Point::new(
+            CssPx(((copy_path_rect.0 + copy_path_rect.2) * 0.5) as f32),
+            CssPx(((copy_path_rect.1 + copy_path_rect.3) * 0.5) as f32),
+        );
+
+        harness.deliver_to_first(SurfaceEvent::Pointer {
+            action: PointerAction::Moved,
+            event: PointerEvent::mouse(copy_pos),
+            modifiers: Modifiers::NONE,
+            timestamp: Timestamp::from_origin(Duration::from_millis(380)),
+        });
+        harness.advance(Duration::from_millis(16));
+        harness.pump();
+
+        harness.deliver_to_first(SurfaceEvent::Pointer {
+            action: PointerAction::Pressed,
+            event: PointerEvent::mouse(copy_pos).with_button(PointerButton::Primary),
+            modifiers: Modifiers::NONE,
+            timestamp: Timestamp::from_origin(Duration::from_millis(400)),
+        });
+        harness.pump();
+
+        assert_context_menu_exiting_near(&mut harness, &offscreen, &browser, 16, open_rect);
+        assert_context_menu_exiting_near(&mut harness, &offscreen, &browser, 32, open_rect);
+        harness.deliver_to_first(SurfaceEvent::Pointer {
+            action: PointerAction::Released,
+            event: PointerEvent::mouse(copy_pos).with_button(PointerButton::Primary),
+            modifiers: Modifiers::NONE,
+            timestamp: Timestamp::from_origin(Duration::from_millis(464)),
+        });
+        assert_context_menu_exiting_near(&mut harness, &offscreen, &browser, 48, open_rect);
+
+        harness.advance(Duration::from_millis(220));
+        harness.settle(16);
+        let (closed_menus, _) = collect_menu_a11y_rects(&offscreen);
+        assert!(
+            closed_menus.is_empty(),
+            "context menu must unmount after exit animation finishes"
+        );
+        assert!(matches!(
+            browser.services().menus.surface.get_untracked(),
+            Surface::Closed
+        ));
+        assert_eq!(
+            host_focus.get_untracked(),
+            browser.focus().content.get_untracked(),
+            "focus must return to file content rather than the application menu button"
+        );
+
+        harness.shut_down();
+        Ok(())
+    };
+
+    zgui::app()
+        .with_fonts(Fonts::shipped_only())
+        .with_renderer(Box::new(noop_renderer))
+        .with_size(1280.0, 800.0)
+        .run_on(driver, move || {
+            let scope: Scope = bg_scope.clone();
+            let app = crate::entities::file::directory::MimeCatalog::install_fixture(Gds::install(
+                scope.clone(),
+            ));
+            app.appearance().motion().set_enabled(true);
+            let _ = app.appearance().install_window_sheet();
+            app.i18n()
+                .install_catalog(files_i18n::prepare(Language::English).expect("English catalog"));
+            let _prefs = preferences::Service::install(preferences::Preferences::default(), &scope)
+                .expect("preferences service");
+            *focus_for_view.borrow_mut() = current_host().map(|host| host.focused());
+            let browser = Browser::new(
+                Default::default(),
+                LaunchOptions {
+                    places: Ok(Places::default()),
+                    start: start.clone(),
+                    home: start.clone(),
+                    picker: None,
+                },
+                volumes::Service::with_snapshot(scope, volumes::Snapshot::default()),
+                Rc::new(|_| {}),
+            );
+            *slot_for_view.borrow_mut() = Some(browser.clone());
+            browser.view()
+        })
+        .expect("context menu copy path exit animation test harness");
+}

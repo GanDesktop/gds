@@ -269,20 +269,13 @@ fn context_popup(ctx: &Context) -> AnyView {
     });
     on_cleanup_local(move || drop(gen_fx));
 
-    let open = Signal::derive_local(move || descriptor.get().is_some());
-    let position = Signal::derive_local(move || {
-        descriptor.get().map_or_else(
-            || Point::new(CssPx(0.0), CssPx(0.0)),
-            |desc| desc.position(),
-        )
-    });
+    let position = Signal::derive_local(move || descriptor.get().map(|desc| desc.position()));
     let close = ctx.clone();
     let entries_ctx = ctx.clone();
     AnyView::new(view! {
         PointMenu(
-            position = position,
-            open = Binding::controlled(open, move |next: bool| {
-                if !next {
+            position = Binding::controlled(position, move |next: Option<Point<CssPx, Css>>| {
+                if next.is_none() {
                     close.services().menus.close();
                 }
             }),

@@ -2,11 +2,12 @@ use std::cell::{Cell, RefCell};
 use std::collections::{HashMap, HashSet};
 use std::rc::Rc;
 use std::sync::Arc;
+use std::time::Duration;
 
 use zgui::app::Fonts;
 use zgui::atlas::{MemorySink, TextureSink};
 use zgui::bits::DamageSet;
-use zgui::geom::{CssPx, DevicePx, Point, Size};
+use zgui::geom::{Css, CssPx, DevicePx, Point, Size};
 use zgui::platform::{AppHandler, PlatformError, Surface, SurfaceEvent};
 use zgui::prelude::*;
 use zgui::reactive::{RwSignal, UnsyncCallback, flush};
@@ -531,7 +532,10 @@ fn menu_opens_without_highlighting_first_item_until_keyboard_or_hover() {
         .expect("menu initial focus harness");
 }
 
-fn live_menu_item_window_rects(surface: &OffscreenSurface) -> Vec<(f64, f64, f64, f64)> {
+fn live_role_window_rects(
+    surface: &OffscreenSurface,
+    target_role: Role,
+) -> Vec<(f64, f64, f64, f64)> {
     let mut nodes = HashMap::new();
     let mut root = None;
     for update in surface.a11y_log() {
@@ -561,7 +565,7 @@ fn live_menu_item_window_rects(surface: &OffscreenSurface) -> Vec<(f64, f64, f64
         });
         let next_x = acc_x + tx;
         let next_y = acc_y + ty;
-        if node.role() == Role::MenuItem
+        if node.role() == target_role
             && let Some(rect) = node.bounds()
         {
             out.push((
@@ -578,12 +582,18 @@ fn live_menu_item_window_rects(surface: &OffscreenSurface) -> Vec<(f64, f64, f64
     out
 }
 
+fn live_menu_item_window_rects(surface: &OffscreenSurface) -> Vec<(f64, f64, f64, f64)> {
+    live_role_window_rects(surface, Role::MenuItem)
+}
+
 #[test]
 fn point_menu_anchors_at_point_selects_items_and_dismisses_on_escape() {
     let selected = Rc::new(Cell::new(false));
     let selected_view = Rc::clone(&selected);
-    let open_slot: Rc<RefCell<Option<RwSignal<bool, LocalStorage>>>> = Rc::new(RefCell::new(None));
-    let open_view = Rc::clone(&open_slot);
+    let position_slot: Rc<RefCell<Option<RwSignal<Option<Point<CssPx, Css>>, LocalStorage>>>> =
+        Rc::new(RefCell::new(None));
+    let position_view = Rc::clone(&position_slot);
+    let anchor = Point::new(CssPx(120.0), CssPx(100.0));
 
     let driver = move |handler: Box<dyn AppHandler>| -> Result<(), PlatformError> {
         let mut harness = Harness::new(handler);
@@ -600,8 +610,8 @@ fn point_menu_anchors_at_point_selects_items_and_dismisses_on_escape() {
         )));
         harness.settle(12);
 
-        let open = open_slot.borrow().expect("point menu open signal");
-        assert!(open.get_untracked());
+        let position = position_slot.borrow().expect("point menu position signal");
+        assert_eq!(position.get_untracked(), Some(anchor));
         let items = live_menu_item_window_rects(&offscreen);
         assert_eq!(items.len(), 2, "PointMenu must render its items");
         assert!(
@@ -613,14 +623,20 @@ fn point_menu_anchors_at_point_selects_items_and_dismisses_on_escape() {
         send_named_key(&mut harness, NamedKey::ArrowDown, KeyCode::ArrowDown);
         send_named_key(&mut harness, NamedKey::Enter, KeyCode::Enter);
         assert!(selected.get(), "Enter must activate PointMenu item");
-        assert!(!open.get_untracked(), "selecting item must close PointMenu");
+        assert!(
+            position.get_untracked().is_none(),
+            "selecting item must close PointMenu"
+        );
 
         // Reopen and dismiss via Escape.
-        open.set(true);
+        position.set(Some(anchor));
         flush();
         harness.settle(12);
         send_named_key(&mut harness, NamedKey::Escape, KeyCode::Escape);
-        assert!(!open.get_untracked(), "Escape must dismiss PointMenu");
+        assert!(
+            position.get_untracked().is_none(),
+            "Escape must dismiss PointMenu"
+        );
 
         harness.shut_down();
         Ok(())
@@ -635,8 +651,8 @@ fn point_menu_anchors_at_point_selects_items_and_dismisses_on_escape() {
             app.appearance().motion().set_enabled(false);
             let _ = app.appearance().install_window_sheet();
 
-            let open = RwSignal::new_local(true);
-            *open_view.borrow_mut() = Some(open);
+            let position = RwSignal::new_local(Some(anchor));
+            *position_view.borrow_mut() = Some(position);
 
             let mut model = MenuModel::new();
             let chosen = Rc::clone(&selected_view);
@@ -660,14 +676,148 @@ fn point_menu_anchors_at_point_selects_items_and_dismisses_on_escape() {
 
             view! {
                 box(style:width = "100%", style:height = "100%") {
-                    PointMenu(
-                        position = Point::new(CssPx(120.0), CssPx(100.0)),
-                        open = open,
-                    ) {
+                    PointMenu(position = position) {
                         {render_entries(entries.clone())}
                     }
                 }
             }
         })
         .expect("PointMenu headless test ran");
+}
+
+fn assert_exiting_menu_stays_near(
+    harness: &mut Harness<Box<dyn AppHandler>>,
+    surface: &OffscreenSurface,
+    step_ms: u64,
+    expected: (f64, f64, f64, f64),
+) {
+    harness.advance(Duration::from_millis(step_ms));
+    harness.pump();
+    let menus = live_role_window_rects(surface, Role::Menu);
+    assert_eq!(
+        menus.len(),
+        1,
+        "exiting PointMenu should remain mounted during exit animation"
+    );
+    let actual = menus[0];
+    assert!(
+        (actual.0 - expected.0).abs() <= 20.0 && (actual.1 - expected.1).abs() <= 20.0,
+        "exiting PointMenu must remain near open origin ({:.1}, {:.1}), jumped to ({:.1}, {:.1})",
+        expected.0,
+        expected.1,
+        actual.0,
+        actual.1
+    );
+}
+
+#[test]
+fn point_menu_retains_anchor_position_during_exit_animation() {
+    let position_slot: Rc<RefCell<Option<RwSignal<Option<Point<CssPx, Css>>, LocalStorage>>>> =
+        Rc::new(RefCell::new(None));
+    let position_view = Rc::clone(&position_slot);
+    let first_anchor = Point::new(CssPx(240.0), CssPx(180.0));
+    let second_anchor = Point::new(CssPx(420.0), CssPx(260.0));
+
+    let driver = move |handler: Box<dyn AppHandler>| -> Result<(), PlatformError> {
+        let mut harness = Harness::new(handler);
+        let offscreen = harness
+            .platform()
+            .offscreens()
+            .first()
+            .cloned()
+            .expect("offscreen surface");
+        offscreen.set_a11y_listener(true);
+        harness.deliver_to_first(SurfaceEvent::Resized(Size::new(
+            DevicePx(800.0),
+            DevicePx(600.0),
+        )));
+        harness.advance(Duration::from_millis(240));
+        harness.settle(16);
+
+        let position = position_slot.borrow().expect("point menu position signal");
+        let open_menus = live_role_window_rects(&offscreen, Role::Menu);
+        assert_eq!(open_menus.len(), 1, "PointMenu must mount one menu surface");
+        let open_rect = open_menus[0];
+        assert!(
+            open_rect.0 >= 230.0 && open_rect.1 >= 170.0,
+            "PointMenu must open near (240, 180), got {open_rect:?}"
+        );
+
+        let item = live_menu_item_window_rects(&offscreen)[0];
+        let click_pos = Point::new(
+            CssPx(((item.0 + item.2) * 0.5) as f32),
+            CssPx(((item.1 + item.3) * 0.5) as f32),
+        );
+        harness.deliver_to_first(SurfaceEvent::Pointer {
+            action: PointerAction::Pressed,
+            event: PointerEvent::mouse(click_pos).with_button(PointerButton::Primary),
+            modifiers: Modifiers::NONE,
+            timestamp: Timestamp::from_origin(Duration::from_millis(300)),
+        });
+        harness.pump();
+        assert!(
+            position.get_untracked().is_none(),
+            "clicking PointMenu item must set position binding to None"
+        );
+
+        assert_exiting_menu_stays_near(&mut harness, &offscreen, 16, open_rect);
+        assert_exiting_menu_stays_near(&mut harness, &offscreen, 32, open_rect);
+        assert_exiting_menu_stays_near(&mut harness, &offscreen, 48, open_rect);
+
+        harness.advance(Duration::from_millis(200));
+        harness.settle(16);
+        assert!(
+            live_role_window_rects(&offscreen, Role::Menu).is_empty(),
+            "PointMenu must unmount once exit animation completes"
+        );
+
+        // Reopening at a new point moves the anchor to the new coordinates.
+        position.set(Some(second_anchor));
+        flush();
+        harness.advance(Duration::from_millis(240));
+        harness.settle(16);
+        let reopened = live_role_window_rects(&offscreen, Role::Menu);
+        assert_eq!(reopened.len(), 1);
+        assert!(
+            reopened[0].0 >= 410.0 && reopened[0].1 >= 250.0,
+            "reopened PointMenu must anchor near (420, 260), got {:?}",
+            reopened[0]
+        );
+
+        harness.shut_down();
+        Ok(())
+    };
+
+    zgui::app()
+        .with_fonts(Fonts::shipped_only())
+        .with_renderer(Box::new(noop_renderer))
+        .with_size(800.0, 600.0)
+        .run_on(driver, move || {
+            let app = Gds::install(Scope::default());
+            app.appearance().motion().set_enabled(true);
+            let _ = app.appearance().install_window_sheet();
+
+            let position = RwSignal::new_local(Some(first_anchor));
+            *position_view.borrow_mut() = Some(position);
+
+            let mut model = MenuModel::new();
+            model.item(
+                "Copy path",
+                Some(IconName::ClipboardCopy),
+                None,
+                false,
+                false,
+                UnsyncCallback::new(|()| {}),
+            );
+            let entries = model.entries;
+
+            view! {
+                box(style:width = "100%", style:height = "100%") {
+                    PointMenu(position = position) {
+                        {render_entries(entries.clone())}
+                    }
+                }
+            }
+        })
+        .expect("PointMenu exit animation retention test ran");
 }
