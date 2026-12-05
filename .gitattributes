@@ -1,0 +1,2 @@
+# Keep MIME fixtures byte-for-byte, including protocol CRLF line endings.
+*.eml -text whitespace=trailing-space,space-before-tab,cr-at-eol

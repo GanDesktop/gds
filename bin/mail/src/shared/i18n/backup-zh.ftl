@@ -1,0 +1,16 @@
+mail-backup-title = 本机邮件备份与恢复
+mail-backup-contents = 备份含全部账户的私密邮件、草稿及附件、规则与设置。请保存到可信磁盘。密码、OAuth 令牌与密钥环项目保留在原设备。
+mail-backup-create = 保存备份…
+mail-backup-open = 查看备份…
+mail-backup-checking = 正在校验本机邮件资料…
+mail-backup-summary = 格式 { $version } · { $files } 个数据文件 · { $bytes }
+mail-backup-verified = 已校验
+mail-backup-written = 备份已保存
+mail-backup-consequences = 下次启动时，所有账户和本机邮件将切换至此快照。原配置会单独保留。恢复后请重新登录账户，逐封核对发件箱后再恢复投递。
+mail-backup-confirm = 下次启动时恢复
+mail-backup-cancel = 取消恢复
+mail-backup-ready = 请关闭全部 GDS 邮件窗口，再启动以完成恢复。原配置将保存在 { $path }。
+mail-backup-withdrawn = 已取消恢复，继续使用当前配置。
+mail-backup-paused = 已恢复 · 等待核对
+mail-backup-review-hint = 请核对每个收件人、邮件标识、已发送文件夹及下方的投递记录。确认后将恢复此项原有的发送及副本策略，到期邮件可能立即投递。
+mail-backup-review = 我已核对，恢复此项

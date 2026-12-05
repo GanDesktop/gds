@@ -1,0 +1,17 @@
+.mail-guide-content {
+    flex: 1 1 0%;
+    width: 100%;
+    min-width: 0;
+    min-height: 0;
+}
+.gds-help-page.mail-guide-page { flex: 1 1 0%; min-height: 0; }
+.mail-guide-shortcuts { width: 100%; min-width: 0; gap: 20px; }
+.mail-guide-article { width: 100%; min-width: 0; gap: 12px; }
+.mail-guide-paragraph { white-space: pre-wrap; overflow-wrap: anywhere; }
+.mail-guide-actions { flex-wrap: wrap; align-items: center; gap: 8px; }
+.mail-guide-links { align-items: flex-start; }
+.mail-guide-compact-categories { display: none; }
+@media (max-width: 700px) {
+    .mail-guide-compact-categories { display: flex; flex-shrink: 0; padding: 12px 16px 0; }
+    .gds-help-page.mail-guide-page { padding: 16px; }
+}

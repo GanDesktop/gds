@@ -1,0 +1,30 @@
+From: 北岸书店 <orders@bookshop.example>
+Subject: 北岸书店 · 十一月订单明细
+MIME-Version: 1.0
+Content-Type: multipart/alternative; boundary="invoice-parts"
+
+--invoice-parts
+Content-Type: text/plain; charset=UTF-8
+Content-Transfer-Encoding: 8bit
+
+订单 NB-1042
+版式设计手册  2 × ¥68.00 = ¥136.00
+城市观察笔记  1 × ¥42.00 = ¥42.00
+合计 ¥178.00
+--invoice-parts
+Content-Type: text/html; charset=UTF-8
+Content-Transfer-Encoding: 8bit
+
+<html><head><style>.amount { text-align: right } .preheader { display: none }</style></head><body>
+<div class="preheader">订单摘要预览</div>
+<table role="presentation" width="100%" cellpadding="0"><tr><td>
+<h2>订单 NB-1042</h2>
+<p>两本设计手册与一本笔记已发出。以下为本次订单明细。</p>
+<table width="100%" cellspacing="0" cellpadding="8"><thead><tr><th>商品</th><th>数量</th><th class="amount">小计</th></tr></thead>
+<tbody><tr><td>版式设计手册</td><td>2</td><td class="amount">¥136.00</td></tr>
+<tr><td>城市观察笔记</td><td>1</td><td class="amount">¥42.00</td></tr>
+<tr><th colspan="2">订单合计</th><td style="text-align:right"><strong>¥178.00</strong></td></tr></tbody></table>
+<p>书店客服可以协助核对订单。</p>
+<a href="mailto:orders@bookshop.example?subject=NB-1042">联系北岸书店</a>
+</td></tr></table></body></html>
+--invoice-parts--

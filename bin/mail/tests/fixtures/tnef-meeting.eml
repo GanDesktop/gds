@@ -1,0 +1,26 @@
+Subject: Meeting request from Outlook
+From: Exchange fixture <fixture@example.test>
+To: Reader <reader@example.test>
+MIME-Version: 1.0
+Content-Type: multipart/mixed; boundary="===============3885965786251625305=="
+
+--===============3885965786251625305==
+Content-Type: text/plain; charset="utf-8"
+Content-Transfer-Encoding: 7bit
+
+The plain-text alternative remains readable.
+
+--===============3885965786251625305==
+Content-Type: application/ms-tnef
+Content-Transfer-Encoding: base64
+Content-Disposition: attachment; filename="winmail.dat"
+MIME-Version: 1.0
+
+eJ8+IgEAAQaQCAAEAAAAAAABAAEAAQOQBgAUAQAABQAAAB8AGgABAAAAOgAAAEkAUABNAC4AUwBj
+AGgAZQBkAHUAbABlAC4ATQBlAGUAdABpAG4AZwAuAFIAZQBxAHUAZQBzAHQAAAAAAB8ANwABAAAA
+JgAAAEUAbgBnAGkAbgBlAGUAcgBpAG4AZwAgAHIAZQB2AGkAZQB3AAAAAAAfAAGAAiAGAAAAAADA
+AAAAAAAARgAAAAAIggAAAQAAACYAAABCAHUAaQBsAGQAaQBuAGcAIABCACAAtwAgAABfPmUaT66L
+pFsAAAAAQAACgAIgBgAAAAAAwAAAAAAAAEYAAAAADYIAAAAEDR21at0BQAADgAIgBgAAAAAAwAAA
+AAAAAEYAAAAADoIAAABSYGa7at0BUSc=
+
+--===============3885965786251625305==--
