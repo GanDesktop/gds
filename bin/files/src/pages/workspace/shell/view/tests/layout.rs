@@ -19,10 +19,10 @@ use zgui_platform_headless::Harness;
 use super::super::list::{column_width, column_width_untracked};
 use super::{
     assert_content_width_matches_layout, assert_directory_header_and_row_cell_parity,
-    clear_view_probes, header_resize_node, last_color_sprites, noop_renderer, row_cell_node,
-    send_ctrl_b, send_key_chord,
+    clear_view_probes, header_resize_node, last_color_sprites, noop_renderer, observing_renderer,
+    row_cell_node, send_ctrl_b, send_key_chord,
 };
-use crate::entities::file::columns::Column;
+use crate::entities::file::{ViewMode, columns::Column};
 use crate::entities::location::{Location, places::Places, volumes};
 use crate::entities::preferences;
 use crate::pages::workspace::{
@@ -952,4 +952,185 @@ fn item_properties_dialog_keeps_stable_height_across_tabs_and_recursive_toggle()
             browser.view()
         })
         .expect("item properties dialog stability harness");
+}
+
+#[derive(Clone, Copy)]
+struct FractionalGlyphSprite {
+    frame: usize,
+    subpixel: bool,
+    bounds: [f32; 4],
+}
+
+impl std::fmt::Debug for FractionalGlyphSprite {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        write!(
+            f,
+            "frame={} kind={} bounds={:?}",
+            self.frame,
+            if self.subpixel { "subpixel" } else { "mono" },
+            self.bounds
+        )
+    }
+}
+
+#[derive(Default)]
+struct GlyphAlignmentAudit {
+    frames: usize,
+    glyph_sprites: usize,
+    fractional_sprites: Vec<FractionalGlyphSprite>,
+}
+
+fn has_fractional_bounds(bounds: [f32; 4]) -> bool {
+    bounds.into_iter().any(|v| (v - v.round()).abs() > 1e-4)
+}
+
+fn settle_with_animations(harness: &mut Harness<Box<dyn AppHandler>>) {
+    let start = harness.now();
+    let max_virtual_elapsed = std::time::Duration::from_secs(2);
+    for _ in 0..120 {
+        harness.settle(8);
+        let Some(deadline) = harness.parked_deadline() else {
+            break;
+        };
+        if deadline.saturating_duration_since(start) > max_virtual_elapsed {
+            break;
+        }
+        let step = deadline
+            .saturating_duration_since(harness.now())
+            .max(std::time::Duration::from_millis(16));
+        harness.advance(step);
+    }
+    harness.settle(8);
+}
+
+#[test]
+fn grid_labels_keep_whole_pixel_glyph_bounds_across_startup_and_fractional_resizes() {
+    let temp = tempfile::tempdir().expect("tempdir");
+    let home = temp.path().join("home");
+    let folders = [
+        "Desktop",
+        "Documents",
+        "Downloads",
+        "Github",
+        "Music",
+        "Pictures",
+        "Projects",
+        "Videos",
+    ];
+    for name in folders {
+        std::fs::create_dir_all(home.join(name)).expect("create folder fixture");
+    }
+    clear_view_probes();
+
+    let supervisor = Supervisor::new(false).expect("tokio supervisor");
+    let bg_scope = supervisor.scope();
+    let browser_slot: Rc<RefCell<Option<Browser>>> = Rc::new(RefCell::new(None));
+    let slot_for_view = Rc::clone(&browser_slot);
+    let audit: Rc<RefCell<GlyphAlignmentAudit>> =
+        Rc::new(RefCell::new(GlyphAlignmentAudit::default()));
+    let audit_for_renderer = Rc::clone(&audit);
+    let audit_for_driver = Rc::clone(&audit);
+    let start = home;
+
+    let observe: Rc<dyn Fn(&zgui::scene::Scene, &zgui::atlas::MemorySink)> =
+        Rc::new(move |scene, _| {
+            let mut state = audit_for_renderer.borrow_mut();
+            state.frames += 1;
+            let frame = state.frames;
+            for sprite in &scene.primitives.mono_sprites {
+                state.glyph_sprites += 1;
+                if has_fractional_bounds(sprite.bounds) && state.fractional_sprites.len() < 16 {
+                    state.fractional_sprites.push(FractionalGlyphSprite {
+                        frame,
+                        subpixel: false,
+                        bounds: sprite.bounds,
+                    });
+                }
+            }
+            for sprite in &scene.primitives.subpixel_sprites {
+                state.glyph_sprites += 1;
+                if has_fractional_bounds(sprite.bounds) && state.fractional_sprites.len() < 16 {
+                    state.fractional_sprites.push(FractionalGlyphSprite {
+                        frame,
+                        subpixel: true,
+                        bounds: sprite.bounds,
+                    });
+                }
+            }
+        });
+
+    let driver = move |handler: Box<dyn AppHandler>| -> Result<(), PlatformError> {
+        let mut harness = Harness::new(handler);
+        harness.deliver_to_first(SurfaceEvent::Resized(Size::new(
+            DevicePx(1200.0),
+            DevicePx(800.0),
+        )));
+        settle_with_animations(&mut harness);
+
+        let browser = browser_slot.borrow().clone().expect("browser constructed");
+        super::wait_for_ui(&mut harness, "grid directory rows", |_| {
+            browser.read_untracked(|state| {
+                state.tab().mode == ViewMode::Grid && state.tab().rows.len() == folders.len()
+            })
+        });
+        settle_with_animations(&mut harness);
+
+        // Odd and prime width deltas shift centered Grid tile labels by fractional pixels (e.g.
+        // +0.5px per column); nearest-sampled glyph sprites must always re-encode onto exact whole
+        // device pixels rather than replaying at fractional offsets.
+        for width in [1205.0_f32, 1255.0, 1201.0, 1280.0, 1203.0] {
+            harness.deliver_to_first(SurfaceEvent::Resized(Size::new(
+                DevicePx(width),
+                DevicePx(800.0),
+            )));
+            settle_with_animations(&mut harness);
+        }
+
+        let summary = audit_for_driver.borrow();
+        assert!(summary.frames > 0, "expected rendered Grid frames");
+        assert!(
+            summary.glyph_sprites > 0,
+            "expected Grid labels to emit coverage glyph sprites"
+        );
+        assert!(
+            summary.fractional_sprites.is_empty(),
+            "detected nearest-sampled glyph sprites at fractional device pixels across Grid startup/resize: {:?}",
+            summary.fractional_sprites
+        );
+
+        harness.shut_down();
+        Ok(())
+    };
+
+    zgui::app()
+        .with_fonts(Fonts::shipped_only())
+        .with_renderer(observing_renderer(observe))
+        .with_size(1200.0, 800.0)
+        .run_on(driver, move || {
+            let scope: Scope = bg_scope.clone();
+            let app = crate::entities::file::directory::MimeCatalog::install_fixture(Gds::install(
+                scope.clone(),
+            ));
+            let _ = app.appearance().install_window_sheet();
+            app.i18n()
+                .install_catalog(files_i18n::prepare(Language::English).expect("English catalog"));
+            let _prefs = preferences::Service::install(preferences::Preferences::default(), &scope)
+                .expect("preferences service");
+            let mut places = Places::default();
+            places.set_view_mode(&start, ViewMode::Grid);
+            let browser = Browser::new(
+                Default::default(),
+                LaunchOptions {
+                    places: Ok(places),
+                    start: start.clone(),
+                    home: start.clone(),
+                    picker: None,
+                },
+                volumes::Service::new(scope),
+                Rc::new(|_| {}),
+            );
+            *slot_for_view.borrow_mut() = Some(browser.clone());
+            browser.view()
+        })
+        .expect("grid whole-pixel glyph alignment harness");
 }

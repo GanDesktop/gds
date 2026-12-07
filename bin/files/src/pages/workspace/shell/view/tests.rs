@@ -1,5 +1,6 @@
 use std::cell::RefCell;
 use std::collections::HashMap;
+use std::rc::Rc;
 use std::sync::Arc;
 use std::time::{Duration, Instant};
 
@@ -248,6 +249,18 @@ fn noop_renderer(
     let mut renderer = NoopRenderer::default();
     renderer.configure(target);
     Ok(Box::new(renderer))
+}
+
+fn observing_renderer(observe: Rc<dyn Fn(&Scene, &MemorySink)>) -> zgui::runtime::RendererFactory {
+    Box::new(move |_: &Arc<dyn Surface>, target: RenderTarget| {
+        let observe = Rc::clone(&observe);
+        let mut renderer = NoopRenderer {
+            observe: Some(Box::new(move |scene, atlas| observe(scene, atlas))),
+            ..NoopRenderer::default()
+        };
+        renderer.configure(target);
+        Ok(Box::new(renderer))
+    })
 }
 
 fn send_ctrl_b(harness: &mut Harness<Box<dyn AppHandler>>) {
