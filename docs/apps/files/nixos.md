@@ -15,6 +15,7 @@ Directory MIME association, FileManager1 activation and FileChooser Portal routi
     enable = true;
     defaultFileManager = true;
     fileManager1.enable = true;
+    thumbnailers.enable = true;
   };
   services.gds-portal = {
     enable = true;
@@ -85,7 +86,18 @@ Only applications using the desktop Portal follow this routing; applications dra
 
 Built-in thumbnails cover common raster images, SVG, and embedded audio cover art in-process in pure Rust. By default, Files also uses installed FreeDesktop `.thumbnailer` entries to preview videos, PDFs, fonts, 3D models, and other supported formats. You can turn off external thumbnailers in **Settings → Extensions**.
 
-On NixOS, install `bubblewrap` (recommended for sandboxing) together with any `.thumbnailer` packages you want, and link `/share/thumbnailers` into the system environment:
+Enable `programs.gds-files.thumbnailers.enable` (recommended, off by default) to install `bubblewrap` and `ffmpegthumbnailer` automatically through either the NixOS or Home Manager module, and link `/share/thumbnailers` on NixOS:
+
+```nix
+programs.gds-files.thumbnailers = {
+  enable = true;
+  # Defaults shown below; customize to add extra .thumbnailer packages or set bubblewrap = null to omit it.
+  bubblewrap = pkgs.bubblewrap;
+  packages = with pkgs; [ ffmpegthumbnailer ];
+};
+```
+
+If you install the `gds-files` package directly without the module, add `bubblewrap` and your desired `.thumbnailer` packages manually and ensure `/share/thumbnailers` is linked:
 
 ```nix
 environment.systemPackages = with pkgs; [

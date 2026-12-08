@@ -61,6 +61,7 @@ gds.homeManagerModules.default
   programs.gds-files = {
     enable = true;              # Sets Files as default folder handler (defaultFileManager = false to skip)
     fileManager1.enable = true; # Handles "Show in Folder" requests over D-Bus
+    thumbnailers.enable = true; # Recommended: installs bubblewrap and ffmpegthumbnailer for external thumbnails
   };
   programs.gds-images = {
     enable = true;              # Sets Images as default image viewer (defaultImageViewer = false to skip)
@@ -85,6 +86,7 @@ gds.nixosModules.default
   programs.gds-files = {
     enable = true;
     fileManager1.enable = true;
+    thumbnailers.enable = true;
   };
   programs.gds-images.enable = true;
   services.gds-portal.enable = true;

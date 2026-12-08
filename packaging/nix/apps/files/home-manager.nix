@@ -3,6 +3,9 @@ flake:
 let
   cfg = config.programs.gds-files;
   desktopFile = "io.github.GanDesktop.GdsFiles.desktop";
+  thumbnailerPackages =
+    lib.optional (cfg.thumbnailers.bubblewrap != null) cfg.thumbnailers.bubblewrap
+    ++ cfg.thumbnailers.packages;
 in {
   options.programs.gds-files = import ./options.nix flake { inherit lib pkgs; };
 
@@ -23,6 +26,9 @@ in {
         Name=org.freedesktop.FileManager1
         Exec=${cfg.package}/bin/gds-files --dbus-service
       '';
+    })
+    (lib.mkIf cfg.thumbnailers.enable {
+      home.packages = thumbnailerPackages;
     })
   ]);
 }

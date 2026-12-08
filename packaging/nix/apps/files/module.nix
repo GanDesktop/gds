@@ -8,6 +8,9 @@ let
     Name=org.freedesktop.FileManager1
     Exec=${cfg.package}/bin/gds-files --dbus-service
   '';
+  thumbnailerPackages =
+    lib.optional (cfg.thumbnailers.bubblewrap != null) cfg.thumbnailers.bubblewrap
+    ++ cfg.thumbnailers.packages;
 in {
   options.programs.gds-files = import ./options.nix flake { inherit lib pkgs; };
 
@@ -25,6 +28,10 @@ in {
     (lib.mkIf cfg.fileManager1.enable {
       environment.systemPackages = [ activation ];
       services.dbus.packages = [ activation ];
+    })
+    (lib.mkIf cfg.thumbnailers.enable {
+      environment.systemPackages = thumbnailerPackages;
+      environment.pathsToLink = [ "/share/thumbnailers" ];
     })
   ]);
 }

@@ -61,6 +61,7 @@ gds.homeManagerModules.default
   programs.gds-files = {
     enable = true;              # 设为默认文件夹打开程序（不接管可设 defaultFileManager = false）
     fileManager1.enable = true; # 响应其他应用的“在文件夹中显示”等 D-Bus 请求
+    thumbnailers.enable = true; # 推荐：自动安装 bubblewrap 与 ffmpegthumbnailer，支持外部缩略图与沙箱隔离
   };
   programs.gds-images = {
     enable = true;              # 设为受支持图片格式的默认查看器（不接管可设 defaultImageViewer = false）
@@ -85,6 +86,7 @@ gds.nixosModules.default
   programs.gds-files = {
     enable = true;
     fileManager1.enable = true;
+    thumbnailers.enable = true;
   };
   programs.gds-images.enable = true;
   services.gds-portal.enable = true;

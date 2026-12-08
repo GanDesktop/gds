@@ -34,6 +34,7 @@ imports = [ gds.homeManagerModules.default ];
 programs.gds-files = {
   enable = true;
   fileManager1.enable = true;
+  thumbnailers.enable = true;
 };
 programs.gds-images.enable = true;
 services.gds-portal.enable = true;
@@ -46,6 +47,11 @@ Enable only the components you need. The individual modules are listed above;
   `programs.gds-files.defaultFileManager = false` to leave directory associations
   unchanged. `fileManager1.enable` is off by default; enable it to handle
   requests such as "Show in Folder" when Files is not running.
+- `programs.gds-files.thumbnailers.enable` is off by default and recommended;
+  enabling it installs `pkgs.bubblewrap` (override or set
+  `thumbnailers.bubblewrap = null` to omit) and `thumbnailers.packages`
+  (default `[ pkgs.ffmpegthumbnailer ]`), and links `/share/thumbnailers` on
+  NixOS.
 - When enabling `programs.gds-images.enable = true`, Images becomes the default
   viewer for its supported MIME types in `assets/images/mime-types.toml`
   (including PNG/APNG, JPEG, WebP, GIF, AVIF, HEIF/HEIC, JPEG XL, SVG, and
@@ -84,7 +90,11 @@ environment.pathsToLink = [ "/share/applications" "/share/xdg-desktop-portal" ];
         ./configuration.nix
         gds.nixosModules.default
         {
-          programs.gds-files.enable = true;
+          programs.gds-files = {
+            enable = true;
+            fileManager1.enable = true;
+            thumbnailers.enable = true;
+          };
           programs.gds-images.enable = true;
           services.gds-portal.enable = true;
         }
@@ -94,7 +104,7 @@ environment.pathsToLink = [ "/share/applications" "/share/xdg-desktop-portal" ];
 }
 ```
 
-`nixosModules.default` registers options for Files and Portal without enabling them; `nixosModules.gds-images` is opt-in and must be imported separately. Import individual modules when only some components are needed. Packages use the project's locked nixpkgs; setting `gds.inputs.nixpkgs.follows` is unnecessary. Override a component with its corresponding `package` option (such as `programs.gds-files.package`, `programs.gds-images.package`, or `services.gds-portal.package`).
+`nixosModules.default` registers options for Files, Images, and Portal without enabling them. Import individual modules when only some components are needed. Packages use the project's locked nixpkgs; setting `gds.inputs.nixpkgs.follows` is unnecessary. Override a component with its corresponding `package` option (such as `programs.gds-files.package`, `programs.gds-images.package`, or `services.gds-portal.package`).
 
 Run in the system configuration repository, replacing `myhost`:
 
