@@ -128,3 +128,16 @@ permissions-symlink = 请打开符号链接的目标，再编辑其权限。
 permissions-recursive = 同时修改子文件和子文件夹的权限
 permissions-recursive-hint = 子文件的执行权限保持不变，跳过符号链接。
 permissions-partial = 已更新 { $succeeded } 项，遇到 { $failed } 个错误。详情见通知。
+
+custom-actions-menu = 操作
+custom-scripts-menu = 脚本
+custom-action-terminal-disabled = 请先在设置中启用内置终端，再在文件管理器内运行此操作。
+custom-action-done = 已完成“{ $name }”
+custom-action-done-detail = 已完成“{ $name }”：{ $detail }
+custom-action-failed = “{ $name }”执行失败
+custom-action-failed-code = “{ $name }”执行失败（退出码 { $code }）
+custom-action-failed-detail = “{ $name }”执行失败：{ $detail }
+custom-action-cancelled = 已取消“{ $name }”
+custom-action-timed-out = “{ $name }”在 { $seconds } 秒后超时
+custom-actions-config-warning = 自定义操作配置“{ $file }”有误：{ $error }
+custom-actions-config-warnings = 自定义操作配置“{ $file }”有误：{ $error }（另有 { $more } 项）

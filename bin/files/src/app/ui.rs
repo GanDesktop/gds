@@ -2,11 +2,18 @@
 
 use gds::{
     app::{
-        Gds,
+        ApplicationService, Gds,
         bootstrap::{self, UiBootstrap},
     },
-    service::task_manager::Scope,
+    service::{
+        context_actions::{self, CatalogUpdate, ConfigDiagnostic},
+        task_manager::Scope,
+    },
+    t_untracked,
+    ui::notifications::{Level, Report},
 };
+use zgui::prelude::*;
+use zgui::reactive::{RenderEffect, on_cleanup_local};
 
 use crate::{
     entities::preferences,
@@ -55,5 +62,60 @@ pub(super) fn setup(
 
     let service = preferences::Service::install_loaded(startup, tasks);
     bootstrap::observe_settings_errors(app, service.error());
+
+    let context_actions =
+        context_actions::Registry::start(tasks, context_actions::resolve_files_search_dirs());
+    app.with(|| {
+        ApplicationService::install(context_actions.clone());
+    });
+    observe_context_action_diagnostics(app, context_actions.subscribe());
     Ok(())
+}
+
+fn observe_context_action_diagnostics(
+    app: &Gds,
+    updates: tokio::sync::watch::Receiver<CatalogUpdate>,
+) {
+    let app_for_fx = app.clone();
+    let notifications = app.ui().notifications().clone();
+    app.with(|| {
+        let signal = zgui::tokio::watch_signal(updates);
+        let fx = RenderEffect::new(move |prev: Option<Vec<ConfigDiagnostic>>| {
+            let current = signal.get();
+            if current.revision > 0 && !current.diagnostics.is_empty() {
+                let previous = prev.as_deref().unwrap_or(&[]);
+                let fresh: Vec<&ConfigDiagnostic> = current
+                    .diagnostics
+                    .iter()
+                    .filter(|diag| !previous.contains(diag))
+                    .collect();
+                if let Some(first) = fresh.first() {
+                    let file = first
+                        .path
+                        .file_name()
+                        .map(|name| name.to_string_lossy().into_owned())
+                        .unwrap_or_else(|| first.path.display().to_string());
+                    let message = if fresh.len() == 1 {
+                        t_untracked!(
+                            @app_for_fx,
+                            "custom-actions-config-warning",
+                            file = file,
+                            error = first.message.clone()
+                        )
+                    } else {
+                        t_untracked!(
+                            @app_for_fx,
+                            "custom-actions-config-warnings",
+                            file = file,
+                            error = first.message.clone(),
+                            more = (fresh.len() - 1) as i64
+                        )
+                    };
+                    notifications.report(Report::new(Level::Warning, message));
+                }
+            }
+            current.diagnostics
+        });
+        on_cleanup_local(move || drop(fx));
+    });
 }

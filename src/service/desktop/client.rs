@@ -536,11 +536,19 @@ impl Desktop {
         .await
     }
 
-    async fn spawn_application(
+    /// Launch an external command detached from the application lifecycle, optionally inside
+    /// an external terminal emulator, forwarding extra environment pairs and Wayland activation
+    /// tokens.
+    ///
+    /// # Errors
+    /// Reports empty command lines, missing terminal launchers, immediate spawn errors, or
+    /// fast non-zero exits within the startup probe window.
+    pub async fn spawn_command(
         &self,
         argv: &[OsString],
         directory: &Path,
         terminal: bool,
+        extra_env: &[(OsString, OsString)],
         activation_token: Option<&str>,
     ) -> Result<(), Error> {
         let Some((program, args)) = argv.split_first() else {
@@ -571,6 +579,9 @@ impl Desktop {
             command.args(args);
             command
         };
+        for (key, value) in extra_env {
+            command.env(key, value);
+        }
         if let Some(token) = activation_token.filter(|token| !token.is_empty()) {
             command
                 .env("XDG_ACTIVATION_TOKEN", token)
@@ -594,6 +605,17 @@ impl Desktop {
             },
         )
         .await
+    }
+
+    async fn spawn_application(
+        &self,
+        argv: &[OsString],
+        directory: &Path,
+        terminal: bool,
+        activation_token: Option<&str>,
+    ) -> Result<(), Error> {
+        self.spawn_command(argv, directory, terminal, &[], activation_token)
+            .await
     }
 
     async fn spawn_detached_probe(

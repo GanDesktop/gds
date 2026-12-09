@@ -256,6 +256,7 @@ fn dock_shutdown_all_uses_pre_captured_scope_without_active_owner() {
             view_ref: NodeRef::new(),
             started_in: temp.path().to_path_buf(),
             custom_title: RwSignal::new_local(None),
+            close_on_exit: gds::service::context_actions::CloseOnExit::Always,
             closing: Cell::new(false),
         });
         dock

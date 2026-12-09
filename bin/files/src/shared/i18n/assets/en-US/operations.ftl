@@ -137,3 +137,16 @@ permissions-symlink = Open the link target to edit its permissions.
 permissions-recursive = Apply to files and folders inside
 permissions-recursive-hint = Child files keep their execute permissions. Symbolic links are skipped.
 permissions-partial = Updated { $succeeded } items; { $failed } errors. See the notification for details.
+
+custom-actions-menu = Actions
+custom-scripts-menu = Scripts
+custom-action-terminal-disabled = Enable the embedded terminal in Settings to run this action inside Files.
+custom-action-done = Finished “{ $name }”
+custom-action-done-detail = Finished “{ $name }”: { $detail }
+custom-action-failed = “{ $name }” failed
+custom-action-failed-code = “{ $name }” failed (exit code { $code })
+custom-action-failed-detail = “{ $name }” failed: { $detail }
+custom-action-cancelled = Cancelled “{ $name }”
+custom-action-timed-out = “{ $name }” timed out after { $seconds }s
+custom-actions-config-warning = Custom action config error in “{ $file }”: { $error }
+custom-actions-config-warnings = Custom action config error in “{ $file }”: { $error } (+{ $more } more)

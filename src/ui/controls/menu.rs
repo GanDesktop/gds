@@ -4,6 +4,7 @@
 mod tests;
 
 use std::cell::Cell;
+use std::path::PathBuf;
 
 use zgui::geom::{Css, CssPx, Point};
 use zgui::prelude::*;
@@ -11,7 +12,7 @@ use zgui::reactive::{
     LocalStorage, RenderEffect, RwSignal, Signal, StoredValue, UnsyncCallback, on_cleanup_local,
 };
 use zgui::view::current_host;
-use zgui::vocab::{Key, NamedKey};
+use zgui::vocab::{Key, NamedKey, SharedString};
 use zgui::{component, css, view};
 use zgui_ui::menu::{MenuContentProps, MenuContext};
 use zgui_ui::overlay::OverlayState;
@@ -26,6 +27,8 @@ use zgui_ui_primitives::{Align, Binding, Placement, RovingContext, Side};
 use crate::app::ui::register_transient_overlay;
 use crate::ui::icon::{IconName, IconProps};
 use crate::ui::support::{device_rect_to_css, node_css_bounds, node_scale};
+use crate::ui::themed_icon::{OptionalThemedIconProps, PathIconProps};
+use crate::ui::tooltip::HintTooltipProps;
 use crate::ui::{Shortcut, ShortcutBadgeProps};
 
 /// Preferred default width (in CSS px) of a popup or context menu surface.
@@ -124,6 +127,13 @@ const SHEET: &str = css!(
         font-size: var(--gds-text-sm, 14px);
     }
 
+    .gds-menu-item-tooltip {
+        display: flex;
+        flex: 1 1 auto;
+        width: 100%;
+        min-width: 0;
+    }
+
     .gds-menu-item-row {
         display: inline-flex;
         align-items: center;
@@ -148,12 +158,36 @@ const SHEET: &str = css!(
     "#
 );
 
+/// Leading icon artwork rendered inside a menu item or submenu trigger.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum MenuIcon {
+    /// Embedded monochrome Lucide vector icon.
+    Builtin(IconName),
+    /// FreeDesktop Icon Theme name with an optional Lucide fallback.
+    Themed {
+        name: SharedString,
+        fallback: Option<IconName>,
+    },
+    /// Explicit local PNG/SVG/raster file path with an optional Lucide fallback.
+    Path {
+        path: PathBuf,
+        fallback: Option<IconName>,
+    },
+}
+
+impl From<IconName> for MenuIcon {
+    fn from(icon: IconName) -> Self {
+        Self::Builtin(icon)
+    }
+}
+
 /// One entry inside a programmatic [`MenuModel`].
 #[derive(Clone)]
 pub enum MenuEntry {
     Item {
         label: String,
-        icon: Option<IconName>,
+        icon: Option<MenuIcon>,
+        tooltip: Option<String>,
         shortcut: Option<Shortcut>,
         disabled: bool,
         destructive: bool,
@@ -168,7 +202,7 @@ pub enum MenuEntry {
     },
     Submenu {
         label: String,
-        icon: Option<IconName>,
+        icon: Option<MenuIcon>,
         entries: Vec<MenuEntry>,
     },
     Label(String),
@@ -205,7 +239,8 @@ impl MenuModel {
     ) {
         self.push(MenuEntry::Item {
             label: label.into(),
-            icon,
+            icon: icon.map(MenuIcon::from),
+            tooltip: None,
             shortcut,
             disabled,
             destructive,
@@ -332,6 +367,18 @@ pub fn MenuFocusPark() -> impl IntoView {
     }
 }
 
+fn render_menu_icon(icon: MenuIcon) -> AnyView {
+    match icon {
+        MenuIcon::Builtin(name) => AnyView::new(view! { Icon(name = name) }),
+        MenuIcon::Themed { name, fallback } => AnyView::new(view! {
+            OptionalThemedIcon(name = name, fallback = fallback)
+        }),
+        MenuIcon::Path { path, fallback } => AnyView::new(view! {
+            PathIcon(path = path, fallback = fallback)
+        }),
+    }
+}
+
 /// Renders a slice of [`MenuEntry`] values into `zgui-ui` menu items with `22px` trailing
 /// [`ShortcutBadge`] keycaps (`24px` gap, `14px` text) and AT-SPI shortcut metadata.
 #[must_use]
@@ -344,6 +391,7 @@ pub fn render_entries(entries: Vec<MenuEntry>) -> Vec<AnyView> {
         MenuEntry::Item {
             label,
             icon,
+            tooltip,
             shortcut,
             disabled,
             destructive,
@@ -356,31 +404,61 @@ pub fn render_entries(entries: Vec<MenuEntry>) -> Vec<AnyView> {
                 item_attrs =
                     item_attrs.a11y_from(A11yBinding::unspecified().keyboard_shortcut(hint));
             }
-            AnyView::new(view! {
-                MenuItem(
-                    a11y:label = label.clone(),
-                    disabled = disabled,
-                    destructive = destructive,
-                    inset = inset,
-                    on_select = on_select,
-                    {..item_attrs}
-                ) {
-                    row(class = "gds-menu-item-body") {
-                        row(class = "gds-menu-item-row") {
-                            {icon.map(|name| view! { Icon(name = name) }.into_view())}
-                            text(class = "gds-menu-item-label") {{label}}
-                        }
-                        {shortcut.map(|key| {
-                            view! {
-                                box(class = "gds-menu-item-shortcut", a11y:hidden = true) {
-                                    ShortcutBadge(shortcut = key)
+            let tooltip = tooltip.filter(|tip| !tip.is_empty());
+            match tooltip {
+                Some(tip) => AnyView::new(view! {
+                    MenuItem(
+                        a11y:label = label.clone(),
+                        disabled = disabled,
+                        destructive = destructive,
+                        inset = inset,
+                        on_select = on_select,
+                        {..item_attrs}
+                    ) {
+                        HintTooltip(text = tip, trigger_class = "gds-menu-item-tooltip") {
+                            row(class = "gds-menu-item-body") {
+                                row(class = "gds-menu-item-row") {
+                                    {icon.map(render_menu_icon)}
+                                    text(class = "gds-menu-item-label") {{label}}
                                 }
+                                {shortcut.map(|key| {
+                                    view! {
+                                        box(class = "gds-menu-item-shortcut", a11y:hidden = true) {
+                                            ShortcutBadge(shortcut = key)
+                                        }
+                                    }
+                                    .into_view()
+                                })}
                             }
-                            .into_view()
-                        })}
+                        }
                     }
-                }
-            })
+                }),
+                None => AnyView::new(view! {
+                    MenuItem(
+                        a11y:label = label.clone(),
+                        disabled = disabled,
+                        destructive = destructive,
+                        inset = inset,
+                        on_select = on_select,
+                        {..item_attrs}
+                    ) {
+                        row(class = "gds-menu-item-body") {
+                            row(class = "gds-menu-item-row") {
+                                {icon.map(render_menu_icon)}
+                                text(class = "gds-menu-item-label") {{label}}
+                            }
+                            {shortcut.map(|key| {
+                                view! {
+                                    box(class = "gds-menu-item-shortcut", a11y:hidden = true) {
+                                        ShortcutBadge(shortcut = key)
+                                    }
+                                }
+                                .into_view()
+                            })}
+                        }
+                    }
+                }),
+            }
         }
         MenuEntry::Checkbox {
             label,
@@ -428,7 +506,7 @@ pub fn render_entries(entries: Vec<MenuEntry>) -> Vec<AnyView> {
                 MenuSub {
                     MenuSubTrigger(inset = inset, a11y:label = label.clone()) {
                         row(class = "gds-menu-item-row") {
-                            {icon.map(|name| view! { Icon(name = name) }.into_view())}
+                            {icon.map(render_menu_icon)}
                             text(class = "gds-menu-item-label") {{label}}
                         }
                     }

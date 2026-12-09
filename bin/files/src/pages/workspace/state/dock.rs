@@ -9,7 +9,7 @@ use std::{
 use gds::{
     app::Gds,
     i18n,
-    service::{task_manager::Scope, terminal::Status},
+    service::{context_actions::CloseOnExit, task_manager::Scope, terminal::Status},
     t,
     ui::terminal::Terminal,
 };
@@ -28,6 +28,7 @@ pub(in crate::pages::workspace) struct SessionEntry {
     pub(in crate::pages::workspace) view_ref: NodeRef,
     pub(in crate::pages::workspace) started_in: PathBuf,
     pub(in crate::pages::workspace) custom_title: RwSignal<Option<String>, LocalStorage>,
+    pub(in crate::pages::workspace) close_on_exit: CloseOnExit,
     pub(in crate::pages::workspace) closing: Cell<bool>,
 }
 

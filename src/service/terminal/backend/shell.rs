@@ -10,7 +10,7 @@ use std::{
     process::{Child, Command as ProcessCommand},
 };
 
-use super::super::state::{Error, SpawnOptions};
+use super::super::state::{Error, LaunchTarget, SpawnOptions};
 use nix::{
     fcntl::{OFlag, open},
     sys::stat::Mode,
@@ -46,23 +46,40 @@ impl Command {
                 "This platform cannot preserve the requested PTY working directory through {fd_root}"
             )));
         }
-        let shell = resolve_shell(options.shell.as_deref())?;
-        let mut builder = ProcessCommand::new(&shell);
+        let (mut builder, directory_commands) = match &options.target {
+            LaunchTarget::Shell(shell_opts) => {
+                let shell = resolve_shell(shell_opts.shell.as_deref())?;
+                let mut builder = ProcessCommand::new(&shell);
+                builder.env("SHELL", &shell);
+                // A controlling TTY makes standard shells interactive automatically,
+                // without imposing bash/zsh-specific flags or bypassing their rc files.
+                if shell_opts.login {
+                    builder.arg(login_argument(&shell)?);
+                }
+                builder.args(&shell_opts.args);
+                let supports_cd = super::super::directory::supported_shell(&shell);
+                (builder, supports_cd)
+            }
+            LaunchTarget::Command(cmd) => {
+                let program = resolve_command(&cmd.program, cwd)?;
+                let mut builder = ProcessCommand::new(&program);
+                builder.args(&cmd.args);
+                (builder, false)
+            }
+        };
         builder.current_dir(&pinned_cwd);
-        builder.env("SHELL", &shell);
         builder.env("PWD", cwd);
         builder.env("TERM", "xterm-256color");
         builder.env("COLORTERM", "truecolor");
         builder.env("TERM_PROGRAM", "gds");
-        // A controlling TTY makes standard shells interactive automatically,
-        // without imposing bash/zsh-specific flags or bypassing their rc files.
-        if options.login {
-            builder.arg(login_argument(&shell)?);
+        if let LaunchTarget::Command(cmd) = &options.target {
+            for (key, value) in &cmd.env {
+                builder.env(key, value);
+            }
         }
-        builder.args(&options.args);
         Ok(Self {
             builder,
-            directory_commands: super::super::directory::supported_shell(&shell),
+            directory_commands,
             _directory: directory,
         })
     }
@@ -175,6 +192,39 @@ fn prepare_child(descriptors: &[RawFd]) -> io::Result<()> {
 
 fn executable(path: &Path) -> bool {
     path.is_absolute() && path.is_file() && access(path, AccessFlags::X_OK).is_ok()
+}
+
+fn resolve_command(program: &OsStr, cwd: &Path) -> Result<PathBuf, Error> {
+    if program.is_empty() {
+        return Err(Error::InvalidCommand(program.to_owned()));
+    }
+    let candidate = Path::new(program);
+    if candidate.is_absolute() {
+        return if executable(candidate) {
+            Ok(candidate.to_path_buf())
+        } else {
+            Err(Error::InvalidCommand(program.to_owned()))
+        };
+    }
+    if program
+        .as_encoded_bytes()
+        .contains(&(std::path::MAIN_SEPARATOR as u8))
+    {
+        let joined = cwd.join(candidate);
+        return if executable(&joined) {
+            Ok(joined)
+        } else {
+            Err(Error::InvalidCommand(program.to_owned()))
+        };
+    }
+    if let Some(path_env) = std::env::var_os("PATH")
+        && let Some(found) = std::env::split_paths(&path_env)
+            .map(|dir| dir.join(candidate))
+            .find(|path| executable(path))
+    {
+        return Ok(found);
+    }
+    Err(Error::InvalidCommand(program.to_owned()))
 }
 
 fn resolve_shell(configured: Option<&Path>) -> Result<PathBuf, Error> {

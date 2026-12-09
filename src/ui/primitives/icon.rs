@@ -28,6 +28,15 @@ macro_rules! icons {
                 }
             }
 
+            /// Resolve a bundled icon from its kebab-case asset name.
+            #[must_use]
+            pub fn from_name(name: &str) -> Option<Self> {
+                match name {
+                    $($asset => Some(Self::$variant),)+
+                    _ => None,
+                }
+            }
+
             /// Embedded SVG document using `currentColor` inheritance.
             #[must_use]
             pub const fn svg(self) -> &'static str {

@@ -25,13 +25,13 @@ use url::Url;
 
 use crate::persistence::regular_file::{self, SymlinkPolicy};
 
-pub(super) use exec::try_exec_available;
+pub(crate) use exec::try_exec_available;
 pub use trust::{TrustMutation, TrustReason, TrustStatus, clear_executable, make_executable};
 
 use exec::expand_exec;
 #[cfg(test)]
 use locale::{LocaleEnv, build_locale_candidates};
-use locale::{preferred_locales, sanitize_display_text};
+pub(crate) use locale::{preferred_locales, sanitize_display_text};
 use trust::{evaluate_trust, set_fd_executable, standard_trusted_dirs};
 
 /// Upper bound on bytes read from a `.desktop` file so oversized or non-launcher

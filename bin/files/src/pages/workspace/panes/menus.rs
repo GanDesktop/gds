@@ -2,6 +2,7 @@
 
 mod actions;
 mod columns;
+mod custom_actions;
 mod entries;
 mod pages;
 mod surface;

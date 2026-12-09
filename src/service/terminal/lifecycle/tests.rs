@@ -1,5 +1,5 @@
 use super::{Status, Terminal};
-use crate::service::terminal::SpawnOptions;
+use crate::service::terminal::{LaunchTarget, ShellLaunch, SpawnOptions};
 use std::task::{Context, Poll, Waker};
 
 #[test]
@@ -52,8 +52,11 @@ fn options(cwd: std::path::PathBuf) -> SpawnOptions {
         .expect("a POSIX shell for the service test");
     SpawnOptions {
         cwd,
-        shell: Some(shell),
-        args: vec!["-c".into(), "read value; exit 7".into()],
+        target: LaunchTarget::Shell(ShellLaunch {
+            shell: Some(shell),
+            args: vec!["-c".into(), "read value; exit 7".into()],
+            login: false,
+        }),
         ..Default::default()
     }
 }
@@ -105,7 +108,10 @@ fn theme_queries_follow_updates_before_launch_and_without_a_view() {
     let directory = tempfile::tempdir().expect("query working directory");
     let mut options = options(directory.path().to_owned());
     options.palette = Some([Rgb { r: 1, g: 2, b: 3 }; COUNT]);
-    options.args[1] = r"stty -echo -icanon min 1 time 0
+    let LaunchTarget::Shell(shell) = &mut options.target else {
+        panic!("expected shell launch target");
+    };
+    shell.args[1] = r"stty -echo -icanon min 1 time 0
 printf '\033]10;?\033\\'
 dd bs=1 count=25 of=start.reply 2>/dev/null
 : > start.done

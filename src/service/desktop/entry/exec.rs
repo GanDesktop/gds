@@ -4,7 +4,7 @@ use std::{env, ffi::OsString, fs, path::Path};
 
 /// Check whether a `TryExec=` executable exists and is executable on this system.
 #[must_use]
-pub(in crate::service::desktop) fn try_exec_available(program: &str) -> bool {
+pub(crate) fn try_exec_available(program: &str) -> bool {
     let candidate = Path::new(program);
     if candidate.is_absolute() || program.contains(std::path::MAIN_SEPARATOR) {
         return is_executable_file(candidate);

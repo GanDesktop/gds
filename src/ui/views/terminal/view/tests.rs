@@ -20,7 +20,7 @@ use zgui_platform_headless::Harness;
 use super::{BLINK_INTERVAL, TerminalViewProps, last_test_canvas_host_ref};
 use crate::app::Gds;
 use crate::service::task_manager::Supervisor;
-use crate::service::terminal::{Session, SpawnOptions};
+use crate::service::terminal::{LaunchTarget, Session, ShellLaunch, SpawnOptions};
 use crate::ui::drag::DragOverlayState;
 use crate::ui::terminal::{Preferences, Terminal};
 
@@ -383,7 +383,10 @@ fn screen(session: &Session) -> String {
 fn single_terminal_respects_its_hosts_key_map() {
     let options = SpawnOptions {
         cwd: std::env::temp_dir(),
-        args: vec!["-c".into(), "exit 0".into()],
+        target: LaunchTarget::Shell(ShellLaunch {
+            args: vec!["-c".into(), "exit 0".into()],
+            ..ShellLaunch::default()
+        }),
         ..SpawnOptions::default()
     };
     run_headless_terminal(options, Preferences::default(), |harness, host| {
@@ -420,10 +423,13 @@ fn single_terminal_respects_its_hosts_key_map() {
 fn tab_routes_to_pty_and_outside_terminal_traversal_still_works() {
     let options = SpawnOptions {
         cwd: std::env::temp_dir(),
-        args: vec![
-            "-c".into(),
-            "stty -echo -icanon min 1 time 0; printf '\\033]0;ready\\007'; dd bs=1 count=4 2>/dev/null | od -An -tx1".into(),
-        ],
+        target: LaunchTarget::Shell(ShellLaunch {
+            args: vec![
+                "-c".into(),
+                "stty -echo -icanon min 1 time 0; printf '\\033]0;ready\\007'; dd bs=1 count=4 2>/dev/null | od -An -tx1".into(),
+            ],
+            ..ShellLaunch::default()
+        }),
         ..SpawnOptions::default()
     };
     run_headless_terminal(options, Preferences::default(), |harness, host| {
@@ -495,8 +501,11 @@ fn tab_completes_a_filename_in_a_real_interactive_shell() {
 
     let options = SpawnOptions {
         cwd: directory.path().to_owned(),
-        shell: Some(bash),
-        args: vec!["--noprofile".into(), "--norc".into(), "-i".into()],
+        target: LaunchTarget::Shell(ShellLaunch {
+            shell: Some(bash),
+            args: vec!["--noprofile".into(), "--norc".into(), "-i".into()],
+            login: false,
+        }),
         ..SpawnOptions::default()
     };
 
@@ -534,7 +543,10 @@ fn tab_completes_a_filename_in_a_real_interactive_shell() {
 fn changing_terminal_typography_updates_existing_grid_metrics() {
     let options = SpawnOptions {
         cwd: std::env::temp_dir(),
-        args: vec!["-c".into(), "exit 0".into()],
+        target: LaunchTarget::Shell(ShellLaunch {
+            args: vec!["-c".into(), "exit 0".into()],
+            ..ShellLaunch::default()
+        }),
         ..SpawnOptions::default()
     };
     run_headless_terminal(options, Preferences::default(), |harness, host| {
@@ -564,7 +576,10 @@ fn changing_terminal_typography_updates_existing_grid_metrics() {
 fn cursor_blink_only_runs_while_focused_and_allowed() {
     let options = SpawnOptions {
         cwd: std::env::temp_dir(),
-        args: vec!["-c".into(), "sleep 60".into()],
+        target: LaunchTarget::Shell(ShellLaunch {
+            args: vec!["-c".into(), "sleep 60".into()],
+            ..ShellLaunch::default()
+        }),
         ..SpawnOptions::default()
     };
     run_headless_terminal(options, Preferences::default(), |harness, host| {
@@ -611,10 +626,13 @@ fn cursor_blink_only_runs_while_focused_and_allowed() {
 fn terminal_grid_renders_tabs_and_combining_marks() {
     let options = SpawnOptions {
         cwd: std::env::temp_dir(),
-        args: vec![
-            "-c".into(),
-            "printf '%s\\r\\n' 'A\te\u{0301}DONE'; sleep 60".into(),
-        ],
+        target: LaunchTarget::Shell(ShellLaunch {
+            args: vec![
+                "-c".into(),
+                "printf '%s\\r\\n' 'A\te\u{0301}DONE'; sleep 60".into(),
+            ],
+            ..ShellLaunch::default()
+        }),
         ..SpawnOptions::default()
     };
     run_headless_terminal(options, Preferences::default(), |harness, host| {
@@ -633,10 +651,13 @@ fn terminal_grid_renders_tabs_and_combining_marks() {
 fn internal_file_drag_pointer_up_bubbles_past_terminal_to_paste_escaped_paths() {
     let options = SpawnOptions {
         cwd: std::env::temp_dir(),
-        args: vec![
-            "-c".into(),
-            "printf '\\033]0;ready\\007'; IFS= read -r line; printf 'DROPPED:%s\\n' \"$line\"; sleep 60".into(),
-        ],
+        target: LaunchTarget::Shell(ShellLaunch {
+            args: vec![
+                "-c".into(),
+                "printf '\\033]0;ready\\007'; IFS= read -r line; printf 'DROPPED:%s\\n' \"$line\"; sleep 60".into(),
+            ],
+            ..ShellLaunch::default()
+        }),
         ..SpawnOptions::default()
     };
     run_headless_terminal(options, Preferences::default(), |harness, host| {
@@ -760,10 +781,13 @@ fn inspect_terminal_dom(harness: &Harness<Runtime>, root_id: NodeId) -> Terminal
 fn terminal_view_uses_custom_ime_box_without_projected_text_children_or_height_loss() {
     let options = SpawnOptions {
         cwd: std::env::temp_dir(),
-        args: vec![
-            "-c".into(),
-            "stty -echo; printf '\\033]0;ready\\007'; while IFS= read -r line; do printf 'ECHO:%s\\r\\n' \"$line\"; done".into(),
-        ],
+        target: LaunchTarget::Shell(ShellLaunch {
+            args: vec![
+                "-c".into(),
+                "stty -echo; printf '\\033]0;ready\\007'; while IFS= read -r line; do printf 'ECHO:%s\\r\\n' \"$line\"; done".into(),
+            ],
+            ..ShellLaunch::default()
+        }),
         ..SpawnOptions::default()
     };
     run_headless_terminal(options, Preferences::default(), |harness, host| {
@@ -903,10 +927,13 @@ fn paint_surface_false_skips_canvas_fill_until_osc11_while_preserving_cell_curso
  {
     let options = SpawnOptions {
         cwd: std::env::temp_dir(),
-        args: vec![
-            "-c".into(),
-            "stty -echo; printf '\\033[41mRED\\033[0m PLAIN\\r\\n\\033]0;ready\\007'; while IFS= read -r cmd; do case \"$cmd\" in osc) printf '\\033]11;#112233\\007\\033]0;osc11\\007' ;; rst) printf '\\033]111\\007\\033]0;reset\\007' ;; esac; done".into(),
-        ],
+        target: LaunchTarget::Shell(ShellLaunch {
+            args: vec![
+                "-c".into(),
+                "stty -echo; printf '\\033[41mRED\\033[0m PLAIN\\r\\n\\033]0;ready\\007'; while IFS= read -r cmd; do case \"$cmd\" in osc) printf '\\033]11;#112233\\007\\033]0;osc11\\007' ;; rst) printf '\\033]111\\007\\033]0;reset\\007' ;; esac; done".into(),
+            ],
+            ..ShellLaunch::default()
+        }),
         ..SpawnOptions::default()
     };
 
@@ -1033,10 +1060,13 @@ fn paint_surface_false_skips_canvas_fill_until_osc11_while_preserving_cell_curso
     // Standalone default (`paint_surface = true`) still paints its own surface background.
     let standalone_opts = SpawnOptions {
         cwd: std::env::temp_dir(),
-        args: vec![
-            "-c".into(),
-            "printf '\\033]0;standalone\\007'; sleep 60".into(),
-        ],
+        target: LaunchTarget::Shell(ShellLaunch {
+            args: vec![
+                "-c".into(),
+                "printf '\\033]0;standalone\\007'; sleep 60".into(),
+            ],
+            ..ShellLaunch::default()
+        }),
         ..SpawnOptions::default()
     };
     run_headless_terminal(standalone_opts, Preferences::default(), |harness, host| {
@@ -1060,7 +1090,10 @@ fn paint_surface_false_skips_canvas_fill_until_osc11_while_preserving_cell_curso
 fn focus_requested_before_terminal_view_mounts_takes_effect_once_node_binds() {
     let options = SpawnOptions {
         cwd: std::env::temp_dir(),
-        args: vec!["-c".into(), "sleep 60".into()],
+        target: LaunchTarget::Shell(ShellLaunch {
+            args: vec!["-c".into(), "sleep 60".into()],
+            ..ShellLaunch::default()
+        }),
         ..SpawnOptions::default()
     };
     run_headless_terminal_inner(

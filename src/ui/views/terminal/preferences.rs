@@ -1,7 +1,7 @@
 use serde::{Deserialize, Serialize};
 use std::path::PathBuf;
 
-use crate::service::terminal::SpawnOptions;
+use crate::service::terminal::{LaunchTarget, SpawnOptions};
 
 /// Persisted by the owning application, not by the terminal library.
 /// Shell changes affect future sessions; visual changes apply to existing views.
@@ -102,11 +102,13 @@ impl Preferences {
     }
 
     pub(crate) fn apply_to_spawn(&self, options: &mut SpawnOptions) {
-        if options.shell.is_none() {
-            options.shell.clone_from(&self.shell);
-        }
-        if options.args.is_empty() && !self.shell_args.is_empty() {
-            options.args.clone_from(&self.shell_args);
+        if let LaunchTarget::Shell(shell) = &mut options.target {
+            if shell.shell.is_none() {
+                shell.shell.clone_from(&self.shell);
+            }
+            if shell.args.is_empty() && !self.shell_args.is_empty() {
+                shell.args.clone_from(&self.shell_args);
+            }
         }
         let default_options = SpawnOptions::default();
         if options.scrollback == default_options.scrollback {

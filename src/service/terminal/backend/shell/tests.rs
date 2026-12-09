@@ -7,7 +7,8 @@ use super::{Error, default_shell, login_argument, resolve_shell};
 fn renamed_cwd_remains_pinned_instead_of_falling_back_to_home() {
     use std::io::Read;
 
-    use super::{Command, SpawnOptions};
+    use super::{Command, LaunchTarget, SpawnOptions};
+    use crate::service::terminal::ShellLaunch;
     let directory = tempfile::tempdir().expect("test directory");
     let original = directory.path().join("original");
     let moved = directory.path().join("moved");
@@ -19,8 +20,11 @@ fn renamed_cwd_remains_pinned_instead_of_falling_back_to_home() {
         .expect("POSIX sh");
     let command = Command::prepare(&SpawnOptions {
         cwd: original.clone(),
-        shell: Some(shell),
-        args: vec!["-c".into(), "pwd -P".into()],
+        target: LaunchTarget::Shell(ShellLaunch {
+            shell: Some(shell),
+            args: vec!["-c".into(), "pwd -P".into()],
+            login: false,
+        }),
         ..SpawnOptions::default()
     })
     .expect("pin cwd");
@@ -39,6 +43,48 @@ fn renamed_cwd_remains_pinned_instead_of_falling_back_to_home() {
         .expect("read final output");
     assert!(child.wait().expect("reap").success());
     assert_eq!(output.trim(), moved.to_str().expect("UTF-8 fixture"));
+}
+
+#[cfg(unix)]
+#[test]
+fn direct_command_launch_runs_executable_with_args_and_env() {
+    use std::ffi::OsString;
+    use std::io::Read;
+
+    use super::{Command, SpawnOptions};
+    use crate::service::terminal::CommandLaunch;
+
+    let directory = tempfile::tempdir().expect("test directory");
+    let command = Command::prepare(&SpawnOptions::for_command(
+        directory.path().to_path_buf(),
+        CommandLaunch {
+            program: OsString::from("sh"),
+            args: vec![
+                OsString::from("-c"),
+                OsString::from(r#"printf '%s|%s\n' "$1" "$GDS_TEST_ACTION_VAR""#),
+                OsString::from("_"),
+                OsString::from("hello world"),
+            ],
+            env: vec![(OsString::from("GDS_TEST_ACTION_VAR"), OsString::from("ok"))],
+        },
+    ))
+    .expect("prepare direct command");
+    assert!(
+        !command.directory_commands,
+        "direct commands must not advertise interactive directory switching"
+    );
+    let pair = portable_pty::native_pty_system()
+        .openpty(portable_pty::PtySize::default())
+        .expect("PTY");
+    let mut reader = pair.master.try_clone_reader().expect("PTY reader");
+    let mut child = command
+        .spawn(&pair.master.tty_name().expect("Unix slave path"))
+        .expect("spawn direct command");
+    drop(pair.slave);
+    let mut output = String::new();
+    reader.read_to_string(&mut output).expect("read PTY output");
+    assert!(child.wait().expect("reap").success());
+    assert_eq!(output.trim(), "hello world|ok");
 }
 
 fn executable_fixture(directory: &std::path::Path, name: &str) -> PathBuf {

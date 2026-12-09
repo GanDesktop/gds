@@ -5,7 +5,10 @@ use std::{cell::Cell, path::PathBuf};
 use gds::{
     app::Gds,
     i18n,
-    service::terminal::{SpawnOptions, Status},
+    service::{
+        context_actions::CloseOnExit,
+        terminal::{CommandLaunch, SpawnOptions, Status},
+    },
     ui::terminal::{Event as TerminalEvent, Terminal},
 };
 use zgui::prelude::*;
@@ -525,16 +528,52 @@ impl TerminalDock<'_> {
                 .report_notice(i18n::text_untracked("files-terminal-cwd-unavailable"));
             return;
         }
+        let options = SpawnOptions {
+            cwd: path.clone(),
+            ..SpawnOptions::default()
+        };
+        self.spawn_session(path, options, None, CloseOnExit::Always);
+    }
+
+    pub(in crate::pages::workspace) fn run_command_at(
+        &self,
+        title: String,
+        cwd: PathBuf,
+        command: CommandLaunch,
+        close_on_exit: CloseOnExit,
+    ) {
+        if self.0.services().terminals.inner.sealed.get()
+            || self.0.read_untracked(|state| state.picker.is_some())
+        {
+            return;
+        }
+        if !self.0.services().preferences.snapshot().terminal_enabled() {
+            self.0
+                .report_notice(i18n::text_untracked("custom-action-terminal-disabled"));
+            return;
+        }
+        if !cwd.is_absolute() {
+            self.0
+                .report_notice(i18n::text_untracked("files-terminal-cwd-unavailable"));
+            return;
+        }
+        let options = SpawnOptions::for_command(cwd.clone(), command);
+        self.spawn_session(cwd, options, Some(title), close_on_exit);
+    }
+
+    fn spawn_session(
+        &self,
+        path: PathBuf,
+        options: SpawnOptions,
+        custom_title: Option<String>,
+        close_on_exit: CloseOnExit,
+    ) {
         if self.0.pane_untracked() != Pane::Files {
             self.0.show_files();
         }
         let _ = self.0.chrome().terminal.try_set(true);
 
         let term_prefs = self.0.services().preferences.snapshot().terminal;
-        let options = SpawnOptions {
-            cwd: path.clone(),
-            ..SpawnOptions::default()
-        };
         let id = self.0.services().terminals.inner.next_id.get();
         let weak = self.0.downgrade();
         let spawned = self.0.services().owner.with(|| {
@@ -547,13 +586,31 @@ impl TerminalDock<'_> {
                     if ctx.services().terminals.inner.sealed.get() {
                         return;
                     }
-                    if let TerminalEvent::Closed(_) = event
-                        && matches!(
-                            observed_term.status().try_get_untracked(),
-                            Some(Status::Exited { .. } | Status::Closed)
-                        )
-                    {
-                        TerminalDock(&ctx).close_terminal_session(id);
+                    if let TerminalEvent::Closed(_) = event {
+                        let policy = ctx
+                            .services()
+                            .terminals
+                            .find_session(id)
+                            .map_or(CloseOnExit::Always, |entry| entry.close_on_exit);
+                        let should_close =
+                            match (policy, observed_term.status().try_get_untracked()) {
+                                (CloseOnExit::Never, _) => false,
+                                (
+                                    CloseOnExit::OnSuccess,
+                                    Some(Status::Exited {
+                                        code: 0,
+                                        signal: None,
+                                    }),
+                                ) => true,
+                                (
+                                    CloseOnExit::Always,
+                                    Some(Status::Exited { .. } | Status::Closed),
+                                ) => true,
+                                _ => false,
+                            };
+                        if should_close {
+                            TerminalDock(&ctx).close_terminal_session(id);
+                        }
                     }
                 });
                 terminal.on_event(on_event);
@@ -562,7 +619,8 @@ impl TerminalDock<'_> {
                     terminal: terminal.clone(),
                     view_ref: NodeRef::new(),
                     started_in: path,
-                    custom_title: RwSignal::new_local(None),
+                    custom_title: RwSignal::new_local(custom_title),
+                    close_on_exit,
                     closing: Cell::new(false),
                 };
                 (terminal, entry)

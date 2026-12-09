@@ -15,7 +15,7 @@ pub(super) struct LocaleEnv<'a> {
 /// optional highest-priority app locale followed by POSIX environment variables
 /// (`LANGUAGE`, `LC_ALL`, `LC_MESSAGES`, `LANG`).
 #[must_use]
-pub(super) fn preferred_locales(preferred: Option<&str>) -> Vec<String> {
+pub(crate) fn preferred_locales(preferred: Option<&str>) -> Vec<String> {
     let language = env::var("LANGUAGE").ok();
     let lc_all = env::var("LC_ALL").ok();
     let lc_messages = env::var("LC_MESSAGES").ok();
@@ -101,7 +101,7 @@ fn push_locale_variants(raw: &str, out: &mut Vec<String>, seen: &mut HashSet<Str
     }
 }
 
-pub(super) fn sanitize_display_text(raw: &str) -> String {
+pub(crate) fn sanitize_display_text(raw: &str) -> String {
     let mut out = String::with_capacity(raw.len());
     let mut prev_space = false;
     for ch in raw.trim().chars() {

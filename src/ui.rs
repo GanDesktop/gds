@@ -48,4 +48,7 @@ pub use sidebar::{
 };
 pub use spinner::{Spinner, SpinnerProps};
 pub use surface::{CardSurface, CardSurfaceProps, GlassPanel, GlassPanelProps};
-pub use themed_icon::{IconCandidates, IconThemeRegistry, ThemedIcon, ThemedIconProps};
+pub use themed_icon::{
+    IconCandidates, IconThemeRegistry, OptionalThemedIcon, OptionalThemedIconProps, PathIcon,
+    PathIconProps, ThemedIcon, ThemedIconProps,
+};

@@ -2,6 +2,7 @@
 
 use std::{
     collections::VecDeque,
+    ffi::OsString,
     path::PathBuf,
     sync::{
         Arc, Mutex, MutexGuard,
@@ -27,13 +28,40 @@ const MAX_HISTORY_CELLS: usize = 2_000_000;
 const MAX_GRID_CELLS: usize = 1_000_000;
 const MAX_TITLE_CHARS: usize = 1024;
 
-#[derive(Clone, Debug)]
-pub struct SpawnOptions {
-    pub cwd: PathBuf,
+/// Direct executable launch inside a PTY without wrapping in an interactive user shell.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct CommandLaunch {
+    pub program: OsString,
+    pub args: Vec<OsString>,
+    pub env: Vec<(OsString, OsString)>,
+}
+
+/// Interactive shell configuration for a PTY session.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct ShellLaunch {
     pub shell: Option<PathBuf>,
     /// Literal argv entries, never shell command text.
     pub args: Vec<String>,
     pub login: bool,
+}
+
+/// Process launched inside a PTY working directory.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum LaunchTarget {
+    Shell(ShellLaunch),
+    Command(CommandLaunch),
+}
+
+impl Default for LaunchTarget {
+    fn default() -> Self {
+        Self::Shell(ShellLaunch::default())
+    }
+}
+
+#[derive(Clone, Debug)]
+pub struct SpawnOptions {
+    pub cwd: PathBuf,
+    pub target: LaunchTarget,
     pub columns: u16,
     pub rows: u16,
     pub scrollback: usize,
@@ -46,13 +74,23 @@ impl Default for SpawnOptions {
         Self {
             // An unspecified directory must fail, never become HOME.
             cwd: PathBuf::new(),
-            shell: None,
-            args: Vec::new(),
-            login: false,
+            target: LaunchTarget::default(),
             columns: 80,
             rows: 24,
             scrollback: 10_000,
             palette: None,
+        }
+    }
+}
+
+impl SpawnOptions {
+    /// Construct PTY spawn options for a direct non-shell command invocation.
+    #[must_use]
+    pub fn for_command(cwd: PathBuf, command: CommandLaunch) -> Self {
+        Self {
+            cwd,
+            target: LaunchTarget::Command(command),
+            ..Self::default()
         }
     }
 }
@@ -79,6 +117,8 @@ pub enum Error {
     ShellUnavailable,
     #[error("The configured shell is not an absolute executable file: {0}")]
     InvalidShell(PathBuf),
+    #[error("The requested command is not an executable file: {}", .0.to_string_lossy())]
+    InvalidCommand(OsString),
     #[error(
         "Automatic login arguments are not supported for {0}; configure explicit arguments instead"
     )]

@@ -33,6 +33,59 @@ fn read_bounded(path: &Path, limit: u64) -> Option<Vec<u8>> {
     (!read.contents.is_empty()).then_some(read.contents)
 }
 
+pub(super) enum LocalDecoded {
+    Raster(ImageBytes),
+    SymbolicSvg(SharedString),
+}
+
+pub(super) fn decode_local_icon(path: &Path, raster_px: u32) -> Option<LocalDecoded> {
+    let is_svg = path
+        .extension()
+        .and_then(|ext| ext.to_str())
+        .is_some_and(|ext| ext.eq_ignore_ascii_case("svg"));
+    if is_svg {
+        let is_symbolic = path
+            .file_name()
+            .and_then(|name| name.to_str())
+            .is_some_and(|name| {
+                let lower = name.to_ascii_lowercase();
+                lower.ends_with("-symbolic.svg")
+            });
+        if is_symbolic && let Some(svg) = decode_symbolic_svg(path) {
+            return Some(LocalDecoded::SymbolicSvg(svg));
+        }
+        let bytes = read_bounded(path, MAX_ICON_FILE_BYTES)?;
+        return rasterize_svg_bytes(&bytes, raster_px).map(LocalDecoded::Raster);
+    }
+
+    let bytes = read_bounded(path, MAX_ICON_FILE_BYTES)?;
+    let reader = ImageReader::new(Cursor::new(&bytes))
+        .with_guessed_format()
+        .ok()?;
+    let format = reader.format()?;
+    let mut reader = reader;
+    let mut limits = Limits::default();
+    limits.max_alloc = Some(MAX_DECODE_BYTES);
+    reader.limits(limits);
+    let decoder = reader.into_decoder().ok()?;
+    if decoder.total_bytes() > MAX_DECODE_BYTES {
+        return None;
+    }
+    let (w, h) = decoder.dimensions();
+    if w == 0 || h == 0 {
+        return None;
+    }
+    if format == ImageFormat::Png && w <= raster_px && h <= raster_px {
+        drop(decoder);
+        return Some(LocalDecoded::Raster(ImageBytes::new(bytes)));
+    }
+    let resized = DynamicImage::from_decoder(decoder)
+        .ok()?
+        .thumbnail(raster_px, raster_px)
+        .to_rgba8();
+    encode_rgba_png(&resized).map(LocalDecoded::Raster)
+}
+
 pub(super) fn decode_raster_icon(
     path: &Path,
     format: IconFormat,

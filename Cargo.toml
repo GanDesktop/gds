@@ -146,8 +146,13 @@ ui = [
     "dep:unicode-segmentation", "dep:unicode-width", "dep:chrono", "dep:serde_json",
     "dep:rust-embed",
 ]
+context-actions = [
+    "desktop", "persistence", "task-manager", "watch", "dep:directories", "dep:globset",
+    "dep:nix", "dep:serde", "dep:thiserror", "dep:tokio", "dep:tokio-util", "dep:toml",
+    "dep:tracing",
+]
 files = [
-    "ui", "desktop", "file-tags", "storage", "remote", "dep:clap", "dep:globset",
+    "ui", "desktop", "context-actions", "file-tags", "storage", "remote", "dep:clap", "dep:globset",
     "dep:mime_guess", "dep:nix", "dep:roxmltree", "dep:trash",
     "dep:tokio-util", "dep:walkdir", "dep:which",
 ]

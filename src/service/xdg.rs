@@ -51,6 +51,22 @@ pub fn resolve_data_dirs(
         .collect()
 }
 
+/// Resolve XDG config base directories in precedence order, tagging whether each entry
+/// originated from the user's `XDG_CONFIG_HOME` (`true`) or system `XDG_CONFIG_DIRS` (`false`).
+#[must_use]
+pub fn resolve_config_dirs_with_origin(
+    xdg_config_home: Option<&OsStr>,
+    xdg_config_dirs: Option<&OsStr>,
+    fallback_config_home: Option<&Path>,
+) -> Vec<(PathBuf, bool)> {
+    resolve_dirs_with_origin(
+        xdg_config_home,
+        xdg_config_dirs,
+        fallback_config_home,
+        &DEFAULT_CONFIG_DIRS,
+    )
+}
+
 /// Resolve XDG config base directories (`$XDG_CONFIG_HOME`, then `$XDG_CONFIG_DIRS`) from
 /// explicit inputs per the XDG Base Directory Specification.
 #[must_use]
@@ -59,15 +75,10 @@ pub fn resolve_config_dirs(
     xdg_config_dirs: Option<&OsStr>,
     fallback_config_home: Option<&Path>,
 ) -> Vec<PathBuf> {
-    resolve_dirs_with_origin(
-        xdg_config_home,
-        xdg_config_dirs,
-        fallback_config_home,
-        &DEFAULT_CONFIG_DIRS,
-    )
-    .into_iter()
-    .map(|(dir, _)| dir)
-    .collect()
+    resolve_config_dirs_with_origin(xdg_config_home, xdg_config_dirs, fallback_config_home)
+        .into_iter()
+        .map(|(dir, _)| dir)
+        .collect()
 }
 
 /// Resolve active XDG data base directories from the process environment, tagging user-home
@@ -93,17 +104,27 @@ pub fn data_dirs() -> Vec<PathBuf> {
         .collect()
 }
 
-/// Resolve active XDG config base directories from the process environment in precedence order.
+/// Resolve active XDG config base directories from the process environment, tagging user-home
+/// entries with `true`.
 #[must_use]
-pub fn config_dirs() -> Vec<PathBuf> {
+pub fn config_dirs_with_origin() -> Vec<(PathBuf, bool)> {
     let xdg_config_home = env::var_os("XDG_CONFIG_HOME");
     let xdg_config_dirs = env::var_os("XDG_CONFIG_DIRS");
     let fallback = BaseDirs::new().map(|base| base.config_dir().to_path_buf());
-    resolve_config_dirs(
+    resolve_config_dirs_with_origin(
         xdg_config_home.as_deref(),
         xdg_config_dirs.as_deref(),
         fallback.as_deref(),
     )
+}
+
+/// Resolve active XDG config base directories from the process environment in precedence order.
+#[must_use]
+pub fn config_dirs() -> Vec<PathBuf> {
+    config_dirs_with_origin()
+        .into_iter()
+        .map(|(dir, _)| dir)
+        .collect()
 }
 
 fn resolve_dirs_with_origin(

@@ -3,7 +3,10 @@
 use std::path::{Path, PathBuf};
 
 use gds::i18n;
-use gds::ui::{IconName, menu::MenuEntry};
+use gds::ui::{
+    IconName,
+    menu::{MenuEntry, MenuIcon},
+};
 use zgui::reactive::UnsyncCallback;
 
 use super::super::{inspection::Inspection, terminals::TerminalDock};
@@ -12,6 +15,7 @@ use super::actions::{
     open_selected_tab, open_selected_with, place_location, run_directory_action,
     show_selected_parent,
 };
+use super::custom_actions;
 use crate::{
     entities::{
         file::{
@@ -78,7 +82,8 @@ fn labeled_item(
 ) -> MenuEntry {
     MenuEntry::Item {
         label,
-        icon,
+        icon: icon.map(MenuIcon::from),
+        tooltip: None,
         shortcut: shortcut.map(Command::shortcut),
         disabled,
         destructive: shortcut == Some(Command::DeletePermanent),
@@ -250,7 +255,8 @@ fn history_entries(ctx: &Context, tab: u64, visits: Vec<(usize, Location)>) -> V
             let weak = ctx.downgrade();
             MenuEntry::Item {
                 label,
-                icon,
+                icon: icon.map(MenuIcon::from),
+                tooltip: None,
                 shortcut: None,
                 disabled: false,
                 destructive: false,
@@ -312,7 +318,7 @@ fn directory_entries(ctx: &Context, target: DirectoryTarget) -> Vec<MenuEntry> {
             .collect();
         entries.push(MenuEntry::Submenu {
             label: i18n::text_untracked("new-from-template"),
-            icon: Some(IconName::FileText),
+            icon: Some(MenuIcon::from(IconName::FileText)),
             entries: template_entries,
         });
     }
@@ -325,6 +331,13 @@ fn directory_entries(ctx: &Context, target: DirectoryTarget) -> Vec<MenuEntry> {
         ),
         MenuEntry::Separator,
     ]);
+    if ctx.read_untracked(|state| state.picker.is_none()) {
+        let custom = custom_actions::directory_background_entries(ctx, &target);
+        if !custom.is_empty() {
+            entries.extend(custom);
+            entries.push(MenuEntry::Separator);
+        }
+    }
     if ctx.services().preferences.snapshot().terminal_enabled() {
         if ctx.read_untracked(|state| state.picker.is_none()) {
             entries.push(item(
@@ -524,10 +537,11 @@ fn volume_entries(ctx: &Context, volume: &volumes::Volume) -> Vec<MenuEntry> {
 }
 
 fn remote_entries(ctx: &Context, entry: &gds::service::remote::Entry) -> Vec<MenuEntry> {
-    let (selected, remote_busy) = ctx.read_untracked(|state| {
+    let (selected, picker, remote_busy) = ctx.read_untracked(|state| {
         let tab = state.tab();
         (
             tab.selected(),
+            state.picker.is_some(),
             ctx.is_files_task_busy_untracked()
                 || tab.navigation.is_loading()
                 || ctx.is_background_task_busy_untracked(&remote_task_key(tab.id)),
@@ -619,13 +633,23 @@ fn remote_entries(ctx: &Context, entry: &gds::service::remote::Entry) -> Vec<Men
         ),
         MenuEntry::Item {
             label: delete_label,
-            icon: command_icon(Command::DeletePermanent),
+            icon: command_icon(Command::DeletePermanent).map(MenuIcon::from),
+            tooltip: None,
             shortcut: Some(Command::DeletePermanent.shortcut()),
             disabled: remote_busy,
             destructive: true,
             on_select: menu_action(ctx, |c| Dispatch(c).delete(true)),
         },
         MenuEntry::Separator,
+    ]);
+    if !picker {
+        let custom = custom_actions::remote_selection_entries(ctx, &selected, entry);
+        if !custom.is_empty() {
+            items.extend(custom);
+            items.push(MenuEntry::Separator);
+        }
+    }
+    items.extend([
         menu_item_entry(
             ctx,
             Command::Favorite.label_id(),
@@ -676,7 +700,8 @@ fn trash_entries(ctx: &Context, selection: bool) -> Vec<MenuEntry> {
             let weak = ctx.downgrade();
             entries.push(MenuEntry::Item {
                 label,
-                icon: Some(icon),
+                icon: Some(MenuIcon::from(icon)),
+                tooltip: None,
                 shortcut: Some(command.shortcut()),
                 disabled: busy || count == 0,
                 destructive: purge,
@@ -839,6 +864,17 @@ fn recent_file_entries(ctx: &Context, entry: &Entry) -> Vec<MenuEntry> {
             entries.push(edit_properties_entry(ctx, entry, busy));
         }
         entries.push(MenuEntry::Separator);
+    }
+    if !picker {
+        let unavailable = selected
+            .iter()
+            .filter_map(Row::path)
+            .any(|path| ctx.services().volumes.removal_in_progress(path));
+        let custom = custom_actions::local_file_entries(ctx, &selected, entry, None, unavailable);
+        if !custom.is_empty() {
+            entries.extend(custom);
+            entries.push(MenuEntry::Separator);
+        }
     }
     let remove_paths = selected_paths;
     entries.push(menu_item_entry(
@@ -1014,6 +1050,19 @@ fn file_entries(ctx: &Context, entry: &Entry) -> Vec<MenuEntry> {
             entries.push(edit_properties_entry(ctx, entry, busy || unavailable));
         }
         entries.push(MenuEntry::Separator);
+    }
+    if !picker {
+        let custom = custom_actions::local_file_entries(
+            ctx,
+            &selected,
+            entry,
+            current_dir.as_deref(),
+            unavailable,
+        );
+        if !custom.is_empty() {
+            entries.extend(custom);
+            entries.push(MenuEntry::Separator);
+        }
     }
     entries.push(action(
         Command::Trash,

@@ -43,6 +43,7 @@ Files offers local selections to other windows on backends with native drag-sour
 
 ## Subsystem References
 
+- [Custom Context Menu Actions & Scripts](context-menu-actions.md) ([简体中文](i18n/zh-CN/context-menu-actions.md))
 - [FreeDesktop / XDG Compliance Review](freedesktop-compliance.md)
 - [File Picker CLI & Portal Protocol](picker.md)
 - [SFTP & SMB Network Locations](network.md)

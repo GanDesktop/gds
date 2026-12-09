@@ -7,7 +7,7 @@ use gds::app::Gds;
 use gds::i18n;
 use gds::ui::button::{ApplicationMenuButtonProps, IconButtonProps};
 use gds::ui::feedback::dialog::{DialogDecision, DialogSize, ModalDialogProps};
-use gds::ui::menu::{AnchoredMenuProps, MenuEntry, PointMenuProps, render_entries};
+use gds::ui::menu::{AnchoredMenuProps, MenuEntry, MenuIcon, PointMenuProps, render_entries};
 use gds::ui::{IconName, Shortcut};
 use zgui::geom::{Css, CssPx, Point};
 use zgui::prelude::*;
@@ -309,7 +309,8 @@ fn app_entry(
     let weak = ctx.downgrade();
     MenuEntry::Item {
         label,
-        icon: Some(icon),
+        icon: Some(MenuIcon::from(icon)),
+        tooltip: None,
         shortcut,
         disabled,
         destructive: false,
@@ -382,7 +383,8 @@ fn app_entries(ctx: &Context) -> Vec<MenuEntry> {
     if Gds::current().ui().logs().is_enabled() {
         entries.push(MenuEntry::Item {
             label: i18n::text_untracked("logs-title"),
-            icon: Some(IconName::List),
+            icon: Some(MenuIcon::from(IconName::List)),
+            tooltip: None,
             shortcut: Some(Shortcut::new(
                 Key::character("l"),
                 Modifiers::CONTROL | Modifiers::SHIFT,

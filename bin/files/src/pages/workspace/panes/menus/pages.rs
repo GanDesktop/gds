@@ -3,7 +3,7 @@
 use gds::i18n;
 use gds::ui::IconName;
 use gds::ui::button::IconButtonProps;
-use gds::ui::menu::MenuEntry;
+use gds::ui::menu::{MenuEntry, MenuIcon};
 use zgui::prelude::*;
 use zgui::reactive::{UnsyncCallback, enter_non_reactive_zone};
 use zgui::view;
@@ -83,7 +83,8 @@ fn page_menu_item(
     let weak = ctx.downgrade();
     MenuEntry::Item {
         label: i18n::text_untracked(label_id),
-        icon: Some(icon),
+        icon: Some(MenuIcon::from(icon)),
+        tooltip: None,
         shortcut: Some(command.shortcut()),
         disabled,
         destructive: false,
@@ -424,7 +425,8 @@ fn action_entries(ctx: &Context, actions: impl IntoIterator<Item = Action>) -> V
                 };
                 MenuEntry::Item {
                     label: i18n::text(action.label),
-                    icon: Some(icon),
+                    icon: Some(MenuIcon::from(icon)),
+                    tooltip: None,
                     shortcut: action.command.map(Command::shortcut),
                     disabled: !action.enabled,
                     destructive: action.command == Some(Command::DeletePermanent),
@@ -467,7 +469,7 @@ pub(super) fn page_entries(ctx: &Context) -> Vec<MenuEntry> {
         if !sort.is_empty() {
             entries.push(MenuEntry::Submenu {
                 label: i18n::text_untracked("sort"),
-                icon: Some(IconName::ArrowDownWideNarrow),
+                icon: Some(MenuIcon::from(IconName::ArrowDownWideNarrow)),
                 entries: sort,
             });
         }
@@ -553,7 +555,8 @@ pub(super) fn page_entries(ctx: &Context) -> Vec<MenuEntry> {
     } else {
         MenuEntry::Item {
             label: i18n::text_untracked(Command::Hidden.label_id()),
-            icon: Some(IconName::Eye),
+            icon: Some(MenuIcon::from(IconName::Eye)),
+            tooltip: None,
             shortcut: Some(Command::Hidden.shortcut()),
             disabled: false,
             destructive: false,
@@ -580,7 +583,7 @@ pub(super) fn page_entries(ctx: &Context) -> Vec<MenuEntry> {
     if !sort.is_empty() {
         entries.push(MenuEntry::Submenu {
             label: i18n::text_untracked("sort"),
-            icon: Some(IconName::ArrowDownWideNarrow),
+            icon: Some(MenuIcon::from(IconName::ArrowDownWideNarrow)),
             entries: sort,
         });
     }

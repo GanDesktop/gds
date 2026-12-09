@@ -5,6 +5,8 @@ pub mod fonts;
 mod window_id;
 #[cfg(any(feature = "desktop", feature = "remote"))]
 pub use window_id::{ParentWindow, ParseParentWindowError};
+#[cfg(feature = "context-actions")]
+pub mod context_actions;
 #[cfg(any(
     feature = "desktop",
     feature = "desktop-protocol",

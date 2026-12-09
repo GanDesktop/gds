@@ -13,6 +13,7 @@ use alacritty_terminal::{
 };
 
 use super::{Error, Session, SpawnOptions, Status};
+use crate::service::terminal::{LaunchTarget, ShellLaunch};
 
 fn shell() -> PathBuf {
     std::env::split_paths(&std::env::var_os("PATH").unwrap_or_default())
@@ -25,8 +26,11 @@ fn shell() -> PathBuf {
 fn options(cwd: PathBuf, script: &str) -> SpawnOptions {
     SpawnOptions {
         cwd,
-        shell: Some(shell()),
-        args: vec!["-c".into(), script.into()],
+        target: LaunchTarget::Shell(ShellLaunch {
+            shell: Some(shell()),
+            args: vec!["-c".into(), script.into()],
+            login: false,
+        }),
         ..SpawnOptions::default()
     }
 }
@@ -220,7 +224,11 @@ fn invalid_cwd_and_shell_fail_instead_of_falling_back() {
         Err(Error::InvalidDirectory(_))
     ));
     let mut invalid = options(directory.path().to_owned(), "exit");
-    invalid.shell = Some(directory.path().join("missing-shell"));
+    invalid.target = LaunchTarget::Shell(ShellLaunch {
+        shell: Some(directory.path().join("missing-shell")),
+        args: vec!["-c".into(), "exit".into()],
+        login: false,
+    });
     assert!(matches!(
         Session::spawn(&tasks, invalid),
         Err(Error::InvalidShell(_))
@@ -242,7 +250,11 @@ fn explicit_invalid_executable_reports_spawn_failure() {
     std::fs::set_permissions(&executable, std::fs::Permissions::from_mode(0o700))
         .expect("executable fixture");
     let mut invalid = options(directory.path().to_owned(), "");
-    invalid.shell = Some(executable);
+    invalid.target = LaunchTarget::Shell(ShellLaunch {
+        shell: Some(executable),
+        args: vec!["-c".into(), String::new()],
+        login: false,
+    });
     match Session::spawn(&tasks, invalid) {
         Err(Error::Pty(_)) => {}
         Err(error) => panic!("Expected an exec/PTY failure, got {error:?}"),
@@ -438,8 +450,11 @@ fn in_place_directory_change_is_rejected_but_manual_cd_and_jobs_work() {
         &tasks,
         SpawnOptions {
             cwd: parent.path().to_owned(),
-            shell: Some(shell()),
-            args: vec!["-i".into()],
+            target: LaunchTarget::Shell(ShellLaunch {
+                shell: Some(shell()),
+                args: vec!["-i".into()],
+                login: false,
+            }),
             columns: 180,
             ..SpawnOptions::default()
         },
@@ -497,8 +512,11 @@ fn directory_change_does_not_submit_unconfirmed_shell_input() {
         &tasks,
         SpawnOptions {
             cwd: parent.path().to_owned(),
-            shell: Some(shell()),
-            args: vec!["-i".into()],
+            target: LaunchTarget::Shell(ShellLaunch {
+                shell: Some(shell()),
+                args: vec!["-i".into()],
+                login: false,
+            }),
             columns: 180,
             ..SpawnOptions::default()
         },

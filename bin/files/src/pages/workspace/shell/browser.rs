@@ -224,6 +224,13 @@ impl Browser {
         });
         let drag = DragState::new(&owner);
         let details_visible = places.details_visible(location.clone());
+        let context_actions = Gds::current()
+            .with(gds::app::ApplicationService::<gds::service::context_actions::Registry>::get)
+            .unwrap_or_else(|| {
+                gds::service::context_actions::Registry::from_catalog(
+                    gds::service::context_actions::Catalog::default(),
+                )
+            });
         let browser = Self::from_context(Context(Rc::new(Workspace {
             alive: Cell::new(true),
             state: RefCell::new(State::new(
@@ -264,6 +271,8 @@ impl Browser {
                 previews,
                 clipboard: Clipboard::for_application(&Gds::current()),
                 preferences: preference_service,
+                context_actions,
+                next_custom_action_id: Cell::new(0),
                 terminals,
                 connector,
                 menus: Menus::new(),

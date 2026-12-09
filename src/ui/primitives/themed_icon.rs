@@ -147,6 +147,7 @@ impl From<Vec<SharedString>> for IconCandidates {
 enum AssetKey {
     Raster { path: PathBuf, raster_px: u32 },
     SymbolicSvg(PathBuf),
+    LocalFile { path: PathBuf, raster_px: u32 },
 }
 
 #[derive(Clone)]
@@ -739,7 +740,76 @@ impl IconThemeRegistry {
         logical_size: f32,
     ) -> (DecodedAsset, Arc<ArcTrigger>) {
         let key = Self::asset_key(resolved, logical_size);
+        let path = resolved.path.clone();
+        let format = resolved.format;
+        let is_symbolic = resolved.is_symbolic;
+        let raster_px = decode::bucket_raster_px(logical_size);
+        self.ensure_decoded(key, "Decode themed icon", move || {
+            if is_symbolic && format == IconFormat::Svg {
+                decode::decode_symbolic_svg(&path)
+                    .map_or(DecodedAsset::Failed, DecodedAsset::SymbolicSvg)
+            } else {
+                decode::decode_raster_icon(&path, format, raster_px)
+                    .map_or(DecodedAsset::Failed, DecodedAsset::Raster)
+            }
+        })
+    }
 
+    fn local_asset_key(path: &std::path::Path, logical_size: f32) -> AssetKey {
+        AssetKey::LocalFile {
+            path: path.to_path_buf(),
+            raster_px: decode::bucket_raster_px(logical_size),
+        }
+    }
+
+    /// Pure reactive cache read for an explicit local icon file path, independent of whether
+    /// external Icon Theme lookup is enabled.
+    fn read_local_asset(
+        &self,
+        path: &std::path::Path,
+        logical_size: f32,
+    ) -> (Option<DecodedAsset>, Arc<ArcTrigger>) {
+        let key = Self::local_asset_key(path, logical_size);
+        let trigger = self.trigger_for_key(&key);
+        let state = {
+            let mut assets = self.0.assets.borrow_mut();
+            let mut lru = self.0.lru.borrow_mut();
+            let state = assets.get(&key).map(|entry| entry.state.clone());
+            if state.is_some() {
+                touch_lru_entry(&mut assets, &mut lru, &self.0.lru_clock, &key);
+            }
+            state
+        };
+        trigger.track();
+        (state, trigger)
+    }
+
+    /// Ensures a local icon file is cached or actively decoding on Tokio (non-tracking).
+    fn ensure_local_asset(
+        &self,
+        path: &std::path::Path,
+        logical_size: f32,
+    ) -> (DecodedAsset, Arc<ArcTrigger>) {
+        let key = Self::local_asset_key(path, logical_size);
+        let decode_path = path.to_path_buf();
+        let raster_px = decode::bucket_raster_px(logical_size);
+        self.ensure_decoded(
+            key,
+            "Decode local icon",
+            move || match decode::decode_local_icon(&decode_path, raster_px) {
+                Some(decode::LocalDecoded::Raster(bytes)) => DecodedAsset::Raster(bytes),
+                Some(decode::LocalDecoded::SymbolicSvg(svg)) => DecodedAsset::SymbolicSvg(svg),
+                None => DecodedAsset::Failed,
+            },
+        )
+    }
+
+    fn ensure_decoded(
+        &self,
+        key: AssetKey,
+        task_name: &'static str,
+        decode_fn: impl FnOnce() -> DecodedAsset + Send + 'static,
+    ) -> (DecodedAsset, Arc<ArcTrigger>) {
         {
             let mut assets = self.0.assets.borrow_mut();
             let mut lru = self.0.lru.borrow_mut();
@@ -799,23 +869,11 @@ impl IconThemeRegistry {
         }
         drop(evicted_assets);
 
-        let path = resolved.path.clone();
-        let format = resolved.format;
-        let is_symbolic = resolved.is_symbolic;
-        let raster_px = decode::bucket_raster_px(logical_size);
         let weak = Rc::downgrade(&self.0);
         let scope = (*self.0.decode_owner.borrow()).clone();
         let owner = self.0.owner.clone();
 
-        let job = scope.spawn_blocking_named("Decode themed icon", move || {
-            if is_symbolic && format == IconFormat::Svg {
-                decode::decode_symbolic_svg(&path)
-                    .map_or(DecodedAsset::Failed, DecodedAsset::SymbolicSvg)
-            } else {
-                decode::decode_raster_icon(&path, format, raster_px)
-                    .map_or(DecodedAsset::Failed, DecodedAsset::Raster)
-            }
-        });
+        let job = scope.spawn_blocking_named(task_name, decode_fn);
 
         let task_key = key.clone();
         let ui_task = owner.with(|| {
@@ -972,6 +1030,181 @@ pub fn ThemedIcon(
                         }
                         .into_view(),
                     ))
+                }
+            }}
+        }
+    }
+}
+
+/// Renders an explicit local image or SVG icon file (bounded asynchronous decode via
+/// [`IconThemeRegistry`]) with an optional bundled Lucide fallback.
+#[component]
+pub fn PathIcon(
+    /// Absolute path to a local PNG/SVG/raster icon file.
+    path: PathBuf,
+    /// Optional Lucide icon shown while decoding or if the file cannot be decoded.
+    #[prop(optional)]
+    fallback: Option<IconName>,
+    /// Square icon side length in logical CSS pixels.
+    #[prop(default = crate::appearance::tokens::ICON_SIZE)]
+    size: f32,
+    /// Extra CSS classes appended after `.gds-themed-icon`.
+    #[prop(into, optional)]
+    class: Classes,
+) -> impl IntoView {
+    if zgui::view::current_host().is_some() {
+        crate::ui::styles::install_ui_stylesheets();
+        zgui::view::install_stylesheet(THEMED_ICON_SHEET, THEMED_ICON_CSS);
+    }
+
+    let size_px = format!("{size:.1}px");
+    let fetch_path = path.clone();
+    let fetch_effect = RenderEffect::new(move |_| {
+        if let Some(gds) = Gds::try_current() {
+            let _ = gds.ui().icon_theme().ensure_local_asset(&fetch_path, size);
+        }
+    });
+    let _fetch_effect = StoredValue::new_local(fetch_effect);
+    let active_trigger: StoredValue<Option<Arc<ArcTrigger>>> = StoredValue::new(None);
+    let asset = Memo::new(move |_| {
+        let Some(gds) = Gds::try_current() else {
+            let _ = active_trigger.try_update_value(|slot| *slot = None);
+            return None;
+        };
+        let (state, trigger) = gds.ui().icon_theme().read_local_asset(&path, size);
+        let _ = active_trigger.try_update_value(|slot| *slot = Some(trigger));
+        state
+    });
+
+    view! {
+        box(
+            class = "gds-themed-icon",
+            class = class,
+            style:width = size_px.clone(),
+            style:height = size_px.clone(),
+            a11y:hidden = true,
+        ) {
+            {move || match asset.get() {
+                Some(DecodedAsset::Raster(bytes)) => Either::Left(
+                    view! {
+                        image(
+                            class = "gds-themed-icon__img",
+                            src = {Some(bytes.url())},
+                            a11y:hidden = true,
+                        )
+                    }
+                    .into_view(),
+                ),
+                Some(DecodedAsset::SymbolicSvg(svg)) => Either::Right(Either::Left(
+                    view! {
+                        vector(
+                            class = "gds-icon",
+                            var:--gds-icon-size = size_px.clone(),
+                            prop:svg = PropValue::from(svg),
+                            a11y:hidden = true,
+                        )
+                    }
+                    .into_view(),
+                )),
+                Some(DecodedAsset::Loading | DecodedAsset::Failed) | None => {
+                    Either::Right(Either::Right(match fallback {
+                        Some(name) => Either::Left(view! { Icon(name = name, size = size) }.into_view()),
+                        None => Either::Right(AnyView::new(())),
+                    }))
+                }
+            }}
+        }
+    }
+}
+
+/// Renders a system Icon Theme icon with an optional Lucide fallback (keeping the leading icon slot
+/// empty when neither the active icon theme nor a fallback resolves).
+#[component]
+pub fn OptionalThemedIcon(
+    /// FreeDesktop icon theme name.
+    name: SharedString,
+    /// Optional explicit Lucide fallback when the theme does not provide `name`.
+    #[prop(optional)]
+    fallback: Option<IconName>,
+    /// Square icon side length in logical CSS pixels.
+    #[prop(default = crate::appearance::tokens::ICON_SIZE)]
+    size: f32,
+) -> impl IntoView {
+    if zgui::view::current_host().is_some() {
+        crate::ui::styles::install_ui_stylesheets();
+        zgui::view::install_stylesheet(THEMED_ICON_SHEET, THEMED_ICON_CSS);
+    }
+
+    let size_px = format!("{size:.1}px");
+    let candidates = IconCandidates::from(name);
+    let resolved_fallback = resolve_lucide_icon(&candidates.0).or(fallback);
+
+    let target = Memo::new(move |_| {
+        Gds::try_current().and_then(|gds| {
+            gds.ui()
+                .icon_theme()
+                .resolve_icon(&candidates, size, IconStyle::Color)
+        })
+    });
+    let fetch_effect = RenderEffect::new(move |_| {
+        if let Some((_, icon)) = target.get()
+            && let Some(gds) = Gds::try_current()
+        {
+            let _ = gds.ui().icon_theme().ensure_asset(&icon, size);
+        }
+    });
+    let _fetch_effect = StoredValue::new_local(fetch_effect);
+    let active_trigger: StoredValue<Option<Arc<ArcTrigger>>> = StoredValue::new(None);
+    let asset = Memo::new(move |_| {
+        let Some((_, icon)) = target.get() else {
+            let _ = active_trigger.try_update_value(|slot| *slot = None);
+            return None;
+        };
+        let Some(gds) = Gds::try_current() else {
+            let _ = active_trigger.try_update_value(|slot| *slot = None);
+            return None;
+        };
+        let (state, trigger) = gds.ui().icon_theme().read_asset(&icon, size);
+        let _ = active_trigger.try_update_value(|slot| *slot = Some(trigger));
+        state
+    });
+
+    view! {
+        box(
+            class = "gds-themed-icon",
+            style:width = size_px.clone(),
+            style:height = size_px.clone(),
+            a11y:hidden = true,
+        ) {
+            {move || match asset.get() {
+                Some(DecodedAsset::Raster(bytes)) => Either::Left(
+                    view! {
+                        image(
+                            class = "gds-themed-icon__img",
+                            src = {Some(bytes.url())},
+                            a11y:hidden = true,
+                        )
+                    }
+                    .into_view(),
+                ),
+                Some(DecodedAsset::SymbolicSvg(svg)) => Either::Right(Either::Left(
+                    view! {
+                        vector(
+                            class = "gds-icon",
+                            var:--gds-icon-size = size_px.clone(),
+                            prop:svg = PropValue::from(svg),
+                            a11y:hidden = true,
+                        )
+                    }
+                    .into_view(),
+                )),
+                Some(DecodedAsset::Loading | DecodedAsset::Failed) | None => {
+                    Either::Right(Either::Right(match resolved_fallback {
+                        Some(icon_name) => {
+                            Either::Left(view! { Icon(name = icon_name, size = size) }.into_view())
+                        }
+                        None => Either::Right(AnyView::new(())),
+                    }))
                 }
             }}
         }
