@@ -158,6 +158,11 @@ impl ToolFsm {
         history: &mut EditHistory,
     ) -> StyleApplyOutcome {
         if let ActiveInteraction::EditingText(draft) = &mut self.interaction {
+            if let super::mode::TextEditTarget::New { position } = &mut draft.target {
+                let old_size = draft.font_size.max(8.0);
+                let new_size = size.max(8.0);
+                position.y += (old_size - new_size) * super::mode::TEXT_FIRST_LINE_CENTER_RATIO;
+            }
             draft.font_size = size;
             return StyleApplyOutcome::UpdatedTextDraft;
         }

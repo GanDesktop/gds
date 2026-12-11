@@ -1694,3 +1694,67 @@ fn rounded_rect_hit_test_and_degenerate_stroke_resize_behave_cleanly() {
         dot
     );
 }
+
+#[test]
+fn new_text_click_aligns_first_line_center_with_cursor_and_tracks_font_size() {
+    use super::tool_fsm::{PointerDownOutcome, StyleApplyOutcome};
+    let mut doc = dummy_document(300, 300);
+    let mut history = EditHistory::default();
+    let mut fsm = ToolFsm {
+        tool: ToolMode::Text,
+        ..Default::default()
+    };
+    fsm.settings.font_size = 32.0;
+
+    let click = Point2::new(80.0, 120.0);
+    assert_eq!(
+        fsm.on_pointer_down(
+            &doc,
+            &mut history,
+            PointerDownInput {
+                vp_pt: click,
+                img_pt: click,
+                scale: 1.0,
+                modifiers: PointerModifiers::default(),
+                click_count: 1,
+            },
+        ),
+        PointerDownOutcome::OpenTextEditor {
+            initial_text: String::new(),
+        }
+    );
+
+    // Resizing font_size while editing a new text draft keeps the first line centered on the click.
+    assert_eq!(
+        fsm.apply_font_size(48.0, Some(&mut doc), &mut history),
+        StyleApplyOutcome::UpdatedTextDraft
+    );
+    assert_eq!(
+        fsm.commit_text_draft("测试Hello", &mut doc, &mut history),
+        FinishOutcome::Committed
+    );
+    assert_eq!(doc.annotations.len(), 1);
+    let AnnotationKind::Text {
+        position,
+        font_size,
+        ..
+    } = &doc.annotations[0].kind
+    else {
+        panic!("expected text annotation");
+    };
+    assert!((position.x - click.x).abs() < 1e-3);
+    assert!((font_size - 48.0).abs() < 1e-3);
+
+    let bounds = doc.annotations[0].visual_bounds();
+    let center_y = bounds.y + bounds.height * 0.5;
+    assert!(
+        bounds.y < click.y && bounds.y + bounds.height > click.y,
+        "rendered text bounds {bounds:?} should straddle click y={} rather than sitting wholly below it",
+        click.y
+    );
+    assert!(
+        (center_y - click.y).abs() < font_size * 0.25,
+        "text vertical center {center_y} should stay close to click y={} (bounds={bounds:?})",
+        click.y
+    );
+}

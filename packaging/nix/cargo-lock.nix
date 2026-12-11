@@ -3,5 +3,5 @@
   outputHashes."bas-client-0.1.0" = "sha256-KugiX96wOu0KSQNBrhawoxUdQKRAj1YHIYYtR0zYVDU=";
   outputHashes."notify-8.2.0" = "sha256-49N+2sOySupzM4QfvxGYTfRdTwjnZdUtmJrklWCdK2A=";
   outputHashes."rustix-1.1.5" = "sha256-ejDWOO3QUc5IAGSuRgZn5rl/2I4WZOGiotqgK+P8Z1k=";
-  outputHashes."zgui-0.1.0" = "sha256-z0dvm6gwm7g3PFpQuoTDy8GRhVQKmV4ZKNGxQjxPNXQ=";
+  outputHashes."zgui-0.1.0" = "sha256-tQ2w3YXFFraqiee8CPZRjI5nLHrCN3Jy47cpIWHBA9Q=";
 }

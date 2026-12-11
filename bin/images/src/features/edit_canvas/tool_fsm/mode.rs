@@ -16,6 +16,10 @@ use super::super::{hit_test::HandleKind, manipulate::ResizeModifiers, selection:
 
 pub const DEFAULT_HIGHLIGHTER_OPACITY: f32 = 0.48;
 pub const DEFAULT_SPOTLIGHT_OPACITY: u8 = 140;
+/// Vertical offset (in `font_size` multiples) from `AnnotationKind::Text::position.y` to the
+/// visual center of the first line. SVG renders line 0's baseline at `position.y + font_size`,
+/// placing Latin cap-height and CJK glyphs centered around `position.y + 0.625 * font_size`.
+pub(super) const TEXT_FIRST_LINE_CENTER_RATIO: f32 = 0.625;
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, strum::EnumIter)]
 pub enum ToolMode {

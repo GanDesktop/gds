@@ -189,7 +189,11 @@ impl ToolFsm {
                 PointerDownOutcome::SelectionChanged
             }
             ToolMode::Text => {
-                let pos = input.img_pt;
+                let size = self.settings.font_size.max(8.0);
+                let pos = Point2::new(
+                    input.img_pt.x,
+                    input.img_pt.y - size * super::mode::TEXT_FIRST_LINE_CENTER_RATIO,
+                );
                 self.interaction = ActiveInteraction::EditingText(TextDraft {
                     target: TextEditTarget::New { position: pos },
                     family: self.settings.font_family.clone(),
