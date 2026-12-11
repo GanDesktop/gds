@@ -33,9 +33,9 @@ fn start() -> anyhow::Result<()> {
     else {
         return Ok(());
     };
-    let logs = logs::init_tracing("warn,gds=debug,gds_images=debug", config.enable_logs)?;
+    let logs = logs::Session::start("warn,gds=debug,gds_images=debug", config.enable_logs)?;
     let process = Rc::new(
-        ProcessResources::new(config.enable_logs, logs)
+        ProcessResources::new(config.enable_logs, logs.store())
             .context("cannot start the application task supervisor")?,
     );
     process.run_scoped(|process| {

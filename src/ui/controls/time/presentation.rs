@@ -2,7 +2,7 @@
 
 use std::time::{Duration, SystemTime};
 
-use chrono::{DateTime, Datelike, Local, Months, NaiveDate};
+use chrono::{DateTime, Datelike, FixedOffset, Local, Months, NaiveDate};
 
 use super::Format;
 
@@ -47,15 +47,34 @@ impl Format {
     /// `None` means the timestamp is unknown, while `Some(UNIX_EPOCH)` is a
     /// real value that renders as the epoch.
     pub fn presentation(self, value: Option<SystemTime>, now: SystemTime) -> Presentation {
+        self.presentation_in(
+            value,
+            now,
+            |t| local(t).fixed_offset(),
+            ABSOLUTE_FORMAT,
+            CLOCK_FORMAT,
+        )
+    }
+
+    /// Classify elapsed time using the chosen calendar's local day boundaries and clock format.
+    /// The offset is resolved separately at each instant, including across DST transitions.
+    pub fn presentation_in(
+        self,
+        value: Option<SystemTime>,
+        now: SystemTime,
+        civil: impl Fn(SystemTime) -> DateTime<FixedOffset>,
+        absolute_format: &str,
+        clock_format: &str,
+    ) -> Presentation {
         let Some(value) = value else {
             return Presentation::Missing;
         };
         match self {
             Self::Absolute => Presentation::Absolute {
-                text: absolute(value),
+                text: civil(value).format(absolute_format).to_string(),
             },
             Self::Relative if value == SystemTime::UNIX_EPOCH => Presentation::Epoch,
-            Self::Relative => relative(value, now),
+            Self::Relative => relative(value, now, civil, absolute_format, clock_format),
         }
     }
 }
@@ -69,16 +88,18 @@ fn local(value: SystemTime) -> DateTime<Local> {
     DateTime::<Local>::from(value)
 }
 
-fn absolute(value: SystemTime) -> String {
-    local(value).format(ABSOLUTE_FORMAT).to_string()
-}
-
-fn relative(value: SystemTime, now: SystemTime) -> Presentation {
+fn relative(
+    value: SystemTime,
+    now: SystemTime,
+    civil: impl Fn(SystemTime) -> DateTime<FixedOffset>,
+    absolute_format: &str,
+    clock_format: &str,
+) -> Presentation {
     let Ok(elapsed) = now.duration_since(value) else {
         // There is no wording for a negative distance, so a future value keeps
         // its exact local time instead of clamping to "just now".
         return Presentation::Absolute {
-            text: absolute(value),
+            text: civil(value).format(absolute_format).to_string(),
         };
     };
     if elapsed < MINUTE_GRANULARITY {
@@ -90,10 +111,10 @@ fn relative(value: SystemTime, now: SystemTime) -> Presentation {
         };
     }
 
-    let value = local(value);
+    let value = civil(value);
     let date = value.date_naive();
-    let today = local(now).date_naive();
-    let time = value.format(CLOCK_FORMAT).to_string();
+    let today = civil(now).date_naive();
+    let time = value.format(clock_format).to_string();
     if date == today {
         return Presentation::Today { time };
     }

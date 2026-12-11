@@ -1,0 +1,14 @@
+mail-tnef-show = Outlook package · { $name }
+mail-tnef-original = Save original package
+mail-tnef-encoded = Save encoded original
+mail-tnef-plain = A plain-text alternative is available in the message body.
+mail-tnef-loading = Unpacking Outlook message…
+mail-tnef-invalid = The package could not be read. Its original bytes are available to save.
+mail-tnef-partial = Some Outlook properties or embedded objects could not be unpacked.
+mail-tnef-files = Enclosed files
+mail-tnef-rich = Formatted message body (RTF)
+mail-tnef-text = Plain text inside the package
+mail-tnef-meeting = Meeting details · { $class }
+mail-tnef-start = Starts · { $when }
+mail-tnef-end = Ends · { $when }
+mail-tnef-empty = This package has no supported files, message body or meeting details.

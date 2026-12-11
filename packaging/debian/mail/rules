@@ -1,0 +1,35 @@
+#!/usr/bin/make -f
+export GDS_PROFILE ?= release
+export GDS_SOURCE ?= $(CURDIR)
+export CARGO_TARGET_DIR ?= $(CURDIR)/target
+binary_profile = $(if $(filter dev,$(GDS_PROFILE)),debug,$(GDS_PROFILE))
+native = $(CARGO_TARGET_DIR)/$(binary_profile)
+diagnostics = --message-format=json-render-diagnostics
+docs = debian/gds-mail/usr/share/doc/gds-mail
+ifdef GDS_MAIL_GOOGLE_OAUTH_CLIENT
+google_oauth_option = --google-oauth-client "$$GDS_MAIL_GOOGLE_OAUTH_CLIENT"
+endif
+ifdef GDS_MAIL_MICROSOFT_OAUTH_CLIENT
+microsoft_oauth_option = --microsoft-oauth-client "$$GDS_MAIL_MICROSOFT_OAUTH_CLIENT"
+endif
+
+%:
+	dh $@
+
+override_dh_auto_configure:
+
+override_dh_auto_build:
+	cd $(GDS_SOURCE) && cargo build --locked --profile $(GDS_PROFILE) --features mail --bin gds-mail $(diagnostics) > $(CURDIR)/mail.artifacts
+
+override_dh_auto_test:
+	$(native)/gds-mail --help >/dev/null
+
+override_dh_auto_install:
+	python3 $(GDS_SOURCE)/packaging/linux/install.py debian/gds-mail $(native) --component mail $(google_oauth_option) $(microsoft_oauth_option)
+	desktop-file-validate debian/gds-mail/usr/share/applications/io.github.GanDesktop.Mail.desktop
+	install -d $(docs)
+	install -m644 $(GDS_SOURCE)/Cargo.lock $(docs)/mail.Cargo.lock
+	python3 debian/licenses.py $(docs) mail.artifacts
+
+override_dh_compress:
+	dh_compress -X/licenses/ -Xthird-party.json

@@ -1,0 +1,34 @@
+//! Install Mail styles on each native window host.
+pub(super) fn install() {
+    zgui::view::install_stylesheet(
+        "gds-mail",
+        concat!(
+            include_str!("document.css"),
+            "\n",
+            include_str!("document/receipts.css"),
+            "\n",
+            include_str!("document/calendar.css"),
+            "\n",
+            include_str!("compose.css"),
+            "\n",
+            include_str!("chrome.css"),
+            "\n",
+            include_str!("inbox.css"),
+            "\n",
+            include_str!("search.css"),
+            "\n",
+            include_str!("conversations.css"),
+            "\n",
+            include_str!("accounts.css"),
+            "\n",
+            include_str!("contacts.css"),
+            "\n",
+            include_str!("migration.css"),
+            "\n",
+            include_str!("archive.css"),
+            "\n",
+            include_str!("organize.css"),
+            "\n",
+        ),
+    );
+}

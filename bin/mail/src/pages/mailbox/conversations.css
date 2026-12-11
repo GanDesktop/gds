@@ -1,0 +1,20 @@
+.mail-thread-content { flex: 1 0 auto; width:100%; min-width:0; }
+.mail-thread-counts { padding:9px 8px; font-size:var(--gds-text-xs); color:var(--gds-muted-foreground); }
+.mail-thread-row, .mail-thread-watched { width:100%; min-width:0; min-height:54px; padding:7px 4px; border-top:1px solid var(--gds-border); }
+.mail-thread-row { align-items:center; gap:6px; }
+.mail-thread-branch { width:28px; flex:none; }
+.mail-thread-message { flex:1; min-width:0; gap:2px; }
+.mail-thread-tools, .mail-thread-byline, .mail-thread-folders { min-width:0; align-items:center; gap:4px; }
+.mail-thread-byline, .mail-thread-folders { flex-wrap:wrap; }
+.mail-thread-folders { justify-content:flex-end; max-width:45%; }
+.mail-thread-open.gds-button { max-width:100%; min-width:0; justify-content:flex-start; padding:2px 4px; min-height:24px; height:auto; font-weight:600; }
+.mail-thread-sender, .mail-thread-meta, .mail-thread-marker, .mail-thread-copy.gds-button { font-size:var(--gds-text-xs); color:var(--gds-muted-foreground); }
+.mail-thread-sender { margin-left:4px; overflow-wrap:anywhere; }
+.mail-thread-marker { color:var(--gds-primary); }
+.mail-thread-copy.gds-button { min-width:0; max-width:100%; }
+.mail-thread-watched { align-items:flex-start; }
+@media (max-width:650px) {
+    .mail-thread-row { flex-wrap:wrap; }
+    .mail-thread-message { flex:1 1 75%; }
+    .mail-thread-folders { flex:1 1 100%; max-width:100%; justify-content:flex-start; padding-left:34px; }
+}

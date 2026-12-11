@@ -1,0 +1,20 @@
+From: 林知 <lin@engineering.example>
+Subject: Re: 正文索引的验证结果
+MIME-Version: 1.0
+Content-Type: text/html; charset=UTF-8
+Content-Transfer-Encoding: 8bit
+
+<html><body>
+<h2>已验证短词搜索</h2>
+<p>用“报销”查到了两封主题不同的邮件。下面是这次复现的最小查询。</p>
+<pre><code>SELECT subject
+FROM messages
+WHERE body LIKE '%报销%'
+  AND archived = 0
+ORDER BY received_at DESC;</code></pre>
+<p>建议把这个例子加进回归样本。<a href="https://www.sqlite.org/fts5.html">SQLite FTS5 文档</a></p>
+<blockquote><p>周三，阿遥写道：</p>
+<p>能否在没有主题关键词时，通过中文正文找到这两封邮件？</p>
+<blockquote><p>最初的样本里只有三字以上的查询。</p></blockquote></blockquote>
+<img src="https://assets.example.invalid/open.png" alt="项目组签名图片">
+</body></html>

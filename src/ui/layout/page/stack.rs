@@ -2,9 +2,9 @@
 
 use zgui::view::NodeRef;
 
-pub struct Entry<T> {
+pub struct Entry<T, F = NodeRef> {
     pub content: T,
-    pub return_focus: Option<NodeRef>,
+    pub return_focus: Option<F>,
 }
 
 impl<T> Entry<T> {
@@ -23,23 +23,23 @@ impl<T> Entry<T> {
     }
 }
 
-pub struct Stack<T>(Vec<Entry<T>>);
+pub struct Stack<T, F = NodeRef>(Vec<Entry<T, F>>);
 
-impl<T> Default for Stack<T> {
+impl<T, F> Default for Stack<T, F> {
     fn default() -> Self {
         Self(Vec::new())
     }
 }
 
-impl<T> std::ops::Deref for Stack<T> {
-    type Target = [Entry<T>];
+impl<T, F> std::ops::Deref for Stack<T, F> {
+    type Target = [Entry<T, F>];
 
     fn deref(&self) -> &Self::Target {
         &self.0
     }
 }
 
-impl<T> Stack<T> {
+impl<T, F> Stack<T, F> {
     #[must_use]
     pub fn is_empty(&self) -> bool {
         self.0.is_empty()
@@ -50,11 +50,11 @@ impl<T> Stack<T> {
         self.0.len()
     }
 
-    pub fn push(&mut self, page: Entry<T>) {
+    pub fn push(&mut self, page: Entry<T, F>) {
         self.0.push(page);
     }
 
-    pub fn pop(&mut self) -> Option<Entry<T>> {
+    pub fn pop(&mut self) -> Option<Entry<T, F>> {
         self.0.pop()
     }
 

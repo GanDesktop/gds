@@ -1,0 +1,14 @@
+mail-templates = 模板与片段
+mail-template-empty = 这个账户还没有保存模板。
+mail-template-new = 新建模板
+mail-template-name = 模板名称
+mail-template-text = 模板正文
+mail-template-edit-hint = 用 { "{{称呼}}" } 这样的占位符标出每次都要填写的文字。
+mail-template-fill-hint = 在此填写占位符，也可以留到插入后在正文中修改。
+mail-template-save = 保存模板
+mail-template-edit = 编辑模板
+mail-template-insert = 插入正文
+mail-template-delete = 删除模板
+mail-template-back = 返回模板列表
+mail-template-remove-confirm = 删除模板「{ $name }」？已插入草稿的文字会保留。
+mail-template-error = 模板操作失败

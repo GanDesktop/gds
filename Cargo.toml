@@ -25,6 +25,10 @@ icon = "assets/files/icon-solid.svg"
 name = "GDS Images"
 icon = "assets/images/icon-solid.svg"
 
+[package.metadata.gds.about.applications.gds-mail]
+name = "GDS Mail"
+icon = "assets/mail/icon-solid.svg"
+
 [workspace]
 members = ["macros/gds-settings-derive"]
 resolver = "3"
@@ -85,11 +89,31 @@ name = "xdg-desktop-portal-gds"
 path = "bin/portal/src/main.rs"
 required-features = ["portal"]
 
+[[bin]]
+name = "gds-mail"
+path = "bin/mail/src/main.rs"
+required-features = ["mail"]
+
+[[example]]
+name = "mail-reader"
+path = "bin/mail/src/demo.rs"
+required-features = ["mail-reader-demo"]
+
 [features]
 # Capability features. Dependencies are declared once in the group of the
 # capability that owns them; every feature enables the packages its own code
 # uses directly.
 default = []
+mail-reader-demo = ["mail"]
+mail = [
+    "dep:blitz-html", "dep:blitz-dom", "dep:blitz-paint", "dep:blitz-traits", "dep:anyrender", "dep:anyrender_vello_cpu",
+    "dep:oo7",
+    "dep:csv", "dep:icalendar", "dep:chrono-tz", "dep:rrule", "dep:jiff",
+    "dep:uuid", "ashpd/file_chooser", "ashpd/print",
+    "dep:rusqlite", "rusqlite/blob", "dep:encoding_rs",
+    "ui", "desktop", "dep:html5ever", "dep:markup5ever_rcdom", "dep:cssparser", "dep:mailparse",
+    "dep:clap", "dep:base64", "dep:image", "dep:url", "dep:tempfile", "dep:serde", "dep:serde_json",
+]
 system-fonts = ["dep:scoped-tls"]
 app = ["task-manager", "dep:zgui", "dep:tracing"]
 task-manager = ["dep:tokio", "dep:tokio-util", "dep:thiserror", "dep:nix"]
@@ -111,7 +135,7 @@ storage = [
     "dep:toasty", "dep:toasty-driver-sqlite", "dep:toasty-core",
     "dep:tokio", "dep:thiserror", "dep:nix",
 ]
-logs = ["dep:tokio", "dep:tracing", "dep:tracing-subscriber", "dep:thiserror"]
+logs = ["dep:log", "dep:tokio", "dep:tracing", "dep:tracing-subscriber", "dep:thiserror"]
 terminal = [
     "task-manager",
     "dep:tokio", "dep:anyhow", "dep:portable-pty", "dep:alacritty_terminal",
@@ -214,6 +238,7 @@ futures = { version = "0.3", optional = true }
 futures-lite = { version = "2", optional = true }
 anyhow = { version = "1", optional = true }
 thiserror = { version = "2", optional = true }
+log = { version = "0.4", optional = true }
 tracing = { version = "0.1", optional = true }
 tracing-subscriber = { version = "0.3", features = ["env-filter"], optional = true }
 serde = { version = "1", features = ["derive"], optional = true }
@@ -284,6 +309,22 @@ moxcms = { version = "0.8.1", features = ["in_place"], optional = true }
 av1oxide = { version = "=0.5.1", optional = true }
 heic-decoder = { version = "0.1.1", optional = true }
 jxl-oxide = { version = "0.12.6", features = ["moxcms"], optional = true }
+
+# Mail document rendering, accounts and local stores.
+blitz-html = { git = "https://github.com/GanDesktop/blitz", rev = "4fccb38b145de30c3083129d353881255b6f0012", optional = true }
+blitz-dom = { git = "https://github.com/GanDesktop/blitz", rev = "4fccb38b145de30c3083129d353881255b6f0012", features = ["complex-scripts", "floats"], optional = true }
+blitz-paint = { git = "https://github.com/GanDesktop/blitz", rev = "4fccb38b145de30c3083129d353881255b6f0012", optional = true }
+blitz-traits = { git = "https://github.com/GanDesktop/blitz", rev = "4fccb38b145de30c3083129d353881255b6f0012", optional = true }
+anyrender = { version = "0.11", optional = true }
+anyrender_vello_cpu = { version = "0.14", default-features = false, optional = true }
+encoding_rs = { version = "0.8", optional = true }
+csv = { version = "1.4", optional = true }
+chrono-tz = { version = "0.10.4", optional = true, features = ["serde"] }
+icalendar = { version = "0.17.17", optional = true }
+rrule = { version = "0.14", optional = true }
+cssparser = { version = "0.37", optional = true }
+mailparse = { version = "0.16", optional = true }
+rusqlite = { version = "=0.40.2", features = ["bundled", "functions"], optional = true }
 
 # Remote filesystems.
 russh = { version = "=0.65.0", default-features = false, features = ["ring", "rsa"], optional = true }

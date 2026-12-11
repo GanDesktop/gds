@@ -1,0 +1,24 @@
+.mail-accounts-stage { flex: 1 1 0; width: 100%; min-width: 0; min-height: 0; }
+.mail-accounts-body, .mail-account-identity-fields, .mail-account-section-box { width: 100%; min-width: 0; gap: 12px; }
+.mail-account-identity-fields { gap: 10px; padding-bottom: 6px; }
+.mail-account-tabs, .mail-account-tab-panel { min-width: 0; width: 100%; }
+.mail-account-tab-list { flex: none; align-self: flex-start; max-width: 100%; flex-wrap: wrap; height: auto; }
+.mail-account-section-box { padding-top: 12px; }
+.mail-account-pair { width: 100%; max-width: 500px; align-items: flex-start; min-width: 0; gap: 12px; }
+.mail-account-host { flex: 1 1 0; min-width: 0; }
+.mail-account-port { flex: 0 1 100px; min-width: 65px; }
+.mail-account-field, .mail-discovery-choice { min-width: 0; width: 100%; gap: 4px; }
+.mail-account-field-label { color: var(--gds-muted-foreground); font-size: var(--gds-text-sm); }
+.mail-account-select { width: 100%; max-width: 500px; min-width: 0; }
+.mail-accounts-actions { align-items: center; flex-wrap: wrap; gap: 6px; }
+.mail-account-action { align-self: flex-start; }
+.mail-account-secondary, .mail-account-current { min-width: 0; color: var(--gds-muted-foreground); font-size: var(--gds-text-sm); overflow-wrap: anywhere; }
+.mail-account-current { color: var(--gds-primary); }
+.mail-account-preferences { width: 100%; min-width: 0; padding-top: 12px; gap: 6px; align-items: flex-start; }
+.mail-account-option { align-self: flex-start; }
+.mail-accounts-notice, .mail-account-endpoint, .mail-certificate { font-size: var(--gds-text-sm); overflow-wrap: anywhere; }
+.mail-account-endpoint { padding: 10px 0; border-bottom: 1px solid var(--gds-border); }
+.mail-certificate { white-space: pre-wrap; }
+.mail-account-navigation { justify-content: flex-end; }
+.mail-account-navigation .gds-button { margin-bottom: 12px; }
+.mail-account-feedback { padding-bottom: 12px; overflow-wrap: anywhere; }
