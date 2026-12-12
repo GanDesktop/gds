@@ -254,6 +254,9 @@ impl Default for TransferPreferences {
 }
 
 impl TransferPreferences {
+    pub const MIN_BUFFER_BYTES: usize = 4 * 1024;
+    pub const MAX_BUFFER_KIB: usize = 1024;
+    pub const MAX_BUFFER_BYTES: usize = Self::MAX_BUFFER_KIB * 1024;
     pub const DEFAULT_LOCAL_BUFFER_KIB: usize = 64;
     pub const DEFAULT_REMOTE_BUFFER_KIB: usize = 128;
 
@@ -262,11 +265,15 @@ impl TransferPreferences {
     }
 
     pub fn local_buffer_bytes(&self) -> usize {
-        self.local_buffer_kib.saturating_mul(1024).max(4096)
+        self.local_buffer_kib
+            .saturating_mul(1024)
+            .clamp(Self::MIN_BUFFER_BYTES, Self::MAX_BUFFER_BYTES)
     }
 
     pub fn remote_buffer_bytes(&self) -> usize {
-        self.remote_buffer_kib.saturating_mul(1024).max(4096)
+        self.remote_buffer_kib
+            .saturating_mul(1024)
+            .clamp(Self::MIN_BUFFER_BYTES, Self::MAX_BUFFER_BYTES)
     }
 }
 
@@ -296,10 +303,9 @@ const fn default_thumbnailer_sandbox() -> bool {
     gds::service::file_inspection::ExternalThumbnailers::BWRAP_SUPPORTED
 }
 
-#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize, gds::ConfigEditor)]
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(default)]
 pub struct ThumbnailerCommands {
-    #[setting(label = "thumbnailers-bwrap-command", help = "thumbnailers-bwrap-hint")]
     pub bwrap: Option<std::path::PathBuf>,
 }
 
@@ -323,7 +329,7 @@ impl Default for ThumbnailerPreferences {
     }
 }
 
-#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize, gds::ConfigEditor)]
+#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
 #[serde(default)]
 pub struct Preferences {
     pub appearance: theme::Appearance,
@@ -331,10 +337,8 @@ pub struct Preferences {
     #[serde(skip_serializing_if = "Option::is_none")]
     pub animations_enabled: Option<bool>,
     #[serde(skip_serializing_if = "Option::is_none")]
-    #[setting(label = "form-language")]
     pub language: Option<Language>,
     /// How timestamps are displayed in this application.
-    #[setting(label = "form-time-format")]
     pub time_format: time::Format,
     /// Font family and base text size for this application.
     #[serde(skip_serializing_if = "typography::Preferences::is_default")]

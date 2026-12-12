@@ -4,12 +4,14 @@ use html5ever::{Attribute, namespace_url, ns};
 use markup5ever_rcdom::{Handle, NodeData};
 use url::Url;
 
-use super::{css, resources::Images};
+use super::{
+    ThemeSupport,
+    css::{self, ThemeCollector},
+    resources::Images,
+};
 
 fn head(output: &mut String) {
-    output.push_str(r#"<meta charset="utf-8"><meta http-equiv="Content-Security-Policy" content="default-src 'none'; script-src 'none'; img-src data:; style-src 'unsafe-inline'; object-src 'none'; base-uri 'none'; form-action 'none'; frame-src 'none'; connect-src 'none'; font-src 'none'; media-src 'none'"><meta name="referrer" content="no-referrer"><meta name="viewport" content="width=device-width, initial-scale=1"><style>html{color-scheme:light;color:#202124}body{overflow-wrap:break-word}a{color:#1454a2;text-decoration:underline}img{max-width:100%}</style>"#);
-    // Use the desktop sans fallback for unstyled international mail. Author rules take precedence.
-    output.push_str("<style>:where(html){font-family:sans-serif}</style>");
+    output.push_str(r#"<meta charset="utf-8"><meta http-equiv="Content-Security-Policy" content="default-src 'none'; script-src 'none'; img-src data:; style-src 'unsafe-inline'; object-src 'none'; base-uri 'none'; form-action 'none'; frame-src 'none'; connect-src 'none'; font-src 'none'; media-src 'none'"><meta name="referrer" content="no-referrer"><meta name="viewport" content="width=device-width, initial-scale=1"><style>:where(html){color-scheme:light dark;font-family:sans-serif}body{overflow-wrap:break-word}a{text-decoration:underline}img{max-width:100%}</style>"#);
 }
 
 pub(super) fn plain(text: &str) -> String {
@@ -22,16 +24,28 @@ pub(super) fn plain(text: &str) -> String {
     out
 }
 
-pub(super) fn render(root: &Handle, images: &Images, base: Option<&Url>) -> super::Prepared {
+pub(super) fn render(root: &Handle, images: Images, base: Option<&Url>) -> super::Prepared {
     let mut out = String::from("<!doctype html>");
     let mut links = LinkTargets {
         base,
         ..Default::default()
     };
-    write(root, &mut out, images, &mut links, 0);
+    let theme = ThemeCollector::default();
+    write(root, &mut out, &images, &mut links, &theme, 0);
+    let theme_support = if theme.explicit_dark_css() {
+        ThemeSupport::ExplicitDarkCss
+    } else if !theme.has_color_styling() {
+        ThemeSupport::PlainOrUnstyled
+    } else if theme.color_scheme_dark() {
+        ThemeSupport::DeclaredColorScheme
+    } else {
+        ThemeSupport::LightOnly
+    };
     super::Prepared {
         html: out,
         links: links.destinations,
+        remote_images: images.into_remote_urls(),
+        theme_support,
     }
 }
 
@@ -123,21 +137,63 @@ fn keep_element(tag: &str) -> bool {
     )
 }
 
-fn attributes(out: &mut String, tag: &str, attrs: &[Attribute], images: &Images) {
+fn inspect_meta_theme(attrs: &[Attribute], theme: &ThemeCollector) {
+    let mut name = None;
+    let mut content = None;
+    for attr in attrs {
+        if attr.name.ns != ns!() {
+            continue;
+        }
+        match attr.name.local.as_ref() {
+            "name" => name = Some(attr.value.as_ref()),
+            "content" => content = Some(attr.value.as_ref()),
+            _ => {}
+        }
+    }
+    if let (Some(name), Some(content)) = (name, content)
+        && (name.eq_ignore_ascii_case("color-scheme")
+            || name.eq_ignore_ascii_case("supported-color-schemes"))
+    {
+        css::record_color_scheme_value(content, theme);
+    }
+}
+
+fn attributes(
+    out: &mut String,
+    tag: &str,
+    attrs: &[Attribute],
+    images: &Images,
+    theme: &ThemeCollector,
+) {
     for attr in attrs {
         if attr.name.ns != ns!() {
             continue;
         }
         let key = attr.name.local.as_ref();
         let raw = attr.value.as_ref();
+        if matches!(
+            key,
+            "bgcolor" | "color" | "text" | "link" | "vlink" | "alink"
+        ) {
+            let trimmed = raw.trim();
+            if !trimmed.is_empty() && !trimmed.eq_ignore_ascii_case("transparent") {
+                theme.mark_color_styling();
+            }
+        }
         let value = match key {
-            "style" => css::declarations(raw, images),
-            "media" if tag == "style" => raw.to_owned(),
+            "style" => css::declarations(raw, images, theme),
+            "media" if tag == "style" => {
+                if css::media_query_targets_dark(raw) {
+                    theme.mark_explicit_dark_css();
+                }
+                raw.to_owned()
+            }
             "alt" if tag == "img" => raw.to_owned(),
             "background" if matches!(tag, "td" | "th" | "table" | "body" | "tr") => {
-                let Some(src) = images.inline(raw) else {
+                let Some(src) = images.resolve(raw) else {
                     continue;
                 };
+                theme.mark_color_styling();
                 src
             }
             "class" | "id" | "dir" | "lang" | "title" | "role" | "hidden" | "align" | "valign"
@@ -156,20 +212,52 @@ fn attributes(out: &mut String, tag: &str, attrs: &[Attribute], images: &Images)
     }
 }
 
-fn write_image(out: &mut String, attrs: &[Attribute], images: &Images) {
+fn write_alt_attributes(
+    out: &mut String,
+    attrs: &[Attribute],
+    images: &Images,
+    theme: &ThemeCollector,
+) {
+    for attr in attrs {
+        if attr.name.ns != ns!() {
+            continue;
+        }
+        let key = attr.name.local.as_ref();
+        let raw = attr.value.as_ref();
+        let value = match key {
+            "style" => {
+                let cleaned = css::alt_declarations(raw, images, theme);
+                if cleaned.is_empty() {
+                    continue;
+                }
+                cleaned
+            }
+            "class" | "id" | "dir" | "lang" | "title" | "role" | "hidden" => raw.to_owned(),
+            key if key.starts_with("aria-") => raw.to_owned(),
+            _ => continue,
+        };
+        out.push(' ');
+        out.push_str(key);
+        out.push_str("=\"");
+        escape(out, &value);
+        out.push('"');
+    }
+}
+
+fn write_image(out: &mut String, attrs: &[Attribute], images: &Images, theme: &ThemeCollector) {
     let attribute = |key: &str| {
         attrs
             .iter()
             .find(|a| a.name.ns == ns!() && a.name.local.as_ref() == key)
             .map(|a| a.value.as_ref())
     };
-    let src = attribute("src").and_then(|raw| images.inline(raw));
+    let src = attribute("src").and_then(|raw| images.resolve(raw));
     if src.is_none()
         && let Some(alt) = attribute("alt").filter(|alt| !alt.trim().is_empty())
     {
-        // Keep the alternative text visible when its image is blocked.
+        // Keep the alternative text visible when its image is blocked without inheriting fixed image box dimensions.
         out.push_str("<span");
-        attributes(out, "span", attrs, images);
+        write_alt_attributes(out, attrs, images, theme);
         out.push('>');
         escape(out, alt);
         out.push_str("</span>");
@@ -181,7 +269,7 @@ fn write_image(out: &mut String, attrs: &[Attribute], images: &Images) {
         escape(out, &src);
         out.push('"');
     }
-    attributes(out, "img", attrs, images);
+    attributes(out, "img", attrs, images, theme);
     out.push('>');
 }
 
@@ -190,6 +278,7 @@ fn write(
     out: &mut String,
     images: &Images,
     links: &mut LinkTargets<'_>,
+    theme: &ThemeCollector,
     depth: usize,
 ) {
     if depth > 256 {
@@ -203,11 +292,15 @@ fn write(
         }
         NodeData::Element { name, attrs, .. } if name.ns == ns!(html) => {
             let tag = name.local.as_ref();
+            if tag == "meta" {
+                inspect_meta_theme(&attrs.borrow(), theme);
+                return;
+            }
             if !keep_element(tag) {
                 return;
             }
             if tag == "img" {
-                write_image(out, &attrs.borrow(), images);
+                write_image(out, &attrs.borrow(), images, theme);
                 return;
             }
             out.push('<');
@@ -221,7 +314,7 @@ fn write(
                 out.push_str(&index.to_string());
                 out.push('"');
             }
-            attributes(out, tag, &attrs.borrow(), images);
+            attributes(out, tag, &attrs.borrow(), images, theme);
             out.push('>');
             if tag == "head" {
                 head(out);
@@ -233,7 +326,7 @@ fn write(
                         raw.push_str(&contents.borrow());
                     }
                 }
-                out.push_str(&css::stylesheet(&raw, images).replace("</", "\\3c /"));
+                out.push_str(&css::stylesheet(&raw, images, theme).replace("</", "\\3c /"));
                 out.push_str("</style>");
                 return;
             }
@@ -241,7 +334,7 @@ fn write(
                 return;
             }
             for child in node.children.borrow().iter() {
-                write(child, out, images, links, depth + 1);
+                write(child, out, images, links, theme, depth + 1);
             }
             out.push_str("</");
             out.push_str(tag);
@@ -251,7 +344,7 @@ fn write(
         _ => return,
     }
     for child in node.children.borrow().iter() {
-        write(child, out, images, links, depth + 1);
+        write(child, out, images, links, theme, depth + 1);
     }
 }
 

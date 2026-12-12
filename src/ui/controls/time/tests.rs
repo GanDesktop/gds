@@ -166,20 +166,14 @@ fn next_tick_delay_targets_next_whole_minute() {
         .single()
         .expect("valid local timestamp")
         .into();
-    assert_eq!(
-        super::clock::next_tick_delay(on_minute),
-        Duration::from_secs(60)
-    );
+    assert_eq!(super::next_tick_delay(on_minute), Duration::from_secs(60));
 
     let mid_minute = on_minute + Duration::from_secs(45);
-    assert_eq!(
-        super::clock::next_tick_delay(mid_minute),
-        Duration::from_secs(15)
-    );
+    assert_eq!(super::next_tick_delay(mid_minute), Duration::from_secs(15));
 
     let near_rollover = on_minute + Duration::from_millis(59_995);
     assert_eq!(
-        super::clock::next_tick_delay(near_rollover),
+        super::next_tick_delay(near_rollover),
         Duration::from_millis(50)
     );
 }
@@ -190,7 +184,7 @@ fn timestamp_format_presentation_localizes_every_variant_and_cleans_up_on_unmoun
     use zgui::reactive::{Mounted, RwSignal, install};
     use zgui::view;
 
-    use super::{ClockProps, Format, Timestamp, TimestampViewProps};
+    use super::{Format, Timestamp, TimestampViewProps};
     use crate::app::Gds;
     use crate::i18n::Language;
     use crate::service::task_manager::Scope;
@@ -255,7 +249,6 @@ fn timestamp_format_presentation_localizes_every_variant_and_cleans_up_on_unmoun
         );
 
         let ts_signal = RwSignal::new_local(Some(at(2026, 3, 10, 12, 0)));
-        let _clock = view! { Clock() };
         let _ts_view = view! { TimestampView(value = ts_signal) };
         ts_signal.set(None);
 
@@ -280,67 +273,20 @@ fn headless_timestamp_view_reacts_to_none_some_transitions_and_tooltip() {
     use std::cell::RefCell;
     use std::collections::HashMap;
     use std::rc::Rc;
-    use std::sync::Arc;
 
     use zgui::geom::Point;
-    use zgui::platform::{AppHandler, PlatformError, Surface, SurfaceEvent};
+    use zgui::platform::{AppHandler, PlatformError, SurfaceEvent};
     use zgui::prelude::*;
     use zgui::reactive::RwSignal;
-    use zgui::runtime::AppError;
     use zgui::view;
     use zgui::vocab::{Modifiers, PointerAction, PointerEvent, Timestamp as InputTimestamp};
     use zgui_platform_headless::Harness;
 
     use super::{Format, TimestampViewProps, precise};
-    use crate::app::Gds;
+    use crate::app::{Gds, test_support::noop_renderer};
     use crate::i18n::Language;
     use crate::service::task_manager::Scope;
     use crate::ui::tooltip::TOOLTIP_DELAY;
-
-    #[derive(Debug, Default)]
-    struct HeadlessSink {
-        atlas: zgui::atlas::MemorySink,
-        target: Option<zgui::render::RenderTarget>,
-    }
-
-    impl zgui::render::Renderer for HeadlessSink {
-        fn capabilities(&self) -> zgui::render::RenderCapabilities {
-            zgui::render::RenderCapabilities::MINIMAL
-        }
-
-        fn configure(&mut self, target: zgui::render::RenderTarget) {
-            self.target = Some(target);
-        }
-
-        fn target(&self) -> Option<zgui::render::RenderTarget> {
-            self.target
-        }
-
-        fn register_external(
-            &mut self,
-            _texture: zgui::render::ExternalTexture,
-        ) -> zgui::render::TextureHandle {
-            zgui::render::TextureHandle(0)
-        }
-
-        fn release_external(&mut self, _handle: zgui::render::TextureHandle) {}
-
-        fn memory(&self) -> zgui::render::MemoryReport {
-            zgui::render::MemoryReport::default()
-        }
-
-        fn draw(
-            &mut self,
-            _scene: &zgui::scene::Scene,
-            _damage: &zgui::bits::DamageSet,
-        ) -> zgui::render::FrameOutcome {
-            zgui::render::FrameOutcome::Presented(zgui::render::FrameStats::default())
-        }
-
-        fn texture_sink(&mut self) -> &mut dyn zgui::atlas::TextureSink {
-            &mut self.atlas
-        }
-    }
 
     let ts_slot: Rc<RefCell<Option<RwSignal<Option<SystemTime>, LocalStorage>>>> =
         Rc::new(RefCell::new(None));
@@ -469,11 +415,7 @@ fn headless_timestamp_view_reacts_to_none_some_transitions_and_tooltip() {
     zgui::app()
         .with_title("timestamp-reactive-test")
         .with_size(320.0, 200.0)
-        .with_renderer(Box::new(|_surface: &Arc<dyn Surface>, target| {
-            let mut renderer = HeadlessSink::default();
-            zgui::render::Renderer::configure(&mut renderer, target);
-            Ok::<_, AppError>(Box::new(renderer) as Box<dyn zgui::render::Renderer>)
-        }))
+        .with_renderer(Box::new(noop_renderer))
         .run_on(driver, move || {
             let gds = Gds::try_current().unwrap_or_else(|| Gds::install(Scope::default()));
             gds.i18n().install(Language::English).expect("en-US");
@@ -492,60 +434,21 @@ fn headless_timestamp_view_reacts_to_none_some_transitions_and_tooltip() {
         .expect("headless timestamp transition test ran");
 }
 
-#[derive(Debug, Default)]
-struct HeadlessSink {
-    atlas: zgui::atlas::MemorySink,
-    target: Option<zgui::render::RenderTarget>,
-}
-
-impl zgui::render::Renderer for HeadlessSink {
-    fn capabilities(&self) -> zgui::render::RenderCapabilities {
-        zgui::render::RenderCapabilities::MINIMAL
-    }
-    fn configure(&mut self, target: zgui::render::RenderTarget) {
-        self.target = Some(target);
-    }
-    fn target(&self) -> Option<zgui::render::RenderTarget> {
-        self.target
-    }
-    fn register_external(
-        &mut self,
-        _texture: zgui::render::ExternalTexture,
-    ) -> zgui::render::TextureHandle {
-        zgui::render::TextureHandle(0)
-    }
-    fn release_external(&mut self, _handle: zgui::render::TextureHandle) {}
-    fn memory(&self) -> zgui::render::MemoryReport {
-        zgui::render::MemoryReport::default()
-    }
-    fn draw(
-        &mut self,
-        _scene: &zgui::scene::Scene,
-        _damage: &zgui::bits::DamageSet,
-    ) -> zgui::render::FrameOutcome {
-        zgui::render::FrameOutcome::Presented(zgui::render::FrameStats::default())
-    }
-    fn texture_sink(&mut self) -> &mut dyn zgui::atlas::TextureSink {
-        &mut self.atlas
-    }
-}
-
 #[test]
 fn multi_window_relative_clock_keeps_ticking_after_first_window_closes() {
     use std::cell::RefCell;
     use std::rc::Rc;
-    use std::sync::Arc;
     use std::time::Instant;
 
-    use zgui::platform::{AppHandler, PlatformError, Surface};
+    use zgui::platform::{AppHandler, PlatformError};
     use zgui::prelude::*;
     use zgui::reactive::RwSignal;
-    use zgui::runtime::{AppError, ExitPolicy, WindowHandle, WindowOptions, try_use_windows};
+    use zgui::runtime::{ExitPolicy, WindowHandle, WindowOptions, try_use_windows};
     use zgui::view;
     use zgui_platform_headless::Harness;
 
     use super::{TimestampViewProps, tick_signal};
-    use crate::app::Gds;
+    use crate::app::{Gds, test_support::noop_renderer};
     use crate::i18n::Language;
     use crate::service::task_manager::Supervisor;
 
@@ -602,11 +505,7 @@ fn multi_window_relative_clock_keeps_ticking_after_first_window_closes() {
     zgui::app()
         .without_primary_window()
         .with_exit_policy(ExitPolicy::Explicit)
-        .with_renderer(Box::new(|_surface: &Arc<dyn Surface>, target| {
-            let mut renderer = HeadlessSink::default();
-            zgui::render::Renderer::configure(&mut renderer, target);
-            Ok::<_, AppError>(Box::new(renderer) as Box<dyn zgui::render::Renderer>)
-        }))
+        .with_renderer(Box::new(noop_renderer))
         .with_context(move || {
             let gds = Gds::install(scope.clone());
             gds.ui()
@@ -656,11 +555,7 @@ fn standalone_clocks_share_one_timer_per_host_and_outlive_the_first_subscriber()
     zgui::app()
         .without_primary_window()
         .with_exit_policy(ExitPolicy::Explicit)
-        .with_renderer(Box::new(|_, target| {
-            let mut renderer = HeadlessSink::default();
-            zgui::render::Renderer::configure(&mut renderer, target);
-            Ok(Box::new(renderer))
-        }))
+        .with_renderer(Box::new(crate::app::test_support::noop_renderer))
         .with_context(move || {
             super::apply(Format::Absolute);
             let host = try_use_windows().unwrap();

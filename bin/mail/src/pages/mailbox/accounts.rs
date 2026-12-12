@@ -13,6 +13,7 @@ use anyhow::Result;
 use gds::{
     i18n::text_untracked as text,
     ui::{
+        BannerTone, InlineBannerProps, ToggleSwitchProps,
         button::{ButtonProps, ButtonSize, ButtonVariant},
         field::FieldLabelProps,
         icon::IconName,
@@ -42,6 +43,7 @@ struct Page {
     items: RwSignal<Vec<Profile>, LocalStorage>,
     busy: RwSignal<bool>,
     notice: RwSignal<String>,
+    notice_error: RwSignal<bool>,
 }
 
 pub(super) fn view(mail: Mailbox) -> AnyView {
@@ -55,6 +57,7 @@ pub(super) fn view(mail: Mailbox) -> AnyView {
         items: RwSignal::new_local(Vec::new()),
         busy: RwSignal::new(false),
         notice: RwSignal::new(String::new()),
+        notice_error: RwSignal::new(false),
     };
     page.reload();
     AnyView::new(view! {
@@ -77,6 +80,7 @@ impl Page {
     }
     fn go(self, panel: Panel) {
         self.notice.set(String::new());
+        self.notice_error.set(false);
         self.panel.set(panel);
     }
     fn task<T: Send + 'static>(
@@ -89,6 +93,7 @@ impl Page {
             return;
         }
         self.busy.set(true);
+        self.notice_error.set(false);
         self.notice.set(text("mail-account-working"));
         self.mail.tasks.run_blocking(name, work, move |result| {
             if self.busy.try_get_untracked() != Some(true) {
@@ -97,8 +102,14 @@ impl Page {
             self.busy.set(false);
             self.notice.set(String::new());
             match result {
-                Ok(v) => done(v),
-                Err(error) => self.notice.set(format!("{error:#}")),
+                Ok(v) => {
+                    self.notice_error.set(false);
+                    done(v);
+                }
+                Err(error) => {
+                    self.notice_error.set(true);
+                    self.notice.set(format!("{error:#}"));
+                }
             }
         });
     }
@@ -162,9 +173,10 @@ impl Page {
         self,
         title: String,
         back: Option<impl Fn() + 'static>,
-        actions: AnyView,
+        actions: Option<AnyView>,
         body: AnyView,
     ) -> AnyView {
+        let hide_heading = back.is_none();
         AnyView::new(zgui::view::Scoped::new(move || {
             if let Some(back) = back {
                 self.mail.workspace.register_account_back(move || {
@@ -174,12 +186,27 @@ impl Page {
                 });
             }
             view! {
-                SettingsPage(heading=Signal::stored_local(title)) {
+                SettingsPage(heading=Signal::stored_local(title), hide_heading=hide_heading) {
                     SettingsColumn {
-                        row(class="mail-accounts-actions mail-account-navigation") {{actions}}
-                        {move || (!self.notice.with(String::is_empty)).then(|| AnyView::new(view! {
-                            SettingDescription(class="mail-account-feedback",a11y:role=Role::Status) {{move || self.notice.get()}}
+                        {actions.map(|actions| AnyView::new(view! {
+                            row(class="mail-accounts-actions mail-account-navigation") {{actions}}
                         }))}
+                        {move || {
+                            let message = self.notice.get();
+                            (!message.is_empty()).then(|| AnyView::new(view! {
+                                InlineBanner(
+                                    tone = if self.busy.get() {
+                                        BannerTone::Info
+                                    } else if self.notice_error.get() {
+                                        BannerTone::Error
+                                    } else {
+                                        BannerTone::Muted
+                                    },
+                                    compact = true,
+                                    summary = message,
+                                )
+                            }))
+                        }}
                         {body}
                     }
                 }
@@ -230,7 +257,7 @@ impl Page {
                 }))}
             }}))}
         }});
-        self.screen(text("mail-accounts-title"), None::<fn()>, add, body)
+        self.screen(text("mail-accounts-title"), None::<fn()>, Some(add), body)
     }
 
     fn row(self, p: Profile) -> AnyView {
@@ -238,12 +265,16 @@ impl Page {
         let current = self.active(id);
         let enabled = p.enabled;
         let name = p.settings.name.clone();
+        let provider = text(p.settings.service_kind().label_key());
         let address = p.settings.from.clone();
         let account = StoredValue::new_local(p);
         let busy = Signal::derive_local(move || self.busy.get());
         AnyView::new(view! {SettingRow(class="mail-account-entry"){
             SettingLabel{
-                FieldLabel {{name}}
+                row(class="mail-account-title-line") {
+                    FieldLabel {{name}}
+                    text(class="mail-account-provider-pill") {{provider}}
+                }
                 SettingDescription {{address}}
             }
             SettingActions(class="mail-accounts-actions"){
@@ -271,15 +302,22 @@ impl Page {
     fn removal(self, p: Profile) -> AnyView {
         let label = gds::t!("mail-account-remove-title", name = p.settings.name.clone());
         let current = self.active(p.id);
-        let clear = RwSignal::new(false);
+        let clear = RwSignal::new_local(false);
         let busy = Signal::derive_local(move || self.busy.get());
         let id = p.id;
         let stored = StoredValue::new_local(p);
+        let clear_label = NodeRef::new();
         let body = AnyView::new(view! {
             column(class="mail-accounts-body") {
-                text {{text("mail-account-remove-info")}}
-                Button(size=ButtonSize::Sm,variant=ButtonVariant::Outline,toggled=Signal::derive_local(move ||clear.get()),disabled=busy,class="mail-account-action",
-                    on:click=move |_|clear.update(|v| *v = !*v)) {{text("mail-account-remove-cache")}}
+                SettingDescription {{text("mail-account-remove-info")}}
+                SettingRow {
+                    SettingLabel {
+                        FieldLabel(node_ref=clear_label) {{text("mail-account-remove-cache")}}
+                    }
+                    SettingActions {
+                        ToggleSwitch(checked=clear, disabled=busy, labelled_by=Some(clear_label))
+                    }
+                }
                 row(class="mail-accounts-actions") {
                     Button(size=ButtonSize::Sm,variant=ButtonVariant::Outline,disabled=busy,on:click=move |_|self.go(Panel::List)) {{text("mail-file-cancel")}}
                     Button(size=ButtonSize::Sm,variant=ButtonVariant::Destructive,disabled=busy,on:click=move |_| {
@@ -291,11 +329,6 @@ impl Page {
                 }
             }
         });
-        self.screen(
-            label,
-            Some(move || self.go(Panel::Edit(id))),
-            AnyView::new(()),
-            body,
-        )
+        self.screen(label, Some(move || self.go(Panel::Edit(id))), None, body)
     }
 }

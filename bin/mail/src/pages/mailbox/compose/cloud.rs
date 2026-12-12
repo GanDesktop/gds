@@ -244,7 +244,11 @@ impl Panel {
             .form
             .clouds
             .with_untracked(|v| v.iter().any(|v| v.id == id));
-        let caption = format!("{} · {} B", r.name, r.size);
+        let caption = format!(
+            "{} · {}",
+            r.name,
+            super::super::document::format_bytes(r.size)
+        );
         let summary = asset
             .as_ref()
             .map(|a| {

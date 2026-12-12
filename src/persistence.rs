@@ -1,5 +1,6 @@
 //! Atomic application-owned files. Schemas and migrations stay with each application.
 
+pub mod path_stamp;
 pub mod regular_file;
 #[cfg(feature = "persistence-settings")]
 pub mod settings;
@@ -89,8 +90,7 @@ fn reject_symlink(path: &Path) -> Result<(), Error> {
 }
 
 fn lock_open_error(path: &Path, error: io::Error) -> Error {
-    #[cfg(unix)]
-    if error.raw_os_error() == Some(nix::libc::ELOOP) {
+    if regular_file::is_symlink_error(&error) {
         return Error::Symlink(path.into());
     }
     io_error(path, error)

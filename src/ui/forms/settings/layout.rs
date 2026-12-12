@@ -1,95 +1,16 @@
-use crate::appearance::tokens::{SIDEBAR_ICON_SIZE, TOOLTIP_DELAY};
+use crate::appearance::tokens::SIDEBAR_ICON_SIZE;
 use crate::ui::{
-    IconName, IconProps, Shortcut, ShortcutBadgeProps,
+    IconName, IconProps, Shortcut,
     frame::WindowDragAreaProps,
     keytips::{self, HintPlacement},
     navigation::NavItemProps,
+    shortcut::wrap_shortcut_tooltip,
     sidebar::{SideBarContentProps, SideBarProps, SidebarPresentation},
-    tooltip::{TooltipTextProps, TooltipTransientGuardProps},
 };
 use zgui::vocab::{Key, Modifiers, NamedKey};
-use zgui::{css, prelude::*, view::install_stylesheet, vocab::Role};
-use zgui_ui::{TooltipContentProps, TooltipProps, TooltipTriggerProps};
+use zgui::{include_css, prelude::*, view::install_stylesheet, vocab::Role};
 
-const CSS: &str = css!(
-    r#"
-    .gds-settings-nav-corner-anchor {
-        position: absolute;
-        inset: 0;
-        pointer-events: none;
-    }
-    .gds-settings-sidebar {
-        display: flex;
-        flex-direction: column;
-        width: 100%;
-        min-width: 0;
-        gap: 4px;
-        padding: var(--gds-sidebar-padding, 10px);
-        box-sizing: border-box;
-    }
-
-    .gds-settings-sidebar > .zui-tooltip__trigger {
-        display: flex;
-        width: 100%;
-        min-width: 0;
-    }
-
-    .gds-settings-content {
-        display: flex;
-        flex-direction: column;
-        flex: 1 1 0%;
-        width: 100%;
-        height: 100%;
-        min-width: 0;
-        min-height: 0;
-        padding: 24px;
-        box-sizing: border-box;
-        outline: none;
-        box-shadow: none;
-    }
-
-    .gds-settings-content:focus,
-    .gds-settings-content:focus-visible {
-        outline: none;
-        box-shadow: none;
-    }
-
-    .gds-settings-heading {
-        font-size: var(--gds-text-lg, 20px);
-        font-weight: 600;
-        margin-bottom: 20px;
-    }
-
-    .gds-settings-col {
-        display: flex;
-        flex-direction: column;
-        width: 100%;
-        max-width: 880px;
-        min-width: 0;
-    }
-
-    .gds-subpage-toolbar-title {
-        display: flex;
-        flex: 1 1 0%;
-        align-items: center;
-        min-width: 0px;
-        height: 100%;
-        padding: 0px 8px;
-        box-sizing: border-box;
-    }
-
-    .gds-subpage-toolbar-title-text {
-        font-size: var(--gds-text-sm, 14px);
-        font-weight: 400;
-        color: var(--gds-foreground);
-        overflow: hidden;
-        text-overflow: ellipsis;
-        white-space: nowrap;
-    }
-
-    .gds-settings-footer { font-size:var(--gds-text-xs, 12px); color:var(--gds-muted-foreground); }
-"#
-);
+const CSS: &str = include_css!("layout.css");
 
 #[component]
 pub fn SubpageToolbarTitle(#[prop(into)] label: Signal<String, LocalStorage>) -> impl IntoView {
@@ -102,6 +23,7 @@ pub fn SubpageToolbarTitle(#[prop(into)] label: Signal<String, LocalStorage>) ->
 #[component]
 pub fn SettingsPage(
     #[prop(into)] heading: Signal<String, LocalStorage>,
+    #[prop(default = false)] hide_heading: bool,
     #[prop(optional)] node_ref: Option<NodeRef>,
     #[prop(attrs)] attrs: Attrs,
     children: Children,
@@ -118,9 +40,32 @@ pub fn SettingsPage(
     zgui::reactive::on_cleanup_local(move || drop(focus_on_mount));
 
     view! { scroll(node_ref=focus, class="gds-settings-content", tabindex=Focus::Sequential, {..attrs}) {
-        text(class="gds-settings-heading", a11y:role=Role::Heading, a11y:label=move||heading.get()) {{move||heading.get()}}
+        {(!hide_heading).then(|| view! {
+            text(class="gds-settings-heading", a11y:role=Role::Heading, a11y:label=move||heading.get()) {{move||heading.get()}}
+        }.into_view())}
         {children.into_view_once()}
     }}
+}
+
+#[component]
+pub fn SettingSection(
+    #[prop(into)] title: Signal<String, LocalStorage>,
+    #[prop(into, optional)] description: Option<Signal<String, LocalStorage>>,
+    #[prop(attrs)] attrs: Attrs,
+    children: Children,
+) -> impl IntoView {
+    install_stylesheet("gds-settings-layout", CSS);
+    view! {
+        column(class = "gds-settings-section", {..attrs}) {
+            column(class = "gds-settings-section__header") {
+                text(class = "gds-settings-section__title", a11y:role = Role::Heading) {{move || title.get()}}
+                {description.map(|desc| view! {
+                    text(class = "gds-settings-section__description") {{move || desc.get()}}
+                }.into_view())}
+            }
+            {children.into_view_once()}
+        }
+    }
 }
 
 #[component]
@@ -249,28 +194,5 @@ pub fn SettingsCategory(
         }
     };
 
-    crate::ui::shortcut::install_shortcut_hint_stylesheet();
-    AnyView::new(view! {
-        Tooltip(delay = TOOLTIP_DELAY) {
-            TooltipTransientGuard()
-            TooltipTrigger {{nav_row}}
-            TooltipContent(class = "gds-tooltip-content", arrow = false) {
-                row(class = "gds-shortcut-hint") {
-                    box(class = "gds-shortcut-hint__label") {
-                        TooltipText(text = tooltip_label)
-                    }
-                    {move || {
-                        shortcut.get().map(|shortcut| {
-                            view! {
-                                box(class = "gds-shortcut-hint__keys") {
-                                    ShortcutBadge(shortcut = shortcut)
-                                }
-                            }
-                            .into_view()
-                        })
-                    }}
-                }
-            }
-        }
-    })
+    wrap_shortcut_tooltip(AnyView::new(nav_row), Some(tooltip_label), shortcut)
 }

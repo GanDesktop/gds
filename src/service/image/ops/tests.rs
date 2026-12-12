@@ -879,3 +879,117 @@ fn spotlight_mask_guard_dashed_linecap_parity_and_transparent_multiply_noop() {
     composite_ops(&mut untouched, &noop_ops).expect("zero-alpha multiply polyline noop");
     assert_eq!(untouched.as_raw(), expected.as_raw());
 }
+
+#[test]
+fn clipped_r2_dragged_arrow_under_blur_and_mosaic_matches_full_composite() {
+    let base = textured_canvas(480, 360);
+    let scene = |start: [f32; 2], end: [f32; 2]| {
+        vec![
+            RasterOp::Rect {
+                x: 24.0,
+                y: 20.0,
+                width: 110.0,
+                height: 55.0,
+                color: [230, 60, 40, 255],
+                stroke_width: 3.0,
+                stroke_style: StrokeStyle::Solid,
+                corner_radius: 0.0,
+                fill: Some([40, 170, 110, 180]),
+            },
+            RasterOp::Arrow {
+                start,
+                end,
+                color: [255, 40, 40, 255],
+                stroke_width: 5.0,
+                stroke_style: StrokeStyle::Solid,
+            },
+            RasterOp::GaussianBlur {
+                region: PixelRect::new(100, 70, 110, 80),
+                radius: 4,
+            },
+            RasterOp::Mosaic {
+                region: PixelRect::new(237, 113, 103, 87),
+                block_size: 11,
+            },
+            RasterOp::Text {
+                family: "sans-serif".into(),
+                position: [130.0, 160.0],
+                content: "iiii vs WWWW\n中文多行标注".to_owned(),
+                font_size: 20.0,
+                color: [15, 20, 25, 255],
+                background: None,
+                outline: None,
+            },
+        ]
+    };
+    let prev_ops = scene([35.0, 95.0], [360.0, 155.0]);
+    let curr_ops = scene([45.0, 120.0], [355.0, 185.0]);
+
+    let mut prefix = base.clone();
+    composite_ops(&mut prefix, &curr_ops[..1]).expect("prefix composite");
+    let mut work = base.clone();
+    composite_ops(&mut work, &prev_ops).expect("previous frame composite");
+    let mut full_curr = base.clone();
+    composite_ops(&mut full_curr, &curr_ops).expect("full current frame composite");
+
+    let dirty = PixelRect::new(20, 56, 354, 170);
+    for y in dirty.y..dirty.bottom() {
+        for x in dirty.x..dirty.right() {
+            work.put_pixel(x, y, *prefix.get_pixel(x, y));
+        }
+    }
+    composite_ops_clipped(&mut work, &curr_ops[1..], Some(dirty)).expect("clipped R2 drag");
+    assert_eq!(work.as_raw(), full_curr.as_raw());
+}
+
+#[test]
+fn measure_text_bounds_tightly_contains_rendered_glyph_pixels() {
+    let bg = [255, 255, 255, 255];
+    for (content, font_size) in [
+        ("iiii", 24.0),
+        ("WWWW", 24.0),
+        ("iiii vs WWWW\n中文多行标注", 24.0),
+    ] {
+        let pos = [30.0, 40.0];
+        let bounds = measure_text_bounds(pos, content, font_size).expect("text bounds");
+        let mut canvas = solid_canvas(640, 240, bg);
+        composite_ops(
+            &mut canvas,
+            &[RasterOp::Text {
+                family: "sans-serif".into(),
+                position: pos,
+                content: content.to_owned(),
+                font_size,
+                color: [10, 10, 10, 255],
+                background: None,
+                outline: None,
+            }],
+        )
+        .expect("composite text");
+        let (mut min_x, mut min_y, mut max_x, mut max_y) = (u32::MAX, u32::MAX, 0u32, 0u32);
+        for y in 0..canvas.height() {
+            for x in 0..canvas.width() {
+                if canvas.get_pixel(x, y).0 != bg {
+                    min_x = min_x.min(x);
+                    min_y = min_y.min(y);
+                    max_x = max_x.max(x + 1);
+                    max_y = max_y.max(y + 1);
+                }
+            }
+        }
+        if min_x < max_x && min_y < max_y {
+            let tol = 2.0;
+            let (rx, ry, rw, rh) = (
+                min_x as f32,
+                min_y as f32,
+                (max_x - min_x) as f32,
+                (max_y - min_y) as f32,
+            );
+            assert!(rx >= bounds[0] - tol && ry >= bounds[1] - tol);
+            assert!(
+                rx + rw <= bounds[0] + bounds[2] + tol && ry + rh <= bounds[1] + bounds[3] + tol
+            );
+            assert!((bounds[2] - rw).abs() <= 4.0 && (bounds[3] - rh).abs() <= font_size * 0.55);
+        }
+    }
+}

@@ -1,7 +1,7 @@
 use super::{Details, Privacy, Scope, privacy, text};
 use gds::ui::{
     button::{ButtonProps, ButtonSize, ButtonVariant},
-    dialog::{DialogSize, DialogTitleProps, ModalDialogProps},
+    dialog::{DialogFooterProps, DialogSize, DialogTitleProps, ModalDialogProps},
     field::InputFieldProps,
 };
 use zgui::prelude::*;
@@ -64,8 +64,12 @@ impl Privacy {
                         }
                     }
                     {(!account).then(||AnyView::new(view!{text(class="mail-status") {{text("mail-trust-no-account")}}}))}
-                    text(class="mail-status") {{move||self.notice.get()}}
-                    Button(size=ButtonSize::Sm,variant=ButtonVariant::Ghost,on:click=move |_| self.open.set(false)) {{text("mail-close")}}
+                    {move || (!self.notice.with(String::is_empty)).then(|| view! {
+                        text(class="mail-status", a11y:role=Role::Status) {{move||self.notice.get()}}
+                    })}
+                }
+                DialogFooter {
+                    Button(size=ButtonSize::Sm,variant=ButtonVariant::Outline,on:click=move |_| self.open.set(false)) {{text("mail-close")}}
                 }
             }
         })

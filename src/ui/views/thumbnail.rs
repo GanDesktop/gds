@@ -6,54 +6,14 @@ use std::rc::Rc;
 use zgui::prelude::*;
 use zgui::reactive::{LocalStorage, on_cleanup_local};
 use zgui::view::ChildrenFn;
-use zgui::{component, css, view};
+use zgui::{component, include_css, view};
 
 use super::file_inspection::{Cache, State, Subscription};
 use crate::service::file_inspection::{Kind, Request, Source};
 use crate::ui::icon::{IconName, IconProps};
 use crate::ui::support::i18n_text_or;
 
-const SHEET: &str = css!(
-    r#"
-    .gds-thumbnail.gds-thumbnail {
-        width: 100%;
-        height: 100%;
-        display: flex;
-        flex-direction: column;
-        align-items: center;
-        justify-content: center;
-        position: relative;
-        overflow: hidden;
-    }
-
-    .gds-thumbnail__img {
-        width: 100%;
-        height: 100%;
-        object-fit: contain;
-    }
-
-    .gds-thumbnail__fallback {
-        width: 100%;
-        height: 100%;
-        display: flex;
-        flex-direction: column;
-        align-items: center;
-        justify-content: center;
-        gap: 8px;
-        color: var(--gds-muted-foreground);
-    }
-
-    .gds-thumbnail__status {
-        width: 100%;
-        padding: 0px 8px;
-        font-size: var(--gds-text-xs, 12px);
-        color: var(--gds-muted-foreground);
-        text-align: center;
-        overflow: hidden;
-        overflow-wrap: anywhere;
-    }
-    "#
-);
+const SHEET: &str = include_css!("thumbnail.css");
 
 /// Reusable view builder invoked whenever [`Thumbnail`] renders fallback artwork.
 #[derive(Clone)]

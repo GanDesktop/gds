@@ -52,7 +52,7 @@ Canceling `slurp` (empty EOF on stdin) exits cleanly with status 0 without openi
 | --- | --- |
 | **System theme sync** | Follows **Noctalia** (colors, light/dark, wallpaper palette), **DankMaterialShell** (colors, light/dark, wallpaper palette), **KDE Plasma** (color scheme), and **GNOME** (light/dark & GTK appearance). |
 | **Window appearance** | Built-in or custom TOML themes, separate content/sidebar opacity, rounded corners, font family/size, and animation toggle. |
-| **Viewer & export defaults** | Transparency checkerboard toggle, strip privacy metadata on clipboard copy, and default JPEG export quality (`10–100`). |
+| **Viewer & export defaults** | Transparency checkerboard toggle, optional discard confirmation when exiting an edited clipboard image (off by default), strip privacy metadata on clipboard copy, and default JPEG export quality (`10–100`). |
 
 ## Current Scope & Limitations
 

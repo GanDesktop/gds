@@ -136,3 +136,59 @@ fn icon_theme_preferences_skip_default_and_roundtrip_system_and_custom() {
         icon_theme::Source::Custom("breeze-dark".into())
     );
 }
+
+#[test]
+fn transfer_buffer_bytes_clamps_floor_and_ceiling_including_toml_values() {
+    let tiny = TransferPreferences {
+        local_buffer_kib: 0,
+        remote_buffer_kib: 1,
+    };
+    assert_eq!(
+        tiny.local_buffer_bytes(),
+        TransferPreferences::MIN_BUFFER_BYTES
+    );
+    assert_eq!(
+        tiny.remote_buffer_bytes(),
+        TransferPreferences::MIN_BUFFER_BYTES
+    );
+
+    let valid = TransferPreferences {
+        local_buffer_kib: 64,
+        remote_buffer_kib: TransferPreferences::MAX_BUFFER_KIB,
+    };
+    assert_eq!(valid.local_buffer_bytes(), 64 * 1024);
+    assert_eq!(
+        valid.remote_buffer_bytes(),
+        TransferPreferences::MAX_BUFFER_BYTES
+    );
+
+    let huge = TransferPreferences {
+        local_buffer_kib: TransferPreferences::MAX_BUFFER_KIB + 1,
+        remote_buffer_kib: usize::MAX,
+    };
+    assert_eq!(
+        huge.local_buffer_bytes(),
+        TransferPreferences::MAX_BUFFER_BYTES
+    );
+    assert_eq!(
+        huge.remote_buffer_bytes(),
+        TransferPreferences::MAX_BUFFER_BYTES
+    );
+
+    let from_toml: Preferences = toml::from_str(
+        r#"
+[files.transfer]
+local_buffer_kib = 999999999
+remote_buffer_kib = 0
+"#,
+    )
+    .expect("deserialize out-of-range transfer buffer settings");
+    assert_eq!(
+        from_toml.files.transfer.local_buffer_bytes(),
+        TransferPreferences::MAX_BUFFER_BYTES
+    );
+    assert_eq!(
+        from_toml.files.transfer.remote_buffer_bytes(),
+        TransferPreferences::MIN_BUFFER_BYTES
+    );
+}

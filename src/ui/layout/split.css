@@ -1,0 +1,87 @@
+.gds-split__handle-slot {
+    position: relative;
+    z-index: 10;
+    width: 100%;
+    height: 1px;
+    flex-shrink: 0;
+}
+.gds-split__trigger.gds-split__trigger {
+    position: absolute;
+    inset: 0px;
+    display: block;
+    width: 100%;
+    height: 1px;
+}
+.gds-split__passive-line {
+    position: absolute;
+    left: 0px;
+    right: 0px;
+    top: 0px;
+    height: 1px;
+    background-color: var(--gds-border);
+    pointer-events: none;
+}
+.gds-split__handle {
+    position: absolute;
+    left: 0px;
+    right: 0px;
+    top: -4px;
+    height: 9px;
+    display: flex;
+    align-items: center;
+    justify-content: center;
+    background-color: transparent;
+    cursor: ns-resize;
+}
+.gds-split__line {
+    position: absolute;
+    left: 0px;
+    right: 0px;
+    top: 4px;
+    height: 1px;
+    background-color: var(--gds-border);
+    transition: background-color var(--gds-motion-fast, 100ms) var(--gds-motion-ease-out, cubic-bezier(0, 0, 0.2, 1));
+}
+.gds-split__handle:hover .gds-split__line,
+.gds-split__handle[data-dragging="true"] .gds-split__line {
+    background-color: var(--gds-primary);
+}
+.gds-split__handle:focus-visible {
+    outline: none;
+}
+.gds-split__handle:focus-visible .gds-split__line {
+    outline: 1px solid var(--gds-primary);
+    outline-offset: 0px;
+    background-color: var(--gds-primary);
+}
+.gds-split__grip {
+    display: none;
+    position: relative;
+    z-index: 1;
+    width: 32px;
+    height: 3px;
+    border-radius: 999px;
+    background-color: color-mix(in srgb, var(--gds-sidebar-foreground, var(--gds-foreground)) 42%, transparent);
+    opacity: 0;
+    pointer-events: none;
+    transition:
+        opacity var(--gds-motion-fast, 100ms) var(--gds-motion-ease-out, cubic-bezier(0, 0, 0.2, 1)),
+        width var(--gds-motion-fast, 100ms) var(--gds-motion-ease-out, cubic-bezier(0, 0, 0.2, 1)),
+        background-color var(--gds-motion-fast, 100ms) var(--gds-motion-ease-out, cubic-bezier(0, 0, 0.2, 1));
+}
+.gds-split__handle-slot--subtle .gds-split__passive-line,
+.gds-split__handle-slot--subtle .gds-split__line {
+    display: none;
+}
+.gds-split__handle-slot--subtle .gds-split__grip {
+    display: block;
+}
+.gds-split__handle-slot--subtle .gds-split__handle:hover .gds-split__grip {
+    opacity: 1;
+}
+.gds-split__handle-slot--subtle .gds-split__handle[data-dragging="true"] .gds-split__grip,
+.gds-split__handle-slot--subtle .gds-split__handle:focus-visible .gds-split__grip {
+    opacity: 1;
+    width: 40px;
+    background-color: color-mix(in srgb, var(--gds-primary) 90%, transparent);
+}

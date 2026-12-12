@@ -25,6 +25,7 @@ impl Material {
     }
 
     /// Whether either surface asks the compositor for alpha translucency.
+    #[cfg(test)]
     pub fn is_translucent(self) -> bool {
         self.content_opacity < 1.0 || self.sidebar_opacity < 1.0
     }

@@ -155,7 +155,7 @@ fn trigger_window_menu(window: Option<&WindowHandle>, position: Point<CssPx, Css
     {
         #[cfg(test)]
         record_test_action(DragAction::WindowMenu(position));
-        super::show_window_menu(w, position);
+        w.show_window_menu(position);
     }
 }
 

@@ -66,15 +66,17 @@ impl Draft {
                 if let Some(fields)=self.local.entries.with_untracked(|items|
                     items.iter().find(|e|e.id==id).map(|e|e.fields.clone())) {self.activate(id,fields);}
             }){
-                Icon(name=IconName::FilePen,size=19.,class="mail-draft-icon")
+                Icon(name=IconName::FilePen,size=16.,class="mail-draft-icon")
                 column(class="mail-draft-main"){
-                    text(class="mail-draft-title") {{title}}
+                    row(class="mail-list-subject-line") {
+                        text(class="mail-draft-title") {{title}}
+                        {(attachments>0).then(||view!{Icon(name=IconName::Paperclip,size=12.,
+                            label=gds::t!("mail-attachments",count=attachments as i64))}.into_view())}
+                    }
                     {(!snippet.is_empty()).then(||view!{text(class="mail-draft-preview") {{snippet}}})}
                 }
                 text(class="mail-draft-recipient") {{to}}
-                {(attachments>0).then(||view!{Icon(name=IconName::Files,size=15.,
-                    a11y:label=gds::t!("mail-attachments",count=attachments as i64))}.into_view())}
-                Icon(name=IconName::ChevronRight,size=15.,class="mail-draft-chevron")
+                Icon(name=IconName::ChevronRight,size=14.,class="mail-draft-chevron")
             }
         })
     }

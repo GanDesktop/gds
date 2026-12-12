@@ -5,7 +5,6 @@ use zgui::{component, view};
 use zgui_ui::{ButtonProps as ZuiButtonProps, ButtonSize, ButtonVariant};
 
 use crate::ui::Shortcut;
-use crate::ui::actions::Command;
 use crate::ui::icon::{IconName, IconProps};
 use crate::ui::keytips::anchor_when;
 use crate::ui::metadata::Application;
@@ -19,7 +18,6 @@ use crate::ui::metadata::Application;
 pub fn ApplicationMenuButton(
     #[prop(into)] label: Signal<String, LocalStorage>,
     #[prop(optional)] application: Option<&'static Application>,
-    #[prop(optional)] command: Option<Command>,
     #[prop(optional)] shortcut: Option<Shortcut>,
     #[prop(into, default = Signal::stored_local(true))] shortcut_enabled: Signal<
         bool,
@@ -32,9 +30,8 @@ pub fn ApplicationMenuButton(
 ) -> impl IntoView {
     super::install_button_stylesheets();
     let resolved_ref = node_ref.unwrap_or_default();
-    let effective_shortcut = shortcut.or_else(|| command.map(Shortcut::command));
 
-    if let Some(ref key) = effective_shortcut {
+    if let Some(ref key) = shortcut {
         anchor_when(resolved_ref, key.clone(), shortcut_enabled);
     }
 
@@ -43,7 +40,7 @@ pub fn ApplicationMenuButton(
         None,
         Signal::stored_local(false),
         active,
-        effective_shortcut.as_ref(),
+        shortcut.as_ref(),
         shortcut_enabled,
     );
 
@@ -84,5 +81,5 @@ pub fn ApplicationMenuButton(
         }
     });
 
-    super::wrap_tooltip(core, Some(label), effective_shortcut, shortcut_enabled)
+    super::wrap_tooltip(core, Some(label), shortcut, shortcut_enabled)
 }

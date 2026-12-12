@@ -205,3 +205,50 @@ async fn refresh_reattempts_previously_inaccessible_ancestor_once_accessible() {
     fs::rename(&replacement, &sub).unwrap();
     changed(&mut receiver).await;
 }
+
+#[tokio::test]
+async fn watches_directory_children_and_ignores_unrelated_siblings() {
+    let root = tempfile::tempdir().expect("watched root");
+    let plugins = root.path().join("plugins");
+    fs::create_dir(&plugins).expect("create plugins dir");
+    let (sender, mut receiver) = tokio::sync::mpsc::channel(4);
+    let mut sources = Sources::new(sender);
+    sources
+        .set_directories(vec![plugins.clone()])
+        .expect("watch plugins directory");
+    drain_until_quiet(&mut receiver).await;
+
+    fs::write(root.path().join("settings.toml"), "ignored").expect("write sibling file");
+    assert!(
+        tokio::time::timeout(Duration::from_millis(150), receiver.recv())
+            .await
+            .is_err(),
+        "sibling change outside watched directory must be ignored"
+    );
+
+    fs::write(plugins.join("hot.js"), "export default { apiVersion: 1 };").expect("add plugin");
+    changed(&mut receiver).await;
+}
+
+#[tokio::test]
+async fn watches_directory_created_after_startup_and_subsequent_children() {
+    let root = tempfile::tempdir().expect("watched root");
+    let plugins = root.path().join("app/files/plugins");
+    let (sender, mut receiver) = tokio::sync::mpsc::channel(4);
+    let mut sources = Sources::new(sender);
+    sources
+        .set_directories(vec![plugins.clone()])
+        .expect("watch missing plugins directory");
+    drain_until_quiet(&mut receiver).await;
+
+    fs::create_dir_all(&plugins).expect("create plugins directory tree");
+    changed(&mut receiver).await;
+    sources
+        .refresh()
+        .expect("bind newly created plugins directory");
+    drain_until_quiet(&mut receiver).await;
+
+    fs::write(plugins.join("late.js"), "export default { apiVersion: 1 };")
+        .expect("create late plugin");
+    changed(&mut receiver).await;
+}

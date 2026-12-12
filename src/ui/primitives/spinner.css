@@ -1,0 +1,22 @@
+.gds-spinner {
+    display: inline-block;
+    flex-shrink: 0;
+    width: var(--gds-spinner-size, 16px);
+    height: var(--gds-spinner-size, 16px);
+    border-radius: 9999px;
+    background-color: currentColor;
+    --zgui-shape: gds-spinner;
+    transform: rotate(0deg);
+    animation: gds-spinner-orbit 2200ms linear infinite;
+}
+
+.gds-spinner[data-reduced-motion="true"] {
+    --zgui-shape: gds-spinner-static;
+    animation: none;
+    transform: none;
+}
+
+@keyframes gds-spinner-orbit {
+    0% { transform: rotate(0deg); }
+    100% { transform: rotate(360deg); }
+}

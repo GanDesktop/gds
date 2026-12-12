@@ -499,3 +499,46 @@ async fn launch_desktop_entry_checks_try_exec_before_running() {
         Err(Error::DesktopEntry(entry::Error::TryExecNotFound { .. }))
     ));
 }
+
+#[cfg(unix)]
+#[tokio::test]
+async fn spawn_command_reports_late_crash_after_probe_window() {
+    let directory = tempfile::tempdir().expect("temporary directory");
+    let scope = test_scope();
+    let desktop = Desktop::new(scope.clone());
+
+    let (tx, rx) = tokio::sync::oneshot::channel::<String>();
+    let tx_slot = std::sync::Mutex::new(Some(tx));
+    let handler: super::LateFailureHandler = Arc::new(move |msg| {
+        if let Some(sender) = tx_slot.lock().expect("lock").take() {
+            let _ = sender.send(msg);
+        }
+    });
+
+    // Sleep longer than the 200ms synchronous probe window, then emit stderr and exit non-zero.
+    let argv: Vec<OsString> = vec![
+        "sh".into(),
+        "-c".into(),
+        "sleep 0.35; echo 'late-crash-boom' >&2; exit 42".into(),
+    ];
+    desktop
+        .spawn_command_with_failure_handler(
+            &argv,
+            directory.path(),
+            false,
+            &[],
+            None,
+            Some(handler),
+        )
+        .await
+        .expect("should detach after 200ms probe window");
+
+    let message = tokio::time::timeout(Duration::from_secs(3), rx)
+        .await
+        .expect("late failure notification arrived")
+        .expect("sender delivered message");
+    assert!(
+        message.contains("late-crash-boom") || message.contains("42"),
+        "expected stderr/code in late failure message, got: {message}"
+    );
+}

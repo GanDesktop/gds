@@ -1,0 +1,82 @@
+.gds-list-surface.gds-list-surface {
+    position: relative;
+    display: flex;
+    flex-direction: column;
+    flex: 1 1 0px;
+    width: 100%;
+    min-width: 0px;
+    min-height: 0px;
+    overflow: hidden;
+    background: transparent;
+    border: none;
+    outline: none;
+    box-shadow: none;
+}
+.gds-list-surface.gds-list-surface:focus:not(:focus-visible),
+.gds-list-surface__scroll.gds-list-surface__scroll:focus:not(:focus-visible),
+.gds-list-surface .zui-scroll-area__viewport:focus:not(:focus-visible) {
+    outline: none;
+    box-shadow: none;
+}
+.gds-list-surface.gds-list-surface:focus-visible,
+.gds-list-surface__scroll.gds-list-surface__scroll:focus-visible,
+.gds-list-surface .zui-scroll-area__viewport:focus-visible {
+    outline: 1px solid var(--gds-primary);
+    outline-offset: -1px;
+    box-shadow: none;
+}
+.gds-list-surface__scroll.gds-list-surface__scroll {
+    display: block;
+    flex: 1 1 0px;
+    width: 100%;
+    min-width: 0px;
+    min-height: 0px;
+    overflow-y: auto;
+    overflow-x: hidden;
+}
+.gds-list-surface .zui-scroll-area[data-orientation="vertical"] > .zui-scroll-area__viewport {
+    overflow-x: hidden;
+}
+.gds-list-surface__items {
+    display: flex;
+    flex-direction: column;
+    width: 100%;
+    min-width: 0px;
+}
+.gds-list-row {
+    display: flex;
+    flex-direction: row;
+    align-items: center;
+    width: 100%;
+    min-width: 0px;
+    min-height: var(--gds-list-row-height, 40px);
+    padding: var(--gds-list-cell-padding-y, 4px) var(--gds-list-cell-padding-x, 12px);
+    border-radius: var(--gds-list-row-radius, 6px);
+    color: var(--gds-foreground);
+    font-size: var(--gds-list-name-size, var(--gds-text-sm, 14px));
+    overflow: hidden;
+    white-space: nowrap;
+    text-overflow: ellipsis;
+    outline: none;
+    box-shadow: none;
+    transition:
+        background-color var(--gds-motion-fast, 100ms) var(--gds-motion-ease-out, cubic-bezier(0, 0, 0.2, 1)),
+        color var(--gds-motion-fast, 100ms) var(--gds-motion-ease-out, cubic-bezier(0, 0, 0.2, 1));
+}
+.gds-list-row:hover {
+    background-color: var(--gds-hover);
+}
+.gds-list-row[data-selected="true"],
+.gds-list-row[data-selected="true"]:hover {
+    background-color: var(--gds-selection);
+    color: var(--gds-selection-foreground);
+}
+.gds-list-row:focus:not(:focus-visible) {
+    outline: none;
+    box-shadow: none;
+}
+.gds-list-row:focus-visible {
+    outline: 1px solid var(--gds-primary);
+    outline-offset: -1px;
+    box-shadow: none;
+}

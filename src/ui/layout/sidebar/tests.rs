@@ -2,16 +2,10 @@ use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
 use zgui::app::Fonts;
-use zgui::atlas::{SinkError, TextureFormat, TextureId, TextureSink};
-use zgui::geom::{Device, DevicePx, Rect, Size};
-use zgui::platform::{AppHandler, PlatformError, Surface, SurfaceEvent};
+use zgui::geom::{DevicePx, Size};
+use zgui::platform::{AppHandler, PlatformError, SurfaceEvent};
 use zgui::prelude::*;
 use zgui::reactive::{RenderEffect, RwSignal, flush, on_cleanup_local};
-use zgui::render::{
-    ExternalTexture, FrameOutcome, FrameStats, MemoryReport, RenderCapabilities, RenderTarget,
-    Renderer, TextureHandle,
-};
-use zgui::runtime::AppError;
 use zgui::view;
 use zgui::vocab::Role;
 use zgui_platform_headless::Harness;
@@ -21,79 +15,8 @@ use super::{
     SideBarSectionProps, SideBarSectionTitleProps, SidebarPresentation, SidebarState,
     use_sidebar_presentation,
 };
+use crate::app::test_support::noop_renderer;
 use crate::appearance::tokens;
-
-struct NoopSink;
-
-impl TextureSink for NoopSink {
-    fn create_texture(
-        &mut self,
-        _: TextureId,
-        _: zgui::geom::Size<i32, Device>,
-        _: TextureFormat,
-    ) -> Result<(), SinkError> {
-        Ok(())
-    }
-
-    fn write_texture(
-        &mut self,
-        _: TextureId,
-        _: Rect<i32, Device>,
-        _: TextureFormat,
-        _: &[u8],
-    ) -> Result<(), SinkError> {
-        Ok(())
-    }
-
-    fn destroy_texture(&mut self, _: TextureId) {}
-}
-
-struct NoopRenderer {
-    target: Option<RenderTarget>,
-    sink: NoopSink,
-}
-
-impl Renderer for NoopRenderer {
-    fn capabilities(&self) -> RenderCapabilities {
-        RenderCapabilities::MINIMAL
-    }
-
-    fn configure(&mut self, target: RenderTarget) {
-        self.target = Some(target);
-    }
-
-    fn target(&self) -> Option<RenderTarget> {
-        self.target
-    }
-
-    fn draw(&mut self, _: &zgui::scene::Scene, _: &zgui::bits::DamageSet) -> FrameOutcome {
-        FrameOutcome::Presented(FrameStats::default())
-    }
-
-    fn register_external(&mut self, _: ExternalTexture) -> TextureHandle {
-        TextureHandle(1)
-    }
-
-    fn release_external(&mut self, _: TextureHandle) {}
-
-    fn memory(&self) -> MemoryReport {
-        MemoryReport::ZERO
-    }
-
-    fn texture_sink(&mut self) -> &mut dyn TextureSink {
-        &mut self.sink
-    }
-}
-
-fn noop_renderer(
-    _: &Arc<dyn Surface>,
-    target: RenderTarget,
-) -> Result<Box<dyn Renderer>, AppError> {
-    Ok(Box::new(NoopRenderer {
-        target: Some(target),
-        sink: NoopSink,
-    }))
-}
 
 #[test]
 fn sidebar_presentation_interpolates_progress_cleanly() {

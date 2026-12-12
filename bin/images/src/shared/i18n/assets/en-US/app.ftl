@@ -66,6 +66,7 @@ field-iso = ISO
 field-focal-length = Focal Length
 
 pref-checkerboard = Alpha checkerboard backdrop
+pref-confirm-discard-clipboard-exit = Confirm discarding clipboard edits on exit
 pref-strip-on-copy = Strip privacy EXIF on copy
 
 action-app-menu = Application Menu
@@ -85,6 +86,7 @@ settings-viewer = Viewer
 settings-export = Export & Privacy
 pref-jpeg-quality = JPEG Export Quality
 pref-checkerboard-desc = Display a checkerboard pattern behind transparent pixels.
+pref-confirm-discard-clipboard-exit-desc = Ask before closing when an image opened from the clipboard has unsaved changes.
 pref-strip-on-copy-desc = Remove camera EXIF and GPS tags when copying images to the clipboard.
 pref-jpeg-quality-desc = Compression quality used when encoding JPEG files on save.
 appearance-animations-help = Applies to GDS Images; when enabled, still respects the system reduced-motion setting.

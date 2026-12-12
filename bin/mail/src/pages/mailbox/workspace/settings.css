@@ -19,3 +19,70 @@
     font-variant-numeric: tabular-nums;
     font-size: var(--gds-text-sm);
 }
+.mail-settings-embedded {
+    width: 100%;
+    min-width: 0;
+    gap: 14px;
+}
+.mail-settings-nav-group {
+    padding: 10px 10px 2px;
+}
+.mail-settings-nav-group-label {
+    font-size: var(--gds-text-xs);
+    font-weight: 600;
+    color: var(--gds-muted-foreground);
+}
+.mail-settings-nav-divider {
+    height: 1px;
+    margin: 6px 10px;
+    background: var(--gds-border);
+}
+.mail-settings-nav-item {
+    display: flex;
+    width: 100%;
+    min-width: 0;
+    box-sizing: border-box;
+}
+.mail-settings-nav-item > .zui-tooltip__trigger {
+    display: flex;
+    width: 100%;
+    min-width: 0;
+}
+.mail-settings-nav-sub {
+    padding-left: 12px;
+}
+.mail-quota-bars {
+    width: 100%;
+    gap: 8px;
+    padding-top: 6px;
+}
+.mail-quota-item {
+    width: 100%;
+    gap: 4px;
+}
+.mail-quota-head {
+    width: 100%;
+    justify-content: space-between;
+    align-items: center;
+    gap: 8px;
+}
+.mail-tabular {
+    font-variant-numeric: tabular-nums;
+}
+.mail-tool-section {
+    width: 100%;
+    min-width: 0;
+    gap: 8px;
+    padding-bottom: 12px;
+    border-bottom: 1px solid var(--gds-border);
+}
+.mail-tool-section:last-child {
+    border-bottom: none;
+    padding-bottom: 0;
+}
+.mail-tool-actions {
+    align-items: center;
+    flex-wrap: wrap;
+    gap: 8px;
+}
+[data-width-tier="micro"] .mail-toolbar-saved-hint { display: none; }

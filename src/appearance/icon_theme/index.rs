@@ -4,10 +4,10 @@ use std::{
     collections::{HashMap, HashSet, VecDeque},
     fs,
     path::{Path, PathBuf},
-    time::SystemTime,
 };
 
-use super::{xdg_icon_search_roots, xdg_pixmap_search_roots};
+use super::xdg_icon_search_roots;
+use crate::persistence::path_stamp::PathStamp;
 
 const HICOLOR_THEME: &str = "hicolor";
 const MAX_THEME_CHAIN_LEN: usize = 32;
@@ -191,62 +191,6 @@ impl ThemeLayer {
     }
 }
 
-#[derive(Clone, Debug, PartialEq, Eq)]
-enum PathState {
-    Missing,
-    Present {
-        is_dir: bool,
-        len: u64,
-        modified: Option<SystemTime>,
-        #[cfg(unix)]
-        device: u64,
-        #[cfg(unix)]
-        inode: u64,
-        #[cfg(unix)]
-        ctime: i64,
-        #[cfg(unix)]
-        ctime_nsec: i64,
-    },
-}
-
-#[derive(Clone, Debug, PartialEq, Eq)]
-struct PathStamp {
-    path: PathBuf,
-    state: PathState,
-}
-
-impl PathStamp {
-    fn capture(path: &Path) -> Self {
-        let state = match fs::metadata(path) {
-            Ok(meta) => {
-                #[cfg(unix)]
-                let (device, inode, ctime, ctime_nsec) = {
-                    use std::os::unix::fs::MetadataExt as _;
-                    (meta.dev(), meta.ino(), meta.ctime(), meta.ctime_nsec())
-                };
-                PathState::Present {
-                    is_dir: meta.is_dir(),
-                    len: meta.len(),
-                    modified: meta.modified().ok(),
-                    #[cfg(unix)]
-                    device,
-                    #[cfg(unix)]
-                    inode,
-                    #[cfg(unix)]
-                    ctime,
-                    #[cfg(unix)]
-                    ctime_nsec,
-                }
-            }
-            Err(_) => PathState::Missing,
-        };
-        Self {
-            path: path.to_path_buf(),
-            state,
-        }
-    }
-}
-
 struct IndexedTheme {
     layer: ThemeLayer,
     inherits: Vec<String>,
@@ -271,14 +215,6 @@ pub struct IconThemeIndex {
 }
 
 impl IconThemeIndex {
-    /// Builds an index for `theme_name` across the standard XDG icon and pixmap directories.
-    #[must_use]
-    pub fn load(theme_name: &str) -> Self {
-        let icon_roots = xdg_icon_search_roots();
-        let pixmap_roots = xdg_pixmap_search_roots();
-        Self::load_from_roots(theme_name, &icon_roots, &pixmap_roots)
-    }
-
     /// Builds an index for `theme_name` using explicit search roots (ideal for isolated tests).
     #[must_use]
     pub fn load_from_roots(
@@ -331,12 +267,6 @@ impl IconThemeIndex {
         }
     }
 
-    /// Name of the requested root theme for this index.
-    #[must_use]
-    pub fn theme_name(&self) -> &str {
-        &self.theme_name
-    }
-
     /// Returns `true` when no themed or pixmap icons were discovered.
     #[must_use]
     pub fn is_empty(&self) -> bool {
@@ -347,15 +277,6 @@ impl IconThemeIndex {
     #[must_use]
     pub fn watch_paths(&self) -> Vec<PathBuf> {
         self.snapshot.watch_paths.clone()
-    }
-
-    /// Returns whether this index still matches the target theme and on-disk directory/index stamps
-    /// across the standard XDG search roots.
-    #[must_use]
-    pub fn is_current(&self, theme_name: &str) -> bool {
-        let icon_roots = xdg_icon_search_roots();
-        let pixmap_roots = xdg_pixmap_search_roots();
-        self.is_current_for(theme_name, &icon_roots, &pixmap_roots)
     }
 
     /// Returns whether this index still matches `theme_name` and the on-disk stamps under explicit
@@ -373,10 +294,7 @@ impl IconThemeIndex {
         if self.snapshot.icon_roots != icon_roots || self.snapshot.pixmap_roots != pixmap_roots {
             return false;
         }
-        self.snapshot
-            .stamps
-            .iter()
-            .all(|recorded| PathStamp::capture(&recorded.path) == *recorded)
+        PathStamp::all_unchanged(&self.snapshot.stamps)
     }
 
     /// Resolves a single icon name (with optional Icon Naming Spec `-` segment fallback).
@@ -388,11 +306,7 @@ impl IconThemeIndex {
         scale: u32,
         style: IconStyle,
     ) -> Option<ResolvedIcon> {
-        let trimmed = name.trim();
-        if trimmed.is_empty() {
-            return None;
-        }
-        self.resolve_candidate_with_fallbacks(trimmed, size, scale, style)
+        self.resolve_first(&[name], size, scale, style)
     }
 
     /// Resolves the first matching icon across an ordered list of candidate names.
@@ -433,24 +347,6 @@ impl IconThemeIndex {
                 if let Some(found) = self.lookup_exact_styled(fallback, size, scale, style) {
                     return Some(found);
                 }
-            }
-        }
-        None
-    }
-
-    fn resolve_candidate_with_fallbacks(
-        &self,
-        name: &str,
-        size: u32,
-        scale: u32,
-        style: IconStyle,
-    ) -> Option<ResolvedIcon> {
-        if let Some(found) = self.lookup_exact_styled(name, size, scale, style) {
-            return Some(found);
-        }
-        for fallback in dash_fallbacks(name) {
-            if let Some(found) = self.lookup_exact_styled(fallback, size, scale, style) {
-                return Some(found);
             }
         }
         None
@@ -511,9 +407,7 @@ pub fn available_themes() -> Vec<IconThemeSummary> {
     available_themes_in_roots(&roots)
 }
 
-/// Lists installed non-hidden icon themes discovered across explicit `icon_roots`.
-#[must_use]
-pub fn available_themes_in_roots(icon_roots: &[PathBuf]) -> Vec<IconThemeSummary> {
+pub(super) fn available_themes_in_roots(icon_roots: &[PathBuf]) -> Vec<IconThemeSummary> {
     let mut seen = HashSet::new();
     let mut themes = Vec::new();
     for root in icon_roots {
@@ -684,27 +578,11 @@ fn index_single_theme(theme_name: &str, icon_roots: &[PathBuf]) -> Option<Indexe
         for spec in &parsed.dirs {
             let subdir_path = theme_root.join(&spec.rel_path);
             checked_subdirs.push(subdir_path.clone());
-            let Ok(read_dir) = fs::read_dir(&subdir_path) else {
-                continue;
-            };
             let Ok(dir_index) = u32::try_from(dirs.len()) else {
                 break;
             };
             let mut added_any = false;
-            for entry in read_dir.flatten() {
-                let file_name = entry.file_name();
-                let Some(file_str) = file_name.to_str() else {
-                    continue;
-                };
-                if file_str.starts_with('.') {
-                    continue;
-                }
-                let Some((stem, format)) = split_icon_filename(file_str) else {
-                    continue;
-                };
-                if stem.is_empty() {
-                    continue;
-                }
+            scan_icon_dir(&subdir_path, |stem, format, _| {
                 added_any = true;
                 let hit = DirHit { dir_index, format };
                 if let Some(list) = icons.get_mut(stem) {
@@ -712,7 +590,7 @@ fn index_single_theme(theme_name: &str, icon_roots: &[PathBuf]) -> Option<Indexe
                 } else {
                     icons.insert(Box::from(stem), vec![hit]);
                 }
-            }
+            });
             if added_any {
                 dirs.push(IndexedDir {
                     path: subdir_path,
@@ -733,36 +611,38 @@ fn index_single_theme(theme_name: &str, icon_roots: &[PathBuf]) -> Option<Indexe
 fn index_pixmaps(pixmap_roots: &[PathBuf]) -> HashMap<Box<str>, (PathBuf, IconFormat)> {
     let mut map: HashMap<Box<str>, (PathBuf, IconFormat)> = HashMap::new();
     for root in pixmap_roots {
-        let Ok(entries) = fs::read_dir(root) else {
-            continue;
-        };
-        for entry in entries.flatten() {
-            let file_name = entry.file_name();
-            let Some(file_str) = file_name.to_str() else {
-                continue;
-            };
-            if file_str.starts_with('.') {
-                continue;
+        scan_icon_dir(root, |stem, format, path| match map.get(stem) {
+            None => {
+                map.insert(Box::from(stem), (path, format));
             }
-            let Some((stem, format)) = split_icon_filename(file_str) else {
-                continue;
-            };
-            if stem.is_empty() {
-                continue;
+            Some((_, existing_format)) if format.priority() < existing_format.priority() => {
+                map.insert(Box::from(stem), (path, format));
             }
-            let path = entry.path();
-            match map.get(stem) {
-                None => {
-                    map.insert(Box::from(stem), (path, format));
-                }
-                Some((_, existing_format)) if format.priority() < existing_format.priority() => {
-                    map.insert(Box::from(stem), (path, format));
-                }
-                Some(_) => {}
-            }
-        }
+            Some(_) => {}
+        });
     }
     map
+}
+
+fn scan_icon_dir(dir: &Path, mut on_icon: impl FnMut(&str, IconFormat, PathBuf)) {
+    let Ok(entries) = fs::read_dir(dir) else {
+        return;
+    };
+    for entry in entries.flatten() {
+        let file_name = entry.file_name();
+        let Some(file_str) = file_name.to_str() else {
+            continue;
+        };
+        if file_str.starts_with('.') {
+            continue;
+        }
+        let Some((stem, format)) = split_icon_filename(file_str) else {
+            continue;
+        };
+        if !stem.is_empty() {
+            on_icon(stem, format, entry.path());
+        }
+    }
 }
 
 fn split_icon_filename(name: &str) -> Option<(&str, IconFormat)> {

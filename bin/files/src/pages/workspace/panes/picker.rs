@@ -7,7 +7,7 @@ use zgui::prelude::*;
 use zgui::reactive::{RenderEffect, Signal, on_cleanup_local};
 use zgui::view::{EventCx, current_host, events, install_stylesheet};
 use zgui::vocab::{Key, KeyEvent, Modifiers, NamedKey};
-use zgui::{css, view};
+use zgui::{include_css, view};
 use zgui_ui::{
     CheckboxProps, Checked, InputProps, LabelProps, SelectContentProps, SelectItemProps,
     SelectProps, SelectTriggerProps, SelectTriggerSize, SelectValueProps,
@@ -22,84 +22,7 @@ use super::ImeComposition;
 use crate::{features::pick_files::Session, shared::i18n};
 
 const PICKER_SHEET: &str = "gds-files-picker-footer";
-const PICKER_CSS: &str = css!(
-    r#"
-    .gds-files-picker-extras {
-        display: flex;
-        flex-direction: row;
-        align-items: center;
-        flex-wrap: wrap;
-        gap: 12px;
-        padding: 6px 18px;
-        border-top: 1px solid var(--gds-border);
-        background: var(--gds-content-bg, var(--gds-surface));
-        flex-shrink: 0;
-        box-sizing: border-box;
-    }
-
-    .gds-files-picker-name-slot {
-        display: flex;
-        flex-direction: row;
-        align-items: center;
-        flex: 1 1 0%;
-        min-width: 140px;
-        max-width: 480px;
-        height: 100%;
-        box-sizing: border-box;
-    }
-
-    .gds-files-picker-name-input.zui-field,
-    .gds-files-picker-name-input.zui-input,
-    .gds-files-picker-name-input.gds-files-picker-name-input {
-        width: 100%;
-        height: 24px;
-        min-height: 24px;
-        max-height: 24px;
-        padding: 0 8px;
-        font-size: var(--gds-text-sm, 14px);
-    }
-
-    .gds-files-picker-controls-slot {
-        display: flex;
-        flex-direction: row;
-        align-items: center;
-        gap: 8px;
-        height: 100%;
-        box-sizing: border-box;
-    }
-
-    .gds-files-picker-control-item {
-        display: inline-flex;
-        flex-direction: row;
-        align-items: center;
-        gap: 6px;
-        white-space: nowrap;
-    }
-
-    .gds-files-picker-label {
-        font-size: var(--gds-text-xs, 12px);
-        color: var(--gds-muted-foreground);
-        white-space: nowrap;
-    }
-
-    .gds-files-picker-filter-trigger.gds-files-picker-filter-trigger,
-    .gds-files-picker-filter-trigger.gds-files-picker-filter-trigger[data-size="sm"] {
-        height: 24px;
-        min-height: 24px;
-        max-height: 24px;
-        padding-top: 0;
-        padding-bottom: 0;
-        max-width: 200px;
-    }
-
-    .gds-files-picker-btn.zui-button.gds-button[data-size="xs"],
-    .gds-files-picker-btn.zui-button.gds-button[data-size="sm"] {
-        height: 24px;
-        min-height: 24px;
-        max-height: 24px;
-    }
-    "#
-);
+const PICKER_CSS: &str = include_css!("picker.css");
 
 fn install_picker_stylesheet() {
     if current_host().is_some() {

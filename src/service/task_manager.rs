@@ -429,8 +429,6 @@ impl Drop for Completion {
 
 mod supervisor;
 pub use supervisor::Supervisor;
-mod group;
-pub use group::Group;
 mod execution;
 pub use execution::{Error, Task};
 mod inspection;

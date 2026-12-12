@@ -11,7 +11,7 @@ use gds::ui::feedback::tooltip::HintTooltipProps;
 use zgui::prelude::*;
 use zgui::reactive::{LocalStorage, RwSignal, Signal, UnsyncCallback, on_cleanup_local};
 use zgui::view::{current_host, install_stylesheet};
-use zgui::{css, view};
+use zgui::{include_css, view};
 use zgui_ui_primitives::Binding;
 
 use crate::entities::file::directory::Entry;
@@ -22,28 +22,7 @@ use crate::pages::workspace::state::context::Context;
 
 const DIALOGS_SHEET: &str = "gds-files-workspace-dialogs";
 
-const DIALOGS_CSS: &str = css!(
-    r#"
-    .gds-files-dialog-body {
-        display: flex;
-        flex-direction: column;
-        gap: 12px;
-    }
-
-    .gds-files-dialog-desc-wrap .zui-tooltip__trigger {
-        display: inline-flex;
-        max-width: 100%;
-        min-width: 0;
-    }
-
-    .gds-files-dialog-desc {
-        overflow: hidden;
-        text-overflow: ellipsis;
-        white-space: nowrap;
-        max-width: 100%;
-    }
-    "#
-);
+const DIALOGS_CSS: &str = include_css!("dialogs.css");
 
 fn install_dialogs_stylesheet() {
     if current_host().is_some() {

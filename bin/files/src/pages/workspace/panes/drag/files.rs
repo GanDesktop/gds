@@ -18,7 +18,7 @@ use zgui::prelude::*;
 use zgui::reactive::{Signal, UnsyncCallback, on_cleanup_local};
 use zgui::view::{EventCx, events};
 use zgui::vocab::PointerButton;
-use zgui::{css, view};
+use zgui::{include_css, view};
 
 use super::coordinator::{
     DragCoordinator, DragItem, DragRejectReason, DragSnapshot, FileDrag, FileDropOutcome,
@@ -46,123 +46,7 @@ use crate::{
 };
 
 const DRAG_PREVIEW_SHEET: &str = "gds-files-drag-preview";
-const DRAG_PREVIEW_CSS: &str = css!(
-    r#"
-    .gds-files-drag-item {
-        display: flex;
-        flex-direction: row;
-        align-items: center;
-        gap: 8px;
-        min-width: 0px;
-    }
-
-    .gds-files-drag-item__icon {
-        flex-shrink: 0;
-        color: var(--gds-muted-foreground);
-    }
-
-    .gds-files-drag-header__icon {
-        flex-shrink: 0;
-        color: var(--gds-primary);
-    }
-
-    .gds-files-drag-item__name {
-        display: block;
-        flex: 1 1 0%;
-        min-width: 0px;
-        overflow: hidden;
-        text-overflow: ellipsis;
-        white-space: nowrap;
-    }
-
-    .gds-files-drag-row-host {
-        display: flex;
-        flex-direction: column;
-        min-width: 0px;
-    }
-
-    .gds-files-drag-row-host.gds-drop-target.gds-drop-target[data-drop-active="true"] {
-        background: transparent;
-        outline: none;
-    }
-
-    .gds-files-drag-row-host[data-drop-target="true"] .gds-files-row-content,
-    .gds-files-drag-row-host[data-drop-active="true"] .gds-files-row-content,
-    .gds-files-drag-row-host[data-drop-target="true"] .gds-files-row-content.gds-files-row-content,
-    .gds-files-drag-row-host[data-drop-active="true"] .gds-files-row-content.gds-files-row-content,
-    .gds-files-drag-row-host[data-drop-target="true"] .gds-files-tile,
-    .gds-files-drag-row-host[data-drop-active="true"] .gds-files-tile,
-    .gds-files-drag-row-host[data-drop-target="true"] .gds-files-tile.gds-files-tile,
-    .gds-files-drag-row-host[data-drop-active="true"] .gds-files-tile.gds-files-tile {
-        background-color: var(--gds-drag-target);
-        outline: 1px solid var(--gds-primary);
-        outline-offset: -1px;
-    }
-
-    .gds-files-drag-tab-ghost.gds-files-drag-tab-ghost {
-        position: fixed;
-        pointer-events: none;
-        display: flex;
-        flex-direction: column;
-        align-items: stretch;
-        box-sizing: border-box;
-        border: none;
-        border-radius: var(--gds-radius-control, 6px);
-        background: var(--gds-panel);
-        color: var(--gds-sidebar-foreground);
-        --gds-nav-label-ink: var(--gds-sidebar-foreground);
-        outline: 1px solid var(--gds-border);
-        outline-offset: -1px;
-        box-shadow: var(--gds-elevation-floating);
-        overflow: hidden;
-        user-select: none;
-    }
-
-    .gds-files-drag-tab-ghost.gds-files-drag-tab-ghost[data-selected="true"] {
-        background: var(--gds-selection);
-        color: var(--gds-selection-foreground);
-        --gds-nav-label-ink: var(--gds-selection-foreground);
-        outline: none;
-    }
-
-    .gds-files-drag-tab-ghost .gds-nav-item,
-    .gds-files-drag-tab-ghost .gds-files-tab-action,
-    .gds-files-drag-tab-ghost .gds-corner-action,
-    .gds-files-drag-tab-ghost .zui-button {
-        pointer-events: none;
-    }
-
-    .gds-files-sidebar-row-wrap[data-dragging-tab="true"],
-    .gds-files-sidebar-row-wrap[data-dragging-quick-access="true"] {
-        opacity: 0.45;
-    }
-
-    .gds-files-quick-access-drop-zone {
-        display: flex;
-        flex-direction: column;
-        flex: 0 0 auto;
-        width: 100%;
-        min-width: 0px;
-        min-height: 0px;
-        border-radius: var(--gds-radius-control, 6px);
-        transition: background-color var(--gds-motion-fast, 100ms) var(--gds-motion-ease-out, cubic-bezier(0, 0, 0.2, 1));
-    }
-
-    .gds-files-quick-access-drop-zone[data-quick-access-drop="true"] {
-        background-color: color-mix(in srgb, var(--gds-primary) 10%, transparent);
-        outline: 1px solid var(--gds-primary);
-        outline-offset: -1px;
-    }
-
-    .gds-files-drag-insertion-line {
-        position: fixed;
-        pointer-events: none;
-        height: 2px;
-        border-radius: 1px;
-        background-color: var(--gds-primary);
-    }
-    "#
-);
+const DRAG_PREVIEW_CSS: &str = include_css!("files.css");
 
 pub(super) fn install_drag_preview_stylesheet() {
     if zgui::view::current_host().is_some() {

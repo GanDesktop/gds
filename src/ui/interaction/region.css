@@ -1,0 +1,13 @@
+.gds-region-surface,
+.gds-region-surface:focus,
+.gds-region-surface:focus-visible {
+    outline: 1px solid transparent;
+    outline-offset: -1px;
+}
+
+.gds-region-surface[data-focus-visible="true"],
+.gds-region-surface[data-focus-visible="true"]:focus,
+.gds-region-surface[data-focus-visible="true"]:focus-visible {
+    outline: 1px solid var(--gds-primary);
+    outline-offset: -1px;
+}

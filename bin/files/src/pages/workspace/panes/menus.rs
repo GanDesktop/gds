@@ -5,6 +5,7 @@ mod columns;
 mod custom_actions;
 mod entries;
 mod pages;
+mod plugin_host;
 mod surface;
 
 use std::path::PathBuf;

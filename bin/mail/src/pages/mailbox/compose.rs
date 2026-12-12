@@ -55,9 +55,20 @@ enum Pending {
     New,
 }
 
+#[derive(Clone)]
+pub(super) struct ReferenceMessage {
+    pub sender: String,
+    pub recipients: String,
+    pub sent_at: Option<std::time::SystemTime>,
+    pub subject: String,
+    pub body: String,
+}
+
 #[derive(Clone, Copy)]
 pub(super) struct Draft {
     form: form::Form,
+    pub(super) reference: RwSignal<Option<ReferenceMessage>, LocalStorage>,
+    pub(super) show_reference: RwSignal<bool>,
     local: local::DraftBook,
     pending_prefill: RwSignal<Vec<Pending>, LocalStorage>,
     restore_started: zgui::reactive::StoredValue<bool, LocalStorage>,
@@ -97,6 +108,8 @@ impl Draft {
     ) -> Self {
         Self {
             form: form::Form::new(),
+            reference: RwSignal::new_local(None),
+            show_reference: RwSignal::new(false),
             pending_prefill: RwSignal::new_local(Vec::new()),
             restore_started: zgui::reactive::StoredValue::new_local(false),
             loading: RwSignal::new(true),
@@ -240,6 +253,8 @@ impl Draft {
             self.pending_prefill.update(|q| q.push(Pending::New));
             return;
         }
+        self.reference.set(None);
+        self.show_reference.set(false);
         self.activate(
             Uuid::new_v4(),
             Fields {
@@ -312,6 +327,23 @@ impl Draft {
                     fields.identity =
                         crate::entities::identity::for_reply(&message.raw, &identities);
                 }
+                let body = if !message.text.trim().is_empty() {
+                    message.text.clone()
+                } else {
+                    message.html.as_ref().map(|h| h.plain()).unwrap_or_default()
+                };
+                self.reference.set(Some(ReferenceMessage {
+                    sender: if message.from.is_empty() {
+                        message.sender_label.clone()
+                    } else {
+                        message.from.clone()
+                    },
+                    recipients: message.to.clone(),
+                    sent_at: message.sent_at,
+                    subject: super::subject(message),
+                    body,
+                }));
+                self.show_reference.set(true);
                 self.prefill(fields);
             }
             Err(error) => self.status.set(error.to_string()),
@@ -331,6 +363,150 @@ impl Draft {
             && !self.managing_identities.get_untracked()
             && !self.queue.open.get_untracked()
             && !self.folder.get_untracked()
+    }
+
+    pub(super) fn is_editor_reactive(self) -> bool {
+        self.visible.get()
+            && !self.managing_identities.get()
+            && !self.queue.open.get()
+            && !self.folder.get()
+    }
+
+    pub(super) fn has_reference(self) -> bool {
+        self.reference.with(Option::is_some)
+    }
+
+    pub(super) fn compose_heading(self) -> String {
+        let subj = self.form.subject.get();
+        let prefix = if self.form.thread.with(|t| t.in_reply_to.is_some()) {
+            text("mail-reply")
+        } else {
+            text("mail-compose-new-message")
+        };
+        if subj.trim().is_empty() {
+            prefix
+        } else {
+            format!("{prefix} · {}", subj.trim())
+        }
+    }
+
+    pub(super) fn save_badge(self) -> Option<String> {
+        if self.local.error.with(Option::is_some) {
+            return Some(text("mail-draft-storage-error"));
+        }
+        let empty = self.form.to.with(|s| s.trim().is_empty())
+            && self.form.cc.with(|s| s.trim().is_empty())
+            && self.form.bcc.with(|s| s.trim().is_empty())
+            && self.form.subject.with(|s| s.trim().is_empty())
+            && self.form.body.with(|s| s.trim().is_empty())
+            && self.form.attachments.with(Vec::is_empty);
+        if empty && self.local.revision.get() == 0 {
+            None
+        } else {
+            Some(text("mail-compose-autosaved"))
+        }
+    }
+
+    pub(super) fn footer_status(self) -> String {
+        let chars = self.form.body.with(|b| b.chars().count()) as i64;
+        let files_bytes: u64 = self
+            .form
+            .attachments
+            .with(|items| items.iter().map(|a| a.size).sum());
+        let mut parts = vec![gds::t_untracked!("mail-compose-word-count", count = chars)];
+        if files_bytes > 0 {
+            parts.push(format!(
+                "{} {}",
+                text("mail-print-attachments"),
+                super::document::format_bytes(files_bytes)
+            ));
+        }
+        if let Some(error) = self.local.error.get() {
+            parts.push(error);
+        }
+        parts.join(" · ")
+    }
+
+    pub(super) fn pop_out(self, mail: Mailbox) {
+        let Some(windows) = try_use_windows() else {
+            return;
+        };
+        let draft_id = self.local.active.get_untracked();
+        let draft_rev = self.local.revision.get_untracked();
+        let fields = self.form.snapshot();
+        let account = self.account.get_value();
+        let offline = mail.offline;
+        let title = if fields.subject.trim().is_empty() {
+            text("mail-compose-new-message")
+        } else {
+            format!("{} — {}", text("mail-compose"), fields.subject.trim())
+        };
+        self.edited();
+        mail.show_inbox();
+        let size = gds::ui::window::fit_size(zgui::geom::Size::new(
+            zgui::geom::CssPx(880.0),
+            zgui::geom::CssPx(720.0),
+        ));
+        windows.open(
+            gds::ui::window::workspace_options(title, None)
+                .with_size(size.width.0, size.height.0),
+            move || {
+                let _ = Gds::current().appearance().install_window_sheet();
+                super::styles::install();
+                let status = RwSignal::new(String::new());
+                let tasks = WindowTasks::new("Pop-out compose window");
+                let standalone = Draft::new(status, account.clone(), offline, tasks);
+                standalone.local.active.set(draft_id);
+                standalone.local.revision.set(draft_rev);
+                standalone.form.install(fields.clone());
+                standalone.visible.set(true);
+                standalone.restore();
+                AnyView::new(view! {
+                    gds::ui::keytips::KeytipHost {
+                        gds::ui::notifications::NotificationHost {
+                            gds::ui::Frame(without_sidebar = true) {
+                                column(
+                                    class = "mail-window",
+                                    on:key_down = move |ev: &mut EventCx<'_, events::KeyDown>| {
+                                        if ev.modifiers.control()
+                                            && ev.key == zgui::vocab::Key::Named(zgui::vocab::NamedKey::Enter)
+                                            && standalone.editor_commands_enabled()
+                                        {
+                                            ev.prevent_default();
+                                            ev.stop_propagation();
+                                            standalone.send(mail, false);
+                                        }
+                                    },
+                                ) {
+                                    gds::ui::FrameToolbar(controls = AnyView::new(view! {
+                                        row(class = "mail-toolbar") {
+                                            text(class = "mail-toolbar-compose-title") {{move || standalone.compose_heading()}}
+                                            {move || standalone.save_badge().map(|badge| view! {
+                                                text(class = "mail-toolbar-autosave-badge") {{badge}}
+                                            }.into_view())}
+                                            gds::ui::WindowDragArea(class = "mail-toolbar-space") {}
+                                        }
+                                    }))
+                                    gds::ui::FrameWorkspace(paint_content_surface = true) {
+                                        {standalone.view(mail)}
+                                    }
+                                    gds::ui::FrameFooter(
+                                        sidebar_status = AnyView::new(()),
+                                        status = AnyView::new(view! {
+                                            text(class = "mail-footer-status") {{move || {
+                                                let s = status.get();
+                                                if s.is_empty() { standalone.footer_status() } else { s }
+                                            }}}
+                                        }),
+                                        controls = AnyView::new(()),
+                                    )
+                                }
+                            }
+                        }
+                    }
+                })
+            },
+        );
     }
 
     pub(super) fn editor_commands_enabled(self) -> bool {

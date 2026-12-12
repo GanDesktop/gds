@@ -73,10 +73,12 @@ pub(super) struct LruStore {
 }
 
 impl LruStore {
+    #[cfg(test)]
     pub(super) fn len(&self) -> usize {
         self.entries.len()
     }
 
+    #[cfg(test)]
     pub(super) fn bytes(&self) -> usize {
         self.bytes
     }

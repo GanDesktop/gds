@@ -19,3 +19,5 @@ mail-list-accepted = 列表服务器已接受退订请求（HTTP { $code }）。
 mail-list-rejected = 列表服务器返回 HTTP { $code }，退订未获确认。
 mail-list-unknown = 未收到可确认的响应。请先核对该列表的订阅状态。
 mail-list-other-methods = 其他订阅方式
+mail-list-show-link = 查看完整链接
+mail-list-hide-link = 收起完整链接

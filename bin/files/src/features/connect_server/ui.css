@@ -1,0 +1,25 @@
+.gds-connect-dialog__key-scope {
+    width: 100%;
+    min-width: 0;
+}
+
+.gds-connect-dialog__error {
+    font-size: var(--gds-text-xs, 12px);
+    color: var(--gds-error);
+}
+
+.gds-connect-dialog__body {
+    display: flex;
+    flex-direction: column;
+    gap: 12px;
+    width: 100%;
+    min-width: 0;
+}
+
+.gds-connect-dialog__host-key {
+    white-space: pre-wrap;
+    word-break: break-all;
+    font-family: var(--gds-font-mono, monospace);
+    font-size: var(--gds-text-xs, 12px);
+    color: var(--gds-muted-foreground);
+}

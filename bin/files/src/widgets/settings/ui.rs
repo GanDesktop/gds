@@ -11,20 +11,18 @@ use std::rc::Rc;
 use gds::appearance::tokens::{COLLAPSED_SIDEBAR_WIDTH, SIDEBAR_WIDTH};
 use gds::i18n;
 use gds::ui::keytips;
-use gds::ui::settings::SettingsCategoryProps;
-use gds::ui::settings::form::{Changed, Editor, Model};
 use gds::ui::settings::{
-    SettingsColumnProps, SettingsFooterProps, SettingsNavigationProps, SettingsPageProps,
+    self, SettingsCategoryProps, SettingsColumnProps, SettingsFooterProps, SettingsNavigationProps,
+    SettingsPageProps,
 };
 use gds::ui::sidebar::SidebarPresentation;
 
-use gds::ui::{FrameContext, window::WidthTier};
-use serde::{Serialize, de::DeserializeOwned};
+use gds::ui::{FrameContext, time, window::WidthTier};
 use zgui::prelude::*;
 use zgui::reactive::{LocalStorage, ReadSignal, RwSignal, UnsyncCallback};
 use zgui::view::{ShowProps, install_stylesheet};
 
-use zgui::{component, css, view};
+use zgui::{component, include_css, view};
 
 use zgui_ui_primitives::Binding;
 
@@ -33,23 +31,7 @@ use crate::entities::preferences::Preferences;
 pub use pages::Page;
 
 const SETTINGS_SHEET: &str = "gds-files-settings";
-const SETTINGS_CSS: &str = css!(
-    r#"
-
-
-    .gds-settings-extensions__divider {
-        width: 100%;
-        height: 1px;
-        margin: 24px 0;
-        background-color: var(--gds-border);
-        flex-shrink: 0;
-    }
-
-
-
-
-    "#
-);
+const SETTINGS_CSS: &str = include_css!("ui.css");
 
 #[derive(Clone)]
 pub struct View {
@@ -95,29 +77,6 @@ impl View {
         if language_changed {
             self.page_focus.focus();
         }
-    }
-
-    fn subform<T>(
-        &self,
-        get: fn(&Preferences) -> T,
-        set: impl Fn(&mut Preferences, T) + Clone + 'static,
-    ) -> Editor<T>
-    where
-        T: Model + Serialize + DeserializeOwned,
-    {
-        let preferences = self.preferences;
-        let view = self.clone();
-        let set_binding = set.clone();
-        let value = Binding::controlled(
-            Signal::derive_local(move || preferences.with(get)),
-            move |next| view.apply(|preferences| set_binding(preferences, next)),
-        );
-        let apply_view = self.clone();
-        Editor::new(value)
-            .reset_focus(self.page_focus)
-            .on_change(move |changed: Changed<T>| {
-                apply_view.apply(|preferences| set(preferences, changed.value));
-            })
     }
 
     pub(super) fn reset_button(
@@ -178,7 +137,7 @@ impl View {
         )
     }
 
-    fn binding<T: Clone + PartialEq + 'static>(
+    pub(super) fn binding<T: Clone + PartialEq + 'static>(
         &self,
         get: fn(&Preferences) -> T,
         set: fn(&mut Preferences, T),
@@ -209,16 +168,37 @@ impl View {
         let fields = self.clone();
         match self.page.get() {
             Page::General => {
-                let view = self.clone();
-                let preferences = self.preferences;
-                let editor = Editor::new(Binding::controlled(
-                    Signal::derive_local(move || preferences.get()),
-                    move |next| view.apply(|preferences| *preferences = next),
-                ))
-                .reset_focus(self.page_focus)
-                .view();
+                let language = self.binding(|p| p.language, |p, v| p.language = v);
+                let time_format_raw = self.binding(|p| p.time_format, |p, v| p.time_format = v);
+                let time_format = Binding::controlled(
+                    Signal::derive_local(move || match time_format_raw.get().unwrap_or_default() {
+                        time::Format::Absolute => "absolute".to_owned(),
+                        time::Format::Relative => "relative".to_owned(),
+                    }),
+                    move |value: String| match value.as_str() {
+                        "absolute" => time_format_raw.write(time::Format::Absolute),
+                        "relative" => time_format_raw.write(time::Format::Relative),
+                        _ => {}
+                    },
+                );
+                let focus = self.page_focus;
                 AnyView::new(view! {
-                    SettingsColumn { {editor} }
+                    SettingsColumn {
+                        column(class = "gds-setting-form") {
+                            {settings::language_setting("form-language", language, focus)}
+                            {settings::select_setting(
+                                "form-time-format",
+                                None,
+                                time_format,
+                                "relative",
+                                &[
+                                    ("absolute", "form-time-absolute"),
+                                    ("relative", "form-time-relative"),
+                                ],
+                                focus,
+                            )}
+                        }
+                    }
                 })
             }
             Page::Appearance => self.appearance(),
@@ -258,9 +238,10 @@ impl View {
                         )}
                         Show(when = move || preferences.with(Preferences::terminal_enabled)) {
                             {{
-                                let terminal = view
-                                    .subform(|p| p.terminal.clone(), |p, v| p.terminal = v)
-                                    .view();
+                                let terminal = gds::ui::terminal::settings_editor(
+                                    view.binding(|p| p.terminal.clone(), |p, v| p.terminal = v),
+                                    view.page_focus,
+                                );
                                 view! {
                                     box { {terminal} }
                                 }

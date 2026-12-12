@@ -3,20 +3,20 @@ use std::rc::Rc;
 use std::time::Duration;
 
 use zgui::app::app;
-use zgui::platform::{AppHandler, PlatformError, Surface, SurfaceEvent};
+use zgui::platform::{AppHandler, PlatformError, SurfaceEvent};
 use zgui::prelude::*;
 use zgui::reactive::{LocalStorage, Mounted, RwSignal, install};
 use zgui::view;
 use zgui::vocab::{KeyCode, KeyEvent, KeyState, Modifiers, NamedKey, PhysicalKey, Timestamp};
 use zgui_platform_headless::Harness;
 
-use crate::app::Gds;
+use crate::app::{Gds, test_support::noop_renderer};
 use crate::i18n::Language;
 use crate::service::task_manager::Scope;
 
 use super::{
-    APPLICATIONS, AboutDialogProps, AboutProps, AboutViewProps, Application, DetailsPage, Section,
-    display_url, is_back_key, is_http_url, localized, open_about_dialog,
+    APPLICATIONS, AboutDialogProps, AboutProps, Application, DetailsPage, Section, display_url,
+    is_back_key, is_http_url, localized,
 };
 
 struct AboutProbe {
@@ -32,57 +32,6 @@ pub(super) fn record_probe(section: RwSignal<Section, LocalStorage>, root_ref: N
     PROBE.with(|slot| {
         *slot.borrow_mut() = Some(AboutProbe { section, root_ref });
     });
-}
-
-#[derive(Default)]
-struct NullRenderer {
-    target: Option<zgui::render::RenderTarget>,
-    atlas: zgui::atlas::MemorySink,
-}
-
-impl zgui::render::Renderer for NullRenderer {
-    fn capabilities(&self) -> zgui::render::RenderCapabilities {
-        zgui::render::RenderCapabilities::MINIMAL
-    }
-
-    fn configure(&mut self, target: zgui::render::RenderTarget) {
-        self.target = Some(target);
-    }
-
-    fn target(&self) -> Option<zgui::render::RenderTarget> {
-        self.target
-    }
-
-    fn draw(
-        &mut self,
-        _scene: &zgui::scene::Scene,
-        _damage: &zgui::bits::DamageSet,
-    ) -> zgui::render::FrameOutcome {
-        zgui::render::FrameOutcome::Presented(zgui::render::FrameStats {
-            vector_passes: 0,
-            draw_calls: 0,
-            damage_px: 0,
-            bytes_uploaded: 0,
-            memory: zgui::render::MemoryReport::ZERO,
-        })
-    }
-
-    fn register_external(
-        &mut self,
-        _texture: zgui::render::ExternalTexture,
-    ) -> zgui::render::TextureHandle {
-        zgui::render::TextureHandle(0)
-    }
-
-    fn release_external(&mut self, _handle: zgui::render::TextureHandle) {}
-
-    fn memory(&self) -> zgui::render::MemoryReport {
-        zgui::render::MemoryReport::ZERO
-    }
-
-    fn texture_sink(&mut self) -> &mut dyn zgui::atlas::TextureSink {
-        &mut self.atlas
-    }
 }
 
 fn press_key(
@@ -137,6 +86,19 @@ fn registered_files_application_metadata_is_present() {
     );
     assert!(app_meta.license_text.contains("Apache License"));
     assert!(!APPLICATIONS.is_empty());
+
+    let mail_meta = Application::cargo("gds-mail");
+    assert_eq!(mail_meta.name, "GDS Mail");
+    assert!(
+        mail_meta
+            .artwork_svg()
+            .is_some_and(|svg| svg.contains("<svg"))
+    );
+    assert!(
+        mail_meta
+            .desktop_icon_svg()
+            .is_some_and(|svg| svg.contains("<svg"))
+    );
 }
 
 #[test]
@@ -216,9 +178,6 @@ fn about_url_guard_back_keys_and_localized_strings_work_with_and_without_gds() {
 
         let app_meta = Application::cargo("gds-files");
         let _about_view = view! { About(application = app_meta) };
-        let _alias_view = view! { AboutView(application = app_meta) };
-        let open_sig = RwSignal::new_local(false);
-        let _dialog_helper = open_about_dialog(open_sig, app_meta);
     });
     scope.unmount();
 }
@@ -234,13 +193,7 @@ fn escape_and_alt_left_return_from_subpages_before_dismissing_about_dialog() {
         .with_application_id("dev.gds.AboutTest")
         .with_size(640.0, 480.0)
         .with_stylesheet(":root { display: flex; width: 100%; height: 100%; }")
-        .with_renderer(Box::new(
-            move |_surface: &std::sync::Arc<dyn Surface>, target: zgui::render::RenderTarget| {
-                let mut renderer = NullRenderer::default();
-                zgui::render::Renderer::configure(&mut renderer, target);
-                Ok::<_, zgui::Error>(Box::new(renderer) as Box<dyn zgui::render::Renderer>)
-            },
-        ))
+        .with_renderer(Box::new(noop_renderer))
         .with_context(|| {
             let gds = Gds::install(Scope::default());
             gds.i18n().install(Language::English).expect("English");

@@ -187,7 +187,7 @@ impl Manager {
             }
             {move || confirm_remove.get().then(||view!{row(class="mail-identity-actions"){
                 text {{old.with_value(|v|v.from.clone())}}
-                Button(size=ButtonSize::Sm,disabled=busy,on:click=move |_|self.change(old.get_value(),true)) {{text("mail-identity-confirm-remove")}}
+                Button(size=ButtonSize::Sm,variant=ButtonVariant::Destructive,disabled=busy,on:click=move |_|self.change(old.get_value(),true)) {{text("mail-identity-confirm-remove")}}
                 Button(size=ButtonSize::Sm,variant=ButtonVariant::Ghost,disabled=busy,on:click=move |_|confirm_remove.set(false)) {{text("mail-file-cancel")}}
             }})}
         }})

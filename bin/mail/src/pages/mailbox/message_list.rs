@@ -103,10 +103,6 @@ impl Mailbox {
         true
     }
 
-    pub(super) fn neighbor(self, next: bool) -> Signal<Option<Neighbor>, LocalStorage> {
-        Signal::derive_local(move || self.adjacent(next))
-    }
-
     pub(super) fn adjacent(self, next: bool) -> Option<Neighbor> {
         let filter = self.folder.filter.get();
         let ids = self.matching_indices(&self.reader.messages.get(), &filter);
@@ -208,29 +204,132 @@ impl Mailbox {
                 self.organize.constrain(self.organize.visible(self));
             },
         );
+        let selecting =
+            Signal::derive_local(move || account_search && self.organize.in_selection());
+        let no_selection = Signal::derive_local(move || self.organize.selected_count() == 0);
         AnyView::new(view! {
-            column(node_ref=header,class = "mail-folder-header",class:mail-inbox-tight=move||compact.get()) {
-                PageHeader(class = "mail-folder-heading") {
-                    PageTitle {{move || self.folder_name(local)}}
-                    {move || {
-                        let filtered = self.folder.filter.with(|f| !f.trim().is_empty());
-                        let range = self.listing.range.get();
-                        let count = if local || filtered {
-                            Some(self.matching_indices(&self.reader.messages.get(), &self.folder.filter.get()).len())
-                        } else {
-                            range.remote_before.is_none().then_some(range.total)
-                        };
-                        count.map(|count| view! { text(class="mail-folder-total") {{gds::t!("mail-visible-count",count=count as i64)}} })
-                    }}
-                    PageActions(class="mail-folder-actions") {
-                    {self.sort_menu(local, account_search, compact, filtering, toggle_filter)}
-                    {account_search.then(||self.organize.tools(self))}
-                    {account_search.then(|| view! {
-                        IconButton(class="mail-filter-trigger", icon = IconName::ListFilter, label = text("mail-filter"),
-                            toggled = Signal::derive_local(move || filtering.get()), on:click=move |_|toggle_filter())
-                    }.into_view())}
-                    }
-                }
+            column(
+                node_ref = header,
+                class = "mail-folder-header",
+                class:mail-inbox-tight = move || compact.get(),
+                class:mail-inbox-selecting = move || selecting.get(),
+            ) {
+                {move || if selecting.get() {
+                    AnyView::new(view! {
+                        column(class = "mail-inbox-selection-header") {
+                            row(class = "mail-inbox-batch-head") {
+                                Button(
+                                    class = "mail-batch-select-toggle",
+                                    size = ButtonSize::Sm,
+                                    variant = ButtonVariant::Ghost,
+                                    tooltip = text("mail-org-select-all"),
+                                    on:click = move |_| self.organize.toggle_page(self),
+                                ) {
+                                    box(
+                                        class = "mail-row-checkbox mail-batch-checkbox",
+                                        attr:data-checked = move || self.organize.all_visible_selected(self).then(|| "true".to_owned()),
+                                        a11y:hidden = true,
+                                    ) {
+                                        {move || self.organize.all_visible_selected(self).then(|| view! {
+                                            Icon(name = IconName::Check, size = 12.)
+                                        }.into_view())}
+                                    }
+                                    text(class = "mail-batch-count") {{move || {
+                                        let count = self.organize.selected_count();
+                                        if count == 0 {
+                                            text("mail-org-select")
+                                        } else {
+                                            gds::t!("mail-batch-selected", count = count as i64)
+                                        }
+                                    }}}
+                                }
+                                box(class = "mail-list-spacer") {}
+                                Button(
+                                    size = ButtonSize::Sm,
+                                    variant = ButtonVariant::Ghost,
+                                    on:click = move |_| self.organize.reset(),
+                                ) {{text("mail-batch-done")}}
+                            }
+                            row(class = "mail-inbox-batch-actions") {
+                                IconButton(
+                                    icon = IconName::Eye,
+                                    size = ButtonSize::IconSm,
+                                    label = text("mail-batch-mark-read"),
+                                    disabled = no_selection,
+                                    on:click = move |_| self.organize.quick_seen(self, false, true),
+                                )
+                                IconButton(
+                                    icon = IconName::Star,
+                                    size = ButtonSize::IconSm,
+                                    label = text("mail-batch-star"),
+                                    disabled = no_selection,
+                                    on:click = move |_| self.organize.quick_star(self, false, true),
+                                )
+                                IconButton(
+                                    icon = IconName::Tag,
+                                    size = ButtonSize::IconSm,
+                                    label = text("mail-batch-labels"),
+                                    disabled = no_selection,
+                                    on:click = move |_| self.organize.quick_labels(self, false),
+                                )
+                                IconButton(
+                                    icon = IconName::FolderInput,
+                                    size = ButtonSize::IconSm,
+                                    label = text("mail-batch-move"),
+                                    disabled = no_selection,
+                                    on:click = move |_| self.organize.quick_move(self, false),
+                                )
+                                IconButton(
+                                    icon = IconName::Archive,
+                                    size = ButtonSize::IconSm,
+                                    label = text("mail-org-archive"),
+                                    disabled = no_selection,
+                                    on:click = move |_| self.organize.quick_archive(self, false),
+                                )
+                                IconButton(
+                                    icon = IconName::Trash,
+                                    size = ButtonSize::IconSm,
+                                    label = text("mail-org-trash"),
+                                    disabled = no_selection,
+                                    on:click = move |_| self.organize.quick_trash(self, false),
+                                )
+                                box(class = "mail-list-spacer") {}
+                                box { {self.organize.menu(self, false)} }
+                            }
+                        }
+                    })
+                } else {
+                    AnyView::new(view! {
+                        column(class = "mail-inbox-normal-header") {
+                            PageHeader(class = "mail-folder-heading") {
+                                PageTitle {{move || self.folder_name(local)}}
+                                {move || {
+                                    let filtered = self.folder.filter.with(|f| !f.trim().is_empty());
+                                    let range = self.listing.range.get();
+                                    let count = if local || filtered {
+                                        Some(self.matching_indices(&self.reader.messages.get(), &self.folder.filter.get()).len())
+                                    } else {
+                                        range.remote_before.is_none().then_some(range.total)
+                                    };
+                                    count.map(|count| view! { text(class="mail-folder-total") {{gds::t!("mail-visible-count",count=count as i64)}} })
+                                }}
+                                PageActions(class="mail-folder-actions") {
+                                    {self.sort_menu(local, account_search, compact, filtering, toggle_filter)}
+                                    {account_search.then(||self.organize.tools(self))}
+                                    {account_search.then(|| view! {
+                                        IconButton(class="mail-filter-trigger", size=ButtonSize::IconSm, icon = IconName::ListFilter, label = text("mail-filter"),
+                                            toggled = Signal::derive_local(move || filtering.get()), on:click=move |_|toggle_filter())
+                                    }.into_view())}
+                                }
+                            }
+                            {(local || account_search).then(|| view! {
+                                box(class = "mail-inbox-search-slot") {
+                                    {self.search.bar(self, local)}
+                                }
+                            }.into_view())}
+                        }
+                    })
+                }}
                 box(class = "mail-list-filter-slot", class:mail-hidden = move || !filtering.get()) {
                     InputField(node_ref = input, class = "mail-list-filter", compact = true, value = binding, clearable = true,
                         leading_icon = IconName::ListFilter, label = text("mail-filter"), placeholder = text("mail-filter"))
@@ -301,8 +400,8 @@ impl Mailbox {
                                     on:click=move |_|self.sync.request(self,Some(before))) {{text("mail-list-remote-history")}}
                             }.into_view())}
                             box(class="mail-list-spacer") {}
-                            IconButton(icon=IconName::ArrowLeft,label=text("mail-list-previous-page"),disabled=Signal::derive_local(move||self.folder.fetching.get() || r.start==0),on:click=move |_|self.step_page(false,false))
-                            IconButton(icon=IconName::ArrowRight,label=text("mail-list-next-page"),disabled=Signal::derive_local(move||self.folder.fetching.get() || r.start+PAGE_SIZE>=r.total),on:click=move |_|self.step_page(true,false))
+                            IconButton(size=ButtonSize::IconSm, icon=IconName::ArrowLeft,label=text("mail-list-previous-page"),disabled=Signal::derive_local(move||self.folder.fetching.get() || r.start==0),on:click=move |_|self.step_page(false,false))
+                            IconButton(size=ButtonSize::IconSm, icon=IconName::ArrowRight,label=text("mail-list-next-page"),disabled=Signal::derive_local(move||self.folder.fetching.get() || r.start+PAGE_SIZE>=r.total),on:click=move |_|self.step_page(true,false))
                         }
                     })
                 }}

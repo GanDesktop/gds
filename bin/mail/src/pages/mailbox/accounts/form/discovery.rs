@@ -267,7 +267,7 @@ impl Form {
         page.screen(
             text("mail-account-review"),
             Some(move || self.review.set(None)),
-            action,
+            Some(action),
             body,
         )
     }

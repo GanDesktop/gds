@@ -5,6 +5,7 @@ import hashlib
 import json
 import os
 from pathlib import Path
+import re
 import shutil
 import signal
 import subprocess
@@ -91,7 +92,7 @@ def external_dialog_ready(pid, contains=None):
                 continue
             role = window.get_role_name()
             states = {state.value_nick for state in window.get_state_set().get_states()}
-            if role not in ('frame', 'dialog') or 'active' not in states or 'showing' not in states:
+            if role not in ('frame', 'dialog', 'file chooser') or 'active' not in states or 'showing' not in states:
                 continue
             has_focused = False
             has_match = contains is None
@@ -230,6 +231,57 @@ def image_info(path):
                 'pixels': hashlib.sha256(rgba.tobytes()).hexdigest()}
 
 
+def portal_override(chooser):
+    """Temporarily point an installed xdg-desktop-portal-gds service at the tested bundle."""
+    if FREEBSD:
+        return False
+    env = desktop_environment()
+    dropin = Path(env['XDG_RUNTIME_DIR']) / 'systemd/user/xdg-desktop-portal-gds.service.d/gds-e2e.conf'
+    if chooser is None:
+        if not dropin.exists():
+            return False
+        dropin.unlink()
+        try:
+            dropin.parent.rmdir()
+        except OSError:
+            pass
+        subprocess.run(['systemctl', '--user', 'daemon-reload'], env=env, check=True, capture_output=True)
+        active = subprocess.run(
+            ['systemctl', '--user', 'is-active', 'xdg-desktop-portal-gds.service'],
+            env=env, capture_output=True, text=True,
+        ).stdout.strip()
+        if active == 'active':
+            subprocess.run(['systemctl', '--user', 'restart', 'xdg-desktop-portal-gds.service'],
+                           env=env, check=True, capture_output=True)
+        return True
+    info = subprocess.run(
+        ['systemctl', '--user', 'show', '-p', 'LoadState', '-p', 'ActiveState', '-p', 'ExecStart',
+         'xdg-desktop-portal-gds.service'],
+        env=env, capture_output=True, text=True,
+    )
+    if info.returncode != 0:
+        return False
+    props = dict(line.partition('=')[0::2] for line in info.stdout.splitlines() if '=' in line)
+    if props.get('LoadState') != 'loaded':
+        return False
+    match = re.search(r'path=([^;\s]+)', props.get('ExecStart', ''))
+    if not match:
+        return False
+    portal_bin = match.group(1)
+    dropin.parent.mkdir(parents=True, exist_ok=True)
+    dropin.write_text(
+        '[Service]\n'
+        'Environment=LIBGL_ALWAYS_SOFTWARE=1\n'
+        'ExecStart=\n'
+        f'ExecStart={portal_bin} --file-chooser {chooser}\n'
+    )
+    subprocess.run(['systemctl', '--user', 'daemon-reload'], env=env, check=True, capture_output=True)
+    if props.get('ActiveState') == 'active':
+        subprocess.run(['systemctl', '--user', 'restart', 'xdg-desktop-portal-gds.service'],
+                       env=env, check=True, capture_output=True)
+    return True
+
+
 def execute(op, args):
     if op == 'environment':
         from PIL import __version__ as pillow_version
@@ -268,6 +320,8 @@ def execute(op, args):
             if shutil.which('umbriel'):
                 subprocess.run(['umbriel', 'msg', 'overview-close'], env=env, capture_output=True)
         return old
+    if op == 'portal_override':
+        return portal_override(args.get('chooser'))
     if op == 'init':
         initialize(Path(args['root']))
         return True

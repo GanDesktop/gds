@@ -66,6 +66,7 @@ field-iso = 感光度 ISO
 field-focal-length = 焦距
 
 pref-checkerboard = 透明通道棋盘格背景
+pref-confirm-discard-clipboard-exit = 退出时确认放弃剪贴板修改
 pref-strip-on-copy = 复制时清除隐私信息
 
 action-app-menu = 应用菜单
@@ -85,6 +86,7 @@ settings-viewer = 查看器
 settings-export = 导出与隐私
 pref-jpeg-quality = JPEG 导出质量
 pref-checkerboard-desc = 在透明像素区域背后显示棋盘格背景。
+pref-confirm-discard-clipboard-exit-desc = 从剪贴板打开的图片存在未保存修改时，关闭窗口前弹出确认提示。
 pref-strip-on-copy-desc = 将图像复制到剪贴板时移除相机 EXIF 与 GPS 位置信息。
 pref-jpeg-quality-desc = 保存或重新编码 JPEG 文件时使用的压缩质量。
 appearance-animations-help = 应用于 GDS Images；开启时仍遵循系统减少动效设置。

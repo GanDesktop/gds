@@ -1,17 +1,15 @@
 use std::cell::RefCell;
 use std::rc::Rc;
-use std::sync::Arc;
 
 use zgui::app::Fonts;
 use zgui::geom::{CssPx, DevicePx, Point, Size};
-use zgui::platform::{AppHandler, PlatformError, Surface, SurfaceEvent};
+use zgui::platform::{AppHandler, PlatformError, SurfaceEvent};
 use zgui::prelude::*;
 use zgui::reactive::{Mounted, UnsyncCallback, install};
-use zgui::runtime::AppError;
-use zgui::vocab::{Modifiers, PointerAction, PointerButton, PointerEvent, Timestamp};
 use zgui_platform_headless::Harness;
 
 use super::DragOverlayState;
+use crate::app::test_support::noop_renderer;
 
 #[test]
 fn drag_overlay_state_tracks_begin_move_and_completion() {
@@ -46,152 +44,9 @@ fn drag_overlay_state_tracks_begin_move_and_completion() {
 }
 
 #[test]
-fn source_attrs_enforces_five_pixel_threshold_before_starting_drag() {
-    #[derive(Default)]
-    struct Sink {
-        atlas: zgui::atlas::MemorySink,
-        target: Option<zgui::render::RenderTarget>,
-    }
-
-    impl zgui::render::Renderer for Sink {
-        fn capabilities(&self) -> zgui::render::RenderCapabilities {
-            zgui::render::RenderCapabilities::MINIMAL
-        }
-        fn configure(&mut self, target: zgui::render::RenderTarget) {
-            self.target = Some(target);
-        }
-        fn target(&self) -> Option<zgui::render::RenderTarget> {
-            self.target
-        }
-        fn register_external(
-            &mut self,
-            _: zgui::render::ExternalTexture,
-        ) -> zgui::render::TextureHandle {
-            zgui::render::TextureHandle(0)
-        }
-        fn release_external(&mut self, _: zgui::render::TextureHandle) {}
-        fn memory(&self) -> zgui::render::MemoryReport {
-            zgui::render::MemoryReport::default()
-        }
-        fn draw(
-            &mut self,
-            _: &zgui::scene::Scene,
-            _: &zgui::bits::DamageSet,
-        ) -> zgui::render::FrameOutcome {
-            zgui::render::FrameOutcome::Presented(zgui::render::FrameStats::default())
-        }
-        fn texture_sink(&mut self) -> &mut dyn zgui::atlas::TextureSink {
-            &mut self.atlas
-        }
-    }
-
-    let dropped: Rc<RefCell<Vec<(&'static str, (f32, f32))>>> = Rc::new(RefCell::new(Vec::new()));
-    let dropped_view = Rc::clone(&dropped);
-    let dropped_driver = Rc::clone(&dropped);
-    let drag_slot: Rc<RefCell<Option<DragOverlayState<&'static str>>>> =
-        Rc::new(RefCell::new(None));
-    let drag_slot_view = Rc::clone(&drag_slot);
-    let drag_slot_driver = Rc::clone(&drag_slot);
-
-    let driver = move |handler: Box<dyn AppHandler>| -> Result<(), PlatformError> {
-        let mut harness = Harness::new(handler);
-        harness.deliver_to_first(SurfaceEvent::Resized(Size::new(
-            DevicePx(200.0),
-            DevicePx(100.0),
-        )));
-        harness.settle(8);
-        let drag = drag_slot_driver.borrow().expect("drag state");
-
-        // Sub-5px jitter (3px) must not begin a drag or emit a drop.
-        harness.deliver_to_first(SurfaceEvent::Pointer {
-            action: PointerAction::Pressed,
-            event: PointerEvent::mouse(Point::new(CssPx(20.0), CssPx(20.0)))
-                .with_button(PointerButton::Primary),
-            modifiers: Modifiers::NONE,
-            timestamp: Timestamp::ORIGIN,
-        });
-        harness.deliver_to_first(SurfaceEvent::Pointer {
-            action: PointerAction::Moved,
-            event: PointerEvent::mouse(Point::new(CssPx(23.0), CssPx(20.0))),
-            modifiers: Modifiers::NONE,
-            timestamp: Timestamp::ORIGIN,
-        });
-        harness.settle(4);
-        assert!(!drag.is_active().get_untracked());
-        harness.deliver_to_first(SurfaceEvent::Pointer {
-            action: PointerAction::Released,
-            event: PointerEvent::mouse(Point::new(CssPx(23.0), CssPx(20.0)))
-                .with_button(PointerButton::Primary),
-            modifiers: Modifiers::NONE,
-            timestamp: Timestamp::ORIGIN,
-        });
-        harness.settle(4);
-        assert!(dropped_driver.borrow().is_empty());
-
-        // Crossing >= 5px threshold begins the drag, captures pointer, and delivers drop.
-        harness.deliver_to_first(SurfaceEvent::Pointer {
-            action: PointerAction::Pressed,
-            event: PointerEvent::mouse(Point::new(CssPx(20.0), CssPx(20.0)))
-                .with_button(PointerButton::Primary),
-            modifiers: Modifiers::NONE,
-            timestamp: Timestamp::ORIGIN,
-        });
-        harness.deliver_to_first(SurfaceEvent::Pointer {
-            action: PointerAction::Moved,
-            event: PointerEvent::mouse(Point::new(CssPx(26.0), CssPx(20.0))),
-            modifiers: Modifiers::NONE,
-            timestamp: Timestamp::ORIGIN,
-        });
-        harness.settle(4);
-        assert!(drag.is_active().get_untracked());
-        harness.deliver_to_first(SurfaceEvent::Pointer {
-            action: PointerAction::Released,
-            event: PointerEvent::mouse(Point::new(CssPx(140.0), CssPx(70.0)))
-                .with_button(PointerButton::Primary),
-            modifiers: Modifiers::NONE,
-            timestamp: Timestamp::ORIGIN,
-        });
-        harness.settle(4);
-        assert!(!drag.is_active().get_untracked());
-        assert_eq!(
-            *dropped_driver.borrow(),
-            vec![("files-batch", (140.0, 70.0))]
-        );
-
-        harness.shut_down();
-        Ok(())
-    };
-
-    zgui::app()
-        .with_fonts(Fonts::shipped_only())
-        .with_size(200.0, 100.0)
-        .with_renderer(Box::new(|_: &Arc<dyn Surface>, target| {
-            let mut sink = Sink::default();
-            zgui::render::Renderer::configure(&mut sink, target);
-            Ok::<_, AppError>(Box::new(sink) as Box<dyn zgui::render::Renderer>)
-        }))
-        .run_on(driver, move || {
-            let drag = DragOverlayState::<&'static str>::new();
-            *drag_slot_view.borrow_mut() = Some(drag);
-            let out = Rc::clone(&dropped_view);
-            let attrs = drag.source_attrs(
-                || Some("files-batch"),
-                Some(UnsyncCallback::new(move |entry| {
-                    out.borrow_mut().push(entry);
-                })),
-            );
-            zgui::view! {
-                box(style:width = "200px", style:height = "100px", {..attrs}) {
-                    text { "Draggable row" }
-                }
-            }
-        })
-        .expect("drag threshold test ran");
-}
-
-#[test]
 fn file_drop_target_negotiates_lazy_hover_and_defers_drop_handle() {
     use std::path::PathBuf;
+    use std::sync::Arc;
     use std::sync::atomic::{AtomicU8, Ordering};
     use zgui::platform::DragEvent;
 
@@ -199,44 +54,6 @@ fn file_drop_target_negotiates_lazy_hover_and_defers_drop_handle() {
         ExternalFileDrop, FileDropBehavior, FileDropOptions, FileDropRejection, FileDropTarget,
         file_drop_target_attrs,
     };
-
-    #[derive(Default)]
-    struct Sink {
-        atlas: zgui::atlas::MemorySink,
-        target: Option<zgui::render::RenderTarget>,
-    }
-
-    impl zgui::render::Renderer for Sink {
-        fn capabilities(&self) -> zgui::render::RenderCapabilities {
-            zgui::render::RenderCapabilities::MINIMAL
-        }
-        fn configure(&mut self, target: zgui::render::RenderTarget) {
-            self.target = Some(target);
-        }
-        fn target(&self) -> Option<zgui::render::RenderTarget> {
-            self.target
-        }
-        fn register_external(
-            &mut self,
-            _: zgui::render::ExternalTexture,
-        ) -> zgui::render::TextureHandle {
-            zgui::render::TextureHandle(0)
-        }
-        fn release_external(&mut self, _: zgui::render::TextureHandle) {}
-        fn memory(&self) -> zgui::render::MemoryReport {
-            zgui::render::MemoryReport::default()
-        }
-        fn draw(
-            &mut self,
-            _: &zgui::scene::Scene,
-            _: &zgui::bits::DamageSet,
-        ) -> zgui::render::FrameOutcome {
-            zgui::render::FrameOutcome::Presented(zgui::render::FrameStats::default())
-        }
-        fn texture_sink(&mut self) -> &mut dyn zgui::atlas::TextureSink {
-            &mut self.atlas
-        }
-    }
 
     let captured_drop: Rc<RefCell<Option<ExternalFileDrop>>> = Rc::new(RefCell::new(None));
     let drop_view = Rc::clone(&captured_drop);
@@ -427,11 +244,7 @@ fn file_drop_target_negotiates_lazy_hover_and_defers_drop_handle() {
     zgui::app()
         .with_fonts(Fonts::shipped_only())
         .with_size(200.0, 100.0)
-        .with_renderer(Box::new(|_: &Arc<dyn Surface>, target| {
-            let mut sink = Sink::default();
-            zgui::render::Renderer::configure(&mut sink, target);
-            Ok::<_, AppError>(Box::new(sink) as Box<dyn zgui::render::Renderer>)
-        }))
+        .with_renderer(Box::new(noop_renderer))
         .run_on(driver, move || {
             let out = Rc::clone(&drop_view);
             let rej = Rc::clone(&rejections_view);
@@ -467,50 +280,13 @@ fn file_drop_target_negotiates_lazy_hover_and_defers_drop_handle() {
 fn file_drop_target_supports_quiet_accept_and_pass_through() {
     use std::cell::Cell;
     use std::path::PathBuf;
+    use std::sync::Arc;
     use std::sync::atomic::{AtomicU8, Ordering};
     use zgui::platform::DragEvent;
 
     use super::{
         ExternalFileDrop, FileDropBehavior, FileDropOptions, FileDropTarget, file_drop_target_attrs,
     };
-
-    #[derive(Default)]
-    struct Sink {
-        atlas: zgui::atlas::MemorySink,
-        target: Option<zgui::render::RenderTarget>,
-    }
-
-    impl zgui::render::Renderer for Sink {
-        fn capabilities(&self) -> zgui::render::RenderCapabilities {
-            zgui::render::RenderCapabilities::MINIMAL
-        }
-        fn configure(&mut self, target: zgui::render::RenderTarget) {
-            self.target = Some(target);
-        }
-        fn target(&self) -> Option<zgui::render::RenderTarget> {
-            self.target
-        }
-        fn register_external(
-            &mut self,
-            _: zgui::render::ExternalTexture,
-        ) -> zgui::render::TextureHandle {
-            zgui::render::TextureHandle(0)
-        }
-        fn release_external(&mut self, _: zgui::render::TextureHandle) {}
-        fn memory(&self) -> zgui::render::MemoryReport {
-            zgui::render::MemoryReport::default()
-        }
-        fn draw(
-            &mut self,
-            _: &zgui::scene::Scene,
-            _: &zgui::bits::DamageSet,
-        ) -> zgui::render::FrameOutcome {
-            zgui::render::FrameOutcome::Presented(zgui::render::FrameStats::default())
-        }
-        fn texture_sink(&mut self) -> &mut dyn zgui::atlas::TextureSink {
-            &mut self.atlas
-        }
-    }
 
     let behavior = Rc::new(Cell::new(FileDropBehavior::AcceptQuiet));
     let behavior_view = Rc::clone(&behavior);
@@ -615,11 +391,7 @@ fn file_drop_target_supports_quiet_accept_and_pass_through() {
     zgui::app()
         .with_fonts(Fonts::shipped_only())
         .with_size(200.0, 100.0)
-        .with_renderer(Box::new(|_: &Arc<dyn Surface>, target| {
-            let mut sink = Sink::default();
-            zgui::render::Renderer::configure(&mut sink, target);
-            Ok::<_, AppError>(Box::new(sink) as Box<dyn zgui::render::Renderer>)
-        }))
+        .with_renderer(Box::new(noop_renderer))
         .run_on(driver, move || {
             let child_behavior = Rc::clone(&behavior_view);
             let hover_out = Rc::clone(&hover_view);

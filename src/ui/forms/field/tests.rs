@@ -1,18 +1,12 @@
 use std::cell::RefCell;
 use std::collections::{HashMap, HashSet};
 use std::rc::Rc;
-use std::sync::Arc;
 
 use zgui::app::Fonts;
 use zgui::geom::{CssPx, DevicePx, Point, Size};
-use zgui::platform::{AppHandler, PlatformError, Surface, SurfaceEvent};
+use zgui::platform::{AppHandler, PlatformError, SurfaceEvent};
 use zgui::prelude::*;
 use zgui::reactive::{LocalStorage, Mounted, RwSignal, UnsyncCallback, install};
-use zgui::render::{
-    ExternalTexture, FrameOutcome, FrameStats, MemoryReport, RenderCapabilities, RenderTarget,
-    Renderer, TextureHandle,
-};
-use zgui::runtime::AppError;
 use zgui::vocab::{
     KeyCode, KeyEvent, KeyState, Modifiers, NamedKey, PhysicalKey, PointerAction, PointerButton,
     PointerEvent, Timestamp,
@@ -23,45 +17,11 @@ use super::{
     ScrollRequest, SearchCatalogue, SearchChoiceFieldProps, SearchOption,
     default_search_empty_text, target_scroll_offset,
 };
-use crate::{app::Gds, i18n::Language, service::task_manager::Scope};
-
-#[derive(Default)]
-struct HeadlessSink {
-    atlas: zgui::atlas::MemorySink,
-    target: Option<RenderTarget>,
-}
-
-impl Renderer for HeadlessSink {
-    fn capabilities(&self) -> RenderCapabilities {
-        RenderCapabilities::MINIMAL
-    }
-
-    fn configure(&mut self, target: RenderTarget) {
-        self.target = Some(target);
-    }
-
-    fn target(&self) -> Option<RenderTarget> {
-        self.target
-    }
-
-    fn register_external(&mut self, _: ExternalTexture) -> TextureHandle {
-        TextureHandle(0)
-    }
-
-    fn release_external(&mut self, _: TextureHandle) {}
-
-    fn memory(&self) -> MemoryReport {
-        MemoryReport::default()
-    }
-
-    fn draw(&mut self, _: &zgui::scene::Scene, _: &zgui::bits::DamageSet) -> FrameOutcome {
-        FrameOutcome::Presented(FrameStats::default())
-    }
-
-    fn texture_sink(&mut self) -> &mut dyn zgui::atlas::TextureSink {
-        &mut self.atlas
-    }
-}
+use crate::{
+    app::{Gds, test_support::noop_renderer},
+    i18n::Language,
+    service::task_manager::Scope,
+};
 
 fn build_600_font_options() -> Vec<SearchOption> {
     let mut items = Vec::with_capacity(600);
@@ -587,11 +547,7 @@ fn search_choice_field_virtualizes_600_fonts_opens_on_click_and_commits_keyboard
         .with_title("search-choice-virtualized-test")
         .with_fonts(Fonts::shipped_only())
         .with_size(640.0, 520.0)
-        .with_renderer(Box::new(|_: &Arc<dyn Surface>, target| {
-            let mut sink = HeadlessSink::default();
-            Renderer::configure(&mut sink, target);
-            Ok::<_, AppError>(Box::new(sink) as Box<dyn Renderer>)
-        }))
+        .with_renderer(Box::new(noop_renderer))
         .run_on(driver, move || {
             let value = RwSignal::new_local("Sarasa UI SC".to_owned());
             let options = RwSignal::new_local(build_600_font_options());
@@ -613,4 +569,177 @@ fn search_choice_field_virtualizes_600_fonts_opens_on_click_and_commits_keyboard
             }
         })
         .expect("headless SearchChoiceField test ran");
+}
+
+#[test]
+fn headless_input_field_supports_leading_icon_compact_height_and_clear_button() {
+    use std::cell::Cell;
+
+    use super::InputFieldProps;
+    use crate::ui::icon::IconName;
+
+    let query_slot: Rc<RefCell<Option<RwSignal<String, LocalStorage>>>> =
+        Rc::new(RefCell::new(None));
+    let compact_ref: Rc<RefCell<Option<NodeRef>>> = Rc::new(RefCell::new(None));
+    let regular_ref: Rc<RefCell<Option<NodeRef>>> = Rc::new(RefCell::new(None));
+    let cleared = Rc::new(Cell::new(0_usize));
+
+    let query_view = Rc::clone(&query_slot);
+    let compact_view = Rc::clone(&compact_ref);
+    let regular_view = Rc::clone(&regular_ref);
+    let cleared_view = Rc::clone(&cleared);
+
+    let query_driver = Rc::clone(&query_slot);
+    let compact_driver = Rc::clone(&compact_ref);
+    let regular_driver = Rc::clone(&regular_ref);
+    let cleared_driver = Rc::clone(&cleared);
+
+    let driver = move |handler: Box<dyn AppHandler>| -> Result<(), PlatformError> {
+        let mut harness = Harness::new(handler);
+        harness.deliver_to_first(SurfaceEvent::Resized(Size::new(
+            DevicePx(320.0),
+            DevicePx(160.0),
+        )));
+        if let Some(surface) = harness.platform().offscreens().first() {
+            surface.set_a11y_listener(true);
+        }
+        harness.settle(8);
+
+        let compact_node = compact_driver.borrow().expect("compact node");
+        let regular_node = regular_driver.borrow().expect("regular node");
+        let compact_h = compact_node
+            .window_bounds()
+            .expect("compact bounds")
+            .size
+            .height
+            .0
+            / compact_node.scale().max(1.0);
+        let regular_h = regular_node
+            .window_bounds()
+            .expect("regular bounds")
+            .size
+            .height
+            .0
+            / regular_node.scale().max(1.0);
+        assert!(
+            (compact_h - 30.0).abs() <= 2.5 && regular_h > compact_h + 2.0,
+            "compact InputField (32px pill) should be shorter than regular (36px pill): compact={compact_h}, regular={regular_h}"
+        );
+
+        let offscreen = harness.platform().offscreens()[0].clone();
+        let query = query_driver.borrow().expect("query signal");
+
+        let mut nodes = HashMap::new();
+        let mut root_id = None;
+        for update in offscreen.take_a11y_log() {
+            if let Some(tree) = update.tree {
+                root_id = Some(tree.root);
+            }
+            for (id, node) in update.nodes {
+                nodes.insert(id, node);
+            }
+        }
+        assert!(
+            !nodes.values().any(|n| n.label() == Some("Clear")),
+            "Clear button must stay hidden when InputField is empty"
+        );
+
+        query.set("documents".to_owned());
+        harness.settle(8);
+        for update in offscreen.take_a11y_log() {
+            if let Some(tree) = update.tree {
+                root_id = Some(tree.root);
+            }
+            for (id, node) in update.nodes {
+                nodes.insert(id, node);
+            }
+        }
+        let r_id = root_id.expect("a11y root");
+        let r_node = nodes.get(&r_id).expect("root node");
+        let mut stack: Vec<(_, (f64, f64))> =
+            r_node.children().iter().map(|&c| (c, (0.0, 0.0))).collect();
+        let mut clear_rect = None;
+        while let Some((id, (ox, oy))) = stack.pop() {
+            let Some(node) = nodes.get(&id) else {
+                continue;
+            };
+            let (nx, ny) = match node.transform() {
+                Some(affine) => {
+                    let c = affine.as_coeffs();
+                    (ox + c[4], oy + c[5])
+                }
+                None => (ox, oy),
+            };
+            if node.label() == Some("Clear")
+                && let Some(b) = node.bounds()
+            {
+                clear_rect = Some((
+                    (nx + b.x0) as f32,
+                    (ny + b.y0) as f32,
+                    (nx + b.x1) as f32,
+                    (ny + b.y1) as f32,
+                ));
+            }
+            for &child in node.children() {
+                stack.push((child, (nx, ny)));
+            }
+        }
+        let clear_bounds = clear_rect.expect("Clear button mounted when query is non-empty");
+
+        let pt = Point::new(
+            CssPx((clear_bounds.0 + clear_bounds.2) * 0.5),
+            CssPx((clear_bounds.1 + clear_bounds.3) * 0.5),
+        );
+        for action in [PointerAction::Pressed, PointerAction::Released] {
+            harness.deliver_to_first(SurfaceEvent::Pointer {
+                action,
+                event: PointerEvent::mouse(pt).with_button(PointerButton::Primary),
+                modifiers: Modifiers::NONE,
+                timestamp: Timestamp::ORIGIN,
+            });
+        }
+        harness.settle(8);
+
+        assert_eq!(query.get_untracked(), "");
+        assert_eq!(cleared_driver.get(), 1);
+
+        harness.shut_down();
+        Ok(())
+    };
+
+    zgui::app()
+        .with_title("input-field-pill-test")
+        .with_size(320.0, 160.0)
+        .with_renderer(Box::new(noop_renderer))
+        .run_on(driver, move || {
+            let gds = Gds::try_current().unwrap_or_else(|| Gds::install(Scope::default()));
+            gds.i18n().install(Language::English).expect("en-US");
+            let query = RwSignal::new_local(String::new());
+            let c_ref = NodeRef::new();
+            let r_ref = NodeRef::new();
+            *query_view.borrow_mut() = Some(query);
+            *compact_view.borrow_mut() = Some(c_ref);
+            *regular_view.borrow_mut() = Some(r_ref);
+            let cleared_cb = Rc::clone(&cleared_view);
+            view! {
+                column(style:width = "260px", style:gap = "8px") {
+                    InputField(
+                        value = query,
+                        placeholder = "Filter this folder…",
+                        leading_icon = IconName::Search,
+                        clearable = true,
+                        compact = true,
+                        node_ref = c_ref,
+                        on_clear = UnsyncCallback::new(move |()| {
+                            cleared_cb.set(cleared_cb.get() + 1);
+                        }),
+                    )
+                    InputField(
+                        placeholder = "Regular field",
+                        node_ref = r_ref,
+                    )
+                }
+            }
+        })
+        .expect("headless InputField test ran");
 }

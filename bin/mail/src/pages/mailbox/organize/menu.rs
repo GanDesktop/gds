@@ -2,7 +2,7 @@ use super::*;
 use gds::ui::{
     IconButtonProps, IconName,
     button::ButtonSize,
-    menu::{AnchoredMenuProps, MenuEntry, MenuIcon, MenuModel, render_entries},
+    menu::{AnchoredMenuProps, MenuModel, render_entries},
 };
 use zgui::reactive::UnsyncCallback;
 use zgui_ui_primitives::{Align, Placement, Side};
@@ -60,14 +60,158 @@ impl Organize {
         open: RwSignal<bool, LocalStorage>,
     ) {
         if let Some(targets) = self.targets(mail, true) {
-            let mut commands = MenuModel::new();
-            self.commands(mail, &mut commands, targets, open);
-            model.push(MenuEntry::Submenu {
-                label: text("mail-org-actions"),
-                icon: Some(MenuIcon::from(IconName::FolderInput)),
-                entries: commands.entries,
-            });
+            model.separator();
+            self.commands(mail, model, targets, open);
         }
+    }
+
+    pub(in crate::pages::mailbox) fn row_context_model(
+        self,
+        mail: Mailbox,
+        index: usize,
+        unread: bool,
+        starred: bool,
+        remote: Option<u32>,
+    ) -> MenuModel {
+        let mut model = MenuModel::new();
+        model.item(
+            text("mail-reply"),
+            Some(IconName::Reply),
+            gds::ui::Shortcut::parse("Ctrl+R"),
+            false,
+            false,
+            UnsyncCallback::new(move |_| {
+                mail.reader.messages.with_untracked(|ms| {
+                    if let Some(message) = ms.get(index) {
+                        if !message.body_cached {
+                            mail.open_message(index);
+                            mail.download_selected();
+                            return;
+                        }
+                        mail.prepare_compose();
+                        mail.draft
+                            .respond(message, super::super::compose::Response::Reply);
+                    }
+                });
+            }),
+        );
+        if let (Some(epoch), Some(uid)) = (mail.folder.epoch.get_untracked(), remote) {
+            let folder = mail.folder.active.get_untracked();
+            let targets = if self.in_selection() && self.picked(uid) {
+                self.targets(mail, false).unwrap_or(Targets {
+                    folder,
+                    epoch,
+                    uids: vec![uid],
+                })
+            } else {
+                Targets {
+                    folder,
+                    epoch,
+                    uids: vec![uid],
+                }
+            };
+            model.separator();
+            let seen_targets = targets.clone();
+            model.item(
+                text(if unread {
+                    "mail-org-seen"
+                } else {
+                    "mail-org-unseen"
+                }),
+                Some(if unread {
+                    IconName::Eye
+                } else {
+                    IconName::Circle
+                }),
+                None,
+                self.busy.get_untracked(),
+                false,
+                UnsyncCallback::new(move |_| {
+                    self.submit(mail, seen_targets.clone(), Action::Seen(unread));
+                }),
+            );
+            let star_targets = targets.clone();
+            model.item(
+                text(if starred {
+                    "mail-org-unstar"
+                } else {
+                    "mail-org-star"
+                }),
+                Some(if starred {
+                    IconName::StarOff
+                } else {
+                    IconName::Star
+                }),
+                None,
+                self.busy.get_untracked(),
+                false,
+                UnsyncCallback::new(move |_| {
+                    self.submit(mail, star_targets.clone(), Action::Star(!starred));
+                }),
+            );
+            let label_targets = targets.clone();
+            model.item(
+                text("mail-label-title"),
+                Some(IconName::Tag),
+                None,
+                self.busy.get_untracked(),
+                false,
+                UnsyncCallback::new(move |_| {
+                    self.show_labels(mail, label_targets.clone());
+                }),
+            );
+            model.item(
+                text("mail-reminder-set"),
+                Some(IconName::Clock),
+                None,
+                false,
+                false,
+                UnsyncCallback::new(move |_| {
+                    mail.open_message(index);
+                    mail.reminders.offer(mail);
+                }),
+            );
+            model.separator();
+            let folders = mail.folder.available.get_untracked();
+            if self.resolve(&folders, Role::Archive).as_deref() != Some(&targets.folder)
+                || Self::gmail_archive_here(mail, Role::Archive, &targets.folder)
+            {
+                let arch_targets = targets.clone();
+                model.item(
+                    text("mail-org-archive"),
+                    Some(IconName::Archive),
+                    gds::ui::Shortcut::parse("A"),
+                    self.busy.get_untracked() || !self.mappings_loaded.get_untracked(),
+                    false,
+                    UnsyncCallback::new(move |_| {
+                        self.special(mail, Role::Archive, arch_targets.clone());
+                    }),
+                );
+            }
+            let move_targets = targets.clone();
+            model.item(
+                text("mail-org-move"),
+                Some(IconName::FolderInput),
+                None,
+                self.busy.get_untracked(),
+                false,
+                UnsyncCallback::new(move |_| {
+                    self.show(Dialog::Pick(Purpose::Move(move_targets.clone(), false)));
+                }),
+            );
+            let trash_targets = targets.clone();
+            model.item(
+                text("mail-org-trash"),
+                Some(IconName::Trash),
+                gds::ui::Shortcut::parse("Delete"),
+                self.busy.get_untracked() || !self.mappings_loaded.get_untracked(),
+                true,
+                UnsyncCallback::new(move |_| {
+                    self.special(mail, Role::Trash, trash_targets.clone());
+                }),
+            );
+        }
+        model
     }
     fn commands(
         self,
@@ -139,25 +283,27 @@ impl Organize {
                     key,
                     icon,
                     !self.mappings_loaded.get(),
-                    false,
+                    role == Role::Trash,
                     Box::new(move || self.special(mail, role, t.clone())),
                 );
             }
         }
-        let good = targets.clone();
-        item(
-            "mail-org-not-junk",
-            IconName::CircleCheck,
-            false,
-            false,
-            Box::new(move || {
-                self.submit(
-                    mail,
-                    good.clone(),
-                    crate::features::transport::junk::Verdict::Good,
-                )
-            }),
-        );
+        if self.resolve(&folders, Role::Junk).as_deref() == Some(&targets.folder) {
+            let good = targets.clone();
+            item(
+                "mail-org-not-junk",
+                IconName::CircleCheck,
+                false,
+                false,
+                Box::new(move || {
+                    self.submit(
+                        mail,
+                        good.clone(),
+                        crate::features::transport::junk::Verdict::Good,
+                    )
+                }),
+            );
+        }
         if !targets.folder.eq_ignore_ascii_case("INBOX")
             && self.resolve(&folders, Role::Junk).as_deref() != Some(&targets.folder)
         {
@@ -196,64 +342,9 @@ impl Organize {
     pub(in crate::pages::mailbox) fn tools(self, mail: Mailbox) -> AnyView {
         let menu = self.menu(mail, false);
         AnyView::new(view! {row(class="mail-org-list-tools"){
-            {move||self.selection.with(|s|s.active.then(||{let count=s.chosen.len() as i64;view!{text(class="mail-list-count"){{gds::t_untracked!("mail-org-selected",count)}}}}))}
             IconButton(icon=IconName::ListTodo,label=text("mail-org-select"),size=ButtonSize::IconSm,toggled=Signal::derive_local(move||self.in_selection()),
                 on:click=move |_|{if self.selection.with_untracked(|s|s.active){self.reset()}else{self.selection.update(|s|s.active=true);}}) {}
             {menu}
         }})
-    }
-    pub(in crate::pages::mailbox) fn app_entries(
-        self,
-        mail: Mailbox,
-        model: &mut MenuModel,
-        open: RwSignal<bool, LocalStorage>,
-    ) {
-        if !mail.account.with_value(|a| a.has_incoming()) {
-            return;
-        }
-        model.item(
-            text("mail-rules-title"),
-            Some(IconName::ListTodo),
-            None,
-            false,
-            false,
-            UnsyncCallback::new(move |_| {
-                open.set(false);
-                self.open_rules(mail);
-            }),
-        );
-        model.item(
-            text("mail-sieve-title"),
-            Some(IconName::ListTodo),
-            None,
-            false,
-            false,
-            UnsyncCallback::new(move |_| {
-                open.set(false);
-                self.open_sieve(mail);
-            }),
-        );
-        model.item(
-            text("mail-junk-title"),
-            Some(IconName::CircleAlert),
-            None,
-            false,
-            false,
-            UnsyncCallback::new(move |_| {
-                open.set(false);
-                self.open_junk(mail)
-            }),
-        );
-        model.item(
-            text("mail-org-management"),
-            Some(IconName::Folder),
-            None,
-            false,
-            false,
-            UnsyncCallback::new(move |_| {
-                open.set(false);
-                self.show(Dialog::Manage);
-            }),
-        );
     }
 }

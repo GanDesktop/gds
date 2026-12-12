@@ -218,9 +218,9 @@ fn verify_d4_closure(base: &RgbaImage) {
         ),
     ];
 
-    let canonical_set: HashSet<(u16, bool, bool)> = elements
+    let canonical_set: HashSet<(OrthogonalRotation, bool, bool)> = elements
         .iter()
-        .map(|(_, tf)| (tf.spec.rotation.degrees(), tf.spec.flip_h, tf.spec.flip_v))
+        .map(|(_, tf)| (tf.spec.rotation, tf.spec.flip_h, tf.spec.flip_v))
         .collect();
     assert_eq!(canonical_set.len(), 8, "all 8 D4 elements must be distinct");
 
@@ -229,7 +229,7 @@ fn verify_d4_closure(base: &RgbaImage) {
             let composed = state.apply_spatial_transform(op);
             assert_canonical_spec(composed.spec);
             assert!(canonical_set.contains(&(
-                composed.spec.rotation.degrees(),
+                composed.spec.rotation,
                 composed.spec.flip_h,
                 composed.spec.flip_v,
             )));

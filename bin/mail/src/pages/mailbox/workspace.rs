@@ -1,5 +1,7 @@
-//! Display and account notification preferences for the native mail workspace.
-use crate::widgets::settings::{self as controls, Category as Page};
+//! Unified Settings Center and workspace display preferences for GDS Mail.
+use crate::entities::{extensions::Headers, protection::Scheme};
+use crate::widgets::settings as controls;
+pub(super) use crate::widgets::settings::Category as Page;
 mod display;
 mod notifications;
 mod reading;
@@ -20,6 +22,13 @@ use zgui::view::Scoped;
 
 type AccountBack = Rc<dyn Fn()>;
 
+#[derive(Clone, Copy, PartialEq, Eq, Hash)]
+pub(super) enum RulesTab {
+    Local,
+    Sieve,
+    Junk,
+}
+
 #[derive(Clone, Copy)]
 pub(super) struct Panel {
     display: display::Panel,
@@ -27,6 +36,7 @@ pub(super) struct Panel {
     pub(super) can_split: Signal<bool, LocalStorage>,
     pub(super) split: Signal<bool, LocalStorage>,
     page: RwSignal<Page, LocalStorage>,
+    extension_headers: RwSignal<Option<Headers>, LocalStorage>,
     previous: RwSignal<Option<Page>, LocalStorage>,
     account_back: StoredValue<Vec<AccountBack>, LocalStorage>,
     focus: NodeRef,
@@ -34,6 +44,7 @@ pub(super) struct Panel {
     error: RwSignal<String>,
     seconds: RwSignal<String, LocalStorage>,
 }
+
 impl Panel {
     pub(super) fn new(
         width: Signal<f32, LocalStorage>,
@@ -46,7 +57,7 @@ impl Panel {
             .map(ToString::to_string)
             .unwrap_or_default();
         let layout = saved.unwrap_or_default();
-        let can_split = Signal::derive_local(move || width.get() >= 820.);
+        let can_split = Signal::derive_local(move || width.get() >= 860.);
         let layout = RwSignal::new(layout);
         let split = Signal::derive_local(move || {
             can_split.get()
@@ -60,7 +71,8 @@ impl Panel {
             layout,
             can_split,
             split,
-            page: RwSignal::new_local(Page::Appearance),
+            page: RwSignal::new_local(Page::General),
+            extension_headers: RwSignal::new_local(None),
             previous: RwSignal::new_local(None),
             account_back: StoredValue::new_local(Vec::new()),
             focus: NodeRef::new(),
@@ -69,11 +81,13 @@ impl Panel {
             seconds: RwSignal::new_local(layout.get_untracked().seconds.to_string()),
         }
     }
+
     pub(super) fn flex(self, subject: bool) -> Option<String> {
         let p = self.layout.get();
         (self.can_split.get() && !self.split.get())
             .then(|| format!("{} 1 0%", if subject { p.subject } else { 100 - p.subject }))
     }
+
     pub(super) fn date_width(self) -> Option<String> {
         let p = self.layout.get();
         (self.can_split.get() && !self.split.get()).then(|| {
@@ -95,12 +109,14 @@ impl Panel {
             format!("{width}px")
         })
     }
+
     pub(super) fn panel_size(self, mail: Mailbox, first: f64) {
         let n = first.round() as u16;
         if (32..=56).contains(&n) && n != self.layout.get_untracked().pane {
             self.change(mail, Change::Pane(n));
         }
     }
+
     pub(super) fn change(self, mail: Mailbox, c: Change) {
         match prefs::update(c) {
             Ok(p) => {
@@ -113,6 +129,9 @@ impl Panel {
                 if matches!(c, Change::Zoom(_)) {
                     mail.reader.zoom.set(p.zoom);
                 }
+                if matches!(c, Change::DarkPaperSheet(_)) {
+                    mail.reader.dark_paper_sheet.set(p.dark_paper_sheet);
+                }
                 if matches!(c, Change::Split(_)) && !self.split.get_untracked() {
                     mail.reader.showing_reader.set(false);
                     mail.restore_list();
@@ -124,6 +143,7 @@ impl Panel {
             }
         }
     }
+
     fn refresh(self, mail: Mailbox) {
         self.error.set(String::new());
         match prefs::layout() {
@@ -149,7 +169,7 @@ impl Panel {
         }
         if !mail.location.contains_untracked(settings) {
             self.refresh(mail);
-            self.page.set(Page::Appearance);
+            self.page.set(Page::General);
         }
         mail.open_subpage(settings);
     }
@@ -167,15 +187,40 @@ impl Panel {
         mail.open_subpage(super::Subpage::Settings);
     }
 
+    pub(super) fn show_page(self, mail: Mailbox, target: Page) {
+        self.refresh(mail);
+        self.page.set(target);
+        mail.open_subpage(super::Subpage::Settings);
+    }
+
+    pub(super) fn show_security(self, mail: Mailbox, scheme: Scheme) {
+        self.show_page(
+            mail,
+            match scheme {
+                Scheme::OpenPgp => Page::OpenPgp,
+                Scheme::Smime => Page::Smime,
+            },
+        );
+    }
+
+    pub(super) fn show_storage_diagnostics(self, mail: Mailbox) {
+        self.show_page(mail, Page::Diagnostics);
+    }
+
+    pub(super) fn show_extensions(self, mail: Mailbox, selected: Option<Headers>) {
+        self.extension_headers.set(selected);
+        self.show_page(mail, Page::Extensions);
+    }
+
     fn navigate(self, mail: Mailbox, next: Page) {
         let current = self.page.get_untracked();
         if current == next {
             return;
         }
         if next == Page::Accounts {
-            self.previous.set(Some(current));
             mail.profiles.new_account.set(false);
         }
+        self.previous.set(None);
         self.page.set(next);
     }
 
@@ -223,20 +268,37 @@ impl Panel {
         })
     }
 
+    pub(super) fn toolbar_title(self) -> Signal<String, LocalStorage> {
+        Signal::derive_local(move || {
+            let page = self.page.get();
+            match page.group() {
+                Some(group) => format!(
+                    "{} › {} › {}",
+                    i18n::text("mail-settings-title"),
+                    i18n::text(group),
+                    i18n::text(page.label())
+                ),
+                None => format!(
+                    "{} › {}",
+                    i18n::text("mail-settings-title"),
+                    i18n::text(page.label())
+                ),
+            }
+        })
+    }
+
     pub(super) fn content(self, mail: Mailbox) -> AnyView {
-        zgui::view::install_stylesheet(
-            "mail-workspace-settings",
-            include_str!("workspace/settings.css"),
-        );
         AnyView::new(view! {
             column(
-                class="mail-settings-content",node_ref=self.focus,tabindex=Focus::Programmatic,
+                class = "mail-settings-content",
+                node_ref = self.focus,
+                tabindex = Focus::Programmatic,
             ) {
                 for selected in move || {
-                    let page=self.page.get();
+                    let page = self.page.get();
                     [(page, page == Page::Accounts && mail.profiles.new_account.get())]
-                }, key=|item: &(Page,bool)| *item {
-                    {Scoped::new(move || self.contents(mail,selected.0))}
+                }, key = |item: &(Page, bool)| *item {
+                    {Scoped::new(move || self.contents(mail, selected.0))}
                 }
             }
         })
@@ -244,16 +306,39 @@ impl Panel {
 
     fn contents(self, mail: Mailbox, page: Page) -> AnyView {
         let fields = match page {
-            Page::Appearance => self.display.view(),
+            Page::General => AnyView::new(view! {
+                column(class = "gds-setting-form") {
+                    {self.display.general_view(self.focus)}
+                    {self.notifications_section(mail)}
+                }
+            }),
+            Page::Appearance => self.display.appearance_view(self.focus),
             Page::Reading => self.reading(mail),
-            Page::Notifications => self.notifications(mail),
             Page::Accounts => return super::accounts::view(mail),
+            Page::LocalRules => mail.organize.embedded_rules(mail, RulesTab::Local),
+            Page::Sieve => mail.organize.embedded_rules(mail, RulesTab::Sieve),
+            Page::Junk => mail.organize.embedded_rules(mail, RulesTab::Junk),
+            Page::OpenPgp => super::openpgp::settings_view(mail),
+            Page::Smime => super::smime::settings_view(mail),
+            Page::Storage => mail.storage.embedded_storage(mail),
+            Page::Backup => mail.storage.embedded_backup(mail),
+            Page::Diagnostics => mail.diagnostics.embedded_view(
+                move |export| mail.files.save(export),
+                move |checks| mail.guide.troubleshoot(mail, checks),
+                move || mail.privacy.show_settings(),
+            ),
+            Page::Extensions => {
+                super::extensions::settings_view(mail, self.extension_headers.get_untracked())
+            }
         };
         AnyView::new(view! {
-            SettingsPage(heading=Signal::derive_local(move || i18n::text(page.label()))) {
+            SettingsPage(
+                heading = Signal::derive_local(move || i18n::text(page.label())),
+                hide_heading = true,
+            ) {
                 {fields}
                 {move || (!self.error.get().is_empty()).then(|| view! {
-                    text(class="gds-setting-error", a11y:role=Role::Alert) {{move || self.error.get()}}
+                    text(class = "gds-setting-error", a11y:role = Role::Alert) {{move || self.error.get()}}
                 })}
             }
         })
@@ -266,12 +351,14 @@ impl Mailbox {
             .with_value(|a| a.incoming_key())
             .unwrap_or_else(|_| "local-files".into())
     }
+
     pub(super) fn restore_order(self, folder: &str) {
         match prefs::order(&self.settings_key(), folder) {
             Ok(v) => self.listing.order.set(v),
             Err(e) => self.status.set(e.to_string()),
         }
     }
+
     pub(super) fn save_order(self) {
         if let Err(e) = prefs::set_order(
             &self.settings_key(),

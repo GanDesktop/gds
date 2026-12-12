@@ -29,8 +29,6 @@ struct Services {
     fonts: std::sync::Arc<crate::service::fonts::SystemFonts>,
     #[cfg(feature = "file-inspection")]
     thumbnail_quota: std::sync::Arc<crate::service::file_inspection::ExternalSemaphore>,
-    #[cfg(feature = "remote")]
-    keyring: std::sync::Arc<crate::service::remote::keyring::Keyring>,
     owner: Owner,
     tasks: Tasks,
     #[cfg(feature = "appearance")]
@@ -141,8 +139,6 @@ impl Gds {
             thumbnail_quota: _process
                 .map(|p| p.thumbnail_quota.clone())
                 .unwrap_or_default(),
-            #[cfg(feature = "remote")]
-            keyring: _process.map(|p| p.keyring.clone()).unwrap_or_default(),
             owner,
             tasks,
             #[cfg(feature = "appearance")]
@@ -207,11 +203,6 @@ impl Gds {
         self.services().thumbnail_quota.clone()
     }
 
-    #[cfg(feature = "remote")]
-    pub fn keyring(&self) -> std::sync::Arc<crate::service::remote::keyring::Keyring> {
-        self.services().keyring.clone()
-    }
-
     pub fn tasks(&self) -> &Tasks {
         &self.services().tasks
     }
@@ -232,5 +223,7 @@ impl Gds {
     }
 }
 
+#[cfg(test)]
+pub(crate) mod test_support;
 #[cfg(test)]
 mod tests;

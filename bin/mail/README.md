@@ -353,18 +353,18 @@ gds-mail actions apply trash --folder INBOX --epoch 42 --uid 11 --to Trash
 
 **Outlook 的 winmail.dat。** 阅读窗中点「Outlook 封装」解包。邮件自身的 MIME 纯文本直接可读；展开后分别列出普通附件、RTF 正文和会议元数据。可预览 PDF、另存普通附件或将完整的 `message.rtf` 交给系统应用打开。会议显示类名、主题、UTC 起止和地点。点「另存原始封装」可以保留整个文件，包括 OLE、嵌套 MAPI 对象和未解释的 Outlook 属性。封装截断或校验失败时仍可另存；若 MIME 传输编码损坏，则可保存带 `.encoded` 后缀的原始编码数据。仅缓存邮件头时先下载正文，再展开封装。[微软 TNEF 规范](https://learn.microsoft.com/en-us/openspecs/exchange_server_protocols/ms-oxtnef/c27c89ec-7f8b-48d3-9e27-dc7600d23854) · [RTF 压缩规范](https://learn.microsoft.com/en-us/openspecs/exchange_server_protocols/ms-oxrtfcp/)
 
-### 答复邀请并保存到本地日历
+### 答复会议邀请与系统日历移交
 
-从收件账户打开会议邀请。卡片列出获邀地址、组织者、原时区和本地时间。首次答复时填写目标日历名称，然后选择「参加」「暂定」或「拒绝」。GDS 将选择保存到本账户的本地日历，并向组织者发送 iTIP `REPLY`。若一个邀请同时列出本账户的多个地址，先在卡片中选择实际参加的身份。侧栏「本地日历」可查看保存的会议、所属日历及参与状态，关闭日程窗即可回到邮件。
+从收件账户打开会议邀请。卡片以对齐的元信息列表展示本地时间（跨时区时附带发送方原始时间）、地点、组织者与受邀身份，底部操作栏提供 **「参加」「暂定」「拒绝」** 与 **「用日历打开」「保存 .ics」**。点击答复后，GDS Mail 通过当前账户向组织者发送 RFC 6047 iMIP `REPLY` 回信并记录答复状态；日程管理与多日历同步遵循桌面 `text/calendar` MIME 边界，直接由系统默认日历应用（以及未来独立的 `gds-calendar`）承接。
 
-改期邀请沿用原日历。客户端以 UID 及单次会议的 RECURRENCE-ID 区分事件，按 SEQUENCE 和 DTSTAMP 判断修订先后；旧版本或内容冲突会提示。同一版本重复选择相同答复只会引用已保存的结果。收到取消通知后点「应用会议取消」，保留上次已知的时间和地点并标为已取消。取消操作和单纯阅读均不会投递邮件。离线答复保存在发件箱，可在恢复后点「发送待投递回复」。结果未知时先在发件箱核对服务器状态。[iTIP 修订次序](https://www.rfc-editor.org/rfc/rfc5546.html#section-2.1.5) · [iMIP 邮件封装](https://www.rfc-editor.org/rfc/rfc6047.html#section-2.4)
+若一个邀请同时列出本账户的多个地址，先在卡片中选择实际参加的身份。客户端以 UID 及单次会议的 RECURRENCE-ID 区分事件，按 SEQUENCE 和 DTSTAMP 判断修订先后；旧版本或内容冲突会提示。离线答复保存在发件箱，恢复后可点「重新发送」。收到取消通知时卡片会标注取消状态，可直接点「用日历打开」交给系统日历应用同步移除。[iTIP 修订次序](https://www.rfc-editor.org/rfc/rfc5546.html#section-2.1.5) · [iMIP 邮件封装](https://www.rfc-editor.org/rfc/rfc6047.html#section-2.4)
 
-只有从当前收件账户打开、含匹配 MIME 方法、组织者地址与唯一 From 地址相符，且能匹配本账户获邀身份的 REQUEST 或 CANCEL 才提供操作。省略 ATTENDEE 的取消通知可匹配已有事件。这里的地址比对不提供密码学身份验证。独立 EML、转交他人代办的邀请和不支持的范围更新仍可预览或保存原件。RSVP 保存在选定的本地日历。下面的服务器日历另行连接，双方不会自动复制会议邀请。
+只有从当前收件账户打开、含匹配 MIME 方法、组织者地址与唯一 From 地址相符，且能匹配本账户获邀身份的 REQUEST 或 CANCEL 才提供答复操作。这里的地址比对不提供密码学身份验证。独立 EML、转交他人代办的邀请和不支持的范围更新仍可预览、保存或用系统日历打开。
 
 ```sh
 gds-mail headers --folder INBOX
 gds-mail meetings show --folder INBOX --epoch 42 --uid 7
-gds-mail meetings respond --folder INBOX --epoch 42 --uid 7 accept --calendar 工作
+gds-mail meetings respond --folder INBOX --epoch 42 --uid 7 accept
 gds-mail meetings list
 ```
 
@@ -373,27 +373,6 @@ gds-mail meetings list
 ```sh
 nix develop --impure --expr 'import ./bin/mail/tests/desktop-shell.nix' -c \
   bash -c '"$GDS_MAIL_FIXTURE_PYTHON" -B bin/mail/tests/meetings.py target/native-mail/debug/gds-mail'
-nix develop --impure --expr 'import ./bin/mail/tests/desktop-shell.nix' -c \
-  bash -c '"$GDS_MAIL_FIXTURE_PYTHON" -B bin/mail/tests/desktop_open.py target/native-mail/debug/gds-mail --meetings'
-```
-
-### 在日程中连接 CalDAV 日历
-
-从侧栏打开「本地日历」，选择「服务器日历 → 连接日历」。输入供自己识别的名称、服务商提供的具体日历集合 URL、用户名和密码。团队日历和个人日历可以分别连接。每个集合归属于当前收件账户，密码保存在桌面密钥环。使用 HTTPS；回环测试服务可用 HTTP。服务器可通过账户已配置的代理和证书信任设置连接。
-
-打开一个日历可浏览未来 90 天的日程，也保留前一天供错过的提醒使用。「编辑本次日程」可调整开始时间、设置提前 0 至 10080 分钟的显示提醒，或确认取消选中的一次。对于有时区的日程，编辑框使用带 UTC 偏移的时间。对于全天日程，输入日期。服务器上的重复规则、原始单次标识和相邻日期保留。多人会议由组织者及邮件邀请流程处理；针对「本次及所有后续」的系列在此只读。遇到其他客户端已修改的版本，请先刷新核对，再提交自己的修改。[CalDAV 条件写入](https://www.rfc-editor.org/rfc/rfc4791.html#section-5.3.4) · [iCalendar 单次标识](https://www.rfc-editor.org/rfc/rfc5545.html#section-3.8.4.4)
-
-收件工作区打开且在线时，日历约每五分钟同步一次，也可用「刷新」立即查看变更。失去写权限后仍可读，失去读权限时保留上次快照、暂停同步与提醒。恢复读权限后点击刷新，密码有变动时选「更新密码」。断开日历会移除本机缓存与凭据，服务器保留原记录。离线模式可阅览缓存。
-
-到期时，在线客户端先核对服务器，避免为其他设备刚取消的日程提醒；暂时连不上时稍后重试。显式离线时按最近缓存提醒。相同发生时间的提醒跨窗口和重启最多提示一次，最长补发过去 24 小时。「设置 → 通知」中的提醒开关控制显示。桌面守护进程收到通用的日程提醒，具体名称只出现在应用内。退出所有邮件窗口后不运行后台提醒服务。[iCalendar 显示提醒](https://www.rfc-editor.org/rfc/rfc5545.html#section-3.6.6)
-
-命令行入口为 `gds-mail meetings calendars --help`，可用 `list` 查看已连接集合，`events ID` 查阅缓存，`sync ID` 立即同步。`add` 和 `reconnect` 从标准输入读取密码。以下回归只使用临时用户目录与私有桌面会话，图形测试沿用上文的本地 GreenMail 夹具。
-
-```sh
-nix develop --impure --expr 'import ./bin/mail/tests/desktop-shell.nix' -c \
-  python3 -B bin/mail/tests/caldav.py target/native-mail/debug/gds-mail
-nix develop --impure --expr 'import ./bin/mail/tests/notification-shell.nix' -c \
-  python3 -B bin/mail/tests/caldav_gui.py target/native-mail/debug/gds-mail
 ```
 
 ### 统一收件箱和已保存搜索

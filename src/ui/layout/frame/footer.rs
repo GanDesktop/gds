@@ -17,19 +17,6 @@ pub fn Footer(
 ) -> impl IntoView {
     super::install_frame_stylesheets();
 
-    if sidebar_status.is_none() && status.is_none() && controls.is_none() && extras.is_none() {
-        return AnyView::new(view! {
-            row(
-                class = "gds-footer gds-footer--legacy",
-                style:height = format!("{FOOTER_HEIGHT}px"),
-                class = class,
-                {..attrs}
-            ) {
-                {children.map(Children::into_view_once)}
-            }
-        });
-    }
-
     let sidebar_width = FrameContext::current().and_then(|ctx| ctx.sidebar_width);
     let divider = vertical_divider(sidebar_width);
 

@@ -147,7 +147,6 @@ impl Migration {
             {move||{let s=self.notice.get();(!s.is_empty()).then(|| AnyView::new(view!{text(class="mail-migration-notice") {{s}}}))}}
             DialogFooter {
                 Button(size=ButtonSize::Sm,disabled=picking,on:click=move |_|self.preview(mail)) {{text("mail-migration-preview")}}
-                Button(size=ButtonSize::Sm,variant=ButtonVariant::Ghost,on:click=move |_|self.close()) {{text("mail-close")}}
             }
         }})
     }

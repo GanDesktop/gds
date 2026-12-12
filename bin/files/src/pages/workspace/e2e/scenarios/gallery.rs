@@ -16,15 +16,10 @@ use gds::appearance::theme::{Appearance, BuiltinTheme, ModePreference, Source};
 use gds::i18n::Language;
 use gds::service::desktop::protocol::chooser;
 use gds::service::remote::Address;
-use gds::ui::frame::FrameProps;
-use gds::ui::picker::directory::{
-    DirectoryPicker, DirectoryPickerDialogProps, Entry as DirEntry, Location as DirLocation,
-    Page as DirPage,
-};
-use gds::ui::window::{TitleBarProps, workspace_options};
+use gds::ui::window::workspace_options;
 use zgui::geom::{CssPx, DevicePx, Point, Size};
 use zgui::platform::{AppHandler, Surface, SurfaceEvent, SurfaceId};
-use zgui::prelude::{AnyView, GetUntracked, RwSignal, Set, UnsyncCallback};
+use zgui::prelude::{AnyView, Set};
 use zgui::runtime::try_use_windows;
 use zgui::view;
 use zgui::vocab::{
@@ -231,112 +226,6 @@ fn open_picker_window(
     Ok((surface, slot))
 }
 
-fn capture_remote_directory_picker(ctx: &mut GalleryCtx<'_>, browser: &Browser) -> Result<()> {
-    let remote_dir_picker_slot: Rc<RefCell<Option<DirectoryPicker>>> = Rc::new(RefCell::new(None));
-    let remote_dir_picker_out = Rc::clone(&remote_dir_picker_slot);
-    let remote_picker_surface = open_secondary_and_wait(ctx.harness, || {
-        browser.services().owner.with(|| {
-            if let Some(windows) = try_use_windows() {
-                let opts = workspace_options("Remote Directory Picker", None)
-                    .with_size(GALLERY_WIDTH, GALLERY_HEIGHT);
-                let picker_slot = Rc::clone(&remote_dir_picker_out);
-                windows.open(opts, move || {
-                    let _ = Gds::current().appearance().install_window_sheet();
-                    let loader: gds::ui::picker::directory::Loader = Rc::new(|req| {
-                        let path = req.path.unwrap_or_else(|| "/srv/shared/projects".into());
-                        Box::pin(async move {
-                            Ok(DirPage {
-                                location: DirLocation {
-                                    path: path.clone(),
-                                    label: "projects".into(),
-                                },
-                                parent: Some("/srv/shared".into()),
-                                ancestors: vec![
-                                    DirLocation {
-                                        path: "/".into(),
-                                        label: "/".into(),
-                                    },
-                                    DirLocation {
-                                        path: "/srv".into(),
-                                        label: "srv".into(),
-                                    },
-                                    DirLocation {
-                                        path: "/srv/shared".into(),
-                                        label: "shared".into(),
-                                    },
-                                    DirLocation {
-                                        path: path.clone(),
-                                        label: "projects".into(),
-                                    },
-                                ],
-                                entries: vec![
-                                    DirEntry {
-                                        location: DirLocation {
-                                            path: format!("{path}/assets"),
-                                            label: "assets".into(),
-                                        },
-                                        hidden: false,
-                                    },
-                                    DirEntry {
-                                        location: DirLocation {
-                                            path: format!("{path}/backups"),
-                                            label: "backups".into(),
-                                        },
-                                        hidden: false,
-                                    },
-                                    DirEntry {
-                                        location: DirLocation {
-                                            path: format!("{path}/docs"),
-                                            label: "docs".into(),
-                                        },
-                                        hidden: false,
-                                    },
-                                    DirEntry {
-                                        location: DirLocation {
-                                            path: format!("{path}/releases"),
-                                            label: "releases".into(),
-                                        },
-                                        hidden: false,
-                                    },
-                                ],
-                                next_cursor: None,
-                            })
-                        })
-                    });
-                    let dir_picker = DirectoryPicker::with_path(loader, "/srv/shared/projects");
-                    *picker_slot.borrow_mut() = Some(dir_picker.clone());
-                    let open_sig = RwSignal::new_local(true);
-                    view! {
-                        Frame(without_sidebar = true) {
-                            TitleBar(title = "sftp://files.gandesktop.org/srv/shared")
-                            box(
-                                style:flex = "1 1 0%",
-                                style:background-color = "var(--gds-content-bg, var(--gds-content))"
-                            ) {
-                                DirectoryPickerDialog(
-                                    open = open_sig,
-                                    picker = dir_picker,
-                                    on_select = UnsyncCallback::new(|_| {}),
-                                )
-                            }
-                        }
-                    }
-                });
-            }
-        });
-    })?;
-    if let Some(ref picker) = *remote_dir_picker_slot.borrow() {
-        let _ = wait_until(ctx.harness, Duration::from_secs(2), |_| {
-            !picker.rows().get_untracked().is_empty()
-        });
-        picker.select_row(0);
-        pump_frames(ctx.harness);
-    }
-    ctx.snap_surface("18-dialog-remote-directory-picker", &remote_picker_surface)?;
-    close_secondary(ctx.harness, &remote_picker_surface);
-    Ok(())
-}
-
 fn gallery_artifacts_dir() -> Result<PathBuf> {
     let artifacts = match std::env::var_os("GDS_E2E_ARTIFACTS") {
         Some(dir) if !dir.is_empty() => PathBuf::from(dir),
@@ -408,7 +297,6 @@ pub(in super::super) fn execute_gallery(
     gds::ui::logs::init(gds::ui::logs::Options {
         app_id: Some(APP_ID.into()),
         app_name: APP_NAME.into(),
-        ignored_contexts: &["GdsTerminal", "Input", "textarea", "input"],
     });
 
     let launch = WorkspaceLaunch {
@@ -945,9 +833,6 @@ pub(in super::super) fn execute_gallery(
             ctx.snap_surface("18b-picker-remote-local-notice", &save_picker_surface)?;
         }
         close_secondary(ctx.harness, &save_picker_surface);
-
-        // 18: Remote Directory Picker modal dialog (`DirectoryPickerDialog`).
-        capture_remote_directory_picker(&mut ctx, &browser)?;
 
         // 19: Application menu, file context menu, column config dialog, status popover.
         Navigator(&browser).open(Location::from(&docs));

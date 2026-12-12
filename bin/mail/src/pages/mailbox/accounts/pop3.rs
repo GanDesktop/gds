@@ -75,7 +75,7 @@ impl Manager {
         self.page.screen(
             text("mail-pop-title"),
             Some(move || self.page.go(Panel::List)),
-            actions,
+            Some(actions),
             body,
         )
     }
@@ -144,7 +144,7 @@ impl Manager {
         self.page.screen(
             p.settings.name,
             Some(move || self.go(Route::List)),
-            actions,
+            Some(actions),
             body,
         )
     }
@@ -174,29 +174,29 @@ impl Manager {
             text{{gds::t_untracked!("mail-pop-review-count",count=count as i64)}}
             {move ||plan.rows.iter().skip(self.offset.get()).take(25).cloned().map(|r|view!{SettingRow{SettingLabel{
                 FieldLabel{{r.subject.clone()}}
-                SettingDescription{{format!("UIDL {} · {} B",r.uidl,r.bytes)}}
+                SettingDescription{{format!("UIDL {} · {}",r.uidl,crate::pages::mailbox::document::format_bytes(r.bytes))}}
             }}}.into_view()).collect::<Vec<_>>()}
             row(class="mail-accounts-actions"){
-                Button(size=ButtonSize::Sm,variant=ButtonVariant::Ghost,disabled=Signal::derive_local(move||self.offset.get()==0),on:click=move |_|self.offset.update(|o|*o=o.saturating_sub(25))){{text("mail-pop-prev")}}
-                Button(size=ButtonSize::Sm,variant=ButtonVariant::Ghost,disabled=Signal::derive_local(move||self.offset.get()+25>=count),on:click=move |_|self.offset.update(|o|*o+=25)){{text("mail-pop-next")}}
+                Button(size=ButtonSize::Sm,variant=ButtonVariant::Outline,disabled=Signal::derive_local(move||self.offset.get()==0),on:click=move |_|self.offset.update(|o|*o=o.saturating_sub(25))){{text("mail-pop-prev")}}
+                Button(size=ButtonSize::Sm,variant=ButtonVariant::Outline,disabled=Signal::derive_local(move||self.offset.get()+25>=count),on:click=move |_|self.offset.update(|o|*o+=25)){{text("mail-pop-next")}}
             }
         }});
         self.page.screen(
             text("mail-pop-preview"),
             Some(move || self.go(Route::Details(id))),
-            actions,
+            Some(actions),
             body,
         )
     }
     fn remove(self, id: Uuid) -> AnyView {
         let actions = AnyView::new(
-            view! {Button(size=ButtonSize::Sm,on:click=move |_|self.page.task("Forget POP3 account",move||pop3::remove(id),move|()|self.load(Route::List))){{text("mail-pop-remove")}}},
+            view! {Button(size=ButtonSize::Sm,variant=ButtonVariant::Destructive,disabled=Signal::derive_local(move||self.page.busy.get()),on:click=move |_|self.page.task("Forget POP3 account",move||pop3::remove(id),move|()|self.load(Route::List))){{text("mail-pop-remove")}}},
         );
         self.page.screen(
             text("mail-pop-remove"),
             Some(move || self.go(Route::Details(id))),
-            actions,
-            AnyView::new(view! {text{{text("mail-pop-remove-detail")}}}),
+            Some(actions),
+            AnyView::new(view! {SettingDescription{{text("mail-pop-remove-detail")}}}),
         )
     }
 }

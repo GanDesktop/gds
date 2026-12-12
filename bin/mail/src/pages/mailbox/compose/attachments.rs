@@ -154,13 +154,15 @@ impl Draft {
             if items.is_empty() && !import {
                 return AnyView::new(());
             }
-            AnyView::new(view! {column(class="mail-compose-attachments"){
+            AnyView::new(view! {row(class="mail-compose-attachments"){
                 {items.into_iter().map(|a|{
-                    let id=a.id;let caption=format!("{} · {} B",a.name,a.size);
+                    let id=a.id;
+                    let caption=format!("{} · {}",a.name,super::super::document::format_bytes(a.size));
                     let remove=format!("{} · {}",text("mail-compose-remove-attachment"),a.name);
                     AnyView::new(view!{row(class="mail-compose-file"){
+                        gds::ui::Icon(name=IconName::Paperclip, size=14.0)
                         text(class="mail-compose-file-name") {{caption}}
-                        IconButton(icon=IconName::X, label=remove,disabled=Signal::derive_local(move||self.sending.get()),on:click=move |_|{
+                        IconButton(icon=IconName::X, size=gds::ui::button::ButtonSize::IconSm, label=remove,disabled=Signal::derive_local(move||self.sending.get()),on:click=move |_|{
                             self.form.attachments.update(|items|items.retain(|item|item.id!=id));self.edited();
                         })
                     }})

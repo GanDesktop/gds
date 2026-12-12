@@ -31,27 +31,9 @@ impl DialogCommand {
         }
     }
 
-    /// Alias for [`Self::default_stroke`].
-    #[must_use]
-    pub fn shortcut(self) -> Shortcut {
-        self.default_stroke()
-    }
-
-    /// Returns `true` when `key` and `modifiers` match this command's default stroke.
-    #[must_use]
-    pub fn matches(self, key: &Key, modifiers: Modifiers) -> bool {
-        self.default_stroke().matches(key, modifiers)
-    }
-
     /// Returns `true` when a key event and `modifiers` match this command's default stroke.
     #[must_use]
     pub fn matches_event(self, event: &KeyEvent, modifiers: Modifiers) -> bool {
         self.default_stroke().matches_event(event, modifiers)
-    }
-}
-
-impl From<DialogCommand> for Shortcut {
-    fn from(command: DialogCommand) -> Self {
-        command.default_stroke()
     }
 }

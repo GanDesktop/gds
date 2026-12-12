@@ -51,8 +51,13 @@
       };
 
       checks = forEachSystem (system:
-        {
-          portal = self.packages.${system}.xdg-desktop-portal-gds;
+        let
+          packages = self.packages.${system};
+        in {
+          files = packages.gds-files.override { doCheck = true; };
+          images = packages.gds-images.override { doCheck = true; };
+          portal = packages.xdg-desktop-portal-gds.override { doCheck = true; };
+          thumbnailers = packages.gds-thumbnailers;
         });
 
       devShells = forEachSystem (system:

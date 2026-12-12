@@ -8,9 +8,8 @@ let
     Name=org.freedesktop.FileManager1
     Exec=${cfg.package}/bin/gds-files --dbus-service
   '';
-  thumbnailerPackages =
-    lib.optional (cfg.thumbnailers.bubblewrap != null) cfg.thumbnailers.bubblewrap
-    ++ cfg.thumbnailers.packages;
+  thumbnailers = import ../../thumbnailers.nix { inherit lib pkgs; };
+  thumbnailerPackages = thumbnailers.resolveModulePackages cfg.thumbnailers;
 in {
   options.programs.gds-files = import ./options.nix flake { inherit lib pkgs; };
 

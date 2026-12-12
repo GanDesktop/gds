@@ -22,12 +22,12 @@ GDS (Gan Desktop Suit) is a suite of native desktop applications built around on
 
 1. **UI Runtime**: [`zgui`](https://github.com/zortax/zgui), using the pinned [`GanDesktop/zgui`](https://github.com/GanDesktop/zgui/tree/gds-0.1.0) (`gds-0.1.0`) fork
 2. **Component Primitives & Styling**: `zgui-ui`, `zgui-ui-primitives`, `zgui-ui-tokens`, `zgui-ui-icons`, and Stylo CSS custom properties (`--gds-*` / `--zui-*`)
-3. **Declarative UI Composition (Mandatory)**: Use `zgui`'s `view!` and `#[component]` macros (`css!`, `slot`, `style`, `variants`) alongside shared anatomical components in `src/ui/` (such as `Frame`, `SideBar`, `ContentPage`, `DialogActions`). Do not bypass `view!` with sprawling imperative element-builder chains.
+3. **Declarative UI Composition (Mandatory)**: Use `zgui`'s `view!` and `#[component]` macros (`include_css!`, `css!`, `slot`, `style`, `variants`) alongside shared anatomical components in `src/ui/` (such as `Frame`, `SideBar`, `ContentPage`, `DialogActions`). Do not bypass `view!` with sprawling imperative element-builder chains.
 4. **Internationalization**: Mozilla Fluent (`gds::i18n::{t, text, text_args}`).
 
 ## Repository & Crate Architecture
 
-- **Single root crate**: Shared library code lives in `src/lib.rs` (default features empty). `gds-files` (`bin/files/src/`), `gds-images` (`bin/images/src/`), `gds-mail` (`bin/mail/src/`), and `xdg-desktop-portal-gds` (`bin/portal/src/`) are declared as `[[bin]]` targets with `required-features` in the root `Cargo.toml`; unmigrated `bin/agents/` and `bin/nixes/` remain on disk outside active `[[bin]]` targets. Procedural macros live in `macros/` (e.g., `macros/gds-settings-derive`).
+- **Single root crate**: Shared library code lives in `src/lib.rs` (default features empty). `gds-files` (`bin/files/src/`), `gds-images` (`bin/images/src/`), `gds-mail` (`bin/mail/src/`), and `xdg-desktop-portal-gds` (`bin/portal/src/`) are declared as `[[bin]]` targets with `required-features` in the root `Cargo.toml`; unmigrated `bin/agents/` and `bin/nixes/` remain on disk outside active `[[bin]]` targets.
 - **Strict feature isolation**: Optional modules and dependencies share capability feature names. `desktop-protocol` stays pure Serde; `portal` must never pull in `zgui`, SQLite, terminal, or remote file backends.
 - **Packaging**: Build and distro definitions live in `packaging/` (`nix/`, `fedora/`, `debian/`, `arch/`, `linux/`, `cloudflare/`). Root `flake.nix`, `flake.lock`, and `shell.nix` delegate to `packaging/nix/`. Build outputs stay in `target/`.
 - **Single license**: All first-party code shares the root `LICENSE` (Apache-2.0). Do not duplicate `LICENSE` or `NOTICE` inside `bin/*`.
@@ -111,7 +111,7 @@ GDS (Gan Desktop Suit) is a suite of native desktop applications built around on
 ### `zgui` & Reactive Ownership Conventions
 
 - Import `t`, `view`, `component`, and `zgui::prelude::*` locally at call sites rather than writing repetitive full paths.
-- Style components via `css!` / Stylo stylesheets using semantic `--gds-*` and `--zui-*` custom properties; avoid hardcoding theme colors in component logic.
+- Style components via co-located `.css` stylesheets loaded with `include_css!` using semantic `--gds-*` and `--zui-*` custom properties; avoid hardcoding theme colors in component logic.
 - Prefer member methods or helper callbacks over deeply nested inline `on:click` / `on:pointer_down` closures.
 - **Stable owner lifetimes & `RefCell` borrow discipline**: Construct signals, `RenderEffect`s, and `on_cleanup_local` guards under their stable reactive `Owner` (window or `Gds::with` root), never inside transient reactive branches that unmount early. Always drop `RefCell` borrows before updating signals (`RwSignal::set` / `update`), reporting notices, or invoking callbacks that may re-enter or render the same state. Guard async completions with weak references, task scopes, and monotonic generations.
 - **Capture handles before `on_cleanup_local`**: `zgui` runs `on_cleanup_local` callbacks with **no active `Owner`**. Never call `use_local_context`, `try_use_*`, or `*::current()` inside a cleanup closure—capture the needed handle (`Windows`, `KeytipRegistry`, `RwSignal`, etc.) when registering the cleanup.

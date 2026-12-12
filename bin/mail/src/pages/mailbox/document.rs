@@ -10,41 +10,34 @@ mod protection;
 mod receipts;
 mod source;
 pub(super) use files::FileActions;
+pub(in crate::pages::mailbox) use files::format_bytes;
 
 use std::{rc::Rc, sync::Arc};
 
 use gds::{
+    app::Gds,
+    appearance::theme::Mode as ThemeMode,
     i18n::text_untracked as text,
     ui::{
-        IconButtonProps, IconName,
+        BannerTone, IconButtonProps, IconName, IconProps, InlineBannerProps, SegmentedControlProps,
+        SegmentedOption, SegmentedSize, ToggleSwitchProps, ToggleSwitchSize,
         button::{ButtonProps, ButtonSize, ButtonVariant},
-        menu::{AnchoredMenuProps, MenuEntry, MenuIcon, MenuModel, render_entries},
-        page::{PageHeaderProps, PageNoticeProps, PageTitleProps},
+        dialog::register_transient_overlay,
+        menu::{AnchoredMenuProps, MenuModel, render_entries},
+        page::{PageHeaderProps, PageTitleProps},
     },
 };
 use zgui::{
     prelude::*,
     reactive::{Memo, UnsyncCallback},
 };
-use zgui_ui_primitives::{Align, Placement, Side};
+use zgui_ui::{PopoverContentProps, overlay::OverlayState};
+use zgui_ui_primitives::{Align, Binding, Placement, Side};
 
 use super::compose::Response;
 use super::{Mailbox, Mode, PageKey, reader, subject};
 use crate::features::render;
 use crate::widgets::original_body::{self, OriginalBodyProps};
-
-impl Mode {
-    const ALL: [Self; 4] = [Self::Original, Self::Simple, Self::Text, Self::Passages];
-
-    fn label(self) -> &'static str {
-        match self {
-            Self::Original => "mail-original",
-            Self::Simple => "mail-simple",
-            Self::Text => "mail-text",
-            Self::Passages => "mail-read-passages",
-        }
-    }
-}
 
 impl Mailbox {
     pub(super) fn open_passages(self) {
@@ -82,10 +75,262 @@ impl Mailbox {
         if self.key() == key {
             self.reader.messages.with_untracked(|messages| {
                 if let Some(message) = messages.get(self.reader.selected.get_untracked()) {
+                    if !message.body_cached {
+                        self.download_selected();
+                        return;
+                    }
+                    self.prepare_compose();
                     self.draft.respond(message, response);
                 }
             });
         }
+    }
+
+    fn reading_view_popover(self) -> AnyView {
+        let open = RwSignal::new_local(false);
+        let anchor = NodeRef::new();
+        let open_binding = Binding::controlled(
+            Signal::derive_local(move || open.get()),
+            move |next: bool| open.set(next),
+        );
+        let overlay = OverlayState::new(open_binding, false, None)
+            .anchored_to(anchor)
+            .provide();
+        register_transient_overlay(overlay);
+
+        let mode_options = Signal::derive_local(move || {
+            vec![
+                SegmentedOption::new("original", text("mail-original")),
+                SegmentedOption::new("simple", text("mail-simple")),
+                SegmentedOption::new("text", text("mail-text")),
+                SegmentedOption::new("passages", text("mail-read-passages")),
+            ]
+        });
+        let current_mode = Signal::derive_local(move || {
+            match self.reader.mode.get() {
+                Mode::Original => "original",
+                Mode::Simple => "simple",
+                Mode::Text => "text",
+                Mode::Passages => "passages",
+            }
+            .to_owned()
+        });
+        let canvas_options = Signal::derive_local(move || {
+            vec![
+                SegmentedOption::new("paper", text("mail-reader-paper-sheet")),
+                SegmentedOption::new("theme", text("mail-reader-follow-theme")),
+            ]
+        });
+        let current_canvas = Signal::derive_local(move || {
+            if self.reader.dark_paper_sheet.get() {
+                "paper".to_owned()
+            } else {
+                "theme".to_owned()
+            }
+        });
+
+        let remote_images_binding = Binding::controlled(
+            Signal::derive_local(move || self.workspace.layout.get().remote_images),
+            move |v: bool| {
+                self.workspace
+                    .change(self, crate::features::workspace::Change::RemoteImages(v));
+            },
+        );
+        let current_mode_label = move || {
+            text(match self.reader.mode.get() {
+                Mode::Original => "mail-original",
+                Mode::Simple => "mail-simple",
+                Mode::Text => "mail-text",
+                Mode::Passages => "mail-read-passages",
+            })
+        };
+
+        AnyView::new(view! {
+            box(class = "mail-reader-view-anchor") {
+                Button(
+                    node_ref = anchor,
+                    class = "mail-reader-view-trigger",
+                    size = ButtonSize::Sm,
+                    variant = ButtonVariant::Ghost,
+                    tooltip = text("mail-reader-view"),
+                    a11y:label = text("mail-reader-view"),
+                    active = Signal::derive_local(move || open.get()),
+                    a11y:has_popup = zgui::vocab::HasPopup::Dialog,
+                    a11y:expanded = move || open.get(),
+                    on:click = move |_| open.update(|v| *v = !*v),
+                ) {
+                    Icon(name = IconName::BookOpen, size = 14.0)
+                    text {{current_mode_label}}
+                    box(
+                        class = "mail-chevron-rot",
+                        attr:data-open = move || open.get().then(|| String::from("true")),
+                    ) {
+                        Icon(name = IconName::ChevronDown, size = 12.0)
+                    }
+                }
+                PopoverContent(
+                    placement = Placement::new(Side::Bottom, Align::End),
+                    class = "mail-reader-view-popover",
+                ) {
+                    column(class = "mail-reader-view-panel") {
+                        text(class = "mail-reader-view-heading") {{text("mail-reader-view")}}
+                        SegmentedControl(
+                            options = mode_options,
+                            value = current_mode,
+                            size = SegmentedSize::Sm,
+                            on_change = UnsyncCallback::new(move |val: String| {
+                                let mode = match val.as_str() {
+                                    "original" => Mode::Original,
+                                    "simple" => Mode::Simple,
+                                    "text" => Mode::Text,
+                                    _ => Mode::Passages,
+                                };
+                                if mode == Mode::Passages {
+                                    self.open_passages();
+                                } else {
+                                    self.reader.mode.set(mode);
+                                    self.reader.render_notice.set(None);
+                                }
+                            }),
+                        )
+                        column(
+                            class = "mail-reader-original-options",
+                            class:mail-reader-options-dim = move || self.reader.mode.get() != Mode::Original,
+                        ) {
+                            text(class = "mail-reader-view-heading") {{text("mail-reader-canvas")}}
+                            SegmentedControl(
+                                options = canvas_options,
+                                value = current_canvas,
+                                size = SegmentedSize::Sm,
+                                on_change = UnsyncCallback::new(move |val: String| {
+                                    if self.reader.mode.get_untracked() == Mode::Original {
+                                        self.workspace.change(
+                                            self,
+                                            crate::features::workspace::Change::DarkPaperSheet(
+                                                val == "paper",
+                                            ),
+                                        );
+                                    }
+                                }),
+                            )
+                            row(class = "mail-reader-zoom-row") {
+                                text(class = "mail-reader-view-heading") {{text("mail-reader-remote-images")}}
+                                ToggleSwitch(
+                                    checked = remote_images_binding,
+                                    size = ToggleSwitchSize::Sm,
+                                    disabled = Signal::derive_local(move || self.reader.mode.get() != Mode::Original),
+                                    label = text("mail-reader-remote-images"),
+                                )
+                            }
+                            row(class = "mail-reader-zoom-row") {
+                                text(class = "mail-reader-view-heading") {{text("mail-reader-zoom")}}
+                                row(class = "mail-reader-zoom-controls") {
+                                    IconButton(
+                                        icon = IconName::ZoomOut,
+                                        size = ButtonSize::IconXs,
+                                        disabled = Signal::derive_local(move || self.reader.mode.get() != Mode::Original),
+                                        label = text("mail-zoom-out"),
+                                        on:click = move |_| self.adjust_zoom(-1),
+                                    )
+                                    Button(
+                                        class = "mail-reader-zoom-readout",
+                                        size = ButtonSize::Sm,
+                                        variant = ButtonVariant::Ghost,
+                                        disabled = Signal::derive_local(move || self.reader.mode.get() != Mode::Original),
+                                        on:click = move |_| self.adjust_zoom(0),
+                                    ) {{move || format!("{}%", self.reader.zoom.get())}}
+                                    IconButton(
+                                        icon = IconName::ZoomIn,
+                                        size = ButtonSize::IconXs,
+                                        disabled = Signal::derive_local(move || self.reader.mode.get() != Mode::Original),
+                                        label = text("mail-zoom-in"),
+                                        on:click = move |_| self.adjust_zoom(1),
+                                    )
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+        })
+    }
+
+    fn reader_action_bar(
+        self,
+        key: PageKey,
+        has_remote: bool,
+        cached_tools: Option<(Option<find::Find>, AnyView)>,
+    ) -> AnyView {
+        let can_split = self.workspace.can_split;
+        AnyView::new(view! {
+            row(class = "mail-reader-action-bar") {
+                row(class = "mail-reader-action-group") {
+                    Button(
+                        size = ButtonSize::Sm,
+                        variant = ButtonVariant::Outline,
+                        class:mail-reader-reply-icon = move || !can_split.get(),
+                        icon = IconName::Reply,
+                        tooltip = text("mail-reply"),
+                        a11y:label = text("mail-reply"),
+                        on:click = move |_| self.respond_current(key, Response::Reply),
+                    ) {
+                        {move || can_split.get().then(|| text("mail-reply"))}
+                    }
+                    IconButton(
+                        icon = IconName::ReplyAll,
+                        size = ButtonSize::IconSm,
+                        label = text("mail-reply-all"),
+                        on:click = move |_| self.respond_current(key, Response::ReplyAll),
+                    )
+                    IconButton(
+                        icon = IconName::Forward,
+                        size = ButtonSize::IconSm,
+                        label = text("mail-forward"),
+                        on:click = move |_| self.respond_current(key, Response::Forward),
+                    )
+                }
+                {move || (has_remote && self.folder.epoch.get().is_some()).then(|| view! {
+                    row(class = "mail-reader-action-group") {
+                        box(class = "mail-document-tool-divider", a11y:hidden = true) {}
+                        IconButton(
+                            icon = IconName::Archive,
+                            size = ButtonSize::IconSm,
+                            label = text("mail-org-archive"),
+                            on:click = move |_| self.organize.quick_archive(self, true),
+                        )
+                        IconButton(
+                            icon = IconName::Trash,
+                            size = ButtonSize::IconSm,
+                            label = text("mail-org-trash"),
+                            on:click = move |_| self.organize.quick_trash(self, true),
+                        )
+                        IconButton(
+                            icon = IconName::Clock,
+                            size = ButtonSize::IconSm,
+                            label = text("mail-reminder-set"),
+                            on:click = move |_| self.reminders.offer(self),
+                        )
+                    }
+                }.into_view())}
+                box(class = "mail-reader-spacer") {}
+                {cached_tools.map(|(find_opt, overflow_actions)| view! {
+                    row(class = "mail-reader-action-group") {
+                        {self.reading_view_popover()}
+                        {find_opt.map(|find| view! {
+                            IconButton(
+                                node_ref = find.launcher,
+                                icon = IconName::Search,
+                                size = ButtonSize::IconSm,
+                                label = text("mail-find-in-document"),
+                                toggled = Signal::derive_local(move || find.open.get()),
+                                on:click = move |_| find.toggle(),
+                            )
+                        }.into_view())}
+                        {overflow_actions}
+                    }
+                }.into_view())}
+            }
+        })
     }
 
     fn message_actions(
@@ -130,24 +375,6 @@ impl Mailbox {
                     }),
                 );
             }
-            if self.folder.epoch.get().is_some()
-                && self.reader.messages.with(|m| {
-                    m.get(self.reader.selected.get())
-                        .is_some_and(|m| m.remote_id.is_some())
-                })
-            {
-                menu.item(
-                    text("mail-reminder-set"),
-                    Some(IconName::Clock),
-                    None,
-                    false,
-                    false,
-                    UnsyncCallback::new(move |_| {
-                        open.set(false);
-                        self.reminders.offer(self);
-                    }),
-                );
-            }
             menu.item(
                 text("mail-ext-actions"),
                 None,
@@ -168,8 +395,8 @@ impl Mailbox {
             self.organize.reader_menu(self, &mut menu, open);
             menu.item(
                 text("mail-print-message"),
-                None,
-                None,
+                Some(IconName::Printer),
+                gds::ui::Shortcut::parse("Ctrl+P"),
                 false,
                 false,
                 UnsyncCallback::new(move |_| {
@@ -177,77 +404,18 @@ impl Mailbox {
                     preview.print_current();
                 }),
             );
-            for (label, icon, response) in [
-                (
-                    "mail-reply-all",
-                    IconName::MessagesSquare,
-                    Response::ReplyAll,
-                ),
-                (
-                    "mail-forward-as-attachment",
-                    IconName::FileText,
-                    Response::ForwardAsAttachment,
-                ),
-            ] {
-                menu.item(
-                    text(label),
-                    Some(icon),
-                    None,
-                    false,
-                    false,
-                    UnsyncCallback::new(move |_| {
-                        open.set(false);
-                        self.respond_current(key, response);
-                    }),
-                );
-            }
+            menu.item(
+                text("mail-forward-as-attachment"),
+                Some(IconName::FileText),
+                None,
+                false,
+                false,
+                UnsyncCallback::new(move |_| {
+                    open.set(false);
+                    self.respond_current(key, Response::ForwardAsAttachment);
+                }),
+            );
             menu.separator();
-            let mut reading = MenuModel::new();
-            for mode in Mode::ALL {
-                reading.checkbox(
-                    text(mode.label()),
-                    self.reader.mode.get() == mode,
-                    false,
-                    UnsyncCallback::new(move |_| {
-                        open.set(false);
-                        self.reader.render_notice.set(None);
-                        self.reader.mode.set(mode);
-                        if mode == Mode::Passages {
-                            self.keys.passage_focus.set(true);
-                        }
-                    }),
-                );
-            }
-            reading.separator();
-            for (label, step) in [
-                ("mail-zoom-in", 1),
-                ("mail-zoom-out", -1),
-                ("mail-zoom-reset", 0),
-            ] {
-                let value = self.reader.zoom.get();
-                let disabled = self.reader.mode.get() != Mode::Original
-                    || match step {
-                        -1 => value == 50,
-                        1 => value == 300,
-                        _ => value == 100,
-                    };
-                reading.item(
-                    text(label),
-                    None,
-                    None,
-                    disabled,
-                    false,
-                    UnsyncCallback::new(move |_| {
-                        open.set(false);
-                        self.adjust_zoom(step);
-                    }),
-                );
-            }
-            menu.push(MenuEntry::Submenu {
-                label: text("mail-reading-mode"),
-                icon: Some(MenuIcon::from(IconName::BookOpen)),
-                entries: reading.entries,
-            });
             menu.item(
                 text("mail-image-privacy"),
                 Some(IconName::Image),
@@ -276,7 +444,10 @@ impl Mailbox {
                 None,
                 false,
                 false,
-                copy,
+                UnsyncCallback::new(move |()| {
+                    open.set(false);
+                    copy.run(());
+                }),
             );
             menu.item(
                 text("mail-inspect-source"),
@@ -284,7 +455,10 @@ impl Mailbox {
                 None,
                 false,
                 false,
-                UnsyncCallback::new(move |()| source.with_value(|view| view.show())),
+                UnsyncCallback::new(move |()| {
+                    open.set(false);
+                    source.with_value(|view| view.show());
+                }),
             );
             menu.item(
                 text("mail-save-eml"),
@@ -293,7 +467,8 @@ impl Mailbox {
                 false,
                 false,
                 UnsyncCallback::new(move |()| {
-                    source.with_value(|view| self.files.save(view.export()))
+                    open.set(false);
+                    source.with_value(|view| self.files.save(view.export()));
                 }),
             );
             render_entries(menu.entries)
@@ -312,30 +487,15 @@ impl Mailbox {
         })
     }
 
-    fn neighbor_button(self, next: bool) -> impl IntoView {
-        let target = self.neighbor(next);
-        let (icon, label) = if next {
-            (IconName::ChevronDown, "mail-next")
-        } else {
-            (IconName::ChevronUp, "mail-previous")
-        };
-        view! {
-            IconButton(icon = icon, size = ButtonSize::IconSm, label = text(label),
-                disabled = Signal::derive_local(move || target.get().is_none()),
-                on:click = move |_| {
-                    if let Some(target) = target.get_untracked() {
-                        self.open_neighbor(target);
-                    }
-                })
-        }
-    }
-
     pub(super) fn page(self, key: PageKey, active_page: Memo<PageKey>) -> AnyView {
         let messages = self.reader.messages.get_untracked();
         let index = self.reader.selected.get_untracked();
         let Some(message) = messages.get(index) else {
             return AnyView::new(view! {
-                text(class = "mail-empty", class:mail-hidden = move || self.draft.visible.get()) {{text("mail-empty")}}
+                column(class = "mail-document-pane", class:mail-hidden = move || self.draft.visible.get()) {
+                    row(class = "mail-reader-action-bar") {}
+                    {crate::widgets::collection::empty(IconName::FileText, text("mail-empty"), None)}
+                }
             });
         };
         self.privacy.verify(self, message);
@@ -350,16 +510,35 @@ impl Mailbox {
                     .and_then(|message| super::organize::chips(&message.labels, true))
             })
         };
+        let privacy_source = Rc::clone(&messages);
+        let open_privacy = move || {
+            if let Some(msg) = privacy_source.get(index) {
+                self.privacy.show_message(msg);
+            }
+        };
+        let has_remote = message.remote_id.is_some();
         let envelope = envelope::view(
+            self,
             self.ui.display,
             message,
             Signal::derive_local(move || self.privacy.summary(&identity_source[index])),
+            open_privacy.clone(),
         );
         let heading = move |title: String, list_controls: Option<AnyView>| {
             view! {
                 PageHeader(class = "mail-document-header") {
-                    PageTitle(class = "mail-subject") {{title}}
-                    {tags}
+                    row(class = "mail-document-title-row") {
+                        PageTitle(class = "mail-subject") {{title}}
+                        {tags}
+                        {has_remote.then(|| view! {
+                            Button(
+                                size = ButtonSize::Xs,
+                                variant = ButtonVariant::Ghost,
+                                class = "mail-add-label-chip",
+                                on:click = move |_| self.organize.quick_labels(self, true),
+                            ) {{text("mail-reader-add-label")}}
+                        }.into_view())}
+                    }
                     {envelope}
                     {list_controls}
                 }
@@ -371,22 +550,27 @@ impl Mailbox {
                 .remote_id
                 .map(|(epoch, uid)| attachments::remote::view(self, epoch, uid));
             return AnyView::new(view! {
-                column(class = "mail-document") {
-                    {heading(title, None)}
-                    row(class = "mail-document-tools") {
-                        box(class = "mail-reader-spacer") {}
-                        {self.neighbor_button(false)}
-                        {self.neighbor_button(true)}
-                    }
-                    column(class = "mail-download-body") {
-                        text(class = "mail-status") {{text("mail-body-uncached")}}
-                        {attachments}
-                        Button(size=ButtonSize::Sm,variant=ButtonVariant::Ghost,on:click=move |_|preview.print_current()) {{text("mail-print-message")}}
-                        {preview.view()}
-                        Button(size = ButtonSize::Sm, icon = IconName::Download,
-                            on:click = move |_| self.download_selected()) {{text("mail-download-body")}}
-                        Button(size=ButtonSize::Sm,variant=ButtonVariant::Outline,icon=IconName::Archive,on:click=move |_|self.archive.capture(self)) {{text("mail-local-store")}}
-                        Button(size=ButtonSize::Sm,variant=ButtonVariant::Ghost,on:click=move |_|self.conversations.show_current(self)) {{text("mail-view-conversation")}}
+                column(class = "mail-document-pane", class:mail-hidden = move || self.draft.visible.get()) {
+                    {self.reader_action_bar(key, has_remote, None)}
+                    column(class = "mail-document-scroll") {
+                        column(class = "mail-document") {
+                            {heading(title, None)}
+                            column(class = "mail-download-body") {
+                                text(class = "mail-status") {{text("mail-body-uncached")}}
+                                {attachments}
+                                row(class = "mail-org-controls") {
+                                    Button(size = ButtonSize::Sm, icon = IconName::Download,
+                                        on:click = move |_| self.download_selected()) {{text("mail-download-body")}}
+                                    Button(size = ButtonSize::Sm, variant = ButtonVariant::Outline, icon = IconName::Archive,
+                                        on:click = move |_| self.archive.capture(self)) {{text("mail-local-store")}}
+                                    Button(size = ButtonSize::Sm, variant = ButtonVariant::Ghost, icon = IconName::Printer,
+                                        on:click = move |_| preview.print_current()) {{text("mail-print-message")}}
+                                    Button(size = ButtonSize::Sm, variant = ButtonVariant::Ghost,
+                                        on:click = move |_| self.conversations.show_current(self)) {{text("mail-view-conversation")}}
+                                }
+                                {preview.view()}
+                            }
+                        }
                     }
                 }
             });
@@ -398,8 +582,6 @@ impl Mailbox {
         let picture = UnsyncCallback::new(move |(name, bytes)| {
             preview.picture(crate::features::message_files::Export { name, bytes });
         });
-        let tools = NodeRef::new();
-        let tools_width = tools.observe_border_size();
         let invitation = calendar::view(self, message);
         let receipt = receipts::view(self, message);
         let protection = protection::view(self, message);
@@ -431,6 +613,28 @@ impl Mailbox {
         let opened = Memo::new(move |previous: Option<&bool>| {
             previous == Some(&true) || (!only_files && self.original_visible())
         });
+        let has_external_images = !render::external_origins(&raw)
+            .unwrap_or_default()
+            .is_empty();
+        let show_remote_override = RwSignal::new_local(false);
+        let load_remote_images = Memo::new(move |_| {
+            !self.offline.get()
+                && (self.workspace.layout.get().remote_images || show_remote_override.get())
+        });
+        let image_route = self
+            .account
+            .with_value(|a| a.network_route().ok())
+            .unwrap_or_default();
+        let document_scroll = NodeRef::new();
+        let width_probe = NodeRef::new();
+        let doc_scroll = document_scroll.observe_scroll();
+        let viewport_width = move || {
+            let w = doc_scroll.get().scrollport.width.0;
+            (w >= 1.0).then(|| {
+                let css = original_body::css_px_floor(w, document_scroll.scale().max(1.0));
+                format!("{css:.2}px")
+            })
+        };
         let native_messages = Rc::clone(&messages);
         let body = move || {
             let mode = match self.reader.mode.get() {
@@ -467,7 +671,7 @@ impl Mailbox {
                 total,
             );
             Some(AnyView::new(
-                view! {box(class="mail-native-content", class:mail-native-finding=move||find.open.get()) {{content}}},
+                view! {box(class="mail-native-content", class:mail-native-finding=move||find.open.get(), style:width = viewport_width) {{content}}},
             ))
         };
         let copy = UnsyncCallback::new(move |()| {
@@ -489,60 +693,168 @@ impl Mailbox {
             adjust_zoom: UnsyncCallback::new(move |direction| self.adjust_zoom(direction)),
             failed: UnsyncCallback::new(move |reason| self.reader.render_failed(reason)),
         };
+        let overflow_actions = self.message_actions(key, copy, source_handle, preview);
+        let source_for_banner = source_handle;
+        let find_button = (!only_files).then_some(find);
+        let canvas_theme = Signal::derive_local(move || {
+            if self.reader.dark_paper_sheet.get() {
+                return render::CanvasTheme::LIGHT_PAPER;
+            }
+            let gds = Gds::current();
+            let theme = gds.appearance().theme();
+            let dark = theme.mode() == ThemeMode::Dark;
+            let colors = theme.colors();
+            let to_rgb = |c: zgui::canvas::zgui_color::Color| {
+                c.to_space(zgui::canvas::zgui_color::ColorSpace::Srgb)
+                    .components()
+                    .map(|v| (v.clamp(0.0, 1.0) * 255.0).round() as u8)
+            };
+            render::CanvasTheme {
+                dark,
+                background: to_rgb(colors.surface),
+                foreground: to_rgb(colors.surface_foreground),
+                link: to_rgb(colors.link),
+            }
+        });
         AnyView::new(view! {
-            column(class = "mail-document-scroll",on:key_down=move|ev:&mut EventCx<'_,events::KeyDown>| {
-                if !self.keys.composing.get_untracked() && !zgui::view::focus_is_text_entry() && ev.modifiers.is_empty() && ev.key==Key::Named(NamedKey::F7) {
-                    ev.prevent_default();ev.stop_propagation();self.open_passages();return;
+            column(class = "mail-document-pane", on:key_down = move |ev: &mut EventCx<'_, events::KeyDown>| {
+                if !self.keys.composing.get_untracked() && !zgui::view::focus_is_text_entry() && ev.modifiers.is_empty() && ev.key == Key::Named(NamedKey::F7) {
+                    ev.prevent_default();
+                    ev.stop_propagation();
+                    if self.reader.mode.get_untracked() == Mode::Passages {
+                        self.reader.mode.set(self.workspace.layout.get_untracked().mode);
+                    } else {
+                        self.open_passages();
+                    }
+                    return;
                 }
-                if !self.keys.composing.get_untracked() && (ev.modifiers.held() == Modifiers::CONTROL || ev.modifiers.held() == Modifiers::META) && ev.key.as_str().is_some_and(|key|key.eq_ignore_ascii_case("f")) && !only_files {
-                    ev.prevent_default();ev.stop_propagation();find.show();
+                if !self.keys.composing.get_untracked() && (ev.modifiers.held() == Modifiers::CONTROL || ev.modifiers.held() == Modifiers::META) {
+                    if ev.key.as_str().is_some_and(|k| k.eq_ignore_ascii_case("f")) && !only_files {
+                        ev.prevent_default();
+                        ev.stop_propagation();
+                        find.show();
+                    } else if ev.key.as_str().is_some_and(|k| k.eq_ignore_ascii_case("p")) {
+                        ev.prevent_default();
+                        ev.stop_propagation();
+                        preview.print_current();
+                    }
                 }
             }, class:mail-hidden = move || self.draft.visible.get()) {
-                column(class = "mail-document",
-                    class:mail-original-page = move || self.reader.mode.get() == Mode::Original || find.open.get()) {
-                    {heading(title, list_controls)}
-                    row(node_ref=tools, class = "mail-document-tools",
-                        class:mail-reader-tools-compact=move || tools_width.get().is_some_and(|size| size.width.0 < 420.)) {
-                        Button(class="mail-reader-action", icon=IconName::Undo2, size=ButtonSize::Sm,
-                            tooltip=text("mail-reply"), a11y:label=text("mail-reply"),
-                            variant=ButtonVariant::Outline, on:click=move |_| self.respond_current(key, Response::Reply)) {
-                            text(class="mail-reader-action-label") {{text("mail-reply")}}
+                {self.reader_action_bar(key, has_remote, Some((find_button, overflow_actions)))}
+                for _searching in move || find.open.get().then_some(()), key = |_: &()| () {
+                    {find.bar(self.reader.mode, self.keys.composing)}
+                }
+                column(
+                    class = "mail-document-scroll",
+                    node_ref = document_scroll,
+                    on:wheel = move |ev: &mut EventCx<'_, events::Wheel>| {
+                        original_body::handle_shift_wheel(document_scroll, ev);
+                    },
+                ) {
+                    column(
+                        class = "mail-document",
+                        class:mail-document-scrollable = move || doc_scroll.get().scrollport.width.0 >= 1.0,
+                        class:mail-original-page = move || find.open.get(),
+                    ) {
+                        column(class = "mail-document-pinned", style:width = viewport_width) {
+                            {heading(title, list_controls)}
+                            {invitation}
+                            {receipt}
+                            {protection}
+                            {inspected.map(|notice| view! {
+                                box(class = "mail-banner-slot") {
+                                    InlineBanner(
+                                        tone = BannerTone::Warning,
+                                        summary = Signal::stored_local(notice),
+                                        actions = AnyView::new(view! {
+                                            Button(
+                                                size = ButtonSize::Sm,
+                                                variant = ButtonVariant::Outline,
+                                                on:click = move |_| source_for_banner.with_value(|v| v.show()),
+                                            ) {{text("mail-inspect-source")}}
+                                        }),
+                                    ) {}
+                                }
+                            }.into_view())}
+                            {move || (self.reader.mode.get() == Mode::Simple).then(|| self.reader.render_notice.get()).flatten().map(|notice| view! {
+                                box(class = "mail-banner-slot") {
+                                    InlineBanner(
+                                        tone = BannerTone::Info,
+                                        summary = Signal::stored_local(notice),
+                                        actions = AnyView::new(view! {
+                                            Button(
+                                                size = ButtonSize::Sm,
+                                                variant = ButtonVariant::Outline,
+                                                on:click = move |_| {
+                                                    self.reader.render_notice.set(None);
+                                                    self.reader.mode.set(Mode::Original);
+                                                },
+                                            ) {{text("mail-original")}}
+                                        }),
+                                    ) {}
+                                }
+                            }.into_view())}
+                            {move || (has_external_images && self.original_visible() && !load_remote_images.get()).then(|| view! {
+                                box(class = "mail-banner-slot") {
+                                    InlineBanner(
+                                        tone = BannerTone::Info,
+                                        compact = true,
+                                        summary = Signal::stored_local(text("mail-remote-images-blocked")),
+                                        actions = AnyView::new(view! {
+                                            Button(
+                                                size = ButtonSize::Sm,
+                                                variant = ButtonVariant::Outline,
+                                                disabled = Signal::derive_local(move || self.offline.get()),
+                                                on:click = move |_| show_remote_override.set(true),
+                                            ) {{text("mail-remote-images-load")}}
+                                        }),
+                                    ) {}
+                                }
+                            }.into_view())}
+                            {move || self.reader.links.get().then(|| self.link_list(&links_source))}
                         }
-                        Button(class="mail-reader-action", icon=IconName::Redo2, size=ButtonSize::Sm,
-                            tooltip=text("mail-forward"), a11y:label=text("mail-forward"),
-                            variant=ButtonVariant::Ghost, on:click=move |_| self.respond_current(key, Response::Forward)) {
-                            text(class="mail-reader-action-label") {{text("mail-forward")}}
+                        box(class = "mail-reading-well mail-reading-ruler", style:width = viewport_width) {
+                            box(class = "mail-paper-sheet mail-reading-ruler-sheet") {
+                                box(class = "mail-reading-ruler-inner", node_ref = width_probe) {}
+                            }
                         }
-                        box(class = "mail-reader-spacer") {}
-                        {self.neighbor_button(false)}
-                        {self.neighbor_button(true)}
-                        box(class="mail-document-tool-divider",a11y:hidden=true) {}
-                        {(!only_files).then(|| AnyView::new(view! {
-                            IconButton(node_ref=find.launcher,icon=IconName::Search,size=ButtonSize::IconSm,label=text("mail-find-in-document"),on:click=move |_|find.show())
-                        }))}
-                        {self.message_actions(key, copy, source_handle, preview)}
+                        for remote in move || opened.get().then(|| load_remote_images.get()), key = |remote: &bool| *remote {
+                            box(
+                                class = "mail-reading-well",
+                                class:mail-hidden = move || !(self.original_visible() && !find.open.get()),
+                                class:mail-reading-well-paper = move || self.reader.dark_paper_sheet.get(),
+                            ) {
+                                box(class = "mail-paper-sheet") {
+                                    OriginalBody(
+                                        raw = Arc::clone(&raw),
+                                        scroll_host = document_scroll,
+                                        width_host = width_probe,
+                                        options = {render::Options {
+                                            remote_images: remote,
+                                            route: Some(image_route.clone()),
+                                        }},
+                                        view = {original_body::ViewState {
+                                            zoom: self.reader.zoom,
+                                            theme: canvas_theme,
+                                            visible: Signal::derive_local(move || {
+                                                self.original_visible() && !find.open.get()
+                                            }),
+                                            current: Signal::derive_local(move || {
+                                                active_page.get() == key
+                                            }),
+                                        }},
+                                        actions = actions,
+                                    )
+                                }
+                            }
+                        }
+                        {body}
+                        column(class = "mail-document-pinned", style:width = viewport_width) {
+                            {attachment_list}
+                        }
+                        {source.view(self.files, self.status)}
+                        {preview.view()}
                     }
-                    for _searching in move || find.open.get().then_some(()), key = |_: &()| () {
-                        {find.bar(self.reader.mode, self.keys.composing)}
-                    }
-                    {invitation}
-                    {receipt}
-                    {protection}
-                    {attachment_list}
-                    {inspected.map(|notice| view! {PageNotice(class="mail-document-notice",a11y:role=zgui::vocab::Role::Status) {{notice}}}.into_view())}
-                    {move || (self.reader.mode.get() == Mode::Simple).then(|| self.reader.render_notice.get()).flatten().map(|notice| view! {
-                        PageNotice(class="mail-document-notice",a11y:role=zgui::vocab::Role::Status) {{notice}}
-                    }.into_view())}
-                    {move || self.reader.links.get().then(|| self.link_list(&links_source))}
-                    for _original in move || opened.get().then_some(()), key = |_: &()| () {
-                        OriginalBody(raw = Arc::clone(&raw), zoom = self.reader.zoom,
-                            visible = Signal::derive_local(move || self.original_visible() && !find.open.get()),
-                            current = Signal::derive_local(move || active_page.get() == key),
-                            actions = actions)
-                    }
-                    {body}
-                    {source.view(self.files, self.status)}
-                    {preview.view()}
                 }
             }
         })

@@ -210,12 +210,6 @@ impl AuthorizedDesktopEntry {
     pub const fn marked_executable(&self) -> bool {
         self.marked_executable
     }
-
-    /// Consume this proof token and yield the underlying entry metadata.
-    #[must_use]
-    pub fn into_entry(self) -> DesktopEntryFile {
-        self.entry
-    }
 }
 
 /// Result of reverifying a user-approved `.desktop` entry against disk before launch.
@@ -748,18 +742,7 @@ fn filter_relevant_desktop_entry_section(content: &str) -> Option<String> {
 fn derive_dbus_name(path: &Path) -> Option<String> {
     let file_name = path.file_name()?.to_str()?;
     let stem = file_name.strip_suffix(".desktop")?;
-    is_valid_dbus_well_known_name(stem).then(|| stem.to_owned())
-}
-
-fn is_valid_dbus_well_known_name(name: &str) -> bool {
-    if name.is_empty() || name.len() > 255 || !name.contains('.') {
-        return false;
-    }
-    name.split('.').all(|segment| {
-        !segment.is_empty()
-            && !segment.as_bytes()[0].is_ascii_digit()
-            && segment
-                .bytes()
-                .all(|b| b.is_ascii_alphanumeric() || b == b'_' || b == b'-')
-    })
+    zbus::names::WellKnownName::try_from(stem)
+        .is_ok()
+        .then(|| stem.to_owned())
 }

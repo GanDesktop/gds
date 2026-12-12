@@ -5,8 +5,8 @@ mod hint;
 mod keycap;
 
 pub use badge::{ShortcutBadge, ShortcutBadgeProps};
-pub(crate) use hint::install_shortcut_hint_stylesheet;
-pub use hint::{ShortcutHint, ShortcutHintProps, shortcut_tooltip};
+pub(crate) use hint::wrap_shortcut_tooltip;
+pub use hint::{ShortcutHint, ShortcutHintProps};
 
 use zgui::vocab::{Key, KeyEvent, Modifiers};
 
@@ -33,15 +33,6 @@ impl HeldModifier {
             (true, false) => Some(Self::Ctrl),
             (false, true) => Some(Self::Alt),
             _ => None,
-        }
-    }
-
-    /// Returns the primary [`Modifiers`] bit for this modifier group.
-    #[must_use]
-    pub const fn as_modifier(self) -> Modifiers {
-        match self {
-            Self::Ctrl => Modifiers::CONTROL,
-            Self::Alt => Modifiers::ALT,
         }
     }
 
@@ -172,73 +163,6 @@ impl Shortcut {
     #[must_use]
     pub fn label(&self) -> String {
         self.display_tokens().join("+")
-    }
-
-    /// Appends this shortcut's label to `label` using GDS tooltip formatting.
-    #[must_use]
-    pub fn hint(&self, label: &str) -> String {
-        format!("{label} · {}", self.label())
-    }
-}
-
-/// Ordered sequence of one or more [`Shortcut`] strokes representing a key chord.
-#[cfg(test)]
-#[derive(Clone, Debug, PartialEq, Eq, Hash)]
-pub struct KeyChord {
-    pub strokes: Vec<Shortcut>,
-}
-
-#[cfg(test)]
-impl KeyChord {
-    /// Creates a chord from one or more strokes, returning `None` if `strokes` is empty.
-    #[must_use]
-    pub fn new(strokes: Vec<Shortcut>) -> Option<Self> {
-        if strokes.is_empty() {
-            None
-        } else {
-            Some(Self { strokes })
-        }
-    }
-
-    /// Creates a single-stroke [`KeyChord`].
-    #[must_use]
-    pub fn single(stroke: Shortcut) -> Self {
-        Self {
-            strokes: vec![stroke],
-        }
-    }
-
-    /// Parses a whitespace-separated sequence of shortcuts such as `"Alt+N X"` or `"g d"`.
-    #[must_use]
-    pub fn parse(spec: &str) -> Option<Self> {
-        let mut strokes = Vec::new();
-        for token in spec.split_whitespace() {
-            strokes.push(Shortcut::parse(token)?);
-        }
-        Self::new(strokes)
-    }
-
-    /// Formats this chord as space-separated shortcut labels.
-    #[must_use]
-    pub fn label(&self) -> String {
-        self.strokes
-            .iter()
-            .map(Shortcut::label)
-            .collect::<Vec<_>>()
-            .join(" ")
-    }
-
-    /// Appends this chord's label to `label` using GDS tooltip formatting.
-    #[must_use]
-    pub fn hint(&self, label: &str) -> String {
-        format!("{label} · {}", self.label())
-    }
-}
-
-#[cfg(test)]
-impl From<Shortcut> for KeyChord {
-    fn from(stroke: Shortcut) -> Self {
-        Self::single(stroke)
     }
 }
 

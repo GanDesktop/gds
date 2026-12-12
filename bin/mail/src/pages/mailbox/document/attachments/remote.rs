@@ -43,7 +43,7 @@ fn row(letter: Letter, part: &Part, files: FileActions, offline: RwSignal<bool>)
         "mail-transfer-part",
         part = id,
         mime = part.mime.as_str(),
-        size = part.wire_bytes.to_string()
+        size = super::super::files::format_bytes(part.wire_bytes)
     );
     let source = StoredValue::new_local(Source::Remote(letter, part.clone()));
     AnyView::new(view! {row(class="mail-attachment-row"){
@@ -51,7 +51,7 @@ fn row(letter: Letter, part: &Part, files: FileActions, offline: RwSignal<bool>)
             text(class="mail-attachment-name") {{filename}}
             text(class="mail-status") {{details}}
         }
-        IconButton(icon=IconName::ExternalLink,label=opening,disabled=Signal::derive_local(move ||offline.get()),on:click=move |_|files.open_remote(source.get_value())) {}
-        IconButton(icon=IconName::Download,label=saving,disabled=Signal::derive_local(move ||offline.get()),on:click=move |_|files.save_source(source.get_value())) {}
+        IconButton(size=ButtonSize::IconSm,icon=IconName::ExternalLink,label=opening,disabled=Signal::derive_local(move ||offline.get()),on:click=move |_|files.open_remote(source.get_value())) {}
+        IconButton(size=ButtonSize::IconSm,icon=IconName::Download,label=saving,disabled=Signal::derive_local(move ||offline.get()),on:click=move |_|files.save_source(source.get_value())) {}
     }})
 }

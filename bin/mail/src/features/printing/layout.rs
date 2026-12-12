@@ -16,7 +16,7 @@ pub(super) fn document(title: &str, lang: &str) -> String {
     out.push_str("\"><meta charset=utf-8><title>");
     escape(&mut out, title);
     out.push_str("</title><style>");
-    out.push_str(include_str!("print.css"));
+    out.push_str(zgui::include_css!("print.css"));
     out.push_str("</style><body>");
     out
 }

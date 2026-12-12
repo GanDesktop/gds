@@ -1,9 +1,9 @@
 //! Runtime capabilities consumed by application code and UI adapters.
 #[cfg(feature = "system-fonts")]
 pub mod fonts;
-#[cfg(any(feature = "desktop", feature = "remote"))]
+#[cfg(feature = "desktop")]
 mod window_id;
-#[cfg(any(feature = "desktop", feature = "remote"))]
+#[cfg(feature = "desktop")]
 pub use window_id::{ParentWindow, ParseParentWindowError};
 #[cfg(feature = "context-actions")]
 pub mod context_actions;
@@ -22,6 +22,8 @@ pub mod file_tags;
 pub mod image;
 #[cfg(feature = "logs")]
 pub mod logs;
+#[cfg(feature = "plugins-js")]
+pub mod plugins_js;
 #[cfg(feature = "remote")]
 pub mod remote;
 #[cfg(feature = "storage")]
@@ -32,5 +34,9 @@ pub(crate) mod svg;
 pub mod task_manager;
 #[cfg(feature = "terminal")]
 pub mod terminal;
-#[cfg(any(feature = "desktop", feature = "file-inspection"))]
+#[cfg(any(
+    feature = "appearance",
+    feature = "desktop",
+    feature = "file-inspection"
+))]
 pub mod xdg;

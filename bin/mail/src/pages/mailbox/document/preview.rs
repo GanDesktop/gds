@@ -11,6 +11,7 @@ use gds::{
         button::{ButtonProps, ButtonSize, ButtonVariant, IconButtonProps},
         dialog::{DialogSize, DialogTitleProps, ModalDialogProps},
         icon::IconName,
+        spinner::SpinnerProps,
     },
 };
 use zgui::prelude::*;
@@ -132,25 +133,35 @@ impl Preview {
             })
         };
         AnyView::new(view! {
-            ModalDialog(open=open,size=DialogSize::Lg,class="mail-source-dialog") {
-                column(class="mail-source-panel") {
+            ModalDialog(open = open, size = DialogSize::Xl, class = "mail-source-dialog") {
+                column(class = "mail-source-panel") {
                     DialogTitle {{title}}
-                    {move || (!self.notice.with(String::is_empty)).then(||view! {text(class="mail-status",a11y:role=Role::Status) {{move ||self.notice.get()}}})}
-                    {move || self.pixels.get().map(|img| {
-                        if self.fit_width.get() && self.request.with(|req|req.as_ref().is_some_and(|r|r.printable)) {
-                            AnyView::new(view! {scroll(class="mail-print-viewport") {
-                                image(class="mail-print-fit-width",src=Some(img.url()),a11y:label=title())
-                            }})
-                        } else {
-                            AnyView::new(view! {image(class="mail-preview-image",src=Some(img.url()),a11y:label=title())})
+                    {move || (!self.notice.with(String::is_empty)).then(|| view! {
+                        row(class = "mail-org-controls") {
+                            {self.pixels.with(Option::is_none).then(|| view! { Spinner(size = 14.0) }.into_view())}
+                            text(class = "mail-status", a11y:role = Role::Status) {{move || self.notice.get()}}
                         }
                     })}
+                    column(class = "mail-preview-stage") {
+                        {move || match self.pixels.get() {
+                            Some(img) => {
+                                if self.fit_width.get() && self.request.with(|req|req.as_ref().is_some_and(|r|r.printable)) {
+                                    AnyView::new(view! {scroll(class="mail-print-viewport") {
+                                        image(class="mail-print-fit-width",src=Some(img.url()),a11y:label=title())
+                                    }})
+                                } else {
+                                    AnyView::new(view! {image(class="mail-preview-image",src=Some(img.url()),a11y:label=title())})
+                                }
+                            }
+                            None => AnyView::new(view! { Spinner(size = 20.0) }),
+                        }}
+                    }
                     row(class="mail-source-tools") {
                         {move || (self.count.get()>1).then(|| view! {
                             row(class="mail-source-tools") {
                                 Button(size=ButtonSize::Sm,variant=ButtonVariant::Outline,disabled=Signal::derive_local(move || self.current.get()<=1),
                                     on:click=move |_|self.load(self.current.get_untracked().saturating_sub(1))) {{text("mail-preview-previous")}}
-                                text {{move || format!("{} / {}",self.current.get(),self.count.get())}}
+                                text(class="mail-page-counter") {{move || format!("{} / {}",self.current.get(),self.count.get())}}
                                 Button(size=ButtonSize::Sm,variant=ButtonVariant::Outline,disabled=Signal::derive_local(move || self.current.get()>=self.count.get()),
                                     on:click=move |_|self.load(self.current.get_untracked()+1)) {{text("mail-preview-next")}}
                             }

@@ -1,0 +1,16 @@
+.gds-settings-appearance {
+    display: flex;
+    flex-direction: column;
+    width: 100%;
+    min-width: 0;
+}
+
+.gds-settings-appearance__sample {
+    padding: 16px 0;
+    border-bottom: 1px solid var(--gds-border);
+    color: var(--gds-muted-foreground);
+    font-size: calc(18px * var(--gds-font-scale, 1));
+    overflow: hidden;
+    text-overflow: ellipsis;
+    white-space: nowrap;
+}

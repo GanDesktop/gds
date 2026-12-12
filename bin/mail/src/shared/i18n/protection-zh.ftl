@@ -45,3 +45,7 @@ mail-crypto-import = 导入公钥或吊销凭证
 mail-crypto-restore = 恢复加密密钥备份
 mail-crypto-key-present = 可用
 mail-crypto-coverage = 正文和附件受保护。主题及投递信头仍然可见。
+mail-crypto-protocol = 保护协议
+mail-crypto-sign-toggle = 数字签名
+mail-crypto-encrypt-toggle = 端到端加密
+mail-crypto-manage-keys = 管理密钥与证书 →

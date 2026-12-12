@@ -55,14 +55,11 @@ fn sample_keytips(
     held_mod: HeldModifier,
     active_modals: &[u64],
     staged: &[StagedHint],
-    tracked: bool,
 ) -> (Vec<VisibleKeytip>, HashMap<u64, (f32, f32)>) {
-    if tracked {
-        let _ = host_ref.get();
-    }
+    let _ = host_ref.get();
     let window_root = host_ref.window_root();
     let toast_occlusion =
-        active_occlusion_surface(window, window_root.and_then(|r| r.get_untracked()), tracked);
+        active_occlusion_surface(window, window_root.and_then(|r| r.get_untracked()));
     let content = window_root
         .and_then(|root| node_css_bounds(&root))
         .unwrap_or_else(|| {
@@ -74,24 +71,16 @@ fn sample_keytips(
 
     let mut candidates_list = Vec::new();
     for entry in staged {
-        if !scope_allows(active_modals, entry.dialog_scope) {
-            continue;
-        }
-        let is_enabled = if tracked {
-            entry.enabled.try_get().unwrap_or(false)
-        } else {
-            entry.enabled.try_get_untracked().unwrap_or(false)
-        };
-        if !is_enabled {
+        if !scope_allows(active_modals, entry.dialog_scope)
+            || !entry.enabled.try_get().unwrap_or(false)
+        {
             continue;
         }
         let Some(label) = entry.shortcut.compact_label(held_mod) else {
             continue;
         };
-        if tracked {
-            let _ = entry.observed_target.try_get();
-            let _ = entry.observed_badge.try_get();
-        }
+        let _ = entry.observed_target.try_get();
+        let _ = entry.observed_badge.try_get();
         let Some(anchor) = node_css_bounds(&entry.target) else {
             continue;
         };
@@ -107,11 +96,7 @@ fn sample_keytips(
             .filter(|sz| sz.width.0 > 1.0 && sz.height.0 > 1.0)
             .unwrap_or_else(|| estimated_badge_size(&label));
 
-        let Some(placement) = (if tracked {
-            entry.placement.try_get()
-        } else {
-            entry.placement.try_get_untracked()
-        }) else {
+        let Some(placement) = entry.placement.try_get() else {
             continue;
         };
         if let Some((toast_ref, toast_rect)) = toast_occlusion {
@@ -312,7 +297,7 @@ pub fn KeytipHost(
         let active_modals = modal_scopes.get();
         let staged = hints.get();
         let (next_items, next_positions) =
-            sample_keytips(window, host_ref, held_mod, &active_modals, &staged, true);
+            sample_keytips(window, host_ref, held_mod, &active_modals, &staged);
         commit_keytip_sample(visible_items, positions, next_items, next_positions);
     });
 
@@ -333,17 +318,5 @@ pub fn KeytipHost(
                 }
             }
         }
-    }
-}
-
-/// Compact mnemonic badge rendered next to keytip-enabled controls.
-#[component]
-pub fn KeytipBadge(
-    #[prop(into)] chord: String,
-    #[prop(into, optional)] class: Classes,
-) -> impl IntoView {
-    install_keytip_stylesheet();
-    view! {
-        text(class = "gds-keytip-badge", class = class) {{chord}}
     }
 }

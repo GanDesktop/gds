@@ -62,13 +62,6 @@ pub fn local_hostname() -> Option<String> {
         .filter(|name| !name.is_empty())
 }
 
-/// Return whether `host` refers to the local machine per RFC 8089 §2
-/// (empty authority, `localhost`, or the current host's name, ASCII case-insensitively).
-#[must_use]
-pub fn is_local_file_host(host: &str) -> bool {
-    is_local_file_host_with(host, local_hostname().as_deref())
-}
-
 /// Return whether `host` refers to the local machine given an explicit `local_hostname`.
 #[must_use]
 pub fn is_local_file_host_with(host: &str, local_hostname: Option<&str>) -> bool {
@@ -134,10 +127,8 @@ pub fn parse_strict_local_file_url_with_host(
     }
 }
 
-/// Parse a local `file://` URI (empty host, `localhost`, or the system's local hostname)
-/// preserving raw Unix bytes.
-#[must_use]
-pub fn parse_local_file_uri(uri: &str) -> Option<PathBuf> {
+#[cfg(test)]
+fn parse_local_file_uri(uri: &str) -> Option<PathBuf> {
     parse_local_file_uri_with_host(uri, local_hostname().as_deref())
 }
 
@@ -171,13 +162,6 @@ pub fn parse_uri_list(text: &str) -> Vec<&str> {
         .map(str::trim)
         .filter(|line| !line.is_empty() && !line.starts_with('#'))
         .collect()
-}
-
-/// Parse a `text/uri-list` payload into strict local filesystem paths, ignoring non-local
-/// or malformed entries.
-#[must_use]
-pub fn parse_local_uri_list(text: &str) -> Vec<PathBuf> {
-    parse_local_uri_list_with_host(text, local_hostname().as_deref())
 }
 
 /// Parse a `text/uri-list` payload into strict local filesystem paths against an explicit

@@ -1,4 +1,4 @@
-#[cfg(test)]
+#[cfg(any(test, feature = "mail-e2e"))]
 pub(super) mod test_support;
 use super::{Store, normalized_folder};
 use anyhow::{Context, Result, ensure};

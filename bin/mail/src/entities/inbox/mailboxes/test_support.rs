@@ -1,12 +1,24 @@
 use super::{Body, Header, Store, Update};
-use anyhow::{Result, ensure};
+use anyhow::Result;
+#[cfg(test)]
+use anyhow::ensure;
 
+#[cfg(feature = "mail-e2e")]
+pub(crate) struct SeedMessage {
+    pub uid: u32,
+    pub header: Vec<u8>,
+    pub raw: Option<Vec<u8>>,
+    pub flags: Vec<String>,
+}
+
+#[cfg(test)]
 #[derive(Debug, PartialEq, Eq)]
 pub(crate) struct RawMessage {
     pub uid: u32,
     pub raw: Vec<u8>,
 }
 
+#[cfg(test)]
 #[derive(Debug, PartialEq, Eq)]
 pub(crate) struct Snapshot {
     pub uid_validity: u32,
@@ -15,7 +27,56 @@ pub(crate) struct Snapshot {
 }
 
 impl Store {
+    #[cfg(feature = "mail-e2e")]
+    pub(crate) fn seed_folder(
+        &mut self,
+        account: &str,
+        folder: &str,
+        epoch: u32,
+        messages: &[SeedMessage],
+    ) -> Result<()> {
+        let count = u32::try_from(messages.len())?;
+        let mut headers = Vec::with_capacity(messages.len());
+        let mut bodies = Vec::new();
+        for msg in messages {
+            let size = msg.raw.as_ref().map_or(msg.header.len(), Vec::len);
+            headers.push(Header {
+                uid: msg.uid,
+                object_identity: None,
+                object_revision: None,
+                header: msg.header.clone(),
+                size: u32::try_from(size)?,
+                flags: msg.flags.clone(),
+            });
+            if let Some(raw) = &msg.raw {
+                bodies.push(Body {
+                    uid: msg.uid,
+                    raw: raw.clone(),
+                });
+            }
+        }
+        self.apply_update(
+            account,
+            folder,
+            &Update {
+                label_policy: None,
+                gmail: Default::default(),
+                epoch,
+                count,
+                older: false,
+                checkpoint: None,
+                catch_up: None,
+                page_uids: messages.iter().map(|m| m.uid).collect(),
+                flags: Default::default(),
+                deleted: vec![],
+                headers,
+                bodies,
+            },
+        )
+    }
+
     // Provide old and new fixture producers the same production reconciliation path.
+    #[cfg(test)]
     pub(crate) fn apply_page(
         &mut self,
         account: &str,
@@ -66,6 +127,7 @@ impl Store {
         )
     }
 
+    #[cfg(test)]
     pub(crate) fn read(
         &self,
         account: &str,

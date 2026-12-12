@@ -61,6 +61,16 @@ fn screen(session: &Session) -> String {
     })
 }
 
+fn test_tasks() -> (tokio::runtime::Runtime, crate::service::task_manager::Scope) {
+    let runtime = tokio::runtime::Builder::new_multi_thread()
+        .worker_threads(1)
+        .enable_all()
+        .build()
+        .expect("test executor");
+    let tasks = crate::service::task_manager::Scope::with_runtime(&runtime, false);
+    (runtime, tasks)
+}
+
 fn wait_for_exit(session: &Session) -> Status {
     wait_until(|| !session.is_running());
     session.status()
@@ -68,12 +78,7 @@ fn wait_for_exit(session: &Session) -> Status {
 
 #[test]
 fn real_pty_preserves_split_utf8_wide_cells_ansi_and_exit_status() {
-    let runtime = tokio::runtime::Builder::new_multi_thread()
-        .worker_threads(1)
-        .enable_all()
-        .build()
-        .expect("test executor");
-    let tasks = crate::service::task_manager::Scope::with_runtime(&runtime, false);
+    let (_runtime, tasks) = test_tasks();
     let directory = tempfile::tempdir().expect("test directory");
     let session = Session::spawn(
         &tasks,
@@ -112,12 +117,7 @@ fn real_pty_preserves_split_utf8_wide_cells_ansi_and_exit_status() {
 
 #[test]
 fn real_pty_starts_in_literal_directory_and_resizes_kernel_and_grid() {
-    let runtime = tokio::runtime::Builder::new_multi_thread()
-        .worker_threads(1)
-        .enable_all()
-        .build()
-        .expect("test executor");
-    let tasks = crate::service::task_manager::Scope::with_runtime(&runtime, false);
+    let (_runtime, tasks) = test_tasks();
     let parent = tempfile::tempdir().expect("test directory");
     let directory = parent.path().join("space ' ; $ directory");
     std::fs::create_dir(&directory).expect("literal directory");
@@ -149,12 +149,7 @@ fn real_pty_starts_in_literal_directory_and_resizes_kernel_and_grid() {
 
 #[test]
 fn real_pty_query_responses_return_through_writer() {
-    let runtime = tokio::runtime::Builder::new_multi_thread()
-        .worker_threads(1)
-        .enable_all()
-        .build()
-        .expect("test executor");
-    let tasks = crate::service::task_manager::Scope::with_runtime(&runtime, false);
+    let (_runtime, tasks) = test_tasks();
     let directory = tempfile::tempdir().expect("test directory");
     let session = Session::spawn(&tasks, options(directory.path().to_owned(),
         r"stty -echo -icanon min 1 time 0; printf '\033[6n'; dd bs=1 count=6 2>/dev/null | od -An -tx1"))
@@ -174,12 +169,7 @@ fn real_pty_query_responses_return_through_writer() {
 
 #[test]
 fn real_pty_control_c_is_a_terminal_signal_not_a_text_command() {
-    let runtime = tokio::runtime::Builder::new_multi_thread()
-        .worker_threads(1)
-        .enable_all()
-        .build()
-        .expect("test executor");
-    let tasks = crate::service::task_manager::Scope::with_runtime(&runtime, false);
+    let (_runtime, tasks) = test_tasks();
     let directory = tempfile::tempdir().expect("test directory");
     let session = Session::spawn(&tasks, options(
         directory.path().to_owned(),
@@ -200,12 +190,7 @@ fn real_pty_control_c_is_a_terminal_signal_not_a_text_command() {
 
 #[test]
 fn invalid_cwd_and_shell_fail_instead_of_falling_back() {
-    let runtime = tokio::runtime::Builder::new_multi_thread()
-        .worker_threads(1)
-        .enable_all()
-        .build()
-        .expect("test executor");
-    let tasks = crate::service::task_manager::Scope::with_runtime(&runtime, false);
+    let (_runtime, tasks) = test_tasks();
     let directory = tempfile::tempdir().expect("test directory");
     for cwd in [
         PathBuf::new(),
@@ -237,12 +222,7 @@ fn invalid_cwd_and_shell_fail_instead_of_falling_back() {
 
 #[test]
 fn explicit_invalid_executable_reports_spawn_failure() {
-    let runtime = tokio::runtime::Builder::new_multi_thread()
-        .worker_threads(1)
-        .enable_all()
-        .build()
-        .expect("test executor");
-    let tasks = crate::service::task_manager::Scope::with_runtime(&runtime, false);
+    let (_runtime, tasks) = test_tasks();
     use std::os::unix::fs::PermissionsExt;
     let directory = tempfile::tempdir().expect("test directory");
     let executable = directory.path().join("bad-interpreter");
@@ -271,12 +251,7 @@ fn explicit_invalid_executable_reports_spawn_failure() {
 #[cfg(target_os = "linux")]
 #[test]
 fn final_handle_drop_stops_jobs_and_reaps_direct_child_without_worker_arc_cycle() {
-    let runtime = tokio::runtime::Builder::new_multi_thread()
-        .worker_threads(1)
-        .enable_all()
-        .build()
-        .expect("test executor");
-    let tasks = crate::service::task_manager::Scope::with_runtime(&runtime, false);
+    let (_runtime, tasks) = test_tasks();
     use nix::{
         errno::Errno,
         sys::wait::{WaitPidFlag, waitpid},
@@ -322,26 +297,12 @@ fn final_handle_drop_stops_jobs_and_reaps_direct_child_without_worker_arc_cycle(
         Err(Errno::ECHILD),
         "worker must reap its direct child"
     );
-    wait_until(|| {
-        let stat = std::fs::read_to_string(format!("/proc/{job}/stat"));
-        match stat {
-            Err(error) if error.kind() == std::io::ErrorKind::NotFound => true,
-            Ok(stat) => stat
-                .rsplit_once(") ")
-                .is_some_and(|(_, fields)| fields.starts_with("Z ")),
-            _ => false,
-        }
-    });
+    wait_until(|| matches!(process_state(job), None | Some('Z')));
 }
 
 #[test]
 fn output_flood_preserves_tail_and_bounds_scrollback() {
-    let runtime = tokio::runtime::Builder::new_multi_thread()
-        .worker_threads(1)
-        .enable_all()
-        .build()
-        .expect("test executor");
-    let tasks = crate::service::task_manager::Scope::with_runtime(&runtime, false);
+    let (_runtime, tasks) = test_tasks();
     let directory = tempfile::tempdir().expect("test directory");
     let mut spawn = options(
         directory.path().to_owned(),
@@ -363,12 +324,7 @@ fn output_flood_preserves_tail_and_bounds_scrollback() {
 #[cfg(target_os = "linux")]
 #[test]
 fn application_quit_waits_for_workers_and_rejects_later_spawns() {
-    let runtime = tokio::runtime::Builder::new_multi_thread()
-        .worker_threads(1)
-        .enable_all()
-        .build()
-        .expect("test executor");
-    let tasks = crate::service::task_manager::Scope::with_runtime(&runtime, false);
+    let (runtime, tasks) = test_tasks();
     let directory = tempfile::tempdir().expect("test directory");
     let live_session = Session::spawn(
         &tasks,
@@ -434,132 +390,9 @@ fn application_quit_waits_for_workers_and_rejects_later_spawns() {
     runtime.block_on(fresh.shutdown());
 }
 
-#[cfg(target_os = "linux")]
-#[test]
-fn in_place_directory_change_is_rejected_but_manual_cd_and_jobs_work() {
-    let runtime = tokio::runtime::Builder::new_multi_thread()
-        .worker_threads(1)
-        .enable_all()
-        .build()
-        .expect("test executor");
-    let tasks = crate::service::task_manager::Scope::with_runtime(&runtime, false);
-    let parent = tempfile::tempdir().expect("test directory");
-    let target = parent.path().join("新 folder ' $HOME");
-    std::fs::create_dir(&target).expect("target directory");
-    let session = Session::spawn(
-        &tasks,
-        SpawnOptions {
-            cwd: parent.path().to_owned(),
-            target: LaunchTarget::Shell(ShellLaunch {
-                shell: Some(shell()),
-                args: vec!["-i".into()],
-                login: false,
-            }),
-            columns: 180,
-            ..SpawnOptions::default()
-        },
-    )
-    .expect("interactive shell");
-    session
-        .write(b"stty -echo; PS1=''; original_pid=$$; printf 'READY_%s\\n' switch\r")
-        .expect("prepare prompt");
-    wait_until(|| screen(&session).contains("READY_switch"));
-    assert!(matches!(
-        futures_lite::future::block_on(session.change_directory(&target)),
-        Err(Error::ShellBusy)
-    ));
-    // Explicit terminal typing still works; the application does not inject it.
-    session
-        .write(&super::super::directory::command(&target).unwrap())
-        .expect("manual cd");
-    session
-        .write(b"[ \"$original_pid\" = \"$$\" ] && printf '\\033]2;%s\\007' \"$PWD\"\r")
-        .expect("inspect cwd through process title");
-    wait_until(|| session.title().as_deref() == target.to_str());
-    assert_eq!(session.title().as_deref(), target.to_str());
-
-    session
-        .write(b"sh -c 'printf BUSY_%s\\n foreground; sleep 30'; printf JOB_FINISHED\r")
-        .expect("start foreground job");
-    wait_until(|| screen(&session).contains("BUSY_foreground"));
-    assert!(matches!(
-        futures_lite::future::block_on(session.change_directory(parent.path())),
-        Err(Error::ShellBusy)
-    ));
-    assert_eq!(session.status(), Status::Running);
-    assert!(
-        !screen(&session).contains("JOB_FINISHED"),
-        "folder switching must not interrupt jobs"
-    );
-    session.terminate();
-    futures_lite::future::block_on(session.wait_stopped());
-}
-
-#[cfg(target_os = "linux")]
-#[test]
-fn directory_change_does_not_submit_unconfirmed_shell_input() {
-    let runtime = tokio::runtime::Builder::new_multi_thread()
-        .worker_threads(1)
-        .enable_all()
-        .build()
-        .expect("test executor");
-    let tasks = crate::service::task_manager::Scope::with_runtime(&runtime, false);
-    let parent = tempfile::tempdir().expect("test directory");
-    let target = parent.path().join("target");
-    std::fs::create_dir(&target).expect("target directory");
-    let marker = parent.path().join("UNCONFIRMED_EXECUTED");
-    let session = Session::spawn(
-        &tasks,
-        SpawnOptions {
-            cwd: parent.path().to_owned(),
-            target: LaunchTarget::Shell(ShellLaunch {
-                shell: Some(shell()),
-                args: vec!["-i".into()],
-                login: false,
-            }),
-            columns: 180,
-            ..SpawnOptions::default()
-        },
-    )
-    .expect("interactive shell");
-    session
-        .write(b"PS1=''; printf 'READY_%s\\n' pending\r")
-        .unwrap();
-    wait_until(|| screen(&session).contains("READY_pending"));
-    // No Enter: this command belongs to the user, not to the folder switch.
-    session
-        .write(b"printf EXECUTED > UNCONFIRMED_EXECUTED #")
-        .unwrap();
-    wait_until(|| screen(&session).contains("UNCONFIRMED_EXECUTED #"));
-    wait_until(|| super::lock(&session.0.shared.state.control).input_bytes == 0);
-    let result = futures_lite::future::block_on(session.change_directory(&target));
-    // Cancel the unconfirmed line, then use a shell round-trip as a barrier.
-    // If switching injected Enter, cancelling is already too late.
-    session
-        .write(b"\x15printf 'BARRIER_%s\\n' pending\r")
-        .unwrap();
-    wait_until(|| screen(&session).contains("BARRIER_pending"));
-    let executed = marker.exists();
-    session.terminate();
-    futures_lite::future::block_on(session.wait_stopped());
-    assert!(
-        !executed,
-        "directory switch submitted the user's unconfirmed command"
-    );
-    assert!(
-        result.is_err(),
-        "no shell integration proves the input line empty"
-    );
-}
-
 #[test]
 fn theme_changes_during_startup_preserve_osc_overrides_until_reset() {
-    let runtime = tokio::runtime::Builder::new_multi_thread()
-        .worker_threads(1)
-        .enable_all()
-        .build()
-        .expect("test executor");
-    let tasks = crate::service::task_manager::Scope::with_runtime(&runtime, false);
+    let (_runtime, tasks) = test_tasks();
     use alacritty_terminal::{term::color::COUNT, vte::ansi::Rgb};
     let directory = tempfile::tempdir().expect("query working directory");
     let mut options = options(
@@ -620,12 +453,7 @@ dd bs=1 count=51 of=reset.reply 2>/dev/null
 #[cfg(target_os = "linux")]
 #[test]
 fn shutdown_cleans_foreground_background_and_stopped_job_groups_before_completion() {
-    let runtime = tokio::runtime::Builder::new_multi_thread()
-        .worker_threads(1)
-        .enable_all()
-        .build()
-        .expect("test executor");
-    let tasks = crate::service::task_manager::Scope::with_runtime(&runtime, false);
+    let (_runtime, tasks) = test_tasks();
     use nix::{
         errno::Errno,
         sys::wait::{WaitPidFlag, waitpid},
@@ -718,12 +546,7 @@ fn process_state(pid: i32) -> Option<char> {
 
 #[test]
 fn osc52_requests_are_disabled_while_regular_queries_still_work() {
-    let runtime = tokio::runtime::Builder::new_multi_thread()
-        .worker_threads(1)
-        .enable_all()
-        .build()
-        .expect("test executor");
-    let tasks = crate::service::task_manager::Scope::with_runtime(&runtime, false);
+    let (_runtime, tasks) = test_tasks();
     let directory = tempfile::tempdir().expect("OSC52 directory");
     let session = Session::spawn(&tasks, options(directory.path().to_owned(),
         r"stty -echo -icanon min 1 time 0; printf '\033]52;c;c2VjcmV0\033\\\033]52;c;?\033\\\033[6n'; dd bs=1 count=6 of=reply 2>/dev/null"))
@@ -741,12 +564,7 @@ fn osc52_requests_are_disabled_while_regular_queries_still_work() {
 
 #[test]
 fn query_response_flood_is_bounded_and_completes_cleanup() {
-    let runtime = tokio::runtime::Builder::new_multi_thread()
-        .worker_threads(1)
-        .enable_all()
-        .build()
-        .expect("test executor");
-    let tasks = crate::service::task_manager::Scope::with_runtime(&runtime, false);
+    let (_runtime, tasks) = test_tasks();
     let directory = tempfile::tempdir().expect("query flood directory");
     let session = Session::spawn(&tasks, options(directory.path().to_owned(),
         r"stty -echo -icanon min 1 time 0; while :; do printf '\033[6n\033[6n\033[6n\033[6n\033[6n\033[6n\033[6n\033[6n'; done"))
@@ -765,12 +583,7 @@ fn query_response_flood_is_bounded_and_completes_cleanup() {
 #[cfg(target_os = "linux")]
 #[test]
 fn direct_exit_wakes_cleanup_while_a_background_job_holds_the_slave_open() {
-    let runtime = tokio::runtime::Builder::new_multi_thread()
-        .worker_threads(1)
-        .enable_all()
-        .build()
-        .expect("test executor");
-    let tasks = crate::service::task_manager::Scope::with_runtime(&runtime, false);
+    let (_runtime, tasks) = test_tasks();
     let directory = tempfile::tempdir().expect("child exit directory");
     let session = Session::spawn(
         &tasks,
@@ -800,12 +613,7 @@ fn direct_exit_wakes_cleanup_while_a_background_job_holds_the_slave_open() {
 
 #[test]
 fn synchronized_output_deadline_flushes_without_further_pty_activity() {
-    let runtime = tokio::runtime::Builder::new_multi_thread()
-        .worker_threads(1)
-        .enable_all()
-        .build()
-        .expect("test executor");
-    let tasks = crate::service::task_manager::Scope::with_runtime(&runtime, false);
+    let (_runtime, tasks) = test_tasks();
     let directory = tempfile::tempdir().expect("synchronized output directory");
     let session = Session::spawn(
         &tasks,
@@ -826,12 +634,7 @@ fn synchronized_output_deadline_flushes_without_further_pty_activity() {
 
 #[test]
 fn queued_responses_precede_queued_input_on_the_real_pty() {
-    let runtime = tokio::runtime::Builder::new_multi_thread()
-        .worker_threads(1)
-        .enable_all()
-        .build()
-        .expect("test executor");
-    let tasks = crate::service::task_manager::Scope::with_runtime(&runtime, false);
+    let (_runtime, tasks) = test_tasks();
     let directory = tempfile::tempdir().expect("priority directory");
     let session = Session::spawn(
         &tasks,
@@ -864,12 +667,7 @@ fn queued_responses_precede_queued_input_on_the_real_pty() {
 
 #[test]
 fn input_backpressure_is_atomic() {
-    let runtime = tokio::runtime::Builder::new_multi_thread()
-        .worker_threads(1)
-        .enable_all()
-        .build()
-        .expect("test executor");
-    let tasks = crate::service::task_manager::Scope::with_runtime(&runtime, false);
+    let (_runtime, tasks) = test_tasks();
     let directory = tempfile::tempdir().expect("test directory");
     let session = Session::spawn(
         &tasks,
@@ -893,12 +691,7 @@ fn input_backpressure_is_atomic() {
 #[cfg(target_os = "linux")]
 #[test]
 fn clean_shell_exit_still_reaps_session_background_jobs() {
-    let runtime = tokio::runtime::Builder::new_multi_thread()
-        .worker_threads(1)
-        .enable_all()
-        .build()
-        .expect("test executor");
-    let tasks = crate::service::task_manager::Scope::with_runtime(&runtime, false);
+    let (_runtime, tasks) = test_tasks();
     let directory = tempfile::tempdir().expect("test directory");
     let job_pid_file = directory.path().join("job.pid");
     let session = Session::spawn(
@@ -925,27 +718,13 @@ fn clean_shell_exit_still_reaps_session_background_jobs() {
         .trim()
         .parse()
         .expect("numeric background job pid");
-    wait_until(|| {
-        let stat = std::fs::read_to_string(format!("/proc/{job}/stat"));
-        match stat {
-            Err(error) if error.kind() == std::io::ErrorKind::NotFound => true,
-            Ok(stat) => stat
-                .rsplit_once(") ")
-                .is_some_and(|(_, fields)| fields.starts_with("Z ")),
-            _ => false,
-        }
-    });
+    wait_until(|| matches!(process_state(job), None | Some('Z')));
 }
 
 #[cfg(target_os = "linux")]
 #[test]
 fn parent_scope_shutdown_cascades_to_child_sessions_and_rejects_cancelled_spawns() {
-    let runtime = tokio::runtime::Builder::new_multi_thread()
-        .worker_threads(1)
-        .enable_all()
-        .build()
-        .expect("test executor");
-    let parent = crate::service::task_manager::Scope::with_runtime(&runtime, false);
+    let (runtime, parent) = test_tasks();
     let child = parent.child();
     let directory = tempfile::tempdir().expect("test directory");
     let session = Session::spawn(

@@ -49,7 +49,6 @@ fn dummy_document(width: u32, height: u32) -> DocumentState {
                 orientation: 1,
                 icc_profile_name: None,
                 has_icc_profile: false,
-                has_embedded_thumbnail: false,
                 frame_count: None,
             },
             exif: ExifSummary::default(),
@@ -57,7 +56,6 @@ fn dummy_document(width: u32, height: u32) -> DocumentState {
             raw_exif: None,
             raw_icc: None,
         },
-        was_color_managed: false,
         is_preview_downscaled: false,
         source_bytes: Arc::from([]),
     };

@@ -58,20 +58,24 @@ impl ThumbnailInvalidation {
     /// without following directory symlinks.
     #[must_use]
     pub fn capture(path: &Path) -> Self {
-        Self::capture_with_limit(path, DEFAULT_MAX_THUMBNAIL_INVALIDATION_PATHS)
+        Self {
+            paths: collect_invalidation_paths(path, DEFAULT_MAX_THUMBNAIL_INVALIDATION_PATHS),
+        }
     }
 
     /// Capture `path` and up to `limit` descendant paths for later invalidation.
+    #[cfg(test)]
     #[must_use]
-    pub fn capture_with_limit(path: &Path, limit: usize) -> Self {
+    pub(super) fn capture_with_limit(path: &Path, limit: usize) -> Self {
         Self {
             paths: collect_invalidation_paths(path, limit),
         }
     }
 
     /// Captured paths scheduled for invalidation.
+    #[cfg(test)]
     #[must_use]
-    pub fn paths(&self) -> &[PathBuf] {
+    pub(super) fn paths(&self) -> &[PathBuf] {
         &self.paths
     }
 
@@ -159,10 +163,7 @@ struct FailureMarker<'a> {
 
 fn open_regular_source(path: &Path) -> Result<OpenedRegularFile, Error> {
     regular_file::open(path, SymlinkPolicy::Follow).map_err(|error| {
-        if matches!(
-            error.kind(),
-            io::ErrorKind::InvalidInput | io::ErrorKind::IsADirectory
-        ) {
+        if crate::service::file_inspection::error::is_not_regular_file(&error) {
             Error::NotFile
         } else {
             Error::Io(error)
@@ -788,20 +789,6 @@ fn rgba_from_frame(frame: png::OutputInfo, mut pixels: Vec<u8>) -> Result<RgbaIm
         .ok_or(CacheError::Size)?;
     match frame.color_type {
         png::ColorType::Rgba => RgbaImage::from_raw(width, height, pixels),
-        png::ColorType::Rgb => {
-            let mut rgba = Vec::with_capacity(pixel_count);
-            for &[r, g, b] in pixels.as_chunks::<3>().0 {
-                rgba.extend_from_slice(&[r, g, b, u8::MAX]);
-            }
-            RgbaImage::from_raw(width, height, rgba)
-        }
-        png::ColorType::Grayscale => {
-            let mut rgba = Vec::with_capacity(pixel_count);
-            for &gray in &pixels {
-                rgba.extend_from_slice(&[gray, gray, gray, u8::MAX]);
-            }
-            RgbaImage::from_raw(width, height, rgba)
-        }
         png::ColorType::GrayscaleAlpha => {
             let mut rgba = Vec::with_capacity(pixel_count);
             for &[gray, alpha] in pixels.as_chunks::<2>().0 {
@@ -809,7 +796,8 @@ fn rgba_from_frame(frame: png::OutputInfo, mut pixels: Vec<u8>) -> Result<RgbaIm
             }
             RgbaImage::from_raw(width, height, rgba)
         }
-        png::ColorType::Indexed => None,
+        // EXPAND | ALPHA | STRIP_16 normalizes Indexed/Rgb -> Rgba and Grayscale -> GrayscaleAlpha.
+        _ => None,
     }
     .ok_or(CacheError::Size)
 }

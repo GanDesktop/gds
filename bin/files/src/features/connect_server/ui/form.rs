@@ -10,137 +10,14 @@ use zgui::prelude::*;
 use zgui::reactive::{LocalStorage, Owner, RenderEffect, RwSignal, Signal, on_cleanup_local};
 use zgui::view::{EventCx, current_host, events, install_stylesheet};
 use zgui::vocab::{Key, NamedKey};
-use zgui::{component, css, view};
+use zgui::{component, include_css, view};
 use zgui_ui::{CheckboxProps, Checked, InputProps, LabelProps};
 use zgui_ui_primitives::Binding;
 
 use super::super::model::{DEFAULT_SFTP_PORT, DEFAULT_SMB_PORT, Details, Error, Request};
 
 const FORM_SHEET: &str = "gds-files-connect-form";
-const FORM_CSS: &str = css!(
-    r#"
-    .gds-connect-form {
-        display: flex;
-        flex-direction: column;
-        gap: 12px;
-        width: 100%;
-        min-width: 0;
-    }
-
-    .gds-connect-form__header {
-        display: flex;
-        flex-direction: row;
-        align-items: center;
-        gap: 8px;
-    }
-
-    .gds-connect-form__row {
-        display: flex;
-        flex-direction: row;
-        gap: 12px;
-        width: 100%;
-        min-width: 0;
-    }
-
-    .gds-connect-form__host {
-        flex: 1 1 0%;
-        min-width: 0;
-    }
-
-    .gds-connect-form__port {
-        width: 100px;
-        flex-shrink: 0;
-    }
-
-    .gds-connect-form__field {
-        display: flex;
-        flex-direction: column;
-        gap: 4px;
-        min-width: 0;
-    }
-
-    .gds-connect-form__label {
-        font-size: var(--gds-text-xs, 12px);
-        color: var(--gds-muted-foreground);
-    }
-
-    .gds-connect-form__methods {
-        display: flex;
-        flex-direction: row;
-        flex-wrap: wrap;
-        gap: 6px;
-    }
-
-    .gds-connect-form__methods [data-selected="true"],
-    .gds-connect-form__methods [data-selected="true"]:hover,
-    .zui-button.gds-connect-form__method[data-selected="true"],
-    .zui-button.gds-connect-form__method[data-selected="true"]:hover {
-        background-color: var(--gds-selection);
-        color: var(--gds-selection-foreground);
-        border-color: transparent;
-    }
-
-    .gds-connect-form__protocol-choice {
-        width: 100%;
-        height: auto;
-        padding: 12px;
-        justify-content: flex-start;
-    }
-
-    .gds-connect-form__protocol-body {
-        display: flex;
-        flex-direction: row;
-        align-items: center;
-        gap: 12px;
-        width: 100%;
-        min-width: 0;
-    }
-
-    .gds-connect-form__protocol-text {
-        display: flex;
-        flex-direction: column;
-        flex: 1 1 0%;
-        min-width: 0;
-        gap: 4px;
-    }
-
-    .gds-connect-form__protocol-title {
-        font-weight: 600;
-    }
-
-    .gds-connect-form__protocol-desc {
-        font-size: var(--gds-text-xs, 12px);
-        color: var(--gds-muted-foreground);
-    }
-
-    .gds-connect-form__keyring {
-        display: flex;
-        flex-direction: column;
-        gap: 6px;
-        min-width: 0;
-    }
-
-    .gds-connect-form__remember {
-        display: flex;
-        flex-direction: row;
-        align-items: center;
-        gap: 8px;
-        min-width: 0;
-    }
-
-    .gds-connect-form__hint {
-        font-size: var(--gds-text-xs, 12px);
-        color: var(--gds-muted-foreground);
-    }
-
-    .gds-connect-form__saved-actions {
-        display: flex;
-        flex-direction: row;
-        align-items: center;
-        justify-content: flex-start;
-    }
-    "#
-);
+const FORM_CSS: &str = include_css!("form.css");
 
 fn install_form_stylesheet() {
     if current_host().is_some() {

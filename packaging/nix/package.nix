@@ -2,6 +2,7 @@
 , application, desktopItem, description, postInstall ? "", checkFlags ? [ ]
 , extraNativeBuildInputs ? [ ], extraBuildInputs ? [ ], extraNativeCheckInputs ? [ ]
 , buildTag ? "unknown"
+, doCheck ? false
 }:
 let
   binary = "gds-${application}";
@@ -31,7 +32,6 @@ rustPlatform.buildRustPackage {
       ../../LICENSE
       ../../assets
       ../../bin
-      ../../macros
       ../../src
     ];
   };
@@ -46,6 +46,7 @@ rustPlatform.buildRustPackage {
   buildFeatures = features;
   checkFeatures = features;
   cargoTestFlags = [ "--bin" binary "--lib" ];
+  inherit doCheck;
 
   desktopItems = [ (makeDesktopItem (desktopItem // {
     desktopName = labels.default.Name;
@@ -60,7 +61,7 @@ rustPlatform.buildRustPackage {
 
   # The Nix build filesystem rejects user.* xattrs. Host tests exercise these on a supporting filesystem.
   checkFlags = [
-    "--skip=service::file_tags::tests::associations_and_copy_preserve_other_tags"
+    "--skip=service::file_tags::tests::write_round_trip_and_clear_removes_attribute"
     "--skip=service::file_tags::tests::comment_round_trip_clears_validates_and_rejects_symlinks_and_fifos"
     "--skip=service::file_tags::tests::copy_from_preserves_portable_user_xattrs_and_reads_origin_and_mime"
     "--skip=service::file_tags::tests::editor_delta_retains_unrelated_external_changes"

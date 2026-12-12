@@ -255,7 +255,7 @@ impl View {
         actions: impl Fn(Topic) -> Vec<AnyView> + Copy + 'static,
         shortcuts: fn() -> AnyView,
     ) -> AnyView {
-        zgui::view::install_stylesheet("gds-mail-guide", include_str!("help/style.css"));
+        zgui::view::install_stylesheet("gds-mail-guide", include_css!("help/style.css"));
         // Take focus once when entering Help; article changes keep the same focus surface.
         let focus = NodeRef::new();
         let on_mount = zgui::reactive::RenderEffect::new(move |previous: Option<bool>| {

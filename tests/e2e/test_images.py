@@ -326,7 +326,7 @@ def test_I13_text_draft_saved_from_focused_editor(case):
     changes = ImageChops.difference(saved, original.convert('RGB'))
     bounds = changes.getbbox()
     assert bounds is not None
-    assert 65 <= bounds[0] < bounds[2] <= 145 and 45 <= bounds[1] < bounds[3] <= 95
+    assert 65 <= bounds[0] < bounds[2] <= 145 and 30 <= bounds[1] < 50 < bounds[3] <= 75
 
 
 def test_I14_cancel_pending_drag_before_clipboard_export(case):
@@ -562,6 +562,10 @@ def test_I20_blur_previews_before_release_and_preserves_surrounding_pixels(case)
     original = case.sample_image('preview.png', (696, 288))
     case.launch('images', case.path('preview.png'))
     case.expect('preview.png', 'image')
+    # Tiling compositors (e.g. Umbriel) can open windows narrower than 696px + sidebars.
+    if any(n['name'] == 'Maximize window' and 'showing' in n['states'] for n in case.tree()):
+        case.activate('Maximize window', 'button')
+        case.expect('Restore window', 'button')
     target = case.image_target(original)
     case.key('b')
     case.expect_state('Blur', 'pressed')
@@ -743,6 +747,7 @@ def test_I23_text_font_changes_exported_glyphs(case):
     case.expect_entry()
     case.type('20')
     case.key('enter')
+    case.expect('Font Size', 'entry', present=False)
     case.expect_state(custom, 'pressed')
     case.expect_state('Font Size 20', 'pressed', False)
     case.activate('Font Size 30', 'toggle button')
@@ -756,6 +761,7 @@ def test_I23_text_font_changes_exported_glyphs(case):
     case.activate(custom, 'toggle button')
     case.expect_entry()
     case.key('enter')
+    case.expect('Font Size', 'entry', present=False)
     case.expect_state(custom, 'pressed')
     case.desktop.pointer(target['x'] + 65, target['y'] + 50, target['screen'], True)
     case.desktop.pointer(target['x'] + 65, target['y'] + 50, target['screen'], False)
@@ -769,18 +775,26 @@ def test_I23_text_font_changes_exported_glyphs(case):
     case.key('v')
     case.activate('Font family', 'button')
     case.expect_state('Search fonts', 'focused')
-    case.type('DejaVu Sans Mono')
-    case.expect('DejaVu Sans Mono')
+    case.type('Mono')
+
+    def mono_font_options():
+        items = [
+            n for n in case.tree()
+            if n['role'] == 'list item' and 'showing' in n['states'] and n['name']
+        ]
+        return items if items and all('mono' in n['name'].lower() for n in items) else []
+
+    chosen_font = eventually(mono_font_options, bool, 'filtered monospace font options')[0]['name']
     case.key('enter')
     case.expect('Search fonts', present=False)
-    expect_style_value(case, 'Font family', 'DejaVu Sans Mono')
+    expect_style_value(case, 'Font family', chosen_font)
     case.key('ctrl+s')
     case.expect(contains='Saved ', role='notification')
     after = Image.open(io.BytesIO(case.desktop.read(case.path('font.png')))).convert('RGB')
     assert ImageChops.difference(before, original).getbbox()
     assert ImageChops.difference(after, original).getbbox()
     glyph_changes = ImageChops.difference(after, before).getbbox()
-    assert glyph_changes and glyph_changes[0] >= 65 and glyph_changes[1] >= 50
+    assert glyph_changes and glyph_changes[0] >= 65 and 30 <= glyph_changes[1] < 50 < glyph_changes[3] <= 75
     case.checkpoint('font-family')
 
 
@@ -791,8 +805,7 @@ def test_I24_menu_opens_folder_as_gallery(case):
     case.expect('photo10.png', 'image')
     case.activate('Application Menu')
     case.activate('Open Folder')
-    eventually(case.tree, lambda t: not any(n['role'] == 'frame' and 'active' in n['states'] for n in t),
-               'system directory chooser has focus')
+    case.expect_external_dialog()
     case.key('enter')
     case.expect('photo2.png', 'image')
     case.key('right')

@@ -39,24 +39,12 @@ fn build_animated_gif(frames: &[([u8; 4], u32)], repeat: Repeat) -> Vec<u8> {
     bytes
 }
 
-fn crc32_ieee(data: &[u8]) -> u32 {
-    let mut crc = 0xFFFF_FFFFu32;
-    for &byte in data {
-        crc ^= u32::from(byte);
-        for _ in 0..8 {
-            let mask = (crc & 1).wrapping_neg();
-            crc = (crc >> 1) ^ (0xEDB8_8320 & mask);
-        }
-    }
-    !crc
-}
-
 fn png_chunk(kind: &[u8; 4], payload: &[u8]) -> Vec<u8> {
     let mut out = Vec::with_capacity(12 + payload.len());
     out.extend_from_slice(&(payload.len() as u32).to_be_bytes());
     out.extend_from_slice(kind);
     out.extend_from_slice(payload);
-    let crc = crc32_ieee(&out[4..]);
+    let crc = crc32fast::hash(&out[4..]);
     out.extend_from_slice(&crc.to_be_bytes());
     out
 }
@@ -269,7 +257,6 @@ fn decodes_animated_gif_with_colors_delays_and_repeat_policy() {
     assert_eq!(anim.frames[0].delay, Duration::from_millis(100));
     assert_eq!(anim.frames[1].delay, Duration::from_millis(100));
     assert_eq!(anim.frames[2].delay, Duration::from_millis(50));
-    assert_eq!(anim.total_duration, Duration::from_millis(250));
     assert_eq!(*anim.frames[0].rgba.get_pixel(1, 1), Rgba([255, 0, 0, 255]));
     assert_eq!(*anim.frames[1].rgba.get_pixel(1, 1), Rgba([0, 255, 0, 255]));
     assert_eq!(*anim.frames[2].rgba.get_pixel(1, 1), Rgba([0, 0, 255, 255]));
@@ -326,7 +313,6 @@ fn finite_repeat_stops_after_budget_completes() {
             delay: Duration::from_millis(50),
         }],
         repeat: AnimationRepeat::Finite(NonZeroU32::new(1).expect("nonzero")),
-        total_duration: Duration::from_millis(50),
         truncated: false,
     };
     assert_eq!(single_loop.next_step(0, 0), None);

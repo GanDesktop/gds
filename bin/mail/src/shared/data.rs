@@ -6,9 +6,23 @@ use std::{
 };
 
 use anyhow::{Context, Result};
+#[cfg(not(test))]
 use directories::BaseDirs;
 
+#[cfg(test)]
+static TEST_STORAGE_ROOT: std::sync::LazyLock<tempfile::TempDir> = std::sync::LazyLock::new(|| {
+    tempfile::Builder::new()
+        .prefix("gds-mail-test-")
+        .tempdir()
+        .expect("create isolated test storage root")
+});
+
 pub(crate) fn location() -> Result<PathBuf> {
+    #[cfg(test)]
+    {
+        Ok(TEST_STORAGE_ROOT.path().join("data"))
+    }
+    #[cfg(not(test))]
     Ok(BaseDirs::new()
         .context("Could not locate the user's data directory")?
         .data_dir()
@@ -22,6 +36,22 @@ pub(crate) fn data_dir() -> Result<PathBuf> {
         .mode(0o700)
         .create(&dir)
         .with_context(|| format!("Cannot create mail data directory {}", dir.display()))?;
+    Ok(dir)
+}
+
+pub(crate) fn cache_dir() -> Result<PathBuf> {
+    #[cfg(test)]
+    let dir = TEST_STORAGE_ROOT.path().join("cache");
+    #[cfg(not(test))]
+    let dir = BaseDirs::new()
+        .context("Could not locate the user's cache directory")?
+        .cache_dir()
+        .join("gds-mail");
+    DirBuilder::new()
+        .recursive(true)
+        .mode(0o700)
+        .create(&dir)
+        .with_context(|| format!("Cannot create mail cache directory {}", dir.display()))?;
     Ok(dir)
 }
 

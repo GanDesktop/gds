@@ -4,9 +4,8 @@ use std::collections::HashMap;
 use std::path::Path;
 
 use tokio_util::sync::CancellationToken;
-use zgui::reactive::{Owner, Task, is_ui_thread};
+use zgui::reactive::{Owner, Task};
 
-use crate::app::Gds;
 use crate::service::file_inspection::{Request, Source};
 use crate::service::task_manager::{Owner as TaskOwner, Scope};
 
@@ -38,7 +37,7 @@ pub(super) enum OwnerReset {
 pub(super) struct StartedJob {
     pub(super) run_id: u64,
     pub(super) cancel: CancellationToken,
-    pub(super) scope: Option<Scope>,
+    pub(super) scope: Scope,
     pub(super) owner: Option<Owner>,
     pub(super) generation: u64,
 }
@@ -60,20 +59,20 @@ impl PoolTeardown {
 }
 
 /// Coordinates active worker jobs, their 1:1 UI [`Task`] handles, monotonic generations,
-/// and lazy root-anchored reactive/task-manager ownership.
+/// and task-manager scope ownership.
 pub(super) struct RunningPool {
     jobs: HashMap<Source, RunningJob>,
     tasks: HashMap<Source, Task>,
     next_run_id: u64,
     generation: u64,
-    parent_scope: Option<Scope>,
+    parent_scope: Scope,
     task_owner: Option<TaskOwner>,
     owner: Option<Owner>,
 }
 
 impl RunningPool {
-    pub(super) fn new(scope: Option<Scope>, owner: Option<Owner>) -> Self {
-        let task_owner = scope.as_ref().map(|s| s.named_child(TASK_SCOPE_NAME));
+    pub(super) fn new(scope: Scope, owner: Option<Owner>) -> Self {
+        let task_owner = Some(scope.named_child(TASK_SCOPE_NAME));
         Self {
             jobs: HashMap::new(),
             tasks: HashMap::new(),
@@ -110,42 +109,18 @@ impl RunningPool {
         }
     }
 
-    pub(super) fn ensure_ui_owner(&mut self) {
-        if self.owner.is_none() && is_ui_thread() {
-            // Never lazily capture a transient row/branch `Owner::current()` here:
-            // unmounting that single row would cancel the entire cache's scope. Anchor
-            // unowned caches (such as `Cache::default()`) to the stable `Gds` root instead.
-            self.owner = Gds::try_current().and_then(|gds| gds.with(Owner::current));
-        }
-    }
-
-    fn resolve_worker_scope(&mut self) -> Option<Scope> {
-        if let Some(task_owner) = self.task_owner.as_ref() {
-            return Some((**task_owner).clone());
-        }
-        let parent = self.parent_scope.clone().or_else(|| {
-            let make_scope =
-                || Gds::try_current().map(|gds| gds.tasks().owner_scope(TASK_SCOPE_NAME));
-            match &self.owner {
-                Some(owner) => owner.with(make_scope),
-                None => Gds::try_current()
-                    .map(|gds| gds.with(|| gds.tasks().owner_scope(TASK_SCOPE_NAME))),
-            }
-        })?;
-        let child = parent.named_child(TASK_SCOPE_NAME);
-        let child_scope = (*child).clone();
-        self.parent_scope = Some(parent);
-        self.task_owner = Some(child);
-        Some(child_scope)
+    fn worker_scope(&mut self) -> Scope {
+        let task_owner = self
+            .task_owner
+            .get_or_insert_with(|| self.parent_scope.named_child(TASK_SCOPE_NAME));
+        (**task_owner).clone()
     }
 
     pub(super) fn start_job(&mut self, source: Source, request: Request) -> StartedJob {
-        let scope = self.resolve_worker_scope();
+        let scope = self.worker_scope();
         let run_id = self.next_run_id;
         self.next_run_id = self.next_run_id.wrapping_add(1);
-        let cancel = scope
-            .as_ref()
-            .map_or_else(CancellationToken::new, |s| s.token().child_token());
+        let cancel = scope.token().child_token();
         self.jobs.insert(
             source,
             RunningJob {
@@ -230,10 +205,7 @@ impl RunningPool {
         }
         let tasks: Vec<Task> = self.tasks.drain().map(|(_, task)| task).collect();
         let next_owner = match owner_reset {
-            OwnerReset::Recreate => self
-                .parent_scope
-                .as_ref()
-                .map(|scope| scope.named_child(TASK_SCOPE_NAME)),
+            OwnerReset::Recreate => Some(self.parent_scope.named_child(TASK_SCOPE_NAME)),
             OwnerReset::Drop => None,
         };
         let previous_owner = std::mem::replace(&mut self.task_owner, next_owner);

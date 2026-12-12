@@ -35,13 +35,14 @@ Install GDS apps for me using: https://github.com/GanDesktop/gds/blob/main/docs/
 
 ## Nix Installation (Recommended)
 
-The flake exports `gds-files`, `gds-images`, and `xdg-desktop-portal-gds` for `x86_64-linux` and `aarch64-linux`.
+The flake exports `gds-files`, `gds-images`, `xdg-desktop-portal-gds`, and curated external thumbnailer bundles (`gds-thumbnailers`, `gds-thumbnailers-full`) for `x86_64-linux` and `aarch64-linux`.
 
 | Component | Profile package | NixOS module | Home Manager module | Enable option |
 | --- | --- | --- | --- | --- |
 | **GDS Files** | `github:GanDesktop/gds#gds-files` | `nixosModules.gds-files` | `homeManagerModules.gds-files` | `programs.gds-files.enable` |
 | **GDS Images** | `github:GanDesktop/gds#gds-images` | `nixosModules.gds-images` | `homeManagerModules.gds-images` | `programs.gds-images.enable` |
 | **GDS Portal** | `github:GanDesktop/gds#xdg-desktop-portal-gds` | `nixosModules.gds-portal` | `homeManagerModules.gds-portal` | `services.gds-portal.enable` |
+| **GDS Thumbnailers** | `github:GanDesktop/gds#gds-thumbnailers` (`#gds-thumbnailers-full`) | `nixosModules.gds-files` | `homeManagerModules.gds-files` | `programs.gds-files.thumbnailers.enable` |
 
 ### Nix Profile
 
@@ -49,6 +50,7 @@ The flake exports `gds-files`, `gds-images`, and `xdg-desktop-portal-gds` for `x
 nix profile add github:GanDesktop/gds#gds-files
 nix profile add github:GanDesktop/gds#gds-images
 nix profile add github:GanDesktop/gds#xdg-desktop-portal-gds
+nix profile add github:GanDesktop/gds#gds-thumbnailers
 ```
 
 ### Home Manager
@@ -61,7 +63,7 @@ gds.homeManagerModules.default
   programs.gds-files = {
     enable = true;              # Sets Files as default folder handler (defaultFileManager = false to skip)
     fileManager1.enable = true; # Handles "Show in Folder" requests over D-Bus
-    thumbnailers.enable = true; # Recommended: installs bubblewrap and ffmpegthumbnailer for external thumbnails
+    thumbnailers.enable = true; # Recommended: installs bubblewrap + curated thumbnailers (video, PDF, Office, EPUB, fonts, HEIF/AVIF/JXL)
   };
   programs.gds-images = {
     enable = true;              # Sets Images as default image viewer (defaultImageViewer = false to skip)
@@ -70,10 +72,14 @@ gds.homeManagerModules.default
 }
 ```
 
-When using **GDS Portal** with NixOS-integrated Home Manager and `home-manager.useUserPackages = true`, also add this to your **NixOS configuration** so `xdg-desktop-portal` can discover the backend:
+When using **GDS Portal** or **external thumbnailers** with NixOS-integrated Home Manager and `home-manager.useUserPackages = true`, also add this to your **NixOS configuration** so `xdg-desktop-portal` and GDS Files can discover user-profile backends and `.thumbnailer` files:
 
 ```nix
-environment.pathsToLink = [ "/share/applications" "/share/xdg-desktop-portal" ];
+environment.pathsToLink = [
+  "/share/applications"
+  "/share/xdg-desktop-portal"
+  "/share/thumbnailers"
+];
 ```
 
 ### NixOS System Configuration
@@ -149,7 +155,7 @@ From the repository root (requires Nix + `just`):
 | Build debug binary | `just build files` · `just build images` · `just build all` |
 | Run debug build with logs | `just dev files --enable-logs` · `just dev images /path/to/photo.png --enable-logs` |
 | Build optimized release | `just release files` · `just release images` · `just release all` |
-| Install release build to Nix profile | `just install files` · `just install images` · `just install portal` |
+| Install release build to Nix profile | `just install files` · `just install images` · `just install portal` · `just install thumbnailers` |
 | Install mutable debug launcher | `just install-dev files` · `just install-dev images` |
 | Run lint & tests | `just lint` · `just test` |
 

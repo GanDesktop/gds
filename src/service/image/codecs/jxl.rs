@@ -5,31 +5,19 @@ use std::io::Cursor;
 use jxl_oxide::{AllocTracker, AuxBoxData, EnumColourEncoding, JxlImage, Moxcms, RenderingIntent};
 use tokio_util::sync::CancellationToken;
 
-use super::{ModernDecoded, downscale_if_needed, unpremultiply_rgba8};
-use crate::service::image::{
-    Error,
-    decode::{DecodeLimits, check_cancel, check_dimension_and_byte_limits},
-    metadata::{self, MAX_INSPECT_ALLOC_BYTES, MetadataBundle, ModernMetadataInput},
-    source::Format,
+use super::{ModernDecoded, channel_color_type_label, codec_error, finalize_modern};
+use crate::service::{
+    image::{
+        Error,
+        decode::{DecodeLimits, check_cancel, check_dimension_and_byte_limits},
+        metadata::{self, MAX_INSPECT_ALLOC_BYTES, MetadataBundle, ModernMetadataInput},
+        source::Format,
+    },
+    svg::demultiply_rgba_in_place,
 };
 
 fn jxl_error(err: impl std::fmt::Display) -> Error {
-    Error::Codec {
-        format: "JXL",
-        detail: err.to_string(),
-    }
-}
-
-fn color_type_label(image: &JxlImage) -> String {
-    let pf = image.pixel_format();
-    let bits = image.image_header().metadata.bit_depth.bits_per_sample();
-    let channels = match (pf.is_grayscale(), pf.has_alpha()) {
-        (true, false) => "L",
-        (true, true) => "La",
-        (false, false) => "Rgb",
-        (false, true) => "Rgba",
-    };
-    format!("{channels}{bits}")
+    codec_error("JXL", err)
 }
 
 fn extract_jxl_exif(image: &JxlImage) -> Option<Vec<u8>> {
@@ -71,7 +59,11 @@ fn metadata_from_jxl(image: &JxlImage, file_bytes: Option<u64>) -> MetadataBundl
         width: image.width(),
         height: image.height(),
         file_bytes,
-        color_type: color_type_label(image),
+        color_type: channel_color_type_label(
+            pf.is_grayscale(),
+            pf.has_alpha(),
+            image.image_header().metadata.bit_depth.bits_per_sample(),
+        ),
         has_alpha: pf.has_alpha(),
         raw_icc,
         raw_exif,
@@ -103,14 +95,11 @@ pub(super) fn decode(
         .map_err(jxl_error)?;
     check_cancel(cancel)?;
 
-    let mut metadata = metadata_from_jxl(&jxl, Some(bytes.len() as u64));
+    let metadata = metadata_from_jxl(&jxl, Some(bytes.len() as u64));
     check_dimension_and_byte_limits(metadata.technical.width, metadata.technical.height, limits)?;
 
     jxl.set_cms(Moxcms);
     jxl.request_color_encoding(EnumColourEncoding::srgb(RenderingIntent::Relative));
-    let was_color_managed = jxl.original_icc().is_some()
-        || jxl.pixel_format().has_black()
-        || !jxl.rendered_icc().is_empty();
 
     let render = if jxl.num_loaded_keyframes() > 0 {
         jxl.render_frame(0)
@@ -169,23 +158,10 @@ pub(super) fn decode(
     };
 
     if is_alpha_premultiplied(&jxl) {
-        unpremultiply_rgba8(&mut rgba_bytes);
+        demultiply_rgba_in_place(&mut rgba_bytes);
     }
 
     let rgba = image::RgbaImage::from_raw(width, height, rgba_bytes)
         .ok_or_else(|| jxl_error("decoded JXL RGBA buffer size mismatch"))?;
-    let (rgba, is_preview_downscaled) = downscale_if_needed(rgba, preview_edge);
-    check_cancel(cancel)?;
-
-    if !is_preview_downscaled {
-        metadata.technical.width = rgba.width();
-        metadata.technical.height = rgba.height();
-    }
-
-    Ok(ModernDecoded {
-        rgba,
-        metadata,
-        was_color_managed,
-        is_preview_downscaled,
-    })
+    finalize_modern("JXL", rgba, metadata, preview_edge, true, cancel)
 }

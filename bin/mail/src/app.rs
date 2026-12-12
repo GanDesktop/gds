@@ -4,9 +4,11 @@ mod archive;
 mod backup;
 mod cloud;
 mod contacts;
-mod desktop;
+pub(crate) mod desktop;
 mod diagnostics;
 mod download;
+#[cfg(feature = "mail-e2e")]
+mod e2e;
 mod gui;
 mod identities;
 mod junk;
@@ -545,6 +547,10 @@ fn operate(
 }
 
 pub(crate) fn run(samples: &[&[u8]]) -> Result<()> {
+    #[cfg(feature = "mail-e2e")]
+    if let Some(result) = e2e::try_run() {
+        return result;
+    }
     let args = Arguments::parse();
     anyhow::ensure!(
         args.operation.is_none()

@@ -281,6 +281,16 @@ impl Context {
         Some(cancel)
     }
 
+    pub(in crate::pages::workspace) fn set_background_task_label(&self, key: &str, label: String) {
+        let mut updated = false;
+        self.0.background.tasks.update(|tasks| {
+            updated = tasks.set_label(key, label);
+        });
+        if updated {
+            self.bump_background_tasks_revision();
+        }
+    }
+
     pub(in crate::pages::workspace) fn set_background_task_detail(
         &self,
         key: &str,

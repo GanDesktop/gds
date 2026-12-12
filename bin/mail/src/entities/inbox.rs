@@ -25,6 +25,8 @@ pub(crate) mod listing;
 
 pub(crate) const SCHEMA_VERSION: i32 = 17;
 
+#[cfg(feature = "mail-e2e")]
+pub(crate) use mailboxes::test_support::SeedMessage;
 #[cfg(test)]
 pub(crate) use mailboxes::test_support::{RawMessage, Snapshot};
 

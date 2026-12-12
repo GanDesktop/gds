@@ -63,25 +63,6 @@ fn key_parts<'a>(key: &'a Key, fallback: Option<&'a Key>) -> Option<(&'a str, Op
     }
 }
 
-/// Encode a high-level `zgui` key press and modifier set using default terminal mode.
-#[cfg(test)]
-#[must_use]
-fn encode_key(key: &Key, modifiers: Modifiers) -> Option<Vec<u8>> {
-    let (key_name, key_char) = key_parts(key, None)?;
-    if let Some(bytes) = input::key_bytes(
-        &input::Keystroke {
-            key: key_name,
-            key_char,
-            modifiers: to_service_modifiers(modifiers),
-        },
-        TermMode::empty(),
-        true,
-    ) {
-        return Some(bytes);
-    }
-    plain_text_bytes(key, modifiers)
-}
-
 fn plain_text_bytes(key: &Key, modifiers: Modifiers) -> Option<Vec<u8>> {
     if modifiers.control() || modifiers.alt() || modifiers.meta() {
         return None;

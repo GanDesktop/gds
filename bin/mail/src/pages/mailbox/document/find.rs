@@ -68,6 +68,13 @@ impl Find {
         self.field.focus();
         self.field.select_all();
     }
+    pub(super) fn toggle(self) {
+        if self.open.get_untracked() {
+            self.close();
+        } else {
+            self.show();
+        }
+    }
     fn close(self) {
         self.launcher.focus();
         self.open.set(false);

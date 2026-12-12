@@ -8,7 +8,7 @@ use std::{
 };
 
 use ::smb::{Client as SmbClient, ClientConfig, UncPath};
-use tokio::sync::watch;
+use tokio::sync::OnceCell;
 use tokio_util::sync::CancellationToken;
 
 use super::super::super::{Credentials, Error};
@@ -238,26 +238,10 @@ impl SmbBackend for LiveSmbBackend {
     }
 }
 
-#[derive(Clone)]
-enum ConnectSignal {
-    Pending,
-    Connected,
-    AuthenticationFailed,
-    Failed(Arc<str>),
-    Rotated,
-    Cancelled,
-    Closed,
-}
-
-enum ShareSlot {
-    Connecting(Arc<watch::Sender<ConnectSignal>>),
-    Connected,
-}
-
 struct Generation<C> {
     id: u64,
     client: Arc<C>,
-    shares: HashMap<String, ShareSlot>,
+    shares: HashMap<String, Arc<OnceCell<()>>>,
 }
 
 impl<C> Generation<C> {
@@ -285,56 +269,6 @@ fn closed_session_error() -> Error {
     Error::protocol("SMB session", anyhow::anyhow!("SMB session is closed"))
 }
 
-struct ConnectingGuard<'a, C> {
-    state: &'a SyncMutex<PoolState<C>>,
-    generation_id: u64,
-    share: String,
-    tx: Arc<watch::Sender<ConnectSignal>>,
-    armed: bool,
-}
-
-impl<'a, C> ConnectingGuard<'a, C> {
-    fn new(
-        state: &'a SyncMutex<PoolState<C>>,
-        generation_id: u64,
-        share: String,
-        tx: Arc<watch::Sender<ConnectSignal>>,
-    ) -> Self {
-        Self {
-            state,
-            generation_id,
-            share,
-            tx,
-            armed: true,
-        }
-    }
-
-    fn disarm(&mut self) {
-        self.armed = false;
-    }
-}
-
-impl<C> Drop for ConnectingGuard<'_, C> {
-    fn drop(&mut self) {
-        if !self.armed {
-            return;
-        }
-        {
-            let mut guard = self.state.lock().unwrap_or_else(PoisonError::into_inner);
-            if let PoolState::Open(generation) = &mut *guard
-                && generation.id == self.generation_id
-                && matches!(
-                    generation.shares.get(&self.share),
-                    Some(ShareSlot::Connecting(slot_tx)) if Arc::ptr_eq(slot_tx, &self.tx)
-                )
-            {
-                generation.shares.remove(&self.share);
-            }
-        }
-        let _ = self.tx.send(ConnectSignal::Cancelled);
-    }
-}
-
 pub(super) struct SharePool<B: SmbBackend> {
     pub(super) backend: B,
     state: SyncMutex<PoolState<B::Handle>>,
@@ -350,147 +284,67 @@ impl<B: SmbBackend> SharePool<B> {
     }
 
     pub(super) async fn acquire_share(&self, share: &str) -> Result<ShareLease<B::Handle>, Error> {
-        enum AcquireStep<C> {
-            Cached(ShareLease<C>),
-            Wait(watch::Receiver<ConnectSignal>),
-            Connect {
-                generation_id: u64,
-                client: Arc<C>,
-                tx: Arc<watch::Sender<ConnectSignal>>,
-            },
-            Closed,
-        }
-
         loop {
-            let step = {
+            let (generation_id, client, cell) = {
                 let mut guard = self.state.lock().unwrap_or_else(PoisonError::into_inner);
-                match &mut *guard {
-                    PoolState::Closed => AcquireStep::Closed,
-                    PoolState::Open(generation) => match generation.shares.get(share) {
-                        Some(ShareSlot::Connected) => AcquireStep::Cached(ShareLease {
-                            generation_id: generation.id,
-                            client: Arc::clone(&generation.client),
-                            used_cached: true,
-                        }),
-                        Some(ShareSlot::Connecting(tx)) => AcquireStep::Wait(tx.subscribe()),
-                        None => {
-                            let (tx, _rx) = watch::channel(ConnectSignal::Pending);
-                            let tx = Arc::new(tx);
-                            generation
-                                .shares
-                                .insert(share.to_owned(), ShareSlot::Connecting(Arc::clone(&tx)));
-                            AcquireStep::Connect {
-                                generation_id: generation.id,
-                                client: Arc::clone(&generation.client),
-                                tx,
-                            }
-                        }
-                    },
+                let PoolState::Open(generation) = &mut *guard else {
+                    return Err(closed_session_error());
+                };
+                let cell = Arc::clone(
+                    generation
+                        .shares
+                        .entry(share.to_owned())
+                        .or_insert_with(|| Arc::new(OnceCell::new())),
+                );
+                if cell.initialized() {
+                    return Ok(ShareLease {
+                        generation_id: generation.id,
+                        client: Arc::clone(&generation.client),
+                        used_cached: true,
+                    });
                 }
+                (generation.id, Arc::clone(&generation.client), cell)
             };
 
-            match step {
-                AcquireStep::Closed => return Err(closed_session_error()),
-                AcquireStep::Cached(lease) => return Ok(lease),
-                AcquireStep::Wait(mut rx) => {
-                    let signal = rx
-                        .wait_for(|state| !matches!(state, ConnectSignal::Pending))
-                        .await
-                        .map(|state| state.clone());
-                    match signal {
-                        Ok(
-                            ConnectSignal::Connected
-                            | ConnectSignal::Rotated
-                            | ConnectSignal::Cancelled,
-                        )
-                        | Err(_) => continue,
-                        Ok(ConnectSignal::Closed) => return Err(closed_session_error()),
-                        Ok(ConnectSignal::AuthenticationFailed) => {
-                            return Err(Error::Authentication);
-                        }
-                        Ok(ConnectSignal::Failed(message)) => {
-                            return Err(Error::protocol(
-                                "SMB share connection",
-                                anyhow::anyhow!("{message}"),
-                            ));
-                        }
-                        Ok(ConnectSignal::Pending) => continue,
-                    }
-                }
-                AcquireStep::Connect {
-                    generation_id,
-                    client,
-                    tx,
-                } => {
-                    let mut guard =
-                        ConnectingGuard::new(&self.state, generation_id, share.to_owned(), tx);
-                    let connected = self.backend.connect_share(&client, share).await;
-                    guard.disarm();
+            let mut ran_connect = false;
+            cell.get_or_try_init(|| async {
+                ran_connect = true;
+                self.backend.connect_share(&client, share).await
+            })
+            .await?;
 
-                    match connected {
-                        Ok(()) => {
-                            let outcome = {
-                                let mut state =
-                                    self.state.lock().unwrap_or_else(PoisonError::into_inner);
-                                match &mut *state {
-                                    PoolState::Closed => ConnectSignal::Closed,
-                                    PoolState::Open(generation)
-                                        if generation.id == generation_id =>
-                                    {
-                                        generation
-                                            .shares
-                                            .insert(share.to_owned(), ShareSlot::Connected);
-                                        ConnectSignal::Connected
-                                    }
-                                    PoolState::Open(_) => ConnectSignal::Rotated,
-                                }
-                            };
-                            let _ = guard.tx.send(outcome.clone());
-                            match outcome {
-                                ConnectSignal::Connected => {
-                                    return Ok(ShareLease {
-                                        generation_id,
-                                        client,
-                                        used_cached: false,
-                                    });
-                                }
-                                ConnectSignal::Closed => {
-                                    self.backend.close_stale_client(&client).await;
-                                    return Err(closed_session_error());
-                                }
-                                ConnectSignal::Pending
-                                | ConnectSignal::AuthenticationFailed
-                                | ConnectSignal::Failed(_)
-                                | ConnectSignal::Rotated
-                                | ConnectSignal::Cancelled => {
-                                    self.backend.close_stale_client(&client).await;
-                                    continue;
-                                }
-                            }
-                        }
-                        Err(error) => {
-                            {
-                                let mut state =
-                                    self.state.lock().unwrap_or_else(PoisonError::into_inner);
-                                if let PoolState::Open(generation) = &mut *state
-                                    && generation.id == generation_id
-                                    && matches!(
-                                        generation.shares.get(share),
-                                        Some(ShareSlot::Connecting(slot_tx))
-                                            if Arc::ptr_eq(slot_tx, &guard.tx)
-                                    )
-                                {
-                                    generation.shares.remove(share);
-                                }
-                            }
-                            let signal = if matches!(error, Error::Authentication) {
-                                ConnectSignal::AuthenticationFailed
-                            } else {
-                                ConnectSignal::Failed(Arc::from(error.to_string()))
-                            };
-                            let _ = guard.tx.send(signal);
-                            return Err(error);
-                        }
+            enum Outcome {
+                Current,
+                Rotated,
+                Closed,
+            }
+            let outcome = {
+                let state = self.state.lock().unwrap_or_else(PoisonError::into_inner);
+                match &*state {
+                    PoolState::Closed => Outcome::Closed,
+                    PoolState::Open(generation) if generation.id == generation_id => {
+                        Outcome::Current
+                    }
+                    PoolState::Open(_) => Outcome::Rotated,
+                }
+            };
+            match outcome {
+                Outcome::Current => {
+                    return Ok(ShareLease {
+                        generation_id,
+                        client,
+                        used_cached: !ran_connect,
+                    });
+                }
+                Outcome::Closed => {
+                    if ran_connect {
+                        self.backend.close_stale_client(&client).await;
+                    }
+                    return Err(closed_session_error());
+                }
+                Outcome::Rotated => {
+                    if ran_connect {
+                        self.backend.close_stale_client(&client).await;
                     }
                 }
             }
@@ -501,7 +355,7 @@ impl<B: SmbBackend> SharePool<B> {
     /// internal connection and tree caches are completely discarded. Concurrent callers observing
     /// the same stale generation coalesce onto the single replacement.
     pub(super) async fn rotate_generation(&self, stale_generation_id: u64) {
-        let (replaced_client, waiters) = {
+        let replaced_client = {
             let mut state = self.state.lock().unwrap_or_else(PoisonError::into_inner);
             match &mut *state {
                 PoolState::Open(generation) if generation.id == stale_generation_id => {
@@ -509,23 +363,11 @@ impl<B: SmbBackend> SharePool<B> {
                         generation.id.wrapping_add(1),
                         self.backend.create_client(),
                     );
-                    let old = std::mem::replace(generation, next);
-                    let waiters: Vec<_> = old
-                        .shares
-                        .into_values()
-                        .filter_map(|slot| match slot {
-                            ShareSlot::Connecting(tx) => Some(tx),
-                            ShareSlot::Connected => None,
-                        })
-                        .collect();
-                    (Some(old.client), waiters)
+                    Some(std::mem::replace(generation, next).client)
                 }
-                PoolState::Open(_) | PoolState::Closed => (None, Vec::new()),
+                PoolState::Open(_) | PoolState::Closed => None,
             }
         };
-        for tx in waiters {
-            let _ = tx.send(ConnectSignal::Rotated);
-        }
         if let Some(old_client) = replaced_client {
             self.backend.close_stale_client(&old_client).await;
         }
@@ -579,26 +421,13 @@ impl<B: SmbBackend> SharePool<B> {
     }
 
     pub(super) async fn close(&self) -> Result<(), Error> {
-        let (client, waiters) = {
+        let client = {
             let mut state = self.state.lock().unwrap_or_else(PoisonError::into_inner);
             match std::mem::replace(&mut *state, PoolState::Closed) {
-                PoolState::Open(generation) => {
-                    let waiters: Vec<_> = generation
-                        .shares
-                        .into_values()
-                        .filter_map(|slot| match slot {
-                            ShareSlot::Connecting(tx) => Some(tx),
-                            ShareSlot::Connected => None,
-                        })
-                        .collect();
-                    (Some(generation.client), waiters)
-                }
-                PoolState::Closed => (None, Vec::new()),
+                PoolState::Open(generation) => Some(generation.client),
+                PoolState::Closed => None,
             }
         };
-        for tx in waiters {
-            let _ = tx.send(ConnectSignal::Closed);
-        }
         if let Some(client) = client {
             self.backend.close_client(&client).await?;
         }
@@ -612,40 +441,28 @@ pub(super) async fn acquire_initial_share<B: SmbBackend>(
     cancel: &CancellationToken,
     timeout: Duration,
 ) -> Result<(), Error> {
-    if cancel.is_cancelled() {
-        return Err(Error::Cancelled);
-    }
-    enum ConnectEvent {
-        Cancelled,
-        TimedOut,
-        Finished(Result<(), Error>),
-    }
-    let event = tokio::select! {
-        biased;
-        () = cancel.cancelled() => ConnectEvent::Cancelled,
-        () = tokio::time::sleep(timeout) => ConnectEvent::TimedOut,
-        result = pool.acquire_share(share) => ConnectEvent::Finished(result.map(|_| ())),
-    };
-    match event {
-        ConnectEvent::Finished(Ok(())) => Ok(()),
-        ConnectEvent::Finished(Err(error)) => {
+    let outcome = cancel
+        .run_until_cancelled(tokio::time::timeout(timeout, pool.acquire_share(share)))
+        .await;
+    match outcome {
+        Some(Ok(Ok(_))) => Ok(()),
+        other => {
             let _ = tokio::time::timeout(STALE_CLOSE_TIMEOUT, pool.close()).await;
-            if cancel.is_cancelled() {
-                Err(Error::Cancelled)
-            } else {
-                Err(error)
+            match other {
+                None => Err(Error::Cancelled),
+                Some(Err(_)) => Err(Error::protocol(
+                    "SMB connection timeout",
+                    anyhow::anyhow!("SMB connection timed out after {}s", timeout.as_secs()),
+                )),
+                Some(Ok(Err(error))) => {
+                    if cancel.is_cancelled() {
+                        Err(Error::Cancelled)
+                    } else {
+                        Err(error)
+                    }
+                }
+                Some(Ok(Ok(_))) => unreachable!(),
             }
-        }
-        ConnectEvent::Cancelled => {
-            let _ = tokio::time::timeout(STALE_CLOSE_TIMEOUT, pool.close()).await;
-            Err(Error::Cancelled)
-        }
-        ConnectEvent::TimedOut => {
-            let _ = tokio::time::timeout(STALE_CLOSE_TIMEOUT, pool.close()).await;
-            Err(Error::protocol(
-                "SMB connection timeout",
-                anyhow::anyhow!("SMB connection timed out after {}s", timeout.as_secs()),
-            ))
         }
     }
 }

@@ -1,4 +1,4 @@
-{ lib, pkgs, rustPlatform, buildTag ? "unknown" }:
+{ lib, pkgs, rustPlatform, buildTag ? "unknown", doCheck ? false }:
 let
   manifest = builtins.fromTOML (builtins.readFile ../../../Cargo.toml);
 in
@@ -14,7 +14,6 @@ rustPlatform.buildRustPackage {
       ../../../build.rs
       ../../../LICENSE
       ../../../bin
-      ../../../macros
       ../../../src
     ];
   };
@@ -23,6 +22,7 @@ rustPlatform.buildRustPackage {
   buildFeatures = [ "portal" ];
   checkFeatures = [ "portal" ];
   cargoTestFlags = [ "--bin" "xdg-desktop-portal-gds" ];
+  inherit doCheck;
   nativeCheckInputs = [ pkgs.dbus ];
   preCheck = ''
     export SHELL=${pkgs.runtimeShell}

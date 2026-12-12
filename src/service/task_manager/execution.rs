@@ -22,31 +22,22 @@ enum State<T> {
     Done,
 }
 
-/// Dropping detaches registered work unless `cancel_on_drop` was selected.
+/// Dropping a [`Task`] detaches registered work without aborting cleanup.
 pub struct Task<T> {
     state: State<T>,
-    abort_on_drop: bool,
 }
 
 impl<T> Task<T> {
     pub(super) fn running(task: tokio::task::JoinHandle<Result<T, Error>>) -> Self {
         Self {
             state: State::Running(task),
-            abort_on_drop: false,
         }
     }
 
     pub(super) fn rejected(error: Error) -> Self {
         Self {
             state: State::Rejected(error),
-            abort_on_drop: false,
         }
-    }
-
-    /// Use only for disposable work whose future owns all cleanup through RAII.
-    pub fn cancel_on_drop(mut self) -> Self {
-        self.abort_on_drop = true;
-        self
     }
 
     pub fn abort(&self) {
@@ -76,14 +67,6 @@ impl<T> Future for Task<T> {
                 }
             },
             State::Done => panic!("completed task must not be polled again"),
-        }
-    }
-}
-
-impl<T> Drop for Task<T> {
-    fn drop(&mut self) {
-        if self.abort_on_drop {
-            self.abort();
         }
     }
 }

@@ -32,8 +32,12 @@ impl Search {
     pub(super) fn results(self, mail: Mailbox) -> AnyView {
         let window = try_use_window().map(|window| window.size());
         AnyView::new(view! {
-            MailList(class:mail-results-narrow = move ||
-                window.is_some_and(|size| size.get().width.0 < 780.)) {
+            MailList(class:mail-results-narrow = move || {
+                window.is_some_and(|size| {
+                    gds::ui::window::WidthTier::from_width(size.get().width.0)
+                        != gds::ui::window::WidthTier::Wide
+                })
+            }) {
                 {move || self.found.with(|hits| hits.is_empty()).then(|| self.notice.get())
                     .filter(|notice| !notice.is_empty())
                     .map(|notice| collection::empty(IconName::Search, notice, None))}
@@ -129,7 +133,7 @@ impl Search {
                 column(class = "mail-result-letter") {
                     row(class = "mail-result-headline") {
                         text(class = "mail-result-subject") {{heading}}
-                        {files.then(|| view!{Icon(name = IconName::Files, size = 14., a11y:label = text("mail-search-with-files"))}.into_view())}
+                        {files.then(|| view!{Icon(name = IconName::Paperclip, size = 12., label = text("mail-search-with-files"))}.into_view())}
                     }
                     {(!snippet.is_empty()).then(|| view!{text(class = "mail-result-preview") {{snippet}}})}
                     {tags}

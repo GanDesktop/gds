@@ -50,28 +50,26 @@ struct Panel {
     review: RwSignal<Option<Review>>,
     busy: RwSignal<bool>,
     status: RwSignal<String>,
+    status_error: RwSignal<bool>,
 }
 pub(super) fn show(mail: Mailbox, selected: Option<Headers>) {
+    mail.workspace.show_extensions(mail, selected);
+}
+
+pub(super) fn settings_view(mail: Mailbox, selected: Option<Headers>) -> AnyView {
     let account = mail.account.get_value();
-    if let Some(windows) = try_use_windows() {
-        windows.open(
-            gds::ui::window::workspace_options(text("mail-ext-title"), None),
-            move || {
-                crate::pages::mailbox::styles::install();
-                let panel = Panel {
-                    account: StoredValue::new_local(account.clone()),
-                    selected: StoredValue::new_local(selected.clone()),
-                    path: RwSignal::new_local(String::new()),
-                    rows: RwSignal::new(vec![]),
-                    review: RwSignal::new(None),
-                    busy: RwSignal::new(false),
-                    status: RwSignal::new(String::new()),
-                };
-                panel.run(|_| Ok((None, String::new())));
-                panel.view()
-            },
-        );
-    }
+    let panel = Panel {
+        account: StoredValue::new_local(account),
+        selected: StoredValue::new_local(selected),
+        path: RwSignal::new_local(String::new()),
+        rows: RwSignal::new(vec![]),
+        review: RwSignal::new(None),
+        busy: RwSignal::new(false),
+        status: RwSignal::new(String::new()),
+        status_error: RwSignal::new(false),
+    };
+    panel.run(|_| Ok((None, String::new())));
+    panel.view()
 }
 impl Panel {
     fn run(
@@ -83,6 +81,7 @@ impl Panel {
         }
         self.busy.set(true);
         self.review.set(None);
+        self.status_error.set(false);
         self.status.set(text("mail-ext-working"));
         let a = self.account.get_value();
         let task = Gds::current().tasks().scope().spawn_blocking_named(
@@ -112,17 +111,27 @@ impl Panel {
                     self.rows.set(rows);
                     match res {
                         Ok((review, status)) => {
+                            self.status_error.set(false);
                             self.status.set(status);
                             self.review.set(review);
                         }
-                        Err(e) => self.status.set(e.to_string()),
+                        Err(e) => {
+                            self.status_error.set(true);
+                            self.status.set(e.to_string());
+                        }
                     }
                 }
-                Err(e) => self.status.set(e.to_string()),
+                Err(e) => {
+                    self.status_error.set(true);
+                    self.status.set(e.to_string());
+                }
             }
         }));
     }
     fn choose(self) {
+        if self.busy.get_untracked() {
+            return;
+        }
         let title = text("mail-ext-file");
         drop(zgui::task::spawn_local(async move {
             let Ok(req) = ashpd::desktop::file_chooser::SelectedFiles::open_file()

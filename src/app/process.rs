@@ -2,11 +2,7 @@
 use super::Gds;
 use crate::service::task_manager::{Scope, Supervisor};
 use std::fmt::Write as _;
-#[cfg(any(
-    feature = "file-inspection",
-    feature = "remote",
-    feature = "system-fonts"
-))]
+#[cfg(any(feature = "file-inspection", feature = "system-fonts"))]
 use std::sync::Arc;
 use std::sync::Mutex;
 
@@ -20,8 +16,6 @@ pub struct ProcessResources {
     pub logs: Option<crate::service::logs::Store>,
     #[cfg(feature = "file-inspection")]
     pub thumbnail_quota: Arc<crate::service::file_inspection::ExternalSemaphore>,
-    #[cfg(feature = "remote")]
-    pub keyring: Arc<crate::service::remote::keyring::Keyring>,
 }
 
 impl ProcessResources {
@@ -41,18 +35,20 @@ impl ProcessResources {
             logs,
             #[cfg(feature = "file-inspection")]
             thumbnail_quota: Arc::default(),
-            #[cfg(feature = "remote")]
-            keyring: Arc::default(),
         })
     }
 
     /// Attach the UI root to the existing process runtime and service handles.
     pub fn install_gds(&self) -> Gds {
+        self.install_gds_with_lifetime(true)
+    }
+
+    pub(super) fn install_gds_with_lifetime(&self, process_lifetime: bool) -> Gds {
         Gds::install_inner(
             self.supervisor.scope(),
             #[cfg(feature = "ui")]
             self.logs.clone(),
-            true,
+            process_lifetime,
             Some(self),
         )
     }

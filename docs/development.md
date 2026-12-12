@@ -8,7 +8,6 @@ GDS currently builds native `gds-files`, `gds-images`, and `gds-mail` on [`zgui`
 Cargo.toml                 # Shared library features, dependencies, and active [[bin]] targets
 LICENSE                    # Apache-2.0 license shared by all first-party code
 src/                       # Shared library (gds): app, appearance, service, ui, persistence, i18n
-macros/                    # Procedural macros (gds-settings-derive)
 assets/                    # Per-app icons (icon-solid.svg, icon-desktop.svg) and desktop.toml
 flake.nix / shell.nix      # Nix flake and local dev-shell entry points
 packaging/
@@ -80,6 +79,8 @@ When iterating on desktop integration or UI, `just install-dev files` builds `ta
 | `image-engine` | Pure Rust image decoding, transforms, raster/vector compositing, and EXIF/PNG metadata rewriting (no `desktop` dependency) |
 | `remote` | Native Rust SFTP (`russh-sftp`) and SMB (`smb`) services with `oo7` Secret Service keyring integration |
 | `appearance` / `i18n` / `ui` | Stylo `--gds-*` theme/font/token engine, Fluent translations, and reusable `zgui` components |
+| `context-actions` | Drop-in `scripts/` discovery, capability/MIME matching, and process-group supervised background runner |
+| `plugins-js` | Embedded QuickJS-NG ES-module context-menu plugin runtime (`plugins/`), async probes, and workspace host APIs |
 | `files` | Full feature bundle for `gds-files` |
 | `images` | Native image viewer, editing workspace, and image engine for `gds-images` |
 | `mail` | Native mail client, account transport, MIME parsing, and Blitz HTML reader |
@@ -124,8 +125,8 @@ Mail transport records typed connection outcomes in `entities::diagnostics` and 
 
 1. **`app`**: Provides `Gds::current()` / `Gds::try_current()` with inherent accessors `tasks()`, `appearance()`, `i18n()`, and `ui()`, plus `ProcessResources` and `ApplicationService<T>`. App-wide watchers register via `Gds::with`; window work uses its reactive `Owner`, `Tasks::owner_scope`, and `Tasks::spawn_ui`.
 2. **`appearance`**: Owns `theme` (providers, semantic `Palette`, `Observer` hot-reload), `typography` (Fontconfig aliases and scaling), layout `tokens`, and per-window Stylo custom properties (`--gds-*` / `--zui-*`).
-3. **`service`**: Pure Rust / Tokio runtime services (`task_manager`, `desktop`, `file_tags`, `remote`, `storage`, `terminal`, `file_inspection`, `fonts`, `image`, `svg`, `xdg`, `window_id`, `logs`). **Services never reference `ui` or `zgui` types.**
-4. **`ui`**: Reusable `zgui` components (`frame`, `sidebar`, `page`, `forms`, `feedback`, `interaction`, `spinner`, `terminal`, `logs`, `time`, `about`, `picker`, `drag`, `window`, `styles`) and UI-side caches (`ui::file_inspection::Cache` deduplicating metadata and thumbnail requests).
+3. **`service`**: Pure Rust / Tokio runtime services (`task_manager`, `desktop`, `context_actions`, `plugins_js`, `file_tags`, `remote`, `storage`, `terminal`, `file_inspection`, `fonts`, `image`, `svg`, `xdg`, `window_id`, `logs`). **Services never reference `ui` or `zgui` types.**
+4. **`ui`**: Reusable `zgui` components (`frame`, `sidebar`, `page`, `forms`, `segmented`, `feedback`, `banner`, `status_popover`, `interaction`, `spinner`, `terminal`, `logs`, `time`, `about`, `drag`, `window`, `styles`) and UI-side caches (`ui::file_inspection::Cache` deduplicating metadata and thumbnail requests).
 5. **`persistence`**: Atomic file replacement, lock files, symlink/conflict protection, and `SettingsStore<T>` (`persistence-settings`) for background-serialized TOML preferences.
 6. **`i18n`**: Fluent bundle loading, shared suite `settings.ftl` catalogs, and reactive text helpers (`t!`, `i18n::text`).
 
@@ -146,9 +147,10 @@ Mail transport records typed connection outcomes in `entities::diagnostics` and 
 
 - **Cargo Release Profile**: `opt-level = 3`, `lto = false`, `codegen-units = 16`, `debug = 0`, `strip = "symbols"`, `incremental = false`, keeping standard `unwind` panic semantics.
 - **Local Container Packaging**: Build native distro packages from the working tree with `just rpm [43|44] [dev|release]`, `just deb [debian|ubuntu] [trixie|noble|resolute] [dev|release]`, and `just arch [dev|release]`.
+- **Continuous Integration ([ci.yml](../.github/workflows/ci.yml))**: Pull requests and `main` pushes run NUR restricted evaluation (`packaging/nix/nur.nix`), E2E runner safety pytest checks (`tests/runner`), and Rust `fmt` / Clippy / unit tests.
 - **Automated Tag Releases ([release.yml](../.github/workflows/release.yml))**: Pushing a `v*` tag matching `Cargo.toml` runs a **Draft-First** pipeline:
   1. `prepare` validates version parity, runs installer tests (`python3 -m unittest discover -s scripts/tests -v`), and creates a GitHub Draft Release.
-  2. `build` packages `gds-files`, `gds-images`, and `xdg-desktop-portal-gds` across Arch, Debian 13 (`trixie`), Ubuntu 24.04 (`noble`), Ubuntu 26.04 (`resolute`), and Fedora 43/44 containers alongside `nix` NUR evaluation.
+  2. `build` packages `gds-files`, `gds-images`, and `xdg-desktop-portal-gds` across Arch, Debian 13 (`trixie`), Ubuntu 24.04 (`noble`), Ubuntu 26.04 (`resolute`), and Fedora 43/44 containers alongside `nix` NUR evaluation and builds (`gds-files`, `gds-images`, `xdg-desktop-portal-gds`, `gds-thumbnailers`, `gds-thumbnailers-full`).
   3. `smoke-native` verifies `install.sh --yes --enable all`, `--help`, `desktop-file-validate`, and `--uninstall` inside clean minimal runtime containers.
   4. `publish` generates `MANIFEST` and `SHA256SUMS`, uploads assets to GitHub Releases and Cloudflare R2 (`https://pkgs.gandesktop.dev`), updates `https://gds.gandesktop.dev/install.sh` (also tested and deployed on `main` via [installer.yml](../.github/workflows/installer.yml)), undrafts the release, and advances `nur` / `stable` for non-prerelease tags.
 

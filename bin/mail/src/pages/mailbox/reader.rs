@@ -80,6 +80,7 @@ pub(super) struct Reading {
     pub(super) target: LinkTarget,
     pub(super) archived: bool,
     pub(super) render_notice: RwSignal<Option<String>>,
+    pub(super) dark_paper_sheet: RwSignal<bool>,
 }
 
 impl Reading {
@@ -99,6 +100,7 @@ impl Reading {
             target: RwSignal::new(None),
             archived: false,
             render_notice: RwSignal::new(None),
+            dark_paper_sheet: RwSignal::new(layout.dark_paper_sheet),
         }
     }
     pub(super) fn archive(

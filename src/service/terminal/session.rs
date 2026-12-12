@@ -10,7 +10,7 @@ use std::sync::{Mutex, atomic::AtomicBool};
 #[cfg(unix)]
 use alacritty_terminal::sync::FairMutex;
 use alacritty_terminal::{Term, vte::ansi::Rgb};
-use tokio::sync::{oneshot, watch};
+use tokio::sync::watch;
 
 #[cfg(unix)]
 use super::backend;
@@ -19,8 +19,7 @@ use super::state::MAX_RESPONSE_BYTES;
 #[cfg(unix)]
 use super::state::{Completion, Control, MAX_SCROLLBACK, Metadata, State};
 use super::state::{
-    DirectoryChange, Error, Listener, MAX_INPUT_BYTES, QueryPalette, Shared, Size, SpawnOptions,
-    Status, lock,
+    Error, Listener, MAX_INPUT_BYTES, QueryPalette, Shared, Size, SpawnOptions, Status, lock,
 };
 
 struct Handle {
@@ -172,32 +171,6 @@ impl Session {
         drop(control);
         state.wake();
         Ok(())
-    }
-
-    /// Request an in-place directory change. Currently fails closed: without
-    /// trusted shell integration we cannot prove its editing buffer is empty.
-    /// No command, Enter, interrupt or line-clearing sequence is injected.
-    /// Open a new terminal at the desired directory or type cd manually instead.
-    ///
-    /// # Errors
-    /// Rejects invalid/unrepresentable paths, unsupported shells, unverified
-    /// shell input (`ShellBusy`), or a stopped terminal.
-    pub async fn change_directory(&self, path: &std::path::Path) -> Result<(), Error> {
-        let _ = super::directory::validate_path(path)?;
-        let (result, received) = oneshot::channel();
-        let state = &self.0.shared.state;
-        {
-            let mut control = lock(&state.control);
-            if state.shutdown.load(Ordering::Acquire) {
-                return Err(Error::Closed);
-            }
-            if control.directory_change.is_some() || control.input_bytes != 0 {
-                return Err(Error::ShellBusy);
-            }
-            control.directory_change = Some(DirectoryChange { result });
-        }
-        state.wake();
-        received.await.unwrap_or(Err(Error::Closed))
     }
 
     /// Queue a coalesced emulator/kernel resize, with cell pixels for queries.

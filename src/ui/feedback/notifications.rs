@@ -6,8 +6,9 @@ pub mod surface;
 #[cfg(test)]
 mod tests;
 
-use std::any::TypeId;
 use std::collections::{BTreeSet, HashMap};
+use std::fmt;
+use std::rc::Rc;
 use std::time::Duration;
 
 pub use interaction::{close_all, close_current, focus, is_focused};
@@ -22,48 +23,21 @@ use zgui::view::{
     HostHandle, OverlayLayer, PortalProps, ShowProps, TimeoutHandle, current_host, events,
 };
 use zgui::vocab::{FocusCause, Key, Live, Modifiers, NamedKey, Role};
-use zgui::{component, css, view};
+use zgui::{component, include_css, view};
 
 use crate::app::Gds;
-use crate::appearance::tokens::{NOTIFICATION_TOP_GAP, TOOLBAR_HEIGHT};
 use crate::ui::actions::{ActionDispatcher, Command};
 use crate::ui::keytips::{
     HintPlacement, has_active_modal_scope, register_occlusion_surface, stage_shortcut,
 };
 use crate::ui::support::attach_window_root_listeners;
 
-pub const TOP_OFFSET: f32 = TOOLBAR_HEIGHT + NOTIFICATION_TOP_GAP;
 pub const MAX_CONTENT_HEIGHT: f32 = 240.0;
 pub const DETAIL_LIMIT: usize = 4;
 pub const AUTO_DISMISS_DELAY: Duration = Duration::from_secs(5);
 const EXIT_FALLBACK_DELAY: Duration = Duration::from_millis(280);
 
-const HOST_SHEET: &str = css!(
-    r#"
-    .gds-notification-root {
-        display: contents;
-    }
-
-    .gds-notification-column {
-        position: fixed;
-        top: calc(var(--gds-toolbar-height, 48px) + var(--gds-notification-top-gap, 8px));
-        right: var(--gds-notification-inset, 12px);
-        display: flex;
-        flex-direction: column;
-        gap: 8px;
-        width: 360px;
-        max-width: calc(100vw - 24px);
-        max-height: calc(100vh - 72px);
-        overflow-x: hidden;
-        overflow-y: auto;
-        pointer-events: auto;
-    }
-
-    .gds-notification-column[data-has-live="false"] {
-        pointer-events: none;
-    }
-    "#
-);
+const HOST_SHEET: &str = include_css!("notifications.css");
 
 /// Severity level for a user-visible notification.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
@@ -110,13 +84,51 @@ impl Level {
     }
 }
 
+/// Optional single primary action button displayed inside a notification card (for example,
+/// undo-send or deep-link recovery).
+#[derive(Clone)]
+pub struct ReportAction {
+    pub label: String,
+    handler: Rc<dyn Fn()>,
+}
+
+impl ReportAction {
+    #[must_use]
+    pub fn new(label: impl Into<String>, handler: impl Fn() + 'static) -> Self {
+        Self {
+            label: label.into(),
+            handler: Rc::new(handler),
+        }
+    }
+
+    pub(crate) fn invoke(&self) {
+        (self.handler)();
+    }
+}
+
+impl fmt::Debug for ReportAction {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.debug_struct("ReportAction")
+            .field("label", &self.label)
+            .finish()
+    }
+}
+
+impl PartialEq for ReportAction {
+    fn eq(&self, other: &Self) -> bool {
+        self.label == other.label
+    }
+}
+
+impl Eq for ReportAction {}
+
 /// Structured notification payload with summary and optional detail lines.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Report {
     pub level: Level,
     pub summary: String,
     pub details: Vec<String>,
-    slot: Option<TypeId>,
+    pub action: Option<ReportAction>,
     autohide_override: Option<bool>,
 }
 
@@ -128,7 +140,7 @@ impl Report {
             level,
             summary: summary.into(),
             details: Vec::new(),
-            slot: None,
+            action: None,
             autohide_override: None,
         }
     }
@@ -147,17 +159,17 @@ impl Report {
         self
     }
 
-    /// Marks this report as replacing any live notification tagged with slot type `T`.
-    #[must_use]
-    pub fn replacing<T: 'static>(mut self) -> Self {
-        self.slot = Some(TypeId::of::<T>());
-        self
-    }
-
     /// Overrides whether the notification automatically dismisses after [`AUTO_DISMISS_DELAY`].
     #[must_use]
     pub fn autohide(mut self, autohide: bool) -> Self {
         self.autohide_override = Some(autohide);
+        self
+    }
+
+    /// Attaches one actionable button to the notification card (dismisses on activation).
+    #[must_use]
+    pub fn action(mut self, label: impl Into<String>, handler: impl Fn() + 'static) -> Self {
+        self.action = Some(ReportAction::new(label, handler));
         self
     }
 
@@ -210,64 +222,6 @@ impl Report {
     }
 }
 
-/// Reusable status toast slot and batch builder for background operations.
-#[derive(Clone, Debug, Default)]
-pub struct Operation {
-    summary: String,
-    details: Vec<String>,
-    level: Level,
-    slot: Option<TypeId>,
-}
-
-impl Operation {
-    /// Announces long-running background work in the shared [`Operation`] replacement slot without
-    /// auto-dismissing while in flight.
-    pub fn start(message: impl Into<String>) {
-        Report::new(Level::Info, message)
-            .replacing::<Self>()
-            .autohide(false)
-            .show();
-    }
-
-    /// Replaces the in-flight [`Operation`] progress toast with its final outcome `report`.
-    pub fn finish(report: Report) {
-        report.replacing::<Self>().show();
-    }
-
-    /// Starts a batch operation report summary.
-    #[must_use]
-    pub fn new(level: Level, summary: impl Into<String>) -> Self {
-        Self {
-            summary: summary.into(),
-            details: Vec::new(),
-            level,
-            slot: None,
-        }
-    }
-
-    /// Adds an item line to the operation report.
-    #[must_use]
-    pub fn item(mut self, line: impl Into<String>) -> Self {
-        self.details.push(line.into());
-        self
-    }
-
-    /// Tags this operation report with a replacement slot type `T`.
-    #[must_use]
-    pub fn replacing<T: 'static>(mut self) -> Self {
-        self.slot = Some(TypeId::of::<T>());
-        self
-    }
-
-    /// Converts this operation summary into a [`Report`].
-    #[must_use]
-    pub fn into_report(self) -> Report {
-        let mut report = Report::new(self.level, self.summary).details(self.details);
-        report.slot = self.slot;
-        report
-    }
-}
-
 /// Returns the visible slice (`<= DETAIL_LIMIT`) and remaining overflow count of `details`.
 #[must_use]
 pub(crate) fn visible_details(details: &[String]) -> (&[String], usize) {
@@ -287,28 +241,21 @@ pub(crate) fn more_items_label(remaining: usize) -> String {
     )
 }
 
-/// Queued notification entry.
+/// Queued notification entry. Dismissed entries briefly stay mounted with `leaving = true`
+/// while running their exit animation; logical queries ignore leaving entries.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Notification {
     pub id: u64,
     pub report: Report,
     pub autohide: bool,
+    pub(crate) leaving: bool,
 }
 
-/// Mounted visual card entry kept briefly present while a dismissed notification runs its exit
-/// animation. Logical queue state (`items`, focus, shortcuts, occlusion) excludes leaving rows.
-#[derive(Clone, Debug, PartialEq, Eq)]
-pub(crate) struct PresentedNotification {
-    pub id: u64,
-    pub report: Report,
-    pub leaving: bool,
-}
-
-#[derive(Default)]
 struct QueueRuntime {
+    next_id: u64,
+    hovered_ids: BTreeSet<u64>,
     timers: HashMap<u64, TimeoutHandle>,
     exit_timers: HashMap<u64, TimeoutHandle>,
-    slot_ids: HashMap<TypeId, u64>,
     card_refs: HashMap<u64, NodeRef>,
     host_ref: Option<NodeRef>,
     host_handle: Option<HostHandle>,
@@ -316,34 +263,44 @@ struct QueueRuntime {
     previous_focus: Option<NodeId>,
 }
 
+impl Default for QueueRuntime {
+    fn default() -> Self {
+        Self {
+            next_id: 1,
+            hovered_ids: BTreeSet::new(),
+            timers: HashMap::new(),
+            exit_timers: HashMap::new(),
+            card_refs: HashMap::new(),
+            host_ref: None,
+            host_handle: None,
+            timers_api: None,
+            previous_focus: None,
+        }
+    }
+}
+
 #[derive(Clone, Copy)]
 pub(crate) struct NotificationQueue {
-    items: RwSignal<Vec<Notification>, LocalStorage>,
-    presented: RwSignal<Vec<PresentedNotification>, LocalStorage>,
-    next_id: RwSignal<u64, LocalStorage>,
+    entries: RwSignal<Vec<Notification>, LocalStorage>,
     focused: RwSignal<bool, LocalStorage>,
     focus_visible: RwSignal<bool, LocalStorage>,
     selected_id: RwSignal<Option<u64>, LocalStorage>,
-    hovered_ids: RwSignal<BTreeSet<u64>, LocalStorage>,
     runtime: StoredValue<QueueRuntime, LocalStorage>,
 }
 
 impl NotificationQueue {
     fn new() -> Self {
         Self {
-            items: RwSignal::new_local(Vec::new()),
-            presented: RwSignal::new_local(Vec::new()),
-            next_id: RwSignal::new_local(1),
+            entries: RwSignal::new_local(Vec::new()),
             focused: RwSignal::new_local(false),
             focus_visible: RwSignal::new_local(false),
             selected_id: RwSignal::new_local(None),
-            hovered_ids: RwSignal::new_local(BTreeSet::new()),
             runtime: StoredValue::new_local(QueueRuntime::default()),
         }
     }
 
     fn is_alive(self) -> bool {
-        self.next_id.try_get_untracked().is_some()
+        self.entries.try_with_untracked(|_| ()).is_some()
     }
 
     fn local() -> Option<Self> {
@@ -390,69 +347,27 @@ impl NotificationQueue {
     }
 
     fn push(self, report: Report) {
-        let slot = report.slot;
         let autohide = report
             .autohide_override
             .unwrap_or_else(|| report.level.default_autohide());
-
-        let replaced_id = slot.and_then(|slot_key| {
-            self.runtime
-                .try_with_value(|rt| rt.slot_ids.get(&slot_key).copied())
-                .flatten()
-        });
-
-        let id = if let Some(existing_id) = replaced_id
-            && self
-                .items
-                .with_untracked(|items| items.iter().any(|item| item.id == existing_id))
-        {
-            self.cancel_timer(existing_id);
-            let updated_report = report.clone();
-            self.items.update(|items| {
-                if let Some(entry) = items.iter_mut().find(|item| item.id == existing_id) {
-                    entry.report = report;
-                    entry.autohide = autohide;
-                }
-            });
-            self.presented.update(|rows| {
-                if let Some(row) = rows.iter_mut().find(|row| row.id == existing_id) {
-                    row.report = updated_report;
-                    row.leaving = false;
-                }
-            });
-            existing_id
-        } else {
-            let id = self.next_id.get_untracked();
-            self.next_id.set(id.saturating_add(1));
-            let presented_report = report.clone();
-            self.items.update(|items| {
-                items.insert(
-                    0,
-                    Notification {
-                        id,
-                        report,
-                        autohide,
-                    },
-                );
-            });
-            self.presented.update(|rows| {
-                rows.insert(
-                    0,
-                    PresentedNotification {
-                        id,
-                        report: presented_report,
-                        leaving: false,
-                    },
-                );
-            });
-            if let Some(slot_key) = slot {
-                self.runtime.try_update_value(|rt| {
-                    rt.slot_ids.insert(slot_key, id);
-                });
-            }
+        let Some(id) = self.runtime.try_update_value(|rt| {
+            let id = rt.next_id;
+            rt.next_id = id.saturating_add(1);
             id
+        }) else {
+            return;
         };
-
+        self.entries.update(|entries| {
+            entries.insert(
+                0,
+                Notification {
+                    id,
+                    report,
+                    autohide,
+                    leaving: false,
+                },
+            );
+        });
         if self.focused.get_untracked() && self.selected_id.get_untracked().is_none() {
             self.selected_id.set(Some(id));
         }
@@ -464,23 +379,40 @@ impl NotificationQueue {
 
         let mut next_focus_target: Option<(u64, NodeRef)> = None;
         let mut restore_node: Option<NodeId> = None;
+        let animate_exit = self.should_animate_exit();
 
-        let prev_index = self
-            .items
-            .with_untracked(|items| items.iter().position(|item| item.id == id).unwrap_or(0));
-
-        self.items.update(|items| {
-            items.retain(|item| item.id != id);
-        });
-        self.hovered_ids.update(|set| {
-            set.remove(&id);
+        let prev_live_index = self.entries.with_untracked(|entries| {
+            entries
+                .iter()
+                .filter(|item| !item.leaving)
+                .position(|item| item.id == id)
+                .unwrap_or(0)
         });
 
-        let (remaining_empty, fallback_next_id) = self.items.with_untracked(|items| {
-            if items.is_empty() {
+        let mut started_exit = false;
+        self.entries.update(|entries| {
+            if animate_exit {
+                if let Some(entry) = entries.iter_mut().find(|item| item.id == id)
+                    && !entry.leaving
+                {
+                    entry.leaving = true;
+                    started_exit = true;
+                }
+            } else {
+                entries.retain(|item| item.id != id);
+            }
+        });
+
+        let (remaining_empty, fallback_next_id) = self.entries.with_untracked(|entries| {
+            let live: Vec<u64> = entries
+                .iter()
+                .filter(|item| !item.leaving)
+                .map(|item| item.id)
+                .collect();
+            if live.is_empty() {
                 (true, None)
             } else {
-                (false, Some(items[prev_index.min(items.len() - 1)].id))
+                (false, Some(live[prev_live_index.min(live.len() - 1)]))
             }
         });
         if self.selected_id.get_untracked() == Some(id) {
@@ -490,8 +422,8 @@ impl NotificationQueue {
         let is_focused = self.focused.get_untracked();
         let selected_target = self.selected_id.get_untracked();
         self.runtime.try_update_value(|rt| {
+            rt.hovered_ids.remove(&id);
             rt.card_refs.remove(&id);
-            rt.slot_ids.retain(|_, existing| *existing != id);
             if remaining_empty {
                 restore_node = rt.previous_focus.take();
             } else if is_focused
@@ -517,9 +449,9 @@ impl NotificationQueue {
             node_ref.focus();
         }
 
-        if self.should_animate_exit() {
-            self.begin_exit(id);
-        } else {
+        if started_exit {
+            self.schedule_exit_fallback(id);
+        } else if !animate_exit {
             self.finish_exit(id);
         }
     }
@@ -528,34 +460,38 @@ impl NotificationQueue {
         let mut drained_timers = Vec::new();
         let mut restore_node = None;
         let animate_exit = self.should_animate_exit();
-        let live_ids: Vec<u64> = self
-            .items
-            .with_untracked(|items| items.iter().map(|item| item.id).collect());
 
         self.runtime.try_update_value(|rt| {
             drained_timers.extend(rt.timers.drain().map(|(_, handle)| handle));
             if !animate_exit {
                 drained_timers.extend(rt.exit_timers.drain().map(|(_, handle)| handle));
             }
+            rt.hovered_ids.clear();
             rt.card_refs.clear();
-            rt.slot_ids.clear();
             restore_node = rt.previous_focus.take();
         });
         drop(drained_timers);
 
         let was_focused = self.focused.get_untracked();
-        self.items.update(Vec::clear);
-        self.hovered_ids.update(BTreeSet::clear);
         self.selected_id.set(None);
         self.focused.set(false);
         self.focus_visible.set(false);
 
-        if animate_exit {
-            for id in live_ids {
-                self.begin_exit(id);
+        let mut exiting_ids = Vec::new();
+        self.entries.update(|entries| {
+            if animate_exit {
+                for entry in entries.iter_mut() {
+                    if !entry.leaving {
+                        entry.leaving = true;
+                        exiting_ids.push(entry.id);
+                    }
+                }
+            } else {
+                entries.clear();
             }
-        } else {
-            self.presented.update(Vec::clear);
+        });
+        for id in exiting_ids {
+            self.schedule_exit_fallback(id);
         }
 
         if was_focused
@@ -572,20 +508,7 @@ impl NotificationQueue {
         !reduced && self.timers_api().is_some()
     }
 
-    fn begin_exit(self, id: u64) {
-        let mut started = false;
-        self.presented.update(|rows| {
-            if let Some(row) = rows.iter_mut().find(|row| row.id == id)
-                && !row.leaving
-            {
-                row.leaving = true;
-                started = true;
-            }
-        });
-        if !started {
-            return;
-        }
-
+    fn schedule_exit_fallback(self, id: u64) {
         let Some(timers_api) = self.timers_api() else {
             self.finish_exit(id);
             return;
@@ -601,7 +524,7 @@ impl NotificationQueue {
     }
 
     pub(crate) fn is_leaving(self, id: u64) -> bool {
-        self.presented.with(|rows| {
+        self.entries.with(|rows| {
             rows.iter()
                 .find(|row| row.id == id)
                 .is_none_or(|row| row.leaving)
@@ -609,26 +532,10 @@ impl NotificationQueue {
     }
 
     pub(crate) fn is_leaving_untracked(self, id: u64) -> bool {
-        self.presented.with_untracked(|rows| {
+        self.entries.with_untracked(|rows| {
             rows.iter()
                 .find(|row| row.id == id)
                 .is_none_or(|row| row.leaving)
-        })
-    }
-
-    pub(crate) fn presented_report(self, id: u64) -> Option<Report> {
-        self.presented.with(|rows| {
-            rows.iter()
-                .find(|row| row.id == id)
-                .map(|row| row.report.clone())
-        })
-    }
-
-    pub(crate) fn presented_report_untracked(self, id: u64) -> Option<Report> {
-        self.presented.with_untracked(|rows| {
-            rows.iter()
-                .find(|row| row.id == id)
-                .map(|row| row.report.clone())
         })
     }
 
@@ -638,17 +545,29 @@ impl NotificationQueue {
             .try_update_value(|rt| rt.exit_timers.remove(&id))
             .flatten();
         drop(removed);
-        self.presented.try_update(|rows| {
+        self.entries.try_update(|rows| {
             rows.retain(|row| row.id != id);
         });
     }
 
-    pub(crate) fn items(self) -> RwSignal<Vec<Notification>, LocalStorage> {
-        self.items
+    pub(crate) fn entries(self) -> RwSignal<Vec<Notification>, LocalStorage> {
+        self.entries
     }
 
-    pub(crate) fn presented(self) -> RwSignal<Vec<PresentedNotification>, LocalStorage> {
-        self.presented
+    pub(crate) fn has_live_untracked(self) -> bool {
+        self.entries
+            .with_untracked(|entries| entries.iter().any(|item| !item.leaving))
+    }
+
+    #[cfg(test)]
+    pub(crate) fn live_items_untracked(self) -> Vec<Notification> {
+        self.entries.with_untracked(|entries| {
+            entries
+                .iter()
+                .filter(|item| !item.leaving)
+                .cloned()
+                .collect()
+        })
     }
 
     pub(crate) fn focused(self) -> RwSignal<bool, LocalStorage> {
@@ -668,19 +587,20 @@ impl NotificationQueue {
     pub(crate) fn target_id(self) -> Option<u64> {
         let focused = self.focused.get();
         let selected = focused.then(|| self.selected_id.get()).flatten();
-        self.items.with(|items| {
+        self.entries.with(|entries| {
+            let mut live = entries.iter().filter(|item| !item.leaving);
             selected
-                .filter(|id| items.iter().any(|item| item.id == *id))
-                .or_else(|| items.first().map(|item| item.id))
+                .filter(|id| entries.iter().any(|item| !item.leaving && item.id == *id))
+                .or_else(|| live.next().map(|item| item.id))
         })
     }
 
     pub(crate) fn set_hovered(self, id: u64, hovered: bool) {
-        self.hovered_ids.update(|set| {
+        self.runtime.try_update_value(|rt| {
             if hovered {
-                set.insert(id);
+                rt.hovered_ids.insert(id);
             } else {
-                set.remove(&id);
+                rt.hovered_ids.remove(&id);
             }
         });
         if hovered {
@@ -688,6 +608,12 @@ impl NotificationQueue {
         } else {
             self.schedule_autohide_if_eligible(id);
         }
+    }
+
+    fn is_hovered(self, id: u64) -> bool {
+        self.runtime
+            .try_with_value(|rt| rt.hovered_ids.contains(&id))
+            .unwrap_or(false)
     }
 
     pub(crate) fn mark_card_focused(self, id: u64, cause: FocusCause) {
@@ -772,10 +698,10 @@ impl NotificationQueue {
     }
 
     fn resume_unhovered_timers(self) {
-        let candidates: Vec<u64> = self.items.with_untracked(|items| {
-            items
+        let candidates: Vec<u64> = self.entries.with_untracked(|entries| {
+            entries
                 .iter()
-                .filter(|item| item.autohide)
+                .filter(|item| !item.leaving && item.autohide)
                 .map(|item| item.id)
                 .collect()
         });
@@ -788,25 +714,21 @@ impl NotificationQueue {
         let Some(timers_api) = self.timers_api() else {
             return;
         };
-        if self.focused.get_untracked() || self.hovered_ids.with_untracked(|set| set.contains(&id))
-        {
+        if self.focused.get_untracked() || self.is_hovered(id) {
             return;
         }
-        let should_autohide = self.items.with_untracked(|items| {
-            items
+        let eligible = self.entries.with_untracked(|entries| {
+            entries
                 .iter()
-                .find(|item| item.id == id)
-                .is_some_and(|item| item.autohide)
+                .any(|item| item.id == id && !item.leaving && item.autohide)
         });
-        if !should_autohide {
+        if !eligible {
             return;
         }
 
         self.cancel_timer(id);
         let handle = timers_api.set_timeout(AUTO_DISMISS_DELAY, move || {
-            if self.focused.get_untracked()
-                || self.hovered_ids.with_untracked(|set| set.contains(&id))
-            {
+            if self.focused.get_untracked() || self.is_hovered(id) {
                 return;
             }
             self.dismiss(id);
@@ -829,7 +751,7 @@ impl NotificationQueue {
 }
 
 fn handle_window_shortcut(queue: NotificationQueue, ev: &mut EventCx<'_, events::KeyDown>) {
-    if has_active_modal_scope() || queue.items().with_untracked(Vec::is_empty) {
+    if has_active_modal_scope() || !queue.has_live_untracked() {
         return;
     }
     let dispatcher = ActionDispatcher::commands();
@@ -912,8 +834,7 @@ pub fn NotificationHost(children: Children) -> impl IntoView {
 
     let queue = NotificationQueue::new();
     provide_local_context(queue);
-    let items = queue.items();
-    let presented = queue.presented();
+    let entries = queue.entries();
 
     let host_ref = NodeRef::new();
     let column_ref = NodeRef::new();
@@ -922,7 +843,8 @@ pub fn NotificationHost(children: Children) -> impl IntoView {
         app.ui().notifications().register(window, queue);
     }
 
-    let has_items = Signal::derive_local(move || !items.with(Vec::is_empty));
+    let has_items =
+        Signal::derive_local(move || entries.with(|rows| rows.iter().any(|row| !row.leaving)));
     register_occlusion_surface(host_ref, column_ref, has_items);
     stage_shortcut(
         column_ref,
@@ -972,7 +894,7 @@ pub fn NotificationHost(children: Children) -> impl IntoView {
         box(node_ref = host_ref, class = "gds-notification-root") {
             {children.into_view_once()}
             Portal(layer = OverlayLayer::Toast) {
-                Show(when = move || !presented.with(Vec::is_empty)) {
+                Show(when = move || !entries.with(Vec::is_empty)) {
                     column(
                         node_ref = column_ref,
                         class = "gds-notification-column",
@@ -988,7 +910,7 @@ pub fn NotificationHost(children: Children) -> impl IntoView {
                             }
                         }
                     ) {
-                        for entry in move || presented.get(), key = |n| n.id {
+                        for entry in move || entries.get(), key = |n| n.id {
                             {surface::render_notification(queue, entry)}
                         }
                     }

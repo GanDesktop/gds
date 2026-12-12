@@ -182,7 +182,13 @@ impl LocalFolders {
             folders
                 .iter()
                 .find(|f| f.id == self.selected.get())
-                .map(|f| gds::t!("mail-local-stats", count = f.messages, bytes = f.bytes))
+                .map(|f| {
+                    gds::t!(
+                        "mail-local-stats",
+                        count = f.messages,
+                        bytes = super::document::format_bytes(f.bytes.max(0) as u64)
+                    )
+                })
                 .unwrap_or_else(|| text("mail-local-title"))
         })
     }

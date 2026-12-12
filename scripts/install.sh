@@ -48,7 +48,7 @@ Options:
       --portal-only             Shorthand for --enable portal
       --reinstall               Reinstall even when already at the target version
       --distro <ID:VER>         Override native target (e.g. ubuntu:24.04, arch:rolling)
-      --version <TAG>           Install a specific release tag (e.g. v0.0.7)
+      --version <TAG>           Install a specific release tag (e.g. v0.0.8)
       --nix                     Use the existing Nix installation via flake profile
       --dry-run                 Probe system, inspect installed versions, and print plan only
       --uninstall               Remove installed GDS packages (keeps user config and state)

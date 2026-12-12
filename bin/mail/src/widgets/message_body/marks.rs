@@ -147,7 +147,7 @@ fn scroll_anchor() -> AnyView {
     let size = mark.observe_border_size();
     let effect = RenderEffect::new(move |_| {
         if size.get().is_some_and(|s| s.height.0 > 0.) {
-            mark.scroll_to(ScrollTarget::IntoViewCenter, ScrollBehavior::Instant);
+            mark.scroll_to(ScrollTarget::IntoViewCenter, ScrollBehavior::Smooth);
         }
     });
     on_cleanup_local(move || drop(effect));

@@ -6,13 +6,18 @@ use crate::features::{
 };
 use anyhow::Result;
 use gds::ui::{
+    FooterStatusPopoverProps, FooterStatusTone, IconName, SegmentedControlProps, SegmentedOption,
+    SegmentedSize, ToggleSwitchProps, ToggleSwitchSize,
     button::{ButtonProps, ButtonSize, ButtonVariant},
-    dialog::{DialogSize, DialogTitleProps, ModalDialogProps},
     notifications::{Level, Report},
 };
-use std::{collections::HashMap, sync::Arc};
-use zgui::{prelude::*, reactive::StoredValue};
+use zgui::{
+    prelude::*,
+    reactive::{StoredValue, UnsyncCallback},
+};
+use zgui_ui_primitives::Binding;
 
+use std::{collections::HashMap, sync::Arc};
 pub(super) type Shared = StoredValue<Arc<Hub>, LocalStorage>;
 #[derive(Clone, Copy)]
 pub(super) struct Panel {
@@ -178,21 +183,186 @@ impl Panel {
             text(class="mail-org-help"){{success}}
             {error}
             row(class="mail-org-controls"){
-                Button(size=ButtonSize::Sm,variant=ButtonVariant::Outline,disabled=row.phase==Phase::Cancelled,on:click=move |_|self.outcome(self.hub.with_value(|h|h.cancel(&key,&folder)))){{text("mail-sync-cancel")}}
+                Button(
+                    size=ButtonSize::Sm,
+                    variant=ButtonVariant::Outline,
+                    disabled=!matches!(row.phase, Phase::Syncing | Phase::Queued | Phase::Negotiating),
+                    on:click=move |_|self.outcome(self.hub.with_value(|h|h.cancel(&key,&folder))),
+                ){{text("mail-sync-cancel")}}
                 Button(size=ButtonSize::Sm,variant=ButtonVariant::Outline,on:click=move |_|{if mail.account.with_value(|a|a.incoming_key().is_ok_and(|key|key==retry_key)){mail.offline.set(false);}self.outcome(self.hub.with_value(|h|h.retry(&retry_key,&retry_folder)));}){{text("mail-sync-retry")}}
                 {push}
             }
         }})
     }
-    pub(super) fn dialog(self, mail: Mailbox) -> AnyView {
-        AnyView::new(
-            view! {ModalDialog(open=self.open,size=DialogSize::Md){column(class="mail-folder-dialog"){
-                DialogTitle {{text("mail-sync-tasks")}}
-                scroll(class="mail-folder-scroll"){column{{move||self.rows.get().into_iter().map(|r|self.row(mail,r)).collect::<Vec<_>>()}}}
-                {move||(!self.notice.get().is_empty()).then(||view!{text(a11y:role=zgui::vocab::Role::Alert){{move||self.notice.get()}}})}
-                Button(size=ButtonSize::Sm,variant=ButtonVariant::Ghost,on:click=move |_|self.open.set(false)){{text("mail-folder-done")}}
-            }}},
-        )
+    pub(super) fn footer_popover(self, mail: Mailbox) -> AnyView {
+        let tab = RwSignal::new_local(String::from("activity"));
+        let tone = Signal::derive_local(move || {
+            if mail.offline.get() {
+                return FooterStatusTone::Offline;
+            }
+            let rows = self.rows.get();
+            let syncing = mail.files.has_active()
+                || mail.folder.fetching.get()
+                || rows.iter().any(|r| {
+                    matches!(r.phase, Phase::Syncing | Phase::Queued | Phase::Negotiating)
+                });
+            let issues = rows
+                .iter()
+                .filter(|r| matches!(r.phase, Phase::Failed | Phase::Authentication))
+                .count()
+                + mail.organize.attention_count();
+            if issues > 0 {
+                FooterStatusTone::Attention
+            } else if syncing {
+                FooterStatusTone::Active
+            } else {
+                FooterStatusTone::Idle
+            }
+        });
+        let badge = Signal::derive_local(move || {
+            let issues = self.rows.with(|rows| {
+                rows.iter()
+                    .filter(|r| matches!(r.phase, Phase::Failed | Phase::Authentication))
+                    .count()
+            }) + mail.organize.attention_count();
+            (issues > 0).then(|| issues.to_string())
+        });
+        let trigger_label = Signal::derive_local(move || match tone.get() {
+            FooterStatusTone::Offline => text("mail-footer-offline"),
+            FooterStatusTone::Active => text("mail-footer-syncing"),
+            FooterStatusTone::Attention => text("mail-footer-attention"),
+            FooterStatusTone::Idle => text("mail-footer-synced"),
+        });
+        let offline_binding = Binding::controlled(
+            Signal::derive_local(move || mail.offline.get()),
+            move |next: bool| {
+                mail.offline.set(next);
+                self.accounts(mail);
+                if next {
+                    mail.draft.queue.restore_offline(mail);
+                } else {
+                    mail.draft.queue.reconnect(mail);
+                    mail.receive();
+                }
+            },
+        );
+        let tabs = Signal::derive_local(move || {
+            let mut queue_opt = SegmentedOption::new("queue", text("mail-footer-tab-queue"));
+            let attn = mail.organize.attention_count();
+            if attn > 0 {
+                queue_opt = queue_opt.badge(attn.to_string());
+            }
+            vec![
+                SegmentedOption::new("activity", text("mail-footer-tab-activity")),
+                queue_opt,
+            ]
+        });
+        let open = Binding::controlled(
+            Signal::derive_local(move || self.open.get()),
+            move |next: bool| {
+                self.open.set(next);
+                if next {
+                    mail.organize.refresh(mail);
+                }
+            },
+        );
+        AnyView::new(view! {
+            FooterStatusPopover(
+                open = open,
+                tone = tone,
+                label = trigger_label,
+                tooltip = Signal::stored_local(text("mail-sync-tasks")),
+                badge = badge,
+            ) {
+                column(class = "mail-status-popover-body") {
+                    row(class = "mail-status-popover-top") {
+                        row(class = "mail-status-popover-offline") {
+                            text(class = "mail-status-popover-label") {{text("mail-footer-offline-toggle")}}
+                            ToggleSwitch(
+                                checked = offline_binding,
+                                size = ToggleSwitchSize::Sm,
+                                label = text("mail-footer-offline-toggle"),
+                            )
+                        }
+                        Button(
+                            size = ButtonSize::Sm,
+                            variant = ButtonVariant::Outline,
+                            icon = IconName::RefreshCw,
+                            loading = Signal::derive_local(move || mail.folder.fetching.get()),
+                            disabled = Signal::derive_local(move || mail.offline.get()),
+                            on:click = move |_| mail.receive(),
+                        ) {{text("mail-receive")}}
+                    }
+                    box(class = "mail-status-popover-tabs") {
+                        SegmentedControl(
+                            options = tabs,
+                            value = Signal::derive_local(move || tab.get()),
+                            on_change = UnsyncCallback::new(move |next| tab.set(next)),
+                            size = SegmentedSize::Sm,
+                            label = text("mail-sync-tasks"),
+                        )
+                    }
+                    scroll(class = "mail-status-popover-scroll") {
+                        {move || if tab.get() == "activity" {
+                            AnyView::new(view! {
+                                column(class = "mail-status-popover-list") {
+                                    {mail.files.transfer_entry()}
+                                    {move || {
+                                        let rows = self.rows.get();
+                                        if rows.is_empty() && !mail.files.has_active() {
+                                            vec![AnyView::new(view! {
+                                                text(class = "mail-status-popover-empty") {{text("mail-footer-no-activity")}}
+                                            })]
+                                        } else {
+                                            rows.into_iter().map(|r| self.row(mail, r)).collect::<Vec<_>>()
+                                        }
+                                    }}
+                                    {move || (!self.notice.get().is_empty()).then(|| view! {
+                                        text(class = "mail-org-help", a11y:role = Role::Alert) {{move || self.notice.get()}}
+                                    }.into_view())}
+                                }
+                            })
+                        } else {
+                            AnyView::new(view! {
+                                column(class = "mail-status-popover-list") {
+                                    row(class = "mail-status-popover-quick-row") {
+                                        Button(
+                                            size = ButtonSize::Sm,
+                                            variant = ButtonVariant::Outline,
+                                            icon = IconName::Send,
+                                            on:click = move |_| {
+                                                self.open.set(false);
+                                                mail.close_subpage();
+                                                mail.draft.queue.show(mail);
+                                            },
+                                        ) {{text("mail-footer-outbox-link")}}
+                                        Button(
+                                            size = ButtonSize::Sm,
+                                            variant = ButtonVariant::Ghost,
+                                            on:click = move |_| {
+                                                self.open.set(false);
+                                                mail.organize.open_history(mail);
+                                            },
+                                        ) {{text("mail-footer-history-link")}}
+                                    }
+                                    {mail.organize.popover_queue_summary(mail)}
+                                }
+                            })
+                        }}
+                    }
+                    row(class = "mail-status-popover-footer") {
+                        Button(
+                            size = ButtonSize::Sm,
+                            variant = ButtonVariant::Ghost,
+                            on:click = move |_| {
+                                self.open.set(false);
+                                mail.workspace.show_storage_diagnostics(mail);
+                            },
+                        ) {{text("mail-footer-diagnostics")}}
+                    }
+                }
+            }
+        })
     }
 }
 fn state(phase: Phase) -> &'static str {

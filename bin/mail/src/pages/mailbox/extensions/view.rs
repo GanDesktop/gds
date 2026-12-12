@@ -1,12 +1,24 @@
 use super::*;
 use crate::entities::extensions::{API_VERSION, Action};
-use crate::widgets::{field::LabeledInputProps, tool_window::ToolWindowProps};
-use gds::ui::button::{ButtonProps, ButtonSize, ButtonVariant};
+use crate::widgets::field::LabeledInputProps;
+use gds::ui::{
+    BannerTone, InlineBannerProps,
+    button::{ButtonProps, ButtonSize, ButtonVariant},
+};
 
 impl Panel {
     fn button(self, label: String, disabled: bool, click: impl Fn() + 'static) -> AnyView {
+        self.button_variant(label, ButtonVariant::Outline, disabled, click)
+    }
+    fn button_variant(
+        self,
+        label: String,
+        variant: ButtonVariant,
+        disabled: bool,
+        click: impl Fn() + 'static,
+    ) -> AnyView {
         AnyView::new(
-            view! {Button(size=ButtonSize::Sm,variant=ButtonVariant::Outline,disabled=Signal::derive_local(move||disabled||self.busy.get()),on:click=move |_|click()){{label}}},
+            view! {Button(size=ButtonSize::Sm,variant=variant,disabled=Signal::derive_local(move||disabled||self.busy.get()),on:click=move |_|click()){{label}}},
         )
     }
     fn info(value: String) -> AnyView {
@@ -142,8 +154,8 @@ impl Panel {
         AnyView::new(view! {column(class="mail-tool-section"){
             {lines.into_iter().map(Self::info).collect::<Vec<_>>()}
             row(class="mail-tool-actions"){
-                {action.map(|key|self.button(text(key),false,move||self.confirm(r.clone())))}
-                {self.button(text("mail-file-cancel"),false,move||self.review.set(None))}
+                {action.map(|key|self.button_variant(text(key), ButtonVariant::Default, false, move||self.confirm(r.clone())))}
+                {self.button_variant(text("mail-file-cancel"), ButtonVariant::Ghost, false, move||self.review.set(None))}
             }
         }})
     }
@@ -152,18 +164,34 @@ impl Panel {
             .account
             .with_value(|a| a.sender_address().or_else(|| a.identity()));
         AnyView::new(view! {
-            ToolWindow(title=text("mail-ext-title"), status=Signal::derive_local(move || self.status.get())) {
-                column(class="mail-tool-section") {
-                {account.map(Self::info)}
-                {Self::info(text("mail-ext-explanation"))}
-                LabeledInput(label=text("mail-ext-file"),value=self.path)
-                row(class="mail-tool-actions"){
-                    {self.button(text("mail-ext-choose"),false,move||self.choose())}
-                    {self.button(text("mail-ext-review"),false,move||self.review_package())}
+            column(class = "mail-settings-embedded") {
+                {move || {
+                    let message = self.status.get();
+                    (!message.is_empty()).then(|| AnyView::new(view! {
+                        InlineBanner(
+                            tone = if self.busy.get() {
+                                BannerTone::Info
+                            } else if self.status_error.get() {
+                                BannerTone::Error
+                            } else {
+                                BannerTone::Muted
+                            },
+                            compact = true,
+                            summary = message,
+                        )
+                    }))
+                }}
+                column(class = "mail-tool-section") {
+                    {account.map(Self::info)}
+                    {Self::info(text("mail-ext-explanation"))}
+                    LabeledInput(label = text("mail-ext-file"), value = self.path)
+                    row(class = "mail-tool-actions") {
+                        {self.button(text("mail-ext-choose"), false, move || self.choose())}
+                        {self.button_variant(text("mail-ext-review"), ButtonVariant::Default, false, move || self.review_package())}
+                    }
                 }
-                }
-                {move||self.review.get().map(|r|self.details(r))}
-                {move||self.rows.get().into_iter().map(|row|self.card(row)).collect::<Vec<_>>()}
+                {move || self.review.get().map(|r| self.details(r))}
+                {move || self.rows.get().into_iter().map(|row| self.card(row)).collect::<Vec<_>>()}
             }
         })
     }

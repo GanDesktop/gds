@@ -1,5 +1,5 @@
 use zgui::prelude::*;
-use zgui::reactive::{LocalStorage, UnsyncCallback};
+use zgui::reactive::LocalStorage;
 use zgui::{component, view};
 use zgui_ui::ButtonSize;
 
@@ -27,13 +27,6 @@ pub fn HoverAction(
             {action.map(|el| view! { box(class = "gds-hover-slot__action") {{el}} })}
         }
     }
-}
-
-/// Convenience helper for building a [`HoverAction`] view.
-#[must_use]
-pub fn hover_action(status: impl IntoView, action: Option<AnyView>) -> AnyView {
-    let status = AnyView::new(status);
-    AnyView::new(view! { HoverAction(status = status, action = action) })
 }
 
 /// Compact close/unpin control placed on collapsed navigation rows.
@@ -69,23 +62,6 @@ pub fn CornerButton(
     }
 }
 
-/// Convenience builder for a [`CornerButton`] wired to an [`UnsyncCallback`].
-#[must_use]
-pub fn corner_button(
-    icon: IconName,
-    label: impl Into<String>,
-    on_click: UnsyncCallback<()>,
-) -> AnyView {
-    let label = label.into();
-    AnyView::new(view! {
-        CornerButton(
-            icon = icon,
-            label = label,
-            on:click = move |_| on_click.run(())
-        )
-    })
-}
-
 /// Corner overlay container revealed on collapsed row hover/focus or when `revealed` is true.
 #[component]
 pub fn CornerAction(
@@ -111,11 +87,4 @@ pub fn CornerAction(
             {button}
         }
     }
-}
-
-/// Convenience helper for wrapping a button inside [`CornerAction`].
-#[must_use]
-pub fn corner_action(button: impl IntoView, revealed: Signal<bool, LocalStorage>) -> AnyView {
-    let button = AnyView::new(button);
-    AnyView::new(view! { CornerAction(revealed = revealed, button = button) })
 }

@@ -11,6 +11,7 @@ use gds::ui::{
     button::{ButtonProps, ButtonSize, ButtonVariant},
     dialog::DialogTitleProps,
     field::{InputFieldProps, TextareaFieldProps},
+    spinner::SpinnerProps,
 };
 use zgui::prelude::*;
 use zgui_ui_primitives::Binding;
@@ -108,8 +109,9 @@ impl Organize {
                 }
             })
         };
+        let embedded = self.embedded.get_untracked();
         AnyView::new(view! {column(class="mail-org-dialog-content"){
-            DialogTitle{{text("mail-sieve-title")}}
+            {(!embedded).then(|| view!{DialogTitle{{text("mail-sieve-title")}}}.into_view())}
             text(class="mail-org-help"){{text("mail-sieve-explain")}}
             {field("mail-sieve-host",host)} {field("mail-sieve-port",port)}
             row(class="mail-org-controls"){text{{text("mail-sieve-security")}} Button(size=ButtonSize::Sm,variant=ButtonVariant::Outline,on:click=move |_|cycle()){{move ||text(match mode.get(){Security::Starttls=>"mail-sieve-starttls",Security::Tls=>"mail-sieve-tls",Security::PlainLocal=>"mail-sieve-plain"})}}}
@@ -157,25 +159,26 @@ impl Organize {
                 }){{visible}}},
             )
         });
+        let embedded = self.embedded.get_untracked();
         let capabilities_open = RwSignal::new_local(false);
         AnyView::new(view! {column(class="mail-org-dialog-content"){
-            DialogTitle{{text("mail-sieve-title")}}
+            {(!embedded).then(|| view!{DialogTitle{{text("mail-sieve-title")}}}.into_view())}
             text{{active}}
             {button("mail-sieve-capabilities",move||capabilities_open.update(|v|*v = !*v))}
             {move||capabilities_open.get().then(||view!{column{text(class="mail-org-help"){{implementation.clone()}} text(class="mail-org-help"){{capabilities.clone()}}}})}
             {options}
             row(class="mail-org-controls"){
                 {button("mail-sieve-new",move||self.show(Dialog::Sieve(Panel::Editor(Box::new(Editor{site:at.get_value(),listing:values.get_value(),original:None,label:String::new(),source:"keep;".into()})))))}
-                {inventory.rollback.then(||button("mail-sieve-rollback",move||{
+                {inventory.rollback.then(||AnyView::new(view!{Button(size=ButtonSize::Sm,variant=ButtonVariant::Outline,disabled=Signal::derive_local(move||mail.offline.get()),on:click=move |_|{
                     let site=at.get_value();let listing=values.get_value();
                     self.sieve_task(mail,Panel::List(site.clone(),listing.clone()),move|a|{
                         let next=sieve::rollback(&a,&site,&listing.active.token()?)?;Ok(Panel::List(site,next))
                     },Some("mail-sieve-restored"))
-                }))}
-                {button("mail-sieve-reload",move||{
+                }){{text("mail-sieve-rollback")}}}))}
+                Button(size=ButtonSize::Sm,variant=ButtonVariant::Outline,disabled=Signal::derive_local(move||mail.offline.get()),on:click=move |_|{
                     let site=at.get_value();
                     self.sieve_task(mail,Panel::List(site.clone(),values.get_value()),move|a|{let next=sieve::list(&a,&site)?;Ok(Panel::List(site,next))},None)
-                })}
+                }){{text("mail-sieve-reload")}}
                 {button("mail-sieve-endpoint",move||self.open_sieve(mail))}
             }
         }})
@@ -196,11 +199,11 @@ impl Organize {
             text{{text("mail-sieve-source")}}
             TextareaField(class="mail-template-editor",label=text("mail-sieve-source"),value=Binding::controlled(Signal::derive_local(move||source.get()),move|v|source.set(v)))
             row(class="mail-org-controls"){
-                {button("mail-sieve-check",move||{
+                Button(size=ButtonSize::Sm,variant=ButtonVariant::Outline,disabled=Signal::derive_local(move||mail.offline.get()),on:click=move |_|{
                     let mut editor=capture();let fallback=Panel::Editor(Box::new(editor.clone()));
                     self.sieve_task(mail,fallback,move|a|{editor.listing.warning=sieve::check(&a,&editor.site,&editor.source)?;Ok(Panel::Editor(Box::new(editor)))},Some("mail-sieve-valid"))
-                })}
-                {button("mail-sieve-enable",move||{
+                }){{text("mail-sieve-check")}}
+                Button(size=ButtonSize::Sm,disabled=Signal::derive_local(move||mail.offline.get()),on:click=move |_|{
                     let editor=capture();let fallback=Panel::Editor(Box::new(editor.clone()));
                     self.sieve_task(mail,fallback,move|a|{
                         let (choice,body)=match editor.original{
@@ -210,14 +213,19 @@ impl Organize {
                         let next=sieve::apply(&a,&editor.site,&editor.listing.active.token()?,choice,&body)?;
                         Ok(Panel::List(editor.site,next))
                     },Some("mail-sieve-enabled"))
-                })}
-                {button("mail-rules-back",move||{let state=initial.get_value();self.show(Dialog::Sieve(Panel::List(state.site,state.listing)))})}
+                }){{text("mail-sieve-enable")}}
+                Button(size=ButtonSize::Sm,variant=ButtonVariant::Ghost,on:click=move |_|{let state=initial.get_value();self.show(Dialog::Sieve(Panel::List(state.site,state.listing)))}){{text("mail-rules-back")}}
             }
         }})
     }
     pub(super) fn sieve_view(self, mail: Mailbox, panel: Panel) -> AnyView {
         match panel {
-            Panel::Loading(_) => AnyView::new(view! {text{{text("mail-rules-loading")}}}),
+            Panel::Loading(_) => AnyView::new(view! {
+                row(class="mail-org-controls") {
+                    Spinner(size = 14.0)
+                    text(class="mail-org-help"){{text("mail-rules-loading")}}
+                }
+            }),
             Panel::Error => button("mail-sieve-endpoint", move || self.open_sieve(mail)),
             Panel::Endpoint(site) => self.sieve_endpoint(mail, site),
             Panel::List(site, list) => self.sieve_list(mail, site, list),

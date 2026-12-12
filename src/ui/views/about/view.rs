@@ -596,15 +596,3 @@ pub fn AboutDialog(
         }
     }
 }
-
-/// Convenience helper returning an [`AnyView`] modal About dialog controlled by `open`.
-#[must_use]
-pub fn open_about_dialog(
-    open: impl Into<Binding<bool>>,
-    application: &'static Application,
-) -> AnyView {
-    let open = open.into();
-    AnyView::new(view! {
-        AboutDialog(open = open, application = application)
-    })
-}

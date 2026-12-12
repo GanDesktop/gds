@@ -19,6 +19,7 @@ Native file manager and desktop file picker built with `zgui`.
 | **Preview & inspection** | Toggleable details pane (`Ctrl+P`) with image (including SVG/SVGZ), video, audio (tags & cover art), and text header previews plus standard `~/.cache/thumbnails/` caching. |
 | **Keyboard navigation** | Full keyboard traversal across sidebar, tabs, content view, menus, and dialogs, with shortcut hints and `Alt` mnemonics. |
 | **Built-in terminal** | Window-owned bottom terminal dock (`Ctrl+\``) tracking the active directory, with configurable shell and font. |
+| **Plugins & scripts** | Embedded QuickJS-NG ES-module context-menu plugins (`plugins/`) with async probes, dynamic submenus, and native workspace/UI APIs, plus zero-config drop-in `scripts/` with live hot-reload. |
 | **Volumes & network** | Removable volumes via UDisks2 (mount/unmount/unlock), native SFTP (`sftp://`) and SMB (`smb://`) browsing and file copy, optional `user.xdg.tags` / Baloo tags. |
 | **Desktop integration** | `org.freedesktop.FileManager1` ("Show in Folder"), Wayland drag-and-drop and multi-MIME clipboard, native CLI picker (`--pick-file` / `--pick-directory`), and system file dialogs via **GDS Portal**. |
 
@@ -111,5 +112,6 @@ See the full [FreeDesktop / XDG Compliance Review](../../docs/apps/files/freedes
 
 - [Installation, Data & Debug](../../docs/install.md) — Nix, `install.sh`, XDG paths, `--enable-logs`, and source builds
 - [Files Technical Overview](../../docs/apps/files/README.md) — URI model, inspection pipeline, clipboard/D&D, and subsystem docs
+- [JavaScript Plugins & Scripts](../../docs/apps/files/plugins-js.md) — QuickJS-NG `plugins/` API, TypeScript declarations (`--print-plugin-types`), and drop-in `scripts/`
 - [Capture Guide](docs/assets/capture.md) — reproducing screenshots and GIFs
 - [License (Apache-2.0)](../../LICENSE)

@@ -27,27 +27,19 @@ pub fn validate_resize_dimensions(width: u32, height: u32) -> Result<(), Error> 
             "resize dimensions must be greater than zero",
         ));
     }
-    if width > MAX_RESIZE_EDGE_PX || height > MAX_RESIZE_EDGE_PX {
-        return Err(Error::DimensionsTooLarge {
-            width,
-            height,
-            max_edge: MAX_RESIZE_EDGE_PX,
-        });
-    }
-    let decoded_bytes = u64::from(width)
-        .saturating_mul(u64::from(height))
-        .saturating_mul(4);
-    if decoded_bytes > MAX_RESIZE_RGBA_BYTES {
-        return Err(Error::TooLarge {
-            limit_bytes: MAX_RESIZE_RGBA_BYTES,
-            actual_bytes: decoded_bytes,
-        });
-    }
-    Ok(())
+    super::super::decode::check_dimension_and_byte_limits(
+        width,
+        height,
+        super::super::decode::DecodeLimits {
+            max_file_bytes: u64::MAX,
+            max_edge_px: MAX_RESIZE_EDGE_PX,
+            max_decoded_bytes: MAX_RESIZE_RGBA_BYTES,
+        },
+    )
 }
 
 /// Orthogonal rotation steps guaranteed lossless in pixel grid coordinates.
-#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash)]
 pub enum OrthogonalRotation {
     #[default]
     Deg0,
@@ -77,15 +69,6 @@ impl OrthogonalRotation {
 
     pub const fn swaps_axes(self) -> bool {
         matches!(self, Self::Deg90 | Self::Deg270)
-    }
-
-    pub const fn degrees(self) -> u16 {
-        match self {
-            Self::Deg0 => 0,
-            Self::Deg90 => 90,
-            Self::Deg180 => 180,
-            Self::Deg270 => 270,
-        }
     }
 }
 

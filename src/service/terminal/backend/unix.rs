@@ -36,7 +36,6 @@ pub(crate) struct Backend {
     writer: Box<dyn Write + Send>,
     child: Option<Box<dyn Child + Send + Sync>>,
     pid: Option<u32>,
-    directory_commands: bool,
     fd: RawFd,
     reaped: bool,
     // Fields drop in declaration order: signal completion AFTER all PTY handles.
@@ -71,7 +70,6 @@ impl Backend {
             .master
             .tty_name()
             .ok_or_else(|| anyhow::anyhow!("PTY has no Unix slave device path"))?;
-        let directory_commands = command.directory_commands;
         let child: Box<dyn Child + Send + Sync> =
             Box::new(command.spawn(&slave_path).map_err(anyhow::Error::from)?);
         let pid = child.process_id();
@@ -82,7 +80,6 @@ impl Backend {
             writer,
             child: Some(child),
             pid,
-            directory_commands,
             fd,
             reaped: false,
             completion: None,
@@ -125,7 +122,6 @@ impl Backend {
         parser.stop_sync(&mut *shared.term.lock());
         {
             let mut control = lock(&shared.state.control);
-            control.directory_change.take();
             control.input.clear();
             control.responses.clear();
             control.color_queries.clear();
@@ -176,7 +172,6 @@ impl Backend {
                 lock(&shared.state.metadata).size = size;
                 shared.state.notify();
             }
-            self.change_directory(shared);
             match descriptor.try_io(Interest::WRITABLE, |_| {
                 self.write_input(shared, &mut pending)
             }) {
@@ -291,24 +286,6 @@ impl Backend {
                 .unwrap_or_else(|| shared.state.palette.color(query.index));
             shared.state.respond((query.format)(color));
         }
-    }
-
-    fn change_directory(&self, shared: &Shared) {
-        let mut control = lock(&shared.state.control);
-        let Some(request) = control.directory_change.take() else {
-            return;
-        };
-        let result = if !self.directory_commands {
-            Err(Error::UnsupportedDirectoryCommand)
-        } else {
-            // An empty transport queue and foreground shell PID say nothing
-            // about the shell's editing buffer. Without trusted integration,
-            // injecting a cd plus Enter can submit an unconfirmed user command.
-            Err(Error::ShellBusy)
-        };
-        // Only the caller receives this one-shot result; a dropped caller does
-        // not turn a rejected command into a terminal process failure.
-        let _ = request.result.send(result);
     }
 
     fn write_input(&mut self, shared: &Shared, pending: &mut Option<Pending>) -> io::Result<()> {

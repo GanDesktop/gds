@@ -1,16 +1,9 @@
 //! Floating pointer-tracked drag preview card (`Portal`) and drop target helpers.
 
-mod content;
-mod footer;
-mod header;
 mod icon;
 
-pub use content::DragCardContent;
-pub use footer::DragCardFooter;
-pub use header::DragCardHeader;
 pub use icon::{MAX_PREVIEW_ITEMS, render_drag_card_icon};
 
-use std::cell::Cell;
 use std::path::PathBuf;
 use std::rc::Rc;
 #[cfg(target_os = "linux")]
@@ -19,8 +12,7 @@ use std::sync::OnceLock;
 use zgui::prelude::*;
 use zgui::reactive::{LocalStorage, RwSignal, Signal, UnsyncCallback};
 use zgui::view::{AttrName, OverlayLayer, Portal, events};
-use zgui::vocab::PointerButton;
-use zgui::{component, css, view};
+use zgui::{component, include_css, view};
 
 use crate::ui::support::node_css_bounds;
 
@@ -31,91 +23,10 @@ pub const POINTER_GAP: f32 = 12.0;
 /// `DragIcon`).
 pub const CARD_WIDTH: f32 = 248.0;
 
-/// Minimum width in CSS pixels of a floating [`DragCard`].
-pub const MIN_WIDTH: f32 = CARD_WIDTH;
-
-/// Maximum width in CSS pixels of a floating [`DragCard`].
-pub const MAX_WIDTH: f32 = CARD_WIDTH;
-
 /// Pointer movement distance in CSS pixels required before a press promotes to an active drag.
 pub const DRAG_THRESHOLD: f32 = 5.0;
 
-const SHEET: &str = css!(
-    r#"
-    .gds-drag-portal-overlay {
-        position: fixed;
-        inset: 0;
-        pointer-events: none;
-    }
-
-    .gds-drag-card.gds-drag-card {
-        display: flex;
-        flex-direction: column;
-        overflow: hidden;
-        width: 248px;
-        min-width: 248px;
-        max-width: 248px;
-        box-sizing: border-box;
-        padding: 0px;
-        gap: 0px;
-        border-radius: 8px;
-        border: 1px solid var(--gds-border);
-        background: var(--gds-panel);
-        color: var(--gds-panel-foreground);
-        font-family: var(--gds-font-sans);
-        box-shadow: var(--gds-elevation-floating);
-        user-select: none;
-    }
-
-    .gds-drag-card.gds-drag-card--floating {
-        position: fixed;
-        pointer-events: none;
-    }
-
-    .gds-drag-card__header.gds-drag-card__header {
-        display: flex;
-        flex-direction: row;
-        align-items: center;
-        gap: 8px;
-        min-width: 0px;
-        padding: 6px 10px;
-        border-bottom: 1px solid var(--gds-border);
-        font-size: var(--gds-text-xs, 12px);
-        font-weight: 600;
-        color: var(--gds-panel-foreground);
-    }
-
-    .gds-drag-card__content.gds-drag-card__content {
-        display: flex;
-        flex-direction: column;
-        gap: 3px;
-        min-width: 0px;
-        padding: 6px 10px;
-        font-size: var(--gds-text-sm, 14px);
-        color: var(--gds-panel-foreground);
-        overflow-wrap: anywhere;
-    }
-
-    .gds-drag-card__footer.gds-drag-card__footer {
-        display: flex;
-        flex-direction: row;
-        align-items: center;
-        min-width: 0px;
-        padding: 0px 10px 6px 10px;
-        font-size: var(--gds-text-xs, 12px);
-        color: var(--gds-muted-foreground);
-        overflow: hidden;
-        text-overflow: ellipsis;
-        white-space: nowrap;
-    }
-
-    .gds-drop-target.gds-drop-target[data-drop-active="true"] {
-        background: var(--gds-drag-target);
-        outline: 1px solid var(--gds-primary);
-        outline-offset: -1px;
-    }
-    "#
-);
+const SHEET: &str = include_css!("drag.css");
 
 /// Installs the shared drag overlay and drop target stylesheet on the current window host.
 pub fn install_drag_stylesheet() {
@@ -256,85 +167,6 @@ impl<T: Clone + 'static> DragOverlayState<T> {
     pub fn cancel(self) {
         self.hovered_target.set(None);
         self.payload.set(None);
-    }
-
-    /// Builds [`Attrs`] wiring pointer drag capture (after [`DRAG_THRESHOLD`] `5px` movement),
-    /// movement updates, and release completion on a draggable source element.
-    #[must_use]
-    pub fn source_attrs(
-        self,
-        make_payload: impl Fn() -> Option<T> + 'static,
-        on_drop: Option<UnsyncCallback<(T, (f32, f32))>>,
-    ) -> Attrs {
-        let armed: Rc<Cell<Option<(f32, f32)>>> = Rc::new(Cell::new(None));
-        let armed_down = Rc::clone(&armed);
-        let armed_move = Rc::clone(&armed);
-        let armed_up = Rc::clone(&armed);
-        let armed_cancel = Rc::clone(&armed);
-        let make_payload = Rc::new(make_payload);
-
-        Attrs::new()
-            .listener(
-                events::POINTER_DOWN,
-                ListenerOptions::DEFAULT,
-                move |ev: &mut EventCx<'_, events::PointerDown>| {
-                    if ev.button != Some(PointerButton::Primary) {
-                        return;
-                    }
-                    armed_down.set(Some((ev.position.x.0, ev.position.y.0)));
-                },
-            )
-            .listener(
-                events::POINTER_MOVE,
-                ListenerOptions::DEFAULT,
-                move |ev: &mut EventCx<'_, events::PointerMove>| {
-                    let pos = (ev.position.x.0, ev.position.y.0);
-                    if !self.payload.with_untracked(Option::is_some) {
-                        if let Some(start) = armed_move.get()
-                            && (pos.0 - start.0).hypot(pos.1 - start.1) >= DRAG_THRESHOLD
-                        {
-                            armed_move.set(None);
-                            if let Some(payload) = make_payload() {
-                                ev.capture_pointer();
-                                self.begin(payload, pos.0, pos.1);
-                            }
-                        }
-                        return;
-                    }
-                    self.move_to(pos.0, pos.1);
-                },
-            )
-            .listener(
-                events::POINTER_UP,
-                ListenerOptions::DEFAULT,
-                move |ev: &mut EventCx<'_, events::PointerUp>| {
-                    if ev.button != Some(PointerButton::Primary) {
-                        return;
-                    }
-                    armed_up.set(None);
-                    if self.payload.with_untracked(Option::is_some) {
-                        ev.release_pointer();
-                        let pos = (ev.position.x.0, ev.position.y.0);
-                        self.move_to(pos.0, pos.1);
-                        if let Some(payload) = self.end()
-                            && let Some(on_drop) = on_drop
-                        {
-                            on_drop.run((payload, pos));
-                        }
-                    }
-                },
-            )
-            .listener(
-                events::POINTER_CANCEL,
-                ListenerOptions::DEFAULT,
-                move |ev: &mut EventCx<'_, events::PointerCancel>| {
-                    armed_cancel.set(None);
-                    if self.payload.with_untracked(Option::is_some) {
-                        ev.release_pointer();
-                        self.cancel();
-                    }
-                },
-            )
     }
 }
 
@@ -517,6 +349,39 @@ pub fn file_drop_target_attrs(target: FileDropTarget) -> Attrs {
         }
     };
 
+    let eval_hover =
+        move |ev: &zgui::vocab::DropEvent,
+              eval: Option<&Rc<dyn Fn(&zgui::vocab::DropEvent) -> FileDropBehavior>>|
+              -> Option<(DragDecision, bool)> {
+            let behavior = eval.map_or(FileDropBehavior::Accept, |eval| eval(ev));
+            match behavior {
+                FileDropBehavior::PassThrough => {
+                    set_hover(false);
+                    None
+                }
+                FileDropBehavior::Accept | FileDropBehavior::AcceptQuiet => {
+                    if let Some(mime) = preferred_file_drop_mime(ev) {
+                        set_hover(behavior == FileDropBehavior::Accept);
+                        Some((
+                            DragDecision::accept(
+                                mime,
+                                options.supported_actions,
+                                options.preferred_action,
+                            ),
+                            true,
+                        ))
+                    } else {
+                        set_hover(false);
+                        Some((DragDecision::reject(), false))
+                    }
+                }
+                FileDropBehavior::Reject => {
+                    set_hover(false);
+                    Some((DragDecision::reject(), false))
+                }
+            }
+        };
+
     let enter_eval = evaluate.clone();
     let over_eval = evaluate.clone();
     let drop_eval = evaluate;
@@ -530,30 +395,10 @@ pub fn file_drop_target_attrs(target: FileDropTarget) -> Attrs {
             events::DRAG_ENTER,
             ListenerOptions::DEFAULT,
             move |ev: &mut EventCx<'_, events::DragEnter>| {
-                let behavior = enter_eval
-                    .as_ref()
-                    .map_or(FileDropBehavior::Accept, |eval| eval(ev));
-                match behavior {
-                    FileDropBehavior::PassThrough => {
-                        set_hover(false);
-                    }
-                    FileDropBehavior::Accept | FileDropBehavior::AcceptQuiet => {
-                        if let Some(mime) = preferred_file_drop_mime(ev) {
-                            set_hover(behavior == FileDropBehavior::Accept);
-                            ev.accept_drag(DragDecision::accept(
-                                mime,
-                                options.supported_actions,
-                                options.preferred_action,
-                            ));
-                            ev.prevent_default();
-                        } else {
-                            set_hover(false);
-                            ev.accept_drag(DragDecision::reject());
-                        }
-                    }
-                    FileDropBehavior::Reject => {
-                        set_hover(false);
-                        ev.accept_drag(DragDecision::reject());
+                if let Some((decision, prevent)) = eval_hover(ev, enter_eval.as_ref()) {
+                    ev.accept_drag(decision);
+                    if prevent {
+                        ev.prevent_default();
                     }
                 }
             },
@@ -562,34 +407,13 @@ pub fn file_drop_target_attrs(target: FileDropTarget) -> Attrs {
             events::DRAG_OVER,
             ListenerOptions::DEFAULT,
             move |ev: &mut EventCx<'_, events::DragOver>| {
-                let behavior = over_eval
-                    .as_ref()
-                    .map_or(FileDropBehavior::Accept, |eval| eval(ev));
-                match behavior {
-                    FileDropBehavior::PassThrough => {
-                        set_hover(false);
-                        return;
+                if let Some((decision, prevent)) = eval_hover(ev, over_eval.as_ref()) {
+                    ev.accept_drag(decision);
+                    if prevent {
+                        ev.prevent_default();
                     }
-                    FileDropBehavior::Accept | FileDropBehavior::AcceptQuiet => {
-                        if let Some(mime) = preferred_file_drop_mime(ev) {
-                            set_hover(behavior == FileDropBehavior::Accept);
-                            ev.accept_drag(DragDecision::accept(
-                                mime,
-                                options.supported_actions,
-                                options.preferred_action,
-                            ));
-                            ev.prevent_default();
-                        } else {
-                            set_hover(false);
-                            ev.accept_drag(DragDecision::reject());
-                        }
-                    }
-                    FileDropBehavior::Reject => {
-                        set_hover(false);
-                        ev.accept_drag(DragDecision::reject());
-                    }
+                    ev.stop_propagation();
                 }
-                ev.stop_propagation();
             },
         )
         .listener(events::DRAG_LEAVE, ListenerOptions::DEFAULT, move |_| {

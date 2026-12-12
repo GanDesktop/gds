@@ -13,16 +13,15 @@ mod suffix;
 #[cfg(test)]
 mod tests;
 
-use zgui::css;
+use zgui::include_css;
 use zgui::view::current_host;
 
-pub use host::{KeytipBadge, KeytipBadgeProps, KeytipHost, KeytipHostProps};
+pub use host::{KeytipHost, KeytipHostProps};
 #[cfg(test)]
 use layout::{LabelSlot, place_labels, rects_intersect};
 pub use registry::{
     DialogScopeId, HintPlacement, KeytipRegistry, StagedHint, anchor, anchor_when,
-    bottom_corner_anchor, has_active_modal_scope, row_anchor, stage_shortcut,
-    stage_shortcut_dynamic, trailing_before_anchor,
+    has_active_modal_scope, stage_shortcut, stage_shortcut_dynamic,
 };
 pub(crate) use registry::{ModalRegistration, register_occlusion_surface};
 #[cfg(test)]
@@ -41,57 +40,7 @@ const EDGE_MARGIN: f32 = 4.0;
 const LABEL_SEPARATION: f32 = 2.0;
 const TRAILING_INSET: f32 = 4.0;
 
-const SHEET: &str = css!(
-    r#"
-    .gds-keytip-host {
-        display: contents;
-    }
-
-    .gds-keytip-overlay {
-        position: fixed;
-        inset: 0;
-        pointer-events: none;
-    }
-
-    .gds-keytip-floating {
-        position: fixed;
-        pointer-events: none;
-    }
-
-    .gds-keytip-badge {
-        display: inline-flex;
-        align-items: center;
-        justify-content: center;
-        padding: 1px 4px;
-        border-radius: 4px;
-        background: var(--gds-panel);
-        border: 1px solid var(--gds-border);
-        color: var(--gds-muted-foreground);
-        font-family: var(--gds-font-sans);
-        font-size: var(--gds-text-2xs, 10px);
-        font-weight: 400;
-        line-height: 1.2;
-        white-space: nowrap;
-        pointer-events: none;
-        user-select: none;
-    }
-
-    .gds-keytip-suffix {
-        display: inline-flex;
-        align-items: center;
-        flex-shrink: 0;
-        overflow: hidden;
-        pointer-events: none;
-    }
-
-    .gds-keytip-suffix__inner {
-        display: inline-flex;
-        align-items: center;
-        flex-shrink: 0;
-        pointer-events: none;
-    }
-    "#
-);
+const SHEET: &str = include_css!("keytips.css");
 
 fn install_keytip_stylesheet() {
     if current_host().is_some() {

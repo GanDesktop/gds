@@ -18,6 +18,7 @@ fn preferences_toml_roundtrip_preserves_fields_and_ignores_legacy_keys() {
             size: 15.0,
         },
         checkerboard_backdrop: false,
+        confirm_discard_clipboard_on_exit: true,
         strip_privacy_on_copy: true,
         default_jpeg_quality: 85,
         inspector_open: false,
@@ -33,6 +34,7 @@ fn preferences_toml_roundtrip_preserves_fields_and_ignores_legacy_keys() {
     )
     .expect("partial TOML");
     assert!(partial.checkerboard_backdrop);
+    assert!(!partial.confirm_discard_clipboard_on_exit);
     assert!(partial.filmstrip_open);
     assert_eq!(partial.default_jpeg_quality, DEFAULT_JPEG_QUALITY);
     assert_eq!(partial.appearance, theme::Appearance::default());

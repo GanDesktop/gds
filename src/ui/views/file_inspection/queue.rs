@@ -76,21 +76,25 @@ impl PendingQueue {
         self.maybe_compact();
     }
 
-    pub(super) fn enqueue_lifo(&mut self, source: Source, request: Request) {
-        let merged = match self.jobs.get(&source) {
-            Some(existing) => combine_requests(existing.request, request),
-            None => request,
-        };
+    fn insert_entry(&mut self, source: Source, request: Request, low_priority: bool) -> u64 {
         self.next_gen = self.next_gen.wrapping_add(1);
         let generation = self.next_gen;
         self.jobs.insert(
-            source.clone(),
+            source,
             PendingEntry {
-                request: merged,
+                request,
                 generation,
-                low_priority: false,
+                low_priority,
             },
         );
+        generation
+    }
+
+    pub(super) fn enqueue_lifo(&mut self, source: Source, request: Request) {
+        let merged = self.jobs.get(&source).map_or(request, |existing| {
+            combine_requests(existing.request, request)
+        });
+        let generation = self.insert_entry(source.clone(), merged, false);
         if is_metadata_only(merged) {
             self.metadata_only.push((generation, source));
         } else {
@@ -100,49 +104,26 @@ impl PendingQueue {
     }
 
     pub(super) fn enqueue_low_priority(&mut self, source: Source, request: Request) {
-        if let Some(existing) = self.jobs.get(&source).copied() {
-            let merged = combine_requests(existing.request, request);
-            if !existing.low_priority {
-                self.enqueue_lifo(source, merged);
+        let merged = match self.jobs.get(&source).copied() {
+            Some(existing) if !existing.low_priority => {
+                self.enqueue_lifo(source, combine_requests(existing.request, request));
                 return;
             }
-            self.next_gen = self.next_gen.wrapping_add(1);
-            let generation = self.next_gen;
-            self.jobs.insert(
-                source.clone(),
-                PendingEntry {
-                    request: merged,
-                    generation,
-                    low_priority: true,
-                },
-            );
-            self.low.push_back((generation, source));
-            self.maybe_compact();
-            return;
-        }
-        self.next_gen = self.next_gen.wrapping_add(1);
-        let generation = self.next_gen;
-        self.jobs.insert(
-            source.clone(),
-            PendingEntry {
-                request,
-                generation,
-                low_priority: true,
-            },
-        );
+            Some(existing) => combine_requests(existing.request, request),
+            None => request,
+        };
+        let generation = self.insert_entry(source.clone(), merged, true);
         self.low.push_back((generation, source));
         self.maybe_compact();
     }
 
-    pub(super) fn pop_metadata_only(&mut self) -> Option<PendingJob> {
-        while let Some((generation, source)) = self.metadata_only.pop() {
-            if self
-                .jobs
-                .get(&source)
-                .is_some_and(|entry| entry.generation == generation)
-            {
-                let entry = self
-                    .jobs
+    fn take_live(
+        jobs: &mut HashMap<Source, PendingEntry>,
+        mut pop: impl FnMut() -> Option<(u64, Source)>,
+    ) -> Option<PendingJob> {
+        while let Some((generation, source)) = pop() {
+            if is_live(jobs, generation, &source) {
+                let entry = jobs
                     .remove(&source)
                     .expect("generation match guarantees pending job presence");
                 return Some(PendingJob {
@@ -154,69 +135,36 @@ impl PendingQueue {
         None
     }
 
+    pub(super) fn pop_metadata_only(&mut self) -> Option<PendingJob> {
+        Self::take_live(&mut self.jobs, || self.metadata_only.pop())
+    }
+
     pub(super) fn pop_any(&mut self) -> Option<PendingJob> {
-        if let Some(job) = self.pop_metadata_only() {
-            return Some(job);
-        }
-        while let Some((generation, source)) = self.high.pop() {
-            if self
-                .jobs
-                .get(&source)
-                .is_some_and(|entry| entry.generation == generation)
-            {
-                let entry = self
-                    .jobs
-                    .remove(&source)
-                    .expect("generation match guarantees pending job presence");
-                return Some(PendingJob {
-                    source,
-                    request: entry.request,
-                });
-            }
-        }
-        while let Some((generation, source)) = self.low.pop_front() {
-            if self
-                .jobs
-                .get(&source)
-                .is_some_and(|entry| entry.generation == generation)
-            {
-                let entry = self
-                    .jobs
-                    .remove(&source)
-                    .expect("generation match guarantees pending job presence");
-                return Some(PendingJob {
-                    source,
-                    request: entry.request,
-                });
-            }
-        }
-        None
+        Self::take_live(&mut self.jobs, || self.metadata_only.pop())
+            .or_else(|| Self::take_live(&mut self.jobs, || self.high.pop()))
+            .or_else(|| Self::take_live(&mut self.jobs, || self.low.pop_front()))
     }
 
     fn maybe_compact(&mut self) {
         let limit = self.jobs.len().max(COMPACT_MIN_LEN) * COMPACT_FACTOR;
         if self.metadata_only.len() > limit {
-            self.metadata_only.retain(|(generation, source)| {
-                self.jobs
-                    .get(source)
-                    .is_some_and(|entry| entry.generation == *generation)
-            });
+            self.metadata_only
+                .retain(|(generation, source)| is_live(&self.jobs, *generation, source));
         }
         if self.high.len() > limit {
-            self.high.retain(|(generation, source)| {
-                self.jobs
-                    .get(source)
-                    .is_some_and(|entry| entry.generation == *generation)
-            });
+            self.high
+                .retain(|(generation, source)| is_live(&self.jobs, *generation, source));
         }
         if self.low.len() > limit {
-            self.low.retain(|(generation, source)| {
-                self.jobs
-                    .get(source)
-                    .is_some_and(|entry| entry.generation == *generation)
-            });
+            self.low
+                .retain(|(generation, source)| is_live(&self.jobs, *generation, source));
         }
     }
+}
+
+fn is_live(jobs: &HashMap<Source, PendingEntry>, generation: u64, source: &Source) -> bool {
+    jobs.get(source)
+        .is_some_and(|entry| entry.generation == generation)
 }
 
 pub(super) fn is_metadata_only(request: Request) -> bool {

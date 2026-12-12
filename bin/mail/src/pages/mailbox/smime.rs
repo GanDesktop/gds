@@ -1,16 +1,20 @@
-//! Account-scoped certificate enrollment, trust review and selection in a separate native window.
+//! Account-scoped S/MIME certificate enrollment, trust review and selection inside Settings.
 use super::Mailbox;
+use crate::entities::protection::Scheme;
 use crate::features::{
     protection,
     smime::{self, Certificate},
 };
-use crate::widgets::{field::LabeledInputProps, tool_window::ToolWindowProps};
+use crate::widgets::field::LabeledInputProps;
 use anyhow::{Context, Result};
 use ashpd::desktop::{ResponseError, file_chooser::SelectedFiles};
 use gds::{
     app::Gds,
     i18n::text_untracked as text,
-    ui::button::{ButtonProps, ButtonSize, ButtonVariant},
+    ui::{
+        BannerTone, InlineBannerProps,
+        button::{ButtonProps, ButtonSize, ButtonVariant},
+    },
 };
 use std::{path::PathBuf, sync::Arc};
 use zgui::prelude::*;
@@ -29,6 +33,7 @@ struct Page {
     section: RwSignal<Section, LocalStorage>,
     busy: RwSignal<bool>,
     notice: RwSignal<String>,
+    notice_error: RwSignal<bool>,
     address: RwSignal<String, LocalStorage>,
     password: RwSignal<String, LocalStorage>,
     filename: RwSignal<String>,
@@ -36,30 +41,26 @@ struct Page {
     review: StoredValue<Option<Arc<[u8]>>, LocalStorage>,
 }
 pub(super) fn show(mail: Mailbox) {
-    let Some(windows) = try_use_windows() else {
-        return;
-    };
+    mail.workspace.show_security(mail, Scheme::Smime);
+}
+
+pub(super) fn settings_view(mail: Mailbox) -> AnyView {
     let account = mail.account.get_value();
-    windows.open(
-        gds::ui::window::workspace_options(text("mail-smime-title"), None),
-        move || {
-            crate::pages::mailbox::styles::install();
-            let page = Page {
-                scope: StoredValue::new_local(protection::scope(&account).unwrap_or_default()),
-                rows: RwSignal::new(vec![]),
-                section: RwSignal::new_local(Section::List),
-                busy: RwSignal::new(false),
-                notice: RwSignal::new(String::new()),
-                address: RwSignal::new_local(account.sender_address().unwrap_or_default()),
-                password: RwSignal::new_local(String::new()),
-                filename: RwSignal::new(String::new()),
-                preview: RwSignal::new(String::new()),
-                review: StoredValue::new_local(None),
-            };
-            page.reload();
-            page.view()
-        },
-    );
+    let page = Page {
+        scope: StoredValue::new_local(protection::scope(&account).unwrap_or_default()),
+        rows: RwSignal::new(vec![]),
+        section: RwSignal::new_local(Section::List),
+        busy: RwSignal::new(false),
+        notice: RwSignal::new(String::new()),
+        notice_error: RwSignal::new(false),
+        address: RwSignal::new_local(account.sender_address().unwrap_or_default()),
+        password: RwSignal::new_local(String::new()),
+        filename: RwSignal::new(String::new()),
+        preview: RwSignal::new(String::new()),
+        review: StoredValue::new_local(None),
+    };
+    page.reload();
+    page.view()
 }
 impl Page {
     fn job<T: Send + 'static>(
@@ -72,10 +73,12 @@ impl Page {
         }
         let scope = self.scope.get_value();
         if scope.is_empty() {
+            self.notice_error.set(true);
             self.notice.set(text("mail-smime-account"));
             return;
         }
         self.busy.set(true);
+        self.notice_error.set(false);
         self.notice.set(String::new());
         let task = Gds::current()
             .tasks()
@@ -90,8 +93,14 @@ impl Page {
                 return;
             }
             match result {
-                Ok(v) => done(v),
-                Err(e) => self.notice.set(format!("{e:#}")),
+                Ok(v) => {
+                    self.notice_error.set(false);
+                    done(v);
+                }
+                Err(e) => {
+                    self.notice_error.set(true);
+                    self.notice.set(format!("{e:#}"));
+                }
             }
         }));
     }
@@ -103,6 +112,7 @@ impl Page {
         self.filename.set(String::new());
         self.preview.set(String::new());
         self.password.set(String::new());
+        self.notice_error.set(false);
         self.notice.set(String::new());
         self.section.set(section);
     }
@@ -144,7 +154,10 @@ impl Page {
             match r {
                 Ok(Some(p)) => done(p),
                 Ok(None) => {}
-                Err(e) => self.notice.set(format!("{e:#}")),
+                Err(e) => {
+                    self.notice_error.set(true);
+                    self.notice.set(format!("{e:#}"));
+                }
             }
         }));
     }
@@ -218,25 +231,39 @@ impl Page {
                 let rows = self.rows.get();
                 AnyView::new(view! {column(class="mail-org-dialog-content"){
                     text(class="mail-org-help"){{text("mail-smime-intro")}}
-                    {rows.into_iter().map(|c|{let cap=format!("{} · {} · {}",c.subject,text(&format!("mail-smime-kind-{}",c.role)),text(&format!("mail-smime-{}",c.validity)));
-                        button(cap,move||self.reset(Section::Detail(c.clone())),self.busy)}).collect::<Vec<_>>()}
-                    {["identity","contact","root","intermediate","issued","crl"].into_iter().map(|kind|button(text(&format!("mail-smime-add-{kind}")),move||self.reset(Section::Import(kind)),self.busy)).collect::<Vec<_>>()}
-                    {button(text("mail-smime-enroll"),move||self.reset(Section::Enroll),self.busy)}
+                    {(!rows.is_empty()).then(|| AnyView::new(view! {
+                        column(class="mail-tool-section") {
+                            {rows.into_iter().map(|c|{let cap=format!("{} · {} · {}",c.subject,text(&format!("mail-smime-kind-{}",c.role)),text(&format!("mail-smime-{}",c.validity)));
+                                AnyView::new(view!{Button(size=ButtonSize::Sm,variant=ButtonVariant::Ghost,class="mail-org-option",disabled=Signal::derive_local(move||self.busy.get()),on:click=move |_|self.reset(Section::Detail(c.clone()))){{cap}}})}).collect::<Vec<_>>()}
+                        }
+                    }))}
+                    row(class="mail-tool-actions"){
+                        {["identity","contact","root","intermediate","issued","crl"].into_iter().map(|kind|button(text(&format!("mail-smime-add-{kind}")),move||self.reset(Section::Import(kind)),self.busy)).collect::<Vec<_>>()}
+                        {button_variant(text("mail-smime-enroll"), ButtonVariant::Default, move||self.reset(Section::Enroll), self.busy)}
+                    }
                 }})
             }
             Section::Import(kind) => AnyView::new(view! {column(class="mail-org-dialog-content"){
                 text(class="mail-list-subject"){{text(&format!("mail-smime-add-{kind}"))}}
                 {if kind=="identity"{Some(input("mail-smime-password",self.password,true))}else{None}}
-                {button(text("mail-smime-file"),move||self.read(kind),self.busy)}
-                text{{move||self.filename.get()}} text{{move||self.preview.get()}}
+                row(class="mail-tool-actions"){
+                    {button(text("mail-smime-file"),move||self.read(kind),self.busy)}
+                }
+                {move || (!self.filename.with(String::is_empty)).then(|| view!{text(class="mail-calendar-caption"){{move||self.filename.get()}}})}
+                {move || (!self.preview.with(String::is_empty)).then(|| view!{text{{move||self.preview.get()}}})}
                 {if kind=="root"{Some(AnyView::new(view!{text(class="mail-org-help"){{text("mail-smime-trust-notice")}}}))}else{None}}
-                {move||(!self.preview.with(String::is_empty)).then(||button(text(if kind=="root"{"mail-smime-confirm-root"}else{"mail-smime-confirm-import"}),move||self.apply(kind),self.busy))}
-                {button(text("mail-smime-back"),move||self.back(),self.busy)}
+                row(class="mail-tool-actions"){
+                    {move||(!self.preview.with(String::is_empty)).then(||button_variant(text(if kind=="root"{"mail-smime-confirm-root"}else{"mail-smime-confirm-import"}), ButtonVariant::Default, move||self.apply(kind), self.busy))}
+                    {button_variant(text("mail-smime-back"), ButtonVariant::Ghost, move||self.back(), self.busy)}
+                }
             }}),
             Section::Enroll => AnyView::new(view! {column(class="mail-org-dialog-content"){
-                text{{text("mail-smime-enroll-help")}} {input("mail-smime-address",self.address,false)}
-                {button(text("mail-smime-save-request"),move||self.save(None),self.busy)}
-                {button(text("mail-smime-back"),move||self.back(),self.busy)}
+                text(class="mail-org-help"){{text("mail-smime-enroll-help")}}
+                {input("mail-smime-address",self.address,false)}
+                row(class="mail-tool-actions"){
+                    {button_variant(text("mail-smime-save-request"), ButtonVariant::Default, move||self.save(None), self.busy)}
+                    {button_variant(text("mail-smime-back"), ButtonVariant::Ghost, move||self.back(), self.busy)}
+                }
             }}),
             Section::Detail(c) => {
                 let fp = c.fingerprint.clone();
@@ -270,11 +297,14 @@ impl Page {
                     }
                 }
                 AnyView::new(
-                    view! {column(class="mail-org-dialog-content"){text(class="mail-list-subject"){{subject}} text{{detail}} {actions}
+                    view! {column(class="mail-org-dialog-content"){text(class="mail-list-subject"){{subject}} text{{detail}}
+                        {(!actions.is_empty()).then(|| AnyView::new(view!{row(class="mail-tool-actions"){{actions}}}))}
                         {(c.role=="personal").then(||AnyView::new(view!{column(class="mail-org-dialog-content"){{input("mail-smime-new-password",self.password,true)}
-                            {button(text("mail-smime-export"),move||self.save(Some(export.clone())),self.busy)}}}))}
-                        {(c.role=="root").then(||button(text("mail-smime-distrust"),move||{let id=fp.clone();self.job(move|s|smime::distrust(&s,&id),move|()|self.back())},self.busy))}
-                        {button(text("mail-smime-back"),move||self.back(),self.busy)}
+                            row(class="mail-tool-actions"){{button(text("mail-smime-export"),move||self.save(Some(export.clone())),self.busy)}}}}))}
+                        row(class="mail-tool-actions"){
+                            {(c.role=="root").then(||button_variant(text("mail-smime-distrust"), ButtonVariant::Destructive, move||{let id=fp.clone();self.job(move|s|smime::distrust(&s,&id),move|()|self.back())}, self.busy))}
+                            {button_variant(text("mail-smime-back"), ButtonVariant::Ghost, move||self.back(), self.busy)}
+                        }
                     }},
                 )
             }
@@ -282,15 +312,33 @@ impl Page {
     }
     fn view(self) -> AnyView {
         AnyView::new(view! {
-            ToolWindow(title=text("mail-smime-title"), status=Signal::derive_local(move || self.notice.get())) {
+            column(class = "mail-settings-embedded") {
+                {move || {
+                    let message = self.notice.get();
+                    (!message.is_empty()).then(|| AnyView::new(view! {
+                        InlineBanner(
+                            tone = if self.notice_error.get() { BannerTone::Error } else { BannerTone::Muted },
+                            compact = true,
+                            summary = message,
+                        )
+                    }))
+                }}
                 {move || self.page()}
             }
         })
     }
 }
 fn button(caption: String, action: impl Fn() + 'static, busy: RwSignal<bool>) -> AnyView {
+    button_variant(caption, ButtonVariant::Outline, action, busy)
+}
+fn button_variant(
+    caption: String,
+    variant: ButtonVariant,
+    action: impl Fn() + 'static,
+    busy: RwSignal<bool>,
+) -> AnyView {
     AnyView::new(
-        view! {Button(size=ButtonSize::Sm,variant=ButtonVariant::Outline,disabled=Signal::derive_local(move||busy.get()),on:click=move |_|action()){{caption}}},
+        view! {Button(size=ButtonSize::Sm,variant=variant,disabled=Signal::derive_local(move||busy.get()),on:click=move |_|action()){{caption}}},
     )
 }
 fn input(key: &'static str, s: RwSignal<String, LocalStorage>, secure: bool) -> AnyView {

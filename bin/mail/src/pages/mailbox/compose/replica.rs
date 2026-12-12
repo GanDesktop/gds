@@ -241,7 +241,11 @@ impl Draft {
                 .get(&a.id)
                 .and_then(|value| value.get(..12))
                 .unwrap_or_default();
-            lines.push(format!("{}  ({} B)  {checksum}", a.name, a.size));
+            lines.push(format!(
+                "{}  ({})  {checksum}",
+                a.name,
+                super::super::document::format_bytes(a.size)
+            ));
         }
         lines.join("\n")
     }

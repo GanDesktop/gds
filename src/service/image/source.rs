@@ -9,13 +9,6 @@ use std::{
 
 use super::Error;
 
-/// Supported filename extensions (lowercase ASCII without leading dot).
-pub const SUPPORTED_EXTENSIONS: &[&str] = &[
-    "png", "apng", "jpg", "jpeg", "jpe", "webp", "gif", "avif", "avis", "heic", "heif", "hif",
-    "heics", "heifs", "jxl", "svg", "svgz", "bmp", "dib", "ico", "cur", "tif", "tiff", "qoi",
-    "tga", "icb", "vda", "vst", "tpic", "pbm", "pgm", "ppm", "pam", "pnm",
-];
-
 /// Supported clipboard and desktop MIME types in preference order.
 pub const MIME_TYPES: &[&str] = &[
     "image/png",
@@ -128,11 +121,9 @@ pub enum Format {
     Pnm,
 }
 
-/// Four-tier capability profile declaring what operations a format supports.
+/// Capability profile declaring optional operations a format supports.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct Capabilities {
-    pub can_probe_metadata: bool,
-    pub can_decode_static: bool,
     pub can_play_animation: bool,
     pub can_encode: bool,
     pub can_losslessly_rewrite_metadata: bool,
@@ -314,37 +305,27 @@ impl Format {
     pub const fn capabilities(self) -> Capabilities {
         match self {
             Self::Png | Self::WebP => Capabilities {
-                can_probe_metadata: true,
-                can_decode_static: true,
                 can_play_animation: true,
                 can_encode: true,
                 can_losslessly_rewrite_metadata: true,
             },
             Self::Jpeg => Capabilities {
-                can_probe_metadata: true,
-                can_decode_static: true,
                 can_play_animation: false,
                 can_encode: true,
                 can_losslessly_rewrite_metadata: true,
             },
             Self::Gif => Capabilities {
-                can_probe_metadata: true,
-                can_decode_static: true,
                 can_play_animation: true,
                 can_encode: false,
                 can_losslessly_rewrite_metadata: false,
             },
             Self::Bmp | Self::Tiff | Self::Qoi => Capabilities {
-                can_probe_metadata: true,
-                can_decode_static: true,
                 can_play_animation: false,
                 can_encode: true,
                 can_losslessly_rewrite_metadata: false,
             },
             Self::Avif | Self::Heif | Self::Jxl | Self::Svg | Self::Ico | Self::Tga | Self::Pnm => {
                 Capabilities {
-                    can_probe_metadata: true,
-                    can_decode_static: true,
                     can_play_animation: false,
                     can_encode: false,
                     can_losslessly_rewrite_metadata: false,
@@ -403,7 +384,7 @@ impl Origin {
 mod tests {
     use std::path::Path;
 
-    use super::{Format, SUPPORTED_EXTENSIONS};
+    use super::{Format, MIME_TYPES};
 
     #[test]
     fn from_path_and_extension_handle_compound_svg_gz_and_tpic() {
@@ -426,11 +407,9 @@ mod tests {
             Some(Format::Tga)
         );
 
-        for &ext in SUPPORTED_EXTENSIONS {
-            assert!(
-                Format::from_extension(ext).is_some(),
-                "SUPPORTED_EXTENSIONS entry {ext:?} must map to a Format"
-            );
+        for &mime in MIME_TYPES {
+            let fmt = Format::from_mime(mime).expect("MIME_TYPES entry must map to Format");
+            assert_eq!(Format::from_extension(fmt.default_extension()), Some(fmt));
         }
     }
 }

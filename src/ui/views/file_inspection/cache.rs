@@ -90,7 +90,7 @@ struct Contents {
 }
 
 impl Contents {
-    fn new(options: Options, scope: Option<Scope>, owner: Option<Owner>) -> Self {
+    fn new(options: Options, scope: Scope, owner: Option<Owner>) -> Self {
         Self {
             fonts: Gds::try_current()
                 .map(|gds| gds.fonts())
@@ -141,7 +141,6 @@ impl Contents {
     }
 
     fn take_next_dispatch(&mut self) -> Option<QueuedDispatch> {
-        self.pool.ensure_ui_owner();
         if self.retired || self.options.workers == 0 || self.options.capacity == 0 {
             return None;
         }
@@ -387,31 +386,13 @@ pub struct Cache {
     inner: Rc<RefCell<Contents>>,
 }
 
-impl Default for Cache {
-    fn default() -> Self {
-        let owner = is_ui_thread().then(Owner::current).flatten();
-        Self {
-            inner: Rc::new(RefCell::new(Contents::new(Options::default(), None, owner))),
-        }
-    }
-}
-
 impl Cache {
-    /// Creates a cache configured with `options`.
-    #[must_use]
-    pub fn new(options: Options) -> Self {
-        let owner = is_ui_thread().then(Owner::current).flatten();
-        Self {
-            inner: Rc::new(RefCell::new(Contents::new(options, None, owner))),
-        }
-    }
-
     /// Creates a cache reporting active blocking jobs into task-manager `scope`.
     #[must_use]
     pub fn with_scope(scope: Scope, options: Options) -> Self {
         let owner = is_ui_thread().then(Owner::current).flatten();
         Self {
-            inner: Rc::new(RefCell::new(Contents::new(options, Some(scope), owner))),
+            inner: Rc::new(RefCell::new(Contents::new(options, scope, owner))),
         }
     }
 
@@ -430,21 +411,6 @@ impl Cache {
             .inspection
             .external_thumbnailers
             .is_some()
-    }
-
-    /// Updates cache options, trims excess cached entries, and schedules queued jobs if needed.
-    pub fn set_options(&self, options: Options) {
-        let triggers = {
-            let mut contents = self.inner.borrow_mut();
-            if contents.retired {
-                return;
-            }
-            contents.options = options;
-            contents.trim(None);
-            contents.subscribers.all_triggers()
-        };
-        Self::notify_all(triggers);
-        Self::pump_inner(&self.inner);
     }
 
     /// Replaces cache options in-place, cancelling in-flight work, clearing stale entries and
@@ -530,13 +496,6 @@ impl Cache {
     #[must_use]
     pub fn supports_thumbnail(&self, source: &Source) -> bool {
         source.supports_thumbnail(&self.inner.borrow().options.inspection)
-    }
-
-    /// Returns the reactive snapshot for `(source, request)`, scheduling background inspection when
-    /// any requested field has not yet been fetched.
-    #[must_use]
-    pub fn snapshot(&self, source: &Source, request: Request) -> Snapshot {
-        self.request(source, request)
     }
 
     /// Requests inspection/thumbnail fields for `source` and returns its reactive [`Snapshot`].
@@ -743,14 +702,16 @@ impl Cache {
     }
 
     /// Number of entries currently resident in the cache.
+    #[cfg(test)]
     #[must_use]
-    pub fn entry_count(&self) -> usize {
+    pub(super) fn entry_count(&self) -> usize {
         self.inner.borrow().store.len()
     }
 
     /// Total encoded thumbnail byte footprint held in the cache.
+    #[cfg(test)]
     #[must_use]
-    pub fn byte_usage(&self) -> usize {
+    pub(super) fn byte_usage(&self) -> usize {
         self.inner.borrow().store.bytes()
     }
 
@@ -921,40 +882,6 @@ fn apply_outcome(
         }
         if request.thumbnail() {
             match outcome.thumbnail {
-                EncodedThumbnail::NotRequested => {
-                    let inner = entry.entry_mut();
-                    inner.snapshot.thumbnail = State::NotRequested;
-                    inner.unwatched_thumb_requested = false;
-                    inner.transient_thumb_retries = 0;
-                    inner.thumb_retry_after = None;
-                    entry.set_bytes(0);
-                }
-                EncodedThumbnail::Available(png_bytes) => {
-                    let size = png_bytes.len();
-                    let registered = ImageBytes::new(png_bytes);
-                    let inner = entry.entry_mut();
-                    inner.snapshot.thumbnail = State::Ready(Arc::new(registered));
-                    inner.unwatched_thumb_requested = false;
-                    inner.transient_thumb_retries = 0;
-                    inner.thumb_retry_after = None;
-                    entry.set_bytes(size);
-                }
-                EncodedThumbnail::Unavailable => {
-                    let inner = entry.entry_mut();
-                    inner.snapshot.thumbnail = State::Unavailable;
-                    inner.unwatched_thumb_requested = false;
-                    inner.transient_thumb_retries = 0;
-                    inner.thumb_retry_after = None;
-                    entry.set_bytes(0);
-                }
-                EncodedThumbnail::TooLarge => {
-                    let inner = entry.entry_mut();
-                    inner.snapshot.thumbnail = State::TooLarge;
-                    inner.unwatched_thumb_requested = false;
-                    inner.transient_thumb_retries = 0;
-                    inner.thumb_retry_after = None;
-                    entry.set_bytes(0);
-                }
                 EncodedThumbnail::Failed { message, transient } => {
                     let inner = entry.entry_mut();
                     if transient && inner.transient_thumb_retries < MAX_TRANSIENT_RETRIES {
@@ -969,6 +896,24 @@ fn apply_outcome(
                             transient.then(|| Instant::now() + TRANSIENT_RETRY_COOLDOWN);
                     }
                     entry.set_bytes(0);
+                }
+                settled => {
+                    let (state, bytes) = match settled {
+                        EncodedThumbnail::NotRequested => (State::NotRequested, 0),
+                        EncodedThumbnail::Available(png_bytes) => {
+                            let size = png_bytes.len();
+                            (State::Ready(Arc::new(ImageBytes::new(png_bytes))), size)
+                        }
+                        EncodedThumbnail::Unavailable => (State::Unavailable, 0),
+                        EncodedThumbnail::TooLarge => (State::TooLarge, 0),
+                        EncodedThumbnail::Failed { .. } => unreachable!(),
+                    };
+                    let inner = entry.entry_mut();
+                    inner.snapshot.thumbnail = state;
+                    inner.unwatched_thumb_requested = false;
+                    inner.transient_thumb_retries = 0;
+                    inner.thumb_retry_after = None;
+                    entry.set_bytes(bytes);
                 }
             }
         }

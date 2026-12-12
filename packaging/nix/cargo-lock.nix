@@ -4,5 +4,5 @@
   outputHashes."blitz-dom-0.3.0-beta.1" = "sha256-D70W43QxaskjkMgbrfui6zAVKQUttBV0TfrjNPCRKMw=";
   outputHashes."notify-8.2.0" = "sha256-49N+2sOySupzM4QfvxGYTfRdTwjnZdUtmJrklWCdK2A=";
   outputHashes."rustix-1.1.5" = "sha256-ejDWOO3QUc5IAGSuRgZn5rl/2I4WZOGiotqgK+P8Z1k=";
-  outputHashes."zgui-0.1.0" = "sha256-tQ2w3YXFFraqiee8CPZRjI5nLHrCN3Jy47cpIWHBA9Q=";
+  outputHashes."zgui-0.1.0" = "sha256-tiZwd4w8bI1oddfBt5Qa51sMbVRXgS7ApnbcCx1B+Cc=";
 }

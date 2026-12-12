@@ -1,9 +1,11 @@
 //! Application messages use Fluent; component translations share the same locale.
 
+mod localized_text;
 mod translate;
 
 pub use crate::{t, t_untracked};
 pub use fluent_bundle::FluentArgs;
+pub use localized_text::LocalizedText;
 
 use fluent_bundle::{FluentResource, concurrent::FluentBundle};
 use fluent_syntax::ast::Entry;
@@ -63,35 +65,33 @@ pub struct Catalog {
     reported_missing: Mutex<HashSet<String>>,
 }
 
+fn bundled_resources(language: Language) -> [&'static str; 6] {
+    match language {
+        Language::English => [
+            include_str!("i18n/assets/en-US/core.ftl"),
+            include_str!("i18n/assets/en-US/time.ftl"),
+            include_str!("i18n/assets/en-US/terminal.ftl"),
+            include_str!("i18n/assets/en-US/logs.ftl"),
+            include_str!("i18n/assets/en-US/about.ftl"),
+            include_str!("i18n/assets/en-US/settings.ftl"),
+        ],
+        Language::Chinese => [
+            include_str!("i18n/assets/zh-CN/core.ftl"),
+            include_str!("i18n/assets/zh-CN/time.ftl"),
+            include_str!("i18n/assets/zh-CN/terminal.ftl"),
+            include_str!("i18n/assets/zh-CN/logs.ftl"),
+            include_str!("i18n/assets/zh-CN/about.ftl"),
+            include_str!("i18n/assets/zh-CN/settings.ftl"),
+        ],
+    }
+}
+
 impl Catalog {
     /// # Errors
     /// Returns an error for invalid Fluent or duplicate message IDs within suite or application
     /// resources.
     pub fn new(language: Language, application: &[&str]) -> Result<Self, Error> {
-        let core = match language {
-            Language::English => include_str!("i18n/assets/en-US/core.ftl"),
-            Language::Chinese => include_str!("i18n/assets/zh-CN/core.ftl"),
-        };
-        let time = match language {
-            Language::English => include_str!("i18n/assets/en-US/time.ftl"),
-            Language::Chinese => include_str!("i18n/assets/zh-CN/time.ftl"),
-        };
-        let terminal = match language {
-            Language::English => include_str!("i18n/assets/en-US/terminal.ftl"),
-            Language::Chinese => include_str!("i18n/assets/zh-CN/terminal.ftl"),
-        };
-        let logs = match language {
-            Language::English => include_str!("i18n/assets/en-US/logs.ftl"),
-            Language::Chinese => include_str!("i18n/assets/zh-CN/logs.ftl"),
-        };
-        let about = match language {
-            Language::English => include_str!("i18n/assets/en-US/about.ftl"),
-            Language::Chinese => include_str!("i18n/assets/zh-CN/about.ftl"),
-        };
-        let settings = match language {
-            Language::English => include_str!("i18n/assets/en-US/settings.ftl"),
-            Language::Chinese => include_str!("i18n/assets/zh-CN/settings.ftl"),
-        };
+        let [core, time, terminal, logs, about, settings] = bundled_resources(language);
         let locale: LanguageIdentifier = language
             .locale()
             .parse()

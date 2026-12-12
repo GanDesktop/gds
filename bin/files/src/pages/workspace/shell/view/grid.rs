@@ -8,7 +8,7 @@ use zgui::prelude::*;
 use zgui::reactive::Signal;
 use zgui::view::{Scoped, current_host, events, install_stylesheet};
 use zgui::vocab::{PointerButton, Role, SharedString};
-use zgui::{css, view};
+use zgui::{include_css, view};
 use zgui_ui::Virtualize;
 
 use super::super::keyboard::Keyboard;
@@ -27,135 +27,7 @@ use crate::pages::workspace::{
 
 const GRID_SHEET: &str = "gds-files-workspace-grid";
 
-const GRID_CSS: &str = css!(
-    r#"
-    .gds-files-grid-scroll[data-focus-visible="true"] {
-        outline: 1px solid var(--gds-primary);
-        outline-offset: -1px;
-    }
-
-    .gds-files-row-wrap[data-grid="true"] {
-        width: auto;
-        height: auto;
-        padding: 0px;
-        flex: none;
-    }
-
-    .gds-files-row-wrap[data-grid="true"] > .gds-files-menu-wrap,
-    .gds-files-row-wrap[data-grid="true"] .gds-files-drag-row-host {
-        width: auto;
-        height: auto;
-        flex: none;
-    }
-
-    .gds-files-grid-scroll {
-        flex: 1 1 0px;
-        min-width: 0px;
-        min-height: 0px;
-        overflow-y: auto;
-        overflow-x: hidden;
-    }
-
-    .gds-files-grid-pane {
-        display: flex;
-        flex-direction: column;
-    }
-
-    .gds-files-grid-row {
-        display: flex;
-        align-items: center;
-        gap: 8px;
-    }
-
-    .gds-files-tile {
-        position: relative;
-        display: flex;
-        flex-direction: column;
-        align-items: center;
-        padding: 8px;
-        gap: 8px;
-        border-radius: 8px;
-        border: 1px solid transparent;
-        box-sizing: border-box;
-        user-select: none;
-        cursor: pointer;
-        transition:
-            background-color var(--gds-motion-normal, 160ms) var(--gds-motion-ease-out, cubic-bezier(0, 0, 0.2, 1)),
-            color var(--gds-motion-normal, 160ms) var(--gds-motion-ease-out, cubic-bezier(0, 0, 0.2, 1)),
-            border-color var(--gds-motion-normal, 160ms) var(--gds-motion-ease-out, cubic-bezier(0, 0, 0.2, 1));
-    }
-
-    .gds-files-tile:hover {
-        background-color: var(--gds-hover);
-    }
-
-    .gds-files-tile[data-selected="true"],
-    .gds-files-tile[data-selected="true"]:hover {
-        background-color: var(--gds-selection);
-        color: var(--gds-selection-foreground);
-        border-color: var(--gds-primary);
-    }
-
-    .gds-files-tile[data-cursor="true"] {
-        border-color: var(--gds-primary);
-    }
-
-    .gds-files-tile[data-hidden-entry="true"] .gds-files-tile-artwork,
-    .gds-files-tile[data-hidden-entry="true"] .gds-files-tile-name-wrap {
-        opacity: 0.65;
-    }
-
-    .gds-files-tile[data-ghosted="true"] .gds-files-tile-artwork,
-    .gds-files-tile[data-ghosted="true"] .gds-files-tile-name-wrap {
-        opacity: 0.35;
-    }
-
-    .gds-files-tile-cut {
-        position: absolute;
-        top: 4px;
-        right: 4px;
-        display: inline-flex;
-        align-items: center;
-        justify-content: center;
-        pointer-events: none;
-        color: var(--gds-muted-foreground);
-    }
-
-    .gds-files-tile[data-selected="true"] .gds-files-tile-cut {
-        color: var(--gds-selection-foreground);
-    }
-
-    .gds-files-tile-artwork {
-        display: flex;
-        flex: none;
-        align-items: center;
-        justify-content: center;
-        width: 100%;
-    }
-
-    .gds-files-tile-name-wrap {
-        display: flex;
-        align-items: flex-start;
-        justify-content: center;
-        width: 100%;
-        min-width: 0px;
-        overflow: hidden;
-        text-align: center;
-    }
-
-    .gds-files-tile-name {
-        display: block;
-        width: 100%;
-        min-width: 0px;
-        font-size: var(--gds-text-sm, 14px);
-        white-space: normal;
-        overflow-wrap: anywhere;
-        overflow: hidden;
-        text-overflow: ellipsis;
-        text-align: center;
-    }
-    "#
-);
+const GRID_CSS: &str = include_css!("grid.css");
 
 pub(super) fn install_grid_stylesheet() {
     if current_host().is_some() {

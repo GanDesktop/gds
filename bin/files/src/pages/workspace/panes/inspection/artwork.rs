@@ -8,7 +8,7 @@ use gds::ui::{IconCandidates, IconName, IconProps, ThemedIconProps};
 use zgui::prelude::*;
 use zgui::reactive::{LocalStorage, Signal};
 use zgui::view::{Either, current_host, install_stylesheet};
-use zgui::{css, view};
+use zgui::{include_css, view};
 
 use crate::entities::file::{
     directory::{EntryKind, content_type_from_filename},
@@ -21,87 +21,7 @@ use crate::pages::workspace::state::{context::Context, model::Row};
 
 const ARTWORK_SHEET: &str = "gds-files-workspace-artwork";
 
-const ARTWORK_CSS: &str = css!(
-    r#"
-    .gds-files-artwork-slot {
-        display: flex;
-        align-items: center;
-        justify-content: center;
-        flex-shrink: 0;
-        position: relative;
-        overflow: visible;
-        border-radius: var(--gds-radius-control, 6px);
-        color: var(--gds-muted-foreground);
-    }
-
-    .gds-files-artwork-slot[data-directory="true"] {
-        color: var(--gds-primary);
-    }
-
-    .gds-files-artwork-slot[data-selected="true"] {
-        color: var(--gds-selection-foreground);
-    }
-
-    .gds-files-artwork-slot[data-selected="true"] .gds-files-artwork-slot {
-        color: var(--gds-selection-foreground);
-    }
-
-    .gds-files-artwork-thumb {
-        width: 100%;
-        height: 100%;
-        overflow: hidden;
-        border-radius: var(--gds-radius-control, 6px);
-    }
-
-    .gds-files-tile-thumb-wrap {
-        position: relative;
-        display: flex;
-        align-items: center;
-        justify-content: center;
-        width: 100%;
-        height: 100%;
-        min-width: 0;
-        min-height: 0;
-        color: var(--gds-muted-foreground);
-    }
-
-    .gds-files-tile-thumb-wrap[data-directory="true"] {
-        color: var(--gds-primary);
-    }
-
-    .gds-files-tile-thumb-wrap[data-selected="true"],
-    .gds-files-tile-thumb-wrap[data-selected="true"] .gds-files-artwork-slot,
-    .gds-files-tile-thumb-wrap[data-selected="true"] .gds-thumbnail__fallback {
-        color: var(--gds-selection-foreground);
-    }
-
-    .gds-files-tile-thumb.gds-thumbnail {
-        width: 100%;
-        height: 100%;
-        border-radius: var(--gds-radius-control, 6px);
-        overflow: hidden;
-    }
-
-    .gds-files-tile-thumb-wrap > .gds-files-artwork-badge {
-        right: 4px;
-        bottom: 4px;
-    }
-
-    .gds-files-artwork-badge {
-        position: absolute;
-        right: -4px;
-        bottom: -4px;
-        display: inline-flex;
-        align-items: center;
-        justify-content: center;
-        background: transparent;
-        color: inherit;
-        padding: 0;
-        pointer-events: none;
-        z-index: 1;
-    }
-    "#
-);
+const ARTWORK_CSS: &str = include_css!("artwork.css");
 
 pub(super) fn install_artwork_stylesheet() {
     if current_host().is_some() {

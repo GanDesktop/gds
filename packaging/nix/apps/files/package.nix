@@ -1,12 +1,11 @@
-{ callPackage, rustPlatform, buildTag ? "unknown" }:
+{ callPackage, rustPlatform, buildTag ? "unknown", doCheck ? false }:
 callPackage ../../package.nix {
-  inherit buildTag rustPlatform;
+  inherit buildTag doCheck rustPlatform;
   application = "files";
   description = "Native Wayland file manager and file chooser";
   # Nix's Linux sandbox rejects chmod with setuid/setgid bits and mounts /build on
   # tmpfs, which does not support user.* extended attributes (EOPNOTSUPP).
   checkFlags = [
-    "--skip=directory::tests::permissions_owner_group_and_access_time_come_from_real_metadata"
     "--skip=directory::tests::user_mime_type_xattr_overrides_filename_detection"
     "--skip=watching::changes::tests::external_xattr_change_updates_metadata_and_keeps_canonical_entry_order"
     "--skip=templates::tests::create_from_template_preserves_tags_even_on_readonly_template"

@@ -179,14 +179,7 @@ impl HotReload {
             state
                 .scope
                 .spawn_named("Watch appearance files", async move {
-                    loop {
-                        let notified = tokio::select! {
-                            _ = cancel.cancelled() => None,
-                            value = changes.recv() => value,
-                        };
-                        let Some(()) = notified else {
-                            break;
-                        };
+                    while let Some(Some(())) = cancel.run_until_cancelled(changes.recv()).await {
                         while changes.try_recv().is_ok() {}
                         match events_tx.try_send(ReloadEvent::FilesChanged) {
                             Ok(()) | Err(mpsc::error::TrySendError::Full(_)) => {}

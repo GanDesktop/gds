@@ -1,6 +1,7 @@
 use super::{Mailbox, document::FileActions};
-use crate::widgets::{field::LabeledInputProps, tool_window::ToolWindowProps};
+use crate::widgets::field::LabeledInputProps;
 use crate::{
+    entities::protection::Scheme,
     features::{openpgp, protection, transport::Account},
     shared::transfer::Export,
 };
@@ -9,7 +10,10 @@ use base64::{Engine as _, engine::general_purpose::STANDARD};
 use gds::{
     app::Gds,
     i18n::text_untracked as text,
-    ui::button::{ButtonProps, ButtonSize, ButtonVariant},
+    ui::{
+        BannerTone, InlineBannerProps,
+        button::{ButtonProps, ButtonSize, ButtonVariant},
+    },
 };
 use serde_json::{Value, json};
 use std::{io::Read, path::PathBuf};
@@ -20,6 +24,7 @@ struct Panel {
     files: FileActions,
     data: RwSignal<Value>,
     status: RwSignal<String>,
+    status_error: RwSignal<bool>,
     busy: RwSignal<bool>,
     email: RwSignal<String, LocalStorage>,
     fp: RwSignal<String, LocalStorage>,
@@ -28,30 +33,27 @@ struct Panel {
     confirm: RwSignal<bool>,
 }
 pub(super) fn show(mail: Mailbox) {
+    mail.workspace.show_security(mail, Scheme::OpenPgp);
+}
+
+pub(super) fn settings_view(mail: Mailbox) -> AnyView {
     let account = mail.account.get_value();
-    if let Some(windows) = try_use_windows() {
-        windows.open(
-            gds::ui::window::workspace_options(text("mail-crypto-keys"), None),
-            move || {
-                crate::pages::mailbox::styles::install();
-                let status = RwSignal::new(String::new());
-                let p = Panel {
-                    account: StoredValue::new_local(account.clone()),
-                    files: FileActions::new(status),
-                    data: RwSignal::new(Value::Null),
-                    status,
-                    busy: RwSignal::new(false),
-                    email: RwSignal::new_local(String::new()),
-                    fp: RwSignal::new_local(String::new()),
-                    path: RwSignal::new_local(String::new()),
-                    password: RwSignal::new_local(String::new()),
-                    confirm: RwSignal::new(false),
-                };
-                p.action("list", None);
-                p.view()
-            },
-        );
-    }
+    let status = RwSignal::new(String::new());
+    let panel = Panel {
+        account: StoredValue::new_local(account),
+        files: FileActions::new(status),
+        data: RwSignal::new(Value::Null),
+        status,
+        status_error: RwSignal::new(false),
+        busy: RwSignal::new(false),
+        email: RwSignal::new_local(String::new()),
+        fp: RwSignal::new_local(String::new()),
+        path: RwSignal::new_local(String::new()),
+        password: RwSignal::new_local(String::new()),
+        confirm: RwSignal::new(false),
+    };
+    panel.action("list", None);
+    panel.view()
 }
 fn load_file(path: PathBuf) -> Result<Vec<u8>> {
     let f = std::fs::File::open(path)?;
@@ -66,6 +68,7 @@ impl Panel {
             return;
         }
         self.busy.set(true);
+        self.status_error.set(false);
         self.status.set(text("mail-crypto-checking"));
         self.confirm.set(false);
         let a = self.account.get_value();
@@ -92,19 +95,31 @@ impl Panel {
             self.busy.set(false);
             match r {
                 Ok((listing, file)) => {
+                    self.status_error.set(false);
                     self.status.set(String::new());
                     self.data.set(listing);
                     if let Some(f) = file {
                         self.files.save(f);
                     }
                 }
-                Err(e) => self.status.set(e),
+                Err(e) => {
+                    self.status_error.set(true);
+                    self.status.set(e);
+                }
             }
         }));
     }
     fn button(self, label: &'static str, click: impl Fn() + 'static) -> AnyView {
+        self.button_variant(label, ButtonVariant::Outline, click)
+    }
+    fn button_variant(
+        self,
+        label: &'static str,
+        variant: ButtonVariant,
+        click: impl Fn() + 'static,
+    ) -> AnyView {
         AnyView::new(
-            view! {Button(size=ButtonSize::Sm,variant=ButtonVariant::Outline,disabled=Signal::derive_local(move||self.busy.get()),on:click=move|_|click()){{text(label)}}},
+            view! {Button(size=ButtonSize::Sm,variant=variant,disabled=Signal::derive_local(move||self.busy.get()),on:click=move|_|click()){{text(label)}}},
         )
     }
     fn field(
@@ -116,6 +131,9 @@ impl Panel {
         AnyView::new(view! {LabeledInput(label=text(label), value=value, secure=secure)})
     }
     fn choose(self) {
+        if self.busy.get_untracked() {
+            return;
+        }
         let title = text("mail-crypto-keyfile");
         let p = self.path;
         drop(zgui::task::spawn_local(async move {
@@ -138,47 +156,95 @@ impl Panel {
     }
     fn view(self) -> AnyView {
         AnyView::new(view! {
-            ToolWindow(title=text("mail-crypto-keys"),status=Signal::derive_local(move||self.status.get()),overlay=Some(self.files.confirmation())){
-                column(class="mail-tool-section") {
-                text(class="mail-calendar-caption"){{text("mail-crypto-pin-hint")}}
-                {self.field("mail-crypto-email",self.email,false)}{self.field("mail-crypto-fingerprint",self.fp,false)}
-                row(class="mail-tool-actions"){
-                    {self.button("mail-crypto-own",move||self.action("bind",Some("own")))}
-                    {self.button("mail-crypto-trust",move||self.action("bind",Some("contact")))}
-                    {self.button("mail-crypto-untrust",move||self.action("unbind",Some("contact")))}
+            column(class = "mail-settings-embedded") {
+                {move || {
+                    let message = self.status.get();
+                    (!message.is_empty()).then(|| AnyView::new(view! {
+                        InlineBanner(
+                            tone = if self.busy.get() {
+                                BannerTone::Info
+                            } else if self.status_error.get() {
+                                BannerTone::Error
+                            } else {
+                                BannerTone::Muted
+                            },
+                            compact = true,
+                            summary = message,
+                        )
+                    }))
+                }}
+                column(class = "mail-tool-section") {
+                    text(class = "mail-calendar-caption") {{text("mail-crypto-pin-hint")}}
+                    {self.field("mail-crypto-email", self.email, false)}
+                    {self.field("mail-crypto-fingerprint", self.fp, false)}
+                    row(class = "mail-tool-actions") {
+                        {self.button_variant("mail-crypto-own", ButtonVariant::Default, move || self.action("bind", Some("own")))}
+                        {self.button("mail-crypto-trust", move || self.action("bind", Some("contact")))}
+                        {self.button_variant("mail-crypto-untrust", ButtonVariant::Ghost, move || self.action("unbind", Some("contact")))}
+                    }
+                    {move || self.data.with(|v| v["bindings"].as_array().into_iter().flatten().map(|b| {
+                        let email = b["email"].as_str().unwrap_or_default();
+                        let fp = b["fingerprint"].as_str().unwrap_or_default();
+                        AnyView::new(view! {
+                            text(class = "mail-calendar-caption") {{
+                                format!("{} · {email} · {fp}", text(if b["kind"] == "own" { "mail-crypto-own" } else { "mail-crypto-trust" }))
+                            }}
+                        })
+                    }).collect::<Vec<_>>())}
                 }
-                {move||self.data.with(|v|v["bindings"].as_array().into_iter().flatten().map(|b|{
-                    let email=b["email"].as_str().unwrap_or_default();let fp=b["fingerprint"].as_str().unwrap_or_default();
-                    AnyView::new(view!{text(class="mail-calendar-caption"){{format!("{} · {email} · {fp}",text(if b["kind"]=="own"{"mail-crypto-own"}else{"mail-crypto-trust"}))}}})
-                }).collect::<Vec<_>>())}
+                column(class = "mail-tool-section") {
+                    {self.field("mail-crypto-password", self.password, true)}
+                    row(class = "mail-tool-actions") {
+                        {self.button_variant("mail-crypto-generate", ButtonVariant::Default, move || self.action("generate", None))}
+                        {self.button("mail-crypto-export", move || self.action("export", None))}
+                        {self.button("mail-crypto-backup", move || self.action("backup", None))}
+                        {self.button_variant("mail-crypto-revoke", ButtonVariant::Destructive, move || self.confirm.set(true))}
+                    }
+                    {move || self.confirm.get().then(|| AnyView::new(view! {
+                        InlineBanner(
+                            tone = BannerTone::Warning,
+                            summary = text("mail-crypto-revoke-warning"),
+                            actions = AnyView::new(view! {
+                                row(class = "mail-tool-actions") {
+                                    {self.button_variant("mail-crypto-confirm", ButtonVariant::Destructive, move || self.action("revoke", None))}
+                                    {self.button_variant("mail-file-cancel", ButtonVariant::Ghost, move || self.confirm.set(false))}
+                                }
+                            }),
+                        )
+                    }))}
                 }
-                column(class="mail-tool-section") {
-                {self.field("mail-crypto-password",self.password,true)}
-                row(class="mail-tool-actions"){
-                    {self.button("mail-crypto-generate",move||self.action("generate",None))}
-                    {self.button("mail-crypto-export",move||self.action("export",None))}
-                    {self.button("mail-crypto-backup",move||self.action("backup",None))}
-                    {self.button("mail-crypto-revoke",move||self.confirm.set(true))}
+                column(class = "mail-tool-section") {
+                    {self.field("mail-crypto-keyfile", self.path, false)}
+                    row(class = "mail-tool-actions") {
+                        {self.button("mail-crypto-choose", move || self.choose())}
+                        {self.button_variant("mail-crypto-import", ButtonVariant::Default, move || self.action("import", None))}
+                        {self.button("mail-crypto-restore", move || self.action("restore", None))}
+                    }
+                    {move || self.data.with(|v| v["keys"].as_array().into_iter().flatten().map(|k| {
+                        let fp = k["fingerprint"].as_str().unwrap_or_default().to_owned();
+                        let f = fp.clone();
+                        let selected_fp = fp.clone();
+                        let emails = k["addresses"].as_array().into_iter().flatten().filter_map(Value::as_str).collect::<Vec<_>>().join(", ");
+                        let state = text(match k["status"].as_str() {
+                            Some("expired") => "mail-crypto-expired",
+                            Some("revoked") => "mail-crypto-revoked",
+                            _ => "mail-crypto-key-present",
+                        });
+                        AnyView::new(view! {
+                            Button(
+                                variant = ButtonVariant::Ghost,
+                                size = ButtonSize::Sm,
+                                class = "mail-org-option",
+                                toggled = Signal::derive_local(move || self.fp.with(|cur| !cur.is_empty() && cur == &selected_fp)),
+                                on:click = move |_| {
+                                    self.fp.set(f.clone());
+                                    self.confirm.set(false);
+                                }
+                            ) {{format!("{emails} · {state} · {fp}")}}
+                        })
+                    }).collect::<Vec<_>>())}
                 }
-                {move||self.confirm.get().then(||AnyView::new(view!{row(class="mail-tool-actions"){
-                    text{{text("mail-crypto-revoke-warning")}}
-                    {self.button("mail-crypto-confirm",move||self.action("revoke",None))}
-                    {self.button("mail-file-cancel",move||self.confirm.set(false))}
-                }}))}
-                }
-                column(class="mail-tool-section") {
-                {self.field("mail-crypto-keyfile",self.path,false)}
-                row(class="mail-tool-actions"){
-                    {self.button("mail-crypto-choose",move||self.choose())}
-                    {self.button("mail-crypto-import",move||self.action("import",None))}
-                    {self.button("mail-crypto-restore",move||self.action("restore",None))}
-                }
-                {move||self.data.with(|v|v["keys"].as_array().into_iter().flatten().map(|k|{
-                    let fp=k["fingerprint"].as_str().unwrap_or_default().to_owned();let f=fp.clone();let emails=k["addresses"].as_array().into_iter().flatten().filter_map(Value::as_str).collect::<Vec<_>>().join(", ");
-                    let state=text(match k["status"].as_str(){Some("expired")=>"mail-crypto-expired",Some("revoked")=>"mail-crypto-revoked",_=>"mail-crypto-key-present"});
-                    AnyView::new(view!{Button(variant=ButtonVariant::Ghost,size=ButtonSize::Sm,on:click=move|_|{self.fp.set(f.clone());self.confirm.set(false);}){{format!("{emails} · {state} · {fp}")}}})
-                }).collect::<Vec<_>>())}
-                }
+                {self.files.confirmation()}
             }
         })
     }

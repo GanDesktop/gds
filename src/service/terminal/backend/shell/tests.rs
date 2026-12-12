@@ -69,10 +69,6 @@ fn direct_command_launch_runs_executable_with_args_and_env() {
         },
     ))
     .expect("prepare direct command");
-    assert!(
-        !command.directory_commands,
-        "direct commands must not advertise interactive directory switching"
-    );
     let pair = portable_pty::native_pty_system()
         .openpty(portable_pty::PtySize::default())
         .expect("PTY");

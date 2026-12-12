@@ -13,8 +13,8 @@ use std::{
 pub use audio::{Error as AudioError, Tags as AudioTags};
 pub use error::Error;
 pub use metadata::{
-    AudioFacts, AudioKind, DirectoryFacts, FileFacts, ImageFacts, ImageKind, LineEndings, Metadata,
-    PixelSize, SymlinkFacts, TextEncoding, TextFacts, VideoFacts, VideoKind,
+    AudioFacts, DirectoryFacts, FileFacts, ImageFacts, LineEndings, Metadata, PixelSize,
+    SymlinkFacts, TextEncoding, TextFacts, VideoFacts,
 };
 pub use thumbnail::{
     DEFAULT_MAX_THUMBNAIL_INVALIDATION_PATHS, EDGE, ExternalProbeReport, ExternalSemaphore,
@@ -122,11 +122,13 @@ pub struct Inspection {
 impl Source {
     /// Inspect only the requested content. Each field reports its own failure.
     /// Run on a background worker; no audio playback or UI allocation is involved.
-    pub fn load(&self, request: Request) -> Inspection {
+    #[cfg(test)]
+    pub(crate) fn load(&self, request: Request) -> Inspection {
         self.load_cancellable(request, &tokio_util::sync::CancellationToken::new())
     }
 
-    pub fn load_cancellable(
+    #[cfg(test)]
+    pub(crate) fn load_cancellable(
         &self,
         request: Request,
         cancel: &tokio_util::sync::CancellationToken,

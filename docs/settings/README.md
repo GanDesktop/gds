@@ -1,6 +1,6 @@
 # Settings Center
 
-Files, Images, and Agents share the Settings Center visual layout, form rows (`SettingRow`), numeric sliders (`NumberControl`), shared appearance editor (`AppearanceEditor`), and derived editors (`#[derive(gds::ConfigEditor)]`), while keeping **strictly separate per-application configuration files and preference models**.
+Files, Images, and Agents share the Settings Center visual layout, form rows (`SettingRow`), numeric sliders (`NumberControl`), and shared appearance editor (`AppearanceEditor`), while keeping **strictly separate per-application configuration files and preference models**.
 
 ## 1. Navigation & Window Hosting
 
@@ -15,10 +15,10 @@ Files, Images, and Agents share the Settings Center visual layout, form rows (`S
 | Category | Preferences |
 | --- | --- |
 | **General** | Interface language (searchable Fluent catalog) and timestamp format (`Relative` vs `Absolute`) |
-| **Appearance** | Theme source (`System` / `Built-in` / `Custom`), light/dark mode, built-in/custom palette selector, UI font family (`TextSystem::all_font_names`, marking missing saved fonts as *Not installed* without overwriting them), base font size (`12–24 px`), main & sidebar background opacities, rounded window corners, and interface animations |
-| **Files** | Sidebar volume list visibility and type-to-filter / browsing preferences *(hidden-file visibility is toggled per-view via `Ctrl+H` or the view menu rather than Settings)* |
+| **Appearance** | Theme source (`System` / `Built-in` / `Custom`), light/dark mode, built-in/custom palette selector, icon theme (`GDS Lucide (Built-in)` / `Follow system` / installed system themes), UI font family (`TextSystem::all_font_names`, marking missing saved fonts as *Not installed* without overwriting them), base font size (`12–24 px`), main & sidebar background opacities, rounded window corners, and interface animations |
+| **Files** | Sidebar **Quick access** and **Volumes** section visibility and type-to-filter (`auto_focus_search`) browsing preferences *(hidden-file visibility is toggled per-view via `Ctrl+H` or the view menu rather than Settings)* |
 | **Terminal** | Enable/disable embedded terminal dock, shell executable, per-line arguments / login toggle, monospace font, font size, and scrollback limit (disabling hides UI entry points while keeping existing sessions alive) |
-| **Extensions** | Baloo/KIO file tags toggle and optional `balooctl` / `kioclient` binary overrides |
+| **Extensions** | Baloo/KIO file tags toggle with optional `balooctl` / `kioclient` binary overrides, plus **External thumbnailers** toggle, Bubblewrap sandbox toggle with optional `bwrap` path override, and live inspection of discovered `.thumbnailer` providers |
 | **Performance** | Progressive directory loading, metadata probing, preview cache, and transfer tuning parameters (read-only behind an explicit risk confirmation gate) |
 
 ### GDS Images (`$XDG_CONFIG_HOME/gds/app/images/settings.toml`)
@@ -26,8 +26,8 @@ Files, Images, and Agents share the Settings Center visual layout, form rows (`S
 | Category | Preferences |
 | --- | --- |
 | **Appearance** | Shared suite theme source (`System` / `Built-in` / `Custom`), light/dark mode, UI font family and size, surface opacities, rounded window corners, and interface animations |
-| **Viewer** | Checkerboard transparency backdrop toggle |
-| **Export** | Strip privacy metadata when copying to the clipboard and default JPEG quality (`10–100`) |
+| **Viewer** | Checkerboard transparency backdrop toggle and optional discard confirmation when exiting an edited clipboard image (`confirm_discard_clipboard_on_exit`, off by default) |
+| **Export & Privacy** | Strip privacy metadata when copying to the clipboard and default JPEG quality (`10–100`) |
 
 ### GDS Agents (`$XDG_CONFIG_HOME/gds/app/agents/settings.json`)
 
@@ -43,14 +43,11 @@ Provides local **Appearance** (matching suite theme, font, opacity, rounded corn
 ## 4. Code Organization
 
 ```text
-src/ui/forms/settings.rs + settings/      # SettingRow, NumberControl, AppearanceEditor, typed form state
+src/ui/forms/settings.rs + settings/      # SettingRow, NumberControl, AppearanceEditor
 src/persistence/settings.rs               # SettingsStore<T> atomic TOML persistence
-macros/gds-settings-derive/               # #[derive(gds::ConfigEditor)] macro crate
 bin/files/src/widgets/settings/           # Files Settings Center & pages/
 bin/files/src/entities/preferences/       # Files TOML preference schema & SettingsStore service
 bin/images/src/widgets/settings.rs        # Images Settings Center (Appearance, Viewer, Export)
 bin/images/src/entities/preferences/      # Images TOML preference schema & SettingsStore service
 bin/agents/src/widgets/settings/          # Agents Settings Center, search & BAS management pages
 ```
-
-See [Derived Configuration Editors](config-editor.md) for generating typed settings forms with `#[derive(gds::ConfigEditor)]`.

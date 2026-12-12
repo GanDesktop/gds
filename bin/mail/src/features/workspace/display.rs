@@ -1,7 +1,7 @@
 //! Apply the same catalogue, theme and date preferences to every native mail window.
-pub(crate) use crate::entities::workspace::display::{Display, Palette, Update};
+pub(crate) use crate::entities::workspace::display::{Display, Update};
 use anyhow::Result;
-use gds::{app::Gds, appearance::typography, ui::time};
+use gds::{app::Gds, ui::time};
 use std::time::SystemTime;
 use zgui::prelude::*;
 
@@ -28,7 +28,8 @@ impl Preferences {
 
     pub(crate) fn update(self, change: Update) -> Result<()> {
         let prefs = super::store()?.update_display(change)?;
-        apply(&Gds::current(), self.current_untracked(), prefs)?;
+        let previous = self.current_untracked();
+        apply(&Gds::current(), &previous, &prefs)?;
         self.0.set(prefs);
         Ok(())
     }
@@ -51,8 +52,8 @@ impl Preferences {
     }
 }
 
-fn apply(gds: &Gds, old: Display, next: Display) -> Result<()> {
-    if old.palette != next.palette {
+fn apply(gds: &Gds, old: &Display, next: &Display) -> Result<()> {
+    if old.palette != next.palette || old.appearance != next.appearance {
         let prefs = next.theme();
         let theme = gds.appearance().theme();
         let desktop = gds.appearance().desktop().snapshot();
@@ -62,13 +63,13 @@ fn apply(gds: &Gds, old: Display, next: Display) -> Result<()> {
         theme.adopt_hot_reload(&prepared);
         theme.install(prepared)?;
     }
-    if old.font_size != next.font_size {
+    if old.font_size != next.font_size || old.typography != next.typography {
+        gds.appearance().typography().apply(&next.font())?;
+    }
+    if old.animations_enabled != next.animations_enabled {
         gds.appearance()
-            .typography()
-            .apply(&typography::Preferences {
-                size: f32::from(next.font_size),
-                ..Default::default()
-            })?;
+            .motion()
+            .set_enabled(next.animations_enabled.unwrap_or(true));
     }
     if old.dates != next.dates {
         time::apply(next.dates);

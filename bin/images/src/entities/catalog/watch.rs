@@ -68,7 +68,7 @@ impl PendingChanges {
             event.kind,
             EventKind::Create(_)
                 | EventKind::Remove(_)
-                | EventKind::Modify(ModifyKind::Name(_))
+                | EventKind::Modify(ModifyKind::Name(_) | ModifyKind::Data(_) | ModifyKind::Any)
                 | EventKind::Any
                 | EventKind::Other
         );
@@ -118,6 +118,7 @@ impl PendingChanges {
 /// Returns a `notify::Error` if the platform watcher cannot be initialized or cannot watch `dir`.
 pub fn spawn_directory_watcher(
     dir: PathBuf,
+    active_file: Option<PathBuf>,
     scope: &Scope,
 ) -> Result<DirectoryWatch, notify::Error> {
     let pending = Arc::new(Mutex::new(PendingChanges::default()));
@@ -147,6 +148,26 @@ pub fn spawn_directory_watcher(
         }
     })?;
     watcher.watch(&dir, RecursiveMode::NonRecursive)?;
+    #[cfg(any(
+        target_os = "freebsd",
+        target_os = "openbsd",
+        target_os = "netbsd",
+        target_os = "dragonfly",
+    ))]
+    if let Some(file) = active_file.as_deref()
+        && file.parent() == Some(dir.as_path())
+    {
+        // On kqueue platforms, a non-recursive directory watch detects child create/unlink/rename
+        // via directory Vnode::Write, but not in-place edits to an already-open file.
+        let _ = watcher.watch(file, RecursiveMode::NonRecursive);
+    }
+    #[cfg(not(any(
+        target_os = "freebsd",
+        target_os = "openbsd",
+        target_os = "netbsd",
+        target_os = "dragonfly",
+    )))]
+    let _ = active_file;
 
     let (batch_tx, batch_rx) = mpsc::channel::<WatchBatch>(4);
     let cancel = scope.token().child_token();
@@ -218,7 +239,9 @@ async fn run_watch_loop(
 #[cfg(test)]
 mod tests {
     use super::*;
-    use notify::event::{AccessKind, CreateKind, Flag, MetadataKind, RemoveKind, RenameMode};
+    use notify::event::{
+        AccessKind, CreateKind, DataChange, Flag, MetadataKind, RemoveKind, RenameMode,
+    };
 
     #[test]
     fn pending_changes_filters_non_images_hidden_files_and_subdirectories() {
@@ -257,6 +280,14 @@ mod tests {
             pending.take(),
             Some(WatchBatch::Paths(vec![dir.join("shot.png")]))
         );
+
+        // Directory-level data modification (e.g. kqueue Vnode::Write on child add/unlink) rescans.
+        pending.record(
+            dir,
+            notify::Event::new(EventKind::Modify(ModifyKind::Data(DataChange::Any)))
+                .add_path(dir.to_path_buf()),
+        );
+        assert_eq!(pending.take(), Some(WatchBatch::FullRescan));
 
         // Directory-level removal triggers FullRescan, and subsequent paths short-circuit cleanly.
         pending.record(
@@ -398,7 +429,7 @@ mod tests {
         // 2. Dropping `DirectoryWatch` cancels its task without cancelling the parent scope.
         let tmp = tempfile::tempdir().expect("tempdir");
         let watch_root = Scope::with_handle(tokio::runtime::Handle::current(), false);
-        let watch = spawn_directory_watcher(tmp.path().to_path_buf(), &watch_root)
+        let watch = spawn_directory_watcher(tmp.path().to_path_buf(), None, &watch_root)
             .expect("spawn directory watcher");
         let watch_token = watch.cancel.clone();
         drop(watch);

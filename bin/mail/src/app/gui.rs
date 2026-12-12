@@ -16,7 +16,6 @@ use gds::{
         Gds, ProcessResources,
         bootstrap::{self, Application, EventLoopConfig, UiBootstrap},
     },
-    appearance::typography,
     i18n::Catalog,
     service::logs,
     ui::time,
@@ -49,7 +48,7 @@ pub(super) fn launch(
             .map_err(anyhow::Error::from)
             .and_then(|result| result)
     };
-    let (_bus, inbox) = match instance {
+    let (bus, inbox) = match instance {
         Ok(Instance::Owner(bus, inbox)) => (Some(bus), Some(inbox)),
         Ok(Instance::Standalone) => (None, None),
         delegated => {
@@ -78,6 +77,9 @@ pub(super) fn launch(
         enable_logs,
     )
     .and_then(bootstrap::enter);
+    // Release the single-instance D-Bus name immediately after the UI loop ends so a new
+    // launch never blocks waiting on background shutdown cleanup.
+    drop(bus);
     let stopped = process.shutdown();
     match (result, stopped) {
         (Err(startup), Err(cleanup)) => {
@@ -178,6 +180,8 @@ impl Application for MailApp {
             .text("mail-title")
             .unwrap_or("GDS Mail")
             .to_owned();
+        let mut appearance = self.display.theme();
+        let font = self.display.font();
         bootstrap::setup_ui(
             gds,
             UiBootstrap {
@@ -185,15 +189,11 @@ impl Application for MailApp {
                 logs: self.enable_logs.then(|| gds::ui::logs::Options {
                     app_id: Some(desktop::ID.into()),
                     app_name: "GDS Mail".into(),
-                    ignored_contexts: &["Input", "textarea", "input"],
                 }),
                 settings_load_error: self.settings_error,
-                appearance: &mut self.display.theme(),
-                font: &typography::Preferences {
-                    size: f32::from(self.display.font_size),
-                    ..Default::default()
-                },
-                animations_enabled: None,
+                appearance: &mut appearance,
+                font: &font,
+                animations_enabled: self.display.animations_enabled,
             },
         )?;
         time::apply(self.display.dates);

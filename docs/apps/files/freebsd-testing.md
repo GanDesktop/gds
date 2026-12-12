@@ -1,10 +1,12 @@
-# Files functional testing on FreeBSD
+# Files & Images functional testing on FreeBSD
 
-The native `x86_64-unknown-freebsd` build of `gds-files` passed **13 of 13 Files
-workflows** on FreeBSD 15.1-RELEASE-p7 under KDE Plasma 6 Wayland (`KWin` with
-Mesa software Vulkan and AT-SPI 2.60.4).
+Native `x86_64-unknown-freebsd` builds pass **14 of 14 Files workflows** (`F01`–`F25`)
+and **36 of 36 non-portal Images workflows** (`I01`–`I39` excluding portal-backed
+`I24` and `I38`) on FreeBSD 15.1-RELEASE-p7 under KDE Plasma 6 Wayland (`KWin`
+with Mesa software Vulkan and AT-SPI 2.60.4). Standalone `xdg-desktop-portal-gds`
+also compiles cleanly for `x86_64-unknown-freebsd`.
 
-## Verified workflows
+## Verified Files workflows
 
 | Workflow | Verified FreeBSD behavior |
 | --- | --- |
@@ -19,8 +21,9 @@ Mesa software Vulkan and AT-SPI 2.60.4).
 | F12 · Refresh after an external change | Live `kqueue` directory refresh when an external process creates `external download.txt` and unlinks `original.txt`. |
 | F13 · Rename a file with special characters | Selection and atomic rename of `中文 %?#.txt` without affecting sibling entries. |
 | F17 · CLI file picker | `gds-files --pick-file` selection, JSON stdout payload (`path`, `read_only`, `filter_index`), and zero exit code. |
-| F19 · Write from the embedded terminal | `F4` PTY dock startup in the current directory (`fdescfs` mounted on `/dev/fd` with `rdlnk`), `pwd > terminal-directory.txt`, and live list refresh. |
+| F19 · Write from the embedded terminal | `Ctrl+\`` / `F4` PTY dock startup in the current directory (`fdescfs` mounted on `/dev/fd` with `rdlnk`), `pwd > terminal-directory.txt`, and live list refresh. |
 | F24 · Copy into a locked directory, then retry | Real `Permission denied (os error 13)` staging failure on a mode-`0555` directory with source preservation, followed by a successful paste into a writable directory. |
+| F25 · JS plugins and drop-in `scripts/` | QuickJS-NG ES-module plugin (`plugins/`) with async `when`/`resolve`, native prompt dialog, and drop-in `scripts/` execution and live hot-reload (`rquickjs-sys` enables `bindgen` on FreeBSD). |
 
 ## FreeBSD backend mechanisms
 
@@ -55,8 +58,11 @@ directory report `Modify` on the directory path itself instead of guessing an
 untracked pre-existing child as `Create` or escalating into a recursive walk.
 `Changes::apply_shared` rescans the directory on that path while reusing
 unchanged content probes and holding only one `kqueue` descriptor for the
-directory. [Watch registration](../../../bin/files/src/entities/file/api/directory/watching.rs#L48-L64) ·
+directory. In GDS Images, `catalog/watch.rs` also adds a single non-recursive
+BSD watch on the currently open image file so in-place overwrites trigger the
+external-modification reload banner (`I30`). [Watch registration](../../../bin/files/src/entities/file/api/directory/watching.rs#L48-L64) ·
 [Snapshot reconciliation](../../../bin/files/src/entities/file/api/directory/watching/changes.rs#L90-L92) ·
+[Images directory watch](../../../bin/images/src/entities/catalog/watch.rs) ·
 [Upstream fork details](../../decisions/upstream-patches.md)
 
 **Fontconfig & terminal monospace metrics.** `appearance::typography` enables
@@ -92,27 +98,28 @@ backend (or upstream FreeBSD `F_KINFO` support for `OpenURI.OpenFile`).
 
 ## Remaining Linux-only boundaries
 
-Capabilities outside the 13 baseline workflows that remain gated to Linux:
+Capabilities outside the verified FreeBSD workflows that remain gated to Linux:
 
 - **Extended-attribute file tags**: `user.xdg.tags` xattr inspection/editing and
   Baloo/KIO catalogs (`file_tags::copy_from` is a no-op during FreeBSD local
   copies; see [file_tags.rs](../../../src/service/file_tags.rs#L238-L243)).
+- **Bubblewrap external thumbnailer sandboxing**: Linux-only (`bwrap`).
 
 ## Evidence and replay
 
-The 13-of-13 verification run (`target/vm-e2e/run-20261122T043144-359317Z/` on
-the test host) completed in 116.25 s against the `freebsd-dev` guest (`atlas`,
-uid 1001) with `gds-files` SHA-256
-`86b6edab3eb9b94bd982fccd65c6493b99774884ee6019c8256cb67f5ace081b`. Each case
-directory records `steps.jsonl`, `final.ui.json`, and `final.files.json`.
-[Workflow definitions](../../../tests/e2e/test_files.py)
+Native FreeBSD `x86_64-unknown-freebsd` verification passed **14 of 14 Files
+workflows** and **36 of 36 non-portal Images workflows** on `freebsd-dev`
+(`atlas`, uid 1001). Each case directory records `steps.jsonl`, `final.ui.json`,
+and `final.files.json`. [Files workflows](../../../tests/e2e/test_files.py) ·
+[Images workflows](../../../tests/e2e/test_images.py)
 
-With the native FreeBSD `gds-files` binary uploaded to the `atlas` user's
-`~/Downloads` directory, run the full suite from the repository root:
+With native FreeBSD `gds-files` and `gds-images` binaries uploaded to `atlas`'s
+`~/Downloads` directory, run the suites from the repository root:
 
 ```sh
-just vm freebsd copy /path/to/freebsd/gds-files
+just vm freebsd copy /path/to/freebsd/gds-files /path/to/freebsd/gds-images
 just test-files --vm freebsd --guest-bin-dir /home/atlas/Downloads
+just test-images --vm freebsd --guest-bin-dir /home/atlas/Downloads -k 'not I24 and not I38'
 ```
 
 Pass `-k <pattern>` (for example `-k 'F06_F10 or F12'`) to replay selected

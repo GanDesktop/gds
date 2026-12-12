@@ -182,7 +182,7 @@ impl Completion {
                 }
             },
         );
-        AnyView::new(view! {column{
+        AnyView::new(view! {column(class="mail-recipient-field-wrap"){
             row(class="mail-compose-row",on:key_down=move |event:&mut EventCx<'_,events::KeyDown>|{
                 if !event.modifiers.held().is_empty() || mail.keys.composing.get_untracked(){return;}
                 if !self.query.with_untracked(|q|q.as_ref().is_some_and(|q|q.field==key)){return;}
@@ -196,12 +196,31 @@ impl Completion {
                 }event.prevent_default();event.stop_propagation();
             }){
                 FieldLabel(node_ref=label,class="mail-compose-label",on:click=move |_|input.focus()) {{text(key)}}
-                InputField(node_ref=input,compact=true,class="mail-compose-input",labelled_by=label,value=value,
+                InputField(node_ref=input,compact=true,class="mail-compose-input",label=text(key),labelled_by=label,value=value,
                     placeholder=text("mail-compose-address-placeholder"),
                     on:focus_in=move |_|{if self.query.with_untracked(|q|q.as_ref().is_some_and(|q|q.field!=key)){self.close();}},
                     on:change=move|ev|value.write(ev.value.to_string()),disabled=Signal::derive_local(move||draft.loading.get())) {}
-                {toggle.map(|expanded|AnyView::new(view!{Button(size=ButtonSize::Sm,variant=ButtonVariant::Ghost,
-                    a11y:expanded=move||expanded.get(),on:click=move |_|{self.close();expanded.update(|v| *v = !*v);}) {{text("mail-compose-cc-bcc")}}}))}
+                {toggle.map(|expanded| {
+                    let locked = Signal::derive_local(move || {
+                        expanded.get()
+                            && (!draft.form.cc.with(|s| s.trim().is_empty())
+                                || !draft.form.bcc.with(|s| s.trim().is_empty()))
+                    });
+                    AnyView::new(view! {
+                        Button(
+                            size = ButtonSize::Sm,
+                            variant = ButtonVariant::Ghost,
+                            disabled = locked,
+                            a11y:expanded = move || expanded.get(),
+                            on:click = move |_| {
+                                if !locked.get_untracked() {
+                                    self.close();
+                                    expanded.update(|v| *v = !*v);
+                                }
+                            },
+                        ) {{text("mail-compose-cc-bcc")}}
+                    })
+                })}
             }
             {self.choices(mail,key,field,input)}
         }})

@@ -22,24 +22,30 @@ just test-e2e --collect-only          # Inspect the matrix without touching a VM
 ```
 
 `--guest-bin-dir /usr/bin` selects installed binaries instead of the development
-bundle. The Linux installed mode expects both applications. The FreeBSD profile
-uses the native Files executable. This mode can also verify a package install.
-`--bundle PATH` selects another bundle. Do not interact with a test desktop or
-run concurrent suites against the same guest during execution.
+bundle. The Linux installed mode expects both applications. On FreeBSD, pass the
+directory containing the native `gds-files` and/or `gds-images` executables. This
+mode can also verify a package install. During bundle runs on Linux guests that
+have `xdg-desktop-portal-gds` installed, the runner stages a reversible user
+systemd drop-in so portal `FileChooser` requests invoke the bundle's `gds-files`
+rather than a stale system binary. `--bundle PATH` selects another bundle. Do not
+interact with a test desktop or run concurrent suites against the same guest
+during execution.
 
-### FreeBSD Files
+### FreeBSD Files & Images
 
-Build `gds-files` for `x86_64-unknown-freebsd` using Rust 1.100 and a FreeBSD
-toolchain, or run `cargo build --locked --bin gds-files --features files` on
-FreeBSD with Rust, Python 3, pkg-config, Fontconfig and libxkbcommon installed.
+Build `gds-files` and `gds-images` for `x86_64-unknown-freebsd` using Rust 1.100
+and a FreeBSD toolchain (with `libclang` available for `rquickjs-sys` `bindgen`
+when building `gds-files`), or build natively on FreeBSD with Rust, Python 3,
+pkg-config, Fontconfig, LLVM/libclang, and libxkbcommon installed.
 The default E2E selection uses the four Linux guests and the Linux build bundle.
 Select FreeBSD explicitly and point the runner at a directory containing the
-native executable.
+native executables.
 
 ```sh
 just e2e-prepare freebsd
-just vm freebsd copy /path/to/gds-files
+just vm freebsd copy /path/to/gds-files /path/to/gds-images
 just test-files --vm freebsd --guest-bin-dir /home/atlas/Downloads
+just test-images --vm freebsd --guest-bin-dir /home/atlas/Downloads -k 'not I24 and not I38'
 ```
 
 The runner reads the Wayland session from `plasmashell` and sends input using
@@ -132,7 +138,7 @@ never replaces the artifacts of an earlier failure.
 The baseline covers local navigation/history, filtering/hidden files,
 create/rename/undo/redo, clipboard copy/move, conflict cancellation,
 trash/permanent deletion, external changes, view persistence, independent tabs,
-CLI picker, terminal and permission recovery. Images covers gallery navigation,
+CLI picker, terminal, permission recovery, and JS plugins & drop-in `scripts/` (`F25`). Images covers gallery navigation,
 `file://` URI launch, live directory watching and external-change banners,
 gallery sorting persistence, transform history, resize dialog, save/reopen,
 exact clipboard pixels and clipboard open, stdin capture, rename, trash,

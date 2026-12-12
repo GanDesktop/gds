@@ -6,7 +6,7 @@ use gds::i18n;
 use zgui::prelude::*;
 use zgui::reactive::{LocalStorage, Owner, RwSignal, Signal};
 use zgui::view::{current_host, install_stylesheet};
-use zgui::{css, view};
+use zgui::{include_css, view};
 use zgui_ui::{CheckboxProps, Checked, LabelProps};
 use zgui_ui_primitives::Binding;
 
@@ -24,82 +24,7 @@ use crate::pages::workspace::{
 
 const PERMISSIONS_SHEET: &str = "gds-files-workspace-permissions";
 
-const PERMISSIONS_CSS: &str = css!(
-    r#"
-    .gds-files-permissions-grid {
-        display: flex;
-        flex-direction: column;
-        gap: 12px;
-        width: 100%;
-        min-width: 0;
-    }
-
-    .gds-files-permissions-table {
-        display: flex;
-        flex-direction: column;
-        width: 100%;
-        border: 1px solid var(--gds-border);
-        border-radius: var(--gds-radius-control, 8px);
-        background: var(--gds-surface-container-low, transparent);
-        overflow: hidden;
-    }
-
-    .gds-files-permissions-row {
-        display: flex;
-        flex-direction: row;
-        align-items: center;
-        gap: 12px;
-        padding: 11px 14px;
-        border-bottom: 1px solid var(--gds-border);
-    }
-
-    .gds-files-permissions-row--last {
-        border-bottom: none;
-    }
-
-    .gds-files-permissions-row__title {
-        width: 68px;
-        flex-shrink: 0;
-        font-size: var(--gds-text-xs, 12px);
-        font-weight: 500;
-        color: var(--gds-muted-foreground);
-    }
-
-    .gds-files-permissions-row__checks {
-        display: flex;
-        flex-direction: row;
-        flex-wrap: wrap;
-        align-items: center;
-        gap: 16px;
-        flex: 1 1 0%;
-        min-width: 0;
-    }
-
-    .gds-files-permissions-check {
-        display: flex;
-        flex-direction: row;
-        align-items: center;
-        gap: 6px;
-    }
-
-    .gds-files-permissions-recursive {
-        display: flex;
-        flex-direction: column;
-        gap: 4px;
-        min-height: 44px;
-    }
-
-    .gds-files-permissions-note {
-        font-size: var(--gds-text-xs, 12px);
-        color: var(--gds-muted-foreground);
-    }
-
-    .gds-files-permissions-error {
-        font-size: var(--gds-text-xs, 12px);
-        color: var(--gds-error);
-    }
-    "#
-);
+const PERMISSIONS_CSS: &str = include_css!("permissions.css");
 
 fn install_permissions_stylesheet() {
     if current_host().is_some() {

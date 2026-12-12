@@ -47,10 +47,7 @@ pub(super) fn decode_local_icon(path: &Path, raster_px: u32) -> Option<LocalDeco
         let is_symbolic = path
             .file_name()
             .and_then(|name| name.to_str())
-            .is_some_and(|name| {
-                let lower = name.to_ascii_lowercase();
-                lower.ends_with("-symbolic.svg")
-            });
+            .is_some_and(|name| name.to_ascii_lowercase().ends_with("-symbolic.svg"));
         if is_symbolic && let Some(svg) = decode_symbolic_svg(path) {
             return Some(LocalDecoded::SymbolicSvg(svg));
         }
@@ -59,11 +56,33 @@ pub(super) fn decode_local_icon(path: &Path, raster_px: u32) -> Option<LocalDeco
     }
 
     let bytes = read_bounded(path, MAX_ICON_FILE_BYTES)?;
-    let reader = ImageReader::new(Cursor::new(&bytes))
-        .with_guessed_format()
-        .ok()?;
+    decode_raster_bytes(bytes, None, raster_px).map(LocalDecoded::Raster)
+}
+
+pub(super) fn decode_raster_icon(
+    path: &Path,
+    format: IconFormat,
+    raster_px: u32,
+) -> Option<ImageBytes> {
+    let bytes = read_bounded(path, MAX_ICON_FILE_BYTES)?;
+    match format {
+        IconFormat::Png => decode_raster_bytes(bytes, Some(ImageFormat::Png), raster_px),
+        IconFormat::Svg => rasterize_svg_bytes(&bytes, raster_px),
+    }
+}
+
+fn decode_raster_bytes(
+    bytes: Vec<u8>,
+    known_format: Option<ImageFormat>,
+    raster_px: u32,
+) -> Option<ImageBytes> {
+    let mut reader = match known_format {
+        Some(format) => ImageReader::with_format(Cursor::new(&bytes), format),
+        None => ImageReader::new(Cursor::new(&bytes))
+            .with_guessed_format()
+            .ok()?,
+    };
     let format = reader.format()?;
-    let mut reader = reader;
     let mut limits = Limits::default();
     limits.max_alloc = Some(MAX_DECODE_BYTES);
     reader.limits(limits);
@@ -77,79 +96,18 @@ pub(super) fn decode_local_icon(path: &Path, raster_px: u32) -> Option<LocalDeco
     }
     if format == ImageFormat::Png && w <= raster_px && h <= raster_px {
         drop(decoder);
-        return Some(LocalDecoded::Raster(ImageBytes::new(bytes)));
+        return Some(ImageBytes::new(bytes));
     }
     let resized = DynamicImage::from_decoder(decoder)
         .ok()?
         .thumbnail(raster_px, raster_px)
         .to_rgba8();
-    encode_rgba_png(&resized).map(LocalDecoded::Raster)
+    encode_rgba_png(&resized)
 }
 
-pub(super) fn decode_raster_icon(
-    path: &Path,
-    format: IconFormat,
-    raster_px: u32,
-) -> Option<ImageBytes> {
-    let bytes = read_bounded(path, MAX_ICON_FILE_BYTES)?;
-    match format {
-        IconFormat::Png => {
-            let mut reader = ImageReader::with_format(Cursor::new(&bytes), ImageFormat::Png);
-            let mut limits = Limits::default();
-            limits.max_alloc = Some(MAX_DECODE_BYTES);
-            reader.limits(limits);
-            let decoder = reader.into_decoder().ok()?;
-            if decoder.total_bytes() > MAX_DECODE_BYTES {
-                return None;
-            }
-            let (w, h) = decoder.dimensions();
-            if w == 0 || h == 0 {
-                return None;
-            }
-            if w <= raster_px && h <= raster_px {
-                drop(decoder);
-                return Some(ImageBytes::new(bytes));
-            }
-            let resized = DynamicImage::from_decoder(decoder)
-                .ok()?
-                .thumbnail(raster_px, raster_px)
-                .to_rgba8();
-            encode_rgba_png(&resized)
-        }
-        IconFormat::Svg => rasterize_svg_bytes(&bytes, raster_px),
-    }
-}
-
-fn rasterize_svg_bytes(bytes: &[u8], target_px: u32) -> Option<ImageBytes> {
-    use resvg::{tiny_skia, usvg};
-
-    let tree = usvg::Tree::from_data(bytes, &usvg::Options::default()).ok()?;
-    let size = tree.size();
-    let max_edge = size.width().max(size.height());
-    if !max_edge.is_finite() || max_edge <= 0.0 {
-        return None;
-    }
-    let scale = target_px as f32 / max_edge;
-    let width = (size.width() * scale).round().max(1.0) as u32;
-    let height = (size.height() * scale).round().max(1.0) as u32;
-    let mut pixmap = tiny_skia::Pixmap::new(width, height)?;
-    resvg::render(
-        &tree,
-        tiny_skia::Transform::from_scale(scale, scale),
-        &mut pixmap.as_mut(),
-    );
-    let mut rgba = Vec::with_capacity(pixmap.pixels().len() * 4);
-    for pixel in pixmap.pixels() {
-        let px = pixel.demultiply();
-        rgba.extend_from_slice(&[px.red(), px.green(), px.blue(), px.alpha()]);
-    }
-    let mut png_bytes = Vec::new();
-    let encoder =
-        PngEncoder::new_with_quality(&mut png_bytes, CompressionType::Fast, FilterType::Sub);
-    encoder
-        .write_image(&rgba, width, height, image::ExtendedColorType::Rgba8)
-        .ok()?;
-    Some(ImageBytes::new(png_bytes))
+pub(crate) fn rasterize_svg_bytes(bytes: &[u8], target_px: u32) -> Option<ImageBytes> {
+    let rgba = crate::service::svg::render_svg_to_edge(bytes, target_px)?;
+    encode_rgba_png(&rgba)
 }
 
 fn encode_rgba_png(image: &image::RgbaImage) -> Option<ImageBytes> {

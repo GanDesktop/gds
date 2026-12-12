@@ -15,7 +15,7 @@ use zgui::reactive::{
 };
 use zgui::view::install_stylesheet;
 use zgui::vocab::{Key, NamedKey, Role};
-use zgui::{css, view};
+use zgui::{include_css, view};
 use zgui_ui::{CheckboxProps, Checked, InputProps, LabelProps};
 use zgui_ui_primitives::Binding;
 
@@ -30,61 +30,7 @@ use crate::pages::workspace::{
 use crate::shared::i18n;
 
 const UNLOCK_VOLUME_SHEET: &str = "gds-files-unlock-volume";
-const UNLOCK_VOLUME_CSS: &str = css!(
-    r#"
-    .gds-files-unlock-volume {
-        display: flex;
-        flex-direction: column;
-        gap: 12px;
-        width: 100%;
-        min-width: 0px;
-    }
-
-    .gds-files-unlock-volume__title-row {
-        display: flex;
-        flex-direction: row;
-        align-items: center;
-        gap: 8px;
-        min-width: 0px;
-    }
-
-    .gds-files-unlock-volume__title-icon {
-        flex-shrink: 0;
-        color: var(--gds-foreground);
-    }
-
-    .gds-files-unlock-volume__message {
-        margin: 0px;
-        color: var(--gds-muted-foreground);
-        font-size: var(--gds-text-sm, 14px);
-    }
-
-    .gds-files-unlock-volume__keyring {
-        display: flex;
-        flex-direction: column;
-        gap: 4px;
-    }
-
-    .gds-files-unlock-volume__remember {
-        display: flex;
-        flex-direction: row;
-        align-items: center;
-        gap: 8px;
-    }
-
-    .gds-files-unlock-volume__hint {
-        margin: 0px;
-        color: var(--gds-muted-foreground);
-        font-size: var(--gds-text-xs, 12px);
-    }
-
-    .gds-files-unlock-volume__error {
-        margin: 0px;
-        color: var(--gds-error);
-        font-size: var(--gds-text-xs, 12px);
-    }
-    "#
-);
+const UNLOCK_VOLUME_CSS: &str = include_css!("unlock_volume.css");
 
 pub(in crate::pages::workspace) fn render_unlock_volume_dialog(
     request: UnlockVolumeRequest,

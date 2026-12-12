@@ -57,7 +57,7 @@ impl Migration {
         }
         AnyView::new(view! {row(class="mail-migration-pager"){
             Button(size=ButtonSize::Sm,variant=ButtonVariant::Outline,disabled=Signal::derive_local(move||self.page.get()==0),on:click=move |_|self.page.update(|p|*p=p.saturating_sub(1))) {{text("mail-migration-prev")}}
-            text(class="mail-migration-hint") {{move||gds::t_untracked!("mail-migration-page",current=self.page.get()+1,total=pages)}}
+            text(class="mail-migration-hint mail-tabular") {{move||gds::t_untracked!("mail-migration-page",current=self.page.get()+1,total=pages)}}
             Button(size=ButtonSize::Sm,variant=ButtonVariant::Outline,disabled=Signal::derive_local(move||self.page.get()+1>=pages),on:click=move |_|self.page.update(|p|*p=(*p+1).min(pages-1))) {{text("mail-migration-next")}}
         }})
     }
@@ -107,7 +107,7 @@ impl Migration {
                 DialogFooter {
                     Button(size=ButtonSize::Sm,disabled=Signal::stored_local(new==0),on:click=move |_|self.apply(mail)) {{text("mail-migration-apply")}}
                     Button(size=ButtonSize::Sm,variant=ButtonVariant::Outline,on:click=move |_|self.edit()) {{text("mail-migration-edit")}}
-                    Button(size=ButtonSize::Sm,variant=ButtonVariant::Ghost,on:click=move |_|self.close()) {{text("mail-close")}}
+                    Button(size=ButtonSize::Sm,variant=ButtonVariant::Ghost,on:click=move |_|self.close(mail)) {{text("mail-close")}}
                 }
             }},
         )
@@ -145,12 +145,12 @@ impl Migration {
                 {self.pager(total)}
                 DialogFooter {
                     Button(size=ButtonSize::Sm,on:click=move |_|{
-                        self.close();
+                        self.close(mail);
                         if mail_source {mail.archive.show(mail);}else{mail.contacts.show(mail);}
                     }) {{text(if mail_source {"mail-migration-view-folders"}else{"mail-migration-view-contacts"})}}
                     {(resume).then(||AnyView::new(view!{Button(size=ButtonSize::Sm,variant=ButtonVariant::Outline,on:click=move |_|self.preview(mail)) {{text("mail-migration-resume")}}}))}
                     Button(size=ButtonSize::Sm,variant=ButtonVariant::Outline,on:click=move |_|self.edit()) {{text("mail-migration-another")}}
-                    Button(size=ButtonSize::Sm,variant=ButtonVariant::Ghost,on:click=move |_|self.close()) {{text("mail-close")}}
+                    Button(size=ButtonSize::Sm,variant=ButtonVariant::Ghost,on:click=move |_|self.close(mail)) {{text("mail-close")}}
                 }
             }},
         )

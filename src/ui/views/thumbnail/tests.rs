@@ -1,57 +1,18 @@
 use std::collections::HashMap;
 use std::path::PathBuf;
-use std::sync::Arc;
 
 use zgui::app::Fonts;
 use zgui::geom::{DevicePx, Size};
-use zgui::platform::{AppHandler, PlatformError, Surface, SurfaceEvent};
-use zgui::runtime::AppError;
+use zgui::platform::{AppHandler, PlatformError, SurfaceEvent};
 use zgui_platform_headless::Harness;
 
 use super::{ThumbnailProps, ViewFn};
+use crate::app::test_support::noop_renderer;
 use crate::service::file_inspection::{Kind, Source};
 use crate::ui::file_inspection::{Cache, Options};
 
 #[test]
 fn unrequested_and_unavailable_thumbnails_omit_status_and_render_custom_fallback() {
-    #[derive(Default)]
-    struct Sink {
-        atlas: zgui::atlas::MemorySink,
-        target: Option<zgui::render::RenderTarget>,
-    }
-
-    impl zgui::render::Renderer for Sink {
-        fn capabilities(&self) -> zgui::render::RenderCapabilities {
-            zgui::render::RenderCapabilities::MINIMAL
-        }
-        fn configure(&mut self, target: zgui::render::RenderTarget) {
-            self.target = Some(target);
-        }
-        fn target(&self) -> Option<zgui::render::RenderTarget> {
-            self.target
-        }
-        fn register_external(
-            &mut self,
-            _: zgui::render::ExternalTexture,
-        ) -> zgui::render::TextureHandle {
-            zgui::render::TextureHandle(0)
-        }
-        fn release_external(&mut self, _: zgui::render::TextureHandle) {}
-        fn memory(&self) -> zgui::render::MemoryReport {
-            zgui::render::MemoryReport::default()
-        }
-        fn draw(
-            &mut self,
-            _: &zgui::scene::Scene,
-            _: &zgui::bits::DamageSet,
-        ) -> zgui::render::FrameOutcome {
-            zgui::render::FrameOutcome::Presented(zgui::render::FrameStats::default())
-        }
-        fn texture_sink(&mut self) -> &mut dyn zgui::atlas::TextureSink {
-            &mut self.atlas
-        }
-    }
-
     let driver = move |handler: Box<dyn AppHandler>| -> Result<(), PlatformError> {
         let mut harness = Harness::new(handler);
         harness.deliver_to_first(SurfaceEvent::Resized(Size::new(
@@ -95,17 +56,16 @@ fn unrequested_and_unavailable_thumbnails_omit_status_and_render_custom_fallback
     zgui::app()
             .with_fonts(Fonts::shipped_only())
             .with_size(200.0, 200.0)
-            .with_renderer(Box::new(|_: &Arc<dyn Surface>, target| {
-                let mut sink = Sink::default();
-                zgui::render::Renderer::configure(&mut sink, target);
-                Ok::<_, AppError>(Box::new(sink) as Box<dyn zgui::render::Renderer>)
-            }))
+            .with_renderer(Box::new(noop_renderer))
             .run_on(driver, move || {
-                let disabled_cache = Cache::new(Options {
-                    capacity: 0,
-                    workers: 0,
-                    ..Options::default()
-                });
+                let disabled_cache = Cache::with_scope(
+                    crate::service::task_manager::Scope::default(),
+                    Options {
+                        capacity: 0,
+                        workers: 0,
+                        ..Options::default()
+                    },
+                );
                 let image_src = Source {
                     path: PathBuf::from("/tmp/unrequested-huge.png"),
                     kind: Kind::Image,

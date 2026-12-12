@@ -6,11 +6,40 @@ use zgui::reactive::LocalStorage;
 use zgui::shader::NoParams;
 use zgui::view::{AttrName, current_host};
 use zgui::vocab::Role;
-use zgui::{component, css, view};
+use zgui::{component, include_css, view};
 
 use crate::app::Gds;
 
-pub const EXTRA_ROW_HEIGHT: f32 = 32.;
+/// Semantic fill emphasis for [`CapacityBar`].
+///
+/// `Auto` colors fills at `>= 85%` as warning (`--gds-warning`) and `>= 95%` as danger
+/// (`--gds-error`); `Normal` keeps the default `--gds-primary` fill.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum CapacityTone {
+    #[default]
+    Normal,
+    Auto,
+    Warning,
+    Danger,
+}
+
+impl CapacityTone {
+    const WARNING_THRESHOLD: f32 = 0.85;
+    const DANGER_THRESHOLD: f32 = 0.95;
+
+    fn resolve(self, used: Option<f32>) -> Option<&'static str> {
+        match self {
+            Self::Normal => None,
+            Self::Warning => Some("warning"),
+            Self::Danger => Some("danger"),
+            Self::Auto => match used {
+                Some(v) if v >= Self::DANGER_THRESHOLD => Some("danger"),
+                Some(v) if v >= Self::WARNING_THRESHOLD => Some("warning"),
+                _ => None,
+            },
+        }
+    }
+}
 
 const CAPACITY_SHEET: &str = "gds-ui-capacity";
 
@@ -122,99 +151,7 @@ static CAPACITY_STATIC_SHADER: ShaderEffect<NoParams> = shader! {
     "#,
 };
 
-const CAPACITY_CSS: &str = css!(
-    ".gds-capacity.gds-capacity {
-        display: flex;
-        flex-direction: column;
-        align-items: stretch;
-        gap: 5px;
-        width: 100%;
-        min-width: 0px;
-        padding-bottom: 6px;
-    }
-    .gds-capacity.gds-capacity[data-embedded=\"true\"] {
-        padding-bottom: 0px;
-    }
-    .gds-capacity.gds-capacity[data-compact=\"true\"] {
-        width: 100%;
-        min-width: 0px;
-        align-items: stretch;
-    }
-    .gds-capacity.gds-capacity .gds-capacity__track {
-        position: relative;
-        width: 100%;
-        height: 4px;
-        border-radius: 2px;
-        border: none;
-        background: color-mix(in srgb, var(--gds-foreground) 12%, transparent);
-        overflow: hidden;
-    }
-    .gds-capacity.gds-capacity[data-selected=\"true\"] .gds-capacity__track {
-        background: color-mix(in srgb, var(--gds-selection-foreground) 18%, transparent);
-    }
-    .gds-capacity.gds-capacity[data-unavailable=\"true\"] .gds-capacity__track {
-        background: color-mix(in srgb, var(--gds-foreground) 10%, transparent);
-    }
-    .gds-capacity.gds-capacity .gds-capacity__fill {
-        height: 100%;
-        width: var(--gds-capacity-width, 0%);
-        border-radius: 2px;
-        background: var(--gds-primary, currentColor);
-        transition: width var(--gds-motion-normal, 160ms) var(--gds-motion-ease-out, cubic-bezier(0, 0, 0.2, 1));
-    }
-    .gds-capacity.gds-capacity[data-selected=\"true\"] .gds-capacity__fill {
-        background: var(--gds-primary, currentColor);
-    }
-    .gds-capacity.gds-capacity[data-unavailable=\"true\"] .gds-capacity__fill,
-    .gds-capacity.gds-capacity[data-loading=\"true\"] .gds-capacity__fill {
-        width: 0%;
-        opacity: 0;
-    }
-    .gds-capacity.gds-capacity .gds-capacity__indeterminate {
-        display: none;
-        position: absolute;
-        inset: 0px;
-        border-radius: 2px;
-        background-color: var(--gds-primary, currentColor);
-        pointer-events: none;
-    }
-    .gds-capacity.gds-capacity[data-loading=\"true\"] .gds-capacity__indeterminate {
-        display: block;
-        --zgui-shape: gds-capacity-indeterminate;
-        opacity: 1;
-        animation: gds-capacity-tick 1000ms linear infinite alternate;
-    }
-    .gds-capacity.gds-capacity[data-loading=\"true\"][data-reduced-motion=\"true\"] .gds-capacity__indeterminate {
-        --zgui-shape: gds-capacity-indeterminate-static;
-        animation: none;
-        opacity: 1;
-    }
-    @keyframes gds-capacity-tick {
-        0% { opacity: 0.99; }
-        100% { opacity: 1; }
-    }
-    .gds-capacity.gds-capacity .gds-capacity__label {
-        height: 17px;
-        line-height: 17px;
-        font-size: var(--gds-text-xs, 12px);
-        color: var(--gds-muted-foreground);
-        overflow: hidden;
-        text-overflow: ellipsis;
-        white-space: nowrap;
-    }
-    .gds-capacity.gds-capacity[data-selected=\"true\"] .gds-capacity__label {
-        color: var(--gds-selection-foreground);
-    }
-    .gds-capacity.gds-capacity[data-compact=\"true\"] .gds-capacity__label {
-        display: flex;
-        flex-direction: row;
-        justify-content: center;
-        align-items: center;
-        font-size: var(--gds-text-2xs, 10px);
-        font-variant-numeric: tabular-nums;
-        text-align: center;
-    }"
-);
+const CAPACITY_CSS: &str = include_css!("capacity.css");
 
 fn install_capacity_stylesheets() {
     let _ = CAPACITY_INDETERMINATE_SHADER.register();
@@ -252,6 +189,10 @@ pub fn CapacityBar(
     #[prop(into, default = Signal::stored_local(false))] embedded: Signal<bool, LocalStorage>,
     #[prop(into, default = Signal::stored_local(false))] unavailable: Signal<bool, LocalStorage>,
     #[prop(into, default = Signal::stored_local(false))] selected: Signal<bool, LocalStorage>,
+    #[prop(into, default = Signal::stored_local(CapacityTone::Normal))] tone: Signal<
+        CapacityTone,
+        LocalStorage,
+    >,
     #[prop(optional)] node_ref: Option<NodeRef>,
     #[prop(into, optional)] class: Classes,
     #[prop(attrs)] attrs: Attrs,
@@ -289,6 +230,10 @@ pub fn CapacityBar(
         })
         .attribute(AttrName::new("data-selected"), move || {
             selected.get().then(|| "true".to_owned())
+        })
+        .attribute(AttrName::new("data-tone"), move || {
+            let used = normalized_fraction(fraction.get(), unavailable.get());
+            tone.get().resolve(used).map(str::to_owned)
         })
         .a11y_from(meter_a11y);
 

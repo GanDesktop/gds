@@ -8,8 +8,8 @@ use std::{
 
 use gds::service::{
     image::{
+        PixelRect,
         animation::{Animation, AnimationLimits, decode_animation_bytes},
-        tiles::TileSpec,
     },
     task_manager::Owner as TaskOwner,
 };
@@ -388,17 +388,7 @@ impl Page {
                 return false;
             }
             s.frame = Some(PreparedPayload {
-                tiles: vec![(
-                    TileSpec {
-                        col: 0,
-                        row: 0,
-                        x: 0,
-                        y: 0,
-                        width,
-                        height,
-                    },
-                    Arc::clone(rgba),
-                )],
+                tiles: vec![(PixelRect::new(0, 0, width, height), Arc::clone(rgba))],
                 width,
                 height,
             });

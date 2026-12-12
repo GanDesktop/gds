@@ -109,7 +109,118 @@ fn unused_endpoint() -> Endpoint {
     }
 }
 
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum ServiceKind {
+    Google,
+    Microsoft365,
+    Outlook,
+    Exchange,
+    Icloud,
+    Qq,
+    NetEase163,
+    NetEase126,
+    Fastmail,
+    Yahoo,
+    Jmap,
+    Imap,
+}
+
+impl ServiceKind {
+    pub(crate) fn detect(host: &str, address: &str) -> Self {
+        let host = host.trim().trim_end_matches('.').to_ascii_lowercase();
+        let domain = address
+            .trim()
+            .rsplit_once('@')
+            .map(|(_, d)| d.trim_end_matches('>').trim().to_ascii_lowercase())
+            .unwrap_or_default();
+        if host.ends_with(".gmail.com")
+            || host == "imap.gmail.com"
+            || host.ends_with(".googlemail.com")
+            || matches!(domain.as_str(), "gmail.com" | "googlemail.com")
+        {
+            return Self::Google;
+        }
+        if host.ends_with(".office365.com")
+            || host.ends_with(".outlook.com")
+            || host == "outlook.office365.com"
+            || matches!(
+                domain.as_str(),
+                "outlook.com" | "hotmail.com" | "live.com" | "msn.com"
+            )
+        {
+            return Self::Outlook;
+        }
+        if host.ends_with(".me.com")
+            || host.ends_with(".icloud.com")
+            || matches!(domain.as_str(), "icloud.com" | "me.com" | "mac.com")
+        {
+            return Self::Icloud;
+        }
+        if host.ends_with(".qq.com")
+            || host == "imap.qq.com"
+            || matches!(domain.as_str(), "qq.com" | "foxmail.com")
+        {
+            return Self::Qq;
+        }
+        if host.ends_with(".163.com") || domain == "163.com" {
+            return Self::NetEase163;
+        }
+        if host.ends_with(".126.com") || domain == "126.com" {
+            return Self::NetEase126;
+        }
+        if host.ends_with(".fastmail.com")
+            || host.ends_with(".fastmail.fm")
+            || matches!(domain.as_str(), "fastmail.com" | "fastmail.fm")
+        {
+            return Self::Fastmail;
+        }
+        if host.ends_with(".yahoo.com") || domain == "yahoo.com" {
+            return Self::Yahoo;
+        }
+        Self::Imap
+    }
+
+    pub(crate) const fn label_key(self) -> &'static str {
+        match self {
+            Self::Google => "mail-provider-google",
+            Self::Microsoft365 => "mail-provider-microsoft-365",
+            Self::Outlook => "mail-provider-outlook",
+            Self::Exchange => "mail-provider-exchange",
+            Self::Icloud => "mail-provider-icloud",
+            Self::Qq => "mail-provider-qq",
+            Self::NetEase163 => "mail-provider-163",
+            Self::NetEase126 => "mail-provider-126",
+            Self::Fastmail => "mail-provider-fastmail",
+            Self::Yahoo => "mail-provider-yahoo",
+            Self::Jmap => "mail-provider-jmap",
+            Self::Imap => "mail-provider-imap",
+        }
+    }
+}
+
 impl Settings {
+    pub(crate) fn service_kind(&self) -> ServiceKind {
+        if self.ews.is_some() {
+            return ServiceKind::Exchange;
+        }
+        if let Some(reg) = &self.oauth {
+            match &reg.service {
+                oauth::Provider::Google => return ServiceKind::Google,
+                oauth::Provider::MicrosoftGraph(_) => return ServiceKind::Microsoft365,
+                oauth::Provider::Microsoft { .. } => return ServiceKind::Outlook,
+                oauth::Provider::Custom { .. } => {}
+            }
+        }
+        if let Some(jmap) = &self.jmap {
+            let url = jmap.session_url.to_ascii_lowercase();
+            if url.contains("fastmail.") {
+                return ServiceKind::Fastmail;
+            }
+            return ServiceKind::Jmap;
+        }
+        ServiceKind::detect(&self.imap.host, &self.from)
+    }
+
     /// Fill missing submission fields for a new NetEase password account. The
     /// same client code can be offered only for this exact pair of TLS endpoints and login.
     pub(crate) fn complete_netease_smtp(&mut self) -> bool {

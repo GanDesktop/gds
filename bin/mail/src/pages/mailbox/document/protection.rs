@@ -85,17 +85,27 @@ impl Reader {
         );
     }
     fn content(self, mail: Mailbox) -> AnyView {
-        AnyView::new(move || {
-            self.clear.get().map(|m|{
-            let body=m.passages().into_iter().map(|p|p.text).collect::<Vec<_>>().join("\n\n");
-            AnyView::new(view!{column(class="mail-calendar-event"){
-                text(class="mail-calendar-line",a11y:role=Role::Paragraph,a11y:label=body.clone()){{body}}
-                {m.attachments.iter().filter_map(|a|{
-                    let file=Export{name:a.name.clone(),bytes:a.bytes.as_ref().ok()?.clone()};let name=file.name.clone();
-                    Some(AnyView::new(view!{Button(size=ButtonSize::Sm,variant=ButtonVariant::Outline,on:click=move|_|mail.files.save(file.clone())){{name}}}))
-                }).collect::<Vec<_>>()}
-            }})
-        })
+        let preview = super::preview::Preview::new(mail);
+        AnyView::new(view! {
+            column(class = "mail-protected-body") {
+                {move || self.clear.get().map(|m| {
+                    let marks = crate::widgets::message_body::Marks::new("", 0);
+                    let picture = zgui::reactive::UnsyncCallback::new(move |(name, bytes)| {
+                        preview.picture(Export { name, bytes });
+                    });
+                    let body = super::super::reader::simplified(&m, &marks, picture, move |link| {
+                        mail.open_link(link)
+                    });
+                    let files = super::attachments::list(&m, mail.files, preview);
+                    AnyView::new(view! {
+                        column(class = "mail-protected-body") {
+                            {body}
+                            {files}
+                        }
+                    })
+                })}
+                {preview.view()}
+            }
         })
     }
 }

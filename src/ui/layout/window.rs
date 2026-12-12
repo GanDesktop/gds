@@ -8,11 +8,11 @@ mod tests;
 pub(crate) use drag::{DragAction, record_drag_actions};
 pub(crate) use drag::{attach_window_drag, inside_window_drag_scope, provide_window_drag_scope};
 
-use zgui::geom::{Css, CssPx, Point, Size};
+use zgui::geom::{Css, CssPx, Size};
 use zgui::prelude::*;
 use zgui::reactive::{LocalStorage, UnsyncCallback};
 use zgui::view::Scoped;
-use zgui::{component, css, view};
+use zgui::{component, include_css, view};
 
 use crate::app::Gds;
 use crate::appearance::tokens;
@@ -21,7 +21,6 @@ use crate::ui::icon::IconName;
 use crate::ui::support::{i18n_signal_or, i18n_text_or};
 
 pub const HEIGHT: f32 = tokens::TOOLBAR_HEIGHT;
-pub const MACOS_CONTROLS_WIDTH: f32 = 80.;
 pub const INITIAL_WIDTH: f32 = 1240.0;
 pub const INITIAL_HEIGHT: f32 = 760.0;
 const DISPLAY_FRACTION: f32 = 0.85;
@@ -90,48 +89,7 @@ impl HeightTier {
 
 const WINDOW_SHEET: &str = "gds-ui-window";
 
-const WINDOW_CSS: &str = css!(
-    ".gds-window-controls {
-        display: flex;
-        flex-direction: row;
-        align-items: center;
-        gap: 4px;
-        flex-shrink: 0;
-    }
-    .gds-window-controls__button .gds-icon {
-        width: var(--gds-small-icon-size, 12px);
-        height: var(--gds-small-icon-size, 12px);
-    }
-    .gds-window-controls__close:hover {
-        background-color: var(--gds-error);
-        color: var(--gds-error-foreground);
-    }
-    .gds-titlebar {
-        display: flex;
-        flex-direction: row;
-        align-items: center;
-        gap: 6px;
-        height: var(--gds-toolbar-height, 48px);
-        flex-shrink: 0;
-        padding: 0 12px;
-        background-color: var(--gds-sidebar-bg, var(--gds-sidebar));
-        border-bottom: 1px solid var(--gds-border);
-    }
-    .gds-titlebar__slot {
-        display: inline-flex;
-        flex-direction: row;
-        align-items: center;
-        gap: 4px;
-        flex-shrink: 0;
-    }
-    .gds-titlebar__title {
-        font-size: var(--gds-text-sm, 14px);
-        color: var(--gds-foreground);
-        white-space: nowrap;
-        overflow: hidden;
-        text-overflow: ellipsis;
-    }"
-);
+const WINDOW_CSS: &str = include_css!("window.css");
 
 fn install_window_stylesheets() {
     crate::ui::styles::install_ui_stylesheets();
@@ -195,12 +153,6 @@ pub fn workspace_options(title: impl Into<String>, app_id: Option<&str>) -> Wind
     options
 }
 
-/// Compatibility alias matching legacy `window_options()` callers.
-#[must_use]
-pub fn window_options() -> WindowOptions {
-    workspace_options("", None)
-}
-
 /// Parents `window` under an external desktop handle (`"wayland:<token>"` or `"x11:<xid>"`).
 pub fn set_external_parent(window: &WindowHandle, parent: &str, modal: bool) {
     if parent.is_empty() {
@@ -216,11 +168,6 @@ pub fn activate_with_token(window: &WindowHandle, token: &str) {
     if !token.is_empty() {
         window.activate_with_token(token);
     }
-}
-
-/// Opens the desktop's native window menu at window-local `pos`, in CSS pixels.
-pub fn show_window_menu(window: &WindowHandle, pos: Point<CssPx, Css>) {
-    window.show_window_menu(pos);
 }
 
 pub(crate) fn session_hides_controls(desktop: Option<&str>, has_niri_socket: bool) -> bool {

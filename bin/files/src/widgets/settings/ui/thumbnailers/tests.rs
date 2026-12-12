@@ -64,7 +64,6 @@ fn changing_bwrap_command_cancels_stale_inflight_probe_and_ignores_unrelated_edi
         let _ = second_done_tx.send(());
         ExternalProbeReport {
             discovered: Vec::new(),
-            mime_count: 0,
             sandbox: Err(SandboxError::NotFound(PathBuf::from("/usr/bin/bwrap"))),
         }
     });
@@ -140,7 +139,6 @@ fn changing_bwrap_command_cancels_stale_inflight_probe_and_ignores_unrelated_edi
                 },
                 value: ExternalProbeReport {
                     discovered: Vec::new(),
-                    mime_count: 0,
                     sandbox: Err(SandboxError::NotFound(custom)),
                 },
             }
@@ -240,7 +238,6 @@ impl super::View {
             commands,
             ExternalProbeReport {
                 sandbox: Ok(PathBuf::from("/test/bwrap")),
-                mime_count: entry.mime_types.len(),
                 discovered: vec![entry],
             },
         );

@@ -8,7 +8,7 @@ use zgui::prelude::*;
 use zgui::reactive::{LocalStorage, Owner, RwSignal};
 use zgui::view::{current_host, install_stylesheet};
 use zgui::vocab::SharedString;
-use zgui::{css, view};
+use zgui::{include_css, view};
 use zgui_ui::{
     TabsActivation, TabsContentProps, TabsListProps, TabsListVariant, TabsProps, TabsTriggerProps,
 };
@@ -32,45 +32,7 @@ use crate::pages::workspace::{
 
 const EDITOR_SHEET: &str = "gds-files-item-editor";
 
-const EDITOR_CSS: &str = css!(
-    r#"
-    .gds-files-item-editor__tabs {
-        display: flex;
-        flex-direction: column;
-        gap: 12px;
-        width: 100%;
-        min-width: 0;
-    }
-
-    .gds-files-item-editor__tabs-header {
-        display: flex;
-        flex-direction: row;
-        align-items: center;
-        width: 100%;
-    }
-
-    .gds-files-item-editor__stage {
-        display: flex;
-        flex-direction: column;
-        width: 100%;
-        height: 216px;
-        min-height: 216px;
-        max-height: 216px;
-        min-width: 0;
-        overflow-y: auto;
-        overflow-x: hidden;
-    }
-
-    .gds-files-item-editor__panel {
-        display: flex;
-        flex-direction: column;
-        flex: 1 1 0%;
-        width: 100%;
-        min-width: 0;
-        min-height: 0;
-    }
-    "#
-);
+const EDITOR_CSS: &str = include_css!("editor.css");
 
 fn install_editor_stylesheet() {
     if current_host().is_some() {

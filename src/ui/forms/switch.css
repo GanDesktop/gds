@@ -1,0 +1,85 @@
+.gds-toggle-switch.gds-toggle-switch {
+    display: inline-flex;
+    flex-direction: row;
+    align-items: center;
+    justify-content: flex-start;
+    box-sizing: border-box;
+    flex-shrink: 0;
+    width: 44px;
+    height: 24px;
+    padding: 2px;
+    border-width: 1px;
+    border-style: solid;
+    border-color: var(--gds-toggle-track-border, var(--gds-outline));
+    border-radius: 9999px;
+    background-color: var(--gds-toggle-track-bg, var(--gds-switch-off));
+    cursor: pointer;
+    user-select: none;
+    outline: none;
+    box-shadow: none;
+    transition: none;
+}
+.gds-toggle-switch.gds-toggle-switch[data-size="sm"] {
+    width: 36px;
+    height: 20px;
+}
+.gds-toggle-switch.gds-toggle-switch:hover:not([data-disabled="true"]) {
+    background-color: color-mix(
+        in srgb,
+        var(--gds-foreground) 8%,
+        var(--gds-toggle-track-bg, var(--gds-switch-off))
+    );
+    border-color: color-mix(
+        in srgb,
+        var(--gds-foreground) 16%,
+        var(--gds-toggle-track-border, var(--gds-outline))
+    );
+}
+.gds-toggle-switch.gds-toggle-switch:active:not([data-disabled="true"]) {
+    background-color: color-mix(
+        in srgb,
+        var(--gds-foreground) 14%,
+        var(--gds-toggle-track-bg, var(--gds-switch-off))
+    );
+    border-color: color-mix(
+        in srgb,
+        var(--gds-foreground) 22%,
+        var(--gds-toggle-track-border, var(--gds-outline))
+    );
+}
+.gds-toggle-switch.gds-toggle-switch:focus:not(:focus-visible) {
+    outline: none;
+    box-shadow: none;
+}
+.gds-toggle-switch.gds-toggle-switch:focus-visible {
+    outline: 1px solid var(--gds-primary);
+    outline-offset: 2px;
+    box-shadow: none;
+}
+.gds-toggle-switch.gds-toggle-switch[data-disabled="true"],
+.gds-toggle-switch.gds-toggle-switch:disabled {
+    cursor: not-allowed;
+    opacity: 0.5;
+}
+.gds-toggle-switch.gds-toggle-switch > .gds-toggle-switch__thumb {
+    width: 18px;
+    height: 18px;
+    flex: none;
+    box-sizing: border-box;
+    border-radius: 9999px;
+    background-color: var(--gds-toggle-thumb-bg, var(--gds-switch-thumb-off));
+    pointer-events: none;
+    transform: translateX(0px);
+    transition: none;
+}
+.gds-toggle-switch.gds-toggle-switch[data-size="sm"] > .gds-toggle-switch__thumb {
+    width: 14px;
+    height: 14px;
+}
+.gds-toggle-switch.gds-toggle-switch:active:not([data-disabled="true"]) > .gds-toggle-switch__thumb {
+    background-color: color-mix(
+        in srgb,
+        var(--gds-foreground) 10%,
+        var(--gds-toggle-thumb-bg, var(--gds-switch-thumb-off))
+    );
+}

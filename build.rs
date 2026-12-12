@@ -67,10 +67,29 @@ mod metadata {
                 "const LICENSE_TEXT: &str = {:?};\npub static APPLICATIONS: &[Application] = &[\n",
                 Self::asset(&about.license_file)?
             );
+            let mut icon_assets: BTreeMap<String, Option<String>> = BTreeMap::new();
             for (binary, app) in &about.applications {
                 if !manifest.bin.iter().any(|target| &target.name == binary) {
                     return Err(format!("About metadata references unknown binary {binary}").into());
                 }
+                let solid_path = PathBuf::from(&app.icon);
+                if !solid_path.exists() {
+                    return Err(format!(
+                        "About metadata references missing icon asset {}",
+                        app.icon
+                    )
+                    .into());
+                }
+                println!("cargo:rerun-if-changed={}", app.icon);
+                let desktop_icon = app
+                    .icon
+                    .strip_suffix("icon-solid.svg")
+                    .map(|prefix| format!("{prefix}icon-desktop.svg"))
+                    .filter(|candidate| PathBuf::from(candidate).exists());
+                if let Some(desktop) = &desktop_icon {
+                    println!("cargo:rerun-if-changed={desktop}");
+                }
+                icon_assets.insert(app.icon.clone(), desktop_icon);
                 writeln!(
                     output,
                     "Application {{ binary: {:?}, name: {:?}, icon: {:?},",
@@ -103,7 +122,31 @@ mod metadata {
                 }
                 output.push_str("] },\n");
             }
-            output.push_str("];\n");
+            output.push_str("];\n\n");
+            output.push_str(
+                "const fn generated_artwork_svg(icon: &str) -> Option<&'static str> {\n    match icon.as_bytes() {\n",
+            );
+            for icon in icon_assets.keys() {
+                writeln!(
+                    output,
+                    "        b{:?} => Some(include_str!(concat!(env!(\"CARGO_MANIFEST_DIR\"), \"/\", {:?}))),",
+                    icon, icon
+                )?;
+            }
+            output.push_str("        _ => None,\n    }\n}\n\n");
+            output.push_str(
+                "const fn generated_desktop_icon_svg(icon: &str) -> Option<&'static str> {\n    match icon.as_bytes() {\n",
+            );
+            for (icon, desktop) in &icon_assets {
+                if let Some(desktop) = desktop {
+                    writeln!(
+                        output,
+                        "        b{:?} => Some(include_str!(concat!(env!(\"CARGO_MANIFEST_DIR\"), \"/\", {:?}))),",
+                        icon, desktop
+                    )?;
+                }
+            }
+            output.push_str("        _ => None,\n    }\n}\n");
             fs::write(
                 PathBuf::from(env::var_os("OUT_DIR").ok_or("Cargo OUT_DIR is missing")?)
                     .join("about.rs"),

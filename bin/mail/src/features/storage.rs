@@ -1,7 +1,7 @@
 //! File usage for all local profiles. Search repair only opens the received mail database.
 use crate::{
     entities::inbox::{Store, maintenance::Check},
-    shared::data::{data_dir, database_path},
+    shared::data::{cache_dir, data_dir, database_path},
 };
 use anyhow::Result;
 use nix::sys::statvfs::statvfs;
@@ -60,6 +60,17 @@ pub(crate) fn usage() -> Result<Usage> {
             _ => &mut usage.other_bytes,
         };
         *destination = destination.saturating_add(file_bytes(&item.path())?);
+    }
+    if let Ok(cache_root) = cache_dir() {
+        for suffix in [
+            "remote-images.sqlite3",
+            "remote-images.sqlite3-wal",
+            "remote-images.sqlite3-shm",
+        ] {
+            usage.cache_bytes = usage
+                .cache_bytes
+                .saturating_add(file_bytes(&cache_root.join(suffix)).unwrap_or(0));
+        }
     }
     Ok(usage)
 }

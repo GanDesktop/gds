@@ -22,7 +22,6 @@ logs-tasks-scope-idle = 空闲
 logs-tasks-scope-closing = 关闭中
 logs-tasks-empty = 当前没有活动的已登记任务。
 logs-tasks-supervisor = 生命周期监督
-logs-tasks-gpui-background = GPUI 后台
 logs-tasks-tokio = Tokio 异步
 logs-tasks-blocking = Tokio 阻塞
 logs-tasks-thread = 系统线程

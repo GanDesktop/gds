@@ -3,7 +3,7 @@ use std::{rc::Rc, time::SystemTime};
 use zgui::prelude::*;
 use zgui::reactive::{LocalStorage, Memo};
 use zgui::view::Either;
-use zgui::{component, css, view};
+use zgui::{component, include_css, view};
 use zgui_ui::{TooltipContentProps, TooltipProps, TooltipTriggerProps};
 
 use super::{Format, Presentation, format, now, precise, tick_signal};
@@ -13,18 +13,7 @@ use crate::ui::tooltip::{TOOLTIP_DELAY, TooltipTextProps, TooltipTransientGuardP
 
 const TIME_SHEET: &str = "gds-ui-time";
 
-const TIME_CSS: &str = css!(
-    ".gds-timestamp.gds-timestamp {
-        min-width: 0px;
-        overflow: hidden;
-        text-overflow: ellipsis;
-        white-space: nowrap;
-        font-variant-numeric: tabular-nums;
-    }
-    .gds-clock.gds-clock {
-        font-variant-numeric: tabular-nums;
-    }"
-);
+const TIME_CSS: &str = include_css!("timestamp.css");
 
 pub(super) fn install_time_stylesheets() {
     crate::ui::styles::install_ui_stylesheets();

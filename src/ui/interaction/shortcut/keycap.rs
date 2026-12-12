@@ -1,32 +1,10 @@
 use zgui::prelude::*;
 use zgui::vocab::{Key, Modifiers, NamedKey};
-use zgui::{component, css, view};
+use zgui::{component, include_css, view};
 
 use super::HeldModifier;
 
-pub(super) const SHEET: &str = css!(
-    r#"
-    .gds-keycap {
-        display: inline-flex;
-        align-items: center;
-        justify-content: center;
-        height: 22px;
-        min-width: 22px;
-        padding: 0 6px;
-        border-radius: 4px;
-        border: 1px solid var(--gds-border);
-        background: var(--gds-surface);
-        color: var(--gds-muted-foreground);
-        font-family: var(--gds-font-sans);
-        font-size: var(--gds-text-xs, 12px);
-        font-weight: 400;
-        line-height: 1;
-        white-space: nowrap;
-        flex-shrink: 0;
-        user-select: none;
-    }
-    "#
-);
+pub(super) const SHEET: &str = include_css!("keycap.css");
 
 pub(super) fn install_keycap_stylesheet() {
     if zgui::view::current_host().is_some() {

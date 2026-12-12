@@ -1,21 +1,36 @@
-use super::{Mailbox, line, text};
+use super::{Mailbox, meta_row, note, text};
 use crate::{
     entities::calendar::scheduling::{Meeting, Method},
     features::calendar::rsvp::{self, Action, Prompt},
 };
-use gds::ui::{
-    button::{ButtonProps, ButtonSize, ButtonVariant},
-    field::InputFieldProps,
-};
+use gds::ui::button::{ButtonProps, ButtonSize, ButtonVariant};
 use zgui::prelude::*;
-use zgui_ui_primitives::Binding;
 
-pub(super) fn card(mail: Mailbox, event: Meeting, sender: Option<String>) -> AnyView {
+/// Internal default calendar bucket stored alongside RFC 6047 RSVP state; actual calendar
+/// management lives in the user's standalone Calendar app via `text/calendar` MIME handoff.
+const DEFAULT_RSVP_BUCKET: &str = "Personal";
+
+pub(super) fn section(
+    mail: Mailbox,
+    event: Meeting,
+    sender: Option<String>,
+    export_actions: impl Fn() -> AnyView + 'static,
+) -> AnyView {
     let Some(sender) = sender else {
-        return line(text("mail-meeting-account"));
+        return AnyView::new(view! {
+            column(class = "mail-calendar-meta") {
+                {note(text("mail-meeting-account"))}
+                row(class = "mail-calendar-footer") { {export_actions()} }
+            }
+        });
     };
     if !event.organizer.eq_ignore_ascii_case(&sender) {
-        return line(text("mail-meeting-origin"));
+        return AnyView::new(view! {
+            column(class = "mail-calendar-meta") {
+                {note(text("mail-meeting-origin"))}
+                row(class = "mail-calendar-footer") { {export_actions()} }
+            }
+        });
     }
     let account = mail.account.get_value();
     let initial = RwSignal::new_local(None::<Result<Option<Prompt>, String>>);
@@ -27,21 +42,30 @@ pub(super) fn card(mail: Mailbox, event: Meeting, sender: Option<String>) -> Any
         },
     );
     AnyView::new(move || match initial.get() {
-        None => line(text("mail-calendar-loading")),
-        Some(Err(reason)) => line(reason),
-        Some(Ok(None)) => line(text("mail-meeting-not-invited")),
-        Some(Ok(Some(p))) => controls(mail, p),
+        None => AnyView::new(view! {
+            row(class = "mail-calendar-footer") {
+                {note(text("mail-calendar-loading"))}
+                {export_actions()}
+            }
+        }),
+        Some(Err(reason)) => AnyView::new(view! {
+            column(class = "mail-calendar-meta") {
+                {note(reason)}
+                row(class = "mail-calendar-footer") { {export_actions()} }
+            }
+        }),
+        Some(Ok(None)) => AnyView::new(view! {
+            column(class = "mail-calendar-meta") {
+                {note(text("mail-meeting-not-invited"))}
+                row(class = "mail-calendar-footer") { {export_actions()} }
+            }
+        }),
+        Some(Ok(Some(prompt))) => controls(mail, prompt, export_actions()),
     })
 }
-fn controls(mail: Mailbox, prompt: Prompt) -> AnyView {
+
+fn controls(mail: Mailbox, prompt: Prompt, export_actions: AnyView) -> AnyView {
     let saved = RwSignal::new_local(prompt.saved.clone());
-    let target = RwSignal::new(
-        prompt
-            .saved
-            .as_ref()
-            .map(|r| r.target.clone())
-            .unwrap_or_else(|| text("mail-meeting-personal")),
-    );
     let identity = RwSignal::new(
         prompt
             .saved
@@ -60,7 +84,6 @@ fn controls(mail: Mailbox, prompt: Prompt) -> AnyView {
     let stale = prompt.saved.as_ref().is_some_and(|s| {
         (s.event.sequence, s.event.stamp) > (prompt.event.sequence, prompt.event.stamp)
     });
-    let dest = prompt.event.organizer.clone();
     let prompt = StoredValue::new_local(prompt);
     let busy = RwSignal::new(false);
     let notice = RwSignal::new(String::new());
@@ -72,13 +95,15 @@ fn controls(mail: Mailbox, prompt: Prompt) -> AnyView {
         let offline = mail.offline.get_untracked();
         let p = prompt.get_value();
         let id = identity.get_untracked();
-        let name = target.get_untracked();
+        let bucket = saved
+            .with_untracked(|s| s.as_ref().map(|r| r.target.clone()))
+            .unwrap_or_else(|| DEFAULT_RSVP_BUCKET.to_owned());
         busy.set(true);
         notice.set(String::new());
         mail.tasks.run_blocking(
-            "Update local calendar and meeting response",
+            "Send meeting response",
             move || match choice {
-                Some(c) => p.choose(&a, Some(&id), &name, c, offline),
+                Some(c) => p.choose(&a, Some(&id), &bucket, c, offline),
                 None => p.retry(&a, offline),
             },
             move |r| {
@@ -87,46 +112,128 @@ fn controls(mail: Mailbox, prompt: Prompt) -> AnyView {
                 }
                 busy.set(false);
                 match r {
-                    Ok(r) => {
-                        saved.set(Some(r));
-                    }
+                    Ok(r) => saved.set(Some(r)),
                     Err(e) => notice.set(e.to_string()),
                 }
             },
         );
     };
-    let field = Binding::controlled(Signal::derive_local(move || target.get()), move |s| {
-        target.set(s)
-    });
-    let button = move |action: Action, label: &'static str| {
-        AnyView::new(view! {
-            Button(size=ButtonSize::Sm,variant=ButtonVariant::Outline,disabled=Signal::derive_local(move||busy.get()||identity.get().is_empty()||target.get().trim().is_empty()||saved.with(|s|s.as_ref().is_some_and(|r|r.response==action.response()&&prompt.with_value(|p|r.event.sequence==p.event.sequence&&r.event.stamp==p.event.stamp)))),on:click=move |_|go(Some(action))) {{text(label)}}
-        })
-    };
-    let who = if identities.len() == 1 {
-        line(gds::t_untracked!(
-            "mail-meeting-attendee",
-            address = identities[0].as_str()
-        ))
+
+    let attendee_row = if identities.len() == 1 {
+        let addr = identities[0].clone();
+        meta_row(
+            "mail-calendar-label-attendee",
+            AnyView::new(view! { text(class = "mail-calendar-value") {{addr}} }),
+        )
     } else {
-        AnyView::new(
-            view! {column{text {{text("mail-meeting-identity")}}row(class="mail-calendar-tools"){{
-                identities.into_iter().map(|addr|{let label=addr.clone();let active=addr.clone();view!{Button(size=ButtonSize::Sm,variant=ButtonVariant::Outline,toggled=Signal::derive_local(move||active==identity.get()),on:click=move |_|identity.set(addr.clone())){{label.clone()}}}.into_view()}).collect::<Vec<_>>()
-            }}}},
+        let chips = identities
+            .into_iter()
+            .map(|addr| {
+                let label = addr.clone();
+                let active = addr.clone();
+                view! {
+                    Button(
+                        size = ButtonSize::Sm,
+                        variant = ButtonVariant::Outline,
+                        toggled = Signal::derive_local(move || active == identity.get()),
+                        on:click = move |_| identity.set(addr.clone()),
+                    ) {{label}}
+                }
+                .into_view()
+            })
+            .collect::<Vec<_>>();
+        meta_row(
+            "mail-calendar-label-attendee",
+            AnyView::new(view! { row(class = "mail-calendar-identities") {{chips}} }),
         )
     };
-    AnyView::new(view! {column(class="mail-calendar-event"){
-        {who}
-        {if kind==Method::Cancel{line(text("mail-meeting-cancel-info"))}else{line(gds::t_untracked!("mail-meeting-to",address=dest.as_str()))}}
-        {move||saved.with(|s|s.as_ref().map(|r|line(gds::t_untracked!("mail-meeting-record",calendar=r.target.as_str(),response=text(&format!("mail-meeting-state-{}",r.response)),delivery=r.delivery.as_deref().map(|d|text(&format!("mail-queue-{d}"))).unwrap_or_else(||text("mail-meeting-no-reply")))) ))}
-        {stale.then(||line(text("mail-meeting-stale")))}
-        {(!stale).then(||AnyView::new(view!{column(class="mail-calendar-event"){
-            {move||saved.with(|s|s.is_none()).then(||view!{column{ text {{text("mail-meeting-target")}} InputField(compact=true,label=text("mail-meeting-target"),value=field) }}.into_view())}
-            row(class="mail-calendar-tools"){{
-                match kind{Method::Request=>vec![button(Action::Accept,"mail-meeting-accept"),button(Action::Tentative,"mail-meeting-tentative"),button(Action::Decline,"mail-meeting-decline")],Method::Cancel=>vec![button(Action::Cancel,"mail-meeting-cancel")]}
-            }}
-            {move||saved.with(|s|s.as_ref().and_then(|r|r.delivery.as_deref()).is_some_and(|d|matches!(d,"queued"|"rejected"|"deferred"))).then(||view!{Button(size=ButtonSize::Sm,variant=ButtonVariant::Outline,disabled=Signal::derive_local(move||busy.get()||mail.offline.get()),on:click=move |_|go(None)){{text("mail-meeting-retry")}}}.into_view())}
-        }}))}
-        {move||(!notice.get().is_empty()).then(||line(notice.get()))}
-    }})
+
+    let rsvp_button = move |action: Action, label: &'static str, primary: bool| {
+        let is_active = Signal::derive_local(move || {
+            saved.with(|s| {
+                s.as_ref().is_some_and(|r| {
+                    r.response == action.response()
+                        && prompt.with_value(|p| {
+                            r.event.sequence == p.event.sequence && r.event.stamp == p.event.stamp
+                        })
+                })
+            })
+        });
+        let variant = if primary {
+            ButtonVariant::Default
+        } else {
+            ButtonVariant::Outline
+        };
+        AnyView::new(view! {
+            Button(
+                size = ButtonSize::Sm,
+                variant = variant,
+                toggled = is_active,
+                disabled = Signal::derive_local(move || {
+                    busy.get() || identity.get().is_empty() || is_active.get()
+                }),
+                on:click = move |_| go(Some(action)),
+            ) {{text(label)}}
+        })
+    };
+
+    let status_row = move || {
+        saved.with(|s| {
+            s.as_ref().map(|r| {
+                let response = text(&format!("mail-meeting-state-{}", r.response));
+                let delivery = r
+                    .delivery
+                    .as_deref()
+                    .map(|d| text(&format!("mail-queue-{d}")))
+                    .unwrap_or_else(|| text("mail-meeting-no-reply"));
+                let summary = gds::t_untracked!(
+                    "mail-meeting-record",
+                    response = response,
+                    delivery = delivery
+                );
+                meta_row(
+                    "mail-calendar-label-status",
+                    AnyView::new(view! { text(class = "mail-calendar-value") {{summary}} }),
+                )
+            })
+        })
+    };
+
+    let footer_left = if kind == Method::Cancel {
+        AnyView::new(view! { {note(text("mail-meeting-cancel-info"))} })
+    } else if stale {
+        AnyView::new(view! { {note(text("mail-meeting-stale"))} })
+    } else {
+        AnyView::new(view! {
+            row(class = "mail-calendar-rsvp") {
+                {rsvp_button(Action::Accept, "mail-meeting-accept", true)}
+                {rsvp_button(Action::Tentative, "mail-meeting-tentative", false)}
+                {rsvp_button(Action::Decline, "mail-meeting-decline", false)}
+                {move || saved.with(|s| {
+                    s.as_ref()
+                        .and_then(|r| r.delivery.as_deref())
+                        .is_some_and(|d| matches!(d, "queued" | "deferred" | "rejected"))
+                }).then(|| view! {
+                    Button(
+                        size = ButtonSize::Sm,
+                        variant = ButtonVariant::Outline,
+                        disabled = Signal::derive_local(move || busy.get() || mail.offline.get()),
+                        on:click = move |_| go(None),
+                    ) {{text("mail-meeting-retry")}}
+                }.into_view())}
+            }
+        })
+    };
+
+    AnyView::new(view! {
+        column(class = "mail-calendar-meta") {
+            {attendee_row}
+            {status_row}
+            {move || (!notice.get().is_empty()).then(|| note(notice.get()))}
+            row(class = "mail-calendar-footer") {
+                {footer_left}
+                {export_actions}
+            }
+        }
+    })
 }

@@ -13,12 +13,9 @@ use std::path::PathBuf;
 
 use serde::{Deserialize, Serialize};
 
-pub use detect::{
-    detect_system_icon_theme, detect_system_icon_theme_with_portal, system_theme_watch_paths,
-};
+pub use detect::{detect_system_icon_theme_with_portal, system_theme_watch_paths};
 pub use index::{
     IconFormat, IconStyle, IconThemeIndex, IconThemeSummary, ResolvedIcon, available_themes,
-    available_themes_in_roots,
 };
 
 /// Source category shown in settings separately from a chosen custom theme ID.
@@ -65,33 +62,18 @@ impl From<&Source> for SourceKind {
     }
 }
 
-#[derive(Clone, Copy)]
-enum SearchKind {
-    Icons,
-    Pixmaps,
-}
-
-impl SearchKind {
-    fn subdir(self) -> &'static str {
-        match self {
-            Self::Icons => "icons",
-            Self::Pixmaps => "pixmaps",
-        }
-    }
-}
-
 /// Resolves standard XDG icon theme search directories in specification precedence order,
 /// ignoring relative `XDG_DATA_HOME` and `XDG_DATA_DIRS` entries per the XDG Base Directory Spec.
 #[must_use]
 pub fn xdg_icon_search_roots() -> Vec<PathBuf> {
-    xdg_search_roots(SearchKind::Icons)
+    xdg_search_roots("icons")
 }
 
 /// Resolves fallback legacy pixmap directories (`$XDG_DATA_HOME/pixmaps`, `$XDG_DATA_DIRS/pixmaps`,
 /// and `/usr/share/pixmaps`).
 #[must_use]
 pub fn xdg_pixmap_search_roots() -> Vec<PathBuf> {
-    xdg_search_roots(SearchKind::Pixmaps)
+    xdg_search_roots("pixmaps")
 }
 
 #[cfg(test)]
@@ -100,7 +82,7 @@ pub(crate) fn xdg_icon_search_roots_from(
     xdg_data_home: Option<&std::path::Path>,
     xdg_data_dirs: Option<&std::ffi::OsStr>,
 ) -> Vec<PathBuf> {
-    xdg_search_roots_from(SearchKind::Icons, home, xdg_data_home, xdg_data_dirs)
+    xdg_search_roots_from("icons", home, xdg_data_home, xdg_data_dirs)
 }
 
 #[cfg(test)]
@@ -109,10 +91,10 @@ pub(crate) fn xdg_pixmap_search_roots_from(
     xdg_data_home: Option<&std::path::Path>,
     xdg_data_dirs: Option<&std::ffi::OsStr>,
 ) -> Vec<PathBuf> {
-    xdg_search_roots_from(SearchKind::Pixmaps, home, xdg_data_home, xdg_data_dirs)
+    xdg_search_roots_from("pixmaps", home, xdg_data_home, xdg_data_dirs)
 }
 
-fn xdg_search_roots(kind: SearchKind) -> Vec<PathBuf> {
+fn xdg_search_roots(subdir: &str) -> Vec<PathBuf> {
     let home = std::env::var_os("HOME")
         .map(PathBuf::from)
         .filter(|path| path.is_absolute());
@@ -121,7 +103,7 @@ fn xdg_search_roots(kind: SearchKind) -> Vec<PathBuf> {
         .filter(|path| path.is_absolute());
     let data_dirs = std::env::var_os("XDG_DATA_DIRS");
     xdg_search_roots_from(
-        kind,
+        subdir,
         home.as_deref(),
         data_home.as_deref(),
         data_dirs.as_deref(),
@@ -129,37 +111,29 @@ fn xdg_search_roots(kind: SearchKind) -> Vec<PathBuf> {
 }
 
 fn xdg_search_roots_from(
-    kind: SearchKind,
+    subdir: &str,
     home: Option<&std::path::Path>,
     xdg_data_home: Option<&std::path::Path>,
     xdg_data_dirs: Option<&std::ffi::OsStr>,
 ) -> Vec<PathBuf> {
-    let subdir = kind.subdir();
     let mut roots = Vec::new();
     // Legacy user root defined by Icon Theme Spec §Directory Layout.
-    if matches!(kind, SearchKind::Icons)
+    if subdir == "icons"
         && let Some(home_dir) = home.filter(|path| path.is_absolute())
     {
         push_unique(&mut roots, home_dir.join(".icons"));
     }
-    if let Some(data_home) = xdg_data_home.filter(|path| path.is_absolute()) {
-        push_unique(&mut roots, data_home.join(subdir));
-    } else if let Some(home_dir) = home.filter(|path| path.is_absolute()) {
-        push_unique(&mut roots, home_dir.join(".local/share").join(subdir));
+    let fallback_data_home = home
+        .filter(|path| path.is_absolute())
+        .map(|h| h.join(".local/share"));
+    for dir in crate::service::xdg::resolve_data_dirs(
+        xdg_data_home.map(std::path::Path::as_os_str),
+        xdg_data_dirs,
+        fallback_data_home.as_deref(),
+    ) {
+        push_unique(&mut roots, dir.join(subdir));
     }
-    let mut added_system = false;
-    if let Some(raw_dirs) = xdg_data_dirs {
-        for dir in std::env::split_paths(raw_dirs) {
-            if dir.is_absolute() {
-                push_unique(&mut roots, dir.join(subdir));
-                added_system = true;
-            }
-        }
-    }
-    if !added_system {
-        push_unique(&mut roots, PathBuf::from("/usr/local/share").join(subdir));
-        push_unique(&mut roots, PathBuf::from("/usr/share").join(subdir));
-    } else if matches!(kind, SearchKind::Pixmaps) {
+    if subdir == "pixmaps" {
         push_unique(&mut roots, PathBuf::from("/usr/share").join(subdir));
     }
     roots

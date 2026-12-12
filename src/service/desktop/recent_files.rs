@@ -14,11 +14,7 @@ use std::{
 use chrono::{DateTime, SecondsFormat, Utc};
 use roxmltree::{Document, Node};
 
-pub use super::file_uri::{
-    encode_local_file_uri, is_local_file_host, is_local_file_host_with, local_hostname,
-    parse_local_file_uri, parse_local_file_uri_with_host, parse_strict_local_file_url,
-    parse_strict_local_file_url_with_host,
-};
+use super::file_uri::{encode_local_file_uri, local_hostname, parse_local_file_uri_with_host};
 
 const BOOKMARK_NS: &str = "http://www.freedesktop.org/standards/desktop-bookmarks";
 const MIME_NS: &str = "http://www.freedesktop.org/standards/shared-mime-info";
@@ -64,13 +60,9 @@ impl RecentEntry {
 /// Resolve `$XDG_DATA_HOME/recently-used.xbel` (falling back to `~/.local/share/recently-used.xbel`).
 #[must_use]
 pub fn default_path() -> Option<PathBuf> {
-    if let Some(raw) = std::env::var_os("XDG_DATA_HOME") {
-        let dir = PathBuf::from(raw);
-        if dir.is_absolute() {
-            return Some(dir.join("recently-used.xbel"));
-        }
-    }
-    directories::BaseDirs::new().map(|dirs| dirs.data_local_dir().join("recently-used.xbel"))
+    crate::service::xdg::data_dirs_with_origin()
+        .into_iter()
+        .find_map(|(dir, is_user)| is_user.then(|| dir.join("recently-used.xbel")))
 }
 
 /// List visible local recent files from the user's default `recently-used.xbel`, newest first.
@@ -307,12 +299,10 @@ fn record_at_timestamp(
     atomic_write_xbel(xbel_path, out.as_bytes())
 }
 
-/// Remove any local-file bookmark matching `file_path` from `xbel_path`, preserving all other
-/// entries, foreign XML namespaces, and non-bookmark nodes verbatim.
-///
-/// # Errors
-/// Reports XML or filesystem failures.
-pub fn remove_at(xbel_path: &Path, file_path: &Path) -> io::Result<()> {
+fn retain_bookmarks(
+    xbel_path: &Path,
+    mut should_remove: impl FnMut(Node<'_, '_>, Option<&str>) -> bool,
+) -> io::Result<()> {
     let parent = xbel_parent(xbel_path)?;
     if !parent.exists() {
         return Ok(());
@@ -333,12 +323,7 @@ pub fn remove_at(xbel_path: &Path, file_path: &Path) -> io::Result<()> {
         .children()
         .filter(|child| child.is_element() && child.tag_name().name() == "bookmark")
     {
-        let matches_target = node
-            .attribute("href")
-            .and_then(|uri| parse_local_file_uri_with_host(uri, hostname.as_deref()))
-            .as_deref()
-            == Some(file_path);
-        if matches_target {
+        if should_remove(node, hostname.as_deref()) {
             removed = true;
         } else {
             kept.push(xml[node.range()].trim().to_owned());
@@ -352,49 +337,33 @@ pub fn remove_at(xbel_path: &Path, file_path: &Path) -> io::Result<()> {
     atomic_write_xbel(xbel_path, out.as_bytes())
 }
 
+/// Remove any local-file bookmark matching `file_path` from `xbel_path`, preserving all other
+/// entries, foreign XML namespaces, and non-bookmark nodes verbatim.
+///
+/// # Errors
+/// Reports XML or filesystem failures.
+pub fn remove_at(xbel_path: &Path, file_path: &Path) -> io::Result<()> {
+    retain_bookmarks(xbel_path, |node, hostname| {
+        node.attribute("href")
+            .and_then(|uri| parse_local_file_uri_with_host(uri, hostname))
+            .as_deref()
+            == Some(file_path)
+    })
+}
+
 /// Clear visible local-file entries in `xbel_path`, preserving `<bookmark:private/>`, non-`file://`
 /// bookmarks, foreign namespaces, and non-bookmark nodes (`0o600`).
 ///
 /// # Errors
 /// Reports filesystem errors.
 pub fn clear_at(xbel_path: &Path) -> io::Result<()> {
-    let parent = xbel_parent(xbel_path)?;
-    if !parent.exists() {
-        return Ok(());
-    }
-    let _guard = acquire_write_lock(xbel_path)?;
-
-    let Some(xml) = read_xbel_string(xbel_path)? else {
-        return Ok(());
-    };
-    let parsed = ParsedXbel::parse(&xml)?;
-    let root = parsed.root();
-
-    let envelope = DocumentEnvelope::from_root(&xml, root);
-    let hostname = local_hostname();
-    let mut kept = Vec::new();
-    let mut removed = false;
-    for node in root
-        .children()
-        .filter(|child| child.is_element() && child.tag_name().name() == "bookmark")
-    {
-        let is_visible_local = !is_private_bookmark(node)
+    retain_bookmarks(xbel_path, |node, hostname| {
+        !is_private_bookmark(node)
             && node
                 .attribute("href")
-                .and_then(|uri| parse_local_file_uri_with_host(uri, hostname.as_deref()))
-                .is_some();
-        if is_visible_local {
-            removed = true;
-        } else {
-            kept.push(xml[node.range()].trim().to_owned());
-        }
-    }
-    if !removed {
-        return Ok(());
-    }
-
-    let out = render_xbel(&envelope, &kept);
-    atomic_write_xbel(xbel_path, out.as_bytes())
+                .and_then(|uri| parse_local_file_uri_with_host(uri, hostname))
+                .is_some()
+    })
 }
 
 struct PathLock {

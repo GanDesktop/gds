@@ -4,13 +4,9 @@ use crate::{
     shared::transfer::Control,
 };
 use anyhow::Result;
-use gds::{
-    app::Gds,
-    ui::button::{ButtonProps, ButtonSize, ButtonVariant},
-};
+use gds::{app::Gds, ui::button::ButtonSize};
 use std::{io::Write, path::Path};
 use zgui::prelude::*;
-use zgui_ui::ProgressProps;
 
 #[derive(Clone)]
 pub(in crate::pages::mailbox::document) enum Source {
@@ -151,31 +147,73 @@ impl FileActions {
             move |path| self.open_path(path, mode),
         );
     }
-    pub(crate) fn transfer_bar(self) -> AnyView {
+    pub(in crate::pages::mailbox) fn has_active(self) -> bool {
+        self.active.with(Option::is_some)
+    }
+
+    pub(in crate::pages::mailbox) fn transfer_entry(self) -> AnyView {
+        use gds::ui::{CapacityBarProps, CapacityTone, IconButtonProps, IconName};
         AnyView::new(move || {
             self.active.get().map(|task| {
-            let label=task.name.clone();
-            let note=move||{
-                let (received,total)=self.progress.get();
-                match total {
-                    Some(total) => gds::t_untracked!("mail-transfer-bytes", name=task.name.as_str(), received=received.to_string(), total=total.to_string()),
-                    None => gds::t_untracked!("mail-transfer-preparing", name=task.name.as_str()),
-                }
-            };
-            let percent=Signal::derive_local(move||{
-                let (received,total)=self.progress.get();
-                total.filter(|&size|size>0).map(|size|(100.0*received as f64 / size as f64).min(100.0))
-            });
-            view! {
-                row(class="mail-transfer-bar") {
-                    column(class="mail-transfer-progress") {
-                        text(a11y:role=Role::Status) {{note}}
-                        Progress(label=label, value=percent)
+                let name = task.name.clone();
+                let control = task.control.clone();
+                let summary = Signal::derive_local(move || {
+                    let (received, total) = self.progress.get();
+                    match total {
+                        Some(total) if total > 0 => {
+                            let pct = ((100.0 * received as f64 / total as f64).round()).min(100.0);
+                            format!(
+                                "{pct:.0}% · {} / {}",
+                                format_bytes(received),
+                                format_bytes(total)
+                            )
+                        }
+                        _ => gds::t_untracked!("mail-transfer-preparing", name = name.as_str()),
                     }
-                    Button(size=ButtonSize::Sm, variant=ButtonVariant::Outline, on:click=move |_|task.control.cancel()) {{text("mail-file-cancel")}}
+                });
+                let fraction = Signal::derive_local(move || {
+                    let (received, total) = self.progress.get();
+                    total
+                        .filter(|&size| size > 0)
+                        .map(|size| (received as f32 / size as f32).clamp(0.0, 1.0))
+                });
+                view! {
+                    column(class = "mail-popover-transfer-row") {
+                        row(class = "mail-popover-transfer-head") {
+                            text(class = "mail-popover-row-title") {{task.name}}
+                            IconButton(
+                                icon = IconName::X,
+                                size = ButtonSize::IconXs,
+                                label = text("mail-file-cancel"),
+                                on:click = move |_| control.cancel(),
+                            )
+                        }
+                        CapacityBar(
+                            label = summary,
+                            fraction = fraction,
+                            embedded = true,
+                            tone = CapacityTone::Normal,
+                        )
+                    }
                 }
-            }.into_view()
+                .into_view()
+            })
         })
-        })
+    }
+}
+
+pub(in crate::pages::mailbox) fn format_bytes(bytes: u64) -> String {
+    const KIB: f64 = 1024.0;
+    const MIB: f64 = 1024.0 * 1024.0;
+    const GIB: f64 = 1024.0 * 1024.0 * 1024.0;
+    let b = bytes as f64;
+    if b >= GIB {
+        format!("{:.1} GiB", b / GIB)
+    } else if b >= MIB {
+        format!("{:.1} MiB", b / MIB)
+    } else if b >= KIB {
+        format!("{:.1} KiB", b / KIB)
+    } else {
+        format!("{bytes} B")
     }
 }

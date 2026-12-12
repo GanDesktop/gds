@@ -34,10 +34,14 @@ impl Generated {
 pub(super) fn load(path: &Path, max_source_bytes: u64) -> Result<Generated, Error> {
     let max_source_bytes = max_source_bytes.max(1);
     let read = regular_file::read_bounded(path, max_source_bytes, SymlinkPolicy::Follow).map_err(
-        |error| match error.kind() {
-            io::ErrorKind::InvalidData => Error::TooLarge,
-            io::ErrorKind::InvalidInput | io::ErrorKind::IsADirectory => Error::NotFile,
-            _ => Error::Io(error),
+        |error| {
+            if error.kind() == io::ErrorKind::InvalidData {
+                Error::TooLarge
+            } else if crate::service::file_inspection::error::is_not_regular_file(&error) {
+                Error::NotFile
+            } else {
+                Error::Io(error)
+            }
         },
     )?;
     load_bytes(&read.contents, Some(path), max_source_bytes)
@@ -56,29 +60,6 @@ pub(super) fn load_bytes(
     }
     if is_svg_source(bytes, path) {
         return render_svg(bytes);
-    }
-    #[cfg(feature = "image-engine")]
-    if let Some(result) = crate::service::image::decode::decode_modern_thumbnail_bytes(
-        bytes,
-        path,
-        EDGE,
-        MAX_DECODE_BYTES,
-    ) {
-        return result
-            .map(|thumb| Generated {
-                image: thumb.image,
-                source_dimensions: thumb.source_dimensions,
-            })
-            .map_err(|err| match err {
-                crate::service::image::Error::TooLarge { .. }
-                | crate::service::image::Error::DimensionsTooLarge { .. } => Error::TooLarge,
-                other => Error::Image(::image::ImageError::Decoding(
-                    ::image::error::DecodingError::new(
-                        ::image::error::ImageFormatHint::Unknown,
-                        other,
-                    ),
-                )),
-            });
     }
     let mut reader = ImageReader::new(Cursor::new(bytes)).with_guessed_format()?;
     if reader.format().is_none()

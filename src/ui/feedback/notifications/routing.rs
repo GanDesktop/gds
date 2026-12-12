@@ -130,11 +130,11 @@ impl Routing {
     }
 
     fn is_registered(&self, id: WindowId, queue: NotificationQueue) -> bool {
-        // Each host owns its items signal. An outgoing host can unmount after its replacement.
+        // Each host owns its entries signal. An outgoing host can unmount after its replacement.
         self.hosts
             .borrow()
             .get(&id)
-            .is_some_and(|q| q.items == queue.items)
+            .is_some_and(|q| q.entries == queue.entries)
     }
 
     fn focus_changed(&self, id: WindowId, queue: NotificationQueue, focused: bool) {

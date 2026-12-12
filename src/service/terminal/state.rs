@@ -18,7 +18,7 @@ use alacritty_terminal::{
     term::{Config, Osc52},
     vte::ansi::Rgb,
 };
-use tokio::sync::{oneshot, watch};
+use tokio::sync::watch;
 
 pub(super) const MAX_INPUT_BYTES: usize = 4 * 1024 * 1024;
 pub(super) const MAX_RESPONSE_BYTES: usize = 256 * 1024;
@@ -129,12 +129,6 @@ pub enum Error {
     InputQueueFull,
     #[error("The terminal has stopped")]
     Closed,
-    #[error(
-        "Cannot verify empty shell input; open a new terminal in the desired folder or type cd manually"
-    )]
-    ShellBusy,
-    #[error("This shell does not support the switch-folder command")]
-    UnsupportedDirectoryCommand,
     #[cfg(not(unix))]
     #[error("The local PTY backend is not supported on this platform")]
     UnsupportedPlatform,
@@ -216,13 +210,8 @@ pub(crate) struct ColorQuery {
     pub format: Arc<dyn Fn(Rgb) -> String + Send + Sync>,
 }
 
-pub(crate) struct DirectoryChange {
-    pub result: oneshot::Sender<Result<(), Error>>,
-}
-
 #[derive(Default)]
 pub(crate) struct Control {
-    pub directory_change: Option<DirectoryChange>,
     pub input: VecDeque<Vec<u8>>,
     pub responses: VecDeque<Vec<u8>>,
     pub color_queries: VecDeque<ColorQuery>,

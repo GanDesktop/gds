@@ -126,7 +126,7 @@ pub(super) fn view(
     });
     let title = gds::t_untracked!("mail-tnef-show", name = item.name.as_str());
     let part = item.part.clone();
-    AnyView::new(view! {column(class="mail-attachments") {
+    AnyView::new(view! {column(class="mail-tnef-block") {
         row(class="mail-calendar-tools"){
             Button(size=ButtonSize::Sm,variant=ButtonVariant::Ghost,icon=IconName::FileText,a11y:expanded=move||expanded.get(),on:click=move |_|{
                 expanded.update(|v|*v = !*v);

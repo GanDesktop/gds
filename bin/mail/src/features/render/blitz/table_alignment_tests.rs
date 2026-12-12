@@ -42,6 +42,7 @@ fn legacy_table_centering_respects_author_margins() {
             ([0xa9, 0x7c, 0x28], 0),
         ] {
             let span = frame
+                .image
                 .enumerate_pixels()
                 .filter(|(_, _, pixel)| pixel.0[..3] == color)
                 .fold((width, 0), |(min, max), (x, _, _)| (min.min(x), max.max(x)));

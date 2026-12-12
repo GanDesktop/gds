@@ -8,7 +8,7 @@ use gds::ui::disclosure::DisclosureProps;
 use gds::ui::feedback::tooltip::HintTooltipProps;
 use gds::ui::field::FieldLabelProps;
 use gds::ui::settings::{
-    SettingActionsProps, SettingControlProps, SettingDescriptionProps, SettingLabelProps,
+    self, SettingActionsProps, SettingControlProps, SettingDescriptionProps, SettingLabelProps,
     SettingRowProps,
 };
 use gds::ui::{IconName, IconProps, ToggleSwitchProps};
@@ -17,7 +17,7 @@ use tokio_util::sync::CancellationToken;
 use zgui::prelude::*;
 use zgui::reactive::{LocalStorage, ReadSignal, RwSignal};
 use zgui::view::install_stylesheet;
-use zgui::{css, view};
+use zgui::{include_css, view};
 use zgui_ui_primitives::Binding;
 
 use self::summary::{
@@ -28,197 +28,7 @@ use super::{Preferences, View};
 use crate::entities::preferences::ThumbnailerCommands;
 
 const THUMBNAILERS_SHEET: &str = "gds-files-settings-thumbnailers";
-const THUMBNAILERS_CSS: &str = css!(
-    r#"
-    .gds-settings-thumbnailers {
-        display: flex;
-        flex-direction: column;
-        width: 100%;
-        min-width: 0;
-    }
-
-    .gds-settings-thumbnailers__title {
-        font-size: var(--gds-text-md, 16px);
-        font-weight: 600;
-    }
-
-    .gds-settings-thumbnailers__warning {
-        display: flex;
-        flex-direction: row;
-        align-items: flex-start;
-        gap: 10px;
-        margin: 8px 0 4px;
-        padding: 10px 12px;
-        border-radius: var(--gds-radius-control, 6px);
-        border: 1px solid color-mix(in srgb, var(--gds-warning) 40%, transparent);
-        background: color-mix(in srgb, var(--gds-warning) 8%, transparent);
-        width: 100%;
-        min-width: 0;
-        box-sizing: border-box;
-    }
-
-    .gds-settings-thumbnailers__warning-icon {
-        padding-top: 2px;
-        color: var(--gds-warning);
-        flex: none;
-    }
-
-    .gds-settings-thumbnailers__warning-text {
-        flex: 1 1 0%;
-        min-width: 0;
-        white-space: normal;
-        font-size: var(--gds-text-sm, 14px);
-        color: var(--gds-foreground);
-    }
-
-    .gds-settings-thumbnailers__probe {
-        display: flex;
-        flex-direction: row;
-        align-items: flex-start;
-        gap: 12px;
-        padding: 12px 0;
-    }
-
-    .gds-settings-thumbnailers__status {
-        flex: 1 1 0%;
-        min-width: 0;
-        white-space: normal;
-        color: var(--gds-muted-foreground);
-    }
-
-    .gds-settings-thumbnailers__disclosure {
-        margin-top: 8px;
-        width: 100%;
-        min-width: 0;
-        border-radius: 8px;
-        border: 1px solid var(--gds-border);
-        background-color: var(--gds-control);
-        color: var(--gds-control-foreground);
-        overflow: hidden;
-        box-sizing: border-box;
-    }
-
-    .gds-settings-thumbnailers__disclosure > .gds-disclosure__trigger {
-        width: 100%;
-        min-height: 40px;
-        padding: 8px 14px;
-        gap: 8px;
-        border-radius: 0;
-        box-sizing: border-box;
-    }
-
-    .gds-settings-thumbnailers__disclosure-header {
-        display: flex;
-        flex-direction: row;
-        align-items: center;
-        gap: 8px;
-        flex: 1 1 0%;
-        min-width: 0;
-    }
-
-    .gds-settings-thumbnailers__disclosure-title {
-        font-size: var(--gds-text-sm, 14px);
-        font-weight: 500;
-        color: var(--gds-foreground);
-        flex: none;
-    }
-
-    .gds-settings-thumbnailers__count {
-        font-size: var(--gds-text-xs, 12px);
-        font-variant-numeric: tabular-nums;
-        padding: 1px 7px;
-        border-radius: 999px;
-        background-color: color-mix(in srgb, var(--gds-foreground) 10%, transparent);
-        color: var(--gds-muted-foreground);
-        flex: none;
-    }
-
-    .gds-settings-thumbnailers__categories {
-        flex: 1 1 0%;
-        min-width: 0;
-        overflow: hidden;
-        text-overflow: ellipsis;
-        white-space: nowrap;
-        text-align: right;
-        font-size: var(--gds-text-xs, 12px);
-        color: var(--gds-muted-foreground);
-    }
-
-    .gds-settings-thumbnailers__rows {
-        display: flex;
-        flex-direction: column;
-        width: 100%;
-        min-width: 0;
-        border-top: 1px solid var(--gds-border);
-    }
-
-    .gds-settings-thumbnailers__rows > *:not(:first-child) {
-        border-top: 1px solid color-mix(in srgb, var(--gds-border) 65%, transparent);
-    }
-
-    .gds-settings-thumbnailers__rows > .zui-tooltip__trigger {
-        display: flex;
-        width: 100%;
-        min-width: 0;
-    }
-
-    .gds-settings-thumbnailers__entry {
-        display: flex;
-        flex-direction: row;
-        align-items: center;
-        justify-content: space-between;
-        gap: 12px;
-        width: 100%;
-        min-height: 36px;
-        padding: 7px 14px;
-        min-width: 0;
-        box-sizing: border-box;
-    }
-
-    .gds-settings-thumbnailers__entry:hover {
-        background-color: var(--gds-hover);
-    }
-
-    .gds-settings-thumbnailers__entry-identity {
-        display: flex;
-        flex-direction: row;
-        align-items: center;
-        gap: 8px;
-        min-width: 0;
-        flex: 0 1 auto;
-    }
-
-    .gds-settings-thumbnailers__entry-name {
-        font-size: var(--gds-text-sm, 14px);
-        font-weight: 500;
-        color: var(--gds-foreground);
-        overflow: hidden;
-        text-overflow: ellipsis;
-        white-space: nowrap;
-        min-width: 0;
-    }
-
-    .gds-settings-thumbnailers__entry-badge {
-        font-size: var(--gds-text-xs, 12px);
-        padding: 1px 6px;
-        border-radius: 4px;
-        background-color: color-mix(in srgb, var(--gds-primary) 14%, transparent);
-        color: var(--gds-primary);
-        flex: none;
-    }
-
-    .gds-settings-thumbnailers__entry-summary {
-        flex: 1 1 0%;
-        min-width: 0;
-        overflow: hidden;
-        text-overflow: ellipsis;
-        white-space: nowrap;
-        font-size: var(--gds-text-xs, 12px);
-        color: var(--gds-muted-foreground);
-        text-align: right;
-    }
-    "#
-);
+const THUMBNAILERS_CSS: &str = include_css!("thumbnailers.css");
 
 #[derive(Clone, Copy)]
 pub(super) struct Probe {
@@ -250,7 +60,6 @@ impl Probe {
                 probe_fn,
                 |error| ExternalProbeReport {
                     discovered: Vec::new(),
-                    mime_count: 0,
                     sandbox: Err(SandboxError::ProbeFailed(error.to_string())),
                 },
             ),
@@ -426,11 +235,17 @@ impl View {
         );
 
         let commands = ExternalThumbnailers::BWRAP_SUPPORTED.then(|| {
-            self.subform(
-                |p| p.thumbnailers.commands.clone(),
-                |p, v| p.thumbnailers.commands = v,
+            let bwrap = self.binding(
+                |p| p.thumbnailers.commands.bwrap.clone(),
+                |p, v| p.thumbnailers.commands.bwrap = v,
+            );
+            settings::optional_path_setting(
+                "thumbnailers-bwrap-command",
+                Some("thumbnailers-bwrap-hint"),
+                bwrap,
+                None,
+                self.page_focus,
             )
-            .view()
         });
 
         AnyView::new(view! {

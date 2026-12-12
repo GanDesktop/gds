@@ -1,0 +1,35 @@
+.gds-drag-portal-overlay {
+    position: fixed;
+    inset: 0;
+    pointer-events: none;
+}
+
+.gds-drag-card.gds-drag-card {
+    display: flex;
+    flex-direction: column;
+    overflow: hidden;
+    width: 248px;
+    min-width: 248px;
+    max-width: 248px;
+    box-sizing: border-box;
+    padding: 0px;
+    gap: 0px;
+    border-radius: 8px;
+    border: 1px solid var(--gds-border);
+    background: var(--gds-panel);
+    color: var(--gds-panel-foreground);
+    font-family: var(--gds-font-sans);
+    box-shadow: var(--gds-elevation-floating);
+    user-select: none;
+}
+
+.gds-drag-card.gds-drag-card--floating {
+    position: fixed;
+    pointer-events: none;
+}
+
+.gds-drop-target.gds-drop-target[data-drop-active="true"] {
+    background: var(--gds-drag-target);
+    outline: 1px solid var(--gds-primary);
+    outline-offset: -1px;
+}

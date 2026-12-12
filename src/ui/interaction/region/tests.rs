@@ -1,11 +1,9 @@
 use std::cell::RefCell;
 use std::rc::Rc;
-use std::sync::Arc;
 
 use zgui::geom::{CssPx, Point};
-use zgui::platform::{AppHandler, PlatformError, Surface, SurfaceEvent};
+use zgui::platform::{AppHandler, PlatformError, SurfaceEvent};
 use zgui::prelude::*;
-use zgui::runtime::AppError;
 use zgui::view;
 use zgui::vocab::{
     Key, KeyCode, KeyEvent, KeyState, Modifiers, NamedKey, PhysicalKey, PointerAction,
@@ -14,45 +12,8 @@ use zgui::vocab::{
 use zgui_platform_headless::Harness;
 
 use super::{RegionProps, use_focus_visible};
+use crate::app::test_support::noop_renderer;
 use crate::ui::Shortcut;
-
-#[derive(Debug, Default)]
-struct HeadlessSink {
-    atlas: zgui::atlas::MemorySink,
-    target: Option<zgui::render::RenderTarget>,
-}
-
-impl zgui::render::Renderer for HeadlessSink {
-    fn capabilities(&self) -> zgui::render::RenderCapabilities {
-        zgui::render::RenderCapabilities::MINIMAL
-    }
-    fn configure(&mut self, target: zgui::render::RenderTarget) {
-        self.target = Some(target);
-    }
-    fn target(&self) -> Option<zgui::render::RenderTarget> {
-        self.target
-    }
-    fn register_external(
-        &mut self,
-        _texture: zgui::render::ExternalTexture,
-    ) -> zgui::render::TextureHandle {
-        zgui::render::TextureHandle(0)
-    }
-    fn release_external(&mut self, _handle: zgui::render::TextureHandle) {}
-    fn memory(&self) -> zgui::render::MemoryReport {
-        zgui::render::MemoryReport::default()
-    }
-    fn draw(
-        &mut self,
-        _scene: &zgui::scene::Scene,
-        _damage: &zgui::bits::DamageSet,
-    ) -> zgui::render::FrameOutcome {
-        zgui::render::FrameOutcome::Presented(zgui::render::FrameStats::default())
-    }
-    fn texture_sink(&mut self) -> &mut dyn zgui::atlas::TextureSink {
-        &mut self.atlas
-    }
-}
 
 #[test]
 fn region_shows_contour_only_on_direct_keyboard_focus_never_on_bubbling_child_or_pointer() {
@@ -144,11 +105,7 @@ fn region_shows_contour_only_on_direct_keyboard_focus_never_on_bubbling_child_or
     zgui::app()
         .with_title("gds-region-focus-test")
         .with_size(320.0, 200.0)
-        .with_renderer(Box::new(|_surface: &Arc<dyn Surface>, target| {
-            let mut renderer = HeadlessSink::default();
-            zgui::render::Renderer::configure(&mut renderer, target);
-            Ok::<_, AppError>(Box::new(renderer) as Box<dyn zgui::render::Renderer>)
-        }))
+        .with_renderer(Box::new(noop_renderer))
         .run_on(driver, move || {
             let r_ref = NodeRef::new();
             let c_ref = NodeRef::new();

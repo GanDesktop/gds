@@ -1,19 +1,8 @@
 use zgui::prelude::*;
-use zgui::{component, css, view};
+use zgui::{component, include_css, view};
 use zgui_ui::DialogFooterProps as ZuiDialogFooterProps;
 
-const SHEET: &str = css!(
-    r#"
-    .gds-dialog-footer {
-        display: flex;
-        flex-wrap: wrap;
-        align-items: center;
-        justify-content: flex-end;
-        gap: 8px;
-        width: 100%;
-    }
-    "#
-);
+const SHEET: &str = include_css!("footer.css");
 
 /// Footer band aligned to the trailing edge of a GDS modal dialog.
 #[component]

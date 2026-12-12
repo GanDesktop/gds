@@ -1,0 +1,196 @@
+:root {
+    --gds-elevation-tooltip: 0 4px 12px color-mix(in srgb, var(--gds-shadow, #000000) 18%, transparent);
+    --gds-elevation-toast: 0 6px 20px color-mix(in srgb, var(--gds-shadow, #000000) 24%, transparent);
+    --gds-elevation-floating: 0 8px 24px color-mix(in srgb, var(--gds-shadow, #000000) 24%, transparent);
+}
+
+.gds-icon {
+    display: inline-block;
+    flex-shrink: 0;
+    width: var(--gds-icon-size, 16px);
+    height: var(--gds-icon-size, 16px);
+    color: inherit;
+}
+
+.gds-tab-bar.zui-tabs__list[data-variant="line"] {
+    display: inline-flex;
+    flex-direction: row;
+    align-items: center;
+    height: auto;
+    gap: 4px;
+    padding: 0;
+    border-radius: 0;
+    background-color: transparent;
+}
+
+.gds-tab-bar.zui-tabs__list[data-variant="line"] .zui-tabs__trigger {
+    display: inline-flex;
+    flex: 0 0 auto;
+    align-items: center;
+    justify-content: center;
+    gap: 6px;
+    height: 32px;
+    padding: 0 12px;
+    border: none;
+    border-radius: var(--gds-radius-control, 6px);
+    background-color: transparent;
+    color: var(--gds-muted-foreground);
+    font-size: var(--gds-text-sm, 14px);
+    font-weight: 500;
+    box-shadow: none;
+    cursor: pointer;
+    user-select: none;
+    transition:
+        background-color var(--gds-motion-fast, 100ms) var(--gds-motion-ease-out, cubic-bezier(0, 0, 0.2, 1)),
+        color var(--gds-motion-fast, 100ms) var(--gds-motion-ease-out, cubic-bezier(0, 0, 0.2, 1));
+}
+
+.gds-tab-bar.zui-tabs__list[data-variant="line"] .zui-tabs__trigger:hover {
+    background-color: var(--gds-hover);
+    color: var(--gds-foreground);
+}
+
+.gds-tab-bar.zui-tabs__list[data-variant="line"] .zui-tabs__trigger:active {
+    background-color: var(--gds-pressed);
+}
+
+.gds-tab-bar.zui-tabs__list[data-variant="line"] .zui-tabs__trigger[data-state="active"],
+.gds-tab-bar.zui-tabs__list[data-variant="line"] .zui-tabs__trigger[data-state="active"]:hover,
+.gds-tab-bar.zui-tabs__list[data-variant="line"] .zui-tabs__trigger[data-state="active"]:active {
+    background-color: var(--gds-selection);
+    color: var(--gds-selection-foreground);
+    border-color: transparent;
+    box-shadow: none;
+}
+
+.gds-tab-bar.zui-tabs__list[data-variant="line"] .zui-tabs__trigger:focus:not(:focus-visible) {
+    outline: none;
+    box-shadow: none;
+}
+
+.gds-tab-bar.zui-tabs__list[data-variant="line"] .zui-tabs__trigger:focus-visible {
+    outline: 1px solid var(--gds-primary);
+    outline-offset: -1px;
+    border-color: transparent;
+    box-shadow: none;
+}
+
+.gds-tab-bar.zui-tabs__list[data-variant="line"] .zui-tabs__trigger::after,
+.gds-tab-bar.zui-tabs__list[data-variant="line"] .zui-tabs__trigger[data-state="active"]::after {
+    display: none;
+    opacity: 0;
+}
+
+.gds-tab-bar .gds-icon {
+    flex: none;
+}
+
+.gds-frame {
+    display: flex;
+    flex-direction: column;
+    width: 100%;
+    height: 100%;
+    min-width: 0;
+    min-height: 0;
+    border-radius: var(--gds-radius-window, 0px);
+    border: 1px solid var(--gds-border);
+    overflow: hidden;
+    color: var(--gds-foreground);
+    font-family: var(--gds-font-sans);
+    font-size: var(--gds-text-sm, 14px);
+}
+
+.gds-frame-content {
+    display: flex;
+    flex-direction: column;
+    flex: 1 1 0px;
+    min-width: 0;
+    min-height: 0;
+    background: transparent;
+}
+
+.gds-toolbar {
+    display: flex;
+    flex-direction: row;
+    align-items: center;
+    height: var(--gds-toolbar-height, 48px);
+    flex-shrink: 0;
+}
+
+.gds-footer {
+    display: flex;
+    flex-direction: row;
+    align-items: center;
+    height: var(--gds-footer-height, 32px);
+    flex-shrink: 0;
+}
+
+.gds-region-surface:focus:not(:focus-visible) {
+    outline: none;
+}
+
+.gds-region-surface:focus-visible,
+.zui-scroll-area__viewport.zui-scroll-area__viewport:focus-visible,
+.zui-dialog__dismiss.zui-dialog__dismiss:focus-visible {
+    outline: 1px solid var(--gds-primary);
+    outline-offset: -1px;
+    box-shadow: none;
+}
+
+.zui-button .gds-icon,
+.zui-button .gds-spinner {
+    pointer-events: none;
+    flex: none;
+}
+
+.zui-menu__item.zui-menu__item:not(.zui-menu__item--destructive):hover,
+.zui-menu__item.zui-menu__item:not(.zui-menu__item--destructive):focus,
+.zui-menu__item.zui-menu__item[data-state="open"]:not(.zui-menu__item--destructive),
+.zui-select__item.zui-select__item[data-active="true"] {
+    background-color: var(--gds-hover);
+    color: var(--zui-color-popover-foreground);
+}
+
+.zui-menu__item.zui-menu__item:not(.zui-menu__item--destructive):active,
+.zui-select__item.zui-select__item:active {
+    background-color: var(--gds-pressed);
+}
+
+.zui-empty__title.zui-empty__title {
+    font-size: var(--gds-text-md, 16px);
+}
+
+.zui-empty__description.zui-empty__description {
+    font-size: var(--gds-text-sm, 14px);
+}
+
+.gds-disclosure {
+    display: flex;
+    flex-direction: column;
+    width: 100%;
+}
+
+.gds-disclosure__trigger {
+    display: flex;
+    flex-direction: row;
+    align-items: center;
+    gap: 6px;
+    cursor: pointer;
+    background: transparent;
+    border: none;
+    padding: 4px 6px;
+    border-radius: var(--gds-radius-control, 6px);
+    color: var(--gds-foreground);
+}
+
+.gds-disclosure__trigger:hover {
+    background: var(--gds-hover);
+}
+
+.gds-disclosure-icon {
+    display: inline-flex;
+    align-items: center;
+    justify-content: center;
+    flex: none;
+    color: inherit;
+}

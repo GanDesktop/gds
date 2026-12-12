@@ -35,7 +35,7 @@ Files offers local selections to other windows on backends with native drag-sour
 
 ## Local Operations, Trash & Desktop Handoff
 
-- **Non-destructive conflict policy**: Copy, cut, paste, drag-and-drop, new folder (`Ctrl+Shift+N`), and `F2` rename never silently overwrite existing targets or merge directories; paste conflicts open a rename/cancel dialog suggesting an available name.
+- **Non-destructive conflict policy**: Copy, cut, paste, drag-and-drop, new folder (`Ctrl+Shift+N`), and `F2` rename never silently overwrite existing targets; paste conflicts open an interactive conflict dialog with directional source/destination previews offering **Replace**, **Merge** (recursive for directories), inline **Rename** (with live collision validation), **Skip**, **Abort**, and **Apply to all**.
 - **FreeDesktop Trash 1.0**: Supports home (`$XDG_DATA_HOME/Trash`) and per-volume (`.Trash-$uid` / `.Trash/$uid`) trash directories, preserving raw Unix path bytes, rejecting `..` traversal, and requiring destructive confirmation for `Shift+Delete` and Empty Trash.
 - **Opening files & archives**: Regular files open via the XDG OpenURI / AppChooser portals; executable scripts and `.desktop` files require explicit chooser confirmation. Archive files (`.zip`, `.7z`, `.tar`, `.tar.gz`) open in external archive managers.
 - **`org.freedesktop.FileManager1`**: Exports `ShowFolders`, `ShowItems`, and `ShowItemProperties` (`gds-files --dbus-service`), grouping revealed items into tabs and forwarding Wayland/X11 startup activation tokens without stealing an already owned bus name.
@@ -43,7 +43,7 @@ Files offers local selections to other windows on backends with native drag-sour
 
 ## Subsystem References
 
-- [Custom Context Menu Actions & Scripts](context-menu-actions.md) ([简体中文](i18n/zh-CN/context-menu-actions.md))
+- [JavaScript Plugins (`plugins/`) & Scripts (`scripts/`)](plugins-js.md) ([简体中文](i18n/zh-CN/plugins-js.md))
 - [FreeDesktop / XDG Compliance Review](freedesktop-compliance.md)
 - [File Picker CLI & Portal Protocol](picker.md)
 - [SFTP & SMB Network Locations](network.md)

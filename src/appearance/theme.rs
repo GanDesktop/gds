@@ -339,23 +339,11 @@ impl Appearance {
         self.prepare_with_snapshot(window_appearance, &DesktopSnapshot::current(), None)
     }
 
-    /// Read and validate one complete palette for a known platform appearance, honoring
-    /// cooperative cancellation during blocking provider I/O (such as Noctalia template sync).
-    ///
-    /// # Errors
-    /// Reports cancellation, invalid opacity, unavailable source files, or malformed palette data.
-    pub fn prepare_cancellable(
-        &self,
-        window_appearance: Mode,
-        cancel: &CancellationToken,
-    ) -> Result<Prepared, Error> {
-        self.prepare_with_snapshot(window_appearance, &DesktopSnapshot::current(), Some(cancel))
-    }
-
     /// Read and validate one complete palette using an explicit contrast preference.
     ///
     /// # Errors
     /// Reports invalid opacity, unavailable source files or malformed palette data.
+    #[cfg(test)]
     pub fn prepare_with_contrast(
         &self,
         window_appearance: Mode,

@@ -9,7 +9,7 @@ use zgui::reactive::{LocalStorage, Memo, RwSignal, Signal, StoredValue, on_clean
 use zgui::view::time::{IntervalHandle, set_interval};
 use zgui::view::{Either, events, install_stylesheet};
 use zgui::vocab::{Key, Modifiers, NamedKey, Role};
-use zgui::{component, css, view};
+use zgui::{component, include_css, view};
 use zgui_ui::prelude::*;
 
 use crate::app::Gds;
@@ -24,140 +24,7 @@ pub(crate) const REFRESH: Duration = Duration::from_millis(250);
 const ROW_HEIGHT: f32 = 30.0;
 const SHEET: &str = "gds-task-manager";
 
-const TASK_MANAGER_CSS: &str = css!(
-    r#"
-.gds-tasks-root {
-    display: flex;
-    flex-direction: column;
-    flex: 1 1 0;
-    width: 100%;
-    height: 100%;
-    min-width: 0;
-    min-height: 0;
-    background: transparent;
-}
-.gds-tasks-header {
-    display: flex;
-    flex-direction: row;
-    align-items: center;
-    gap: 8px;
-    padding: 12px 12px 8px 12px;
-    background: transparent;
-    color: var(--gds-muted-foreground);
-    font-size: var(--gds-text-xs, 12px);
-}
-.gds-tasks-col-name {
-    flex: 1 1 0;
-    min-width: 0;
-    overflow: hidden;
-    text-overflow: ellipsis;
-    white-space: nowrap;
-}
-.gds-tasks-col-exec {
-    width: 130px;
-    flex-shrink: 0;
-    overflow: hidden;
-    text-overflow: ellipsis;
-    white-space: nowrap;
-    color: var(--gds-muted-foreground);
-}
-.gds-tasks-col-age {
-    width: 75px;
-    flex-shrink: 0;
-    white-space: nowrap;
-    color: var(--gds-muted-foreground);
-}
-.gds-tasks-row[data-selected="true"] .gds-tasks-col-exec,
-.gds-tasks-row[data-selected="true"] .gds-tasks-col-age,
-.gds-tasks-row[data-selected="true"] .gds-tasks-row-id {
-    color: inherit;
-}
-.gds-tasks-body {
-    flex: 1 1 0;
-    min-height: 0;
-    width: 100%;
-    overflow: hidden;
-    display: flex;
-    flex-direction: column;
-}
-.gds-tasks-list {
-    flex: 1 1 0;
-    min-height: 0;
-    width: 100%;
-    height: 100%;
-    overflow-x: hidden;
-}
-.gds-list-row.gds-tasks-row {
-    min-height: 0;
-    padding: 0 12px;
-    display: flex;
-    flex-direction: row;
-    align-items: center;
-    gap: 8px;
-    width: 100%;
-    height: 30px;
-    font-size: var(--gds-text-xs, 12px);
-    cursor: pointer;
-    box-sizing: border-box;
-}
-.gds-tasks-chevron {
-    width: 20px;
-    height: 100%;
-    display: flex;
-    align-items: center;
-    justify-content: center;
-    flex-shrink: 0;
-}
-.gds-tasks-row-status {
-    color: var(--gds-muted-foreground);
-}
-.gds-tasks-row-status[data-cancelling] {
-    color: var(--gds-error);
-}
-.gds-tasks-row[data-selected="true"] .gds-tasks-row-status {
-    color: inherit;
-}
-.gds-tasks-row-name {
-    flex: 1 1 0;
-    min-width: 0;
-    display: flex;
-    flex-direction: row;
-    align-items: center;
-    gap: 4px;
-}
-.gds-tasks-row-title {
-    min-width: 0;
-    overflow: hidden;
-    text-overflow: ellipsis;
-    white-space: nowrap;
-}
-.gds-tasks-row-id {
-    color: var(--gds-muted-foreground);
-    font-family: var(--gds-font-mono);
-    font-size: var(--gds-text-2xs, 10px);
-    flex-shrink: 0;
-}
-.gds-tasks-empty {
-    padding: 12px;
-    flex-shrink: 0;
-    font-size: var(--gds-text-sm, 14px);
-    color: var(--gds-muted-foreground);
-}
-.gds-tasks-detail {
-    max-height: 180px;
-    flex-shrink: 0;
-    border-top: 1px solid var(--gds-border);
-    background: transparent;
-    padding: 12px;
-    overflow-y: auto;
-    font-family: var(--gds-font-mono);
-    font-size: var(--gds-text-xs, 12px);
-    white-space: pre-wrap;
-    overflow-wrap: anywhere;
-    user-select: text;
-}
-"#
-);
+const TASK_MANAGER_CSS: &str = include_css!("task_manager.css");
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 enum Row {
@@ -289,6 +156,29 @@ fn select_with_keyboard(
     }
 }
 
+fn find_by_id<T>(items: &[T], index: usize, id: u64, item_id: impl Fn(&T) -> u64) -> Option<&T> {
+    items
+        .get(index)
+        .filter(|item| item_id(item) == id)
+        .or_else(|| items.iter().find(|item| item_id(item) == id))
+}
+
+fn render_row_identity(
+    title: Signal<String, LocalStorage>,
+    id_text: Signal<String, LocalStorage>,
+    cancelling: Signal<bool, LocalStorage>,
+    status: Signal<String, LocalStorage>,
+) -> impl IntoView {
+    view! {
+        text(class = "gds-tasks-row-title") {{move || title.get()}}
+        text(class = "gds-tasks-row-id") {{move || id_text.get()}}
+        text(
+            class = "gds-tasks-row-status",
+            attr:data-cancelling = move || cancelling.get().then(|| "true".to_owned()),
+        ) {{move || status.get()}}
+    }
+}
+
 fn render_scope_row(
     row_entry: Memo<Option<Row>>,
     snapshot: RwSignal<TaskSnapshot, LocalStorage>,
@@ -306,11 +196,7 @@ fn render_scope_row(
             return None;
         };
         snapshot.with(|snap| {
-            let scope = snap
-                .scopes
-                .get(index)
-                .filter(|s| s.id == id)
-                .or_else(|| snap.scopes.iter().find(|s| s.id == id))?;
+            let scope = find_by_id(&snap.scopes, index, id, |s| s.id)?;
             Some(ScopeRowData {
                 id,
                 depth,
@@ -338,6 +224,18 @@ fn render_scope_row(
         let sel = selected.get();
         scope_data.with(|data| data.as_ref().is_some_and(|scope| sel == Some(scope.id)))
     });
+    let title = Signal::derive_local(move || {
+        scope_data.with(|data| data.as_ref().map_or_else(String::new, |s| s.name.clone()))
+    });
+    let id_text = Signal::derive_local(move || {
+        scope_data.with(|data| {
+            data.as_ref()
+                .map_or_else(String::new, |s| format!("#{}", s.id))
+        })
+    });
+    let cancelling = Signal::derive_local(move || {
+        scope_data.with(|data| data.as_ref().is_some_and(|s| s.cancelling))
+    });
     let badge_label = Signal::derive_local(move || {
         scope_data.with(|data| {
             let Some(scope) = data.as_ref() else {
@@ -364,12 +262,7 @@ fn render_scope_row(
             },
             tabindex = Focus::Sequential,
             a11y:role = Role::Button,
-            a11y:label = move || {
-                let name = scope_data
-                    .with(|data| data.as_ref().map_or_else(String::new, |scope| scope.name.clone()));
-                let badge = badge_label.get();
-                format!("{name}, {badge}")
-            },
+            a11y:label = move || format!("{}, {}", title.get(), badge_label.get()),
             attr:data-task-scope = move || {
                 scope_data.with(|data| data.as_ref().map(|scope| scope.id.to_string()))
             },
@@ -424,26 +317,7 @@ fn render_scope_row(
                         Either::Right(view! { box(class = "gds-tasks-chevron") {} })
                     }
                 }}
-                text(class = "gds-tasks-row-title") {{move || {
-                    scope_data.with(|data| {
-                        data.as_ref()
-                            .map_or_else(String::new, |scope| scope.name.clone())
-                    })
-                }}}
-                text(class = "gds-tasks-row-id") {{move || {
-                    scope_data.with(|data| {
-                        data.as_ref()
-                            .map_or_else(String::new, |scope| format!("#{}", scope.id))
-                    })
-                }}}
-                text(
-                    class = "gds-tasks-row-status",
-                    attr:data-cancelling = move || {
-                        scope_data
-                            .with(|data| data.as_ref().is_some_and(|scope| scope.cancelling))
-                            .then(|| "true".to_owned())
-                    },
-                ) {{move || badge_label.get()}}
+                {render_row_identity(title, id_text, cancelling, badge_label)}
             }
         }
     }
@@ -459,11 +333,7 @@ fn render_task_row(
             return None;
         };
         snapshot.with(|snap| {
-            let task = snap
-                .tasks
-                .get(index)
-                .filter(|t| t.id == id)
-                .or_else(|| snap.tasks.iter().find(|t| t.id == id))?;
+            let task = find_by_id(&snap.tasks, index, id, |t| t.id)?;
             Some(TaskRowMeta {
                 id,
                 depth,
@@ -478,18 +348,26 @@ fn render_task_row(
             return String::new();
         };
         snapshot.with(|snap| {
-            snap.tasks
-                .get(index)
-                .filter(|t| t.id == id)
-                .or_else(|| snap.tasks.iter().find(|t| t.id == id))
-                .map_or_else(String::new, |task| {
-                    format!("{:.1} s", task.age.as_secs_f64())
-                })
+            find_by_id(&snap.tasks, index, id, |t| t.id).map_or_else(String::new, |task| {
+                format!("{:.1} s", task.age.as_secs_f64())
+            })
         })
     });
     let is_selected = Memo::new(move |_| {
         let sel = selected.get();
         task_meta.with(|data| data.as_ref().is_some_and(|task| sel == Some(task.id)))
+    });
+    let title = Signal::derive_local(move || {
+        task_meta.with(|data| data.as_ref().map_or_else(String::new, |t| t.name.clone()))
+    });
+    let id_text = Signal::derive_local(move || {
+        task_meta.with(|data| {
+            data.as_ref()
+                .map_or_else(String::new, |t| format!("#{}", t.id))
+        })
+    });
+    let cancelling = Signal::derive_local(move || {
+        task_meta.with(|data| data.as_ref().is_some_and(|t| t.cancelling))
     });
     let status_label = Signal::derive_local(move || {
         task_meta.with(|data| {
@@ -521,13 +399,7 @@ fn render_task_row(
             },
             tabindex = Focus::Sequential,
             a11y:role = Role::Button,
-            a11y:label = move || {
-                let name = task_meta
-                    .with(|data| data.as_ref().map_or_else(String::new, |task| task.name.clone()));
-                let exec = exec_text.get();
-                let status = status_label.get();
-                format!("{name}, {exec}, {status}")
-            },
+            a11y:label = move || format!("{}, {}, {}", title.get(), exec_text.get(), status_label.get()),
             attr:data-task-entry = move || {
                 task_meta.with(|data| data.as_ref().map(|task| task.id.to_string()))
             },
@@ -545,26 +417,7 @@ fn render_task_row(
             },
         ) {
             box(class = "gds-tasks-row-name") {
-                text(class = "gds-tasks-row-title") {{move || {
-                    task_meta.with(|data| {
-                        data.as_ref()
-                            .map_or_else(String::new, |task| task.name.clone())
-                    })
-                }}}
-                text(class = "gds-tasks-row-id") {{move || {
-                    task_meta.with(|data| {
-                        data.as_ref()
-                            .map_or_else(String::new, |task| format!("#{}", task.id))
-                    })
-                }}}
-                text(
-                    class = "gds-tasks-row-status",
-                    attr:data-cancelling = move || {
-                        task_meta
-                            .with(|data| data.as_ref().is_some_and(|task| task.cancelling))
-                            .then(|| "true".to_owned())
-                    },
-                ) {{move || status_label.get()}}
+                {render_row_identity(title, id_text, cancelling, status_label)}
             }
             text(class = "gds-tasks-col-exec") {{move || exec_text.get()}}
             text(class = "gds-tasks-col-age") {{move || age_text.get()}}

@@ -20,6 +20,7 @@ use zgui_ui_primitives::{Align, Binding, Placement, Side};
 use super::super::inspection::Inspection;
 use super::actions::{show_about, show_help};
 use super::columns::{apply_columns, columns_dialog};
+use super::custom_actions;
 use super::entries::context_popup_entries;
 use crate::{
     entities::{file::ViewMode, location::Location},
@@ -248,6 +249,11 @@ fn render_context_popup_entries(ctx: &Context) -> Vec<AnyView> {
     render_entries(entries)
 }
 
+fn open_context_surface(ctx: &Context, surface: Surface) {
+    ctx.services().menus.set_surface(surface.clone());
+    custom_actions::start_plugin_menu_probe(ctx, &surface);
+}
+
 fn context_popup(ctx: &Context) -> AnyView {
     let descriptor = Signal::derive_local({
         let ctx = ctx.clone();
@@ -257,19 +263,28 @@ fn context_popup(ctx: &Context) -> AnyView {
             ContextPopupDescriptor::from_surface(&ctx, &surface)
         }
     });
-    let generation = RwSignal::new_local(0_u64);
+    let generation = ctx.services().menus.plugin_probe.generation();
+    let gen_ctx = ctx.clone();
     let gen_fx = RenderEffect::new(move |prev: Option<Option<ContextPopupDescriptor>>| {
         let current = descriptor.get();
         if let (Some(Some(prior)), Some(cur)) = (&prev, &current)
             && prior != cur
         {
-            generation.update(|g| *g = g.saturating_add(1));
+            gen_ctx.services().menus.plugin_probe.bump_generation();
         }
         current
     });
     on_cleanup_local(move || drop(gen_fx));
 
-    let position = Signal::derive_local(move || descriptor.get().map(|desc| desc.position()));
+    let hold_ctx = ctx.clone();
+    let position = Signal::derive_local(move || {
+        let desc = descriptor.get();
+        if hold_ctx.services().menus.plugin_probe.holding_popup() {
+            None
+        } else {
+            desc.map(|desc| desc.position())
+        }
+    });
     let close = ctx.clone();
     let entries_ctx = ctx.clone();
     AnyView::new(view! {
@@ -510,26 +525,33 @@ pub(super) fn show_context_menu(ctx: &Context) {
 
     if let Some((index, target)) = target {
         let (x, y) = selection_menu_position(ctx, index, grid, scale, port);
-        ctx.services().menus.surface.set(Surface::Selection {
+        let surface = Surface::Selection {
             target: ctx.read_untracked(|state| SelectionTarget::from_state(state, target)),
             x,
             y,
-        });
+        };
+        open_context_surface(ctx, surface);
     } else if ctx
         .read_untracked(|state| matches!(state.tab().navigation.location(), Location::Trash))
     {
         let tab = ctx.read_untracked(|state| state.tab().id);
-        ctx.services().menus.surface.set(Surface::Trash {
-            tab,
-            x: port.x + 11.0,
-            y: port.y + 11.0,
-        });
+        open_context_surface(
+            ctx,
+            Surface::Trash {
+                tab,
+                x: port.x + 11.0,
+                y: port.y + 11.0,
+            },
+        );
     } else if let Some(target) = ctx.read_untracked(DirectoryTarget::from_state) {
-        ctx.services().menus.surface.set(Surface::Directory {
-            target,
-            x: port.x + 11.0,
-            y: port.y + 11.0,
-        });
+        open_context_surface(
+            ctx,
+            Surface::Directory {
+                target,
+                x: port.x + 11.0,
+                y: port.y + 11.0,
+            },
+        );
     }
 }
 
@@ -550,13 +572,14 @@ pub(super) fn row_menu(ctx: &Context, target_view: AnyView, index: usize) -> Any
                     });
                     if let Some(current_index) = current_index {
                         LocalOps(&open).select_context(current_index);
-                        open.services().menus.surface.set(Surface::Selection {
+                        let surface = Surface::Selection {
                             target: open.read_untracked(|state| {
                                 SelectionTarget::from_state(state, clicked.clone())
                             }),
                             x: ev.position.x.0,
                             y: ev.position.y.0,
-                        });
+                        };
+                        open_context_surface(&open, surface);
                     }
                 }
             }
@@ -589,19 +612,13 @@ pub(super) fn context_menu_region(
                 if ev.button == Some(PointerButton::Secondary) {
                     ev.prevent_default();
                     ev.stop_propagation();
-                    open_ptr
-                        .services().menus
-                        .surface
-                        .set(build_ptr(ev.position.x.0, ev.position.y.0));
+                    open_context_surface(&open_ptr, build_ptr(ev.position.x.0, ev.position.y.0));
                 }
             },
             on:context_menu = move |ev: &mut EventCx<'_, events::ContextMenu>| {
                 ev.prevent_default();
                 ev.stop_propagation();
-                open_ctx
-                    .services().menus
-                    .surface
-                    .set(build_ctx(ev.position.x.0, ev.position.y.0));
+                open_context_surface(&open_ctx, build_ctx(ev.position.x.0, ev.position.y.0));
             },
             on:key_down = move |ev: &mut EventCx<'_, events::KeyDown>| {
                 if is_context_menu_shortcut(ev)
@@ -612,7 +629,7 @@ pub(super) fn context_menu_region(
                     let y = (bounds.origin.y.0 + bounds.size.height.0 * 0.5) / scale;
                     ev.prevent_default();
                     ev.stop_propagation();
-                    open_key.services().menus.surface.set(build(x, y));
+                    open_context_surface(&open_key, build(x, y));
                 }
             }
         ) {
@@ -627,15 +644,9 @@ pub(super) fn directory_menu(ctx: &Context, target_view: AnyView) -> AnyView {
         if let Some(tab) = open.read_untracked(|state| {
             matches!(state.tab().navigation.location(), Location::Trash).then_some(state.tab().id)
         }) {
-            open.services()
-                .menus
-                .surface
-                .set(Surface::Trash { tab, x, y });
+            open_context_surface(&open, Surface::Trash { tab, x, y });
         } else if let Some(target) = open.read_untracked(DirectoryTarget::from_state) {
-            open.services()
-                .menus
-                .surface
-                .set(Surface::Directory { target, x, y });
+            open_context_surface(&open, Surface::Directory { target, x, y });
         }
     };
     let trigger_menu = trigger.clone();

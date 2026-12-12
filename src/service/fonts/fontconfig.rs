@@ -2,7 +2,6 @@
 
 use std::{
     env, fs,
-    os::unix::fs::MetadataExt as _,
     path::{Path, PathBuf},
     sync::Mutex,
 };
@@ -11,8 +10,9 @@ use directories::BaseDirs;
 use serde::{Deserialize, Serialize};
 
 use super::{SYSTEM_FAMILY, SYSTEM_MONO_FAMILY};
+use crate::persistence::path_stamp::PathStamp;
 
-const SCHEMA_VERSION: u32 = 1;
+const SCHEMA_VERSION: u32 = 2;
 const CACHE_SUBPATH: &str = "gds/typography.json";
 const ENV_KEYS: [&str; 9] = [
     "HOME",
@@ -62,26 +62,6 @@ struct CacheEntry {
     watched: Vec<PathStamp>,
 }
 
-#[derive(Clone, Debug, Deserialize, Serialize, PartialEq, Eq)]
-struct PathStamp {
-    path: PathBuf,
-    state: PathState,
-}
-
-#[derive(Clone, Debug, Deserialize, Serialize, PartialEq, Eq)]
-#[serde(tag = "kind", rename_all = "snake_case")]
-enum PathState {
-    Missing,
-    Present {
-        is_dir: bool,
-        link_target: Option<PathBuf>,
-        mtime_sec: i64,
-        mtime_nsec: u32,
-        size: u64,
-        ino: u64,
-    },
-}
-
 #[derive(Default)]
 pub(crate) struct Catalog {
     defaults: Mutex<Option<CacheEntry>>,
@@ -120,14 +100,14 @@ fn cached_installed_families_with(
     if let Some(cached) = guard.as_ref()
         && !cached.watched.is_empty()
         && cached.env == env_snapshot
-        && stamps_match(&cached.watched)
+        && PathStamp::all_unchanged(&cached.watched)
     {
         return cached.families.clone();
     }
     let queried = query();
     *guard = (!queried.watched.is_empty()).then(|| InstalledCache {
         env: env_snapshot,
-        watched: stamp_paths(&queried.watched),
+        watched: PathStamp::capture_all(&queried.watched),
         families: queried.families.clone(),
     });
     queried.families
@@ -172,7 +152,7 @@ fn load_defaults(
         sans_serif: queried.sans_serif,
         monospace: queried.monospace,
         env,
-        watched: stamp_paths(&queried.watched),
+        watched: PathStamp::capture_all(&queried.watched),
     };
     if !entry.watched.is_empty()
         && let (Some(file), Ok(encoded)) = (file, serde_json::to_vec(&entry))
@@ -192,7 +172,7 @@ impl CacheEntry {
             && !self.monospace.is_empty()
             && !self.watched.is_empty()
             && self.env == env
-            && stamps_match(&self.watched)
+            && PathStamp::all_unchanged(&self.watched)
     }
 
     fn families(&self) -> SystemFamilies {
@@ -208,43 +188,6 @@ fn current_env() -> Vec<(String, Option<String>)> {
         .iter()
         .map(|key| ((*key).to_owned(), env::var(key).ok()))
         .collect()
-}
-
-fn stamps_match(watched: &[PathStamp]) -> bool {
-    watched
-        .iter()
-        .all(|item| stamp_path(&item.path) == item.state)
-}
-
-fn stamp_paths(paths: &[PathBuf]) -> Vec<PathStamp> {
-    paths
-        .iter()
-        .map(|watched_path| PathStamp {
-            path: watched_path.clone(),
-            state: stamp_path(watched_path),
-        })
-        .collect()
-}
-
-fn stamp_path(path: &Path) -> PathState {
-    let Ok(link_meta) = fs::symlink_metadata(path) else {
-        return PathState::Missing;
-    };
-    let link_target = link_meta
-        .file_type()
-        .is_symlink()
-        .then(|| fs::read_link(path).ok())
-        .flatten();
-    let target_meta = fs::metadata(path).unwrap_or(link_meta);
-    let mtime_nsec = u32::try_from(target_meta.mtime_nsec()).unwrap_or(0);
-    PathState::Present {
-        is_dir: target_meta.is_dir(),
-        link_target,
-        mtime_sec: target_meta.mtime(),
-        mtime_nsec,
-        size: target_meta.len(),
-        ino: target_meta.ino(),
-    }
 }
 
 fn query_system_families() -> QueriedFamilies {

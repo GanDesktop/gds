@@ -291,7 +291,7 @@ fn make_png_chunk(kind: [u8; 4], data: &[u8]) -> Vec<u8> {
     out.extend_from_slice(&(data.len() as u32).to_be_bytes());
     out.extend_from_slice(&kind);
     out.extend_from_slice(data);
-    let crc = crate::service::image::svgz::crc32(&out[4..]);
+    let crc = crc32fast::hash(&out[4..]);
     out.extend_from_slice(&crc.to_be_bytes());
     out
 }
@@ -319,22 +319,10 @@ fn inject_jpeg_segment_before_eoi(jpeg: &[u8], marker: u8, payload: &[u8]) -> Ve
 }
 
 fn compress_zlib_stored(raw: &[u8]) -> Vec<u8> {
-    // Valid RFC 1950 zlib stream wrapping a single stored DEFLATE block (`BFINAL=1, BTYPE=0`).
-    let mut adler_a = 1u32;
-    let mut adler_b = 0u32;
-    for &byte in raw {
-        adler_a = (adler_a + u32::from(byte)) % 65521;
-        adler_b = (adler_b + adler_a) % 65521;
-    }
-    let adler = (adler_b << 16) | adler_a;
-    let len = raw.len() as u16;
-    let mut out = Vec::with_capacity(raw.len() + 11);
-    out.extend_from_slice(&[0x78, 0x01, 0x01]);
-    out.extend_from_slice(&len.to_le_bytes());
-    out.extend_from_slice(&(!len).to_le_bytes());
-    out.extend_from_slice(raw);
-    out.extend_from_slice(&adler.to_be_bytes());
-    out
+    use std::io::Write as _;
+    let mut enc = flate2::write::ZlibEncoder::new(Vec::new(), flate2::Compression::none());
+    enc.write_all(raw).expect("write zlib");
+    enc.finish().expect("finish zlib")
 }
 
 #[test]

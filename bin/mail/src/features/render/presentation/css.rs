@@ -1,3 +1,5 @@
+use std::cell::Cell;
+
 use cssparser::{
     AtRuleParser, CowRcStr, DeclarationParser, Delimiter, ParseError, Parser, ParserInput,
     ParserState, QualifiedRuleParser, RuleBodyItemParser, RuleBodyParser, StyleSheetParser, Token,
@@ -7,19 +9,257 @@ use super::resources::Images;
 
 type CssResult<'i> = Result<String, ParseError<'i, ()>>;
 
+#[derive(Default)]
+pub(super) struct ThemeCollector {
+    explicit_dark_css: Cell<bool>,
+    color_scheme_dark: Cell<bool>,
+    has_color_styling: Cell<bool>,
+}
+
+impl ThemeCollector {
+    pub(super) fn mark_explicit_dark_css(&self) {
+        self.explicit_dark_css.set(true);
+    }
+
+    pub(super) fn mark_color_scheme_dark(&self) {
+        self.color_scheme_dark.set(true);
+    }
+
+    pub(super) fn mark_color_styling(&self) {
+        self.has_color_styling.set(true);
+    }
+
+    pub(super) fn explicit_dark_css(&self) -> bool {
+        self.explicit_dark_css.get()
+    }
+
+    pub(super) fn color_scheme_dark(&self) -> bool {
+        self.color_scheme_dark.get()
+    }
+
+    pub(super) fn has_color_styling(&self) -> bool {
+        self.has_color_styling.get()
+    }
+}
+
 struct Rules<'a> {
     images: &'a Images,
+    theme: &'a ThemeCollector,
     depth: usize,
+    strip_box_size: bool,
 }
 
-pub(super) fn declarations(source: &str, images: &Images) -> String {
+pub(super) fn declarations(source: &str, images: &Images, theme: &ThemeCollector) -> String {
     let mut input = ParserInput::new(source);
-    Rules { images, depth: 0 }.body(&mut Parser::new(&mut input))
+    Rules {
+        images,
+        theme,
+        depth: 0,
+        strip_box_size: false,
+    }
+    .body(&mut Parser::new(&mut input))
 }
 
-pub(super) fn stylesheet(source: &str, images: &Images) -> String {
+pub(super) fn alt_declarations(source: &str, images: &Images, theme: &ThemeCollector) -> String {
     let mut input = ParserInput::new(source);
-    Rules { images, depth: 0 }.sheet(&mut Parser::new(&mut input))
+    Rules {
+        images,
+        theme,
+        depth: 0,
+        strip_box_size: true,
+    }
+    .body(&mut Parser::new(&mut input))
+}
+
+pub(super) fn stylesheet(source: &str, images: &Images, theme: &ThemeCollector) -> String {
+    let mut input = ParserInput::new(source);
+    Rules {
+        images,
+        theme,
+        depth: 0,
+        strip_box_size: false,
+    }
+    .sheet(&mut Parser::new(&mut input))
+}
+
+/// Detect whether a CSS media query targets `prefers-color-scheme: dark`.
+pub(super) fn media_query_targets_dark(query: &str) -> bool {
+    let mut input = ParserInput::new(query);
+    let mut parser = Parser::new(&mut input);
+    tokens_target_dark_scheme(&mut parser, 0)
+}
+
+fn tokens_target_dark_scheme(parser: &mut Parser<'_, '_>, depth: usize) -> bool {
+    if depth > 16 {
+        return false;
+    }
+    let mut expect_colon = false;
+    let mut expect_dark = false;
+    while let Ok(token) = parser.next().cloned() {
+        match token {
+            Token::Ident(ref ident) if ident.eq_ignore_ascii_case("prefers-color-scheme") => {
+                expect_colon = true;
+                expect_dark = false;
+            }
+            Token::Colon if expect_colon => {
+                expect_colon = false;
+                expect_dark = true;
+            }
+            Token::Ident(ref ident) if expect_dark => {
+                if ident.eq_ignore_ascii_case("dark") {
+                    return true;
+                }
+                expect_dark = false;
+            }
+            Token::ParenthesisBlock => {
+                expect_colon = false;
+                expect_dark = false;
+                if parser
+                    .parse_nested_block(|nested| {
+                        Ok::<bool, ParseError<'_, ()>>(tokens_target_dark_scheme(nested, depth + 1))
+                    })
+                    .unwrap_or(false)
+                {
+                    return true;
+                }
+            }
+            _ => {
+                expect_colon = false;
+                expect_dark = false;
+            }
+        }
+    }
+    false
+}
+
+/// Inspect a sanitized CSS `color-scheme` value or `<meta name="color-scheme">` content.
+pub(super) fn record_color_scheme_value(value: &str, theme: &ThemeCollector) {
+    let base = value.split('!').next().unwrap_or(value);
+    let mut saw_dark = false;
+    let mut saw_light = false;
+    for word in base.split_whitespace() {
+        if word.eq_ignore_ascii_case("dark") {
+            saw_dark = true;
+        } else if word.eq_ignore_ascii_case("light") {
+            saw_light = true;
+        }
+    }
+    if saw_dark {
+        theme.mark_color_scheme_dark();
+    } else if saw_light {
+        theme.mark_color_styling();
+    }
+}
+
+fn value_sets_explicit_color(prop: &str, value: &str) -> bool {
+    let clean = value
+        .split('!')
+        .next()
+        .unwrap_or(value)
+        .replace("/**/", " ");
+    let trimmed = clean.trim();
+    if trimmed.is_empty() {
+        return false;
+    }
+    let lower = trimmed.to_ascii_lowercase();
+    if matches!(
+        lower.as_str(),
+        "inherit"
+            | "initial"
+            | "unset"
+            | "revert"
+            | "revert-layer"
+            | "none"
+            | "transparent"
+            | "currentcolor"
+            | "auto"
+            | "0"
+            | "0px"
+    ) {
+        return false;
+    }
+    match prop {
+        "color"
+        | "background-color"
+        | "border-color"
+        | "border-top-color"
+        | "border-right-color"
+        | "border-bottom-color"
+        | "border-left-color"
+        | "border-block-color"
+        | "border-inline-color"
+        | "border-block-start-color"
+        | "border-block-end-color"
+        | "border-inline-start-color"
+        | "border-inline-end-color"
+        | "outline-color"
+        | "text-decoration-color"
+        | "column-rule-color"
+        | "accent-color"
+        | "caret-color"
+        | "fill"
+        | "stroke" => true,
+        "background" | "background-image" => lower.split_whitespace().any(|tok| {
+            !matches!(
+                tok,
+                "none"
+                    | "transparent"
+                    | "inherit"
+                    | "initial"
+                    | "unset"
+                    | "revert"
+                    | "revert-layer"
+            )
+        }),
+        "box-shadow" | "text-shadow" => true,
+        "border"
+        | "border-top"
+        | "border-right"
+        | "border-bottom"
+        | "border-left"
+        | "border-block"
+        | "border-inline"
+        | "border-block-start"
+        | "border-block-end"
+        | "border-inline-start"
+        | "border-inline-end"
+        | "outline"
+        | "column-rule" => lower
+            .split_whitespace()
+            .any(|tok| !is_border_non_color_token(tok)),
+        _ => false,
+    }
+}
+
+fn is_border_non_color_token(tok: &str) -> bool {
+    if matches!(
+        tok,
+        "none"
+            | "hidden"
+            | "dotted"
+            | "dashed"
+            | "solid"
+            | "double"
+            | "groove"
+            | "ridge"
+            | "inset"
+            | "outset"
+            | "thin"
+            | "medium"
+            | "thick"
+            | "transparent"
+            | "currentcolor"
+            | "inherit"
+            | "initial"
+            | "unset"
+            | "revert"
+            | "revert-layer"
+    ) {
+        return true;
+    }
+    tok.as_bytes()
+        .first()
+        .is_some_and(|b| b.is_ascii_digit() || *b == b'.' || *b == b'+' || *b == b'-')
 }
 
 impl Rules<'_> {
@@ -69,7 +309,7 @@ impl Rules<'_> {
                 };
             }
             input.reset(&start);
-            let mut value = self.tokens(input, 0, false)?;
+            let mut value = self.tokens(input, 0, false, false)?;
             let standalone_keyword = single.is_some_and(|word| {
                 shorthand
                     || matches!(
@@ -82,7 +322,7 @@ impl Rules<'_> {
             }
             Ok(value)
         })?;
-        value.push_str(&self.tokens(input, 0, false)?);
+        value.push_str(&self.tokens(input, 0, false, false)?);
         Ok(value)
     }
 
@@ -94,6 +334,7 @@ impl Rules<'_> {
         input: &mut Parser<'i, '_>,
         depth: usize,
         selectors: bool,
+        fallback_none_url: bool,
     ) -> CssResult<'i> {
         if depth > 32 {
             return Err(input.new_custom_error(()));
@@ -107,36 +348,39 @@ impl Rules<'_> {
             let raw = input.slice_from(from);
             match token {
                 Token::Function(ref name) if name.eq_ignore_ascii_case("url") => {
-                    let url = input.parse_nested_block(|p| {
+                    let parsed = input.parse_nested_block(|p| {
                         let value = p.expect_string_cloned()?;
-                        self.images
-                            .inline(&value)
-                            .ok_or_else(|| p.new_custom_error(()))
+                        Ok::<_, ParseError<'i, ()>>(self.images.resolve(&value))
                     })?;
-                    text.push_str(&format!("url(\"{url}\")"));
+                    match parsed {
+                        Some(url) => text.push_str(&format!("url(\"{url}\")")),
+                        None if fallback_none_url => text.push_str("none"),
+                        None => return Err(input.new_custom_error(())),
+                    }
                 }
-                Token::UnquotedUrl(url) => {
-                    let url = self
-                        .images
-                        .inline(&url)
-                        .ok_or_else(|| input.new_custom_error(()))?;
-                    text.push_str(&format!("url(\"{url}\")"));
-                }
+                Token::UnquotedUrl(url) => match self.images.resolve(&url) {
+                    Some(url) => text.push_str(&format!("url(\"{url}\")")),
+                    None if fallback_none_url => text.push_str("none"),
+                    None => return Err(input.new_custom_error(())),
+                },
                 Token::Function(ref name) => {
                     if !allowed_function(name, selectors) {
                         return Err(input.new_custom_error(()));
                     }
+                    if !selectors && name.eq_ignore_ascii_case("light-dark") {
+                        self.theme.mark_explicit_dark_css();
+                    }
                     text.push_str(raw);
-                    text.push_str(
-                        &input.parse_nested_block(|p| self.tokens(p, depth + 1, selectors))?,
-                    );
+                    text.push_str(&input.parse_nested_block(|p| {
+                        self.tokens(p, depth + 1, selectors, fallback_none_url)
+                    })?);
                     text.push(')');
                 }
                 Token::ParenthesisBlock | Token::SquareBracketBlock => {
                     text.push_str(raw);
-                    text.push_str(
-                        &input.parse_nested_block(|p| self.tokens(p, depth + 1, selectors))?,
-                    );
+                    text.push_str(&input.parse_nested_block(|p| {
+                        self.tokens(p, depth + 1, selectors, fallback_none_url)
+                    })?);
                     text.push(if matches!(token, Token::ParenthesisBlock) {
                         ')'
                     } else {
@@ -250,22 +494,30 @@ impl<'i> DeclarationParser<'i> for Rules<'_> {
     ) -> CssResult<'i> {
         // Preserve common CSS properties and custom property values, but never re-emit an
         // escaped name as fresh syntax or accept the historical executable binding hooks.
+        let lower = name.to_ascii_lowercase();
         if !name
             .chars()
             .all(|c| c.is_ascii_alphanumeric() || matches!(c, '-' | '_'))
-            || matches!(
-                name.to_ascii_lowercase().as_str(),
-                "-moz-binding" | "behavior" | "src"
-            )
+            || matches!(lower.as_str(), "-moz-binding" | "behavior" | "src")
+            || (self.strip_box_size
+                && matches!(
+                    lower.as_str(),
+                    "width" | "height" | "min-width" | "min-height"
+                ))
         {
             return Err(input.new_custom_error(()));
         }
-        let value = if name.eq_ignore_ascii_case("font-family") || name.eq_ignore_ascii_case("font")
-        {
-            self.font_value(input, name.eq_ignore_ascii_case("font"))?
+        let value = if lower == "font-family" || lower == "font" {
+            self.font_value(input, lower == "font")?
         } else {
-            self.tokens(input, 0, false)?
+            let allow_none = matches!(lower.as_str(), "background" | "background-image");
+            self.tokens(input, 0, false, allow_none)?
         };
+        if lower == "color-scheme" {
+            record_color_scheme_value(&value, self.theme);
+        } else if value_sets_explicit_color(&lower, &value) {
+            self.theme.mark_color_styling();
+        }
         Ok(format!("{name}:{value};"))
     }
 }
@@ -275,7 +527,7 @@ impl<'i> QualifiedRuleParser<'i> for Rules<'_> {
     type QualifiedRule = String;
     type Error = ();
     fn parse_prelude<'t>(&mut self, input: &mut Parser<'i, 't>) -> CssResult<'i> {
-        self.tokens(input, 0, true)
+        self.tokens(input, 0, true, false)
     }
     fn parse_block<'t>(
         &mut self,
@@ -305,7 +557,11 @@ impl<'i> AtRuleParser<'i> for Rules<'_> {
         {
             return Err(input.new_custom_error(()));
         }
-        Ok(format!("@{name} {}", self.tokens(input, 0, true)?))
+        let params = self.tokens(input, 0, true, false)?;
+        if name == "media" && media_query_targets_dark(&params) {
+            self.theme.mark_explicit_dark_css();
+        }
+        Ok(format!("@{name} {params}"))
     }
     fn parse_block<'t>(
         &mut self,
@@ -315,7 +571,9 @@ impl<'i> AtRuleParser<'i> for Rules<'_> {
     ) -> CssResult<'i> {
         let mut nested = Rules {
             images: self.images,
+            theme: self.theme,
             depth: self.depth + 1,
+            strip_box_size: self.strip_box_size,
         };
         Ok(format!("{prelude}{{{}}}", nested.sheet(input)))
     }

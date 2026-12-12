@@ -51,10 +51,6 @@ impl Thumbnail {
     pub fn as_rgba(&self) -> &::image::RgbaImage {
         &self.image
     }
-
-    pub fn into_rgba(self) -> ::image::RgbaImage {
-        self.image
-    }
 }
 
 impl Source {

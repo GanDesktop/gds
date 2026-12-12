@@ -22,21 +22,6 @@ pub fn Toolbar(
     let window = zgui::prelude::try_use_window();
     let drag_handler = crate::ui::window::attach_window_drag(toolbar_ref, window);
 
-    if left.is_none() && menu.is_none() && controls.is_none() && window_controls.is_none() {
-        return AnyView::new(view! {
-            row(
-                node_ref = toolbar_ref,
-                class = "gds-toolbar gds-toolbar--legacy",
-                style:height = format!("{TOOLBAR_HEIGHT}px"),
-                on:pointer_down = drag_handler,
-                class = class,
-                {..attrs}
-            ) {
-                {children.map(Children::into_view_once)}
-            }
-        });
-    }
-
     let sidebar_width = FrameContext::current().and_then(|ctx| ctx.sidebar_width);
     let has_sidebar = sidebar_width.is_some();
     let fallback_width = 2.0 * MENU_PADDING + ICON_BUTTON_SIZE;

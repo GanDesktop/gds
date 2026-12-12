@@ -124,7 +124,9 @@ impl LocalFolders {
                     }
                 })}
                 {move || (self.busy.get() && self.cancellable.get()).then(|| view! {
-                    Button(size = ButtonSize::Sm, on:click = move |_| self.running.with_value(|r| r.store(false, Ordering::Release))) {{text("mail-file-cancel")}}
+                    row(class = "mail-local-tools") {
+                        Button(size = ButtonSize::Sm, variant = ButtonVariant::Outline, on:click = move |_| self.running.with_value(|r| r.store(false, Ordering::Release))) {{text("mail-file-cancel")}}
+                    }
                 }.into_view())}
                 {move || self.notice.with(|s| !s.is_empty()).then(|| view! {
                     PageNotice(class = "mail-local-report", a11y:role = zgui::vocab::Role::Status) {{move || self.notice.get()}}
@@ -143,13 +145,19 @@ impl LocalFolders {
                         {move || self.letters.get().into_iter().map(|letter| self.letter(mail, letter)).collect::<Vec<_>>()}
                     }
                 }
-                row(class = "mail-local-tools", class:mail-hidden = move || self.offset.get() == 0 && !self.more.get()) {
-                    {move || (self.offset.get() > 0).then(|| view! {
-                        Button(size = ButtonSize::Sm, on:click = move |_| self.reload(mail, self.selected.get_untracked(), self.offset.get_untracked().saturating_sub(50))) {{text("mail-newer")}}
-                    }.into_view())}
-                    {move || self.more.get().then(|| view! {
-                        Button(size = ButtonSize::Sm, on:click = move |_| self.reload(mail, self.selected.get_untracked(), self.offset.get_untracked() + 50)) {{text("mail-older")}}
-                    }.into_view())}
+                row(class = "mail-pagination", class:mail-hidden = move || self.offset.get() == 0 && !self.more.get()) {
+                    Button(
+                        size = ButtonSize::Sm,
+                        variant = ButtonVariant::Outline,
+                        disabled = Signal::derive_local(move || self.offset.get() == 0),
+                        on:click = move |_| self.reload(mail, self.selected.get_untracked(), self.offset.get_untracked().saturating_sub(50)),
+                    ) {{text("mail-newer")}}
+                    Button(
+                        size = ButtonSize::Sm,
+                        variant = ButtonVariant::Outline,
+                        disabled = Signal::derive_local(move || !self.more.get()),
+                        on:click = move |_| self.reload(mail, self.selected.get_untracked(), self.offset.get_untracked() + 50),
+                    ) {{text("mail-older")}}
                 }
             }
         })

@@ -1,0 +1,22 @@
+.gds-notification-root {
+    display: contents;
+}
+
+.gds-notification-column {
+    position: fixed;
+    top: calc(var(--gds-toolbar-height, 48px) + var(--gds-notification-top-gap, 8px));
+    right: var(--gds-notification-inset, 12px);
+    display: flex;
+    flex-direction: column;
+    gap: 8px;
+    width: 360px;
+    max-width: calc(100vw - 24px);
+    max-height: calc(100vh - 72px);
+    overflow-x: hidden;
+    overflow-y: auto;
+    pointer-events: auto;
+}
+
+.gds-notification-column[data-has-live="false"] {
+    pointer-events: none;
+}

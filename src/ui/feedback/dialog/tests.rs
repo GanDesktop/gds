@@ -1,62 +1,24 @@
 use std::cell::{Cell, RefCell};
 use std::rc::Rc;
-use std::sync::Arc;
 
 use zgui::geom::{Css, CssPx, Point};
-use zgui::platform::{AppHandler, PlatformError, Surface, SurfaceEvent};
+use zgui::platform::{AppHandler, PlatformError, SurfaceEvent};
 use zgui::prelude::*;
 use zgui::reactive::{Mounted, RwSignal, UnsyncCallback, flush, install};
-use zgui::runtime::AppError;
 use zgui::view;
 use zgui::view::current_host;
 use zgui::vocab::{KeyEvent, KeyState, Modifiers, Timestamp};
 use zgui_platform_headless::Harness;
+use zgui_ui_primitives::Placement;
 
 use super::{
     ConfirmDialogProps, DialogActionsProps, DialogAnchor, DialogCommand, DialogDecision,
     DialogScope, ModalDialogProps, dismiss_transients, register_transient_dismissal,
 };
+use crate::app::test_support::noop_renderer;
 use crate::ui::icon::IconName;
 use crate::ui::keytips::{KeytipHostProps, has_active_modal_scope};
-use crate::ui::menu::{MenuModel, PointMenuProps, PopupMenuProps, render_entries};
-
-#[derive(Debug, Default)]
-struct HeadlessSink {
-    atlas: zgui::atlas::MemorySink,
-    target: Option<zgui::render::RenderTarget>,
-}
-
-impl zgui::render::Renderer for HeadlessSink {
-    fn capabilities(&self) -> zgui::render::RenderCapabilities {
-        zgui::render::RenderCapabilities::MINIMAL
-    }
-    fn configure(&mut self, target: zgui::render::RenderTarget) {
-        self.target = Some(target);
-    }
-    fn target(&self) -> Option<zgui::render::RenderTarget> {
-        self.target
-    }
-    fn register_external(
-        &mut self,
-        _texture: zgui::render::ExternalTexture,
-    ) -> zgui::render::TextureHandle {
-        zgui::render::TextureHandle(0)
-    }
-    fn release_external(&mut self, _handle: zgui::render::TextureHandle) {}
-    fn memory(&self) -> zgui::render::MemoryReport {
-        zgui::render::MemoryReport::default()
-    }
-    fn draw(
-        &mut self,
-        _scene: &zgui::scene::Scene,
-        _damage: &zgui::bits::DamageSet,
-    ) -> zgui::render::FrameOutcome {
-        zgui::render::FrameOutcome::Presented(zgui::render::FrameStats::default())
-    }
-    fn texture_sink(&mut self) -> &mut dyn zgui::atlas::TextureSink {
-        &mut self.atlas
-    }
-}
+use crate::ui::menu::{AnchoredMenuProps, MenuModel, PointMenuProps, render_entries};
 
 #[test]
 fn dialog_commands_scope_and_actions_wire_up_cleanly() {
@@ -173,11 +135,7 @@ fn headless_modal_dialog_dispatches_alt_a_and_alt_c_and_suppresses_workspace_key
     zgui::app()
         .with_title("gds-dialog-scope-test")
         .with_size(480.0, 320.0)
-        .with_renderer(Box::new(|_surface: &Arc<dyn Surface>, target| {
-            let mut renderer = HeadlessSink::default();
-            zgui::render::Renderer::configure(&mut renderer, target);
-            Ok::<_, AppError>(Box::new(renderer) as Box<dyn zgui::render::Renderer>)
-        }))
+        .with_renderer(Box::new(noop_renderer))
         .run_on(driver, move || {
             let open = RwSignal::new_local(true);
             open_view.set(Some(open));
@@ -274,16 +232,13 @@ fn opening_modal_dismisses_open_menus_and_confirm_dialog_restores_anchor_on_exte
     zgui::app()
         .with_title("gds-dialog-transient-dismiss-test")
         .with_size(480.0, 320.0)
-        .with_renderer(Box::new(|_surface: &Arc<dyn Surface>, target| {
-            let mut renderer = HeadlessSink::default();
-            zgui::render::Renderer::configure(&mut renderer, target);
-            Ok::<_, AppError>(Box::new(renderer) as Box<dyn zgui::render::Renderer>)
-        }))
+        .with_renderer(Box::new(noop_renderer))
         .run_on(driver, move || {
             let popup_open = RwSignal::new_local(false);
             let point_position = RwSignal::new_local(None::<Point<CssPx, Css>>);
             let confirm_open = RwSignal::new_local(false);
             let anchor_ref = NodeRef::new();
+            let menu_anchor_ref = NodeRef::new();
 
             *popup_open_view.borrow_mut() = Some(popup_open);
             *point_position_view.borrow_mut() = Some(point_position);
@@ -300,8 +255,8 @@ fn opening_modal_dismisses_open_menus_and_confirm_dialog_restores_anchor_on_exte
                 false,
                 UnsyncCallback::new(|()| {}),
             );
-            let point_entries = model.entries.clone();
-            let model_sig = Signal::stored_local(model);
+            let anchored_entries = model.entries.clone();
+            let point_entries = model.entries;
 
             view! {
                 KeytipHost {
@@ -309,11 +264,16 @@ fn opening_modal_dismisses_open_menus_and_confirm_dialog_restores_anchor_on_exte
                         box(node_ref = anchor_ref, tabindex = Focus::Sequential) {
                             text { "Anchor" }
                         }
-                        PopupMenu(
+                        box(node_ref = menu_anchor_ref) {
+                            text { "Menu" }
+                        }
+                        AnchoredMenu(
+                            anchor = menu_anchor_ref,
                             open = popup_open,
-                            model = model_sig,
-                            trigger = || AnyView::new(view! { text { "Menu" } }),
-                        )
+                            placement = Placement::BOTTOM,
+                        ) {
+                            {render_entries(anchored_entries.clone())}
+                        }
                         PointMenu(position = point_position) {
                             {render_entries(point_entries.clone())}
                         }

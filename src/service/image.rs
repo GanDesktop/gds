@@ -4,14 +4,13 @@
 
 pub mod animation;
 mod codecs;
-pub mod color;
+mod color;
 pub mod decode;
 pub mod encode;
 pub mod io;
 pub mod metadata;
 pub mod ops;
 pub mod source;
-mod svgz;
 pub mod tiles;
 
 use std::path::PathBuf;

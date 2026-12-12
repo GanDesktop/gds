@@ -9,19 +9,14 @@ fn kde_format_has_no_csv_escaping() {
 }
 #[test]
 #[cfg(target_os = "linux")]
-fn associations_and_copy_preserve_other_tags() {
+fn write_round_trip_and_clear_removes_attribute() {
     let dir = tempfile::tempdir().unwrap();
     let a = dir.path().join("a");
-    let b = dir.path().join("b");
     std::fs::write(&a, "a").unwrap();
-    std::fs::write(&b, "b").unwrap();
-    change(&a, "工作/设计", true).unwrap();
-    change(&a, "keep", true).unwrap();
-    change(&a, "工作/设计", false).unwrap();
-    copy(&a, &b).unwrap();
-    assert_eq!(read(&b).unwrap(), ["keep"]);
+    write(&a, &["工作/设计".into(), "keep".into()]).unwrap();
+    assert_eq!(read(&a).unwrap(), ["工作/设计", "keep"]);
     write(&a, &[]).unwrap();
-    assert!(read_raw(&a).unwrap().is_none());
+    assert!(getxattr_vec(&a, ATTRIBUTE, false).unwrap().is_none());
 }
 #[test]
 #[cfg(target_os = "linux")]
@@ -29,7 +24,11 @@ fn editor_delta_retains_unrelated_external_changes() {
     let file = tempfile::NamedTempFile::new().unwrap();
     let original = vec!["old".into(), "keep".into()];
     write(file.path(), &original).unwrap();
-    change(file.path(), "external", true).unwrap();
+    write(
+        file.path(),
+        &["old".into(), "keep".into(), "external".into()],
+    )
+    .unwrap();
     apply_edit(file.path(), &original, &["keep".into(), "new".into()]).unwrap();
     assert_eq!(read(file.path()).unwrap(), ["keep", "external", "new"]);
 }
@@ -42,13 +41,13 @@ fn apply_edit_works_on_directories_and_clears_removed_tags() {
     std::fs::create_dir(&folder).unwrap();
     let original = vec!["old".into(), "keep".into()];
     write(&folder, &original).unwrap();
-    change(&folder, "external", true).unwrap();
+    write(&folder, &["old".into(), "keep".into(), "external".into()]).unwrap();
     apply_edit(&folder, &original, &["keep".into(), "new".into()]).unwrap();
     assert_eq!(read(&folder).unwrap(), ["keep", "external", "new"]);
 
     let current = read(&folder).unwrap();
     apply_edit(&folder, &current, &[]).unwrap();
-    assert!(read_raw(&folder).unwrap().is_none());
+    assert!(getxattr_vec(&folder, ATTRIBUTE, false).unwrap().is_none());
 }
 
 #[test]
@@ -159,7 +158,7 @@ fn copy_from_preserves_portable_user_xattrs_and_reads_origin_and_mime() {
     .unwrap();
 
     assert_eq!(
-        read_origin_url(&source).as_deref(),
+        read_extended_metadata(&source).origin_url.as_deref(),
         Some("https://example.com/files/report.pdf")
     );
     assert_eq!(read_mime_type(&source).as_deref(), Some("application/pdf"));
@@ -171,7 +170,7 @@ fn copy_from_preserves_portable_user_xattrs_and_reads_origin_and_mime() {
 
     assert_eq!(read(&dest).unwrap(), ["work"]);
     assert_eq!(
-        read_origin_url(&dest).as_deref(),
+        read_extended_metadata(&dest).origin_url.as_deref(),
         Some("https://example.com/files/report.pdf")
     );
     assert_eq!(read_mime_type(&dest).as_deref(), Some("application/pdf"));
@@ -304,9 +303,11 @@ fn xattr_probes_distinguish_absence_malformed_values_and_io_failures() {
     let file = dir.path().join("probe.bin");
     std::fs::write(&file, b"data").unwrap();
 
+    let mut buf = vec![0u8; MAX_TEXT_XATTR_BYTES];
+
     // 1. Genuine absence (ENODATA) reports Absent, not Malformed or Failed.
     assert!(matches!(
-        probe_named_text(&file, ORIGIN_URL_ATTRIBUTE),
+        probe_text_xattr(&file, ORIGIN_URL_ATTRIBUTE, &mut buf),
         ProbeOutcome::Absent
     ));
     assert!(matches!(probe_mime_type(&file), ProbeOutcome::Absent));
@@ -320,7 +321,7 @@ fn xattr_probes_distinguish_absence_malformed_values_and_io_failures() {
     )
     .unwrap();
     assert!(matches!(
-        probe_named_text(&file, ORIGIN_URL_ATTRIBUTE),
+        probe_text_xattr(&file, ORIGIN_URL_ATTRIBUTE, &mut buf),
         ProbeOutcome::Malformed(MalformedReason::InvalidUtf8)
     ));
 
@@ -332,7 +333,7 @@ fn xattr_probes_distinguish_absence_malformed_values_and_io_failures() {
     )
     .unwrap();
     assert!(matches!(
-        probe_named_text(&file, ORIGIN_URL_ATTRIBUTE),
+        probe_text_xattr(&file, ORIGIN_URL_ATTRIBUTE, &mut buf),
         ProbeOutcome::Malformed(MalformedReason::ControlChars)
     ));
 
@@ -368,7 +369,7 @@ fn xattr_probes_distinguish_absence_malformed_values_and_io_failures() {
         ProbeOutcome::Failed(ref err) if err.kind() == io::ErrorKind::NotFound
     ));
     assert!(matches!(
-        probe_named_text(&missing, ORIGIN_URL_ATTRIBUTE),
+        probe_text_xattr(&missing, ORIGIN_URL_ATTRIBUTE, &mut buf),
         ProbeOutcome::Failed(ref err) if err.kind() == io::ErrorKind::NotFound
     ));
 }

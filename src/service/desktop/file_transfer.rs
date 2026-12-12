@@ -35,17 +35,18 @@ impl TransferAccess {
 }
 
 /// Options configuring an exported `org.freedesktop.portal.FileTransfer` session.
+#[cfg(any(target_os = "linux", target_os = "freebsd"))]
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub struct ExportOptions {
-    pub access: TransferAccess,
+struct ExportOptions {
+    access: TransferAccess,
     /// Stop the transfer automatically once the receiving peer finishes retrieving files.
-    pub auto_stop: bool,
+    auto_stop: bool,
 }
 
+#[cfg(any(target_os = "linux", target_os = "freebsd"))]
 impl ExportOptions {
     /// Create export options with `access` and automatic session cleanup enabled.
-    #[must_use]
-    pub const fn new(access: TransferAccess) -> Self {
+    const fn new(access: TransferAccess) -> Self {
         Self {
             access,
             auto_stop: true,
@@ -110,14 +111,24 @@ fn strip_trailing_nuls(mut bytes: &[u8]) -> &[u8] {
 /// Returns `true` when the current process runs inside a Flatpak or Snap filesystem sandbox.
 #[must_use]
 pub fn is_sandboxed() -> bool {
-    #[cfg(target_os = "linux")]
+    #[cfg(any(target_os = "linux", target_os = "freebsd"))]
     {
-        std::path::Path::new("/.flatpak-info").exists() || std::env::var_os("SNAP").is_some()
+        ashpd::is_sandboxed()
     }
-    #[cfg(not(target_os = "linux"))]
+    #[cfg(not(any(target_os = "linux", target_os = "freebsd")))]
     {
         false
     }
+}
+
+/// Returns `true` when every local `path` is visible on this host filesystem (without
+/// following symlinks).
+#[must_use]
+pub fn all_paths_accessible(paths: &[PathBuf]) -> bool {
+    !paths.is_empty()
+        && paths
+            .iter()
+            .all(|path| std::fs::symlink_metadata(path).is_ok())
 }
 
 #[cfg(any(target_os = "linux", target_os = "freebsd"))]
@@ -151,28 +162,16 @@ mod unix_portal {
         if cancel.is_cancelled() {
             return Err(Error::Cancelled);
         }
-        enum WaitEvent<T> {
-            Cancelled,
-            TimedOut,
-            Ready(T),
-        }
-        let event = match deadline {
-            Some(deadline) => tokio::select! {
-                biased;
-                () = cancel.cancelled() => WaitEvent::Cancelled,
-                () = tokio::time::sleep_until(deadline) => WaitEvent::TimedOut,
-                output = fut => WaitEvent::Ready(output),
-            },
-            None => tokio::select! {
-                biased;
-                () = cancel.cancelled() => WaitEvent::Cancelled,
-                output = fut => WaitEvent::Ready(output),
-            },
-        };
-        match event {
-            WaitEvent::Cancelled => Err(Error::Cancelled),
-            WaitEvent::TimedOut => Err(Error::Timeout),
-            WaitEvent::Ready(output) => Ok(output),
+        match deadline {
+            Some(limit) => cancel
+                .run_until_cancelled(tokio::time::timeout_at(limit, fut))
+                .await
+                .ok_or(Error::Cancelled)?
+                .map_err(|_| Error::Timeout),
+            None => cancel
+                .run_until_cancelled(fut)
+                .await
+                .ok_or(Error::Cancelled),
         }
     }
 
@@ -368,35 +367,6 @@ mod unix_portal {
         export_files_with_proxy(&proxy, fds, options, &cancel, deadline).await
     }
 
-    /// Exports local files and directories through `org.freedesktop.portal.FileTransfer`,
-    /// opening path descriptors on `scope`'s blocking pool and observing `scope` cancellation.
-    ///
-    /// # Errors
-    /// Reports invalid/unopenable paths, cancellation, D-Bus connection failures, or portal
-    /// rejections.
-    pub async fn export_files_in(
-        scope: &Scope,
-        paths: &[PathBuf],
-        options: ExportOptions,
-    ) -> Result<String, Error> {
-        export_files_in_bounded(scope, paths, options, None).await
-    }
-
-    /// Exports local files and directories through `org.freedesktop.portal.FileTransfer`.
-    ///
-    /// # Errors
-    /// Reports invalid/unopenable paths, D-Bus connection failures, or portal rejections.
-    pub async fn export_files(paths: &[PathBuf], options: ExportOptions) -> Result<String, Error> {
-        let fds = open_path_fds(paths)?;
-        let connection = zbus::Connection::session()
-            .await
-            .map_err(Error::Connection)?;
-        let proxy = FileTransfer::with_connection(connection)
-            .await
-            .map_err(Error::Portal)?;
-        export_files_with_proxy(&proxy, fds, options, &CancellationToken::new(), None).await
-    }
-
     /// Retrieves exported file paths for a `org.freedesktop.portal.FileTransfer` session `key`.
     ///
     /// # Errors
@@ -439,16 +409,6 @@ mod unix_portal {
         }
     }
 
-    /// Returns `true` when every local `path` is visible on this host filesystem (without
-    /// following symlinks).
-    #[must_use]
-    pub fn all_paths_accessible(paths: &[PathBuf]) -> bool {
-        !paths.is_empty()
-            && paths
-                .iter()
-                .all(|path| std::fs::symlink_metadata(path).is_ok())
-    }
-
     #[cfg(test)]
     pub(super) fn is_fd_valid(path: &std::path::Path) -> bool {
         open_path_fds(&[path.to_path_buf()]).is_ok()
@@ -456,31 +416,7 @@ mod unix_portal {
 }
 
 #[cfg(any(target_os = "linux", target_os = "freebsd"))]
-pub use unix_portal::{
-    all_paths_accessible, export_files, export_files_blocking, export_files_in, retrieve_files,
-};
-
-#[cfg(not(any(target_os = "linux", target_os = "freebsd")))]
-/// Exports local files through `org.freedesktop.portal.FileTransfer` (unsupported on this OS).
-///
-/// # Errors
-/// Always returns [`Error::UnsupportedPlatform`].
-pub async fn export_files_in(
-    _scope: &crate::service::task_manager::Scope,
-    _paths: &[PathBuf],
-    _options: ExportOptions,
-) -> Result<String, Error> {
-    Err(Error::UnsupportedPlatform)
-}
-
-#[cfg(not(any(target_os = "linux", target_os = "freebsd")))]
-/// Exports local files through `org.freedesktop.portal.FileTransfer` (unsupported on this OS).
-///
-/// # Errors
-/// Always returns [`Error::UnsupportedPlatform`].
-pub async fn export_files(_paths: &[PathBuf], _options: ExportOptions) -> Result<String, Error> {
-    Err(Error::UnsupportedPlatform)
-}
+pub use unix_portal::{export_files_blocking, retrieve_files};
 
 #[cfg(not(any(target_os = "linux", target_os = "freebsd")))]
 /// Retrieves exported file paths for a portal transfer key (unsupported on this OS).
@@ -501,16 +437,6 @@ pub fn export_files_blocking(
     _timeout: Duration,
 ) -> Option<Vec<u8>> {
     None
-}
-
-#[cfg(not(any(target_os = "linux", target_os = "freebsd")))]
-/// Returns `true` when every local `path` is visible on this host filesystem.
-#[must_use]
-pub fn all_paths_accessible(paths: &[PathBuf]) -> bool {
-    !paths.is_empty()
-        && paths
-            .iter()
-            .all(|path| std::fs::symlink_metadata(path).is_ok())
 }
 
 #[cfg(test)]

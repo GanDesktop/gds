@@ -1,7 +1,6 @@
 //! Reactive controller and PTY lifecycle handle for a reusable terminal surface.
 
 use std::cell::{Cell, RefCell};
-use std::future::Future;
 use std::path::{Path, PathBuf};
 use std::rc::{Rc, Weak};
 use std::time::Duration;
@@ -15,7 +14,6 @@ use super::geometry::GridGeometry;
 use super::palette::Palette;
 use super::{Event, Preferences};
 use crate::app::Gds;
-use crate::i18n;
 use crate::service::task_manager::{Owner as TaskOwner, Scope};
 use crate::service::terminal::{
     self as service, Error, Session, Shutdown, SpawnOptions, Status, input as terminal_input,
@@ -211,13 +209,6 @@ impl Terminal {
         self.0.title.into()
     }
 
-    /// Reactive convenience flag indicating whether startup or shell execution is active.
-    #[must_use]
-    pub fn running(&self) -> Signal<bool, LocalStorage> {
-        let status = self.0.status;
-        Signal::derive_local(move || status.get().is_running())
-    }
-
     /// Reactive lifecycle status of the terminal process.
     #[must_use]
     pub fn status(&self) -> Signal<Status, LocalStorage> {
@@ -243,25 +234,6 @@ impl Terminal {
             .status
             .try_get_untracked()
             .is_some_and(|status| status.is_running())
-    }
-
-    /// Localized label describing the current terminal lifecycle state.
-    #[must_use]
-    pub fn status_label(&self) -> String {
-        match self.0.status.try_get_untracked().unwrap_or(Status::Closed) {
-            Status::Starting => i18n::text("gds-terminal-starting"),
-            Status::Running => i18n::text("gds-terminal-running"),
-            Status::Stopping => i18n::text("gds-terminal-stopping"),
-            Status::Closed => i18n::text("gds-terminal-exited"),
-            Status::Failed(error) => {
-                format!("{}: {error}", i18n::text("gds-terminal-start-failed"))
-            }
-            Status::Exited { code, signal } => crate::t!(
-                "gds-terminal-exit-status",
-                code = code,
-                signal = signal.unwrap_or_default()
-            ),
-        }
     }
 
     /// Write raw keyboard or escape sequence bytes to the running PTY session.
@@ -298,24 +270,6 @@ impl Terminal {
         let id = self.0.next_callback_id.get();
         self.0.next_callback_id.set(id.wrapping_add(1));
         self.0.callbacks.borrow_mut().push((id, cb));
-    }
-
-    /// Change the active shell working directory asynchronously.
-    ///
-    /// # Errors
-    /// Reports an unavailable session, invalid path, or unverified shell input.
-    pub fn change_directory(
-        &self,
-        cwd: PathBuf,
-    ) -> impl Future<Output = anyhow::Result<()>> + Send + 'static + use<> {
-        let session = (!self.0.service.is_closing())
-            .then(|| self.0.service.session())
-            .flatten();
-        async move {
-            let session = session.ok_or(Error::ShellBusy)?;
-            session.change_directory(&cwd).await?;
-            Ok(())
-        }
     }
 
     /// Paste quoted file paths without submitting the command line.

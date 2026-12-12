@@ -37,6 +37,8 @@ pub(crate) struct Layout {
     pub zoom: u16,
     pub timing: Timing,
     pub seconds: u16,
+    pub remote_images: bool,
+    pub dark_paper_sheet: bool,
 }
 impl Default for Layout {
     fn default() -> Self {
@@ -50,6 +52,8 @@ impl Default for Layout {
             zoom: 100,
             timing: Timing::Manual,
             seconds: 5,
+            remote_images: true,
+            dark_paper_sheet: true,
         }
     }
 }
@@ -64,6 +68,8 @@ pub(crate) enum Change {
     Zoom(u16),
     Timing(Timing),
     Seconds(u16),
+    RemoteImages(bool),
+    DarkPaperSheet(bool),
 }
 impl Layout {
     fn change(&mut self, c: Change) -> Result<()> {
@@ -95,6 +101,8 @@ impl Layout {
                 );
                 self.seconds = v;
             }
+            Change::RemoteImages(v) => self.remote_images = v,
+            Change::DarkPaperSheet(v) => self.dark_paper_sheet = v,
         }
         Ok(())
     }
@@ -228,6 +236,8 @@ mod tests {
         b.update(Change::Mode(Mode::Text))?;
         a.update(Change::Subject(75))?;
         b.update(Change::Seconds(2))?;
+        assert!(a.layout()?.remote_images);
+        a.update(Change::RemoteImages(false))?;
         assert!(b.update(Change::Seconds(0)).is_err());
         b.set_notice("personal", Notice::Reminders, false)?;
         a.set_notice("personal", Notice::Arrivals, false)?;
@@ -243,6 +253,7 @@ mod tests {
                 mode: Mode::Text,
                 subject: 75,
                 seconds: 2,
+                remote_images: false,
                 ..Default::default()
             }
         );

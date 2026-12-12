@@ -1,3 +1,5 @@
+use std::path::Path;
+
 use super::*;
 
 fn sample(path: &Path) -> (SvgFonts, Sources) {
@@ -8,7 +10,7 @@ fn sample(path: &Path) -> (SvgFonts, Sources) {
         },
         Sources {
             environment: Sources::env(),
-            paths: vec![(path.to_owned(), Stamp::read(path))],
+            stamps: vec![PathStamp::capture(path)],
         },
     )
 }

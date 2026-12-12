@@ -59,62 +59,17 @@ fn button_attrs_expose_loading_busy_and_keyboard_shortcut() {
 fn headless_buttons_verify_36px_32px_inline_keytip_and_push_vs_toggle_roles() {
     use std::cell::{Cell, RefCell};
     use std::rc::Rc;
-    use std::sync::Arc;
     use std::time::Duration;
 
     use zgui::geom::Point;
-    use zgui::platform::{AppHandler, PlatformError, Surface, SurfaceEvent};
-    use zgui::runtime::AppError;
+    use zgui::platform::{AppHandler, PlatformError, SurfaceEvent};
     use zgui::vocab::{
         KeyCode, KeyEvent, KeyState, Modifiers, NamedKey, PhysicalKey, PointerAction,
         PointerButton, PointerEvent, Timestamp,
     };
     use zgui_platform_headless::Harness;
 
-    #[derive(Debug, Default)]
-    struct HeadlessSink {
-        atlas: zgui::atlas::MemorySink,
-        target: Option<zgui::render::RenderTarget>,
-    }
-
-    impl zgui::render::Renderer for HeadlessSink {
-        fn capabilities(&self) -> zgui::render::RenderCapabilities {
-            zgui::render::RenderCapabilities::MINIMAL
-        }
-
-        fn configure(&mut self, target: zgui::render::RenderTarget) {
-            self.target = Some(target);
-        }
-
-        fn target(&self) -> Option<zgui::render::RenderTarget> {
-            self.target
-        }
-
-        fn register_external(
-            &mut self,
-            _texture: zgui::render::ExternalTexture,
-        ) -> zgui::render::TextureHandle {
-            zgui::render::TextureHandle(0)
-        }
-
-        fn release_external(&mut self, _handle: zgui::render::TextureHandle) {}
-
-        fn memory(&self) -> zgui::render::MemoryReport {
-            zgui::render::MemoryReport::default()
-        }
-
-        fn draw(
-            &mut self,
-            _scene: &zgui::scene::Scene,
-            _damage: &zgui::bits::DamageSet,
-        ) -> zgui::render::FrameOutcome {
-            zgui::render::FrameOutcome::Presented(zgui::render::FrameStats::default())
-        }
-
-        fn texture_sink(&mut self) -> &mut dyn zgui::atlas::TextureSink {
-            &mut self.atlas
-        }
-    }
+    use crate::app::test_support::noop_renderer;
 
     let push_clicks = Rc::new(Cell::new(0usize));
     let loading_clicks = Rc::new(Cell::new(0usize));
@@ -295,11 +250,7 @@ fn headless_buttons_verify_36px_32px_inline_keytip_and_push_vs_toggle_roles() {
     zgui::app()
         .with_title("ui-controls-button-test")
         .with_size(480.0, 320.0)
-        .with_renderer(Box::new(|_surface: &Arc<dyn Surface>, target| {
-            let mut renderer = HeadlessSink::default();
-            zgui::render::Renderer::configure(&mut renderer, target);
-            Ok::<_, AppError>(Box::new(renderer) as Box<dyn zgui::render::Renderer>)
-        }))
+        .with_renderer(Box::new(noop_renderer))
         .run_on(driver, move || {
             let push_ref = NodeRef::new();
             let loading_ref = NodeRef::new();
@@ -342,50 +293,12 @@ fn headless_button_a11y_keyboard_shortcuts_react_to_disabled_loading_and_enabled
     use std::cell::RefCell;
     use std::collections::HashMap;
     use std::rc::Rc;
-    use std::sync::Arc;
 
-    use zgui::platform::{AppHandler, PlatformError, Surface};
+    use zgui::platform::{AppHandler, PlatformError};
     use zgui::reactive::flush;
-    use zgui::runtime::AppError;
     use zgui_platform_headless::{Harness, OffscreenSurface};
 
-    #[derive(Debug, Default)]
-    struct HeadlessSink {
-        atlas: zgui::atlas::MemorySink,
-        target: Option<zgui::render::RenderTarget>,
-    }
-
-    impl zgui::render::Renderer for HeadlessSink {
-        fn capabilities(&self) -> zgui::render::RenderCapabilities {
-            zgui::render::RenderCapabilities::MINIMAL
-        }
-        fn configure(&mut self, target: zgui::render::RenderTarget) {
-            self.target = Some(target);
-        }
-        fn target(&self) -> Option<zgui::render::RenderTarget> {
-            self.target
-        }
-        fn register_external(
-            &mut self,
-            _texture: zgui::render::ExternalTexture,
-        ) -> zgui::render::TextureHandle {
-            zgui::render::TextureHandle(0)
-        }
-        fn release_external(&mut self, _handle: zgui::render::TextureHandle) {}
-        fn memory(&self) -> zgui::render::MemoryReport {
-            zgui::render::MemoryReport::default()
-        }
-        fn draw(
-            &mut self,
-            _scene: &zgui::scene::Scene,
-            _damage: &zgui::bits::DamageSet,
-        ) -> zgui::render::FrameOutcome {
-            zgui::render::FrameOutcome::Presented(zgui::render::FrameStats::default())
-        }
-        fn texture_sink(&mut self) -> &mut dyn zgui::atlas::TextureSink {
-            &mut self.atlas
-        }
-    }
+    use crate::app::test_support::noop_renderer;
 
     fn shortcut_for_label(surface: &OffscreenSurface, label: &str) -> Option<String> {
         let mut nodes = HashMap::new();
@@ -481,11 +394,7 @@ fn headless_button_a11y_keyboard_shortcuts_react_to_disabled_loading_and_enabled
     zgui::app()
         .with_title("ui-controls-button-a11y-shortcuts")
         .with_size(400.0, 240.0)
-        .with_renderer(Box::new(|_surface: &Arc<dyn Surface>, target| {
-            let mut renderer = HeadlessSink::default();
-            zgui::render::Renderer::configure(&mut renderer, target);
-            Ok::<_, AppError>(Box::new(renderer) as Box<dyn zgui::render::Renderer>)
-        }))
+        .with_renderer(Box::new(noop_renderer))
         .run_on(driver, move || {
             let btn_loading = RwSignal::new_local(false);
             let icon_disabled = RwSignal::new_local(false);

@@ -8,9 +8,8 @@ use zgui::prelude::*;
 use zgui::reactive::{LocalStorage, RenderEffect, RwSignal, Signal, on_cleanup_local};
 use zgui::view::{AttrName, ListenerGuard, current_host, events};
 use zgui::vocab::{FocusCause, Role};
-use zgui::{component, css, view};
+use zgui::{component, include_css, view};
 
-use super::actions::Command;
 use super::keytips;
 use super::shortcut::Shortcut;
 use crate::ui::support::attach_window_root_listeners_into;
@@ -75,31 +74,7 @@ impl WindowFocus {
     }
 }
 
-const SHEET: &str = css!(
-    r#"
-    .gds-region-surface,
-    .gds-region-surface:focus,
-    .gds-region-surface:focus-visible {
-        outline: 1px solid transparent;
-        outline-offset: -1px;
-    }
-
-    .gds-region-surface[data-focus-visible="true"],
-    .gds-region-surface[data-focus-visible="true"]:focus,
-    .gds-region-surface[data-focus-visible="true"]:focus-visible {
-        outline: 1px solid var(--gds-primary);
-        outline-offset: -1px;
-    }
-
-    .gds-focus-ring {
-        position: absolute;
-        inset: 0;
-        border: 1px solid var(--gds-primary);
-        border-radius: 4px;
-        pointer-events: none;
-    }
-    "#
-);
+const SHEET: &str = include_css!("region.css");
 
 #[derive(Clone, Copy)]
 struct RegionFocusState {
@@ -174,15 +149,6 @@ pub fn use_keyboard_modality(node_ref: NodeRef) -> Signal<bool, LocalStorage> {
         .track_modality(node_ref)
 }
 
-/// Read direct keyboard focus in the current window.
-#[must_use]
-pub fn is_focus_visible(node_ref: NodeRef) -> bool {
-    let (Some(host), Some(window)) = (current_host(), WindowFocus::current()) else {
-        return false;
-    };
-    window.visible(node_ref, host.focused())
-}
-
 /// Observe a region from another scope while retaining its window's focus semantics.
 #[must_use]
 pub fn use_focus_visible(node_ref: NodeRef) -> Signal<bool, LocalStorage> {
@@ -253,31 +219,18 @@ pub fn surface(node_ref: NodeRef) -> Attrs {
     surface_with_shortcut(node_ref, None)
 }
 
-/// Inset `1px` `--gds-primary` focus overlay shared by keyboard cursor rows and notification cards.
-#[component]
-pub fn FocusRing(#[prop(into, optional)] class: Classes) -> impl IntoView {
-    if current_host().is_some() {
-        zgui::view::install_stylesheet("gds-ui-region", SHEET);
-    }
-    view! {
-        box(class = "gds-focus-ring", class = class, a11y:hidden = true)
-    }
-}
-
 /// Focusable landmark region applying `.gds-region-surface` styling, direct-focus `1px` contour,
 /// and optional `Alt` shortcut keytip staging.
 #[component]
 pub fn Region(
     #[prop(optional)] node_ref: Option<NodeRef>,
     #[prop(optional)] shortcut: Option<Shortcut>,
-    #[prop(optional)] command: Option<Command>,
     #[prop(into, optional)] class: Classes,
     #[prop(attrs)] attrs: Attrs,
     children: Children,
 ) -> impl IntoView {
     let node_ref = node_ref.unwrap_or_default();
-    let effective_shortcut = shortcut.or_else(|| command.map(Shortcut::command));
-    let region_attrs = surface_with_shortcut(node_ref, effective_shortcut).merged(attrs);
+    let region_attrs = surface_with_shortcut(node_ref, shortcut).merged(attrs);
 
     view! {
         box(

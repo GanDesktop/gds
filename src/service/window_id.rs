@@ -50,17 +50,6 @@ impl ParentWindow {
             Self::X11(xid) => ashpd::WindowIdentifier::from_xid(*xid as std::os::raw::c_ulong),
         }
     }
-
-    #[cfg(all(feature = "remote", any(target_os = "linux", target_os = "freebsd")))]
-    pub(crate) fn to_oo7(&self) -> oo7::ashpd::WindowIdentifier {
-        match self {
-            Self::Wayland(handle) => {
-                oo7::ashpd::WindowIdentifier::from_xdg_foreign_exported(handle.clone())
-            }
-            #[allow(clippy::cast_possible_truncation)]
-            Self::X11(xid) => oo7::ashpd::WindowIdentifier::from_xid(*xid as std::os::raw::c_ulong),
-        }
-    }
 }
 
 impl fmt::Display for ParentWindow {

@@ -1,12 +1,13 @@
 # Install GDS with Nix
 
-The release flake exports `gds-files`, `gds-images`, and `xdg-desktop-portal-gds` for `x86_64-linux` and `aarch64-linux`.
+The release flake exports `gds-files`, `gds-images`, `xdg-desktop-portal-gds`, and curated external thumbnailer bundles (`gds-thumbnailers`, `gds-thumbnailers-full`) for `x86_64-linux` and `aarch64-linux`.
 
 | Component | Package | NixOS module | Home Manager module | Enable option |
 | --- | --- | --- | --- | --- |
 | GDS Files | `gds-files` | `nixosModules.gds-files` | `homeManagerModules.gds-files` | `programs.gds-files.enable` |
 | GDS Images | `gds-images` | `nixosModules.gds-images` | `homeManagerModules.gds-images` | `programs.gds-images.enable` |
 | GDS Portal | `xdg-desktop-portal-gds` | `nixosModules.gds-portal` | `homeManagerModules.gds-portal` | `services.gds-portal.enable` |
+| GDS Thumbnailers | `gds-thumbnailers` / `gds-thumbnailers-full` | `nixosModules.gds-files` | `homeManagerModules.gds-files` | `programs.gds-files.thumbnailers.enable` |
 
 ## Build, install and run
 
@@ -16,13 +17,14 @@ From the repository:
 nix build .#gds-files
 nix build .#gds-images
 nix build .#xdg-desktop-portal-gds
+nix build .#gds-thumbnailers
 
-nix profile add .#gds-files .#gds-images
+nix profile add .#gds-files .#gds-images .#gds-thumbnailers
 nix run .#gds-files -- "$HOME"
 nix run .#gds-images -- /path/to/photo.png
 ```
 
-`nix build` and `nix run` default to `gds-files`. Use `just install files`, `just install images`, `just install portal`, or `just install all` to install release components from a checkout. Packaged executables include their library wrappers; optional runtime helpers such as `xdg-terminal-exec`, `xdg-utils`, `bubblewrap`, and external `.thumbnailer` providers (e.g. `ffmpegthumbnailer`) are resolved from your environment `PATH` and XDG data directories when needed.
+`nix build` and `nix run` default to `gds-files`. Release package builds default to `doCheck = false` so end-user installs do not compile Rust dev-dependencies or run the test suite locally; run `nix flake check` to execute the sandbox test suites (`doCheck = true`) for Files, Images, and Portal. Use `just install files`, `just install images`, `just install portal`, `just install thumbnailers`, or `just install all` to install release components from a checkout. Packaged executables include their library wrappers; optional runtime helpers such as `xdg-terminal-exec`, `xdg-utils`, `bubblewrap`, and external `.thumbnailer` providers are resolved from your environment `PATH` and XDG data directories when needed.
 
 ## Home Manager
 
@@ -49,9 +51,15 @@ Enable only the components you need. The individual modules are listed above;
   requests such as "Show in Folder" when Files is not running.
 - `programs.gds-files.thumbnailers.enable` is off by default and recommended;
   enabling it installs `pkgs.bubblewrap` (override or set
-  `thumbnailers.bubblewrap = null` to omit) and `thumbnailers.packages`
-  (default `[ pkgs.ffmpegthumbnailer ]`), and links `/share/thumbnailers` on
-  NixOS.
+  `thumbnailers.bubblewrap = null` to omit) and a curated preset of external
+  `.thumbnailer` providers (`thumbnailers.preset`, default `"recommended"` —
+  videos, HEIF/HEIC, AVIF, JPEG XL, Office documents, EPUB/MOBI ebooks, fonts,
+  and PDF/DjVu/comics; also supports `"full"`, `"minimal"`, and `"none"`),
+  linking `/share/thumbnailers` only so helper apps like `papers` or
+  `gnome-font-viewer` do not clutter your launcher or alter MIME associations.
+  Use `thumbnailers.extraPackages` to append extra providers (such as
+  `[ pkgs.f3d ]`), or set `thumbnailers.packages` to replace the preset list
+  explicitly. See [Files desktop integration](apps/files/nixos.md#external-thumbnailers).
 - When enabling `programs.gds-images.enable = true`, Images becomes the default
   viewer for its supported MIME types in `assets/images/mime-types.toml`
   (including PNG/APNG, JPEG, WebP, GIF, AVIF, HEIF/HEIC, JPEG XL, SVG, and
@@ -61,17 +69,24 @@ Enable only the components you need. The individual modules are listed above;
 - Portal installs the GDS backend and routes FileChooser to it. Other backends
   and interface routing belong in your desktop configuration. Files is installed
   separately. `services.gds-portal.desktops` defaults to `[ "niri" ]` alongside
-  the common configuration; set it for your desktop when needed.
+  the common configuration; add compositors such as `"hyprland"` or `"sway"`
+  when needed (full desktop modules like NixOS Plasma or GNOME define their own
+  desktop portal config, so override `xdg.portal.config.<desktop>` explicitly if
+  you want GDS to replace their file chooser).
 - Override packages with `programs.gds-files.package`, `programs.gds-images.package`,
   or `services.gds-portal.package`.
 - Removable-drive support requires UDisks2 and a polkit agent. The Home Manager
   module does not enable system services.
 
-When using Portal with NixOS-integrated Home Manager and
-`home-manager.useUserPackages = true`, add this to the NixOS configuration:
+When using Portal or external thumbnailers with NixOS-integrated Home Manager
+and `home-manager.useUserPackages = true`, add this to the NixOS configuration:
 
 ```nix
-environment.pathsToLink = [ "/share/applications" "/share/xdg-desktop-portal" ];
+environment.pathsToLink = [
+  "/share/applications"
+  "/share/xdg-desktop-portal"
+  "/share/thumbnailers"
+];
 ```
 
 ## System flake
@@ -124,9 +139,9 @@ Application packages, NixOS modules (`module.nix`) and Home Manager modules (`ho
 
 ## NUR releases
 
-The 0.0.7 NUR release exports `gds-files`, `gds-images`, and `xdg-desktop-portal-gds`, using
-the caller's `pkgs`. NUR does not provide a binary cache; users
-may need to compile these packages.
+The NUR release exports `gds-files`, `gds-images`, `xdg-desktop-portal-gds`, `gds-thumbnailers`, and `gds-thumbnailers-full`, using
+the caller's `pkgs`. NUR does not provide a binary cache for compiled Rust binaries; users
+may need to compile `gds-files`, `gds-images`, and `xdg-desktop-portal-gds` locally (`gds-thumbnailers*` reuse prebuilt packages from `cache.nixos.org`).
 
 NUR registration is a separate, one-time step. The presence of this entry point
 does not mean that GDS has already been accepted into NUR. After registration
@@ -136,6 +151,7 @@ under `gandesktop`, users with the NUR overlay configured can install:
 environment.systemPackages = [
   pkgs.nur.repos.gandesktop.gds-files
   pkgs.nur.repos.gandesktop.gds-images
+  pkgs.nur.repos.gandesktop.gds-thumbnailers
 ];
 ```
 
@@ -177,5 +193,5 @@ new version is already indexed. See the
 To build the same package set locally with your selected nixpkgs:
 
 ```sh
-nix-build packaging/nix/nur.nix -A gds-files -A gds-images -A xdg-desktop-portal-gds --no-out-link
+nix-build packaging/nix/nur.nix -A gds-files -A gds-images -A xdg-desktop-portal-gds -A gds-thumbnailers -A gds-thumbnailers-full --no-out-link
 ```

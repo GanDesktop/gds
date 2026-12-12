@@ -175,6 +175,7 @@ pub(super) struct ParsedExif {
     pub orientation: u8,
     pub exif: ExifSummary,
     pub editable: EditableFields,
+    #[cfg(test)]
     pub has_embedded_thumbnail: bool,
 }
 
@@ -211,7 +212,6 @@ pub(super) fn parse_exif(bytes: &[u8]) -> ParsedExif {
         f_number: format_f_number(read_rational_le(&parsed.exif_ifd, TAG_F_NUMBER)),
         iso: read_u16_or_u32_le(&parsed.exif_ifd, TAG_ISO_SPEED),
         focal_length: format_focal_length(read_rational_le(&parsed.exif_ifd, TAG_FOCAL_LENGTH)),
-        software: read_text(&parsed.ifd0, TAG_SOFTWARE),
     };
 
     let rating = read_u16_le(&parsed.ifd0, TAG_RATING).map(|val| (val.min(5)) as u8);
@@ -233,6 +233,7 @@ pub(super) fn parse_exif(bytes: &[u8]) -> ParsedExif {
         orientation,
         exif,
         editable,
+        #[cfg(test)]
         has_embedded_thumbnail: parsed.has_embedded_thumbnail,
     }
 }

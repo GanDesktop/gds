@@ -93,30 +93,33 @@ impl Guide {
                 actions.push(Self::action(mail, "mail-accounts-title", |m| {
                     m.workspace.show_accounts(m, false)
                 }));
-                actions.push(Self::tool(mail, "mail-diag-title", |m| {
-                    m.diagnostics.show()
+                actions.push(Self::action(mail, "mail-diag-title", |m| {
+                    m.workspace.show_storage_diagnostics(m)
                 }));
             }
             Offline => {
                 if mail.account.with_value(|a| a.has_incoming()) {
-                    actions.push(Self::tool(mail, "mail-download-title", |m| {
-                        m.downloads.show(m)
+                    actions.push(Self::action(mail, "mail-download-title", |m| {
+                        m.workspace.show_page(m, super::workspace::Page::Storage)
                     }));
+                    actions.push(Self::tool(mail, "mail-sync-tasks", |m| m.sync.show()));
                 }
-                actions.push(Self::tool(mail, "mail-sync-tasks", |m| m.sync.show()));
             }
             Privacy => {
                 actions.push(Self::tool(mail, "mail-image-privacy", |m| {
                     m.privacy.show_settings()
                 }));
-                actions.push(Self::tool(mail, "mail-diag-title", |m| {
-                    m.diagnostics.show()
+                actions.push(Self::action(mail, "mail-diag-title", |m| {
+                    m.workspace.show_storage_diagnostics(m)
                 }));
             }
             Backup => {
                 actions.push(Self::tool(mail, "mail-local-title", |m| m.archive.show(m)));
-                actions.push(Self::tool(mail, "mail-storage-title", |m| {
-                    m.storage.show(m)
+                actions.push(Self::action(mail, "mail-storage-title", |m| {
+                    m.workspace.show_page(m, super::workspace::Page::Storage)
+                }));
+                actions.push(Self::action(mail, "mail-backup-title", |m| {
+                    m.workspace.show_page(m, super::workspace::Page::Backup)
                 }));
             }
         }

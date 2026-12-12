@@ -1,8 +1,8 @@
 use std::{ffi::OsStr, fs, path::PathBuf};
 
 use super::{
-    IconFormat, IconStyle, IconThemeIndex, available_themes_in_roots, detect::detect_for_test,
-    xdg_icon_search_roots_from, xdg_pixmap_search_roots_from,
+    IconFormat, IconStyle, IconThemeIndex, detect::detect_for_test,
+    index::available_themes_in_roots, xdg_icon_search_roots_from, xdg_pixmap_search_roots_from,
 };
 
 fn write_file(path: &std::path::Path, contents: &str) {

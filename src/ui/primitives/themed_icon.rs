@@ -27,7 +27,7 @@ use zgui::reactive::{
 };
 use zgui::view::Either;
 use zgui::vocab::{PropValue, SharedString};
-use zgui::{component, css, view};
+use zgui::{component, include_css, view};
 use zgui_image::ImageBytes;
 
 use crate::app::{Gds, Tasks};
@@ -40,26 +40,11 @@ use crate::service::desktop::watch::Sources;
 use crate::service::task_manager::{self, Owner as TaskOwner};
 use crate::ui::icon::{IconName, IconProps};
 
-pub use lucide::resolve_lucide_icon;
+pub(crate) use decode::rasterize_svg_bytes;
+pub(crate) use lucide::resolve_lucide_icon;
 
 const THEMED_ICON_SHEET: &str = "gds-themed-icon";
-const THEMED_ICON_CSS: &str = css!(
-    r#"
-    .gds-themed-icon {
-        display: inline-flex;
-        align-items: center;
-        justify-content: center;
-        flex-shrink: 0;
-        overflow: hidden;
-    }
-
-    .gds-themed-icon__img {
-        width: 100%;
-        height: 100%;
-        object-fit: contain;
-    }
-    "#
-);
+const THEMED_ICON_CSS: &str = include_css!("themed_icon.css");
 
 const MAX_CACHED_ASSETS: usize = 512;
 const LRU_COMPACT_MIN_LEN: usize = 64;
@@ -207,7 +192,6 @@ struct RegistryInner {
     owner: Owner,
     tasks: Tasks,
     source: RwSignal<IconThemeSource, LocalStorage>,
-    enabled: RwSignal<bool, LocalStorage>,
     revision: RwSignal<u64, LocalStorage>,
     index: RefCell<Option<Arc<IconThemeIndex>>>,
     pinned_theme: RefCell<Option<String>>,
@@ -251,7 +235,6 @@ impl IconThemeRegistry {
                 owner: owner.clone(),
                 tasks,
                 source: RwSignal::new_local(IconThemeSource::default()),
-                enabled: RwSignal::new_local(true),
                 revision: RwSignal::new_local(0),
                 index: RefCell::new(None),
                 pinned_theme: RefCell::new(None),
@@ -277,23 +260,6 @@ impl IconThemeRegistry {
                 max_cached_assets: Cell::new(MAX_CACHED_ASSETS),
             }))
         })
-    }
-
-    /// Returns the active icon theme source (reactive).
-    pub fn source(&self) -> IconThemeSource {
-        self.0.source.get()
-    }
-
-    /// Enables or disables external icon theme resolution (when disabled, renders built-in GDS Lucide).
-    pub fn set_enabled(&self, enabled: bool) {
-        if self.0.enabled.get_untracked() != enabled {
-            self.0.enabled.set(enabled);
-        }
-    }
-
-    /// Returns whether external icon theme resolution is currently enabled (reactive).
-    pub fn enabled(&self) -> bool {
-        self.0.enabled.get()
     }
 
     /// Applies an [`IconThemeSource`] selection (`System`, built-in `Lucide`, or `Custom(id)`),
@@ -332,17 +298,6 @@ impl IconThemeRegistry {
                 self.sync_watcher();
                 self.refresh();
             }
-        }
-    }
-
-    /// Overrides the active icon theme (`None` follows the active desktop theme).
-    pub fn set_theme_override(&self, theme: Option<String>) {
-        match theme
-            .map(|name| name.trim().to_owned())
-            .filter(|name| !name.is_empty())
-        {
-            Some(name) => self.apply_source(IconThemeSource::Custom(name)),
-            None => self.apply_source(IconThemeSource::System),
         }
     }
 
@@ -432,12 +387,6 @@ impl IconThemeRegistry {
         if let Some(previous) = previous {
             previous.cancel();
         }
-    }
-
-    /// Starts following the active desktop icon theme (detects initial theme, loads the
-    /// index in the background, and watches desktop configuration files for live updates).
-    pub fn follow_system(&self) {
-        self.apply_source(IconThemeSource::System);
     }
 
     fn search_roots(&self) -> (Vec<PathBuf>, Vec<PathBuf>) {
@@ -561,17 +510,13 @@ impl IconThemeRegistry {
         let task_owner = self.0.tasks.scope().named_child("Watch icon theme");
         let cancel = task_owner.token();
         drop(task_owner.spawn_named("Watch icon theme", async move {
-            loop {
-                let notified = tokio::select! {
-                    _ = cancel.cancelled() => None,
-                    value = raw_rx.recv() => value,
-                };
-                let Some(()) = notified else {
+            while let Some(Some(())) = cancel.run_until_cancelled(raw_rx.recv()).await {
+                if cancel
+                    .run_until_cancelled(tokio::time::sleep(WATCH_DEBOUNCE))
+                    .await
+                    .is_none()
+                {
                     break;
-                };
-                tokio::select! {
-                    _ = cancel.cancelled() => break,
-                    _ = tokio::time::sleep(WATCH_DEBOUNCE) => {}
                 }
                 while raw_rx.try_recv().is_ok() {}
                 match ui_tx.try_send(()) {
@@ -677,17 +622,14 @@ impl IconThemeRegistry {
         trigger
     }
 
-    /// Pure reactive theme-index lookup (subscribes only to theme enable/source/revision).
+    /// Pure reactive theme-index lookup (subscribes only to theme source/revision).
     fn resolve_icon(
         &self,
         candidates: &IconCandidates,
         logical_size: f32,
         style: IconStyle,
     ) -> Option<(u64, ResolvedIcon)> {
-        if !self.0.enabled.get()
-            || matches!(self.0.source.get(), IconThemeSource::Lucide)
-            || candidates.is_empty()
-        {
+        if matches!(self.0.source.get(), IconThemeSource::Lucide) || candidates.is_empty() {
             return None;
         }
         let _rev = self.0.revision.get();
@@ -699,19 +641,14 @@ impl IconThemeRegistry {
     }
 
     /// Pure reactive cache read tracking only this asset's per-key [`ArcTrigger`].
-    fn read_asset(
-        &self,
-        resolved: &ResolvedIcon,
-        logical_size: f32,
-    ) -> (Option<DecodedAsset>, Arc<ArcTrigger>) {
-        let key = Self::asset_key(resolved, logical_size);
-        let trigger = self.trigger_for_key(&key);
+    fn read_cached_asset(&self, key: &AssetKey) -> (Option<DecodedAsset>, Arc<ArcTrigger>) {
+        let trigger = self.trigger_for_key(key);
         let state = {
             let mut assets = self.0.assets.borrow_mut();
             let mut lru = self.0.lru.borrow_mut();
-            let state = assets.get(&key).map(|entry| entry.state.clone());
+            let state = assets.get(key).map(|entry| entry.state.clone());
             if state.is_some() {
-                touch_lru_entry(&mut assets, &mut lru, &self.0.lru_clock, &key);
+                touch_lru_entry(&mut assets, &mut lru, &self.0.lru_clock, key);
             }
             state
         };
@@ -760,28 +697,6 @@ impl IconThemeRegistry {
             path: path.to_path_buf(),
             raster_px: decode::bucket_raster_px(logical_size),
         }
-    }
-
-    /// Pure reactive cache read for an explicit local icon file path, independent of whether
-    /// external Icon Theme lookup is enabled.
-    fn read_local_asset(
-        &self,
-        path: &std::path::Path,
-        logical_size: f32,
-    ) -> (Option<DecodedAsset>, Arc<ArcTrigger>) {
-        let key = Self::local_asset_key(path, logical_size);
-        let trigger = self.trigger_for_key(&key);
-        let state = {
-            let mut assets = self.0.assets.borrow_mut();
-            let mut lru = self.0.lru.borrow_mut();
-            let state = assets.get(&key).map(|entry| entry.state.clone());
-            if state.is_some() {
-                touch_lru_entry(&mut assets, &mut lru, &self.0.lru_clock, &key);
-            }
-            state
-        };
-        trigger.track();
-        (state, trigger)
     }
 
     /// Ensures a local icon file is cached or actively decoding on Tokio (non-tracking).
@@ -923,82 +838,52 @@ impl IconThemeRegistry {
     }
 }
 
-/// Renders a system Icon Theme icon with an instant bundled Lucide [`IconName`] fallback.
-#[component]
-pub fn ThemedIcon(
-    /// Ordered FreeDesktop icon candidates (most specific first).
-    #[prop(into)]
-    candidates: Signal<IconCandidates, LocalStorage>,
-    /// Bundled Lucide icon shown while loading or when no themed icon matches.
-    #[prop(into)]
-    fallback: Signal<IconName, LocalStorage>,
-    /// Square icon side length in logical CSS pixels.
-    #[prop(default = crate::appearance::tokens::ICON_SIZE)]
-    size: f32,
-    /// Prefer color artwork or monochrome `*-symbolic` icons.
-    #[prop(default = IconStyle::Color)]
-    icon_style: IconStyle,
-    /// Optional accessible name; hidden from assistive technologies when omitted.
-    #[prop(into, optional)]
-    label: Option<String>,
-    /// Extra CSS classes appended after `.gds-themed-icon`.
-    #[prop(into, optional)]
-    class: Classes,
-    /// Forwarded element attributes, event listeners, and accessibility bindings.
-    #[prop(attrs)]
-    attrs: Attrs,
-) -> impl IntoView {
+fn install_themed_icon_styles() {
     if zgui::view::current_host().is_some() {
         crate::ui::styles::install_ui_stylesheets();
         zgui::view::install_stylesheet(THEMED_ICON_SHEET, THEMED_ICON_CSS);
     }
+}
 
-    let size_px = format!("{size:.1}px");
-    let semantics = Attrs::new().a11y_from(match label.clone() {
-        Some(text) => A11yBinding::new(Role::Image).label(text),
-        None => A11yBinding::new(Role::Image).hidden(true),
-    });
-
-    let target = Memo::new(move |_| {
-        let names = candidates.get();
-        Gds::try_current()
-            .and_then(|gds| gds.ui().icon_theme().resolve_icon(&names, size, icon_style))
-    });
+fn watch_asset(
+    ensure: impl Fn(&IconThemeRegistry) + 'static,
+    read: impl Fn(&IconThemeRegistry) -> Option<(Option<DecodedAsset>, Arc<ArcTrigger>)>
+    + Send
+    + Sync
+    + 'static,
+) -> Memo<Option<DecodedAsset>> {
     let fetch_effect = RenderEffect::new(move |_| {
-        if let Some((_, icon)) = target.get()
-            && let Some(gds) = Gds::try_current()
-        {
-            let _ = gds.ui().icon_theme().ensure_asset(&icon, size);
+        if let Some(gds) = Gds::try_current() {
+            ensure(gds.ui().icon_theme());
         }
     });
     let _fetch_effect = StoredValue::new_local(fetch_effect);
     let active_trigger: StoredValue<Option<Arc<ArcTrigger>>> = StoredValue::new(None);
-    let asset = Memo::new(move |_| {
-        let Some((_, icon)) = target.get() else {
+    Memo::new(move |_| {
+        let Some((state, trigger)) = Gds::try_current().and_then(|gds| read(gds.ui().icon_theme()))
+        else {
             let _ = active_trigger.try_update_value(|slot| *slot = None);
             return None;
         };
-        let Some(gds) = Gds::try_current() else {
-            let _ = active_trigger.try_update_value(|slot| *slot = None);
-            return None;
-        };
-        let (state, trigger) = gds.ui().icon_theme().read_asset(&icon, size);
         let _ = active_trigger.try_update_value(|slot| *slot = Some(trigger));
         state
-    });
-    let fallback_name = Signal::derive_local(move || {
-        candidates
-            .with(|names| resolve_lucide_icon(&names.0))
-            .unwrap_or_else(|| fallback.get())
-    });
+    })
+}
 
+fn render_icon_slot(
+    asset: Memo<Option<DecodedAsset>>,
+    size: f32,
+    class: Classes,
+    attrs: Attrs,
+    fallback: impl Fn() -> AnyView + 'static,
+) -> impl IntoView {
+    let size_px = format!("{size:.1}px");
     view! {
         box(
             class = "gds-themed-icon",
             class = class,
             style:width = size_px.clone(),
             style:height = size_px.clone(),
-            {..semantics},
             {..attrs},
         ) {
             {move || match asset.get() {
@@ -1024,16 +909,78 @@ pub fn ThemedIcon(
                     .into_view(),
                 )),
                 Some(DecodedAsset::Loading | DecodedAsset::Failed) | None => {
-                    Either::Right(Either::Right(
-                        view! {
-                            Icon(name = fallback_name, size = size)
-                        }
-                        .into_view(),
-                    ))
+                    Either::Right(Either::Right(fallback()))
                 }
             }}
         }
     }
+}
+
+/// Renders a system Icon Theme icon with an optional bundled Lucide [`IconName`] fallback.
+#[component]
+pub fn ThemedIcon(
+    /// Ordered FreeDesktop icon candidates (most specific first).
+    #[prop(into)]
+    candidates: Signal<IconCandidates, LocalStorage>,
+    /// Optional bundled Lucide icon shown while loading or when no themed icon matches.
+    #[prop(into, optional)]
+    fallback: Option<Signal<IconName, LocalStorage>>,
+    /// Square icon side length in logical CSS pixels.
+    #[prop(default = crate::appearance::tokens::ICON_SIZE)]
+    size: f32,
+    /// Prefer color artwork or monochrome `*-symbolic` icons.
+    #[prop(default = IconStyle::Color)]
+    icon_style: IconStyle,
+    /// Optional accessible name; hidden from assistive technologies when omitted.
+    #[prop(into, optional)]
+    label: Option<String>,
+    /// Extra CSS classes appended after `.gds-themed-icon`.
+    #[prop(into, optional)]
+    class: Classes,
+    /// Forwarded element attributes, event listeners, and accessibility bindings.
+    #[prop(attrs)]
+    attrs: Attrs,
+) -> impl IntoView {
+    install_themed_icon_styles();
+    let semantics = Attrs::new().a11y_from(match label {
+        Some(text) => A11yBinding::new(Role::Image).label(text),
+        None => A11yBinding::new(Role::Image).hidden(true),
+    });
+    let merged_attrs = semantics.merged(attrs);
+
+    let target = Memo::new(move |_| {
+        let names = candidates.get();
+        Gds::try_current()
+            .and_then(|gds| gds.ui().icon_theme().resolve_icon(&names, size, icon_style))
+    });
+    let asset = watch_asset(
+        move |registry| {
+            if let Some((_, icon)) = target.get() {
+                let _ = registry.ensure_asset(&icon, size);
+            }
+        },
+        move |registry| {
+            let (_, icon) = target.get()?;
+            let key = IconThemeRegistry::asset_key(&icon, size);
+            Some(registry.read_cached_asset(&key))
+        },
+    );
+    let fallback_name = Signal::derive_local(move || {
+        candidates
+            .with(|names| resolve_lucide_icon(&names.0))
+            .or_else(|| fallback.map(|sig| sig.get()))
+    });
+
+    render_icon_slot(
+        asset,
+        size,
+        class,
+        merged_attrs,
+        move || match fallback_name.get() {
+            Some(name) => AnyView::new(view! { Icon(name = name, size = size) }),
+            None => AnyView::new(()),
+        },
+    )
 }
 
 /// Renders an explicit local image or SVG icon file (bounded asynchronous decode via
@@ -1052,161 +999,26 @@ pub fn PathIcon(
     #[prop(into, optional)]
     class: Classes,
 ) -> impl IntoView {
-    if zgui::view::current_host().is_some() {
-        crate::ui::styles::install_ui_stylesheets();
-        zgui::view::install_stylesheet(THEMED_ICON_SHEET, THEMED_ICON_CSS);
-    }
-
-    let size_px = format!("{size:.1}px");
+    install_themed_icon_styles();
     let fetch_path = path.clone();
-    let fetch_effect = RenderEffect::new(move |_| {
-        if let Some(gds) = Gds::try_current() {
-            let _ = gds.ui().icon_theme().ensure_local_asset(&fetch_path, size);
-        }
-    });
-    let _fetch_effect = StoredValue::new_local(fetch_effect);
-    let active_trigger: StoredValue<Option<Arc<ArcTrigger>>> = StoredValue::new(None);
-    let asset = Memo::new(move |_| {
-        let Some(gds) = Gds::try_current() else {
-            let _ = active_trigger.try_update_value(|slot| *slot = None);
-            return None;
-        };
-        let (state, trigger) = gds.ui().icon_theme().read_local_asset(&path, size);
-        let _ = active_trigger.try_update_value(|slot| *slot = Some(trigger));
-        state
-    });
+    let asset = watch_asset(
+        move |registry| {
+            let _ = registry.ensure_local_asset(&fetch_path, size);
+        },
+        move |registry| {
+            let key = IconThemeRegistry::local_asset_key(&path, size);
+            Some(registry.read_cached_asset(&key))
+        },
+    );
 
-    view! {
-        box(
-            class = "gds-themed-icon",
-            class = class,
-            style:width = size_px.clone(),
-            style:height = size_px.clone(),
-            a11y:hidden = true,
-        ) {
-            {move || match asset.get() {
-                Some(DecodedAsset::Raster(bytes)) => Either::Left(
-                    view! {
-                        image(
-                            class = "gds-themed-icon__img",
-                            src = {Some(bytes.url())},
-                            a11y:hidden = true,
-                        )
-                    }
-                    .into_view(),
-                ),
-                Some(DecodedAsset::SymbolicSvg(svg)) => Either::Right(Either::Left(
-                    view! {
-                        vector(
-                            class = "gds-icon",
-                            var:--gds-icon-size = size_px.clone(),
-                            prop:svg = PropValue::from(svg),
-                            a11y:hidden = true,
-                        )
-                    }
-                    .into_view(),
-                )),
-                Some(DecodedAsset::Loading | DecodedAsset::Failed) | None => {
-                    Either::Right(Either::Right(match fallback {
-                        Some(name) => Either::Left(view! { Icon(name = name, size = size) }.into_view()),
-                        None => Either::Right(AnyView::new(())),
-                    }))
-                }
-            }}
-        }
-    }
-}
-
-/// Renders a system Icon Theme icon with an optional Lucide fallback (keeping the leading icon slot
-/// empty when neither the active icon theme nor a fallback resolves).
-#[component]
-pub fn OptionalThemedIcon(
-    /// FreeDesktop icon theme name.
-    name: SharedString,
-    /// Optional explicit Lucide fallback when the theme does not provide `name`.
-    #[prop(optional)]
-    fallback: Option<IconName>,
-    /// Square icon side length in logical CSS pixels.
-    #[prop(default = crate::appearance::tokens::ICON_SIZE)]
-    size: f32,
-) -> impl IntoView {
-    if zgui::view::current_host().is_some() {
-        crate::ui::styles::install_ui_stylesheets();
-        zgui::view::install_stylesheet(THEMED_ICON_SHEET, THEMED_ICON_CSS);
-    }
-
-    let size_px = format!("{size:.1}px");
-    let candidates = IconCandidates::from(name);
-    let resolved_fallback = resolve_lucide_icon(&candidates.0).or(fallback);
-
-    let target = Memo::new(move |_| {
-        Gds::try_current().and_then(|gds| {
-            gds.ui()
-                .icon_theme()
-                .resolve_icon(&candidates, size, IconStyle::Color)
-        })
-    });
-    let fetch_effect = RenderEffect::new(move |_| {
-        if let Some((_, icon)) = target.get()
-            && let Some(gds) = Gds::try_current()
-        {
-            let _ = gds.ui().icon_theme().ensure_asset(&icon, size);
-        }
-    });
-    let _fetch_effect = StoredValue::new_local(fetch_effect);
-    let active_trigger: StoredValue<Option<Arc<ArcTrigger>>> = StoredValue::new(None);
-    let asset = Memo::new(move |_| {
-        let Some((_, icon)) = target.get() else {
-            let _ = active_trigger.try_update_value(|slot| *slot = None);
-            return None;
-        };
-        let Some(gds) = Gds::try_current() else {
-            let _ = active_trigger.try_update_value(|slot| *slot = None);
-            return None;
-        };
-        let (state, trigger) = gds.ui().icon_theme().read_asset(&icon, size);
-        let _ = active_trigger.try_update_value(|slot| *slot = Some(trigger));
-        state
-    });
-
-    view! {
-        box(
-            class = "gds-themed-icon",
-            style:width = size_px.clone(),
-            style:height = size_px.clone(),
-            a11y:hidden = true,
-        ) {
-            {move || match asset.get() {
-                Some(DecodedAsset::Raster(bytes)) => Either::Left(
-                    view! {
-                        image(
-                            class = "gds-themed-icon__img",
-                            src = {Some(bytes.url())},
-                            a11y:hidden = true,
-                        )
-                    }
-                    .into_view(),
-                ),
-                Some(DecodedAsset::SymbolicSvg(svg)) => Either::Right(Either::Left(
-                    view! {
-                        vector(
-                            class = "gds-icon",
-                            var:--gds-icon-size = size_px.clone(),
-                            prop:svg = PropValue::from(svg),
-                            a11y:hidden = true,
-                        )
-                    }
-                    .into_view(),
-                )),
-                Some(DecodedAsset::Loading | DecodedAsset::Failed) | None => {
-                    Either::Right(Either::Right(match resolved_fallback {
-                        Some(icon_name) => {
-                            Either::Left(view! { Icon(name = icon_name, size = size) }.into_view())
-                        }
-                        None => Either::Right(AnyView::new(())),
-                    }))
-                }
-            }}
-        }
-    }
+    render_icon_slot(
+        asset,
+        size,
+        class,
+        Attrs::new().a11y_from(A11yBinding::new(Role::Image).hidden(true)),
+        move || match fallback {
+            Some(name) => AnyView::new(view! { Icon(name = name, size = size) }),
+            None => AnyView::new(()),
+        },
+    )
 }

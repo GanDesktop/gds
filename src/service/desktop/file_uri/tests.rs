@@ -94,6 +94,17 @@ fn parse_local_file_uri_matches_rfc8089_local_hosts_only() {
         parse_strict_local_file_url_with_host("file:relative/doc.txt", Some("workstation")),
         None
     );
+    assert_eq!(
+        parse_strict_local_file_url_with_host(
+            "file://user:pass@localhost/tmp/doc.txt",
+            Some("workstation")
+        ),
+        None
+    );
+    assert_eq!(
+        parse_strict_local_file_url_with_host("https://example.com/doc.txt", Some("workstation")),
+        None
+    );
 }
 
 #[test]

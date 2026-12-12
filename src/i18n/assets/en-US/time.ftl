@@ -25,9 +25,3 @@ time-years-ago = { $count ->
     [one] { $count } year ago
    *[other] { $count } years ago
     }
-
-## Settings
-
-time-format-label = Time display
-time-format-relative = Relative time
-time-format-absolute = Full date and time

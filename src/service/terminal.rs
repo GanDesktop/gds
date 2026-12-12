@@ -1,6 +1,5 @@
 //! Headless terminal sessions, lifecycle management and protocol encoding.
 mod backend;
-mod directory;
 pub mod input;
 mod lifecycle;
 mod session;

@@ -19,7 +19,6 @@ use nix::{
 
 pub(super) struct Command {
     builder: ProcessCommand,
-    pub(super) directory_commands: bool,
     // Keep validation and the child's chdir on the same directory inode.
     _directory: OwnedFd,
 }
@@ -46,7 +45,7 @@ impl Command {
                 "This platform cannot preserve the requested PTY working directory through {fd_root}"
             )));
         }
-        let (mut builder, directory_commands) = match &options.target {
+        let mut builder = match &options.target {
             LaunchTarget::Shell(shell_opts) => {
                 let shell = resolve_shell(shell_opts.shell.as_deref())?;
                 let mut builder = ProcessCommand::new(&shell);
@@ -57,17 +56,17 @@ impl Command {
                     builder.arg(login_argument(&shell)?);
                 }
                 builder.args(&shell_opts.args);
-                let supports_cd = super::super::directory::supported_shell(&shell);
-                (builder, supports_cd)
+                builder
             }
             LaunchTarget::Command(cmd) => {
                 let program = resolve_command(&cmd.program, cwd)?;
                 let mut builder = ProcessCommand::new(&program);
                 builder.args(&cmd.args);
-                (builder, false)
+                builder
             }
         };
         builder.current_dir(&pinned_cwd);
+        builder.env_remove("LD_LIBRARY_PATH");
         builder.env("PWD", cwd);
         builder.env("TERM", "xterm-256color");
         builder.env("COLORTERM", "truecolor");
@@ -79,7 +78,6 @@ impl Command {
         }
         Ok(Self {
             builder,
-            directory_commands,
             _directory: directory,
         })
     }

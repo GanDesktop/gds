@@ -1,104 +1,21 @@
 use std::cell::Cell;
 use std::rc::Rc;
-use std::sync::{Arc, Mutex};
 
 use zgui::app::Fonts;
-use zgui::atlas::{SinkError, TextureFormat, TextureId, TextureSink};
-use zgui::geom::{CssPx, Device, DevicePx, Point, Rect, Size};
-use zgui::platform::{AppHandler, PlatformError, Surface, SurfaceEvent};
+use zgui::geom::{CssPx, DevicePx, Point, Rect, Size};
+use zgui::platform::{AppHandler, PlatformError, SurfaceEvent};
 use zgui::prelude::*;
-use zgui::reactive::{RwSignal, UnsyncCallback};
-use zgui::render::{
-    ExternalTexture, FrameOutcome, FrameStats, MemoryReport, RenderCapabilities, RenderTarget,
-    Renderer, TextureHandle,
-};
-use zgui::runtime::AppError;
+use zgui::reactive::UnsyncCallback;
 use zgui::view::{ScrollBehavior, ScrollTarget};
-use zgui::vocab::{Modifiers, PointerAction, PointerButton, PointerEvent, Role, Timestamp};
+use zgui::vocab::{Modifiers, PointerAction, PointerButton, PointerEvent, Timestamp};
 use zgui_platform_headless::Harness;
 
-use super::{
-    DataListStyle, ListGeometry, ListRowProps, ListStyle, ListSurfaceProps,
-    VirtualizedListSurfaceProps,
-};
+use super::{DataListStyle, ListGeometry, ListRowProps, ListSurfaceProps};
+use crate::app::test_support::noop_renderer;
 use crate::ui::page::{PageTableAreaProps, TABLE_INSET};
 
-struct NoopSink;
-
-impl TextureSink for NoopSink {
-    fn create_texture(
-        &mut self,
-        _: TextureId,
-        _: zgui::geom::Size<i32, Device>,
-        _: TextureFormat,
-    ) -> Result<(), SinkError> {
-        Ok(())
-    }
-
-    fn write_texture(
-        &mut self,
-        _: TextureId,
-        _: Rect<i32, Device>,
-        _: TextureFormat,
-        _: &[u8],
-    ) -> Result<(), SinkError> {
-        Ok(())
-    }
-
-    fn destroy_texture(&mut self, _: TextureId) {}
-}
-
-struct NoopRenderer {
-    target: Option<RenderTarget>,
-    sink: NoopSink,
-}
-
-impl Renderer for NoopRenderer {
-    fn capabilities(&self) -> RenderCapabilities {
-        RenderCapabilities::MINIMAL
-    }
-
-    fn configure(&mut self, target: RenderTarget) {
-        self.target = Some(target);
-    }
-
-    fn target(&self) -> Option<RenderTarget> {
-        self.target
-    }
-
-    fn draw(&mut self, _: &zgui::scene::Scene, _: &zgui::bits::DamageSet) -> FrameOutcome {
-        FrameOutcome::Presented(FrameStats::default())
-    }
-
-    fn register_external(&mut self, _: ExternalTexture) -> TextureHandle {
-        TextureHandle(1)
-    }
-
-    fn release_external(&mut self, _: TextureHandle) {}
-
-    fn memory(&self) -> MemoryReport {
-        MemoryReport::ZERO
-    }
-
-    fn texture_sink(&mut self) -> &mut dyn TextureSink {
-        &mut self.sink
-    }
-}
-
-fn noop_renderer(
-    _: &Arc<dyn Surface>,
-    target: RenderTarget,
-) -> Result<Box<dyn Renderer>, AppError> {
-    Ok(Box::new(NoopRenderer {
-        target: Some(target),
-        sink: NoopSink,
-    }))
-}
-
 #[test]
-fn list_style_defaults_to_plain_and_tracks_table_insets() {
-    assert_eq!(ListStyle::default(), ListStyle::Plain);
-
+fn list_geometry_tracks_table_insets() {
     let geometry = ListGeometry {
         rows: 5,
         row_height: DataListStyle::ROW_HEIGHT,
@@ -258,80 +175,4 @@ fn headless_list_surface_fires_on_blank_press_for_margins_and_scrolled_tail() {
             }
         })
         .expect("headless ListSurface blank press test ran");
-}
-
-#[test]
-fn virtualized_list_surface_mounts_only_visible_window_of_rows() {
-    let built_indices: Arc<Mutex<Vec<usize>>> = Arc::new(Mutex::new(Vec::new()));
-    let built_ref = Arc::clone(&built_indices);
-    let selected_item_seen: Arc<Mutex<Option<(Role, Option<bool>)>>> = Arc::new(Mutex::new(None));
-    let selected_ref = Arc::clone(&selected_item_seen);
-
-    let driver = move |handler: Box<dyn AppHandler>| -> Result<(), PlatformError> {
-        let mut harness = Harness::new(handler);
-        harness.deliver_to_first(SurfaceEvent::Resized(Size::new(
-            DevicePx(400.0),
-            DevicePx(200.0),
-        )));
-        harness.settle(32);
-
-        let surface = harness
-            .platform()
-            .offscreens()
-            .first()
-            .cloned()
-            .expect("surface");
-        for update in surface.a11y_log() {
-            for (_, node) in update.nodes {
-                if node.role() == Role::ListItem && node.label() == Some("Row 1") {
-                    *selected_ref.lock().expect("lock") = Some((node.role(), node.is_selected()));
-                }
-            }
-        }
-        harness.shut_down();
-        Ok(())
-    };
-
-    zgui::app()
-        .with_fonts(Fonts::shipped_only())
-        .with_renderer(Box::new(noop_renderer))
-        .with_size(400.0, 200.0)
-        .run_on(driver, move || {
-            let count = RwSignal::new_local(10_000_usize);
-            let built = Arc::clone(&built_ref);
-            zgui::view! {
-                column(style:width = "400px", style:height = "200px") {
-                    VirtualizedListSurface(
-                        count = count,
-                        label = "Files list",
-                        row = move |index: usize| {
-                            built.lock().expect("lock").push(index);
-                            let selected = index == 1;
-                            zgui::view! {
-                                ListRow(
-                                    index = index,
-                                    selected = selected,
-                                    a11y:label = format!("Row {index}")
-                                ) {
-                                    text {{format!("Row {index}")}}
-                                }
-                            }
-                        }
-                    )
-                }
-            }
-        })
-        .expect("virtualized list runs headlessly");
-
-    let built = built_indices.lock().expect("lock");
-    assert!(!built.is_empty());
-    assert!(
-        built.len() < 30,
-        "virtualized 10,000-row list in 200px viewport should only build visible rows + overscan, built {}",
-        built.len()
-    );
-    assert_eq!(
-        *selected_item_seen.lock().expect("lock"),
-        Some((Role::ListItem, Some(true)))
-    );
 }

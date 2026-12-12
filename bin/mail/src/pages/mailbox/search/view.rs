@@ -64,17 +64,13 @@ impl Search {
         AnyView::new(view! {
             scroll(class = "mail-search-controls") {
                 column(class = "mail-search-options") {
+                    {self.results_bar(mail)}
                     row(class = "mail-search-scopes") {
                         {self.scope_controls(mail)}
                         {move || (!self.unified.get() || self.advanced.get()).then(|| self.library.actions(self))}
                         Button(size = ButtonSize::Sm, variant = ButtonVariant::Outline, icon = IconName::ListFilter,
                             toggled = Signal::derive_local(move || self.advanced.get()),
                             on:click = move |_| self.advanced.update(|v| *v = !*v)) {{text("mail-search-filters")}}
-                        {move || (!self.unified.get() && self.advanced.get()).then(|| view! {
-                            IconButton(size = ButtonSize::IconSm, icon = IconName::RotateCw, label = text("mail-search-rebuild"),
-                                disabled = Signal::derive_local(move || self.query.with(|q| q.trim().is_empty()) || self.busy.get()),
-                                on:click = move |_| self.run(mail, 0, true))
-                        }.into_view())}
                     }
                     {move || (!self.unified.get()).then(|| self.server_controls(mail))}
                     {move || self.source_label(mail).map(|label| view! {text(class = "mail-search-status") {{label}}})}
@@ -106,14 +102,16 @@ impl Search {
         AnyView::new(view! {
             for _search in move || self.open.get().then_some(()), key = |_: &()| () {
                 ContentPage(on:key_down = move |ev: &mut EventCx<'_, events::KeyDown>| {
-                    if !mail.keys.composing.get_untracked() && ev.modifiers.held().is_empty() && ev.key == Key::Named(NamedKey::Escape) {
+                    if !mail.keys.composing.get_untracked() && ev.modifiers.held().is_empty() && ev.key == Key::Named(NamedKey::Escape) && !self.unified.get_untracked() {
                         ev.prevent_default();
                         ev.stop_propagation();
                         self.close();
                     }
                 }) {
                     PageHeader {
-                        IconButton(icon = IconName::ArrowLeft, label = text("mail-back"), on:click = move |_| self.close())
+                        {move || (!self.unified.get()).then(|| view! {
+                            IconButton(icon = IconName::ArrowLeft, label = text("mail-back"), on:click = move |_| self.close())
+                        }.into_view())}
                         PageTitle {{move || self.library.active.with(|saved| saved.as_ref().map(|s| s.name.clone()))
                             .unwrap_or_else(|| text(if self.unified.get() { "mail-unified" } else { "mail-search-title" }))}}
                         {move || self.unified.get().then(|| view! {
@@ -129,11 +127,11 @@ impl Search {
                             }}}
                             box(class = "mail-list-spacer") {}
                             for _pages in move || (self.offset.get() > 0 || self.more.get()).then_some(()), key = |_: &()| () {
-                                row {
-                                    IconButton(icon = IconName::ArrowLeft, label = text("mail-newer"),
+                                row(class = "mail-search-pager-buttons") {
+                                    IconButton(size = ButtonSize::IconSm, icon = IconName::ArrowLeft, label = text("mail-newer"),
                                         disabled = Signal::derive_local(move || self.offset.get() == 0 || self.busy.get()),
                                         on:click = move |_| self.run_page(mail, self.offset.get_untracked().saturating_sub(PAGE_SIZE), false, true))
-                                    IconButton(icon = IconName::ArrowRight, label = text("mail-older"),
+                                    IconButton(size = ButtonSize::IconSm, icon = IconName::ArrowRight, label = text("mail-older"),
                                         disabled = Signal::derive_local(move || !self.more.get() || self.busy.get()),
                                         on:click = move |_| self.run_page(mail, self.offset.get_untracked() + PAGE_SIZE, false, true))
                                 }

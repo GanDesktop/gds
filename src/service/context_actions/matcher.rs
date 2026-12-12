@@ -1,18 +1,10 @@
-//! Pure zero-I/O context-menu predicate matching and ordered menu tree assembly.
+//! Pure zero-I/O context-menu predicate matching.
 
-use std::{collections::HashMap, ffi::OsStr, path::Path};
+use std::{ffi::OsStr, path::Path};
 
 use crate::service::desktop::mime::MimeDatabase;
 
-#[cfg(test)]
-use super::model::ActionSpec;
-use super::{
-    loader::Catalog,
-    model::{
-        Capabilities, EntryKindFilter, IconSpec, MenuSpec, PatternList, Placement, Predicate,
-        TargetSurface,
-    },
-};
+use super::model::{Capabilities, EntryKindFilter, PatternList, Predicate, TargetSurface};
 
 /// In-memory summary of one selected file/folder passed to the zero-I/O matcher.
 #[derive(Clone, Debug)]
@@ -39,183 +31,9 @@ pub struct SelectionContext<'a> {
     pub locales: &'a [String],
 }
 
-/// Resolved menu entry ready to project into `zgui` menu components.
-#[derive(Clone, Debug, PartialEq, Eq)]
-pub enum MatchedNode {
-    Action {
-        id: String,
-        label: String,
-        tooltip: Option<String>,
-        icon: Option<IconSpec>,
-        destructive: bool,
-        order: i32,
-    },
-    Submenu {
-        id: String,
-        label: String,
-        icon: Option<IconSpec>,
-        order: i32,
-        children: Vec<MatchedNode>,
-    },
-}
-
-impl MatchedNode {
-    fn sort_key(&self) -> (i32, String, &str) {
-        match self {
-            Self::Action {
-                id, label, order, ..
-            }
-            | Self::Submenu {
-                id, label, order, ..
-            } => (*order, label.to_lowercase(), id.as_str()),
-        }
-    }
-}
-
-/// Partitioned matched menu entries for clean injection into built-in context menus.
-#[derive(Clone, Debug, Default, PartialEq, Eq)]
-pub struct MatchedMenu {
-    /// Items and submenus promoted directly onto the root context menu.
-    pub top_level: Vec<MatchedNode>,
-    /// Items and submenus grouped under the `Actions` submenu.
-    pub actions_submenu: Vec<MatchedNode>,
-    /// Drop-in scripts grouped under the `Scripts` submenu.
-    pub scripts_submenu: Vec<MatchedNode>,
-}
-
-impl MatchedMenu {
-    #[must_use]
-    pub fn is_empty(&self) -> bool {
-        self.top_level.is_empty()
-            && self.actions_submenu.is_empty()
-            && self.scripts_submenu.is_empty()
-    }
-}
-
-/// Match `catalog` against `ctx` using `mime_db` without touching disk.
+/// Match `pred` against `ctx` using `mime_db` without performing any filesystem I/O.
 #[must_use]
-pub fn match_catalog(
-    catalog: &Catalog,
-    ctx: &SelectionContext<'_>,
-    mime_db: &MimeDatabase,
-) -> MatchedMenu {
-    let menu_by_id: HashMap<&str, &MenuSpec> = catalog
-        .menus
-        .iter()
-        .map(|menu| (menu.id.as_str(), menu))
-        .collect();
-
-    let mut children_by_menu: HashMap<&str, Vec<MatchedNode>> = HashMap::new();
-    let mut top_level = Vec::new();
-    let mut actions_submenu = Vec::new();
-    let mut scripts_submenu = Vec::new();
-
-    for action in &catalog.actions {
-        if !matches_predicate(&action.predicate, ctx, mime_db) {
-            continue;
-        }
-        let Some(label) = action.label.resolve(ctx.locales) else {
-            continue;
-        };
-        let tooltip = action
-            .tooltip
-            .as_ref()
-            .and_then(|tip| tip.resolve(ctx.locales));
-        let node = MatchedNode::Action {
-            id: action.id.clone(),
-            label,
-            tooltip,
-            icon: action.icon.clone(),
-            destructive: action.destructive,
-            order: action.order,
-        };
-
-        if let Some(submenu_id) = action.submenu.as_deref()
-            && menu_by_id.contains_key(submenu_id)
-        {
-            children_by_menu.entry(submenu_id).or_default().push(node);
-        } else if action.is_script {
-            scripts_submenu.push(node);
-        } else {
-            match action.placement {
-                Placement::TopLevel => top_level.push(node),
-                Placement::Actions => actions_submenu.push(node),
-            }
-        }
-    }
-
-    // Fold submenus bottom-up by nesting depth so nested folders/submenus assemble cleanly
-    // and empty branches are automatically pruned.
-    let mut menu_depths: Vec<(usize, &MenuSpec)> = catalog
-        .menus
-        .iter()
-        .map(|menu| (menu_depth(menu, &menu_by_id), menu))
-        .collect();
-    menu_depths.sort_by_key(|a| std::cmp::Reverse(a.0));
-
-    for (_, menu) in menu_depths {
-        let Some(mut children) = children_by_menu.remove(menu.id.as_str()) else {
-            continue;
-        };
-        if children.is_empty() {
-            continue;
-        }
-        sort_nodes(&mut children);
-        let Some(label) = menu.label.resolve(ctx.locales) else {
-            continue;
-        };
-        let node = MatchedNode::Submenu {
-            id: menu.id.clone(),
-            label,
-            icon: menu.icon.clone(),
-            order: menu.order,
-            children,
-        };
-        if let Some(parent_id) = menu.parent.as_deref()
-            && menu_by_id.contains_key(parent_id)
-        {
-            children_by_menu.entry(parent_id).or_default().push(node);
-        } else if menu.is_script_folder {
-            scripts_submenu.push(node);
-        } else {
-            match menu.placement {
-                Placement::TopLevel => top_level.push(node),
-                Placement::Actions => actions_submenu.push(node),
-            }
-        }
-    }
-
-    sort_nodes(&mut top_level);
-    sort_nodes(&mut actions_submenu);
-    sort_nodes(&mut scripts_submenu);
-
-    MatchedMenu {
-        top_level,
-        actions_submenu,
-        scripts_submenu,
-    }
-}
-
-fn menu_depth(menu: &MenuSpec, menus: &HashMap<&str, &MenuSpec>) -> usize {
-    let mut depth = 0usize;
-    let mut cursor = menu.parent.as_deref();
-    while let Some(parent_id) = cursor {
-        depth += 1;
-        if depth > menus.len() {
-            break;
-        }
-        cursor = menus
-            .get(parent_id)
-            .and_then(|parent| parent.parent.as_deref());
-    }
-    depth
-}
-
-fn sort_nodes(nodes: &mut [MatchedNode]) {
-    nodes.sort_by(|a, b| a.sort_key().cmp(&b.sort_key()));
-}
-
-pub(super) fn matches_predicate(
+pub fn matches_predicate(
     pred: &Predicate,
     ctx: &SelectionContext<'_>,
     mime_db: &MimeDatabase,
@@ -393,14 +211,4 @@ fn matches_single_mime(
         "all/allfiles" => kind != EntryKindFilter::Directory && item_mime != "inode/directory",
         other => mime_db.is_subclass(item_mime, other),
     }
-}
-
-/// Convenience helper for testing action predicate matching directly.
-#[cfg(test)]
-pub(super) fn action_matches(
-    action: &ActionSpec,
-    ctx: &SelectionContext<'_>,
-    mime_db: &MimeDatabase,
-) -> bool {
-    matches_predicate(&action.predicate, ctx, mime_db)
 }

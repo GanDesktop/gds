@@ -30,7 +30,7 @@ pub use crate::service::ParentWindow;
 #[cfg(feature = "desktop")]
 pub use crate::service::xdg;
 #[cfg(feature = "desktop")]
-pub use client::Desktop;
+pub use client::{Desktop, LateFailureHandler};
 #[cfg(feature = "desktop")]
 pub use entry::{
     ApplicationEntry, ApprovalOutcome, AuthorizedDesktopEntry, DesktopEntryFile,
@@ -40,7 +40,7 @@ pub use entry::{
 #[cfg(feature = "desktop")]
 pub use error::Error;
 #[cfg(feature = "desktop")]
-pub use file_transfer::{ExportOptions as FileTransferExportOptions, TransferAccess};
+pub use file_transfer::TransferAccess;
 
 #[cfg(feature = "desktop")]
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -64,10 +64,7 @@ pub enum OpenOutcome {
     Cancelled,
 }
 #[cfg(feature = "desktop")]
-pub use session::{
-    DEFAULT_INHIBIT_DELAY, DesktopNotification, InhibitRelease, NotificationUrgency,
-    hold_inhibit_after, hold_inhibit_after_with_window, send_notification,
-};
+pub use session::{DEFAULT_INHIBIT_DELAY, DesktopNotification, NotificationUrgency};
 #[cfg(all(feature = "desktop", feature = "task-manager"))]
 pub use session::{InhibitGuard, notify_background};
 #[cfg(all(feature = "desktop", any(target_os = "linux", target_os = "freebsd")))]

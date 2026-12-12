@@ -2,12 +2,13 @@
 use std::{
     collections::{BTreeSet, HashMap, HashSet},
     env, fs,
-    path::{Path, PathBuf},
+    path::PathBuf,
     sync::{Arc, Mutex, RwLock},
-    time::{Duration, Instant, SystemTime},
+    time::{Duration, Instant},
 };
 
 use super::SystemFonts;
+use crate::persistence::path_stamp::PathStamp;
 use resvg::usvg::{
     self,
     fontdb::{Database, Family, Query, Source},
@@ -230,24 +231,7 @@ fn set_fallback(db: &mut Database) {
 
 struct Sources {
     environment: Vec<Option<std::ffi::OsString>>,
-    paths: Vec<(PathBuf, Stamp)>,
-}
-
-#[derive(PartialEq, Eq)]
-struct Stamp {
-    target: Option<PathBuf>,
-    metadata: Option<(SystemTime, u64)>,
-}
-
-impl Stamp {
-    fn read(path: &Path) -> Self {
-        Self {
-            target: fs::read_link(path).ok(),
-            metadata: fs::metadata(path)
-                .ok()
-                .and_then(|m| Some((m.modified().ok()?, m.len()))),
-        }
-    }
+    stamps: Vec<PathStamp>,
 }
 
 impl Sources {
@@ -354,22 +338,12 @@ impl Sources {
         }
         Self {
             environment: Self::env(),
-            paths: paths
-                .into_iter()
-                .map(|p| {
-                    let stamp = Stamp::read(&p);
-                    (p, stamp)
-                })
-                .collect(),
+            stamps: paths.iter().map(|path| PathStamp::capture(path)).collect(),
         }
     }
 
     fn unchanged(&self) -> bool {
-        self.environment == Self::env()
-            && self
-                .paths
-                .iter()
-                .all(|(path, stamp)| Stamp::read(path) == *stamp)
+        self.environment == Self::env() && PathStamp::all_unchanged(&self.stamps)
     }
 }
 

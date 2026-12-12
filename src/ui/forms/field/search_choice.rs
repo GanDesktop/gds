@@ -61,27 +61,6 @@ impl SearchOption {
         self.keywords = keywords.into_iter().map(Into::into).collect();
         self
     }
-
-    #[must_use]
-    pub fn matches_query(&self, query: &str) -> bool {
-        let trimmed = query.trim();
-        if trimmed.is_empty() {
-            return true;
-        }
-        let label_lower = self.label.to_lowercase();
-        let value_lower = self.value.to_lowercase();
-        let keyword_lowers: Vec<String> = self
-            .keywords
-            .iter()
-            .map(|term| term.to_lowercase())
-            .collect();
-        trimmed.split_whitespace().all(|token| {
-            let needle = token.to_lowercase();
-            label_lower.contains(&needle)
-                || value_lower.contains(&needle)
-                || keyword_lowers.iter().any(|term| term.contains(&needle))
-        })
-    }
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]

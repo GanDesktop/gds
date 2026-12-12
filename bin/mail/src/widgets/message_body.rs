@@ -7,7 +7,6 @@ use std::{collections::HashMap, sync::Arc};
 use gds::i18n::text_untracked as text;
 use zgui::prelude::*;
 use zgui_image::ImageBytes;
-use zgui_ui::TextareaProps;
 
 use crate::entities::message::{Align, Cell, Document, Group, Message, Node, caption};
 
@@ -213,18 +212,11 @@ pub(crate) fn plain(message: &Message, marks: &Marks) -> AnyView {
     } else {
         "mail-extracted"
     });
-    if marks.active() {
-        let body = marks.plain_body(&value);
-        return AnyView::new(view! {column(class="mail-plain") {
-            text(class="mail-status") {{label}}
-            box(class="mail-plain-find-text") {{body}}
-        }});
-    }
+    let body = marks.plain_body(&value);
     AnyView::new(view! {
         column(class = "mail-plain") {
             text(class = "mail-status") {{label}}
-            Textarea(class = "mail-editor", default_value = Some(value), read_only = true,
-                label = text("mail-text-label"))
+            box(class = "mail-plain-find-text", a11y:label = text("mail-text-label")) {{body}}
         }
     })
 }

@@ -5,7 +5,7 @@ use std::time::{Duration, Instant};
 
 use zgui::app::app;
 use zgui::geom::{CssPx, Point};
-use zgui::platform::{Surface, SurfaceEvent, TextInputPurpose};
+use zgui::platform::SurfaceEvent;
 use zgui::prelude::*;
 use zgui::reactive::{LocalStorage, Signal, UnsyncCallback};
 use zgui::runtime::Runtime;
@@ -17,76 +17,12 @@ use zgui::vocab::{
 };
 use zgui_platform_headless::Harness;
 
-use super::{BLINK_INTERVAL, TerminalViewProps, last_test_canvas_host_ref};
+use super::{BLINK_INTERVAL, TerminalViewProps};
 use crate::app::Gds;
 use crate::service::task_manager::Supervisor;
 use crate::service::terminal::{LaunchTarget, Session, ShellLaunch, SpawnOptions};
 use crate::ui::drag::DragOverlayState;
 use crate::ui::terminal::{Preferences, Terminal};
-
-struct NullRenderer {
-    target: Option<zgui::render::RenderTarget>,
-    atlas: zgui::atlas::MemorySink,
-    quads: Rc<RefCell<Vec<[f32; 4]>>>,
-}
-
-impl NullRenderer {
-    fn new(quads: Rc<RefCell<Vec<[f32; 4]>>>) -> Self {
-        Self {
-            target: None,
-            atlas: zgui::atlas::MemorySink::default(),
-            quads,
-        }
-    }
-}
-
-impl zgui::render::Renderer for NullRenderer {
-    fn capabilities(&self) -> zgui::render::RenderCapabilities {
-        zgui::render::RenderCapabilities::MINIMAL
-    }
-
-    fn configure(&mut self, target: zgui::render::RenderTarget) {
-        self.target = Some(target);
-    }
-
-    fn target(&self) -> Option<zgui::render::RenderTarget> {
-        self.target
-    }
-
-    fn draw(
-        &mut self,
-        scene: &zgui::scene::Scene,
-        _damage: &zgui::bits::DamageSet,
-    ) -> zgui::render::FrameOutcome {
-        self.quads
-            .borrow_mut()
-            .extend(scene.primitives.quads.iter().map(|quad| quad.bounds));
-        zgui::render::FrameOutcome::Presented(zgui::render::FrameStats {
-            vector_passes: 0,
-            draw_calls: 0,
-            damage_px: 0,
-            bytes_uploaded: 0,
-            memory: zgui::render::MemoryReport::ZERO,
-        })
-    }
-
-    fn register_external(
-        &mut self,
-        _texture: zgui::render::ExternalTexture,
-    ) -> zgui::render::TextureHandle {
-        zgui::render::TextureHandle(0)
-    }
-
-    fn release_external(&mut self, _handle: zgui::render::TextureHandle) {}
-
-    fn memory(&self) -> zgui::render::MemoryReport {
-        zgui::render::MemoryReport::ZERO
-    }
-
-    fn texture_sink(&mut self) -> &mut dyn zgui::atlas::TextureSink {
-        &mut self.atlas
-    }
-}
 
 struct TestHostState {
     terminal: Terminal,
@@ -99,7 +35,6 @@ struct TestHostState {
     settings: Rc<Cell<usize>>,
     toggles: Rc<Cell<usize>>,
     exits: Rc<Cell<usize>>,
-    last_quads: Rc<RefCell<Vec<[f32; 4]>>>,
     gds: Gds,
 }
 
@@ -108,22 +43,12 @@ fn run_headless_terminal(
     preferences: Preferences,
     run_assertions: impl FnOnce(&mut Harness<Runtime>, &TestHostState),
 ) {
-    run_headless_terminal_inner(options, preferences, true, false, run_assertions);
-}
-
-fn run_headless_terminal_with(
-    options: SpawnOptions,
-    preferences: Preferences,
-    paint_surface: bool,
-    run_assertions: impl FnOnce(&mut Harness<Runtime>, &TestHostState),
-) {
-    run_headless_terminal_inner(options, preferences, paint_surface, false, run_assertions);
+    run_headless_terminal_inner(options, preferences, false, run_assertions);
 }
 
 fn run_headless_terminal_inner(
     options: SpawnOptions,
     preferences: Preferences,
-    paint_surface: bool,
     focus_before_mount: bool,
     run_assertions: impl FnOnce(&mut Harness<Runtime>, &TestHostState),
 ) {
@@ -133,22 +58,13 @@ fn run_headless_terminal_inner(
     let state_slot: Rc<RefCell<Option<TestHostState>>> = Rc::new(RefCell::new(None));
     let slot_for_view = Rc::clone(&state_slot);
     let options_cell = RefCell::new(Some((options, preferences)));
-    let last_quads: Rc<RefCell<Vec<[f32; 4]>>> = Rc::new(RefCell::new(Vec::new()));
-    let quads_for_renderer = Rc::clone(&last_quads);
-    let quads_for_state = Rc::clone(&last_quads);
 
     let handler = app()
         .with_title("terminal-test")
         .with_application_id("dev.gds.TerminalTest")
         .with_size(800.0, 480.0)
         .with_stylesheet(":root { display: flex; width: 100%; height: 100%; }")
-        .with_renderer(Box::new(
-            move |_surface: &std::sync::Arc<dyn Surface>, target: zgui::render::RenderTarget| {
-                let mut renderer = NullRenderer::new(Rc::clone(&quads_for_renderer));
-                zgui::render::Renderer::configure(&mut renderer, target);
-                Ok::<_, zgui::Error>(Box::new(renderer) as Box<dyn zgui::render::Renderer>)
-            },
-        ))
+        .with_renderer(Box::new(crate::app::test_support::noop_renderer))
         .with_context(move || {
             let gds = Gds::install(scope.clone());
             gds.appearance()
@@ -192,7 +108,6 @@ fn run_headless_terminal_inner(
                 settings: Rc::clone(&settings),
                 toggles: Rc::clone(&toggles),
                 exits: Rc::clone(&exits),
-                last_quads: Rc::clone(&quads_for_state),
                 gds,
             });
 
@@ -278,7 +193,6 @@ fn run_headless_terminal_inner(
                     ) {
                         TerminalView(
                             terminal = terminal,
-                            paint_surface = paint_surface,
                             on_key = on_terminal_key,
                             drag_active = drag.is_active(),
                             node_ref = terminal_ref,
@@ -708,77 +622,8 @@ fn internal_file_drag_pointer_up_bubbles_past_terminal_to_paste_escaped_paths() 
     });
 }
 
-#[derive(Debug)]
-struct TerminalDomInspection {
-    root_tag: String,
-    ime_attr: Option<String>,
-    ime_x: Option<f32>,
-    ime_y: Option<f32>,
-    ime_h: Option<f32>,
-    paint_surface: Option<String>,
-    text_descendants: usize,
-    editor_elements: usize,
-}
-
-fn inspect_terminal_dom(harness: &Harness<Runtime>, root_id: NodeId) -> TerminalDomInspection {
-    let window = &harness.app().windows()[0];
-    let root_idx = window.dom().index_of(root_id);
-    let document = window.document().borrow();
-    let store = document.store();
-    let root_node = document.node(root_idx);
-
-    let parse_attr_f32 = |name: &str| -> Option<f32> {
-        root_node
-            .attr(name)
-            .and_then(|val| val.as_str().parse::<f32>().ok())
-    };
-
-    let mut text_descendants = 0;
-    let mut subtree = vec![root_idx];
-    while let Some(idx) = subtree.pop() {
-        let core = store.core(idx);
-        if format!("{:?}", core.kind()) == "Text" {
-            text_descendants += 1;
-        }
-        let mut child = core.first_child();
-        while let Some(child_idx) = child {
-            subtree.push(child_idx);
-            child = store.core(child_idx).next_sibling();
-        }
-    }
-
-    let mut editor_elements = 0;
-    let mut all_nodes = vec![document.document_index()];
-    while let Some(idx) = all_nodes.pop() {
-        let core = store.core(idx);
-        if format!("{:?}", core.kind()) == "Element" && core.local_name().as_str() == "editor" {
-            editor_elements += 1;
-        }
-        let mut child = core.first_child();
-        while let Some(child_idx) = child {
-            all_nodes.push(child_idx);
-            child = store.core(child_idx).next_sibling();
-        }
-    }
-
-    TerminalDomInspection {
-        root_tag: root_node.tag_name().as_str().to_owned(),
-        ime_attr: root_node
-            .attr("data-zgui-ime")
-            .map(|s| s.as_str().to_owned()),
-        ime_x: parse_attr_f32("data-zgui-ime-x"),
-        ime_y: parse_attr_f32("data-zgui-ime-y"),
-        ime_h: parse_attr_f32("data-zgui-ime-h"),
-        paint_surface: root_node
-            .attr("data-paint-surface")
-            .map(|s| s.as_str().to_owned()),
-        text_descendants,
-        editor_elements,
-    }
-}
-
 #[test]
-fn terminal_view_uses_custom_ime_box_without_projected_text_children_or_height_loss() {
+fn terminal_view_focuses_on_click_and_forwards_keyboard_and_ime_commit_to_pty() {
     let options = SpawnOptions {
         cwd: std::env::temp_dir(),
         target: LaunchTarget::Shell(ShellLaunch {
@@ -796,34 +641,6 @@ fn terminal_view_uses_custom_ime_box_without_projected_text_children_or_height_l
         });
         pump_frames(harness);
 
-        let root_id = host
-            .terminal_ref
-            .get_untracked()
-            .expect("terminal root bound");
-        let canvas_host = last_test_canvas_host_ref().expect("canvas host bound");
-
-        let initial_dom = inspect_terminal_dom(harness, root_id);
-        assert_eq!(initial_dom.root_tag, "box");
-        assert_eq!(
-            initial_dom.editor_elements, 0,
-            "TerminalView must not mount <editor>"
-        );
-        assert_eq!(initial_dom.ime_attr.as_deref(), Some("true"));
-        assert!(initial_dom.ime_x.expect("data-zgui-ime-x") >= 0.0);
-        assert!(initial_dom.ime_h.expect("data-zgui-ime-h") >= 1.0);
-        assert_eq!(initial_dom.paint_surface.as_deref(), Some("true"));
-        assert_eq!(initial_dom.text_descendants, 0);
-
-        let root_bounds_before = host.terminal_ref.bounds().expect("terminal root bounds");
-        let canvas_bounds_before = canvas_host.bounds().expect("canvas host bounds");
-        assert!(root_bounds_before.size.height.0 > 400.0);
-        assert_eq!(
-            canvas_bounds_before.size, root_bounds_before.size,
-            ".gds-terminal-canvas-host must occupy 100% of .gds-terminal-root when running"
-        );
-
-        // 1. Click inside TerminalView (`PointerDown` + `PointerUp`) — must focus, enable IME,
-        // and append zero projected `<text>` children.
         let click_pos = Point::new(CssPx(120.0), CssPx(120.0));
         harness.deliver_to_first(SurfaceEvent::Pointer {
             action: PointerAction::Pressed,
@@ -840,24 +657,6 @@ fn terminal_view_uses_custom_ime_box_without_projected_text_children_or_height_l
         pump_frames(harness);
         assert!(is_node_focused(host, host.terminal_ref));
 
-        let initial_ime = harness
-            .platform()
-            .offscreens()
-            .first()
-            .expect("offscreen surface")
-            .last_text_input()
-            .expect("surface notified of text input")
-            .expect("custom IME enabled on terminal focus");
-        assert_eq!(initial_ime.purpose, TextInputPurpose::Normal);
-        let geom = host.terminal.test_geometry();
-        let expected_cell_h = geom.cell_height / geom.scale.max(1.0);
-        assert!(
-            (initial_ime.caret_size.height.0 - expected_cell_h).abs() <= 0.5,
-            "IME caret height ({}) must match terminal cell height ({expected_cell_h})",
-            initial_ime.caret_size.height.0
-        );
-
-        // 2. Printable `KeyDown` + `Enter`.
         type_text(harness, "alpha", 30);
         press_key(
             harness,
@@ -867,9 +666,7 @@ fn terminal_view_uses_custom_ime_box_without_projected_text_children_or_height_l
         );
         let session = host.terminal.session().expect("session running");
         wait_for_pty(harness, || screen(&session).contains("ECHO:alpha"));
-        pump_frames(harness);
 
-        // 3. Full IME composition (`ImeStart` -> `ImePreedit` -> `ImeCommit` -> `ImeEnd` + `Enter`).
         harness.deliver_to_first(SurfaceEvent::Ime(ImeEvent::Enabled));
         harness.deliver_to_first(SurfaceEvent::Ime(ImeEvent::Preedit {
             text: "にほん".into(),
@@ -878,7 +675,6 @@ fn terminal_view_uses_custom_ime_box_without_projected_text_children_or_height_l
         pump_frames(harness);
         harness.deliver_to_first(SurfaceEvent::Ime(ImeEvent::Commit("日本".into())));
         harness.deliver_to_first(SurfaceEvent::Ime(ImeEvent::Disabled));
-        pump_frames(harness);
         press_key(
             harness,
             KeyEvent::named(NamedKey::Enter, PhysicalKey::Code(KeyCode::Enter)),
@@ -886,203 +682,6 @@ fn terminal_view_uses_custom_ime_box_without_projected_text_children_or_height_l
             200,
         );
         wait_for_pty(harness, || screen(&session).contains("ECHO:日本"));
-        host.terminal.request_redraw();
-        pump_frames(harness);
-
-        let after_dom = inspect_terminal_dom(harness, root_id);
-        assert_eq!(
-            after_dom.text_descendants, 0,
-            "Editors must never append DOM <text> nodes inside .gds-terminal-root"
-        );
-        assert!(host.terminal_ref.text_content().is_empty());
-        assert!(
-            after_dom.ime_y.expect("data-zgui-ime-y") > initial_dom.ime_y.expect("initial ime-y"),
-            "cursor cell y attribute must advance downward as terminal output advances rows"
-        );
-
-        let after_ime = harness
-            .platform()
-            .offscreens()
-            .first()
-            .expect("offscreen surface")
-            .last_text_input()
-            .expect("surface notified")
-            .expect("IME remains enabled");
-        assert!(
-            after_ime.caret_origin.y.0 > initial_ime.caret_origin.y.0,
-            "surface TextInput caret_origin.y must track terminal cursor row"
-        );
-
-        let root_bounds_after = host.terminal_ref.bounds().expect("terminal root bounds");
-        let canvas_bounds_after = canvas_host.bounds().expect("canvas host bounds");
-        assert_eq!(
-            canvas_bounds_after.size, root_bounds_after.size,
-            ".gds-terminal-canvas-host must retain 100% of .gds-terminal-root height after pointer, keyboard, and IME input"
-        );
-    });
-}
-
-#[test]
-fn paint_surface_false_skips_canvas_fill_until_osc11_while_preserving_cell_cursor_and_selection_fills()
- {
-    let options = SpawnOptions {
-        cwd: std::env::temp_dir(),
-        target: LaunchTarget::Shell(ShellLaunch {
-            args: vec![
-                "-c".into(),
-                "stty -echo; printf '\\033[41mRED\\033[0m PLAIN\\r\\n\\033]0;ready\\007'; while IFS= read -r cmd; do case \"$cmd\" in osc) printf '\\033]11;#112233\\007\\033]0;osc11\\007' ;; rst) printf '\\033]111\\007\\033]0;reset\\007' ;; esac; done".into(),
-            ],
-            ..ShellLaunch::default()
-        }),
-        ..SpawnOptions::default()
-    };
-
-    run_headless_terminal_with(options, Preferences::default(), false, |harness, host| {
-        wait_for_pty(harness, || {
-            host.terminal.title().get_untracked().as_deref() == Some("ready")
-        });
-        host.last_quads.borrow_mut().clear();
-        host.terminal.focus();
-        host.terminal.request_redraw();
-        pump_frames(harness);
-
-        let root_id = host
-            .terminal_ref
-            .get_untracked()
-            .expect("terminal root bound");
-        let dom_info = inspect_terminal_dom(harness, root_id);
-        assert_eq!(
-            dom_info.paint_surface, None,
-            "paint_surface = false must omit data-paint-surface=\"true\""
-        );
-
-        let root_bounds = host.terminal_ref.bounds().expect("terminal root bounds");
-        let geom = host.terminal.test_geometry();
-        let has_full_canvas_quad = |quads: &[[f32; 4]]| {
-            quads.iter().any(|&[_x, _y, w, h]| {
-                (w - root_bounds.size.width.0).abs() <= 1.0
-                    && (h - root_bounds.size.height.0).abs() <= 1.0
-            })
-        };
-
-        let quads_no_osc = host.last_quads.borrow().clone();
-        assert!(
-            !has_full_canvas_quad(&quads_no_osc),
-            "paint_surface = false must skip redundant full-canvas background fill when no OSC 11 override is set: {quads_no_osc:?}"
-        );
-
-        let ansi_3cell_w = geom.cell_width * 3.0;
-        let single_cell_w = geom.cell_width;
-        assert!(
-            quads_no_osc.iter().any(|&[_x, _y, w, h]| {
-                (w - ansi_3cell_w).abs() <= 1.5 && (h - geom.cell_height).abs() <= 1.5
-            }),
-            "explicit ANSI cell background (3-col RED run) must still paint with paint_surface = false: {quads_no_osc:?}"
-        );
-        assert!(
-            quads_no_osc.iter().any(|&[_x, _y, w, h]| {
-                (w - single_cell_w).abs() <= 1.5 && (h - geom.cell_height).abs() <= 1.5
-            }),
-            "focused block cursor fill must still paint with paint_surface = false: {quads_no_osc:?}"
-        );
-
-        // Drag-select across "PLAIN" on row 0 and verify selection background fill paints.
-        host.last_quads.borrow_mut().clear();
-        let win_bounds = host
-            .terminal_ref
-            .window_bounds()
-            .expect("terminal window bounds");
-        let scale = geom.scale.max(1.0);
-        let row0_y = (win_bounds.origin.y.0 + geom.origin_y + geom.cell_height * 0.5) / scale;
-        let col4_x = (win_bounds.origin.x.0 + geom.origin_x + geom.cell_width * 4.2) / scale;
-        let col9_x = (win_bounds.origin.x.0 + geom.origin_x + geom.cell_width * 8.8) / scale;
-        harness.deliver_to_first(SurfaceEvent::Pointer {
-            action: PointerAction::Pressed,
-            event: PointerEvent::mouse(Point::new(CssPx(col4_x), CssPx(row0_y)))
-                .with_button(PointerButton::Primary),
-            modifiers: Modifiers::NONE,
-            timestamp: Timestamp::from_origin(Duration::from_millis(20)),
-        });
-        harness.deliver_to_first(SurfaceEvent::Pointer {
-            action: PointerAction::Moved,
-            event: PointerEvent::mouse(Point::new(CssPx(col9_x), CssPx(row0_y))),
-            modifiers: Modifiers::NONE,
-            timestamp: Timestamp::from_origin(Duration::from_millis(30)),
-        });
-        harness.deliver_to_first(SurfaceEvent::Pointer {
-            action: PointerAction::Released,
-            event: PointerEvent::mouse(Point::new(CssPx(col9_x), CssPx(row0_y)))
-                .with_button(PointerButton::Primary),
-            modifiers: Modifiers::NONE,
-            timestamp: Timestamp::from_origin(Duration::from_millis(40)),
-        });
-        pump_frames(harness);
-
-        let quads_selected = host.last_quads.borrow().clone();
-        assert!(
-            !has_full_canvas_quad(&quads_selected),
-            "mouse selection must not trigger full-canvas fill when paint_surface = false"
-        );
-        assert!(
-            quads_selected.iter().any(|&[_x, _y, w, h]| {
-                w >= geom.cell_width * 4.5 && (h - geom.cell_height).abs() <= 1.5
-            }),
-            "selection highlight run must paint cell background quads when paint_surface = false: {quads_selected:?}"
-        );
-
-        // When an app inside the PTY sets an explicit OSC 11 background override, fill it!
-        host.last_quads.borrow_mut().clear();
-        host.terminal.write(b"osc\n");
-        wait_for_pty(harness, || {
-            host.terminal.title().get_untracked().as_deref() == Some("osc11")
-        });
-        pump_frames(harness);
-        let quads_osc = host.last_quads.borrow().clone();
-        assert!(
-            has_full_canvas_quad(&quads_osc),
-            "explicit OSC 11 background override must paint full-canvas fill even when paint_surface = false"
-        );
-
-        // Resetting OSC 11 via OSC 111 returns to single-layer host translucency.
-        host.last_quads.borrow_mut().clear();
-        host.terminal.write(b"rst\n");
-        wait_for_pty(harness, || {
-            host.terminal.title().get_untracked().as_deref() == Some("reset")
-        });
-        pump_frames(harness);
-        let quads_reset = host.last_quads.borrow().clone();
-        assert!(
-            !has_full_canvas_quad(&quads_reset),
-            "resetting OSC 11 override must restore skipped canvas fill when paint_surface = false"
-        );
-    });
-
-    // Standalone default (`paint_surface = true`) still paints its own surface background.
-    let standalone_opts = SpawnOptions {
-        cwd: std::env::temp_dir(),
-        target: LaunchTarget::Shell(ShellLaunch {
-            args: vec![
-                "-c".into(),
-                "printf '\\033]0;standalone\\007'; sleep 60".into(),
-            ],
-            ..ShellLaunch::default()
-        }),
-        ..SpawnOptions::default()
-    };
-    run_headless_terminal(standalone_opts, Preferences::default(), |harness, host| {
-        wait_for_pty(harness, || {
-            host.terminal.session().and_then(|s| s.title()).as_deref() == Some("standalone")
-        });
-        pump_frames(harness);
-        let root_bounds = host.terminal_ref.bounds().expect("terminal root bounds");
-        let quads = host.last_quads.borrow().clone();
-        assert!(
-            quads.iter().any(|&[_x, _y, w, h]| {
-                (w - root_bounds.size.width.0).abs() <= 1.0
-                    && (h - root_bounds.size.height.0).abs() <= 1.0
-            }),
-            "standalone TerminalView (paint_surface = true) must paint its surface background"
-        );
     });
 }
 
@@ -1096,23 +695,17 @@ fn focus_requested_before_terminal_view_mounts_takes_effect_once_node_binds() {
         }),
         ..SpawnOptions::default()
     };
-    run_headless_terminal_inner(
-        options,
-        Preferences::default(),
-        true,
-        true,
-        |harness, host| {
-            pump_frames(harness);
-            let terminal_id = host
-                .terminal_ref
-                .get_untracked()
-                .expect("terminal node bound");
-            assert_eq!(
-                host.focused.get_untracked(),
-                Some(terminal_id),
-                "deferred terminal.focus() called before TerminalView mounted must focus the node once bound"
-            );
-            assert!(host.terminal.focused_signal().get_untracked());
-        },
-    );
+    run_headless_terminal_inner(options, Preferences::default(), true, |harness, host| {
+        pump_frames(harness);
+        let terminal_id = host
+            .terminal_ref
+            .get_untracked()
+            .expect("terminal node bound");
+        assert_eq!(
+            host.focused.get_untracked(),
+            Some(terminal_id),
+            "deferred terminal.focus() called before TerminalView mounted must focus the node once bound"
+        );
+        assert!(host.terminal.focused_signal().get_untracked());
+    });
 }

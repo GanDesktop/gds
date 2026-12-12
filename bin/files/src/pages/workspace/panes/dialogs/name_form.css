@@ -1,0 +1,32 @@
+.gds-files-name-form {
+    display: flex;
+    flex-direction: column;
+    gap: 12px;
+    width: 100%;
+    min-width: 0px;
+}
+
+.gds-files-name-form__title-row {
+    display: flex;
+    flex-direction: row;
+    align-items: center;
+    gap: 8px;
+    min-width: 0px;
+}
+
+.gds-files-name-form__title-icon {
+    flex-shrink: 0;
+    color: var(--gds-foreground);
+}
+
+.gds-files-name-form__message {
+    margin: 0px;
+    color: var(--gds-muted-foreground);
+    font-size: var(--gds-text-sm, 14px);
+}
+
+.gds-files-name-form__error {
+    margin: 0px;
+    color: var(--gds-error);
+    font-size: var(--gds-text-xs, 12px);
+}

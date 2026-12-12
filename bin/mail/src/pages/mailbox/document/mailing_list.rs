@@ -12,6 +12,7 @@ use gds::{
         IconName,
         button::{ButtonProps, ButtonSize, ButtonVariant},
         dialog::{DialogSize, DialogTitleProps, ModalDialogProps},
+        spinner::SpinnerProps,
     },
 };
 use std::sync::Arc;
@@ -40,6 +41,22 @@ impl Method {
             Self::Manual(_, u) => u,
             Self::OneClick(e) => e.url(),
         }
+    }
+    fn summary(&self) -> String {
+        endpoint_summary(self.target())
+    }
+}
+
+fn endpoint_summary(url: &Url) -> String {
+    if url.scheme().eq_ignore_ascii_case("mailto") {
+        url.path().to_owned()
+    } else if let Some(host) = url.host_str() {
+        match url.port() {
+            Some(port) => format!("{host}:{port}"),
+            None => host.to_owned(),
+        }
+    } else {
+        url.scheme().to_owned()
     }
 }
 #[derive(Clone)]
@@ -129,10 +146,10 @@ impl Sheet {
     }
     fn option(self, method: Method) -> AnyView {
         let label = text(method.label());
-        let target = method.target().to_string();
-        AnyView::new(view! {column(class="mail-list-method"){
+        let summary = method.summary();
+        AnyView::new(view! {row(class="mail-list-method"){
             Button(size=ButtonSize::Sm,variant=ButtonVariant::Outline,on:click=move |_|self.stage.set(Stage::Review(method.clone()))){{label}}
-            text(class="mail-list-endpoint"){{target}}
+            text(class="mail-list-endpoint"){{summary}}
         }})
     }
     fn content(self, mail: Mailbox) -> AnyView {
@@ -173,7 +190,9 @@ impl Sheet {
             Stage::Review(method) => {
                 let one_click = matches!(&method, Method::OneClick(_));
                 let email = method.target().scheme() == "mailto";
-                let target = method.target().to_string();
+                let summary = method.summary();
+                let full_url = method.target().to_string();
+                let show_full = RwSignal::new_local(false);
                 let label = text(method.label());
                 let confirm = text(if one_click {
                     "mail-list-confirm-post"
@@ -184,8 +203,22 @@ impl Sheet {
                 });
                 AnyView::new(view! {column(class="mail-list-sheet"){
                     text(class="mail-list-action-title"){{label}}
-                    text(class="mail-list-endpoint"){{target}}
+                    text(class="mail-list-endpoint"){{summary}}
                     text{{text(if one_click {"mail-list-post-detail"}else if email{"mail-list-email-detail"}else{"mail-list-web-detail"})}}
+                    Button(
+                        class = "mail-list-detail-toggle",
+                        size = ButtonSize::Xs,
+                        variant = ButtonVariant::Ghost,
+                        on:click = move |_| show_full.update(|v| *v = !*v),
+                    ) {{move || text(if show_full.get() { "mail-list-hide-link" } else { "mail-list-show-link" })}}
+                    {move || show_full.get().then(|| {
+                        let url = full_url.clone();
+                        view! {
+                            scroll(class = "mail-list-full-url") {
+                                text {{url}}
+                            }
+                        }.into_view()
+                    })}
                     row(class="mail-list-confirm"){
                         Button(size=ButtonSize::Sm,variant=ButtonVariant::Ghost,on:click=move |_|self.stage.set(Stage::Options)){{text("mail-file-cancel")}}
                         Button(size=ButtonSize::Sm,disabled=Signal::derive_local(move||one_click && mail.offline.get()),
@@ -193,9 +226,21 @@ impl Sheet {
                     }
                 }})
             }
-            Stage::Posting => AnyView::new(
-                view! {text(a11y:role=zgui::vocab::Role::Status){{text("mail-list-posting")}}},
-            ),
+            Stage::Posting => AnyView::new(view! {
+                column(class = "mail-list-sheet") {
+                    row(class = "mail-org-controls") {
+                        Spinner(size = 14.0)
+                        text(a11y:role = zgui::vocab::Role::Status) {{text("mail-list-posting")}}
+                    }
+                    row(class = "mail-list-confirm") {
+                        Button(
+                            size = ButtonSize::Sm,
+                            variant = ButtonVariant::Ghost,
+                            on:click = move |_| self.open.set(false),
+                        ) {{text("mail-close")}}
+                    }
+                }
+            }),
             Stage::Outcome(message) => AnyView::new(view! {column(class="mail-list-sheet"){
                 text(a11y:role=zgui::vocab::Role::Status){{message}}
                 row(class="mail-list-confirm"){

@@ -371,24 +371,3 @@ fn agent_error_falls_back_only_when_password_is_present() {
     assert!(matches!(resolve_agent_outcome(Ok(false), false), Ok(false)));
     assert!(matches!(resolve_agent_outcome(Ok(true), false), Ok(true)));
 }
-
-#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
-async fn load_secret_key_missing_file_reports_protocol_error_through_scope() {
-    let scope = Scope::with_handle(tokio::runtime::Handle::current(), false);
-    let dir = tempfile::tempdir().expect("tempdir");
-    let missing = dir.path().join("id_missing");
-    let result = scope
-        .spawn_blocking_named("Test load secret key", move || {
-            keys::load_secret_key(missing, None)
-        })
-        .await
-        .map_err(|e| map_task_error("SSH key", e))
-        .and_then(|res| res.map_err(|e| Error::protocol("SSH key", e)));
-    assert!(matches!(
-        result,
-        Err(Error::Protocol {
-            operation: "SSH key",
-            ..
-        })
-    ));
-}

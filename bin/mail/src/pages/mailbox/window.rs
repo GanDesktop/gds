@@ -19,9 +19,21 @@ pub(super) fn documents(
     mount(Entry::Documents(messages), true, account, services)
 }
 
+#[cfg(feature = "mail-e2e")]
+pub(super) fn headless_inbox(
+    offline: bool,
+    account: transport::Account,
+    services: WindowServices,
+    on_mount: Rc<dyn Fn(Mailbox)>,
+) -> AnyView {
+    mount(Entry::Headless(on_mount), offline, account, services)
+}
+
 enum Entry {
     Inbox(desktop::Host),
     Documents(Rc<Vec<Message>>),
+    #[cfg(feature = "mail-e2e")]
+    Headless(Rc<dyn Fn(Mailbox)>),
 }
 
 fn mount(
@@ -55,8 +67,17 @@ fn mount(
                     mail.reader.showing_reader.set(mail.reader.messages.with_untracked(|items| items.len() == 1));
                 } else {
                     entry.with_value(|entry| {
-                        let host = match entry { Entry::Inbox(host) => Some(host), Entry::Documents(_) => None };
+                        let host = match entry {
+                            Entry::Inbox(host) => Some(host),
+                            Entry::Documents(_) => None,
+                            #[cfg(feature = "mail-e2e")]
+                            Entry::Headless(_) => None,
+                        };
                         start_inbox(mail, host);
+                        #[cfg(feature = "mail-e2e")]
+                        if let Entry::Headless(callback) = entry {
+                            callback(mail);
+                        }
                     });
                 }
                 AnyView::new(view! {

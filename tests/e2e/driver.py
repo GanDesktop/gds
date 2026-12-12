@@ -55,6 +55,7 @@ class Desktop:
         self.artifacts = artifacts
         self.remote = None
         self.original_a11y = None
+        self._portal_overridden = False
         self._inputs_touched = False
         self._held_buttons = set()
         self._held_keys = set()
@@ -113,6 +114,10 @@ class Desktop:
             }
             if not guest_bin_dir and self.environment['binaries'] != self.build['binaries']:
                 raise Blocked('Deployed binary hashes differ from build manifest')
+            if not guest_bin_dir and 'files' in apps:
+                self._portal_overridden = bool(
+                    self.call('portal_override', chooser=f'{self.bin}/gds-files')
+                )
             (artifacts / 'environment.json').write_text(json.dumps(self.environment, indent=2))
             (artifacts / 'build.json').write_text(json.dumps(self.build, indent=2))
         except Exception as error:
@@ -248,8 +253,13 @@ class Desktop:
         self.qmp(events)
 
     def close(self):
-        if self.original_a11y is not None:
-            self.call('session', enabled=self.original_a11y)
+        try:
+            if getattr(self, '_portal_overridden', False):
+                self._portal_overridden = False
+                self.call('portal_override', chooser=None)
+        finally:
+            if self.original_a11y is not None:
+                self.call('session', enabled=self.original_a11y)
 
 
 class Workflow:
@@ -466,6 +476,11 @@ class Workflow:
             reference = expected.convert('RGB')
             corner = reference.getpixel((0, 0))
             path = self.artifacts / 'pointer-target.png'
+            self.desktop.screenshot(path)
+            screen_size = Image.open(path).size
+            # Park the pointer off the centered canvas (and away from screen hot corners)
+            # so software-composited cursors do not occlude the 1:1 image match.
+            self.desktop.pointer(4, min(120, screen_size[1] - 1), screen_size)
 
             def observe():
                 self.desktop.screenshot(path)

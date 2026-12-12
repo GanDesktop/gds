@@ -407,7 +407,7 @@ fn fields(page: Page, form: Form, editing: bool) -> AnyView {
                             class="mail-account-option", a11y:label=text("mail-account-connection-settings"),
                             disabled=busy, toggled=Signal::derive_local(move || form.connection_open.get()),
                             on:click=move |_| form.connection_open.update(|open| *open = !*open)) {
-                            DisclosureIcon(open=Signal::derive_local(move || form.connection_open.get()))
+                            DisclosureIcon(size = 14.0, open=Signal::derive_local(move || form.connection_open.get()))
                             text {{text("mail-account-connection-settings")}}
                         }
                         {move || form.connection_open.get().then(|| connection_fields(page,form))}
@@ -424,7 +424,7 @@ fn fields(page: Page, form: Form, editing: bool) -> AnyView {
             "mail-account-add"
         }),
         Some(move || page.go(Panel::List)),
-        save,
+        Some(save),
         body,
     )
 }

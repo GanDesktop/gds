@@ -1,36 +1,24 @@
-//! Navigation list items, pinned badges, and hover/corner action slots.
+//! Navigation list items and hover/corner action slots.
 
 mod action;
-mod actions;
-mod content;
-mod details;
-mod header;
-mod icon;
-mod label;
 
 pub use action::{
-    CornerAction, CornerActionProps, CornerButton, CornerButtonProps, HoverAction,
-    HoverActionProps, corner_action, corner_button, hover_action,
+    CornerAction, CornerActionProps, CornerButton, CornerButtonProps, HoverAction, HoverActionProps,
 };
-pub use actions::{NavItemActions, NavItemActionsProps};
-pub use content::{NavItemContent, NavItemContentProps};
-pub use details::{NavItemDetails, NavItemDetailsProps};
-pub use header::{NavItemHeader, NavItemHeaderProps};
-pub use icon::{PinnedIcon, PinnedIconProps, WithPin, WithPinProps, pinned_icon, with_pin};
-pub use label::{NavItemLabel, NavItemLabelProps};
 
 use std::cell::Cell;
 use std::rc::Rc;
 
 use zgui::prelude::*;
 use zgui::reactive::{LocalStorage, UnsyncCallback, provide_local_context, use_local_context};
+use zgui::view::CustomPropertyName;
 use zgui::vocab::PointerButton;
-use zgui::{component, css, view};
+use zgui::{component, include_css, view};
 
 use crate::appearance::tokens::{COLLAPSED_SIDEBAR_WIDTH, ICON_BUTTON_SIZE};
-use crate::ui::actions::Command;
-use crate::ui::shortcut::{Shortcut, ShortcutHintProps};
 use crate::ui::sidebar::{SidebarContext, SidebarPresentation};
+use crate::ui::support::slot_component;
+use crate::ui::tooltip::HintTooltipProps;
 
 const ITEM_GAP: f32 = 8.0;
 
@@ -49,271 +37,7 @@ impl NavItemContext {
 
 const NAVIGATION_SHEET: &str = "gds-ui-navigation";
 
-const NAVIGATION_CSS: &str = css!(
-    ".gds-nav-item {
-        position: relative;
-        display: flex;
-        flex-direction: row;
-        align-items: center;
-        flex-shrink: 0;
-        width: 100%;
-        max-width: 100%;
-        min-width: 0px;
-        min-height: var(--gds-sidebar-item-height, 36px);
-        padding: 0 var(--gds-nav-item-pad-right, 8px) 0 var(--gds-nav-item-pad-left, 8px);
-        gap: var(--gds-nav-item-gap, 8px);
-        box-sizing: border-box;
-        overflow: hidden;
-        border: none;
-        border-radius: var(--gds-radius-control, 6px);
-        color: inherit;
-        cursor: pointer;
-        user-select: none;
-        --gds-nav-label-ink: var(--gds-foreground);
-        transition:
-            background-color var(--gds-motion-fast, 100ms) var(--gds-motion-ease-out, cubic-bezier(0, 0, 0.2, 1)),
-            color var(--gds-motion-fast, 100ms) var(--gds-motion-ease-out, cubic-bezier(0, 0, 0.2, 1));
-    }
-    .gds-sidebar .gds-nav-item {
-        --gds-nav-label-ink: var(--gds-sidebar-foreground);
-    }
-    .gds-nav-item:hover {
-        background-color: var(--gds-sidebar-hover);
-    }
-    .gds-nav-item[data-selected=\"true\"] {
-        background-color: var(--gds-selection);
-        color: var(--gds-selection-foreground);
-        --gds-nav-label-ink: var(--gds-selection-foreground);
-    }
-    .gds-nav-item[data-compact=\"true\"] {
-        min-height: 32px;
-    }
-    .gds-nav-item[data-disabled=\"true\"] {
-        opacity: 0.5;
-        pointer-events: none;
-        cursor: default;
-    }
-    .gds-nav-item:active {
-        background-color: var(--gds-pressed);
-    }
-    .gds-nav-item[data-selected=\"true\"]:hover,
-    .gds-nav-item[data-selected=\"true\"]:active {
-        background-color: var(--gds-selection);
-        color: var(--gds-selection-foreground);
-    }
-    .gds-nav-item[data-drop-target=\"true\"] {
-        background-color: var(--gds-drag-target);
-        outline: 1px solid var(--gds-primary);
-        outline-offset: -1px;
-    }
-    .gds-nav-item:focus:not(:focus-visible) {
-        outline: none;
-    }
-    .gds-nav-item:focus-visible {
-        outline: 1px solid var(--gds-primary);
-        outline-offset: -1px;
-    }
-    .gds-nav-item__content {
-        display: flex;
-        flex-direction: column;
-        flex: 1 1 0px;
-        min-width: 0px;
-        overflow: hidden;
-        padding: 4px 0px;
-        gap: 2px;
-        box-sizing: border-box;
-    }
-    .gds-nav-item__header {
-        display: flex;
-        flex-direction: row;
-        align-items: center;
-        flex: 0 0 auto;
-        min-width: 0px;
-        height: 18px;
-        min-height: 18px;
-        overflow: hidden;
-        gap: var(--gds-nav-item-gap, 8px);
-        padding-right: calc(var(--gds-nav-header-reserve, 0px) * var(--gds-sidebar-progress, 1));
-        box-sizing: border-box;
-    }
-    .gds-nav-item__label {
-        display: block;
-        flex: 0 0 auto;
-        min-width: 0px;
-        height: 18px;
-        min-height: 18px;
-        overflow: hidden;
-        text-overflow: ellipsis;
-        white-space: nowrap;
-        font-size: var(--gds-text-sm, 14px);
-        line-height: 18px;
-        color: color-mix(
-            in srgb,
-            var(--gds-nav-label-ink, var(--gds-foreground)) var(--gds-sidebar-label-pct, 100%),
-            transparent
-        );
-    }
-    .gds-nav-item > .gds-nav-item__label,
-    .gds-nav-item__header > .gds-nav-item__label {
-        flex: 1 1 0px;
-    }
-    .gds-nav-item__details {
-        display: block;
-        flex: 0 0 auto;
-        min-width: 0px;
-        height: 16px;
-        min-height: 16px;
-        line-height: 16px;
-        overflow: hidden;
-        text-overflow: ellipsis;
-        white-space: nowrap;
-        font-size: var(--gds-text-xs, 12px);
-        color: color-mix(
-            in srgb,
-            var(--gds-muted-foreground) var(--gds-sidebar-label-pct, 100%),
-            transparent
-        );
-        box-sizing: border-box;
-    }
-    .gds-nav-item[data-selected=\"true\"] .gds-nav-item__details {
-        color: color-mix(
-            in srgb,
-            var(--gds-selection-foreground) var(--gds-sidebar-selected-details-pct, 85%),
-            transparent
-        );
-    }
-    .gds-nav-item__actions {
-        position: absolute;
-        right: 0px;
-        top: 2px;
-        display: flex;
-        flex-direction: row;
-        align-items: center;
-        flex-shrink: 0;
-        gap: 2px;
-        z-index: 1;
-        opacity: var(--gds-sidebar-actions-opacity, 1);
-        pointer-events: auto;
-        visibility: visible;
-    }
-    .gds-sidebar:not([data-actions-visible=\"true\"]) .gds-nav-item__actions,
-    .gds-nav-item[data-actions-visible=\"false\"] .gds-nav-item__actions {
-        pointer-events: none;
-        visibility: hidden;
-    }
-    .gds-hover-slot {
-        position: relative;
-        display: flex;
-        align-items: center;
-        justify-content: center;
-        width: var(--gds-icon-button-size, 32px);
-        height: var(--gds-icon-button-size, 32px);
-        flex-shrink: 0;
-    }
-    .gds-hover-slot__status {
-        display: flex;
-        align-items: center;
-        justify-content: center;
-        width: 100%;
-        height: 100%;
-        transition: opacity var(--gds-motion-fast, 100ms) var(--gds-motion-ease-out, cubic-bezier(0, 0, 0.2, 1));
-    }
-    .gds-hover-slot__action {
-        position: absolute;
-        inset: 0;
-        display: flex;
-        align-items: center;
-        justify-content: center;
-        opacity: 0;
-        pointer-events: none;
-        transition: opacity var(--gds-motion-fast, 100ms) var(--gds-motion-ease-out, cubic-bezier(0, 0, 0.2, 1));
-    }
-    .gds-hover-slot[data-has-action=\"true\"]:hover .gds-hover-slot__action,
-    .gds-hover-slot[data-has-action=\"true\"][data-revealed=\"true\"] .gds-hover-slot__action,
-    .gds-nav-item:not([data-collapsed=\"true\"]):hover .gds-hover-slot[data-has-action=\"true\"] .gds-hover-slot__action,
-    .gds-nav-item:not([data-collapsed=\"true\"]):focus-within .gds-hover-slot[data-has-action=\"true\"] .gds-hover-slot__action {
-        opacity: 1;
-        pointer-events: auto;
-    }
-    .gds-hover-slot[data-has-action=\"true\"]:hover .gds-hover-slot__status,
-    .gds-hover-slot[data-has-action=\"true\"][data-revealed=\"true\"] .gds-hover-slot__status,
-    .gds-nav-item:not([data-collapsed=\"true\"]):hover .gds-hover-slot[data-has-action=\"true\"] .gds-hover-slot__status,
-    .gds-nav-item:not([data-collapsed=\"true\"]):focus-within .gds-hover-slot[data-has-action=\"true\"] .gds-hover-slot__status {
-        opacity: 0;
-    }
-    .gds-hover-slot:not([data-has-action=\"true\"]):hover .gds-hover-slot__status,
-    .gds-hover-slot:not([data-has-action=\"true\"])[data-revealed=\"true\"] .gds-hover-slot__status,
-    .gds-nav-item:not([data-collapsed=\"true\"]):hover .gds-hover-slot:not([data-has-action=\"true\"]) .gds-hover-slot__status {
-        opacity: 1;
-    }
-    .gds-sidebar[data-collapsed=\"true\"] .gds-nav-item .gds-hover-slot,
-    .gds-sidebar[data-collapsed=\"true\"] .gds-nav-item .gds-hover-slot .gds-hover-slot__action,
-    .gds-nav-item[data-collapsed=\"true\"] .gds-hover-slot,
-    .gds-nav-item[data-collapsed=\"true\"] .gds-hover-slot .gds-hover-slot__action {
-        opacity: 0;
-        pointer-events: none;
-    }
-    .gds-corner-action {
-        position: absolute;
-        top: 1px;
-        right: 1px;
-        opacity: 0;
-        pointer-events: none;
-        visibility: hidden;
-        z-index: 2;
-        transition: opacity var(--gds-motion-fast, 100ms) var(--gds-motion-ease-out, cubic-bezier(0, 0, 0.2, 1));
-    }
-    .gds-sidebar[data-collapsed=\"true\"] .gds-corner-action,
-    .gds-nav-item[data-collapsed=\"true\"] .gds-corner-action {
-        visibility: visible;
-    }
-    .gds-sidebar[data-collapsed=\"true\"] .gds-corner-action[data-revealed=\"true\"],
-    .gds-sidebar[data-collapsed=\"true\"] .gds-nav-item:hover .gds-corner-action,
-    .gds-sidebar[data-collapsed=\"true\"] .gds-nav-item:focus-within .gds-corner-action,
-    .gds-nav-item[data-collapsed=\"true\"] .gds-corner-action[data-revealed=\"true\"],
-    .gds-nav-item[data-collapsed=\"true\"]:hover .gds-corner-action,
-    .gds-nav-item[data-collapsed=\"true\"]:focus-within .gds-corner-action {
-        opacity: 1;
-        pointer-events: auto;
-        visibility: visible;
-    }
-    .gds-sidebar[data-expanded=\"true\"] .gds-corner-action,
-    .gds-nav-item[data-expanded=\"true\"] .gds-corner-action {
-        opacity: 0;
-        pointer-events: none;
-        visibility: hidden;
-    }
-    .gds-corner-button {
-        width: 16px;
-        height: 16px;
-        min-width: 16px;
-        min-height: 16px;
-        padding: 0px;
-    }
-    .gds-corner-button .gds-icon {
-        width: 11px;
-        height: 11px;
-    }
-    .gds-pinned-icon {
-        position: relative;
-        display: inline-flex;
-        align-items: center;
-        justify-content: center;
-        width: var(--gds-sidebar-icon-size, 18px);
-        height: var(--gds-sidebar-icon-size, 18px);
-        flex-shrink: 0;
-    }
-    .gds-pinned-icon__badge {
-        position: absolute;
-        left: -6px;
-        top: -6px;
-        width: var(--gds-small-icon-size, 12px);
-        height: var(--gds-small-icon-size, 12px);
-        display: flex;
-        align-items: center;
-        justify-content: center;
-    }"
-);
+const NAVIGATION_CSS: &str = include_css!("navigation.css");
 
 pub(super) fn install_navigation_stylesheets() {
     crate::ui::styles::install_ui_stylesheets();
@@ -329,14 +53,11 @@ pub fn NavItem(
     #[prop(into, default = Signal::stored_local(false))] selected: Signal<bool, LocalStorage>,
     #[prop(into, default = Signal::stored_local(false))] drop_target: Signal<bool, LocalStorage>,
     #[prop(into, default = Signal::stored_local(false))] disabled: Signal<bool, LocalStorage>,
-    #[prop(into, default = Signal::stored_local(false))] compact: Signal<bool, LocalStorage>,
     #[prop(into, optional)] presentation: Option<Signal<SidebarPresentation, LocalStorage>>,
     #[prop(optional)] icon: Option<AnyView>,
     #[prop(optional)] label: Option<AnyView>,
     #[prop(optional)] details: Option<AnyView>,
     #[prop(optional)] trailing: Option<AnyView>,
-    #[prop(optional)] command: Option<Command>,
-    #[prop(optional)] shortcut: Option<Shortcut>,
     #[prop(optional)] reserve_trailing_keytip: Option<f32>,
     #[prop(into, optional)] tooltip: Option<Signal<String, LocalStorage>>,
     #[prop(default = true)] tooltip_enabled: bool,
@@ -404,7 +125,6 @@ pub fn NavItem(
             attr:data-selected = move || selected.get().then(|| "true".to_owned()),
             attr:data-drop-target = move || drop_target.get().then(|| "true".to_owned()),
             attr:data-disabled = move || disabled.get().then(|| "true".to_owned()),
-            attr:data-compact = move || compact.get().then(|| "true".to_owned()),
             a11y:role = Role::Button,
             a11y:selected = move || selected.get(),
             a11y:disabled = move || disabled.get(),
@@ -446,15 +166,88 @@ pub fn NavItem(
         }
     });
 
-    let resolved_shortcut = shortcut.or_else(|| command.map(Shortcut::command));
     if tooltip_enabled && let Some(tip_sig) = tooltip {
         AnyView::new(view! {
-            ShortcutHint(label = tip_sig, shortcut = resolved_shortcut) {
+            HintTooltip(text = tip_sig) {
                 {row_view}
             }
         })
     } else {
         row_view
+    }
+}
+
+slot_component!(
+    NavItemContent,
+    column,
+    "gds-nav-item__content",
+    install_navigation_stylesheets
+);
+slot_component!(
+    NavItemLabel,
+    text,
+    "gds-nav-item__label",
+    install_navigation_stylesheets
+);
+slot_component!(
+    NavItemDetails,
+    text,
+    "gds-nav-item__details",
+    install_navigation_stylesheets
+);
+
+#[component]
+pub fn NavItemHeader(
+    #[prop(into, optional)] class: Classes,
+    #[prop(attrs)] attrs: Attrs,
+    children: Children,
+) -> impl IntoView {
+    install_navigation_stylesheets();
+    let reserve_attrs = NavItemContext::current()
+        .filter(|c| c.trailing_reserve > 0.0)
+        .map_or_else(Attrs::new, |c| {
+            Attrs::new().custom_property(
+                CustomPropertyName::new("gds-nav-header-reserve"),
+                format!("{:.2}px", c.trailing_reserve),
+            )
+        });
+    view! {
+        row(
+            class = "gds-nav-item__header",
+            {..reserve_attrs},
+            class = class,
+            {..attrs}
+        ) {
+            {children.into_view_once()}
+        }
+    }
+}
+
+#[component]
+pub fn NavItemActions(
+    #[prop(into, optional)] class: Classes,
+    #[prop(attrs)] attrs: Attrs,
+    children: Children,
+) -> impl IntoView {
+    install_navigation_stylesheets();
+    let no_drag = zgui::prelude::try_use_window().map(|w| w.no_drag_handler());
+    view! {
+        row(
+            class = "gds-nav-item__actions",
+            class = class,
+            on:pointer_down = move |ev: &mut zgui::view::EventCx<'_, zgui::view::events::PointerDown>| {
+                ev.stop_propagation();
+                if let Some(ref handler) = no_drag {
+                    handler(ev);
+                }
+            },
+            on:click = |ev: &mut zgui::view::EventCx<'_, zgui::view::events::Click>| {
+                ev.stop_propagation();
+            },
+            {..attrs}
+        ) {
+            {children.into_view_once()}
+        }
     }
 }
 

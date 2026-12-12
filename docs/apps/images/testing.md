@@ -54,7 +54,7 @@ cannot schedule or stress directly:
 
 | Area | Scope |
 | --- | --- |
-| Compositor & spatial transforms | D4 involutions, tile-cached blur gestures, crop clipping, SVG zoom caching, performance and parity (`tests/image_compositor_perf_and_parity.rs`) |
+| Compositor & spatial transforms | D4 involutions, tile-cached blur gestures, crop clipping, SVG zoom caching, and compositor pixel parity (`src/service/image/`) |
 | Edit canvas FSM & history | Hybrid hit testing, group translation/resize, undo/redo across transforms and crops |
 | Catalog & directory watch | Natural sorting edge cases, event burst coalescing, full-channel cancellation without hangs |
 | Export & metadata engine | EXIF `StripAll` / `PreserveWithEdits`, xattr `user.xdg.tags` preservation, atomic save/CAS conflict checks |
@@ -64,5 +64,7 @@ Run them inside the development shell:
 
 ```sh
 cargo test --locked --bin gds-images --features images
-cargo test --locked --test image_compositor_perf_and_parity --features image-engine
+cargo test --locked --lib --features image-engine service::image
 ```
+
+On FreeBSD 15.1-RELEASE-p7 (KDE Plasma 6 Wayland without `xdg-desktop-portal`), all 36 non-portal Images workflows (`I01`–`I39` excluding portal-dependent `I24` and `I38`) also pass using a native `x86_64-unknown-freebsd` binary.

@@ -241,6 +241,7 @@ pub(super) enum ExternalFileNotice {
 
 struct ActiveDirectoryWatch {
     dir: PathBuf,
+    active_file: Option<PathBuf>,
     owner: gds::service::task_manager::Owner,
     generation: u64,
 }
@@ -390,6 +391,30 @@ impl Page {
             s.doc.as_ref().is_some_and(DocumentState::is_dirty)
                 || s.metadata.as_ref().is_some_and(MetadataState::is_dirty)
         })
+    }
+
+    fn is_clipboard_document(self) -> bool {
+        self.read(|s| {
+            s.doc.as_ref().is_some_and(|doc| {
+                matches!(
+                    doc.decoded.origin,
+                    Origin::Memory {
+                        kind: MemoryOrigin::Clipboard,
+                        ..
+                    }
+                )
+            })
+        })
+    }
+
+    fn should_confirm_quit(self) -> bool {
+        self.dirty()
+            && (!self.is_clipboard_document()
+                || self
+                    .window()
+                    .prefs
+                    .state()
+                    .with_untracked(|prefs| prefs.confirm_discard_clipboard_on_exit))
     }
 
     fn popover_binding(self, slot: ActivePopover) -> Binding<bool> {
@@ -598,7 +623,8 @@ impl Page {
         self.flush_text();
         let kind = match &action {
             Pending::Trash(path) => Some(ConfirmKind::Trash(path.clone())),
-            Pending::Open { .. } | Pending::Quit => self.dirty().then_some(ConfirmKind::Discard),
+            Pending::Open { .. } => self.dirty().then_some(ConfirmKind::Discard),
+            Pending::Quit => self.should_confirm_quit().then_some(ConfirmKind::Discard),
         };
         if let Some(kind) = kind {
             self.open_confirm(ConfirmPrompt { kind, action });
@@ -722,7 +748,7 @@ pub fn mount(
             return CloseResponse::Veto;
         }
         p.flush_text();
-        if p.dirty() {
+        if p.should_confirm_quit() {
             p.request(Pending::Quit);
             CloseResponse::Veto
         } else {

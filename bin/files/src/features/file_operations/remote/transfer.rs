@@ -13,7 +13,8 @@ use std::{
 use tokio::sync::watch;
 use tokio_util::sync::CancellationToken;
 
-pub(crate) const DEFAULT_BUFFER_SIZE: usize = 128 * 1024;
+pub(crate) const DEFAULT_BUFFER_SIZE: usize =
+    crate::entities::preferences::TransferPreferences::DEFAULT_REMOTE_BUFFER_KIB * 1024;
 const REMOTE_CLEANUP_TIMEOUT: Duration = Duration::from_secs(5);
 
 #[derive(Clone, Copy, Debug)]

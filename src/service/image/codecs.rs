@@ -8,7 +8,12 @@ mod tests;
 
 use tokio_util::sync::CancellationToken;
 
-use super::{Error, decode::DecodeLimits, metadata::MetadataBundle, source::Format};
+use super::{
+    Error, color,
+    decode::{DecodeLimits, check_cancel},
+    metadata::MetadataBundle,
+    source::Format,
+};
 
 const JXL_NAKED_SIG: [u8; 2] = [0xFF, 0x0A];
 const JXL_CONTAINER_SIG: [u8; 12] = [
@@ -19,7 +24,6 @@ const JXL_CONTAINER_SIG: [u8; 12] = [
 pub(crate) struct ModernDecoded {
     pub rgba: image::RgbaImage,
     pub metadata: MetadataBundle,
-    pub was_color_managed: bool,
     pub is_preview_downscaled: bool,
 }
 
@@ -131,25 +135,55 @@ pub(crate) fn decode_modern(
     }
 }
 
-/// Converts premultiplied RGBA8 pixels in place into straight-alpha RGBA8.
-pub(crate) fn unpremultiply_rgba8(pixels: &mut [u8]) {
-    for px in pixels.as_chunks_mut::<4>().0 {
-        let a = px[3];
-        if a == 0 {
-            px[0] = 0;
-            px[1] = 0;
-            px[2] = 0;
-        } else if a < 255 {
-            let alpha = u32::from(a);
-            let half = alpha / 2;
-            px[0] = ((u32::from(px[0]) * 255 + half) / alpha).min(255) as u8;
-            px[1] = ((u32::from(px[1]) * 255 + half) / alpha).min(255) as u8;
-            px[2] = ((u32::from(px[2]) * 255 + half) / alpha).min(255) as u8;
-        }
+pub(super) fn codec_error(format: &'static str, err: impl std::fmt::Display) -> Error {
+    Error::Codec {
+        format,
+        detail: err.to_string(),
     }
 }
 
-pub(super) fn downscale_if_needed(
+pub(super) fn channel_color_type_label(is_gray: bool, has_alpha: bool, bits: u32) -> String {
+    let channels = match (is_gray, has_alpha) {
+        (true, false) => "L",
+        (true, true) => "La",
+        (false, false) => "Rgb",
+        (false, true) => "Rgba",
+    };
+    format!("{channels}{bits}")
+}
+
+pub(super) fn finalize_modern(
+    format: &'static str,
+    rgba: image::RgbaImage,
+    mut metadata: MetadataBundle,
+    preview_edge: Option<u32>,
+    already_color_managed: bool,
+    cancel: &CancellationToken,
+) -> Result<ModernDecoded, Error> {
+    let (mut rgba, is_preview_downscaled) = downscale_if_needed(rgba, preview_edge);
+    check_cancel(cancel)?;
+
+    if !already_color_managed
+        && let Some(icc) = metadata.raw_icc.as_deref()
+        && !icc.is_empty()
+        && let Err(err) = color::normalize_icc_to_srgb(&mut rgba, icc)
+    {
+        tracing::warn!(format, error = %err, "ICC profile conversion failed; keeping raw pixels");
+    }
+
+    if !is_preview_downscaled {
+        metadata.technical.width = rgba.width();
+        metadata.technical.height = rgba.height();
+    }
+
+    Ok(ModernDecoded {
+        rgba,
+        metadata,
+        is_preview_downscaled,
+    })
+}
+
+fn downscale_if_needed(
     rgba: image::RgbaImage,
     preview_edge: Option<u32>,
 ) -> (image::RgbaImage, bool) {

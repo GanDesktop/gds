@@ -18,32 +18,6 @@ const SETTLE_EPSILON: f32 = 1e-4;
 const INITIAL_FRAME_STEP: Duration = Duration::from_millis(8);
 const MIN_BACKDATE_DURATION: Duration = Duration::from_millis(32);
 
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub struct Transition {
-    pub duration_ms: u64,
-    pub easing: &'static str,
-}
-
-impl Transition {
-    pub const fn ms(duration_ms: u64, easing: &'static str) -> Self {
-        Self {
-            duration_ms,
-            easing,
-        }
-    }
-
-    pub fn css_value(self, reduced: bool) -> String {
-        if reduced {
-            "0ms".to_owned()
-        } else {
-            format!("{}ms {}", self.duration_ms, self.easing)
-        }
-    }
-}
-
-pub const INLINE: Transition = Transition::ms(INLINE_DURATION_MS, WORKSPACE_EASING);
-pub const WORKSPACE: Transition = Transition::ms(WORKSPACE_DURATION_MS, WORKSPACE_EASING);
-
 /// Standard GDS `ease-out cubic` curve without spring overshoot (`1 - (1 - t)^3`).
 #[must_use]
 pub fn ease_out_cubic(t: f32) -> f32 {

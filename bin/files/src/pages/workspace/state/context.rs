@@ -14,8 +14,9 @@ use std::{
 };
 
 use gds::service::{
-    context_actions::Registry as ContextActionsRegistry,
+    context_actions::ScriptsRegistry,
     file_inspection::ExternalThumbnailers,
+    plugins_js::PluginRegistry,
     task_manager::{Owner as TaskOwner, Scope},
 };
 use zgui::prelude::*;
@@ -116,7 +117,8 @@ pub(in crate::pages::workspace) struct WorkspaceServices {
     pub previews: crate::features::file_operations::PreviewSession,
     pub clipboard: crate::shared::lib::clipboard::Clipboard,
     pub preferences: preferences::Service,
-    pub context_actions: ContextActionsRegistry,
+    pub scripts: ScriptsRegistry,
+    pub plugins_js: PluginRegistry,
     pub next_custom_action_id: Cell<u64>,
     pub terminals: Dock,
     pub connector: crate::features::connect_server::Connector,

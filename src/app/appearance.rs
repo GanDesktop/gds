@@ -14,7 +14,7 @@ use zgui::reactive::{
 #[cfg(any(target_os = "linux", target_os = "freebsd"))]
 use zgui::reactive::{StoredValue, spawn_local};
 use zgui::view::{HostHandle, Stylesheet, current_host};
-use zgui_ui_tokens::{ColorScheme, Theme as TokensTheme};
+use zgui_ui_tokens::Theme as TokensTheme;
 
 struct WindowSheet {
     host: HostHandle,
@@ -108,11 +108,6 @@ impl Appearance {
 
     pub fn motion(&self) -> &Motion {
         &self.motion
-    }
-
-    /// Active `zgui-ui-tokens` scheme matching the currently resolved theme mode.
-    pub fn color_scheme(&self) -> ColorScheme {
-        self.theme.mode().color_scheme()
     }
 
     /// Reactively construct a `zgui-ui-tokens::Theme` synchronized with palette, typography,
@@ -297,10 +292,6 @@ impl Theme {
         self.material().content_background()
     }
 
-    pub fn sidebar_background(&self) -> Color {
-        self.material().sidebar_background()
-    }
-
     pub fn rounded_corners(&self) -> bool {
         self.prepared.with(|p| p.appearance().rounded_corners)
     }
@@ -357,10 +348,9 @@ impl Theme {
     /// # Errors
     /// Reports invalid surface opacity, retaining the current appearance.
     pub fn install(&self, prepared: theme::Prepared) -> Result<theme::Applied, theme::Error> {
-        theme::validate_opacity("content_opacity", prepared.appearance().content_opacity)?;
-        theme::validate_opacity("sidebar_opacity", prepared.appearance().sidebar_opacity)?;
+        let applied = install_prepared(self.prepared, prepared)?;
         self.cancel_portal_refresh();
-        install_prepared(self.prepared, prepared)
+        Ok(applied)
     }
 
     /// # Errors
@@ -525,18 +515,6 @@ impl Typography {
         }
     }
 
-    pub fn resolved(&self) -> ReadSignal<typography::Resolved, LocalStorage> {
-        self.current.read_only()
-    }
-
-    pub fn family(&self) -> String {
-        self.current.with(|value| value.family.clone())
-    }
-
-    pub fn mono_family(&self) -> String {
-        self.current.with(|value| value.mono_family.clone())
-    }
-
     pub fn size(&self) -> f32 {
         self.current.with(|value| value.size)
     }
@@ -551,10 +529,6 @@ impl Typography {
 
     pub fn scaled_untracked(&self, base: f32) -> f32 {
         base * self.size_untracked() / typography::DEFAULT_SIZE
-    }
-
-    pub fn installed_families(&self) -> Vec<String> {
-        typography::installed_families()
     }
 
     /// Install typography that was already resolved off the UI thread.
@@ -611,10 +585,6 @@ impl Motion {
         Self {
             policy: RwSignal::new_local(motion::Policy::default()),
         }
-    }
-
-    pub fn enabled(&self) -> bool {
-        self.policy.with(|policy| !policy.reduced())
     }
 
     pub fn reduced(&self) -> bool {

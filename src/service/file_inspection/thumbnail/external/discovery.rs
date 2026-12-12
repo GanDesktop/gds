@@ -90,16 +90,6 @@ pub(super) fn discover_thumbnailers(search_dirs: &[(PathBuf, bool)]) -> Vec<Thum
     specs
 }
 
-pub(super) fn count_unique_mimes(specs: &[ThumbnailerSpec]) -> usize {
-    let mut unique = HashSet::new();
-    for spec in specs {
-        for mime in &spec.info.mime_types {
-            unique.insert(mime.as_str());
-        }
-    }
-    unique.len()
-}
-
 fn parse_thumbnailer_entry(
     id: &str,
     path: &Path,

@@ -100,7 +100,7 @@ impl Checker {
     }
     pub fn launcher(self) -> AnyView {
         AnyView::new(
-            view! {Button(icon=IconName::BookOpen,size=ButtonSize::Sm,variant=ButtonVariant::Ghost,
+            view! {Button(icon=IconName::SpellCheck,size=ButtonSize::Sm,variant=ButtonVariant::Ghost,
             disabled=Signal::derive_local(move||self.unavailable()),
             on:click=move |_|self.show()){{text("mail-spell")}}},
         )

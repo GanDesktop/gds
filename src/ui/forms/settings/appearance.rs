@@ -19,38 +19,27 @@ use zgui::reactive::{
     LocalStorage, Memo, Owner, RenderEffect, RwSignal, Task, UnsyncCallback, on_cleanup_local,
 };
 use zgui::view::install_stylesheet;
-use zgui::{component, css, view};
+use zgui::{component, include_css, view};
 use zgui_ui::{
     SelectContentProps, SelectItemProps, SelectProps, SelectTriggerProps, SelectValueProps,
 };
 use zgui_ui_primitives::Binding;
 
-use super::{PERCENTAGE_RANGE, form::Editor, number_setting, reset_button, toggle_setting};
+use super::{
+    FONT_SIZE_RANGE, PERCENTAGE_RANGE, font_setting, number_setting, reset_button, toggle_setting,
+};
 use crate::appearance::typography;
 
 type Entries = Vec<theme::provider::custom::Entry>;
 
 const APPEARANCE_SHEET: &str = "gds-settings-appearance";
-const APPEARANCE_CSS: &str = css!(
-    r#"
-    .gds-settings-appearance {
-        display: flex;
-        flex-direction: column;
-        width: 100%;
-        min-width: 0;
-    }
+const APPEARANCE_CSS: &str = include_css!("appearance.css");
 
-    .gds-settings-appearance__sample {
-        padding: 16px 0;
-        border-bottom: 1px solid var(--gds-border);
-        color: var(--gds-muted-foreground);
-        font-size: calc(18px * var(--gds-font-scale, 1));
-        overflow: hidden;
-        text-overflow: ellipsis;
-        white-space: nowrap;
+fn set_if_changed<T: PartialEq + 'static>(signal: RwSignal<T, LocalStorage>, next: T) {
+    if signal.try_with_untracked(|cur| *cur != next) == Some(true) {
+        let _ = signal.try_set(next);
     }
-    "#
-);
+}
 
 fn system_option_disabled(system_available: Option<bool>) -> bool {
     matches!(system_available, Some(false))
@@ -173,34 +162,17 @@ impl Themes {
                 }
                 match result {
                     Ok((system, entries, installed_icons, active_icon_theme)) => {
-                        if available.try_with_untracked(|cur| *cur != Some(system)) == Some(true) {
-                            let _ = available.try_set(Some(system));
-                        }
-                        let next = entries.map_err(|error| error.to_string());
-                        if catalogue.try_with_untracked(|cur| *cur != next) == Some(true) {
-                            let _ = catalogue.try_set(next);
-                        }
-                        if icon_themes.try_with_untracked(|cur| *cur != installed_icons)
-                            == Some(true)
-                        {
-                            let _ = icon_themes.try_set(installed_icons);
-                        }
-                        let next_detected =
-                            (!active_icon_theme.is_empty()).then_some(active_icon_theme);
-                        if detected_icon.try_with_untracked(|cur| *cur != next_detected)
-                            == Some(true)
-                        {
-                            let _ = detected_icon.try_set(next_detected);
-                        }
+                        set_if_changed(available, Some(system));
+                        set_if_changed(catalogue, entries.map_err(|error| error.to_string()));
+                        set_if_changed(icon_themes, installed_icons);
+                        set_if_changed(
+                            detected_icon,
+                            (!active_icon_theme.is_empty()).then_some(active_icon_theme),
+                        );
                     }
                     Err(crate::service::task_manager::Error::Closed(_)) => {}
                     Err(error) => {
-                        let msg = error.to_string();
-                        if catalogue.try_with_untracked(|cur| cur.as_ref().err() != Some(&msg))
-                            == Some(true)
-                        {
-                            let _ = catalogue.try_set(Err(msg));
-                        }
+                        set_if_changed(catalogue, Err(error.to_string()));
                     }
                 }
             })
@@ -582,13 +554,9 @@ impl AppearanceEditor {
             if !is_builtin.get() {
                 return AnyView::new(());
             }
-            let builtin_options = theme::BuiltinTheme::ALL
+            let builtin_options: Vec<_> = theme::BuiltinTheme::ALL
                 .into_iter()
-                .map(|entry| SelectOption {
-                    value: serde_json::to_string(&entry).unwrap_or_default(),
-                    label_id: entry.label_id(),
-                    disabled: false,
-                })
+                .map(|entry| (entry, entry.label_id()))
                 .collect();
             builtin_view.palette_choice(
                 "theme-builtin-selection",
@@ -622,34 +590,44 @@ impl AppearanceEditor {
         })
     }
 
-    fn palette_choice<T>(
+    fn palette_choice<T: Copy + PartialEq + 'static>(
         &self,
         label_id: &'static str,
         get: fn(&theme::Appearance) -> T,
         set: fn(&mut theme::Appearance, T),
-        options: Vec<SelectOption>,
-    ) -> AnyView
-    where
-        T: serde::Serialize + serde::de::DeserializeOwned + Clone + PartialEq + 'static,
-    {
+        choices: Vec<(T, &'static str)>,
+    ) -> AnyView {
         let value = self.field(get, set);
         let default = get(&theme::Appearance::default());
-        let modified = Signal::derive_local(move || {
-            value
-                .get()
-                .is_some_and(|v| v != get(&theme::Appearance::default()))
-        });
+        let modified = Signal::derive_local(move || value.get().is_some_and(|v| v != default));
+        let options = choices
+            .iter()
+            .map(|&(_, key)| SelectOption {
+                value: key.to_owned(),
+                label_id: key,
+                disabled: false,
+            })
+            .collect();
+        let choices_for_read = choices.clone();
         self.select_row(
             label_id,
             label_id,
-            reset_button(modified, self.focus, None, move || {
-                value.write(default.clone())
+            reset_button(modified, self.focus, None, move || value.write(default)),
+            Signal::derive_local(move || {
+                value
+                    .get()
+                    .and_then(|cur| {
+                        choices_for_read
+                            .iter()
+                            .find(|(variant, _)| *variant == cur)
+                            .map(|(_, key)| (*key).to_owned())
+                    })
+                    .unwrap_or_default()
             }),
-            Signal::derive_local(move || serde_json::to_string(&value.get()).unwrap_or_default()),
             Signal::stored_local(options),
             move |raw| {
-                if let Ok(parsed) = serde_json::from_str::<T>(&raw) {
-                    value.write(parsed);
+                if let Some(&(chosen, _)) = choices.iter().find(|(_, key)| *key == raw) {
+                    value.write(chosen);
                 }
             },
         )
@@ -800,24 +778,40 @@ impl AppearanceEditor {
     pub fn view(&self) -> AnyView {
         install_stylesheet(APPEARANCE_SHEET, APPEARANCE_CSS);
         let mode_options = vec![
-            SelectOption {
-                value: serde_json::to_string(&theme::ModePreference::System).unwrap_or_default(),
-                label_id: "theme-mode-system",
-                disabled: false,
-            },
-            SelectOption {
-                value: serde_json::to_string(&theme::ModePreference::Light).unwrap_or_default(),
-                label_id: "theme-light",
-                disabled: false,
-            },
-            SelectOption {
-                value: serde_json::to_string(&theme::ModePreference::Dark).unwrap_or_default(),
-                label_id: "theme-dark",
-                disabled: false,
-            },
+            (theme::ModePreference::System, "theme-mode-system"),
+            (theme::ModePreference::Light, "theme-light"),
+            (theme::ModePreference::Dark, "theme-dark"),
         ];
         let defaults = theme::Appearance::default();
-        let font = Editor::new(self.font).reset_focus(self.focus).view();
+        let font_binding = self.font;
+        let font_family = Binding::controlled(
+            Signal::derive_local(move || font_binding.get().and_then(|f| f.family)),
+            move |family| {
+                let mut next = font_binding.get_untracked().unwrap_or_default();
+                next.family = family;
+                font_binding.write(next);
+            },
+        );
+        let font_size = Binding::controlled(
+            Signal::derive_local(move || {
+                f64::from(FONT_SIZE_RANGE.quantize(font_binding.get().unwrap_or_default().size))
+            }),
+            move |size: f64| {
+                let mut next = font_binding.get_untracked().unwrap_or_default();
+                next.size = FONT_SIZE_RANGE.quantize(size as f32);
+                font_binding.write(next);
+            },
+        );
+        let font_family_row = font_setting("form-font-family", font_family, None, true, self.focus);
+        let font_size_row = number_setting(
+            "form-font-size",
+            None,
+            font_size,
+            FONT_SIZE_RANGE,
+            " px",
+            f64::from(typography::DEFAULT_SIZE),
+            self.focus,
+        );
         let animations = self.animations;
         let motion = Binding::controlled(
             Signal::derive_local(move || animations.get().flatten().unwrap_or(true)),
@@ -856,7 +850,8 @@ impl AppearanceEditor {
                 {super::toggle_with_reset("appearance-animations", Some("appearance-animations-help"), motion, true, self.focus, move || animations.write(None))}
                 {opacity("theme-opacity", |p| p.content_opacity, |p,v| p.content_opacity=v)}
                 {opacity("sidebar-opacity", |p| p.sidebar_opacity, |p,v| p.sidebar_opacity=v)}
-                {font}
+                {font_family_row}
+                {font_size_row}
                 text(class = "gds-settings-appearance__sample") {{move || i18n::text("font-sample")}}
             }
         })

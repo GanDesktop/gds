@@ -216,21 +216,11 @@ impl Verifier {
                     &task_cancel,
                 )
             });
-        enum WriteEvent {
-            Cancelled,
-            Finished(Result<anyhow::Result<()>, task_manager::Error>),
-        }
-        let event = tokio::select! {
-            biased;
-            () = cancel.cancelled() => WriteEvent::Cancelled,
-            result = write_task => WriteEvent::Finished(result),
-        };
-        match event {
-            WriteEvent::Cancelled => Err(Error::Cancelled.into()),
-            WriteEvent::Finished(result) => {
-                result.map_err(|error| map_task_error("SSH known_hosts write", error))?
-            }
-        }
+        let result = cancel
+            .run_until_cancelled(write_task)
+            .await
+            .ok_or(Error::Cancelled)?;
+        result.map_err(|error| map_task_error("SSH known_hosts write", error))?
     }
 
     fn write_known_host_if_active(
@@ -294,21 +284,11 @@ impl client::Handler for Verifier {
             .spawn_blocking_named("Read SSH known_hosts", move || {
                 keys::known_hosts::known_host_keys_path(&host, port, &known_hosts)
             });
-        enum ReadEvent<T> {
-            Cancelled,
-            Finished(T),
-        }
-        let read_event = tokio::select! {
-            biased;
-            () = cancel.cancelled() => ReadEvent::Cancelled,
-            result = read_task => ReadEvent::Finished(result),
-        };
-        let known = match read_event {
-            ReadEvent::Cancelled => return Err(Error::Cancelled.into()),
-            ReadEvent::Finished(result) => {
-                result.map_err(|error| map_task_error("SSH known_hosts read", error))??
-            }
-        };
+        let known = cancel
+            .run_until_cancelled(read_task)
+            .await
+            .ok_or(Error::Cancelled)?
+            .map_err(|error| map_task_error("SSH known_hosts read", error))??;
         if known.iter().any(|(_, old)| old == &key) {
             return Ok(true);
         }
@@ -321,32 +301,16 @@ impl client::Handler for Verifier {
             changed,
             answer,
         };
-        enum SendEvent {
-            Cancelled,
-            Sent(Result<(), mpsc::error::SendError<HostKeyChallenge>>),
-        }
-        let send_event = tokio::select! {
-            biased;
-            () = cancel.cancelled() => SendEvent::Cancelled,
-            sent = self.challenges.send(challenge) => SendEvent::Sent(sent),
-        };
-        match send_event {
-            SendEvent::Cancelled => return Err(Error::Cancelled.into()),
-            SendEvent::Sent(sent) => sent.map_err(|_| Error::Cancelled)?,
-        }
-        enum ReplyEvent {
-            Cancelled,
-            Answered(Result<bool, oneshot::error::RecvError>),
-        }
-        let reply_event = tokio::select! {
-            biased;
-            () = cancel.cancelled() => ReplyEvent::Cancelled,
-            answer = reply => ReplyEvent::Answered(answer),
-        };
-        let approved = match reply_event {
-            ReplyEvent::Cancelled => return Err(Error::Cancelled.into()),
-            ReplyEvent::Answered(answer) => answer.unwrap_or(false),
-        };
+        cancel
+            .run_until_cancelled(self.challenges.send(challenge))
+            .await
+            .ok_or(Error::Cancelled)?
+            .map_err(|_| Error::Cancelled)?;
+        let approved = cancel
+            .run_until_cancelled(reply)
+            .await
+            .ok_or(Error::Cancelled)?
+            .unwrap_or(false);
         if !approved {
             return Ok(false);
         }
@@ -376,26 +340,18 @@ async fn connect_with_timeout<T, E: Into<anyhow::Error>>(
     if cancel.is_cancelled() {
         return Err(Error::Cancelled);
     }
-    enum DialEvent<T, E> {
-        Cancelled,
-        TimedOut,
-        Connected(Result<T, E>),
-    }
-    let event = tokio::select! {
-        biased;
-        () = cancel.cancelled() => DialEvent::Cancelled,
-        () = tokio::time::sleep(timeout) => DialEvent::TimedOut,
-        result = connect => DialEvent::Connected(result),
-    };
-    match event {
-        DialEvent::Cancelled => Err(Error::Cancelled),
-        DialEvent::TimedOut => Err(Error::protocol(
+    match cancel
+        .run_until_cancelled(tokio::time::timeout(timeout, connect))
+        .await
+    {
+        None => Err(Error::Cancelled),
+        Some(Err(_)) => Err(Error::protocol(
             "SSH connection timeout",
             anyhow::anyhow!("SSH connection timed out after {}s", timeout.as_secs()),
         )),
-        DialEvent::Connected(Ok(value)) => Ok(value),
-        DialEvent::Connected(Err(_)) if cancel.is_cancelled() => Err(Error::Cancelled),
-        DialEvent::Connected(Err(error)) => Err(Error::protocol("SSH connection", error)),
+        Some(Ok(Ok(value))) => Ok(value),
+        Some(Ok(Err(_))) if cancel.is_cancelled() => Err(Error::Cancelled),
+        Some(Ok(Err(error))) => Err(Error::protocol("SSH connection", error)),
     }
 }
 
@@ -511,24 +467,16 @@ impl Client {
             known_hosts: options.known_hosts,
             challenges,
         };
-        enum HandshakeEvent {
-            Cancelled,
-            Connected(Result<client::Handle<Verifier>, anyhow::Error>),
-        }
-        let handshake_event = tokio::select! {
-            biased;
-            () = cancel.cancelled() => HandshakeEvent::Cancelled,
-            result = client::connect_stream(config, stream, verifier) => {
-                HandshakeEvent::Connected(result)
-            }
-        };
-        let mut ssh = match handshake_event {
-            HandshakeEvent::Connected(Ok(ssh)) => {
+        let mut ssh = match cancel
+            .run_until_cancelled(client::connect_stream(config, stream, verifier))
+            .await
+        {
+            Some(Ok(ssh)) => {
                 handshake_guard.disarm();
                 ssh
             }
-            HandshakeEvent::Cancelled => return Err(Error::Cancelled),
-            HandshakeEvent::Connected(Err(error)) => {
+            None => return Err(Error::Cancelled),
+            Some(Err(error)) => {
                 if cancel.is_cancelled()
                     || matches!(error.downcast_ref::<Error>(), Some(Error::Cancelled))
                 {

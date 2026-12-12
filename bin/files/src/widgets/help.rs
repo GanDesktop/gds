@@ -180,7 +180,7 @@ pub(crate) fn FilesHelp() -> impl IntoView {
             view! {
                 ShortcutRow(
                     label = Signal::derive_local(move || i18n::text(command.label_id())),
-                    shortcut = command.shortcut(),
+                    shortcut = command.default_stroke(),
                 )
             }
             .into_view()

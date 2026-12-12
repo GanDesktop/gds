@@ -28,7 +28,7 @@ The Files module enables UDisks2 by default. Interactive device authorization al
 
 ## Default folder application
 
-The package installs `io.github.GanDesktop.GdsFiles.desktop`, with `gds-files -- %f` as its local-path entry. `defaultFileManager` defaults to true and associates only `inode/directory`.
+The package installs `io.github.GanDesktop.GdsFiles.desktop`, with `gds-files -- %U` as its launch entry. `defaultFileManager` defaults to true and associates only `inode/directory`.
 
 User MIME settings take priority over system settings. With Home Manager:
 
@@ -84,25 +84,42 @@ Only applications using the desktop Portal follow this routing; applications dra
 
 ## External thumbnailers
 
-Built-in thumbnails cover common raster images, SVG, and embedded audio cover art in-process in pure Rust. By default, Files also uses installed FreeDesktop `.thumbnailer` entries to preview videos, PDFs, fonts, 3D models, and other supported formats. You can turn off external thumbnailers in **Settings → Extensions**.
+Built-in thumbnails cover common raster images, SVG, and embedded audio cover art in-process in pure Rust. By default, Files also uses installed FreeDesktop `.thumbnailer` entries (sandboxed via `bwrap`) to preview videos, modern image formats, PDFs, Office documents, ebooks, fonts, 3D models, and other supported formats. You can inspect or disable external thumbnailers in **Settings → Extensions**.
 
-Enable `programs.gds-files.thumbnailers.enable` (recommended, off by default) to install `bubblewrap` and `ffmpegthumbnailer` automatically through either the NixOS or Home Manager module, and link `/share/thumbnailers` on NixOS:
+Enable `programs.gds-files.thumbnailers.enable` (recommended, off by default) to install `bubblewrap` and a curated preset of external thumbnailer providers in one line through either the NixOS or Home Manager module, and automatically link `/share/thumbnailers` on NixOS:
 
 ```nix
 programs.gds-files.thumbnailers = {
   enable = true;
-  # Defaults shown below; customize to add extra .thumbnailer packages or set bubblewrap = null to omit it.
-  bubblewrap = pkgs.bubblewrap;
-  packages = with pkgs; [ ffmpegthumbnailer ];
+  # Optional customization (defaults shown):
+  preset = "recommended";
+  bubblewrap = pkgs.bubblewrap; # Set to null to omit bwrap
+  extraPackages = [ ];          # e.g. [ pkgs.f3d ] for 3D models (large closure)
+  # packages = [ pkgs.ffmpegthumbnailer ]; # Explicit override replaces `preset`
 };
 ```
 
-If you install the `gds-files` package directly without the module, add `bubblewrap` and your desired `.thumbnailer` packages manually and ensure `/share/thumbnailers` is linked:
+| Preset | Included packages | Formats covered | Notes |
+| --- | --- | --- | --- |
+| `"recommended"` (default) | `ffmpegthumbnailer`, `libheif.out`, `libavif`, `libjxl.out`, `libgsf`, `gnome-epub-thumbnailer`, `gnome-font-viewer`, `papers` | Videos & audio covers, HEIF/HEIC, AVIF, JPEG XL, Office (`docx`/`xlsx`/`pptx`/`odt`/`ods`/`odp`), EPUB/MOBI, TTF/OTF/WOFF fonts, PDF/DjVu/comics (`cbz`/`cbr`/`cb7`/`cbt`) | 100% `cache.nixos.org` binary hits; links only `/share/thumbnailers` so GUI apps like `papers` or `gnome-font-viewer` do not appear in your launcher or alter MIME defaults. |
+| `"full"` | Everything in `"recommended"` + `icoextract` | Adds Windows `.exe`/`.dll`/`.msi` icons | 100% `cache.nixos.org` binary hits; links only `/share/thumbnailers`. |
+| `"minimal"` | `ffmpegthumbnailer` | Video & audio cover thumbnails only | Smallest closure. |
+| `"none"` | *(none)* | Only `extraPackages` (or `packages`) | Use when managing providers completely manually. |
+
+Heavier optional providers such as `pkgs.f3d` (3D models, pulls Qt6/VTK) are intentionally omitted from the presets; add them via `extraPackages` when needed.
+
+If you install `gds-files` without the module, you can install the standalone curated bundle (`#gds-thumbnailers` or `#gds-thumbnailers-full`, which includes `bwrap` and `/share/thumbnailers` only):
+
+```sh
+nix profile add github:GanDesktop/gds#gds-files github:GanDesktop/gds#gds-thumbnailers
+```
+
+Or in `environment.systemPackages` without the Files module:
 
 ```nix
-environment.systemPackages = with pkgs; [
-  bubblewrap
-  ffmpegthumbnailer
+environment.systemPackages = [
+  inputs.gds.packages.${pkgs.stdenv.hostPlatform.system}.gds-files
+  inputs.gds.packages.${pkgs.stdenv.hostPlatform.system}.gds-thumbnailers
 ];
 environment.pathsToLink = [ "/share/thumbnailers" ];
 ```
@@ -148,7 +165,8 @@ Build and protocol checks:
 ```sh
 nix build .#gds-files
 nix build .#xdg-desktop-portal-gds
+nix build .#gds-thumbnailers
 nix flake check
 ```
 
-The package build skips a metadata test requiring setuid/setgid changes prohibited in the build sandbox. The independent Portal D-Bus tests remain enabled.
+Regular package builds default to `doCheck = false` to skip compiling Rust dev-dependencies and running tests on user installs. `nix flake check` runs the sandbox test suites (`doCheck = true`) for `files`, `images`, and `portal` (skipping only tests that require `user.*` xattrs or `setuid`/`setgid` bits unsupported in the Linux build sandbox) and verifies `thumbnailers`.

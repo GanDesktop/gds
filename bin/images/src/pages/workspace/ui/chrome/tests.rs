@@ -1642,3 +1642,168 @@ fn directory_watch_banner_click_and_cached_export_workflows() {
         })
         .expect("headless images watch and export test ran");
 }
+
+#[test]
+fn clipboard_discard_on_exit_follows_preference_while_local_files_always_prompt() {
+    use super::super::Pending;
+
+    let tmp = tempfile::tempdir().expect("tempdir");
+    let config_path = tmp.path().join("settings.toml");
+    let local_path = tmp.path().join("local.png");
+    let png_bytes = {
+        let img = image::RgbaImage::from_pixel(32, 24, image::Rgba([120, 180, 220, 255]));
+        let mut cursor = std::io::Cursor::new(Vec::new());
+        img.write_to(&mut cursor, image::ImageFormat::Png)
+            .expect("encode fixture png");
+        Arc::<[u8]>::from(cursor.into_inner())
+    };
+    std::fs::write(&local_path, &*png_bytes).expect("write local png");
+
+    let supervisor = Supervisor::new(false).expect("supervisor");
+    let tasks = supervisor.scope();
+    let page_slot: Rc<RefCell<Option<Page>>> = Rc::new(RefCell::new(None));
+    let page_driver = Rc::clone(&page_slot);
+    let page_view = Rc::clone(&page_slot);
+    let bytes_for_driver = Arc::clone(&png_bytes);
+    let local_for_driver = local_path.clone();
+
+    let driver = move |app: Box<dyn AppHandler>| -> Result<(), PlatformError> {
+        let mut harness = Harness::new(app);
+        harness.redraw_on_configure(true);
+        harness.pump();
+        let page = (*page_driver.borrow()).expect("page mounted");
+
+        // 1. Dirty clipboard image: default preference (`false`) does NOT prompt on exit.
+        wait_until(
+            &mut harness,
+            || !page.is_loading_untracked() && page.is_clipboard_document(),
+            "clipboard image loaded",
+        );
+        page.action(Command::Cw);
+        assert!(page.dirty());
+        assert!(
+            !page.should_confirm_quit(),
+            "dirty clipboard image should not prompt on exit by default"
+        );
+        assert!(
+            !page.window().confirm.is_open_untracked(),
+            "confirm dialog must stay closed initially"
+        );
+
+        // 2. Enabling the preference makes exit prompt with ConfirmKind::Discard.
+        page.window()
+            .prefs
+            .edit(|prefs| prefs.confirm_discard_clipboard_on_exit = true)
+            .expect("enable confirm_discard_clipboard_on_exit");
+        assert!(
+            page.should_confirm_quit(),
+            "dirty clipboard image must prompt on exit when preference is enabled"
+        );
+        page.request(Pending::Quit);
+        assert!(
+            page.window().confirm.is_open_untracked(),
+            "request(Pending::Quit) must open discard confirm dialog when enabled"
+        );
+        let _ = page.window().confirm.take_pending();
+        page.window().confirm.open_signal().set(false);
+
+        // 3. Disabling the preference again skips exit prompt on clipboard image...
+        page.window()
+            .prefs
+            .edit(|prefs| prefs.confirm_discard_clipboard_on_exit = false)
+            .expect("disable confirm_discard_clipboard_on_exit");
+        assert!(!page.should_confirm_quit());
+
+        // ...while switching to another image still prompts for unsaved clipboard edits.
+        page.request(Pending::Open {
+            origin: Origin::LocalFile {
+                path: local_for_driver.clone(),
+                stamp: None,
+            },
+            catalog: None,
+        });
+        assert!(
+            page.window().confirm.is_open_untracked(),
+            "switching images must still confirm unsaved clipboard edits"
+        );
+        let _ = page.window().confirm.take_pending();
+        page.window().confirm.open_signal().set(false);
+
+        // 4. Stdin and local file documents still prompt on exit even when the clipboard option is off.
+        page.load(Origin::Memory {
+            kind: MemoryOrigin::Stdin,
+            bytes: Arc::clone(&bytes_for_driver),
+            format_hint: None,
+        });
+        wait_until(
+            &mut harness,
+            || !page.is_loading_untracked() && !page.is_clipboard_document(),
+            "stdin image loaded",
+        );
+        page.action(Command::Cw);
+        assert!(page.dirty());
+        assert!(
+            page.should_confirm_quit(),
+            "dirty stdin image must still prompt on exit"
+        );
+
+        page.load(Origin::LocalFile {
+            path: local_for_driver,
+            stamp: None,
+        });
+        wait_until(
+            &mut harness,
+            || !page.is_loading_untracked() && page.path().is_some(),
+            "local image loaded",
+        );
+        page.action(Command::Cw);
+        assert!(page.dirty());
+        assert!(
+            page.should_confirm_quit(),
+            "dirty local file must still prompt on exit"
+        );
+
+        harness.shut_down();
+        Ok(())
+    };
+
+    zgui::app()
+        .with_fonts(Fonts::shipped_only())
+        .with_renderer(Box::new(noop_renderer))
+        .with_size(1200.0, 760.0)
+        .run_on(driver, move || {
+            let app = Gds::install(tasks.clone());
+            app.appearance().motion().set_enabled(false);
+            let _ = app.appearance().install_window_sheet();
+            let catalog = Catalog::new(Language::English, &[i18n::resource_for(Language::English)])
+                .expect("English catalog");
+            app.i18n().install_catalog(catalog);
+            let startup = preferences::read_startup_from(config_path.clone());
+            let prefs = preferences::Service::install(startup, &tasks);
+            let scope = app
+                .tasks()
+                .owner_scope("Images clipboard quit confirm test");
+            let cache = Cache::with_scope(scope.clone(), Default::default());
+            let page = Page(StoredValue::new_local(Rc::new(Workspace::new(
+                Owner::current().expect("window owner"),
+                scope.clone(),
+                cache,
+                CaptureWorkflow {
+                    output: None,
+                    copy_on_save: false,
+                    early_exit: false,
+                },
+                prefs,
+                Size2::new(1200.0, 760.0),
+                Vec::new(),
+            ))));
+            page.load(Origin::Memory {
+                kind: MemoryOrigin::Clipboard,
+                bytes: Arc::clone(&png_bytes),
+                format_hint: None,
+            });
+            *page_view.borrow_mut() = Some(page);
+            view! { WorkspaceView(page = page) }
+        })
+        .expect("headless images clipboard quit confirm test ran");
+}

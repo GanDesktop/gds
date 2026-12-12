@@ -126,6 +126,38 @@ impl Account {
             .find_map(|key| env::var(key).ok().filter(|v| !v.is_empty())),
         }
     }
+    pub(crate) fn provider_key(&self, local: bool) -> &'static str {
+        if local {
+            return "mail-provider-local";
+        }
+        match self {
+            Self::Saved(p) => p.settings.service_kind().label_key(),
+            Self::Environment => {
+                if !self.has_incoming() && !self.has_outgoing() {
+                    return "mail-provider-local";
+                }
+                if let Some(jmap) = self.jmap() {
+                    return if jmap.session_url.to_ascii_lowercase().contains("fastmail.") {
+                        "mail-provider-fastmail"
+                    } else {
+                        "mail-provider-jmap"
+                    };
+                }
+                let host = env::var("GDS_MAIL_IMAP_HOST").unwrap_or_default();
+                let addr = self
+                    .sender_address()
+                    .or_else(|| self.identity())
+                    .unwrap_or_default();
+                let detected = accounts::ServiceKind::detect(&host, &addr);
+                if detected == accounts::ServiceKind::Imap && host.is_empty() {
+                    "mail-provider-environment"
+                } else {
+                    detected.label_key()
+                }
+            }
+        }
+    }
+
     pub(crate) fn identity(&self) -> Option<String> {
         match self {
             Self::Saved(p) => Some(p.settings.name.clone()),

@@ -13,17 +13,23 @@ pub(crate) mod support;
 pub mod views;
 
 pub use controls::{button, disclosure, list, menu, time};
-pub use feedback::{dialog, notifications};
-pub use forms::{ToggleSwitch, ToggleSwitchProps, ToggleSwitchSize, field, settings, switch};
+pub use feedback::{
+    BannerTone, FooterStatusPopover, FooterStatusPopoverProps, FooterStatusTone, InlineBanner,
+    InlineBannerProps, banner, dialog, notifications, status_popover,
+};
+pub use forms::{
+    SegmentedControl, SegmentedControlProps, SegmentedOption, SegmentedSize, ToggleSwitch,
+    ToggleSwitchProps, ToggleSwitchSize, field, segmented, settings, switch,
+};
 pub(crate) use interaction::shortcut;
 pub use interaction::{actions, drag, keytips, region};
 pub use layout::{frame, navigation, page, sidebar, split, window};
 pub(crate) use primitives::metadata;
-pub use primitives::{capacity, icon, spinner, styles, surface, themed_icon, tooltip};
-pub use views::{about, file_inspection, help, logs, picker, task_manager, terminal, thumbnail};
+pub use primitives::{capacity, icon, spinner, styles, themed_icon, tooltip};
+pub use views::{about, file_inspection, help, logs, task_manager, terminal, thumbnail};
 
-pub use actions::command_tooltip;
 pub use button::{IconButton, IconButtonProps};
+pub use capacity::{CapacityBar, CapacityBarProps, CapacityTone};
 pub use dialog::DialogActions;
 pub use drag::DragCard;
 pub use frame::{
@@ -34,21 +40,16 @@ pub use icon::{Icon, IconName, IconProps};
 pub use list::ListSurface;
 pub use navigation::{
     CornerAction, CornerActionProps, CornerButton, CornerButtonProps, HoverAction,
-    HoverActionProps, NavItem, NavItemProps, PinnedIcon, PinnedIconProps, WithPin, WithPinProps,
-    corner_action, corner_button, hover_action, pinned_icon, with_pin,
+    HoverActionProps, NavItem, NavItemProps,
 };
 pub use page::ContentPage;
-pub use primitives::container::{ContentContainer, ContentContainerProps};
 pub use shortcut::{
     HeldModifier, Shortcut, ShortcutBadge, ShortcutBadgeProps, ShortcutHint, ShortcutHintProps,
-    shortcut_tooltip,
 };
 pub use sidebar::{
     SidebarPresentation, SidebarState, use_sidebar_presentation, use_sidebar_presentation_widths,
 };
 pub use spinner::{Spinner, SpinnerProps};
-pub use surface::{CardSurface, CardSurfaceProps, GlassPanel, GlassPanelProps};
 pub use themed_icon::{
-    IconCandidates, IconThemeRegistry, OptionalThemedIcon, OptionalThemedIconProps, PathIcon,
-    PathIconProps, ThemedIcon, ThemedIconProps,
+    IconCandidates, IconThemeRegistry, PathIcon, PathIconProps, ThemedIcon, ThemedIconProps,
 };

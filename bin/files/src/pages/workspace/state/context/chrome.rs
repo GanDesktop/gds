@@ -454,6 +454,10 @@ impl Context {
         self.report_to_window(Report::new(Level::Info, message));
     }
 
+    pub(in crate::pages::workspace) fn report_warning(&self, message: impl Into<String>) {
+        self.report_to_window(Report::new(Level::Warning, message));
+    }
+
     fn report_to_window(&self, report: Report) {
         if let (Some(window), Some(app)) = (&self.0.services.window, Gds::try_current()) {
             app.ui().notifications().report_in(window, report);

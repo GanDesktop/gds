@@ -27,7 +27,8 @@ use copy::{Copied, Node};
 #[cfg(all(test, any(target_os = "linux", target_os = "freebsd")))]
 use staging::Staging;
 
-pub const DEFAULT_COPY_BUFFER_SIZE: usize = 64 * 1024;
+pub const DEFAULT_COPY_BUFFER_SIZE: usize =
+    crate::entities::preferences::TransferPreferences::DEFAULT_LOCAL_BUFFER_KIB * 1024;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Mode {

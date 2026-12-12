@@ -35,13 +35,14 @@
 
 ## Nix 安装（推荐）
 
-Flake 为 `x86_64-linux` 与 `aarch64-linux` 导出 `gds-files`、`gds-images` 与 `xdg-desktop-portal-gds`。
+Flake 为 `x86_64-linux` 与 `aarch64-linux` 导出 `gds-files`、`gds-images`、`xdg-desktop-portal-gds` 以及精选外部缩略图合集包（`gds-thumbnailers`、`gds-thumbnailers-full`）。
 
 | 组件 | Profile 包 | NixOS 模块 | Home Manager 模块 | 启用选项 |
 | --- | --- | --- | --- | --- |
 | **GDS Files** | `github:GanDesktop/gds#gds-files` | `nixosModules.gds-files` | `homeManagerModules.gds-files` | `programs.gds-files.enable` |
 | **GDS Images** | `github:GanDesktop/gds#gds-images` | `nixosModules.gds-images` | `homeManagerModules.gds-images` | `programs.gds-images.enable` |
 | **GDS Portal** | `github:GanDesktop/gds#xdg-desktop-portal-gds` | `nixosModules.gds-portal` | `homeManagerModules.gds-portal` | `services.gds-portal.enable` |
+| **GDS Thumbnailers** | `github:GanDesktop/gds#gds-thumbnailers`（完整版 `#gds-thumbnailers-full`） | `nixosModules.gds-files` | `homeManagerModules.gds-files` | `programs.gds-files.thumbnailers.enable` |
 
 ### Nix Profile
 
@@ -49,6 +50,7 @@ Flake 为 `x86_64-linux` 与 `aarch64-linux` 导出 `gds-files`、`gds-images` �
 nix profile add github:GanDesktop/gds#gds-files
 nix profile add github:GanDesktop/gds#gds-images
 nix profile add github:GanDesktop/gds#xdg-desktop-portal-gds
+nix profile add github:GanDesktop/gds#gds-thumbnailers
 ```
 
 ### Home Manager
@@ -61,7 +63,7 @@ gds.homeManagerModules.default
   programs.gds-files = {
     enable = true;              # 设为默认文件夹打开程序（不接管可设 defaultFileManager = false）
     fileManager1.enable = true; # 响应其他应用的“在文件夹中显示”等 D-Bus 请求
-    thumbnailers.enable = true; # 推荐：自动安装 bubblewrap 与 ffmpegthumbnailer，支持外部缩略图与沙箱隔离
+    thumbnailers.enable = true; # 推荐：一键安装 bubblewrap 与精选外部缩略图包（视频、PDF/漫画、Office、EPUB、字体、HEIF/AVIF/JXL，不污染应用菜单）
   };
   programs.gds-images = {
     enable = true;              # 设为受支持图片格式的默认查看器（不接管可设 defaultImageViewer = false）
@@ -70,10 +72,14 @@ gds.homeManagerModules.default
 }
 ```
 
-如果通过 NixOS 集成 Home Manager 且启用了 `home-manager.useUserPackages = true`，同时使用 **GDS Portal** 时还需在 **NixOS 系统配置** 中加入：
+如果通过 NixOS 集成 Home Manager 且启用了 `home-manager.useUserPackages = true`，同时使用 **GDS Portal** 或 **外部缩略图** 时还需在 **NixOS 系统配置** 中加入：
 
 ```nix
-environment.pathsToLink = [ "/share/applications" "/share/xdg-desktop-portal" ];
+environment.pathsToLink = [
+  "/share/applications"
+  "/share/xdg-desktop-portal"
+  "/share/thumbnailers"
+];
 ```
 
 ### NixOS 系统安装
@@ -149,7 +155,7 @@ sudo nixos-rebuild switch --flake .
 | 构建开发版 | `just build files` · `just build images` · `just build all` |
 | 带日志运行开发版 | `just dev files --enable-logs` · `just dev images /path/to/photo.png --enable-logs` |
 | 构建 Release 版 | `just release files` · `just release images` · `just release all` |
-| 安装 Release 版到本机 Nix profile | `just install files` · `just install images` · `just install portal` |
+| 安装 Release 版到本机 Nix profile | `just install files` · `just install images` · `just install portal` · `just install thumbnailers` |
 | 安装指向 `target/debug` 的本机开发入口 | `just install-dev files` · `just install-dev images` |
 | 代码检查与测试 | `just lint` · `just test` |
 

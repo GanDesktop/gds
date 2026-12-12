@@ -19,7 +19,10 @@ use zgui::view::Scoped;
 use zgui_ui_primitives::Binding;
 
 use crate::pages::workspace::{
-    panes::{render_conflict_dialog, render_name_form, render_unlock_volume_dialog},
+    panes::{
+        PluginInputSnapshot, render_conflict_dialog, render_name_form, render_plugin_input_dialog,
+        render_unlock_volume_dialog,
+    },
     state::{
         context::Context,
         model::{Prompt, UnlockVolumeRequest},
@@ -143,6 +146,7 @@ pub(super) fn prompt_dialogs(ctx: &Context) -> AnyView {
                         primary,
                         options,
                         accept,
+                        ..
                     } => {
                         let shown_items: Vec<String> = options
                             .items
@@ -202,12 +206,16 @@ pub(super) fn prompt_dialogs(ctx: &Context) -> AnyView {
                             .register(false, None, decision_cb);
                     }
                     Prompt::Closed => {
+                        *slot.borrow_mut() = None;
                         cb_ctx.prompts().decisions().clear();
                     }
                     Prompt::About
                     | Prompt::Name { .. }
                     | Prompt::UnlockVolume(_)
-                    | Prompt::Conflict { .. } => {}
+                    | Prompt::PluginInput(_)
+                    | Prompt::Conflict { .. } => {
+                        *slot.borrow_mut() = None;
+                    }
                 }
             });
             on_cleanup_local(move || drop(sync_confirm_fx));
@@ -303,6 +311,36 @@ pub(super) fn prompt_dialogs(ctx: &Context) -> AnyView {
             },
         );
 
+        // 6. `Prompt::PluginInput` -> `ModalDialog` (`DialogSize::Sm`)
+        let plugin_input_modal = retained_prompt_modal(
+            &ctx,
+            RetainedModalSpec {
+                size: DialogSize::Sm,
+                class: "",
+                dismissible: true,
+                matches_prompt: |prompt| matches!(prompt, Prompt::PluginInput(_)),
+            },
+            |pb, prompt, generation| match prompt {
+                Prompt::PluginInput(request) => {
+                    let snapshot = PluginInputSnapshot::from_request(&request);
+                    Some((
+                        snapshot.clone(),
+                        render_plugin_input_dialog(
+                            snapshot,
+                            pb,
+                            generation,
+                            request.submit,
+                            Some(pb.prompts().decisions()),
+                        ),
+                    ))
+                }
+                _ => None,
+            },
+            |pb, snapshot, generation| {
+                render_plugin_input_dialog(snapshot, pb, generation, Rc::new(|_: String| {}), None)
+            },
+        );
+
         (
             view! {
                 AboutDialog(
@@ -345,6 +383,7 @@ pub(super) fn prompt_dialogs(ctx: &Context) -> AnyView {
             name_modal,
             conflict_modal,
             unlock_modal,
+            plugin_input_modal,
         )
     }))
 }

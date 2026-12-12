@@ -1,0 +1,102 @@
+.gds-inline-banner {
+    display: flex;
+    flex-direction: row;
+    align-items: center;
+    justify-content: space-between;
+    gap: 10px;
+    min-height: 36px;
+    padding: 6px 12px;
+    border-radius: var(--gds-radius-control, 6px);
+    border: 1px solid var(--gds-border);
+    border-left-width: 3px;
+    border-left-color: var(--gds-primary);
+    background-color: var(--gds-surface);
+    color: var(--gds-foreground);
+    font-family: var(--gds-font-sans);
+    font-size: var(--gds-text-sm, 14px);
+    box-sizing: border-box;
+    min-width: 0px;
+}
+
+.gds-inline-banner[data-compact="true"] {
+    min-height: 32px;
+    padding: 4px 10px;
+    gap: 8px;
+    font-size: var(--gds-text-xs, 12px);
+}
+
+.gds-inline-banner[data-tone="info"] {
+    border-left-color: var(--gds-primary);
+}
+
+.gds-inline-banner[data-tone="success"] {
+    border-left-color: var(--gds-success);
+}
+
+.gds-inline-banner[data-tone="warning"] {
+    border-left-color: var(--gds-warning);
+}
+
+.gds-inline-banner[data-tone="error"] {
+    border-left-color: var(--gds-error);
+}
+
+.gds-inline-banner[data-tone="muted"] {
+    border-left-color: var(--gds-border);
+}
+
+.gds-inline-banner__lead {
+    display: flex;
+    flex-direction: row;
+    align-items: center;
+    gap: 8px;
+    flex: 1 1 0%;
+    min-width: 0px;
+}
+
+.gds-inline-banner__icon {
+    display: inline-flex;
+    align-items: center;
+    justify-content: center;
+    flex-shrink: 0;
+    color: var(--gds-primary);
+}
+
+.gds-inline-banner[data-tone="success"] .gds-inline-banner__icon {
+    color: var(--gds-success);
+}
+
+.gds-inline-banner[data-tone="warning"] .gds-inline-banner__icon {
+    color: var(--gds-warning);
+}
+
+.gds-inline-banner[data-tone="error"] .gds-inline-banner__icon {
+    color: var(--gds-error);
+}
+
+.gds-inline-banner[data-tone="muted"] .gds-inline-banner__icon {
+    color: var(--gds-muted-foreground);
+}
+
+.gds-inline-banner__body {
+    display: flex;
+    flex-direction: column;
+    gap: 2px;
+    flex: 1 1 0%;
+    min-width: 0px;
+}
+
+.gds-inline-banner__summary {
+    color: var(--gds-foreground);
+    line-height: 1.4;
+    overflow-wrap: anywhere;
+}
+
+.gds-inline-banner__actions {
+    display: flex;
+    flex-direction: row;
+    align-items: center;
+    flex-wrap: wrap;
+    gap: 6px;
+    flex-shrink: 0;
+}

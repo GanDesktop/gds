@@ -208,6 +208,10 @@ impl View {
                     |preferences| preferences.checkerboard_backdrop,
                     |preferences, value| preferences.checkerboard_backdrop = value,
                 );
+                let confirm_clipboard_exit = self.binding(
+                    |preferences| preferences.confirm_discard_clipboard_on_exit,
+                    |preferences, value| preferences.confirm_discard_clipboard_on_exit = value,
+                );
                 AnyView::new(view! {
                     SettingsColumn {
                         {settings::toggle_setting(
@@ -215,6 +219,13 @@ impl View {
                             Some("pref-checkerboard-desc"),
                             checkerboard,
                             defaults.checkerboard_backdrop,
+                            focus,
+                        )}
+                        {settings::toggle_setting(
+                            "pref-confirm-discard-clipboard-exit",
+                            Some("pref-confirm-discard-clipboard-exit-desc"),
+                            confirm_clipboard_exit,
+                            defaults.confirm_discard_clipboard_on_exit,
                             focus,
                         )}
                     }

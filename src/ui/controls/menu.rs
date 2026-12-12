@@ -13,150 +13,27 @@ use zgui::reactive::{
 };
 use zgui::view::current_host;
 use zgui::vocab::{Key, NamedKey, SharedString};
-use zgui::{component, css, view};
+use zgui::{component, include_css, view};
 use zgui_ui::menu::{MenuContentProps, MenuContext};
 use zgui_ui::overlay::OverlayState;
 use zgui_ui::{
     ContextMenuContentProps, ContextMenuPlace, ContextMenuProps, ContextMenuTriggerProps,
-    DropdownMenuContentProps, DropdownMenuProps, DropdownMenuTriggerProps, MenuCheckboxItemProps,
-    MenuItemProps, MenuLabelProps, MenuSeparatorProps, MenuSubContentProps, MenuSubProps,
-    MenuSubTriggerProps,
+    MenuCheckboxItemProps, MenuItemProps, MenuLabelProps, MenuSeparatorProps, MenuSubContentProps,
+    MenuSubProps, MenuSubTriggerProps,
 };
 use zgui_ui_primitives::{Align, Binding, Placement, RovingContext, Side};
 
 use crate::app::ui::register_transient_overlay;
 use crate::ui::icon::{IconName, IconProps};
 use crate::ui::support::{device_rect_to_css, node_css_bounds, node_scale};
-use crate::ui::themed_icon::{OptionalThemedIconProps, PathIconProps};
+use crate::ui::themed_icon::{IconCandidates, PathIconProps, ThemedIconProps};
 use crate::ui::tooltip::HintTooltipProps;
 use crate::ui::{Shortcut, ShortcutBadgeProps};
 
 /// Preferred default width (in CSS px) of a popup or context menu surface.
 pub const WIDTH: f32 = 320.0;
-/// Minimum width (in CSS px) of a popup or context menu surface.
-pub const MIN_WIDTH: f32 = 220.0;
-/// Maximum width (in CSS px) of a popup or context menu surface.
-pub const MAX_WIDTH: f32 = 500.0;
-/// Maximum height (in CSS px) of a compact dropdown popup menu surface.
-pub const MAX_HEIGHT: f32 = 360.0;
-/// Window edge margin (in CSS px) reserved around context menus.
-pub const EDGE_MARGIN: f32 = 8.0;
-/// Surface border thickness (in CSS px) around popup and context menus.
-pub const SURFACE_BORDER: f32 = 1.0;
-/// Horizontal gap (in CSS px) between an item label and its trailing [`ShortcutBadge`].
-pub const SHORTCUT_GAP: f32 = 24.0;
 
-const SHEET: &str = css!(
-    r#"
-    .gds-menu-content,
-    .gds-menu-content.gds-menu-content {
-        position: relative;
-        --zui-surface-fill: var(--gds-panel);
-        --zui-surface-ink: var(--gds-panel-foreground);
-        --zui-surface-border: 1px solid var(--gds-border);
-        --zui-surface-radius: 8px;
-        background-color: var(--gds-panel);
-        color: var(--gds-panel-foreground);
-        border: 1px solid var(--gds-border);
-        border-radius: 8px;
-        min-width: 220px;
-        max-width: 500px;
-        max-height: min(360px, var(--zui-popper-available-height, 360px));
-        overflow-x: hidden;
-        overflow-y: auto;
-        font-family: var(--gds-font-sans);
-        font-size: var(--gds-text-sm, 14px);
-    }
-
-    .gds-menu-focus-park {
-        position: absolute;
-        top: 0;
-        left: 0;
-        width: 0;
-        height: 0;
-        padding: 0;
-        margin: 0;
-        border: none;
-        outline: none;
-        opacity: 0;
-        pointer-events: none;
-    }
-
-    .gds-menu-content.gds-menu-content.gds-menu-content--context {
-        max-height: min(calc(100vh - 18px), var(--zui-popper-available-height, calc(100vh - 18px)));
-    }
-
-    .gds-menu-content .zui-menu__item,
-    .gds-menu-content .zui-menu__label {
-        font-size: var(--gds-text-sm, 14px);
-    }
-
-    .gds-menu-content .zui-menu__item:not(.zui-menu__item--destructive):hover,
-    .gds-menu-content .zui-menu__item:not(.zui-menu__item--destructive):focus,
-    .gds-menu-content .zui-menu__item:not(.zui-menu__item--destructive)[data-state="open"] {
-        background-color: var(--gds-hover);
-        color: inherit;
-    }
-
-    .gds-menu-host {
-        display: contents;
-    }
-
-    .gds-point-menu-anchor {
-        position: fixed;
-        inset: 0px;
-        pointer-events: none;
-    }
-
-    .gds-point-menu-point {
-        position: fixed;
-        width: 1px;
-        height: 1px;
-        pointer-events: none;
-    }
-
-    .gds-menu-item-body {
-        display: flex;
-        flex-direction: row;
-        align-items: center;
-        justify-content: space-between;
-        flex: 1 1 auto;
-        width: 100%;
-        min-width: 0;
-        gap: 24px;
-        font-size: var(--gds-text-sm, 14px);
-    }
-
-    .gds-menu-item-tooltip {
-        display: flex;
-        flex: 1 1 auto;
-        width: 100%;
-        min-width: 0;
-    }
-
-    .gds-menu-item-row {
-        display: inline-flex;
-        align-items: center;
-        flex: 1 1 auto;
-        gap: 8px;
-        min-width: 0;
-    }
-
-    .gds-menu-item-label {
-        overflow: hidden;
-        text-overflow: ellipsis;
-        white-space: nowrap;
-        font-size: var(--gds-text-sm, 14px);
-    }
-
-    .gds-menu-item-shortcut {
-        display: inline-flex;
-        align-items: center;
-        flex-shrink: 0;
-        margin-left: auto;
-    }
-    "#
-);
+const SHEET: &str = include_css!("menu.css");
 
 /// Leading icon artwork rendered inside a menu item or submenu trigger.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -276,17 +153,6 @@ impl MenuModel {
     }
 }
 
-/// Opens the enclosing [`ContextMenuHost`]'s menu at window CSS position `position`.
-///
-/// Returns `true` when invoked inside a [`ContextMenuHost`] subtree.
-pub fn popup_at(position: Point<CssPx, Css>) -> bool {
-    let Some(place) = ContextMenuPlace::current() else {
-        return false;
-    };
-    place.open_at(position);
-    true
-}
-
 fn has_leading_column(entries: &[MenuEntry]) -> bool {
     entries.iter().any(|entry| {
         matches!(
@@ -370,13 +236,39 @@ pub fn MenuFocusPark() -> impl IntoView {
 fn render_menu_icon(icon: MenuIcon) -> AnyView {
     match icon {
         MenuIcon::Builtin(name) => AnyView::new(view! { Icon(name = name) }),
-        MenuIcon::Themed { name, fallback } => AnyView::new(view! {
-            OptionalThemedIcon(name = name, fallback = fallback)
-        }),
+        MenuIcon::Themed { name, fallback } => {
+            let candidates = IconCandidates::from(name);
+            match fallback {
+                Some(fallback) => AnyView::new(view! {
+                    ThemedIcon(candidates = candidates, fallback = fallback)
+                }),
+                None => AnyView::new(view! { ThemedIcon(candidates = candidates) }),
+            }
+        }
         MenuIcon::Path { path, fallback } => AnyView::new(view! {
             PathIcon(path = path, fallback = fallback)
         }),
     }
+}
+
+fn shortcut_a11y_attrs(shortcut: Option<&Shortcut>) -> Attrs {
+    match shortcut {
+        Some(key) => {
+            let hint = SharedString::from(key.label());
+            Attrs::new().a11y_from(A11yBinding::unspecified().keyboard_shortcut(hint))
+        }
+        None => Attrs::new(),
+    }
+}
+
+fn render_shortcut_badge(shortcut: Option<Shortcut>) -> Option<AnyView> {
+    shortcut.map(|key| {
+        AnyView::new(view! {
+            box(class = "gds-menu-item-shortcut", a11y:hidden = true) {
+                ShortcutBadge(shortcut = key)
+            }
+        })
+    })
 }
 
 /// Renders a slice of [`MenuEntry`] values into `zgui-ui` menu items with `22px` trailing
@@ -398,67 +290,37 @@ pub fn render_entries(entries: Vec<MenuEntry>) -> Vec<AnyView> {
             on_select,
         } => {
             let inset = align_column && icon.is_none();
-            let mut item_attrs = Attrs::new();
-            if let Some(ref key) = shortcut {
-                let hint = zgui::vocab::SharedString::from(key.label());
-                item_attrs =
-                    item_attrs.a11y_from(A11yBinding::unspecified().keyboard_shortcut(hint));
-            }
-            let tooltip = tooltip.filter(|tip| !tip.is_empty());
-            match tooltip {
+            let item_attrs = shortcut_a11y_attrs(shortcut.as_ref());
+            let a11y_label = label.clone();
+            let body = AnyView::new(view! {
+                row(class = "gds-menu-item-body") {
+                    row(class = "gds-menu-item-row") {
+                        {icon.map(render_menu_icon)}
+                        text(class = "gds-menu-item-label") {{label}}
+                    }
+                    {render_shortcut_badge(shortcut)}
+                }
+            });
+            let content = match tooltip.filter(|tip| !tip.is_empty()) {
                 Some(tip) => AnyView::new(view! {
-                    MenuItem(
-                        a11y:label = label.clone(),
-                        disabled = disabled,
-                        destructive = destructive,
-                        inset = inset,
-                        on_select = on_select,
-                        {..item_attrs}
-                    ) {
-                        HintTooltip(text = tip, trigger_class = "gds-menu-item-tooltip") {
-                            row(class = "gds-menu-item-body") {
-                                row(class = "gds-menu-item-row") {
-                                    {icon.map(render_menu_icon)}
-                                    text(class = "gds-menu-item-label") {{label}}
-                                }
-                                {shortcut.map(|key| {
-                                    view! {
-                                        box(class = "gds-menu-item-shortcut", a11y:hidden = true) {
-                                            ShortcutBadge(shortcut = key)
-                                        }
-                                    }
-                                    .into_view()
-                                })}
-                            }
-                        }
+                    HintTooltip(text = tip, trigger_class = "gds-menu-item-tooltip") {
+                        {body}
                     }
                 }),
-                None => AnyView::new(view! {
-                    MenuItem(
-                        a11y:label = label.clone(),
-                        disabled = disabled,
-                        destructive = destructive,
-                        inset = inset,
-                        on_select = on_select,
-                        {..item_attrs}
-                    ) {
-                        row(class = "gds-menu-item-body") {
-                            row(class = "gds-menu-item-row") {
-                                {icon.map(render_menu_icon)}
-                                text(class = "gds-menu-item-label") {{label}}
-                            }
-                            {shortcut.map(|key| {
-                                view! {
-                                    box(class = "gds-menu-item-shortcut", a11y:hidden = true) {
-                                        ShortcutBadge(shortcut = key)
-                                    }
-                                }
-                                .into_view()
-                            })}
-                        }
-                    }
-                }),
-            }
+                None => body,
+            };
+            AnyView::new(view! {
+                MenuItem(
+                    a11y:label = a11y_label,
+                    disabled = disabled,
+                    destructive = destructive,
+                    inset = inset,
+                    on_select = on_select,
+                    {..item_attrs}
+                ) {
+                    {content}
+                }
+            })
         }
         MenuEntry::Checkbox {
             label,
@@ -467,12 +329,7 @@ pub fn render_entries(entries: Vec<MenuEntry>) -> Vec<AnyView> {
             disabled,
             on_toggle,
         } => {
-            let mut item_attrs = Attrs::new();
-            if let Some(ref key) = shortcut {
-                let hint = zgui::vocab::SharedString::from(key.label());
-                item_attrs =
-                    item_attrs.a11y_from(A11yBinding::unspecified().keyboard_shortcut(hint));
-            }
+            let item_attrs = shortcut_a11y_attrs(shortcut.as_ref());
             AnyView::new(view! {
                 MenuCheckboxItem(
                     a11y:label = label.clone(),
@@ -483,14 +340,7 @@ pub fn render_entries(entries: Vec<MenuEntry>) -> Vec<AnyView> {
                 ) {
                     row(class = "gds-menu-item-body") {
                         text(class = "gds-menu-item-label") {{label}}
-                        {shortcut.map(|key| {
-                            view! {
-                                box(class = "gds-menu-item-shortcut", a11y:hidden = true) {
-                                    ShortcutBadge(shortcut = key)
-                                }
-                            }
-                            .into_view()
-                        })}
+                        {render_shortcut_badge(shortcut)}
                     }
                 }
             })
@@ -530,31 +380,13 @@ pub(crate) fn install_menu_stylesheet() {
     }
 }
 
-#[component]
-fn TransientMenuGuard() -> impl IntoView {
-    if let Some(overlay) = OverlayState::current() {
-        register_transient_overlay(overlay);
-    }
-}
-
-/// Anchored dropdown popup driven by a reactive [`MenuModel`].
-#[component]
-pub fn PopupMenu(
-    #[prop(into, optional)] open: Binding<bool>,
-    #[prop(into)] model: Signal<MenuModel, LocalStorage>,
-    #[prop(default = Placement::BOTTOM)] placement: Placement,
-    trigger: Children,
-) -> impl IntoView {
-    install_menu_stylesheet();
-    view! {
-        DropdownMenu(open = open) {
-            TransientMenuGuard()
-            DropdownMenuTrigger {{trigger.into_view_once()}}
-            DropdownMenuContent(class = "gds-menu-content", placement = placement) {
-                {render_entries(model.get().entries)}
-            }
-        }
-    }
+fn provide_menu_overlay(anchor: NodeRef, open: Binding<bool>) -> OverlayState {
+    let overlay = OverlayState::new(open, false, None)
+        .anchored_to(anchor)
+        .provide();
+    MenuContext::new(overlay).provide();
+    register_transient_overlay(overlay);
+    overlay
 }
 
 /// Menu surface for an existing button that owns its trigger and open state.
@@ -567,11 +399,7 @@ pub fn AnchoredMenu(
     children: ChildrenFn,
 ) -> impl IntoView {
     install_menu_stylesheet();
-    let overlay = OverlayState::new(open, false, None)
-        .anchored_to(anchor)
-        .provide();
-    MenuContext::new(overlay).provide();
-    register_transient_overlay(overlay);
+    let overlay = provide_menu_overlay(anchor, open);
     view! {MenuContent(state=overlay, placement=placement, class="gds-menu-content", class=class) {
         {children.view()}
     }}
@@ -588,11 +416,7 @@ fn PointMenuSurface(
     class: Classes,
     children: ChildrenFn,
 ) -> impl IntoView {
-    let overlay = OverlayState::new(open, false, None)
-        .anchored_to(anchor)
-        .provide();
-    MenuContext::new(overlay).provide();
-    register_transient_overlay(overlay);
+    let overlay = provide_menu_overlay(anchor, open);
 
     view! {
         MenuContent(

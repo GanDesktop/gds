@@ -199,5 +199,23 @@ pub fn clear_nonblock(file: &fs::File) -> io::Result<()> {
     Ok(())
 }
 
+/// Returns `true` when `error` indicates `open(2)` rejected a symbolic link via `O_NOFOLLOW`.
+#[must_use]
+pub fn is_symlink_error(error: &io::Error) -> bool {
+    #[cfg(unix)]
+    {
+        if error.raw_os_error() == Some(nix::libc::ELOOP) {
+            return true;
+        }
+        #[cfg(target_os = "freebsd")]
+        if error.raw_os_error() == Some(nix::libc::EMLINK) {
+            return true;
+        }
+    }
+    #[cfg(not(unix))]
+    let _ = error;
+    false
+}
+
 #[cfg(test)]
 mod tests;

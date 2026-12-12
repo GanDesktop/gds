@@ -4,10 +4,9 @@ use zgui::view::Either;
 use zgui::vocab::{Key, NamedKey, Orientation, PointerButton};
 use zgui::{component, view};
 
-use crate::ui::support::node_css_bounds;
 use crate::ui::tooltip::HintTooltipProps;
 
-use super::{KEY_STEP, SplitContext, SplitRange, SplitVariant, State};
+use super::{KEY_STEP, SplitRange, SplitVariant};
 
 #[derive(Clone, Copy, Debug)]
 struct DragOrigin {
@@ -153,70 +152,6 @@ fn render_interactive_handle(cfg: InteractiveHandleConfig) -> AnyView {
             box(class = "gds-split__trigger") {{handle_control}}
         })
     }
-}
-
-/// Interactive divider handle for [`super::VerticalSplit`].
-#[component]
-pub fn SplitHandle(state: State, #[prop(into, optional)] class: Classes) -> impl IntoView {
-    super::install_split_stylesheets();
-    let ctx = use_local_context::<SplitContext>();
-    let container = ctx.as_ref().map(|c| c.container);
-    let label = ctx
-        .as_ref()
-        .and_then(|c| c.label.clone())
-        .map(Signal::stored_local);
-    let on_commit = ctx.and_then(|c| c.on_commit);
-
-    let drag_start: RwSignal<Option<DragOrigin>, LocalStorage> = RwSignal::new_local(None);
-    let usable_height = move || -> Option<f32> {
-        let node = container?;
-        let css_h = node_css_bounds(&node)?.size.height.0;
-        (css_h > 0.0).then_some((css_h - 1.0).max(0.0))
-    };
-
-    let options = state.options();
-    let width_sig = state.width();
-    let collapsed_sig = state.collapsed();
-    let value = Signal::derive_local(move || {
-        if collapsed_sig.get() {
-            0.0
-        } else {
-            width_sig.get()
-        }
-    });
-    let range = Signal::stored_local(SplitRange {
-        min: options.min,
-        max: options.max,
-    });
-
-    render_interactive_handle(InteractiveHandleConfig {
-        drag_start,
-        value,
-        range,
-        label,
-        class,
-        on_drag_start: None,
-        on_drag_to: UnsyncCallback::new(move |next| state.resize_to(next, usable_height())),
-        on_drag_end: UnsyncCallback::new(move |()| {
-            if let Some(ref cb) = on_commit {
-                cb.run(state.commit_size());
-            }
-        }),
-        on_key_action: UnsyncCallback::new(move |action| {
-            match action {
-                SplitKeyAction::StepUp => state.step_by(KEY_STEP, usable_height()),
-                SplitKeyAction::StepDown => state.step_by(-KEY_STEP, usable_height()),
-                SplitKeyAction::Home => state.snap_min(usable_height()),
-                SplitKeyAction::End => state.snap_max(usable_height()),
-            }
-            if let Some(ref cb) = on_commit {
-                cb.run(state.commit_size());
-            }
-        }),
-        visuals: AnyView::new(view! {
-            box(class = "gds-split__line", a11y:hidden = true) {}
-        }),
-    })
 }
 
 /// Standalone `1px` hairline / `9px` hit-target horizontal resize divider for multi-section

@@ -3,101 +3,24 @@ use std::rc::Rc;
 use std::sync::{Arc, Mutex};
 
 use zgui::app::Fonts;
-use zgui::atlas::{SinkError, TextureFormat, TextureId, TextureSink};
-use zgui::geom::{CssPx, Device, DevicePx, Point, Rect, Size};
-use zgui::platform::{AppHandler, PlatformError, Surface, SurfaceEvent};
+use zgui::geom::{CssPx, DevicePx, Point, Size};
+use zgui::platform::{AppHandler, PlatformError, SurfaceEvent};
 use zgui::prelude::*;
 use zgui::reactive::{RwSignal, UnsyncCallback, flush};
-use zgui::render::{
-    ExternalTexture, FrameOutcome, FrameStats, MemoryReport, RenderCapabilities, RenderTarget,
-    Renderer, TextureHandle,
-};
-use zgui::runtime::AppError;
 use zgui::view;
 use zgui::vocab::{Modifiers, PointerAction, PointerButton, PointerEvent, Role, Timestamp};
 use zgui_platform_headless::Harness;
 
 use super::{
-    NavItemActionsProps, NavItemContentProps, NavItemHeaderProps, NavItemLabelProps, NavItemProps,
-    corner_action, corner_button, hover_action, pinned_icon,
+    CornerActionProps, CornerButtonProps, HoverActionProps, NavItemActionsProps,
+    NavItemContentProps, NavItemHeaderProps, NavItemLabelProps, NavItemProps,
 };
+use crate::app::test_support::noop_renderer;
 use crate::ui::button::IconButtonProps;
-use crate::ui::icon::IconName;
+use crate::ui::icon::{IconName, IconProps};
 use crate::ui::sidebar::{
     SideBarProps, SideBarSectionContentProps, SideBarSectionProps, SidebarPresentation,
 };
-
-struct NoopSink;
-
-impl TextureSink for NoopSink {
-    fn create_texture(
-        &mut self,
-        _: TextureId,
-        _: zgui::geom::Size<i32, Device>,
-        _: TextureFormat,
-    ) -> Result<(), SinkError> {
-        Ok(())
-    }
-
-    fn write_texture(
-        &mut self,
-        _: TextureId,
-        _: Rect<i32, Device>,
-        _: TextureFormat,
-        _: &[u8],
-    ) -> Result<(), SinkError> {
-        Ok(())
-    }
-
-    fn destroy_texture(&mut self, _: TextureId) {}
-}
-
-struct NoopRenderer {
-    target: Option<RenderTarget>,
-    sink: NoopSink,
-}
-
-impl Renderer for NoopRenderer {
-    fn capabilities(&self) -> RenderCapabilities {
-        RenderCapabilities::MINIMAL
-    }
-
-    fn configure(&mut self, target: RenderTarget) {
-        self.target = Some(target);
-    }
-
-    fn target(&self) -> Option<RenderTarget> {
-        self.target
-    }
-
-    fn draw(&mut self, _: &zgui::scene::Scene, _: &zgui::bits::DamageSet) -> FrameOutcome {
-        FrameOutcome::Presented(FrameStats::default())
-    }
-
-    fn register_external(&mut self, _: ExternalTexture) -> TextureHandle {
-        TextureHandle(1)
-    }
-
-    fn release_external(&mut self, _: TextureHandle) {}
-
-    fn memory(&self) -> MemoryReport {
-        MemoryReport::ZERO
-    }
-
-    fn texture_sink(&mut self) -> &mut dyn TextureSink {
-        &mut self.sink
-    }
-}
-
-fn noop_renderer(
-    _: &Arc<dyn Surface>,
-    target: RenderTarget,
-) -> Result<Box<dyn Renderer>, AppError> {
-    Ok(Box::new(NoopRenderer {
-        target: Some(target),
-        sink: NoopSink,
-    }))
-}
 
 #[test]
 fn nav_item_projects_selection_middle_click_and_corner_button_stops_click_propagation() {
@@ -178,11 +101,13 @@ fn nav_item_projects_selection_middle_click_and_corner_button_stops_click_propag
             let middle_clicks = Rc::clone(&middle_clicks_ref);
             let corner_clicks = Rc::clone(&corner_clicks_ref);
             let revealed = RwSignal::new_local(true);
-            let close_btn = corner_button(
-                IconName::X,
-                "Close tab",
-                UnsyncCallback::new(move |()| corner_clicks.set(corner_clicks.get() + 1)),
-            );
+            let close_btn = AnyView::new(view! {
+                CornerButton(
+                    icon = IconName::X,
+                    label = "Close tab",
+                    on:click = move |_| corner_clicks.set(corner_clicks.get() + 1)
+                )
+            });
             view! {
                 column(style:width = "38px") {
                     NavItem(
@@ -197,14 +122,14 @@ fn nav_item_projects_selection_middle_click_and_corner_button_stops_click_propag
                     ) {
                         NavItemContent {
                             NavItemHeader {
-                                {pinned_icon(IconName::Folder, true)}
+                                Icon(name = IconName::Folder)
                                 NavItemLabel { "Inbox" }
                             }
                         }
                         NavItemActions {
-                            {hover_action(view! { text { "2" } }, None)}
+                            HoverAction(status = AnyView::new(view! { text { "2" } }), action = None)
                         }
-                        {corner_action(close_btn, revealed.into())}
+                        CornerAction(revealed = revealed, button = close_btn)
                     }
                 }
             }
@@ -346,11 +271,13 @@ fn corner_action_is_suppressed_when_expanded_and_reveals_on_collapsed_hover() {
                     }
                 )
             });
-            let collapsed_close = corner_button(
-                IconName::X,
-                "Close collapsed",
-                UnsyncCallback::new(move |()| corner_clicks.set(corner_clicks.get() + 1)),
-            );
+            let collapsed_close = AnyView::new(view! {
+                CornerButton(
+                    icon = IconName::X,
+                    label = "Close collapsed",
+                    on:click = move |_| corner_clicks.set(corner_clicks.get() + 1)
+                )
+            });
 
             view! {
                 SideBar(presentation = Signal::from(pres)) {
@@ -361,16 +288,19 @@ fn corner_action_is_suppressed_when_expanded_and_reveals_on_collapsed_hover() {
                                 a11y:label = "folder_a",
                                 on:click = move |_| row_clicks.set(row_clicks.get() + 1)
                             ) {
-                                {pinned_icon(IconName::Folder, false)}
+                                Icon(name = IconName::Folder)
                                 NavItemContent {
                                     NavItemHeader {
                                         NavItemLabel { "folder_a" }
                                     }
                                 }
                                 NavItemActions {
-                                    {hover_action(view! { box() }, Some(expanded_close))}
+                                    HoverAction(
+                                        status = AnyView::new(view! { box() }),
+                                        action = Some(expanded_close),
+                                    )
                                 }
-                                {corner_action(collapsed_close, corner_revealed.into())}
+                                CornerAction(revealed = corner_revealed, button = collapsed_close)
                             }
                         }
                     }

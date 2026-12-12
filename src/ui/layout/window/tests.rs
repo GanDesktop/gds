@@ -4,99 +4,21 @@ use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
 use zgui::app::Fonts;
-use zgui::atlas::{SinkError, TextureFormat, TextureId, TextureSink};
-use zgui::geom::{Css, CssPx, Device, DevicePx, Point, Rect, Size};
+use zgui::geom::{Css, CssPx, DevicePx, Point, Size};
 use zgui::platform::{
     AppHandler, DecorationSource, Decorations, PlatformError, Surface, SurfaceEvent,
 };
 use zgui::prelude::*;
 use zgui::reactive::UnsyncCallback;
-use zgui::render::{
-    ExternalTexture, FrameOutcome, FrameStats, MemoryReport, RenderCapabilities, RenderTarget,
-    Renderer, TextureHandle,
-};
-use zgui::runtime::AppError;
 use zgui::view;
 use zgui::vocab::{Modifiers, PointerAction, PointerButton, PointerEvent, Role, Timestamp};
 use zgui_platform_headless::Harness;
 
 use super::{DragAction, record_drag_actions, session_hides_controls, workspace_options};
-use crate::app::Gds;
+use crate::app::{Gds, test_support::noop_renderer};
 use crate::service::task_manager::Scope;
 use crate::ui::field::InputFieldProps;
 use crate::ui::frame::{FrameProps, ToolbarProps, WindowDragAreaProps, WorkspaceFrameProps};
-
-struct NoopSink;
-
-impl TextureSink for NoopSink {
-    fn create_texture(
-        &mut self,
-        _: TextureId,
-        _: zgui::geom::Size<i32, Device>,
-        _: TextureFormat,
-    ) -> Result<(), SinkError> {
-        Ok(())
-    }
-
-    fn write_texture(
-        &mut self,
-        _: TextureId,
-        _: Rect<i32, Device>,
-        _: TextureFormat,
-        _: &[u8],
-    ) -> Result<(), SinkError> {
-        Ok(())
-    }
-
-    fn destroy_texture(&mut self, _: TextureId) {}
-}
-
-struct NoopRenderer {
-    target: Option<RenderTarget>,
-    sink: NoopSink,
-}
-
-impl Renderer for NoopRenderer {
-    fn capabilities(&self) -> RenderCapabilities {
-        RenderCapabilities::MINIMAL
-    }
-
-    fn configure(&mut self, target: RenderTarget) {
-        self.target = Some(target);
-    }
-
-    fn target(&self) -> Option<RenderTarget> {
-        self.target
-    }
-
-    fn draw(&mut self, _: &zgui::scene::Scene, _: &zgui::bits::DamageSet) -> FrameOutcome {
-        FrameOutcome::Presented(FrameStats::default())
-    }
-
-    fn register_external(&mut self, _: ExternalTexture) -> TextureHandle {
-        TextureHandle(1)
-    }
-
-    fn release_external(&mut self, _: TextureHandle) {}
-
-    fn memory(&self) -> MemoryReport {
-        MemoryReport::ZERO
-    }
-
-    fn texture_sink(&mut self) -> &mut dyn TextureSink {
-        &mut self.sink
-    }
-}
-
-fn noop_renderer(
-    _: &Arc<dyn Surface>,
-    target: RenderTarget,
-) -> Result<Box<dyn Renderer>, AppError> {
-    Ok(Box::new(NoopRenderer {
-        target: Some(target),
-        sink: NoopSink,
-    }))
-}
 
 #[test]
 fn workspace_options_use_transparent_csd_defaults() {

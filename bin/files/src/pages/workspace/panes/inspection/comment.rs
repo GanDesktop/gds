@@ -7,7 +7,7 @@ use zgui::prelude::*;
 use zgui::reactive::{LocalStorage, Owner, RwSignal, Signal};
 use zgui::view::{FrameHandle, current_host, install_stylesheet, request_frame};
 use zgui::vocab::{Key, Modifiers, NamedKey};
-use zgui::{css, view};
+use zgui::{include_css, view};
 use zgui_ui::TextareaProps;
 use zgui_ui_primitives::Binding;
 
@@ -22,36 +22,7 @@ use super::editor::{StepOutcome, TabPhase};
 
 const COMMENT_SHEET: &str = "gds-files-comment-editor";
 
-const COMMENT_CSS: &str = css!(
-    r#"
-    .gds-files-comment-editor {
-        display: flex;
-        flex-direction: column;
-        gap: 8px;
-        width: 100%;
-        min-width: 0;
-    }
-
-    .gds-files-comment-editor__textarea.zui-textarea {
-        height: 176px;
-        min-height: 176px;
-        max-height: 176px;
-        box-sizing: border-box;
-        overflow-y: auto;
-    }
-
-    .gds-files-comment-editor__hint {
-        font-size: var(--gds-text-xs, 12px);
-        color: var(--gds-muted-foreground);
-        min-height: 16px;
-    }
-
-    .gds-files-comment-editor__error {
-        font-size: var(--gds-text-xs, 12px);
-        color: var(--gds-error);
-    }
-    "#
-);
+const COMMENT_CSS: &str = include_css!("comment.css");
 
 fn install_comment_stylesheet() {
     if current_host().is_some() {

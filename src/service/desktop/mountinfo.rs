@@ -52,9 +52,7 @@ fn parse_mountinfo_line(line: &[u8]) -> Option<MountEntry> {
     })
 }
 
-/// Decode a raw `mountinfo` path field into a [`PathBuf`], preserving arbitrary Unix bytes.
-#[must_use]
-pub fn decode_mount_path(raw: &[u8]) -> PathBuf {
+fn decode_mount_path(raw: &[u8]) -> PathBuf {
     let unescaped = unescape_octal(raw);
     #[cfg(unix)]
     {

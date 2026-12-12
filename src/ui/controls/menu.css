@@ -1,0 +1,107 @@
+.gds-menu-content,
+.gds-menu-content.gds-menu-content {
+    position: relative;
+    --zui-surface-fill: var(--gds-panel);
+    --zui-surface-ink: var(--gds-panel-foreground);
+    --zui-surface-border: 1px solid var(--gds-border);
+    --zui-surface-radius: 8px;
+    background-color: var(--gds-panel);
+    color: var(--gds-panel-foreground);
+    border: 1px solid var(--gds-border);
+    border-radius: 8px;
+    min-width: 220px;
+    max-width: 500px;
+    max-height: min(360px, var(--zui-popper-available-height, 360px));
+    overflow-x: hidden;
+    overflow-y: auto;
+    font-family: var(--gds-font-sans);
+    font-size: var(--gds-text-sm, 14px);
+}
+
+.gds-menu-focus-park {
+    position: absolute;
+    top: 0;
+    left: 0;
+    width: 0;
+    height: 0;
+    padding: 0;
+    margin: 0;
+    border: none;
+    outline: none;
+    opacity: 0;
+    pointer-events: none;
+}
+
+.gds-menu-content.gds-menu-content.gds-menu-content--context {
+    max-height: min(calc(100vh - 18px), var(--zui-popper-available-height, calc(100vh - 18px)));
+}
+
+.gds-menu-content .zui-menu__item,
+.gds-menu-content .zui-menu__label {
+    font-size: var(--gds-text-sm, 14px);
+}
+
+.gds-menu-content .zui-menu__item:not(.zui-menu__item--destructive):hover,
+.gds-menu-content .zui-menu__item:not(.zui-menu__item--destructive):focus,
+.gds-menu-content .zui-menu__item:not(.zui-menu__item--destructive)[data-state="open"] {
+    background-color: var(--gds-hover);
+    color: inherit;
+}
+
+.gds-menu-host {
+    display: contents;
+}
+
+.gds-point-menu-anchor {
+    position: fixed;
+    inset: 0px;
+    pointer-events: none;
+}
+
+.gds-point-menu-point {
+    position: fixed;
+    width: 1px;
+    height: 1px;
+    pointer-events: none;
+}
+
+.gds-menu-item-body {
+    display: flex;
+    flex-direction: row;
+    align-items: center;
+    justify-content: space-between;
+    flex: 1 1 auto;
+    width: 100%;
+    min-width: 0;
+    gap: 24px;
+    font-size: var(--gds-text-sm, 14px);
+}
+
+.gds-menu-item-tooltip {
+    display: flex;
+    flex: 1 1 auto;
+    width: 100%;
+    min-width: 0;
+}
+
+.gds-menu-item-row {
+    display: inline-flex;
+    align-items: center;
+    flex: 1 1 auto;
+    gap: 8px;
+    min-width: 0;
+}
+
+.gds-menu-item-label {
+    overflow: hidden;
+    text-overflow: ellipsis;
+    white-space: nowrap;
+    font-size: var(--gds-text-sm, 14px);
+}
+
+.gds-menu-item-shortcut {
+    display: inline-flex;
+    align-items: center;
+    flex-shrink: 0;
+    margin-left: auto;
+}

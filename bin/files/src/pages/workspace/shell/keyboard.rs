@@ -268,9 +268,12 @@ impl Keyboard<'_> {
 
         match ctx.prompts().active().get_untracked() {
             Prompt::Closed => {}
-            Prompt::Name { .. } | Prompt::Conflict { .. } | Prompt::UnlockVolume(_) => {
+            Prompt::Name { .. }
+            | Prompt::Conflict { .. }
+            | Prompt::UnlockVolume(_)
+            | Prompt::PluginInput(_) => {
                 let _ = ctx.prompts().decisions().handle_key_down(event);
-                // `NameForm` / `ConflictDialog` / `UnlockVolumeDialog` own Enter/Escape and guard against IME preedit.
+                // `NameForm` / `ConflictDialog` / `UnlockVolumeDialog` / `PluginInput` own Enter/Escape and guard against IME preedit.
                 return;
             }
             Prompt::About => {

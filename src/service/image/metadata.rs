@@ -30,7 +30,6 @@ pub struct TechnicalFacts {
     pub orientation: u8,
     pub icc_profile_name: Option<String>,
     pub has_icc_profile: bool,
-    pub has_embedded_thumbnail: bool,
     pub frame_count: Option<u32>,
 }
 
@@ -44,7 +43,6 @@ pub struct ExifSummary {
     pub f_number: Option<String>,
     pub iso: Option<u32>,
     pub focal_length: Option<String>,
-    pub software: Option<String>,
 }
 
 impl ExifSummary {
@@ -57,7 +55,6 @@ impl ExifSummary {
             && self.f_number.is_none()
             && self.iso.is_none()
             && self.focal_length.is_none()
-            && self.software.is_none()
     }
 }
 
@@ -165,7 +162,6 @@ pub(crate) fn inspect_svg_tree(
             orientation: 1,
             icc_profile_name: None,
             has_icc_profile: false,
-            has_embedded_thumbnail: false,
             frame_count: None,
         },
         exif: ExifSummary::default(),
@@ -212,7 +208,6 @@ pub(crate) fn from_modern_input(input: ModernMetadataInput) -> MetadataBundle {
             orientation: 1,
             icc_profile_name: icc_name,
             has_icc_profile: has_icc,
-            has_embedded_thumbnail: parsed.has_embedded_thumbnail,
             frame_count: input.frame_count,
         },
         exif: parsed.exif,
@@ -298,7 +293,6 @@ pub fn inspect_bytes(
             orientation: parsed.orientation,
             icc_profile_name: icc_name,
             has_icc_profile: has_icc,
-            has_embedded_thumbnail: parsed.has_embedded_thumbnail,
             frame_count,
         },
         exif: parsed.exif,
@@ -373,42 +367,30 @@ fn probe_webp_frames(bytes: &[u8]) -> Option<u32> {
     }
     let mut pos = 12usize;
     let mut anmf_frames = 0u32;
-    while pos + 8 <= bytes.len() {
-        let fourcc = &bytes[pos..pos + 4];
-        let size = u32::from_le_bytes(bytes[pos + 4..pos + 8].try_into().ok()?) as usize;
-        if fourcc == b"ANMF" {
+    while pos < bytes.len() {
+        let Ok((fourcc, _)) = container::read_riff_chunk(bytes, &mut pos) else {
+            break;
+        };
+        if &fourcc == b"ANMF" {
             anmf_frames = anmf_frames.saturating_add(1);
         }
-        let next = pos
-            .checked_add(8)?
-            .checked_add(size)?
-            .checked_add(size % 2)?;
-        if next > bytes.len() {
-            break;
-        }
-        pos = next;
     }
     Some(anmf_frames.max(1))
 }
 
 fn probe_apng_frames(bytes: &[u8]) -> Option<u32> {
-    const PNG_SIG: [u8; 8] = [137, 80, 78, 71, 13, 10, 26, 10];
-    if !bytes.starts_with(&PNG_SIG) {
+    if bytes.len() < 8 || bytes[..8] != container::PNG_SIG {
         return None;
     }
     let mut pos = 8usize;
-    while pos + 12 <= bytes.len() {
-        let len = u32::from_be_bytes(bytes[pos..pos + 4].try_into().ok()?) as usize;
-        let kind = &bytes[pos + 4..pos + 8];
-        if kind == b"IDAT" || kind == b"IEND" {
+    while let Ok(chunk) = container::read_png_chunk(bytes, &mut pos, false) {
+        if &chunk.kind == b"IDAT" || &chunk.kind == b"IEND" {
             break;
         }
-        let data_end = pos.checked_add(8)?.checked_add(len)?;
-        if kind == b"acTL" && len == 8 && data_end <= bytes.len() {
-            let num_frames = u32::from_be_bytes(bytes[pos + 8..pos + 12].try_into().ok()?);
+        if &chunk.kind == b"acTL" && chunk.data.len() == 8 {
+            let num_frames = u32::from_be_bytes(chunk.data[..4].try_into().ok()?);
             return (num_frames > 0).then_some(num_frames);
         }
-        pos = data_end.checked_add(4)?;
     }
     None
 }

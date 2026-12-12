@@ -1,57 +1,7 @@
-use crate::app::Gds;
+use crate::app::{Gds, test_support::NotifyWaker};
 use crate::service::task_manager::{Scope, Supervisor};
-use std::{
-    cell::RefCell,
-    rc::Rc,
-    sync::{Arc, Condvar, Mutex, PoisonError},
-    time::{Duration, Instant},
-};
-use zgui::reactive::{FrameWaker, Mounted, flush, install, set_frame_waker};
-
-#[derive(Default)]
-struct NotifyWaker {
-    wakes: Mutex<u64>,
-    notify: Condvar,
-}
-
-impl FrameWaker for NotifyWaker {
-    fn wake(&self) {
-        let mut wakes = self.wakes.lock().unwrap_or_else(PoisonError::into_inner);
-        *wakes += 1;
-        self.notify.notify_all();
-    }
-}
-
-impl NotifyWaker {
-    fn wait_until(&self, timeout: Duration, mut settled: impl FnMut() -> bool) {
-        let deadline = Instant::now() + timeout;
-        loop {
-            let seen = *self.wakes.lock().unwrap_or_else(PoisonError::into_inner);
-            let outcome = flush();
-            if settled() {
-                return;
-            }
-            if outcome.needs_another_frame {
-                continue;
-            }
-            let mut wakes = self.wakes.lock().unwrap_or_else(PoisonError::into_inner);
-            while *wakes == seen {
-                let remaining = deadline
-                    .checked_duration_since(Instant::now())
-                    .expect("UI frame waker timed out waiting for supervisor task");
-                let (guard, wait_result) = self
-                    .notify
-                    .wait_timeout(wakes, remaining)
-                    .unwrap_or_else(PoisonError::into_inner);
-                wakes = guard;
-                assert!(
-                    !wait_result.timed_out() || *wakes != seen,
-                    "UI frame waker timed out waiting for supervisor task"
-                );
-            }
-        }
-    }
-}
+use std::{cell::RefCell, rc::Rc, sync::Arc, time::Duration};
+use zgui::reactive::{FrameWaker, Mounted, install, set_frame_waker};
 
 #[test]
 fn inspector_disabled_unless_requested_and_quit_cancels_scope() {

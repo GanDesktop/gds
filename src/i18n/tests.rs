@@ -145,56 +145,38 @@ fn text_hits_cached_labels_without_isolating_marks() {
 }
 
 #[test]
-fn bundled_settings_and_form_keys_resolve_and_allow_application_overrides() {
+fn bundled_locales_have_exact_key_parity_and_allow_application_overrides() {
+    let message_ids = |language: Language| -> std::collections::BTreeSet<String> {
+        let mut ids = std::collections::BTreeSet::new();
+        for src in bundled_resources(language) {
+            let res = fluent_syntax::parser::parse(src).expect("bundled FTL parses");
+            for entry in res.body {
+                if let Entry::Message(msg) = entry {
+                    assert!(
+                        ids.insert(msg.id.name.to_owned()),
+                        "duplicate bundled key `{}` in {language:?}",
+                        msg.id.name
+                    );
+                }
+            }
+        }
+        ids
+    };
+    assert_eq!(
+        message_ids(Language::English),
+        message_ids(Language::Chinese),
+        "bundled en-US and zh-CN catalogs must define the exact same message keys"
+    );
     for language in [Language::English, Language::Chinese] {
         let catalog = Catalog::new(language, &[]).expect("bundled suite catalog");
-        for key in [
-            "form-clear",
-            "settings-appearance",
-            "settings-reset-default",
-            "settings-auto-apply",
-            "appearance-rounded-corners",
-            "appearance-animations",
-            "theme-source",
-            "theme-system",
-            "theme-builtin",
-            "theme-custom",
-            "theme-builtin-selection",
-            "theme-custom-selection",
-            "theme-search",
-            "theme-mode",
-            "theme-mode-system",
-            "theme-light",
-            "theme-dark",
-            "theme-opacity",
-            "sidebar-opacity",
-            "theme-bamboo",
-            "theme-retro",
-            "theme-neon",
-            "theme-macaron",
-            "theme-high-contrast",
-            "theme-aero",
-            "font-sample",
-        ] {
-            assert!(
-                catalog.text(key).is_some_and(|v| !v.is_empty()),
-                "missing bundled key `{key}` for {language:?}"
-            );
-        }
         let mut args = FluentArgs::new();
         args.set("error", "disk full");
-        for key in [
-            "settings-apply-failed",
-            "settings-load-failed",
-            "settings-save-failed",
-        ] {
-            assert!(
-                catalog
-                    .format(key, &args)
-                    .is_some_and(|v| v.contains("disk full")),
-                "missing parameterized bundled key `{key}` for {language:?}"
-            );
-        }
+        assert!(
+            catalog
+                .format("settings-save-failed", &args)
+                .is_some_and(|v| v.contains("disk full")),
+            "parameterized bundled key failed for {language:?}"
+        );
     }
 
     let overridden = Catalog::new(Language::English, &["theme-source = Custom source"])

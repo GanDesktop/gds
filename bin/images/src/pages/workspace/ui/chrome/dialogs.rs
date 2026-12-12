@@ -478,7 +478,7 @@ pub(super) fn ResizeDialog(page: Page) -> impl IntoView {
             }
             DialogFooter {
                 DialogActions(
-                    confirm_label = Signal::derive_local(|| text("dialog-resize-confirm")),
+                    primary_label = Signal::derive_local(|| text("dialog-resize-confirm")),
                     disabled = confirm_disabled,
                 )
             }
@@ -965,7 +965,7 @@ pub(super) fn ExportDialog(page: Page) -> impl IntoView {
             }
             DialogFooter {
                 DialogActions(
-                    confirm_label = Signal::derive_local(|| text("dialog-export-confirm")),
+                    primary_label = Signal::derive_local(|| text("dialog-export-confirm")),
                     disabled = confirm_disabled,
                 )
             }

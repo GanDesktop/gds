@@ -1,21 +1,32 @@
-use std::{cell::Cell, collections::HashMap};
+use std::{
+    cell::{Cell, RefCell},
+    collections::{HashMap, hash_map::Entry},
+};
 
 use base64::{Engine as _, engine::general_purpose::STANDARD};
 use mailparse::ParsedMail;
 use percent_encoding::percent_decode_str;
 use url::Url;
 
-use crate::entities::message::{content_id, raster};
+use crate::{
+    entities::message::{content_id, raster},
+    features::render::IMAGE_BASE,
+};
+
+const MAX_REMOTE_IMAGES_PER_DOCUMENT: usize = 64;
 
 pub(super) struct Images {
     related: HashMap<String, (String, u64)>,
     // Repeated references otherwise multiply a single large MIME part in the document.
     inline_budget: Cell<usize>,
     pixels: Cell<u64>,
+    allow_remote: bool,
+    remote_urls: RefCell<Vec<String>>,
+    remote_indices: RefCell<HashMap<String, usize>>,
 }
 
 impl Images {
-    pub fn new(group: Option<&ParsedMail<'_>>) -> Self {
+    pub fn new(group: Option<&ParsedMail<'_>>, allow_remote: bool) -> Self {
         let mut related = HashMap::new();
         if let Some(group) = group {
             for part in &group.subparts {
@@ -51,7 +62,40 @@ impl Images {
             related,
             pixels: Cell::new(raster::PIXELS_PER_DOCUMENT),
             inline_budget: Cell::new(24 * 1024 * 1024),
+            allow_remote,
+            remote_urls: RefCell::new(Vec::new()),
+            remote_indices: RefCell::new(HashMap::new()),
         }
+    }
+
+    pub fn resolve(&self, raw: &str) -> Option<String> {
+        if let Some(inlined) = self.inline(raw) {
+            return Some(inlined);
+        }
+        if !self.allow_remote {
+            return None;
+        }
+        let url = Self::remote_url(raw)?;
+        let normalized: String = url.into();
+        let mut indices = self.remote_indices.borrow_mut();
+        let index = match indices.entry(normalized) {
+            Entry::Occupied(entry) => *entry.get(),
+            Entry::Vacant(entry) => {
+                let mut urls = self.remote_urls.borrow_mut();
+                if urls.len() >= MAX_REMOTE_IMAGES_PER_DOCUMENT {
+                    return None;
+                }
+                let idx = urls.len();
+                urls.push(entry.key().clone());
+                entry.insert(idx);
+                idx
+            }
+        };
+        Some(format!("{IMAGE_BASE}{index}"))
+    }
+
+    pub fn into_remote_urls(self) -> Vec<String> {
+        self.remote_urls.into_inner()
     }
 
     pub fn inline(&self, raw: &str) -> Option<String> {

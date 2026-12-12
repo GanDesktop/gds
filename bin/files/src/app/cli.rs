@@ -45,6 +45,9 @@ pub(super) struct Arguments {
     /// Enable the in-memory log collector and log viewer.
     #[arg(long)]
     pub enable_logs: bool,
+    /// Print the bundled TypeScript declaration file (`gds-files.d.ts`) for JS plugins and exit.
+    #[arg(long, conflicts_with_all = ["picker_mode", "dbus_service"])]
+    pub print_plugin_types: bool,
 }
 
 impl Arguments {

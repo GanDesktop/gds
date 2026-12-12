@@ -79,7 +79,7 @@ pub fn enter<A: Application>(app: A) -> anyhow::Result<()> {
 
     let result = runner
         .with_context(move || {
-            if let Err(error) = mount_in_context(app, true) {
+            if let Err(error) = mount_in_context(app, true, true) {
                 tracing::error!(app_id = config.app_id, %error, "Cannot start application");
                 *error_slot.borrow_mut() = Some(error);
                 Gds::current().tasks().request_quit();
@@ -94,8 +94,12 @@ pub fn enter<A: Application>(app: A) -> anyhow::Result<()> {
     Ok(())
 }
 
-fn mount_in_context<A: Application>(launch: A, bind_signals: bool) -> anyhow::Result<()> {
-    let gds = launch.process().install_gds();
+fn mount_in_context<A: Application>(
+    launch: A,
+    bind_signals: bool,
+    process_lifetime: bool,
+) -> anyhow::Result<()> {
+    let gds = launch.process().install_gds_with_lifetime(process_lifetime);
     if bind_signals {
         gds.tasks().bind_termination_signals();
     }
@@ -104,7 +108,7 @@ fn mount_in_context<A: Application>(launch: A, bind_signals: bool) -> anyhow::Re
 
 #[cfg(test)]
 pub(super) fn mount_for_test<A: Application>(launch: A) -> anyhow::Result<()> {
-    mount_in_context(launch, false)
+    mount_in_context(launch, false, false)
 }
 
 /// Shared UI-root initialization inputs applied in strict dependency order:

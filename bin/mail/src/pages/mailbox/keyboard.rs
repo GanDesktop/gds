@@ -198,7 +198,7 @@ impl Keyboard {
                     mail.workspace.show(mail);
                 }
             }
-            Command::Back if mail.subpage().is_some() => mail.back_from_subpage(),
+            Command::Back if mail.subpage().is_some() && !text_entry => mail.back_from_subpage(),
             _ if mail.subpage().is_some() => return,
             Command::Receive
                 if folder
@@ -222,7 +222,7 @@ impl Keyboard {
                 self.open_row(mail, mail.reader.selected.get_untracked(), event.modifiers);
             }
             Command::Search if mail.search.can_focus() => mail.search.focus(),
-            Command::Find if mail.reader_present() && !text_entry => {
+            Command::Find if mail.reader_present() => {
                 mail.reader.find_shortcut.update(|n| *n = n.wrapping_add(1))
             }
             Command::New => {
@@ -236,7 +236,9 @@ impl Keyboard {
             Command::FocusList if (folder || mail.draft.in_folder()) && mail.has_matches() => {
                 self.back(mail)
             }
-            Command::Back if editor && mail.draft.editor_commands_enabled() => self.back(mail),
+            Command::Back if editor && !text_entry && mail.draft.editor_commands_enabled() => {
+                self.back(mail)
+            }
             Command::Back
                 if folder
                     && !text_entry

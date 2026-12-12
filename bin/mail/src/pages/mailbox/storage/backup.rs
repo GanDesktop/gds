@@ -167,21 +167,41 @@ impl Backup {
         );
     }
     pub(super) fn view(self, mail: Mailbox) -> AnyView {
-        AnyView::new(view! {SettingRow {SettingLabel {
-            text {{text("mail-backup-title")}}
-            SettingDescription {{text("mail-backup-contents")}}
-            row(class="mail-org-controls"){
-                Button(size=ButtonSize::Sm,variant=ButtonVariant::Outline,disabled=Signal::derive_local(move||self.busy.get()),on:click=move |_|self.choose(mail,false)){{text("mail-backup-create")}}
-                Button(size=ButtonSize::Sm,variant=ButtonVariant::Outline,disabled=Signal::derive_local(move||self.busy.get()||self.staged.get()),on:click=move |_|self.choose(mail,true)){{text("mail-backup-open")}}
+        AnyView::new(view! {
+            column(class = "mail-settings-embedded") {
+                SettingRow {
+                    SettingLabel {
+                        FieldLabel {{text("mail-backup-title")}}
+                        SettingDescription {{text("mail-backup-contents")}}
+                        {move || {
+                            let msg = self.notice.get();
+                            (!msg.is_empty()).then(|| view! {
+                                text(class = "gds-setting-description", a11y:role = zgui::vocab::Role::Status) {{msg}}
+                            })
+                        }}
+                    }
+                    SettingActions {
+                        Button(size=ButtonSize::Sm,variant=ButtonVariant::Outline,disabled=Signal::derive_local(move||self.busy.get()),on:click=move |_|self.choose(mail,false)){{text("mail-backup-create")}}
+                        Button(size=ButtonSize::Sm,variant=ButtonVariant::Outline,disabled=Signal::derive_local(move||self.busy.get()||self.staged.get()),on:click=move |_|self.choose(mail,true)){{text("mail-backup-open")}}
+                    }
+                }
+                {move || self.candidate.get().is_some().then(|| AnyView::new(view! {
+                    SettingRow {
+                        SettingLabel {
+                            SettingDescription {{text("mail-backup-consequences")}}
+                        }
+                        SettingActions {
+                            Button(size=ButtonSize::Sm,variant=ButtonVariant::Ghost,disabled=Signal::derive_local(move||self.busy.get()),on:click=move |_|self.cancel(mail)){{text("mail-backup-cancel")}}
+                            Button(size=ButtonSize::Sm,variant=ButtonVariant::Destructive,disabled=Signal::derive_local(move||self.busy.get()),on:click=move |_|self.confirm(mail)){{text("mail-backup-confirm")}}
+                        }
+                    }
+                }))}
+                {move || (self.staged.get() && self.candidate.get().is_none()).then(|| AnyView::new(view! {
+                    row(class="mail-org-controls") {
+                        Button(size=ButtonSize::Sm,variant=ButtonVariant::Outline,disabled=Signal::derive_local(move||self.busy.get()),on:click=move |_|self.cancel(mail)){{text("mail-backup-cancel")}}
+                    }
+                }))}
             }
-            text(a11y:role=zgui::vocab::Role::Status){{move||self.notice.get()}}
-            {move||self.candidate.get().is_some().then(||AnyView::new(view!{column(class="mail-org-dialog-content"){
-                text{{text("mail-backup-consequences")}}
-                Button(size=ButtonSize::Sm,disabled=Signal::derive_local(move||self.busy.get()),on:click=move |_|self.confirm(mail)){{text("mail-backup-confirm")}}
-            }}))}
-            {move||(self.staged.get()||self.candidate.get().is_some()).then(||AnyView::new(view!{
-                Button(size=ButtonSize::Sm,variant=ButtonVariant::Ghost,disabled=Signal::derive_local(move||self.busy.get()),on:click=move |_|self.cancel(mail)){{text("mail-backup-cancel")}}
-            }))}
-        }}})
+        })
     }
 }

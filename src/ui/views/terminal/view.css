@@ -1,0 +1,55 @@
+.gds-terminal-root {
+    display: flex;
+    flex-direction: column;
+    width: 100%;
+    height: 100%;
+    min-width: 0;
+    min-height: 0;
+    position: relative;
+    overflow: hidden;
+    background: transparent;
+    outline: none;
+    box-shadow: none;
+    cursor: text;
+}
+.gds-terminal-root:focus,
+.gds-terminal-root:focus-visible {
+    outline: none;
+    box-shadow: none;
+}
+.gds-terminal-canvas-host {
+    flex: 1 1 0;
+    width: 100%;
+    min-width: 0;
+    min-height: 0;
+    overflow: hidden;
+    display: flex;
+    background: transparent;
+}
+.gds-terminal-canvas {
+    width: 100%;
+    height: 100%;
+    flex: 1 1 0;
+    min-width: 0;
+    min-height: 0;
+    display: block;
+    background: transparent;
+}
+.gds-terminal-status-line {
+    padding: 2px 12px;
+    font-size: var(--gds-text-xs, 12px);
+    background-color: transparent;
+    color: var(--gds-muted-foreground);
+}
+.gds-terminal-root[data-paint-surface="true"] .gds-terminal-status-line {
+    background-color: var(--gds-content-bg, var(--gds-content));
+}
+.gds-terminal-error-line {
+    padding: 2px 12px;
+    font-size: var(--gds-text-xs, 12px);
+    background-color: transparent;
+    color: var(--gds-error);
+}
+.gds-terminal-root[data-paint-surface="true"] .gds-terminal-error-line {
+    background-color: var(--gds-content-bg, var(--gds-content));
+}

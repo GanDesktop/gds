@@ -19,6 +19,7 @@ pub struct Preferences {
     #[serde(skip_serializing_if = "typography::Preferences::is_default")]
     pub font: typography::Preferences,
     pub checkerboard_backdrop: bool,
+    pub confirm_discard_clipboard_on_exit: bool,
     pub strip_privacy_on_copy: bool,
     pub default_jpeg_quality: u8,
     pub inspector_open: bool,
@@ -32,6 +33,7 @@ impl Default for Preferences {
             animations_enabled: None,
             font: typography::Preferences::default(),
             checkerboard_backdrop: true,
+            confirm_discard_clipboard_on_exit: false,
             strip_privacy_on_copy: false,
             default_jpeg_quality: DEFAULT_JPEG_QUALITY,
             inspector_open: true,

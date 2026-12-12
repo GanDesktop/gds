@@ -75,22 +75,6 @@ impl Drop for ExternalPermit<'_> {
     }
 }
 
-fn is_symlink_rejection(error: &io::Error) -> bool {
-    #[cfg(unix)]
-    {
-        if error.raw_os_error() == Some(nix::libc::ELOOP) {
-            return true;
-        }
-        #[cfg(target_os = "freebsd")]
-        if error.raw_os_error() == Some(nix::libc::EMLINK) {
-            return true;
-        }
-    }
-    #[cfg(not(unix))]
-    let _ = error;
-    false
-}
-
 pub(super) fn run_thumbnailer(
     sandbox: &SandboxMode,
     spec: &ThumbnailerSpec,
@@ -210,10 +194,12 @@ pub(super) fn run_thumbnailer(
         io::ErrorKind::InvalidInput | io::ErrorKind::IsADirectory => {
             Error::ExternalFailed(format!("{} did not produce a regular file", spec.info.id))
         }
-        _ if is_symlink_rejection(&error) => Error::ExternalFailed(format!(
-            "{} produced a symbolic link instead of a regular file",
-            spec.info.id
-        )),
+        _ if crate::persistence::regular_file::is_symlink_error(&error) => {
+            Error::ExternalFailed(format!(
+                "{} produced a symbolic link instead of a regular file",
+                spec.info.id
+            ))
+        }
         _ => Error::Io(error),
     })?;
     if read.contents.is_empty() {

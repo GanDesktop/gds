@@ -128,6 +128,53 @@ fn videos_delegate_to_external_thumbnailers_when_configured() {
     ));
 }
 
+#[cfg(unix)]
+#[test]
+fn unsupported_images_fall_back_to_external_thumbnailers() {
+    use std::os::unix::fs::PermissionsExt as _;
+
+    let directory = tempfile::tempdir().expect("image directory");
+    let path = directory.path().join("photo.heic");
+    fs::write(&path, b"not-decoded-by-builtin-image-crate").expect("heic fixture");
+    let mut image_source = source(path, Kind::Image);
+    image_source.mime = Some(Arc::from("image/heic"));
+
+    let fixture_png = directory.path().join("thumb.png");
+    ::image::RgbaImage::from_pixel(48, 32, ::image::Rgba([40, 180, 90, 255]))
+        .save(&fixture_png)
+        .expect("fixture png");
+
+    let script = directory.path().join("mock-heif-thumbnailer");
+    fs::write(
+        &script,
+        format!("#!/bin/sh\ncp '{}' \"$2\"\n", fixture_png.display()),
+    )
+    .expect("write helper");
+    fs::set_permissions(&script, fs::Permissions::from_mode(0o755)).expect("chmod +x");
+
+    let runner = ExternalThumbnailers::from_specs_for_test(
+        SandboxMode::Unsandboxed,
+        "heif-thumbnailer",
+        script.clone(),
+        vec![script.display().to_string(), "%i".into(), "%o".into()],
+        vec!["image/heic".into()],
+        false,
+    );
+    let options = super::super::Options {
+        external_thumbnailers: Some(Arc::new(runner)),
+        ..super::super::Options::default()
+    };
+
+    let generated = image_source
+        .generate_cancellable_with_options(&options, &tokio_util::sync::CancellationToken::new())
+        .expect("external image thumbnail fallback");
+    assert_eq!(
+        (generated.image.width(), generated.image.height()),
+        (48, 32)
+    );
+    assert_eq!(generated.image.get_pixel(0, 0).0, [40, 180, 90, 255]);
+}
+
 #[test]
 fn svgz_content_is_rendered_through_the_shared_svg_decoder() {
     use std::io::Write as _;

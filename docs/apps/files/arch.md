@@ -41,7 +41,7 @@ newer builds with the same command; remove with `pacman -R gds-files`,
 To validate an unpublished candidate, supply a local tarball whose top directory is `gds-<version>/`:
 
 ```sh
-python3 scripts/build-linux-package.py arch --profile release --package-release 1 --source-archive /path/to/gds-0.0.7.tar.gz
+python3 scripts/build-linux-package.py arch --profile release --package-release 1 --source-archive /path/to/gds-0.0.8.tar.gz
 ```
 
 The output's `candidate/` directory contains the recipe and generated `.SRCINFO` for those exact bytes. To build it again on Arch, put that archive next to the recipe and run `makepkg --syncdeps --install` as a regular user. The tag workflow creates its AUR recipe separately from the published archive.
@@ -57,14 +57,14 @@ tests. It also runs `namcap` for packaging diagnostics.
 The workflow saves the exact built `PKGBUILD` and generated `.SRCINFO` as the
 `aur-gds-files` artifact. After all native packages have been uploaded to GitHub
 Releases, a separate job pushes those two files to the AUR repository for
-`gds-files`. This single repository produces both split packages. Prereleases
+`gds-files`. This single repository produces all three split packages (`gds-files`, `gds-images`, and `xdg-desktop-portal-gds`). Prereleases
 are built but are not pushed to AUR. Re-running an unchanged publication is a
 no-op. AUR users compile from source; prebuilt packages remain on GitHub Releases.
 
 One-time maintainer setup:
 
 1. Create an [AUR account](https://aur.archlinux.org/register) and confirm that
-   `gds-files` and `xdg-desktop-portal-gds` are available, or arrange access with
+   `gds-files`, `gds-images`, and `xdg-desktop-portal-gds` are available, or arrange access with
    their existing maintainer. An existing package requires maintainer or
    co-maintainer access.
 2. Generate a dedicated SSH key for publishing and add its public key to the
@@ -91,12 +91,12 @@ For a local reproduction of the release build, check out its tag in a separate
 worktree and run:
 
 ```sh
-python3 scripts/build-linux-package.py arch --profile release --release-tag v0.0.7
+python3 scripts/build-linux-package.py arch --profile release --release-tag v0.0.8
 ```
 
 Replace the example tag with the intended version. The publication recipe is
 written to `target/arch/arch-latest/aur/`. After AUR publication, users can install
-with an AUR helper, for example `yay -S gds-files`, and optionally
+with an AUR helper, for example `yay -S gds-files gds-images`, and optionally
 `yay -S xdg-desktop-portal-gds`.
 
 ## Desktop integration

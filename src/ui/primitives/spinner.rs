@@ -10,7 +10,7 @@ use zgui::reactive::{LocalStorage, Signal};
 use zgui::shader::NoParams;
 use zgui::view::{AttrName, current_host};
 use zgui::vocab::Role;
-use zgui::{component, css, view};
+use zgui::{component, include_css, view};
 
 use crate::app::Gds;
 
@@ -145,32 +145,7 @@ static SPINNER_STATIC_SHADER: ShaderEffect<NoParams> = shader! {
     "#,
 };
 
-const SPINNER_CSS: &str = css!(
-    r#"
-    .gds-spinner {
-        display: inline-block;
-        flex-shrink: 0;
-        width: var(--gds-spinner-size, 16px);
-        height: var(--gds-spinner-size, 16px);
-        border-radius: 9999px;
-        background-color: currentColor;
-        --zgui-shape: gds-spinner;
-        transform: rotate(0deg);
-        animation: gds-spinner-orbit 2200ms linear infinite;
-    }
-
-    .gds-spinner[data-reduced-motion="true"] {
-        --zgui-shape: gds-spinner-static;
-        animation: none;
-        transform: none;
-    }
-
-    @keyframes gds-spinner-orbit {
-        0% { transform: rotate(0deg); }
-        100% { transform: rotate(360deg); }
-    }
-    "#
-);
+const SPINNER_CSS: &str = include_css!("spinner.css");
 
 fn install_spinner_stylesheets() {
     let _ = SPINNER_SHADER.register();

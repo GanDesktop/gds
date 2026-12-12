@@ -152,3 +152,28 @@ pub(crate) fn i18n_signal_or(
 ) -> Signal<String, LocalStorage> {
     Signal::derive_local(move || i18n_text_or(key, fallback))
 }
+
+/// Defines a thin structural layout wrapper `#[component]` that installs its stylesheet and
+/// forwards `class`, `attrs`, and `children` to a single `zgui` primitive element.
+macro_rules! slot_component {
+    (
+        $(#[$meta:meta])*
+        $name:ident, $tag:ident, $class:literal, $install:path
+    ) => {
+        $(#[$meta])*
+        #[zgui::component]
+        pub fn $name(
+            #[prop(into, optional)] class: zgui::prelude::Classes,
+            #[prop(attrs)] attrs: zgui::prelude::Attrs,
+            children: zgui::prelude::Children,
+        ) -> impl zgui::prelude::IntoView {
+            $install();
+            zgui::view! {
+                $tag(class = $class, class = class, {..attrs}) {
+                    {children.into_view_once()}
+                }
+            }
+        }
+    };
+}
+pub(crate) use slot_component;

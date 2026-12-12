@@ -7,66 +7,16 @@ use zgui::geom::{DevicePx, Point};
 use zgui::platform::{AppHandler, PlatformError, Surface, SurfaceEvent};
 use zgui::prelude::{GetUntracked, Set, WithUntracked};
 use zgui::view::{ScrollBehavior, ScrollTarget};
-use zgui::vocab::{Key, Modifiers};
+use zgui::vocab::Modifiers;
 use zgui_platform_headless::Harness;
 
 use super::*;
+use crate::app::test_support::noop_renderer;
 use crate::service::logs::{Entry, Snapshot};
 use crate::service::task_manager::Supervisor;
 
 mod navigation;
 mod tasks;
-
-#[derive(Default)]
-struct NullRenderer {
-    target: Option<zgui::render::RenderTarget>,
-    atlas: zgui::atlas::MemorySink,
-}
-
-impl zgui::render::Renderer for NullRenderer {
-    fn capabilities(&self) -> zgui::render::RenderCapabilities {
-        zgui::render::RenderCapabilities::MINIMAL
-    }
-
-    fn configure(&mut self, target: zgui::render::RenderTarget) {
-        self.target = Some(target);
-    }
-
-    fn target(&self) -> Option<zgui::render::RenderTarget> {
-        self.target
-    }
-
-    fn draw(
-        &mut self,
-        _scene: &zgui::scene::Scene,
-        _damage: &zgui::bits::DamageSet,
-    ) -> zgui::render::FrameOutcome {
-        zgui::render::FrameOutcome::Presented(zgui::render::FrameStats {
-            vector_passes: 0,
-            draw_calls: 0,
-            damage_px: 0,
-            bytes_uploaded: 0,
-            memory: zgui::render::MemoryReport::ZERO,
-        })
-    }
-
-    fn register_external(
-        &mut self,
-        _texture: zgui::render::ExternalTexture,
-    ) -> zgui::render::TextureHandle {
-        zgui::render::TextureHandle(0)
-    }
-
-    fn release_external(&mut self, _handle: zgui::render::TextureHandle) {}
-
-    fn memory(&self) -> zgui::render::MemoryReport {
-        zgui::render::MemoryReport::ZERO
-    }
-
-    fn texture_sink(&mut self) -> &mut dyn zgui::atlas::TextureSink {
-        &mut self.atlas
-    }
-}
 
 pub(super) fn pump_frames(harness: &mut Harness<Box<dyn AppHandler>>) {
     for _ in 0..4 {
@@ -126,13 +76,7 @@ pub(super) fn run_headless_logs(
         .with_application_id("dev.gds.LogsTest")
         .with_size(800.0, 560.0)
         .with_stylesheet(":root { display: flex; width: 100%; height: 100%; }")
-        .with_renderer(Box::new(
-            move |_surface: &std::sync::Arc<dyn Surface>, target: zgui::render::RenderTarget| {
-                let mut renderer = NullRenderer::default();
-                zgui::render::Renderer::configure(&mut renderer, target);
-                Ok::<_, zgui::Error>(Box::new(renderer) as Box<dyn zgui::render::Renderer>)
-            },
-        ))
+        .with_renderer(Box::new(noop_renderer))
         .with_context(move || {
             let log_store = store_slot.borrow_mut().take();
             let gds = Gds::install_with_logs(scope.clone(), log_store);
@@ -178,7 +122,6 @@ fn disabled_logging_has_no_store_window_or_shortcut() {
         init(Options {
             app_id: Some("dev.gds.DisabledLogsTest".to_owned()),
             app_name: "Disabled Host".to_owned(),
-            ignored_contexts: &[],
         });
         assert!(!gds.ui().logs().is_enabled());
         assert!(!is_enabled());
@@ -191,15 +134,6 @@ fn disabled_logging_has_no_store_window_or_shortcut() {
             "logs::open() must be inert when logging is disabled"
         );
     });
-
-    assert!(window::is_open_shortcut(
-        &Key::Character("l".into()),
-        Modifiers::PRIMARY | Modifiers::SHIFT
-    ));
-    assert!(!window::is_open_shortcut(
-        &Key::Character("l".into()),
-        Modifiers::PRIMARY
-    ));
 }
 
 #[test]
@@ -362,13 +296,7 @@ fn reopening_diagnostics_uses_one_window_and_closing_it_preserves_the_host() {
         .with_application_id("dev.gds.LogsWindowTest")
         .with_size(640.0, 480.0)
         .with_stylesheet(":root { display: flex; width: 100%; height: 100%; }")
-        .with_renderer(Box::new(
-            move |_surface: &std::sync::Arc<dyn Surface>, target: zgui::render::RenderTarget| {
-                let mut renderer = NullRenderer::default();
-                zgui::render::Renderer::configure(&mut renderer, target);
-                Ok::<_, zgui::Error>(Box::new(renderer) as Box<dyn zgui::render::Renderer>)
-            },
-        ))
+        .with_renderer(Box::new(noop_renderer))
         .with_context(move || {
             let _ = Gds::install_with_logs(scope.clone(), Some(shared_store.clone()));
             init(Options::default());

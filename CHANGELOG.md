@@ -2,6 +2,39 @@
 
 All notable changes to officially released GDS packages (**GDS Files**, **GDS Images**, and **GDS Portal**) are documented in this file. The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
+## [0.0.8] - 2026-12-13
+
+### Added
+
+- **GDS Files — JavaScript plugins (`plugins/`) & drop-in `scripts/`**:
+  - Added an embedded **QuickJS-NG** (ES2023+ ES modules) context-menu plugin runtime under `$XDG_CONFIG_HOME/gds/app/files/plugins/` (with `$XDG_CONFIG_DIRS` fallback and user shadowing), supporting single-file and directory modules, sync/async `when(ctx, probe)` predicates, `resolve` patches, dynamic `providers` submenus, and live hot-reload (automatically hidden in file-picker mode).
+  - Exposed native host APIs (`api.ui.{notify,confirm,prompt,terminal}`, `api.task.{exec,spawnDetached,setProgress,onAbort}`, `api.files`, `api.fs`, `api.clipboard`, `api.log`) backed by a native plugin input/password prompt dialog, isolated per-run runtimes, and cancellable footer tasks.
+  - Added `gds-files --print-plugin-types` to export the bundled `gds-files.d.ts` TypeScript declaration file for editor IntelliSense.
+  - Added a zero-config drop-in `$XDG_CONFIG_HOME/gds/app/files/scripts/` directory with nested submenu discovery, world-writable rejection, live hot-reload, and process-group supervised execution.
+- **GDS Images**:
+  - Added a **Viewer** preference (`confirm_discard_clipboard_on_exit`, off by default) to control whether exiting an edited clipboard image prompts for discard confirmation, allowing quick screenshot and clipboard previews to close smoothly without interruption.
+- **Nix / NixOS & Home Manager**:
+  - Added one-click curated external thumbnailer bundles for GDS Files via `programs.gds-files.thumbnailers.preset` (`"recommended"` default covering video/audio covers, HEIF/HEIC, AVIF, JPEG XL, Office docs, EPUB/MOBI, fonts, and PDF/DjVu/comics; `"full"` adding Windows `.exe`/`.dll`/`.msi` icons via `icoextract`; `"minimal"`; and `"none"`), `thumbnailers.extraPackages`, and standalone `#gds-thumbnailers` / `#gds-thumbnailers-full` packages (also exported in NUR). Bundles link only `/share/thumbnailers` (plus `bin/bwrap` in standalone packages) so helper apps like `papers` and `gnome-font-viewer` never clutter application launchers or override MIME associations.
+
+### Changed
+
+- **Nix packaging & checks**:
+  - Defaulted `doCheck = false` on release package derivations (`gds-files`, `gds-images`, `xdg-desktop-portal-gds`) so end-user installs skip compiling Rust dev-dependencies and running unit tests locally, while `flake.nix` `checks` executes `files`, `images`, and `portal` with `.override { doCheck = true; }` alongside `thumbnailers`.
+- **Shared UI & styling**:
+  - Extracted component stylesheets across shared UI, Files, and Images into compile-time checked `.css` files (`zgui::include_css!`), updated `zgui` for scrollport scrollbar-gutter clipping and `--zgui-scrollbar-width`, and removed legacy unused `ConfigEditor` derive and `DirectoryPicker` UI helpers.
+  - Clamped Files transfer buffer preferences within `4 KiB – 1 MiB` bounds and consolidated shared image container and SVG helpers.
+
+### Fixed
+
+- **GDS Files**:
+  - Retained `PointMenu` anchor coordinates during exit animations so closing context menus no longer jumps toward the top-left corner while fading out.
+  - Updated `zgui` so `PaintCache` requires whole-pixel offsets for text and nearest-sampled coverage sprites, preventing Grid tile label glyph distortion after startup and odd-width resizes.
+- **GDS Images**:
+  - Aligned newly placed Text annotations vertically with the click position and updated `zgui` so IME caret coordinates remain accurate across blink-off phases.
+  - Fixed FreeBSD `kqueue` directory watching (`I30`) to treat directory `Modify(Data|Any)` events as rescans and watch the currently open image file so in-place overwrites trigger the external-modification reload banner.
+- **FreeBSD portability**:
+  - Enabled `rquickjs-sys`'s `bindgen` feature on `target_os = "freebsd"` so `gds-files` (including JS plugins) compiles cleanly on FreeBSD without affecting Linux/Nix builds.
+
 ## [0.0.7] - 2026-12-04
 
 ### Added
@@ -141,6 +174,7 @@ All notable changes to officially released GDS packages (**GDS Files**, **GDS Im
   - Shared visual language supporting System (DMS, KDE Plasma, GNOME) and 6 built-in light/dark palettes, configurable surface opacity, rounded corners, interface motion controls, and English / Simplified Chinese localization.
   - Native packaging for Nix / NixOS, Fedora RPM, Debian / Ubuntu DEB, and Arch Linux.
 
+[0.0.8]: https://github.com/GanDesktop/gds/compare/v0.0.7...v0.0.8
 [0.0.7]: https://github.com/GanDesktop/gds/compare/v0.0.6...v0.0.7
 [0.0.6]: https://github.com/GanDesktop/gds/compare/v0.0.5...v0.0.6
 [0.0.5]: https://github.com/GanDesktop/gds/compare/v0.0.4...v0.0.5

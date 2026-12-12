@@ -11,6 +11,7 @@ pub(super) enum Subpage {
     Settings,
     Help,
     Contacts,
+    Migration,
 }
 
 #[derive(Clone, Copy)]

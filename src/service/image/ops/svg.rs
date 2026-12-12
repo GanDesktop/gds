@@ -1,11 +1,11 @@
 //! SVG markup emission and `resvg` overlay rasterization onto the RGBA8 canvas.
 
-use std::fmt::{self, Write as _};
+use std::fmt::Write as _;
 
 use image::RgbaImage;
 use resvg::{tiny_skia, usvg};
 
-use crate::service::svg::write_text_svg_elements_styled;
+use crate::service::svg::{svg_hex, write_text_svg_elements_styled};
 
 use super::{
     super::{Error, PixelRect, system_fonts},
@@ -19,15 +19,6 @@ use super::{
 };
 
 const MAX_SPOTLIGHT_MASK_BYTES: u64 = MAX_RESIZE_RGBA_BYTES / 4;
-
-#[derive(Clone, Copy)]
-struct HexColor([u8; 4]);
-
-impl fmt::Display for HexColor {
-    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        write!(f, "#{:02x}{:02x}{:02x}", self.0[0], self.0[1], self.0[2])
-    }
-}
 
 const fn open_stroke_linecap(style: StrokeStyle) -> &'static str {
     match style {
@@ -62,7 +53,7 @@ fn write_fill_attr(out: &mut String, fill: Option<[u8; 4]>) {
         let _ = write!(
             out,
             "fill=\"{}\" fill-opacity=\"{:.3}\"",
-            HexColor(c),
+            svg_hex(c),
             f32::from(c[3]) / 255.0
         );
     } else {
@@ -82,7 +73,7 @@ fn write_stroke_attr(
         let _ = write!(
             out,
             "stroke=\"{}\" stroke-opacity=\"{:.3}\" stroke-width=\"{sw}\"",
-            HexColor(color),
+            svg_hex(color),
             f32::from(color[3]) / 255.0,
         );
         if round_linejoin {
@@ -127,6 +118,32 @@ fn rasterize_svg_pixmap(
     Ok(pixmap)
 }
 
+fn blit_pixmap_clipped(
+    canvas: &mut RgbaImage,
+    pixmap: &tiny_skia::Pixmap,
+    render_rect: PixelRect,
+    blit_rect: PixelRect,
+    mut blend: impl FnMut(&mut [u8], tiny_skia::PremultipliedColorU8),
+) {
+    let canvas_w = canvas.width() as usize;
+    let dst: &mut [u8] = canvas.as_mut();
+    let pixels = pixmap.pixels();
+    let pixmap_w = render_rect.width as usize;
+    let x_off = (blit_rect.x - render_rect.x) as usize;
+    let y_off = (blit_rect.y - render_rect.y) as usize;
+    let blit_w = blit_rect.width as usize;
+
+    for row in 0..blit_rect.height as usize {
+        let src_row_start = (y_off + row) * pixmap_w + x_off;
+        let src_row = &pixels[src_row_start..src_row_start + blit_w];
+        let dst_row_start = ((blit_rect.y as usize + row) * canvas_w + blit_rect.x as usize) * 4;
+        for (col, &src) in src_row.iter().enumerate() {
+            let off = dst_row_start + col * 4;
+            blend(&mut dst[off..off + 4], src);
+        }
+    }
+}
+
 pub(super) fn apply_multiply_polyline(
     canvas: &mut RgbaImage,
     op: &RasterOp,
@@ -152,33 +169,18 @@ pub(super) fn apply_multiply_polyline(
         return Ok(());
     }
     let pixmap = rasterize_svg_pixmap(&svg_body, render_rect)?;
-    let canvas_w = canvas.width() as usize;
-    let dst: &mut [u8] = canvas.as_mut();
-    let pixels = pixmap.pixels();
-    let pixmap_w = render_rect.width as usize;
-    let x_off = (blit_rect.x - render_rect.x) as usize;
-    let y_off = (blit_rect.y - render_rect.y) as usize;
-    let blit_w = blit_rect.width as usize;
-
-    for row in 0..blit_rect.height as usize {
-        let src_row_start = (y_off + row) * pixmap_w + x_off;
-        let src_row = &pixels[src_row_start..src_row_start + blit_w];
-        let dst_row_start = ((blit_rect.y as usize + row) * canvas_w + blit_rect.x as usize) * 4;
-        for (col, src) in src_row.iter().enumerate() {
-            let sa = src.alpha();
-            if sa == 0 {
-                continue;
-            }
-            let off = dst_row_start + col * 4;
+    blit_pixmap_clipped(canvas, &pixmap, render_rect, blit_rect, |dst, src| {
+        let sa = src.alpha();
+        if sa != 0 {
             blend_premultiplied_multiply(
-                &mut dst[off..off + 4],
+                dst,
                 f32::from(src.red()),
                 f32::from(src.green()),
                 f32::from(src.blue()),
                 f32::from(sa),
             );
         }
-    }
+    });
     Ok(())
 }
 
@@ -393,23 +395,9 @@ pub(super) fn apply_spotlights(
         };
         fill_outside_strips(canvas, target_clip, inner, dim_color);
         let pixmap = rasterize_svg_pixmap(&spotlight_cutout_svg(cutout), cutout.cutout_box)?;
-        let pixels = pixmap.pixels();
-        let pixmap_w = cutout.cutout_box.width as usize;
-        let x_off = (inner.x - cutout.cutout_box.x) as usize;
-        let y_off = (inner.y - cutout.cutout_box.y) as usize;
-        let inner_w = inner.width as usize;
-        let dst: &mut [u8] = canvas.as_mut();
-        let stride = canvas_w as usize;
-
-        for row in 0..inner.height as usize {
-            let mask_row_start = (y_off + row) * pixmap_w + x_off;
-            let mask_row = &pixels[mask_row_start..mask_row_start + inner_w];
-            let dst_row_start = ((inner.y as usize + row) * stride + inner.x as usize) * 4;
-            for (col, mask_px) in mask_row.iter().enumerate() {
-                let off = dst_row_start + col * 4;
-                blend_spotlight_pixel(&mut dst[off..off + 4], dim_color, mask_px.alpha());
-            }
-        }
+        blit_pixmap_clipped(canvas, &pixmap, cutout.cutout_box, inner, |dst, src| {
+            blend_spotlight_pixel(dst, dim_color, src.alpha());
+        });
         return Ok(());
     }
 
@@ -505,40 +493,23 @@ pub(super) fn flush_svg_overlay(
     svg_body.clear();
 
     // Blend premultiplied dirty-region overlay pixmap over Straight RGBA8 destination canvas.
-    let canvas_w = canvas.width() as usize;
-    let dst: &mut [u8] = canvas.as_mut();
-    let pixels = pixmap.pixels();
-    let pixmap_w = render_rect.width as usize;
-    let x_off = (blit_rect.x - render_rect.x) as usize;
-    let y_off = (blit_rect.y - render_rect.y) as usize;
-    let blit_w = blit_rect.width as usize;
-
-    for row in 0..blit_rect.height as usize {
-        let src_row_start = (y_off + row) * pixmap_w + x_off;
-        let src_row = &pixels[src_row_start..src_row_start + blit_w];
-        let dst_row_start = ((blit_rect.y as usize + row) * canvas_w + blit_rect.x as usize) * 4;
-        for (col, src) in src_row.iter().enumerate() {
-            let sa = src.alpha();
-            if sa == 0 {
-                continue;
-            }
-            let off = dst_row_start + col * 4;
-            if sa == 255 {
-                dst[off] = src.red();
-                dst[off + 1] = src.green();
-                dst[off + 2] = src.blue();
-                dst[off + 3] = 255;
-            } else {
-                blend_premultiplied_over(
-                    &mut dst[off..off + 4],
-                    f32::from(src.red()),
-                    f32::from(src.green()),
-                    f32::from(src.blue()),
-                    f32::from(sa),
-                );
-            }
+    blit_pixmap_clipped(canvas, &pixmap, render_rect, blit_rect, |dst, src| {
+        let sa = src.alpha();
+        if sa == 0 {
+            return;
         }
-    }
+        if sa == 255 {
+            dst.copy_from_slice(&[src.red(), src.green(), src.blue(), 255]);
+        } else {
+            blend_premultiplied_over(
+                dst,
+                f32::from(src.red()),
+                f32::from(src.green()),
+                f32::from(src.blue()),
+                f32::from(sa),
+            );
+        }
+    });
     Ok(())
 }
 
@@ -563,7 +534,7 @@ pub(super) fn append_svg_op(out: &mut String, op: &RasterOp) {
                 start[1],
                 end[0],
                 end[1],
-                HexColor(*color),
+                svg_hex(*color),
                 f32::from(color[3]) / 255.0,
             );
             write_dash_attr(out, *stroke_style, sw, false);
@@ -598,7 +569,7 @@ pub(super) fn append_svg_op(out: &mut String, op: &RasterOp) {
             let p2y = by - ux * wing;
             let line_end_x = end[0] - ux * (head * 0.7);
             let line_end_y = end[1] - uy * (head * 0.7);
-            let hex = HexColor(*color);
+            let hex = svg_hex(*color);
             let alpha = f32::from(color[3]) / 255.0;
             let linecap = open_stroke_linecap(*stroke_style);
             let _ = write!(
@@ -685,7 +656,7 @@ pub(super) fn append_svg_op(out: &mut String, op: &RasterOp) {
                 return;
             }
             let sw = stroke_width.max(1.0);
-            let hex = HexColor(*color);
+            let hex = svg_hex(*color);
             let alpha = (f32::from(color[3]) / 255.0) * opacity.clamp(0.0, 1.0);
             let first = points[0];
             if points
@@ -749,11 +720,11 @@ pub(super) fn append_svg_op(out: &mut String, op: &RasterOp) {
                  <text x=\"{}\" y=\"{}\" text-anchor=\"middle\" dominant-baseline=\"central\" font-size=\"{font_size}\" font-weight=\"700\" font-family=\"sans-serif\" fill=\"{}\" fill-opacity=\"{:.3}\">{number}</text>",
                 center[0],
                 center[1],
-                HexColor(*fill),
+                svg_hex(*fill),
                 f32::from(fill[3]) / 255.0,
                 center[0],
                 center[1],
-                HexColor(*text_color),
+                svg_hex(*text_color),
                 f32::from(text_color[3]) / 255.0
             );
         }
@@ -781,7 +752,7 @@ pub(super) fn append_svg_op(out: &mut String, op: &RasterOp) {
                     by - pad_y,
                     bw + pad_x * 2.0,
                     bh + pad_y * 2.0,
-                    HexColor(bg),
+                    svg_hex(bg),
                     f32::from(bg[3]) / 255.0,
                 );
             }

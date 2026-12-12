@@ -107,67 +107,6 @@ fn text_magic_is_captured_before_a_worker_first_sniffs_a_file() {
     );
 }
 
-#[cfg(unix)]
-#[test]
-fn xdg_base_dir_resolution_ignores_relative_paths_and_applies_spec_fallbacks() {
-    use std::{
-        ffi::OsStr,
-        path::{Path, PathBuf},
-    };
-
-    let default_home = Some(Path::new("/home/alice/.local/share"));
-
-    // Empty or relative XDG_DATA_HOME falls back to BaseDirs default; relative-only XDG_DATA_DIRS
-    // falls back to `/usr/local/share:/usr/share`.
-    assert_eq!(
-        crate::service::xdg::resolve_data_dirs(
-            Some(OsStr::new("relative/data")),
-            Some(OsStr::new("rel/one:./rel/two:")),
-            default_home,
-        ),
-        vec![
-            PathBuf::from("/home/alice/.local/share"),
-            PathBuf::from("/usr/local/share"),
-            PathBuf::from("/usr/share"),
-        ]
-    );
-    assert_eq!(
-        crate::service::xdg::resolve_data_dirs(
-            Some(OsStr::new("")),
-            Some(OsStr::new("")),
-            default_home,
-        ),
-        vec![
-            PathBuf::from("/home/alice/.local/share"),
-            PathBuf::from("/usr/local/share"),
-            PathBuf::from("/usr/share"),
-        ]
-    );
-
-    // Mixed absolute + relative XDG_DATA_DIRS keeps only absolute paths in order.
-    assert_eq!(
-        crate::service::xdg::resolve_data_dirs(
-            Some(OsStr::new("/custom/data")),
-            Some(OsStr::new("relative:/opt/share:./ignored:/srv/share")),
-            default_home,
-        ),
-        vec![
-            PathBuf::from("/custom/data"),
-            PathBuf::from("/opt/share"),
-            PathBuf::from("/srv/share"),
-        ]
-    );
-
-    // Missing home default still produces system XDG_DATA_DIRS fallback.
-    assert_eq!(
-        crate::service::xdg::resolve_data_dirs(Some(OsStr::new("relative")), None, None),
-        vec![
-            PathBuf::from("/usr/local/share"),
-            PathBuf::from("/usr/share"),
-        ]
-    );
-}
-
 fn minimal_magic_cache(mime: &str, magic: &[u8], cyclic: bool) -> Vec<u8> {
     let mut buf = vec![0u8; 40];
     buf[0..2].copy_from_slice(&1u16.to_be_bytes());

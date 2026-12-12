@@ -8,7 +8,7 @@ use gds::ui::interaction::keytips::{self, HintPlacement};
 use zgui::prelude::*;
 use zgui::reactive::{RenderEffect, RwSignal, on_cleanup_local};
 use zgui::view::install_stylesheet as install_sheet;
-use zgui::{css, view};
+use zgui::{include_css, view};
 use zgui_ui_primitives::Binding;
 
 use super::{Chrome, install_chrome_stylesheets, node_contains_focus, track_language};
@@ -21,75 +21,7 @@ use crate::shared::ui::actions::Command;
 
 const FILTER_SHEET: &str = "gds-files-chrome-filter";
 
-const FILTER_CSS: &str = css!(
-    r#"
-    .gds-files-filter-wrap.gds-files-filter-wrap {
-        display: flex;
-        width: 200px;
-        min-width: 96px;
-        flex-shrink: 1;
-    }
-
-    .gds-files-filter-field.gds-files-filter-field {
-        width: 100%;
-        min-width: 0px;
-    }
-
-    .gds-files-micro-filter.gds-files-micro-filter {
-        display: inline-flex;
-        align-items: center;
-        gap: 6px;
-        min-width: 0px;
-        flex: 0 1 auto;
-    }
-
-    .gds-files-micro-filter.gds-files-micro-filter[data-floating="true"] {
-        position: absolute;
-        left: 12px;
-        bottom: 10px;
-        z-index: 6;
-        padding: 3px;
-        border-radius: var(--gds-radius-control, 6px);
-        background-color: var(--gds-panel);
-        border: 1px solid var(--gds-border);
-    }
-
-    .gds-files-micro-filter-input-wrap.gds-files-micro-filter-input-wrap {
-        display: flex;
-        width: 184px;
-        min-width: 88px;
-        max-width: 220px;
-        flex: 0 1 auto;
-        transition: width var(--gds-motion-normal, 160ms) var(--gds-motion-ease-out, cubic-bezier(0, 0, 0.2, 1));
-    }
-
-    .gds-input-field.gds-input-field.gds-files-micro-filter-field {
-        width: 100%;
-        min-width: 0px;
-        height: 24px;
-        min-height: 24px;
-        border-radius: 5px;
-    }
-
-    .gds-input-field.gds-files-micro-filter-field .gds-input-field__leading {
-        padding-left: 7px;
-    }
-
-    .gds-input-field.gds-files-micro-filter-field .gds-input-field__trailing {
-        padding-right: 2px;
-    }
-
-    .gds-input-field.gds-files-micro-filter-field .gds-input-field__clear {
-        width: 18px;
-        height: 18px;
-    }
-
-    .gds-input-field.gds-files-micro-filter-field .zui-field.gds-input-field__input {
-        font-size: var(--gds-text-xs, 12px);
-        padding: 0px 6px;
-    }
-    "#
-);
+const FILTER_CSS: &str = include_css!("filter.css");
 
 pub(super) fn install_stylesheet() {
     install_sheet(FILTER_SHEET, FILTER_CSS);

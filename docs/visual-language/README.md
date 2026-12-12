@@ -80,7 +80,7 @@ Target contrast is at least `4.5:1` for body text and `3:1` for essential UI con
 
 ## 5. Semantic Icon Vocabulary
 
-Operational icons come from GDS's embedded 155-icon `24 × 24` `currentColor` SVG set in `src/ui/icon/assets/` (151 Lucide stroke icons plus 4 geometric window-control glyphs), mapped strictly by semantic role (`gds::ui::IconName`, never raw SVG paths in app views):
+Operational icons come from GDS's embedded `24 × 24` `currentColor` SVG set in `src/ui/primitives/icon/assets/` (Lucide stroke icons plus 4 geometric window-control glyphs), mapped strictly by semantic role (`gds::ui::IconName`, never raw SVG paths in app views):
 
 | Semantic Role | Icon | Usage Contract |
 | --- | --- | --- |
@@ -108,7 +108,7 @@ In GDS Agents, ACP input controls map protocol semantics—not translated labels
 
 - [Themes & Materials](theme.md) — palette sources, Material 3 role mapping, custom TOML themes, and `theme::HotReload`
 - [Shortcuts & Focus Scopes](shortcuts.md) — keybindings, `ShortcutBadge`, modifier keytips, and scope routing
-- [Component Composition](composition.md) — `zgui::view!` component anatomy (`ContentPage`, `SettingRow`, `ToggleSwitch`, `SearchChoiceField`, `ModalDialog`, `DirectoryPicker`, `About`)
+- [Component Composition](composition.md) — `zgui::view!` component anatomy (`ContentPage`, `SettingRow`, `ToggleSwitch`, `SearchChoiceField`, `ModalDialog`, `FooterStatusPopover`, `About`)
 - [Sidebar Anatomy](sidebar.md) — `SideBar` structure, continuous width transitions, and spatial stability
 - [Focus Presentation](focus.md) — `1 px` keyboard contour and scroll clipping
 - [Motion](motion.md) — reduced-motion policy and `100 ms` / `140 ms` / `160 ms` transitions

@@ -3,12 +3,12 @@ use gds::ui::ToggleSwitchProps;
 use gds::ui::button::{ButtonProps, ButtonSize, ButtonVariant};
 use gds::ui::field::FieldLabelProps;
 use gds::ui::settings::{
-    SettingActionsProps, SettingControlProps, SettingLabelProps, SettingRowProps,
+    self, SettingActionsProps, SettingControlProps, SettingLabelProps, SettingRowProps,
 };
 use zgui::prelude::*;
 use zgui::reactive::{LocalStorage, ReadSignal};
 use zgui::view::install_stylesheet;
-use zgui::{css, view};
+use zgui::{include_css, view};
 use zgui_ui_primitives::Binding;
 
 use super::probe::{AsyncProbe, ProbeState};
@@ -16,36 +16,7 @@ use super::{Preferences, View};
 use crate::entities::tags;
 
 const TAGS_SHEET: &str = "gds-files-settings-tags";
-const TAGS_CSS: &str = css!(
-    r#"
-    .gds-settings-tags {
-        display: flex;
-        flex-direction: column;
-        width: 100%;
-        min-width: 0;
-    }
-
-    .gds-settings-tags__title {
-        font-size: var(--gds-text-md, 16px);
-        font-weight: 600;
-    }
-
-    .gds-settings-tags__probe {
-        display: flex;
-        flex-direction: row;
-        align-items: flex-start;
-        gap: 12px;
-        padding: 12px 0;
-    }
-
-    .gds-settings-tags__status {
-        flex: 1 1 0%;
-        min-width: 0;
-        white-space: normal;
-        color: var(--gds-muted-foreground);
-    }
-    "#
-);
+const TAGS_CSS: &str = include_css!("tags.css");
 
 #[derive(Clone, Copy)]
 pub(super) struct Probe {
@@ -154,9 +125,55 @@ impl View {
             !preferences.with(|p| p.tags.enabled) && !probe.ready(preferences)
         });
         let reset = self.reset(|p| p.tags.enabled, |p, v| p.tags.enabled = v);
-        let commands = self
-            .subform(|p| p.tags.commands.clone(), |p, v| p.tags.commands = v)
-            .view();
+        let backend_binding = self.binding(
+            |p| p.tags.commands.backend,
+            |p, v| p.tags.commands.backend = v,
+        );
+        let backend = Binding::controlled(
+            Signal::derive_local(move || match backend_binding.get().unwrap_or_default() {
+                tags::Backend::Baloo => "baloo".to_owned(),
+            }),
+            move |value: String| {
+                if value == "baloo" {
+                    backend_binding.write(tags::Backend::Baloo);
+                }
+            },
+        );
+        let control_cmd = self.binding(
+            |p| p.tags.commands.control.clone(),
+            |p, v| p.tags.commands.control = v,
+        );
+        let kio_cmd = self.binding(
+            |p| p.tags.commands.kio_client.clone(),
+            |p, v| p.tags.commands.kio_client = v,
+        );
+        let focus = self.page_focus;
+        let commands = AnyView::new(view! {
+            column(class = "gds-setting-form") {
+                {settings::select_setting(
+                    "tags-backend",
+                    None,
+                    backend,
+                    "baloo",
+                    &[("baloo", "tags-backend-baloo")],
+                    focus,
+                )}
+                {settings::optional_path_setting(
+                    "tags-control-command",
+                    Some("tags-command-hint"),
+                    control_cmd,
+                    None,
+                    focus,
+                )}
+                {settings::optional_path_setting(
+                    "tags-kio-command",
+                    Some("tags-command-hint"),
+                    kio_cmd,
+                    None,
+                    focus,
+                )}
+            }
+        });
 
         AnyView::new(view! {
             column(class = "gds-settings-tags") {

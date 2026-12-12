@@ -6,8 +6,6 @@ pub enum Error {
     Image(#[source] ::image::ImageError),
     #[error("cannot render SVG: {0}")]
     Svg(#[from] resvg::usvg::Error),
-    #[error("cannot encode thumbnail PNG: {0}")]
-    Png(#[from] png::EncodingError),
     #[error("thumbnail generation previously failed for this file")]
     CachedFailure,
     #[error("the audio file has no embedded cover")]
@@ -35,4 +33,11 @@ impl From<::image::ImageError> for Error {
             error => Self::Image(error),
         }
     }
+}
+
+pub(super) fn is_not_regular_file(error: &std::io::Error) -> bool {
+    matches!(
+        error.kind(),
+        std::io::ErrorKind::InvalidInput | std::io::ErrorKind::IsADirectory
+    )
 }

@@ -1,11 +1,10 @@
-//! Zero-I/O context-menu projection and multi-mode execution router for user-defined
-//! TOML actions and drop-in `scripts/`.
+//! Context-menu projection and execution for JavaScript plugins and drop-in `scripts/`.
 
 use std::{
     ffi::{OsStr, OsString},
     path::{Path, PathBuf},
     sync::Arc,
-    time::{Duration, Instant},
+    time::{SystemTime, UNIX_EPOCH},
 };
 
 use gds::{
@@ -13,13 +12,15 @@ use gds::{
     i18n,
     service::{
         context_actions::{
-            self, ActionSpec, BackgroundError, BackgroundNotify, Capabilities, Catalog,
-            EntryKindFilter, ExecutionMode, IconSpec, MatchedMenu, MatchedNode, SelectionContext,
-            TargetItem, TargetSurface, expand_action, match_catalog, run_background_command,
+            self, BackgroundError, Capabilities, EntryKindFilter, IconSpec, ScriptCatalog,
+            ScriptNode, SelectionContext, TargetItem, TargetSurface, build_script_command,
+            run_background_command,
         },
-        desktop::Desktop,
+        plugins_js::{
+            PluginActionHandle, PluginContext, PluginTargetItem, ResolvedPluginMenu,
+            ResolvedPluginNode, execute_plugin_action,
+        },
         remote::{self, Protocol},
-        terminal::CommandLaunch,
     },
     t_untracked,
     ui::{
@@ -27,15 +28,19 @@ use gds::{
         menu::{MenuEntry, MenuIcon},
     },
 };
-use zgui::reactive::UnsyncCallback;
+use zgui::reactive::{UnsyncCallback, spawn_local};
 
-use super::super::terminals::TerminalDock;
+use super::plugin_host::WorkspacePluginHost;
 use crate::{
     entities::{
         file::directory::{Entry, EntryKind, MimeGeneration},
         location::Location,
     },
-    pages::workspace::state::{context::Context, menus::DirectoryTarget, model::Row},
+    pages::workspace::state::{
+        context::Context,
+        menus::{DirectoryTarget, Surface},
+        model::Row,
+    },
 };
 
 struct OwnedTargetItem {
@@ -46,6 +51,8 @@ struct OwnedTargetItem {
     parent_dir: Option<PathBuf>,
     kind: EntryKindFilter,
     mime: String,
+    size: Option<u64>,
+    modified_ms: Option<i64>,
     capabilities: Capabilities,
 }
 
@@ -87,22 +94,220 @@ impl OwnedSelectionContext {
             locales: &self.locales,
         }
     }
+
+    fn to_plugin_context(&self, home_dir: Option<PathBuf>) -> PluginContext {
+        let locale = active_locale_tag();
+        PluginContext {
+            surface: self.surface,
+            current_dir: self.current_dir.clone(),
+            current_dir_uri: self.current_dir_uri.clone(),
+            current_dir_scheme: self.current_dir_scheme.clone(),
+            current_dir_capabilities: self.current_dir_capabilities,
+            home_dir,
+            locale,
+            locales: self.locales.clone(),
+            items: self
+                .items
+                .iter()
+                .map(|item| PluginTargetItem {
+                    path: item.path.clone(),
+                    uri: item.uri.clone(),
+                    scheme: item.scheme.clone(),
+                    file_name: item.file_name.clone(),
+                    parent_dir: item.parent_dir.clone(),
+                    kind: item.kind,
+                    mime: item.mime.clone(),
+                    size: item.size,
+                    modified_ms: item.modified_ms,
+                    capabilities: item.capabilities,
+                })
+                .collect(),
+        }
+    }
 }
 
-/// Build custom menu entries for local file/folder selections (regular directories and Recent).
-pub(super) fn local_file_entries(
-    ctx: &Context,
+/// Start an asynchronous JS plugin probe (with configurable grace window and reactive patching)
+/// when opening a selection or directory context menu outside picker mode.
+pub(super) fn start_plugin_menu_probe(ctx: &Context, surface: &Surface) {
+    if ctx.read_untracked(|state| state.picker.is_some()) {
+        return;
+    }
+    let plugins_catalog = ctx.services().plugins_js.snapshot();
+    if plugins_catalog.plugins.is_empty() {
+        return;
+    }
+    let Some(owned) = owned_context_for_surface(ctx, surface) else {
+        return;
+    };
+    let home = ctx.read_untracked(|state| state.home.clone());
+    let home_dir = home.is_absolute().then_some(home);
+    let plugin_ctx = owned.to_plugin_context(home_dir);
+    let mime_db = MimeGeneration::current().dataset();
+    if !plugins_catalog.needs_js_probe(&plugin_ctx, &mime_db) {
+        return;
+    }
+
+    let catalog_revision = plugins_catalog.revision;
+    let grace = ctx.services().plugins_js.config().grace_window;
+    let hold_popup = !grace.is_zero();
+    let (probe_id, cancel) = ctx.services().menus.plugin_probe.begin_probe(hold_popup);
+    let scope = ctx.scope();
+    let probe_scope = scope.clone();
+    let probe_cancel = cancel.clone();
+    let probe_task = scope.spawn_named("Probe JS context menu plugins", async move {
+        plugins_catalog
+            .probe_dynamic_menu(&plugin_ctx, mime_db, &probe_scope, probe_cancel)
+            .await
+    });
+
+    let weak = ctx.downgrade();
+    ctx.services().owner.with(|| {
+        drop(spawn_local(async move {
+            if !hold_popup {
+                let Ok(menu) = probe_task.await else {
+                    return;
+                };
+                if !cancel.is_cancelled()
+                    && let Some(ctx) = weak.upgrade()
+                {
+                    report_probe_errors(&ctx, catalog_revision, &menu.errors);
+                    ctx.services()
+                        .menus
+                        .plugin_probe
+                        .commit_resolved(probe_id, menu);
+                }
+                return;
+            }
+
+            let mut probe_task = std::pin::pin!(probe_task);
+            let sleep = tokio::time::sleep(grace);
+            tokio::pin!(sleep);
+
+            tokio::select! {
+                biased;
+                () = cancel.cancelled() => return,
+                res = &mut probe_task => {
+                    if !cancel.is_cancelled()
+                        && let Some(ctx) = weak.upgrade()
+                    {
+                        let menu = res.unwrap_or_default();
+                        report_probe_errors(&ctx, catalog_revision, &menu.errors);
+                        ctx.services()
+                            .menus
+                            .plugin_probe
+                            .commit_resolved(probe_id, menu);
+                    }
+                    return;
+                }
+                () = &mut sleep => {
+                    if let Some(ctx) = weak.upgrade() {
+                        ctx.services().menus.plugin_probe.finish_grace_window(probe_id);
+                    } else {
+                        return;
+                    }
+                }
+            }
+
+            // Grace window elapsed: static menu is now visible. Wait for the remaining probe
+            // budget (bounded by `resolve_timeout`) and patch resolved dynamic items in place.
+            let menu = tokio::select! {
+                biased;
+                () = cancel.cancelled() => return,
+                res = &mut probe_task => match res {
+                    Ok(menu) => menu,
+                    Err(_) => return,
+                },
+            };
+            if !cancel.is_cancelled()
+                && let Some(ctx) = weak.upgrade()
+                && ctx.services().menus.plugin_probe.is_current(probe_id)
+            {
+                report_probe_errors(&ctx, catalog_revision, &menu.errors);
+                ctx.services()
+                    .menus
+                    .plugin_probe
+                    .commit_resolved(probe_id, menu);
+            }
+        }));
+    });
+}
+
+fn report_probe_errors(ctx: &Context, catalog_revision: u64, errors: &[String]) {
+    let fresh = ctx
+        .services()
+        .menus
+        .plugin_probe
+        .take_new_probe_errors(catalog_revision, errors);
+    let Some(first) = fresh.first() else {
+        return;
+    };
+    let message = if fresh.len() == 1 {
+        t_untracked!("plugins-js-runtime-warning", error = first.clone())
+    } else {
+        t_untracked!(
+            "plugins-js-runtime-warnings",
+            error = first.clone(),
+            more = (fresh.len() - 1) as i64
+        )
+    };
+    ctx.report_warning(message);
+}
+
+fn owned_context_for_surface(ctx: &Context, surface: &Surface) -> Option<OwnedSelectionContext> {
+    let mime_gen = MimeGeneration::current();
+    match surface {
+        Surface::Directory { target, .. } => {
+            let dir_path = ctx.read_untracked(|state| target.current_path(state))?;
+            let unavailable = target.removal_in_progress(&ctx.services().volumes);
+            Some(build_directory_context(dir_path, unavailable))
+        }
+        Surface::Selection { target, .. } => {
+            let (row, selected, current_dir, location) = ctx.read_untracked(|state| {
+                let tab = state.tab();
+                (
+                    target.resolve_row(state),
+                    tab.selected(),
+                    tab.navigation.path().map(ToOwned::to_owned),
+                    tab.navigation.location().clone(),
+                )
+            });
+            let row = row?;
+            match &row {
+                Row::File(entry) if !matches!(location, Location::Tags(_)) => {
+                    let dir = if matches!(location, Location::Recent) {
+                        None
+                    } else {
+                        current_dir.as_deref()
+                    };
+                    let unavailable = selected
+                        .iter()
+                        .filter_map(Row::path)
+                        .any(|path| ctx.services().volumes.removal_in_progress(path));
+                    Some(build_local_file_context(
+                        &selected,
+                        entry,
+                        dir,
+                        unavailable,
+                        &mime_gen,
+                    ))
+                }
+                Row::Remote(entry) => Some(build_remote_selection_context(
+                    ctx, &selected, entry, &mime_gen,
+                )),
+                _ => None,
+            }
+        }
+        _ => None,
+    }
+}
+
+fn build_local_file_context(
     selected: &[Row],
     fallback: &Entry,
     current_dir: Option<&Path>,
     disabled: bool,
-) -> Vec<MenuEntry> {
-    let catalog = ctx.services().context_actions.snapshot();
-    if catalog.actions.is_empty() {
-        return Vec::new();
-    }
-
-    let mime_gen = MimeGeneration::current();
+    mime_gen: &MimeGeneration,
+) -> OwnedSelectionContext {
     let mut entries: Vec<&Entry> = selected
         .iter()
         .filter_map(|row| match row {
@@ -113,15 +318,13 @@ pub(super) fn local_file_entries(
     if entries.is_empty() {
         entries.push(fallback);
     }
-
     let items = entries
         .into_iter()
-        .map(|entry| local_target_item(entry, &mime_gen))
+        .map(|entry| local_target_item(entry, mime_gen))
         .collect();
-
     let current_dir_buf = current_dir.map(Path::to_path_buf);
     let current_dir_uri = current_dir_buf.as_deref().map(path_uri);
-    let owned = Arc::new(OwnedSelectionContext {
+    OwnedSelectionContext {
         surface: TargetSurface::Selection,
         current_dir: current_dir_buf,
         current_dir_uri,
@@ -135,29 +338,12 @@ pub(super) fn local_file_entries(
         },
         items,
         locales: active_locales(),
-    });
-
-    match_and_project(ctx, &catalog, &owned, &mime_gen, disabled)
+    }
 }
 
-/// Build custom menu entries for a local directory background right-click.
-pub(super) fn directory_background_entries(
-    ctx: &Context,
-    target: &DirectoryTarget,
-) -> Vec<MenuEntry> {
-    let catalog = ctx.services().context_actions.snapshot();
-    if catalog.actions.is_empty() {
-        return Vec::new();
-    }
-
-    let Some(dir_path) = ctx.read_untracked(|state| target.current_path(state)) else {
-        return Vec::new();
-    };
-    let unavailable = target.removal_in_progress(&ctx.services().volumes);
-    let mime_gen = MimeGeneration::current();
+fn build_directory_context(dir_path: PathBuf, unavailable: bool) -> OwnedSelectionContext {
     let dir_uri = path_uri(&dir_path);
-
-    let owned = Arc::new(OwnedSelectionContext {
+    OwnedSelectionContext {
         surface: TargetSurface::Background,
         current_dir: Some(dir_path),
         current_dir_uri: Some(dir_uri),
@@ -171,26 +357,15 @@ pub(super) fn directory_background_entries(
         },
         items: Vec::new(),
         locales: active_locales(),
-    });
-
-    match_and_project(ctx, &catalog, &owned, &mime_gen, unavailable)
+    }
 }
 
-/// Build custom menu entries for remote SFTP/SMB selections.
-///
-/// Only actions that explicitly match the remote scheme (e.g. `schemes = ["sftp"]` or
-/// `schemes = ["*"]`) are returned because actions default to `schemes = ["file"]`.
-pub(super) fn remote_selection_entries(
+fn build_remote_selection_context(
     ctx: &Context,
     selected: &[Row],
     fallback: &remote::Entry,
-) -> Vec<MenuEntry> {
-    let catalog = ctx.services().context_actions.snapshot();
-    if catalog.actions.is_empty() {
-        return Vec::new();
-    }
-
-    let mime_gen = MimeGeneration::current();
+    mime_gen: &MimeGeneration,
+) -> OwnedSelectionContext {
     let mut entries: Vec<&remote::Entry> = selected
         .iter()
         .filter_map(|row| match row {
@@ -201,12 +376,10 @@ pub(super) fn remote_selection_entries(
     if entries.is_empty() {
         entries.push(fallback);
     }
-
     let items = entries
         .into_iter()
-        .map(|entry| remote_target_item(entry, &mime_gen))
+        .map(|entry| remote_target_item(entry, mime_gen))
         .collect();
-
     let (current_dir_uri, current_dir_scheme) = ctx.read_untracked(|state| {
         if let Location::Remote(address) = state.tab().navigation.location() {
             (
@@ -220,8 +393,7 @@ pub(super) fn remote_selection_entries(
             )
         }
     });
-
-    let owned = Arc::new(OwnedSelectionContext {
+    OwnedSelectionContext {
         surface: TargetSurface::Selection,
         current_dir: None,
         current_dir_uri,
@@ -229,56 +401,133 @@ pub(super) fn remote_selection_entries(
         current_dir_capabilities: Capabilities::default(),
         items,
         locales: active_locales(),
-    });
-
-    match_and_project(ctx, &catalog, &owned, &mime_gen, false)
+    }
 }
 
-fn match_and_project(
+/// Build custom menu entries for local file/folder selections (regular directories and Recent).
+pub(super) fn local_file_entries(
     ctx: &Context,
-    catalog: &Arc<Catalog>,
+    selected: &[Row],
+    fallback: &Entry,
+    current_dir: Option<&Path>,
+    disabled: bool,
+) -> Vec<MenuEntry> {
+    let scripts = ctx.services().scripts.snapshot();
+    let plugins = ctx.services().plugins_js.snapshot();
+    if scripts.is_empty() && plugins.plugins.is_empty() {
+        return Vec::new();
+    }
+
+    let mime_gen = MimeGeneration::current();
+    let owned = Arc::new(build_local_file_context(
+        selected,
+        fallback,
+        current_dir,
+        disabled,
+        &mime_gen,
+    ));
+
+    project_surface_entries(ctx, Some(&scripts), &owned, &mime_gen, disabled)
+}
+
+/// Build custom menu entries for a local directory background right-click.
+pub(super) fn directory_background_entries(
+    ctx: &Context,
+    target: &DirectoryTarget,
+) -> Vec<MenuEntry> {
+    let scripts = ctx.services().scripts.snapshot();
+    let plugins = ctx.services().plugins_js.snapshot();
+    if scripts.is_empty() && plugins.plugins.is_empty() {
+        return Vec::new();
+    }
+
+    let Some(dir_path) = ctx.read_untracked(|state| target.current_path(state)) else {
+        return Vec::new();
+    };
+    let unavailable = target.removal_in_progress(&ctx.services().volumes);
+    let mime_gen = MimeGeneration::current();
+    let owned = Arc::new(build_directory_context(dir_path, unavailable));
+
+    project_surface_entries(ctx, Some(&scripts), &owned, &mime_gen, unavailable)
+}
+
+/// Build custom menu entries for remote SFTP/SMB selections.
+///
+/// Only JS plugins that match the remote scheme (e.g. `schemes: ["sftp"]` or `schemes: ["*"]`)
+/// are returned; drop-in `scripts/` are local-filesystem only.
+pub(super) fn remote_selection_entries(
+    ctx: &Context,
+    selected: &[Row],
+    fallback: &remote::Entry,
+) -> Vec<MenuEntry> {
+    let plugins = ctx.services().plugins_js.snapshot();
+    if plugins.plugins.is_empty() {
+        return Vec::new();
+    }
+
+    let mime_gen = MimeGeneration::current();
+    let owned = Arc::new(build_remote_selection_context(
+        ctx, selected, fallback, &mime_gen,
+    ));
+
+    project_surface_entries(ctx, None, &owned, &mime_gen, false)
+}
+
+fn project_surface_entries(
+    ctx: &Context,
+    scripts: Option<&Arc<ScriptCatalog>>,
     owned: &Arc<OwnedSelectionContext>,
     mime_gen: &MimeGeneration,
     disabled: bool,
 ) -> Vec<MenuEntry> {
-    let borrowed = owned.borrow_items();
-    let selection = owned.as_selection(&borrowed);
     let mime_db = mime_gen.dataset();
-    let matched = match_catalog(catalog, &selection, &mime_db);
-    if matched.is_empty() {
+    let plugins = ctx.services().plugins_js.snapshot();
+    let (plugin_ctx, mut plugin_menu) = if plugins.plugins.is_empty() {
+        (None, ResolvedPluginMenu::default())
+    } else {
+        let home = ctx.read_untracked(|state| state.home.clone());
+        let home_dir = home.is_absolute().then_some(home);
+        let pctx = owned.to_plugin_context(home_dir);
+        let mut merged = plugins.collect_static_menu(&pctx, &mime_db);
+        if let Some(dynamic) = ctx.services().menus.plugin_probe.current_resolved() {
+            merged.merge(dynamic);
+        }
+        (Some(Arc::new(pctx)), merged)
+    };
+    if !plugin_menu.is_empty() {
+        plugin_menu.sort_by_order();
+    }
+
+    let has_scripts = scripts.is_some_and(|catalog| !catalog.is_empty());
+    if plugin_menu.is_empty() && !has_scripts {
         return Vec::new();
     }
-    project_menu(ctx, catalog, owned, matched, disabled)
-}
 
-fn project_menu(
-    ctx: &Context,
-    catalog: &Arc<Catalog>,
-    selection: &Arc<OwnedSelectionContext>,
-    matched: MatchedMenu,
-    disabled: bool,
-) -> Vec<MenuEntry> {
     let mut out = Vec::new();
-    for node in matched.top_level {
-        out.push(project_node(ctx, catalog, selection, node, disabled));
-    }
-    if !matched.actions_submenu.is_empty() {
-        let entries = matched
+    if let Some(pctx) = plugin_ctx.as_ref() {
+        for node in plugin_menu.top_level {
+            out.push(project_plugin_node(ctx, pctx, node, disabled));
+        }
+
+        let actions_entries: Vec<MenuEntry> = plugin_menu
             .actions_submenu
             .into_iter()
-            .map(|node| project_node(ctx, catalog, selection, node, disabled))
+            .map(|node| project_plugin_node(ctx, pctx, node, disabled))
             .collect();
-        out.push(MenuEntry::Submenu {
-            label: i18n::text_untracked("custom-actions-menu"),
-            icon: Some(MenuIcon::from(IconName::Zap)),
-            entries,
-        });
+        if !actions_entries.is_empty() {
+            out.push(MenuEntry::Submenu {
+                label: i18n::text_untracked("custom-actions-menu"),
+                icon: Some(MenuIcon::from(IconName::Zap)),
+                entries: actions_entries,
+            });
+        }
     }
-    if !matched.scripts_submenu.is_empty() {
-        let entries = matched
-            .scripts_submenu
-            .into_iter()
-            .map(|node| project_node(ctx, catalog, selection, node, disabled))
+
+    if let Some(scripts) = scripts.filter(|catalog| !catalog.is_empty()) {
+        let entries = scripts
+            .nodes
+            .iter()
+            .map(|node| project_script_node(ctx, owned, node, disabled))
             .collect();
         out.push(MenuEntry::Submenu {
             label: i18n::text_untracked("custom-scripts-menu"),
@@ -286,46 +535,50 @@ fn project_menu(
             entries,
         });
     }
+
     out
 }
 
-fn project_node(
+fn project_plugin_node(
     ctx: &Context,
-    catalog: &Arc<Catalog>,
-    selection: &Arc<OwnedSelectionContext>,
-    node: MatchedNode,
-    disabled: bool,
+    plugin_ctx: &Arc<PluginContext>,
+    node: ResolvedPluginNode,
+    surface_disabled: bool,
 ) -> MenuEntry {
     match node {
-        MatchedNode::Action {
-            id,
+        ResolvedPluginNode::Separator => MenuEntry::Separator,
+        ResolvedPluginNode::Item {
             label,
             tooltip,
             icon,
+            disabled,
             destructive,
+            handle,
             ..
         } => {
             let weak = ctx.downgrade();
-            let catalog = Arc::clone(catalog);
-            let selection = Arc::clone(selection);
+            let plugin_ctx = Arc::clone(plugin_ctx);
             let display_label = label.clone();
             MenuEntry::Item {
                 label,
                 icon: icon.as_ref().and_then(map_icon),
                 tooltip,
                 shortcut: None,
-                disabled,
+                disabled: surface_disabled || disabled,
                 destructive,
                 on_select: UnsyncCallback::new(move |()| {
                     if let Some(ctx) = weak.upgrade() {
+                        let handle = handle.clone();
+                        let pctx = (*plugin_ctx).clone();
+                        let label = display_label.clone();
                         ctx.services().owner.with(|| {
-                            execute_action(&ctx, &catalog, &selection, &id, &display_label);
+                            execute_plugin_handle(&ctx, handle, pctx, label);
                         });
                     }
                 }),
             }
         }
-        MatchedNode::Submenu {
+        ResolvedPluginNode::Submenu {
             label,
             icon,
             children,
@@ -335,9 +588,195 @@ fn project_node(
             icon: icon.as_ref().and_then(map_icon),
             entries: children
                 .into_iter()
-                .map(|child| project_node(ctx, catalog, selection, child, disabled))
+                .map(|child| project_plugin_node(ctx, plugin_ctx, child, surface_disabled))
                 .collect(),
         },
+    }
+}
+
+fn project_script_node(
+    ctx: &Context,
+    selection: &Arc<OwnedSelectionContext>,
+    node: &ScriptNode,
+    disabled: bool,
+) -> MenuEntry {
+    match node {
+        ScriptNode::Script { label, path } => {
+            let weak = ctx.downgrade();
+            let selection = Arc::clone(selection);
+            let script_path = path.clone();
+            let display_label = label.clone();
+            MenuEntry::Item {
+                label: label.clone(),
+                icon: Some(MenuIcon::from(IconName::FileTerminal)),
+                tooltip: None,
+                shortcut: None,
+                disabled,
+                destructive: false,
+                on_select: UnsyncCallback::new(move |()| {
+                    if let Some(ctx) = weak.upgrade() {
+                        let path = script_path.clone();
+                        let label = display_label.clone();
+                        let selection = Arc::clone(&selection);
+                        ctx.services().owner.with(|| {
+                            execute_script(&ctx, &path, label, &selection);
+                        });
+                    }
+                }),
+            }
+        }
+        ScriptNode::Folder { label, children } => MenuEntry::Submenu {
+            label: label.clone(),
+            icon: Some(MenuIcon::from(IconName::Folder)),
+            entries: children
+                .iter()
+                .map(|child| project_script_node(ctx, selection, child, disabled))
+                .collect(),
+        },
+    }
+}
+
+fn execute_plugin_handle(
+    ctx: &Context,
+    handle: PluginActionHandle,
+    plugin_ctx: PluginContext,
+    label: String,
+) {
+    let seq = ctx.services().next_custom_action_id.get().wrapping_add(1);
+    ctx.services().next_custom_action_id.set(seq);
+    let task_key = format!("custom-action-{seq}");
+
+    let Some(lease) = ctx.acquire_cancellable_task(task_key.clone(), label.clone()) else {
+        return;
+    };
+    let cancel = lease.token();
+    let host = WorkspacePluginHost::new(ctx, task_key.clone(), label.clone());
+    let mime_db = MimeGeneration::current().dataset();
+
+    ctx.work(
+        "Run JS plugin action",
+        async move {
+            let result = execute_plugin_action(handle, plugin_ctx, mime_db, host, cancel).await;
+            Ok(result)
+        },
+        move |ctx, outer| {
+            lease.finish();
+            let err = match outer {
+                Ok(Ok(())) => None,
+                Ok(Err(msg)) => Some(msg),
+                Err(msg) => Some(msg),
+            };
+            if let Some(detail) = err {
+                let message = t_untracked!(
+                    "custom-action-failed-detail",
+                    name = label.clone(),
+                    detail = detail
+                );
+                ctx.report_notice(message.clone());
+                ctx.notify_if_unfocused(task_key, label, message, true);
+            }
+        },
+    );
+}
+
+enum ScriptOutcome {
+    Completed {
+        detail: Option<String>,
+    },
+    Failed {
+        exit_code: Option<i32>,
+        detail: Option<String>,
+    },
+    Cancelled,
+    SpawnFailed(String),
+}
+
+fn execute_script(ctx: &Context, script_path: &Path, label: String, owned: &OwnedSelectionContext) {
+    let home = ctx.read_untracked(|state| state.home.clone());
+    let home_opt = home.is_absolute().then_some(home.as_path());
+    let borrowed = owned.borrow_items();
+    let selection = owned.as_selection(&borrowed);
+    let command = match build_script_command(script_path, &selection, home_opt) {
+        Ok(command) => command,
+        Err(error) => {
+            ctx.report_notice(error.to_string());
+            return;
+        }
+    };
+
+    let seq = ctx.services().next_custom_action_id.get().wrapping_add(1);
+    ctx.services().next_custom_action_id.set(seq);
+    let task_key = format!("custom-action-{seq}");
+
+    let Some(lease) = ctx.acquire_cancellable_task(task_key.clone(), label.clone()) else {
+        return;
+    };
+    let cancel = lease.token();
+    let (detail_tx, detail_rx) = tokio::sync::watch::channel::<Option<String>>(None);
+    ctx.bind_task_progress(task_key.clone(), detail_rx, Clone::clone);
+
+    ctx.work(
+        "Run drop-in script",
+        async move {
+            let outcome = match run_background_command(&command, &cancel, None, &detail_tx).await {
+                Ok(out) if out.success() => ScriptOutcome::Completed {
+                    detail: out.summary_line(),
+                },
+                Ok(out) => ScriptOutcome::Failed {
+                    exit_code: out.status.code(),
+                    detail: out.summary_line(),
+                },
+                Err(BackgroundError::Cancelled) => ScriptOutcome::Cancelled,
+                Err(error) => ScriptOutcome::SpawnFailed(error.to_string()),
+            };
+            Ok(outcome)
+        },
+        move |ctx, result| {
+            lease.finish();
+            let outcome = match result {
+                Ok(outcome) => outcome,
+                Err(error) => ScriptOutcome::SpawnFailed(error),
+            };
+            report_script_outcome(ctx, &task_key, &label, outcome);
+        },
+    );
+}
+
+fn report_script_outcome(ctx: &Context, task_key: &str, label: &str, outcome: ScriptOutcome) {
+    match outcome {
+        ScriptOutcome::Completed { detail } => {
+            let message = match detail {
+                Some(detail) => {
+                    t_untracked!("custom-action-done-detail", name = label, detail = detail)
+                }
+                None => t_untracked!("custom-action-done", name = label),
+            };
+            ctx.report_success(message.clone());
+            ctx.notify_if_unfocused(task_key.to_owned(), label.to_owned(), message, false);
+        }
+        ScriptOutcome::Failed { exit_code, detail } => {
+            let message = match (detail, exit_code) {
+                (Some(detail), _) => {
+                    t_untracked!("custom-action-failed-detail", name = label, detail = detail)
+                }
+                (None, Some(code)) => t_untracked!(
+                    "custom-action-failed-code",
+                    name = label,
+                    code = i64::from(code)
+                ),
+                (None, None) => t_untracked!("custom-action-failed", name = label),
+            };
+            ctx.report_notice(message.clone());
+            ctx.notify_if_unfocused(task_key.to_owned(), label.to_owned(), message, true);
+        }
+        ScriptOutcome::SpawnFailed(error) => {
+            let message = t_untracked!("custom-action-failed-detail", name = label, detail = error);
+            ctx.report_notice(message.clone());
+            ctx.notify_if_unfocused(task_key.to_owned(), label.to_owned(), message, true);
+        }
+        ScriptOutcome::Cancelled => {
+            ctx.report_info(t_untracked!("custom-action-cancelled", name = label));
+        }
     }
 }
 
@@ -375,9 +814,22 @@ fn map_icon(spec: &IconSpec) -> Option<MenuIcon> {
     }
 }
 
+fn active_locale_tag() -> String {
+    Gds::try_current()
+        .map(|app| app.i18n().language_untracked().locale().to_owned())
+        .unwrap_or_else(|| "en-US".to_owned())
+}
+
 fn active_locales() -> Vec<String> {
     let preferred = Gds::try_current().map(|app| app.i18n().language_untracked().locale());
     context_actions::resolve_locales(preferred)
+}
+
+fn system_time_ms(ts: SystemTime) -> Option<i64> {
+    match ts.duration_since(UNIX_EPOCH) {
+        Ok(dur) => i64::try_from(dur.as_millis()).ok(),
+        Err(err) => i64::try_from(err.duration().as_millis()).ok().map(|ms| -ms),
+    }
 }
 
 fn path_uri(path: &Path) -> String {
@@ -425,6 +877,8 @@ fn local_target_item(entry: &Entry, mime_gen: &MimeGeneration) -> OwnedTargetIte
         parent_dir: entry.path.parent().map(Path::to_path_buf),
         kind,
         mime,
+        size: entry.size,
+        modified_ms: entry.modified.and_then(system_time_ms),
         capabilities: local_entry_capabilities(entry),
     }
 }
@@ -481,270 +935,9 @@ fn remote_target_item(entry: &remote::Entry, mime_gen: &MimeGeneration) -> Owned
         parent_dir: None,
         kind,
         mime,
+        size: entry.size,
+        modified_ms: entry.modified.and_then(system_time_ms),
         capabilities: Capabilities::default(),
-    }
-}
-
-fn execute_action(
-    ctx: &Context,
-    catalog: &Catalog,
-    owned: &OwnedSelectionContext,
-    action_id: &str,
-    label: &str,
-) {
-    let Some(action) = catalog
-        .actions
-        .iter()
-        .find(|spec| spec.id == action_id)
-        .cloned()
-    else {
-        return;
-    };
-
-    let home = ctx.read_untracked(|state| state.home.clone());
-    let home_opt = home.is_absolute().then_some(home.as_path());
-    let borrowed = owned.borrow_items();
-    let selection = owned.as_selection(&borrowed);
-    let batch = match expand_action(&action, &selection, home_opt) {
-        Ok(batch) => batch,
-        Err(error) => {
-            ctx.report_notice(error.to_string());
-            return;
-        }
-    };
-
-    match action.run.mode {
-        ExecutionMode::Detached | ExecutionMode::ExternalTerminal => {
-            execute_detached(
-                ctx,
-                batch.commands,
-                action.run.mode == ExecutionMode::ExternalTerminal,
-            );
-        }
-        ExecutionMode::EmbeddedTerminal => {
-            execute_embedded_terminal(ctx, &action, label, batch.commands);
-        }
-        ExecutionMode::Background => {
-            execute_background(ctx, &action, label.to_owned(), batch.commands);
-        }
-    }
-}
-
-fn execute_detached(
-    ctx: &Context,
-    commands: Vec<context_actions::ExpandedCommand>,
-    in_terminal: bool,
-) {
-    let scope = ctx.scope();
-    ctx.work(
-        "Run custom context action",
-        async move {
-            let desktop = Desktop::new(scope);
-            for command in commands {
-                let argv = command.full_argv();
-                desktop
-                    .spawn_command(&argv, &command.cwd, in_terminal, &command.env, None)
-                    .await
-                    .map_err(|error| error.to_string())?;
-            }
-            Ok(())
-        },
-        |ctx, result| {
-            if let Err(error) = result {
-                ctx.report_notice(error);
-            }
-        },
-    );
-}
-
-fn execute_embedded_terminal(
-    ctx: &Context,
-    action: &ActionSpec,
-    label: &str,
-    commands: Vec<context_actions::ExpandedCommand>,
-) {
-    if !ctx.services().preferences.snapshot().terminal_enabled() {
-        ctx.report_notice(i18n::text_untracked("custom-action-terminal-disabled"));
-        return;
-    }
-    let total = commands.len();
-    let dock = TerminalDock(ctx);
-    for (idx, command) in commands.into_iter().enumerate() {
-        let title = if total > 1 {
-            format!("{label} ({}/{total})", idx + 1)
-        } else {
-            label.to_owned()
-        };
-        dock.run_command_at(
-            title,
-            command.cwd,
-            CommandLaunch {
-                program: command.program,
-                args: command.args,
-                env: command.env,
-            },
-            action.run.close_on_exit,
-        );
-    }
-}
-
-enum BackgroundBatchOutcome {
-    Completed {
-        detail: Option<String>,
-    },
-    Failed {
-        exit_code: Option<i32>,
-        detail: Option<String>,
-    },
-    Cancelled,
-    TimedOut(Duration),
-    SpawnFailed(String),
-}
-
-fn execute_background(
-    ctx: &Context,
-    action: &ActionSpec,
-    label: String,
-    commands: Vec<context_actions::ExpandedCommand>,
-) {
-    let seq = ctx.services().next_custom_action_id.get().wrapping_add(1);
-    ctx.services().next_custom_action_id.set(seq);
-    let task_key = format!("custom-action-{seq}");
-
-    let Some(lease) = ctx.acquire_cancellable_task(task_key.clone(), label.clone()) else {
-        return;
-    };
-    let cancel = lease.token();
-    let (detail_tx, detail_rx) = tokio::sync::watch::channel::<Option<String>>(None);
-    ctx.bind_task_progress(task_key.clone(), detail_rx, Clone::clone);
-
-    let timeout = action.run.timeout;
-    let notify = action.run.notify;
-    let total = commands.len();
-
-    ctx.work(
-        "Run background context action",
-        async move {
-            let deadline = timeout.map(|dur| Instant::now() + dur);
-            let mut last_detail: Option<String> = None;
-
-            for (idx, command) in commands.into_iter().enumerate() {
-                if total > 1 {
-                    detail_tx.send_replace(Some(format!("{}/{total}", idx + 1)));
-                }
-                let remaining = match deadline {
-                    Some(end) => {
-                        let rem = end.saturating_duration_since(Instant::now());
-                        if rem.is_zero() {
-                            return Ok(BackgroundBatchOutcome::TimedOut(
-                                timeout.unwrap_or_default(),
-                            ));
-                        }
-                        Some(rem)
-                    }
-                    None => None,
-                };
-                match run_background_command(&command, &cancel, remaining, &detail_tx).await {
-                    Ok(outcome) if outcome.success() => {
-                        if let Some(line) = outcome.summary_line() {
-                            last_detail = Some(line);
-                        }
-                    }
-                    Ok(outcome) => {
-                        return Ok(BackgroundBatchOutcome::Failed {
-                            exit_code: outcome.status.code(),
-                            detail: outcome.summary_line(),
-                        });
-                    }
-                    Err(BackgroundError::Cancelled) => {
-                        return Ok(BackgroundBatchOutcome::Cancelled);
-                    }
-                    Err(BackgroundError::TimedOut(_)) => {
-                        return Ok(BackgroundBatchOutcome::TimedOut(
-                            timeout.unwrap_or_default(),
-                        ));
-                    }
-                    Err(BackgroundError::Spawn(err) | BackgroundError::Io(err)) => {
-                        return Ok(BackgroundBatchOutcome::SpawnFailed(err.to_string()));
-                    }
-                }
-            }
-            Ok(BackgroundBatchOutcome::Completed {
-                detail: last_detail,
-            })
-        },
-        move |ctx, result| {
-            lease.finish();
-            let outcome = match result {
-                Ok(outcome) => outcome,
-                Err(error) => BackgroundBatchOutcome::SpawnFailed(error),
-            };
-            report_background_outcome(ctx, &task_key, &label, notify, outcome);
-        },
-    );
-}
-
-fn report_background_outcome(
-    ctx: &Context,
-    task_key: &str,
-    label: &str,
-    notify: BackgroundNotify,
-    outcome: BackgroundBatchOutcome,
-) {
-    match outcome {
-        BackgroundBatchOutcome::Completed { detail } => {
-            if notify == BackgroundNotify::Always {
-                let message = match detail {
-                    Some(detail) => {
-                        t_untracked!("custom-action-done-detail", name = label, detail = detail)
-                    }
-                    None => t_untracked!("custom-action-done", name = label),
-                };
-                ctx.report_success(message.clone());
-                ctx.notify_if_unfocused(task_key.to_owned(), label.to_owned(), message, false);
-            }
-        }
-        BackgroundBatchOutcome::Failed { exit_code, detail } => {
-            if notify != BackgroundNotify::Never {
-                let message = match (detail, exit_code) {
-                    (Some(detail), _) => {
-                        t_untracked!("custom-action-failed-detail", name = label, detail = detail)
-                    }
-                    (None, Some(code)) => t_untracked!(
-                        "custom-action-failed-code",
-                        name = label,
-                        code = i64::from(code)
-                    ),
-                    (None, None) => t_untracked!("custom-action-failed", name = label),
-                };
-                ctx.report_notice(message.clone());
-                ctx.notify_if_unfocused(task_key.to_owned(), label.to_owned(), message, true);
-            }
-        }
-        BackgroundBatchOutcome::TimedOut(dur) => {
-            if notify != BackgroundNotify::Never {
-                let message = t_untracked!(
-                    "custom-action-timed-out",
-                    name = label,
-                    seconds = dur.as_secs() as i64
-                );
-                ctx.report_notice(message.clone());
-                ctx.notify_if_unfocused(task_key.to_owned(), label.to_owned(), message, true);
-            }
-        }
-        BackgroundBatchOutcome::SpawnFailed(error) => {
-            if notify != BackgroundNotify::Never {
-                let message =
-                    t_untracked!("custom-action-failed-detail", name = label, detail = error);
-                ctx.report_notice(message.clone());
-                ctx.notify_if_unfocused(task_key.to_owned(), label.to_owned(), message, true);
-            }
-        }
-        BackgroundBatchOutcome::Cancelled => {
-            if notify == BackgroundNotify::Always {
-                ctx.report_info(t_untracked!("custom-action-cancelled", name = label));
-            }
-        }
     }
 }
 

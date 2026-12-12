@@ -21,4 +21,7 @@ Shortcuts across Files and Agents currently use a single data-driven registry (`
 ## 4. Companion App Migrations & Secondary Operating Systems
 
 - **Companion Apps**: Migrate `gds-agents` and `gds-nixes` from legacy GPUI sources onto `zgui` and restore their `[[bin]]` targets.
+- **GDS Calendar (`gds-calendar`, planned standalone app)**: Calendar management is intentionally decoupled from `gds-mail` so Mail remains a focused mail client and calendar workflows follow the standard desktop MIME boundary:
+  - **Mail ↔ Calendar boundary**: `gds-mail` handles inline RFC 5545 / RFC 6047 (iMIP) meeting invitation preview, explicit RSVP replies (`Accept` / `Tentative` / `Decline`), and `text/calendar` (`.ics`) export / desktop handoff (**Open in Calendar**). Short-term, users open `.ics` invitations directly in their system's default Calendar app.
+  - **Planned `gds-calendar` scope**: Dedicated `zgui` application (`io.github.GanDesktop.GdsCalendar`) registering `MimeType=text/calendar;` for `.ics` open/import, providing Month / Week / Day / Agenda views, event & recurrence creation/editing, CalDAV synchronization (RFC 4791 / RFC 6638 / RFC 6578), and desktop reminders via `org.freedesktop.Notifications`, sharing an RFC 5545 parsing engine with `gds-mail` when built.
 - **macOS & Windows**: Establish native PTY process-group management, live OS reduced-motion change notifications, multi-MIME file clipboard offers, platform volume backends, and desktop visual/IME acceptance testing.

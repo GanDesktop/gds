@@ -39,7 +39,7 @@ arch profile="dev":
 deb distro="debian" release="" profile="dev":
     @just _python scripts/build-linux-package.py "$1" --release "$2" --profile "$3"
 
-# 安装 Files（或指定 images / portal / all）到当前用户的 Nix profile。
+# 安装 Files（或指定 images / portal / thumbnailers / all）到当前用户的 Nix profile。
 install app="files":
     #!/usr/bin/env bash
     set -euo pipefail
@@ -47,18 +47,19 @@ install app="files":
         files) packages=(.#gds-files) ;;
         images) packages=(.#gds-images) ;;
         portal) packages=(.#xdg-desktop-portal-gds) ;;
+        thumbnailers) packages=(.#gds-thumbnailers) ;;
         all) packages=(.#gds-files .#gds-images .#xdg-desktop-portal-gds) ;;
-        *) printf '未知组件：%s；可选 files、images、portal、all\n' "$1" >&2; exit 2 ;;
+        *) printf '未知组件：%s；可选 files、images、portal、thumbnailers、all\n' "$1" >&2; exit 2 ;;
     esac
     nix profile add "${packages[@]}"
 
-# 从当前用户的 Nix profile 移除已安装的 GDS 组件（files / images / portal / all）。
+# 从当前用户的 Nix profile 移除已安装的 GDS 组件（files / images / portal / thumbnailers / all）。
 uninstall app="all":
     #!/usr/bin/env bash
     set -euo pipefail
     case "$1" in
-        files|images|portal|all) ;;
-        *) printf '未知组件：%s；可选 files、images、portal、all\n' "$1" >&2; exit 1 ;;
+        files|images|portal|thumbnailers|all) ;;
+        *) printf '未知组件：%s；可选 files、images、portal、thumbnailers、all\n' "$1" >&2; exit 1 ;;
     esac
     json=$(nix profile list --json 2>/dev/null || printf '')
     paths=()
@@ -77,6 +78,9 @@ uninstall app="all":
     fi
     if [[ $1 == portal || $1 == all ]]; then
         add_matches '/nix/store/[0-9a-z]+-xdg-desktop-portal-gds(-[0-9][^"[:space:],}]*)?"'
+    fi
+    if [[ $1 == thumbnailers || $1 == all ]]; then
+        add_matches '/nix/store/[0-9a-z]+-gds-thumbnailers(-full)?(-[0-9][^"[:space:],}]*)?"'
     fi
     if [[ $1 == all ]]; then
         add_matches '/nix/store/[0-9a-z]+-gds(-[0-9][^"[:space:],}]*)?"'
@@ -118,8 +122,8 @@ lint:
     #!/usr/bin/env bash
     set -euo pipefail
     {{ develop }} --command cargo fmt --all --check
-    {{ develop }} --command cargo clippy --workspace --features gui-tests,files-e2e,images,mail,portal --lib --bins -- -D clippy::disallowed_methods -D warnings
-    {{ develop }} --command cargo clippy --workspace --features gui-tests,files-e2e,images,mail,portal --all-targets -- -D warnings
+    {{ develop }} --command cargo clippy --workspace --features gui-tests,files-e2e,images,mail-e2e,portal --lib --bins -- -D clippy::disallowed_methods -D warnings
+    {{ develop }} --command cargo clippy --workspace --features gui-tests,files-e2e,images,mail-e2e,portal --all-targets -- -D warnings
 
 # 运行测试，可传测试名称等 Cargo 参数。
 test *args:
@@ -152,6 +156,13 @@ test-files-native:
     {{ develop }} --command cargo build --locked --bin gds-files --features files-e2e
     files_weston=$(nix build --impure --no-link --print-out-paths --expr 'let lock = builtins.fromJSON (builtins.readFile ./flake.lock); source = builtins.fetchTree lock.nodes.nixpkgs.locked; pkgs = import source.outPath {}; in pkgs.weston')
     {{ develop }} --command python3 bin/files/tests/run.py target/debug/gds-files "$files_weston/bin/weston"
+
+# 原生无头 zgui Mail E2E 测试框架（业务逻辑、对齐、零跳变、动画与视觉截图）。
+test-mail-e2e *args:
+    #!/usr/bin/env bash
+    set -euo pipefail
+    nix develop --impure --expr 'import ./bin/mail/shell.nix' --command cargo build --locked --bin gds-mail --features mail-e2e
+    nix develop --impure --expr 'import ./bin/mail/shell.nix' --command python3 bin/mail/tests/e2e_run.py target/debug/gds-mail "$@"
 
 # 格式化项目代码。
 fmt:

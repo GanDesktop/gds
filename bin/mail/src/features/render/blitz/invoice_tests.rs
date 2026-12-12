@@ -19,7 +19,7 @@ fn invoice(width: u32) -> RgbaImage {
     let Some(Update::Frame(frame)) = output.blocking_recv() else {
         panic!("missing invoice frame")
     };
-    frame
+    frame.image
 }
 
 #[test]

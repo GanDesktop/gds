@@ -1,0 +1,26 @@
+.gds-files-comment-editor {
+    display: flex;
+    flex-direction: column;
+    gap: 8px;
+    width: 100%;
+    min-width: 0;
+}
+
+.gds-files-comment-editor__textarea.zui-textarea {
+    height: 176px;
+    min-height: 176px;
+    max-height: 176px;
+    box-sizing: border-box;
+    overflow-y: auto;
+}
+
+.gds-files-comment-editor__hint {
+    font-size: var(--gds-text-xs, 12px);
+    color: var(--gds-muted-foreground);
+    min-height: 16px;
+}
+
+.gds-files-comment-editor__error {
+    font-size: var(--gds-text-xs, 12px);
+    color: var(--gds-error);
+}

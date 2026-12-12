@@ -4,9 +4,11 @@ use crate::features::transport::{
     junk::{self, Status},
 };
 use gds::ui::{
+    ToggleSwitchProps,
     button::{ButtonProps, ButtonSize, ButtonVariant},
     dialog::DialogTitleProps,
-    field::InputFieldProps,
+    field::{FieldLabelProps, InputFieldProps},
+    settings::{SettingActionsProps, SettingDescriptionProps, SettingLabelProps, SettingRowProps},
 };
 use zgui::prelude::*;
 use zgui_ui_primitives::Binding;
@@ -78,16 +80,25 @@ impl Organize {
             .collect();
         let list = super::dialogs::paged(rows, move |row| match row {
             Row::Allowed(address) => {
-                let address = address.clone();
-                button(
-                    format!("{} · {address}", text("mail-junk-remove")),
-                    move || {
-                        let address = address.clone();
-                        self.junk_change(mail, None, move |a| junk::trust(a, &address, false))
-                    },
-                )
+                let address_display = address.clone();
+                let address_rm = address.clone();
+                AnyView::new(view! {
+                    SettingRow {
+                        SettingLabel {
+                            FieldLabel {{address_display}}
+                        }
+                        SettingActions {
+                            Button(size=ButtonSize::Sm, variant=ButtonVariant::Ghost, on:click=move |_| {
+                                let address = address_rm.clone();
+                                self.junk_change(mail, None, move |a| junk::trust(a, &address, false))
+                            }) {{text("mail-junk-remove")}}
+                        }
+                    }
+                })
             }
-            Row::Originals => AnyView::new(view! {text{{text("mail-junk-held")}}}),
+            Row::Originals => {
+                AnyView::new(view! {text(class="gds-setting-group"){{text("mail-junk-held")}}})
+            }
             Row::Held(entry) => {
                 let name = entry.subject.clone();
                 let source = entry.origin.clone();
@@ -113,14 +124,38 @@ impl Organize {
                 )
             }
         });
+        let enabled_label = NodeRef::new();
+        let enabled_binding =
+            Binding::controlled(Signal::stored_local(enabled), move |next: bool| {
+                self.junk_change(mail, None, move |a| junk::enable(a, next))
+            });
+        let embedded = self.embedded.get_untracked();
         AnyView::new(view! {column(class="mail-org-dialog-content"){
-            DialogTitle{{text("mail-junk-title")}}
-            {button(text(if enabled{"mail-junk-enabled"}else{"mail-junk-disabled"}),move||self.junk_change(mail,None,move|a|junk::enable(a,!enabled)))}
-            text{{gds::t_untracked!("mail-junk-counts",junk,good)}}
-            text{{text("mail-junk-source")}}
+            {(!embedded).then(|| view!{DialogTitle{{text("mail-junk-title")}}}.into_view())}
+            SettingRow {
+                SettingLabel {
+                    FieldLabel(node_ref=enabled_label) {{text(if enabled{"mail-junk-enabled"}else{"mail-junk-disabled"})}}
+                    SettingDescription {{gds::t_untracked!("mail-junk-counts", junk, good)}}
+                }
+                SettingActions {
+                    ToggleSwitch(checked=enabled_binding, disabled=Signal::derive_local(move || self.busy.get()), labelled_by=Some(enabled_label))
+                }
+            }
+            SettingDescription{{text("mail-junk-source")}}
             row(class="mail-org-controls"){
-                InputField(label=text("mail-junk-address"),placeholder=text("mail-junk-address"),value=Binding::controlled(Signal::derive_local(move||address.get()),move|s|address.set(s))) {}
-                {button(text("mail-junk-add"),move||{let v=address.get_untracked();self.junk_change(mail,None,move|a|junk::trust(a,&v,true))})}
+                InputField(compact=true, label=text("mail-junk-address"),placeholder=text("mail-junk-address"),value=Binding::controlled(Signal::derive_local(move||address.get()),move|s|address.set(s))) {}
+                Button(
+                    size=ButtonSize::Sm,
+                    variant=ButtonVariant::Outline,
+                    disabled=Signal::derive_local(move || self.busy.get() || address.with(|s| s.trim().is_empty())),
+                    on:click=move |_| {
+                        let v = address.get_untracked();
+                        if !v.trim().is_empty() {
+                            address.set(String::new());
+                            self.junk_change(mail, None, move |a| junk::trust(a, &v, true));
+                        }
+                    }
+                ) {{text("mail-junk-add")}}
             }
             {list}
         }})

@@ -101,36 +101,4 @@ fn push_locale_variants(raw: &str, out: &mut Vec<String>, seen: &mut HashSet<Str
     }
 }
 
-pub(crate) fn sanitize_display_text(raw: &str) -> String {
-    let mut out = String::with_capacity(raw.len());
-    let mut prev_space = false;
-    for ch in raw.trim().chars() {
-        if is_bidi_override(ch) {
-            continue;
-        }
-        if matches!(ch, '\n' | '\r' | '\t') {
-            if !prev_space && !out.is_empty() {
-                out.push(' ');
-                prev_space = true;
-            }
-            continue;
-        }
-        if ch.is_control() {
-            continue;
-        }
-        prev_space = ch == ' ';
-        out.push(ch);
-    }
-    out.trim().to_owned()
-}
-
-fn is_bidi_override(ch: char) -> bool {
-    matches!(
-        ch,
-        '\u{061C}'
-            | '\u{200E}'
-            | '\u{200F}'
-            | '\u{202A}'..='\u{202E}'
-            | '\u{2066}'..='\u{2069}'
-    )
-}
+pub(crate) use crate::sanitize_display_text;

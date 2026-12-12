@@ -1,9 +1,6 @@
 use std::path::PathBuf;
 
 use gds::service::{
-    desktop::file_uri::{
-        GnomeCopiedAction, parse_gnome_copied_files, parse_strict_local_file_url_with_host,
-    },
     image::source::{Format, MemoryOrigin, Origin},
     task_manager::Supervisor,
 };
@@ -14,88 +11,6 @@ use super::{
     extract_candidate_local_image_paths_with_host, first_raw_mime_format, offer_from_mime_offer,
     origin_from_mime_offer, probe_mime_types,
 };
-
-#[test]
-fn local_file_uri_supports_local_hostname_and_rejects_invalid_forms() {
-    assert_eq!(
-        parse_strict_local_file_url_with_host("file:///tmp/photo.png", Some("workstation")),
-        Some(PathBuf::from("/tmp/photo.png"))
-    );
-    assert_eq!(
-        parse_strict_local_file_url_with_host(
-            "file://localhost/tmp/photo%201.jpg",
-            Some("workstation")
-        ),
-        Some(PathBuf::from("/tmp/photo 1.jpg"))
-    );
-    assert_eq!(
-        parse_strict_local_file_url_with_host(
-            "file://WORKSTATION/tmp/photo.png",
-            Some("workstation")
-        ),
-        Some(PathBuf::from("/tmp/photo.png"))
-    );
-
-    assert!(parse_strict_local_file_url_with_host("file:photo.png", Some("workstation")).is_none());
-    assert!(
-        parse_strict_local_file_url_with_host(
-            "file://remote-host/tmp/photo.png",
-            Some("workstation")
-        )
-        .is_none()
-    );
-    assert!(
-        parse_strict_local_file_url_with_host(
-            "file://user@localhost/tmp/photo.png",
-            Some("workstation")
-        )
-        .is_none()
-    );
-    assert!(
-        parse_strict_local_file_url_with_host(
-            "file://user:pass@localhost/tmp/photo.png",
-            Some("workstation")
-        )
-        .is_none()
-    );
-    assert!(
-        parse_strict_local_file_url_with_host(
-            "file://localhost:8080/tmp/photo.png",
-            Some("workstation")
-        )
-        .is_none()
-    );
-    assert!(
-        parse_strict_local_file_url_with_host("file:///tmp/photo.png?raw=1", Some("workstation"))
-            .is_none()
-    );
-    assert!(
-        parse_strict_local_file_url_with_host("file:///tmp/photo.png#section", Some("workstation"))
-            .is_none()
-    );
-    assert!(
-        parse_strict_local_file_url_with_host("file:///tmp/photo\0.png", Some("workstation"))
-            .is_none()
-    );
-    assert!(
-        parse_strict_local_file_url_with_host("https://example.com/photo.png", Some("workstation"))
-            .is_none()
-    );
-}
-
-#[test]
-fn gnome_copied_files_requires_copy_or_cut_intent_header() {
-    assert_eq!(
-        parse_gnome_copied_files("copy\nfile:///tmp/a.png\n"),
-        Some((GnomeCopiedAction::Copy, vec!["file:///tmp/a.png"]))
-    );
-    assert_eq!(
-        parse_gnome_copied_files("cut\r\nfile:///tmp/a.png"),
-        Some((GnomeCopiedAction::Cut, vec!["file:///tmp/a.png"]))
-    );
-    assert!(parse_gnome_copied_files("move\nfile:///tmp/a.png").is_none());
-    assert!(parse_gnome_copied_files("file:///tmp/a.png").is_none());
-}
 
 #[test]
 fn offer_extraction_filters_supported_formats_and_detects_actual_mime() {

@@ -8,7 +8,7 @@ use zgui::prelude::*;
 use zgui::reactive::{LocalStorage, UnsyncCallback};
 use zgui::view::{AttrName, ListenerOptions, events};
 use zgui::vocab::PointerButton;
-use zgui::{component, css, view};
+use zgui::{component, include_css, view};
 
 pub use crate::appearance::tokens::DataListStyle;
 use crate::ui::support::{node_css_bounds, node_scale};
@@ -16,115 +16,11 @@ pub use zgui_ui::virtualize::{VirtualList, VirtualListProps, VirtualWindow, Virt
 
 const LIST_SHEET: &str = "gds-ui-list";
 
-const LIST_CSS: &str = css!(
-    ".gds-list-surface.gds-list-surface {
-        position: relative;
-        display: flex;
-        flex-direction: column;
-        flex: 1 1 0px;
-        width: 100%;
-        min-width: 0px;
-        min-height: 0px;
-        overflow: hidden;
-        background: transparent;
-        border: none;
-        outline: none;
-        box-shadow: none;
-    }
-    .gds-list-surface.gds-list-surface:focus:not(:focus-visible),
-    .gds-list-surface__scroll.gds-list-surface__scroll:focus:not(:focus-visible),
-    .gds-list-surface .zui-scroll-area__viewport:focus:not(:focus-visible) {
-        outline: none;
-        box-shadow: none;
-    }
-    .gds-list-surface.gds-list-surface:focus-visible,
-    .gds-list-surface__scroll.gds-list-surface__scroll:focus-visible,
-    .gds-list-surface .zui-scroll-area__viewport:focus-visible {
-        outline: 1px solid var(--gds-primary);
-        outline-offset: -1px;
-        box-shadow: none;
-    }
-    .gds-list-surface__scroll.gds-list-surface__scroll {
-        display: block;
-        flex: 1 1 0px;
-        width: 100%;
-        min-width: 0px;
-        min-height: 0px;
-        overflow-y: auto;
-        overflow-x: hidden;
-    }
-    .gds-list-surface .zui-scroll-area[data-orientation=\"vertical\"] > .zui-scroll-area__viewport {
-        overflow-x: hidden;
-    }
-    .gds-list-surface__items {
-        display: flex;
-        flex-direction: column;
-        width: 100%;
-        min-width: 0px;
-    }
-    .gds-list-row {
-        display: flex;
-        flex-direction: row;
-        align-items: center;
-        width: 100%;
-        min-width: 0px;
-        min-height: var(--gds-list-row-height, 40px);
-        padding: var(--gds-list-cell-padding-y, 4px) var(--gds-list-cell-padding-x, 12px);
-        border-radius: var(--gds-list-row-radius, 6px);
-        color: var(--gds-foreground);
-        font-size: var(--gds-list-name-size, var(--gds-text-sm, 14px));
-        overflow: hidden;
-        white-space: nowrap;
-        text-overflow: ellipsis;
-        outline: none;
-        box-shadow: none;
-        transition:
-            background-color var(--gds-motion-fast, 100ms) var(--gds-motion-ease-out, cubic-bezier(0, 0, 0.2, 1)),
-            color var(--gds-motion-fast, 100ms) var(--gds-motion-ease-out, cubic-bezier(0, 0, 0.2, 1));
-    }
-    .gds-list-surface[data-style=\"striped\"] .gds-list-row[data-odd=\"true\"],
-    .gds-list-surface[data-style=\"striped\"] .gds-list-row:not([data-index]):nth-child(even) {
-        background-color: color-mix(in oklab, var(--gds-foreground) 3%, transparent);
-    }
-    .gds-list-row:hover {
-        background-color: var(--gds-hover);
-    }
-    .gds-list-row[data-selected=\"true\"],
-    .gds-list-row[data-selected=\"true\"]:hover {
-        background-color: var(--gds-selection);
-        color: var(--gds-selection-foreground);
-    }
-    .gds-list-row:focus:not(:focus-visible) {
-        outline: none;
-        box-shadow: none;
-    }
-    .gds-list-row:focus-visible {
-        outline: 1px solid var(--gds-primary);
-        outline-offset: -1px;
-        box-shadow: none;
-    }"
-);
+const LIST_CSS: &str = include_css!("list.css");
 
 pub(crate) fn install_list_stylesheets() {
     crate::ui::styles::install_ui_stylesheets();
     zgui::view::install_stylesheet(LIST_SHEET, LIST_CSS);
-}
-
-/// Visual density/alternating style for [`ListSurface`].
-#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
-pub enum ListStyle {
-    #[default]
-    Plain,
-    Striped,
-}
-
-impl ListStyle {
-    const fn attr_value(self) -> &'static str {
-        match self {
-            Self::Plain => "plain",
-            Self::Striped => "striped",
-        }
-    }
 }
 
 /// Geometry helper determining whether a press inside a [`ListSurface`] hit blank space
@@ -196,7 +92,6 @@ struct BlankPressConfig {
 }
 
 fn render_list_surface(
-    style: ListStyle,
     node_ref: Option<NodeRef>,
     blank: BlankPressConfig,
     class: Classes,
@@ -205,7 +100,7 @@ fn render_list_surface(
 ) -> impl IntoView {
     install_list_stylesheets();
     let surface_ref = node_ref.unwrap_or_default();
-    let mut own = Attrs::new().attribute(AttrName::new("data-style"), style.attr_value());
+    let mut own = Attrs::new();
 
     if let Some(on_blank) = blank.on_blank_press {
         let BlankPressConfig {
@@ -286,7 +181,6 @@ fn default_header_height_signal() -> Signal<f32, LocalStorage> {
 #[allow(clippy::too_many_arguments)]
 #[component]
 pub fn ListSurface(
-    #[prop(default = ListStyle::Plain)] style: ListStyle,
     #[prop(optional)] node_ref: Option<NodeRef>,
     #[prop(optional)] scroll_ref: Option<NodeRef>,
     #[prop(into, default = Signal::stored_local(0_usize))] rows: Signal<usize, LocalStorage>,
@@ -304,7 +198,6 @@ pub fn ListSurface(
     children: Children,
 ) -> impl IntoView {
     render_list_surface(
-        style,
         node_ref,
         BlankPressConfig {
             scroll_ref,
@@ -357,75 +250,4 @@ pub fn ListRow(
             {children.into_view_once()}
         }
     }
-}
-
-/// Virtualized [`ListSurface`] building only rows visible inside its scrollport plus `overscan`.
-#[allow(clippy::too_many_arguments)]
-#[component]
-pub fn VirtualizedListSurface<V, F>(
-    #[prop(into)] count: Signal<usize, LocalStorage>,
-    #[prop(into, default = default_row_height_signal())] row_size: Signal<f32, LocalStorage>,
-    #[prop(default = 4)] overscan: usize,
-    #[prop(default = ListStyle::Plain)] list_style: ListStyle,
-    #[prop(into, optional)] label: Option<String>,
-    #[prop(optional)] node_ref: Option<NodeRef>,
-    #[prop(optional)] surface_ref: Option<NodeRef>,
-    #[prop(into, default = Signal::stored_local(0.0_f32))] header_height: Signal<f32, LocalStorage>,
-    #[prop(into, default = Signal::stored_local(0.0_f32))] inset_x: Signal<f32, LocalStorage>,
-    #[prop(into, default = Signal::stored_local(DataListStyle::SCROLLBAR_LANE))]
-    bottom_inset: Signal<f32, LocalStorage>,
-    #[prop(optional)] on_blank_press: Option<UnsyncCallback<()>>,
-    #[prop(into, optional)] class: Classes,
-    #[prop(attrs)] attrs: Attrs,
-    row: F,
-) -> impl IntoView
-where
-    V: IntoView + 'static,
-    F: Fn(usize) -> V + 'static,
-{
-    install_list_stylesheets();
-    let viewport = node_ref.unwrap_or_default();
-    let seen = Virtualize::new(viewport, count, row_size, overscan);
-    let window = Signal::derive_local(move || seen.window());
-    let row = std::rc::Rc::new(row);
-
-    let mut semantics = A11yBinding::new(Role::List);
-    if let Some(text) = label {
-        semantics = semantics.label(text);
-    }
-
-    let scroll_view = AnyView::new(view! {
-        scroll(
-            node_ref = viewport,
-            class = "gds-list-surface__scroll",
-            {..Attrs::new().a11y_from(semantics)}
-        ) {
-            column(
-                class = "gds-list-surface__items",
-                style:padding-top = move || Some(format!("{}px", window.get().lead)),
-                style:padding-bottom = move || Some(format!("{}px", window.get().trail))
-            ) {
-                for index in move || window.get().indices(), key = |index: &usize| *index {
-                    {row(index)}
-                }
-            }
-        }
-    });
-
-    render_list_surface(
-        list_style,
-        surface_ref,
-        BlankPressConfig {
-            scroll_ref: Some(viewport),
-            rows: count,
-            row_height: row_size,
-            header_height,
-            inset_x,
-            bottom_inset,
-            on_blank_press,
-        },
-        class,
-        attrs,
-        scroll_view,
-    )
 }

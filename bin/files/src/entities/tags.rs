@@ -6,22 +6,18 @@ pub use baloo::{Baloo, Error};
 use serde::{Deserialize, Serialize};
 use std::path::PathBuf;
 
-#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize, gds::ConfigEditor)]
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum Backend {
     #[default]
-    #[setting(label = "tags-backend-baloo")]
     Baloo,
 }
 
-#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize, gds::ConfigEditor)]
+#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
 #[serde(default)]
 pub struct Commands {
-    #[setting(label = "tags-backend")]
     pub backend: Backend,
-    #[setting(label = "tags-control-command", help = "tags-command-hint")]
     pub control: Option<PathBuf>,
-    #[setting(label = "tags-kio-command", help = "tags-command-hint")]
     pub kio_client: Option<PathBuf>,
 }
 

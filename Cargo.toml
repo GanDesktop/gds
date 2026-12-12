@@ -1,6 +1,6 @@
 [package]
 name = "gds"
-version = "0.0.7"
+version = "0.0.8"
 edition = "2024"
 rust-version = "1.100"
 autobins = false
@@ -30,7 +30,7 @@ name = "GDS Mail"
 icon = "assets/mail/icon-solid.svg"
 
 [workspace]
-members = ["macros/gds-settings-derive"]
+members = []
 resolver = "3"
 
 [workspace.lints.cargo]
@@ -164,19 +164,20 @@ i18n = ["dep:fluent-bundle", "dep:fluent-syntax", "dep:serde", "dep:thiserror", 
 ui = [
     "app",
     "appearance", "i18n", "persistence", "persistence-settings", "logs", "terminal", "file-inspection",
-    "dep:zgui", "dep:zgui-ui", "dep:zgui-ui-tokens", "dep:zgui-ui-primitives", "dep:zgui-ui-icons",
+    "dep:zgui", "dep:zgui-ui", "dep:zgui-ui-tokens", "dep:zgui-ui-primitives",
     "dep:zgui-image",
-    "dep:gds-settings-derive", "dep:anyhow",
-    "dep:unicode-segmentation", "dep:unicode-width", "dep:chrono", "dep:serde_json",
-    "dep:rust-embed",
+    "dep:anyhow",
+    "dep:unicode-segmentation", "dep:unicode-width", "dep:chrono",
 ]
 context-actions = [
-    "desktop", "persistence", "task-manager", "watch", "dep:directories", "dep:globset",
-    "dep:nix", "dep:serde", "dep:thiserror", "dep:tokio", "dep:tokio-util", "dep:toml",
-    "dep:tracing",
+    "desktop", "task-manager", "watch", "dep:globset", "dep:nix", "dep:serde",
+    "dep:thiserror", "dep:tokio", "dep:tokio-util", "dep:tracing",
+]
+plugins-js = [
+    "context-actions", "i18n", "dep:rquickjs", "dep:rquickjs-sys", "dep:serde_json", "dep:which",
 ]
 files = [
-    "ui", "desktop", "context-actions", "file-tags", "storage", "remote", "dep:clap", "dep:globset",
+    "ui", "desktop", "context-actions", "plugins-js", "file-tags", "storage", "remote", "dep:clap", "dep:globset",
     "dep:mime_guess", "dep:nix", "dep:roxmltree", "dep:trash",
     "dep:tokio-util", "dep:walkdir", "dep:which",
 ]
@@ -211,7 +212,12 @@ portal = [
 gui-tests = ["files", "dep:zgui-platform-headless", "zbus?/p2p"]
 files-e2e = [
     "files",
-    "dep:futures",
+    "dep:zgui-platform-headless",
+    "dep:zgui-render-wgpu",
+    "dep:zgui-render-vector-vello",
+]
+mail-e2e = [
+    "mail",
     "dep:zgui-platform-headless",
     "dep:zgui-render-wgpu",
     "dep:zgui-render-vector-vello",
@@ -234,7 +240,6 @@ tokio = { version = "1", optional = true, features = [
 ] }
 tokio-stream = { version = "0.1", features = ["net", "sync"], optional = true }
 tokio-util = { version = "0.7", features = ["rt"], optional = true }
-futures = { version = "0.3", optional = true }
 futures-lite = { version = "2", optional = true }
 anyhow = { version = "1", optional = true }
 thiserror = { version = "2", optional = true }
@@ -268,6 +273,14 @@ notify = { git = "https://github.com/GanDesktop/notify", branch = "gds-8.2.0", o
 open = { version = "5", optional = true }
 infer = { version = "0.19", default-features = false, optional = true }
 freedesktop-desktop-entry = { version = "0.8", default-features = false, optional = true }
+rquickjs = { version = "0.15", optional = true, features = [
+    "array-buffer",
+    "classes",
+    "futures",
+    "loader",
+    "macro",
+    "parallel",
+] }
 
 # Persistence and SQLite storage.
 toasty = { version = "=0.11.0", features = ["sqlite", "migration", "serde"], optional = true }
@@ -344,13 +357,10 @@ zgui = { git = "https://github.com/GanDesktop/zgui", branch = "gds-0.1.0", featu
 zgui-ui = { git = "https://github.com/GanDesktop/zgui", branch = "gds-0.1.0", optional = true }
 zgui-ui-tokens = { git = "https://github.com/GanDesktop/zgui", branch = "gds-0.1.0", optional = true }
 zgui-ui-primitives = { git = "https://github.com/GanDesktop/zgui", branch = "gds-0.1.0", optional = true }
-zgui-ui-icons = { git = "https://github.com/GanDesktop/zgui", branch = "gds-0.1.0", optional = true }
 zgui-image = { git = "https://github.com/GanDesktop/zgui", branch = "gds-0.1.0", optional = true }
 zgui-platform-headless = { git = "https://github.com/GanDesktop/zgui", branch = "gds-0.1.0", optional = true }
 zgui-render-wgpu = { git = "https://github.com/GanDesktop/zgui", branch = "gds-0.1.0", optional = true }
 zgui-render-vector-vello = { git = "https://github.com/GanDesktop/zgui", branch = "gds-0.1.0", optional = true }
-gds-settings-derive = { path = "macros/gds-settings-derive", optional = true }
-rust-embed = { version = "8", optional = true, features = ["debug-embed"] }
 unicode-segmentation = { version = "1", optional = true }
 unicode-width = { version = "0.2", optional = true }
 
@@ -358,7 +368,6 @@ unicode-width = { version = "0.2", optional = true }
 # The picker matches raw (possibly non-UTF-8) basenames, so globbing is done on
 # `Path` values instead of hand-rolled `String` matching.
 globset = { version = "0.4", optional = true }
-memmap2 = { version = "0.9", optional = true }
 mime_guess = { version = "2", optional = true }
 roxmltree = { version = "0.21", optional = true }
 xdg-mime = { version = "0.4", optional = true }
@@ -376,6 +385,10 @@ which = { version = "8", optional = true }
 
 # Command-line entry points (Files, Agents and Portal).
 clap = { version = "4", features = ["derive", "env"], optional = true }
+
+[target.'cfg(target_os = "freebsd")'.dependencies]
+# `rquickjs-sys` does not ship pre-generated FreeBSD bindings; enable bindgen on FreeBSD only.
+rquickjs-sys = { version = "0.15", optional = true, features = ["bindgen"] }
 
 [target.'cfg(any(target_os = "linux", target_os = "freebsd"))'.dependencies]
 ashpd = { version = "0.13", default-features = false, features = ["tokio", "open_uri", "inhibit", "notification", "documents"], optional = true }
@@ -401,7 +414,6 @@ toml = { version = "0.9" }
 
 [dev-dependencies]
 futures-lite = "2"
-regex = "1"
 serde_json = "1"
 tempfile = "3"
 zgui-platform-headless = { git = "https://github.com/GanDesktop/zgui", branch = "gds-0.1.0" }
@@ -437,3 +449,6 @@ incremental = false
 
 [patch.crates-io]
 rustix = { git = "https://github.com/GanDesktop/rustix", branch = "gds-1.1.5" }
+# Deduplicate `debug_timer 0.1.3` between crates.io (`anyrender_vello_cpu`) and the
+# `GanDesktop/blitz` git workspace so Nix `importCargoLock` never collides on two entries.
+debug_timer = { git = "https://github.com/GanDesktop/blitz", rev = "4fccb38b145de30c3083129d353881255b6f0012" }

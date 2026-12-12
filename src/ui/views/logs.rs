@@ -14,10 +14,10 @@ use zgui::view::install_stylesheet;
 use zgui::view::time::{TimeoutHandle, set_timeout};
 use zgui::view::{ScrollBehavior, ScrollTarget};
 use zgui::vocab::{Key, Modifiers, NamedKey, SharedString};
-use zgui::{component, css, view};
+use zgui::{component, include_css, view};
 use zgui_ui::prelude::*;
 
-pub use window::{OpenLogs, Options, init, is_enabled, open, store};
+pub use window::{Options, init, is_enabled, open, store};
 
 use crate::app::Gds;
 use crate::i18n;
@@ -25,7 +25,7 @@ use crate::service::logs::{Entry, Level, Store};
 use crate::ui::button::{ButtonSize, IconButtonProps};
 use crate::ui::field::InputFieldProps;
 use crate::ui::icon::{IconName, IconProps};
-use crate::ui::task_manager::TaskManagerViewProps;
+use crate::ui::task_manager::{TaskManagerViewProps, toggle_selected_id};
 use crate::ui::tooltip::wrap_tokens;
 use filters::{ALL_KEY, FilterState, level_to_key};
 use navigation::NavigationStep;
@@ -42,188 +42,7 @@ const ROW_HEIGHT: f32 = 22.0;
 const UPDATE_INTERVAL: Duration = Duration::from_millis(50);
 const SHEET: &str = "gds-logs";
 
-const LOGS_CSS: &str = css!(
-    r#"
-.gds-frame.gds-debug-frame {
-    background-color: var(--gds-content-bg, var(--gds-content));
-}
-.gds-debug-frame .gds-titlebar,
-.gds-debug-frame .gds-logs-root {
-    background-color: transparent;
-}
-.gds-logs-root {
-    display: flex;
-    flex-direction: column;
-    flex: 1 1 0;
-    width: 100%;
-    height: 100%;
-    min-width: 0;
-    min-height: 0;
-    overflow: hidden;
-    outline: none;
-    background-color: var(--gds-content-bg, var(--gds-content));
-    color: var(--gds-foreground);
-}
-.gds-logs-tabs {
-    display: flex;
-    flex-direction: column;
-    flex: 1 1 0;
-    width: 100%;
-    height: 100%;
-    min-width: 0;
-    min-height: 0;
-    overflow: hidden;
-}
-.gds-logs-tabs-header {
-    display: flex;
-    flex-direction: row;
-    align-items: center;
-    flex-shrink: 0;
-    padding: 4px 12px;
-}
-.gds-logs-panel {
-    display: flex;
-    flex-direction: column;
-    flex: 1 1 0;
-    width: 100%;
-    height: 100%;
-    min-width: 0;
-    min-height: 0;
-    overflow: hidden;
-}
-.gds-logs-toolbar {
-    display: flex;
-    flex-direction: row;
-    align-items: center;
-    flex-shrink: 0;
-    gap: 8px;
-    padding: 8px;
-    background: transparent;
-}
-.gds-logs-select {
-    width: 140px;
-    flex-shrink: 0;
-}
-.gds-logs-select-target {
-    width: 180px;
-    flex-shrink: 0;
-}
-.gds-logs-search-wrap {
-    flex: 1 1 0;
-    min-width: 0;
-}
-.gds-logs-list-host {
-    display: flex;
-    flex-direction: column;
-    flex: 1 1 0;
-    width: 100%;
-    min-width: 0;
-    min-height: 0;
-    overflow: hidden;
-}
-.gds-logs-list {
-    flex: 1 1 0;
-    width: 100%;
-    height: 100%;
-    min-height: 0;
-    overflow-x: hidden;
-}
-.gds-list-row.gds-logs-row {
-    min-height: 0;
-    display: flex;
-    flex-direction: row;
-    align-items: center;
-    gap: 8px;
-    width: 100%;
-    height: 22px;
-    padding: 0 8px;
-    font-family: var(--gds-font-mono);
-    font-size: var(--gds-text-xs, 12px);
-    cursor: pointer;
-    box-sizing: border-box;
-    white-space: nowrap;
-    overflow: hidden;
-}
-.gds-logs-time {
-    width: 100px;
-    flex-shrink: 0;
-    color: var(--gds-muted-foreground);
-    white-space: nowrap;
-}
-.gds-logs-row[data-selected="true"] .gds-logs-time,
-.gds-logs-row[data-selected="true"] .gds-logs-target {
-    color: inherit;
-}
-.gds-logs-level {
-    width: 44px;
-    flex-shrink: 0;
-    white-space: nowrap;
-}
-.gds-logs-level--default {
-    color: var(--gds-foreground);
-}
-.gds-logs-row[data-selected="true"] .gds-logs-level--default {
-    color: inherit;
-}
-.gds-logs-level--warn {
-    color: var(--gds-warning);
-}
-.gds-logs-level--error {
-    color: var(--gds-error);
-}
-.gds-logs-target {
-    width: 200px;
-    flex-shrink: 0;
-    overflow: hidden;
-    text-overflow: ellipsis;
-    white-space: nowrap;
-    color: var(--gds-muted-foreground);
-}
-.gds-logs-message {
-    flex: 1 1 0;
-    min-width: 0;
-    overflow: hidden;
-    text-overflow: ellipsis;
-    white-space: nowrap;
-}
-.gds-logs-detail {
-    max-height: 180px;
-    flex-shrink: 0;
-    border-top: 1px solid var(--gds-border);
-    background: transparent;
-    padding: 8px;
-    display: flex;
-    flex-direction: row;
-    align-items: flex-start;
-    gap: 8px;
-    min-width: 0;
-}
-.gds-logs-detail-body {
-    flex: 1 1 0;
-    min-width: 0;
-    max-height: 164px;
-    overflow-y: auto;
-    font-family: var(--gds-font-mono);
-    font-size: var(--gds-text-xs, 12px);
-    white-space: pre-wrap;
-    overflow-wrap: anywhere;
-    user-select: text;
-}
-.gds-logs-detail-actions {
-    display: flex;
-    flex-direction: row;
-    align-items: center;
-    flex-shrink: 0;
-    gap: 4px;
-}
-.gds-logs-footer {
-    padding: 4px 8px;
-    background: transparent;
-    color: var(--gds-muted-foreground);
-    font-size: var(--gds-text-xs, 12px);
-}
-"#
-);
+const LOGS_CSS: &str = include_css!("logs.css");
 
 fn format_time(time: std::time::SystemTime) -> String {
     let datetime: DateTime<Utc> = time.into();
@@ -249,11 +68,6 @@ fn level_class(level: Level) -> &'static str {
         Level::Warn => "gds-logs-level--warn",
         Level::Trace | Level::Debug | Level::Info => "gds-logs-level--default",
     }
-}
-
-#[must_use]
-pub(crate) fn toggle_selected_id(current: Option<u64>, clicked: u64) -> Option<u64> {
-    (current != Some(clicked)).then_some(clicked)
 }
 
 fn active_store() -> Option<Store> {
@@ -344,17 +158,6 @@ pub fn LogViewer() -> impl IntoView {
             let pos = list_ref.scroll_position();
             let follow = pos.content_size.height.0 <= 0.0 || pos.is_at_end_vertically();
             snapshot.set(next);
-            let still_present = selected.get_untracked().is_some_and(|sel_id| {
-                let indices = visible.get_untracked();
-                snapshot.with_untracked(|snap| {
-                    indices
-                        .iter()
-                        .any(|&idx| snap.entries.get(idx).is_some_and(|e| e.id == sel_id))
-                })
-            });
-            if !still_present && selected.get_untracked().is_some() {
-                selected.set(None);
-            }
             if follow {
                 scroll_to_tail_pending.set(true);
                 scroll_to_bottom(visible.get_untracked().len());
@@ -516,21 +319,12 @@ pub fn LogViewer() -> impl IntoView {
 
     let selected_entry = Signal::derive_local(move || -> Option<Entry> {
         let sel_id = selected.get()?;
-        let is_visible = visible.with(|indices| {
+        visible.with(|indices| {
             snapshot.with(|snap| {
                 indices
                     .iter()
-                    .any(|&idx| snap.entries.get(idx).is_some_and(|e| e.id == sel_id))
+                    .find_map(|&idx| snap.entries.get(idx).filter(|e| e.id == sel_id).cloned())
             })
-        });
-        if !is_visible {
-            return None;
-        }
-        snapshot.with(|snap| {
-            snap.entries
-                .iter()
-                .find(|entry| entry.id == sel_id)
-                .cloned()
         })
     });
 

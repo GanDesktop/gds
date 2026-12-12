@@ -9,7 +9,7 @@ use std::sync::Arc;
 use gds::service::image::{
     Error, PixelRect,
     ops::{RasterOp, apply_gaussian_blur_from, apply_transform, composite_ops_clipped},
-    tiles::{TileGrid, TileSpec},
+    tiles::compute_tiles,
 };
 use image::RgbaImage;
 use tokio_util::sync::CancellationToken;
@@ -32,7 +32,7 @@ pub struct CompleteComposite {
 /// Immutable straight RGBA tiles shared with the window until replacement pixels are ready.
 #[derive(Clone)]
 pub struct PreparedPayload {
-    pub tiles: Vec<(TileSpec, Arc<RgbaImage>)>,
+    pub tiles: Vec<(PixelRect, Arc<RgbaImage>)>,
     pub width: u32,
     pub height: u32,
 }
@@ -111,7 +111,7 @@ const DISPLAY_TILE_EDGE: u32 = 512;
 
 fn copy_tile(
     image: &RgbaImage,
-    spec: TileSpec,
+    spec: PixelRect,
     cancel: &CancellationToken,
 ) -> Result<Arc<RgbaImage>, Error> {
     if cancel.is_cancelled() {
@@ -137,9 +137,9 @@ pub fn display_tiles(
         return Err(Error::Cancelled);
     }
     let (width, height) = image.dimensions();
-    let grid = TileGrid::compute(width, height, DISPLAY_TILE_EDGE);
-    let mut tiles = Vec::with_capacity(grid.tiles.len());
-    for spec in grid.tiles {
+    let rects = compute_tiles(width, height, DISPLAY_TILE_EDGE);
+    let mut tiles = Vec::with_capacity(rects.len());
+    for spec in rects {
         let pixels = if (spec.width, spec.height) == (width, height) {
             image.clone()
         } else {

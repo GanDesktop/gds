@@ -108,6 +108,14 @@ impl BackgroundTask {
         }
     }
 
+    pub fn set_label(&mut self, label: String) -> bool {
+        if label.is_empty() || self.label == label {
+            return false;
+        }
+        self.label = label;
+        true
+    }
+
     pub fn set_detail(&mut self, detail: Option<String>) -> bool {
         let normalized = detail.filter(|text| !text.is_empty());
         if self.detail == normalized {
@@ -265,6 +273,13 @@ impl BackgroundTasks {
         }
     }
 
+    pub fn set_label(&mut self, key: &str, label: String) -> bool {
+        self.items
+            .iter_mut()
+            .find(|item| item.key == key)
+            .is_some_and(|item| item.set_label(label))
+    }
+
     pub fn set_detail(&mut self, key: &str, detail: Option<String>) -> bool {
         self.items
             .iter_mut()
@@ -415,6 +430,19 @@ impl ConflictSettlement {
     }
 }
 
+/// Request payload for [`Prompt::PluginInput`].
+#[derive(Clone)]
+pub(in crate::pages::workspace) struct PluginInputRequest {
+    pub title: String,
+    pub message: Option<String>,
+    pub initial: String,
+    pub placeholder: Option<String>,
+    pub confirm_label: String,
+    pub password: bool,
+    pub submit: Rc<dyn Fn(String)>,
+    pub settlement: ConflictSettlement,
+}
+
 #[derive(Clone)]
 pub(in crate::pages::workspace) enum Prompt {
     Closed,
@@ -424,6 +452,7 @@ pub(in crate::pages::workspace) enum Prompt {
         submit: Rc<dyn Fn(std::ffi::OsString)>,
     },
     UnlockVolume(UnlockVolumeRequest),
+    PluginInput(PluginInputRequest),
     Conflict {
         mode: transfer::Mode,
         conflict: paste::PasteConflict,
@@ -436,5 +465,6 @@ pub(in crate::pages::workspace) enum Prompt {
         primary: String,
         options: ConfirmOptions,
         accept: Rc<dyn Fn()>,
+        settlement: Option<ConflictSettlement>,
     },
 }

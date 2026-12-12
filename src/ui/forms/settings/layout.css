@@ -1,0 +1,104 @@
+.gds-settings-nav-corner-anchor {
+    position: absolute;
+    inset: 0;
+    pointer-events: none;
+}
+.gds-settings-sidebar {
+    display: flex;
+    flex-direction: column;
+    width: 100%;
+    min-width: 0;
+    gap: 4px;
+    padding: var(--gds-sidebar-padding, 10px);
+    box-sizing: border-box;
+}
+
+.gds-settings-sidebar > .zui-tooltip__trigger {
+    display: flex;
+    width: 100%;
+    min-width: 0;
+}
+
+.gds-settings-content {
+    display: flex;
+    flex-direction: column;
+    flex: 1 1 0%;
+    width: 100%;
+    height: 100%;
+    min-width: 0;
+    min-height: 0;
+    padding: 24px;
+    box-sizing: border-box;
+    outline: none;
+    box-shadow: none;
+}
+
+.gds-settings-content:focus,
+.gds-settings-content:focus-visible {
+    outline: none;
+    box-shadow: none;
+}
+
+.gds-settings-heading {
+    font-size: var(--gds-text-lg, 20px);
+    font-weight: 600;
+    margin-bottom: 20px;
+}
+
+.gds-settings-col {
+    display: flex;
+    flex-direction: column;
+    width: 100%;
+    max-width: 880px;
+    min-width: 0;
+}
+
+.gds-subpage-toolbar-title {
+    display: flex;
+    flex-direction: row;
+    flex: 1 1 0%;
+    align-items: center;
+    align-self: stretch;
+    min-width: 0px;
+    padding: 0px 8px;
+    box-sizing: border-box;
+}
+
+.gds-subpage-toolbar-title-text {
+    font-size: var(--gds-text-sm, 14px);
+    font-weight: 500;
+    line-height: 1.25;
+    color: var(--gds-foreground);
+    overflow: hidden;
+    text-overflow: ellipsis;
+    white-space: nowrap;
+}
+
+.gds-settings-section {
+    display: flex;
+    flex-direction: column;
+    gap: 0px;
+    width: 100%;
+    margin-bottom: 16px;
+}
+
+.gds-settings-section__header {
+    display: flex;
+    flex-direction: column;
+    gap: 2px;
+    padding-top: 8px;
+    padding-bottom: 6px;
+}
+
+.gds-settings-section__title {
+    font-size: var(--gds-text-md, 16px);
+    font-weight: 600;
+    color: var(--gds-foreground);
+}
+
+.gds-settings-section__description {
+    font-size: var(--gds-text-xs, 12px);
+    color: var(--gds-muted-foreground);
+}
+
+.gds-settings-footer { font-size:var(--gds-text-xs, 12px); color:var(--gds-muted-foreground); }

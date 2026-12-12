@@ -46,7 +46,6 @@ pub struct DecodedImage {
     pub format: Format,
     pub rgba: Arc<image::RgbaImage>,
     pub metadata: MetadataBundle,
-    pub was_color_managed: bool,
     pub is_preview_downscaled: bool,
     pub source_bytes: Arc<[u8]>,
 }
@@ -144,7 +143,6 @@ fn decode_internal(
             format,
             rgba: Arc::new(rgba),
             metadata,
-            was_color_managed: false,
             is_preview_downscaled: downscaled,
             source_bytes: raw_bytes,
         });
@@ -158,7 +156,6 @@ fn decode_internal(
             format,
             rgba: Arc::new(decoded.rgba),
             metadata: decoded.metadata,
-            was_color_managed: decoded.was_color_managed,
             is_preview_downscaled: decoded.is_preview_downscaled,
             source_bytes: raw_bytes,
         });
@@ -199,16 +196,12 @@ fn decode_internal(
     let mut rgba = dynamic.into_rgba8();
     check_cancel(cancel)?;
 
-    let was_color_managed = match metadata.raw_icc.as_deref() {
-        Some(icc) if !icc.is_empty() => match color::normalize_icc_to_srgb(&mut rgba, icc) {
-            Ok(applied) => applied,
-            Err(err) => {
-                tracing::warn!(error = %err, "ICC profile conversion failed; keeping raw pixels");
-                false
-            }
-        },
-        _ => false,
-    };
+    if let Some(icc) = metadata.raw_icc.as_deref()
+        && !icc.is_empty()
+        && let Err(err) = color::normalize_icc_to_srgb(&mut rgba, icc)
+    {
+        tracing::warn!(error = %err, "ICC profile conversion failed; keeping raw pixels");
+    }
 
     if is_preview_downscaled {
         if matches!(metadata.technical.orientation, 5..=8) {
@@ -227,55 +220,9 @@ fn decode_internal(
         format,
         rgba: Arc::new(rgba),
         metadata,
-        was_color_managed,
         is_preview_downscaled,
         source_bytes: raw_bytes,
     })
-}
-
-/// Thumbnail output decoded directly from a modern-codec image (AVIF, HEIF, JXL).
-#[cfg(feature = "file-inspection")]
-pub(crate) struct ModernThumbnail {
-    pub image: image::RgbaImage,
-    pub source_dimensions: Option<(u32, u32)>,
-}
-
-/// Decodes a modern-codec image (AVIF, HEIF, JXL) directly into a thumbnail-sized RGBA8 image.
-///
-/// Returns `None` when `bytes` / `path` is not a modern-codec image so callers can continue with
-/// standard `image` crate decoding.
-#[cfg(feature = "file-inspection")]
-pub(crate) fn decode_modern_thumbnail_bytes(
-    bytes: &[u8],
-    path: Option<&Path>,
-    max_edge: u32,
-    max_decoded_bytes: u64,
-) -> Option<Result<ModernThumbnail, Error>> {
-    let format = super::codecs::sniff_modern_format(bytes).or_else(|| {
-        path.and_then(Format::from_path)
-            .filter(|f| f.is_modern_codec())
-    })?;
-    let limits = DecodeLimits {
-        max_file_bytes: u64::MAX,
-        max_edge_px: 32_768,
-        max_decoded_bytes,
-    };
-    let cancel = CancellationToken::new();
-    let result =
-        super::codecs::decode_modern(bytes, format, Some(max_edge.max(1)), limits, &cancel).map(
-            |decoded| {
-                let dims = (
-                    decoded.metadata.technical.width,
-                    decoded.metadata.technical.height,
-                );
-                let source_dimensions = (dims.0 > 0 && dims.1 > 0).then_some(dims);
-                ModernThumbnail {
-                    image: decoded.rgba,
-                    source_dimensions,
-                }
-            },
-        );
-    Some(result)
 }
 
 pub(super) fn check_dimension_and_byte_limits(

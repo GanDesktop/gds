@@ -45,3 +45,7 @@ mail-crypto-import = Import public key or revocation
 mail-crypto-restore = Restore encrypted key backup
 mail-crypto-key-present = Available
 mail-crypto-coverage = Protection covers the message body and its attachments. The subject and delivery headers are visible.
+mail-crypto-protocol = Protection protocol
+mail-crypto-sign-toggle = Digitally sign
+mail-crypto-encrypt-toggle = End-to-end encrypt
+mail-crypto-manage-keys = Manage keys & certificates →

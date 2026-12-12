@@ -204,8 +204,12 @@ fn column_header_resize_drag_tracks_continuous_pointer_moves_without_losing_capt
             let _ = app.appearance().install_window_sheet();
             app.i18n()
                 .install_catalog(files_i18n::prepare(Language::Chinese).expect("Chinese catalog"));
-            let _prefs = preferences::Service::install(preferences::Preferences::default(), &scope)
-                .expect("preferences service");
+            // Disable host-dependent external thumbnailer probing so environments without `bwrap`
+            // (e.g. Nix/CI sandboxes) do not emit an unrelated scaling toast during Grid frames.
+            let mut initial_prefs = preferences::Preferences::default();
+            initial_prefs.thumbnailers.enabled = false;
+            let _prefs =
+                preferences::Service::install(initial_prefs, &scope).expect("preferences service");
             let browser = Browser::new(
                 Default::default(),
                 LaunchOptions {
@@ -457,8 +461,12 @@ fn grid_thumbnails_and_fallbacks_preserve_details_layout_across_selection_change
             let _ = app.appearance().install_window_sheet();
             app.i18n()
                 .install_catalog(files_i18n::prepare(Language::English).expect("English catalog"));
-            let _prefs = preferences::Service::install(preferences::Preferences::default(), &scope)
-                .expect("preferences service");
+            // Disable host-dependent external thumbnailer probing so environments without `bwrap`
+            // (e.g. Nix/CI sandboxes) do not emit an unrelated scaling toast during Grid frames.
+            let mut initial_prefs = preferences::Preferences::default();
+            initial_prefs.thumbnailers.enabled = false;
+            let _prefs =
+                preferences::Service::install(initial_prefs, &scope).expect("preferences service");
             let browser = Browser::new(
                 Default::default(),
                 LaunchOptions {
@@ -678,8 +686,12 @@ fn fresh_launch_ctrl_b_toggles_sidebar_repeatedly_across_frame_zero_transitions_
             let _ = app.appearance().install_window_sheet();
             app.i18n()
                 .install_catalog(files_i18n::prepare(Language::Chinese).expect("Chinese catalog"));
-            let _prefs = preferences::Service::install(preferences::Preferences::default(), &scope)
-                .expect("preferences service");
+            // Disable host-dependent external thumbnailer probing so environments without `bwrap`
+            // (e.g. Nix/CI sandboxes) do not emit an unrelated scaling toast during Grid frames.
+            let mut initial_prefs = preferences::Preferences::default();
+            initial_prefs.thumbnailers.enabled = false;
+            let _prefs =
+                preferences::Service::install(initial_prefs, &scope).expect("preferences service");
             let browser = Browser::new(
                 Default::default(),
                 LaunchOptions {
@@ -935,8 +947,12 @@ fn item_properties_dialog_keeps_stable_height_across_tabs_and_recursive_toggle()
             let _ = app.appearance().install_window_sheet();
             app.i18n()
                 .install_catalog(files_i18n::prepare(Language::English).expect("English catalog"));
-            let _prefs = preferences::Service::install(preferences::Preferences::default(), &scope)
-                .expect("preferences service");
+            // Disable host-dependent external thumbnailer probing so environments without `bwrap`
+            // (e.g. Nix/CI sandboxes) do not emit an unrelated scaling toast during Grid frames.
+            let mut initial_prefs = preferences::Preferences::default();
+            initial_prefs.thumbnailers.enabled = false;
+            let _prefs =
+                preferences::Service::install(initial_prefs, &scope).expect("preferences service");
             let browser = Browser::new(
                 Default::default(),
                 LaunchOptions {
@@ -1114,8 +1130,12 @@ fn grid_labels_keep_whole_pixel_glyph_bounds_across_startup_and_fractional_resiz
             let _ = app.appearance().install_window_sheet();
             app.i18n()
                 .install_catalog(files_i18n::prepare(Language::English).expect("English catalog"));
-            let _prefs = preferences::Service::install(preferences::Preferences::default(), &scope)
-                .expect("preferences service");
+            // Disable host-dependent external thumbnailer probing so environments without `bwrap`
+            // (e.g. Nix/CI sandboxes) do not emit an unrelated scaling toast during Grid frames.
+            let mut initial_prefs = preferences::Preferences::default();
+            initial_prefs.thumbnailers.enabled = false;
+            let _prefs =
+                preferences::Service::install(initial_prefs, &scope).expect("preferences service");
             let mut places = Places::default();
             places.set_view_mode(&start, ViewMode::Grid);
             let browser = Browser::new(

@@ -9,7 +9,7 @@ use zgui::prelude::*;
 use zgui::reactive::{RenderEffect, RwSignal, Signal, UnsyncCallback, on_cleanup_local};
 use zgui::view::install_stylesheet;
 use zgui::vocab::{Key, NamedKey, Role};
-use zgui::{css, view};
+use zgui::{include_css, view};
 use zgui_ui::InputProps;
 
 use crate::pages::workspace::{
@@ -23,42 +23,7 @@ use crate::pages::workspace::{
 use crate::shared::i18n;
 
 const NAME_FORM_SHEET: &str = "gds-files-name-form";
-const NAME_FORM_CSS: &str = css!(
-    r#"
-    .gds-files-name-form {
-        display: flex;
-        flex-direction: column;
-        gap: 12px;
-        width: 100%;
-        min-width: 0px;
-    }
-
-    .gds-files-name-form__title-row {
-        display: flex;
-        flex-direction: row;
-        align-items: center;
-        gap: 8px;
-        min-width: 0px;
-    }
-
-    .gds-files-name-form__title-icon {
-        flex-shrink: 0;
-        color: var(--gds-foreground);
-    }
-
-    .gds-files-name-form__message {
-        margin: 0px;
-        color: var(--gds-muted-foreground);
-        font-size: var(--gds-text-sm, 14px);
-    }
-
-    .gds-files-name-form__error {
-        margin: 0px;
-        color: var(--gds-error);
-        font-size: var(--gds-text-xs, 12px);
-    }
-    "#
-);
+const NAME_FORM_CSS: &str = include_css!("name_form.css");
 
 pub(in crate::pages::workspace) fn render_name_form(
     form: NameForm,

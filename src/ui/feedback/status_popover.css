@@ -1,0 +1,82 @@
+.gds-footer-status-trigger {
+    display: inline-flex;
+    flex-direction: row;
+    align-items: center;
+    gap: 6px;
+    height: 24px;
+    min-width: 24px;
+    padding: 0px 8px;
+    border: 1px solid transparent;
+    border-radius: var(--gds-radius-control, 6px);
+    background-color: transparent;
+    color: var(--gds-muted-foreground);
+    font-family: var(--gds-font-sans);
+    font-size: var(--gds-text-xs, 12px);
+    line-height: 16px;
+    font-variant-numeric: tabular-nums;
+    cursor: pointer;
+    user-select: none;
+    box-sizing: border-box;
+    transition:
+        background-color var(--gds-motion-fast, 100ms) var(--gds-motion-ease-out, cubic-bezier(0, 0, 0.2, 1)),
+        color var(--gds-motion-fast, 100ms) var(--gds-motion-ease-out, cubic-bezier(0, 0, 0.2, 1));
+}
+
+.gds-footer-status-trigger:hover {
+    background-color: var(--gds-hover);
+    color: var(--gds-foreground);
+}
+
+.gds-footer-status-trigger:active,
+.gds-footer-status-trigger[data-open="true"] {
+    background-color: var(--gds-selection);
+    color: var(--gds-selection-foreground);
+}
+
+.gds-footer-status-trigger:focus-visible {
+    outline: 1px solid var(--gds-primary);
+    outline-offset: -1px;
+}
+
+.gds-footer-status-trigger[data-tone="attention"] {
+    color: var(--gds-warning);
+}
+
+.gds-footer-status-trigger[data-tone="offline"] {
+    color: var(--gds-muted-foreground);
+    border-color: var(--gds-border);
+}
+
+.gds-footer-status-trigger__badge {
+    display: inline-flex;
+    align-items: center;
+    justify-content: center;
+    min-width: 16px;
+    height: 16px;
+    padding: 0px 4px;
+    border-radius: 9999px;
+    background-color: color-mix(in srgb, var(--gds-warning) 20%, transparent);
+    color: var(--gds-warning);
+    font-size: var(--gds-text-2xs, 10px);
+    font-weight: 600;
+    font-variant-numeric: tabular-nums;
+}
+
+.zui-popover.gds-footer-status-popover {
+    width: 360px;
+    max-width: calc(100vw - 24px);
+    max-height: min(420px, calc(100vh - 96px));
+    display: flex;
+    flex-direction: column;
+    gap: 0px;
+    padding: 0px;
+    border-radius: 8px;
+    border: 1px solid var(--gds-border);
+    background-color: var(--gds-panel);
+    color: var(--gds-panel-foreground);
+    font-family: var(--gds-font-sans);
+    font-size: var(--gds-text-sm, 14px);
+    box-shadow: var(--gds-elevation-floating);
+    overflow: hidden;
+    box-sizing: border-box;
+}

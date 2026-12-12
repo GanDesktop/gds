@@ -1,6 +1,0 @@
-.mail-tool-notice { padding-block: 8px; }
-.mail-tool-scroll { flex: 1 1 0px; min-height: 0; min-width: 0; overflow-y: auto; }
-.mail-tool-body { width: 100%; max-width: 880px; min-width: 0; padding: 16px 24px; gap: 12px; }
-.mail-tool-body > * { flex-shrink: 0; }
-.mail-tool-section { width: 100%; min-width: 0; gap: 8px; padding-bottom: 12px; border-bottom: 1px solid var(--gds-border); }
-.mail-tool-actions { align-items: center; flex-wrap: wrap; gap: 8px; }

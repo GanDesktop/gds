@@ -27,13 +27,13 @@
 }
 .mail-label-name { min-width: 0; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
 .mail-label-dot { width: 8px; height: 8px; flex: none; border-radius: 4px; }
-.mail-label-gray { background-color: #939b9a; }
-.mail-label-red { background-color: #e06866; }
-.mail-label-orange { background-color: #e28c4e; }
-.mail-label-yellow { background-color: #d2b941; }
-.mail-label-green { background-color: #63b983; }
-.mail-label-blue { background-color: #609ee4; }
-.mail-label-purple { background-color: #b68ad8; }
+.mail-label-gray { background-color: var(--gds-muted-foreground); }
+.mail-label-red { background-color: var(--gds-error); }
+.mail-label-orange { background-color: color-mix(in srgb, var(--gds-warning) 60%, var(--gds-error) 40%); }
+.mail-label-yellow { background-color: var(--gds-warning); }
+.mail-label-green { background-color: var(--gds-success); }
+.mail-label-blue { background-color: var(--gds-primary); }
+.mail-label-purple { background-color: color-mix(in srgb, var(--gds-primary) 55%, var(--gds-error) 45%); }
 .mail-label-saved { max-height: 120px; overflow-y: auto; }
 
 .mail-rule-field { gap: 8px; align-items: center; width: 100%; }

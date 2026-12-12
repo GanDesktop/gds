@@ -3,7 +3,7 @@
 use unicode_segmentation::UnicodeSegmentation;
 use zgui::prelude::*;
 use zgui::reactive::{LocalStorage, Memo};
-use zgui::{component, css, view};
+use zgui::{component, include_css, view};
 use zgui_ui::overlay::OverlayState;
 use zgui_ui::{TooltipContentProps, TooltipProps, TooltipProviderProps, TooltipTriggerProps};
 
@@ -12,69 +12,7 @@ pub use crate::appearance::tokens::TOOLTIP_DELAY;
 
 const WORD_SEGMENT: usize = 16;
 
-const SHEET: &str = css!(
-    r#"
-    .zui-tooltip,
-    .zui-tooltip.gds-tooltip-content {
-        --zui-surface-fill: var(--gds-panel);
-        --zui-surface-ink: var(--gds-panel-foreground);
-        --zui-surface-border: 1px solid var(--gds-border);
-        --zui-surface-radius: 8px;
-        background-color: var(--gds-panel);
-        color: var(--gds-panel-foreground);
-        border: 1px solid var(--gds-border);
-        border-radius: 8px;
-        padding: 6px 10px;
-        max-width: 360px;
-        max-height: 320px;
-        overflow-y: auto;
-        font-family: var(--gds-font-sans);
-        font-size: var(--gds-text-sm, 14px);
-        font-weight: 400;
-        line-height: 1.35;
-        box-shadow: var(--gds-elevation-tooltip);
-    }
-
-    .zui-tooltip .zui-tooltip__arrow {
-        display: none;
-    }
-
-    .zui-tooltip .gds-tooltip-text,
-    .gds-tooltip-text {
-        color: var(--gds-panel-foreground);
-        font-size: var(--gds-text-sm, 14px);
-        line-height: 1.35;
-        white-space: normal;
-        overflow-wrap: anywhere;
-    }
-
-    .gds-tooltip-details {
-        display: flex;
-        flex-direction: column;
-        gap: 4px;
-        max-width: 340px;
-        max-height: 304px;
-        overflow-y: auto;
-    }
-
-    .gds-tooltip-details__title {
-        color: var(--gds-panel-foreground);
-        font-size: var(--gds-text-sm, 14px);
-        font-weight: 600;
-        line-height: 1.35;
-        white-space: normal;
-        overflow-wrap: anywhere;
-    }
-
-    .gds-tooltip-details__item {
-        font-size: var(--gds-text-sm, 14px);
-        color: var(--gds-muted-foreground);
-        line-height: 1.35;
-        white-space: normal;
-        overflow-wrap: anywhere;
-    }
-    "#
-);
+const SHEET: &str = include_css!("tooltip.css");
 
 /// Inserts zero-width break opportunities (`\u{200B}`) after path/token separators (`/`, `\`, `:`,
 /// `-`, `_`) AND every 16 graphemes inside unbroken non-whitespace runs.
@@ -188,13 +126,6 @@ pub fn DetailsTooltip(
             }
         }
     }
-}
-
-/// Build plain tooltip body content matching legacy `tooltip::view(text)` callers.
-#[must_use]
-pub fn view(text: impl Into<String>) -> AnyView {
-    let text = text.into();
-    AnyView::new(view! { TooltipText(text = text) })
 }
 
 #[cfg(test)]

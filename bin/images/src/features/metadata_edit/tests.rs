@@ -19,7 +19,6 @@ fn sample_bundle(editable: EditableFields) -> MetadataBundle {
             orientation: 1,
             icc_profile_name: None,
             has_icc_profile: false,
-            has_embedded_thumbnail: false,
             frame_count: None,
         },
         exif: ExifSummary::default(),

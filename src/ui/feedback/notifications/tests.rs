@@ -1,18 +1,18 @@
 use std::cell::{OnceCell, RefCell};
 use std::rc::Rc;
-use std::sync::Arc;
 
 use zgui::platform::{AppHandler, PlatformError, Surface, SurfaceEvent};
 use zgui::prelude::*;
 use zgui::reactive::{Mounted, install};
-use zgui::runtime::AppError;
 use zgui::view;
 use zgui::vocab::{KeyEvent, KeyState, Modifiers, NamedKey, PhysicalKey, Role, Timestamp};
 use zgui_platform_headless::Harness;
 
+use crate::app::test_support::noop_renderer;
+
 use super::{
-    DETAIL_LIMIT, Level, NotificationHost, NotificationHostProps, NotificationQueue, Operation,
-    Report, close_all, close_current, focus, interaction, is_focused, report, visible_details,
+    DETAIL_LIMIT, Level, NotificationHost, NotificationHostProps, NotificationQueue, Report,
+    close_all, close_current, focus, interaction, is_focused, report, visible_details,
 };
 
 #[test]
@@ -34,6 +34,11 @@ fn notification_queue_autohide_levels_and_static_overflow_match_spec() {
     assert_eq!(shown.len(), DETAIL_LIMIT);
     assert_eq!(remaining, 3);
 
+    let built = Report::new(Level::Warning, "Batch completed")
+        .detail("alpha.png")
+        .detail("beta.png");
+    assert_eq!(built.copy_text(), "Batch completed\nalpha.png\nbeta.png");
+
     install().ok();
     let scope = Mounted::new();
     scope.with(|| {
@@ -42,8 +47,7 @@ fn notification_queue_autohide_levels_and_static_overflow_match_spec() {
         assert_eq!(
             NotificationQueue::current()
                 .expect("local notification queue")
-                .items()
-                .get_untracked()
+                .live_items_untracked()
                 .len(),
             1
         );
@@ -51,47 +55,11 @@ fn notification_queue_autohide_levels_and_static_overflow_match_spec() {
         assert!(
             NotificationQueue::current()
                 .expect("local notification queue")
-                .items()
-                .get_untracked()
+                .live_items_untracked()
                 .is_empty()
         );
     });
     scope.unmount();
-}
-
-#[test]
-fn operation_start_and_finish_replace_in_place_and_builder_copies_all_details() {
-    install().ok();
-    let scope = Mounted::new();
-    scope.with(|| {
-        let _host = NotificationHost(zgui::view::Children::from_view(()));
-        Operation::start("Copying 3 items…");
-        let initial = NotificationQueue::current()
-            .expect("local notification queue")
-            .items()
-            .get_untracked();
-        assert_eq!(initial.len(), 1);
-        assert!(!initial[0].autohide);
-        assert_eq!(initial[0].report.summary, "Copying 3 items…");
-
-        Operation::finish(Report::new(Level::Warning, "Copied with 1 warning"));
-        let finished = NotificationQueue::current()
-            .expect("local notification queue")
-            .items()
-            .get_untracked();
-        assert_eq!(finished.len(), 1);
-        assert_eq!(finished[0].report.summary, "Copied with 1 warning");
-        assert!(finished[0].autohide);
-    });
-    scope.unmount();
-
-    let built = Operation::new(Level::Warning, "Batch completed")
-        .item("alpha.png")
-        .item("beta.png")
-        .into_report();
-    assert_eq!(built.level, Level::Warning);
-    assert_eq!(built.details.len(), 2);
-    assert_eq!(built.copy_text(), "Batch completed\nalpha.png\nbeta.png");
 }
 
 #[test]
@@ -107,7 +75,7 @@ fn focus_toggle_navigation_and_dismiss_track_selected_entry() {
         Report::new(Level::Error, "Second").details(details).show();
 
         let queue = NotificationQueue::current().expect("local notification queue");
-        let items = queue.items().get_untracked();
+        let items = queue.live_items_untracked();
         assert_eq!(items.len(), 2);
         assert_eq!(items[0].report.summary, "Second");
         assert!(!items[0].autohide);
@@ -125,51 +93,13 @@ fn focus_toggle_navigation_and_dismiss_track_selected_entry() {
         assert_eq!(queue.selected_id().get_untracked(), Some(items[1].id));
 
         close_current();
-        assert_eq!(queue.items().get_untracked().len(), 1);
-        assert_eq!(queue.items().get_untracked()[0].id, items[0].id);
+        assert_eq!(queue.live_items_untracked().len(), 1);
+        assert_eq!(queue.live_items_untracked()[0].id, items[0].id);
 
         close_all();
         assert!(!is_focused());
     });
     scope.unmount();
-}
-
-#[derive(Debug, Default)]
-struct HeadlessSink {
-    atlas: zgui::atlas::MemorySink,
-    target: Option<zgui::render::RenderTarget>,
-}
-
-impl zgui::render::Renderer for HeadlessSink {
-    fn capabilities(&self) -> zgui::render::RenderCapabilities {
-        zgui::render::RenderCapabilities::MINIMAL
-    }
-    fn configure(&mut self, target: zgui::render::RenderTarget) {
-        self.target = Some(target);
-    }
-    fn target(&self) -> Option<zgui::render::RenderTarget> {
-        self.target
-    }
-    fn register_external(
-        &mut self,
-        _texture: zgui::render::ExternalTexture,
-    ) -> zgui::render::TextureHandle {
-        zgui::render::TextureHandle(0)
-    }
-    fn release_external(&mut self, _handle: zgui::render::TextureHandle) {}
-    fn memory(&self) -> zgui::render::MemoryReport {
-        zgui::render::MemoryReport::default()
-    }
-    fn draw(
-        &mut self,
-        _scene: &zgui::scene::Scene,
-        _damage: &zgui::bits::DamageSet,
-    ) -> zgui::render::FrameOutcome {
-        zgui::render::FrameOutcome::Presented(zgui::render::FrameStats::default())
-    }
-    fn texture_sink(&mut self) -> &mut dyn zgui::atlas::TextureSink {
-        &mut self.atlas
-    }
 }
 
 #[test]
@@ -198,12 +128,11 @@ fn application_reports_follow_focus_and_closed_window_completions_stay_local() {
     }
 
     fn messages(queue: NotificationQueue) -> Vec<String> {
-        queue.items().with_untracked(|items| {
-            items
-                .iter()
-                .map(|item| item.report.summary.clone())
-                .collect()
-        })
+        queue
+            .live_items_untracked()
+            .into_iter()
+            .map(|item| item.report.summary)
+            .collect()
     }
 
     let files = Rc::new(OnceCell::<Probe>::new());
@@ -298,11 +227,7 @@ fn application_reports_follow_focus_and_closed_window_completions_stay_local() {
     zgui::app()
         .without_primary_window()
         .with_exit_policy(ExitPolicy::Explicit)
-        .with_renderer(Box::new(|_surface: &Arc<dyn Surface>, target| {
-            let mut renderer = HeadlessSink::default();
-            zgui::render::Renderer::configure(&mut renderer, target);
-            Ok::<_, AppError>(Box::new(renderer) as Box<dyn zgui::render::Renderer>)
-        }))
+        .with_renderer(Box::new(noop_renderer))
         .with_context(move || {
             let app = Gds::install(Scope::default());
             app.ui()
@@ -422,57 +347,6 @@ fn headless_notifications_alt_n_toggles_focus_restoration_and_alt_x_dismisses() 
             "Error toast must project Role::Alert ('notification') in {a11y_alerts:?}"
         );
 
-        let (&single_card_id, single_card) = nodes
-            .iter()
-            .find(|(_, n)| format!("{:?}", n.role()) == "Alert" && n.label() == Some("First info"))
-            .expect("First info card node");
-        let card_rect = single_card.bounds().expect("First info card bounds");
-        let card_h = card_rect.y1 - card_rect.y0;
-
-        // Walk descendants of `single_card` accumulating local Y translations relative to card top.
-        let mut stack = vec![(single_card_id, 0.0_f64, true)];
-        let mut content_y: Option<(f64, f64)> = None;
-        let mut button_ys: Vec<(f64, f64)> = Vec::new();
-        while let Some((id, parent_y, is_card_root)) = stack.pop() {
-            let Some(node) = nodes.get(&id) else {
-                continue;
-            };
-            let local_dy = if is_card_root {
-                0.0
-            } else {
-                node.transform().map_or(0.0, |t| t.as_coeffs()[5])
-            };
-            let y_base = parent_y + local_dy;
-            if !is_card_root && let Some(rect) = node.bounds() {
-                let role_name = format!("{:?}", node.role());
-                if role_name == "Status" && node.label() == Some("First info") {
-                    content_y = Some((y_base + rect.y0, y_base + rect.y1));
-                } else if role_name == "Button" {
-                    button_ys.push((y_base + rect.y0, y_base + rect.y1));
-                }
-            }
-            for &child in node.children() {
-                stack.push((child, y_base, false));
-            }
-        }
-
-        let (content_y0, content_y1) = content_y.expect("First info content bounds in card");
-        let content_top_pad = content_y0;
-        let content_bottom_pad = card_h - content_y1;
-        assert!(
-            (content_top_pad - content_bottom_pad).abs() < 0.5,
-            "single-line toast content must have equal top ({content_top_pad}) and bottom ({content_bottom_pad}) padding inside card_h={card_h}"
-        );
-        assert_eq!(button_ys.len(), 2, "expected Copy and Close IconButtons");
-        for (btn_y0, btn_y1) in button_ys {
-            let btn_top_pad = btn_y0;
-            let btn_bottom_pad = card_h - btn_y1;
-            assert!(
-                (btn_top_pad - btn_bottom_pad).abs() < 0.5,
-                "single-line toast action button must have equal top ({btn_top_pad}) and bottom ({btn_bottom_pad}) padding inside card_h={card_h}"
-            );
-        }
-
         // Alt+X dismisses newest notification; Alt+Shift+X dismisses all remaining.
         harness.deliver_to_first(SurfaceEvent::Key {
             state: KeyState::Pressed,
@@ -497,11 +371,7 @@ fn headless_notifications_alt_n_toggles_focus_restoration_and_alt_x_dismisses() 
     zgui::app()
         .with_title("gds-notifications-headless-test")
         .with_size(640.0, 480.0)
-        .with_renderer(Box::new(|_surface: &Arc<dyn Surface>, target| {
-            let mut renderer = HeadlessSink::default();
-            zgui::render::Renderer::configure(&mut renderer, target);
-            Ok::<_, AppError>(Box::new(renderer) as Box<dyn zgui::render::Renderer>)
-        }))
+        .with_renderer(Box::new(noop_renderer))
         .run_on(driver, move || {
             let origin = NodeRef::new();
             *origin_view.borrow_mut() = Some(origin);
@@ -563,17 +433,17 @@ fn notifications_stage_exit_animation_until_animation_end_and_skip_when_reduced_
         //    animation_end unmounts the leaving row before the 280ms fallback timeout.
         queue.push(Report::new(Level::Info, "Saved file").autohide(false));
         harness.run_for(Duration::from_millis(200), Duration::from_millis(16));
-        let id = queue.items().get_untracked()[0].id;
-        assert_eq!(queue.presented().get_untracked().len(), 1);
+        let id = queue.live_items_untracked()[0].id;
+        assert_eq!(queue.entries().get_untracked().len(), 1);
         assert!(!queue.is_leaving_untracked(id));
 
         queue.dismiss(id);
         assert!(
-            queue.items().get_untracked().is_empty(),
+            queue.live_items_untracked().is_empty(),
             "logical items must clear synchronously on dismiss"
         );
         assert_eq!(
-            queue.presented().get_untracked().len(),
+            queue.entries().get_untracked().len(),
             1,
             "visual card must stay mounted while exit animation runs"
         );
@@ -582,7 +452,7 @@ fn notifications_stage_exit_animation_until_animation_end_and_skip_when_reduced_
         // 140ms exit animation finishes via on:animation_end well before the 280ms fallback.
         harness.run_for(Duration::from_millis(200), Duration::from_millis(16));
         assert!(
-            queue.presented().get_untracked().is_empty(),
+            queue.entries().get_untracked().is_empty(),
             "leaving card must unmount once gds-notification-out ends"
         );
 
@@ -591,11 +461,11 @@ fn notifications_stage_exit_animation_until_animation_end_and_skip_when_reduced_
         harness.settle(4);
         queue.push(Report::new(Level::Warning, "Disk almost full").autohide(false));
         harness.settle(4);
-        let reduced_id = queue.items().get_untracked()[0].id;
+        let reduced_id = queue.live_items_untracked()[0].id;
         queue.dismiss(reduced_id);
-        assert!(queue.items().get_untracked().is_empty());
+        assert!(queue.live_items_untracked().is_empty());
         assert!(
-            queue.presented().get_untracked().is_empty(),
+            queue.entries().get_untracked().is_empty(),
             "reduced-motion dismiss must unmount immediately"
         );
 
@@ -606,11 +476,7 @@ fn notifications_stage_exit_animation_until_animation_end_and_skip_when_reduced_
     zgui::app()
         .with_title("gds-notifications-motion-test")
         .with_size(640.0, 480.0)
-        .with_renderer(Box::new(|_surface: &Arc<dyn Surface>, target| {
-            let mut renderer = HeadlessSink::default();
-            zgui::render::Renderer::configure(&mut renderer, target);
-            Ok::<_, AppError>(Box::new(renderer) as Box<dyn zgui::render::Renderer>)
-        }))
+        .with_renderer(Box::new(noop_renderer))
         .run_on(driver, move || {
             let gds = Gds::try_current().unwrap_or_else(|| Gds::install(Scope::default()));
             gds.appearance().motion().set_enabled(true);

@@ -1,0 +1,13 @@
+.gds-themed-icon {
+    display: inline-flex;
+    align-items: center;
+    justify-content: center;
+    flex-shrink: 0;
+    overflow: hidden;
+}
+
+.gds-themed-icon__img {
+    width: 100%;
+    height: 100%;
+    object-fit: contain;
+}

@@ -88,10 +88,9 @@ impl Connector {
     ) {
         let finished = RefCell::new(Some(finished));
         self.0.owner.with(|| {
-            let keyring = Gds::current().keyring();
             Gds::current().tasks().spawn_ui(
                 "Forget remote credentials",
-                async move { keyring.delete(&address).await },
+                async move { gds::service::remote::keyring::delete(&address).await },
                 move |result| {
                     let outcome = result
                         .map_err(|error| error.to_string())

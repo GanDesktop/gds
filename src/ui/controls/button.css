@@ -1,0 +1,184 @@
+.zui-button.gds-button,
+.zui-button.gds-icon-button {
+    --zui-button-ring: 0 0 transparent;
+    box-shadow: none;
+    outline: none;
+    font-family: var(--gds-font-sans);
+}
+
+.zui-button.gds-button:not([data-size="xs"]):not([data-size="sm"]):not([data-size="lg"]):not([data-size^="icon"]) {
+    height: 36px;
+    gap: 8px;
+    font-size: var(--gds-text-sm, 14px);
+}
+
+.zui-button.gds-button[data-size="sm"] {
+    gap: 6px;
+}
+
+.zui-button.gds-button[data-size="xs"] {
+    gap: 4px;
+}
+
+.zui-button.gds-button[data-loading="true"] {
+    opacity: 0.85;
+}
+
+.zui-button.gds-icon-button {
+    padding: 0;
+    display: inline-flex;
+    align-items: center;
+    justify-content: center;
+    position: relative;
+    flex-shrink: 0;
+}
+
+.zui-button.gds-icon-button:not([data-size="icon-xs"]):not([data-size="icon-sm"]):not([data-size="icon-lg"]) {
+    width: var(--gds-icon-button-size, 32px);
+    height: var(--gds-icon-button-size, 32px);
+}
+
+.zui-button.gds-button:not(:disabled):not([data-loading="true"]),
+.zui-button.gds-icon-button:not(:disabled):not([data-loading="true"]) {
+    cursor: pointer;
+}
+
+.zui-button.gds-button:disabled,
+.zui-button.gds-button[data-loading="true"],
+.zui-button.gds-icon-button:disabled,
+.zui-button.gds-icon-button[data-loading="true"] {
+    cursor: default;
+}
+
+.zui-button.gds-button[data-variant="outline"]:not([data-toggled="true"]):not([data-active="true"]),
+.zui-button.gds-icon-button[data-variant="outline"]:not([data-toggled="true"]):not([data-active="true"]) {
+    background-color: var(--gds-control);
+    color: var(--gds-control-foreground);
+    border-color: var(--gds-control-border);
+}
+
+.zui-button.gds-button[data-variant="outline"]:not([data-toggled="true"]):not([data-active="true"]):hover,
+.zui-button.gds-icon-button[data-variant="outline"]:not([data-toggled="true"]):not([data-active="true"]):hover {
+    background-color: var(--gds-control-hover);
+    color: var(--gds-control-foreground);
+    border-color: var(--gds-control-border);
+}
+
+.zui-button.gds-button[data-variant="outline"]:not([data-toggled="true"]):not([data-active="true"]):active,
+.zui-button.gds-icon-button[data-variant="outline"]:not([data-toggled="true"]):not([data-active="true"]):active {
+    background-color: var(--gds-control-pressed);
+    color: var(--gds-control-foreground);
+    border-color: var(--gds-control-border);
+}
+
+.zui-button.gds-button[data-variant="ghost"]:not([data-toggled="true"]):not([data-active="true"]):hover,
+.zui-button.gds-icon-button[data-variant="ghost"]:not([data-toggled="true"]):not([data-active="true"]):hover {
+    background-color: var(--gds-hover);
+    color: inherit;
+}
+
+.zui-button.gds-button[data-variant="ghost"]:not([data-toggled="true"]):not([data-active="true"]):active,
+.zui-button.gds-icon-button[data-variant="ghost"]:not([data-toggled="true"]):not([data-active="true"]):active {
+    background-color: var(--gds-pressed);
+    color: inherit;
+}
+
+.zui-button.gds-button[data-toggled="true"],
+.zui-button.gds-button[data-toggled="true"]:hover,
+.zui-button.gds-button[data-active="true"],
+.zui-button.gds-button[data-active="true"]:hover,
+.zui-button.gds-icon-button[data-toggled="true"],
+.zui-button.gds-icon-button[data-toggled="true"]:hover,
+.zui-button.gds-icon-button[data-active="true"],
+.zui-button.gds-icon-button[data-active="true"]:hover {
+    background-color: var(--gds-selection);
+    color: var(--gds-selection-foreground);
+    border-color: transparent;
+}
+
+.zui-button.gds-button:focus-visible,
+.zui-button.gds-icon-button:focus-visible {
+    --zui-button-ring: 0 0 transparent;
+    box-shadow: none;
+    outline: 1px solid var(--gds-primary);
+    outline-offset: -1px;
+}
+
+.zui-button.gds-button[data-variant="default"]:focus-visible,
+.zui-button.gds-icon-button[data-variant="default"]:focus-visible {
+    border-color: transparent;
+    outline-color: var(--gds-primary-foreground);
+}
+
+.zui-button.gds-button[data-variant="destructive"]:focus-visible,
+.zui-button.gds-icon-button[data-variant="destructive"]:focus-visible {
+    border-color: transparent;
+    outline-color: var(--gds-error-foreground);
+}
+
+.zui-button.gds-button > .gds-keytip-suffix {
+    margin-left: -8px;
+}
+
+.zui-button.gds-button[data-size="sm"] > .gds-keytip-suffix {
+    margin-left: -6px;
+}
+
+.zui-button.gds-button[data-size="xs"] > .gds-keytip-suffix {
+    margin-left: -4px;
+}
+
+.gds-app-menu-button__artwork {
+    position: relative;
+    display: flex;
+    align-items: center;
+    justify-content: center;
+    width: var(--gds-app-menu-icon-size, 24px);
+    height: var(--gds-app-menu-icon-size, 24px);
+    pointer-events: none;
+}
+
+.gds-app-menu-button__brand {
+    display: flex;
+    align-items: center;
+    justify-content: center;
+    width: var(--gds-app-menu-icon-size, 24px);
+    height: var(--gds-app-menu-icon-size, 24px);
+    color: var(--gds-foreground);
+    opacity: 1;
+    transform: scale(1);
+    transition:
+        opacity var(--gds-motion-fast, 100ms) var(--gds-motion-ease-out, ease-out),
+        transform var(--gds-motion-fast, 100ms) var(--gds-motion-ease-out, ease-out);
+}
+
+.gds-app-menu-button__glyph {
+    position: absolute;
+    opacity: 0;
+    transform: scale(0.85);
+    color: var(--gds-foreground);
+    transition:
+        opacity var(--gds-motion-fast, 100ms) var(--gds-motion-ease-out, ease-out),
+        transform var(--gds-motion-fast, 100ms) var(--gds-motion-ease-out, ease-out);
+}
+
+/* Application menu swaps brand mark -> Menu icon strictly on pointer :hover, never :focus-visible. */
+.zui-button.gds-app-menu-button:focus-visible:not(:hover) .gds-app-menu-button__brand {
+    opacity: 1;
+    transform: scale(1);
+}
+
+.zui-button.gds-app-menu-button:focus-visible:not(:hover) .gds-app-menu-button__glyph {
+    opacity: 0;
+    transform: scale(0.85);
+}
+
+.zui-button.gds-app-menu-button:hover .gds-app-menu-button__brand {
+    opacity: 0;
+    transform: scale(0.88);
+}
+
+.zui-button.gds-app-menu-button:hover .gds-app-menu-button__glyph {
+    opacity: 1;
+    transform: scale(1);
+}

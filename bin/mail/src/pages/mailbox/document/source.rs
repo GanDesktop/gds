@@ -88,10 +88,10 @@ impl Source {
                     row(class = "mail-source-tools") {
                         {move || (page_count() > 1).then(|| view! {
                             row(class = "mail-source-tools") {
-                                IconButton(icon = IconName::ArrowLeft, label = text("mail-source-previous"),
+                                IconButton(size = ButtonSize::IconSm, icon = IconName::ArrowLeft, label = text("mail-source-previous"),
                                     disabled = Signal::derive_local(move || page.get() == 0), on:click = move |_| page.update(|p| *p = p.saturating_sub(1))) {}
-                                text {{move || format!("{} / {}", page.get() + 1, page_count())}}
-                                IconButton(icon = IconName::ArrowRight, label = text("mail-source-next"),
+                                text(class = "mail-page-counter") {{move || format!("{} / {}", page.get() + 1, page_count())}}
+                                IconButton(size = ButtonSize::IconSm, icon = IconName::ArrowRight, label = text("mail-source-next"),
                                     disabled = Signal::derive_local(move || page.get() + 1 >= page_count()),
                                     on:click = move |_| { if page.get_untracked() + 1 < page_count() {page.update(|p| *p += 1);} }) {}
                             }
@@ -100,6 +100,8 @@ impl Source {
                             on:click = move |_| raw.with_value(|bytes| clipboard::copy(printable(&bytes[..header_len]), status))) {{text("mail-copy-headers")}}
                         Button(size = ButtonSize::Sm, variant = ButtonVariant::Outline,
                             on:click = move |_| { open.set(false); files.save(file.get_value()); }) {{text("mail-save-eml")}}
+                        Button(size = ButtonSize::Sm, variant = ButtonVariant::Ghost,
+                            on:click = move |_| open.set(false)) {{text("mail-close")}}
                     }
                 }
             }

@@ -1,77 +1,12 @@
-//! Domain types and validated TOML schema for GDS native context-menu actions.
+//! Shared domain types and declarative predicate parsers for GDS Files context-menu extensions.
 
-use std::{
-    collections::BTreeMap,
-    path::{Path, PathBuf},
-    time::Duration,
-};
+use std::path::{Path, PathBuf};
 
+#[cfg(not(any(feature = "plugins-js", test)))]
+use globset::GlobSet;
+#[cfg(any(feature = "plugins-js", test))]
 use globset::{GlobBuilder, GlobSet, GlobSetBuilder};
 use serde::Deserialize;
-
-use crate::service::desktop::entry::sanitize_display_text;
-
-/// Supported schema version for `actions/*.toml` files.
-pub const SCHEMA_VERSION: u32 = 1;
-
-/// Default upper bound on per-item command launches when multi-selecting with singular tokens.
-pub const DEFAULT_MAX_SPAWNS: usize = 16;
-
-/// Hard ceiling on `max_spawns` to prevent accidental fork-bomb configurations.
-pub const MAX_ALLOWED_SPAWNS: usize = 64;
-
-/// Localized display text (`"Label"` or `{ default = "Label", "zh-CN" = "标签" }`).
-#[derive(Clone, Debug, PartialEq, Eq, Deserialize)]
-#[serde(untagged)]
-pub enum LocalizedText {
-    Plain(String),
-    Localized(BTreeMap<String, String>),
-}
-
-impl LocalizedText {
-    /// Resolve the best non-empty sanitized label for `locales` (in Desktop Entry preference order).
-    #[must_use]
-    pub fn resolve(&self, locales: &[String]) -> Option<String> {
-        match self {
-            Self::Plain(raw) => {
-                let clean = sanitize_display_text(raw);
-                (!clean.is_empty()).then_some(clean)
-            }
-            Self::Localized(map) => {
-                let normalized: Vec<(String, String)> = map
-                    .iter()
-                    .filter_map(|(key, value)| {
-                        let clean = sanitize_display_text(value);
-                        if clean.is_empty() {
-                            return None;
-                        }
-                        let norm_key = key.trim().replace('-', "_").to_ascii_lowercase();
-                        (!norm_key.is_empty()).then_some((norm_key, clean))
-                    })
-                    .collect();
-
-                for locale in locales {
-                    let wanted = locale.trim().replace('-', "_").to_ascii_lowercase();
-                    if let Some((_, text)) = normalized.iter().find(|(k, _)| *k == wanted) {
-                        return Some(text.clone());
-                    }
-                }
-                for fallback_key in ["default", "en", "en_us"] {
-                    if let Some((_, text)) = normalized.iter().find(|(k, _)| k == fallback_key) {
-                        return Some(text.clone());
-                    }
-                }
-                normalized.first().map(|(_, text)| text.clone())
-            }
-        }
-    }
-
-    /// Whether this text contains at least one non-empty sanitized translation.
-    #[must_use]
-    pub fn has_content(&self) -> bool {
-        self.resolve(&[]).is_some()
-    }
-}
 
 /// Icon descriptor declared on a menu or action entry.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -111,7 +46,7 @@ pub enum TargetSurface {
     Both,
 }
 
-/// Selection cardinality rule compiled from TOML shorthand or range table.
+/// Selection cardinality rule compiled from shorthand keywords or range constraints.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum CountRule {
     Any,
@@ -189,17 +124,6 @@ impl Capabilities {
     }
 }
 
-/// How an action command is executed.
-#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Deserialize)]
-#[serde(rename_all = "snake_case")]
-pub enum ExecutionMode {
-    #[default]
-    Detached,
-    ExternalTerminal,
-    EmbeddedTerminal,
-    Background,
-}
-
 /// Tab lifetime behavior after a command running inside the embedded Terminal Dock exits.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Deserialize)]
 #[serde(rename_all = "snake_case")]
@@ -208,26 +132,6 @@ pub enum CloseOnExit {
     Never,
     OnSuccess,
     Always,
-}
-
-/// Notification policy for `ExecutionMode::Background` completions.
-#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Deserialize)]
-#[serde(rename_all = "snake_case")]
-pub enum BackgroundNotify {
-    #[default]
-    Always,
-    OnError,
-    Never,
-}
-
-/// Working directory strategy for launching an action.
-#[derive(Clone, Debug, Default, PartialEq, Eq)]
-pub enum CwdPolicy {
-    #[default]
-    Parent,
-    Current,
-    Home,
-    Explicit(PathBuf),
 }
 
 /// Positive/negative lowercase string matcher (used for schemes, MIME rules, and extensions).
@@ -285,183 +189,14 @@ pub struct Predicate {
     pub capabilities: Vec<CapabilityRule>,
 }
 
-/// One typed placeholder code supported inside `argv` templates.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub enum Placeholder {
-    /// `%f` (singular local path)
-    FilePath,
-    /// `%F` (plural local paths)
-    FilePaths,
-    /// `%u` (singular URI)
-    Uri,
-    /// `%U` (plural URIs)
-    Uris,
-    /// `%b` (singular basename)
-    Basename,
-    /// `%B` (plural basenames)
-    Basenames,
-    /// `%d` (singular parent directory)
-    ParentDir,
-    /// `%D` (plural parent directories)
-    ParentDirs,
-    /// `%w` (singular basename without extension)
-    Stem,
-    /// `%W` (plural basenames without extension)
-    Stems,
-    /// `%x` (singular extension without leading dot)
-    Extension,
-    /// `%X` (plural extensions without leading dot)
-    Extensions,
-    /// `%C` (current directory path)
-    CurrentDir,
-    /// `%c` (selected item count)
-    Count,
-}
-
-impl Placeholder {
-    #[must_use]
-    pub const fn is_plural(self) -> bool {
-        matches!(
-            self,
-            Self::FilePaths
-                | Self::Uris
-                | Self::Basenames
-                | Self::ParentDirs
-                | Self::Stems
-                | Self::Extensions
-        )
-    }
-
-    #[must_use]
-    pub const fn is_singular_target(self) -> bool {
-        matches!(
-            self,
-            Self::FilePath
-                | Self::Uri
-                | Self::Basename
-                | Self::ParentDir
-                | Self::Stem
-                | Self::Extension
-        )
-    }
-
-    #[must_use]
-    pub const fn from_code(code: char) -> Option<Self> {
-        match code {
-            'f' => Some(Self::FilePath),
-            'F' => Some(Self::FilePaths),
-            'u' => Some(Self::Uri),
-            'U' => Some(Self::Uris),
-            'b' => Some(Self::Basename),
-            'B' => Some(Self::Basenames),
-            'd' => Some(Self::ParentDir),
-            'D' => Some(Self::ParentDirs),
-            'w' => Some(Self::Stem),
-            'W' => Some(Self::Stems),
-            'x' => Some(Self::Extension),
-            'X' => Some(Self::Extensions),
-            'C' => Some(Self::CurrentDir),
-            'c' => Some(Self::Count),
-            _ => None,
-        }
-    }
-}
-
-/// Segment inside an inline-expanded argument token.
-#[derive(Clone, Debug, PartialEq, Eq)]
-pub enum ArgPart {
-    Literal(String),
-    Placeholder(Placeholder),
-}
-
-/// Validated argument template for one `argv` slot.
-#[derive(Clone, Debug, PartialEq, Eq)]
-pub enum ArgTemplate {
-    /// Standalone plural placeholder expanding to `N` separate `OsString` arguments.
-    Plural(Placeholder),
-    /// Sequence of literals and singular/scalar placeholders concatenated into one `OsString`.
-    Single(Vec<ArgPart>),
-}
-
-/// Command launch representation: explicit TOML `argv` or drop-in executable script.
-#[derive(Clone, Debug, PartialEq, Eq)]
-pub enum CommandSpec {
-    Argv(Vec<ArgTemplate>),
-    Script(PathBuf),
-}
-
-/// Execution specification attached to a validated [`ActionSpec`].
-#[derive(Clone, Debug, PartialEq, Eq)]
-pub struct RunSpec {
-    pub command: CommandSpec,
-    pub cwd: CwdPolicy,
-    pub mode: ExecutionMode,
-    pub close_on_exit: CloseOnExit,
-    pub notify: BackgroundNotify,
-    pub timeout: Option<Duration>,
-    pub max_spawns: usize,
-    pub env: Vec<(String, String)>,
-}
-
-/// Where an action or menu definition originated on disk.
-#[derive(Clone, Debug, PartialEq, Eq)]
-pub enum ActionSource {
-    Toml { path: PathBuf, user_owned: bool },
-    Script { path: PathBuf, user_owned: bool },
-}
-
-/// Validated custom submenu definition.
-#[derive(Clone, Debug, PartialEq, Eq)]
-pub struct MenuSpec {
-    pub id: String,
-    pub source: ActionSource,
-    pub label: LocalizedText,
-    pub icon: Option<IconSpec>,
-    pub parent: Option<String>,
-    pub placement: Placement,
-    pub order: i32,
-    pub is_script_folder: bool,
-}
-
-/// Validated custom context-menu action definition.
-#[derive(Clone, Debug)]
-pub struct ActionSpec {
-    pub id: String,
-    pub source: ActionSource,
-    pub label: LocalizedText,
-    pub tooltip: Option<LocalizedText>,
-    pub icon: Option<IconSpec>,
-    pub submenu: Option<String>,
-    pub placement: Placement,
-    pub order: i32,
-    pub destructive: bool,
-    pub predicate: Predicate,
-    pub run: RunSpec,
-    pub is_script: bool,
-}
-
 // ---------------------------------------------------------------------------
-// Raw TOML schema deserialization & validation
+// Raw declarative predicate & icon deserialization helpers
 // ---------------------------------------------------------------------------
 
-#[derive(Debug, Deserialize)]
-#[serde(deny_unknown_fields)]
-pub(super) struct RawActionsFile {
-    #[serde(default = "default_version")]
-    pub version: u32,
-    #[serde(default)]
-    pub menus: Vec<RawMenu>,
-    #[serde(default)]
-    pub actions: Vec<RawAction>,
-}
-
-const fn default_version() -> u32 {
-    SCHEMA_VERSION
-}
-
+#[cfg(feature = "plugins-js")]
 #[derive(Debug, Deserialize)]
 #[serde(untagged)]
-pub(super) enum RawIcon {
+pub(crate) enum RawIcon {
     Shorthand(String),
     Detailed {
         builtin: Option<String>,
@@ -471,22 +206,10 @@ pub(super) enum RawIcon {
     },
 }
 
-#[derive(Debug, Deserialize)]
-#[serde(deny_unknown_fields)]
-pub(super) struct RawMenu {
-    pub id: String,
-    pub label: LocalizedText,
-    pub icon: Option<RawIcon>,
-    pub parent: Option<String>,
-    #[serde(default)]
-    pub placement: Placement,
-    #[serde(default)]
-    pub order: i32,
-}
-
+#[cfg(feature = "plugins-js")]
 #[derive(Debug, Deserialize)]
 #[serde(untagged)]
-pub(super) enum RawSelection {
+pub(crate) enum RawSelection {
     Keyword(String),
     ExactOne(usize),
     Detailed {
@@ -496,59 +219,28 @@ pub(super) enum RawSelection {
     },
 }
 
+#[cfg(feature = "plugins-js")]
 #[derive(Debug, Default, Deserialize)]
 #[serde(default, deny_unknown_fields)]
-pub(super) struct RawWhen {
+pub(crate) struct RawWhen {
     pub surface: TargetSurface,
     pub selection: Option<RawSelection>,
     pub schemes: Option<Vec<String>>,
     pub kinds: Vec<EntryKindFilter>,
+    #[serde(alias = "mimeTypes")]
     pub mime_types: Vec<String>,
     pub extensions: Vec<String>,
     pub basenames: Vec<String>,
+    #[serde(alias = "caseSensitive")]
     pub case_sensitive: Option<bool>,
     pub folders: Vec<String>,
     pub capabilities: Vec<String>,
+    #[serde(alias = "tryExec")]
     pub try_exec: Vec<String>,
 }
 
-#[derive(Debug, Deserialize)]
-#[serde(deny_unknown_fields)]
-pub(super) struct RawRun {
-    pub argv: Vec<String>,
-    pub cwd: Option<String>,
-    #[serde(default)]
-    pub mode: ExecutionMode,
-    #[serde(default)]
-    pub close_on_exit: CloseOnExit,
-    #[serde(default)]
-    pub notify: BackgroundNotify,
-    pub timeout_secs: Option<u64>,
-    pub max_spawns: Option<usize>,
-    #[serde(default)]
-    pub env: BTreeMap<String, String>,
-}
-
-#[derive(Debug, Deserialize)]
-#[serde(deny_unknown_fields)]
-pub(super) struct RawAction {
-    pub id: String,
-    pub label: LocalizedText,
-    pub tooltip: Option<LocalizedText>,
-    pub icon: Option<RawIcon>,
-    pub submenu: Option<String>,
-    #[serde(default)]
-    pub placement: Placement,
-    #[serde(default)]
-    pub order: i32,
-    #[serde(default)]
-    pub destructive: bool,
-    #[serde(default)]
-    pub when: RawWhen,
-    pub run: RawRun,
-}
-
-pub(super) fn parse_icon(raw: RawIcon) -> Result<IconSpec, String> {
+#[cfg(feature = "plugins-js")]
+pub(crate) fn parse_icon(raw: RawIcon) -> Result<IconSpec, String> {
     match raw {
         RawIcon::Shorthand(value) => {
             let trimmed = value.trim();
@@ -580,7 +272,7 @@ pub(super) fn parse_icon(raw: RawIcon) -> Result<IconSpec, String> {
                 + usize::from(path.is_some());
             if specified != 1 {
                 return Err(
-                    "icon table must specify exactly one of `builtin`, `theme`, or `path`"
+                    "icon object must specify exactly one of `builtin`, `theme`, or `path`"
                         .to_owned(),
                 );
             }
@@ -604,7 +296,8 @@ pub(super) fn parse_icon(raw: RawIcon) -> Result<IconSpec, String> {
     }
 }
 
-pub(super) fn parse_selection(
+#[cfg(feature = "plugins-js")]
+pub(crate) fn parse_selection(
     raw: Option<RawSelection>,
     surface: TargetSurface,
 ) -> Result<CountRule, String> {
@@ -628,9 +321,7 @@ pub(super) fn parse_selection(
         RawSelection::Detailed { min, max, exact } => {
             if let Some(exact_list) = exact {
                 if min.is_some() || max.is_some() {
-                    return Err(
-                        "selection table cannot combine `exact` with `min`/`max`".to_owned()
-                    );
+                    return Err("selection rule cannot combine `exact` with `min`/`max`".to_owned());
                 }
                 if exact_list.is_empty() {
                     return Err("selection `exact` list cannot be empty".to_owned());
@@ -648,29 +339,8 @@ pub(super) fn parse_selection(
     }
 }
 
-pub(super) fn parse_cwd(raw: Option<String>) -> Result<CwdPolicy, String> {
-    let Some(raw) = raw else {
-        return Ok(CwdPolicy::Parent);
-    };
-    let trimmed = raw.trim();
-    match trimmed {
-        "" | "parent" => Ok(CwdPolicy::Parent),
-        "current" => Ok(CwdPolicy::Current),
-        "home" => Ok(CwdPolicy::Home),
-        other => {
-            let path = Path::new(other);
-            if path.is_absolute() {
-                Ok(CwdPolicy::Explicit(path.to_path_buf()))
-            } else {
-                Err(format!(
-                    "invalid cwd `{other}` (expected parent, current, home, or an absolute path)"
-                ))
-            }
-        }
-    }
-}
-
-pub(super) fn parse_pattern_list(raw: Vec<String>, strip_leading_dot: bool) -> PatternList {
+#[cfg(any(feature = "plugins-js", test))]
+pub(crate) fn parse_pattern_list(raw: Vec<String>, strip_leading_dot: bool) -> PatternList {
     let mut list = PatternList::default();
     for entry in raw {
         let trimmed = entry.trim();
@@ -702,7 +372,8 @@ pub(super) fn parse_pattern_list(raw: Vec<String>, strip_leading_dot: bool) -> P
     list
 }
 
-pub(super) fn compile_glob_filter(
+#[cfg(any(feature = "plugins-js", test))]
+pub(crate) fn compile_glob_filter(
     patterns: &[String],
     case_sensitive: bool,
     literal_separator: bool,
@@ -759,7 +430,8 @@ pub(super) fn compile_glob_filter(
     Ok(GlobFilter { include, exclude })
 }
 
-pub(super) fn parse_capabilities(raw: &[String]) -> Result<Vec<CapabilityRule>, String> {
+#[cfg(any(feature = "plugins-js", test))]
+pub(crate) fn parse_capabilities(raw: &[String]) -> Result<Vec<CapabilityRule>, String> {
     let mut rules = Vec::new();
     for entry in raw {
         let trimmed = entry.trim();
@@ -790,75 +462,7 @@ pub(super) fn parse_capabilities(raw: &[String]) -> Result<Vec<CapabilityRule>, 
     Ok(rules)
 }
 
-pub(super) fn parse_argv_templates(raw_argv: &[String]) -> Result<Vec<ArgTemplate>, String> {
-    if raw_argv.is_empty() {
-        return Err("`run.argv` must contain at least an executable".to_owned());
-    }
-    let mut parsed = Vec::with_capacity(raw_argv.len());
-    for (idx, token) in raw_argv.iter().enumerate() {
-        if idx == 0 && token.trim().is_empty() {
-            return Err("`run.argv[0]` executable cannot be empty".to_owned());
-        }
-        let template = parse_single_arg_template(token, idx == 0)?;
-        parsed.push(template);
-    }
-    Ok(parsed)
-}
-
-fn parse_single_arg_template(token: &str, is_program: bool) -> Result<ArgTemplate, String> {
-    if token.len() == 2
-        && let Some(code) = token.strip_prefix('%').and_then(|s| s.chars().next())
-        && let Some(placeholder) = Placeholder::from_code(code)
-        && placeholder.is_plural()
-    {
-        if is_program {
-            return Err(format!(
-                "plural placeholder `{token}` cannot be used as executable (`argv[0]`)"
-            ));
-        }
-        return Ok(ArgTemplate::Plural(placeholder));
-    }
-
-    let mut parts = Vec::new();
-    let mut literal = String::new();
-    let mut chars = token.chars();
-
-    while let Some(ch) = chars.next() {
-        if ch != '%' {
-            literal.push(ch);
-            continue;
-        }
-        let Some(next) = chars.next() else {
-            return Err(format!(
-                "dangling `%` at end of argument `{token}` (use `%%` for a literal `%`)"
-            ));
-        };
-        if next == '%' {
-            literal.push('%');
-            continue;
-        }
-        let Some(placeholder) = Placeholder::from_code(next) else {
-            return Err(format!(
-                "unknown placeholder `%{next}` in argument `{token}` (use `%%` for a literal `%`)"
-            ));
-        };
-        if placeholder.is_plural() {
-            return Err(format!(
-                "plural placeholder `%{next}` must be a standalone argv element, not embedded in `{token}`"
-            ));
-        }
-        if !literal.is_empty() {
-            parts.push(ArgPart::Literal(std::mem::take(&mut literal)));
-        }
-        parts.push(ArgPart::Placeholder(placeholder));
-    }
-
-    if !literal.is_empty() || parts.is_empty() {
-        parts.push(ArgPart::Literal(literal));
-    }
-    Ok(ArgTemplate::Single(parts))
-}
-
+#[cfg(feature = "plugins-js")]
 fn normalize_opt_string(value: Option<String>) -> Option<String> {
     value.map(|v| v.trim().to_owned()).filter(|v| !v.is_empty())
 }

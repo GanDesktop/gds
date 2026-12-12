@@ -69,7 +69,7 @@ impl Scheme {
                 input,
                 parser
                     .hostname
-                    .get_or_init(gds::service::desktop::recent_files::local_hostname)
+                    .get_or_init(gds::service::desktop::file_uri::local_hostname)
                     .as_deref(),
             ),
             Self::Remote(protocol) => parse_remote(input, protocol),
@@ -219,12 +219,9 @@ fn parse_file_with_host(
     input: &str,
     local_hostname: Option<&str>,
 ) -> Result<Location, AddressError> {
-    gds::service::desktop::recent_files::parse_strict_local_file_url_with_host(
-        input,
-        local_hostname,
-    )
-    .map(|path| Location::from(&path))
-    .ok_or_else(|| AddressError::Invalid(input.to_owned()))
+    gds::service::desktop::file_uri::parse_strict_local_file_url_with_host(input, local_hostname)
+        .map(|path| Location::from(&path))
+        .ok_or_else(|| AddressError::Invalid(input.to_owned()))
 }
 
 fn parse_remote(input: &str, expected: Protocol) -> Result<Location, AddressError> {

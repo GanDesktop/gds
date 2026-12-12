@@ -3,6 +3,7 @@ use gds::ui::{
     button::{ButtonProps, ButtonSize, ButtonVariant},
     dialog::{ConfirmDialogProps, DialogDecision, DialogSize, DialogTitleProps, ModalDialogProps},
     field::InputFieldProps,
+    spinner::SpinnerProps,
 };
 use zgui::reactive::UnsyncCallback;
 use zgui_ui_primitives::Binding;
@@ -27,15 +28,64 @@ pub(super) fn paged<T: 'static>(items: Vec<T>, draw: impl Fn(&T) -> AnyView + 's
         }}
         {(count>PAGE).then(||view!{row(class="mail-org-controls"){
             Button(size=ButtonSize::Sm,variant=ButtonVariant::Outline,disabled=Signal::derive_local(move||offset.get()==0),on:click=move |_|offset.update(|n|*n=n.saturating_sub(PAGE))){{text("mail-rules-prev")}}
-            text{{move||format!("{}–{} / {}",offset.get()+1,(offset.get()+PAGE).min(count),count)}}
+            text(class="mail-tabular"){{move||format!("{}–{} / {}",offset.get()+1,(offset.get()+PAGE).min(count),count)}}
             Button(size=ButtonSize::Sm,variant=ButtonVariant::Outline,disabled=Signal::derive_local(move||offset.get()+PAGE>=count),on:click=move |_|offset.update(|n|*n+=PAGE)){{text("mail-rules-next")}}
         }})}
     }})
 }
 impl Organize {
+    pub(in crate::pages::mailbox) fn embedded_rules(
+        self,
+        mail: Mailbox,
+        kind: crate::pages::mailbox::workspace::RulesTab,
+    ) -> AnyView {
+        use crate::pages::mailbox::workspace::RulesTab;
+        self.embedded.set(true);
+        match kind {
+            RulesTab::Local => self.open_rules(mail),
+            RulesTab::Sieve => self.open_sieve(mail),
+            RulesTab::Junk => self.open_junk(mail),
+        }
+        zgui::reactive::on_cleanup_local(move || {
+            let _ = self.embedded.try_set(false);
+            let _ = self.dialog.try_update(|d| {
+                if matches!(
+                    d,
+                    Some(
+                        Dialog::Rules(_)
+                            | Dialog::Sieve(_)
+                            | Dialog::Junk(_)
+                            | Dialog::JunkLoading(_)
+                    )
+                ) {
+                    *d = None;
+                }
+            });
+        });
+        AnyView::new(view! {
+            column(class = "mail-settings-embedded") {
+                {move || self.dialog.get().map(|dialog| match dialog {
+                    Dialog::Sieve(panel) => self.sieve_view(mail, panel),
+                    Dialog::Rules(panel) => self.rule_view(mail, panel),
+                    Dialog::Junk(status) => self.junk_view(mail, status),
+                    Dialog::JunkLoading(_) => AnyView::new(view! {
+                        row(class="mail-org-controls") {
+                            Spinner(size = 14.0)
+                            text(class="mail-org-help"){{text("mail-rules-loading")}}
+                        }
+                    }),
+                    _ => AnyView::new(()),
+                })}
+                {move || (!self.notice.get().is_empty()).then(|| view! {
+                    text(class = "gds-setting-description", a11y:role = zgui::vocab::Role::Status) {{move || self.notice.get()}}
+                })}
+            }
+        })
+    }
+
     pub(in crate::pages::mailbox) fn dialogs(self, mail: Mailbox) -> AnyView {
         let shown = Binding::controlled(
-            Signal::derive_local(move || self.dialog.with(Option::is_some)),
+            Signal::derive_local(move || self.dialog.with(Option::is_some) && !self.embedded.get()),
             move |v: bool| {
                 if !v {
                     self.dialog.set(None);
@@ -57,7 +107,12 @@ impl Organize {
                         Dialog::Sieve(panel)=>self.sieve_view(mail,panel),
                         Dialog::Rules(panel)=>self.rule_view(mail,panel),
                         Dialog::Junk(status)=>self.junk_view(mail,status),
-                        Dialog::JunkLoading(_)=>AnyView::new(view!{text{{text("mail-rules-loading")}}}),
+                        Dialog::JunkLoading(_)=>AnyView::new(view!{
+                            row(class="mail-org-controls") {
+                                Spinner(size = 14.0)
+                                text(class="mail-org-help"){{text("mail-rules-loading")}}
+                            }
+                        }),
                         Dialog::Labels(target,choices)=>self.label_view(mail,target,choices),
                         Dialog::Manage=>self.manage_view(mail),Dialog::Pick(p)=>self.pick_view(mail,p),
                         Dialog::Name(old,after)=>self.name_view(mail,old,after),Dialog::History=>self.history_view(mail),

@@ -1,6 +1,6 @@
 # Install & Build GDS Files on Fedora
 
-GDS Files, GDS Images, and GDS Portal can be installed as native Fedora RPMs without Rust or Nix on the target machine. Prebuilt RPMs are published on [GitHub Releases](https://github.com/GanDesktop/gds/releases) and via the installer script in the [Files User Guide](../../../bin/files/README.md).
+GDS Files, GDS Images, and GDS Portal can be installed as native Fedora RPMs without Rust or Nix on the target machine. Prebuilt RPMs are published on [GitHub Releases](https://github.com/GanDesktop/gds/releases) and via the installer script in [Installation, Data & Debug](../../install.md).
 
 ## Install, Update & Remove
 

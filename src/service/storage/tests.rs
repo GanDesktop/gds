@@ -35,18 +35,28 @@ fn options(migrations: MigrationSet) -> Options {
     Options::new(migrations).models(models!(Record, Extra))
 }
 
+fn test_scope() -> gds::service::task_manager::Scope {
+    gds::service::task_manager::Scope::with_handle(tokio::runtime::Handle::current(), false)
+}
+
+#[cfg(unix)]
+fn assert_permission_denied(result: Result<Database, Error>, context: &str) {
+    let Err(err) = result else {
+        panic!("{context} must fail");
+    };
+    assert!(
+        matches!(err, Error::Io(ref io_err) if io_err.kind() == std::io::ErrorKind::PermissionDenied),
+        "{context}: expected PermissionDenied, got {err:?}"
+    );
+}
+
 #[tokio::test]
 async fn native_migrations_upgrade_once_and_preserve_records() {
     let root = tempfile::tempdir().expect("fixture");
     let path = root.path().join("app.sqlite");
+    let scope = test_scope();
     let mut db = options(INITIAL)
-        .open(
-            &gds::service::task_manager::Scope::with_handle(
-                tokio::runtime::Handle::current(),
-                false,
-            ),
-            &path,
-        )
+        .open(&scope, &path)
         .await
         .expect("initialize");
     create!(Record {
@@ -57,13 +67,7 @@ async fn native_migrations_upgrade_once_and_preserve_records() {
     .await
     .expect("saved record");
     let mut upgraded = options(UPGRADED)
-        .open(
-            &gds::service::task_manager::Scope::with_handle(
-                tokio::runtime::Handle::current(),
-                false,
-            ),
-            &path,
-        )
+        .open(&scope, &path)
         .await
         .expect("upgrade");
     let row = Record::filter_by_id(1)
@@ -81,13 +85,7 @@ async fn native_migrations_upgrade_once_and_preserve_records() {
         2
     );
     let mut reopened = options(UPGRADED)
-        .open(
-            &gds::service::task_manager::Scope::with_handle(
-                tokio::runtime::Handle::current(),
-                false,
-            ),
-            &path,
-        )
+        .open(&scope, &path)
         .await
         .expect("skip completed migrations");
     assert_eq!(
@@ -104,14 +102,9 @@ async fn native_migrations_upgrade_once_and_preserve_records() {
 async fn failed_migration_rolls_back_rows_schema_and_tracking() {
     let root = tempfile::tempdir().expect("fixture");
     let path = root.path().join("app.sqlite");
+    let scope = test_scope();
     let mut db = options(INITIAL)
-        .open(
-            &gds::service::task_manager::Scope::with_handle(
-                tokio::runtime::Handle::current(),
-                false,
-            ),
-            &path,
-        )
+        .open(&scope, &path)
         .await
         .expect("initial schema");
     const BROKEN: MigrationSet = MigrationSet::new(&[
@@ -122,28 +115,11 @@ async fn failed_migration_rolls_back_rows_schema_and_tracking() {
             "INSERT INTO records VALUES (1, 'rolled back');\n-- #[toasty::breakpoint]\nCREATE TABLE extra(value);\n-- #[toasty::breakpoint]\nINSERT INTO missing VALUES (1);",
         ),
     ]);
-    assert!(
-        options(BROKEN)
-            .open(
-                &gds::service::task_manager::Scope::with_handle(
-                    tokio::runtime::Handle::current(),
-                    false
-                ),
-                &path
-            )
-            .await
-            .is_err()
-    );
+    assert!(options(BROKEN).open(&scope, &path).await.is_err());
     assert_eq!(Record::all().count().exec(&mut db).await.expect("rows"), 0);
     assert!(Extra::all().exec(&mut db).await.is_err());
     let db = options(UPGRADED)
-        .open(
-            &gds::service::task_manager::Scope::with_handle(
-                tokio::runtime::Handle::current(),
-                false,
-            ),
-            &path,
-        )
+        .open(&scope, &path)
         .await
         .expect("failed migration was not recorded");
     assert_eq!(
@@ -215,13 +191,7 @@ async fn concurrent_first_open_and_writers_serialize_without_lost_updates() {
         workers.spawn(async move {
             barrier.wait().await;
             let mut db = options(INITIAL)
-                .open(
-                    &gds::service::task_manager::Scope::with_handle(
-                        tokio::runtime::Handle::current(),
-                        false,
-                    ),
-                    path,
-                )
+                .open(&test_scope(), path)
                 .await
                 .expect("concurrent open");
             for value in 0..10 {
@@ -233,13 +203,7 @@ async fn concurrent_first_open_and_writers_serialize_without_lost_updates() {
         worker.expect("writer");
     }
     let mut db = options(INITIAL)
-        .open(
-            &gds::service::task_manager::Scope::with_handle(
-                tokio::runtime::Handle::current(),
-                false,
-            ),
-            &path,
-        )
+        .open(&test_scope(), &path)
         .await
         .expect("read");
     assert_eq!(
@@ -252,31 +216,15 @@ async fn concurrent_first_open_and_writers_serialize_without_lost_updates() {
 async fn failed_first_migration_can_be_retried_without_resetting_the_database() {
     let root = tempfile::tempdir().expect("fixture");
     let path = root.path().join("app.sqlite");
+    let scope = test_scope();
     const BROKEN: MigrationSet = MigrationSet::new(&[MigrationFile::new(
         1,
         "001-records.sql",
         "CREATE TABLE records (id INTEGER PRIMARY KEY, value TEXT NOT NULL);\n-- #[toasty::breakpoint]\nINSERT INTO missing VALUES (1);",
     )]);
-    assert!(
-        options(BROKEN)
-            .open(
-                &gds::service::task_manager::Scope::with_handle(
-                    tokio::runtime::Handle::current(),
-                    false
-                ),
-                &path
-            )
-            .await
-            .is_err()
-    );
+    assert!(options(BROKEN).open(&scope, &path).await.is_err());
     let mut db = options(INITIAL)
-        .open(
-            &gds::service::task_manager::Scope::with_handle(
-                tokio::runtime::Handle::current(),
-                false,
-            ),
-            &path,
-        )
+        .open(&scope, &path)
         .await
         .expect("retry initialization");
     create!(Record {
@@ -286,16 +234,7 @@ async fn failed_first_migration_can_be_retried_without_resetting_the_database() 
     .exec(&mut db)
     .await
     .expect("usable database");
-    let mut reopened = options(INITIAL)
-        .open(
-            &gds::service::task_manager::Scope::with_handle(
-                tokio::runtime::Handle::current(),
-                false,
-            ),
-            &path,
-        )
-        .await
-        .expect("reopen");
+    let mut reopened = options(INITIAL).open(&scope, &path).await.expect("reopen");
     assert_eq!(
         Record::all()
             .count()
@@ -312,11 +251,6 @@ async fn failed_first_migration_can_be_retried_without_resetting_the_database() 
             .skipped(),
         1
     );
-}
-
-#[cfg(unix)]
-fn test_scope() -> gds::service::task_manager::Scope {
-    gds::service::task_manager::Scope::with_handle(tokio::runtime::Handle::current(), false)
 }
 
 #[cfg(unix)]
@@ -377,7 +311,6 @@ async fn opening_and_migrating_under_a_symlinked_ancestor_directory_succeeds() {
 #[cfg(unix)]
 #[tokio::test]
 async fn rejects_dangling_and_non_directory_ancestor_symlinks() {
-    use std::io::ErrorKind;
     use std::os::unix::fs::symlink;
 
     let root = tempfile::tempdir().expect("fixture");
@@ -386,16 +319,12 @@ async fn rejects_dangling_and_non_directory_ancestor_symlinks() {
     let missing = root.path().join("missing");
     let dangling = root.path().join("dangling");
     symlink(&missing, &dangling).expect("create dangling ancestor symlink");
-    let Err(dangling_err) = options(INITIAL)
-        .open(&scope, dangling.join("app/state.sqlite"))
-        .await
-    else {
-        panic!("dangling ancestor symlink must fail");
-    };
-    assert!(matches!(
-        dangling_err,
-        Error::Io(ref io_err) if io_err.kind() == ErrorKind::PermissionDenied
-    ));
+    assert_permission_denied(
+        options(INITIAL)
+            .open(&scope, dangling.join("app/state.sqlite"))
+            .await,
+        "dangling ancestor symlink",
+    );
     assert!(!missing.exists());
 
     let regular = root.path().join("regular");
@@ -407,13 +336,10 @@ async fn rejects_dangling_and_non_directory_ancestor_symlinks() {
         file_link.join("app/state.sqlite"),
         file_link.join("sub/app/state.sqlite"),
     ] {
-        let Err(err) = options(INITIAL).open(&scope, candidate).await else {
-            panic!("non-directory ancestor symlink must fail");
-        };
-        assert!(matches!(
-            err,
-            Error::Io(ref io_err) if io_err.kind() == ErrorKind::PermissionDenied
-        ));
+        assert_permission_denied(
+            options(INITIAL).open(&scope, candidate).await,
+            "non-directory ancestor symlink",
+        );
     }
 }
 
@@ -449,7 +375,6 @@ async fn rechecks_the_current_sidecar_after_sqlite_unlinks_the_observed_file() {
 #[cfg(unix)]
 #[tokio::test]
 async fn rejects_symlinked_leaf_directory_database_sidecars_and_lock() {
-    use std::io::ErrorKind;
     use std::os::fd::AsFd;
     use std::os::unix::fs::{PermissionsExt, symlink};
     use std::path::PathBuf;
@@ -464,79 +389,60 @@ async fn rejects_symlinked_leaf_directory_database_sidecars_and_lock() {
 
     let linked_dir = root.path().join("linked_dir");
     symlink(&real_dir, &linked_dir).expect("symlink leaf dir");
-    let Err(dir_err) = options(INITIAL)
-        .open(&scope, linked_dir.join("state.sqlite"))
-        .await
-    else {
-        panic!("symlinked leaf parent directory must fail");
-    };
-    assert!(matches!(
-        dir_err,
-        Error::Io(ref io_err) if io_err.kind() == ErrorKind::PermissionDenied
-    ));
+    assert_permission_denied(
+        options(INITIAL)
+            .open(&scope, linked_dir.join("state.sqlite"))
+            .await,
+        "symlinked leaf parent directory",
+    );
     assert!(!real_dir.join("state.sqlite").exists());
 
-    let target_db = root.path().join("target.sqlite");
-    std::fs::write(&target_db, b"keep").expect("write target db");
-    std::fs::set_permissions(&target_db, std::fs::Permissions::from_mode(0o600))
-        .expect("chmod target db");
+    let seed_private = |name: &str| {
+        let path = root.path().join(name);
+        std::fs::write(&path, b"keep").expect("write target");
+        std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o600))
+            .expect("chmod target");
+        path
+    };
+
+    let target_db = seed_private("target.sqlite");
     let linked_db = real_dir.join("leaf.sqlite");
     symlink(&target_db, &linked_db).expect("symlink db file");
-    let Err(db_err) = options(INITIAL).open(&scope, &linked_db).await else {
-        panic!("symlinked db file must fail");
-    };
-    assert!(matches!(
-        db_err,
-        Error::Io(ref io_err) if io_err.kind() == ErrorKind::PermissionDenied
-    ));
+    assert_permission_denied(
+        options(INITIAL).open(&scope, &linked_db).await,
+        "symlinked db file",
+    );
     assert_eq!(std::fs::read(&target_db).expect("read target db"), b"keep");
 
     let missing_db = root.path().join("missing.sqlite");
     let dangling_db = real_dir.join("dangling.sqlite");
     symlink(&missing_db, &dangling_db).expect("create dangling db symlink");
-    let Err(dangling_db_err) = options(INITIAL).open(&scope, &dangling_db).await else {
-        panic!("dangling db symlink must fail");
-    };
-    assert!(matches!(
-        dangling_db_err,
-        Error::Io(ref io_err) if io_err.kind() == ErrorKind::PermissionDenied
-    ));
+    assert_permission_denied(
+        options(INITIAL).open(&scope, &dangling_db).await,
+        "dangling db symlink",
+    );
     assert!(!missing_db.exists());
 
     for (idx, suffix) in ["-journal", "-wal", "-shm"].iter().enumerate() {
         let db_path = real_dir.join(format!("sidecar_{idx}.sqlite"));
         let mut sidecar_name = db_path.as_os_str().to_owned();
         sidecar_name.push(suffix);
-        let sidecar_path = PathBuf::from(sidecar_name);
-        let sidecar_target = root.path().join(format!("sidecar_target_{idx}"));
-        std::fs::write(&sidecar_target, b"keep").expect("write sidecar target");
-        std::fs::set_permissions(&sidecar_target, std::fs::Permissions::from_mode(0o600))
-            .expect("chmod sidecar target");
-        symlink(&sidecar_target, &sidecar_path).expect("symlink sidecar");
-
-        let Err(sidecar_err) = options(INITIAL).open(&scope, &db_path).await else {
-            panic!("symlinked {suffix} sidecar must fail");
-        };
-        assert!(matches!(
-            sidecar_err,
-            Error::Io(ref io_err) if io_err.kind() == ErrorKind::PermissionDenied
-        ));
+        let sidecar_target = seed_private(&format!("sidecar_target_{idx}"));
+        symlink(&sidecar_target, PathBuf::from(sidecar_name)).expect("symlink sidecar");
+        assert_permission_denied(
+            options(INITIAL).open(&scope, &db_path).await,
+            &format!("symlinked {suffix} sidecar"),
+        );
         assert!(!db_path.exists());
     }
 
-    let lock_target = root.path().join("lock_target");
-    std::fs::write(&lock_target, b"keep").expect("write lock target");
-    std::fs::set_permissions(&lock_target, std::fs::Permissions::from_mode(0o600))
-        .expect("chmod lock target");
+    let lock_target = seed_private("lock_target");
     let locked_db = real_dir.join("locked.sqlite");
     symlink(&lock_target, real_dir.join("locked.sqlite.lock")).expect("symlink valid lock");
-    let Err(valid_lock_err) = options(INITIAL).open(&scope, &locked_db).await else {
-        panic!("symlinked lock file must fail");
-    };
-    assert!(matches!(
-        valid_lock_err,
-        Error::Io(ref io_err) if io_err.kind() == ErrorKind::PermissionDenied
-    ));
+    assert_permission_denied(
+        options(INITIAL).open(&scope, &locked_db).await,
+        "symlinked lock file",
+    );
     assert_eq!(
         std::fs::read(&lock_target).expect("lock target untouched"),
         b"keep"
@@ -546,13 +452,10 @@ async fn rejects_symlinked_leaf_directory_database_sidecars_and_lock() {
     let dangling_locked_db = real_dir.join("dangling_locked.sqlite");
     symlink(&missing_lock, real_dir.join("dangling_locked.sqlite.lock"))
         .expect("symlink dangling lock");
-    let Err(dangling_lock_err) = options(INITIAL).open(&scope, &dangling_locked_db).await else {
-        panic!("dangling lock symlink must fail");
-    };
-    assert!(matches!(
-        dangling_lock_err,
-        Error::Io(ref io_err) if io_err.kind() == ErrorKind::PermissionDenied
-    ));
+    assert_permission_denied(
+        options(INITIAL).open(&scope, &dangling_locked_db).await,
+        "dangling lock symlink",
+    );
     assert!(!missing_lock.exists());
 
     let lock_file = paths::lock(&scope, &real_dir.join("cloexec.sqlite"))

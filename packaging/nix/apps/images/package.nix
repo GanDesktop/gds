@@ -1,9 +1,9 @@
-{ callPackage, rustPlatform, buildTag ? "unknown" }:
+{ callPackage, rustPlatform, buildTag ? "unknown", doCheck ? false }:
 let
   mimeTypes = (builtins.fromTOML (builtins.readFile ../../../../assets/images/mime-types.toml)).mime_types;
 in
 callPackage ../../package.nix {
-  inherit buildTag rustPlatform;
+  inherit buildTag doCheck rustPlatform;
   application = "images";
   description = "Native Wayland image viewer and annotation editor";
   desktopItem = {

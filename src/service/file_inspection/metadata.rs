@@ -10,7 +10,6 @@
 //! Formats whose metadata lives only in unindexed trailers (Ogg granule of the last
 //! page, PDF trailers, ZIP central directories) stay `None`.
 
-mod audio;
 mod image;
 mod iso_bmff;
 #[cfg(test)]
@@ -28,11 +27,8 @@ use std::{
 
 use crate::persistence::regular_file::{self, SymlinkPolicy};
 
-use audio::{mp3_facts, prefix_audio_facts};
 use image::image_facts;
-use iso_bmff::{
-    audio_from_iso, container_video_facts, is_iso_start, iso_facts, iso_is_audio, video_from_iso,
-};
+use iso_bmff::{audio_from_iso, is_iso_start, iso_facts, iso_is_audio, video_from_iso};
 use text::text_facts;
 #[cfg(test)]
 use text::valid_utf8_sample;
@@ -64,7 +60,6 @@ pub enum FileFacts {
 
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct ImageFacts {
-    pub format: ImageKind,
     pub size: Option<PixelSize>,
     pub bit_depth: Option<u8>,
     /// Only reported for formats whose header states transparency structurally.
@@ -83,71 +78,8 @@ impl PixelSize {
     }
 }
 
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub enum ImageKind {
-    Png,
-    Jpeg,
-    Gif,
-    WebP,
-    Bmp,
-    Tiff,
-    Ico,
-    Pnm,
-    Tga,
-    Dds,
-    OpenExr,
-    RadianceHdr,
-    Farbfeld,
-    Avif,
-    Qoi,
-}
-
-impl ImageKind {
-    fn from_format(format: ::image::ImageFormat) -> Option<Self> {
-        Some(match format {
-            ::image::ImageFormat::Png => Self::Png,
-            ::image::ImageFormat::Jpeg => Self::Jpeg,
-            ::image::ImageFormat::Gif => Self::Gif,
-            ::image::ImageFormat::WebP => Self::WebP,
-            ::image::ImageFormat::Bmp => Self::Bmp,
-            ::image::ImageFormat::Tiff => Self::Tiff,
-            ::image::ImageFormat::Ico => Self::Ico,
-            ::image::ImageFormat::Pnm => Self::Pnm,
-            ::image::ImageFormat::Tga => Self::Tga,
-            ::image::ImageFormat::Dds => Self::Dds,
-            ::image::ImageFormat::OpenExr => Self::OpenExr,
-            ::image::ImageFormat::Hdr => Self::RadianceHdr,
-            ::image::ImageFormat::Farbfeld => Self::Farbfeld,
-            ::image::ImageFormat::Avif => Self::Avif,
-            ::image::ImageFormat::Qoi => Self::Qoi,
-            _ => return None,
-        })
-    }
-
-    pub fn label(self) -> &'static str {
-        match self {
-            Self::Png => "PNG",
-            Self::Jpeg => "JPEG",
-            Self::Gif => "GIF",
-            Self::WebP => "WebP",
-            Self::Bmp => "BMP",
-            Self::Tiff => "TIFF",
-            Self::Ico => "ICO",
-            Self::Pnm => "PNM",
-            Self::Tga => "TGA",
-            Self::Dds => "DDS",
-            Self::OpenExr => "OpenEXR",
-            Self::RadianceHdr => "Radiance HDR",
-            Self::Farbfeld => "Farbfeld",
-            Self::Avif => "AVIF",
-            Self::Qoi => "QOI",
-        }
-    }
-}
-
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct AudioFacts {
-    pub format: AudioKind,
     pub tags: super::audio::Tags,
     pub duration: Option<Duration>,
     pub sample_rate: Option<u32>,
@@ -159,7 +91,6 @@ pub struct AudioFacts {
 impl From<super::audio::Metadata> for AudioFacts {
     fn from(metadata: super::audio::Metadata) -> Self {
         Self {
-            format: AudioKind::Tagged(metadata.format),
             tags: metadata.tags,
             duration: metadata.duration,
             sample_rate: metadata.sample_rate,
@@ -170,60 +101,11 @@ impl From<super::audio::Metadata> for AudioFacts {
     }
 }
 
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub enum AudioKind {
-    Wav,
-    Flac,
-    OggVorbis,
-    Opus,
-    Mp3,
-    M4a,
-    Tagged(&'static str),
-}
-
-impl AudioKind {
-    pub fn label(self) -> &'static str {
-        match self {
-            Self::Wav => "WAV",
-            Self::Flac => "FLAC",
-            Self::OggVorbis => "Ogg Vorbis",
-            Self::Opus => "Opus",
-            Self::Mp3 => "MP3",
-            Self::M4a => "M4A",
-            Self::Tagged(format) => format,
-        }
-    }
-}
-
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct VideoFacts {
-    pub format: VideoKind,
     pub duration: Option<Duration>,
     pub dimensions: Option<PixelSize>,
     pub codec: Option<String>,
-}
-
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub enum VideoKind {
-    Mp4,
-    QuickTime,
-    ThreeGpp,
-    Avi,
-    WebM,
-    Matroska,
-}
-
-impl VideoKind {
-    pub fn label(self) -> &'static str {
-        match self {
-            Self::Mp4 => "MPEG-4",
-            Self::QuickTime => "QuickTime",
-            Self::ThreeGpp => "3GPP",
-            Self::Avi => "AVI",
-            Self::WebM => "WebM",
-            Self::Matroska => "Matroska",
-        }
-    }
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -343,24 +225,16 @@ fn probe_reader<R: Read + Seek>(
     {
         return Metadata::File(FileFacts::Image(image));
     }
-    if let Some(audio) = prefix_audio_facts(prefix, size) {
-        return Metadata::File(FileFacts::Audio(audio));
-    }
-    if let Some(video) = container_video_facts(prefix) {
-        return Metadata::File(FileFacts::Video(video));
-    }
     if is_iso_start(prefix)
         && let Some(iso) = iso_facts(reader, stream_len)
     {
         if iso_is_audio(iso.brand, &iso.info) {
             return Metadata::File(FileFacts::Audio(audio_from_iso(&iso.info, size)));
         }
-        return Metadata::File(FileFacts::Video(video_from_iso(&iso)));
+        return Metadata::File(FileFacts::Video(video_from_iso(&iso.info)));
     }
-    if hint.audio
-        && let Some(mp3) = mp3_facts(prefix, size)
-    {
-        return Metadata::File(FileFacts::Audio(mp3));
+    if let Some(audio) = super::audio::probe_reader(reader, prefix, hint.audio) {
+        return Metadata::File(FileFacts::Audio(audio.into()));
     }
     if hint.text
         && let Some(text) = text_facts(prefix, prefix.len() == PREFIX_BYTES)

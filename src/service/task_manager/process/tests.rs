@@ -44,6 +44,63 @@ exit 0
 "#;
 
 #[cfg(target_os = "linux")]
+fn make_descendant_fifos(
+    dir: &std::path::Path,
+    tag: &str,
+) -> (std::path::PathBuf, std::path::PathBuf) {
+    let ready = dir.join(format!("ready-{tag}.fifo"));
+    let alive = dir.join(format!("alive-{tag}.fifo"));
+    make_fifo(&ready);
+    make_fifo(&alive);
+    (ready, alive)
+}
+
+#[cfg(target_os = "linux")]
+fn read_descendant_ready(ready: &std::path::Path, alive: &std::path::Path) -> (std::fs::File, i32) {
+    // Open alive_fifo before reading ready_fifo so the descendant's `exec 3>"$2"` unblocks cleanly.
+    let alive_file = std::fs::File::open(alive).expect("open alive FIFO");
+    let pid = std::fs::read_to_string(ready)
+        .expect("read descendant pid from ready FIFO")
+        .trim()
+        .parse::<i32>()
+        .expect("parse descendant pid");
+    (alive_file, pid)
+}
+
+#[cfg(target_os = "linux")]
+fn assert_descendant_exited_sync(mut alive: std::fs::File, descendant_pid: i32, context: &str) {
+    use std::io::Read as _;
+
+    let (tx, rx) = std::sync::mpsc::channel();
+    let reader = std::thread::spawn(move || {
+        let mut buf = Vec::new();
+        let _ = tx.send(alive.read_to_end(&mut buf));
+    });
+    let Ok(read) = rx.recv_timeout(Duration::from_secs(2)) else {
+        let _ = nix::sys::signal::kill(
+            nix::unistd::Pid::from_raw(descendant_pid),
+            nix::sys::signal::Signal::SIGKILL,
+        );
+        panic!("same-pgrp descendant survived {context}");
+    };
+    assert_eq!(read.expect("read descendant FIFO to EOF"), 0);
+    reader.join().expect("join EOF reader");
+}
+
+#[cfg(target_os = "linux")]
+async fn assert_descendant_exited_async(
+    alive: std::fs::File,
+    descendant_pid: i32,
+    context: &'static str,
+) {
+    tokio::task::spawn_blocking(move || {
+        assert_descendant_exited_sync(alive, descendant_pid, context);
+    })
+    .await
+    .expect("join EOF assertion");
+}
+
+#[cfg(target_os = "linux")]
 #[tokio::test]
 async fn output_timeout_returns_promptly_when_setsid_grandchild_holds_stdout() {
     let dir = tempfile::tempdir().expect("tempdir");
@@ -134,16 +191,14 @@ async fn output_cancel_returns_promptly_when_setsid_grandchild_holds_stdout() {
 }
 
 #[cfg(target_os = "linux")]
-#[tokio::test]
-async fn output_cancel_kills_same_pgrp_descendant_after_direct_child_exits() {
-    use std::io::Read as _;
-
+async fn run_early_exit_output_case(
+    tag: &'static str,
+    timeout: Duration,
+    cancel_after_ready: bool,
+    expected_kind: io::ErrorKind,
+) {
     let dir = tempfile::tempdir().expect("tempdir");
-    let ready_fifo = dir.path().join("ready.fifo");
-    let alive_fifo = dir.path().join("alive.fifo");
-    make_fifo(&ready_fifo);
-    make_fifo(&alive_fifo);
-
+    let (ready_fifo, alive_fifo) = make_descendant_fifos(dir.path(), tag);
     let cancel = CancellationToken::new();
     let child_cancel = cancel.clone();
     let ready_arg = ready_fifo.to_str().expect("utf8 path").to_owned();
@@ -158,229 +213,82 @@ async fn output_cancel_kills_same_pgrp_descendant_after_direct_child_exits() {
             &ready_arg,
             &alive_arg,
         ]);
-        output(&mut command, &child_cancel, Duration::from_secs(30)).await
+        output(&mut command, &child_cancel, timeout).await
     });
 
-    // Open alive_fifo before reading ready_fifo so the descendant's `exec 3>"$2"` unblocks cleanly.
-    let alive_reader = tokio::time::timeout(
+    let (alive, descendant_pid) = tokio::time::timeout(
         Duration::from_secs(5),
-        tokio::task::spawn_blocking(move || {
-            let alive = std::fs::File::open(&alive_fifo).expect("open alive FIFO");
-            let descendant_pid = std::fs::read_to_string(&ready_fifo)
-                .expect("read descendant pid from ready FIFO")
-                .trim()
-                .parse::<i32>()
-                .expect("parse descendant pid");
-            (alive, descendant_pid)
-        }),
+        tokio::task::spawn_blocking(move || read_descendant_ready(&ready_fifo, &alive_fifo)),
     )
     .await
     .expect("descendant should become ready after direct child exits")
     .expect("join readiness task");
-    let (mut alive, descendant_pid) = alive_reader;
 
-    cancel.cancel();
+    if cancel_after_ready {
+        cancel.cancel();
+    }
     let result = tokio::time::timeout(Duration::from_secs(2), task)
         .await
-        .expect("cancelled output must return promptly")
+        .expect("output must return promptly")
         .expect("join output task");
     assert_eq!(
-        result.expect_err("expected cancellation").kind(),
-        io::ErrorKind::Interrupted
+        result.expect_err("expected termination error").kind(),
+        expected_kind
     );
-
-    // Kernel closes fd 3 on `alive_fifo` the instant the descendant is killed.
-    let eof = tokio::time::timeout(
-        Duration::from_secs(2),
-        tokio::task::spawn_blocking(move || {
-            let mut buf = Vec::new();
-            alive
-                .read_to_end(&mut buf)
-                .expect("wait for alive FIFO EOF")
-        }),
-    )
-    .await;
-    if eof.is_err() {
-        let _ = nix::sys::signal::kill(
-            nix::unistd::Pid::from_raw(descendant_pid),
-            nix::sys::signal::Signal::SIGKILL,
-        );
-        panic!("same-pgrp descendant survived cancellation after direct child exited");
-    }
-    assert_eq!(eof.expect("eof checked above").expect("join EOF reader"), 0);
+    assert_descendant_exited_async(alive, descendant_pid, tag).await;
 }
 
 #[cfg(target_os = "linux")]
 #[tokio::test]
-async fn output_timeout_kills_same_pgrp_descendant_after_direct_child_exits() {
-    use std::io::Read as _;
-
-    let dir = tempfile::tempdir().expect("tempdir");
-    let ready_fifo = dir.path().join("ready.fifo");
-    let alive_fifo = dir.path().join("alive.fifo");
-    make_fifo(&ready_fifo);
-    make_fifo(&alive_fifo);
-
-    let ready_arg = ready_fifo.to_str().expect("utf8 path").to_owned();
-    let alive_arg = alive_fifo.to_str().expect("utf8 path").to_owned();
-
-    let task = tokio::spawn(async move {
-        let mut command = tokio::process::Command::new("sh");
-        command.args([
-            "-c",
-            EARLY_EXIT_DESCENDANT_SCRIPT,
-            "_",
-            &ready_arg,
-            &alive_arg,
-        ]);
-        output(
-            &mut command,
-            &CancellationToken::new(),
-            Duration::from_millis(500),
-        )
-        .await
-    });
-
-    let (mut alive, descendant_pid) = tokio::time::timeout(
-        Duration::from_secs(5),
-        tokio::task::spawn_blocking(move || {
-            let alive = std::fs::File::open(&alive_fifo).expect("open alive FIFO");
-            let descendant_pid = std::fs::read_to_string(&ready_fifo)
-                .expect("read descendant pid")
-                .trim()
-                .parse::<i32>()
-                .expect("parse descendant pid");
-            (alive, descendant_pid)
-        }),
-    )
-    .await
-    .expect("descendant should become ready before timeout")
-    .expect("join readiness task");
-
-    let result = tokio::time::timeout(Duration::from_secs(2), task)
-        .await
-        .expect("timed-out output must return promptly")
-        .expect("join output task");
-    assert_eq!(
-        result.expect_err("expected timeout").kind(),
-        io::ErrorKind::TimedOut
-    );
-
-    let eof = tokio::time::timeout(
-        Duration::from_secs(2),
-        tokio::task::spawn_blocking(move || {
-            let mut buf = Vec::new();
-            alive
-                .read_to_end(&mut buf)
-                .expect("wait for alive FIFO EOF")
-        }),
+async fn output_cancel_and_timeout_kill_same_pgrp_descendant_after_direct_child_exits() {
+    run_early_exit_output_case(
+        "cancel",
+        Duration::from_secs(30),
+        true,
+        io::ErrorKind::Interrupted,
     )
     .await;
-    if eof.is_err() {
-        let _ = nix::sys::signal::kill(
-            nix::unistd::Pid::from_raw(descendant_pid),
-            nix::sys::signal::Signal::SIGKILL,
-        );
-        panic!("same-pgrp descendant survived timeout after direct child exited");
-    }
-    assert_eq!(eof.expect("eof checked above").expect("join EOF reader"), 0);
+    run_early_exit_output_case(
+        "timeout",
+        Duration::from_millis(500),
+        false,
+        io::ErrorKind::TimedOut,
+    )
+    .await;
 }
 
 #[cfg(target_os = "linux")]
 #[test]
 fn child_guard_drop_and_wait_kill_same_pgrp_descendant_after_direct_child_exits() {
-    use std::io::Read as _;
-
-    // 1. Direct drop after direct child exits without calling `wait`.
     let dir = tempfile::tempdir().expect("tempdir");
-    let ready_fifo = dir.path().join("ready-drop.fifo");
-    let alive_fifo = dir.path().join("alive-drop.fifo");
-    make_fifo(&ready_fifo);
-    make_fifo(&alive_fifo);
 
-    let mut command = std::process::Command::new("sh");
-    command
-        .stdin(std::process::Stdio::null())
-        .stdout(std::process::Stdio::null())
-        .stderr(std::process::Stdio::null())
-        .args([
-            "-c",
-            EARLY_EXIT_DESCENDANT_SCRIPT,
-            "_",
-            ready_fifo.to_str().expect("utf8 path"),
-            alive_fifo.to_str().expect("utf8 path"),
-        ]);
-    let guard = ChildGuard::spawn_in_process_group(&mut command).expect("spawn in process group");
-    let mut alive = std::fs::File::open(&alive_fifo).expect("open alive FIFO");
-    let descendant_pid: i32 = std::fs::read_to_string(&ready_fifo)
-        .expect("read descendant pid")
-        .trim()
-        .parse()
-        .expect("parse descendant pid");
-    drop(guard);
-
-    let mut buf = Vec::new();
-    let (tx, rx) = std::sync::mpsc::channel();
-    let reader = std::thread::spawn(move || {
-        let _ = tx.send(alive.read_to_end(&mut buf));
-    });
-    let Ok(read) = rx.recv_timeout(Duration::from_secs(2)) else {
-        let _ = nix::sys::signal::kill(
-            nix::unistd::Pid::from_raw(descendant_pid),
-            nix::sys::signal::Signal::SIGKILL,
-        );
-        panic!("same-pgrp descendant survived ChildGuard::drop after direct child exited");
-    };
-    assert_eq!(read.expect("read descendant FIFO to EOF"), 0);
-    reader.join().expect("join EOF reader");
-
-    // 2. `ChildGuard::wait` observes direct-child exit and still cleans up the process group.
-    let ready_wait = dir.path().join("ready-wait.fifo");
-    let alive_wait = dir.path().join("alive-wait.fifo");
-    make_fifo(&ready_wait);
-    make_fifo(&alive_wait);
-
-    let mut command = std::process::Command::new("sh");
-    command
-        .stdin(std::process::Stdio::null())
-        .stdout(std::process::Stdio::null())
-        .stderr(std::process::Stdio::null())
-        .args([
-            "-c",
-            EARLY_EXIT_DESCENDANT_SCRIPT,
-            "_",
-            ready_wait.to_str().expect("utf8 path"),
-            alive_wait.to_str().expect("utf8 path"),
-        ]);
-    let mut guard =
-        ChildGuard::spawn_in_process_group(&mut command).expect("spawn in process group");
-    let alive_reader = std::fs::File::open(&alive_wait).expect("open alive FIFO");
-    let descendant_pid: i32 = std::fs::read_to_string(&ready_wait)
-        .expect("read descendant pid")
-        .trim()
-        .parse()
-        .expect("parse descendant pid");
-    let status = guard
-        .wait(&CancellationToken::new(), Duration::from_secs(5))
-        .expect("wait observes direct child exit");
-    assert!(status.success());
-
-    let mut alive_reader = alive_reader;
-    let mut buf = Vec::new();
-    let (tx, rx) = std::sync::mpsc::channel();
-    let reader = std::thread::spawn(move || {
-        let _ = tx.send(alive_reader.read_to_end(&mut buf));
-    });
-    let Ok(read) = rx.recv_timeout(Duration::from_secs(2)) else {
-        let _ = nix::sys::signal::kill(
-            nix::unistd::Pid::from_raw(descendant_pid),
-            nix::sys::signal::Signal::SIGKILL,
-        );
-        panic!("same-pgrp descendant survived ChildGuard::wait after direct child exited");
-    };
-    assert_eq!(read.expect("read descendant FIFO to EOF"), 0);
-    reader.join().expect("join EOF reader");
-    drop(guard);
+    for (tag, wait_before_drop) in [("drop", false), ("wait", true)] {
+        let (ready_fifo, alive_fifo) = make_descendant_fifos(dir.path(), tag);
+        let mut command = std::process::Command::new("sh");
+        command
+            .stdin(std::process::Stdio::null())
+            .stdout(std::process::Stdio::null())
+            .stderr(std::process::Stdio::null())
+            .args([
+                "-c",
+                EARLY_EXIT_DESCENDANT_SCRIPT,
+                "_",
+                ready_fifo.to_str().expect("utf8 path"),
+                alive_fifo.to_str().expect("utf8 path"),
+            ]);
+        let mut guard =
+            ChildGuard::spawn_in_process_group(&mut command).expect("spawn in process group");
+        let (alive, descendant_pid) = read_descendant_ready(&ready_fifo, &alive_fifo);
+        if wait_before_drop {
+            let status = guard
+                .wait(&CancellationToken::new(), Duration::from_secs(5))
+                .expect("wait observes direct child exit");
+            assert!(status.success());
+        } else {
+            drop(guard);
+        }
+        assert_descendant_exited_sync(alive, descendant_pid, tag);
+    }
 }
 
 #[cfg(unix)]

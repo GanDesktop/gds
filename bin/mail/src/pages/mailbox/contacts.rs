@@ -3,7 +3,7 @@ mod manager;
 mod remote;
 use super::{Mailbox, Subpage, text};
 use crate::{
-    entities::contacts::Kind,
+    entities::{contacts::Kind, mailto::Mailto},
     features::contacts::{self, Directory},
 };
 use std::rc::Rc;
@@ -17,38 +17,53 @@ enum Tab {
     Hidden,
     Remote,
 }
+
 #[derive(Clone)]
 enum Edit {
     Person(Option<(String, i64)>),
     Group(Option<(String, i64)>),
 }
+
 #[derive(Clone, Copy)]
 pub(super) struct Contacts {
     remote: remote::Panel,
     pub(super) directory: RwSignal<Rc<Directory>, LocalStorage>,
     tab: RwSignal<Tab>,
+    selected: RwSignal<Option<String>, LocalStorage>,
     editing: RwSignal<Option<Edit>, LocalStorage>,
     name: RwSignal<String>,
     emails: RwSignal<String>,
     members: RwSignal<Vec<String>>,
     filter: RwSignal<String>,
+    member_filter: RwSignal<String>,
     limit: RwSignal<usize>,
     busy: RwSignal<bool>,
     removing: RwSignal<bool>,
     notice: RwSignal<String>,
     request: RwSignal<u64>,
 }
+
+pub(super) fn avatar_initial(label: &str) -> String {
+    label
+        .chars()
+        .find(|c| c.is_alphanumeric())
+        .map(|c| c.to_uppercase().to_string())
+        .unwrap_or_else(|| "?".to_owned())
+}
+
 impl Contacts {
     pub(super) fn new() -> Self {
         Self {
             remote: remote::Panel::new(),
             directory: RwSignal::new_local(Rc::default()),
             tab: RwSignal::new(Tab::People),
+            selected: RwSignal::new_local(None),
             editing: RwSignal::new_local(None),
             name: RwSignal::new(String::new()),
             emails: RwSignal::new(String::new()),
             members: RwSignal::new(vec![]),
             filter: RwSignal::new(String::new()),
+            member_filter: RwSignal::new(String::new()),
             limit: RwSignal::new(50),
             busy: RwSignal::new(false),
             removing: RwSignal::new(false),
@@ -56,6 +71,7 @@ impl Contacts {
             request: RwSignal::new(0),
         }
     }
+
     pub(super) fn refresh(self, mail: Mailbox) {
         self.request.update(|n| *n += 1);
         let request = self.request.get_untracked();
@@ -74,6 +90,7 @@ impl Contacts {
             },
         );
     }
+
     pub(super) fn start_directories(self, mail: Mailbox) {
         let running = RwSignal::new(false);
         let tick = move || {
@@ -128,6 +145,7 @@ impl Contacts {
             drop(timer);
         });
     }
+
     pub(super) fn show(self, mail: Mailbox) {
         if mail.subpage_untracked() == Some(Subpage::Contacts) {
             return;
@@ -137,28 +155,52 @@ impl Contacts {
         mail.open_subpage(Subpage::Contacts);
         self.refresh(mail);
     }
+
     fn switch(self, tab: Tab) {
         self.remote.reset();
         self.tab.set(tab);
+        self.selected.set(None);
         self.editing.set(None);
         self.filter.set(String::new());
+        self.member_filter.set(String::new());
         self.limit.set(50);
         self.removing.set(false);
     }
+
+    fn select_item(self, id: String) {
+        self.editing.set(None);
+        self.removing.set(false);
+        self.notice.set(String::new());
+        self.selected.set(Some(id));
+    }
+
     fn edit(self, edit: Edit, name: String, emails: String, members: Vec<String>) {
         self.name.set(name);
         self.emails.set(emails);
         self.members.set(members);
-        self.filter.set(String::new());
-        self.limit.set(50);
+        self.member_filter.set(String::new());
         self.notice.set(String::new());
         self.removing.set(false);
         self.editing.set(Some(edit));
     }
+
+    fn compose_to(self, mail: Mailbox, to: String) {
+        if to.trim().is_empty() {
+            return;
+        }
+        mail.prepare_compose();
+        mail.draft.open_mailto(Mailto {
+            to,
+            ..Default::default()
+        });
+    }
+
     fn change(
         self,
         mail: Mailbox,
-        work: impl FnOnce(&mut crate::entities::contacts::Book) -> anyhow::Result<()> + Send + 'static,
+        work: impl FnOnce(&mut crate::entities::contacts::Book) -> anyhow::Result<Option<String>>
+        + Send
+        + 'static,
     ) {
         if self.busy.get_untracked() {
             return;
@@ -174,17 +216,33 @@ impl Contacts {
                 }
                 self.busy.set(false);
                 match res {
-                    Ok(()) => self.switch(self.tab.get_untracked()),
+                    Ok(next_selected) => {
+                        self.editing.set(None);
+                        self.removing.set(false);
+                        self.selected.set(next_selected);
+                    }
                     Err(e) => self.notice.set(format!("{e:#}")),
                 }
                 self.refresh(mail);
             },
         );
     }
+
     pub(super) fn hide(self, mail: Mailbox, key: String) {
         let owner = contacts::scope(&mail.account.get_value());
-        self.change(mail, move |db| db.hide(&owner, &key));
+        self.change(mail, move |db| {
+            db.hide(&owner, &key)?;
+            Ok(None)
+        });
     }
+
+    fn remove_entry(self, mail: Mailbox, kind: Kind, id: String, revision: i64) {
+        self.change(mail, move |db| {
+            db.remove(kind, &id, revision)?;
+            Ok(None)
+        });
+    }
+
     fn save(self, mail: Mailbox, remove: bool) {
         let Some(edit) = self.editing.get_untracked() else {
             return;
@@ -209,13 +267,14 @@ impl Contacts {
                 if let Some((id, r)) = previous {
                     db.remove(kind, id, r)?;
                 }
+                Ok(None)
             } else {
-                match kind {
+                let saved_id = match kind {
                     Kind::Person => db.save_person(previous, &name, &emails)?,
                     Kind::Group => db.save_group(previous, &name, &members)?,
                 };
+                Ok(Some(saved_id))
             }
-            Ok(())
         });
     }
 }

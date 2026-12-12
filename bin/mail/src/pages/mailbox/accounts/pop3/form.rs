@@ -8,7 +8,10 @@ use crate::{
     features::transport::pop3,
 };
 use anyhow::{Context, Result};
-use gds::ui::button::{ButtonProps, ButtonSize};
+use gds::ui::{
+    button::{ButtonProps, ButtonSize},
+    field::FieldLabelProps,
+};
 use zgui::prelude::*;
 use zgui_ui::{
     SelectContentProps, SelectItemProps, SelectProps, SelectTriggerProps, SelectValueProps,
@@ -99,13 +102,16 @@ pub(super) fn view(m: Manager, previous: Option<Source>) -> AnyView {
         {field("mail-pop-name",name,false)}
         {id.is_none().then(||AnyView::new(view!{column(class="mail-accounts-body"){
             {field("mail-pop-host",host,false)}
-            row(class="mail-accounts-actions"){
-                Select(value=select){SelectTrigger(label=text("mail-pop-security")){SelectValue()} SelectContent{
-                    SelectItem(value="tls",text="TLS") {{"TLS"}}
-                    SelectItem(value="starttls",text="STLS") {{"STLS"}}
-                    SelectItem(value="plain-local",text=text("mail-account-local")) {{text("mail-account-local")}}
-                }}
-                {field("mail-pop-port",port,false)}
+            row(class="mail-account-pair"){
+                column(class="mail-account-field mail-account-host"){
+                    FieldLabel(class="mail-account-field-label"){{text("mail-pop-security")}}
+                    Select(value=select){SelectTrigger(class="mail-account-select",label=text("mail-pop-security")){SelectValue()} SelectContent{
+                        SelectItem(value="tls",text="TLS") {{"TLS"}}
+                        SelectItem(value="starttls",text="STARTTLS") {{"STARTTLS"}}
+                        SelectItem(value="plain-local",text=text("mail-account-local")) {{text("mail-account-local")}}
+                    }}
+                }
+                box(class="mail-account-port"){{field("mail-pop-port",port,false)}}
             }
             {field("mail-pop-user",user,false)}
         }}))}
@@ -123,7 +129,7 @@ pub(super) fn view(m: Manager, previous: Option<Source>) -> AnyView {
             "mail-pop-add"
         }),
         Some(move || m.go(id.map_or(Route::List, Route::Details))),
-        actions,
+        Some(actions),
         body,
     )
 }

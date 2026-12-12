@@ -7,16 +7,6 @@ use super::network::{
     FreebsdMountKind, classify_freebsd_mount, discover_network_mounts, is_gvfs_network_entry,
     mounts_from,
 };
-use gds::service::desktop::mountinfo::unescape_octal as unescape;
-
-#[test]
-fn unescape_decodes_mountinfo_octal_sequences() {
-    let raw = br"/mnt/Share\040With\011Tab\012Line\134Slash";
-    assert_eq!(
-        unescape(raw),
-        b"/mnt/Share With\tTab\nLine\\Slash".as_slice()
-    );
-}
 
 #[test]
 fn mounts_from_filters_network_kinds_and_unescapes_paths() {

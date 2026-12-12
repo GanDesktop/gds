@@ -1,29 +1,19 @@
 //! Composable collapsible sidebar shell and section layout parts.
 
-mod content;
-mod footer;
-mod header;
 pub mod presentation;
-mod section;
 #[cfg(test)]
 mod tests;
 
-pub use content::{SideBarContent, SideBarContentProps};
-pub use footer::{SideBarFooter, SideBarFooterProps};
-pub use header::{SideBarHeader, SideBarHeaderProps};
 pub use presentation::{
     SidebarPresentation, SidebarState, use_sidebar_presentation, use_sidebar_presentation_widths,
-};
-pub use section::{
-    SideBarSection, SideBarSectionContent, SideBarSectionContentProps, SideBarSectionHeader,
-    SideBarSectionHeaderProps, SideBarSectionProps, SideBarSectionTitle, SideBarSectionTitleProps,
 };
 
 use zgui::prelude::*;
 use zgui::reactive::{LocalStorage, provide_local_context, use_local_context};
-use zgui::{component, css, view};
+use zgui::{component, include_css, view};
 
 use crate::appearance::tokens;
+use crate::ui::support::slot_component;
 
 #[derive(Clone, Copy)]
 pub(crate) struct SidebarContext {
@@ -41,110 +31,7 @@ impl SidebarContext {
 const SIDEBAR_SHEET: &str = "gds-ui-sidebar";
 const NAV_ITEM_GAP: f32 = 8.0;
 
-const SIDEBAR_CSS: &str = css!(
-    ".gds-sidebar {
-        display: flex;
-        flex-direction: column;
-        flex: 0 0 auto;
-        height: 100%;
-        min-width: 0px;
-        min-height: 0px;
-        overflow: hidden;
-        color: var(--gds-sidebar-foreground);
-    }
-    .gds-sidebar__header,
-    .gds-sidebar__footer {
-        display: flex;
-        flex-direction: column;
-        flex-shrink: 0;
-        width: 100%;
-        min-width: 0px;
-    }
-    .gds-sidebar__content {
-        display: block;
-        flex: 1 1 0px;
-        width: 100%;
-        min-width: 0px;
-        min-height: 0px;
-        overflow-y: auto;
-        overflow-x: hidden;
-    }
-    .gds-sidebar__content--static {
-        display: flex;
-        flex-direction: column;
-        flex: 1 1 0px;
-        width: 100%;
-        min-width: 0px;
-        min-height: 0px;
-        overflow: hidden;
-    }
-    .gds-sidebar__content-inner {
-        display: flex;
-        flex-direction: column;
-        width: 100%;
-        min-width: 0px;
-        min-height: 100%;
-    }
-    .gds-sidebar__section {
-        display: flex;
-        flex-direction: column;
-        flex-shrink: 0;
-        width: 100%;
-        min-width: 0px;
-    }
-    .gds-sidebar__section-header {
-        display: flex;
-        flex-direction: row;
-        align-items: center;
-        flex-shrink: 0;
-        width: 100%;
-        min-width: 0px;
-        min-height: 34px;
-        gap: 4px;
-    }
-    .gds-sidebar__section-title {
-        flex: 1 1 0px;
-        min-width: 0px;
-        overflow: hidden;
-        text-overflow: ellipsis;
-        white-space: nowrap;
-        padding: 0px var(--gds-sidebar-section-padding, 6px);
-        font-size: var(--gds-text-xs, 12px);
-        font-weight: 400;
-        color: color-mix(
-            in srgb,
-            var(--gds-muted-foreground) var(--gds-sidebar-label-pct, 100%),
-            transparent
-        );
-    }
-    .gds-sidebar:not([data-actions-visible=\"true\"]) .gds-sidebar__section-title {
-        pointer-events: none;
-    }
-    .gds-sidebar__section-content {
-        display: flex;
-        flex-direction: column;
-        width: 100%;
-        min-width: 0px;
-        min-height: 0px;
-        gap: 2px;
-    }
-    .gds-sidebar__section-content--scrollable {
-        display: block;
-        flex: 1 1 0px;
-        width: 100%;
-        min-width: 0px;
-        min-height: 0px;
-        overflow-y: auto;
-        overflow-x: hidden;
-    }
-    .gds-sidebar__section-content-inner {
-        display: flex;
-        flex-direction: column;
-        width: 100%;
-        min-width: 0px;
-        gap: 2px;
-    }"
-);
+const SIDEBAR_CSS: &str = include_css!("sidebar.css");
 
 pub(super) fn install_sidebar_stylesheets() {
     crate::ui::styles::install_ui_stylesheets();
@@ -153,14 +40,9 @@ pub(super) fn install_sidebar_stylesheets() {
 
 /// Composable vertical navigation column; the enclosing [`crate::ui::Frame`] paints the single
 /// sidebar surface material and vertical hairline divider.
-#[allow(clippy::too_many_arguments)]
 #[component]
 pub fn SideBar(
-    #[prop(into, optional)] state: Option<Signal<SidebarState, LocalStorage>>,
     #[prop(into, optional)] presentation: Option<Signal<SidebarPresentation, LocalStorage>>,
-    #[prop(into, optional)] collapsed: Option<Signal<bool, LocalStorage>>,
-    #[prop(default = tokens::SIDEBAR_WIDTH)] expanded_width: f32,
-    #[prop(default = tokens::COLLAPSED_SIDEBAR_WIDTH)] collapsed_width: f32,
     #[prop(into, optional)] label: Option<Signal<String, LocalStorage>>,
     #[prop(into, optional)] class: Classes,
     #[prop(attrs)] attrs: Attrs,
@@ -168,28 +50,23 @@ pub fn SideBar(
 ) -> impl IntoView {
     install_sidebar_stylesheets();
 
-    let effective_presentation = if let Some(pres) = presentation {
-        pres
-    } else if let Some(state_sig) = state {
-        use_sidebar_presentation_widths(state_sig, expanded_width, collapsed_width)
-    } else if let Some(collapsed_sig) = collapsed {
-        let derived_state =
-            Signal::derive_local(move || SidebarState::from_collapsed(collapsed_sig.get()));
-        use_sidebar_presentation_widths(derived_state, expanded_width, collapsed_width)
-    } else {
+    let effective_presentation = presentation.unwrap_or_else(|| {
         Signal::stored_local(SidebarPresentation::from_width(
-            expanded_width,
-            expanded_width,
-            collapsed_width,
+            tokens::SIDEBAR_WIDTH,
+            tokens::SIDEBAR_WIDTH,
+            tokens::COLLAPSED_SIDEBAR_WIDTH,
         ))
-    };
+    });
 
     provide_local_context(SidebarContext {
         presentation: effective_presentation,
     });
 
-    let presentation_attrs =
-        SidebarPresentation::attrs(effective_presentation, collapsed_width, NAV_ITEM_GAP);
+    let presentation_attrs = SidebarPresentation::attrs(
+        effective_presentation,
+        tokens::COLLAPSED_SIDEBAR_WIDTH,
+        NAV_ITEM_GAP,
+    );
     let label = label.unwrap_or_else(|| Signal::stored_local("Sidebar".to_owned()));
     view! {
         column(
@@ -202,6 +79,59 @@ pub fn SideBar(
             {..attrs}
         ) {
             {children.into_view_once()}
+        }
+    }
+}
+
+slot_component!(
+    SideBarHeader,
+    column,
+    "gds-sidebar__header",
+    install_sidebar_stylesheets
+);
+slot_component!(
+    SideBarFooter,
+    column,
+    "gds-sidebar__footer",
+    install_sidebar_stylesheets
+);
+slot_component!(
+    SideBarSection,
+    column,
+    "gds-sidebar__section",
+    install_sidebar_stylesheets
+);
+slot_component!(
+    SideBarSectionHeader,
+    row,
+    "gds-sidebar__section-header",
+    install_sidebar_stylesheets
+);
+slot_component!(
+    SideBarSectionTitle,
+    text,
+    "gds-sidebar__section-title",
+    install_sidebar_stylesheets
+);
+slot_component!(
+    /// Column for section items.
+    SideBarSectionContent,
+    column,
+    "gds-sidebar__section-content",
+    install_sidebar_stylesheets
+);
+
+/// Fills remaining sidebar height and scrolls vertically.
+#[component]
+pub fn SideBarContent(
+    #[prop(into, optional)] class: Classes,
+    #[prop(attrs)] attrs: Attrs,
+    children: Children,
+) -> impl IntoView {
+    install_sidebar_stylesheets();
+    view! {
+        scroll(class = "gds-sidebar__content", class = class, {..attrs}) {
+            column(class = "gds-sidebar__content-inner") {{children.into_view_once()}}
         }
     }
 }

@@ -1,0 +1,13 @@
+.gds-files-plugin-input {
+    display: flex;
+    flex-direction: column;
+    gap: 12px;
+    width: 100%;
+    min-width: 0px;
+}
+
+.gds-files-plugin-input__message {
+    margin: 0px;
+    color: var(--gds-muted-foreground);
+    font-size: var(--gds-text-sm, 14px);
+}

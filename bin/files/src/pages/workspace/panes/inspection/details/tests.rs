@@ -105,9 +105,11 @@ fn standalone_properties_reconfigures_cache_in_place_and_retires_on_unmount() {
     let (second_dropped_tx, second_dropped_rx) = oneshot::channel::<()>();
     let second_dropped = Arc::new(AtomicUsize::new(0));
 
+    let thumb_scope = scope.clone();
     let first_fut: BoxThumbFuture = Box::pin(async move {
         let _ = release_first_rx.await;
-        let loaded = ExternalThumbnailers::load(
+        let loaded = ExternalThumbnailers::load_in(
+            &thumb_scope,
             Arc::default(),
             false,
             None,

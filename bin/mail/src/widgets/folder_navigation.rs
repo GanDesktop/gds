@@ -1,8 +1,10 @@
 //! Server mailbox names are opaque navigation targets. Only their labels are split for display.
 use crate::entities::inbox::Folder;
 use gds::ui::{
-    IconButtonProps, IconName, IconProps, NavItemProps, button::ButtonSize,
-    disclosure::DisclosureIconProps, sidebar::SidebarPresentation,
+    IconName, IconProps, NavItemProps,
+    button::{ButtonProps, ButtonSize, ButtonVariant},
+    disclosure::DisclosureIconProps,
+    sidebar::SidebarPresentation,
 };
 use std::collections::{HashMap, HashSet};
 use zgui::{prelude::*, reactive::UnsyncCallback};
@@ -65,7 +67,7 @@ fn catalog_rows(catalog: &[Folder], inbox: &str) -> Vec<FolderRow> {
                             "\\sent" => Some(IconName::Send),
                             "\\archive" | "\\all" => Some(IconName::Archive),
                             "\\drafts" => Some(IconName::FilePen),
-                            "\\junk" => Some(IconName::Shield),
+                            "\\junk" => Some(IconName::CircleAlert),
                             "\\trash" => Some(IconName::Trash),
                             "\\flagged" | "\\important" => Some(IconName::Star),
                             _ => None,
@@ -124,10 +126,11 @@ fn folder_item(
     let path = StoredValue::new_local(row.path);
     let depth = row.parents.len().min(5);
     let visible = Signal::derive_local(move || {
+        let unfolded = folded.with(|set| !row.parents.iter().any(|parent| set.contains(parent)));
         if presentation.get().is_collapsed() {
-            row.selectable
+            row.selectable && unfolded
         } else {
-            folded.with(|set| !row.parents.iter().any(|parent| set.contains(parent)))
+            unfolded
         }
     });
     let expanded =
@@ -166,16 +169,25 @@ fn folder_item(
         Attrs::new()
     };
     let trailing = (row.branch && row.selectable).then(|| AnyView::new(view! {
-        IconButton(
-            icon = Signal::derive_local(move || if expanded.get() { IconName::ChevronDown } else { IconName::ChevronRight }),
+        Button(
+            variant = ButtonVariant::Ghost,
             size = ButtonSize::IconXs,
-            label = Signal::derive_local(move || {
+            tooltip = Signal::derive_local(move || {
                 let folder = path.get_value();
                 if expanded.get() { gds::t!("mail-fold-folder", folder) } else { gds::t!("mail-unfold-folder", folder) }
             }),
+            a11y:label = move || {
+                let folder = path.get_value();
+                if expanded.get() { gds::t!("mail-fold-folder", folder) } else { gds::t!("mail-unfold-folder", folder) }
+            },
             a11y:expanded = move || expanded.get(),
-            on:click = move |_| toggle.run(()),
-        )
+            on:click = move |ev: &mut EventCx<'_, events::Click>| {
+                ev.stop_propagation();
+                toggle.run(());
+            },
+        ) {
+            DisclosureIcon(expanded = expanded)
+        }
     }));
     AnyView::new(view! {
         column(class="mail-folder-nav-row", class:mail-hidden=move || !visible.get(),

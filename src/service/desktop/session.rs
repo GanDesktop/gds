@@ -9,8 +9,6 @@ use std::{
 use tokio::sync::oneshot;
 use tokio_util::sync::CancellationToken;
 
-use crate::service::ParentWindow;
-
 /// Minimum operation duration before requesting a desktop suspend/idle inhibit lock.
 pub const DEFAULT_INHIBIT_DELAY: Duration = Duration::from_secs(2);
 
@@ -34,9 +32,8 @@ pub struct DesktopNotification {
     pub urgency: NotificationUrgency,
 }
 
-/// Drop handle that cancels a pending inhibit delay or releases an active inhibit request.
 #[derive(Debug)]
-pub struct InhibitRelease(Option<oneshot::Sender<()>>);
+struct InhibitRelease(Option<oneshot::Sender<()>>);
 
 impl Drop for InhibitRelease {
     fn drop(&mut self) {
@@ -64,24 +61,11 @@ impl InhibitGuard {
         delay: Duration,
         reason: impl Into<String>,
     ) -> Self {
-        Self::delayed_with_window(scope, delay, reason, None)
-    }
-
-    /// Prevent session suspend and idle after `delay`, optionally associating the portal
-    /// request with `parent_window`.
-    #[must_use]
-    pub fn delayed_with_window(
-        scope: &crate::service::task_manager::Scope,
-        delay: Duration,
-        reason: impl Into<String>,
-        parent_window: Option<ParentWindow>,
-    ) -> Self {
         let (tx, rx) = oneshot::channel();
         let reason = reason.into();
         let cancel = scope.token();
         drop(scope.spawn_named("Desktop suspend inhibit", async move {
-            hold_inhibit_after_with_window_and_cancel(delay, reason, parent_window, rx, cancel)
-                .await;
+            hold_inhibit_after_cancel(delay, reason, rx, cancel).await;
         }));
         Self {
             _release: InhibitRelease(Some(tx)),
@@ -89,34 +73,9 @@ impl InhibitGuard {
     }
 }
 
-/// Wait `delay` before acquiring an `org.freedesktop.portal.Inhibit` lock, then hold it until
-/// `release` resolves (or its sender drops).
-pub async fn hold_inhibit_after(delay: Duration, reason: String, release: oneshot::Receiver<()>) {
-    hold_inhibit_after_with_window(delay, reason, None, release).await;
-}
-
-/// Wait `delay` before acquiring an `org.freedesktop.portal.Inhibit` lock associated with
-/// `parent_window`, then hold it until `release` resolves (or its sender drops).
-pub async fn hold_inhibit_after_with_window(
+async fn hold_inhibit_after_cancel(
     delay: Duration,
     reason: String,
-    parent_window: Option<ParentWindow>,
-    release: oneshot::Receiver<()>,
-) {
-    hold_inhibit_after_with_window_and_cancel(
-        delay,
-        reason,
-        parent_window,
-        release,
-        CancellationToken::new(),
-    )
-    .await;
-}
-
-async fn hold_inhibit_after_with_window_and_cancel(
-    delay: Duration,
-    reason: String,
-    parent_window: Option<ParentWindow>,
     release: oneshot::Receiver<()>,
     cancel: CancellationToken,
 ) {
@@ -127,7 +86,7 @@ async fn hold_inhibit_after_with_window_and_cancel(
             release,
             cancel,
             INHIBIT_ACQUIRE_SETTLE_TIMEOUT,
-            || acquire_portal_inhibit(reason, parent_window),
+            || acquire_portal_inhibit(reason),
             |request| async move {
                 if let Err(error) = request.close().await {
                     tracing::debug!(%error, "failed to close desktop inhibit request");
@@ -138,27 +97,13 @@ async fn hold_inhibit_after_with_window_and_cancel(
     }
     #[cfg(not(any(target_os = "linux", target_os = "freebsd")))]
     {
-        let _ = (delay, reason, parent_window);
-        enum WaitEvent {
-            Released,
-            Cancelled,
-        }
-        let event = tokio::select! {
-            biased;
-            _ = release => WaitEvent::Released,
-            () = cancel.cancelled() => WaitEvent::Cancelled,
-        };
-        match event {
-            WaitEvent::Released | WaitEvent::Cancelled => {}
-        }
+        let _ = (delay, reason);
+        let _ = cancel.run_until_cancelled(release).await;
     }
 }
 
 #[cfg(any(target_os = "linux", target_os = "freebsd"))]
-async fn acquire_portal_inhibit(
-    reason: String,
-    parent_window: Option<ParentWindow>,
-) -> Option<ashpd::desktop::Request<()>> {
+async fn acquire_portal_inhibit(reason: String) -> Option<ashpd::desktop::Request<()>> {
     use ashpd::desktop::inhibit::{InhibitFlags, InhibitOptions, InhibitProxy};
 
     let proxy = match InhibitProxy::new().await {
@@ -168,14 +113,9 @@ async fn acquire_portal_inhibit(
             return None;
         }
     };
-    let identifier = parent_window.as_ref().map(ParentWindow::to_ashpd);
     let options = InhibitOptions::default().set_reason(reason.as_str());
     match proxy
-        .inhibit(
-            identifier.as_ref(),
-            InhibitFlags::Suspend | InhibitFlags::Idle,
-            options,
-        )
+        .inhibit(None, InhibitFlags::Suspend | InhibitFlags::Idle, options)
         .await
     {
         Ok(request) => Some(request),
@@ -199,35 +139,13 @@ async fn hold_inhibit_after_with<Acq, AcqFut, Rel, RelFut, H>(
     Rel: FnOnce(H) -> RelFut,
     RelFut: Future<Output = ()>,
 {
-    enum WaitEvent {
-        Released,
-        Cancelled,
-        Elapsed,
-    }
-    enum AcquireEvent<H> {
-        Released,
-        Cancelled,
-        Acquired(Option<H>),
-    }
-    enum HoldEvent {
-        Released,
-        Cancelled,
-    }
-
-    let wait_event = tokio::select! {
+    let elapsed = tokio::select! {
         biased;
-        _ = &mut release => WaitEvent::Released,
-        () = cancel.cancelled() => WaitEvent::Cancelled,
-        () = tokio::time::sleep(delay) => WaitEvent::Elapsed,
+        _ = &mut release => false,
+        () = cancel.cancelled() => false,
+        () = tokio::time::sleep(delay) => true,
     };
-    match wait_event {
-        WaitEvent::Released | WaitEvent::Cancelled => return,
-        WaitEvent::Elapsed => {}
-    }
-
-    if cancel.is_cancelled()
-        || !matches!(release.try_recv(), Err(oneshot::error::TryRecvError::Empty))
-    {
+    if !elapsed {
         return;
     }
 
@@ -238,16 +156,16 @@ async fn hold_inhibit_after_with<Acq, AcqFut, Rel, RelFut, H>(
     };
     tokio::pin!(acquire_fut);
 
-    let acquire_event = tokio::select! {
+    let acquired = tokio::select! {
         biased;
-        _ = &mut release => AcquireEvent::Released,
-        () = cancel.cancelled() => AcquireEvent::Cancelled,
-        acquired = &mut acquire_fut => AcquireEvent::Acquired(acquired),
+        _ = &mut release => None,
+        () = cancel.cancelled() => None,
+        handle = &mut acquire_fut => Some(handle),
     };
-    let handle = match acquire_event {
-        AcquireEvent::Acquired(Some(handle)) => handle,
-        AcquireEvent::Acquired(None) => return,
-        AcquireEvent::Released | AcquireEvent::Cancelled => {
+    let handle = match acquired {
+        Some(Some(handle)) => handle,
+        Some(None) => return,
+        None => {
             if acquire_started.load(Ordering::Relaxed)
                 && let Ok(Some(handle)) = tokio::time::timeout(settle_timeout, acquire_fut).await
             {
@@ -257,18 +175,16 @@ async fn hold_inhibit_after_with<Acq, AcqFut, Rel, RelFut, H>(
         }
     };
 
-    let hold_event = tokio::select! {
+    tokio::select! {
         biased;
-        _ = &mut release => HoldEvent::Released,
-        () = cancel.cancelled() => HoldEvent::Cancelled,
-    };
-    match hold_event {
-        HoldEvent::Released | HoldEvent::Cancelled => close(handle).await,
+        _ = &mut release => {}
+        () = cancel.cancelled() => {}
     }
+    close(handle).await;
 }
 
 /// Best-effort dispatch of a desktop notification through `org.freedesktop.portal.Notification`.
-pub async fn send_notification(notification: DesktopNotification) {
+async fn send_notification(notification: DesktopNotification) {
     #[cfg(any(target_os = "linux", target_os = "freebsd"))]
     {
         use ashpd::desktop::notification::{Notification, NotificationProxy, Priority};

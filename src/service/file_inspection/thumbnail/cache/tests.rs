@@ -40,33 +40,40 @@ impl Fixture {
     }
 
     fn source(&self) -> Source {
-        Source {
-            path: self.path.clone(),
-            kind: Kind::Image,
-            mime: None,
-            mime_ancestors: Vec::new(),
-            size: None,
-            modified: None,
-        }
+        image_source(&self.path)
     }
 
     fn load(&self) -> Result<Thumbnail, Error> {
-        let source = self.source();
-        let fingerprint = source.generator_fingerprint(&Options::default());
-        load_with(
-            source.thumbnail_target(),
-            &fingerprint,
-            Some(&self.cache),
-            || source.generate(),
-        )
+        load_source(&self.cache, &self.source())
     }
 
     fn cached(&self) -> PathBuf {
-        self.cache
-            .root
-            .join(WRITE_FLAVOR)
-            .join(self.identity().filename())
+        cache_entry(&self.cache, &self.path)
     }
+}
+
+fn image_source(path: &Path) -> Source {
+    Source {
+        path: path.to_path_buf(),
+        kind: Kind::Image,
+        mime: None,
+        mime_ancestors: Vec::new(),
+        size: None,
+        modified: None,
+    }
+}
+
+fn load_source(cache: &Cache, source: &Source) -> Result<Thumbnail, Error> {
+    let fingerprint = source.generator_fingerprint(&Options::default());
+    load_with(source.thumbnail_target(), &fingerprint, Some(cache), || {
+        source.generate()
+    })
+}
+
+fn cache_entry(cache: &Cache, path: &Path) -> PathBuf {
+    let identity =
+        Identity::new(path, &fs::metadata(path).expect("source metadata")).expect("source id");
+    cache.root.join(WRITE_FLAVOR).join(identity.filename())
 }
 
 fn color(thumbnail: &Thumbnail) -> [u8; 4] {
@@ -535,19 +542,8 @@ fn cache_contains_detects_symlinked_cache_root_via_real_target_path() {
     );
     assert!(cache.contains(&real_cached));
 
-    let source = Source {
-        path: real_cached.clone(),
-        kind: Kind::Image,
-        mime: None,
-        mime_ancestors: Vec::new(),
-        size: None,
-        modified: None,
-    };
-    let source_fp = source.generator_fingerprint(&Options::default());
-    load_with(source.thumbnail_target(), &source_fp, Some(&cache), || {
-        source.generate()
-    })
-    .expect("display cached thumbnail via real path directly");
+    let source = image_source(&real_cached);
+    load_source(&cache, &source).expect("display cached thumbnail via real path directly");
     assert!(
         !real_thumbs.join(WRITE_FLAVOR).exists(),
         "real target of symlinked cache root must not be thumbnailed into cache"
@@ -588,71 +584,13 @@ fn directory_invalidation_cascades_to_descendants_without_following_symlinks() {
         symlink(&album, nested.join("cycle")).expect("symlink cycle");
     }
 
-    let first_src = Source {
-        path: first.clone(),
-        kind: Kind::Image,
-        mime: None,
-        mime_ancestors: Vec::new(),
-        size: None,
-        modified: None,
-    };
-    let second_src = Source {
-        path: second.clone(),
-        kind: Kind::Image,
-        mime: None,
-        mime_ancestors: Vec::new(),
-        size: None,
-        modified: None,
-    };
-    let external_src = Source {
-        path: external.clone(),
-        kind: Kind::Image,
-        mime: None,
-        mime_ancestors: Vec::new(),
-        size: None,
-        modified: None,
-    };
-    let default_options = Options::default();
-    let first_fp = first_src.generator_fingerprint(&default_options);
-    let second_fp = second_src.generator_fingerprint(&default_options);
-    let external_fp = external_src.generator_fingerprint(&default_options);
-    load_with(
-        first_src.thumbnail_target(),
-        &first_fp,
-        Some(&cache),
-        || first_src.generate(),
-    )
-    .expect("cache first");
-    load_with(
-        second_src.thumbnail_target(),
-        &second_fp,
-        Some(&cache),
-        || second_src.generate(),
-    )
-    .expect("cache second");
-    load_with(
-        external_src.thumbnail_target(),
-        &external_fp,
-        Some(&cache),
-        || external_src.generate(),
-    )
-    .expect("cache external");
+    for path in [&first, &second, &external] {
+        load_source(&cache, &image_source(path)).expect("cache thumbnail");
+    }
 
-    let first_cached = cache.root.join(WRITE_FLAVOR).join(
-        Identity::new(&first, &fs::metadata(&first).expect("first meta"))
-            .expect("first id")
-            .filename(),
-    );
-    let second_cached = cache.root.join(WRITE_FLAVOR).join(
-        Identity::new(&second, &fs::metadata(&second).expect("second meta"))
-            .expect("second id")
-            .filename(),
-    );
-    let external_cached = cache.root.join(WRITE_FLAVOR).join(
-        Identity::new(&external, &fs::metadata(&external).expect("external meta"))
-            .expect("external id")
-            .filename(),
-    );
+    let first_cached = cache_entry(&cache, &first);
+    let second_cached = cache_entry(&cache, &second);
+    let external_cached = cache_entry(&cache, &external);
     assert!(first_cached.is_file());
     assert!(second_cached.is_file());
     assert!(external_cached.is_file());
@@ -705,14 +643,7 @@ fn shared_thumbnail_repository_loads_readonly_entries_and_validates_metadata() {
         shared_png(256, 128, [0, 180, 90, 255], identity.mtime, None),
     )
     .expect("write shared large entry");
-    let source = Source {
-        path: photo.clone(),
-        kind: Kind::Image,
-        mime: None,
-        mime_ancestors: Vec::new(),
-        size: None,
-        modified: None,
-    };
+    let source = image_source(&photo);
     let source_fp = source.generator_fingerprint(&Options::default());
     let loaded = load_with(source.thumbnail_target(), &source_fp, Some(&cache), || {
         panic!("shared repository hit must not invoke generator")
@@ -774,25 +705,11 @@ fn shared_thumbnail_repository_loads_readonly_entries_and_validates_metadata() {
     assert_eq!(color(&regenerated), [200, 0, 0, 255]);
 
     // 5. Files located inside .sh_thumbnails/ are displayed directly without writing to user cache.
-    let inside_shared = Source {
-        path: large_entry.clone(),
-        kind: Kind::Image,
-        mime: None,
-        mime_ancestors: Vec::new(),
-        size: None,
-        modified: None,
-    };
     let fresh_cache = Cache {
         root: directory.path().join("fresh-user-cache"),
     };
-    let inside_fp = inside_shared.generator_fingerprint(&Options::default());
-    load_with(
-        inside_shared.thumbnail_target(),
-        &inside_fp,
-        Some(&fresh_cache),
-        || inside_shared.generate(),
-    )
-    .expect("display file inside .sh_thumbnails directly");
+    load_source(&fresh_cache, &image_source(&large_entry))
+        .expect("display file inside .sh_thumbnails directly");
     assert!(!fresh_cache.root.exists());
 
     // 6. Non-image files without external thumbnailers can still reuse .sh_thumbnails/ via Source::load.
@@ -1034,14 +951,7 @@ fn fifo_sources_and_cached_entries_are_rejected_without_blocking() {
     let link = fixture._directory.path().join("link-to-fifo.png");
     symlink(&fifo, &link).expect("symlink to fifo");
 
-    let fifo_source = Source {
-        path: link,
-        kind: Kind::Image,
-        mime: None,
-        mime_ancestors: Vec::new(),
-        size: None,
-        modified: None,
-    };
+    let fifo_source = image_source(&link);
     let fp = fifo_source.generator_fingerprint(&Options::default());
     assert!(matches!(
         load_with(
@@ -1101,14 +1011,7 @@ fn interrupted_generation_skips_fallback_cache_lookup() {
     )
     .expect("seed large fallback thumbnail");
 
-    let source = Source {
-        path: fixture.path.clone(),
-        kind: Kind::Image,
-        mime: None,
-        mime_ancestors: Vec::new(),
-        size: None,
-        modified: None,
-    };
+    let source = fixture.source();
     let fp = source.generator_fingerprint(&Options::default());
     let err = load_with(source.thumbnail_target(), &fp, Some(&fixture.cache), || {
         Err(Error::Io(io::Error::from(io::ErrorKind::Interrupted)))

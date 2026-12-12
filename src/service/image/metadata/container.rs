@@ -2,14 +2,14 @@
 
 use png::text_metadata::EncodableTextChunk as _;
 
-use crate::service::image::{Error, source::Format, svgz};
+use crate::service::image::{Error, source::Format};
 
 use super::{
     EditableFields, SanitizePolicy,
     exif_ifd::{TiffBuildOptions, build_exif_tiff, strip_exif_header},
 };
 
-const PNG_SIG: [u8; 8] = [137, 80, 78, 71, 13, 10, 26, 10];
+pub(super) const PNG_SIG: [u8; 8] = [137, 80, 78, 71, 13, 10, 26, 10];
 const PNG_IEND_CHUNK: [u8; 12] = [0, 0, 0, 0, b'I', b'E', b'N', b'D', 0xAE, 0x42, 0x60, 0x82];
 const JPEG_EXIF_HEADER: &[u8; 6] = b"Exif\0\0";
 const MAX_PNG_TEXT_BYTES: usize = 1024 * 1024;
@@ -51,7 +51,7 @@ pub(super) fn inspect_png_text_chunks(bytes: &[u8], fields: &mut EditableFields)
     let mut text_chunks: Vec<&[u8]> = Vec::new();
     let mut raw_budget = MAX_PNG_TEXT_BYTES;
 
-    while let Some(chunk) = read_png_chunk_unchecked(bytes, &mut pos) {
+    while let Ok(chunk) = read_png_chunk(bytes, &mut pos, false) {
         if chunk.kind == *b"IHDR" && ihdr_raw.is_none() {
             ihdr_raw = Some(chunk.raw);
         } else if matches!(&chunk.kind, b"tEXt" | b"iTXt" | b"zTXt")
@@ -324,32 +324,17 @@ fn should_strip_jpeg_segment<'a>(
     strips_privacy_or_all && matches!(marker, 0xED | 0xFE)
 }
 
-struct PngChunk<'a> {
-    kind: [u8; 4],
-    data: &'a [u8],
-    raw: &'a [u8],
+pub(super) struct PngChunk<'a> {
+    pub kind: [u8; 4],
+    pub data: &'a [u8],
+    pub raw: &'a [u8],
 }
 
-fn read_png_chunk_unchecked<'a>(bytes: &'a [u8], pos: &mut usize) -> Option<PngChunk<'a>> {
-    let start = *pos;
-    let len_bytes: [u8; 4] = bytes.get(start..start + 4)?.try_into().ok()?;
-    let len = u32::from_be_bytes(len_bytes) as usize;
-    if len > MAX_PNG_CHUNK_LEN {
-        return None;
-    }
-    let kind: [u8; 4] = bytes.get(start + 4..start + 8)?.try_into().ok()?;
-    let data_end = start.checked_add(8)?.checked_add(len)?;
-    let crc_end = data_end.checked_add(4)?;
-    let raw = bytes.get(start..crc_end)?;
-    *pos = crc_end;
-    Some(PngChunk {
-        kind,
-        data: &bytes[start + 8..data_end],
-        raw,
-    })
-}
-
-fn read_png_chunk_validated<'a>(bytes: &'a [u8], pos: &mut usize) -> Result<PngChunk<'a>, Error> {
+pub(super) fn read_png_chunk<'a>(
+    bytes: &'a [u8],
+    pos: &mut usize,
+    verify_crc: bool,
+) -> Result<PngChunk<'a>, Error> {
     let start = *pos;
     let len_bytes: [u8; 4] = bytes
         .get(start..start + 4)
@@ -373,13 +358,14 @@ fn read_png_chunk_validated<'a>(bytes: &'a [u8], pos: &mut usize) -> Result<PngC
     let raw = bytes
         .get(start..crc_end)
         .ok_or(Error::InvalidMetadata("truncated PNG chunk payload"))?;
-    let crc_bytes: [u8; 4] = raw[8 + len..12 + len]
-        .try_into()
-        .map_err(|_| Error::InvalidMetadata("truncated PNG chunk CRC"))?;
-    let expected_crc = u32::from_be_bytes(crc_bytes);
-    let actual_crc = svgz::crc32(&raw[4..8 + len]);
-    if actual_crc != expected_crc {
-        return Err(Error::InvalidMetadata("invalid PNG chunk CRC"));
+    if verify_crc {
+        let crc_bytes: [u8; 4] = raw[8 + len..12 + len]
+            .try_into()
+            .map_err(|_| Error::InvalidMetadata("truncated PNG chunk CRC"))?;
+        let expected_crc = u32::from_be_bytes(crc_bytes);
+        if crc32fast::hash(&raw[4..8 + len]) != expected_crc {
+            return Err(Error::InvalidMetadata("invalid PNG chunk CRC"));
+        }
     }
     *pos = crc_end;
     Ok(PngChunk {
@@ -387,6 +373,35 @@ fn read_png_chunk_validated<'a>(bytes: &'a [u8], pos: &mut usize) -> Result<PngC
         data: &bytes[start + 8..data_end],
         raw,
     })
+}
+
+pub(super) fn read_riff_chunk<'a>(
+    bytes: &'a [u8],
+    pos: &mut usize,
+) -> Result<([u8; 4], &'a [u8]), Error> {
+    let start = *pos;
+    let header = bytes
+        .get(start..start + 8)
+        .ok_or(Error::InvalidMetadata("truncated WebP chunk header"))?;
+    let fourcc = [header[0], header[1], header[2], header[3]];
+    let size = u32::from_le_bytes([header[4], header[5], header[6], header[7]]) as usize;
+    let data_start = start + 8;
+    let data_end = data_start
+        .checked_add(size)
+        .ok_or(Error::InvalidMetadata("WebP chunk size overflow"))?;
+    if data_end > bytes.len() {
+        return Err(Error::InvalidMetadata("truncated WebP chunk"));
+    }
+    let next_pos = data_end
+        .checked_add(size % 2)
+        .ok_or(Error::InvalidMetadata("WebP chunk padding overflow"))?;
+    if next_pos > bytes.len() {
+        return Err(Error::InvalidMetadata(
+            "missing WebP odd chunk padding byte",
+        ));
+    }
+    *pos = next_pos;
+    Ok((fourcc, &bytes[data_start..data_end]))
 }
 
 fn rewrite_png(
@@ -407,7 +422,7 @@ fn rewrite_png(
     let mut pos = 8usize;
 
     while pos < bytes.len() {
-        let chunk = read_png_chunk_validated(bytes, &mut pos)?;
+        let chunk = read_png_chunk(bytes, &mut pos, true)?;
         if chunk.kind == *b"IHDR" {
             if header_chunk.is_some() || seen_idat {
                 return Err(Error::InvalidMetadata(
@@ -536,7 +551,7 @@ fn write_png_chunk(out: &mut Vec<u8>, kind: [u8; 4], data: &[u8]) -> Result<(), 
     let crc_start = out.len();
     out.extend_from_slice(&kind);
     out.extend_from_slice(data);
-    let crc = svgz::crc32(&out[crc_start..]);
+    let crc = crc32fast::hash(&out[crc_start..]);
     out.extend_from_slice(&crc.to_be_bytes());
     Ok(())
 }
@@ -563,29 +578,7 @@ fn rewrite_webp(
     let mut inferred_dims: Option<(u32, u32, bool)> = None;
 
     while pos < bytes.len() {
-        let header = bytes
-            .get(pos..pos + 8)
-            .ok_or(Error::InvalidMetadata("truncated WebP chunk header"))?;
-        let fourcc = [header[0], header[1], header[2], header[3]];
-        let size = u32::from_le_bytes([header[4], header[5], header[6], header[7]]) as usize;
-        let data_start = pos + 8;
-        let Some(data_end) = data_start.checked_add(size) else {
-            return Err(Error::InvalidMetadata("WebP chunk size overflow"));
-        };
-        if data_end > bytes.len() {
-            return Err(Error::InvalidMetadata("truncated WebP chunk"));
-        }
-        let pad = size % 2;
-        let Some(next_pos) = data_end.checked_add(pad) else {
-            return Err(Error::InvalidMetadata("WebP chunk padding overflow"));
-        };
-        if next_pos > bytes.len() {
-            return Err(Error::InvalidMetadata(
-                "missing WebP odd chunk padding byte",
-            ));
-        }
-        let payload = &bytes[data_start..data_end];
-        pos = next_pos;
+        let (fourcc, payload) = read_riff_chunk(bytes, &mut pos)?;
 
         match &fourcc {
             b"VP8X" => {

@@ -11,7 +11,8 @@ pub(in crate::pages::workspace) mod status;
 pub(in crate::pages::workspace) mod terminals;
 
 pub(in crate::pages::workspace) use dialogs::{
-    render_conflict_dialog, render_name_form, render_unlock_volume_dialog,
+    PluginInputSnapshot, render_conflict_dialog, render_name_form, render_plugin_input_dialog,
+    render_unlock_volume_dialog,
 };
 pub(in crate::pages::workspace) use drag::DragHost;
 pub(in crate::pages::workspace) use ime::ImeComposition;

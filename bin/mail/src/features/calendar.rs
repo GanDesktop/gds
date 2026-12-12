@@ -1,5 +1,4 @@
 //! Display both the recipient's local clock and the sender's original time zone.
-pub(crate) mod dav;
 pub(crate) mod rsvp;
 use crate::entities::calendar::{Period, When};
 use chrono::{NaiveDateTime, TimeZone, Timelike};

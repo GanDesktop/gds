@@ -9,12 +9,12 @@ use crate::service::task_manager::{self, Scope};
 
 use std::{
     env,
-    ffi::OsString,
+    ffi::{OsStr, OsString},
     fs,
     path::{Path, PathBuf},
     process::{ExitStatus, Stdio},
     sync::Arc,
-    time::Duration,
+    time::{Duration, Instant},
 };
 use tokio::{
     io::{AsyncRead, AsyncReadExt},
@@ -23,8 +23,13 @@ use tokio::{
 
 const TERMINAL_PROBE_WINDOW: Duration = Duration::from_millis(200);
 const POST_EXIT_DRAIN_WINDOW: Duration = Duration::from_millis(50);
+const LATE_CRASH_WATCH_WINDOW: Duration = Duration::from_secs(10);
 const TERMINAL_OUTPUT_LIMIT: usize = 8 * 1024;
 const PIPE_CHUNK_BYTES: usize = 2048;
+
+/// Callback notified when a detached command crashes with a non-zero exit status shortly after
+/// detaching past the synchronous startup probe window.
+pub type LateFailureHandler = Arc<dyn Fn(String) + Send + Sync>;
 
 #[derive(Clone)]
 pub struct Desktop {
@@ -307,11 +312,13 @@ impl Desktop {
                 if self.scope.token().is_cancelled() {
                     return Ok(OpenOutcome::Cancelled);
                 }
-                self.spawn_application(
+                self.spawn_command_with_failure_handler(
                     &argv,
                     &working_dir,
                     app.terminal,
+                    &[],
                     context.activation_token.as_deref(),
+                    None,
                 )
                 .await?;
                 Ok(OpenOutcome::Opened)
@@ -505,17 +512,10 @@ impl Desktop {
                 });
             }
         };
-        let mut command = match terminal_override {
-            Some(program) if program.is_empty() => return Err(Error::EmptyTerminalCommand),
-            Some(program) => Command::new(program),
-            None => {
-                let mut argument = OsString::from("--dir=");
-                argument.push(directory.as_os_str());
-                let mut command = Command::new("xdg-terminal-exec");
-                command.arg(argument);
-                command
-            }
-        };
+        let mut command = build_terminal_command(terminal_override, &directory, None)?;
+        // Do not leak GDS's own Nix/wrapper `LD_LIBRARY_PATH` into external terminal emulators or
+        // their child shells (which may use a different glibc or FHS sandbox).
+        command.env_remove("LD_LIBRARY_PATH");
         self.spawn_detached_probe(
             &mut command,
             &directory,
@@ -532,24 +532,27 @@ impl Desktop {
                 stderr,
                 stdout,
             },
+            None,
         )
         .await
     }
 
     /// Launch an external command detached from the application lifecycle, optionally inside
     /// an external terminal emulator, forwarding extra environment pairs and Wayland activation
-    /// tokens.
+    /// tokens, and invoking `on_late_failure` if the detached child exits non-zero within
+    /// [`LATE_CRASH_WATCH_WINDOW`] after detaching.
     ///
     /// # Errors
     /// Reports empty command lines, missing terminal launchers, immediate spawn errors, or
     /// fast non-zero exits within the startup probe window.
-    pub async fn spawn_command(
+    pub async fn spawn_command_with_failure_handler(
         &self,
         argv: &[OsString],
         directory: &Path,
         terminal: bool,
         extra_env: &[(OsString, OsString)],
         activation_token: Option<&str>,
+        on_late_failure: Option<LateFailureHandler>,
     ) -> Result<(), Error> {
         let Some((program, args)) = argv.split_first() else {
             return Err(entry::Error::InvalidExec {
@@ -559,26 +562,20 @@ impl Desktop {
             .into());
         };
         let mut command = if terminal {
-            match env::var_os("GDS_TERMINAL") {
-                Some(term) if term.is_empty() => return Err(Error::EmptyTerminalCommand),
-                Some(term) => {
-                    let mut command = Command::new(term);
-                    command.arg("-e").arg(program).args(args);
-                    command
-                }
-                None => {
-                    let mut dir_arg = OsString::from("--dir=");
-                    dir_arg.push(directory.as_os_str());
-                    let mut command = Command::new("xdg-terminal-exec");
-                    command.arg(dir_arg).arg("--").arg(program).args(args);
-                    command
-                }
-            }
+            build_terminal_command(
+                env::var_os("GDS_TERMINAL"),
+                directory,
+                Some((program.as_os_str(), args)),
+            )?
         } else {
             let mut command = Command::new(program);
             command.args(args);
             command
         };
+        // Do not leak GDS's own Nix/wrapper `LD_LIBRARY_PATH` into external applications (e.g.
+        // FHS-wrapped editors like Zed or system binaries built against a different glibc).
+        // Callers can still opt in by passing `LD_LIBRARY_PATH` explicitly in `extra_env`.
+        command.env_remove("LD_LIBRARY_PATH");
         for (key, value) in extra_env {
             command.env(key, value);
         }
@@ -603,36 +600,21 @@ impl Desktop {
                 stderr,
                 stdout,
             },
+            on_late_failure,
         )
         .await
     }
 
-    async fn spawn_application(
-        &self,
-        argv: &[OsString],
-        directory: &Path,
-        terminal: bool,
-        activation_token: Option<&str>,
-    ) -> Result<(), Error> {
-        self.spawn_command(argv, directory, terminal, &[], activation_token)
-            .await
-    }
-
+    #[allow(clippy::too_many_arguments)]
     async fn spawn_detached_probe(
         &self,
         command: &mut Command,
         directory: &Path,
         reaper_name: &'static str,
         on_launch_err: impl Fn(OsString, PathBuf, std::io::Error) -> Error,
-        on_exit_err: impl Fn(OsString, PathBuf, ExitStatus, String, String) -> Error,
+        on_exit_err: impl Fn(OsString, PathBuf, ExitStatus, String, String) -> Error + Send + 'static,
+        on_late_failure: Option<LateFailureHandler>,
     ) -> Result<(), Error> {
-        enum ProbeEvent {
-            Exited(std::io::Result<ExitStatus>),
-            Stdout(std::io::Result<usize>),
-            Stderr(std::io::Result<usize>),
-            Detach,
-        }
-
         let program = command.as_std().get_program().to_owned();
         let launch_error = |source| on_launch_err(program.clone(), directory.to_owned(), source);
         if self.scope.token().is_cancelled() {
@@ -647,44 +629,25 @@ impl Desktop {
         #[cfg(unix)]
         command.process_group(0);
 
+        let started = Instant::now();
         let mut child = command.spawn().map_err(&launch_error)?;
         let mut stdout = child.stdout.take();
         let mut stderr = child.stderr.take();
         let mut stdout_buf = Vec::new();
         let mut stderr_buf = Vec::new();
-        let mut out_chunk = [0u8; PIPE_CHUNK_BYTES];
-        let mut err_chunk = [0u8; PIPE_CHUNK_BYTES];
-        let mut exit_status: Option<ExitStatus> = None;
 
         let cancel = self.scope.token();
-        let deadline = tokio::time::sleep(TERMINAL_PROBE_WINDOW);
-        tokio::pin!(deadline);
-
-        while exit_status.is_none() {
-            let event = tokio::select! {
-                res = child.wait() => ProbeEvent::Exited(res),
-                res = read_optional(&mut stdout, &mut out_chunk), if stdout.is_some() => {
-                    ProbeEvent::Stdout(res)
-                }
-                res = read_optional(&mut stderr, &mut err_chunk), if stderr.is_some() => {
-                    ProbeEvent::Stderr(res)
-                }
-                () = &mut deadline => ProbeEvent::Detach,
-                () = cancel.cancelled() => ProbeEvent::Detach,
-            };
-            match event {
-                ProbeEvent::Exited(res) => exit_status = Some(res.map_err(&launch_error)?),
-                ProbeEvent::Stdout(Ok(0) | Err(_)) => stdout = None,
-                ProbeEvent::Stdout(Ok(n)) => {
-                    append_bounded(&mut stdout_buf, &out_chunk[..n], TERMINAL_OUTPUT_LIMIT);
-                }
-                ProbeEvent::Stderr(Ok(0) | Err(_)) => stderr = None,
-                ProbeEvent::Stderr(Ok(n)) => {
-                    append_bounded(&mut stderr_buf, &err_chunk[..n], TERMINAL_OUTPUT_LIMIT);
-                }
-                ProbeEvent::Detach => break,
-            }
-        }
+        let exit_status = watch_child_pipes(
+            &mut child,
+            &mut stdout,
+            &mut stderr,
+            &mut stdout_buf,
+            &mut stderr_buf,
+            Some(tokio::time::Instant::now() + TERMINAL_PROBE_WINDOW),
+            Some(&cancel),
+        )
+        .await
+        .map_err(&launch_error)?;
 
         if let Some(status) = exit_status {
             if status.success() {
@@ -698,8 +661,8 @@ impl Desktop {
             }
             let _ = tokio::time::timeout(POST_EXIT_DRAIN_WINDOW, async {
                 let (_, _) = tokio::join!(
-                    drain_remaining_bounded(stdout, &mut stdout_buf, TERMINAL_OUTPUT_LIMIT),
-                    drain_remaining_bounded(stderr, &mut stderr_buf, TERMINAL_OUTPUT_LIMIT),
+                    drain_tail_bounded(stdout, &mut stdout_buf, TERMINAL_OUTPUT_LIMIT),
+                    drain_tail_bounded(stderr, &mut stderr_buf, TERMINAL_OUTPUT_LIMIT),
                 );
             })
             .await;
@@ -712,13 +675,48 @@ impl Desktop {
             ));
         }
 
-        drop((stdout_buf, stderr_buf));
+        let dir_owned = directory.to_owned();
         drop(self.scope.spawn_cancellable_named(reaper_name, async move {
-            let (_, _, _) = tokio::join!(
-                drain_to_discard(stdout),
-                drain_to_discard(stderr),
-                child.wait(),
-            );
+            let late_status = watch_child_pipes(
+                &mut child,
+                &mut stdout,
+                &mut stderr,
+                &mut stdout_buf,
+                &mut stderr_buf,
+                None,
+                None,
+            )
+            .await
+            .ok()
+            .flatten();
+
+            if let Some(status) = late_status
+                && !status.success()
+            {
+                let _ = tokio::time::timeout(POST_EXIT_DRAIN_WINDOW, async {
+                    let (_, _) = tokio::join!(
+                        drain_tail_bounded(stdout, &mut stdout_buf, TERMINAL_OUTPUT_LIMIT),
+                        drain_tail_bounded(stderr, &mut stderr_buf, TERMINAL_OUTPUT_LIMIT),
+                    );
+                })
+                .await;
+                let err = on_exit_err(
+                    program,
+                    dir_owned,
+                    status,
+                    trim_lossy(&stderr_buf),
+                    trim_lossy(&stdout_buf),
+                );
+                let message = err.to_string();
+                tracing::warn!(%message, "Detached command exited with failure");
+                if started.elapsed() <= LATE_CRASH_WATCH_WINDOW
+                    && let Some(handler) = on_late_failure
+                {
+                    handler(message);
+                }
+            } else if stdout.is_some() || stderr.is_some() {
+                let (_, _) = tokio::join!(drain_to_discard(stdout), drain_to_discard(stderr));
+            }
         }));
         Ok(())
     }
@@ -733,6 +731,76 @@ impl Desktop {
     }
 }
 
+fn build_terminal_command(
+    terminal_override: Option<OsString>,
+    directory: &Path,
+    exec: Option<(&OsStr, &[OsString])>,
+) -> Result<Command, Error> {
+    match terminal_override {
+        Some(program) if program.is_empty() => Err(Error::EmptyTerminalCommand),
+        Some(program) => {
+            let mut command = Command::new(program);
+            if let Some((target, args)) = exec {
+                command.arg("-e").arg(target).args(args);
+            }
+            Ok(command)
+        }
+        None => {
+            let mut dir_arg = OsString::from("--dir=");
+            dir_arg.push(directory.as_os_str());
+            let mut command = Command::new("xdg-terminal-exec");
+            command.arg(dir_arg);
+            if let Some((target, args)) = exec {
+                command.arg("--").arg(target).args(args);
+            }
+            Ok(command)
+        }
+    }
+}
+
+async fn watch_child_pipes(
+    child: &mut tokio::process::Child,
+    stdout: &mut Option<tokio::process::ChildStdout>,
+    stderr: &mut Option<tokio::process::ChildStderr>,
+    stdout_buf: &mut Vec<u8>,
+    stderr_buf: &mut Vec<u8>,
+    deadline: Option<tokio::time::Instant>,
+    cancel: Option<&tokio_util::sync::CancellationToken>,
+) -> std::io::Result<Option<ExitStatus>> {
+    let mut out_chunk = [0u8; PIPE_CHUNK_BYTES];
+    let mut err_chunk = [0u8; PIPE_CHUNK_BYTES];
+    let timer = async {
+        match deadline {
+            Some(at) => tokio::time::sleep_until(at).await,
+            None => std::future::pending().await,
+        }
+    };
+    let cancelled = async {
+        match cancel {
+            Some(token) => token.cancelled().await,
+            None => std::future::pending().await,
+        }
+    };
+    tokio::pin!(timer);
+    tokio::pin!(cancelled);
+
+    loop {
+        tokio::select! {
+            res = child.wait() => return res.map(Some),
+            res = read_optional(stdout, &mut out_chunk), if stdout.is_some() => match res {
+                Ok(n) if n > 0 => append_tail_bounded(stdout_buf, &out_chunk[..n], TERMINAL_OUTPUT_LIMIT),
+                _ => *stdout = None,
+            },
+            res = read_optional(stderr, &mut err_chunk), if stderr.is_some() => match res {
+                Ok(n) if n > 0 => append_tail_bounded(stderr_buf, &err_chunk[..n], TERMINAL_OUTPUT_LIMIT),
+                _ => *stderr = None,
+            },
+            () = &mut timer => return Ok(None),
+            () = &mut cancelled => return Ok(None),
+        }
+    }
+}
+
 async fn read_optional<R: AsyncRead + Unpin>(
     reader: &mut Option<R>,
     buf: &mut [u8],
@@ -744,14 +812,20 @@ async fn read_optional<R: AsyncRead + Unpin>(
         .await
 }
 
-fn append_bounded(dest: &mut Vec<u8>, chunk: &[u8], limit: usize) {
-    let remaining = limit.saturating_sub(dest.len());
-    if remaining > 0 {
-        dest.extend_from_slice(&chunk[..chunk.len().min(remaining)]);
+fn append_tail_bounded(dest: &mut Vec<u8>, chunk: &[u8], limit: usize) {
+    if chunk.len() >= limit {
+        dest.clear();
+        dest.extend_from_slice(&chunk[chunk.len() - limit..]);
+        return;
     }
+    let total = dest.len().saturating_add(chunk.len());
+    if total > limit {
+        dest.drain(..total - limit);
+    }
+    dest.extend_from_slice(chunk);
 }
 
-async fn drain_remaining_bounded<R: AsyncRead + Unpin>(
+async fn drain_tail_bounded<R: AsyncRead + Unpin>(
     reader: Option<R>,
     dest: &mut Vec<u8>,
     limit: usize,
@@ -763,7 +837,7 @@ async fn drain_remaining_bounded<R: AsyncRead + Unpin>(
     loop {
         match reader.read(&mut chunk).await {
             Ok(0) | Err(_) => break,
-            Ok(n) => append_bounded(dest, &chunk[..n], limit),
+            Ok(n) => append_tail_bounded(dest, &chunk[..n], limit),
         }
     }
 }
@@ -806,20 +880,16 @@ async fn activate_dbus_application(
     use std::collections::HashMap;
     use zbus::{Connection, Proxy, zvariant::Value};
 
+    let dbus_err = |detail: String| entry::Error::DbusActivation {
+        path: path.to_owned(),
+        bus_name: bus_name.to_owned(),
+        detail,
+    };
     let connection = Connection::session()
         .await
-        .map_err(|error| entry::Error::DbusActivation {
-            path: path.to_owned(),
-            bus_name: bus_name.to_owned(),
-            detail: error.to_string(),
-        })?;
-    let object_path = super::file_manager::application_object_path(bus_name).map_err(|error| {
-        entry::Error::DbusActivation {
-            path: path.to_owned(),
-            bus_name: bus_name.to_owned(),
-            detail: error.to_string(),
-        }
-    })?;
+        .map_err(|error| dbus_err(error.to_string()))?;
+    let object_path = super::file_manager::application_object_path(bus_name)
+        .map_err(|error| dbus_err(error.to_string()))?;
     let proxy = Proxy::new(
         &connection,
         bus_name,
@@ -827,11 +897,7 @@ async fn activate_dbus_application(
         "org.freedesktop.Application",
     )
     .await
-    .map_err(|error| entry::Error::DbusActivation {
-        path: path.to_owned(),
-        bus_name: bus_name.to_owned(),
-        detail: error.to_string(),
-    })?;
+    .map_err(|error| dbus_err(error.to_string()))?;
     let mut platform_data: HashMap<&str, Value<'_>> = HashMap::new();
     if let Some(token) = context
         .activation_token
@@ -844,11 +910,7 @@ async fn activate_dbus_application(
     let (): () = proxy
         .call("Activate", &(platform_data,))
         .await
-        .map_err(|error| entry::Error::DbusActivation {
-            path: path.to_owned(),
-            bus_name: bus_name.to_owned(),
-            detail: error.to_string(),
-        })?;
+        .map_err(|error| dbus_err(error.to_string()))?;
     Ok(())
 }
 

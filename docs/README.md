@@ -30,6 +30,7 @@ Documentation is organized into **Current State**, **Technical Decisions & Compr
 - [Network Locations](apps/files/network.md) — native SFTP and SMB browsing and transfers
 - [Volumes & Sidebar](apps/files/devices-and-sidebar.md) — UDisks2 discovery, mount actions, and sidebar layout
 - [Tags & URI Schemes](apps/files/tags.md) — `user.xdg.tags`, Baloo/KIO integration, and `location:` / `tags:` URIs
+- [JavaScript Plugins & Scripts](apps/files/plugins-js.md) — QuickJS-NG ESM context-menu plugins (`plugins/`) and drop-in `scripts/`
 - [Desktop VM Workflows](development/vm-e2e.md) — pytest workflows for Files/Images across QEMU desktops, evidence and replay
 - [Files Testing](apps/files/testing.md) — VM coverage, supplementary Weston runner and unit test boundaries
 - [Images Testing](apps/images/testing.md) — VM workflow coverage (I01–I39), Pillow pixel/EXIF verification and unit test boundaries
@@ -52,7 +53,7 @@ Documentation is organized into **Current State**, **Technical Decisions & Compr
   - [Sidebar Anatomy](visual-language/sidebar.md) — `SideBar` structure, 160 ms width transition, and spatial stability
   - [Focus Presentation](visual-language/focus.md) — 1 px keyboard contour and viewport clipping
   - [Motion](visual-language/motion.md) — reduced-motion policy and transition timings
-- **[Settings Center](settings/README.md)** — per-app preference pages, immediate apply semantics, and [Derived Config Editors](settings/config-editor.md)
+- **[Settings Center](settings/README.md)** — per-app preference pages and immediate apply semantics
 
 ## Decisions & Roadmap
 

@@ -45,8 +45,16 @@ fn resolved_target(path: &Path) -> Option<PathBuf> {
     })
 }
 
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum WatchMode {
+    Files,
+    Directories,
+}
+
 pub struct Sources {
     requested: Vec<PathBuf>,
+    mode: WatchMode,
+    active_mode: Option<WatchMode>,
     targets: Vec<PathBuf>,
     directories: BTreeMap<PathBuf, DirectoryIdentity>,
     sender: Sender<()>,
@@ -57,6 +65,8 @@ impl Sources {
     pub fn new(sender: Sender<()>) -> Self {
         Self {
             requested: Vec::new(),
+            mode: WatchMode::Files,
+            active_mode: None,
             targets: Vec::new(),
             directories: BTreeMap::new(),
             sender,
@@ -69,6 +79,18 @@ impl Sources {
     /// # Errors
     /// Reports unavailable platform watches; the previous valid watcher is retained.
     pub fn set_paths(&mut self, paths: Vec<PathBuf>) -> notify::Result<()> {
+        self.mode = WatchMode::Files;
+        self.requested = paths;
+        self.refresh()
+    }
+
+    /// Watch directories and their existing ancestors so child changes inside each directory
+    /// as well as creation or replacement of missing directories trigger reloads.
+    ///
+    /// # Errors
+    /// Reports unavailable platform watches; the previous valid watcher is retained.
+    pub fn set_directories(&mut self, paths: Vec<PathBuf>) -> notify::Result<()> {
+        self.mode = WatchMode::Directories;
         self.requested = paths;
         self.refresh()
     }
@@ -92,12 +114,16 @@ impl Sources {
             .collect();
         let mut essential = BTreeSet::new();
         let mut directories = BTreeMap::new();
+        let skip = match self.mode {
+            WatchMode::Files => 1,
+            WatchMode::Directories => 0,
+        };
         for target in &targets {
             // A watch on a symlinked directory follows its current inode. Also
             // watch the ancestors and record directory identities so replacing
             // a real directory at the same path rebinds the platform watch.
             let mut has_leaf_parent = false;
-            for ancestor in target.ancestors().skip(1) {
+            for ancestor in target.ancestors().skip(skip) {
                 let Some(identity) = DirectoryIdentity::of(ancestor) else {
                     continue;
                 };
@@ -110,10 +136,14 @@ impl Sources {
             }
         }
         let targets: Vec<_> = targets.into_iter().collect();
-        if targets == self.targets && directories == self.directories {
+        if targets == self.targets
+            && directories == self.directories
+            && self.active_mode == Some(self.mode)
+        {
             return Ok(());
         }
         let filter = targets.clone();
+        let mode = self.mode;
         let sender = self.sender.clone();
         let mut watcher =
             notify::recommended_watcher(move |event: notify::Result<notify::Event>| match event {
@@ -122,9 +152,14 @@ impl Sources {
                         event.kind,
                         EventKind::Create(_) | EventKind::Modify(_) | EventKind::Remove(_)
                     ) && event.paths.iter().any(|path| {
-                        filter
-                            .iter()
-                            .any(|target| path == target || target.starts_with(path))
+                        filter.iter().any(|target| match mode {
+                            WatchMode::Files => path == target || target.starts_with(path),
+                            WatchMode::Directories => {
+                                path == target
+                                    || target.starts_with(path)
+                                    || path.starts_with(target)
+                            }
+                        })
                     }) =>
                 {
                     let _ = sender.try_send(());
@@ -151,6 +186,7 @@ impl Sources {
             }
         }
         self.targets = targets;
+        self.active_mode = Some(self.mode);
         self.directories = active_directories;
         self.watcher = Some(watcher);
         Ok(())

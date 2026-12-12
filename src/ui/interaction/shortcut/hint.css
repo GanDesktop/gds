@@ -1,0 +1,21 @@
+.zui-tooltip .gds-shortcut-hint,
+.gds-shortcut-hint {
+    display: inline-flex;
+    flex-direction: row;
+    align-items: center;
+    min-width: 0;
+    gap: 16px;
+    font-size: var(--gds-text-sm, 14px);
+    color: var(--gds-panel-foreground);
+}
+
+.gds-shortcut-hint__label {
+    min-width: 0;
+    flex: 1 1 auto;
+}
+
+.gds-shortcut-hint__keys {
+    display: inline-flex;
+    align-items: center;
+    flex-shrink: 0;
+}

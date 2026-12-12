@@ -162,11 +162,14 @@ impl Picker {
                     on:click=move |_|self.fill(item.clone())){{title}}}.into_view()
             }).collect::<Vec<_>>())}
             {move||(!self.busy.get() && self.list.with(Vec::is_empty)).then(||view!{text(class="mail-compose-hint"){{text("mail-template-empty")}}})}
-            Button(size=ButtonSize::Sm,icon=IconName::Plus,disabled=Signal::derive_local(move||self.busy.get()),
-                on:click=move |_|{
-                    let selected=self.draft.form.body.with_untracked(|s|s.get(self.range.get_value()).unwrap_or_default().to_owned());
-                    self.edit(Snippet::new(selected));
-                }){{text("mail-template-new")}}
+            row(class="mail-template-actions") {
+                Button(size=ButtonSize::Sm,icon=IconName::Plus,disabled=Signal::derive_local(move||self.busy.get()),
+                    on:click=move |_|{
+                        let selected=self.draft.form.body.with_untracked(|s|s.get(self.range.get_value()).unwrap_or_default().to_owned());
+                        self.edit(Snippet::new(selected));
+                    }){{text("mail-template-new")}}
+                Button(size=ButtonSize::Sm,variant=ButtonVariant::Ghost,on:click=move |_|self.open.set(false)){{text("mail-close")}}
+            }
         }})
     }
     fn fill_view(self, item: Snippet) -> AnyView {
@@ -216,7 +219,7 @@ impl Picker {
         AnyView::new(view! {column(class="mail-template-pane"){
             text{{prompt}}
             row(class="mail-template-actions"){
-                Button(size=ButtonSize::Sm,disabled=Signal::derive_local(move||self.busy.get()),on:click=move |_|self.update(Change::Delete(item.clone()))){{text("mail-template-delete")}}
+                Button(size=ButtonSize::Sm,variant=ButtonVariant::Destructive,disabled=Signal::derive_local(move||self.busy.get()),on:click=move |_|self.update(Change::Delete(item.clone()))){{text("mail-template-delete")}}
                 {self.back()}
             }
         }})

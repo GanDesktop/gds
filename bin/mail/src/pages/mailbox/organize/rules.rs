@@ -8,6 +8,7 @@ use gds::ui::{
     button::{ButtonProps, ButtonSize, ButtonVariant},
     dialog::DialogTitleProps,
     field::InputFieldProps,
+    spinner::SpinnerProps,
 };
 use zgui::prelude::*;
 use zgui_ui_primitives::Binding;
@@ -24,8 +25,16 @@ pub(super) enum Panel {
 }
 
 fn small(label: String, action: impl Fn() + 'static) -> AnyView {
+    small_variant(label, ButtonVariant::Outline, false, action)
+}
+fn small_variant(
+    label: String,
+    variant: ButtonVariant,
+    disabled: bool,
+    action: impl Fn() + 'static,
+) -> AnyView {
     AnyView::new(
-        view! {Button(size=ButtonSize::Sm,variant=ButtonVariant::Outline,on:click=move |_|action()){{label}}},
+        view! {Button(size=ButtonSize::Sm,variant=variant,disabled=Signal::stored_local(disabled),on:click=move |_|action()){{label}}},
     )
 }
 fn field(key: &str, value: RwSignal<String, LocalStorage>) -> AnyView {
@@ -150,17 +159,31 @@ impl Organize {
                 {field("mail-rules-target",target)}
                 row(class="mail-org-controls"){{toggle(enabled,"mail-rules-on","mail-rules-off")}{toggle(stop,"mail-rules-stop","mail-rules-continue")}}
             }}
-            row(class="mail-org-controls"){{small(text("mail-org-save"),choose)}{small(text("mail-rules-back"),move||self.open_rules(mail))}}
+            row(class="mail-org-controls"){{small_variant(text("mail-org-save"), ButtonVariant::Default, false, choose)}{small_variant(text("mail-rules-back"), ButtonVariant::Ghost, false, move||self.open_rules(mail))}}
         }})
     }
 
     pub(super) fn rule_view(self, mail: Mailbox, panel: Panel) -> AnyView {
-        let back = || small(text("mail-rules-back"), move || self.open_rules(mail));
+        let embedded = self.embedded.get_untracked();
+        let back = || {
+            small_variant(
+                text("mail-rules-back"),
+                ButtonVariant::Ghost,
+                false,
+                move || self.open_rules(mail),
+            )
+        };
         match panel {
-            Panel::Error => AnyView::new(
-                view! {column(class="mail-org-dialog-content"){DialogTitle{{text("mail-rules-title")}}{back()}}},
-            ),
-            Panel::Loading(_) => AnyView::new(view! {text{{text("mail-rules-loading")}}}),
+            Panel::Error => AnyView::new(view! {column(class="mail-org-dialog-content"){
+                {(!embedded).then(|| view!{DialogTitle{{text("mail-rules-title")}}}.into_view())}
+                {back()}
+            }}),
+            Panel::Loading(_) => AnyView::new(view! {
+                row(class="mail-org-controls") {
+                    Spinner(size = 14.0)
+                    text(class="mail-org-help"){{text("mail-rules-loading")}}
+                }
+            }),
             Panel::Editor(rule) => self.editor(mail, rule),
             Panel::List(items) => {
                 let count = items.len();
@@ -168,22 +191,22 @@ impl Organize {
                     let summary=format!("{}. {} · {}",n+1,r.definition.name,text(if r.enabled{"mail-rules-on"}else{"mail-rules-off"}));
                     let action=action_name(&r.definition.action);
                     let up=r.id.clone();let down=r.id.clone();let edit=r.clone();
-                    AnyView::new(view!{column(class="mail-org-dialog-content"){
+                    AnyView::new(view!{column(class="mail-tool-section"){
                         text{{summary}} text(class="mail-org-help"){{action}}
                         row(class="mail-org-controls"){
                             {small(text("mail-rules-edit"),move||self.show(Dialog::Rules(Panel::Editor(Some(edit.clone())))))}
-                            {(n>0).then(||small(text("mail-rules-up"),move||self.rule_order(mail,up.clone(),n)))}
-                            {(n+1<count).then(||small(text("mail-rules-down"),move||self.rule_order(mail,down.clone(),n+2)))}
-                            {small(text("mail-rules-delete"),move||self.show(Dialog::Rules(Panel::Delete(r.clone()))))}
+                            {small_variant(text("mail-rules-up"), ButtonVariant::Outline, n == 0, move||self.rule_order(mail,up.clone(),n))}
+                            {small_variant(text("mail-rules-down"), ButtonVariant::Outline, n + 1 >= count, move||self.rule_order(mail,down.clone(),n+2))}
+                            {small_variant(text("mail-rules-delete"), ButtonVariant::Ghost, false, move||self.show(Dialog::Rules(Panel::Delete(r.clone()))))}
                         }
                     }})
                 }).collect::<Vec<_>>();
                 let folder = mail.folder.active.get_untracked();
                 AnyView::new(view! {column(class="mail-org-dialog-content"){
-                    DialogTitle{{text("mail-rules-title")}}
+                    {(!embedded).then(|| view!{DialogTitle{{text("mail-rules-title")}}}.into_view())}
                     text(class="mail-org-help"){{text("mail-rules-help")}}
                     row(class="mail-org-controls"){
-                        {small(text("mail-rules-new"),move||self.show(Dialog::Rules(Panel::Editor(None))))}
+                        {small_variant(text("mail-rules-new"), ButtonVariant::Default, false, move||self.show(Dialog::Rules(Panel::Editor(None))))}
                         {small(text("mail-rules-preview"),move||{let f=folder.clone();self.rules_task(mail,move|a|Ok(Panel::Preview(rules::preview(&a,&f)?)));})}
                         {small(text("mail-rules-history"),move||self.rules_task(mail,|a|Ok(Panel::History(rules::history(&a)?))))}
                     }
@@ -194,7 +217,7 @@ impl Organize {
                 let title = rule.definition.name;
                 AnyView::new(view! {column(class="mail-org-dialog-content"){
                     DialogTitle{{text("mail-rules-delete")}} text{{title}}
-                    row(class="mail-org-controls"){{small(text("mail-rules-delete"),move||{let id=rule.id.clone();self.rules_task(mail,move|a|{rules::delete(&a,&id)?;Ok(Panel::List(rules::list(&a)?))});})}{back()}}
+                    row(class="mail-org-controls"){{small_variant(text("mail-rules-delete"), ButtonVariant::Destructive, false, move||{let id=rule.id.clone();self.rules_task(mail,move|a|{rules::delete(&a,&id)?;Ok(Panel::List(rules::list(&a)?))});})}{back()}}
                 }})
             }
             Panel::Preview(p) => {
@@ -222,7 +245,7 @@ impl Organize {
                 AnyView::new(view! {column(class="mail-org-dialog-content"){
                     DialogTitle{{text("mail-rules-preview")}} text{{summary}}
                     {lines}
-                    row(class="mail-org-controls"){ {fresh.then(||small(text("mail-rules-apply"),move||{
+                    row(class="mail-org-controls"){ {fresh.then(||small_variant(text("mail-rules-apply"), ButtonVariant::Default, false, move||{
                         let id=p.id.clone();let online=!mail.offline.get_untracked();
                         self.rules_task(mail,move|a|{rules::apply(&a,&id,online)?;Ok(Panel::History(rules::history(&a)?))});
                     }))}{back()}}

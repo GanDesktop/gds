@@ -6,7 +6,7 @@ use zgui::prelude::*;
 use zgui::reactive::{LocalStorage, RwSignal, on_cleanup_local};
 use zgui::view::{ListenerGuard, ListenerOptions, events, install_stylesheet};
 use zgui::vocab::{Key, Modifiers, NamedKey, PointerButton};
-use zgui::{css, view};
+use zgui::{include_css, view};
 
 use super::super::{
     projection::geometry::{Geometry, Grid, virtual_row_height},
@@ -20,29 +20,7 @@ use crate::{entities::location::Location, shared::lib::selection::Selection};
 
 const MARQUEE_THRESHOLD: f32 = 4.0;
 const MARQUEE_SHEET: &str = "gds-files-marquee";
-const MARQUEE_CSS: &str = css!(
-    r#"
-    .gds-files-marquee {
-        position: relative;
-        display: flex;
-        flex-direction: column;
-        flex: 1 1 0%;
-        width: 100%;
-        height: 100%;
-        min-width: 0px;
-        min-height: 0px;
-    }
-
-    .gds-files-marquee__box {
-        position: absolute;
-        pointer-events: none;
-        border: 1px solid var(--gds-primary);
-        background-color: var(--gds-drag-target, color-mix(in srgb, var(--gds-primary) 14%, transparent));
-        border-radius: 0px;
-        z-index: 5;
-    }
-    "#
-);
+const MARQUEE_CSS: &str = include_css!("marquee.css");
 
 #[derive(Clone, Copy)]
 pub(in crate::pages::workspace) enum Layout {

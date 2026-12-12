@@ -6,7 +6,8 @@ use gds::{
         bootstrap::{self, UiBootstrap},
     },
     service::{
-        context_actions::{self, CatalogUpdate, ConfigDiagnostic},
+        context_actions::{self, ScriptDiagnostic, ScriptsUpdate},
+        plugins_js::{self, PluginCatalogUpdate, PluginDiagnostic, PluginRuntimeConfig},
         task_manager::Scope,
     },
     t_untracked,
@@ -46,7 +47,6 @@ pub(super) fn setup(
             logs: Some(gds::ui::logs::Options {
                 app_id: Some(app_id.into()),
                 app_name: APP_NAME.into(),
-                ignored_contexts: &["GdsTerminal", "Input", "textarea", "input"],
             }),
             settings_load_error: startup.notice.take(),
             appearance: &mut startup.preferences.appearance,
@@ -63,28 +63,34 @@ pub(super) fn setup(
     let service = preferences::Service::install_loaded(startup, tasks);
     bootstrap::observe_settings_errors(app, service.error());
 
-    let context_actions =
-        context_actions::Registry::start(tasks, context_actions::resolve_files_search_dirs());
+    let scripts = context_actions::ScriptsRegistry::start(
+        tasks,
+        context_actions::resolve_files_script_dirs(),
+    );
+    let plugins_js = plugins_js::PluginRegistry::start(
+        tasks,
+        plugins_js::resolve_files_plugin_dirs(),
+        PluginRuntimeConfig::from_env(),
+    );
     app.with(|| {
-        ApplicationService::install(context_actions.clone());
+        ApplicationService::install(scripts.clone());
+        ApplicationService::install(plugins_js.clone());
     });
-    observe_context_action_diagnostics(app, context_actions.subscribe());
+    observe_script_diagnostics(app, scripts.subscribe());
+    observe_plugin_diagnostics(app, plugins_js.subscribe());
     Ok(())
 }
 
-fn observe_context_action_diagnostics(
-    app: &Gds,
-    updates: tokio::sync::watch::Receiver<CatalogUpdate>,
-) {
+fn observe_script_diagnostics(app: &Gds, updates: tokio::sync::watch::Receiver<ScriptsUpdate>) {
     let app_for_fx = app.clone();
     let notifications = app.ui().notifications().clone();
     app.with(|| {
         let signal = zgui::tokio::watch_signal(updates);
-        let fx = RenderEffect::new(move |prev: Option<Vec<ConfigDiagnostic>>| {
+        let fx = RenderEffect::new(move |prev: Option<Vec<ScriptDiagnostic>>| {
             let current = signal.get();
             if current.revision > 0 && !current.diagnostics.is_empty() {
                 let previous = prev.as_deref().unwrap_or(&[]);
-                let fresh: Vec<&ConfigDiagnostic> = current
+                let fresh: Vec<&ScriptDiagnostic> = current
                     .diagnostics
                     .iter()
                     .filter(|diag| !previous.contains(diag))
@@ -98,14 +104,62 @@ fn observe_context_action_diagnostics(
                     let message = if fresh.len() == 1 {
                         t_untracked!(
                             @app_for_fx,
-                            "custom-actions-config-warning",
+                            "custom-scripts-warning",
                             file = file,
                             error = first.message.clone()
                         )
                     } else {
                         t_untracked!(
                             @app_for_fx,
-                            "custom-actions-config-warnings",
+                            "custom-scripts-warnings",
+                            file = file,
+                            error = first.message.clone(),
+                            more = (fresh.len() - 1) as i64
+                        )
+                    };
+                    notifications.report(Report::new(Level::Warning, message));
+                }
+            }
+            current.diagnostics
+        });
+        on_cleanup_local(move || drop(fx));
+    });
+}
+
+fn observe_plugin_diagnostics(
+    app: &Gds,
+    updates: tokio::sync::watch::Receiver<PluginCatalogUpdate>,
+) {
+    let app_for_fx = app.clone();
+    let notifications = app.ui().notifications().clone();
+    app.with(|| {
+        let signal = zgui::tokio::watch_signal(updates);
+        let fx = RenderEffect::new(move |prev: Option<Vec<PluginDiagnostic>>| {
+            let current = signal.get();
+            if current.revision > 0 && !current.diagnostics.is_empty() {
+                let previous = prev.as_deref().unwrap_or(&[]);
+                let fresh: Vec<&PluginDiagnostic> = current
+                    .diagnostics
+                    .iter()
+                    .filter(|diag| !previous.contains(diag))
+                    .collect();
+                if let Some(first) = fresh.first() {
+                    let file = first
+                        .path
+                        .file_name()
+                        .map(|name| name.to_string_lossy().into_owned())
+                        .unwrap_or_else(|| first.path.display().to_string());
+                    let message = if fresh.len() == 1 {
+                        t_untracked!(
+                            @app_for_fx,
+                            "plugins-js-load-warning",
+                            file = file,
+                            error = first.message.clone()
+                        )
+                    } else {
+                        t_untracked!(
+                            @app_for_fx,
+                            "plugins-js-load-warnings",
                             file = file,
                             error = first.message.clone(),
                             more = (fresh.len() - 1) as i64

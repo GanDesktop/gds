@@ -45,6 +45,10 @@ pub(crate) fn main() -> ExitCode {
     }
 
     let arguments = cli::Arguments::parse();
+    if arguments.print_plugin_types {
+        print!("{}", gds::service::plugins_js::PLUGIN_TYPES_DTS);
+        return ExitCode::SUCCESS;
+    }
     let picking = arguments.is_picker();
     match start(arguments) {
         Ok(Some(outcome)) => ExitCode::from(outcome),

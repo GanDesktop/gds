@@ -19,3 +19,5 @@ mail-list-accepted = The list server accepted the unsubscribe request (HTTP { $c
 mail-list-rejected = The list server returned HTTP { $code }. Unsubscription is unconfirmed.
 mail-list-unknown = No acknowledgement was received. Check your subscription status with the list.
 mail-list-other-methods = Other subscription options
+mail-list-show-link = Show full link
+mail-list-hide-link = Hide full link

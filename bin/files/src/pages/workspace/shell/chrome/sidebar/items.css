@@ -1,0 +1,128 @@
+.gds-files-location-item.gds-files-location-item {
+    flex: 0 0 auto;
+    flex-shrink: 0;
+    height: var(--gds-sidebar-item-height, 36px);
+    min-height: var(--gds-sidebar-item-height, 36px);
+    max-height: var(--gds-sidebar-item-height, 36px);
+    box-sizing: border-box;
+}
+
+.gds-files-tab-item.gds-files-tab-item {
+    flex: 0 0 auto;
+    flex-shrink: 0;
+    height: 44px;
+    min-height: 44px;
+    box-sizing: border-box;
+}
+
+.gds-files-tab-item .gds-nav-item__header,
+.gds-files-tab-item .gds-nav-item__details {
+    padding-right: var(--gds-files-tab-reserve, 40px);
+}
+
+.gds-files-tab-action {
+    position: absolute;
+    right: 6px;
+    top: 6px;
+    display: flex;
+    align-items: center;
+    justify-content: center;
+    opacity: 0;
+    pointer-events: none;
+    z-index: 2;
+    transition: opacity var(--gds-motion-fast, 100ms) var(--gds-motion-ease-out, cubic-bezier(0, 0, 0.2, 1));
+}
+
+.gds-files-tab-action[data-revealed="true"] {
+    opacity: 1;
+    pointer-events: auto;
+}
+
+.gds-sidebar[data-collapsed="true"] .gds-files-tab-action,
+.gds-nav-item[data-collapsed="true"] .gds-files-tab-action {
+    opacity: 0;
+    pointer-events: none;
+}
+
+.gds-sidebar:not([data-actions-visible="true"]) .gds-files-tab-action {
+    opacity: 0;
+    pointer-events: none;
+    visibility: hidden;
+}
+
+.gds-files-volume-item.gds-files-volume-item {
+    flex: 0 0 auto;
+    flex-shrink: 0;
+    padding: 6px 0px;
+    gap: 0px;
+    min-height: var(--gds-sidebar-item-height, 36px);
+    box-sizing: border-box;
+}
+
+.gds-files-volume-col {
+    display: flex;
+    flex-direction: column;
+    flex: 1 1 0%;
+    width: 100%;
+    min-width: 0px;
+    gap: 4px;
+}
+
+.gds-files-volume-row {
+    display: flex;
+    flex-direction: row;
+    align-items: center;
+    width: 100%;
+    min-width: 0px;
+    height: 20px;
+    padding-left: var(--gds-nav-item-pad-left, 8px);
+    padding-right: var(--gds-nav-item-pad-right, 8px);
+    gap: var(--gds-nav-item-gap, 8px);
+    overflow: hidden;
+    box-sizing: border-box;
+}
+
+.gds-files-volume-row > .gds-nav-item__label {
+    flex: 1 1 0px;
+}
+
+.gds-sidebar[data-collapsed="true"] .gds-files-volume-row {
+    justify-content: center;
+    padding-left: 0px;
+    padding-right: 0px;
+    gap: 0px;
+}
+
+.gds-sidebar[data-collapsed="true"] .gds-files-volume-row > .gds-nav-item__label {
+    display: none;
+}
+
+.gds-sidebar:not([data-actions-visible="true"]) .gds-files-volume-spinner {
+    display: none;
+}
+
+.gds-files-volume-details {
+    width: 100%;
+    min-width: 0px;
+    padding: 0px var(--gds-files-volume-details-pad-x, 8px);
+    overflow: hidden;
+    box-sizing: border-box;
+}
+
+.gds-files-volume-unmounted-slot {
+    display: flex;
+    align-items: center;
+    width: 100%;
+    min-width: 0px;
+    height: 16px;
+    overflow: hidden;
+}
+
+.gds-files-nav-icon {
+    flex: none;
+}
+
+.gds-nav-item.gds-nav-item[data-cursor="true"] {
+    outline: 1px solid var(--gds-primary);
+    outline-offset: -1px;
+}

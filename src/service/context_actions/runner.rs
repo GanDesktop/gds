@@ -1,7 +1,9 @@
-//! Process-group supervised execution for `ExecutionMode::Background` custom actions.
+//! Process-group supervised background command execution and drop-in script invocation builder.
 
 use std::{
+    ffi::OsString,
     io,
+    path::{Path, PathBuf},
     process::{ExitStatus, Stdio},
     time::Duration,
 };
@@ -15,7 +17,7 @@ use tokio_util::sync::CancellationToken;
 
 use crate::service::desktop::entry::sanitize_display_text;
 
-use super::expand::ExpandedCommand;
+use super::{matcher::SelectionContext, model::TargetSurface};
 
 const OUTPUT_TAIL_LIMIT: usize = 8 * 1024;
 const PIPE_CHUNK_BYTES: usize = 2048;
@@ -23,7 +25,130 @@ const MAX_DETAIL_CHARS: usize = 160;
 #[cfg(unix)]
 const SIGTERM_GRACE: Duration = Duration::from_millis(250);
 
-/// Result of a completed `ExecutionMode::Background` command.
+/// One fully resolved executable invocation ready for `execve`.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct BackgroundCommand {
+    pub program: OsString,
+    pub args: Vec<OsString>,
+    pub cwd: PathBuf,
+    pub env: Vec<(OsString, OsString)>,
+}
+
+/// Errors produced when building a drop-in script invocation from a right-click context.
+#[derive(Debug, thiserror::Error)]
+pub enum ScriptCommandError {
+    #[error("script `{script}` requires a local filesystem path")]
+    MissingLocalPath { script: String },
+    #[error("script `{script}` requires a local working directory")]
+    MissingWorkingDirectory { script: String },
+}
+
+/// Build a [`BackgroundCommand`] for a drop-in executable under `scripts/`.
+///
+/// Selected local paths (or `current_dir` when invoked on a directory background) are passed as
+/// positional `argv`, and `GDS_FILES_*` environment variables are populated with the current
+/// surface, working directory, selected count, selected paths, and selected URIs.
+///
+/// # Errors
+/// Returns [`ScriptCommandError`] if a local working directory or local target path is unavailable.
+pub fn build_script_command(
+    script_path: &Path,
+    ctx: &SelectionContext<'_>,
+    home: Option<&Path>,
+) -> Result<BackgroundCommand, ScriptCommandError> {
+    let script_name = script_path
+        .file_name()
+        .map(|name| name.to_string_lossy().into_owned())
+        .unwrap_or_else(|| script_path.display().to_string());
+
+    let cwd = ctx
+        .current_dir
+        .or_else(|| ctx.items.first().and_then(|item| item.parent_dir))
+        .or(home)
+        .filter(|path| path.is_absolute())
+        .map(Path::to_path_buf)
+        .ok_or_else(|| ScriptCommandError::MissingWorkingDirectory {
+            script: script_name.clone(),
+        })?;
+
+    let args = match ctx.surface {
+        TargetSurface::Background => vec![
+            ctx.current_dir
+                .map(|p| p.as_os_str().to_owned())
+                .ok_or_else(|| ScriptCommandError::MissingWorkingDirectory {
+                    script: script_name.clone(),
+                })?,
+        ],
+        TargetSurface::Selection | TargetSurface::Both => {
+            let mut out = Vec::with_capacity(ctx.items.len());
+            for item in ctx.items {
+                let path = item
+                    .path
+                    .ok_or_else(|| ScriptCommandError::MissingLocalPath {
+                        script: script_name.clone(),
+                    })?;
+                out.push(path.as_os_str().to_owned());
+            }
+            out
+        }
+    };
+
+    let env = build_script_env(ctx);
+
+    Ok(BackgroundCommand {
+        program: script_path.as_os_str().to_owned(),
+        args,
+        cwd,
+        env,
+    })
+}
+
+fn build_script_env(ctx: &SelectionContext<'_>) -> Vec<(OsString, OsString)> {
+    let mut env = Vec::with_capacity(5);
+    let surface_str = match ctx.surface {
+        TargetSurface::Background => "background",
+        TargetSurface::Selection | TargetSurface::Both => "selection",
+    };
+    env.push((
+        OsString::from("GDS_FILES_SURFACE"),
+        OsString::from(surface_str),
+    ));
+    if let Some(dir) = ctx.current_dir {
+        env.push((
+            OsString::from("GDS_FILES_CURRENT_DIR"),
+            dir.as_os_str().to_owned(),
+        ));
+    }
+    env.push((
+        OsString::from("GDS_FILES_SELECTED_COUNT"),
+        OsString::from(ctx.items.len().to_string()),
+    ));
+
+    let mut joined_paths = OsString::new();
+    for item in ctx.items {
+        if let Some(path) = item.path {
+            if !joined_paths.is_empty() {
+                joined_paths.push("\n");
+            }
+            joined_paths.push(path.as_os_str());
+        }
+    }
+    env.push((OsString::from("GDS_FILES_SELECTED_PATHS"), joined_paths));
+
+    let joined_uris = ctx
+        .items
+        .iter()
+        .map(|item| item.uri)
+        .collect::<Vec<_>>()
+        .join("\n");
+    env.push((
+        OsString::from("GDS_FILES_SELECTED_URIS"),
+        OsString::from(joined_uris),
+    ));
+    env
+}
+
+/// Result of a completed supervised background command.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct BackgroundOutcome {
     pub status: ExitStatus,
@@ -179,7 +304,7 @@ impl TailBuffer {
     }
 }
 
-/// Run `expanded` inside an isolated Unix process group, streaming its latest output line into
+/// Run `command` inside an isolated Unix process group, streaming its latest output line into
 /// `detail_tx` and honoring both `cancel` and optional `timeout`.
 ///
 /// The direct child stays un-reaped until both pipes reach EOF so its PGID cannot be recycled
@@ -188,7 +313,7 @@ impl TailBuffer {
 /// # Errors
 /// Returns [`BackgroundError`] on spawn failure, I/O error, cancellation, or timeout.
 pub async fn run_background_command(
-    expanded: &ExpandedCommand,
+    command: &BackgroundCommand,
     cancel: &CancellationToken,
     timeout: Option<Duration>,
     detail_tx: &watch::Sender<Option<String>>,
@@ -197,14 +322,15 @@ pub async fn run_background_command(
         return Err(BackgroundError::Cancelled);
     }
 
-    let mut cmd = Command::new(&expanded.program);
-    cmd.args(&expanded.args)
-        .current_dir(&expanded.cwd)
+    let mut cmd = Command::new(&command.program);
+    cmd.args(&command.args)
+        .current_dir(&command.cwd)
+        .env_remove("LD_LIBRARY_PATH")
         .stdin(Stdio::null())
         .stdout(Stdio::piped())
         .stderr(Stdio::piped())
         .kill_on_drop(true);
-    for (key, value) in &expanded.env {
+    for (key, value) in &command.env {
         cmd.env(key, value);
     }
     #[cfg(unix)]

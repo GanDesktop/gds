@@ -240,13 +240,23 @@ impl Page {
 
     pub(super) fn sync_directory_watch(self) {
         let target_dir = self.read(|s| s.catalog.directory.clone());
+        let target_active_file = if cfg!(any(
+            target_os = "freebsd",
+            target_os = "openbsd",
+            target_os = "netbsd",
+            target_os = "dragonfly",
+        )) {
+            target_dir.as_ref().and_then(|dir| {
+                self.path()
+                    .filter(|path| path.parent() == Some(dir.as_path()))
+            })
+        } else {
+            None
+        };
         let w = self.window();
-        if w.directory_watch
-            .borrow()
-            .as_ref()
-            .map(|active| &active.dir)
-            == target_dir.as_ref()
-        {
+        if w.directory_watch.borrow().as_ref().is_some_and(|active| {
+            Some(&active.dir) == target_dir.as_ref() && active.active_file == target_active_file
+        }) {
             return;
         }
         let _ = w.directory_watch.borrow_mut().take();
@@ -260,17 +270,19 @@ impl Page {
         let watch_scope: Scope = (*watch_owner).clone();
         *w.directory_watch.borrow_mut() = Some(ActiveDirectoryWatch {
             dir: dir.clone(),
+            active_file: target_active_file.clone(),
             owner: watch_owner,
             generation: watch_gen,
         });
         let cancel = watch_scope.token();
         let start_dir = dir.clone();
+        let start_active_file = target_active_file;
         let start_scope = watch_scope.clone();
         let watcher_scope = watch_scope.clone();
         self.local(async move {
             let started = start_scope
                 .spawn_blocking_named("Start image directory watch", move || {
-                    catalog::spawn_directory_watcher(start_dir, &watcher_scope)
+                    catalog::spawn_directory_watcher(start_dir, start_active_file, &watcher_scope)
                 })
                 .await;
             let mut watch = match started {

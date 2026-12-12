@@ -1,6 +1,5 @@
 //! Shared timestamp presentation and reactive application clock for GDS.
 
-mod clock;
 mod presentation;
 #[cfg(test)]
 mod tests;
@@ -10,6 +9,7 @@ use std::cell::{Cell, RefCell};
 use std::rc::Rc;
 use std::time::{Duration, SystemTime};
 
+use chrono::{DateTime, Local, Timelike};
 use serde::{Deserialize, Serialize};
 use zgui::reactive::{
     LocalStorage, Owner, RwSignal, on_cleanup_local, prelude::*, provide_local_context,
@@ -18,27 +18,35 @@ use zgui::reactive::{
 use zgui::view::{TimeoutHandle, Timers};
 
 use crate::app::{Gds, Tasks};
-pub use clock::{Clock, ClockProps};
 pub use presentation::{Presentation, precise};
 pub use timestamp::{Timestamp, TimestampFormatter, TimestampView, TimestampViewProps};
 
+const NANOS_PER_SECOND: u64 = 1_000_000_000;
+const MINUTE_NANOS: u64 = 60 * NANOS_PER_SECOND;
+const MIN_TICK_DELAY: Duration = Duration::from_millis(50);
+
+/// Remaining duration until the start of the next whole local minute.
+fn next_tick_delay(now: SystemTime) -> Duration {
+    let local: DateTime<Local> = now.into();
+    let elapsed_nanos = u64::from(local.second().min(59)) * NANOS_PER_SECOND
+        + u64::from(local.nanosecond().min(999_999_999));
+    let remaining_nanos = MINUTE_NANOS.saturating_sub(elapsed_nanos);
+    Duration::from_nanos(remaining_nanos).max(MIN_TICK_DELAY)
+}
+
 /// How shared timestamp elements present a value.
-#[derive(
-    Clone, Copy, Debug, Default, Deserialize, Eq, PartialEq, Serialize, crate::ConfigEditor,
-)]
+#[derive(Clone, Copy, Debug, Default, Deserialize, Eq, PartialEq, Serialize)]
 #[serde(rename_all = "snake_case")]
 pub enum Format {
     /// Exact local date and time, e.g. `2026-10-25 01:54`.
-    #[setting(label = "form-time-absolute")]
     Absolute,
     /// Localized distance from the current time, e.g. `3 minutes ago`.
     #[default]
-    #[setting(label = "form-time-relative")]
     Relative,
 }
 
 fn next_tick_delay_now(interval_override: Option<Duration>) -> Duration {
-    interval_override.unwrap_or_else(|| clock::next_tick_delay(now()))
+    interval_override.unwrap_or_else(|| next_tick_delay(now()))
 }
 
 /// Application-owned timestamp format and minute-aligned reactive clock state anchored to

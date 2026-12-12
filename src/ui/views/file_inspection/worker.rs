@@ -42,15 +42,12 @@ pub(super) struct OutcomeFollowUp {
 
 pub(super) async fn run_blocking_inspection(
     fonts: Arc<crate::service::fonts::SystemFonts>,
-    scope: Option<Scope>,
+    scope: Scope,
     source: Source,
     request: Request,
     options: crate::service::file_inspection::Options,
     cancel: CancellationToken,
 ) -> DispatchOutcome {
-    let Some(scope) = scope else {
-        return DispatchOutcome::Unavailable(task_manager::Error::NoExecutor);
-    };
     let worker_cancel = cancel.clone();
     match scope
         .spawn_blocking_named("File preview", move || {

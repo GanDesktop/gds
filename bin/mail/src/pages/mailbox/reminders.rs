@@ -202,7 +202,6 @@ impl Panel {
         self.wake.set(0);
     }
     pub(super) fn start(self, mail: Mailbox) {
-        super::agenda::start_reminders(mail);
         let working = RwSignal::new(false);
         let tick = move || {
             let now = Utc::now().timestamp();
@@ -304,7 +303,7 @@ impl Panel {
         };
         let wall = mail.ui.display.epoch(r.due);
         let edit_time = DateTime::from_timestamp(r.due, 0)
-            .map(|t| t.with_timezone(&Local).to_rfc3339())
+            .map(|t| t.with_timezone(&Local).format("%Y-%m-%d %H:%M").to_string())
             .unwrap_or_default();
         let label = format!(
             "{} · {} · {}",
@@ -349,7 +348,13 @@ impl Panel {
                         {move ||self.items.get().into_iter().map(|r|self.row(mail,r)).collect::<Vec<_>>()}
                     }}
                 })}}
-                text(class="mail-search-status",a11y:role=Role::Status) {{move ||self.notice.get()}}
+                {move || (!self.notice.with(String::is_empty)).then(|| view! {
+                    text(class="mail-search-status",a11y:role=Role::Status) {{move ||self.notice.get()}}
+                })}
+                row(class="mail-schedule-actions") {
+                    box(class="mail-list-spacer") {}
+                    Button(size=ButtonSize::Sm,variant=ButtonVariant::Ghost,on:click=move |_|self.close()) {{text("mail-close")}}
+                }
             }
         }})
     }

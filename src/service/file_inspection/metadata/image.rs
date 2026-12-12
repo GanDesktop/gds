@@ -4,17 +4,35 @@ use std::io::Cursor;
 
 use ::image::{ExtendedColorType, ImageDecoder, ImageFormat, ImageReader, Limits};
 
-use super::{ImageFacts, ImageKind, PixelSize};
+use super::{ImageFacts, PixelSize};
 
 pub(super) fn image_facts(format: ImageFormat, bytes: &[u8]) -> Option<ImageFacts> {
-    let kind = ImageKind::from_format(format)?;
+    if !matches!(
+        format,
+        ImageFormat::Png
+            | ImageFormat::Jpeg
+            | ImageFormat::Gif
+            | ImageFormat::WebP
+            | ImageFormat::Bmp
+            | ImageFormat::Tiff
+            | ImageFormat::Ico
+            | ImageFormat::Pnm
+            | ImageFormat::Tga
+            | ImageFormat::Dds
+            | ImageFormat::OpenExr
+            | ImageFormat::Hdr
+            | ImageFormat::Farbfeld
+            | ImageFormat::Avif
+            | ImageFormat::Qoi
+    ) {
+        return None;
+    }
     let mut facts = ImageFacts {
-        format: kind,
         size: None,
         bit_depth: None,
         alpha: None,
     };
-    if kind == ImageKind::Png {
+    if format == ImageFormat::Png {
         probe_png(&mut facts, bytes);
         return Some(facts);
     }
@@ -29,7 +47,7 @@ pub(super) fn image_facts(format: ImageFormat, bytes: &[u8]) -> Option<ImageFact
         facts.size = PixelSize::new(width, height);
         let color = decoder.original_color_type();
         facts.bit_depth = bits_per_channel(color);
-        if kind == ImageKind::WebP {
+        if format == ImageFormat::WebP {
             facts.alpha = Some(has_alpha(color));
         }
     }

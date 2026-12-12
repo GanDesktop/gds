@@ -31,7 +31,7 @@ use zgui::reactive::{
 };
 use zgui::view::{current_host, events};
 use zgui::vocab::{Key, NamedKey};
-use zgui::{component, css, view};
+use zgui::{component, include_css, view};
 use zgui_ui::overlay::OverlayState;
 use zgui_ui_primitives::Binding;
 
@@ -40,13 +40,14 @@ use crate::ui::icon::{IconName, IconProps};
 use crate::ui::keytips::{DialogScopeId, ModalRegistration};
 use crate::ui::support::{attach_node_listeners, i18n_signal_or};
 
-/// Canonical modal width tiers (`Sm = 420px`, `Md = 500px`, `Lg = 640px`).
+/// Canonical modal width tiers (`Sm = 420px`, `Md = 500px`, `Lg = 640px`, `Xl = min(960px, 100vw - 48px)`).
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub enum DialogSize {
     Sm,
     #[default]
     Md,
     Lg,
+    Xl,
 }
 
 impl DialogSize {
@@ -56,142 +57,12 @@ impl DialogSize {
             Self::Sm => "sm",
             Self::Md => "md",
             Self::Lg => "lg",
+            Self::Xl => "xl",
         }
     }
 }
 
-const SHEET: &str = css!(
-    r#"
-    .zui-dialog,
-    .zui-dialog.gds-dialog-content {
-        --zui-surface-fill: var(--gds-panel);
-        --zui-surface-ink: var(--gds-panel-foreground);
-        --zui-surface-border: 1px solid var(--gds-border);
-        --zui-surface-radius: 8px;
-        background-color: var(--gds-panel);
-        color: var(--gds-panel-foreground);
-        border: 1px solid var(--gds-border);
-        border-radius: 8px;
-        font-family: var(--gds-font-sans);
-        font-size: var(--gds-text-sm, 14px);
-    }
-
-    .zui-dialog.gds-dialog-content {
-        width: 500px;
-        min-width: 0px;
-        max-width: calc(100vw - 32px);
-        box-sizing: border-box;
-    }
-
-    .zui-dialog.gds-dialog-content[data-size="sm"] {
-        width: 420px;
-    }
-
-    .zui-dialog.gds-dialog-content[data-size="md"] {
-        width: 500px;
-    }
-
-    .zui-dialog.gds-dialog-content[data-size="lg"] {
-        width: 640px;
-    }
-
-    .zui-dialog .zui-dialog__header {
-        padding-right: 32px;
-    }
-
-    .zui-dialog .zui-dialog__title {
-        font-size: var(--gds-text-md, 16px);
-    }
-
-    .zui-dialog .zui-dialog__description {
-        font-size: var(--gds-text-sm, 14px);
-    }
-
-    .zui-dialog .zui-dialog__dismiss {
-        top: 16px;
-        right: 16px;
-        width: var(--gds-icon-button-size, 32px);
-        height: var(--gds-icon-button-size, 32px);
-        padding: 0;
-        border-radius: var(--gds-radius-control, 6px);
-        background-color: transparent;
-        color: var(--gds-muted-foreground);
-        opacity: 1;
-        cursor: pointer;
-        box-shadow: none;
-        outline: none;
-        transition:
-            background-color var(--gds-motion-fast, 100ms) var(--gds-motion-ease-out, cubic-bezier(0, 0, 0.2, 1)),
-            color var(--gds-motion-fast, 100ms) var(--gds-motion-ease-out, cubic-bezier(0, 0, 0.2, 1));
-    }
-
-    .zui-dialog .zui-dialog__dismiss:hover {
-        background-color: var(--gds-hover);
-        color: var(--gds-foreground);
-        opacity: 1;
-    }
-
-    .zui-dialog .zui-dialog__dismiss:active {
-        background-color: var(--gds-pressed);
-        color: var(--gds-foreground);
-    }
-
-    .zui-dialog .zui-dialog__dismiss:focus-visible {
-        box-shadow: none;
-        outline: 1px solid var(--gds-primary);
-        outline-offset: -1px;
-    }
-
-    .gds-dialog-actions {
-        display: flex;
-        flex-wrap: wrap;
-        align-items: center;
-        justify-content: flex-end;
-        gap: 8px;
-    }
-
-    .gds-confirm-dialog__body {
-        display: flex;
-        flex-direction: column;
-        gap: 16px;
-        outline: none;
-    }
-
-    .gds-confirm-dialog__title-row {
-        display: flex;
-        flex-direction: row;
-        align-items: center;
-        gap: 8px;
-    }
-
-    .gds-confirm-dialog__title-icon[data-destructive="true"] {
-        color: var(--gds-error);
-    }
-
-    .gds-confirm-dialog__items {
-        display: flex;
-        flex-direction: column;
-        gap: 4px;
-        padding: 8px 12px;
-        border-radius: var(--gds-radius-control, 6px);
-        background-color: var(--gds-surface);
-        border: 1px solid var(--gds-border);
-    }
-
-    .gds-confirm-dialog__item {
-        font-size: var(--gds-text-xs, 12px);
-        color: var(--gds-foreground);
-        overflow: hidden;
-        text-overflow: ellipsis;
-        white-space: nowrap;
-    }
-
-    .gds-confirm-dialog__more {
-        font-size: var(--gds-text-xs, 12px);
-        color: var(--gds-muted-foreground);
-    }
-    "#
-);
+const SHEET: &str = include_css!("dialog.css");
 
 fn install_dialog_stylesheet() {
     if current_host().is_some() {
@@ -242,8 +113,9 @@ impl DialogScope {
     }
 
     /// Binds a modal dialog scope whose active state tracks `open` reactively.
+    #[cfg(test)]
     #[must_use]
-    pub fn use_open(open: Signal<bool, LocalStorage>) -> Self {
+    pub(crate) fn use_open(open: Signal<bool, LocalStorage>) -> Self {
         let registration = ModalRegistration::new();
         let id = registration.id;
         registration.provide();
@@ -262,16 +134,6 @@ impl DialogScope {
     pub const fn id(self) -> DialogScopeId {
         self.id
     }
-
-    /// Builds a `KEY_DOWN` listener dispatching `Alt+A` (`Confirm`) and `Alt+C` (`Cancel`).
-    pub fn key_handler(
-        disabled: Signal<bool, LocalStorage>,
-        on_decision: UnsyncCallback<DialogDecision>,
-    ) -> impl Fn(&mut EventCx<'_, events::KeyDown>) {
-        move |ev| {
-            handle_dialog_key_down(disabled.get_untracked(), on_decision, ev);
-        }
-    }
 }
 
 /// Standard GDS modal footer rendering neutral `Outline` Cancel (`IconName::X`, `Alt+C` with
@@ -280,13 +142,10 @@ impl DialogScope {
 #[allow(clippy::too_many_arguments)]
 #[component]
 pub fn DialogActions(
-    #[prop(into, optional)] confirm_label: Option<Signal<String, LocalStorage>>,
     #[prop(into, optional)] primary_label: Option<Signal<String, LocalStorage>>,
     #[prop(default = IconName::Check)] primary_icon: IconName,
     #[prop(into, optional)] cancel_label: Option<Signal<String, LocalStorage>>,
-    #[prop(default = true)] show_cancel: bool,
     #[prop(default = false)] destructive: bool,
-    #[prop(default = false)] danger: bool,
     #[prop(into, default = Signal::stored_local(false))] disabled: Signal<bool, LocalStorage>,
     #[prop(optional)] on_decision: Option<UnsyncCallback<DialogDecision>>,
 ) -> impl IntoView {
@@ -316,12 +175,11 @@ pub fn DialogActions(
     }
 
     let resolved_confirm = primary_label
-        .or(confirm_label)
         .unwrap_or_else(|| default_label_signal(DialogCommand::Confirm.label_id(), "Confirm"));
     let resolved_cancel = cancel_label
         .unwrap_or_else(|| default_label_signal(DialogCommand::Cancel.label_id(), "Cancel"));
 
-    let confirm_variant = if destructive || danger {
+    let confirm_variant = if destructive {
         ButtonVariant::Destructive
     } else {
         ButtonVariant::Default
@@ -334,24 +192,19 @@ pub fn DialogActions(
 
     view! {
         row(class = "gds-dialog-actions") {
-            {show_cancel.then(move || {
-                view! {
-                    Button(
-                        variant = ButtonVariant::Outline,
-                        icon = IconName::X,
-                        tooltip = resolved_cancel,
-                        shortcut = DialogCommand::Cancel.default_stroke(),
-                        a11y:role = Role::Button,
-                        a11y:label = move || resolved_cancel.get(),
-                        on:click = move |_| {
-                            if let Some(cb) = cancel_cb {
-                                cb.run(DialogDecision::Cancel);
-                            }
-                        }
-                    ) {{move || resolved_cancel.get()}}
+            Button(
+                variant = ButtonVariant::Outline,
+                icon = IconName::X,
+                tooltip = resolved_cancel,
+                shortcut = DialogCommand::Cancel.default_stroke(),
+                a11y:role = Role::Button,
+                a11y:label = move || resolved_cancel.get(),
+                on:click = move |_| {
+                    if let Some(cb) = cancel_cb {
+                        cb.run(DialogDecision::Cancel);
+                    }
                 }
-                .into_view()
-            })}
+            ) {{move || resolved_cancel.get()}}
             Button(
                 variant = confirm_variant,
                 icon = primary_icon,
@@ -411,7 +264,6 @@ pub fn ModalDialog(
         bool,
         LocalStorage,
     >,
-    #[prop(default = true)] dismiss_control: bool,
     #[prop(default = true)] close_on_confirm: bool,
     #[prop(into, default = Signal::stored_local(0_u64))] generation: Signal<u64, LocalStorage>,
     #[prop(optional)] anchor: Option<DialogAnchor>,
@@ -492,7 +344,6 @@ pub fn ModalDialog(
                 attr:data-size = move || Some(size.get().as_str().to_owned()),
                 dismiss_on_outside_press = dismiss_on_outside_press,
                 dismiss_on_escape = dismiss_on_escape,
-                dismiss_control = dismiss_control,
                 on:key_down = move |ev: &mut EventCx<'_, events::KeyDown>| {
                     handle_dialog_key_down(disabled.get_untracked(), finish, ev);
                 },

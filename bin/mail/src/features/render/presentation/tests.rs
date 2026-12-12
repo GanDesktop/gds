@@ -1,4 +1,4 @@
-use super::{Prepared, document, links, reader_document};
+use super::{Prepared, ThemeSupport, document, links, reader_document};
 use crate::features::render::LINK_BASE;
 
 fn email(html: &str) -> Vec<u8> {
@@ -173,4 +173,68 @@ fn named_font_fallback_preserves_css_priority_and_keywords() {
     assert!(page.contains("font:inherit;"));
     assert!(page.contains("font-family:var(--mail-font);"));
     assert!(page.contains("font:menu;"));
+}
+
+#[test]
+fn theme_support_classifies_opt_in_dark_and_styled_light_emails() {
+    // Plain text and unstyled semantic HTML (including layout-only or currentColor rules) follow dark mode.
+    assert_eq!(
+        reader_document(b"Content-Type: text/plain\r\n\r\nhello")
+            .unwrap()
+            .theme_support,
+        ThemeSupport::PlainOrUnstyled
+    );
+    for unstyled in [
+        "<p>Simple reply with <a href='https://example.org'>a link</a></p>",
+        "<body style='margin:0;padding:8px;font-family:sans-serif'><table style='border:0'><tr><td>Hi</td></tr></table></body>",
+        "<blockquote style='border-left:2px solid;padding-left:8px;color:inherit;background:transparent'>Quoted</blockquote>",
+        r#"<head><meta name="color-scheme" content="light dark"></head><body><p>Unstyled dark meta</p></body>"#,
+    ] {
+        assert_eq!(
+            reader_document(&email(unstyled)).unwrap().theme_support,
+            ThemeSupport::PlainOrUnstyled,
+            "expected PlainOrUnstyled for: {unstyled}"
+        );
+    }
+
+    // Explicit dark-mode CSS (`@media (prefers-color-scheme: dark)`, `<style media=...>`, `light-dark()`).
+    for dark_css in [
+        "<style>body{background:#fff;color:#111}@media (prefers-color-scheme: dark){body{background:#121820;color:#f0f4f8}}</style><p>hi</p>",
+        r#"<style media="screen and (prefers-color-scheme: dark)">body{background:#111;color:#eee}</style><p>hi</p>"#,
+        "<style>body{background:light-dark(#fff,#121820);color:light-dark(#111,#eee)}</style><p>hi</p>",
+    ] {
+        assert_eq!(
+            reader_document(&email(dark_css)).unwrap().theme_support,
+            ThemeSupport::ExplicitDarkCss,
+            "expected ExplicitDarkCss for: {dark_css}"
+        );
+    }
+
+    // Styled HTML with `<meta name="color-scheme" content="light dark">` or CSS `color-scheme: light dark`.
+    for declared in [
+        r#"<head><meta name="color-scheme" content="light dark"></head><body style="color:#222"><p>Hi</p></body>"#,
+        r#"<style>:root{color-scheme: light dark} p{color:#333}</style><p>Hi</p>"#,
+    ] {
+        assert_eq!(
+            reader_document(&email(declared)).unwrap().theme_support,
+            ThemeSupport::DeclaredColorScheme,
+            "expected DeclaredColorScheme for: {declared}"
+        );
+    }
+
+    // Styled HTML without dark opt-in (including light-only media/meta, bgcolor, inline colors, colored borders) stays LightOnly.
+    for light_only in [
+        "<body bgcolor='#ffffff'><p>Legacy</p></body>",
+        "<body style='margin:0'><div style='width:140px;margin:16px auto;background:#ffffff;color:#222222'>Card</div></body>",
+        "<body style='margin:0'><div style='border:1px solid #dadce0'>Bordered card</div></body>",
+        "<font color='#333333'>Font tag</font>",
+        r#"<head><meta name="color-scheme" content="light"></head><body><p>Explicit light meta</p></body>"#,
+        "<style>@media (prefers-color-scheme: light){body{background:#fff;color:#111}}</style><p>Light media only</p>",
+    ] {
+        assert_eq!(
+            reader_document(&email(light_only)).unwrap().theme_support,
+            ThemeSupport::LightOnly,
+            "expected LightOnly for: {light_only}"
+        );
+    }
 }

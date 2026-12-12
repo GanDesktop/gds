@@ -185,7 +185,7 @@ fn is_symlink_open_error(path: &Path, err: &std::io::Error) -> bool {
     #[cfg(unix)]
     {
         let _ = path;
-        err.raw_os_error() == Some(nix::libc::ELOOP)
+        regular_file::is_symlink_error(err)
     }
     #[cfg(not(unix))]
     {

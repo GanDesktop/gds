@@ -9,10 +9,7 @@ pub(crate) fn LabeledInput(
     #[prop(into)] value: Binding<String>,
     #[prop(default = false)] secure: bool,
 ) -> impl IntoView {
-    zgui::view::install_stylesheet(
-        "gds-mail-labeled-input",
-        ".mail-labeled-input { width: 100%; max-width: 500px; min-width: 0; gap: 4px; }",
-    );
+    zgui::view::install_stylesheet("gds-mail-labeled-input", include_css!("field.css"));
     let input = NodeRef::new();
     let caption = NodeRef::new();
     let caption_text = label.clone();

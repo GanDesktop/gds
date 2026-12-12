@@ -5,18 +5,6 @@ use zgui::vocab::{Key, KeyEvent, Modifiers, NamedKey};
 
 use super::shortcut::Shortcut;
 
-#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash)]
-pub struct Cancel;
-
-#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash)]
-pub struct FocusNotifications;
-
-#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash)]
-pub struct CloseNotification;
-
-#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash)]
-pub struct CloseAllNotifications;
-
 /// Core semantic UI commands shared across windows.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub enum Command {
@@ -86,18 +74,11 @@ impl From<Command> for Shortcut {
     }
 }
 
-/// Format a localized label with a command's default shortcut.
-#[must_use]
-pub fn command_tooltip(label: &str, command: Command) -> String {
-    command.default_stroke().hint(label)
-}
-
 /// Ordered keyboard command matcher that honors `!focus_is_text_entry()` for unmodified and
 /// `Shift`-only shortcuts.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct ActionDispatcher<C = Command> {
     bindings: Vec<(Shortcut, C)>,
-    allow_in_text_entry: bool,
 }
 
 impl<C: Clone + 'static> Default for ActionDispatcher<C> {
@@ -124,7 +105,6 @@ impl<C: Clone + 'static> ActionDispatcher<C> {
     pub fn new() -> Self {
         Self {
             bindings: Vec::new(),
-            allow_in_text_entry: false,
         }
     }
 
@@ -138,14 +118,6 @@ impl<C: Clone + 'static> ActionDispatcher<C> {
     /// Appends a `(shortcut, command)` binding.
     pub fn push(&mut self, shortcut: Shortcut, command: C) {
         self.bindings.push((shortcut, command));
-    }
-
-    /// Controls whether unmodified / `Shift`-only bindings still match while a text input holds
-    /// focus. Defaults to `false`.
-    #[must_use]
-    pub fn allow_text_entry(mut self, allow: bool) -> Self {
-        self.allow_in_text_entry = allow;
-        self
     }
 
     /// Returns the first command matching `event` and `modifiers` while guarding unmodified /
@@ -164,27 +136,10 @@ impl<C: Clone + 'static> ActionDispatcher<C> {
         text_entry_focused: bool,
     ) -> Option<C> {
         for (shortcut, command) in &self.bindings {
-            if shortcut.requires_non_text_focus() && text_entry_focused && !self.allow_in_text_entry
-            {
+            if shortcut.requires_non_text_focus() && text_entry_focused {
                 continue;
             }
             if shortcut.matches_event(event, modifiers) {
-                return Some(command.clone());
-            }
-        }
-        None
-    }
-
-    /// Returns the first command matching `(key, modifiers)` using the window text-entry guard.
-    #[must_use]
-    pub fn match_key(&self, key: &Key, modifiers: Modifiers) -> Option<C> {
-        let text_entry_focused = focus_is_text_entry();
-        for (shortcut, command) in &self.bindings {
-            if shortcut.requires_non_text_focus() && text_entry_focused && !self.allow_in_text_entry
-            {
-                continue;
-            }
-            if shortcut.matches(key, modifiers) {
                 return Some(command.clone());
             }
         }

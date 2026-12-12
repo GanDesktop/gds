@@ -1,6 +1,6 @@
 use zgui::prelude::*;
 use zgui::reactive::LocalStorage;
-use zgui::{component, css, view};
+use zgui::{component, include_css, view};
 use zgui_ui::{TooltipContentProps, TooltipProps, TooltipTriggerProps};
 
 use super::{Shortcut, ShortcutBadgeProps};
@@ -9,37 +9,49 @@ use crate::ui::tooltip::{
     TooltipTextProps, TooltipTransientGuardProps, install_tooltip_stylesheet,
 };
 
-pub(crate) const SHEET: &str = css!(
-    r#"
-    .zui-tooltip .gds-shortcut-hint,
-    .gds-shortcut-hint {
-        display: inline-flex;
-        flex-direction: row;
-        align-items: center;
-        min-width: 0;
-        gap: 16px;
-        font-size: var(--gds-text-sm, 14px);
-        color: var(--gds-panel-foreground);
-    }
+pub(crate) const SHEET: &str = include_css!("hint.css");
 
-    .gds-shortcut-hint__label {
-        min-width: 0;
-        flex: 1 1 auto;
-    }
-
-    .gds-shortcut-hint__keys {
-        display: inline-flex;
-        align-items: center;
-        flex-shrink: 0;
-    }
-    "#
-);
-
-pub(crate) fn install_shortcut_hint_stylesheet() {
+fn install_shortcut_hint_stylesheet() {
     if zgui::view::current_host().is_some() {
         install_tooltip_stylesheet();
         zgui::view::install_stylesheet("gds-ui-shortcut-hint", SHEET);
     }
+}
+
+pub(crate) fn wrap_shortcut_tooltip(
+    trigger: AnyView,
+    label: Option<Signal<String, LocalStorage>>,
+    shortcut: Signal<Option<Shortcut>, LocalStorage>,
+) -> AnyView {
+    install_shortcut_hint_stylesheet();
+    AnyView::new(view! {
+        Tooltip(delay = TOOLTIP_DELAY) {
+            TooltipTransientGuard()
+            TooltipTrigger {{trigger}}
+            TooltipContent(class = "gds-tooltip-content", arrow = false) {
+                row(class = "gds-shortcut-hint") {
+                    {label.map(|text| {
+                        view! {
+                            box(class = "gds-shortcut-hint__label") {
+                                TooltipText(text = text)
+                            }
+                        }
+                        .into_view()
+                    })}
+                    {move || {
+                        shortcut.get().map(|key| {
+                            view! {
+                                box(class = "gds-shortcut-hint__keys") {
+                                    ShortcutBadge(shortcut = key)
+                                }
+                            }
+                            .into_view()
+                        })
+                    }}
+                }
+            }
+        }
+    })
 }
 
 /// Tooltip wrapper displaying an action label on the left (`14px`, `--gds-panel-foreground`)
@@ -54,40 +66,7 @@ pub fn ShortcutHint(
     >,
     children: Children,
 ) -> impl IntoView {
-    install_shortcut_hint_stylesheet();
-    view! {
-        Tooltip(delay = TOOLTIP_DELAY) {
-            TooltipTransientGuard()
-            TooltipTrigger {{children.into_view_once()}}
-            TooltipContent(class = "gds-tooltip-content", arrow = false) {
-                row(class = "gds-shortcut-hint") {
-                    box(class = "gds-shortcut-hint__label") {
-                        TooltipText(text = label)
-                    }
-                    {{
-                        let shortcut = shortcut.clone();
-                        move || {
-                            shortcut
-                                .as_ref()
-                                .filter(|_| shortcut_enabled.get())
-                                .map(|key| {
-                                    view! {
-                                        box(class = "gds-shortcut-hint__keys") {
-                                            ShortcutBadge(shortcut = key.clone())
-                                        }
-                                    }
-                                    .into_view()
-                                })
-                        }
-                    }}
-                }
-            }
-        }
-    }
-}
-
-/// Format a localized label with an explicit shortcut.
-#[must_use]
-pub fn shortcut_tooltip(label: &str, shortcut: &Shortcut) -> String {
-    shortcut.hint(label)
+    let active_shortcut =
+        Signal::derive_local(move || shortcut_enabled.get().then(|| shortcut.clone()).flatten());
+    wrap_shortcut_tooltip(children.into_view_once(), Some(label), active_shortcut)
 }

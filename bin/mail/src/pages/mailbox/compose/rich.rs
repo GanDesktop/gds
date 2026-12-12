@@ -8,7 +8,7 @@ use crate::{
 };
 use gds::ui::{
     IconName,
-    button::{ButtonProps, ButtonSize, ButtonVariant},
+    button::{ButtonProps, ButtonSize, ButtonVariant, IconButtonProps},
     dialog::{DialogSize, DialogTitleProps, ModalDialogProps},
     field::InputFieldProps,
 };
@@ -279,22 +279,37 @@ impl Controls {
             view! {Button(size=ButtonSize::Sm,variant=ButtonVariant::Ghost,disabled=self.disabled(),on:click=move |_|run()) {{text(label)}}},
         )
     }
+    fn icon_button(self, icon: IconName, label: &'static str, run: impl Fn() + 'static) -> AnyView {
+        AnyView::new(view! {
+            IconButton(
+                icon = icon,
+                size = ButtonSize::IconSm,
+                label = text(label),
+                disabled = self.disabled(),
+                on:click = move |_| run(),
+            )
+        })
+    }
     pub fn toolbar(self) -> AnyView {
         AnyView::new(move || {
-            self.open.get().then(||AnyView::new(view!{column(class="mail-rich-tools"){
-            row(class="mail-rich-actions"){
-                {self.button("mail-rich-bold",move||self.mark(Style::Bold))}
-                {self.button("mail-rich-italic",move||self.mark(Style::Italic))}
-                {self.button("mail-rich-bullets",move||self.mark(Style::Bullets))}
-                {self.button("mail-rich-numbers",move||self.mark(Style::Numbers))}
-                {self.button("mail-rich-link",move||self.link())}
-                {self.button("mail-rich-paste",move||self.paste())}
-                {self.button("mail-rich-image",move||self.choose_image(None))}
-                {self.button("mail-rich-preview",move||self.show_preview())}
-            }
-            {self.image_rows()}
-            {move||(!self.notice.get().is_empty()).then(||AnyView::new(view!{text(class="mail-status",a11y:role=zgui::vocab::Role::Status) {{self.notice.get()}}}))}
-        }}))
+            self.open.get().then(|| AnyView::new(view! {
+                column(class = "mail-rich-tools") {
+                    row(class = "mail-rich-actions") {
+                        {self.icon_button(IconName::Bold, "mail-rich-bold", move || self.mark(Style::Bold))}
+                        {self.icon_button(IconName::Italic, "mail-rich-italic", move || self.mark(Style::Italic))}
+                        {self.icon_button(IconName::List, "mail-rich-bullets", move || self.mark(Style::Bullets))}
+                        {self.icon_button(IconName::ListOrdered, "mail-rich-numbers", move || self.mark(Style::Numbers))}
+                        {self.icon_button(IconName::Link, "mail-rich-link", move || self.link())}
+                        {self.icon_button(IconName::ClipboardPaste, "mail-rich-paste", move || self.paste())}
+                        {self.icon_button(IconName::Image, "mail-rich-image", move || self.choose_image(None))}
+                        {self.icon_button(IconName::Eye, "mail-rich-preview", move || self.show_preview())}
+                    }
+                    {self.image_rows()}
+                    {move || (!self.notice.get().is_empty()).then(|| AnyView::new(view! {
+                        text(class = "mail-status", a11y:role = zgui::vocab::Role::Status) {{self.notice.get()}}
+                    }))}
+                }
+            }))
         })
     }
     pub fn dialogs(self) -> AnyView {

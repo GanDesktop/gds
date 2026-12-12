@@ -15,7 +15,8 @@ use crate::{
     entities::location::volumes,
     pages::workspace::state::{
         model::{
-            ConfirmOptions, ConflictSettlement, Prompt, UnlockSubmission, UnlockVolumeRequest,
+            ConfirmOptions, ConflictSettlement, PluginInputRequest, Prompt, UnlockSubmission,
+            UnlockVolumeRequest,
         },
         name_form::{NameForm, NamePurpose, PromptDecisionSlot},
     },
@@ -104,8 +105,30 @@ impl PromptHost {
 }
 
 fn cancel_prompt_settlement(prompt: Prompt) {
-    if let Prompt::Conflict { settlement, .. } = prompt {
-        settlement.cancel();
+    match prompt {
+        Prompt::Conflict { settlement, .. }
+        | Prompt::PluginInput(PluginInputRequest { settlement, .. }) => {
+            settlement.cancel();
+        }
+        Prompt::Confirm {
+            settlement: Some(settlement),
+            ..
+        } => {
+            settlement.cancel();
+        }
+        _ => {}
+    }
+}
+
+fn prompt_settlement_id(prompt: &Prompt) -> Option<u64> {
+    match prompt {
+        Prompt::Conflict { settlement, .. }
+        | Prompt::PluginInput(PluginInputRequest { settlement, .. }) => Some(settlement.id()),
+        Prompt::Confirm {
+            settlement: Some(settlement),
+            ..
+        } => Some(settlement.id()),
+        _ => None,
     }
 }
 
@@ -130,6 +153,7 @@ impl Context {
             Prompt::Closed
             | Prompt::About
             | Prompt::Name { .. }
+            | Prompt::PluginInput(_)
             | Prompt::Conflict { .. }
             | Prompt::Confirm { .. } => true,
         }
@@ -195,7 +219,75 @@ impl Context {
                     accept();
                 }
             }),
+            settlement: None,
         });
+    }
+
+    /// Presents a cancellable confirmation dialog backed by an RAII settlement guard.
+    /// Returns a prompt ID that can be passed to [`Self::cancel_settlement_prompt`].
+    pub(in crate::pages::workspace) fn confirm_cancellable(
+        &self,
+        title: String,
+        message: String,
+        primary: String,
+        options: ConfirmOptions,
+        accept: impl Fn() + 'static,
+        cancel: impl FnOnce() + 'static,
+    ) -> u64 {
+        let id = NEXT_CONFLICT_PROMPT_ID.fetch_add(1, Ordering::Relaxed);
+        let settlement = ConflictSettlement::new(id, cancel);
+        let disarm = settlement.clone();
+        let weak = self.downgrade();
+        self.open_prompt(Prompt::Confirm {
+            title,
+            message,
+            primary,
+            options,
+            accept: Rc::new(move || {
+                disarm.disarm();
+                if weak.upgrade().is_some() {
+                    accept();
+                }
+            }),
+            settlement: Some(settlement),
+        });
+        id
+    }
+
+    /// Presents a cancellable free-form text/password prompt for a JS plugin.
+    #[allow(clippy::too_many_arguments)]
+    pub(in crate::pages::workspace) fn plugin_input_prompt(
+        &self,
+        title: String,
+        message: Option<String>,
+        initial: String,
+        placeholder: Option<String>,
+        confirm_label: String,
+        password: bool,
+        submit: impl Fn(String) + 'static,
+        cancel: impl FnOnce() + 'static,
+    ) -> u64 {
+        let id = NEXT_CONFLICT_PROMPT_ID.fetch_add(1, Ordering::Relaxed);
+        let settlement = ConflictSettlement::new(id, cancel);
+        let disarm = settlement.clone();
+        let weak = self.downgrade();
+        self.open_prompt(Prompt::PluginInput(PluginInputRequest {
+            title,
+            message,
+            initial,
+            placeholder,
+            confirm_label,
+            password,
+            submit: Rc::new(move |value| {
+                disarm.disarm();
+                if let Some(ctx) = weak.upgrade() {
+                    submit(value);
+                    ctx.advance_prompt_queue_if_closed();
+                }
+            }),
+            settlement,
+        }));
+        id
     }
 
     pub(in crate::pages::workspace) fn prompt_name(
@@ -282,23 +374,22 @@ impl Context {
     }
 
     pub(in crate::pages::workspace) fn cancel_conflict_prompt(&self, conflict_id: u64) -> bool {
+        self.cancel_settlement_prompt(conflict_id)
+    }
+
+    pub(in crate::pages::workspace) fn cancel_settlement_prompt(&self, prompt_id: u64) -> bool {
         let active = self.0.prompts.active.get_untracked();
-        if let Prompt::Conflict { settlement, .. } = active
-            && settlement.id() == conflict_id
-        {
+        if prompt_settlement_id(&active) == Some(prompt_id) {
             self.0.prompts.clear_active();
-            settlement.cancel();
+            cancel_prompt_settlement(active);
             self.advance_prompt_queue_if_closed();
             return true;
         }
         let queued = {
             let mut queue = self.0.prompts.queue.borrow_mut();
-            let index = queue.iter().position(|prompt| {
-                matches!(
-                    prompt,
-                    Prompt::Conflict { settlement, .. } if settlement.id() == conflict_id
-                )
-            });
+            let index = queue
+                .iter()
+                .position(|prompt| prompt_settlement_id(prompt) == Some(prompt_id));
             index.and_then(|idx| queue.remove(idx))
         };
         if let Some(prompt) = queued {

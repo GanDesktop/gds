@@ -617,11 +617,10 @@ impl DeviceOps<'_> {
                             && let Some(gds) = Gds::try_current()
                         {
                             gds.with(|| {
-                                let keyring = gds.keyring();
                                 gds.tasks().spawn_ui(
                                     "Remove stale encrypted volume passphrase",
                                     async move {
-                                        let _ = keyring.delete_volume_passphrase(&uuid).await;
+                                        let _ = keyring::delete_volume_passphrase(&uuid).await;
                                     },
                                     |_| {},
                                 );
@@ -664,13 +663,10 @@ impl DeviceOps<'_> {
         };
         let weak = self.0.downgrade();
         gds.with(|| {
-            let keyring = gds.keyring();
             gds.tasks().spawn_ui(
                 "Save encrypted volume passphrase",
                 async move {
-                    keyring
-                        .store_volume_passphrase(&uuid, &volume_name, &passphrase)
-                        .await
+                    keyring::store_volume_passphrase(&uuid, &volume_name, &passphrase).await
                 },
                 move |result| {
                     let Some(ctx) = weak.upgrade() else {
@@ -702,10 +698,9 @@ impl DeviceOps<'_> {
         };
         let weak = self.0.downgrade();
         gds.with(|| {
-            let keyring = gds.keyring();
             gds.tasks().spawn_ui(
                 "Forget encrypted volume passphrase",
-                async move { keyring.delete_volume_passphrase(&uuid).await },
+                async move { keyring::delete_volume_passphrase(&uuid).await },
                 move |result| {
                     let Some(ctx) = weak.upgrade() else {
                         return;

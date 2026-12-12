@@ -6,36 +6,21 @@ use av1oxide::{
 };
 use tokio_util::sync::CancellationToken;
 
-use super::{ModernDecoded, downscale_if_needed, unpremultiply_rgba8};
-use crate::service::image::{
-    Error, color,
-    decode::{DecodeLimits, check_cancel, check_dimension_and_byte_limits},
-    metadata::{
-        self, MAX_INSPECT_ALLOC_BYTES, MAX_INSPECT_EDGE_PX, MetadataBundle, ModernMetadataInput,
+use super::{ModernDecoded, channel_color_type_label, codec_error, finalize_modern};
+use crate::service::{
+    image::{
+        Error,
+        decode::{DecodeLimits, check_cancel, check_dimension_and_byte_limits},
+        metadata::{
+            self, MAX_INSPECT_ALLOC_BYTES, MAX_INSPECT_EDGE_PX, MetadataBundle, ModernMetadataInput,
+        },
+        source::Format,
     },
-    source::Format,
+    svg::demultiply_rgba_in_place,
 };
 
 fn avif_error(err: impl std::fmt::Display) -> Error {
-    Error::Codec {
-        format: "AVIF",
-        detail: err.to_string(),
-    }
-}
-
-fn color_type_label(chroma: ChromaFormat, depth: BitDepth, has_alpha: bool) -> String {
-    let bits = match depth {
-        BitDepth::Eight => 8,
-        BitDepth::Ten => 10,
-        BitDepth::Twelve => 12,
-    };
-    let channels = match (chroma == ChromaFormat::Monochrome, has_alpha) {
-        (true, false) => "L",
-        (true, true) => "La",
-        (false, false) => "Rgb",
-        (false, true) => "Rgba",
-    };
-    format!("{channels}{bits}")
+    codec_error("AVIF", err)
 }
 
 fn inspect_config() -> AvifDecodeConfig {
@@ -51,12 +36,21 @@ fn inspect_config() -> AvifDecodeConfig {
 
 pub(super) fn inspect(bytes: &[u8], file_bytes: Option<u64>) -> Result<MetadataBundle, Error> {
     let info = parse_info_with(bytes, &inspect_config()).map_err(avif_error)?;
+    let bits = match info.bit_depth {
+        BitDepth::Eight => 8,
+        BitDepth::Ten => 10,
+        BitDepth::Twelve => 12,
+    };
     Ok(metadata::from_modern_input(ModernMetadataInput {
         format: Format::Avif,
         width: info.width,
         height: info.height,
         file_bytes,
-        color_type: color_type_label(info.chroma_format, info.bit_depth, info.has_alpha),
+        color_type: channel_color_type_label(
+            info.chroma_format == ChromaFormat::Monochrome,
+            info.has_alpha,
+            bits,
+        ),
         has_alpha: info.has_alpha,
         raw_icc: info.icc_profile,
         raw_exif: info.exif,
@@ -71,7 +65,7 @@ pub(super) fn decode(
     cancel: &CancellationToken,
 ) -> Result<ModernDecoded, Error> {
     check_cancel(cancel)?;
-    let mut metadata = inspect(bytes, Some(bytes.len() as u64))?;
+    let metadata = inspect(bytes, Some(bytes.len() as u64))?;
     check_cancel(cancel)?;
     check_dimension_and_byte_limits(metadata.technical.width, metadata.technical.height, limits)?;
 
@@ -106,34 +100,10 @@ pub(super) fn decode(
     let mut buf = vec![0u8; pixel_bytes];
     decoded.write_rgba8_into(&mut buf).map_err(avif_error)?;
     if decoded.premultiplied_alpha() {
-        unpremultiply_rgba8(&mut buf);
+        demultiply_rgba_in_place(&mut buf);
     }
 
     let rgba = image::RgbaImage::from_raw(width, height, buf)
         .ok_or_else(|| avif_error("decoded AVIF RGBA buffer size mismatch"))?;
-    let (mut rgba, is_preview_downscaled) = downscale_if_needed(rgba, preview_edge);
-    check_cancel(cancel)?;
-
-    let was_color_managed = match metadata.raw_icc.as_deref() {
-        Some(icc) if !icc.is_empty() => match color::normalize_icc_to_srgb(&mut rgba, icc) {
-            Ok(applied) => applied,
-            Err(err) => {
-                tracing::warn!(error = %err, "AVIF ICC profile conversion failed; keeping raw pixels");
-                false
-            }
-        },
-        _ => false,
-    };
-
-    if !is_preview_downscaled {
-        metadata.technical.width = rgba.width();
-        metadata.technical.height = rgba.height();
-    }
-
-    Ok(ModernDecoded {
-        rgba,
-        metadata,
-        was_color_managed,
-        is_preview_downscaled,
-    })
+    finalize_modern("AVIF", rgba, metadata, preview_edge, false, cancel)
 }

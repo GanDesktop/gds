@@ -35,13 +35,13 @@ pub use runner::ExternalSemaphore;
 
 #[cfg(all(test, unix))]
 use discovery::resolve_thumbnailer_dirs;
-use discovery::{count_unique_mimes, discover_thumbnailers, xdg_thumbnailer_dirs};
+use discovery::{discover_thumbnailers, xdg_thumbnailer_dirs};
 #[cfg(test)]
 use exec::{expand_exec_argv, parse_exec_argv};
 use runner::run_thumbnailer;
 #[cfg(all(test, unix))]
 use sandbox::build_bwrap_thumbnailer_args;
-use sandbox::{probe_bwrap, probe_bwrap_in};
+use sandbox::probe_bwrap_in;
 
 /// Generic MIME supertypes that must never match an external thumbnailer via ancestor fallback.
 const IGNORED_ANCESTOR_MIMES: &[&str] = &[
@@ -82,7 +82,6 @@ pub enum SandboxError {
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct ExternalProbeReport {
     pub discovered: Vec<ThumbnailerInfo>,
-    pub mime_count: usize,
     pub sandbox: Result<PathBuf, SandboxError>,
 }
 
@@ -125,29 +124,11 @@ pub struct ExternalThumbnailers {
     sandbox: SandboxMode,
     entries: Arc<[ThumbnailerSpec]>,
     by_mime: Arc<HashMap<String, Vec<usize>>>,
-    mime_count: usize,
 }
 
 impl ExternalThumbnailers {
     /// Whether Bubblewrap (`bwrap`) sandboxing is supported on the current target OS.
     pub const BWRAP_SUPPORTED: bool = cfg!(target_os = "linux");
-
-    /// Probes Bubblewrap (`bwrap`) availability and scans XDG `.thumbnailer` directories.
-    pub async fn probe_report(
-        bwrap_override: Option<&Path>,
-        cancel: &CancellationToken,
-    ) -> ExternalProbeReport {
-        let discovered_specs = discover_thumbnailers(&xdg_thumbnailer_dirs());
-        let mime_count = count_unique_mimes(&discovered_specs);
-        let discovered: Vec<ThumbnailerInfo> =
-            discovered_specs.into_iter().map(|spec| spec.info).collect();
-        let sandbox = probe_bwrap(bwrap_override, cancel).await;
-        ExternalProbeReport {
-            discovered,
-            mime_count,
-            sandbox,
-        }
-    }
 
     /// Probes Bubblewrap (`bwrap`) availability and scans XDG `.thumbnailer` directories on
     /// `tasks`'s blocking pool so Tokio worker threads never block on filesystem or `$PATH` scans.
@@ -159,42 +140,17 @@ impl ExternalThumbnailers {
         let discover_task = tasks.spawn_blocking_named("Discover external thumbnailers", || {
             discover_thumbnailers(&xdg_thumbnailer_dirs())
         });
-        let discovered_specs = match await_cancel(cancel, discover_task).await {
+        let discovered_specs = match cancel.run_until_cancelled(discover_task).await {
             Some(Ok(specs)) => specs,
             Some(Err(_)) | None => Vec::new(),
         };
-        let mime_count = count_unique_mimes(&discovered_specs);
         let discovered: Vec<ThumbnailerInfo> =
             discovered_specs.into_iter().map(|spec| spec.info).collect();
         let sandbox = probe_bwrap_in(tasks, bwrap_override, cancel).await;
         ExternalProbeReport {
             discovered,
-            mime_count,
             sandbox,
         }
-    }
-
-    /// Loads discovered `.thumbnailer` entries in the requested sandbox mode.
-    ///
-    /// When `use_bwrap` is `true`, verifies a live `bwrap` sandbox first and refuses to fall back
-    /// to unsandboxed execution on failure.
-    ///
-    /// # Errors
-    /// Reports missing, non-executable, unsupported, or non-functional `bwrap` sandboxes when
-    /// `use_bwrap` is `true`.
-    pub async fn load(
-        quota: Arc<ExternalSemaphore>,
-        use_bwrap: bool,
-        bwrap_override: Option<&Path>,
-        cancel: &CancellationToken,
-    ) -> Result<Self, SandboxError> {
-        let specs = discover_thumbnailers(&xdg_thumbnailer_dirs());
-        let sandbox = if use_bwrap {
-            SandboxMode::Bwrap(probe_bwrap(bwrap_override, cancel).await?)
-        } else {
-            SandboxMode::Unsandboxed
-        };
-        Ok(Self::from_parts(quota, sandbox, specs))
     }
 
     /// Loads discovered `.thumbnailer` entries in the requested sandbox mode, running XDG
@@ -216,7 +172,7 @@ impl ExternalThumbnailers {
         let discover_task = tasks.spawn_blocking_named("Discover external thumbnailers", || {
             discover_thumbnailers(&xdg_thumbnailer_dirs())
         });
-        let specs = match await_cancel(cancel, discover_task).await {
+        let specs = match cancel.run_until_cancelled(discover_task).await {
             Some(Ok(specs)) => specs,
             Some(Err(_)) | None => Vec::new(),
         };
@@ -242,13 +198,11 @@ impl ExternalThumbnailers {
                 }
             }
         }
-        let mime_count = by_mime.len();
         Self {
             quota,
             sandbox,
             entries: Arc::from(specs),
             by_mime: Arc::new(by_mime),
-            mime_count,
         }
     }
 
@@ -274,10 +228,6 @@ impl ExternalThumbnailers {
         Self::from_parts(Arc::default(), sandbox, vec![spec])
     }
 
-    pub fn sandbox_mode(&self) -> &SandboxMode {
-        &self.sandbox
-    }
-
     pub fn bwrap_path(&self) -> Option<&Path> {
         match &self.sandbox {
             SandboxMode::Bwrap(path) => Some(path.as_path()),
@@ -289,16 +239,8 @@ impl ExternalThumbnailers {
         matches!(self.sandbox, SandboxMode::Bwrap(_))
     }
 
-    pub fn entries(&self) -> Vec<ThumbnailerInfo> {
-        self.entries.iter().map(|spec| spec.info.clone()).collect()
-    }
-
     pub fn entry_count(&self) -> usize {
         self.entries.len()
-    }
-
-    pub fn mime_count(&self) -> usize {
-        self.mime_count
     }
 
     pub fn has_match(&self, mime: Option<&str>, ancestors: &[Arc<str>]) -> bool {
@@ -307,48 +249,6 @@ impl ExternalThumbnailers {
 
     pub fn has_user_override(&self, mime: Option<&str>, ancestors: &[Arc<str>]) -> bool {
         self.has_matching_entry(mime, ancestors, CandidateFilter::UserOverridesOnly)
-    }
-
-    fn has_matching_entry(
-        &self,
-        mime: Option<&str>,
-        ancestors: &[Arc<str>],
-        filter: CandidateFilter,
-    ) -> bool {
-        let Some(mime) = mime else {
-            return false;
-        };
-        let matches_key = |key: &str| {
-            let normalized = normalize_mime_key(key);
-            self.by_mime
-                .get(normalized.as_ref())
-                .is_some_and(|indices| {
-                    indices
-                        .iter()
-                        .any(|&idx| filter.matches(self.entries[idx].info.user_override))
-                })
-        };
-        if matches_key(mime) {
-            return true;
-        }
-        for ancestor in ancestors {
-            let normalized = normalize_mime_key(ancestor);
-            if IGNORED_ANCESTOR_MIMES.contains(&normalized.as_ref()) {
-                continue;
-            }
-            if self
-                .by_mime
-                .get(normalized.as_ref())
-                .is_some_and(|indices| {
-                    indices
-                        .iter()
-                        .any(|&idx| filter.matches(self.entries[idx].info.user_override))
-                })
-            {
-                return true;
-            }
-        }
-        false
     }
 
     fn matching_indices(
@@ -365,10 +265,7 @@ impl ExternalThumbnailers {
             let normalized = normalize_mime_key(key);
             if let Some(indices) = self.by_mime.get(normalized.as_ref()) {
                 for &idx in indices {
-                    if !filter.matches(self.entries[idx].info.user_override) {
-                        continue;
-                    }
-                    if !out.contains(&idx) {
+                    if filter.matches(self.entries[idx].info.user_override) && !out.contains(&idx) {
                         out.push(idx);
                     }
                 }
@@ -377,12 +274,20 @@ impl ExternalThumbnailers {
         push_for(mime);
         for ancestor in ancestors {
             let normalized = normalize_mime_key(ancestor);
-            if IGNORED_ANCESTOR_MIMES.contains(&normalized.as_ref()) {
-                continue;
+            if !IGNORED_ANCESTOR_MIMES.contains(&normalized.as_ref()) {
+                push_for(normalized.as_ref());
             }
-            push_for(normalized.as_ref());
         }
         out
+    }
+
+    fn has_matching_entry(
+        &self,
+        mime: Option<&str>,
+        ancestors: &[Arc<str>],
+        filter: CandidateFilter,
+    ) -> bool {
+        !self.matching_indices(mime, ancestors, filter).is_empty()
     }
 
     pub(super) fn write_fingerprint(
@@ -545,27 +450,5 @@ fn hash_path_stamp(hasher: &mut Md5, path: &Path) {
         Err(_) => {
             hasher.update([0u8]);
         }
-    }
-}
-
-async fn await_cancel<F: std::future::Future>(
-    cancel: &CancellationToken,
-    fut: F,
-) -> Option<F::Output> {
-    if cancel.is_cancelled() {
-        return None;
-    }
-    enum WaitEvent<T> {
-        Cancelled,
-        Ready(T),
-    }
-    let event = tokio::select! {
-        biased;
-        () = cancel.cancelled() => WaitEvent::Cancelled,
-        output = fut => WaitEvent::Ready(output),
-    };
-    match event {
-        WaitEvent::Cancelled => None,
-        WaitEvent::Ready(output) => Some(output),
     }
 }

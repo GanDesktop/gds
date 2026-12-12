@@ -2,6 +2,7 @@ mod transfer;
 use std::{future::Future, path::PathBuf};
 use transfer::Active;
 pub(super) use transfer::Source;
+pub(in crate::pages::mailbox) use transfer::format_bytes;
 
 use anyhow::Result;
 use gds::{

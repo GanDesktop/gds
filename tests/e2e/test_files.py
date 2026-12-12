@@ -1,5 +1,6 @@
 """Independent user tasks. Setup and OS assertions never perform the tested operation."""
 
+import base64
 import json
 
 import pytest
@@ -248,3 +249,133 @@ def test_F13_unicode_and_reserved_characters_keep_identity(case):
     case.expect_file('-renamed.txt', 'Unicode path payload')
     case.expect_file('中文 %?#.txt', exists=False)
     case.expect_file('unrelated.txt', 'untouched')
+
+
+def test_F25_js_plugins_and_scripts(case):
+    plugin_dir = case.root + '/config/gds/app/files/plugins'
+    script_dir = case.root + '/config/gds/app/files/scripts'
+    plugin_path = plugin_dir + '/e2e-tools.js'
+    hot_plugin_path = plugin_dir + '/e2e-hot.js'
+    script_path = script_dir + '/mark-script.sh'
+
+    plugin_source = """export default {
+  apiVersion: 1,
+  id: "e2e-tools",
+  name: "E2E Tools",
+  actions: [
+    {
+      id: "prompt-sidecar",
+      label: "Prompt Sidecar",
+      placement: "top_level",
+      async when(ctx, probe) {
+        return (
+          ctx.surface === "selection" &&
+          ctx.items.length === 1 &&
+          ctx.items[0].path !== null &&
+          (await probe.fs.exists(ctx.items[0].path))
+        );
+      },
+      async run(ctx, api) {
+        const file = ctx.items[0];
+        if (!file?.path) return;
+        const note = await api.ui.prompt({
+          title: "Sidecar Note",
+          defaultValue: "draft",
+        });
+        if (!note) return;
+        await api.fs.writeText(file.path + ".note", note);
+        api.ui.notify("Saved sidecar note", { level: "success" });
+      },
+    },
+  ],
+  providers: [
+    {
+      id: "content-stamp",
+      placement: "top_level",
+      when: (ctx) => ctx.surface === "selection" && ctx.items.length === 1 && ctx.items[0].path !== null,
+      async resolve(ctx, probe) {
+        const file = ctx.items[0];
+        if (!file?.path) return null;
+        const raw = await probe.fs.readText(file.path, { maxBytes: 256 });
+        if (!raw) return null;
+        const summary = raw.trim();
+        return [
+          {
+            type: "item",
+            id: "stamp-content",
+            label: "Stamp From Content",
+            async run(_runCtx, api) {
+              await api.fs.writeText(file.path + ".stamped", "stamped:" + summary);
+            },
+          },
+        ];
+      },
+    },
+  ],
+};
+"""
+    hot_plugin_source = """export default {
+  apiVersion: 1,
+  id: "e2e-hot",
+  actions: [
+    {
+      id: "hot-ping",
+      label: "Hot Reloaded Action",
+      placement: "top_level",
+      when: { kinds: ["file"], selection: "single" },
+      async run(ctx, api) {
+        const file = ctx.items[0];
+        if (!file?.path) return;
+        await api.fs.writeText(file.path + ".hot", "hot-ok");
+      },
+    },
+  ],
+};
+"""
+    script_source = (
+        '#!/bin/sh\n'
+        'set -eu\n'
+        'printf "%s:%s" "$GDS_FILES_SURFACE" "$(basename "$1")" > "$GDS_FILES_CURRENT_DIR/script-output.txt"\n'
+    )
+
+    def write_guest_file(path, text, mode):
+        case.desktop.call('write', path=path, data=base64.b64encode(text.encode()).decode())
+        case.desktop.call('chmod', path=path, mode=mode)
+
+    write_guest_file(plugin_path, plugin_source, 0o644)
+    write_guest_file(script_path, script_source, 0o755)
+    case.write('sample.txt', 'hello-plugin\n')
+
+    case.launch('files', case.work)
+    case.select('sample.txt')
+    case.key('shift+f10')
+    case.expect('Prompt Sidecar', 'menu item')
+    case.expect('Stamp From Content', 'menu item')
+    case.activate('Prompt Sidecar', 'menu item')
+    case.expect_entry()
+    case.key('ctrl+a')
+    case.type('confirmed-note')
+    case.key('enter')
+    case.expect_file('sample.txt.note', 'confirmed-note')
+    case.expect(contains='Saved sidecar note', role='notification')
+
+    case.select('sample.txt')
+    case.key('shift+f10')
+    case.activate('Stamp From Content', 'menu item')
+    case.expect_file('sample.txt.stamped', 'stamped:hello-plugin')
+
+    # Hot-reload: write a new JS plugin while Files is running, then run the script workflow
+    # (giving the 150ms watcher debounce plenty of time) before verifying the new menu item.
+    write_guest_file(hot_plugin_path, hot_plugin_source, 0o644)
+
+    case.select('sample.txt')
+    case.key('shift+f10')
+    case.activate('Scripts', 'menu item')
+    case.activate('mark-script.sh', 'menu item')
+    case.expect_file('script-output.txt', 'selection:sample.txt')
+
+    case.select('sample.txt')
+    case.key('shift+f10')
+    case.expect('Hot Reloaded Action', 'menu item')
+    case.activate('Hot Reloaded Action', 'menu item')
+    case.expect_file('sample.txt.hot', 'hot-ok')

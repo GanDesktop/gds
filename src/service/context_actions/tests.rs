@@ -11,15 +11,13 @@ use tokio_util::sync::CancellationToken;
 use crate::service::desktop::mime::MimeDatabase;
 
 use super::{
-    ExpandError,
-    expand::expand_action,
-    loader::{SearchDirs, load_from_dirs},
-    matcher::{MatchedNode, SelectionContext, TargetItem, action_matches, match_catalog},
+    loader::{ScriptDirs, ScriptNode, load_scripts_from_dirs},
+    matcher::{SelectionContext, TargetItem, matches_predicate},
     model::{
-        BackgroundNotify, Capabilities, CloseOnExit, EntryKindFilter, ExecutionMode, IconSpec,
-        TargetSurface,
+        Capabilities, CountRule, EntryKindFilter, PatternList, Predicate, TargetSurface,
+        compile_glob_filter, parse_capabilities, parse_pattern_list,
     },
-    runner::{BackgroundError, run_background_command},
+    runner::{BackgroundCommand, BackgroundError, build_script_command, run_background_command},
 };
 
 fn write_file(path: &Path, content: &str) {
@@ -41,125 +39,24 @@ fn empty_mime_db() -> MimeDatabase {
 }
 
 #[test]
-fn loads_toml_menus_actions_shadowing_and_diagnostics() {
-    let temp = tempfile::tempdir().unwrap();
-    let user_actions = temp.path().join("user/actions");
-    let sys_actions = temp.path().join("sys/actions");
-
-    write_file(
-        &sys_actions.join("10-shared.toml"),
-        r#"
-version = 1
-
-[[actions]]
-id = "from-system"
-label = "System Action"
-
-[actions.run]
-argv = ["echo", "%F"]
-"#,
-    );
-
-    // Same filename in user dir shadows the system file completely.
-    write_file(
-        &user_actions.join("10-shared.toml"),
-        r#"
-version = 1
-
-[[menus]]
-id = "media"
-label = { default = "Media", "zh-CN" = "媒体工具" }
-icon = "image"
-placement = "top_level"
-order = 5
-
-[[actions]]
-id = "strip-exif"
-label = { default = "Strip EXIF", "zh-CN" = "清除 EXIF" }
-tooltip = "Remove image metadata"
-icon = { theme = "image-x-generic", fallback = "image" }
-submenu = "media"
-order = 1
-
-[actions.when]
-surface = "selection"
-selection = { min = 1, max = 8 }
-kinds = ["file"]
-mime_types = ["image/*", "!image/svg+xml"]
-extensions = ["jpg", "png"]
-capabilities = ["writable", "local"]
-
-[actions.run]
-argv = ["sh", "-c", "printf '%%s' \"$@\"", "_", "%F"]
-mode = "background"
-notify = "on_error"
-timeout_secs = 30
-"#,
-    );
-
-    // Invalid plural embedded inside a token produces a clear diagnostic without blocking valid files.
-    write_file(
-        &user_actions.join("20-bad.toml"),
-        r#"
-version = 1
-
-[[actions]]
-id = "bad-plural"
-label = "Bad"
-
-[actions.run]
-argv = ["echo", "--files=%F"]
-"#,
-    );
-
-    // Cyclic submenu references are detached safely with a diagnostic.
-    write_file(
-        &user_actions.join("30-cycle.toml"),
-        r#"
-version = 1
-
-[[menus]]
-id = "a"
-label = "A"
-parent = "b"
-
-[[menus]]
-id = "b"
-label = "B"
-parent = "a"
-"#,
-    );
-
-    let dirs = SearchDirs {
-        action_dirs: vec![(user_actions, true), (sys_actions, false)],
-        script_dirs: Vec::new(),
+fn predicate_matches_mime_extensions_globs_capabilities_and_background() {
+    let pred = Predicate {
+        surface: TargetSurface::Selection,
+        selection: CountRule::Range {
+            min: 1,
+            max: Some(8),
+        },
+        schemes: PatternList {
+            include: vec!["file".to_owned()],
+            exclude: Vec::new(),
+        },
+        kinds: vec![EntryKindFilter::File],
+        mime_types: parse_pattern_list(vec!["image/*".into(), "!image/svg+xml".into()], false),
+        extensions: parse_pattern_list(vec!["jpg".into(), ".png".into()], true),
+        basenames: compile_glob_filter(&["photo*".into()], false, false).unwrap(),
+        folders: compile_glob_filter(&["/tmp*".into()], true, true).unwrap(),
+        capabilities: parse_capabilities(&["writable".into(), "local".into()]).unwrap(),
     };
-    let catalog = load_from_dirs(&dirs);
-
-    assert!(catalog.action("from-system").is_none());
-    let strip = catalog.action("strip-exif").expect("valid action loaded");
-    assert_eq!(strip.run.mode, ExecutionMode::Background);
-    assert_eq!(strip.run.notify, BackgroundNotify::OnError);
-    assert_eq!(strip.run.timeout, Some(Duration::from_secs(30)));
-    assert_eq!(
-        strip.icon,
-        Some(IconSpec::Theme {
-            name: "image-x-generic".to_owned(),
-            fallback: Some("image".to_owned()),
-        })
-    );
-    assert!(
-        catalog
-            .diagnostics
-            .iter()
-            .any(|d| d.message.contains("standalone argv element"))
-    );
-    assert!(
-        catalog
-            .diagnostics
-            .iter()
-            .any(|d| d.message.contains("circular parent reference"))
-    );
 
     let file_path = PathBuf::from("/tmp/photo.JPG");
     let item = TargetItem {
@@ -189,61 +86,56 @@ parent = "a"
         locales: &locales,
     };
 
-    let matched = match_catalog(&catalog, &ctx, &empty_mime_db());
-    assert!(matched.actions_submenu.is_empty());
-    assert_eq!(matched.top_level.len(), 1);
-    match &matched.top_level[0] {
-        MatchedNode::Submenu {
-            label, children, ..
-        } => {
-            assert_eq!(label, "媒体工具");
-            assert_eq!(children.len(), 1);
-            match &children[0] {
-                MatchedNode::Action { label, tooltip, .. } => {
-                    assert_eq!(label, "清除 EXIF");
-                    assert_eq!(tooltip.as_deref(), Some("Remove image metadata"));
-                }
-                other => panic!("expected action child, got {other:?}"),
-            }
-        }
-        other => panic!("expected top-level submenu, got {other:?}"),
-    }
+    assert!(matches_predicate(&pred, &ctx, &empty_mime_db()));
 
-    // Negated MIME exclusion hides the action for SVG.
+    // Negated MIME exclusion rejects SVG.
     let mut svg_item = item.clone();
-    svg_item.file_name = OsStr::new("logo.png");
+    svg_item.file_name = OsStr::new("photo.png");
     svg_item.mime = "image/svg+xml";
     let svg_ctx = SelectionContext {
         items: std::slice::from_ref(&svg_item),
+        ..ctx.clone()
+    };
+    assert!(!matches_predicate(&pred, &svg_ctx, &empty_mime_db()));
+
+    // Surface mismatch rejects directory background.
+    let bg_ctx = SelectionContext {
+        surface: TargetSurface::Background,
+        items: &[],
         ..ctx
     };
-    assert!(!action_matches(strip, &svg_ctx, &empty_mime_db()));
+    assert!(!matches_predicate(&pred, &bg_ctx, &empty_mime_db()));
 }
 
 #[cfg(unix)]
 #[test]
-fn scripts_directory_builds_nested_submenus_and_ignores_non_executable_or_world_writable() {
+fn scripts_directory_builds_nested_submenus_shadows_system_and_rejects_world_writable() {
     use std::os::unix::fs::PermissionsExt as _;
 
     let temp = tempfile::tempdir().unwrap();
-    let scripts_dir = temp.path().join("scripts");
-    let root_script = scripts_dir.join("copy-hash.sh");
-    let nested_script = scripts_dir.join("images/convert-webp.sh");
-    let non_exec = scripts_dir.join("README.txt");
-    let world_writable = scripts_dir.join("unsafe.sh");
+    let user_scripts = temp.path().join("user/scripts");
+    let sys_scripts = temp.path().join("sys/scripts");
 
-    write_executable_script(&root_script, "#!/bin/sh\necho ok\n");
+    let user_root = user_scripts.join("copy-hash.sh");
+    let sys_shadowed = sys_scripts.join("copy-hash.sh");
+    let nested_script = user_scripts.join("images/convert-webp.sh");
+    let sys_nested_extra = sys_scripts.join("images/resize.sh");
+    let non_exec = user_scripts.join("README.txt");
+    let world_writable = user_scripts.join("unsafe.sh");
+
+    write_executable_script(&user_root, "#!/bin/sh\necho user\n");
+    write_executable_script(&sys_shadowed, "#!/bin/sh\necho sys\n");
     write_executable_script(&nested_script, "#!/bin/sh\necho nested\n");
+    write_executable_script(&sys_nested_extra, "#!/bin/sh\necho resize\n");
     write_file(&non_exec, "not executable");
     write_executable_script(&world_writable, "#!/bin/sh\necho bad\n");
     fs::set_permissions(&world_writable, fs::Permissions::from_mode(0o777)).unwrap();
 
-    let dirs = SearchDirs {
-        action_dirs: Vec::new(),
-        script_dirs: vec![(scripts_dir, true)],
+    let dirs = ScriptDirs {
+        script_dirs: vec![(user_scripts, true), (sys_scripts, false)],
     };
-    let catalog = load_from_dirs(&dirs);
-    assert_eq!(catalog.actions.len(), 2);
+    let catalog = load_scripts_from_dirs(&dirs);
+    assert_eq!(catalog.nodes.len(), 2);
     assert!(
         catalog
             .diagnostics
@@ -251,7 +143,16 @@ fn scripts_directory_builds_nested_submenus_and_ignores_non_executable_or_world_
             .any(|d| d.message.contains("world-writable"))
     );
 
-    let ctx = SelectionContext {
+    assert!(catalog.nodes.iter().any(|node| matches!(
+        node,
+        ScriptNode::Script { label, path } if label == "copy-hash.sh" && path == &user_root
+    )));
+    assert!(catalog.nodes.iter().any(|node| matches!(
+        node,
+        ScriptNode::Folder { label, children } if label == "images" && children.len() == 2
+    )));
+
+    let bg_ctx = SelectionContext {
         surface: TargetSurface::Background,
         current_dir: Some(Path::new("/tmp")),
         current_dir_uri: Some("file:///tmp"),
@@ -266,99 +167,41 @@ fn scripts_directory_builds_nested_submenus_and_ignores_non_executable_or_world_
         items: &[],
         locales: &[],
     };
-    let matched = match_catalog(&catalog, &ctx, &empty_mime_db());
-    assert_eq!(matched.scripts_submenu.len(), 2);
-    assert!(matched.scripts_submenu.iter().any(|n| matches!(
-        n,
-        MatchedNode::Submenu { label, children, .. } if label == "images" && children.len() == 1
+    let bg_cmd = build_script_command(&user_root, &bg_ctx, Some(Path::new("/home/test"))).unwrap();
+    assert_eq!(bg_cmd.program, user_root.as_os_str());
+    assert_eq!(bg_cmd.args, vec![OsString::from("/tmp")]);
+    assert_eq!(bg_cmd.cwd, PathBuf::from("/tmp"));
+    assert!(bg_cmd.env.contains(&(
+        OsString::from("GDS_FILES_SURFACE"),
+        OsString::from("background")
     )));
 
-    let script_action = catalog
-        .actions
-        .iter()
-        .find(|a| a.id.ends_with("copy-hash.sh"))
-        .unwrap();
-    let expanded = expand_action(script_action, &ctx, Some(Path::new("/home/test"))).unwrap();
-    assert_eq!(expanded.commands.len(), 1);
-    assert_eq!(expanded.commands[0].program, root_script.as_os_str());
-    assert_eq!(expanded.commands[0].args, vec![OsString::from("/tmp")]);
-}
-
-#[cfg(unix)]
-#[test]
-fn expand_preserves_non_utf8_bytes_and_enforces_max_spawns() {
-    use std::os::unix::ffi::OsStrExt as _;
-
-    let temp = tempfile::tempdir().unwrap();
-    let actions_dir = temp.path().join("actions");
-    write_file(
-        &actions_dir.join("10-per-item.toml"),
-        r#"
-version = 1
-
-[[actions]]
-id = "inspect"
-label = "Inspect"
-
-[actions.run]
-argv = ["stat", "--", "%f", "%w.bak"]
-mode = "embedded_terminal"
-close_on_exit = "always"
-max_spawns = 2
-"#,
-    );
-
-    let catalog = load_from_dirs(&SearchDirs {
-        action_dirs: vec![(actions_dir, true)],
-        script_dirs: Vec::new(),
-    });
-    let action = catalog.action("inspect").unwrap();
-    assert_eq!(action.run.mode, ExecutionMode::EmbeddedTerminal);
-    assert_eq!(action.run.close_on_exit, CloseOnExit::Always);
-
-    let raw_name = OsStr::from_bytes(b"bad-\xff-name.txt");
-    let raw_path = Path::new("/tmp").join(raw_name);
-    let item1 = TargetItem {
-        path: Some(&raw_path),
-        uri: "file:///tmp/bad-%FF-name.txt",
+    let file_path = PathBuf::from("/tmp/notes.txt");
+    let item = TargetItem {
+        path: Some(&file_path),
+        uri: "file:///tmp/notes.txt",
         scheme: "file",
-        file_name: raw_name,
+        file_name: OsStr::new("notes.txt"),
         parent_dir: Some(Path::new("/tmp")),
         kind: EntryKindFilter::File,
         mime: "text/plain",
         capabilities: Capabilities::default(),
     };
-    let item2 = item1.clone();
-    let item3 = item1.clone();
-
-    let two_items = [item1.clone(), item2];
-    let ctx_two = SelectionContext {
+    let sel_ctx = SelectionContext {
         surface: TargetSurface::Selection,
-        current_dir: Some(Path::new("/tmp")),
-        current_dir_uri: Some("file:///tmp"),
-        current_dir_scheme: "file",
-        current_dir_capabilities: Capabilities::default(),
-        items: &two_items,
-        locales: &[],
+        items: std::slice::from_ref(&item),
+        ..bg_ctx
     };
-    let batch = expand_action(action, &ctx_two, None).unwrap();
-    assert_eq!(batch.commands.len(), 2);
-    assert_eq!(batch.commands[0].args[1], raw_path.as_os_str());
-    assert_eq!(batch.commands[0].args[2].as_bytes(), b"bad-\xff-name.bak");
-
-    let three_items = [item1, two_items[1].clone(), item3];
-    let ctx_three = SelectionContext {
-        items: &three_items,
-        ..ctx_two
-    };
-    assert!(matches!(
-        expand_action(action, &ctx_three, None),
-        Err(ExpandError::TooManySpawns {
-            count: 3,
-            limit: 2,
-            ..
-        })
-    ));
+    let sel_cmd = build_script_command(&user_root, &sel_ctx, None).unwrap();
+    assert_eq!(sel_cmd.args, vec![OsString::from("/tmp/notes.txt")]);
+    assert!(sel_cmd.env.contains(&(
+        OsString::from("GDS_FILES_SELECTED_COUNT"),
+        OsString::from("1")
+    )));
+    assert!(sel_cmd.env.contains(&(
+        OsString::from("GDS_FILES_SELECTED_PATHS"),
+        OsString::from("/tmp/notes.txt")
+    )));
 }
 
 #[cfg(unix)]
@@ -368,7 +211,7 @@ async fn background_runner_streams_output_and_cancels_process_group() {
     let (tx, rx) = watch::channel(None);
     let cancel = CancellationToken::new();
 
-    let ok_cmd = super::ExpandedCommand {
+    let ok_cmd = BackgroundCommand {
         program: OsString::from("sh"),
         args: vec![
             OsString::from("-c"),
@@ -385,7 +228,7 @@ async fn background_runner_streams_output_and_cancels_process_group() {
     assert_eq!(rx.borrow().as_deref(), Some("step-2"));
 
     // Verify timeout terminates cleanly.
-    let slow_cmd = super::ExpandedCommand {
+    let slow_cmd = BackgroundCommand {
         program: OsString::from("sh"),
         args: vec![OsString::from("-c"), OsString::from("sleep 30")],
         cwd: temp.path().to_path_buf(),

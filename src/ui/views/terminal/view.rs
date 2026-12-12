@@ -24,7 +24,7 @@ use zgui::reactive::{
 use zgui::view::install_stylesheet;
 use zgui::view::time::{IntervalHandle, set_interval};
 use zgui::vocab::{ImeEvent, Key, Modifiers, NamedKey, PointerButton, ScrollDelta, Timestamp};
-use zgui::{component, css, view};
+use zgui::{component, include_css, view};
 
 use super::Terminal;
 use super::geometry::GridGeometry;
@@ -39,75 +39,7 @@ const SHEET: &str = "gds-terminal";
 const BLINK_INTERVAL: Duration = Duration::from_millis(600);
 const DOUBLE_CLICK_TIMEOUT: Duration = Duration::from_millis(450);
 
-pub(super) const TERMINAL_CSS: &str = css!(
-    r#"
-.gds-terminal-root {
-    display: flex;
-    flex-direction: column;
-    width: 100%;
-    height: 100%;
-    min-width: 0;
-    min-height: 0;
-    position: relative;
-    overflow: hidden;
-    background: transparent;
-    outline: none;
-    box-shadow: none;
-    cursor: text;
-}
-.gds-terminal-root:focus,
-.gds-terminal-root:focus-visible {
-    outline: none;
-    box-shadow: none;
-}
-.gds-terminal-canvas-host {
-    flex: 1 1 0;
-    width: 100%;
-    min-width: 0;
-    min-height: 0;
-    overflow: hidden;
-    display: flex;
-    background: transparent;
-}
-.gds-terminal-canvas {
-    width: 100%;
-    height: 100%;
-    flex: 1 1 0;
-    min-width: 0;
-    min-height: 0;
-    display: block;
-    background: transparent;
-}
-.gds-terminal-status-line {
-    padding: 2px 12px;
-    font-size: var(--gds-text-xs, 12px);
-    background-color: transparent;
-    color: var(--gds-muted-foreground);
-}
-.gds-terminal-root[data-paint-surface="true"] .gds-terminal-status-line {
-    background-color: var(--gds-content-bg, var(--gds-content));
-}
-.gds-terminal-error-line {
-    padding: 2px 12px;
-    font-size: var(--gds-text-xs, 12px);
-    background-color: transparent;
-    color: var(--gds-error);
-}
-.gds-terminal-root[data-paint-surface="true"] .gds-terminal-error-line {
-    background-color: var(--gds-content-bg, var(--gds-content));
-}
-"#
-);
-
-#[cfg(test)]
-thread_local! {
-    static TEST_CANVAS_HOST_REF: RefCell<Option<NodeRef>> = const { RefCell::new(None) };
-}
-
-#[cfg(test)]
-pub(super) fn last_test_canvas_host_ref() -> Option<NodeRef> {
-    TEST_CANVAS_HOST_REF.with(|slot| *slot.borrow())
-}
+pub(super) const TERMINAL_CSS: &str = include_css!("view.css");
 
 #[derive(Clone, Copy)]
 struct ClickTracker {
@@ -286,8 +218,6 @@ pub fn TerminalView(
 
     let root_ref = node_ref.unwrap_or_default();
     let canvas_ref = NodeRef::new();
-    #[cfg(test)]
-    TEST_CANVAS_HOST_REF.with(|slot| *slot.borrow_mut() = Some(canvas_ref));
     let focus_guard = terminal.register_focus_target(root_ref);
     let term_for_focus = terminal.clone();
     let focus_effect = RenderEffect::new(move |_| {
@@ -347,12 +277,6 @@ pub fn TerminalView(
 
     let blink_for_cleanup = Rc::clone(&blink_handle);
     on_cleanup_local(move || {
-        #[cfg(test)]
-        TEST_CANVAS_HOST_REF.with(|slot| {
-            if *slot.borrow() == Some(canvas_ref) {
-                *slot.borrow_mut() = None;
-            }
-        });
         drop(focus_guard);
         *blink_for_cleanup.borrow_mut() = None;
     });

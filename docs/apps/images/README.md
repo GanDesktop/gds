@@ -65,8 +65,8 @@ Format probing, decoding, raster/vector compositing, and metadata rewriting live
 Preferences are stored at `$XDG_CONFIG_HOME/gds/app/images/settings.toml` via `gds::persistence::SettingsStore` and edited in the in-window Settings view (`Ctrl+,`):
 
 - **Appearance**: Shared suite theme source (`System` / `Built-in` / `Custom`), light/dark mode, font, surface opacity, rounded corners, and interface animations.
-- **Viewer**: Checkerboard transparency backdrop toggle.
-- **Export**: Strip privacy metadata on clipboard copy and default JPEG quality (`10–100`, default `92`).
+- **Viewer**: Checkerboard transparency backdrop toggle and optional discard confirmation when closing an edited clipboard image (off by default).
+- **Export & Privacy**: Strip privacy metadata on clipboard copy and default JPEG quality (`10–100`, default `92`).
 
 ## Keyboard Shortcuts
 
@@ -89,7 +89,7 @@ Source lives in [`bin/images/src/`](../../../bin/images/src/) following FSD (`ap
 
 ```sh
 just test --bin gds-images
-just test --test image_compositor_perf_and_parity
+cargo test --locked --lib --features image-engine service::image
 just test-images --vm ubuntu
 ```
 

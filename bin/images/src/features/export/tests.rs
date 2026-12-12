@@ -54,7 +54,6 @@ fn doc_with_red_square(width: u32, height: u32) -> DocumentState {
                 orientation: 1,
                 icc_profile_name: None,
                 has_icc_profile: false,
-                has_embedded_thumbnail: false,
                 frame_count: None,
             },
             exif: ExifSummary::default(),
@@ -62,7 +61,6 @@ fn doc_with_red_square(width: u32, height: u32) -> DocumentState {
             raw_exif: None,
             raw_icc: None,
         },
-        was_color_managed: false,
         is_preview_downscaled: false,
         source_bytes: Arc::from([]),
     };
@@ -192,7 +190,6 @@ fn local_png_doc(path: &Path, tags: Vec<String>) -> (DocumentState, MetadataStat
             orientation: 1,
             icc_profile_name: None,
             has_icc_profile: false,
-            has_embedded_thumbnail: false,
             frame_count: None,
         },
         exif: ExifSummary::default(),
@@ -208,7 +205,6 @@ fn local_png_doc(path: &Path, tags: Vec<String>) -> (DocumentState, MetadataStat
         format: Format::Png,
         rgba: Arc::new(rgba),
         metadata: bundle.clone(),
-        was_color_managed: false,
         is_preview_downscaled: false,
         source_bytes: Arc::from(source_bytes),
     };
@@ -240,7 +236,11 @@ fn overwrite_and_save_as_preserve_and_sync_user_xdg_tags() {
     }
 
     // Overwrite (`Ctrl+S`) preserves unrelated external tags while applying user tag deltas.
-    file_tags::change(&src_path, "external", true).expect("add external tag");
+    file_tags::write(
+        &src_path,
+        &["keep".to_owned(), "old".to_owned(), "external".to_owned()],
+    )
+    .expect("add external tag");
     meta.tags = vec!["keep".to_owned(), "new".to_owned()];
     meta.tags_dirty = true;
     let overwrite_plan = build_save_plan(
@@ -347,7 +347,6 @@ fn staged_privacy_clear_and_draft_edits_commit_losslessly_on_save() {
         format: Format::Png,
         rgba: Arc::new(rgba),
         metadata: bundle.clone(),
-        was_color_managed: false,
         is_preview_downscaled: false,
         source_bytes: Arc::from(initial_bytes.as_slice()),
     };
@@ -607,7 +606,6 @@ fn clipboard_and_export_pixel_source_use_active_animation_frame_and_invalidate_c
             },
         ],
         repeat: AnimationRepeat::Infinite,
-        total_duration: Duration::from_millis(160),
         truncated: false,
     }));
     // Prime a cached composite for frame 0, then step to frame 1.

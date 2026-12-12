@@ -1,4 +1,4 @@
-//! Seek-bounded ISO-BMFF (MP4 / QuickTime / 3GPP / M4A) and AVI/EBML container header probes.
+//! Seek-bounded ISO-BMFF (MP4 / QuickTime / 3GPP / M4A) container header probes.
 
 use std::io::{Read, Seek, SeekFrom};
 
@@ -8,9 +8,7 @@ use mp4_atom::{
     Visual as IsoVisualEntry,
 };
 
-use super::{
-    AudioFacts, AudioKind, PixelSize, VideoFacts, VideoKind, average_bitrate, duration_of, u32_be,
-};
+use super::{AudioFacts, PixelSize, VideoFacts, average_bitrate, duration_of, u32_be};
 
 /// Maximum leaf atom payload buffered when probing ISO-BMFF headers.
 const MAX_ISO_LEAF_BYTES: u64 = 64 * 1024;
@@ -26,6 +24,7 @@ pub(super) struct IsoFile {
     pub(super) info: IsoInfo,
 }
 
+#[derive(Default)]
 struct IsoTrack {
     handler: Option<[u8; 4]>,
     timescale: Option<u32>,
@@ -118,15 +117,38 @@ fn read_leaf_body<R: Read + Seek>(reader: &mut R, span: &BoxSpan) -> Option<Vec<
     Some(body)
 }
 
+fn walk_boxes<R: Read + Seek>(
+    reader: &mut R,
+    start: u64,
+    end: u64,
+    mut on_box: impl FnMut(&mut R, BoxSpan) -> bool,
+) {
+    let mut cursor = start;
+    for _ in 0..MAX_ISO_SIBLINGS {
+        let Some(span) = next_box(reader, &mut cursor, end) else {
+            break;
+        };
+        if !on_box(reader, span) {
+            break;
+        }
+    }
+}
+
+fn decode_leaf<R: Read + Seek, A: mp4_atom::Atom + mp4_atom::Decode>(
+    reader: &mut R,
+    span: &BoxSpan,
+) -> Option<(Option<u8>, A)> {
+    let body = read_leaf_body(reader, span)?;
+    let version = body.first().copied();
+    let mut slice = body.as_slice();
+    Some((version, A::decode_body(&mut slice).ok()?))
+}
+
 pub(super) fn iso_facts<R: Read + Seek>(reader: &mut R, stream_len: u64) -> Option<IsoFile> {
     let mut major = None;
     let mut has_moov = false;
     let mut info = IsoInfo::default();
-    let mut cursor = 0;
-    for _ in 0..MAX_ISO_SIBLINGS {
-        let Some(span) = next_box(reader, &mut cursor, stream_len) else {
-            break;
-        };
+    walk_boxes(reader, 0, stream_len, |reader, span| {
         if span.kind == Ftyp::KIND && major.is_none() {
             if let Some(body) = read_leaf_body(reader, &span) {
                 major = decode_ftyp(&body);
@@ -135,10 +157,8 @@ pub(super) fn iso_facts<R: Read + Seek>(reader: &mut R, stream_len: u64) -> Opti
             read_moov(reader, span.body_start, span.box_end, &mut info);
             has_moov = true;
         }
-        if major.is_some() && has_moov {
-            break;
-        }
-    }
+        !(major.is_some() && has_moov)
+    });
     Some(IsoFile {
         brand: major?,
         info,
@@ -154,116 +174,68 @@ fn decode_ftyp(body: &[u8]) -> Option<[u8; 4]> {
 }
 
 fn read_moov<R: Read + Seek>(reader: &mut R, start: u64, end: u64, info: &mut IsoInfo) {
-    let mut cursor = start;
-    for _ in 0..MAX_ISO_SIBLINGS {
-        let Some(span) = next_box(reader, &mut cursor, end) else {
-            break;
-        };
+    walk_boxes(reader, start, end, |reader, span| {
         if span.kind == Mvhd::KIND {
-            if let Some(body) = read_leaf_body(reader, &span)
-                && let Some(&version) = body.first()
-            {
-                let mut slice = body.as_slice();
-                if let Ok(mvhd) = Mvhd::decode_body(&mut slice) {
-                    info.movie_timescale = Some(mvhd.timescale);
-                    info.movie_duration = clean_iso_duration(version, mvhd.duration);
-                }
+            if let Some((Some(version), mvhd)) = decode_leaf::<_, Mvhd>(reader, &span) {
+                info.movie_timescale = Some(mvhd.timescale);
+                info.movie_duration = clean_iso_duration(version, mvhd.duration);
             }
         } else if span.kind == Trak::KIND && info.tracks.len() < MAX_ISO_TRACKS {
             info.tracks
                 .push(read_trak(reader, span.body_start, span.box_end));
         }
-    }
+        true
+    });
 }
 
 fn read_trak<R: Read + Seek>(reader: &mut R, start: u64, end: u64) -> IsoTrack {
-    let mut track = IsoTrack {
-        handler: None,
-        timescale: None,
-        duration: None,
-        codec: None,
-        dimensions: None,
-        channels: None,
-        bit_depth: None,
-        sample_rate: None,
-    };
-    let mut cursor = start;
-    for _ in 0..MAX_ISO_SIBLINGS {
-        let Some(span) = next_box(reader, &mut cursor, end) else {
-            break;
-        };
+    let mut track = IsoTrack::default();
+    walk_boxes(reader, start, end, |reader, span| {
         if span.kind == Tkhd::KIND {
-            if let Some(body) = read_leaf_body(reader, &span) {
-                let mut slice = body.as_slice();
-                if let Ok(tkhd) = Tkhd::decode_body(&mut slice)
-                    && !tkhd.size_is_aspect_ratio
-                {
-                    track.dimensions = PixelSize::new(
-                        u32::from(tkhd.width.integer()),
-                        u32::from(tkhd.height.integer()),
-                    );
-                }
+            if let Some((_, tkhd)) = decode_leaf::<_, Tkhd>(reader, &span)
+                && !tkhd.size_is_aspect_ratio
+            {
+                track.dimensions = PixelSize::new(
+                    u32::from(tkhd.width.integer()),
+                    u32::from(tkhd.height.integer()),
+                );
             }
         } else if span.kind == Mdia::KIND {
             read_mdia(reader, span.body_start, span.box_end, &mut track);
         }
-    }
+        true
+    });
     track
 }
 
 fn read_mdia<R: Read + Seek>(reader: &mut R, start: u64, end: u64, track: &mut IsoTrack) {
-    let mut cursor = start;
-    for _ in 0..MAX_ISO_SIBLINGS {
-        let Some(span) = next_box(reader, &mut cursor, end) else {
-            break;
-        };
+    walk_boxes(reader, start, end, |reader, span| {
         if span.kind == Mdhd::KIND {
-            if let Some(body) = read_leaf_body(reader, &span)
-                && let Some(&version) = body.first()
-            {
-                let mut slice = body.as_slice();
-                if let Ok(mdhd) = Mdhd::decode_body(&mut slice) {
-                    track.timescale = Some(mdhd.timescale);
-                    track.duration = clean_iso_duration(version, mdhd.duration);
-                }
+            if let Some((Some(version), mdhd)) = decode_leaf::<_, Mdhd>(reader, &span) {
+                track.timescale = Some(mdhd.timescale);
+                track.duration = clean_iso_duration(version, mdhd.duration);
             }
         } else if span.kind == Hdlr::KIND {
-            if let Some(body) = read_leaf_body(reader, &span) {
-                let mut slice = body.as_slice();
-                if let Ok(hdlr) = Hdlr::decode_body(&mut slice) {
-                    track.handler = Some(hdlr.handler.into());
-                }
+            if let Some((_, hdlr)) = decode_leaf::<_, Hdlr>(reader, &span) {
+                track.handler = Some(hdlr.handler.into());
             }
         } else if span.kind == Minf::KIND {
-            read_minf(reader, span.body_start, span.box_end, track);
+            walk_boxes(reader, span.body_start, span.box_end, |reader, minf| {
+                if minf.kind == Stbl::KIND {
+                    walk_boxes(reader, minf.body_start, minf.box_end, |reader, stbl| {
+                        if stbl.kind == Stsd::KIND
+                            && let Some(body) = read_leaf_body(reader, &stbl)
+                        {
+                            read_stsd(&body, track);
+                        }
+                        true
+                    });
+                }
+                true
+            });
         }
-    }
-}
-
-fn read_minf<R: Read + Seek>(reader: &mut R, start: u64, end: u64, track: &mut IsoTrack) {
-    let mut cursor = start;
-    for _ in 0..MAX_ISO_SIBLINGS {
-        let Some(span) = next_box(reader, &mut cursor, end) else {
-            break;
-        };
-        if span.kind == Stbl::KIND {
-            read_stbl(reader, span.body_start, span.box_end, track);
-        }
-    }
-}
-
-fn read_stbl<R: Read + Seek>(reader: &mut R, start: u64, end: u64, track: &mut IsoTrack) {
-    let mut cursor = start;
-    for _ in 0..MAX_ISO_SIBLINGS {
-        let Some(span) = next_box(reader, &mut cursor, end) else {
-            break;
-        };
-        if span.kind == Stsd::KIND
-            && let Some(body) = read_leaf_body(reader, &span)
-        {
-            read_stsd(&body, track);
-        }
-    }
+        true
+    });
 }
 
 /// Only the first sample entry is inspected; a file with several entries still
@@ -324,14 +296,6 @@ pub(super) fn iso_is_audio(brand: [u8; 4], info: &IsoInfo) -> bool {
     has_audio || brand == *b"M4A " || brand == *b"M4B "
 }
 
-fn iso_kind(brand: [u8; 4]) -> VideoKind {
-    match &brand {
-        b"qt  " => VideoKind::QuickTime,
-        b"3gp4" | b"3gp5" | b"3gp6" | b"3g2a" => VideoKind::ThreeGpp,
-        _ => VideoKind::Mp4,
-    }
-}
-
 pub(super) fn audio_from_iso(info: &IsoInfo, size: Option<u64>) -> AudioFacts {
     let track = info
         .tracks
@@ -342,7 +306,6 @@ pub(super) fn audio_from_iso(info: &IsoInfo, size: Option<u64>) -> AudioFacts {
         .and_then(|track| duration_of(track.timescale, track.duration))
         .or_else(|| duration_of(info.movie_timescale, info.movie_duration));
     AudioFacts {
-        format: AudioKind::M4a,
         tags: Default::default(),
         duration,
         sample_rate: track
@@ -354,35 +317,7 @@ pub(super) fn audio_from_iso(info: &IsoInfo, size: Option<u64>) -> AudioFacts {
     }
 }
 
-pub(super) fn container_video_facts(bytes: &[u8]) -> Option<VideoFacts> {
-    if bytes.get(..4)? == b"RIFF" && bytes.get(8..12)? == b"AVI " {
-        return Some(VideoFacts {
-            format: VideoKind::Avi,
-            duration: None,
-            dimensions: None,
-            codec: None,
-        });
-    }
-    if bytes.get(..4)? == b"\x1aE\xdf\xa3" {
-        let webm = bytes
-            .get(..4096.min(bytes.len()))
-            .is_some_and(|head| head.windows(4).any(|window| window == b"webm"));
-        return Some(VideoFacts {
-            format: if webm {
-                VideoKind::WebM
-            } else {
-                VideoKind::Matroska
-            },
-            duration: None,
-            dimensions: None,
-            codec: None,
-        });
-    }
-    None
-}
-
-pub(super) fn video_from_iso(iso: &IsoFile) -> VideoFacts {
-    let info = &iso.info;
+pub(super) fn video_from_iso(info: &IsoInfo) -> VideoFacts {
     let track = info
         .tracks
         .iter()
@@ -394,7 +329,6 @@ pub(super) fn video_from_iso(iso: &IsoFile) -> VideoFacts {
     let dimensions = track.and_then(|track| track.dimensions);
     let codec = track.and_then(|track| track.codec).map(codec_label);
     VideoFacts {
-        format: iso_kind(iso.brand),
         duration,
         dimensions,
         codec,

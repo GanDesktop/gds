@@ -22,7 +22,6 @@ logs-tasks-scope-idle = Idle
 logs-tasks-scope-closing = Closing
 logs-tasks-empty = No registered tasks are active.
 logs-tasks-supervisor = Supervisor
-logs-tasks-gpui-background = GPUI background
 logs-tasks-tokio = Tokio async
 logs-tasks-blocking = Tokio blocking
 logs-tasks-thread = System thread

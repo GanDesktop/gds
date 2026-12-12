@@ -12,8 +12,6 @@ use std::{
 use tokio_util::sync::CancellationToken;
 
 #[cfg(target_os = "linux")]
-use super::await_cancel;
-#[cfg(target_os = "linux")]
 use super::exec::{find_in_path, is_executable_file};
 use super::{
     super::{Error, cache},
@@ -48,29 +46,12 @@ const SANDBOX_RO_ROOTS: &[&str] = &[
 ];
 
 #[cfg(not(target_os = "linux"))]
-pub(super) async fn probe_bwrap(
-    _bwrap_override: Option<&Path>,
-    _cancel: &CancellationToken,
-) -> Result<PathBuf, SandboxError> {
-    Err(SandboxError::UnsupportedPlatform)
-}
-
-#[cfg(not(target_os = "linux"))]
 pub(super) async fn probe_bwrap_in(
     _tasks: &crate::service::task_manager::Scope,
     _bwrap_override: Option<&Path>,
     _cancel: &CancellationToken,
 ) -> Result<PathBuf, SandboxError> {
     Err(SandboxError::UnsupportedPlatform)
-}
-
-#[cfg(target_os = "linux")]
-pub(super) async fn probe_bwrap(
-    bwrap_override: Option<&Path>,
-    cancel: &CancellationToken,
-) -> Result<PathBuf, SandboxError> {
-    let bwrap = resolve_bwrap(bwrap_override)?;
-    run_bwrap_probe(&bwrap, cancel).await
 }
 
 #[cfg(target_os = "linux")]
@@ -83,7 +64,7 @@ pub(super) async fn probe_bwrap_in(
     let resolve_task = tasks.spawn_blocking_named("Resolve bwrap executable", move || {
         resolve_bwrap(override_owned.as_deref())
     });
-    let bwrap = match await_cancel(cancel, resolve_task).await {
+    let bwrap = match cancel.run_until_cancelled(resolve_task).await {
         Some(Ok(result)) => result?,
         Some(Err(err)) => return Err(SandboxError::ProbeFailed(err.to_string())),
         None => return Err(SandboxError::ProbeFailed("cancelled".to_owned())),
@@ -212,6 +193,19 @@ fn sanitized_sandbox_filename(path: &Path) -> OsString {
     }
 }
 
+fn push_ro_roots(args: &mut Vec<OsString>, extra_ro: &Path) {
+    for root in SANDBOX_RO_ROOTS {
+        args.push("--ro-bind-try".into());
+        args.push(OsString::from(root));
+        args.push(OsString::from(root));
+    }
+    if !is_under_sandbox_roots(extra_ro) {
+        args.push("--ro-bind".into());
+        args.push(extra_ro.as_os_str().to_os_string());
+        args.push(extra_ro.as_os_str().to_os_string());
+    }
+}
+
 #[cfg(target_os = "linux")]
 fn build_bwrap_probe_args(bwrap: &Path) -> Vec<OsString> {
     let mut args: Vec<OsString> = vec![
@@ -226,16 +220,7 @@ fn build_bwrap_probe_args(bwrap: &Path) -> Vec<OsString> {
         "--tmpfs".into(),
         "/tmp".into(),
     ];
-    for root in SANDBOX_RO_ROOTS {
-        args.push("--ro-bind-try".into());
-        args.push(OsString::from(root));
-        args.push(OsString::from(root));
-    }
-    if !is_under_sandbox_roots(bwrap) {
-        args.push("--ro-bind".into());
-        args.push(bwrap.as_os_str().to_os_string());
-        args.push(bwrap.as_os_str().to_os_string());
-    }
+    push_ro_roots(&mut args, bwrap);
     args.push("--chdir".into());
     args.push("/tmp".into());
     args.push("--".into());
@@ -306,16 +291,7 @@ pub(super) fn build_bwrap_thumbnailer_args(
         args.push("/etc/fonts".into());
     }
 
-    for root in SANDBOX_RO_ROOTS {
-        args.push("--ro-bind-try".into());
-        args.push(OsString::from(root));
-        args.push(OsString::from(root));
-    }
-    if !is_under_sandbox_roots(&spec.info.executable) {
-        args.push("--ro-bind".into());
-        args.push(spec.info.executable.as_os_str().to_os_string());
-        args.push(spec.info.executable.as_os_str().to_os_string());
-    }
+    push_ro_roots(&mut args, &spec.info.executable);
 
     args.push("--ro-bind".into());
     args.push(host_input.as_os_str().to_os_string());

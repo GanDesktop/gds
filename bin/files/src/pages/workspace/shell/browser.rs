@@ -224,11 +224,20 @@ impl Browser {
         });
         let drag = DragState::new(&owner);
         let details_visible = places.details_visible(location.clone());
-        let context_actions = Gds::current()
-            .with(gds::app::ApplicationService::<gds::service::context_actions::Registry>::get)
+        let scripts = Gds::current()
+            .with(
+                gds::app::ApplicationService::<gds::service::context_actions::ScriptsRegistry>::get,
+            )
             .unwrap_or_else(|| {
-                gds::service::context_actions::Registry::from_catalog(
-                    gds::service::context_actions::Catalog::default(),
+                gds::service::context_actions::ScriptsRegistry::from_catalog(
+                    gds::service::context_actions::ScriptCatalog::default(),
+                )
+            });
+        let plugins_js = Gds::current()
+            .with(gds::app::ApplicationService::<gds::service::plugins_js::PluginRegistry>::get)
+            .unwrap_or_else(|| {
+                gds::service::plugins_js::PluginRegistry::from_catalog(
+                    gds::service::plugins_js::PluginCatalog::default(),
                 )
             });
         let browser = Self::from_context(Context(Rc::new(Workspace {
@@ -271,7 +280,8 @@ impl Browser {
                 previews,
                 clipboard: Clipboard::for_application(&Gds::current()),
                 preferences: preference_service,
-                context_actions,
+                scripts,
+                plugins_js,
                 next_custom_action_id: Cell::new(0),
                 terminals,
                 connector,

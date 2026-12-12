@@ -424,7 +424,7 @@ fn show_folders_command_opens_virtual_and_local_folder_uris() {
     let dir_a = tempfile::tempdir().expect("dir_a");
     let dir_b = tempfile::tempdir().expect("dir_b");
     let dir_b_path = dir_b.path().to_path_buf();
-    let dir_b_uri = gds::service::desktop::recent_files::encode_local_file_uri(&dir_b_path);
+    let dir_b_uri = gds::service::desktop::file_uri::encode_local_file_uri(&dir_b_path);
 
     with_headless_browser(dir_a.path().to_path_buf(), move |browser| {
         browser.apply_desktop_command(
@@ -457,7 +457,7 @@ fn activate_command_preserves_tabs_and_returns_to_files_view() {
     let dir_b = tempfile::tempdir().expect("dir_b");
     let dir_a_path = dir_a.path().to_path_buf();
     let dir_b_path = dir_b.path().to_path_buf();
-    let dir_b_uri = gds::service::desktop::recent_files::encode_local_file_uri(&dir_b_path);
+    let dir_b_uri = gds::service::desktop::file_uri::encode_local_file_uri(&dir_b_path);
 
     with_headless_browser(dir_a_path, move |browser| {
         browser.apply_desktop_command(

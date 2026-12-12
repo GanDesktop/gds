@@ -7,7 +7,6 @@ use zgui::{
 };
 
 mod accounts;
-mod agenda;
 mod archive;
 mod chrome;
 mod compose;
@@ -17,6 +16,8 @@ pub(crate) mod desktop;
 mod diagnostics;
 mod document;
 mod download;
+#[cfg(feature = "mail-e2e")]
+pub(crate) mod e2e;
 mod extensions;
 mod folders;
 mod guide;
@@ -187,17 +188,6 @@ impl Mailbox {
         self.reader.select(index);
         self.folder.sync_summary.set(None);
         self.status.set(String::new());
-    }
-
-    fn toggle_theme(self) {
-        use crate::features::workspace::display::{Palette, Update};
-        let next = match Gds::current().appearance().theme().mode_untracked() {
-            gds::appearance::theme::Mode::Light => Palette::Dark,
-            gds::appearance::theme::Mode::Dark => Palette::Light,
-        };
-        if let Err(error) = self.ui.display.update(Update::Palette(next)) {
-            self.status.set(error.to_string());
-        }
     }
 
     pub fn open_link(self, href: &str) {

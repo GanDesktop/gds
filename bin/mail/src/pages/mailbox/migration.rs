@@ -2,14 +2,14 @@
 mod form;
 mod results;
 
-use super::{Mailbox, text};
+use super::{Mailbox, Subpage, text};
 use crate::features::migration::{self, CsvMap, Kind, Options, Plan, Report};
 use anyhow::{Result, ensure};
 use gds::ui::{
     button::{ButtonProps, ButtonSize, ButtonVariant},
-    dialog::{
-        DialogFooterProps, DialogHeaderProps, DialogSize, DialogTitleProps, ModalDialogProps,
-    },
+    dialog::DialogFooterProps,
+    page::{ContentPageProps, PageContentProps},
+    spinner::SpinnerProps,
 };
 use std::{
     path::PathBuf,
@@ -33,7 +33,6 @@ enum Stage {
 
 #[derive(Clone, Copy)]
 pub(super) struct Migration {
-    open: RwSignal<bool, LocalStorage>,
     stage: RwSignal<Stage>,
     kind: RwSignal<Kind>,
     path: RwSignal<String, LocalStorage>,
@@ -59,7 +58,6 @@ impl Migration {
             cleanup.fetch_add(1, Ordering::AcqRel);
         });
         Self {
-            open: RwSignal::new_local(false),
             stage: RwSignal::new(Stage::Form),
             kind: RwSignal::new(Kind::Maildir),
             path: RwSignal::new_local(String::new()),
@@ -78,8 +76,8 @@ impl Migration {
         }
     }
 
-    pub(super) fn show(self, _mail: Mailbox) {
-        self.open.set(true);
+    pub(super) fn show(self, mail: Mailbox) {
+        mail.open_subpage(Subpage::Migration);
     }
 
     fn begin(self, stage: Stage) -> (u64, Arc<AtomicU64>) {
@@ -114,9 +112,11 @@ impl Migration {
         }
     }
 
-    fn close(self) {
+    fn close(self, mail: Mailbox) {
         self.cancel();
-        self.open.set(false);
+        if mail.subpage_untracked() == Some(Subpage::Migration) {
+            mail.close_subpage();
+        }
     }
 
     fn reset_page(self) {
@@ -242,7 +242,10 @@ impl Migration {
     fn busy(self) -> AnyView {
         AnyView::new(view! {
             column(class="mail-migration-body"){
-                text(class="mail-migration-lead") {{move || text(if self.stopping.get(){"mail-migration-stopping"}else if self.stage.get()==Stage::Applying{"mail-migration-applying"}else{"mail-migration-scanning"})}}
+                row(class="mail-org-controls") {
+                    Spinner(size = 16.0)
+                    text(class="mail-migration-lead") {{move || text(if self.stopping.get(){"mail-migration-stopping"}else if self.stage.get()==Stage::Applying{"mail-migration-applying"}else{"mail-migration-scanning"})}}
+                }
                 text(class="mail-migration-value") {{move || self.path.get()}}
                 DialogFooter {
                     Button(size=ButtonSize::Sm,variant=ButtonVariant::Outline,disabled=Signal::derive_local(move||self.stopping.get()),on:click=move |_|self.cancel()) {{text("mail-migration-stop")}}
@@ -251,27 +254,18 @@ impl Migration {
         })
     }
 
-    pub(super) fn dialog(self, mail: Mailbox) -> AnyView {
-        let open = Binding::controlled(
-            Signal::derive_local(move || self.open.get()),
-            move |value| {
-                if value {
-                    self.open.set(true);
-                } else {
-                    self.close();
-                }
-            },
-        );
+    pub(super) fn subpage(self, mail: Mailbox) -> AnyView {
         AnyView::new(view! {
-            ModalDialog(open=open,size=DialogSize::Lg,class="mail-migration-dialog"){
-                column(class="mail-migration-sheet"){
-                    DialogHeader { DialogTitle {{text("mail-migration-title")}} }
-                    {move|| match self.stage.get(){
-                        Stage::Form|Stage::Choosing=>self.form(mail),
-                        Stage::Reading|Stage::Applying=>self.busy(),
-                        Stage::Review=>self.review(mail),
-                        Stage::Done=>self.result(mail),
-                    }}
+            ContentPage(class = "mail-migration-subpage") {
+                PageContent(class = "mail-migration-subpage-content") {
+                    column(class = "mail-migration-sheet mail-migration-sheet-page") {
+                        {move || match self.stage.get() {
+                            Stage::Form | Stage::Choosing => self.form(mail),
+                            Stage::Reading | Stage::Applying => self.busy(),
+                            Stage::Review => self.review(mail),
+                            Stage::Done => self.result(mail),
+                        }}
+                    }
                 }
             }
         })

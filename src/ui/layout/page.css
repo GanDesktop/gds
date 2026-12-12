@@ -1,0 +1,62 @@
+.gds-content-page {
+    display: flex;
+    flex-direction: column;
+    flex: 1 1 0px;
+    width: 100%;
+    height: 100%;
+    min-width: 0px;
+    min-height: 0px;
+}
+.gds-page-header {
+    display: flex;
+    flex-direction: row;
+    align-items: center;
+    flex-shrink: 0;
+    gap: 8px;
+    padding: 16px 24px;
+    min-width: 0px;
+}
+.gds-page-title {
+    flex: 1 1 0px;
+    min-width: 0px;
+    overflow: hidden;
+    text-overflow: ellipsis;
+    white-space: nowrap;
+    font-weight: 600;
+    font-size: var(--gds-text-lg, 20px);
+}
+.gds-page-actions {
+    display: flex;
+    flex-direction: row;
+    align-items: center;
+    flex-shrink: 0;
+    gap: 8px;
+}
+.gds-page-notice {
+    display: flex;
+    flex-direction: row;
+    align-items: center;
+    flex-shrink: 0;
+    min-width: 0px;
+    gap: 8px;
+    padding: 0px 24px 8px 24px;
+    color: var(--gds-muted-foreground);
+    font-size: var(--gds-text-xs, 12px);
+}
+.gds-page-content {
+    display: flex;
+    flex-direction: column;
+    flex: 1 1 0px;
+    min-width: 0px;
+    min-height: 0px;
+    overflow: hidden;
+}
+.gds-page-table-area {
+    display: flex;
+    flex-direction: column;
+    flex: 1 1 0px;
+    min-width: 0px;
+    min-height: 0px;
+    overflow: hidden;
+    padding: 0px 18px 4px 18px;
+}

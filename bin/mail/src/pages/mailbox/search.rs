@@ -62,6 +62,7 @@ pub(super) struct Search {
     pub(super) library: Library,
     origin: RwSignal<Option<Origin>, LocalStorage>,
     field: NodeRef,
+    results_field: NodeRef,
     focus_result: RwSignal<Option<ResultKey>, LocalStorage>,
     open: RwSignal<bool>,
     query: RwSignal<String>,
@@ -89,6 +90,7 @@ impl Search {
             library: Library::new(),
             origin: RwSignal::new_local(None),
             field: NodeRef::new(),
+            results_field: NodeRef::new(),
             focus_result: RwSignal::new_local(None),
             open: RwSignal::new(false),
             query: RwSignal::new(String::new()),
@@ -124,12 +126,18 @@ impl Search {
     }
 
     pub(super) fn can_focus(self) -> bool {
-        self.field.get_untracked().is_some()
+        (self.is_open_untracked() && self.results_field.get_untracked().is_some())
+            || self.field.get_untracked().is_some()
     }
 
     pub(super) fn focus(self) {
-        self.field.focus();
-        self.field.select_all();
+        let target = if self.is_open_untracked() && self.results_field.get_untracked().is_some() {
+            self.results_field
+        } else {
+            self.field
+        };
+        target.focus();
+        target.select_all();
     }
     pub(super) fn is_unified(self) -> bool {
         self.is_open() && self.unified.get()
@@ -259,6 +267,20 @@ impl Search {
     }
 
     pub(super) fn bar(self, mail: Mailbox, local: bool) -> AnyView {
+        self.bar_input(mail, local, self.field, "mail-inbox-search")
+    }
+
+    fn results_bar(self, mail: Mailbox) -> AnyView {
+        self.bar_input(mail, false, self.results_field, "mail-results-search")
+    }
+
+    fn bar_input(
+        self,
+        mail: Mailbox,
+        local: bool,
+        node_ref: NodeRef,
+        class: &'static str,
+    ) -> AnyView {
         let local = local || !mail.account.with_value(|a| a.has_incoming());
         let phrase = Binding::controlled(
             Signal::derive_local(move || {
@@ -275,9 +297,12 @@ impl Search {
                 } else {
                     let empty = value.trim().is_empty();
                     self.query.set(value);
-                    self.reset();
                     if empty && self.criteria.get_untracked() == Criteria::default() {
-                        self.close();
+                        if self.unified.get_untracked() {
+                            self.run(mail, 0, false);
+                        } else if self.open.get_untracked() {
+                            self.close();
+                        }
                     }
                 }
             },
@@ -287,12 +312,8 @@ impl Search {
         } else {
             "mail-search-phrase"
         });
-        let submit = (!local).then(|| AnyView::new(view! {
-            IconButton(size = ButtonSize::IconSm, icon = IconName::ArrowRight, label = text("mail-search-action"),
-                on:click = move |_| self.submit(mail))
-        }));
         AnyView::new(view! {
-            row(class = "mail-toolbar-search", on:key_down = move |ev: &mut EventCx<'_, events::KeyDown>| {
+            row(class = class, on:key_down = move |ev: &mut EventCx<'_, events::KeyDown>| {
                 if !mail.keys.composing.get_untracked() && ev.modifiers.held().is_empty() {
                     if ev.key == Key::Named(NamedKey::Enter) && !local {
                         ev.prevent_default(); ev.stop_propagation(); self.submit(mail);
@@ -301,10 +322,9 @@ impl Search {
                     }
                 }
             }) {
-                InputField(node_ref = self.field, class = "mail-search-phrase", compact = true,
+                InputField(node_ref = node_ref, class = "mail-search-phrase", compact = true,
                     clearable = true, leading_icon = IconName::Search,
                     value = phrase, label = label.clone(), placeholder = label) {}
-                {submit}
             }
         })
     }

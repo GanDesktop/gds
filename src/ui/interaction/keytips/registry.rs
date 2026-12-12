@@ -140,36 +140,25 @@ pub(crate) fn register_occlusion_surface(
 pub(super) fn active_occlusion_surface(
     window: KeytipWindow,
     window_root_id: Option<NodeId>,
-    tracked: bool,
 ) -> Option<(NodeRef, Rect<CssPx, Css>)> {
     let root_id = window_root_id?;
-    let find_entry = |list: &Vec<OcclusionEntry>| {
-        list.iter().rev().copied().find(|entry| {
-            let entry_root = entry
-                .surface_node
-                .window_root()
-                .or_else(|| entry.owner_node.window_root())
-                .and_then(|r| r.get_untracked());
-            entry_root == Some(root_id)
+    let entry = window
+        .occlusions
+        .try_with(|list| {
+            list.iter().rev().copied().find(|entry| {
+                let entry_root = entry
+                    .surface_node
+                    .window_root()
+                    .or_else(|| entry.owner_node.window_root())
+                    .and_then(|r| r.get_untracked());
+                entry_root == Some(root_id)
+            })
         })
-    };
-    let entry = if tracked {
-        window.occlusions.try_with(find_entry)
-    } else {
-        window.occlusions.try_with_untracked(find_entry)
-    }
-    .flatten()?;
-    let is_visible = if tracked {
-        entry.visible.try_get()
-    } else {
-        entry.visible.try_get_untracked()
-    };
-    if is_visible != Some(true) {
+        .flatten()?;
+    if entry.visible.try_get() != Some(true) {
         return None;
     }
-    if tracked {
-        let _ = entry.observed_bounds.try_get();
-    }
+    let _ = entry.observed_bounds.try_get();
     let rect = node_css_bounds(&entry.surface_node)?;
     (rect.size.width.0 > 0.0 && rect.size.height.0 > 0.0).then_some((entry.surface_node, rect))
 }
@@ -363,20 +352,6 @@ impl KeytipRegistry {
         scope_allows(&modals, dialog_scope)
     }
 
-    /// Sets keytip visibility or clears the held modifier state.
-    pub fn set_active(self, next_active: bool) {
-        if next_active {
-            self.suppressed_until_release.set(false);
-            if self.held.get_untracked().is_none() {
-                self.held.set(Some(HeldModifier::Alt));
-            }
-            self.active.set(true);
-        } else {
-            self.held.set(None);
-            self.active.set(false);
-        }
-    }
-
     /// Updates the held modifier group immediately on key press/release.
     pub fn set_held(self, next: Option<HeldModifier>) {
         self.suppressed_until_release.set(false);
@@ -492,36 +467,6 @@ pub fn anchor_when(
     enabled: Signal<bool, LocalStorage>,
 ) {
     stage_shortcut(target, shortcut, HintPlacement::Corner, enabled);
-}
-
-/// Stages a row-trailing keytip badge (`HintPlacement::Trailing`) on `target`.
-pub fn row_anchor(target: NodeRef, shortcut: impl Into<Shortcut>) {
-    stage_shortcut(
-        target,
-        shortcut,
-        HintPlacement::Trailing,
-        Signal::stored_local(true),
-    );
-}
-
-/// Stages a row-trailing keytip badge before a trailing control of width `reserved` px.
-pub fn trailing_before_anchor(target: NodeRef, shortcut: impl Into<Shortcut>, reserved: f32) {
-    stage_shortcut(
-        target,
-        shortcut,
-        HintPlacement::TrailingBefore(reserved),
-        Signal::stored_local(true),
-    );
-}
-
-/// Stages a compact row's bottom-leading corner keytip badge (`HintPlacement::BottomLeadingCorner`).
-pub fn bottom_corner_anchor(target: NodeRef, shortcut: impl Into<Shortcut>) {
-    stage_shortcut(
-        target,
-        shortcut,
-        HintPlacement::BottomLeadingCorner,
-        Signal::stored_local(true),
-    );
 }
 
 /// Computes the modifier bit contributed by pressing/releasing `key` itself so Wayland, winit,

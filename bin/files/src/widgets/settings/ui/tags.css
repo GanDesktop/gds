@@ -1,0 +1,26 @@
+.gds-settings-tags {
+    display: flex;
+    flex-direction: column;
+    width: 100%;
+    min-width: 0;
+}
+
+.gds-settings-tags__title {
+    font-size: var(--gds-text-md, 16px);
+    font-weight: 600;
+}
+
+.gds-settings-tags__probe {
+    display: flex;
+    flex-direction: row;
+    align-items: flex-start;
+    gap: 12px;
+    padding: 12px 0;
+}
+
+.gds-settings-tags__status {
+    flex: 1 1 0%;
+    min-width: 0;
+    white-space: normal;
+    color: var(--gds-muted-foreground);
+}

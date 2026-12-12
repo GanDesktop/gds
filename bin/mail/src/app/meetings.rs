@@ -1,4 +1,3 @@
-mod calendars;
 use crate::{
     entities::message::Message,
     features::{
@@ -29,12 +28,7 @@ pub(crate) enum Response {
 }
 #[derive(Subcommand)]
 pub(crate) enum Command {
-    /// Manage this account's synchronized CalDAV collections and individual occurrences.
-    Calendars {
-        #[command(subcommand)]
-        command: calendars::Command,
-    },
-    /// Show local calendar events and their last delivery status for the selected account.
+    /// Show recorded invitation responses and their last delivery status for the selected account.
     List,
     /// Inspect a specific invitation in this account's IMAP folder.
     Show {
@@ -85,7 +79,6 @@ fn load(a: &Account, l: Location, remote: bool) -> Result<rsvp::Prompt> {
 }
 pub(crate) fn run(a: &Account, command: Command, offline: bool) -> Result<()> {
     let json = match command {
-        Command::Calendars { command } => calendars::run(a, command, offline)?,
         Command::List => serde_json::to_value(rsvp::agenda(a)?)?,
         Command::Show { location } => serde_json::to_value(load(a, location, !offline)?)?,
         Command::Respond {

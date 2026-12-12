@@ -72,6 +72,7 @@ pub(super) struct Organize {
     name: RwSignal<String, LocalStorage>,
     notice: RwSignal<String>,
     busy: RwSignal<bool>,
+    embedded: RwSignal<bool>,
 }
 impl Organize {
     pub(super) fn new() -> Self {
@@ -85,6 +86,7 @@ impl Organize {
             name: RwSignal::new_local(String::new()),
             notice: RwSignal::new(String::new()),
             busy: RwSignal::new(false),
+            embedded: RwSignal::new(false),
         }
     }
     pub(super) fn initialize(self, mail: Mailbox) {
@@ -156,6 +158,31 @@ impl Organize {
         self.selection.update(|s| {
             s.active = true;
             s.chosen = visible.into_iter().collect();
+        });
+    }
+    pub(super) fn all_visible_selected(self, mail: Mailbox) -> bool {
+        let messages = mail.reader.messages.get();
+        let filter = mail.folder.filter.get();
+        let visible: Vec<u32> = mail
+            .matching_indices(&messages, &filter)
+            .into_iter()
+            .filter_map(|idx| messages[idx].remote_id.map(|(_, u)| u))
+            .collect();
+        !visible.is_empty()
+            && self
+                .selection
+                .with(|s| visible.iter().all(|uid| s.chosen.contains(uid)))
+    }
+    pub(super) fn toggle_page(self, mail: Mailbox) {
+        let visible = self.visible(mail);
+        self.selection.update(|s| {
+            s.active = true;
+            let all = !visible.is_empty() && visible.iter().all(|uid| s.chosen.contains(uid));
+            if all {
+                s.chosen.clear();
+            } else {
+                s.chosen = visible.into_iter().collect();
+            }
         });
     }
     fn targets(self, mail: Mailbox, single: bool) -> Option<Targets> {
@@ -263,10 +290,15 @@ impl Organize {
         }
         self.journal.set(entries);
         if !batch.is_empty() {
-            mail.status
-                .set(gds::t_untracked!("mail-org-result", pending, failed));
+            let summary = gds::t_untracked!("mail-org-result", pending, failed);
+            mail.status.set(summary.clone());
             if failed > 0 {
-                self.show(Dialog::History);
+                gds::ui::notifications::Report::new(
+                    gds::ui::notifications::Level::Warning,
+                    summary,
+                )
+                .action(text("mail-org-history"), move || self.open_history(mail))
+                .show();
             }
         }
     }
@@ -280,6 +312,103 @@ impl Organize {
                 Err(e) => self.error(mail, e),
             },
         );
+    }
+    pub(in crate::pages::mailbox) fn selected_count(self) -> usize {
+        self.selection.with(|s| s.chosen.len())
+    }
+    pub(in crate::pages::mailbox) fn attention_count(self) -> usize {
+        self.journal.with(|items| {
+            items
+                .iter()
+                .filter(|entry| {
+                    matches!(
+                        entry.state,
+                        State::Failed | State::Conflict | State::Uncertain
+                    )
+                })
+                .count()
+        })
+    }
+    pub(in crate::pages::mailbox) fn open_history(self, mail: Mailbox) {
+        self.show(Dialog::History);
+        self.refresh(mail);
+    }
+    pub(in crate::pages::mailbox) fn quick_seen(self, mail: Mailbox, single: bool, seen: bool) {
+        if let Some(targets) = self.targets(mail, single) {
+            self.submit(mail, targets, Action::Seen(seen));
+        }
+    }
+    pub(in crate::pages::mailbox) fn quick_star(self, mail: Mailbox, single: bool, starred: bool) {
+        if let Some(targets) = self.targets(mail, single) {
+            self.submit(mail, targets, Action::Star(starred));
+        }
+    }
+    pub(in crate::pages::mailbox) fn quick_labels(self, mail: Mailbox, single: bool) {
+        if let Some(targets) = self.targets(mail, single) {
+            self.show_labels(mail, targets);
+        }
+    }
+    pub(in crate::pages::mailbox) fn quick_move(self, mail: Mailbox, single: bool) {
+        if let Some(targets) = self.targets(mail, single) {
+            self.show(Dialog::Pick(Purpose::Move(targets, false)));
+        }
+    }
+    pub(in crate::pages::mailbox) fn quick_archive(self, mail: Mailbox, single: bool) {
+        if let Some(targets) = self.targets(mail, single) {
+            self.special(mail, Role::Archive, targets);
+        }
+    }
+    pub(in crate::pages::mailbox) fn quick_trash(self, mail: Mailbox, single: bool) {
+        if let Some(targets) = self.targets(mail, single) {
+            self.special(mail, Role::Trash, targets);
+        }
+    }
+    pub(in crate::pages::mailbox) fn popover_queue_summary(self, mail: Mailbox) -> AnyView {
+        use gds::ui::button::{ButtonProps, ButtonSize, ButtonVariant};
+        AnyView::new(move || {
+            let entries = self.journal.get();
+            if entries.is_empty() {
+                return AnyView::new(view! {
+                    text(class = "mail-status-popover-empty") {{text("mail-org-history-empty")}}
+                });
+            }
+            let rows = entries
+                .into_iter()
+                .take(8)
+                .map(|entry| {
+                    let state_key = match entry.state {
+                        State::Pending => "mail-org-state-pending",
+                        State::Applied => "mail-org-state-applied",
+                        State::Failed => "mail-org-state-failed",
+                        State::Conflict => "mail-org-state-conflict",
+                        State::Uncertain => "mail-org-state-uncertain",
+                    };
+                    let entry_id = entry.id;
+                    let title = format!("{} · {}", entry.folder, text(state_key));
+                    let detail = entry.detail.clone();
+                    let can_retry = matches!(entry.state, State::Pending | State::Failed);
+                    AnyView::new(view! {
+                        column(class = "mail-org-log-entry") {
+                            text(class = "mail-popover-row-title") {{title}}
+                            {(!detail.is_empty()).then(|| view! {
+                                text(class = "mail-org-help") {{detail}}
+                            }.into_view())}
+                            {can_retry.then(|| view! {
+                                row(class = "mail-org-controls") {
+                                    Button(
+                                        size = ButtonSize::Sm,
+                                        variant = ButtonVariant::Outline,
+                                        disabled = Signal::derive_local(move || self.busy.get()),
+                                        on:click = move |_| self.retry(mail, entry_id),
+                                    ) {{text("mail-org-retry")}}
+                                }
+                            }.into_view())}
+                        }
+                    })
+                })
+                .collect::<Vec<_>>();
+            AnyView::new(view! { column {{rows}} })
+        })
     }
     fn submit(self, mail: Mailbox, target: Targets, action: impl Into<Mutation>) {
         let action = action.into();

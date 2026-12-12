@@ -24,7 +24,7 @@ use zgui::reactive::{RenderEffect, Signal, UnsyncCallback, on_cleanup_local};
 use zgui::view::{
     EventCx, ListenerGuard, ListenerOptions, current_host, events, install_stylesheet,
 };
-use zgui::{css, view};
+use zgui::{include_css, view};
 use zgui_ui::overlay::OverlayState;
 use zgui_ui_primitives::Binding;
 
@@ -37,35 +37,7 @@ use super::workflow::Attempt;
 use super::workflow::{DepartingView, DialogState, State};
 
 const DIALOG_SHEET: &str = "gds-files-connect-dialog";
-const DIALOG_CSS: &str = css!(
-    r#"
-    .gds-connect-dialog__key-scope {
-        width: 100%;
-        min-width: 0;
-    }
-
-    .gds-connect-dialog__error {
-        font-size: var(--gds-text-xs, 12px);
-        color: var(--gds-error);
-    }
-
-    .gds-connect-dialog__body {
-        display: flex;
-        flex-direction: column;
-        gap: 12px;
-        width: 100%;
-        min-width: 0;
-    }
-
-    .gds-connect-dialog__host-key {
-        white-space: pre-wrap;
-        word-break: break-all;
-        font-family: var(--gds-font-mono, monospace);
-        font-size: var(--gds-text-xs, 12px);
-        color: var(--gds-muted-foreground);
-    }
-    "#
-);
+const DIALOG_CSS: &str = include_css!("ui.css");
 
 fn install_connect_dialog_stylesheet() {
     if current_host().is_some() {

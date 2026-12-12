@@ -22,16 +22,12 @@ pub const MAX_SIZE: f32 = 24.0;
 /// or `DEFAULT_SIZE = 16.0` rem base scaled via `scale()`.
 pub const DEFAULT_SIZE: f32 = crate::appearance::tokens::FONT_SIZE;
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
-#[cfg_attr(feature = "ui", derive(crate::ConfigEditor))]
 #[serde(default)]
-#[cfg_attr(feature = "ui", config(validate = "Self::validate"))]
 pub struct Preferences {
     /// An installed family name; `None` uses the system default.
     #[serde(skip_serializing_if = "Option::is_none")]
-    #[cfg_attr(feature = "ui", setting(label = "form-font-family", kind = "font"))]
     pub family: Option<String>,
     /// Base UI text size in pixels.
-    #[cfg_attr(feature = "ui", setting(label = "form-font-size", min = MIN_SIZE, max = MAX_SIZE, unit = " px"))]
     pub size: f32,
 }
 

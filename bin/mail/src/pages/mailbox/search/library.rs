@@ -177,11 +177,22 @@ impl Library {
                     } else {
                         AnyView::new(view!{InputField(label=text("mail-saved-name"),placeholder=text("mail-saved-name"),value=self.name)})
                     }}
-                    text(class="mail-search-status") {{move ||self.error.get()}}
+                    {move || (!self.error.with(String::is_empty)).then(|| view! {
+                        text(class="mail-search-status") {{move || self.error.get()}}
+                    })}
                     row(class="mail-search-filter-line") {
                         Button(size=ButtonSize::Sm,variant=ButtonVariant::Ghost,on:click=move |_|self.dialog.set(false)) {{text("mail-close")}}
-                        Button(size=ButtonSize::Sm,disabled=Signal::derive_local(move||self.busy.get()),
-                            on:click=move |_|self.apply(mail)) {{move ||text(if self.removing.get() {"mail-remove-search"} else {"mail-save-search"})}}
+                        {move || if self.removing.get() {
+                            AnyView::new(view! {
+                                Button(size=ButtonSize::Sm,variant=ButtonVariant::Destructive,disabled=Signal::derive_local(move||self.busy.get()),
+                                    on:click=move |_|self.apply(mail)) {{text("mail-remove-search")}}
+                            })
+                        } else {
+                            AnyView::new(view! {
+                                Button(size=ButtonSize::Sm,disabled=Signal::derive_local(move||self.busy.get()),
+                                    on:click=move |_|self.apply(mail)) {{text("mail-save-search")}}
+                            })
+                        }}
                     }
                 }
             }

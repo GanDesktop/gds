@@ -57,7 +57,6 @@ pub struct AnimationFrame {
 pub struct Animation {
     pub frames: Vec<AnimationFrame>,
     pub repeat: AnimationRepeat,
-    pub total_duration: Duration,
     /// `true` when decoding stopped early after reaching [`AnimationLimits`].
     pub truncated: bool,
 }
@@ -231,7 +230,6 @@ pub fn decode_animation_bytes(
 
     let mut frames = Vec::new();
     let mut total_bytes = 0u64;
-    let mut total_duration = Duration::ZERO;
     let mut truncated = false;
 
     for frame_result in frames_iter {
@@ -267,7 +265,6 @@ pub fn decode_animation_bytes(
         }
 
         total_bytes = total_bytes.saturating_add(frame_bytes);
-        total_duration = total_duration.saturating_add(delay);
         frames.push(AnimationFrame {
             rgba: Arc::new(rgba),
             delay,
@@ -281,7 +278,6 @@ pub fn decode_animation_bytes(
     Ok(Some(Animation {
         frames,
         repeat,
-        total_duration,
         truncated,
     }))
 }

@@ -46,18 +46,19 @@ pub(super) fn list(
     if attachments.is_empty() {
         return AnyView::new(view! {column {{packages}}});
     }
-    let expanded = RwSignal::new(false);
+    let only_files = !message.has_plain_part && message.html.is_none();
+    let expanded = RwSignal::new(only_files || attachments.len() <= 3);
     let label = gds::t!("mail-attachments", count = attachments.len() as i64);
     let entries = StoredValue::new_local(attachments);
     AnyView::new(view! {
         column(class = "mail-attachments") {
             {packages}
-            Button(size = ButtonSize::Sm, variant = ButtonVariant::Ghost, icon = IconName::FileText,
+            Button(size = ButtonSize::Sm, variant = ButtonVariant::Ghost, icon = IconName::Paperclip,
                 class = "mail-attachment-toggle", a11y:expanded = move || expanded.get(),
                 on:click = move |_| expanded.update(|v| *v = !*v)) {{label}}
             {move || expanded.get().then(|| {
                 let rows = entries.with_value(|entries| entries.iter().map(|item| row(item, files, preview, nesting)).collect::<Vec<_>>());
-                view! { column(class = "mail-attachment-list") {{rows}} }
+                view! { row(class = "mail-attachment-chips") {{rows}} }
             })}
         }
     })
@@ -68,7 +69,7 @@ fn row(item: &ReceivedAttachment, files: FileActions, preview: Preview, nesting:
     let size = item
         .bytes
         .as_ref()
-        .map(|b| gds::t!("mail-file-bytes", count = b.len() as i64))
+        .map(|b| super::files::format_bytes(b.len() as u64))
         .unwrap_or_else(|_| text("mail-file-invalid"));
     let kind = if item.inline {
         text("mail-inline-file")
@@ -124,13 +125,13 @@ fn row(item: &ReceivedAttachment, files: FileActions, preview: Preview, nesting:
                 text(class = "mail-status") {{info}}
             }
             {kind.map(|kind| view! {
-                IconButton(icon = IconName::Eye, label=preview_label, on:click=move |_| {
+                IconButton(size = ButtonSize::IconSm, icon = IconName::Eye, label=preview_label, on:click=move |_| {
                     if let Some(value)=file.get_value() {preview.show(value,kind,nesting);}
                 }) {}
             }.into_view())}
-            IconButton(icon = IconName::ExternalLink, label = open_label, disabled = !available,
+            IconButton(size = ButtonSize::IconSm, icon = IconName::ExternalLink, label = open_label, disabled = !available,
                 on:click = move |_| { if let Some(value) = file.get_value() { files.open_attachment(value); } }) {}
-            IconButton(icon = IconName::Download, label = save_label, disabled = !available,
+            IconButton(size = ButtonSize::IconSm, icon = IconName::Download, label = save_label, disabled = !available,
                 on:click = move |_| { if let Some(value) = file.get_value() { files.save(value); } }) {}
         }
     })

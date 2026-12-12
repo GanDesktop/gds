@@ -100,7 +100,6 @@ impl Application for ImagesApp {
                 logs: self.config.enable_logs.then(|| gds::ui::logs::Options {
                     app_id: Some(app_id.into()),
                     app_name: app_name.into(),
-                    ignored_contexts: &["Input", "textarea", "input"],
                 }),
                 settings_load_error: self.startup.notice.take(),
                 appearance: &mut self.startup.preferences.appearance,

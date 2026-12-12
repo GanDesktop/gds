@@ -1,0 +1,236 @@
+.gds-files-root {
+    display: flex;
+    flex-direction: column;
+    width: 100%;
+    height: 100%;
+    min-width: 0px;
+    min-height: 0px;
+}
+
+.gds-files-root:focus {
+    outline: none;
+}
+
+.gds-files-frame {
+    display: flex;
+    flex-direction: column;
+    flex: 1 1 0%;
+    width: 100%;
+    height: 100%;
+    min-width: 0px;
+    min-height: 0px;
+}
+
+.gds-frame-content {
+    display: flex;
+    flex-direction: column;
+    flex: 1 1 0%;
+    width: 100%;
+    height: 100%;
+    min-width: 0px;
+    min-height: 0px;
+    overflow: hidden;
+}
+
+.gds-files-workspace-outer {
+    display: flex;
+    flex: 1 1 0%;
+    width: 100%;
+    min-width: 0px;
+    min-height: 0px;
+    overflow: hidden;
+}
+
+.gds-files-workspace-column {
+    position: relative;
+    display: flex;
+    flex-direction: column;
+    flex: 1 1 0%;
+    width: 100%;
+    min-width: 0px;
+    min-height: 0px;
+    overflow: hidden;
+}
+
+.gds-files-workspace-frame {
+    display: flex;
+    flex: 1 1 0%;
+    width: 100%;
+    min-width: 0px;
+    min-height: 0px;
+    overflow: hidden;
+}
+
+.gds-files-settings-host {
+    display: flex;
+    flex-direction: column;
+    flex: 1 1 0%;
+    min-width: 0px;
+    min-height: 0px;
+    overflow: hidden;
+}
+
+.gds-files-content-shell {
+    display: flex;
+    flex: 1 1 0%;
+    width: 100%;
+    height: 100%;
+    min-width: 0px;
+    min-height: 0px;
+    overflow: hidden;
+}
+
+.gds-files-title-text {
+    min-width: 0px;
+    width: 100%;
+    overflow: hidden;
+    text-overflow: ellipsis;
+    white-space: nowrap;
+}
+
+.gds-files-page-actions {
+    display: flex;
+    align-items: center;
+    gap: 8px;
+    min-width: 0px;
+}
+
+.gds-files-page-action-strip {
+    display: flex;
+    align-items: center;
+    gap: 4px;
+}
+
+.gds-files-column-controls {
+    display: flex;
+    align-items: center;
+    gap: 4px;
+}
+
+.gds-files-content-focus,
+.gds-files-content-focus.gds-region-surface,
+.gds-files-content-focus.gds-region-surface[data-focus-visible="true"],
+.gds-files-content-focus.gds-region-surface[data-focus-visible="true"]:focus,
+.gds-files-content-focus.gds-region-surface[data-focus-visible="true"]:focus-visible {
+    position: relative;
+    display: flex;
+    flex-direction: column;
+    flex: 1 1 0%;
+    height: 100%;
+    min-width: 0px;
+    min-height: 0px;
+    overflow: hidden;
+    outline: none;
+}
+
+.gds-files-details-host {
+    display: flex;
+    flex-direction: column;
+    flex: none;
+    height: 100%;
+    min-height: 0px;
+    overflow: hidden;
+}
+
+.gds-files-details-pane {
+    display: flex;
+    flex-direction: column;
+    flex: 1 1 0%;
+    width: 280px;
+    min-width: 280px;
+    min-height: 0px;
+    overflow: hidden;
+}
+
+.gds-files-state-center {
+    display: flex;
+    flex-direction: column;
+    flex: 1 1 0%;
+    min-width: 0px;
+    min-height: 0px;
+    align-items: center;
+    justify-content: center;
+    gap: 12px;
+    padding: 24px;
+    text-align: center;
+    color: var(--gds-muted-foreground);
+}
+
+.gds-files-state-center[data-focus-visible="true"] {
+    outline: 1px solid var(--gds-primary);
+    outline-offset: -1px;
+}
+
+.gds-files-menu-wrap {
+    display: flex;
+    min-width: 0px;
+}
+
+.gds-files-menu-anchor {
+    position: relative;
+    display: flex;
+    align-items: center;
+}
+
+.gds-files-menu-item-row {
+    display: inline-flex;
+    align-items: center;
+    gap: 8px;
+    min-width: 0px;
+}
+
+.gds-files-menu-item-label {
+    overflow: hidden;
+    text-overflow: ellipsis;
+    white-space: nowrap;
+}
+
+.gds-files-menu-content,
+.gds-menu-content.gds-menu-content.gds-files-menu-content {
+    min-width: 160px;
+    max-width: 340px;
+    max-height: min(calc(100vh - 18px), var(--zui-popper-available-height, calc(100vh - 18px)));
+    overflow-y: auto;
+}
+
+.gds-files-context-portal-anchor {
+    position: fixed;
+    inset: 0px;
+    pointer-events: none;
+}
+
+.gds-files-context-point {
+    position: fixed;
+    width: 1px;
+    height: 1px;
+    pointer-events: none;
+}
+
+.gds-files-hidden {
+    display: none;
+}
+
+.gds-files-footer-scope {
+    width: 100%;
+    height: 100%;
+}
+
+.gds-files-footer-status {
+    display: flex;
+    align-items: center;
+    gap: 8px;
+    min-width: 0px;
+}
+
+.gds-files-footer-status-text {
+    font-size: var(--gds-text-xs, 12px);
+    color: var(--gds-muted-foreground);
+    white-space: nowrap;
+}
+
+.gds-files-footer-controls {
+    display: flex;
+    flex: none;
+    align-items: center;
+    gap: 4px;
+}

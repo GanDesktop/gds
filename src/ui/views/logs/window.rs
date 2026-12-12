@@ -7,8 +7,6 @@ use zgui::prelude::Signal;
 use zgui::reactive::on_cleanup_local;
 use zgui::runtime::{try_use_window, try_use_windows};
 use zgui::view;
-#[cfg(test)]
-use zgui::vocab::{Key, Modifiers};
 
 use super::LogViewerProps;
 use crate::app::{
@@ -27,16 +25,11 @@ pub(crate) const INITIAL_HEIGHT: f32 = 720.0;
 pub(crate) const MIN_WIDTH: f32 = 520.0;
 pub(crate) const MIN_HEIGHT: f32 = 340.0;
 
-/// Marker type representing the open-logs command.
-#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash)]
-pub struct OpenLogs;
-
 /// Startup configuration for the opt-in diagnostic viewer window.
 #[derive(Clone, Debug)]
 pub struct Options {
     pub app_id: Option<String>,
     pub app_name: String,
-    pub ignored_contexts: &'static [&'static str],
 }
 
 impl Default for Options {
@@ -44,7 +37,6 @@ impl Default for Options {
         Self {
             app_id: None,
             app_name: "GDS".to_owned(),
-            ignored_contexts: &[],
         }
     }
 }
@@ -78,14 +70,6 @@ pub fn is_enabled() -> bool {
 #[must_use]
 pub fn store() -> Option<Store> {
     Gds::try_current().and_then(|gds| gds.ui().logs().store())
-}
-
-/// Return `true` when `key` + `modifiers` match the global `Ctrl+Shift+L` / `Cmd+Shift+L` toggle.
-#[cfg(test)]
-#[must_use]
-pub(crate) fn is_open_shortcut(key: &Key, modifiers: Modifiers) -> bool {
-    let chord = Modifiers::PRIMARY | Modifiers::SHIFT;
-    modifiers == chord && matches!(key, Key::Character(ch) if ch.eq_ignore_ascii_case("l"))
 }
 
 /// Open the singleton secondary diagnostic viewer window, or focus it if already open.
