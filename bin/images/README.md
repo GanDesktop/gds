@@ -66,5 +66,4 @@ Canceling `slurp` (empty EOF on stdin) exits cleanly with status 0 without openi
 ## Related Documentation
 
 - [Installation, Data & Debug](../../docs/install.md) — Nix, `install.sh`, XDG paths, `--enable-logs`, and source builds
-- [Images Feature Reference](../../docs/apps/images/README.md) — full CLI flags, keyboard shortcut table, and architecture notes
 - [License (Apache-2.0)](../../LICENSE)

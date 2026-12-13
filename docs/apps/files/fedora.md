@@ -1,4 +1,4 @@
-# Install & Build GDS Files on Fedora
+# Install & Build GDS on Fedora
 
 GDS Files, GDS Images, and GDS Portal can be installed as native Fedora RPMs without Rust or Nix on the target machine. Prebuilt RPMs are published on [GitHub Releases](https://github.com/GanDesktop/gds/releases) and via the installer script in [Installation, Data & Debug](../../install.md).
 
@@ -11,9 +11,9 @@ sudo dnf install ./gds-images-*.rpm
 gds-files
 ```
 
-- Installs `gds-files`, its localized `.desktop` launcher, icon, and shared-library dependencies while preserving your existing default file manager and user settings.
-- Upgrade by running `sudo dnf install ./gds-files-*.rpm` with a newer package (local builds carry timestamped RPM release numbers).
-- Remove with `sudo dnf remove gds-files` (user preferences in `~/.config/gds/app/files/` and state in `~/.local/state/gds/files/` are preserved).
+- Installs each selected package (`gds-files`, `gds-images`), its localized `.desktop` launcher, icon, and shared-library dependencies while preserving your existing default applications and user settings.
+- Upgrade by running `sudo dnf install ./gds-files-*.rpm` (and/or `./gds-images-*.rpm`) with newer packages (local builds carry timestamped RPM release numbers).
+- Remove with `sudo dnf remove gds-files` or `sudo dnf remove gds-images` (user preferences in `~/.config/gds/app/{files,images}/` and state in `~/.local/state/gds/files/` are preserved).
 - Optionally set GDS Files as your user's default folder handler:
   ```sh
   xdg-mime default io.github.GanDesktop.GdsFiles.desktop inode/directory
@@ -50,4 +50,4 @@ python3 scripts/build-rpm.py --fedora 44 --profile dev --engine podman
 - `dev` reuses incremental caches (`target/fedora-<ver>/`) and fast RPM compression; `release` uses the workspace `[profile.release]` configuration (`opt-level = 3`, `lto = false`, `codegen-units = 16`, stripped symbols).
 - Output RPMs are written to `target/rpm/fedora-<ver>/<arch>/`.
 
-For deploying and testing built RPMs inside local libvirt Fedora guests (including `just vm fedora copy`, minimal-dependency checks, and Mesa/SPICE notes), see [Desktop Test Virtual Machines](../../development/virtual-machines.md).
+For deploying built RPMs inside local libvirt Fedora guests, use `just vm fedora copy` (see `justfile`).

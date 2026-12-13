@@ -109,6 +109,47 @@ fn noop_renderer(
     Ok(Box::new(renderer))
 }
 
+fn wait_until<A: AppHandler>(
+    harness: &mut Harness<A>,
+    timeout: Duration,
+    description: &str,
+    mut ready: impl FnMut() -> bool,
+) {
+    let deadline = Instant::now() + timeout;
+    'wait: loop {
+        harness.pump();
+        let outcome = zgui::reactive::flush();
+        if ready() {
+            break 'wait;
+        }
+        if outcome.needs_another_frame {
+            assert!(
+                Instant::now() < deadline,
+                "timed out waiting for {description}"
+            );
+            continue;
+        }
+        let surfaces = harness.platform().offscreens();
+        while !harness.platform().has_pending_wakes()
+            && !surfaces.iter().any(|surface| surface.has_pending_redraw())
+        {
+            if ready() {
+                break 'wait;
+            }
+            assert!(
+                Instant::now() < deadline,
+                "timed out waiting for {description}"
+            );
+            std::thread::yield_now();
+        }
+        assert!(
+            Instant::now() < deadline,
+            "timed out waiting for {description}"
+        );
+    }
+    harness.settle(4);
+}
+
 fn build_fixture_scripts(root: &std::path::Path, marker_path: &std::path::Path) -> ScriptCatalog {
     let scripts_dir = root.join("scripts");
     let nested_scripts = scripts_dir.join("Convert");
@@ -366,14 +407,12 @@ fn drop_in_scripts_inject_execute_with_env_and_hide_on_remote_and_picker() {
         });
 
         // Wait for the triggered script to finish and write its marker file.
-        let deadline = Instant::now() + Duration::from_secs(5);
-        while Instant::now() < deadline {
-            harness.settle(4);
-            if marker.exists() && !browser.context().has_background_tasks_untracked() {
-                break;
-            }
-            std::thread::sleep(Duration::from_millis(20));
-        }
+        wait_until(
+            &mut harness,
+            Duration::from_secs(5),
+            "script marker and background task release",
+            || marker.exists() && !browser.context().has_background_tasks_untracked(),
+        );
         assert_eq!(
             fs::read_to_string(&marker).expect("script marker written"),
             format!("{}|selection|1", note.display())
@@ -579,21 +618,20 @@ export default {{
             .set_surface(surface.clone());
         start_plugin_menu_probe(browser.context(), &surface);
 
-        let probe_deadline = Instant::now() + Duration::from_secs(3);
-        while Instant::now() < probe_deadline {
-            harness.settle(4);
-            if browser
-                .context()
-                .services()
-                .menus
-                .plugin_probe
-                .current_resolved()
-                .is_some()
-            {
-                break;
-            }
-            std::thread::sleep(Duration::from_millis(10));
-        }
+        wait_until(
+            &mut harness,
+            Duration::from_secs(3),
+            "JS plugin menu probe resolution",
+            || {
+                browser
+                    .context()
+                    .services()
+                    .menus
+                    .plugin_probe
+                    .current_resolved()
+                    .is_some()
+            },
+        );
 
         let (_, _, entries) =
             context_popup_entries(browser.context(), surface).expect("selection menu");
@@ -626,14 +664,12 @@ export default {{
 
         // 1. Trigger dynamic provider item and verify full WorkspacePluginHost round-trip.
         run_provider.run(());
-        let exec_deadline = Instant::now() + Duration::from_secs(5);
-        while Instant::now() < exec_deadline {
-            harness.settle(4);
-            if output_path.exists() && !browser.context().has_background_tasks_untracked() {
-                break;
-            }
-            std::thread::sleep(Duration::from_millis(20));
-        }
+        wait_until(
+            &mut harness,
+            Duration::from_secs(5),
+            "provider output and background task release",
+            || output_path.exists() && !browser.context().has_background_tasks_untracked(),
+        );
         assert_eq!(
             fs::read_to_string(&output_path).expect("provider output written"),
             "alpha|notes.txt|ok"
@@ -641,32 +677,32 @@ export default {{
 
         // 2. Trigger prompt action, confirm `Prompt::PluginInput` opens, then cancel via Escape/cancel_prompt.
         run_prompt.run(());
-        let prompt_deadline = Instant::now() + Duration::from_secs(3);
-        while Instant::now() < prompt_deadline {
-            harness.settle(4);
-            if matches!(
-                browser.context().prompts().active().get_untracked(),
-                Prompt::PluginInput(_)
-            ) {
-                break;
-            }
-            std::thread::sleep(Duration::from_millis(10));
-        }
+        wait_until(
+            &mut harness,
+            Duration::from_secs(3),
+            "Prompt::PluginInput to open",
+            || {
+                matches!(
+                    browser.context().prompts().active().get_untracked(),
+                    Prompt::PluginInput(_)
+                )
+            },
+        );
         assert!(matches!(
             browser.context().prompts().active().get_untracked(),
             Prompt::PluginInput(_)
         ));
         browser.context().cancel_prompt();
 
-        let cancel_deadline = Instant::now() + Duration::from_secs(3);
-        while Instant::now() < cancel_deadline {
-            harness.settle(4);
-            if prompt_cancelled_path.exists() && !browser.context().has_background_tasks_untracked()
-            {
-                break;
-            }
-            std::thread::sleep(Duration::from_millis(15));
-        }
+        wait_until(
+            &mut harness,
+            Duration::from_secs(3),
+            "cancelled prompt output and background task release",
+            || {
+                prompt_cancelled_path.exists()
+                    && !browser.context().has_background_tasks_untracked()
+            },
+        );
         assert_eq!(
             fs::read_to_string(&prompt_cancelled_path).expect("cancelled prompt recorded"),
             "cancelled"

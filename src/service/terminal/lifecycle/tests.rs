@@ -76,14 +76,11 @@ fn service_runs_input_and_reports_exit_without_a_window() {
     let session = futures_lite::future::block_on(terminal.ready()).expect("ready session");
     assert_eq!(terminal.cwd(), directory.path());
     session.write(b"finish\r").expect("terminal input");
-    let deadline = std::time::Instant::now() + std::time::Duration::from_secs(5);
-    while terminal.status().is_running() {
-        assert!(
-            std::time::Instant::now() < deadline,
-            "the process should exit"
-        );
-        std::thread::sleep(std::time::Duration::from_millis(10));
-    }
+    runtime
+        .block_on(async {
+            tokio::time::timeout(std::time::Duration::from_secs(5), session.wait_stopped()).await
+        })
+        .expect("the process should exit");
     assert_eq!(
         terminal.status(),
         Status::Exited {
@@ -114,11 +111,10 @@ fn theme_queries_follow_updates_before_launch_and_without_a_view() {
     shell.args[1] = r"stty -echo -icanon min 1 time 0
 printf '\033]10;?\033\\'
 dd bs=1 count=25 of=start.reply 2>/dev/null
-: > start.done
+printf '\033]2;START_DONE\007'
 read go
 printf '\033]10;?\033\\\033]11;?\033\\\033]4;1;?\033\\'
 dd bs=1 count=76 of=live.reply 2>/dev/null
-: > live.done
 "
     .into();
     let (terminal, launch) = Terminal::prepare(tasks.clone(), options);
@@ -132,7 +128,20 @@ dd bs=1 count=76 of=live.reply 2>/dev/null
     );
     launch.run();
     let session = futures_lite::future::block_on(terminal.ready()).expect("ready session");
-    wait_for_file(&directory.path().join("start.done"));
+    let mut updates = session.updates();
+    runtime
+        .block_on(async {
+            tokio::time::timeout(
+                std::time::Duration::from_secs(5),
+                updates.wait_for(|&stopped| {
+                    stopped || terminal.title().as_deref() == Some("START_DONE")
+                }),
+            )
+            .await
+        })
+        .expect("startup shell query timed out")
+        .expect("terminal updates channel stayed open");
+    assert_eq!(terminal.title().as_deref(), Some("START_DONE"));
     assert_eq!(
         std::fs::read(directory.path().join("start.reply")).expect("startup reply"),
         b"\x1b]10;rgb:1212/3434/5656\x1b\\"
@@ -146,24 +155,16 @@ dd bs=1 count=76 of=live.reply 2>/dev/null
         }; COUNT],
     );
     session.write(b"go\n").expect("release query barrier");
-    wait_for_file(&directory.path().join("live.done"));
+    runtime
+        .block_on(async {
+            tokio::time::timeout(std::time::Duration::from_secs(5), session.wait_stopped()).await
+        })
+        .expect("live shell query timed out");
     assert_eq!(
         std::fs::read(directory.path().join("live.reply")).expect("live replies"),
         b"\x1b]10;rgb:abab/cdcd/efef\x1b\\\x1b]11;rgb:abab/cdcd/efef\x1b\\\x1b]4;1;rgb:abab/cdcd/efef\x1b\\"
     );
     futures_lite::future::block_on(terminal.shutdown());
-}
-
-#[cfg(unix)]
-fn wait_for_file(path: &std::path::Path) {
-    let deadline = std::time::Instant::now() + std::time::Duration::from_secs(5);
-    while !path.exists() {
-        assert!(
-            std::time::Instant::now() < deadline,
-            "shell query timed out"
-        );
-        std::thread::sleep(std::time::Duration::from_millis(10));
-    }
 }
 
 #[cfg(unix)]

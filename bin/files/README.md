@@ -18,7 +18,7 @@ Native file manager and desktop file picker built with `zgui`.
 | **File operations** | Copy, cut, paste, undo/redo, rename (`F2`), new folder (`Ctrl+Shift+N`), copy paths (`Ctrl+Shift+C`), non-destructive paste conflict prompts (never silently overwrites), FreeDesktop Trash 1.0 + permanent delete confirmation (`Shift+Delete`). |
 | **Preview & inspection** | Toggleable details pane (`Ctrl+P`) with image (including SVG/SVGZ), video, audio (tags & cover art), and text header previews plus standard `~/.cache/thumbnails/` caching. |
 | **Keyboard navigation** | Full keyboard traversal across sidebar, tabs, content view, menus, and dialogs, with shortcut hints and `Alt` mnemonics. |
-| **Built-in terminal** | Window-owned bottom terminal dock (`Ctrl+\``) tracking the active directory, with configurable shell and font. |
+| **Built-in terminal** | Window-owned bottom terminal dock (``Ctrl+` ``) tracking the active directory, with configurable shell and font. |
 | **Plugins & scripts** | Embedded QuickJS-NG ES-module context-menu plugins (`plugins/`) with async probes, dynamic submenus, and native workspace/UI APIs, plus zero-config drop-in `scripts/` with live hot-reload. |
 | **Volumes & network** | Removable volumes via UDisks2 (mount/unmount/unlock), native SFTP (`sftp://`) and SMB (`smb://`) browsing and file copy, optional `user.xdg.tags` / Baloo tags. |
 | **Desktop integration** | `org.freedesktop.FileManager1` ("Show in Folder"), Wayland drag-and-drop and multi-MIME clipboard, native CLI picker (`--pick-file` / `--pick-directory`), and system file dialogs via **GDS Portal**. |
@@ -52,7 +52,7 @@ gds-files --pick-file --multiple --filter 'Images:*.png,*.jpg,*.webp'
 gds-files --pick-directory "$HOME/Documents"
 ```
 
-Confirming writes JSON to stdout and exits; canceling outputs no selection. See [File Picker Reference](../../docs/apps/files/picker.md).
+Confirming writes JSON to stdout and exits; canceling outputs no selection. Run `gds-files --help` for CLI picker options.
 
 ## Appearance & Themes
 
@@ -97,8 +97,6 @@ Confirming writes JSON to stdout and exits; canceling outputs no selection. See 
 | **Common Extended Attributes (`user.xdg.*`, `user.mime_type`)** | Supported | Reads `user.mime_type`, `user.xdg.tags`, `comment`, `origin.url`, `referrer.url`, `origin.email.*`, and `user.charset`. |
 | **DE-specific dialects (`.directory`, GTK/KDE shared bookmarks, `x-gvfs-*`)** | Not implemented | Kept out of core; `.hidden` lists and GNOME/KDE clipboard cut/copy MIME types are supported for interoperability. |
 
-See the full [FreeDesktop / XDG Compliance Review](../../docs/apps/files/freedesktop-compliance.md) for item-by-item details.
-
 ## Current Scope & Limitations
 
 | Area | Current status |
@@ -111,7 +109,6 @@ See the full [FreeDesktop / XDG Compliance Review](../../docs/apps/files/freedes
 ## Related Documentation
 
 - [Installation, Data & Debug](../../docs/install.md) — Nix, `install.sh`, XDG paths, `--enable-logs`, and source builds
-- [Files Technical Overview](../../docs/apps/files/README.md) — URI model, inspection pipeline, clipboard/D&D, and subsystem docs
 - [JavaScript Plugins & Scripts](../../docs/apps/files/plugins-js.md) — QuickJS-NG `plugins/` API, TypeScript declarations (`--print-plugin-types`), and drop-in `scripts/`
 - [Capture Guide](docs/assets/capture.md) — reproducing screenshots and GIFs
 - [License (Apache-2.0)](../../LICENSE)

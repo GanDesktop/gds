@@ -1,0 +1,22 @@
+BEGIN:VCALENDAR
+VERSION:2.0
+PRODID:-//GanDesktop//GDS Calendar//EN
+CALSCALE:GREGORIAN
+BEGIN:VEVENT
+UID:hokkaido-winter-cabin-2026@personal.local
+DTSTAMP:20261205T080000Z
+SEQUENCE:0
+DTSTART;VALUE=DATE:20261224
+DTEND;VALUE=DATE:20261228
+SUMMARY:Hokkaido Winter Cabin Trip
+DESCRIPTION:Four-day snow retreat in Furano — offline reading\, onsen\, and slow mornings.
+LOCATION:Furano\, Hokkaido
+CATEGORIES:travel,vacation
+STATUS:CONFIRMED
+BEGIN:VALARM
+ACTION:DISPLAY
+DESCRIPTION:Check flight boarding pass and snow boots
+TRIGGER:-P1D
+END:VALARM
+END:VEVENT
+END:VCALENDAR

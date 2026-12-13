@@ -35,16 +35,81 @@ fn options(cwd: PathBuf, script: &str) -> SpawnOptions {
     }
 }
 
+const PTY_WAIT_TIMEOUT: Duration = Duration::from_secs(8);
+
 #[track_caller]
-fn wait_until(mut predicate: impl FnMut() -> bool) {
-    let deadline = Instant::now() + Duration::from_secs(8);
+fn wait_for_update(
+    runtime: &tokio::runtime::Runtime,
+    updates: &mut tokio::sync::watch::Receiver<bool>,
+    mut predicate: impl FnMut(bool) -> bool,
+) {
+    runtime
+        .block_on(async {
+            tokio::time::timeout(
+                PTY_WAIT_TIMEOUT,
+                updates.wait_for(|&stopped| predicate(stopped)),
+            )
+            .await
+        })
+        .expect("PTY condition did not become true within 8 seconds")
+        .expect("terminal updates channel stayed open");
+}
+
+#[track_caller]
+fn wait_for_session(
+    runtime: &tokio::runtime::Runtime,
+    session: &Session,
+    mut predicate: impl FnMut() -> bool,
+) {
+    let mut updates = session.updates();
+    wait_for_update(runtime, &mut updates, |_| predicate());
+}
+
+#[cfg(target_os = "linux")]
+#[track_caller]
+fn wait_for_proc_condition(mut predicate: impl FnMut() -> bool) {
+    let deadline = Instant::now() + PTY_WAIT_TIMEOUT;
     while !predicate() {
         assert!(
             Instant::now() < deadline,
-            "PTY condition did not become true within 8 seconds"
+            "process condition did not become true within 8 seconds"
         );
-        std::thread::sleep(Duration::from_millis(10));
+        std::thread::yield_now();
     }
+}
+
+#[cfg(target_os = "linux")]
+#[track_caller]
+fn wait_for_job_exit(runtime: &tokio::runtime::Runtime, pid: i32) {
+    use std::os::fd::{FromRawFd, OwnedFd};
+
+    if matches!(process_state(pid), None | Some('Z')) {
+        return;
+    }
+    // SAFETY: Linux `pidfd_open(pid, 0)` returns a new owned file descriptor or -1 on error.
+    let raw_fd = unsafe { nix::libc::syscall(nix::libc::SYS_pidfd_open, pid, 0_u32) };
+    if raw_fd >= 0 {
+        // SAFETY: `raw_fd` is a valid newly created fd owned exclusively by this scope.
+        let pidfd = unsafe { OwnedFd::from_raw_fd(raw_fd as i32) };
+        runtime.block_on(async move {
+            // SAFETY: `AsyncFd` owns `pidfd` for its entire registration lifetime.
+            let async_fd = unsafe {
+                tokio::io::unix::AsyncFd::register_with_interest(
+                    pidfd,
+                    tokio::io::Interest::READABLE,
+                )
+            }
+            .expect("register pidfd with Tokio reactor");
+            let mut ready = tokio::time::timeout(PTY_WAIT_TIMEOUT, async_fd.readable())
+                .await
+                .expect("background job did not exit within 8 seconds")
+                .expect("pidfd became readable");
+            ready.retain_ready();
+        });
+    } else if std::io::Error::last_os_error().raw_os_error() == Some(nix::libc::ESRCH) {
+        return;
+    }
+    wait_for_proc_condition(|| matches!(process_state(pid), None | Some('Z')));
 }
 
 fn screen(session: &Session) -> String {
@@ -71,14 +136,14 @@ fn test_tasks() -> (tokio::runtime::Runtime, crate::service::task_manager::Scope
     (runtime, tasks)
 }
 
-fn wait_for_exit(session: &Session) -> Status {
-    wait_until(|| !session.is_running());
+fn wait_for_exit(runtime: &tokio::runtime::Runtime, session: &Session) -> Status {
+    wait_for_session(runtime, session, || !session.is_running());
     session.status()
 }
 
 #[test]
 fn real_pty_preserves_split_utf8_wide_cells_ansi_and_exit_status() {
-    let (_runtime, tasks) = test_tasks();
+    let (runtime, tasks) = test_tasks();
     let directory = tempfile::tempdir().expect("test directory");
     let session = Session::spawn(
         &tasks,
@@ -89,7 +154,7 @@ fn real_pty_preserves_split_utf8_wide_cells_ansi_and_exit_status() {
     )
     .expect("spawn PTY");
     assert_eq!(
-        wait_for_exit(&session),
+        wait_for_exit(&runtime, &session),
         Status::Exited {
             code: 7,
             signal: None
@@ -117,7 +182,7 @@ fn real_pty_preserves_split_utf8_wide_cells_ansi_and_exit_status() {
 
 #[test]
 fn real_pty_starts_in_literal_directory_and_resizes_kernel_and_grid() {
-    let (_runtime, tasks) = test_tasks();
+    let (runtime, tasks) = test_tasks();
     let parent = tempfile::tempdir().expect("test directory");
     let directory = parent.path().join("space ' ; $ directory");
     std::fs::create_dir(&directory).expect("literal directory");
@@ -126,14 +191,16 @@ fn real_pty_starts_in_literal_directory_and_resizes_kernel_and_grid() {
         "stty -echo; printf 'READY\\n'; read value; printf 'SIZE:'; stty size; printf 'CWD:'; pwd",
     ))
     .expect("spawn PTY");
-    wait_until(|| screen(&session).contains("READY"));
+    wait_for_session(&runtime, &session, || screen(&session).contains("READY"));
     session
         .resize_with_pixels(103, 37, 8, 16)
         .expect("queue resize");
-    wait_until(|| session.with_term(|term| term.columns() == 103 && term.screen_lines() == 37));
+    wait_for_session(&runtime, &session, || {
+        session.with_term(|term| term.columns() == 103 && term.screen_lines() == 37)
+    });
     session.write(b"go\n").expect("write to resized PTY");
     assert_eq!(
-        wait_for_exit(&session),
+        wait_for_exit(&runtime, &session),
         Status::Exited {
             code: 0,
             signal: None
@@ -149,13 +216,13 @@ fn real_pty_starts_in_literal_directory_and_resizes_kernel_and_grid() {
 
 #[test]
 fn real_pty_query_responses_return_through_writer() {
-    let (_runtime, tasks) = test_tasks();
+    let (runtime, tasks) = test_tasks();
     let directory = tempfile::tempdir().expect("test directory");
     let session = Session::spawn(&tasks, options(directory.path().to_owned(),
         r"stty -echo -icanon min 1 time 0; printf '\033[6n'; dd bs=1 count=6 2>/dev/null | od -An -tx1"))
         .expect("spawn PTY");
     assert_eq!(
-        wait_for_exit(&session),
+        wait_for_exit(&runtime, &session),
         Status::Exited {
             code: 0,
             signal: None
@@ -169,17 +236,17 @@ fn real_pty_query_responses_return_through_writer() {
 
 #[test]
 fn real_pty_control_c_is_a_terminal_signal_not_a_text_command() {
-    let (_runtime, tasks) = test_tasks();
+    let (runtime, tasks) = test_tasks();
     let directory = tempfile::tempdir().expect("test directory");
     let session = Session::spawn(&tasks, options(
         directory.path().to_owned(),
         "stty -echo; trap 'printf SIGNAL; exit 42' INT; printf READY; while :; do read value; done",
     ))
     .expect("spawn PTY");
-    wait_until(|| screen(&session).contains("READY"));
+    wait_for_session(&runtime, &session, || screen(&session).contains("READY"));
     session.write(&[3]).expect("send VINTR");
     assert_eq!(
-        wait_for_exit(&session),
+        wait_for_exit(&runtime, &session),
         Status::Exited {
             code: 42,
             signal: None
@@ -222,7 +289,7 @@ fn invalid_cwd_and_shell_fail_instead_of_falling_back() {
 
 #[test]
 fn explicit_invalid_executable_reports_spawn_failure() {
-    let (_runtime, tasks) = test_tasks();
+    let (runtime, tasks) = test_tasks();
     use std::os::unix::fs::PermissionsExt;
     let directory = tempfile::tempdir().expect("test directory");
     let executable = directory.path().join("bad-interpreter");
@@ -239,7 +306,7 @@ fn explicit_invalid_executable_reports_spawn_failure() {
         Err(Error::Pty(_)) => {}
         Err(error) => panic!("Expected an exec/PTY failure, got {error:?}"),
         Ok(session) => {
-            let status = wait_for_exit(&session);
+            let status = wait_for_exit(&runtime, &session);
             panic!(
                 "The invalid interpreter unexpectedly launched: {status:?}; output={:?}",
                 screen(&session)
@@ -251,7 +318,7 @@ fn explicit_invalid_executable_reports_spawn_failure() {
 #[cfg(target_os = "linux")]
 #[test]
 fn final_handle_drop_stops_jobs_and_reaps_direct_child_without_worker_arc_cycle() {
-    let (_runtime, tasks) = test_tasks();
+    let (runtime, tasks) = test_tasks();
     use nix::{
         errno::Errno,
         sys::wait::{WaitPidFlag, waitpid},
@@ -267,7 +334,7 @@ fn final_handle_drop_stops_jobs_and_reaps_direct_child_without_worker_arc_cycle(
         ),
     )
     .expect("spawn PTY");
-    wait_until(|| screen(&session).contains("READY"));
+    wait_for_session(&runtime, &session, || screen(&session).contains("READY"));
     let pid: i32 = std::fs::read_to_string(directory.path().join("shell.pid"))
         .expect("shell pid")
         .trim()
@@ -279,7 +346,7 @@ fn final_handle_drop_stops_jobs_and_reaps_direct_child_without_worker_arc_cycle(
         .parse()
         .expect("numeric background job pid");
     let clone = session.clone();
-    let updates = session.updates();
+    let mut updates = session.updates();
     drop(session);
     assert!(
         clone.is_running(),
@@ -291,18 +358,18 @@ fn final_handle_drop_stops_jobs_and_reaps_direct_child_without_worker_arc_cycle(
         before_drop.elapsed() < Duration::from_millis(100),
         "Drop must not wait for termination grace"
     );
-    wait_until(|| *updates.borrow());
+    wait_for_update(&runtime, &mut updates, |stopped| stopped);
     assert_eq!(
         waitpid(Pid::from_raw(pid), Some(WaitPidFlag::WNOHANG)),
         Err(Errno::ECHILD),
         "worker must reap its direct child"
     );
-    wait_until(|| matches!(process_state(job), None | Some('Z')));
+    wait_for_job_exit(&runtime, job);
 }
 
 #[test]
 fn output_flood_preserves_tail_and_bounds_scrollback() {
-    let (_runtime, tasks) = test_tasks();
+    let (runtime, tasks) = test_tasks();
     let directory = tempfile::tempdir().expect("test directory");
     let mut spawn = options(
         directory.path().to_owned(),
@@ -311,7 +378,7 @@ fn output_flood_preserves_tail_and_bounds_scrollback() {
     spawn.scrollback = 64;
     let session = Session::spawn(&tasks, spawn).expect("spawn PTY");
     assert_eq!(
-        wait_for_exit(&session),
+        wait_for_exit(&runtime, &session),
         Status::Exited {
             code: 0,
             signal: None
@@ -342,8 +409,12 @@ fn application_quit_waits_for_workers_and_rejects_later_spawns() {
         ),
     )
     .expect("spawn dropped PTY");
-    wait_until(|| screen(&live_session).contains("READY"));
-    wait_until(|| screen(&dropped_session).contains("READY"));
+    wait_for_session(&runtime, &live_session, || {
+        screen(&live_session).contains("READY")
+    });
+    wait_for_session(&runtime, &dropped_session, || {
+        screen(&dropped_session).contains("READY")
+    });
     let live_pid: i32 = std::fs::read_to_string(directory.path().join("live.pid"))
         .expect("live shell pid")
         .trim()
@@ -380,7 +451,7 @@ fn application_quit_waits_for_workers_and_rejects_later_spawns() {
     )
     .expect("new Scope in the same process must accept spawns after shutdown");
     assert_eq!(
-        wait_for_exit(&reopened),
+        wait_for_exit(&runtime, &reopened),
         Status::Exited {
             code: 0,
             signal: None
@@ -392,7 +463,7 @@ fn application_quit_waits_for_workers_and_rejects_later_spawns() {
 
 #[test]
 fn theme_changes_during_startup_preserve_osc_overrides_until_reset() {
-    let (_runtime, tasks) = test_tasks();
+    let (runtime, tasks) = test_tasks();
     use alacritty_terminal::{term::color::COUNT, vte::ansi::Rgb};
     let directory = tempfile::tempdir().expect("query working directory");
     let mut options = options(
@@ -422,7 +493,9 @@ dd bs=1 count=51 of=reset.reply 2>/dev/null
     );
     let session =
         Session::spawn_with_palette(&tasks, options, launch_palette).expect("spawn query PTY");
-    wait_until(|| session.title().as_deref() == Some("OVERRIDDEN"));
+    wait_for_session(&runtime, &session, || {
+        session.title().as_deref() == Some("OVERRIDDEN")
+    });
     assert_eq!(
         std::fs::read(directory.path().join("start.reply")).expect("startup palette reply"),
         b"\x1b]10;rgb:7878/9a9a/bcbc\x1b\\"
@@ -436,7 +509,7 @@ dd bs=1 count=51 of=reset.reply 2>/dev/null
     );
     session.write(b"go\n").expect("release query barrier");
     assert!(matches!(
-        wait_for_exit(&session),
+        wait_for_exit(&runtime, &session),
         Status::Exited { code: 0, .. }
     ));
     assert_eq!(
@@ -453,7 +526,7 @@ dd bs=1 count=51 of=reset.reply 2>/dev/null
 #[cfg(target_os = "linux")]
 #[test]
 fn shutdown_cleans_foreground_background_and_stopped_job_groups_before_completion() {
-    let (_runtime, tasks) = test_tasks();
+    let (runtime, tasks) = test_tasks();
     use nix::{
         errno::Errno,
         sys::wait::{WaitPidFlag, waitpid},
@@ -476,11 +549,11 @@ echo $$ > shell.pid
         ),
     )
     .expect("spawn job-control PTY");
-    wait_until(|| screen(&session).contains("READY"));
+    wait_for_session(&runtime, &session, || screen(&session).contains("READY"));
     let pid = |name: &str| -> i32 {
         let path = directory.path().join(format!("{name}.pid"));
         let mut value = None;
-        wait_until(|| {
+        wait_for_proc_condition(|| {
             value = std::fs::read_to_string(&path)
                 .ok()
                 .and_then(|text| text.trim().parse().ok());
@@ -492,7 +565,7 @@ echo $$ > shell.pid
     let stopped = pid("stopped");
     let background = pid("background");
     let foreground = pid("foreground");
-    wait_until(|| process_state(stopped) == Some('T'));
+    wait_for_proc_condition(|| process_state(stopped) == Some('T'));
     for job in [stopped, background, foreground] {
         assert_eq!(
             nix::unistd::getsid(Some(Pid::from_raw(job)))
@@ -509,15 +582,15 @@ echo $$ > shell.pid
         );
     }
     session.terminate();
-    let done = session.updates();
-    wait_until(|| *done.borrow());
+    let mut done = session.updates();
+    wait_for_update(&runtime, &mut done, |stopped| stopped);
     assert_eq!(
         waitpid(Pid::from_raw(shell), Some(WaitPidFlag::WNOHANG)),
         Err(Errno::ECHILD),
         "cleanup completion must follow direct-child reap"
     );
     for job in [stopped, background, foreground] {
-        wait_until(|| matches!(process_state(job), None | Some('Z')));
+        wait_for_job_exit(&runtime, job);
     }
 }
 
@@ -546,13 +619,13 @@ fn process_state(pid: i32) -> Option<char> {
 
 #[test]
 fn osc52_requests_are_disabled_while_regular_queries_still_work() {
-    let (_runtime, tasks) = test_tasks();
+    let (runtime, tasks) = test_tasks();
     let directory = tempfile::tempdir().expect("OSC52 directory");
     let session = Session::spawn(&tasks, options(directory.path().to_owned(),
         r"stty -echo -icanon min 1 time 0; printf '\033]52;c;c2VjcmV0\033\\\033]52;c;?\033\\\033[6n'; dd bs=1 count=6 of=reply 2>/dev/null"))
         .expect("spawn OSC52 PTY");
     assert!(matches!(
-        wait_for_exit(&session),
+        wait_for_exit(&runtime, &session),
         Status::Exited { code: 0, .. }
     ));
     assert_eq!(
@@ -564,26 +637,26 @@ fn osc52_requests_are_disabled_while_regular_queries_still_work() {
 
 #[test]
 fn query_response_flood_is_bounded_and_completes_cleanup() {
-    let (_runtime, tasks) = test_tasks();
+    let (runtime, tasks) = test_tasks();
     let directory = tempfile::tempdir().expect("query flood directory");
     let session = Session::spawn(&tasks, options(directory.path().to_owned(),
         r"stty -echo -icanon min 1 time 0; while :; do printf '\033[6n\033[6n\033[6n\033[6n\033[6n\033[6n\033[6n\033[6n'; done"))
         .expect("spawn query flood PTY");
     assert!(
-        matches!(wait_for_exit(&session), Status::Failed(error) if error.contains("response queue")),
+        matches!(wait_for_exit(&runtime, &session), Status::Failed(error) if error.contains("response queue")),
         "a child that never consumes its replies must fail rather than grow an unbounded queue"
     );
     assert!(
         super::lock(&session.0.shared.state.control).response_bytes <= super::MAX_RESPONSE_BYTES
     );
-    let done = session.updates();
-    wait_until(|| *done.borrow());
+    let mut done = session.updates();
+    wait_for_update(&runtime, &mut done, |stopped| stopped);
 }
 
 #[cfg(target_os = "linux")]
 #[test]
 fn direct_exit_wakes_cleanup_while_a_background_job_holds_the_slave_open() {
-    let (_runtime, tasks) = test_tasks();
+    let (runtime, tasks) = test_tasks();
     let directory = tempfile::tempdir().expect("child exit directory");
     let session = Session::spawn(
         &tasks,
@@ -594,7 +667,7 @@ fn direct_exit_wakes_cleanup_while_a_background_job_holds_the_slave_open() {
     )
     .expect("spawn inherited-slave PTY");
     assert_eq!(
-        wait_for_exit(&session),
+        wait_for_exit(&runtime, &session),
         Status::Exited {
             code: 9,
             signal: None
@@ -606,14 +679,14 @@ fn direct_exit_wakes_cleanup_while_a_background_job_holds_the_slave_open() {
         .trim()
         .parse()
         .expect("numeric pid");
-    let done = session.updates();
-    wait_until(|| *done.borrow());
-    wait_until(|| matches!(process_state(job), None | Some('Z')));
+    let mut done = session.updates();
+    wait_for_update(&runtime, &mut done, |stopped| stopped);
+    wait_for_job_exit(&runtime, job);
 }
 
 #[test]
 fn synchronized_output_deadline_flushes_without_further_pty_activity() {
-    let (_runtime, tasks) = test_tasks();
+    let (runtime, tasks) = test_tasks();
     let directory = tempfile::tempdir().expect("synchronized output directory");
     let session = Session::spawn(
         &tasks,
@@ -625,16 +698,16 @@ fn synchronized_output_deadline_flushes_without_further_pty_activity() {
     .expect("spawn synchronized output PTY");
     // The child neither ends sync mode nor writes more bytes. Only the parser's
     // deadline can make its buffered text visible before we close the session.
-    wait_until(|| screen(&session).contains("DEADLINE"));
+    wait_for_session(&runtime, &session, || screen(&session).contains("DEADLINE"));
     assert!(session.is_running());
     session.terminate();
-    let done = session.updates();
-    wait_until(|| *done.borrow());
+    let mut done = session.updates();
+    wait_for_update(&runtime, &mut done, |stopped| stopped);
 }
 
 #[test]
 fn queued_responses_precede_queued_input_on_the_real_pty() {
-    let (_runtime, tasks) = test_tasks();
+    let (runtime, tasks) = test_tasks();
     let directory = tempfile::tempdir().expect("priority directory");
     let session = Session::spawn(
         &tasks,
@@ -644,7 +717,7 @@ fn queued_responses_precede_queued_input_on_the_real_pty() {
         ),
     )
     .expect("spawn priority PTY");
-    wait_until(|| screen(&session).contains("READY"));
+    wait_for_session(&runtime, &session, || screen(&session).contains("READY"));
     {
         // Admit both queues atomically so thread scheduling cannot choose the
         // input before the reply exists. Assert the wire, not queue internals.
@@ -656,7 +729,7 @@ fn queued_responses_precede_queued_input_on_the_real_pty() {
     }
     session.0.shared.state.wake();
     assert!(matches!(
-        wait_for_exit(&session),
+        wait_for_exit(&runtime, &session),
         Status::Exited { code: 0, .. }
     ));
     assert_eq!(
@@ -667,7 +740,7 @@ fn queued_responses_precede_queued_input_on_the_real_pty() {
 
 #[test]
 fn input_backpressure_is_atomic() {
-    let (_runtime, tasks) = test_tasks();
+    let (runtime, tasks) = test_tasks();
     let directory = tempfile::tempdir().expect("test directory");
     let session = Session::spawn(
         &tasks,
@@ -677,7 +750,7 @@ fn input_backpressure_is_atomic() {
         ),
     )
     .expect("spawn PTY");
-    wait_until(|| screen(&session).contains("READY"));
+    wait_for_session(&runtime, &session, || screen(&session).contains("READY"));
     assert!(matches!(
         session.write(&vec![b'x'; 4 * 1024 * 1024 + 1]),
         Err(Error::InputQueueFull)
@@ -685,13 +758,16 @@ fn input_backpressure_is_atomic() {
     assert_eq!(super::lock(&session.0.shared.state.control).input_bytes, 0);
     session.terminate();
     session.terminate();
-    assert!(matches!(wait_for_exit(&session), Status::Exited { .. }));
+    assert!(matches!(
+        wait_for_exit(&runtime, &session),
+        Status::Exited { .. }
+    ));
 }
 
 #[cfg(target_os = "linux")]
 #[test]
 fn clean_shell_exit_still_reaps_session_background_jobs() {
-    let (_runtime, tasks) = test_tasks();
+    let (runtime, tasks) = test_tasks();
     let directory = tempfile::tempdir().expect("test directory");
     let job_pid_file = directory.path().join("job.pid");
     let session = Session::spawn(
@@ -704,21 +780,21 @@ fn clean_shell_exit_still_reaps_session_background_jobs() {
         ),
     )
     .expect("spawn PTY");
-    let updates = session.updates();
+    let mut updates = session.updates();
     assert_eq!(
-        wait_for_exit(&session),
+        wait_for_exit(&runtime, &session),
         Status::Exited {
             code: 0,
             signal: None
         }
     );
-    wait_until(|| *updates.borrow());
+    wait_for_update(&runtime, &mut updates, |stopped| stopped);
     let job: i32 = std::fs::read_to_string(&job_pid_file)
         .expect("background job pid")
         .trim()
         .parse()
         .expect("numeric background job pid");
-    wait_until(|| matches!(process_state(job), None | Some('Z')));
+    wait_for_job_exit(&runtime, job);
 }
 
 #[cfg(target_os = "linux")]
@@ -735,7 +811,7 @@ fn parent_scope_shutdown_cascades_to_child_sessions_and_rejects_cancelled_spawns
         ),
     )
     .expect("spawn PTY in child scope");
-    wait_until(|| screen(&session).contains("READY"));
+    wait_for_session(&runtime, &session, || screen(&session).contains("READY"));
     let pid: i32 = std::fs::read_to_string(directory.path().join("shell.pid"))
         .expect("shell pid")
         .trim()
@@ -758,7 +834,7 @@ fn parent_scope_shutdown_cascades_to_child_sessions_and_rejects_cancelled_spawns
     let next = Session::spawn(&fresh, options(directory.path().to_owned(), "exit 0"))
         .expect("spawn in fresh scope");
     assert_eq!(
-        wait_for_exit(&next),
+        wait_for_exit(&runtime, &next),
         Status::Exited {
             code: 0,
             signal: None

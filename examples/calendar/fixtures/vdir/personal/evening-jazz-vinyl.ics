@@ -1,0 +1,17 @@
+BEGIN:VCALENDAR
+VERSION:2.0
+PRODID:-//GanDesktop//GDS Calendar//EN
+CALSCALE:GREGORIAN
+BEGIN:VEVENT
+UID:evening-jazz-vinyl-dec13@personal.local
+DTSTAMP:20261211T090000Z
+SEQUENCE:0
+DTSTART;TZID=Asia/Shanghai:20261213T190000
+DTEND;TZID=Asia/Shanghai:20261213T203000
+SUMMARY:Evening Jazz & Vinyl Listening
+DESCRIPTION:Bill Evans Trio Sunday session with friends.
+LOCATION:Blue Note Listening Bar
+CATEGORIES:music,evening
+STATUS:CONFIRMED
+END:VEVENT
+END:VCALENDAR

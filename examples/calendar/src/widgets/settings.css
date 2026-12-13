@@ -1,0 +1,96 @@
+.cal-sync-btn-group {
+    display: flex;
+    flex-direction: row;
+    flex-wrap: wrap;
+    align-items: center;
+    justify-content: flex-end;
+    gap: 8px;
+}
+
+.cal-sync-conflicts {
+    display: flex;
+    flex-direction: column;
+    gap: 10px;
+    padding: 8px 0px;
+    width: 100%;
+}
+
+.cal-sync-conflict-card {
+    display: flex;
+    flex-direction: column;
+    gap: 10px;
+    padding: 12px 14px;
+    border-radius: 8px;
+    border: 1px solid color-mix(in srgb, var(--gds-warning) 55%, var(--gds-border));
+    background-color: color-mix(in srgb, var(--gds-warning) 10%, var(--gds-surface));
+    box-sizing: border-box;
+    width: 100%;
+}
+
+.cal-sync-conflict-head {
+    display: flex;
+    flex-direction: row;
+    align-items: center;
+    gap: 8px;
+    min-width: 0px;
+}
+
+.cal-sync-conflict-icon {
+    color: var(--gds-warning);
+    flex-shrink: 0;
+}
+
+.cal-sync-conflict-title {
+    font-size: var(--gds-text-sm, 14px);
+    line-height: 20px;
+    font-weight: 600;
+    color: var(--gds-foreground);
+    flex-shrink: 0;
+}
+
+.cal-sync-conflict-grid {
+    display: flex;
+    flex-direction: row;
+    gap: 10px;
+    width: 100%;
+}
+
+.cal-sync-conflict-col {
+    display: flex;
+    flex-direction: column;
+    gap: 4px;
+    flex: 1 1 0px;
+    min-width: 0px;
+    padding: 8px 10px;
+    border-radius: 6px;
+    border: 1px solid var(--gds-border);
+    background-color: var(--gds-content);
+    box-sizing: border-box;
+}
+
+.cal-sync-conflict-label {
+    font-size: var(--gds-text-2xs, 10px);
+    line-height: 12px;
+    font-weight: 600;
+    color: var(--gds-muted-foreground);
+}
+
+.cal-sync-conflict-summary {
+    font-size: var(--gds-text-xs, 12px);
+    line-height: 16px;
+    font-weight: 600;
+    color: var(--gds-foreground);
+}
+
+.cal-sync-conflict-etag {
+    font-size: var(--gds-text-2xs, 10px);
+    line-height: 12px;
+    color: var(--gds-muted-foreground);
+}
+
+.cal-sync-conflict-actions {
+    display: flex;
+    flex-direction: row;
+    align-items: center;
+    gap: 8px;
+}

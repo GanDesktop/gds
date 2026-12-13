@@ -1,0 +1,141 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="256" height="256" viewBox="0 0 512 512">
+  <title>Calendar — ring-bound desk calendar</title>
+  <desc>A tactile ring-bound desk calendar with thick linen backing, stacked cream pages, terracotta header strip, brushed metal binding rings, printed date grid, and a gently curled page corner.</desc>
+  <defs>
+    <linearGradient id="board-edge" x1=".12" y1="0" x2=".86" y2="1">
+      <stop stop-color="#e5d5bf"/>
+      <stop offset=".55" stop-color="#cbb89f"/>
+      <stop offset="1" stop-color="#988670"/>
+    </linearGradient>
+    <linearGradient id="page-stack" x1="0" y1=".15" x2="1" y2=".92">
+      <stop stop-color="#e9dcc7"/>
+      <stop offset=".12" stop-color="#f6ead8"/>
+      <stop offset=".68" stop-color="#e6d6bf"/>
+      <stop offset="1" stop-color="#c9b69d"/>
+    </linearGradient>
+    <linearGradient id="under-sheet" x1=".1" y1="0" x2=".95" y2="1">
+      <stop stop-color="#efe3d1"/>
+      <stop offset=".62" stop-color="#e6d7c1"/>
+      <stop offset="1" stop-color="#d4c2a9"/>
+    </linearGradient>
+    <linearGradient id="front-paper" x1=".12" y1="0" x2=".84" y2="1">
+      <stop stop-color="#faf3e8"/>
+      <stop offset=".54" stop-color="#f2e6d5"/>
+      <stop offset="1" stop-color="#e5d6c1"/>
+    </linearGradient>
+    <linearGradient id="header-cloth" x1=".06" y1="0" x2=".88" y2="1">
+      <stop stop-color="#d2705a"/>
+      <stop offset=".48" stop-color="#bc5a45"/>
+      <stop offset="1" stop-color="#964232"/>
+    </linearGradient>
+    <linearGradient id="curl-face" x1=".15" y1=".15" x2=".88" y2=".88">
+      <stop stop-color="#fff8ee"/>
+      <stop offset=".46" stop-color="#e7d8c3"/>
+      <stop offset="1" stop-color="#c3b19a"/>
+    </linearGradient>
+    <linearGradient id="ring-metal" x1="0" y1=".5" x2="1" y2=".5">
+      <stop stop-color="#6f685f"/>
+      <stop offset=".24" stop-color="#d6cec2"/>
+      <stop offset=".46" stop-color="#fbf7f0"/>
+      <stop offset=".76" stop-color="#aba296"/>
+      <stop offset="1" stop-color="#5d564e"/>
+    </linearGradient>
+    <linearGradient id="ring-gloss" x1="0" y1="0" x2="0" y2="1">
+      <stop stop-color="#ffffff" stop-opacity=".55"/>
+      <stop offset=".38" stop-color="#ffffff" stop-opacity=".06"/>
+      <stop offset=".84" stop-color="#403932" stop-opacity=".22"/>
+      <stop offset="1" stop-color="#332c26" stop-opacity=".42"/>
+    </linearGradient>
+    <linearGradient id="today-tile" x1=".1" y1="0" x2=".9" y2="1">
+      <stop stop-color="#cf6a54"/>
+      <stop offset="1" stop-color="#ab4937"/>
+    </linearGradient>
+    <filter id="soft-shadow" filterUnits="userSpaceOnUse" x="0" y="0" width="512" height="512">
+      <feGaussianBlur stdDeviation="6"/>
+    </filter>
+    <filter id="edge-soft" filterUnits="userSpaceOnUse" x="0" y="0" width="512" height="512">
+      <feGaussianBlur stdDeviation="2.4"/>
+    </filter>
+    <path id="back-board" d="M108 114L412 114Q442 114 442 144L444 412Q444 444 412 444L114 444Q86 444 86 416L84 144Q84 114 108 114Z"/>
+    <path id="paper-block" d="M98 108L406 108Q432 108 432 134L434 402Q434 429 406 430L106 430Q82 430 82 406L80 134Q80 108 98 108Z"/>
+    <path id="sheet-full" d="M92 98L398 98Q424 98 424 124L424 394Q424 418 400 418L98 418Q74 418 74 394L74 124Q74 98 92 98Z"/>
+    <!-- Front sheet lifts cleanly at the bottom-right to reveal the next page underneath. -->
+    <path id="front-sheet" d="M92 98L398 98Q424 98 424 124L424 342Q424 358 412 370L368 408Q356 418 340 418L98 418Q74 418 74 394L74 124Q74 98 92 98Z"/>
+    <path id="curl-flap" d="M424 342Q422 352 404 352L362 352Q346 352 346 368L346 404Q346 416 338 418Q355 418 368 408L412 370Q424 358 424 342Z"/>
+    <path id="ring-left" d="M158 76Q158 60 172 60Q186 60 186 76L186 134Q186 148 172 148Q158 148 158 134Z"/>
+    <path id="ring-right" d="M312 76Q312 60 326 60Q340 60 340 76L340 134Q340 148 326 148Q312 148 312 134Z"/>
+    <clipPath id="clip-front"><use href="#front-sheet"/></clipPath>
+    <clipPath id="clip-under"><use href="#sheet-full"/></clipPath>
+  </defs>
+
+  <g transform="rotate(8 256 256)">
+    <!-- Thick cardboard backing and layered page stack. -->
+    <use href="#back-board" fill="url(#board-edge)"/>
+    <use href="#paper-block" fill="url(#page-stack)"/>
+    <path fill="none" stroke="#b6a28a" stroke-opacity=".45" stroke-width="2" d="M98 423L404 423Q426 423 428 400"/>
+
+    <!-- Underlying sheet visible behind the curled corner. -->
+    <use href="#sheet-full" fill="url(#under-sheet)"/>
+    <g clip-path="url(#clip-under)">
+      <path fill="#b8a895" opacity=".48" d="M360 364H398Q406 364 406 372V398Q406 406 398 406H360Q352 406 352 398V372Q352 364 360 364Z"/>
+      <use href="#front-sheet" transform="translate(3 5)" fill="#5c4c3c" opacity=".24" filter="url(#soft-shadow)"/>
+    </g>
+
+    <!-- Front paper sheet and terracotta linen top binding band. -->
+    <use href="#front-sheet" fill="url(#front-paper)"/>
+    <g clip-path="url(#clip-front)">
+      <rect x="74" y="98" width="350" height="92" fill="url(#header-cloth)"/>
+      <!-- Soft shadow cast by the thicker cloth header onto the cream page. -->
+      <rect x="74" y="190" width="350" height="10" fill="#6b4b3b" opacity=".18" filter="url(#edge-soft)"/>
+      <path fill="none" stroke="#f6c4b6" stroke-opacity=".62" stroke-width="3.5" d="M76 122Q76 100 98 100L400 100Q420 100 422 118"/>
+      <path fill="none" stroke="#fffaf2" stroke-opacity=".75" stroke-width="4" filter="url(#edge-soft)" d="M76 192L76 394Q76 416 98 416L336 416"/>
+      <path fill="none" stroke="#9e8c77" stroke-opacity=".28" stroke-width="6" filter="url(#edge-soft)" d="M422 190L422 344"/>
+
+      <!-- Recessed punched holes behind the metal binding rings. -->
+      <ellipse cx="172" cy="144" rx="19" ry="13" fill="#54251d"/>
+      <ellipse cx="326" cy="144" rx="19" ry="13" fill="#54251d"/>
+      <path fill="none" stroke="#e49482" stroke-opacity=".42" stroke-width="2.2" d="M155 150Q172 160 189 150"/>
+      <path fill="none" stroke="#e49482" stroke-opacity=".42" stroke-width="2.2" d="M309 150Q326 160 343 150"/>
+
+      <!-- Subtle cast shadows from the lifted page curl onto the front sheet. -->
+      <use href="#curl-flap" transform="translate(-5 4)" fill="#7a6854" opacity=".28" filter="url(#soft-shadow)"/>
+    </g>
+
+    <!-- Curled bottom-right page flap with warm underside shading. -->
+    <use href="#curl-flap" fill="url(#curl-face)"/>
+    <path fill="none" stroke="#fffaf2" stroke-opacity=".78" stroke-width="2" d="M422 344Q419 352 404 352L362 352Q346 352 346 368L346 404"/>
+
+    <!-- Tactile printed date grid (4 columns x 3 rows, centered; bottom-right yields to the curl). -->
+    <g fill="#92877c">
+      <!-- Row 1 -->
+      <rect x="117" y="222" width="54" height="44" rx="10" opacity=".42"/>
+      <rect x="187" y="222" width="54" height="44" rx="10" opacity=".76"/>
+      <rect x="257" y="222" width="54" height="44" rx="10" opacity=".76"/>
+      <rect x="327" y="222" width="54" height="44" rx="10" opacity=".76"/>
+      <!-- Row 2 (col 2 emphasized below as active Today badge) -->
+      <rect x="117" y="282" width="54" height="44" rx="10" opacity=".76"/>
+      <rect x="257" y="282" width="54" height="44" rx="10" opacity=".76"/>
+      <rect x="327" y="282" width="54" height="44" rx="10" opacity=".58"/>
+      <!-- Row 3 -->
+      <rect x="117" y="342" width="54" height="44" rx="10" opacity=".76"/>
+      <rect x="187" y="342" width="54" height="44" rx="10" opacity=".76"/>
+      <rect x="257" y="342" width="54" height="44" rx="10" opacity=".58"/>
+    </g>
+    <!-- Featured Today tile with crisp terracotta fill and warm paper pip. -->
+    <rect x="187" y="284" width="54" height="44" rx="10" fill="#6b3b2f" opacity=".18" filter="url(#edge-soft)"/>
+    <rect x="187" y="282" width="54" height="44" rx="10" fill="url(#today-tile)"/>
+    <circle cx="214" cy="304" r="9.5" fill="#faf3e8"/>
+
+    <!-- Twin brushed pewter binding rings with cast shadows onto the cloth header. -->
+    <g fill="#4c1f18" opacity=".32" filter="url(#soft-shadow)">
+      <use href="#ring-left" transform="translate(4 6)"/>
+      <use href="#ring-right" transform="translate(4 6)"/>
+    </g>
+    <use href="#ring-left" fill="url(#ring-metal)"/>
+    <use href="#ring-left" fill="url(#ring-gloss)"/>
+    <use href="#ring-right" fill="url(#ring-metal)"/>
+    <use href="#ring-right" fill="url(#ring-gloss)"/>
+    <path fill="none" stroke="#ffffff" stroke-opacity=".72" stroke-width="2.4" stroke-linecap="round" d="M167 66Q172 63 177 66"/>
+    <path fill="none" stroke="#ffffff" stroke-opacity=".72" stroke-width="2.4" stroke-linecap="round" d="M321 66Q326 63 331 66"/>
+  </g>
+</svg>

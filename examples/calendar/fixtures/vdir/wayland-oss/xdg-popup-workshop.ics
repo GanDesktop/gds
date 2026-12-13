@@ -1,0 +1,23 @@
+BEGIN:VCALENDAR
+VERSION:2.0
+PRODID:-//GanDesktop//GDS Calendar//EN
+CALSCALE:GREGORIAN
+BEGIN:VEVENT
+UID:xdg-popup-anchor-workshop@wayland.freedesktop.org
+DTSTAMP:20261212T070000Z
+SEQUENCE:0
+DTSTART;TZID=Asia/Shanghai:20261213T143000
+DTEND;TZID=Asia/Shanghai:20261213T151500
+SUMMARY:Wayland xdg-popup Anchor Workshop
+DESCRIPTION:Test constraint_adjustment flip/slide behavior for date picker popovers near tiling monitor edges.
+LOCATION:Matrix #wayland:gds.dev
+CONFERENCE;VALUE=URI;FEATURE=VIDEO:https://meet.freedesktop.org/xdg-popup
+CATEGORIES:wayland,xdg-shell
+STATUS:TENTATIVE
+BEGIN:VALARM
+ACTION:DISPLAY
+DESCRIPTION:xdg-popup Anchor Workshop in 10 minutes
+TRIGGER:-PT10M
+END:VALARM
+END:VEVENT
+END:VCALENDAR

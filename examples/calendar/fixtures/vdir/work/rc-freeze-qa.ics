@@ -1,0 +1,23 @@
+BEGIN:VCALENDAR
+VERSION:2.0
+PRODID:-//GanDesktop//GDS Calendar//EN
+CALSCALE:GREGORIAN
+BEGIN:VEVENT
+UID:rc-freeze-qa@gds.dev
+DTSTAMP:20261212T110000Z
+SEQUENCE:0
+DTSTART;TZID=Asia/Shanghai:20261218T100000
+DTEND;TZID=Asia/Shanghai:20261218T110000
+SUMMARY:Release Candidate Freeze & QA Signoff
+DESCRIPTION:Verify clippy clean build\, Nix packaging\, AppStream metadata validation\, and headless visual baselines.
+LOCATION:War Room 4F
+CONFERENCE;VALUE=URI;FEATURE=VIDEO:https://meet.gds.dev/rc-freeze
+CATEGORIES:release,qa
+STATUS:CONFIRMED
+BEGIN:VALARM
+ACTION:DISPLAY
+DESCRIPTION:RC Freeze in 15 minutes
+TRIGGER:-PT15M
+END:VALARM
+END:VEVENT
+END:VCALENDAR

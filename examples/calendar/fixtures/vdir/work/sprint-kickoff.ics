@@ -1,0 +1,23 @@
+BEGIN:VCALENDAR
+VERSION:2.0
+PRODID:-//GanDesktop//GDS Calendar//EN
+CALSCALE:GREGORIAN
+BEGIN:VEVENT
+UID:sprint-kickoff-dec14@gds.dev
+DTSTAMP:20261211T060000Z
+SEQUENCE:0
+DTSTART;TZID=Asia/Shanghai:20261214T100000
+DTEND;TZID=Asia/Shanghai:20261214T113000
+SUMMARY:Sprint 0.1 Kickoff & Milestone Board
+DESCRIPTION:Lock release scope\, verify Nix flake offline locks\, and assign headless E2E visual regressions.
+LOCATION:Main Auditorium
+CONFERENCE;VALUE=URI;FEATURE=VIDEO:https://meet.gds.dev/sprint-kickoff
+CATEGORIES:engineering,planning
+STATUS:CONFIRMED
+BEGIN:VALARM
+ACTION:DISPLAY
+DESCRIPTION:Sprint Kickoff in 15 minutes
+TRIGGER:-PT15M
+END:VALARM
+END:VEVENT
+END:VCALENDAR

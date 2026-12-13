@@ -1,0 +1,23 @@
+BEGIN:VCALENDAR
+VERSION:2.0
+PRODID:-//GanDesktop//GDS Calendar//EN
+CALSCALE:GREGORIAN
+BEGIN:VEVENT
+UID:wl-data-device-mime-sync@wayland.freedesktop.org
+DTSTAMP:20261212T073000Z
+SEQUENCE:0
+DTSTART;TZID=Asia/Shanghai:20261214T103000
+DTEND;TZID=Asia/Shanghai:20261214T111500
+SUMMARY:wl_data_device MIME Negotiation Sync
+DESCRIPTION:Align clipboard and drag-and-drop offer ordering for text/calendar\, text/uri-list\, and text/plain across GDS apps.
+LOCATION:Matrix #wayland-dnd:matrix.org
+CONFERENCE;VALUE=URI;FEATURE=VIDEO:https://meet.freedesktop.org/wl-dnd
+CATEGORIES:wayland,clipboard
+STATUS:CONFIRMED
+BEGIN:VALARM
+ACTION:DISPLAY
+DESCRIPTION:wl_data_device Sync in 10 minutes
+TRIGGER:-PT10M
+END:VALARM
+END:VEVENT
+END:VCALENDAR

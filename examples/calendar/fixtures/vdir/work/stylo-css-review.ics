@@ -1,0 +1,25 @@
+BEGIN:VCALENDAR
+VERSION:2.0
+PRODID:-//GanDesktop//GDS Calendar//EN
+CALSCALE:GREGORIAN
+BEGIN:VEVENT
+UID:stylo-css-grid-perf@gds.dev
+DTSTAMP:20261212T040000Z
+SEQUENCE:0
+DTSTART;TZID=Asia/Shanghai:20261213T113000
+DTEND;TZID=Asia/Shanghai:20261213T123000
+SUMMARY:Stylo CSS Grid Performance Review
+DESCRIPTION:Profile 6x7 month grid reflow and tabular-nums glyph caching under 1.25x and 1.5x fractional scaling.
+LOCATION:Room 302
+CONFERENCE;VALUE=URI;FEATURE=VIDEO:https://meet.gds.dev/stylo-perf
+CATEGORIES:engineering,rendering
+STATUS:CONFIRMED
+ORGANIZER;CN="Mei Zhou":mailto:mei@gds.dev
+ATTENDEE;ROLE=REQ-PARTICIPANT;PARTSTAT=ACCEPTED;CN="Atlas":mailto:atlas@gds.dev
+BEGIN:VALARM
+ACTION:DISPLAY
+DESCRIPTION:Stylo CSS Grid Performance Review in 10 minutes
+TRIGGER:-PT10M
+END:VALARM
+END:VEVENT
+END:VCALENDAR

@@ -66,5 +66,4 @@
 ## 相关文档
 
 - [安装、数据位置与调试](../../../../../docs/i18n/zh-CN/install.md) — Nix、原生包、XDG 路径、`--enable-logs` 与源码构建
-- [Images 功能与快捷键参考](../../../../../docs/apps/images/README.md) — 完整 CLI 参数、快捷键表与架构说明
 - [Apache-2.0 许可证](../../../../../LICENSE)

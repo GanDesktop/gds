@@ -1362,7 +1362,7 @@ fn directory_watch_banner_click_and_cached_export_workflows() {
     let extra_bytes = encode_solid(24, 24, [40, 180, 60, 255]);
     std::fs::write(&photo1, &initial_bytes).expect("write photo1");
 
-    let supervisor = Supervisor::new(false).expect("supervisor");
+    let supervisor = Supervisor::new(true).expect("supervisor");
     let tasks = supervisor.scope();
     let page_cell: Rc<RefCell<Option<Page>>> = Rc::new(RefCell::new(None));
     let page_view = Rc::clone(&page_cell);
@@ -1414,7 +1414,18 @@ fn directory_watch_banner_click_and_cached_export_workflows() {
             &mut harness,
             || {
                 page.path().as_ref() == Some(&photo1_driver)
-                    && page.window().directory_watch.borrow().is_some()
+                    && page
+                        .window()
+                        .directory_watch
+                        .borrow()
+                        .as_ref()
+                        .is_some_and(|active| {
+                            let tasks = active.owner.snapshot().tasks;
+                            tasks.iter().any(|t| t.name == "Watch image directory")
+                                && !tasks
+                                    .iter()
+                                    .any(|t| t.name == "Start image directory watch")
+                        })
             },
             "initial image and directory watcher active",
         );
@@ -1429,10 +1440,16 @@ fn directory_watch_banner_click_and_cached_export_workflows() {
             );
         }
 
-        // Allow async notify registration to bind, then add photo2.png and modify photo1.png.
-        std::thread::sleep(Duration::from_millis(120));
+        // The OS directory watch is now bound; add photo2.png and modify photo1.png
+        // with a deterministically advanced mtime so FileStamp always changes.
         std::fs::write(&photo2_driver, &extra_bytes).expect("write photo2");
         std::fs::write(&photo1_driver, &updated_for_driver).expect("modify photo1");
+        std::fs::OpenOptions::new()
+            .write(true)
+            .open(&photo1_driver)
+            .expect("open photo1 to advance mtime")
+            .set_modified(std::time::SystemTime::now() + Duration::from_secs(2))
+            .expect("advance photo1 mtime");
 
         wait_until(
             &mut harness,

@@ -366,16 +366,31 @@ async fn portal_snapshot_and_live_changes_share_one_subscription() {
     assert_eq!(prepared.mode(), Mode::Light);
     assert_eq!(prepared.contrast(), recovered.snapshot.contrast);
     // A standalone root can follow portal updates without configuring file-based hot reload.
+    struct AsyncFrameWaker(Arc<Notify>);
+    impl zgui::reactive::FrameWaker for AsyncFrameWaker {
+        fn wake(&self) {
+            self.0.notify_one();
+        }
+    }
+    let frame_wake = Arc::new(Notify::new());
+    zgui::reactive::set_frame_waker(Arc::new(AsyncFrameWaker(frame_wake.clone())));
     let theme = gds.appearance().theme();
     assert_eq!(theme.mode_untracked(), Mode::Dark);
     theme.refresh_for_portal(crate::appearance::theme::PortalRefresh::ColorScheme);
     tokio::time::timeout(Duration::from_secs(5), async {
         loop {
-            zgui::reactive::flush();
+            let notified = frame_wake.notified();
+            tokio::pin!(notified);
+            notified.as_mut().enable();
+            let outcome = zgui::reactive::flush();
             if theme.mode_untracked() == prepared.mode() {
                 break;
             }
-            tokio::time::sleep(Duration::from_millis(1)).await;
+            if outcome.needs_another_frame {
+                tokio::task::yield_now().await;
+                continue;
+            }
+            notified.await;
         }
     })
     .await

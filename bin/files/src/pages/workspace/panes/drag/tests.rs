@@ -10,6 +10,46 @@ use crate::{
     shared::lib::selection::Selection,
 };
 
+fn wait_until<A: zgui::platform::AppHandler>(
+    harness: &mut zgui_platform_headless::Harness<A>,
+    timeout: std::time::Duration,
+    description: &str,
+    mut ready: impl FnMut() -> bool,
+) {
+    let deadline = std::time::Instant::now() + timeout;
+    'wait: loop {
+        harness.pump();
+        let outcome = zgui::reactive::flush();
+        if ready() {
+            break 'wait;
+        }
+        if outcome.needs_another_frame {
+            assert!(
+                std::time::Instant::now() < deadline,
+                "timed out waiting for {description}"
+            );
+            continue;
+        }
+        let surfaces = harness.platform().offscreens();
+        while !harness.platform().has_pending_wakes()
+            && !surfaces.iter().any(|surface| surface.has_pending_redraw())
+        {
+            if ready() {
+                break 'wait;
+            }
+            assert!(
+                std::time::Instant::now() < deadline,
+                "timed out waiting for {description}"
+            );
+            std::thread::yield_now();
+        }
+        assert!(
+            std::time::Instant::now() < deadline,
+            "timed out waiting for {description}"
+        );
+    }
+}
+
 fn sample_entry(index: usize) -> Entry {
     let name = format!("file-{index:04}.txt");
     Entry::new(
@@ -552,7 +592,7 @@ fn external_drop_failures_report_localized_notices_and_skip_same_dir_noop() {
 #[test]
 fn native_wayland_hover_reject_then_cancel_reports_into_self_notice() {
     use std::rc::Rc;
-    use std::time::{Duration, Instant};
+    use std::time::Duration;
 
     use gds::app::Gds;
     use gds::i18n::Language;
@@ -635,13 +675,9 @@ fn native_wayland_hover_reject_then_cancel_reports_into_self_notice() {
         harness.settle(16);
 
         let browser = browser_slot.borrow().clone().expect("browser constructed");
-        let deadline = Instant::now() + Duration::from_secs(3);
-        while browser.read_untracked(|state| state.tab().rows.is_empty()) {
-            assert!(Instant::now() < deadline, "timed out waiting for rows");
-            harness.advance(Duration::from_millis(25));
-            harness.pump();
-            std::thread::sleep(Duration::from_millis(10));
-        }
+        wait_until(&mut harness, Duration::from_secs(3), "rows", || {
+            browser.read_untracked(|state| !state.tab().rows.is_empty())
+        });
         harness.settle(8);
 
         let coord = coordinator_for(&browser);
@@ -1222,16 +1258,12 @@ fn sidebar_gap_drops_add_quick_access_open_tabs_and_reject_non_directories() {
 
         let wait_settled =
             |harness: &mut Harness<Box<dyn AppHandler>>, settled: &Arc<AtomicU8>| -> u8 {
-                let deadline = std::time::Instant::now() + std::time::Duration::from_secs(3);
-                while settled.load(Ordering::Relaxed) == 0 {
-                    assert!(
-                        std::time::Instant::now() < deadline,
-                        "timed out waiting for async drop validation to settle"
-                    );
-                    harness.advance(std::time::Duration::from_millis(10));
-                    harness.pump();
-                    std::thread::sleep(std::time::Duration::from_millis(5));
-                }
+                wait_until(
+                    harness,
+                    std::time::Duration::from_secs(3),
+                    "async drop validation to settle",
+                    || settled.load(Ordering::Relaxed) != 0,
+                );
                 harness.settle(4);
                 settled.load(Ordering::Relaxed)
             };

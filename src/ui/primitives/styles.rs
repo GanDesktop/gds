@@ -139,7 +139,25 @@ fn base_css() -> &'static str {
 
 /// Install shared GDS structural CSS classes into the active `zgui` window document.
 ///
-/// Safe to call repeatedly across components; installation is idempotent per document.
+/// Safe to call repeatedly across components and headless reactive scopes; when no window
+/// `ViewHost` is active, this is a no-op rather than panicking.
 pub fn install_ui_stylesheets() {
-    install_stylesheet(BASE_SHEET, base_css());
+    if zgui::view::current_host().is_some() {
+        install_stylesheet(BASE_SHEET, base_css());
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::install_ui_stylesheets;
+
+    #[test]
+    fn install_ui_stylesheets_is_noop_without_active_view_host() {
+        zgui::reactive::install().ok();
+        let scope = zgui::reactive::Mounted::new();
+        scope.with(|| {
+            install_ui_stylesheets();
+        });
+        scope.unmount();
+    }
 }

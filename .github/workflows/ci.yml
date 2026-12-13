@@ -15,9 +15,15 @@ on:
       - 'src/**'
       - 'bin/files/**'
       - 'bin/images/**'
+      - 'bin/mail/**'
       - 'bin/portal/**'
+      - 'examples/calendar/**'
+      - 'docs/**'
+      - '*.md'
       - 'packaging/nix/**'
+      - 'tests/architecture_invariants.rs'
       - 'tests/runner/**'
+      - 'tests/e2e/test_*.py'
       - 'tests/e2e/pyproject.toml'
       - 'tests/e2e/uv.lock'
       - '.github/workflows/ci.yml'
@@ -37,9 +43,15 @@ on:
       - 'src/**'
       - 'bin/files/**'
       - 'bin/images/**'
+      - 'bin/mail/**'
       - 'bin/portal/**'
+      - 'examples/calendar/**'
+      - 'docs/**'
+      - '*.md'
       - 'packaging/nix/**'
+      - 'tests/architecture_invariants.rs'
       - 'tests/runner/**'
+      - 'tests/e2e/test_*.py'
       - 'tests/e2e/pyproject.toml'
       - 'tests/e2e/uv.lock'
       - '.github/workflows/ci.yml'
@@ -104,6 +116,10 @@ jobs:
         run: |
           nix develop --impure --expr 'import ./shell.nix' --command \
             cargo fmt --all --check
+      - name: Run architecture & hygiene invariants
+        run: |
+          nix develop --impure --expr 'import ./shell.nix' --command \
+            cargo test --locked --test architecture_invariants
       - name: Run Clippy lint gates (Files, Images, Portal)
         run: |
           nix develop --impure --expr 'import ./shell.nix' --command \

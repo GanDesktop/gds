@@ -1,0 +1,171 @@
+.cal-sb-section-actions {
+    display: flex;
+    flex-direction: row;
+    align-items: center;
+    gap: 2px;
+    margin-left: auto;
+}
+
+.cal-sb-calendars {
+    display: flex;
+    flex-direction: column;
+    gap: 2px;
+    width: 100%;
+}
+
+.cal-sb-cal-row-hidden {
+    opacity: 0.55;
+}
+
+.cal-sb-cal-swatch {
+    width: 14px;
+    height: 14px;
+    border-radius: 4px;
+    border: 1.5px solid var(--gds-primary);
+    display: flex;
+    align-items: center;
+    justify-content: center;
+    flex-shrink: 0;
+    box-sizing: border-box;
+}
+
+.cal-sb-cal-check {
+    color: var(--gds-primary-foreground);
+}
+
+.cal-sb-cal-meta {
+    display: flex;
+    flex-direction: row;
+    align-items: center;
+    gap: 6px;
+    flex: 1 1 0px;
+    min-width: 0px;
+}
+
+.cal-sb-cal-name {
+    flex: 1 1 0px;
+    min-width: 0px;
+    font-size: var(--gds-text-sm, 14px);
+    line-height: 20px;
+    color: var(--gds-foreground);
+}
+
+.cal-sb-cal-count {
+    font-size: var(--gds-text-2xs, 10px);
+    line-height: 12px;
+    color: var(--gds-muted-foreground);
+    padding: 1px 5px;
+    border-radius: 9999px;
+    background-color: var(--gds-surface);
+}
+
+.cal-sb-upcoming {
+    display: flex;
+    flex-direction: column;
+    gap: 6px;
+    padding: 10px 12px 12px 12px;
+    border-top: 1px solid var(--gds-border);
+    box-sizing: border-box;
+    width: 100%;
+}
+
+.cal-sb-upcoming__head {
+    display: flex;
+    flex-direction: row;
+    align-items: center;
+    gap: 6px;
+}
+
+.cal-sb-upcoming__title {
+    font-size: var(--gds-text-xs, 12px);
+    line-height: 16px;
+    font-weight: 600;
+    color: var(--gds-muted-foreground);
+}
+
+.cal-sb-reminder-banner {
+    display: flex;
+    flex-direction: column;
+    gap: 6px;
+    padding: 8px;
+    border-radius: 6px;
+    background-color: var(--gds-selection);
+    color: var(--gds-selection-foreground);
+}
+
+.cal-sb-reminder-title {
+    font-size: var(--gds-text-xs, 12px);
+    line-height: 16px;
+    font-weight: 600;
+}
+
+.cal-sb-reminder-actions {
+    display: flex;
+    flex-direction: row;
+    gap: 6px;
+}
+
+.cal-sb-next-list {
+    display: flex;
+    flex-direction: column;
+    gap: 4px;
+}
+
+.cal-sb-next-item {
+    display: flex;
+    flex-direction: column;
+    gap: 2px;
+    padding: 6px 8px;
+    border-radius: 6px;
+    background-color: var(--gds-surface);
+    border: 1px solid var(--gds-border);
+    cursor: pointer;
+}
+
+.cal-sb-next-item:hover {
+    background-color: var(--gds-hover);
+}
+
+.cal-sb-next-row {
+    display: flex;
+    flex-direction: row;
+    align-items: center;
+    gap: 6px;
+    min-width: 0px;
+}
+
+.cal-sb-next-title {
+    font-size: var(--gds-text-xs, 12px);
+    line-height: 16px;
+    font-weight: 600;
+    color: var(--gds-foreground);
+    flex: 1 1 0px;
+    min-width: 0px;
+}
+
+.cal-sb-next-meta {
+    display: flex;
+    flex-direction: row;
+    align-items: center;
+    justify-content: space-between;
+    padding-left: 14px;
+}
+
+.cal-sb-next-when {
+    font-size: var(--gds-text-2xs, 10px);
+    line-height: 12px;
+    color: var(--gds-muted-foreground);
+}
+
+.cal-sb-next-countdown {
+    font-size: var(--gds-text-2xs, 10px);
+    line-height: 12px;
+    font-weight: 600;
+    color: var(--gds-primary);
+}
+
+.cal-sb-empty {
+    font-size: var(--gds-text-xs, 12px);
+    line-height: 16px;
+    color: var(--gds-muted-foreground);
+}

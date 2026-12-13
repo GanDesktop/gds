@@ -11,6 +11,8 @@ mod metadata {
     struct Manifest {
         package: Package,
         bin: Vec<Binary>,
+        #[serde(default)]
+        example: Vec<Binary>,
     }
 
     #[derive(Deserialize)]
@@ -69,8 +71,13 @@ mod metadata {
             );
             let mut icon_assets: BTreeMap<String, Option<String>> = BTreeMap::new();
             for (binary, app) in &about.applications {
-                if !manifest.bin.iter().any(|target| &target.name == binary) {
-                    return Err(format!("About metadata references unknown binary {binary}").into());
+                if !manifest.bin.iter().any(|target| &target.name == binary)
+                    && !manifest.example.iter().any(|target| &target.name == binary)
+                {
+                    return Err(format!(
+                        "About metadata references unknown binary or example {binary}"
+                    )
+                    .into());
                 }
                 let solid_path = PathBuf::from(&app.icon);
                 if !solid_path.exists() {

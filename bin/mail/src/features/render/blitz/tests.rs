@@ -355,7 +355,6 @@ async fn remote_images_honor_max_age_no_store_and_304_etag_revalidation() {
 
     let server = std::net::TcpListener::bind(("127.0.0.1", 0)).unwrap();
     let addr = server.local_addr().unwrap();
-    server.set_nonblocking(true).unwrap();
 
     let h_ma = Arc::clone(&hits_max_age);
     let h_ns = Arc::clone(&hits_no_store);
@@ -363,12 +362,13 @@ async fn remote_images_honor_max_age_no_store_and_304_etag_revalidation() {
     let h_inm = Arc::clone(&saw_if_none_match);
     let stop_srv = Arc::clone(&stop);
     let http_server = std::thread::spawn(move || {
-        while !stop_srv.load(Ordering::Relaxed) {
+        while !stop_srv.load(Ordering::Acquire) {
             let Ok((mut stream, _)) = server.accept() else {
-                std::thread::sleep(std::time::Duration::from_millis(5));
-                continue;
+                break;
             };
-            let _ = stream.set_nonblocking(false);
+            if stop_srv.load(Ordering::Acquire) {
+                break;
+            }
             let mut req_buf = [0u8; 4096];
             let n = stream.read(&mut req_buf).unwrap_or(0);
             let req = String::from_utf8_lossy(&req_buf[..n]);
@@ -499,7 +499,8 @@ async fn remote_images_honor_max_age_no_store_and_304_etag_revalidation() {
         "304 response with max-age=3600 must refresh cache lifetime for subsequent loads"
     );
 
-    stop.store(true, Ordering::Relaxed);
+    stop.store(true, Ordering::Release);
+    let _ = std::net::TcpStream::connect(addr);
     http_server.join().unwrap();
 }
 

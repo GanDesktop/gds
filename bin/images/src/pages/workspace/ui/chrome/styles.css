@@ -172,14 +172,14 @@
     border: 1px solid var(--gds-primary);
 }
 .images-scrim {
-    background-color: rgba(0, 0, 0, 0.533);
+    background-color: color-mix(in srgb, var(--gds-scrim) 54%, transparent);
 }
 .images-marquee {
     border-style: dashed;
     background-color: color-mix(in srgb, var(--gds-primary) 14%, transparent);
 }
 .images-handle {
-    background-color: white;
+    background-color: var(--gds-surface);
 }
 .images-dashed {
     border-style: dashed;
@@ -283,7 +283,7 @@
     background-color: var(--gds-panel);
     color: var(--gds-panel-foreground);
     font-size: var(--gds-text-xs);
-    box-shadow: 0 3px 10px rgba(0, 0, 0, 0.22);
+    box-shadow: var(--gds-elevation-tooltip);
 }
 .images-eyedropper-swatch {
     width: 12px;
@@ -307,7 +307,7 @@
     border-radius: 8px;
     color: var(--gds-panel-foreground);
     background-color: var(--gds-panel);
-    box-shadow: 0 3px 12px rgba(0, 0, 0, 0.22);
+    box-shadow: var(--gds-elevation-tooltip);
 }
 .images-text-editor .zui-field.gds-textarea-field {
     width: 100%;
@@ -385,7 +385,7 @@
     flex: 1 1 auto;
     min-width: 0;
     padding: 0 4px;
-    font-size: 11px;
+    font-size: var(--gds-text-2xs);
     font-variant-numeric: tabular-nums;
 }
 .images-frames-panel {
@@ -451,9 +451,9 @@
     height: 13px;
     padding: 0 3px;
     border-radius: 3px;
-    background-color: rgba(0, 0, 0, 0.58);
-    color: white;
-    font-size: 9px;
+    background-color: color-mix(in srgb, var(--gds-panel) 88%, transparent);
+    color: var(--gds-panel-foreground);
+    font-size: var(--gds-text-2xs);
     font-weight: 600;
     line-height: 1;
     font-variant-numeric: tabular-nums;
@@ -497,7 +497,7 @@
     background-color: var(--gds-panel);
     border: 1px solid var(--gds-border);
     border-radius: 8px;
-    box-shadow: 0 6px 20px rgba(0, 0, 0, 0.24);
+    box-shadow: var(--gds-elevation-floating);
 }
 .images-picker-popover {
     width: 208px;

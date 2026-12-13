@@ -81,7 +81,10 @@ export default {
     },
     {
       id: "new-dated-note",
-      label: { default: "New Dated Note", "zh-CN": "新建日期笔记" },
+      label: (ctx) => ({
+        default: `New Note in ${apiBasename(ctx.currentDir)}`,
+        "zh-CN": `在 ${apiBasename(ctx.currentDir)} 中新建笔记`,
+      }),
       icon: "file-plus",
       placement: "top_level",
       // 异步函数式 `when(ctx, probe)` 动态决定菜单项是否显示
@@ -144,6 +147,11 @@ export default {
     },
   ],
 };
+
+function apiBasename(p) {
+  if (!p) return "";
+  return p.split("/").filter(Boolean).pop() ?? p;
+}
 ```
 
 ## 插件导出结构（`apiVersion: 1`）

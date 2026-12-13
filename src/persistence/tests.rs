@@ -15,7 +15,7 @@ fn write_after_inherited_holders(
     loop {
         match file.write(expected, bytes) {
             Err(Error::Busy(_)) if Instant::now() < deadline => {
-                std::thread::sleep(Duration::from_millis(10));
+                std::thread::yield_now();
             }
             result => return result,
         }
@@ -90,23 +90,35 @@ fn executed_children_do_not_inherit_the_configuration_lock() {
     drop(lock);
 
     let probe = open_lock(&lock_path).expect("reopen lock");
-    let deadline = Instant::now() + TEST_BUSY_RETRY;
-    loop {
-        match probe.try_lock() {
-            Ok(()) => break,
-            Err(fs::TryLockError::WouldBlock) if Instant::now() < deadline => {
-                std::thread::sleep(Duration::from_millis(10));
+    match probe.try_lock() {
+        Ok(()) => {}
+        Err(fs::TryLockError::WouldBlock) => {
+            // Wait for any unrelated pre-exec forked child from parallel tests using kernel
+            // blocking `flock`, bounded by `TEST_BUSY_RETRY` via channel receive timeout.
+            let (tx, rx) = std::sync::mpsc::channel();
+            let waiter = std::thread::spawn(move || {
+                let _ = tx.send(probe.lock());
+            });
+            match rx.recv_timeout(TEST_BUSY_RETRY) {
+                Ok(Ok(())) => waiter.join().expect("lock waiter thread"),
+                Ok(Err(error)) => {
+                    let _ = child.kill();
+                    let _ = child.wait();
+                    let _ = waiter.join();
+                    panic!("cannot probe the configuration lock: {error}");
+                }
+                Err(_) => {
+                    let _ = child.kill();
+                    let _ = child.wait();
+                    let _ = waiter.join();
+                    panic!("an executed child still holds the configuration lock");
+                }
             }
-            Err(fs::TryLockError::WouldBlock) => {
-                let _ = child.kill();
-                let _ = child.wait();
-                panic!("an executed child still holds the configuration lock");
-            }
-            Err(error) => {
-                let _ = child.kill();
-                let _ = child.wait();
-                panic!("cannot probe the configuration lock: {error}");
-            }
+        }
+        Err(fs::TryLockError::Error(error)) => {
+            let _ = child.kill();
+            let _ = child.wait();
+            panic!("cannot probe the configuration lock: {error}");
         }
     }
     let _ = child.kill();

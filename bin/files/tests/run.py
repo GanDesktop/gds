@@ -512,7 +512,6 @@ def main() -> None:
             "bin/files/src",
             "bin/files/tests",
             "assets",
-            "macros",
             "packaging/nix",
             "shell.nix",
             "flake.lock",

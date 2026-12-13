@@ -32,7 +32,7 @@ cached in the image; rebuild the image when a newer compiler is required.
 the image directly. Runtime users only need the dependencies declared in the DEB.
 
 Debhelper generates shared-library dependencies and user-service lifecycle
-scripts. Files and Portal remain independently installable. Local package
+scripts. Files, Images, and Portal remain independently installable. Local package
 versions include a timestamp (`0.<timestamp>`) so a newer build upgrades the
 previous version; release builds passed `--package-release` append
 `~<distro><version>` (for example `1~ubuntu24.04` or `1~ubuntu26.04`) so packages

@@ -1,7 +1,7 @@
 use std::cell::{Cell, RefCell};
 use std::path::{Path, PathBuf};
 use std::rc::Rc;
-use std::time::{Duration, Instant};
+use std::time::Duration;
 
 use zgui::prelude::NodeRef;
 use zgui::reactive::{Owner, UnsyncCallback};
@@ -10,7 +10,7 @@ use super::{Event, Preferences, Terminal, sync_from_service};
 use crate::app::Gds;
 use crate::appearance::theme;
 use crate::service::task_manager::Supervisor;
-use crate::service::terminal::SpawnOptions;
+use crate::service::terminal::{Session, SpawnOptions};
 
 fn posix_shell() -> PathBuf {
     std::env::split_paths(&std::env::var_os("PATH").unwrap_or_default())
@@ -56,11 +56,11 @@ fn installed_themes_reach_starting_and_hidden_terminals_without_paint() {
 read go
 printf '\033]10;?\033\\'
 dd bs=1 count=25 of=first.reply 2>/dev/null
-: > first.done
+printf '\033]2;first\033\\'
 read go
 printf '\033]10;?\033\\'
 dd bs=1 count=25 of=second.reply 2>/dev/null
-: > second.done
+printf '\033]2;second\033\\'
 "
                 .into(),
             ],
@@ -82,12 +82,12 @@ dd bs=1 count=25 of=second.reply 2>/dev/null
             .block_on(terminal.ready())
             .expect("background launch completed");
         session.write(b"go\n").expect("first query");
-        assert_reply(directory.path(), "first", &first);
+        assert_reply(&runtime, &session, directory.path(), "first", &first);
 
         let second = install_and_expect(&gds, theme::ModePreference::Dark);
         assert_ne!(first, second, "fixture must change the queried theme role");
         session.write(b"go\n").expect("second query");
-        assert_reply(directory.path(), "second", &second);
+        assert_reply(&runtime, &session, directory.path(), "second", &second);
 
         runtime.block_on(terminal.shutdown());
     });
@@ -112,12 +112,27 @@ fn install_and_expect(gds: &Gds, mode: theme::ModePreference) -> String {
     )
 }
 
-fn assert_reply(directory: &Path, name: &str, expected: &str) {
-    let deadline = Instant::now() + Duration::from_secs(5);
-    while !directory.join(format!("{name}.done")).exists() {
-        assert!(Instant::now() < deadline, "query timed out");
-        std::thread::sleep(Duration::from_millis(10));
-    }
+fn assert_reply(
+    runtime: &tokio::runtime::Handle,
+    session: &Session,
+    directory: &Path,
+    name: &str,
+    expected: &str,
+) {
+    let mut updates = session.updates();
+    runtime
+        .block_on(async {
+            tokio::time::timeout(Duration::from_secs(5), async {
+                while session.title().as_deref() != Some(name) {
+                    updates
+                        .changed()
+                        .await
+                        .expect("terminal updates channel stayed open");
+                }
+            })
+            .await
+        })
+        .expect("query timed out");
     let reply = std::fs::read_to_string(directory.join(format!("{name}.reply")))
         .expect("PTY color response");
     assert_eq!(reply, expected);

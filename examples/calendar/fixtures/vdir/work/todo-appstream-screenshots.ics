@@ -1,0 +1,16 @@
+BEGIN:VCALENDAR
+VERSION:2.0
+PRODID:-//GanDesktop//GDS Calendar//EN
+CALSCALE:GREGORIAN
+BEGIN:VTODO
+UID:todo-appstream-screenshots@gds.dev
+DTSTAMP:20261212T120000Z
+SUMMARY:Capture Light & Dark headless gallery screenshots for AppStream
+DESCRIPTION:Render 1240x760 Month\, Week\, Day\, Agenda\, and Inspector views for metainfo.xml.
+STATUS:NEEDS-ACTION
+PRIORITY:2
+PERCENT-COMPLETE:20
+DUE;VALUE=DATE:20261218
+CATEGORIES:release,qa
+END:VTODO
+END:VCALENDAR

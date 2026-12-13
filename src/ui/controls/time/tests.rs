@@ -473,7 +473,7 @@ fn multi_window_relative_clock_keeps_ticking_after_first_window_closes() {
                     ticks.get_untracked()
                 );
                 harness.pump();
-                std::thread::sleep(Duration::from_millis(5));
+                std::thread::yield_now();
             }
             ticks.get_untracked()
         };

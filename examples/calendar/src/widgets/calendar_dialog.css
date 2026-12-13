@@ -1,0 +1,119 @@
+.cal-aux-body {
+    display: flex;
+    flex-direction: column;
+    gap: 12px;
+    padding: 4px 0px 8px 0px;
+}
+
+.cal-aux-field {
+    display: flex;
+    flex-direction: column;
+    gap: 6px;
+}
+
+.cal-aux-label {
+    font-size: var(--gds-text-xs, 12px);
+    line-height: 16px;
+    font-weight: 600;
+    color: var(--gds-muted-foreground);
+}
+
+.cal-aux-swatches {
+    display: flex;
+    flex-direction: row;
+    flex-wrap: wrap;
+    gap: 8px;
+}
+
+.cal-aux-swatch {
+    width: 24px;
+    height: 24px;
+    border-radius: 9999px;
+    display: flex;
+    align-items: center;
+    justify-content: center;
+    cursor: pointer;
+    box-sizing: border-box;
+}
+
+.cal-aux-swatch-active {
+    outline: 2px solid var(--gds-foreground);
+    outline-offset: 2px;
+}
+
+.cal-aux-swatch-check {
+    color: var(--gds-primary-foreground);
+}
+
+.cal-goto-preview {
+    font-size: var(--gds-text-xs, 12px);
+    line-height: 16px;
+    color: var(--gds-primary);
+    font-weight: 500;
+}
+
+.cal-goto-invalid {
+    font-size: var(--gds-text-xs, 12px);
+    line-height: 16px;
+    color: var(--gds-error);
+}
+
+.cal-goto-chips {
+    display: flex;
+    flex-direction: row;
+    flex-wrap: wrap;
+    gap: 6px;
+}
+
+.cal-goto-chip {
+    display: inline-flex;
+    align-items: center;
+    height: 26px;
+    padding: 0px 10px;
+    border-radius: 9999px;
+    background-color: var(--gds-surface);
+    border: 1px solid var(--gds-border);
+    cursor: pointer;
+    box-sizing: border-box;
+}
+
+.cal-goto-chip:hover {
+    background-color: var(--gds-hover);
+    border-color: var(--gds-primary);
+}
+
+.cal-goto-chip-text {
+    font-size: var(--gds-text-xs, 12px);
+    line-height: 16px;
+    font-weight: 500;
+    color: var(--gds-foreground);
+}
+
+.cal-aux-import-list {
+    display: flex;
+    flex-direction: column;
+    gap: 6px;
+}
+
+.cal-aux-import-card {
+    display: flex;
+    flex-direction: column;
+    gap: 2px;
+    padding: 8px 10px;
+    border-radius: 6px;
+    background-color: var(--gds-surface);
+    border: 1px solid var(--gds-border);
+}
+
+.cal-aux-import-title {
+    font-size: var(--gds-text-sm, 14px);
+    line-height: 20px;
+    font-weight: 600;
+    color: var(--gds-foreground);
+}
+
+.cal-aux-import-meta {
+    font-size: var(--gds-text-xs, 12px);
+    line-height: 16px;
+    color: var(--gds-muted-foreground);
+}

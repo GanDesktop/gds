@@ -117,13 +117,19 @@ uninstall-dev app="all":
 check:
     {{ develop }} --command cargo check --workspace --features files,images,mail,portal --all-targets
 
-# 检查代码格式与全部 Clippy 规范门禁。
+# 检查代码格式、架构与全部 Clippy 规范门禁。
 lint:
     #!/usr/bin/env bash
     set -euo pipefail
     {{ develop }} --command cargo fmt --all --check
+    {{ develop }} --command cargo clippy --workspace --no-default-features --lib -- -D clippy::disallowed_methods -D warnings
+    {{ develop }} --command cargo clippy --workspace --no-default-features --features task-manager --lib -- -D clippy::disallowed_methods -D warnings
+    {{ develop }} --command cargo clippy --workspace --no-default-features --features ui --lib -- -D clippy::disallowed_methods -D warnings
     {{ develop }} --command cargo clippy --workspace --features gui-tests,files-e2e,images,mail-e2e,portal --lib --bins -- -D clippy::disallowed_methods -D warnings
     {{ develop }} --command cargo clippy --workspace --features gui-tests,files-e2e,images,mail-e2e,portal --all-targets -- -D warnings
+    {{ develop }} --command cargo clippy --locked --example calendar --features calendar-demo,calendar-demo-e2e -- -D clippy::disallowed_methods -D warnings
+    {{ develop }} --command cargo clippy --locked --profile test --example calendar --features calendar-demo,calendar-demo-e2e -- -D warnings
+    {{ develop }} --command cargo test --locked --test architecture_invariants
 
 # 运行测试，可传测试名称等 Cargo 参数。
 test *args:

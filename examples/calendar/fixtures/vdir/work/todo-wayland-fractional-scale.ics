@@ -1,0 +1,16 @@
+BEGIN:VCALENDAR
+VERSION:2.0
+PRODID:-//GanDesktop//GDS Calendar//EN
+CALSCALE:GREGORIAN
+BEGIN:VTODO
+UID:todo-wayland-fractional-scale@gds.dev
+DTSTAMP:20261212T100000Z
+SUMMARY:Verify 1px hairline snapping at 1.25x and 1.5x scale
+DESCRIPTION:Check timeline hour lines and sidebar divider on Niri fractional outputs.
+STATUS:IN-PROCESS
+PRIORITY:1
+PERCENT-COMPLETE:65
+DUE;TZID=Asia/Shanghai:20261216T180000
+CATEGORIES:wayland,rendering
+END:VTODO
+END:VCALENDAR

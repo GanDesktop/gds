@@ -267,7 +267,7 @@ fn wait_for_pty(harness: &mut Harness<Runtime>, mut ready: impl FnMut() -> bool)
     while !ready() {
         assert!(Instant::now() < deadline, "PTY response timed out");
         harness.pump();
-        std::thread::sleep(Duration::from_millis(10));
+        std::thread::yield_now();
     }
 }
 

@@ -1,0 +1,136 @@
+.cal-ed-scroll {
+    max-height: 490px;
+    width: 100%;
+    overflow-y: auto;
+    overflow-x: hidden;
+}
+
+.cal-ed-body {
+    display: flex;
+    flex-direction: column;
+    gap: 10px;
+    padding: 4px 10px 8px 2px;
+    box-sizing: border-box;
+    width: 100%;
+}
+
+.cal-ed-field .zui-select-trigger {
+    width: 100%;
+    min-width: 0px;
+    overflow: hidden;
+}
+
+.cal-ed-row {
+    display: flex;
+    flex-direction: row;
+    align-items: center;
+    justify-content: space-between;
+    gap: 10px;
+}
+
+.cal-ed-split {
+    display: flex;
+    flex-direction: row;
+    align-items: flex-end;
+    gap: 10px;
+    width: 100%;
+}
+
+.cal-ed-field {
+    display: flex;
+    flex-direction: column;
+    gap: 4px;
+    min-width: 0px;
+}
+
+.cal-ed-flex {
+    flex: 1 1 0px;
+    min-width: 0px;
+}
+
+.cal-ed-switch-col {
+    display: flex;
+    flex-direction: row;
+    align-items: center;
+    gap: 8px;
+    height: 32px;
+    flex-shrink: 0;
+}
+
+.cal-ed-dt {
+    display: flex;
+    flex-direction: row;
+    align-items: center;
+    gap: 6px;
+    width: 100%;
+}
+
+.cal-ed-time {
+    width: 78px;
+    flex-shrink: 0;
+}
+
+.cal-ed-label {
+    font-size: var(--gds-text-xs, 12px);
+    line-height: 16px;
+    font-weight: 600;
+    color: var(--gds-muted-foreground);
+}
+
+.cal-ed-sub {
+    font-size: var(--gds-text-xs, 12px);
+    line-height: 18px;
+    color: var(--gds-muted-foreground);
+}
+
+.cal-del-choices {
+    display: flex;
+    flex-direction: column;
+    gap: 12px;
+    padding: 4px 0px 8px 0px;
+}
+
+.cal-del-btns {
+    display: flex;
+    flex-direction: row;
+    gap: 8px;
+    flex-wrap: wrap;
+}
+
+.cal-ed-slots-head {
+    display: flex;
+    flex-direction: row;
+    align-items: center;
+    gap: 5px;
+}
+
+.cal-ed-slots {
+    display: flex;
+    flex-direction: row;
+    flex-wrap: wrap;
+    gap: 6px;
+}
+
+.cal-ed-slot-chip {
+    display: inline-flex;
+    flex-direction: row;
+    align-items: center;
+    gap: 4px;
+    padding: 4px 9px;
+    border-radius: 9999px;
+    background-color: var(--gds-surface);
+    border: 1px solid var(--gds-border);
+    cursor: pointer;
+}
+
+.cal-ed-slot-chip:hover {
+    background-color: var(--gds-selection);
+    color: var(--gds-selection-foreground);
+    border-color: transparent;
+}
+
+.cal-ed-slot-text {
+    font-size: var(--gds-text-xs, 12px);
+    line-height: 16px;
+    font-weight: 500;
+}

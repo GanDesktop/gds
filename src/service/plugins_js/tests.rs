@@ -36,10 +36,12 @@ struct MockHostState {
 struct MockHost {
     scope: Scope,
     state: Mutex<MockHostState>,
+    detail_tx: tokio::sync::watch::Sender<Option<String>>,
 }
 
 impl MockHost {
     fn new(scope: Scope) -> Arc<Self> {
+        let (detail_tx, _) = tokio::sync::watch::channel(None);
         Arc::new(Self {
             scope,
             state: Mutex::new(MockHostState {
@@ -47,6 +49,7 @@ impl MockHost {
                 confirm_reply: true,
                 ..MockHostState::default()
             }),
+            detail_tx,
         })
     }
 }
@@ -90,7 +93,12 @@ impl PluginHost for MockHost {
     fn set_task_label(&self, _label: String) {}
 
     fn set_task_detail(&self, detail: Option<String>) {
-        self.state.lock().expect("lock").task_details.push(detail);
+        self.state
+            .lock()
+            .expect("lock")
+            .task_details
+            .push(detail.clone());
+        self.detail_tx.send_replace(detail);
     }
 
     fn refresh(&self) -> HostFuture<'_, Result<(), String>> {
@@ -506,7 +514,7 @@ export default {
       when: { schemes: ["file"] },
       async run(_ctx, api) {
         api.task.onAbort(() => api.ui.notify("aborted"));
-        await api.task.exec(["sleep", "10"]);
+        await api.task.exec(["sh", "-c", "echo exec-started; exec sleep 10"]);
       },
     },
     {
@@ -634,18 +642,29 @@ export default {
                 "expected unhandled rejection message, got: {floating_err}"
             );
 
-            // Cancelling an in-flight `api.task.exec(["sleep", "10"])` must terminate promptly and
+            // Cancelling an in-flight `api.task.exec(...)` must terminate promptly and
             // run registered `onAbort` callbacks cleanly without surfacing an error.
+            let mut detail_rx = host.detail_tx.subscribe();
             let cancel = CancellationToken::new();
             let cancel_trigger = cancel.clone();
-            let _timer = scope.spawn_named("cancel-slow-exec", async move {
-                tokio::time::sleep(Duration::from_millis(80)).await;
+            let canceller = scope.spawn_named("cancel-slow-exec", async move {
+                let seen = tokio::time::timeout(
+                    Duration::from_secs(5),
+                    detail_rx.wait_for(|detail| detail.as_deref() == Some("exec-started")),
+                )
+                .await
+                .is_ok_and(|res| res.is_ok());
                 cancel_trigger.cancel();
+                seen
             });
             let exec_started = std::time::Instant::now();
             execute_plugin_action(slow_handle, ctx, mime_db, host.clone(), cancel)
                 .await
                 .expect("cancelled action should resolve cleanly");
+            assert!(
+                canceller.await.expect("join cancel-slow-exec"),
+                "expected exec-started detail before cancellation"
+            );
             assert!(
                 exec_started.elapsed() < Duration::from_secs(2),
                 "cancelled exec took too long: {:?}",

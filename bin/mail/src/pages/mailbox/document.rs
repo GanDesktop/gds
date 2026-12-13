@@ -30,6 +30,7 @@ use gds::{
 use zgui::{
     prelude::*,
     reactive::{Memo, UnsyncCallback},
+    view::Scoped,
 };
 use zgui_ui::{PopoverContentProps, overlay::OverlayState};
 use zgui_ui_primitives::{Align, Binding, Placement, Side};
@@ -87,172 +88,174 @@ impl Mailbox {
     }
 
     fn reading_view_popover(self) -> AnyView {
-        let open = RwSignal::new_local(false);
-        let anchor = NodeRef::new();
-        let open_binding = Binding::controlled(
-            Signal::derive_local(move || open.get()),
-            move |next: bool| open.set(next),
-        );
-        let overlay = OverlayState::new(open_binding, false, None)
-            .anchored_to(anchor)
-            .provide();
-        register_transient_overlay(overlay);
+        AnyView::new(Scoped::new(move || {
+            let open = RwSignal::new_local(false);
+            let anchor = NodeRef::new();
+            let open_binding = Binding::controlled(
+                Signal::derive_local(move || open.get()),
+                move |next: bool| open.set(next),
+            );
+            let overlay = OverlayState::new(open_binding, false, None)
+                .anchored_to(anchor)
+                .provide();
+            register_transient_overlay(overlay);
 
-        let mode_options = Signal::derive_local(move || {
-            vec![
-                SegmentedOption::new("original", text("mail-original")),
-                SegmentedOption::new("simple", text("mail-simple")),
-                SegmentedOption::new("text", text("mail-text")),
-                SegmentedOption::new("passages", text("mail-read-passages")),
-            ]
-        });
-        let current_mode = Signal::derive_local(move || {
-            match self.reader.mode.get() {
-                Mode::Original => "original",
-                Mode::Simple => "simple",
-                Mode::Text => "text",
-                Mode::Passages => "passages",
-            }
-            .to_owned()
-        });
-        let canvas_options = Signal::derive_local(move || {
-            vec![
-                SegmentedOption::new("paper", text("mail-reader-paper-sheet")),
-                SegmentedOption::new("theme", text("mail-reader-follow-theme")),
-            ]
-        });
-        let current_canvas = Signal::derive_local(move || {
-            if self.reader.dark_paper_sheet.get() {
-                "paper".to_owned()
-            } else {
-                "theme".to_owned()
-            }
-        });
-
-        let remote_images_binding = Binding::controlled(
-            Signal::derive_local(move || self.workspace.layout.get().remote_images),
-            move |v: bool| {
-                self.workspace
-                    .change(self, crate::features::workspace::Change::RemoteImages(v));
-            },
-        );
-        let current_mode_label = move || {
-            text(match self.reader.mode.get() {
-                Mode::Original => "mail-original",
-                Mode::Simple => "mail-simple",
-                Mode::Text => "mail-text",
-                Mode::Passages => "mail-read-passages",
-            })
-        };
-
-        AnyView::new(view! {
-            box(class = "mail-reader-view-anchor") {
-                Button(
-                    node_ref = anchor,
-                    class = "mail-reader-view-trigger",
-                    size = ButtonSize::Sm,
-                    variant = ButtonVariant::Ghost,
-                    tooltip = text("mail-reader-view"),
-                    a11y:label = text("mail-reader-view"),
-                    active = Signal::derive_local(move || open.get()),
-                    a11y:has_popup = zgui::vocab::HasPopup::Dialog,
-                    a11y:expanded = move || open.get(),
-                    on:click = move |_| open.update(|v| *v = !*v),
-                ) {
-                    Icon(name = IconName::BookOpen, size = 14.0)
-                    text {{current_mode_label}}
-                    box(
-                        class = "mail-chevron-rot",
-                        attr:data-open = move || open.get().then(|| String::from("true")),
-                    ) {
-                        Icon(name = IconName::ChevronDown, size = 12.0)
-                    }
+            let mode_options = Signal::derive_local(move || {
+                vec![
+                    SegmentedOption::new("original", text("mail-original")),
+                    SegmentedOption::new("simple", text("mail-simple")),
+                    SegmentedOption::new("text", text("mail-text")),
+                    SegmentedOption::new("passages", text("mail-read-passages")),
+                ]
+            });
+            let current_mode = Signal::derive_local(move || {
+                match self.reader.mode.get() {
+                    Mode::Original => "original",
+                    Mode::Simple => "simple",
+                    Mode::Text => "text",
+                    Mode::Passages => "passages",
                 }
-                PopoverContent(
-                    placement = Placement::new(Side::Bottom, Align::End),
-                    class = "mail-reader-view-popover",
-                ) {
-                    column(class = "mail-reader-view-panel") {
-                        text(class = "mail-reader-view-heading") {{text("mail-reader-view")}}
-                        SegmentedControl(
-                            options = mode_options,
-                            value = current_mode,
-                            size = SegmentedSize::Sm,
-                            on_change = UnsyncCallback::new(move |val: String| {
-                                let mode = match val.as_str() {
-                                    "original" => Mode::Original,
-                                    "simple" => Mode::Simple,
-                                    "text" => Mode::Text,
-                                    _ => Mode::Passages,
-                                };
-                                if mode == Mode::Passages {
-                                    self.open_passages();
-                                } else {
-                                    self.reader.mode.set(mode);
-                                    self.reader.render_notice.set(None);
-                                }
-                            }),
-                        )
-                        column(
-                            class = "mail-reader-original-options",
-                            class:mail-reader-options-dim = move || self.reader.mode.get() != Mode::Original,
+                .to_owned()
+            });
+            let canvas_options = Signal::derive_local(move || {
+                vec![
+                    SegmentedOption::new("paper", text("mail-reader-paper-sheet")),
+                    SegmentedOption::new("theme", text("mail-reader-follow-theme")),
+                ]
+            });
+            let current_canvas = Signal::derive_local(move || {
+                if self.reader.dark_paper_sheet.get() {
+                    "paper".to_owned()
+                } else {
+                    "theme".to_owned()
+                }
+            });
+
+            let remote_images_binding = Binding::controlled(
+                Signal::derive_local(move || self.workspace.layout.get().remote_images),
+                move |v: bool| {
+                    self.workspace
+                        .change(self, crate::features::workspace::Change::RemoteImages(v));
+                },
+            );
+            let current_mode_label = move || {
+                text(match self.reader.mode.get() {
+                    Mode::Original => "mail-original",
+                    Mode::Simple => "mail-simple",
+                    Mode::Text => "mail-text",
+                    Mode::Passages => "mail-read-passages",
+                })
+            };
+
+            view! {
+                box(class = "mail-reader-view-anchor") {
+                    Button(
+                        node_ref = anchor,
+                        class = "mail-reader-view-trigger",
+                        size = ButtonSize::Sm,
+                        variant = ButtonVariant::Ghost,
+                        tooltip = text("mail-reader-view"),
+                        a11y:label = text("mail-reader-view"),
+                        active = Signal::derive_local(move || open.get()),
+                        a11y:has_popup = zgui::vocab::HasPopup::Dialog,
+                        a11y:expanded = move || open.get(),
+                        on:click = move |_| open.update(|v| *v = !*v),
+                    ) {
+                        Icon(name = IconName::BookOpen, size = 14.0)
+                        text {{current_mode_label}}
+                        box(
+                            class = "mail-chevron-rot",
+                            attr:data-open = move || open.get().then(|| String::from("true")),
                         ) {
-                            text(class = "mail-reader-view-heading") {{text("mail-reader-canvas")}}
+                            Icon(name = IconName::ChevronDown, size = 12.0)
+                        }
+                    }
+                    PopoverContent(
+                        placement = Placement::new(Side::Bottom, Align::End),
+                        class = "mail-reader-view-popover",
+                    ) {
+                        column(class = "mail-reader-view-panel") {
+                            text(class = "mail-reader-view-heading") {{text("mail-reader-view")}}
                             SegmentedControl(
-                                options = canvas_options,
-                                value = current_canvas,
+                                options = mode_options,
+                                value = current_mode,
                                 size = SegmentedSize::Sm,
                                 on_change = UnsyncCallback::new(move |val: String| {
-                                    if self.reader.mode.get_untracked() == Mode::Original {
-                                        self.workspace.change(
-                                            self,
-                                            crate::features::workspace::Change::DarkPaperSheet(
-                                                val == "paper",
-                                            ),
-                                        );
+                                    let mode = match val.as_str() {
+                                        "original" => Mode::Original,
+                                        "simple" => Mode::Simple,
+                                        "text" => Mode::Text,
+                                        _ => Mode::Passages,
+                                    };
+                                    if mode == Mode::Passages {
+                                        self.open_passages();
+                                    } else {
+                                        self.reader.mode.set(mode);
+                                        self.reader.render_notice.set(None);
                                     }
                                 }),
                             )
-                            row(class = "mail-reader-zoom-row") {
-                                text(class = "mail-reader-view-heading") {{text("mail-reader-remote-images")}}
-                                ToggleSwitch(
-                                    checked = remote_images_binding,
-                                    size = ToggleSwitchSize::Sm,
-                                    disabled = Signal::derive_local(move || self.reader.mode.get() != Mode::Original),
-                                    label = text("mail-reader-remote-images"),
+                            column(
+                                class = "mail-reader-original-options",
+                                class:mail-reader-options-dim = move || self.reader.mode.get() != Mode::Original,
+                            ) {
+                                text(class = "mail-reader-view-heading") {{text("mail-reader-canvas")}}
+                                SegmentedControl(
+                                    options = canvas_options,
+                                    value = current_canvas,
+                                    size = SegmentedSize::Sm,
+                                    on_change = UnsyncCallback::new(move |val: String| {
+                                        if self.reader.mode.get_untracked() == Mode::Original {
+                                            self.workspace.change(
+                                                self,
+                                                crate::features::workspace::Change::DarkPaperSheet(
+                                                    val == "paper",
+                                                ),
+                                            );
+                                        }
+                                    }),
                                 )
-                            }
-                            row(class = "mail-reader-zoom-row") {
-                                text(class = "mail-reader-view-heading") {{text("mail-reader-zoom")}}
-                                row(class = "mail-reader-zoom-controls") {
-                                    IconButton(
-                                        icon = IconName::ZoomOut,
-                                        size = ButtonSize::IconXs,
+                                row(class = "mail-reader-zoom-row") {
+                                    text(class = "mail-reader-view-heading") {{text("mail-reader-remote-images")}}
+                                    ToggleSwitch(
+                                        checked = remote_images_binding,
+                                        size = ToggleSwitchSize::Sm,
                                         disabled = Signal::derive_local(move || self.reader.mode.get() != Mode::Original),
-                                        label = text("mail-zoom-out"),
-                                        on:click = move |_| self.adjust_zoom(-1),
+                                        label = text("mail-reader-remote-images"),
                                     )
-                                    Button(
-                                        class = "mail-reader-zoom-readout",
-                                        size = ButtonSize::Sm,
-                                        variant = ButtonVariant::Ghost,
-                                        disabled = Signal::derive_local(move || self.reader.mode.get() != Mode::Original),
-                                        on:click = move |_| self.adjust_zoom(0),
-                                    ) {{move || format!("{}%", self.reader.zoom.get())}}
-                                    IconButton(
-                                        icon = IconName::ZoomIn,
-                                        size = ButtonSize::IconXs,
-                                        disabled = Signal::derive_local(move || self.reader.mode.get() != Mode::Original),
-                                        label = text("mail-zoom-in"),
-                                        on:click = move |_| self.adjust_zoom(1),
-                                    )
+                                }
+                                row(class = "mail-reader-zoom-row") {
+                                    text(class = "mail-reader-view-heading") {{text("mail-reader-zoom")}}
+                                    row(class = "mail-reader-zoom-controls") {
+                                        IconButton(
+                                            icon = IconName::ZoomOut,
+                                            size = ButtonSize::IconXs,
+                                            disabled = Signal::derive_local(move || self.reader.mode.get() != Mode::Original),
+                                            label = text("mail-zoom-out"),
+                                            on:click = move |_| self.adjust_zoom(-1),
+                                        )
+                                        Button(
+                                            class = "mail-reader-zoom-readout",
+                                            size = ButtonSize::Sm,
+                                            variant = ButtonVariant::Ghost,
+                                            disabled = Signal::derive_local(move || self.reader.mode.get() != Mode::Original),
+                                            on:click = move |_| self.adjust_zoom(0),
+                                        ) {{move || format!("{}%", self.reader.zoom.get())}}
+                                        IconButton(
+                                            icon = IconName::ZoomIn,
+                                            size = ButtonSize::IconXs,
+                                            disabled = Signal::derive_local(move || self.reader.mode.get() != Mode::Original),
+                                            label = text("mail-zoom-in"),
+                                            on:click = move |_| self.adjust_zoom(1),
+                                        )
+                                    }
                                 }
                             }
                         }
                     }
                 }
             }
-        })
+        }))
     }
 
     fn reader_action_bar(

@@ -18,7 +18,7 @@
 | **文件操作** | 复制、剪切、粘贴、撤销/重做、重命名（`F2`）、新建文件夹（`Ctrl+Shift+N`）、复制文件路径（`Ctrl+Shift+C`）、非破坏性粘贴冲突提示（不静默覆盖）、FreeDesktop 回收站 1.0 及永久删除二次确认（`Shift+Delete`）。 |
 | **预览与元信息** | 可折叠详情面板（`Ctrl+P`），支持图片（含 SVG/SVGZ）、视频、音频（标签与封面）和文本头预览，复用标准 `~/.cache/thumbnails/` 缩略图缓存。 |
 | **键盘操作** | 侧边栏、页签、内容列表、菜单与弹窗全流程键盘可达，带快捷键提示与 `Alt` 助记键。 |
-| **内置终端** | 窗口底部内置终端面板（`Ctrl+\``），自动跟随当前目录，支持自定义 Shell 与字体。 |
+| **内置终端** | 窗口底部内置终端面板（``Ctrl+` ``），自动跟随当前目录，支持自定义 Shell 与字体。 |
 | **插件与脚本** | 内嵌 QuickJS-NG ES 模块右键插件（`plugins/`），支持异步条件判断、动态子菜单与原生工作区/弹窗/任务 API，并提供零配置热重载 `scripts/` 目录。 |
 | **卷与网络位置** | 通过 UDisks2 发现/挂载/卸载/解锁移动卷，原生支持 SFTP（`sftp://`）与 SMB（`smb://`）浏览与复制，可选集成 `user.xdg.tags` / Baloo 文件标签。 |
 | **桌面集成** | 支持 `org.freedesktop.FileManager1`（“在文件夹中显示”）、Wayland 拖拽与多 MIME 剪贴板、命令行选择器（`--pick-file` / `--pick-directory`），以及配合 **GDS Portal** 提供系统文件选择对话框。 |
@@ -52,7 +52,7 @@ gds-files --pick-file --multiple --filter '图片:*.png,*.jpg,*.webp'
 gds-files --pick-directory "$HOME/Documents"
 ```
 
-确认后向标准输出写入 JSON 并退出；取消时不返回选中文件。参数与输出格式见[文件选择器说明](../../../../../docs/apps/files/picker.md)。
+确认后向标准输出写入 JSON 并退出；取消时不返回选中文件。完整命令行参数可通过 `gds-files --help` 查看。
 
 ## 外观与主题
 
@@ -97,8 +97,6 @@ gds-files --pick-directory "$HOME/Documents"
 | **通用扩展属性（`user.xdg.*`、`user.mime_type`）** | 支持 | 读取 `user.mime_type`、`user.xdg.tags`、`comment`、`origin.url`、`referrer.url`、`origin.email.*` 与 `user.charset`。 |
 | **特定桌面方言（`.directory`、GTK/KDE 共享书签、`x-gvfs-*`）** | 不支持 | 不耦合单一桌面私有格式；为互通兼容保留 `.hidden` 清单及 GNOME/KDE 剪贴板剪切/复制 MIME。 |
 
-逐项审计详情见 [FreeDesktop / XDG 合规审查报告](../../../../../docs/apps/files/i18n/zh-CN/freedesktop-compliance.md)。
-
 ## 当前边界与限制
 
 | 范围 | 当前状态 |
@@ -111,7 +109,6 @@ gds-files --pick-directory "$HOME/Documents"
 ## 相关文档
 
 - [安装、数据位置与调试](../../../../../docs/i18n/zh-CN/install.md) — Nix、原生包、XDG 路径、`--enable-logs` 与源码构建
-- [Files 技术说明](../../../../../docs/apps/files/README.md) — URI 模型、内容检查、剪贴板/拖拽与各子系统文档
 - [JavaScript 插件与脚本](../../../../../docs/apps/files/i18n/zh-CN/plugins-js.md) — QuickJS-NG `plugins/` API、TypeScript 类型导出（`--print-plugin-types`）与 `scripts/` 目录
 - [素材录制说明](../../assets/capture.md) — 截图与动图复录方法
 - [Apache-2.0 许可证](../../../../../LICENSE)

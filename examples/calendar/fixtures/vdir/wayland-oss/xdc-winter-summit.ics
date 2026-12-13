@@ -1,0 +1,18 @@
+BEGIN:VCALENDAR
+VERSION:2.0
+PRODID:-//GanDesktop//GDS Calendar//EN
+CALSCALE:GREGORIAN
+BEGIN:VEVENT
+UID:xdc-wayland-winter-summit@wayland.freedesktop.org
+DTSTAMP:20261201T120000Z
+SEQUENCE:0
+DTSTART;VALUE=DATE:20261210
+DTEND;VALUE=DATE:20261213
+SUMMARY:Wayland Winter Mini-Summit
+DESCRIPTION:Three-day community track covering wp-color-management\, ext-workspace\, and fractional-scale protocol extensions.
+LOCATION:Online / Freedesktop Matrix
+CONFERENCE;VALUE=URI;FEATURE=VIDEO:https://meet.freedesktop.org/wayland-winter
+CATEGORIES:wayland,conference
+STATUS:CONFIRMED
+END:VEVENT
+END:VCALENDAR

@@ -1,0 +1,22 @@
+BEGIN:VCALENDAR
+VERSION:2.0
+PRODID:-//GanDesktop//GDS Calendar//EN
+CALSCALE:GREGORIAN
+BEGIN:VEVENT
+UID:coffee-with-lin-dec13@personal.local
+DTSTAMP:20261212T050000Z
+SEQUENCE:0
+DTSTART;TZID=Asia/Shanghai:20261213T150000
+DTEND;TZID=Asia/Shanghai:20261213T160000
+SUMMARY:Coffee with Lin (Typography & Icons)
+DESCRIPTION:Informal pour-over chat comparing icon-desktop.svg shading and tabular-nums spacing.
+LOCATION:Koffee Mameya Counter
+CATEGORIES:social,design
+STATUS:CONFIRMED
+BEGIN:VALARM
+ACTION:DISPLAY
+DESCRIPTION:Coffee with Lin in 15 minutes
+TRIGGER:-PT15M
+END:VALARM
+END:VEVENT
+END:VCALENDAR

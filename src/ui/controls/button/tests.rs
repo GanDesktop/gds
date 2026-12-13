@@ -425,3 +425,93 @@ fn headless_button_a11y_keyboard_shortcuts_react_to_disabled_loading_and_enabled
         })
         .expect("headless button reactive a11y shortcut test ran");
 }
+
+#[test]
+fn headless_focused_button_activates_once_on_enter_and_space_and_blocks_when_loading() {
+    use std::cell::Cell;
+    use std::rc::Rc;
+
+    use zgui::platform::{AppHandler, PlatformError, SurfaceEvent};
+    use zgui::vocab::{KeyCode, KeyEvent, KeyState, Modifiers, NamedKey, PhysicalKey, Timestamp};
+    use zgui_platform_headless::Harness;
+
+    use crate::app::test_support::noop_renderer;
+
+    let active_count = Rc::new(Cell::new(0usize));
+    let loading_count = Rc::new(Cell::new(0usize));
+    let active_view = Rc::clone(&active_count);
+    let loading_view = Rc::clone(&loading_count);
+
+    let driver = move |handler: Box<dyn AppHandler>| -> Result<(), PlatformError> {
+        let mut harness = Harness::new(handler);
+        harness.pump();
+        harness.settle(4);
+
+        let press_and_release = |harness: &mut Harness<Box<dyn AppHandler>>, event: KeyEvent| {
+            for state in [KeyState::Pressed, KeyState::Released] {
+                harness.deliver_to_first(SurfaceEvent::Key {
+                    state,
+                    event: event.clone(),
+                    modifiers: Modifiers::NONE,
+                    timestamp: Timestamp::ORIGIN,
+                });
+            }
+            harness.settle(4);
+        };
+
+        // First Tab skips the `loading = true` button and lands directly on the enabled "Confirm" button.
+        press_and_release(
+            &mut harness,
+            KeyEvent::named(NamedKey::Tab, PhysicalKey::Code(KeyCode::Tab)),
+        );
+        press_and_release(
+            &mut harness,
+            KeyEvent::named(NamedKey::Enter, PhysicalKey::Code(KeyCode::Enter)),
+        );
+        assert_eq!(
+            active_count.get(),
+            1,
+            "Enter must activate focused Button once"
+        );
+        assert_eq!(
+            loading_count.get(),
+            0,
+            "Tab must skip loading Button out of focus order"
+        );
+
+        press_and_release(
+            &mut harness,
+            KeyEvent::named(NamedKey::Space, PhysicalKey::Code(KeyCode::Space)),
+        );
+        assert_eq!(
+            active_count.get(),
+            2,
+            "NamedKey::Space must activate focused Button once"
+        );
+        assert_eq!(loading_count.get(), 0);
+
+        harness.shut_down();
+        Ok(())
+    };
+
+    zgui::app()
+        .with_title("ui-controls-button-key-activation")
+        .with_size(320.0, 160.0)
+        .with_renderer(Box::new(noop_renderer))
+        .run_on(driver, move || {
+            let active_cb = Rc::clone(&active_view);
+            let loading_cb = Rc::clone(&loading_view);
+            view! {
+                column {
+                    Button(
+                        loading = true,
+                        on:click = move |_| loading_cb.set(loading_cb.get() + 1),
+                    ) { "Saving" }
+                    Button(
+                        on:click = move |_| active_cb.set(active_cb.get() + 1),
+                    ) { "Confirm" }
+                }
+            }
+        })
+        .expect("headless button keyboard activation test ran");
+}

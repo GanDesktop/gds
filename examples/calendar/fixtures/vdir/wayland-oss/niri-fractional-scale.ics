@@ -1,0 +1,27 @@
+BEGIN:VCALENDAR
+VERSION:2.0
+PRODID:-//GanDesktop//GDS Calendar//EN
+CALSCALE:GREGORIAN
+BEGIN:VEVENT
+UID:niri-fractional-scale-triage@wayland.freedesktop.org
+DTSTAMP:20261212T060000Z
+SEQUENCE:1
+DTSTART;TZID=Asia/Shanghai:20261213T110000
+DTEND;TZID=Asia/Shanghai:20261213T120000
+SUMMARY:Niri & Fractional Scale Triage
+DESCRIPTION:Verify wp-fractional-scale-v1 + wp-viewporter integer rounding for crisp 1px timeline hairlines on HiDPI outputs.
+LOCATION:Matrix #niri:matrix.org
+CONFERENCE;VALUE=URI;FEATURE=VIDEO:https://meet.gds.dev/niri-scale
+URL:https://meet.gds.dev/niri-scale
+CATEGORIES:wayland,niri,compositor
+STATUS:CONFIRMED
+ORGANIZER;CN="Ivan Molodetskikh":mailto:ivan@niri.example
+ATTENDEE;ROLE=REQ-PARTICIPANT;PARTSTAT=ACCEPTED;CN="Atlas":mailto:atlas@gds.dev
+ATTENDEE;ROLE=OPT-PARTICIPANT;PARTSTAT=ACCEPTED;CN="Lin Chen":mailto:lin@gds.dev
+BEGIN:VALARM
+ACTION:DISPLAY
+DESCRIPTION:Niri & Fractional Scale Triage in 15 minutes
+TRIGGER:-PT15M
+END:VALARM
+END:VEVENT
+END:VCALENDAR

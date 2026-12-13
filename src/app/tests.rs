@@ -1,28 +1,18 @@
-use super::Gds;
+use super::{Gds, test_support::NotifyWaker};
 use crate::service::task_manager::Supervisor;
 use std::{sync::Arc, time::Duration};
 use zgui::reactive::{
-    Mounted, RwSignal, TestWaker, background, blocking, flush, install, prelude::*,
+    FrameWaker, Mounted, RwSignal, background, blocking, flush, install, prelude::*,
     set_frame_waker, spawn_local,
 };
 
-fn pump(waker: &TestWaker, settled: impl Fn() -> bool) {
-    for _ in 0..2_000 {
-        flush();
-        if settled() {
-            return;
-        }
-        std::thread::sleep(Duration::from_millis(1));
-        let _ = waker.take();
-    }
-    panic!("reactive background tasks did not complete within budget");
-}
+const WAIT_TIMEOUT: Duration = Duration::from_secs(5);
 
 #[test]
 fn background_and_blocking_survive_ephemeral_supervisor_shutdown() {
     install().expect("install reactive runtime");
-    let waker = Arc::new(TestWaker::default());
-    set_frame_waker(waker.clone());
+    let waker = Arc::new(NotifyWaker::default());
+    set_frame_waker(Arc::clone(&waker) as Arc<dyn FrameWaker>);
 
     let first_supervisor = Supervisor::new(false).expect("start first I/O supervisor");
     let first_root = Mounted::new();
@@ -35,7 +25,7 @@ fn background_and_blocking_survive_ephemeral_supervisor_shutdown() {
         });
         primed
     });
-    pump(&waker, || primed.get_untracked());
+    waker.wait_until(WAIT_TIMEOUT, || primed.get_untracked());
     first_root.unmount();
     first_supervisor.shutdown();
 
@@ -47,16 +37,31 @@ fn background_and_blocking_survive_ephemeral_supervisor_shutdown() {
         let _task = spawn_local(async move {
             let blocked = blocking(|| 42).await;
             let async_bg = background(async {
-                tokio::time::sleep(Duration::from_millis(1)).await;
-                7
+                let (tx, rx) = tokio::sync::oneshot::channel();
+                tokio::spawn(async move {
+                    tokio::task::yield_now().await;
+                    let _ = tx.send(7_u32);
+                });
+                tokio::time::timeout(WAIT_TIMEOUT, rx)
+                    .await
+                    .expect("background Tokio timer driver alive")
+                    .expect("background task delivered result")
             })
             .await;
-            tokio::time::sleep(Duration::from_millis(1)).await;
+            let (ui_tx, ui_rx) = tokio::sync::oneshot::channel();
+            tokio::spawn(async move {
+                tokio::task::yield_now().await;
+                let _ = ui_tx.send(());
+            });
+            tokio::time::timeout(WAIT_TIMEOUT, ui_rx)
+                .await
+                .expect("entered Tokio timer driver alive")
+                .expect("spawned task on entered Tokio runtime completed");
             outcome.set(Some((blocked, async_bg)));
         });
         outcome
     });
-    pump(&waker, || outcome.get_untracked().is_some());
+    waker.wait_until(WAIT_TIMEOUT, || outcome.get_untracked().is_some());
     assert_eq!(outcome.get_untracked(), Some((42, 7)));
 
     second_root.unmount();

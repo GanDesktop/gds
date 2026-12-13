@@ -107,7 +107,7 @@ fn drive_until(mut predicate: impl FnMut() -> bool) {
             "themed icon async test timed out"
         );
         flush();
-        std::thread::sleep(Duration::from_millis(5));
+        std::thread::yield_now();
     }
 }
 

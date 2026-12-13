@@ -1,0 +1,17 @@
+BEGIN:VCALENDAR
+VERSION:2.0
+PRODID:-//GanDesktop//GDS Calendar//EN
+CALSCALE:GREGORIAN
+BEGIN:VEVENT
+UID:ics-security-audit@gds.dev
+DTSTAMP:20261206T030000Z
+SEQUENCE:0
+DTSTART;TZID=Asia/Shanghai:20261211T133000
+DTEND;TZID=Asia/Shanghai:20261211T150000
+SUMMARY:RFC 5545 Parser & Sandbox Security Audit
+DESCRIPTION:Review byte-level line unfolding bounds\, RRULE expansion limits\, and vdir path sanitization.
+LOCATION:Studio 4A
+CATEGORIES:security,engineering
+STATUS:CONFIRMED
+END:VEVENT
+END:VCALENDAR

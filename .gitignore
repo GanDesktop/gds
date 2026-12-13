@@ -10,6 +10,8 @@
 .DS_Store
 *.swp
 *.swo
+__pycache__/
+*.py[cod]
 
 # Local Cloudflare account and deployment cache.
 /.cloudflare/

@@ -140,22 +140,27 @@ async fn failed_migration_rolls_back_rows_schema_and_tracking() {
 /// transaction for a bounded period, as an application client has to; the
 /// final row count still proves that no update was lost.
 const BUSY_RETRY_TIMEOUT: std::time::Duration = std::time::Duration::from_secs(30);
-const BUSY_RETRY_INTERVAL: std::time::Duration = std::time::Duration::from_millis(25);
 
 fn is_database_locked(error: &toasty::Error) -> bool {
     let message = error.to_string();
     message.contains("database is locked") || message.contains("database table is locked")
 }
 
-async fn write_record(db: &mut Database, id: i64, value: String) {
-    let deadline = std::time::Instant::now() + BUSY_RETRY_TIMEOUT;
+async fn write_record(db: &mut Database, id: i64, value: String, progress: &tokio::sync::Notify) {
+    let deadline = tokio::time::Instant::now() + BUSY_RETRY_TIMEOUT;
     loop {
+        let notified = progress.notified();
+        tokio::pin!(notified);
+        notified.as_mut().enable();
+
+        let mut began = false;
         let attempt = async {
             let mut tx = db
                 .transaction_builder()
                 .mode(TransactionMode::Immediate)
                 .begin()
                 .await?;
+            began = true;
             if let Err(error) = create!(Record {
                 id,
                 value: value.clone()
@@ -169,10 +174,15 @@ async fn write_record(db: &mut Database, id: i64, value: String) {
             tx.commit().await
         }
         .await;
+        if began {
+            progress.notify_waiters();
+        }
         match attempt {
             Ok(()) => return,
-            Err(error) if is_database_locked(&error) && std::time::Instant::now() < deadline => {
-                tokio::time::sleep(BUSY_RETRY_INTERVAL).await;
+            Err(error) if is_database_locked(&error) && tokio::time::Instant::now() < deadline => {
+                tokio::time::timeout_at(deadline, notified)
+                    .await
+                    .expect("timed out waiting for concurrent SQLite lock release");
             }
             Err(error) => panic!("writer: {error}"),
         }
@@ -184,19 +194,24 @@ async fn concurrent_first_open_and_writers_serialize_without_lost_updates() {
     let root = tempfile::tempdir().expect("fixture");
     let path = root.path().join("app.sqlite");
     let barrier = std::sync::Arc::new(tokio::sync::Barrier::new(4));
+    let progress = std::sync::Arc::new(tokio::sync::Notify::new());
     let mut workers = tokio::task::JoinSet::new();
     for id in 0..4 {
         let path = path.clone();
         let barrier = barrier.clone();
+        let progress = progress.clone();
         workers.spawn(async move {
             barrier.wait().await;
             let mut db = options(INITIAL)
                 .open(&test_scope(), path)
                 .await
                 .expect("concurrent open");
+            progress.notify_waiters();
             for value in 0..10 {
-                write_record(&mut db, id * 10_i64 + value, value.to_string()).await;
+                write_record(&mut db, id * 10_i64 + value, value.to_string(), &progress).await;
             }
+            drop(db);
+            progress.notify_waiters();
         });
     }
     while let Some(worker) = workers.join_next().await {

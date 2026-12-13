@@ -896,14 +896,36 @@ fn pump_until(
     mut ready: impl FnMut() -> bool,
 ) {
     let deadline = std::time::Instant::now() + timeout;
-    while !ready() {
+    'wait: loop {
+        harness.pump();
+        let outcome = zgui::reactive::flush();
+        if ready() {
+            break 'wait;
+        }
+        if outcome.needs_another_frame {
+            assert!(
+                std::time::Instant::now() < deadline,
+                "timed out waiting for headless workspace condition"
+            );
+            continue;
+        }
+        let surfaces = harness.platform().offscreens();
+        while !harness.platform().has_pending_wakes()
+            && !surfaces.iter().any(|surface| surface.has_pending_redraw())
+        {
+            if ready() {
+                break 'wait;
+            }
+            assert!(
+                std::time::Instant::now() < deadline,
+                "timed out waiting for headless workspace condition"
+            );
+            std::thread::yield_now();
+        }
         assert!(
             std::time::Instant::now() < deadline,
             "timed out waiting for headless workspace condition"
         );
-        harness.advance(Duration::from_millis(16));
-        harness.pump();
-        std::thread::sleep(Duration::from_millis(2));
     }
 }
 

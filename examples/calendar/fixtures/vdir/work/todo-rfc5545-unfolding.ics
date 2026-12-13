@@ -1,0 +1,16 @@
+BEGIN:VCALENDAR
+VERSION:2.0
+PRODID:-//GanDesktop//GDS Calendar//EN
+CALSCALE:GREGORIAN
+BEGIN:VTODO
+UID:todo-rfc5545-unfolding@gds.dev
+DTSTAMP:20261213T010000Z
+SUMMARY:Audit byte-level RFC 5545 UTF-8 unfolding & 75-octet line folding
+DESCRIPTION:Completed with 100% roundtrip coverage for multi-byte CJK fold boundaries.
+STATUS:COMPLETED
+PRIORITY:1
+PERCENT-COMPLETE:100
+COMPLETED:20261213T010000Z
+CATEGORIES:engineering,rfc5545
+END:VTODO
+END:VCALENDAR

@@ -34,6 +34,47 @@ use crate::pages::workspace::{
 };
 use crate::shared::i18n as files_i18n;
 
+#[track_caller]
+fn wait_until(
+    harness: &mut Harness<Box<dyn AppHandler>>,
+    timeout: Duration,
+    description: &str,
+    mut ready: impl FnMut() -> bool,
+) {
+    let deadline = Instant::now() + timeout;
+    'wait: loop {
+        harness.pump();
+        let outcome = zgui::reactive::flush();
+        if ready() {
+            break 'wait;
+        }
+        if outcome.needs_another_frame {
+            assert!(
+                Instant::now() < deadline,
+                "timed out waiting for {description}"
+            );
+            continue;
+        }
+        let surfaces = harness.platform().offscreens();
+        while !harness.platform().has_pending_wakes()
+            && !surfaces.iter().any(|surface| surface.has_pending_redraw())
+        {
+            if ready() {
+                break 'wait;
+            }
+            assert!(
+                Instant::now() < deadline,
+                "timed out waiting for {description}"
+            );
+            std::thread::yield_now();
+        }
+        assert!(
+            Instant::now() < deadline,
+            "timed out waiting for {description}"
+        );
+    }
+}
+
 #[test]
 fn footer_terminal_icon_button_pointer_clicks_open_on_first_click_and_close_on_second_click() {
     let temp = tempfile::tempdir().expect("tempdir");
@@ -135,16 +176,12 @@ fn content_focus_single_dispatch_and_open_menu_or_columns_portal_isolates_worksp
         harness.settle(16);
 
         let browser = browser_slot.borrow().clone().expect("browser constructed");
-        let deadline = Instant::now() + Duration::from_secs(3);
-        while browser.read_untracked(|state| state.tab().rows.len() < 3) {
-            assert!(
-                Instant::now() < deadline,
-                "timed out waiting for 3 directory rows to load"
-            );
-            harness.advance(Duration::from_millis(25));
-            harness.pump();
-            std::thread::sleep(Duration::from_millis(10));
-        }
+        wait_until(
+            &mut harness,
+            Duration::from_secs(3),
+            "3 directory rows to load",
+            || browser.read_untracked(|state| state.tab().rows.len() >= 3),
+        );
         zgui::reactive::flush();
         harness.settle(8);
 
@@ -346,16 +383,12 @@ fn context_menu_dismissal_modal_scope_cleanup_and_shift_delete_alt_mnemonics() {
         harness.settle(16);
 
         let browser = browser_slot.borrow().clone().expect("browser constructed");
-        let deadline = Instant::now() + Duration::from_secs(3);
-        while browser.read_untracked(|state| state.tab().rows.is_empty()) {
-            assert!(
-                Instant::now() < deadline,
-                "timed out waiting for victim.txt to load"
-            );
-            harness.advance(Duration::from_millis(25));
-            harness.pump();
-            std::thread::sleep(Duration::from_millis(10));
-        }
+        wait_until(
+            &mut harness,
+            Duration::from_secs(3),
+            "victim.txt to load",
+            || browser.read_untracked(|state| !state.tab().rows.is_empty()),
+        );
         zgui::reactive::flush();
         harness.settle(8);
 
@@ -432,16 +465,12 @@ fn context_menu_dismissal_modal_scope_cleanup_and_shift_delete_alt_mnemonics() {
             KeyEvent::named(NamedKey::Enter, PhysicalKey::Code(KeyCode::Enter)),
             Modifiers::NONE,
         );
-        let folder_deadline = Instant::now() + Duration::from_secs(3);
-        while browser.read_untracked(|state| state.tab().rows.len() < 2) {
-            assert!(
-                Instant::now() < folder_deadline,
-                "timed out waiting for created folder to appear"
-            );
-            harness.advance(Duration::from_millis(25));
-            harness.pump();
-            std::thread::sleep(Duration::from_millis(10));
-        }
+        wait_until(
+            &mut harness,
+            Duration::from_secs(3),
+            "created folder to appear",
+            || browser.read_untracked(|state| state.tab().rows.len() >= 2),
+        );
         zgui::reactive::flush();
         harness.settle(8);
         assert!(
@@ -621,16 +650,12 @@ fn context_menu_dismissal_modal_scope_cleanup_and_shift_delete_alt_mnemonics() {
             matches!(browser.prompts().active().get_untracked(), Prompt::Closed),
             "Alt+A must confirm the Shift+Delete permanent deletion dialog"
         );
-        let delete_deadline = Instant::now() + Duration::from_secs(3);
-        while home.join("victim.txt").exists() {
-            assert!(
-                Instant::now() < delete_deadline,
-                "timed out waiting for Alt+A permanent delete to remove victim.txt"
-            );
-            harness.advance(Duration::from_millis(25));
-            harness.pump();
-            std::thread::sleep(Duration::from_millis(10));
-        }
+        wait_until(
+            &mut harness,
+            Duration::from_secs(3),
+            "Alt+A permanent delete to remove victim.txt",
+            || !home.join("victim.txt").exists(),
+        );
 
         harness.shut_down();
         Ok(())
@@ -708,16 +733,12 @@ fn typeahead_filename_matching_and_auto_focus_search_switch() {
         harness.settle(16);
 
         let browser = browser_slot.borrow().clone().expect("browser constructed");
-        let deadline = Instant::now() + Duration::from_secs(3);
-        while browser.read_untracked(|state| state.tab().rows.len() < 36) {
-            assert!(
-                Instant::now() < deadline,
-                "timed out waiting for fixture directory to load"
-            );
-            harness.advance(Duration::from_millis(25));
-            harness.pump();
-            std::thread::sleep(Duration::from_millis(10));
-        }
+        wait_until(
+            &mut harness,
+            Duration::from_secs(3),
+            "fixture directory to load",
+            || browser.read_untracked(|state| state.tab().rows.len() >= 36),
+        );
         zgui::reactive::flush();
         harness.settle(8);
 
@@ -972,25 +993,18 @@ fn desktop_entry_launch_prompts_when_untrusted_and_navigates_trusted_link() {
             .clone();
 
         // Wait for directory load and background desktop entry enrichment.
-        let deadline = Instant::now() + Duration::from_secs(5);
-        loop {
-            harness.advance(Duration::from_millis(25));
-            harness.pump();
-            zgui::reactive::flush();
-            let enriched = browser.read_untracked(|state| {
-                state.tab().rows.iter().any(|row| {
-                    matches!(row, Row::File(e) if e.path == link_entry && e.label() == "Docs Shortcut")
+        wait_until(
+            &mut harness,
+            Duration::from_secs(5),
+            "desktop entry enrichment",
+            || {
+                browser.read_untracked(|state| {
+                    state.tab().rows.iter().any(|row| {
+                        matches!(row, Row::File(e) if e.path == link_entry && e.label() == "Docs Shortcut")
+                    })
                 })
-            });
-            if enriched {
-                break;
-            }
-            assert!(
-                Instant::now() < deadline,
-                "timed out waiting for desktop entry enrichment"
-            );
-            std::thread::sleep(Duration::from_millis(15));
-        }
+            },
+        );
         harness.settle(6);
 
         // Untrusted desktop file keeps its real disk filename instead of the spoofed Name=.
@@ -1008,23 +1022,17 @@ fn desktop_entry_launch_prompts_when_untrusted_and_navigates_trusted_link() {
 
         // Opening an untrusted desktop file opens a confirmation prompt without executing.
         Dispatch(&browser).open_row(untrusted_idx, false);
-        let prompt_deadline = Instant::now() + Duration::from_secs(3);
-        loop {
-            harness.advance(Duration::from_millis(25));
-            harness.pump();
-            zgui::reactive::flush();
-            if matches!(
-                browser.prompts().active().get_untracked(),
-                Prompt::Confirm { .. }
-            ) {
-                break;
-            }
-            assert!(
-                Instant::now() < prompt_deadline,
-                "opening untrusted .desktop must display confirmation dialog"
-            );
-            std::thread::sleep(Duration::from_millis(15));
-        }
+        wait_until(
+            &mut harness,
+            Duration::from_secs(3),
+            "untrusted .desktop confirmation dialog",
+            || {
+                matches!(
+                    browser.prompts().active().get_untracked(),
+                    Prompt::Confirm { .. }
+                )
+            },
+        );
         harness.settle(6);
         assert!(
             !marker_check.exists(),
@@ -1043,17 +1051,12 @@ fn desktop_entry_launch_prompts_when_untrusted_and_navigates_trusted_link() {
 
         // Confirming with Alt+A marks the entry executable (+x) and runs it.
         send_key_chord(&mut harness, KeyEvent::character("a"), Modifiers::ALT);
-        let run_deadline = Instant::now() + Duration::from_secs(5);
-        while !marker_check.exists() {
-            harness.advance(Duration::from_millis(25));
-            harness.pump();
-            zgui::reactive::flush();
-            assert!(
-                Instant::now() < run_deadline,
-                "confirmed desktop entry did not execute in time"
-            );
-            std::thread::sleep(Duration::from_millis(15));
-        }
+        wait_until(
+            &mut harness,
+            Duration::from_secs(5),
+            "confirmed desktop entry execution",
+            || marker_check.exists(),
+        );
         let mode = std::fs::metadata(&untrusted_check)
             .expect("metadata after confirm")
             .permissions()
@@ -1074,27 +1077,21 @@ fn desktop_entry_launch_prompts_when_untrusted_and_navigates_trusted_link() {
                 .expect("trusted link row")
         });
         Dispatch(&browser).open_row(link_idx, false);
-        let nav_deadline = Instant::now() + Duration::from_secs(3);
-        loop {
-            harness.advance(Duration::from_millis(25));
-            harness.pump();
-            zgui::reactive::flush();
-            let current = browser.read_untracked(|state| {
-                state
-                    .tab()
-                    .navigation
-                    .path()
-                    .map(std::path::Path::to_path_buf)
-            });
-            if current.as_deref() == Some(docs_check.as_path()) {
-                break;
-            }
-            assert!(
-                Instant::now() < nav_deadline,
-                "trusted Type=Link to directory must navigate into target directory, got {current:?}"
-            );
-            std::thread::sleep(Duration::from_millis(15));
-        }
+        wait_until(
+            &mut harness,
+            Duration::from_secs(3),
+            "trusted Type=Link navigation into target directory",
+            || {
+                let current = browser.read_untracked(|state| {
+                    state
+                        .tab()
+                        .navigation
+                        .path()
+                        .map(std::path::Path::to_path_buf)
+                });
+                current.as_deref() == Some(docs_check.as_path())
+            },
+        );
 
         harness.shut_down();
         Ok(())

@@ -47,7 +47,7 @@
     border: 1px solid var(--gds-border);
     background: var(--gds-surface-container-low);
     color: var(--gds-muted-foreground);
-    font-size: 11px;
+    font-size: var(--gds-text-2xs, 11px);
 }
 .mail-calendar-title {
     font-weight: 600;

@@ -63,9 +63,7 @@
     background-color: var(--gds-primary-container);
     color: var(--gds-on-primary-container);
     border: 1px solid color-mix(in srgb, var(--gds-primary) 26%, var(--gds-border));
-    box-shadow:
-        0 6px 16px -6px color-mix(in srgb, var(--gds-shadow) 28%, transparent),
-        inset 0 1px 0 0 color-mix(in srgb, var(--gds-on-primary-container) 12%, transparent);
+    box-shadow: none;
 }
 
 .gds-about__emblem-svg {

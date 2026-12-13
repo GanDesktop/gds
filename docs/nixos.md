@@ -162,11 +162,12 @@ Portal package option) to the corresponding NUR package.
 ### Publication and first registration
 
 The release workflow checks NUR's restricted evaluation and builds Files, Images,
-and Portal on `x86_64-linux` against `nixpkgs-unstable`. After those checks
-and native release uploads succeed, it advances the `nur` branch to the release
-tag's commit. This push uses the workflow's built-in `GITHUB_TOKEN` with
-`contents: write`; repository rules must permit that branch update. It never
-force-pushes, and an older release cannot rewind the branch.
+Portal, and the thumbnailer bundles (`gds-thumbnailers`, `gds-thumbnailers-full`)
+on `x86_64-linux` against `nixpkgs-unstable`. After those checks and native
+release uploads succeed, it advances the `nur` and `stable` branches to the
+release tag's commit. This push uses the workflow's built-in `GITHUB_TOKEN` with
+`contents: write`; repository rules must permit those branch updates. It never
+force-pushes, and an older release cannot rewind the branches.
 
 NUR must track `nur`, not `main`, so development commits and prereleases do not
 become NUR releases. The existing flake also exports `aarch64-linux`; the release
@@ -175,7 +176,7 @@ workflow's NUR build currently covers x86_64 only.
 For first registration:
 
 1. Publish a stable GitHub Release containing the NUR entry point and workflow,
-   and wait for the `Publish stable revision for NUR` job to create `nur`.
+   and wait for the `Publish stable revision for NUR and stable branch` job to create `nur`.
 2. Merge the entry in `packaging/nix/nur-registration.json` into the upstream
    [NUR `repos.json`](https://github.com/nix-community/NUR/blob/main/repos.json).
    Confirm the `gandesktop` name and the `4t145` maintainer contact, run NUR's

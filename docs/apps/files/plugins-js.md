@@ -81,7 +81,10 @@ export default {
     },
     {
       id: "new-dated-note",
-      label: (ctx) => ({ default: `New Note in ${apiBasename(ctx.currentDir)}`, "zh-CN": "新建日期笔记" }),
+      label: (ctx) => ({
+        default: `New Note in ${apiBasename(ctx.currentDir)}`,
+        "zh-CN": `在 ${apiBasename(ctx.currentDir)} 中新建笔记`,
+      }),
       icon: "file-plus",
       placement: "top_level",
       // Async function `when(ctx, probe)` decides visibility dynamically

@@ -143,7 +143,7 @@ fn drive_until_for(timeout: Duration, mut predicate: impl FnMut() -> bool) {
             "async inspection worker timed out"
         );
         flush();
-        std::thread::sleep(Duration::from_millis(2));
+        std::thread::yield_now();
     }
 }
 

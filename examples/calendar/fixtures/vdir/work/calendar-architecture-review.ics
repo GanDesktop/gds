@@ -1,0 +1,34 @@
+BEGIN:VCALENDAR
+VERSION:2.0
+PRODID:-//GanDesktop//GDS Calendar//EN
+CALSCALE:GREGORIAN
+BEGIN:VEVENT
+UID:calendar-arch-critique@gds.dev
+DTSTAMP:20261212T090000Z
+SEQUENCE:1
+DTSTART;TZID=Asia/Shanghai:20261213T140000
+DTEND;TZID=Asia/Shanghai:20261213T153000
+SUMMARY:GDS Calendar Architecture & Visual Critique
+DESCRIPTION:Walkthrough of Month/Week/Day/Agenda layouts\, hairline 1px rhythm\, No Shock 280px inspector\, and vdir atomic persistence.
+LOCATION:Studio 4B
+CONFERENCE;VALUE=URI;FEATURE=VIDEO:https://meet.gds.dev/calendar-review
+URL:https://meet.gds.dev/calendar-review
+CATEGORIES:design,calendar,architecture
+STATUS:CONFIRMED
+ORGANIZER;CN="Lin Chen":mailto:lin@gds.dev
+ATTENDEE;ROLE=CHAIR;PARTSTAT=ACCEPTED;CN="Lin Chen":mailto:lin@gds.dev
+ATTENDEE;ROLE=REQ-PARTICIPANT;PARTSTAT=ACCEPTED;CN="Atlas":mailto:atlas@gds.dev
+ATTENDEE;ROLE=REQ-PARTICIPANT;PARTSTAT=TENTATIVE;CN="Sora Takahashi":mailto:sora@gds.dev
+ATTENDEE;ROLE=OPT-PARTICIPANT;PARTSTAT=NEEDS-ACTION;CN="Clara Lindqvist":mailto:clara@wayland.freedesktop.org
+BEGIN:VALARM
+ACTION:DISPLAY
+DESCRIPTION:Calendar Critique starts in 15 minutes
+TRIGGER:-PT15M
+END:VALARM
+BEGIN:VALARM
+ACTION:DISPLAY
+DESCRIPTION:Calendar Critique starts in 5 minutes
+TRIGGER:-PT5M
+END:VALARM
+END:VEVENT
+END:VCALENDAR

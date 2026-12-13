@@ -29,6 +29,10 @@ icon = "assets/images/icon-solid.svg"
 name = "GDS Mail"
 icon = "assets/mail/icon-solid.svg"
 
+[package.metadata.gds.about.applications.calendar]
+name = "GDS Calendar"
+icon = "examples/calendar/assets/icon-solid.svg"
+
 [workspace]
 members = []
 resolver = "3"
@@ -43,26 +47,34 @@ unused_dependencies = "allow"
 unused_must_use = "deny"
 
 [workspace.lints.clippy]
-# 代码组织：禁止采用 mod.rs 组织方式（agents.md §子模块）
+# 代码组织：禁止采用 mod.rs 组织方式
 mod_module_files = "deny"
-# 错误处理：禁止裸 unwrap()，使用 expect("reason") 替代（agents.md §错误处理）
+# 错误处理：禁止裸 unwrap()，使用 expect("reason") 替代
 unwrap_used = "deny"
-# 错误处理：禁止用 `let _ =` 静默丢弃未 await 的 Future（agents.md §错误处理）
+# 错误处理：禁止用 `let _ =` 静默丢弃未 await 的 Future
 let_underscore_future = "deny"
-# 错误处理：返回错误的公开函数在文档中提供 `# Errors` 说明（agents.md §错误处理）
+# 错误处理：返回错误的公开函数在文档中提供 `# Errors` 说明
 missing_errors_doc = "warn"
-# 测试与清理：禁止在代码中残留一次性调试宏与未完成占位符（agents.md §测试）
+# 测试与清理：禁止在代码中残留一次性调试宏与未完成占位符
 dbg_macro = "deny"
 todo = "deny"
 unimplemented = "deny"
-# 库函数优先：字符串前后缀优先使用 strip_prefix / strip_suffix（agents.md §相信经过验证的代码）
+# 并发与响应式借用安全：禁止跨 `.await` 持有锁或 RefCell 借用、冗余锁包装与静默泄漏守卫
+await_holding_lock = "deny"
+await_holding_refcell_ref = "deny"
+rc_mutex = "deny"
+mutex_atomic = "deny"
+mem_forget = "deny"
+# 类型语义：拒绝超过 3 个位置 bool 参数的易混淆签名
+fn_params_excessive_bools = "deny"
+# 库函数优先：字符串前后缀优先使用 strip_prefix / strip_suffix
 manual_strip = "deny"
-# 控制流：使用 Rust 2024 的 `let ... else` 减少嵌套（agents.md §异步与控制流）
+# 控制流：使用 Rust 2024 的 `let ... else` 减少嵌套
 manual_let_else = "warn"
 # 项目规范对齐豁免：
-# 1) 组件默认统一通过 `Default::default` 创建，包括无字段单元组件（agents.md §技术栈）
+# 1) 组件默认统一通过 `Default::default` 创建，包括无字段单元组件
 default_constructed_unit_structs = "allow"
-# 2) 桌面/远程服务错误与会话枚举按设计保留双端完整底层错误与连接上下文（docs/development.md）
+# 2) 桌面/远程服务错误与会话枚举按设计保留双端完整底层错误与连接上下文
 result_large_err = "allow"
 large_enum_variant = "allow"
 # 3) `#[tokio::test]` 宏在测试中展开 Builder 调用；生产目标由 `just lint` 单独开启 `-D clippy::disallowed_methods`
@@ -99,12 +111,32 @@ name = "mail-reader"
 path = "bin/mail/src/demo.rs"
 required-features = ["mail-reader-demo"]
 
+[[example]]
+name = "calendar"
+path = "examples/calendar/main.rs"
+required-features = ["calendar-demo"]
+
 [features]
 # Capability features. Dependencies are declared once in the group of the
 # capability that owns them; every feature enables the packages its own code
 # uses directly.
 default = []
 mail-reader-demo = ["mail"]
+# GDS Calendar demo (`examples/calendar`): vdir storage, RFC 5545/4791/6578 CalDAV codec and the Wayland UI.
+calendar-demo = [
+    "ui", "desktop", "dep:clap", "dep:chrono", "dep:chrono-tz", "dep:icalendar", "dep:rrule",
+    "dep:encoding_rs", "dep:uuid", "dep:serde", "dep:serde_json", "dep:toml", "dep:tempfile",
+    "dep:notify", "dep:thiserror", "dep:anyhow", "dep:directories", "dep:open", "dep:roxmltree",
+    "dep:tokio", "dep:sha2", "dep:url", "dep:base64", "dep:zbus", "dep:zgui", "dep:zgui-ui",
+    "dep:zgui-ui-primitives",
+]
+calendar-demo-e2e = [
+    "calendar-demo",
+    "dep:image",
+    "dep:zgui-platform-headless",
+    "dep:zgui-render-wgpu",
+    "dep:zgui-render-vector-vello",
+]
 mail = [
     "dep:blitz-html", "dep:blitz-dom", "dep:blitz-paint", "dep:blitz-traits", "dep:anyrender", "dep:anyrender_vello_cpu",
     "dep:oo7",
@@ -416,6 +448,7 @@ toml = { version = "0.9" }
 futures-lite = "2"
 serde_json = "1"
 tempfile = "3"
+toml = "0.9"
 zgui-platform-headless = { git = "https://github.com/GanDesktop/zgui", branch = "gds-0.1.0" }
 bas = { package = "bas-client", git = "https://github.com/GanDesktop/bas", branch = "main" }
 bas-server = { git = "https://github.com/GanDesktop/bas", branch = "main" }

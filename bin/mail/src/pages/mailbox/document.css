@@ -176,7 +176,7 @@
     height: 0;
 }
 .mail-reading-well-paper .mail-paper-sheet {
-    background-color: #fcfdfc;
+    background-color: var(--gds-surface-bright);
 }
 .mail-attachment-chips {
     display: flex;

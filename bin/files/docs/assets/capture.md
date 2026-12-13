@@ -44,4 +44,4 @@ Override helper binaries via `INPUT_PYTHON`, `GRIM`, and `WF_RECORDER` when need
 
 ## Export & Inspection
 
-Standard PNGs capture a `1200 × 760` window framed by `24 px` of desktop margin; motion scenes export real-time `15 fps`, `960 px`-wide GIFs (`edit-file-browsing.py <input.mp4> <output.gif>` re-encodes raw MP4 captures without artificial speedups). Inspect every output frame after recording to confirm thumbnails finished loading and no labels or borders were clipped.
+Standard PNGs capture a `1200 × 760` window framed by `24 px` of desktop margin; motion scenes export real-time `15 fps`, `960 px`-wide GIFs (`python3 bin/files/docs/assets/edit-file-browsing.py <input.mp4> <output.gif>` re-encodes raw MP4 captures without artificial speedups). Inspect every output frame after recording to confirm thumbnails finished loading and no labels or borders were clipped.

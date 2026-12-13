@@ -1,0 +1,25 @@
+BEGIN:VCALENDAR
+VERSION:2.0
+PRODID:-//GanDesktop//GDS Calendar//EN
+CALSCALE:GREGORIAN
+BEGIN:VEVENT
+UID:wayland-protocols-weekly-utc@wayland.freedesktop.org
+DTSTAMP:20261201T120000Z
+SEQUENCE:0
+DTSTART:20261201T130000Z
+DTEND:20261201T140000Z
+RRULE:FREQ=WEEKLY;BYDAY=TU;COUNT=6
+SUMMARY:Wayland Protocols Weekly Call (UTC)
+DESCRIPTION:Weekly upstream review of staging protocol merge requests (held at 13:00 UTC / 21:00 CST / 08:00 EST).
+LOCATION:Freedesktop Jitsi
+CONFERENCE;VALUE=URI;FEATURE=VIDEO:https://meet.freedesktop.org/wayland-protocols
+URL:https://meet.freedesktop.org/wayland-protocols
+CATEGORIES:wayland,protocols
+STATUS:CONFIRMED
+BEGIN:VALARM
+ACTION:DISPLAY
+DESCRIPTION:Wayland Protocols Weekly Call starts in 15 minutes
+TRIGGER:-PT15M
+END:VALARM
+END:VEVENT
+END:VCALENDAR

@@ -1,0 +1,29 @@
+BEGIN:VCALENDAR
+VERSION:2.0
+PRODID:-//GanDesktop//GDS Calendar//EN
+CALSCALE:GREGORIAN
+METHOD:REQUEST
+BEGIN:VEVENT
+UID:xdg-activation-rfc-invite@wayland.freedesktop.org
+DTSTAMP:20261212T160000Z
+SEQUENCE:1
+DTSTART;TZID=Asia/Shanghai:20261217T140000
+DTEND;TZID=Asia/Shanghai:20261217T150000
+SUMMARY:xdg-activation-v1 Notification Handoff RFC
+DESCRIPTION:Invitation to review focus-stealing-prevention tokens when activating GDS Calendar from desktop reminder notifications or gds-mail .ics attachments.
+LOCATION:Freedesktop Conference Room
+CONFERENCE;VALUE=URI;FEATURE=VIDEO:https://meet.freedesktop.org/xdg-activation
+URL:https://meet.freedesktop.org/xdg-activation
+CATEGORIES:wayland,invitation,rfc
+STATUS:CONFIRMED
+ORGANIZER;CN="Clara Lindqvist":mailto:clara@wayland.freedesktop.org
+ATTENDEE;ROLE=CHAIR;PARTSTAT=ACCEPTED;CN="Clara Lindqvist":mailto:clara@wayland.freedesktop.org
+ATTENDEE;ROLE=REQ-PARTICIPANT;PARTSTAT=NEEDS-ACTION;RSVP=TRUE;CN="Atlas":mailto:atlas@gds.dev
+ATTENDEE;ROLE=REQ-PARTICIPANT;PARTSTAT=TENTATIVE;CN="Jonas Weber":mailto:jonas@gds.dev
+BEGIN:VALARM
+ACTION:DISPLAY
+DESCRIPTION:xdg-activation-v1 RFC starts in 15 minutes
+TRIGGER:-PT15M
+END:VALARM
+END:VEVENT
+END:VCALENDAR

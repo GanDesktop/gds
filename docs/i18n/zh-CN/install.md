@@ -159,7 +159,7 @@ sudo nixos-rebuild switch --flake .
 | 安装指向 `target/debug` 的本机开发入口 | `just install-dev files` · `just install-dev images` |
 | 代码检查与测试 | `just lint` · `just test` |
 
-架构、目录约定与虚拟机端到端测试见[开发指南](../../development.md)。
+在仓库根目录运行 `just --list` 可查看全部构建、打包与卸载（`just uninstall`）命令。
 
 ## 许可证
 

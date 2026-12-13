@@ -1,0 +1,173 @@
+.cal-agenda-scroll {
+    flex: 1 1 0px;
+    min-width: 0px;
+    min-height: 0px;
+    width: 100%;
+    overflow-y: auto;
+    overflow-x: hidden;
+}
+
+.cal-agenda {
+    display: flex;
+    flex-direction: column;
+    width: 100%;
+    max-width: 880px;
+    padding: 16px 24px 32px 24px;
+    gap: 18px;
+    box-sizing: border-box;
+}
+
+.cal-agenda-groups {
+    display: flex;
+    flex-direction: column;
+    gap: 18px;
+    width: 100%;
+}
+
+.cal-agenda-group {
+    display: flex;
+    flex-direction: column;
+    gap: 6px;
+    width: 100%;
+}
+
+.cal-agenda-group__head {
+    display: flex;
+    flex-direction: row;
+    align-items: center;
+    gap: 8px;
+    padding-bottom: 6px;
+    border-bottom: 1px solid var(--gds-border);
+}
+
+.cal-agenda-group__date {
+    font-size: var(--gds-text-sm, 14px);
+    line-height: 20px;
+    font-weight: 600;
+    color: var(--gds-foreground);
+}
+
+.cal-agenda-group__count {
+    margin-left: auto;
+    font-size: var(--gds-text-xs, 12px);
+    line-height: 16px;
+    color: var(--gds-muted-foreground);
+}
+
+.cal-agenda-group__list {
+    display: flex;
+    flex-direction: column;
+    gap: 4px;
+}
+
+.cal-agenda-item {
+    display: flex;
+    flex-direction: row;
+    align-items: center;
+    gap: 12px;
+    padding: 8px 10px;
+    border-radius: 6px;
+    cursor: pointer;
+    box-sizing: border-box;
+    width: 100%;
+}
+
+.cal-agenda-item:hover {
+    background-color: var(--gds-hover);
+}
+
+.cal-agenda-item-selected {
+    background-color: var(--gds-selection);
+    color: var(--gds-selection-foreground);
+}
+
+.cal-agenda-item-cancelled {
+    opacity: 0.52;
+    text-decoration: line-through;
+}
+
+.cal-agenda-item__time {
+    width: 108px;
+    flex-shrink: 0;
+    font-size: var(--gds-text-xs, 12px);
+    line-height: 16px;
+    color: var(--gds-muted-foreground);
+}
+
+.cal-agenda-item__bar {
+    width: 3px;
+    height: 32px;
+    border-radius: 9999px;
+    flex-shrink: 0;
+}
+
+.cal-agenda-item__body {
+    display: flex;
+    flex-direction: column;
+    gap: 2px;
+    flex: 1 1 0px;
+    min-width: 0px;
+}
+
+.cal-agenda-item__top {
+    display: flex;
+    flex-direction: row;
+    align-items: center;
+    gap: 6px;
+    min-width: 0px;
+}
+
+.cal-agenda-item__title {
+    font-size: var(--gds-text-sm, 14px);
+    line-height: 20px;
+    font-weight: 600;
+    flex: 1 1 0px;
+    min-width: 0px;
+}
+
+.cal-agenda-item__meta {
+    display: flex;
+    flex-direction: row;
+    align-items: center;
+    gap: 8px;
+    min-width: 0px;
+}
+
+.cal-agenda-item__cal,
+.cal-agenda-item__tag {
+    display: inline-flex;
+    flex-direction: row;
+    align-items: center;
+    gap: 4px;
+    flex-shrink: 0;
+}
+
+.cal-agenda-item__meta-text {
+    font-size: var(--gds-text-xs, 12px);
+    line-height: 16px;
+    color: var(--gds-muted-foreground);
+}
+
+.cal-agenda-empty {
+    display: flex;
+    flex-direction: column;
+    align-items: center;
+    justify-content: center;
+    gap: 10px;
+    padding: 56px 24px;
+    text-align: center;
+}
+
+.cal-agenda-empty__title {
+    font-size: var(--gds-text-md, 16px);
+    line-height: 22px;
+    font-weight: 600;
+    color: var(--gds-foreground);
+}
+
+.cal-agenda-empty__desc {
+    font-size: var(--gds-text-sm, 14px);
+    line-height: 20px;
+    color: var(--gds-muted-foreground);
+    max-width: 420px;
+}

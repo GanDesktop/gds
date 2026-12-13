@@ -159,7 +159,7 @@ From the repository root (requires Nix + `just`):
 | Install mutable debug launcher | `just install-dev files` · `just install-dev images` |
 | Run lint & tests | `just lint` · `just test` |
 
-See the [Developer Guide](development.md) for architecture, FSD layout, and VM E2E test workflows.
+Run `just --list` in the repository root for all build, packaging, and uninstall (`just uninstall`) recipes.
 
 ## License
 

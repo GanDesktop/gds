@@ -1,0 +1,23 @@
+BEGIN:VCALENDAR
+VERSION:2.0
+PRODID:-//GanDesktop//GDS Calendar//EN
+CALSCALE:GREGORIAN
+BEGIN:VEVENT
+UID:vello-gpu-text-deepdive@gds.dev
+DTSTAMP:20261211T070000Z
+SEQUENCE:0
+DTSTART;TZID=Asia/Shanghai:20261215T140000
+DTEND;TZID=Asia/Shanghai:20261215T150000
+SUMMARY:Vello GPU Text Rendering Deep Dive
+DESCRIPTION:Benchmark subpixel-free CJK + Latin glyph atlas upload on wgpu Vulkan backend.
+LOCATION:Graphics Lab
+CONFERENCE;VALUE=URI;FEATURE=VIDEO:https://meet.gds.dev/vello-text
+CATEGORIES:engineering,graphics
+STATUS:CONFIRMED
+BEGIN:VALARM
+ACTION:DISPLAY
+DESCRIPTION:Vello Deep Dive in 15 minutes
+TRIGGER:-PT15M
+END:VALARM
+END:VEVENT
+END:VCALENDAR

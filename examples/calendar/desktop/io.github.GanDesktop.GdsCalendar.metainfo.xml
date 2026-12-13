@@ -1,0 +1,67 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<component type="desktop-application">
+  <id>io.github.GanDesktop.GdsCalendar</id>
+  <metadata_license>CC0-1.0</metadata_license>
+  <project_license>Apache-2.0</project_license>
+  <name>Calendar</name>
+  <name xml:lang="zh-CN">日历</name>
+  <summary>Manage schedules, events, and reminders</summary>
+  <summary xml:lang="zh-CN">管理日程、事件与提醒</summary>
+  <description>
+    <p>
+      GDS Calendar is a native Wayland calendar application for Linux desktops. It stores
+      collections directly in the interoperable vdir format compatible with vdirsyncer and khal,
+      provides Month, Week, Day, and Agenda views with timezone-aware RFC 5545 recurrence,
+      natural-language quick-add, iTIP meeting invitation previews and RSVP replies, and
+      actionable desktop reminders.
+    </p>
+    <p xml:lang="zh-CN">
+      GDS 日历是一款面向 Linux 桌面的原生 Wayland 日历应用。它采用与 vdirsyncer 和 khal 互通的本地 vdir 格式存储日历集合，提供月、周、日与议程视图，支持时区感知的 RFC 5545 重复日程展开、自然语言快速添加、iTIP 会议邀请预览与 RSVP 回复以及可交互的桌面提醒。
+    </p>
+  </description>
+  <launchable type="desktop-id">io.github.GanDesktop.GdsCalendar.desktop</launchable>
+  <categories>
+    <category>Office</category>
+    <category>Calendar</category>
+  </categories>
+  <keywords>
+    <keyword>calendar</keyword>
+    <keyword>events</keyword>
+    <keyword>schedule</keyword>
+    <keyword>appointments</keyword>
+    <keyword>reminders</keyword>
+    <keyword>ics</keyword>
+    <keyword>caldav</keyword>
+    <keyword>vdir</keyword>
+    <keyword xml:lang="zh-CN">日历</keyword>
+    <keyword xml:lang="zh-CN">日程</keyword>
+    <keyword xml:lang="zh-CN">事件</keyword>
+    <keyword xml:lang="zh-CN">约会</keyword>
+    <keyword xml:lang="zh-CN">提醒</keyword>
+    <keyword xml:lang="zh-CN">会议</keyword>
+  </keywords>
+  <provides>
+    <binary>gds-calendar</binary>
+    <dbus type="user">io.github.GanDesktop.GdsCalendar</dbus>
+    <mediatype>text/calendar</mediatype>
+    <mediatype>x-scheme-handler/webcal</mediatype>
+    <mediatype>x-scheme-handler/webcals</mediatype>
+  </provides>
+  <developer id="io.github.gandesktop">
+    <name>GanDesktop</name>
+  </developer>
+  <url type="homepage">https://github.com/GanDesktop/gds</url>
+  <url type="bugtracker">https://github.com/GanDesktop/gds/issues</url>
+  <url type="vcs-browser">https://github.com/GanDesktop/gds</url>
+  <recommends>
+    <control>pointing</control>
+    <control>keyboard</control>
+  </recommends>
+  <requires>
+    <display_length compare="ge">360</display_length>
+  </requires>
+  <content_rating type="oars-1.1"/>
+  <releases>
+    <release version="0.0.8" date="2026-12-13"/>
+  </releases>
+</component>

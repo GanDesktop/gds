@@ -1,0 +1,48 @@
+BEGIN:VCALENDAR
+VERSION:2.0
+PRODID:-//Freedesktop//Wayland Working Group//EN
+CALSCALE:GREGORIAN
+METHOD:REQUEST
+BEGIN:VTIMEZONE
+TZID:Europe/Berlin
+BEGIN:STANDARD
+DTSTART:20261025T030000
+TZOFFSETFROM:+0200
+TZOFFSETTO:+0100
+TZNAME:CET
+END:STANDARD
+BEGIN:DAYLIGHT
+DTSTART:20260329T020000
+TZOFFSETFROM:+0100
+TZOFFSETTO:+0200
+TZNAME:CEST
+END:DAYLIGHT
+END:VTIMEZONE
+BEGIN:VEVENT
+UID:wayland-xdg-review-20261215@wayland.freedesktop.org
+DTSTAMP:20261212T183000Z
+SEQUENCE:1
+DTSTART;TZID=Europe/Berlin:20261215T100000
+DTEND;TZID=Europe/Berlin:20261215T110000
+SUMMARY:Wayland xdg-shell & Calendar Integration Review
+DESCRIPTION:Agenda:\n1. Review xdg_toplevel app_id & tiling state negotiati
+ on for GDS Calendar.\n2. Confirm xdg_popup constraint_adjustment rules for
+  floating date pickers and quick-add popovers.\n3. Verify iTIP METHOD:REPL
+ Y interoperability with gds-mail (RFC 6047).
+LOCATION:Freedesktop Video Bridge (CET)
+CONFERENCE;VALUE=URI;FEATURE=VIDEO:https://meet.freedesktop.org/xdg-toplevel-review
+URL:https://meet.freedesktop.org/xdg-toplevel-review
+CATEGORIES:wayland,xdg-shell,review
+STATUS:CONFIRMED
+ORGANIZER;CN="Clara Lindqvist":mailto:clara@wayland.freedesktop.org
+ATTENDEE;ROLE=CHAIR;PARTSTAT=ACCEPTED;CN="Clara Lindqvist":mailto:clara@wayland.freedesktop.org
+ATTENDEE;ROLE=REQ-PARTICIPANT;PARTSTAT=NEEDS-ACTION;RSVP=TRUE;CN="Atlas":mailto:atlas@gds.dev
+ATTENDEE;ROLE=REQ-PARTICIPANT;PARTSTAT=ACCEPTED;CN="Lin Chen":mailto:lin@gds.dev
+ATTENDEE;ROLE=OPT-PARTICIPANT;PARTSTAT=TENTATIVE;CN="Jonas Weber":mailto:jonas@gds.dev
+BEGIN:VALARM
+ACTION:DISPLAY
+DESCRIPTION:Wayland xdg-shell Review starts in 15 minutes
+TRIGGER:-PT15M
+END:VALARM
+END:VEVENT
+END:VCALENDAR

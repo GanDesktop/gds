@@ -1,0 +1,144 @@
+.cal-mini-wrap {
+    display: flex;
+    flex-direction: column;
+    width: 100%;
+    padding: 4px 10px 8px 10px;
+    box-sizing: border-box;
+}
+
+.cal-mini-rail-badge {
+    width: 36px;
+    height: 36px;
+    border-radius: 6px;
+    background-color: var(--gds-selection);
+    color: var(--gds-selection-foreground);
+    align-items: center;
+    justify-content: center;
+    gap: 1px;
+    cursor: pointer;
+}
+
+.cal-mini-rail-mon {
+    font-size: var(--gds-text-2xs, 10px);
+    line-height: 10px;
+    font-weight: 600;
+    letter-spacing: 0.4px;
+}
+
+.cal-mini-rail-day {
+    font-size: var(--gds-text-sm, 14px);
+    line-height: 16px;
+    font-weight: 700;
+}
+
+.cal-mini {
+    display: flex;
+    flex-direction: column;
+    gap: 4px;
+    width: 100%;
+}
+
+.cal-mini__header {
+    display: flex;
+    flex-direction: row;
+    align-items: center;
+    justify-content: space-between;
+    padding: 0px 2px 2px 4px;
+}
+
+.cal-mini__title {
+    font-size: var(--gds-text-xs, 12px);
+    line-height: 16px;
+    font-weight: 600;
+    color: var(--gds-foreground);
+}
+
+.cal-mini__nav {
+    display: flex;
+    flex-direction: row;
+    align-items: center;
+    gap: 2px;
+}
+
+.cal-mini__weekdays {
+    display: flex;
+    flex-direction: row;
+    width: 100%;
+}
+
+.cal-mini__weekday {
+    flex: 1 1 0px;
+    text-align: center;
+    font-size: var(--gds-text-2xs, 10px);
+    line-height: 14px;
+    font-weight: 600;
+    color: var(--gds-muted-foreground);
+}
+
+.cal-mini__grid {
+    display: flex;
+    flex-direction: column;
+    gap: 2px;
+    width: 100%;
+}
+
+.cal-mini__row {
+    display: flex;
+    flex-direction: row;
+    width: 100%;
+}
+
+.cal-mini__cell {
+    flex: 1 1 0px;
+    height: 26px;
+    border-radius: 6px;
+    align-items: center;
+    justify-content: center;
+    gap: 1px;
+    cursor: pointer;
+    color: var(--gds-foreground);
+}
+
+.cal-mini__cell:hover {
+    background-color: var(--gds-hover);
+}
+
+.cal-mini-cell-outside {
+    color: var(--gds-muted-foreground);
+    opacity: 0.45;
+}
+
+.cal-mini-cell-selected {
+    background-color: var(--gds-selection);
+    color: var(--gds-selection-foreground);
+}
+
+.cal-mini-cell-today {
+    background-color: var(--gds-primary);
+    color: var(--gds-primary-foreground);
+}
+
+.cal-mini-cell-today:hover {
+    background-color: var(--gds-primary);
+}
+
+.cal-mini__num {
+    font-size: var(--gds-text-xs, 12px);
+    line-height: 14px;
+    font-weight: 500;
+}
+
+.cal-mini__dot {
+    width: 3px;
+    height: 3px;
+    border-radius: 9999px;
+    background-color: transparent;
+}
+
+.cal-mini-dot-busy {
+    background-color: var(--gds-primary);
+}
+
+.cal-mini-dot-today {
+    background-color: var(--gds-primary-foreground);
+}

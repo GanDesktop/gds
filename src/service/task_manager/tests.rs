@@ -121,32 +121,40 @@ async fn async_process_captures_output_and_reaps_cancelled_child() {
     assert_eq!(output.stdout, b"out");
     assert_eq!(output.stderr, b"err");
 
-    let directory = tempfile::tempdir().unwrap();
+    let directory = tempfile::tempdir().expect("tempdir");
+    let fifo_path = directory.path().join("pid.fifo");
+    nix::unistd::mkfifo(&fifo_path, nix::sys::stat::Mode::S_IRWXU).expect("create pid fifo");
     let root = Scope::with_handle(tokio::runtime::Handle::current(), false);
     let cancel = root.token();
     let mut command = tokio::process::Command::new("sh");
     command
         .current_dir(directory.path())
-        .args(["-c", "echo $$ > pid; exec sleep 30"]);
+        .args(["-c", "printf '%s\\n' \"$$\" > pid.fifo; exec sleep 30"]);
     let task = root.spawn(async move {
         process::output(&mut command, &cancel, std::time::Duration::from_secs(5)).await
     });
+    let read_fifo = fifo_path.clone();
+    let pid_reader = tokio::task::spawn_blocking(move || std::fs::read_to_string(&read_fifo));
     #[cfg_attr(not(target_os = "linux"), allow(unused_variables))]
-    let pid = tokio::time::timeout(std::time::Duration::from_secs(5), async {
-        loop {
-            if let Ok(text) = std::fs::read_to_string(directory.path().join("pid"))
-                && let Ok(pid) = text.trim().parse::<u32>()
-            {
-                break pid;
-            }
-            tokio::time::sleep(std::time::Duration::from_millis(5)).await;
+    let pid: u32 = match tokio::time::timeout(std::time::Duration::from_secs(5), pid_reader).await {
+        Ok(Ok(Ok(text))) => text.trim().parse().expect("numeric child pid"),
+        other => {
+            use std::os::unix::fs::OpenOptionsExt;
+            let _ = std::fs::OpenOptions::new()
+                .read(true)
+                .write(true)
+                .custom_flags(nix::libc::O_NONBLOCK)
+                .open(&fifo_path);
+            root.shutdown().await;
+            panic!("failed to read child pid from fifo: {other:?}");
         }
-    })
-    .await
-    .unwrap();
+    };
     root.shutdown().await;
     assert_eq!(
-        task.await.unwrap().unwrap_err().kind(),
+        task.await
+            .expect("join output task")
+            .expect_err("cancelled child must be interrupted")
+            .kind(),
         std::io::ErrorKind::Interrupted
     );
     #[cfg(target_os = "linux")]

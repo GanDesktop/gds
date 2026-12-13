@@ -68,11 +68,27 @@ fn wait_until<A: AppHandler>(
     mut pred: impl FnMut() -> bool,
 ) {
     let deadline = Instant::now() + timeout;
-    while !pred() {
-        assert!(Instant::now() < deadline, "timed out waiting for condition");
-        harness.advance(Duration::from_millis(15));
+    'wait: loop {
         harness.pump();
-        std::thread::sleep(Duration::from_millis(10));
+        let outcome = zgui::reactive::flush();
+        if pred() {
+            break 'wait;
+        }
+        if outcome.needs_another_frame {
+            assert!(Instant::now() < deadline, "timed out waiting for condition");
+            continue;
+        }
+        let surfaces = harness.platform().offscreens();
+        while !harness.platform().has_pending_wakes()
+            && !surfaces.iter().any(|surface| surface.has_pending_redraw())
+        {
+            if pred() {
+                break 'wait;
+            }
+            assert!(Instant::now() < deadline, "timed out waiting for condition");
+            std::thread::yield_now();
+        }
+        assert!(Instant::now() < deadline, "timed out waiting for condition");
     }
     harness.settle(4);
 }

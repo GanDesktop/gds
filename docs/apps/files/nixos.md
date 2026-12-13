@@ -76,7 +76,7 @@ The module installs only the GDS backend and configures only FileChooser. Manage
 | User cancellation or caller Close | Cancels and reaps the corresponding picker |
 | Invalid request/result or launch failure | Error response with stderr diagnostics |
 
-Requests carry titles, button labels/mnemonics, initial locations, filters, choices, external parent handles and modality through stdin JSON. Unix paths preserve raw bytes. Results use local `file://` URIs, including non-UTF-8 names. Remote files must be downloaded first. See [picker protocol](picker.md).
+Requests carry titles, button labels/mnemonics, initial locations, filters, choices, external parent handles and modality through stdin JSON. Unix paths preserve raw bytes. Results use local `file://` URIs, including non-UTF-8 names. Remote files must be downloaded first.
 
 The `zgui` platform backends support Wayland `xdg-foreign-v2` parent relationships and `xdg-dialog-v1` hints, plus X11 `WM_TRANSIENT_FOR` and modal hints. Modality defaults to true. If a parent is absent, invalid or unsupported, the picker remains usable independently and reports why the relationship could not be established. Desktop adoption of these hints depends on the session.
 
