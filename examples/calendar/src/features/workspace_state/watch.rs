@@ -2,8 +2,11 @@
 
 use std::{path::PathBuf, time::Duration};
 
-use gds::app::Gds;
-use notify::{Event, RecursiveMode, Watcher as _};
+use gds::{
+    app::Gds,
+    service::desktop::watch::{WatchRequest, shared_hub},
+};
+use notify::RecursiveMode;
 use zgui::reactive::on_cleanup_local;
 
 /// Starts watching `vdir_root` for external `.ics` or collection metadata changes, invoking
@@ -14,7 +17,7 @@ pub fn start_vdir_watcher(vdir_root: PathBuf, on_reload: impl Fn() + Copy + 'sta
     };
     let (tx, mut rx) = tokio::sync::mpsc::channel::<()>(8);
 
-    let watcher = notify::recommended_watcher(move |res: notify::Result<Event>| {
+    let mut subscription = shared_hub().subscribe(move |res| {
         let Ok(event) = res else {
             return;
         };
@@ -31,15 +34,19 @@ pub fn start_vdir_watcher(vdir_root: PathBuf, on_reload: impl Fn() + Copy + 'sta
         }
     });
 
-    let Ok(mut watcher) = watcher else {
-        return;
-    };
-    if watcher.watch(&vdir_root, RecursiveMode::Recursive).is_err() {
+    if subscription
+        .replace_watches(vec![WatchRequest {
+            path: vdir_root,
+            mode: RecursiveMode::Recursive,
+            required: true,
+        }])
+        .is_err()
+    {
         return;
     }
 
-    // Keep watcher alive until the window's reactive Owner unmounts.
-    on_cleanup_local(move || drop(watcher));
+    // Keep subscription alive until the window's reactive Owner unmounts.
+    on_cleanup_local(move || drop(subscription));
 
     let scope = gds.tasks().owner_scope("vdir Hot-Reload Watcher");
     let (ui_tx, mut ui_rx) = tokio::sync::mpsc::channel::<()>(4);

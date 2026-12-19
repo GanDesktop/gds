@@ -7,7 +7,8 @@ use std::{
     path::{Path, PathBuf},
 };
 
-use notify::{EventKind, RecommendedWatcher, RecursiveMode, Watcher};
+use gds::service::desktop::watch::{WatchRequest, WatchSubscription, shared_hub};
+use notify::{EventKind, RecursiveMode};
 use tokio::sync::mpsc::Sender;
 
 #[cfg(any(target_os = "linux", test))]
@@ -242,7 +243,7 @@ pub struct TrashWatch {
     info_targets: Vec<PathBuf>,
     directories: BTreeMap<PathBuf, DirectoryIdentity>,
     sender: Sender<()>,
-    watcher: Option<RecommendedWatcher>,
+    subscription: Option<WatchSubscription>,
 }
 
 impl TrashWatch {
@@ -252,7 +253,7 @@ impl TrashWatch {
             info_targets: Vec::new(),
             directories: BTreeMap::new(),
             sender,
-            watcher: None,
+            subscription: None,
         }
     }
 
@@ -305,54 +306,44 @@ impl TrashWatch {
         if info_targets_vec == self.info_targets && directories == self.directories {
             return Ok(());
         }
+        if directories.is_empty() {
+            self.info_targets = info_targets_vec;
+            self.directories.clear();
+            self.subscription = None;
+            return Ok(());
+        }
 
         let filter_infos = info_targets_vec.clone();
         let filter_caches = size_cache_targets;
         let sender = self.sender.clone();
-        let mut watcher =
-            notify::recommended_watcher(move |event: notify::Result<notify::Event>| match event {
-                Ok(event) if matches_event(&event, &filter_infos, &filter_caches) => {
+        let mut subscription = shared_hub().subscribe(
+            move |event: Result<&notify::Event, &notify::Error>| match event {
+                Ok(event) if matches_event(event, &filter_infos, &filter_caches) => {
                     let _ = sender.try_send(());
                 }
                 Err(error) => tracing::warn!(%error, "trash watcher error"),
                 _ => {}
-            })?;
+            },
+        );
 
-        let mut active_directories = BTreeMap::new();
-        let mut last_error = None;
-        for (directory, identity) in &directories {
-            match watcher.watch(directory, RecursiveMode::NonRecursive) {
-                Ok(()) => {
-                    active_directories.insert(directory.clone(), *identity);
-                }
-                Err(error) => {
-                    if matches!(error.kind, notify::ErrorKind::PathNotFound) {
-                        tracing::debug!(
-                            ?directory,
-                            %error,
-                            "skipping vanished trash watch directory"
-                        );
-                    } else {
-                        tracing::debug!(
-                            ?directory,
-                            %error,
-                            "skipping inaccessible trash watch directory"
-                        );
-                        last_error = Some(error);
-                    }
-                }
-            }
-        }
-
-        if active_directories.is_empty()
-            && let Some(error) = last_error
-        {
-            return Err(error);
-        }
+        let requests: Vec<WatchRequest> = directories
+            .keys()
+            .map(|directory| WatchRequest {
+                path: directory.clone(),
+                mode: RecursiveMode::NonRecursive,
+                required: false,
+            })
+            .collect();
+        let active_paths = subscription.replace_watches_requiring_any(requests)?;
+        let active_set: BTreeSet<PathBuf> = active_paths.into_iter().collect();
+        let active_directories = directories
+            .into_iter()
+            .filter(|(directory, _)| active_set.contains(directory))
+            .collect();
 
         self.info_targets = info_targets_vec;
         self.directories = active_directories;
-        self.watcher = Some(watcher);
+        self.subscription = Some(subscription);
         Ok(())
     }
 }

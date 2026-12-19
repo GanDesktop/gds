@@ -8,10 +8,11 @@ use std::{
 };
 
 use gds::service::{
+    desktop::watch::{WatchRequest, shared_hub},
     image::source::Format,
     task_manager::{Scope, Task},
 };
-use notify::{EventKind, RecursiveMode, Watcher as _, event::ModifyKind};
+use notify::{EventKind, RecursiveMode, event::ModifyKind};
 use tokio::sync::mpsc;
 use tokio_util::sync::CancellationToken;
 
@@ -126,28 +127,42 @@ pub fn spawn_directory_watcher(
     let callback_pending = Arc::clone(&pending);
     let callback_dir = dir.clone();
 
-    let mut watcher = notify::recommended_watcher(move |result: notify::Result<notify::Event>| {
-        let should_notify = {
-            let mut guard = callback_pending
-                .lock()
-                .unwrap_or_else(|poisoned| poisoned.into_inner());
-            match result {
-                Ok(event) => {
-                    guard.record(&callback_dir, event);
-                    guard.full || !guard.paths.is_empty()
+    let mut subscription =
+        shared_hub().subscribe(move |result: Result<&notify::Event, &notify::Error>| {
+            let should_notify = {
+                let mut guard = callback_pending
+                    .lock()
+                    .unwrap_or_else(|poisoned| poisoned.into_inner());
+                match result {
+                    Ok(event) => {
+                        guard.record(&callback_dir, event.clone());
+                        guard.full || !guard.paths.is_empty()
+                    }
+                    Err(_) => {
+                        guard.full = true;
+                        guard.paths.clear();
+                        true
+                    }
                 }
-                Err(_) => {
-                    guard.full = true;
-                    guard.paths.clear();
-                    true
-                }
+            };
+            if should_notify {
+                let _ = signal_tx.try_send(());
             }
-        };
-        if should_notify {
-            let _ = signal_tx.try_send(());
-        }
-    })?;
-    watcher.watch(&dir, RecursiveMode::NonRecursive)?;
+        });
+    #[cfg_attr(
+        not(any(
+            target_os = "freebsd",
+            target_os = "openbsd",
+            target_os = "netbsd",
+            target_os = "dragonfly",
+        )),
+        allow(unused_mut)
+    )]
+    let mut requests = vec![WatchRequest {
+        path: dir.clone(),
+        mode: RecursiveMode::NonRecursive,
+        required: true,
+    }];
     #[cfg(any(
         target_os = "freebsd",
         target_os = "openbsd",
@@ -159,7 +174,11 @@ pub fn spawn_directory_watcher(
     {
         // On kqueue platforms, a non-recursive directory watch detects child create/unlink/rename
         // via directory Vnode::Write, but not in-place edits to an already-open file.
-        let _ = watcher.watch(file, RecursiveMode::NonRecursive);
+        requests.push(WatchRequest {
+            path: file.to_path_buf(),
+            mode: RecursiveMode::NonRecursive,
+            required: false,
+        });
     }
     #[cfg(not(any(
         target_os = "freebsd",
@@ -168,13 +187,14 @@ pub fn spawn_directory_watcher(
         target_os = "dragonfly",
     )))]
     let _ = active_file;
+    subscription.replace_watches(requests)?;
 
     let (batch_tx, batch_rx) = mpsc::channel::<WatchBatch>(4);
     let cancel = scope.token().child_token();
     let task_cancel = cancel.clone();
     let task = scope.spawn_named("Watch image directory", async move {
-        // Keep the OS watcher alive for the task's lifetime.
-        let _watcher = watcher;
+        // Keep the watch subscription alive for the task's lifetime.
+        let _subscription = subscription;
         run_watch_loop(pending, signal_rx, batch_tx, task_cancel, WATCH_DEBOUNCE).await;
     });
     Ok(DirectoryWatch {

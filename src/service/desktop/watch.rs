@@ -1,5 +1,9 @@
 //! File change sources shared by desktop adapters and application preferences.
 
+mod hub;
+
+pub use hub::{WatchHub, WatchRequest, WatchSubscription, shared_hub};
+
 use notify::{EventKind, RecommendedWatcher, RecursiveMode, Watcher};
 use std::{
     collections::{BTreeMap, BTreeSet},
@@ -58,7 +62,7 @@ pub struct Sources {
     targets: Vec<PathBuf>,
     directories: BTreeMap<PathBuf, DirectoryIdentity>,
     sender: Sender<()>,
-    watcher: Option<RecommendedWatcher>,
+    subscription: Option<WatchSubscription>,
 }
 
 impl Sources {
@@ -70,7 +74,7 @@ impl Sources {
             targets: Vec::new(),
             directories: BTreeMap::new(),
             sender,
-            watcher: None,
+            subscription: None,
         }
     }
 
@@ -142,11 +146,18 @@ impl Sources {
         {
             return Ok(());
         }
+        if directories.is_empty() {
+            self.targets = targets;
+            self.active_mode = Some(self.mode);
+            self.directories.clear();
+            self.subscription = None;
+            return Ok(());
+        }
         let filter = targets.clone();
         let mode = self.mode;
         let sender = self.sender.clone();
-        let mut watcher =
-            notify::recommended_watcher(move |event: notify::Result<notify::Event>| match event {
+        let mut subscription = shared_hub().subscribe(
+            move |event: Result<&notify::Event, &notify::Error>| match event {
                 Ok(event)
                     if matches!(
                         event.kind,
@@ -166,29 +177,27 @@ impl Sources {
                 }
                 Err(error) => tracing::warn!(%error, "desktop file watcher error"),
                 _ => {}
-            })?;
-        let mut active_directories = BTreeMap::new();
-        for (directory, identity) in directories {
-            match watch(&mut watcher, &directory) {
-                Ok(()) => {
-                    active_directories.insert(directory, identity);
-                }
-                Err(error) if matches!(error.kind, notify::ErrorKind::PathNotFound) => {
-                    tracing::debug!(?directory, %error, "skipping vanished watch directory");
-                }
-                Err(error)
-                    if !essential.contains(&directory)
-                        && !matches!(error.kind, notify::ErrorKind::MaxFilesWatch) =>
-                {
-                    tracing::warn!(?directory, %error, "skipping unwatched ancestor directory");
-                }
-                Err(error) => return Err(error),
-            }
-        }
+            },
+        );
+        let requests: Vec<WatchRequest> = directories
+            .keys()
+            .map(|directory| WatchRequest {
+                path: directory.clone(),
+                mode: RecursiveMode::NonRecursive,
+                required: essential.contains(directory),
+            })
+            .collect();
+        let active_paths = subscription
+            .replace_watches_with(requests, |watcher, path, _mode| watch(watcher, path))?;
+        let active_set: BTreeSet<PathBuf> = active_paths.into_iter().collect();
+        let active_directories = directories
+            .into_iter()
+            .filter(|(directory, _)| active_set.contains(directory))
+            .collect();
         self.targets = targets;
         self.active_mode = Some(self.mode);
         self.directories = active_directories;
-        self.watcher = Some(watcher);
+        self.subscription = Some(subscription);
         Ok(())
     }
 }
